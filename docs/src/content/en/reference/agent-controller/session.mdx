@@ -259,11 +259,13 @@ Returns: `string | null`
 
 #### `abort()`
 
-Abort the active run and clear pending suspension display state.
+Abort the active run and clear pending suspension display state. The returned promise resolves once tool calls that were waiting on approval or parked in `suspend()` are stored as denied, so you can read the thread right after awaiting it. It never rejects.
 
 ```typescript
-session.abort()
+await session.abort()
 ```
+
+Returns: `Promise<void>`
 
 ### Workspace
 
@@ -831,7 +833,7 @@ const reflectorModel = session.om.reflector.resolvedModel()
 
 ## Permissions
 
-`session.permissions` owns the tool-approval policy represented in `session.state`: the per-category and per-tool rules consulted during approval resolution. These are distinct from the in-memory grants documented under [Session grants](#session-grants). Grants reset with the live session. Permission rules aren't durable unless the host restores the corresponding session state.
+`session.permissions` owns the tool-approval policy represented in `session.state`: the per-category and per-tool rules consulted during approval resolution. These are distinct from the in-memory grants documented under [Session grants](#session-grants). Grants reset with the live session. Permission rules are persisted to thread metadata and restored when the session loads that thread.
 
 ### `session.permissions.getRules()`
 

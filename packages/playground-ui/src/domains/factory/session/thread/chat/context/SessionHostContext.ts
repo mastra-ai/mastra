@@ -54,6 +54,8 @@ export interface SessionHost {
   workspacePath?: string;
   /** What the empty composer asks for; defaults to "Ask Mastra Code". */
   composerPlaceholder?: string;
+  /** The product name the tab title ends with; defaults to "Mastra Factory". */
+  appTitle?: string;
 }
 
 export interface SessionLinks {

@@ -45,7 +45,25 @@ class TestProcessHandle extends ProcessHandle {
 
   finish(): void {
     this.exitCode = 0;
-    this.resolveWait({
+    this.resolveWait(this.waitResult());
+  }
+
+  /**
+   * Settles `wait()` while the handle still counts as running, the shape a
+   * command that left a descendant holding its output open produces.
+   */
+  settleWaitWithoutExit(): void {
+    this.resolveWait(this.waitResult());
+  }
+
+  /** Reports the real exit the way a provider's `'close'` handler does. */
+  markExited(): void {
+    this.exitCode = 0;
+    this.notifyExited();
+  }
+
+  private waitResult(): CommandResult {
+    return {
       success: true,
       exitCode: 0,
       stdout: this.stdout,
@@ -55,7 +73,7 @@ class TestProcessHandle extends ProcessHandle {
       stdoutDroppedBytes: this.stdoutDroppedBytes,
       stderrDroppedBytes: this.stderrDroppedBytes,
       executionTimeMs: 0,
-    });
+    };
   }
 }
 
@@ -434,6 +452,49 @@ describe('ProcessHandle wait abortSignal', () => {
     // is no longer waiting on.
     controller.abort();
     expect(kill).not.toHaveBeenCalled();
+  });
+
+  it('does not kill when the signal aborts after the wait settled without an exit', async () => {
+    const handle = new TestProcessHandle();
+    const kill = vi.spyOn(handle, 'kill');
+    const controller = new AbortController();
+
+    const waiting = handle.wait({ abortSignal: controller.signal });
+    // A descendant still holds the output, so the wait settles without an exit.
+    handle.settleWaitWithoutExit();
+    await waiting;
+    expect(handle.exitCode).toBeUndefined();
+
+    // The signal only interrupted this wait; the process outlives it.
+    controller.abort();
+    expect(kill).not.toHaveBeenCalled();
+    expect(handle.killedByAbort).toBe(false);
+  });
+
+  it('resolves whenExited once the provider reports the exit', async () => {
+    const handle = new TestProcessHandle();
+    let exited = false;
+    void handle.whenExited().then(() => {
+      exited = true;
+    });
+
+    const waiting = handle.wait();
+    handle.settleWaitWithoutExit();
+    await waiting;
+    await Promise.resolve();
+    expect(exited).toBe(false);
+
+    handle.markExited();
+    await vi.waitFor(() => expect(exited).toBe(true));
+  });
+
+  it('resolves whenExited immediately when the process already exited', async () => {
+    const handle = new TestProcessHandle();
+    const waiting = handle.wait();
+    handle.finish();
+    await waiting;
+
+    await expect(handle.whenExited()).resolves.toBeUndefined();
   });
 
   it('records that an abort killed the process', async () => {

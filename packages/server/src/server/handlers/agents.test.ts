@@ -2779,9 +2779,7 @@ describe('Agent Routes Authorization', () => {
             toolCallId: 'tool-call-1',
           }),
         ),
-      ).rejects.toThrow(
-        new HTTPException(403, { message: 'Access denied: durable run belongs to a different resource' }),
-      );
+      ).rejects.toThrow(new HTTPException(404, { message: 'Durable run not found or no longer suspended' }));
       expect(execution).not.toHaveBeenCalled();
     });
 
@@ -2798,9 +2796,7 @@ describe('Agent Routes Authorization', () => {
           runId: 'durable-run-1',
           toolCallId: 'tool-call-1',
         }),
-      ).rejects.toThrow(
-        new HTTPException(403, { message: 'Access denied: durable run belongs to a different resource' }),
-      );
+      ).rejects.toThrow(new HTTPException(404, { message: 'Durable run not found or no longer suspended' }));
       expect(Date.now() - started).toBeLessThan(1000);
     });
 
@@ -2873,7 +2869,7 @@ describe('Agent Routes Authorization', () => {
       const execution = vi.spyOn(mockAgent as any, method).mockResolvedValue({ fullStream: new ReadableStream() });
 
       await expect(pastSnapshotWait(() => callResume(route, { resourceId: 'user-a' }))).rejects.toThrow(
-        new HTTPException(403, { message: 'Access denied: durable run belongs to a different resource' }),
+        new HTTPException(404, { message: 'Durable run not found or no longer suspended' }),
       );
       expect(execution).not.toHaveBeenCalled();
     });

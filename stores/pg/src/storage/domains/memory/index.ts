@@ -120,6 +120,17 @@ function sortInMessageLockOrder<T>(items: T[], idOf: (item: T) => string): T[] {
 const READ_COMMITTED: TxOptions = { isolationLevel: 'read committed' };
 
 /**
+ * For transactions whose first statements, the ones `BEGIN` may travel with on a pipelined
+ * connection, are the fence check and row locks: they write nothing, so a refused `BEGIN` leaves no
+ * trace. See {@link TxOptions.readOnlyUntilBegin}.
+ */
+const READ_ONLY_UNTIL_BEGIN: TxOptions = { readOnlyUntilBegin: true };
+const READ_COMMITTED_READ_ONLY_UNTIL_BEGIN: TxOptions = { ...READ_COMMITTED, ...READ_ONLY_UNTIL_BEGIN };
+
+/** A statement and its values, built before it is sent. */
+type SqlStatement = { query: string; values: unknown[] };
+
+/**
  * The OM schema is imported statically above: the peer dependency range
  * (`@mastra/core >= 1.49.0`) guarantees the export exists. This used to be a
  * dynamic `require` guarded by `typeof require === 'function'` for older core
@@ -164,6 +175,7 @@ import type {
   TABLE_NAMES,
 } from '@mastra/core/storage';
 import { schemaNamePrefix } from '../../../shared/schema-name';
+import { runFlight, sendsFlightsTogether } from '../../client';
 import type { TxClient, TxOptions } from '../../client';
 import {
   PgDB,
@@ -175,7 +187,7 @@ import {
 } from '../../db';
 import type { PgDomainConfig } from '../../db';
 import { normalizeDefaultIndexNames } from '../../db/constraint-utils';
-import { assertRunFence, DB_NOW_MS, withRunFence } from '../../db/run-fencing';
+import { assertRunFence, DB_NOW_MS, runFencedFlight, withRunFence } from '../../db/run-fencing';
 import type { Queryable } from '../../db/run-fencing';
 import { toPgJson } from '../../db/sanitize-json';
 import { runPrune, runBatchedDelete, resolveTargets } from '../../retention';
@@ -543,6 +555,21 @@ export class MemoryPG extends MemoryStorage {
   /** Runs `write` behind the run's fence check when it carries a fence. */
   #fenced<T>(fence: RunFence | undefined, operation: string, write: (q: Queryable) => Promise<T>): Promise<T> {
     return withRunFence(this.#db.client, this.#runFencesTable(), resolveRunFence(this, fence), operation, write);
+  }
+
+  /**
+   * As {@link #fenced}, for a write of one statement: `send` must return the promise of the one
+   * statement it issues on `q`. With a fence, `BEGIN` may travel with the check, and `COMMIT` with
+   * the write.
+   */
+  #fencedStatement<T>(fence: RunFence | undefined, operation: string, send: (q: Queryable) => Promise<T>): Promise<T> {
+    const resolved = resolveRunFence(this, fence);
+    if (!resolved) return send(this.#db.client);
+    return this.#db.client.tx(async t => {
+      await assertRunFence(t, this.#runFencesTable(), resolved, operation);
+      const [written] = await runFlight(t, () => [send(t)] as const, { commit: true });
+      return written;
+    }, READ_ONLY_UNTIL_BEGIN);
   }
 
   async raiseRunFence(fence: RunFence): Promise<boolean> {
@@ -954,7 +981,7 @@ export class MemoryPG extends MemoryStorage {
       // A re-save keeps the stored owner and createdAt. The WHERE clause skips the update when
       // the id belongs to another resource, so no row comes back and we refuse the save instead
       // of splitting ownership between the thread and its messages.
-      const saved = await this.#fenced(fence, 'saveThread', q =>
+      const saved = await this.#fencedStatement(fence, 'saveThread', q =>
         q.oneOrNone<StorageThreadType & { createdAtZ: Date; updatedAtZ: Date }>(
           `INSERT INTO ${tableName} AS t (
           id,
@@ -1070,8 +1097,18 @@ export class MemoryPG extends MemoryStorage {
   async #writeThread(
     q: Queryable,
     tableName: string,
-    { id, title, metadata }: { id: string; title?: string; metadata?: Record<string, unknown> },
+    thread: { id: string; title?: string; metadata?: Record<string, unknown> },
   ): Promise<StorageThreadType | null> {
+    const row = await this.#sendThreadWrite(q, tableName, thread);
+    return row ? this.#toThread(row) : null;
+  }
+
+  /** The statement of {@link #writeThread}, as the promise of that one statement, for a commit flight. */
+  #sendThreadWrite(
+    q: Queryable,
+    tableName: string,
+    { id, title, metadata }: { id: string; title?: string; metadata?: Record<string, unknown> },
+  ): Promise<(StorageThreadType & { createdAtZ: Date; updatedAtZ: Date }) | null> {
     const nowStr = toUtcISOString(new Date());
     const params: unknown[] = [title ?? null, nowStr, nowStr, id];
     // Leave the column out when no metadata is given, so a title-only update
@@ -1081,7 +1118,8 @@ export class MemoryPG extends MemoryStorage {
       params.push(toPgJson(metadata));
       metadataSet = 'metadata = $5,';
     }
-    const row = await q.oneOrNone<StorageThreadType & { createdAtZ: Date; updatedAtZ: Date }>(
+    // By primary key, so `oneOrNone` never rejects on the row count.
+    return q.oneOrNone<StorageThreadType & { createdAtZ: Date; updatedAtZ: Date }>(
       `UPDATE ${tableName}
        SET
          title = COALESCE($1, title),
@@ -1092,7 +1130,6 @@ export class MemoryPG extends MemoryStorage {
        RETURNING *`,
       params,
     );
-    return row ? this.#toThread(row) : null;
   }
 
   /**
@@ -1115,16 +1152,24 @@ export class MemoryPG extends MemoryStorage {
     const threadsTable = getTableName({ indexName: TABLE_THREADS, schemaName: getSchemaName(this.#schema) });
     try {
       return await this.#db.client.tx(async t => {
-        if (fence) await assertRunFence(t, this.#runFencesTable(), fence, 'updateThreadMetadata');
-
-        const thread = await this.#lockThread(t, threadsTable, { id, resourceId });
+        const [thread] = await runFencedFlight(
+          t,
+          this.#runFencesTable(),
+          fence,
+          'updateThreadMetadata',
+          () => [this.#lockThread(t, threadsTable, { id, resourceId })] as const,
+        );
         if (!thread) return null;
 
         const metadata = update(thread);
         if (!metadata) return thread;
 
-        return this.#writeThread(t, threadsTable, { id, metadata: mergeMetadata(thread.metadata, metadata) });
-      });
+        const merged = { id, metadata: mergeMetadata(thread.metadata, metadata) };
+        const [row] = await runFlight(t, () => [this.#sendThreadWrite(t, threadsTable, merged)] as const, {
+          commit: true,
+        });
+        return row ? this.#toThread(row) : null;
+      }, READ_ONLY_UNTIL_BEGIN);
     } catch (error) {
       if (error instanceof MastraError || isRunFenceConflictError(error)) throw error;
       throw new MastraError(
@@ -2039,68 +2084,26 @@ export class MemoryPG extends MemoryStorage {
       // deadlock with a deleteThread of that thread or another save of the same rows.
       const messagesToSave = sortInMessageLockOrder(dedupeMessagesForSave(messages), message => message.id);
       await this.#db.client.tx(async t => {
-        if (fence) await assertRunFence(t, this.#runFencesTable(), fence, 'saveMessages');
         // A thread deleted after the check above has no row left to lock.
-        const locked = await this.#lockThreads(t, [...threadIds]);
+        const [locked] = await runFencedFlight(
+          t,
+          this.#runFencesTable(),
+          fence,
+          'saveMessages',
+          () => [this.#lockThreads(t, [...threadIds])] as const,
+        );
         for (const threadIdToCheck of threadIds) {
           if (!locked.has(threadIdToCheck)) throw threadNotFound(threadIdToCheck);
         }
-        for (let offset = 0; offset < messagesToSave.length; offset += MAX_MESSAGES_PER_INSERT) {
-          const batch = messagesToSave.slice(offset, offset + MAX_MESSAGES_PER_INSERT);
-          const values: unknown[] = [];
-          const valuePlaceholders = batch
-            .map((message, messageIndex) => {
-              const createdAt = toUtcISOString(message.createdAt || new Date());
-              values.push(
-                message.id,
-                message.threadId,
-                typeof message.content === 'string' ? message.content : JSON.stringify(message.content),
-                createdAt,
-                createdAt,
-                message.role,
-                message.type || 'v2',
-                message.resourceId,
-              );
-
-              const paramOffset = messageIndex * MESSAGE_INSERT_BIND_PARAMETERS;
-              return `(${Array.from(
-                { length: MESSAGE_INSERT_BIND_PARAMETERS },
-                (_, paramIndex) => `$${paramOffset + paramIndex + 1}`,
-              ).join(', ')})`;
-            })
-            .join(', ');
-
-          // A queued signal saved under its own thread becomes a message that takes the saved
-          // createdAt; any other existing row keeps its createdAt.
-          const ownQueueThread = `m.thread_id IN ('${pendingQueueThreadId('')}' || EXCLUDED.thread_id, '${takenQueueThreadId('')}' || EXCLUDED.thread_id, '${queuedQueueThreadId('')}' || EXCLUDED.thread_id)`;
-          await t.none(
-            `INSERT INTO ${tableName} AS m (id, thread_id, content, "createdAt", "createdAtZ", role, type, "resourceId")
-             VALUES ${valuePlaceholders}
-             ON CONFLICT (id) DO UPDATE SET
-              thread_id = EXCLUDED.thread_id,
-              content = EXCLUDED.content,
-              role = EXCLUDED.role,
-              type = EXCLUDED.type,
-              "resourceId" = EXCLUDED."resourceId",
-              "createdAt" = CASE WHEN ${ownQueueThread} THEN EXCLUDED."createdAt" ELSE m."createdAt" END,
-              "createdAtZ" = CASE WHEN ${ownQueueThread} THEN EXCLUDED."createdAtZ" ELSE m."createdAtZ" END`,
-            values,
-          );
+        if (sendsFlightsTogether(t) && messagesToSave.length <= MAX_MESSAGES_PER_INSERT) {
+          const writes = [this.#messageUpsert(tableName, messagesToSave), ...this.#threadTouches(threadIds)];
+          await runFlight(t, () => this.#sendStatements(t, writes), { commit: true });
+        } else {
+          // Building ahead pays off only for one batch travelling together; several would all be held at
+          // once. So each batch is built when sent, and the threads' updatedAt taken after the upserts.
+          await this.#saveMessagesInTurn(t, tableName, messagesToSave, threadIds);
         }
-
-        const threadTableName = getTableName({ indexName: TABLE_THREADS, schemaName: getSchemaName(this.#schema) });
-        const now = toUtcISOString(new Date());
-        for (const threadIdToUpdate of threadIds) {
-          await t.none(
-            `UPDATE ${threadTableName}
-              SET
-                "updatedAt" = $1,
-                "updatedAtZ" = $2
-              WHERE id = $3`,
-            [now, now, threadIdToUpdate],
-          );
-        }
-      }, READ_COMMITTED);
+      }, READ_COMMITTED_READ_ONLY_UNTIL_BEGIN);
 
       const messagesWithParsedContent = messages.map(message => {
         if (typeof message.content === 'string') {
@@ -2131,6 +2134,87 @@ export class MemoryPG extends MemoryStorage {
         error,
       );
     }
+  }
+
+  /** The writes of a message save sent one at a time: each upsert batch, then the `updatedAt` of each thread. */
+  async #saveMessagesInTurn(
+    t: Queryable,
+    tableName: string,
+    messagesToSave: MastraDBMessage[],
+    threadIds: Set<string>,
+  ): Promise<void> {
+    for (let offset = 0; offset < messagesToSave.length; offset += MAX_MESSAGES_PER_INSERT) {
+      const { query, values } = this.#messageUpsert(
+        tableName,
+        messagesToSave.slice(offset, offset + MAX_MESSAGES_PER_INSERT),
+      );
+      await t.none(query, values);
+    }
+    for (const { query, values } of this.#threadTouches(threadIds)) {
+      await t.none(query, values);
+    }
+  }
+
+  /** The upsert of one batch of messages. */
+  #messageUpsert(tableName: string, batch: MastraDBMessage[]): SqlStatement {
+    const values: unknown[] = [];
+    const valuePlaceholders = batch
+      .map((message, messageIndex) => {
+        const createdAt = toUtcISOString(message.createdAt || new Date());
+        values.push(
+          message.id,
+          message.threadId,
+          typeof message.content === 'string' ? message.content : JSON.stringify(message.content),
+          createdAt,
+          createdAt,
+          message.role,
+          message.type || 'v2',
+          message.resourceId,
+        );
+
+        const paramOffset = messageIndex * MESSAGE_INSERT_BIND_PARAMETERS;
+        return `(${Array.from(
+          { length: MESSAGE_INSERT_BIND_PARAMETERS },
+          (_, paramIndex) => `$${paramOffset + paramIndex + 1}`,
+        ).join(', ')})`;
+      })
+      .join(', ');
+
+    // A queued signal saved under its own thread becomes a message that takes the saved
+    // createdAt; any other existing row keeps its createdAt.
+    const ownQueueThread = `m.thread_id IN ('${pendingQueueThreadId('')}' || EXCLUDED.thread_id, '${takenQueueThreadId('')}' || EXCLUDED.thread_id, '${queuedQueueThreadId('')}' || EXCLUDED.thread_id)`;
+    return {
+      query: `INSERT INTO ${tableName} AS m (id, thread_id, content, "createdAt", "createdAtZ", role, type, "resourceId")
+             VALUES ${valuePlaceholders}
+             ON CONFLICT (id) DO UPDATE SET
+              thread_id = EXCLUDED.thread_id,
+              content = EXCLUDED.content,
+              role = EXCLUDED.role,
+              type = EXCLUDED.type,
+              "resourceId" = EXCLUDED."resourceId",
+              "createdAt" = CASE WHEN ${ownQueueThread} THEN EXCLUDED."createdAt" ELSE m."createdAt" END,
+              "createdAtZ" = CASE WHEN ${ownQueueThread} THEN EXCLUDED."createdAtZ" ELSE m."createdAtZ" END`,
+      values,
+    };
+  }
+
+  /** Sets the `updatedAt` of each thread a message save wrote to, stamped now. */
+  #threadTouches(threadIds: Set<string>): SqlStatement[] {
+    const threadTableName = getTableName({ indexName: TABLE_THREADS, schemaName: getSchemaName(this.#schema) });
+    const now = toUtcISOString(new Date());
+    return [...threadIds].map(threadIdToUpdate => ({
+      query: `UPDATE ${threadTableName}
+              SET
+                "updatedAt" = $1,
+                "updatedAtZ" = $2
+              WHERE id = $3`,
+      values: [now, now, threadIdToUpdate],
+    }));
+  }
+
+  /** Issues `statements` on `t` in order and returns their promises, one per statement, for a commit flight. */
+  #sendStatements(t: Queryable, statements: SqlStatement[]): Promise<null>[] {
+    return statements.map(({ query, values }) => t.none(query, values));
   }
 
   async updateMessages({
@@ -2387,16 +2471,31 @@ export class MemoryPG extends MemoryStorage {
           [threadId],
         );
         if (!thread) return;
-        await t.none(`UPDATE ${threadsTable} SET "signalRunId" = $2 WHERE id = $1`, [threadId, runId]);
         // The run the queued rows waited for is gone. With no run recorded, a store that predates
         // queued rows closed it without releasing them.
-        if (thread.signalRunId !== runId) {
-          await this.#releaseQueuedRows(t, messagesTable, threadId);
-        }
-      }, READ_COMMITTED);
+        const release = thread.signalRunId !== runId;
+        await runFlight(t, () => this.#sendSignalRunSet(t, { threadsTable, messagesTable, threadId, runId, release }), {
+          commit: true,
+        });
+      }, READ_COMMITTED_READ_ONLY_UNTIL_BEGIN);
     } catch (error) {
       throw this.#signalError('SET_SIGNAL_RUN', error, { threadId, runId });
     }
+  }
+
+  /** The writes of {@link setSignalRun} once the thread is locked, one promise per statement. */
+  #sendSignalRunSet(
+    t: Queryable,
+    {
+      threadsTable,
+      messagesTable,
+      threadId,
+      runId,
+      release,
+    }: { threadsTable: string; messagesTable: string; threadId: string; runId: string; release: boolean },
+  ): Promise<null>[] {
+    const set = t.none(`UPDATE ${threadsTable} SET "signalRunId" = $2 WHERE id = $1`, [threadId, runId]);
+    return release ? [set, this.#releaseQueuedRows(t, messagesTable, threadId)] : [set];
   }
 
   async getSignalRun({ threadId }: { threadId: string }): Promise<string | null> {
@@ -2484,7 +2583,6 @@ export class MemoryPG extends MemoryStorage {
     assertNotQueueThreadId(threadId, 'claimPendingSignals');
     const threadsTable = getTableName({ indexName: TABLE_THREADS, schemaName: getSchemaName(this.#schema) });
     const messagesTable = getTableName({ indexName: TABLE_MESSAGES, schemaName: getSchemaName(this.#schema) });
-    const takenThreadId = takenQueueThreadId(threadId);
     try {
       const { resourceId, rows } = await this.#db.client.tx(async t => {
         // Shared with sends: a send that commits after the UPDATE below stays pending for this run's
@@ -2498,26 +2596,47 @@ export class MemoryPG extends MemoryStorage {
         // Taken rows belong to the thread, not to a run. A second live run taking on this thread is
         // a bug outside storage; this does not guard against it. Rows of a run that ended without
         // its close come back here, consumed ones included, instead of staying out of reach.
-        await t.none(
-          `WITH locked AS (
-             SELECT id FROM ${messagesTable} WHERE thread_id = $1 ORDER BY ${MESSAGE_LOCK_ORDER} FOR UPDATE
-           )
-           UPDATE ${messagesTable} m SET thread_id = $2
-           FROM locked WHERE m.id = locked.id`,
-          [pendingQueueThreadId(threadId), takenThreadId],
-        );
-        const claimed = await t.manyOrNone<MessageRowFromDB>(
-          `SELECT id, content, role, type, "createdAt", "createdAtZ", thread_id AS "threadId", "resourceId"
-           FROM ${messagesTable}
-           WHERE thread_id = $1 AND id <> ALL($2::text[])`,
-          [takenThreadId, consumedIds],
+        const [, claimed] = await runFlight(
+          t,
+          () => this.#sendPendingSignalsClaim(t, messagesTable, threadId, consumedIds),
+          { commit: true },
         );
         return { resourceId: thread.resourceId, rows: claimed };
-      }, READ_COMMITTED);
+      }, READ_COMMITTED_READ_ONLY_UNTIL_BEGIN);
       return this.#toSignalMessages(threadId, resourceId, rows);
     } catch (error) {
       throw this.#signalError('CLAIM_PENDING_SIGNALS', error, { threadId, runId });
     }
+  }
+
+  /**
+   * The statements of {@link claimPendingSignals} once the run is known to be current: take the
+   * pending rows, then read every taken row the run has not consumed. The read has no row-count
+   * check, so it can sit in a commit flight.
+   */
+  #sendPendingSignalsClaim(
+    t: Queryable,
+    messagesTable: string,
+    threadId: string,
+    consumedIds: string[],
+  ): readonly [Promise<null>, Promise<MessageRowFromDB[]>] {
+    const takenThreadId = takenQueueThreadId(threadId);
+    return [
+      t.none(
+        `WITH locked AS (
+           SELECT id FROM ${messagesTable} WHERE thread_id = $1 ORDER BY ${MESSAGE_LOCK_ORDER} FOR UPDATE
+         )
+         UPDATE ${messagesTable} m SET thread_id = $2
+         FROM locked WHERE m.id = locked.id`,
+        [pendingQueueThreadId(threadId), takenThreadId],
+      ),
+      t.manyOrNone<MessageRowFromDB>(
+        `SELECT id, content, role, type, "createdAt", "createdAtZ", thread_id AS "threadId", "resourceId"
+         FROM ${messagesTable}
+         WHERE thread_id = $1 AND id <> ALL($2::text[])`,
+        [takenThreadId, consumedIds],
+      ),
+    ] as const;
   }
 
   async closeSignalRun({
@@ -2545,31 +2664,59 @@ export class MemoryPG extends MemoryStorage {
         // thread is a bug outside storage; this does not guard against it. The delete goes by id;
         // ids are assumed unique.
         const current = thread?.signalRunId === runId;
-        // One statement locks the thread's taken rows in lock order.
-        await t.none(
-          `WITH locked AS (
-             SELECT id, id = ANY($2::text[]) AS consumed
-             FROM ${messagesTable}
-             WHERE thread_id = $1
-             ORDER BY ${MESSAGE_LOCK_ORDER} FOR UPDATE
-           ), deleted AS (
-             DELETE FROM ${messagesTable} m USING locked WHERE m.id = locked.id AND locked.consumed
-           )
-           UPDATE ${messagesTable} m SET thread_id = $3
-           FROM locked WHERE m.id = locked.id AND NOT locked.consumed AND $4::boolean`,
-          [takenQueueThreadId(threadId), consumedIds, pendingQueueThreadId(threadId), current],
+        await runFlight(
+          t,
+          () => this.#sendSignalRunClose(t, { threadsTable, messagesTable, threadId, runId, consumedIds, current }),
+          { commit: true },
         );
-        if (current) {
-          await this.#releaseQueuedRows(t, messagesTable, threadId);
-          await t.none(`UPDATE ${threadsTable} SET "signalRunId" = NULL WHERE id = $1 AND "signalRunId" = $2`, [
-            threadId,
-            runId,
-          ]);
-        }
-      }, READ_COMMITTED);
+      }, READ_COMMITTED_READ_ONLY_UNTIL_BEGIN);
     } catch (error) {
       throw this.#signalError('CLOSE_SIGNAL_RUN', error, { threadId, runId });
     }
+  }
+
+  /**
+   * The writes of {@link closeSignalRun} once the thread is locked, one promise per statement: settle
+   * the taken rows, and when the run is the signal run, release the queued rows and clear it.
+   */
+  #sendSignalRunClose(
+    t: Queryable,
+    {
+      threadsTable,
+      messagesTable,
+      threadId,
+      runId,
+      consumedIds,
+      current,
+    }: {
+      threadsTable: string;
+      messagesTable: string;
+      threadId: string;
+      runId: string;
+      consumedIds: string[];
+      current: boolean;
+    },
+  ): Promise<null>[] {
+    // One statement locks the thread's taken rows in lock order.
+    const settle = t.none(
+      `WITH locked AS (
+         SELECT id, id = ANY($2::text[]) AS consumed
+         FROM ${messagesTable}
+         WHERE thread_id = $1
+         ORDER BY ${MESSAGE_LOCK_ORDER} FOR UPDATE
+       ), deleted AS (
+         DELETE FROM ${messagesTable} m USING locked WHERE m.id = locked.id AND locked.consumed
+       )
+       UPDATE ${messagesTable} m SET thread_id = $3
+       FROM locked WHERE m.id = locked.id AND NOT locked.consumed AND $4::boolean`,
+      [takenQueueThreadId(threadId), consumedIds, pendingQueueThreadId(threadId), current],
+    );
+    if (!current) return [settle];
+    return [
+      settle,
+      this.#releaseQueuedRows(t, messagesTable, threadId),
+      t.none(`UPDATE ${threadsTable} SET "signalRunId" = NULL WHERE id = $1 AND "signalRunId" = $2`, [threadId, runId]),
+    ];
   }
 
   async cancelPendingSignals({
@@ -2633,9 +2780,12 @@ export class MemoryPG extends MemoryStorage {
     }
   }
 
-  /** Moves the thread's queued rows to pending. The caller holds the thread row exclusively. */
-  async #releaseQueuedRows(t: Queryable, messagesTable: string, threadId: string): Promise<void> {
-    await t.none(
+  /**
+   * Moves the thread's queued rows to pending. The caller holds the thread row exclusively. Returns
+   * the promise of its one statement, so it can sit in a commit flight.
+   */
+  #releaseQueuedRows(t: Queryable, messagesTable: string, threadId: string): Promise<null> {
+    return t.none(
       `WITH locked AS (
          SELECT id FROM ${messagesTable} WHERE thread_id = $1 ORDER BY ${MESSAGE_LOCK_ORDER} FOR UPDATE
        )

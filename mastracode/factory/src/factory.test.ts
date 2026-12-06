@@ -754,6 +754,18 @@ describe('MastraFactory.prepare', () => {
     expect(config.coAuthor).toEqual({ name: 'Acme Bot' });
   });
 
+  it('keeps experimental Code Mode off by default', async () => {
+    const config = await prepareFactory({ storage: fakeStorage(), auth: null });
+
+    expect(config.experimentalCodeMode).toBe(false);
+  });
+
+  it('forwards experimental Code Mode when the Factory config turns it on', async () => {
+    const config = await prepareFactory({ storage: fakeStorage(), auth: null, experimentalCodeMode: true });
+
+    expect(config.experimentalCodeMode).toBe(true);
+  });
+
   it('warns and falls back to plaintext when auth is enabled without secret encryption', async () => {
     const warn = vi.spyOn(console, 'warn').mockImplementation(() => {});
     try {
@@ -829,7 +841,7 @@ describe('MastraFactory.prepare', () => {
     const blockingCalls = controllerMock.onSessionCreated.mock.calls.filter(
       call => (call[1] as { blocking?: boolean } | undefined)?.blocking === true,
     );
-    expect(blockingCalls).toHaveLength(3);
+    expect(blockingCalls).toHaveLength(4);
     const blockingCall = blockingCalls[0];
 
     // Seed the owner's web session row and stored memory settings through the
@@ -2551,7 +2563,7 @@ describe('MastraFactory.prepare', () => {
       const blockingCalls = controllerMock.onSessionCreated.mock.calls.filter(
         call => (call[1] as { blocking?: boolean } | undefined)?.blocking === true,
       );
-      const applyPermissions = blockingCalls[2]![0] as (session: unknown) => Promise<void>;
+      const applyPermissions = blockingCalls[3]![0] as (session: unknown) => Promise<void>;
 
       const controller = new AgentController({
         workspace: new Workspace({ name: 'test-workspace', skills: ['/tmp/test-skills'] }),

@@ -59,6 +59,7 @@
     "@mastra/core": "workspace:*",
     "@mastra/hono": "workspace:*",
     "@mastra/mcp": "workspace:*",
+    "@mastra/observability": "workspace:*",
     "@mastra/schema-compat": "workspace:*",
     "@modelcontextprotocol/node": "2.1.2",
     "@modelcontextprotocol/server": "2.4.0",
@@ -69,7 +70,7 @@
     "tsdown": "0.23.1",
     "typescript": "catalog:",
     "vitest": "catalog:",
-    "wrangler": "^4.152.0",
+    "wrangler": "^4.170.0",
     "zod": "^4.6.7"
   },
   "homepage": "https://mastra.ai",

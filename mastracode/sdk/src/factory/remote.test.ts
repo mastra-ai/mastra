@@ -71,6 +71,46 @@ describe('RemoteSession', () => {
     expect(remote.sendMessage).toHaveBeenCalledWith({ content: 'see file', files });
   });
 
+  it('lets callers await abort until the Factory abort request settles', async () => {
+    const { session, remote } = await connected();
+    let stop!: () => void;
+    (remote as any).abort = vi.fn(() => new Promise<void>(resolve => (stop = resolve)));
+    let settled = false;
+    const done = session.abort().then(() => (settled = true));
+    await Promise.resolve();
+    expect(settled).toBe(false);
+    stop();
+    await done;
+    expect(settled).toBe(true);
+  });
+
+  it('resolves abort and reports an error event when the Factory abort fails', async () => {
+    const { session, remote } = await connected();
+    (remote as any).abort = vi.fn(async () => {
+      throw new Error('gone');
+    });
+    const listener = vi.fn();
+    session.subscribe(listener);
+    await expect(session.abort()).resolves.toBeUndefined();
+    expect(listener).toHaveBeenCalledWith(expect.objectContaining({ type: 'error' }));
+  });
+
+  it('resolves abort when the Factory abort fails and a subscriber throws, and still calls later subscribers', async () => {
+    const { session, remote } = await connected();
+    (remote as any).abort = vi.fn(async () => {
+      throw new Error('gone');
+    });
+    const errorSpy = vi.spyOn(console, 'error').mockImplementation(() => {});
+    session.subscribe(() => {
+      throw new Error('listener broke');
+    });
+    const later = vi.fn();
+    session.subscribe(later);
+    await expect(session.abort()).resolves.toBeUndefined();
+    expect(later).toHaveBeenCalledWith(expect.objectContaining({ type: 'error' }));
+    errorSpy.mockRestore();
+  });
+
   it('surfaces a rejected tool approval as an error event', async () => {
     const { session, remote } = await connected();
     remote.approveTool.mockResolvedValueOnce({ accepted: false, reason: 'not_pending' });

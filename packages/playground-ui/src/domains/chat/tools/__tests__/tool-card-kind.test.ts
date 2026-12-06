@@ -2,7 +2,7 @@ import { describe, expect, it } from 'vitest';
 
 import type { MessageMetadata } from '../../messages/message-metadata';
 import type { ToolPartFields } from '../../messages/renderers/tool-part';
-import { badgeStatus, isHiddenTool, toolCardKind, toolInteraction } from '../tool-card-kind';
+import { badgeStatus, isHiddenTool, ownSuspendPayload, toolCardKind, toolInteraction } from '../tool-card-kind';
 import { WORKSPACE_TOOLS } from '../workspace-tool-constants';
 
 const fields = (toolName: string, extra: Partial<ToolPartFields> = {}): ToolPartFields => ({
@@ -250,5 +250,17 @@ describe('toolInteraction', () => {
     it('returns nothing', () => {
       expect(toolInteraction(undefined, 'view', 'call-1')).toEqual({ approval: undefined, suspended: undefined });
     });
+  });
+});
+
+describe('ownSuspendPayload', () => {
+  it("returns this call's suspend payload", () => {
+    expect(ownSuspendPayload({ toolCallId: 'call-1', suspendPayload: { a: 1 } }, 'call-1')).toEqual({ a: 1 });
+    expect(ownSuspendPayload({ suspendPayload: { a: 1 } }, 'call-1')).toEqual({ a: 1 });
+  });
+
+  it("ignores another call's suspension saved under the same tool name", () => {
+    expect(ownSuspendPayload({ toolCallId: 'call-0', suspendPayload: { a: 1 } }, 'call-1')).toBeUndefined();
+    expect(ownSuspendPayload(undefined, 'call-1')).toBeUndefined();
   });
 });
