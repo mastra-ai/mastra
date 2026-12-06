@@ -4,7 +4,7 @@
 
 Added two Knowledge host APIs for apps that write pages by ID or race other writers.
 
-**Move only the page you read.** `knowledge.movePage()` now takes `expected: { id, version }`, like `upsertPage()` and `removePage()`. If another page took the path, or the page changed or moved since you read it, the call throws `KnowledgeConflictError` and moves nothing. On stores with transactions this also catches a parent moved between the lookup and the move. If the destination parent is removed in that gap, the call throws `KnowledgeNotFoundError`. Calls without `expected` behave as before.
+**Move only the page you read.** `knowledge.movePage()` now takes `expected: { id, version }`, like `upsertPage()` and `removePage()`. If another page took the path, or the page changed or moved since you read it, the call throws `KnowledgeConflictError` and moves nothing. On PostgreSQL and libSQL, whose transactions keep outside writes out, this also catches a parent moved between the lookup and the move. Other stores, including the in-memory store, don't catch it, and on the in-memory store a refused move can roll back another write made at the same time. If the destination parent is removed in that gap, the call throws `KnowledgeNotFoundError`. Calls without `expected` behave as before.
 
 ```ts
 await knowledge.movePage({

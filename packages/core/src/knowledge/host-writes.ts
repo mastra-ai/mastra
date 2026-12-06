@@ -84,8 +84,10 @@ export interface KnowledgeMovePageInput {
    * that version, so a page that took the path after the caller's read is never moved. If the page
    * was edited, moved (or one of its ancestors moved), removed, or replaced by a new page at the same
    * path, before or after the lookup, it throws `KnowledgeConflictError` and moves nothing; a `parent`
-   * removed after the lookup throws `KnowledgeNotFoundError`. On stores with transactions the check
-   * and the move share one; elsewhere a change between them isn't caught. Takes the place of
+   * removed after the lookup throws `KnowledgeNotFoundError`. On stores whose transactions keep
+   * outside writes out (PostgreSQL, libSQL), a change between the check and the move is caught too;
+   * elsewhere it isn't, and on the in-memory store, whose transaction lets outside writes in, a
+   * refused move can roll back another write made during the call. Takes the place of
    * `expectedVersion`.
    */
   expected?: { id: string; version: number };
@@ -431,8 +433,11 @@ export async function moveKnowledgePage(
     });
   };
   try {
-    // With `expected`, the path check and the move share one transaction where the store has them,
-    // so an ancestor moved after the lookup (which changes the path, not the page's version) is caught.
+    // With `expected`, the path check and the move share one transaction where the store has them.
+    // Where that transaction keeps outside writes out (PostgreSQL, libSQL), an ancestor moved after
+    // the lookup (which changes the path, not the page's version) is caught. The in-memory store's
+    // transaction lets outside writes in, so there it isn't, and a refused move rolls back with it
+    // any outside write made meanwhile.
     const moved =
       expected && storage.getCapabilities().supportsTransactions
         ? await storage.transaction(write)
