@@ -31,7 +31,7 @@
   "license": "Apache-2.0",
   "dependencies": {
     "@mastra/redis": "workspace:*",
-    "@upstash/redis": "^1.39.0",
+    "@upstash/redis": "^1.41.1",
     "@upstash/vector": "^1.2.3"
   },
   "devDependencies": {
