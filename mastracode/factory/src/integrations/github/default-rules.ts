@@ -20,16 +20,12 @@ import { requestsChangesVerdict } from '../../review-verdict.js';
 import {
   closedByRoutes,
   pullRequestMoveByRoutes,
-  recordExplicitRuleOverrides,
   routedOnly,
   unreviewedPullRequestCard,
 } from '../../rules/event-rules.js';
 import { isRepositoryPullRequest } from './pull-request-source.js';
 import { isFactoryApproveVerdict } from './stale-reviews.js';
 
-export type GithubRuleOverrides = Partial<
-  Record<FactoryGithubEventName, FactoryRuleHandler<FactoryGithubRuleContext> | null | undefined>
->;
 export type GithubEventRules = Readonly<
   Record<FactoryGithubEventName, FactoryRuleHandler<FactoryGithubRuleContext> | null>
 >;
@@ -557,21 +553,3 @@ export const defaultGithubRules = Object.freeze({
   // A reopened pull request moves a card only where a route on its board names `pull_request.reopened`.
   pullRequestReopened: null,
 } satisfies GithubEventRules);
-
-export function resolveGithubRules(overrides?: GithubRuleOverrides): GithubEventRules {
-  if (overrides !== undefined && (overrides === null || typeof overrides !== 'object' || Array.isArray(overrides))) {
-    throw new Error('GitHub rules must be an object.');
-  }
-  const rules: Record<string, FactoryRuleHandler<FactoryGithubRuleContext> | null> = { ...defaultGithubRules };
-  for (const key of Reflect.ownKeys(overrides ?? {})) {
-    if (typeof key !== 'string' || !Object.hasOwn(defaultGithubRules, key)) {
-      throw new Error(`Unknown GitHub rule event: ${String(key)}.`);
-    }
-    const handler = overrides?.[key as FactoryGithubEventName];
-    if (handler !== undefined && handler !== null && typeof handler !== 'function') {
-      throw new Error(`GitHub rule ${key} must be a function, null, or undefined.`);
-    }
-    if (handler !== undefined) rules[key] = handler;
-  }
-  return recordExplicitRuleOverrides(Object.freeze(rules) as GithubEventRules, overrides);
-}

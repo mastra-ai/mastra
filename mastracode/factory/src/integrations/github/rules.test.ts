@@ -38,8 +38,8 @@ import { relatedCardsIn } from '../../work-items/list-related-cards.js';
 import { matchesSearch, searchTerms } from '../../work-items/search-terms.js';
 import { KeptCards } from '../kept-cards.js';
 import { GithubAppIdentity } from './app-identity.js';
-import { defaultGithubRules, resolveGithubRules } from './default-rules.js';
-import type { GithubRuleOverrides } from './default-rules.js';
+import { defaultGithubRules } from './default-rules.js';
+import type { GithubEventRules } from './default-rules.js';
 import { linkedGithubProjectRepositoryIds, linkedGithubSlugsByOrg } from './issue-intake.js';
 import {
   createGithubPullRequestDiscovery,
@@ -52,7 +52,7 @@ import {
 import type { ReconcileIssueState, ReconcilePullRequestState, ReconcileRepository } from './rules.js';
 import { changeRequestTargetKey } from './subscriptions.js';
 
-async function setup(permission: string | undefined, rules?: GithubRuleOverrides, storage?: FactoryStorage) {
+async function setup(permission: string | undefined, rules?: Partial<GithubEventRules>, storage?: FactoryStorage) {
   const seeded = storage ? await createFactoryStorageForTests(storage) : await createFactoryStorageForTests();
   const workItems = seeded.workItems;
   const sourceControl = seeded.sourceControl.forIntegration('github');
@@ -88,7 +88,7 @@ async function setup(permission: string | undefined, rules?: GithubRuleOverrides
   });
   await seeded.intake.saveConfig({ orgId: 'org-1', config: { github: { enabled: true, sourceIds: ['acme/repo'] } } });
   const github = {
-    rules: resolveGithubRules(rules),
+    rules: { ...defaultGithubRules, ...rules },
     slug: 'factory-app',
     getRepositoryCollaboratorPermission: vi.fn().mockResolvedValue(permission),
   } as unknown as GithubIntegration;
@@ -262,7 +262,7 @@ function issueEdited(deliveryId: string) {
 }
 
 /** A deployment that opts back into starting triage on issue comments. */
-const triageOnComment: GithubRuleOverrides = {
+const triageOnComment: Partial<GithubEventRules> = {
   issueCommentCreated: context =>
     context.item
       ? {
@@ -725,7 +725,7 @@ describe('GithubRules', () => {
   });
 
   it('persists only replacement decisions', async () => {
-    const handler = vi.fn<NonNullable<GithubRuleOverrides['issueClosed']>>(context => ({
+    const handler = vi.fn<NonNullable<Partial<GithubEventRules>['issueClosed']>>(context => ({
       type: 'transition',
       board: 'work',
       stage: 'canceled',
@@ -7725,7 +7725,7 @@ describe.each(['libsql', ...(postgresUrl ? ['postgres'] : [])])('GitHub close an
     };
   }
 
-  async function harness(input: { board?: string; stages: string[]; rules?: GithubRuleOverrides; pullRequest?: true }) {
+  async function harness(input: { board?: string; stages: string[]; rules?: Partial<GithubEventRules>; pullRequest?: true }) {
     const seeded = await setup(
       'write',
       input.rules,
@@ -7901,24 +7901,6 @@ describe.each(['libsql', ...(postgresUrl ? ['postgres'] : [])])('GitHub close an
     expect((await deliver(issueClosed('edited-route', 'completed'))).stages).toEqual(['canceled']);
   });
 
-  it('keeps the move of an override that reuses the stock close handler, whatever the routes say', async () => {
-    const { deliver, route, storedBoards, scope } = await harness({
-      stages: ['planning'],
-      rules: { issueClosed: context => defaultGithubRules.issueClosed!(context) },
-    });
-    const done = await route('Closed issues go to Done');
-    await storedBoards.updateIntakeRoute(
-      scope,
-      done.id,
-      { target: { boardKey: 'work', phaseKey: 'canceled' } },
-      { expectedRevision: done.revision, actor: 'admin' },
-    );
-    // The override answered with the board's own close move (Done); the edited route is not asked.
-    const closed = await deliver(issueClosed('wrapped-default', 'completed'));
-    expect(closed.stages).toEqual(['done']);
-    expect(closed.stageHistory.at(-1)?.by).not.toMatch(/^intake-route:/);
-  });
-
   it("leaves a closed card where it is when the close routes are disabled, without the board's own close move", async () => {
     const { deliver, route, storedBoards, scope, workItems, project } = await harness({ stages: ['planning'] });
     for (const name of ['Closed issues go to Done', 'Issues closed as not planned go to Canceled']) {
@@ -7942,7 +7924,7 @@ describe.each(['libsql', ...(postgresUrl ? ['postgres'] : [])])('GitHub close an
 });
 
 describe('GithubRules activity signals', () => {
-  async function service(permission: string, rules?: GithubRuleOverrides) {
+  async function service(permission: string, rules?: Partial<GithubEventRules>) {
     const { github, sourceControl, integrationStorage, workItems, projects, intake, project } = await setup(
       permission,
       rules,
@@ -8008,14 +7990,10 @@ describe('GithubRules activity signals', () => {
     ]);
   });
 
-  it("does not point a session at Factory's own comments, nor at comments a deployment handles itself", async () => {
+  it("does not point a session at Factory's own comments", async () => {
     const own = await service('write');
     await own.rules.ingest(linkedComment('comment-own', { sender: 'factory-app[bot]' }));
     expect(await own.decisions()).toEqual([]);
-
-    const handled = await service('write', { issueCommentCreated: () => undefined });
-    await handled.rules.ingest(linkedComment('comment-handled'));
-    expect(await handled.decisions()).toEqual([]);
   });
 });
 
