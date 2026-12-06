@@ -157,7 +157,12 @@ export class OrchestrationWorker extends MastraWorker {
     if (!this.deps) throw new Error('OrchestrationWorker: call init() before start()');
 
     const group = this.#config.group ?? ORCHESTRATION_GROUP;
-    const transport = new PullTransport({ pubsub: this.deps.pubsub, group, logger: this.deps.logger });
+    const transport = new PullTransport({
+      pubsub: this.deps.pubsub,
+      group,
+      logger: this.deps.logger,
+      uncappedEventTypes: this.#config.onWorkflowTerminal ? ['workflow.end', 'workflow.fail'] : undefined,
+    });
 
     await transport.start({
       route: (event, ack, nack, extend) => this.#processEvent(event, ack, nack, extend),
