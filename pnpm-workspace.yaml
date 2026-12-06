@@ -426,6 +426,17 @@ overrides:
   # Vanta 2026-10-28: CVE-2026-110816 / GHSA-6pq8-jhm2-2vcw (qs <=6.16.0 stringify comma DoS) fixed in 6.16.1
   qs@>=6.7.0 <6.16.1: 6.16.1
   e2b>undici8: npm:undici@8.12.4
+  # Vanta 2026-12-04: tar <8 advisories (CVE-2026-140230..140252) are fixed only in tar 8, a new API.
+  # Overrides, not bumps: e2b (latest still declares tar ^7.5.23) only calls the promise form of
+  # create({ file }), which tar 8 keeps. @daytona/sdk >=0.234.3 declares ^7.5.23 || ^8.0.0 and handles
+  # tar 8's web-stream create(); pnpm would otherwise keep it on the deduped 7.x copy.
+  # Not overridden (break on tar 8's API; stay on tar 7.5.24): inngest-cli (setup:inngest-cli pipes into
+  # tar.extract() as a stream) and couchbase>cmake-js (stream extract; couchbase builds are disabled here).
+  'e2b>tar': ^8.1.1
+  '@daytona/sdk>tar': ^8.1.1
+  # Vanta 2026-12-04: websocket-driver <0.8.2 (CVE-2026-140000..140005, one Critical). sockjs 0.3.24 (latest,
+  # via webpack-dev-server 5 in the docs dev server) declares ^0.7.4; 0.8.x keeps the same driver API.
+  'sockjs>websocket-driver': ^0.8.3
   '@opentelemetry/core@>=2.0.0 <2.8.0': 2.12.0
   # SEC-323 2026-11-16: GHSA-qrww-3xmv-qhgm (@opentelemetry/resources <2.12.1 / >=3.0.0 <3.1.1). Older OTel SDKs
   # (0.207/0.211/0.220/0.300 lines) pin resources exactly; both fixes are same-major patch releases.
