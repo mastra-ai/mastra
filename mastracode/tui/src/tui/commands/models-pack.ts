@@ -98,7 +98,7 @@ export async function selectModel(
   modeColor?: string,
   currentModelId?: string,
 ): Promise<string | undefined> {
-  const availableModels = withFastEntries(await ctx.state.controller.listAvailableModels(), {
+  const availableModels = await withFastEntries(await ctx.state.controller.listAvailableModels(), {
     authStorage: ctx.authStorage,
     factory: ctx.state.factory,
   });

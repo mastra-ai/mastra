@@ -253,6 +253,8 @@ async function prepareTerminalRun(
     MASTRACODE_DISABLE_MCP: '1',
     MASTRACODE_DISABLE_HOOKS: '1',
     MASTRACODE_DISABLE_UNIX_SOCKET_PUBSUB: '1',
+    // Nothing in a scenario may reach the real Codex model catalog; a scenario that needs one serves its own.
+    MASTRACODE_CODEX_CATALOG_URL: 'http://127.0.0.1:1/backend-api/codex/models',
     ...(scenario.disableMemory === true ? { MASTRACODE_DISABLE_MEMORY: '1' } : {}),
     ...(scenario.enableObservationalMemory === true ? {} : { MASTRACODE_DISABLE_OBSERVATIONAL_MEMORY: '1' }),
     ...(scenario.enableTitleGeneration === true ? {} : { MASTRACODE_DISABLE_TITLE_GENERATION: '1' }),

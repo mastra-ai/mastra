@@ -78,7 +78,7 @@ export function makeCustomModelItem(id: string, models: ModelItem[]): ModelItem 
 }
 
 const MASTRACODE_GATEWAY_PREFIX = 'mastracode/';
-const FAST_SUFFIX = ':fast';
+const TIER_SUFFIXES = [':fast', ':ultrafast'];
 
 /**
  * The shared catalog namespaces the MastraCode gateway's providers (the user's
@@ -223,15 +223,16 @@ export class ModelSelectorComponent implements Component, Focusable, Filterable,
   }
 
   /**
-   * Puts each Codex Fast entry directly under its standard model. A Fast entry that is the current model stays first,
-   * with its standard model right below it. `:fast` on any other provider is part of the model name and stays put.
+   * Puts each Codex Fast and Ultrafast entry directly under its standard model, Fast first. A tier entry that is the
+   * current model stays first, with its standard model and the other tiers right below it. `:fast` and `:ultrafast` on any
+   * other provider are part of the model name and stay put.
    */
   private keepFastEntriesNextToStandard(sorted: ModelItem[], currentModelId?: string): ModelItem[] {
     const byId = new Map(sorted.map(model => [model.id, model]));
-    const isFastEntry = (model: ModelItem | undefined) =>
-      model !== undefined && parseCodexModelSelection(model.id).codexServiceTier === 'fast';
+    const isTierEntry = (model: ModelItem | undefined) =>
+      model !== undefined && parseCodexModelSelection(model.id).codexServiceTier !== undefined;
     const standardOf = (model: ModelItem) =>
-      isFastEntry(model) ? byId.get(parseCodexModelSelection(model.id).modelId) : undefined;
+      isTierEntry(model) ? byId.get(parseCodexModelSelection(model.id).modelId) : undefined;
     const placed = new Set<string>();
     const result: ModelItem[] = [];
     for (const model of sorted) {
@@ -240,11 +241,12 @@ export class ModelSelectorComponent implements Component, Focusable, Filterable,
       if (standard && model.id !== currentModelId) continue;
       result.push(model);
       placed.add(model.id);
-      const fastEntry = byId.get(`${model.id}${FAST_SUFFIX}`);
-      const partner = standard ?? (isFastEntry(fastEntry) ? fastEntry : undefined);
-      if (partner && !placed.has(partner.id)) {
-        result.push(partner);
-        placed.add(partner.id);
+      const group = standard ?? model;
+      const members = [standard, ...TIER_SUFFIXES.map(suffix => byId.get(`${group.id}${suffix}`))];
+      for (const member of members) {
+        if (!member || placed.has(member.id) || (member !== standard && !isTierEntry(member))) continue;
+        result.push(member);
+        placed.add(member.id);
       }
     }
     return result;
