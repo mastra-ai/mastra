@@ -96,6 +96,74 @@ export function contentMediaType(bytes: Uint8Array, declared: string): string | 
   return MEDIA_SIGNATURES.find(([, matches]) => matches(head))?.[0];
 }
 
+/**
+ * Longest image side, in pixels, that every provider accepts. Anthropic rejects a larger image with
+ * a 400, and since the tool result is stored with the thread, every later call in it fails the same way.
+ */
+export const MAX_IMAGE_SIDE_PX = 8000;
+
+type ImageSize = { width: number; height: number };
+
+/** JPEG start-of-frame markers, the segments that carry the image size. C4, C8 and CC are other tables. */
+const isJpegStartOfFrame = (marker: number) =>
+  marker >= 0xc0 && marker <= 0xcf && marker !== 0xc4 && marker !== 0xc8 && marker !== 0xcc;
+
+function jpegSize(bytes: Buffer): ImageSize | undefined {
+  // Segments follow the 2-byte start-of-image marker; metadata such as EXIF can push the frame far in.
+  let offset = 2;
+  while (offset + 9 <= bytes.length) {
+    if (bytes[offset] !== 0xff) return undefined;
+    const marker = bytes[offset + 1]!;
+    // Any marker may be preceded by 0xFF fill bytes.
+    if (marker === 0xff) {
+      offset++;
+      continue;
+    }
+    if (isJpegStartOfFrame(marker)) {
+      return { height: bytes.readUInt16BE(offset + 5), width: bytes.readUInt16BE(offset + 7) };
+    }
+    offset += 2 + bytes.readUInt16BE(offset + 2);
+  }
+  return undefined;
+}
+
+function webpSize(bytes: Buffer): ImageSize | undefined {
+  if (bytes.length < 30) return undefined;
+  switch (bytes.toString('latin1', 12, 16)) {
+    case 'VP8X':
+      return { width: bytes.readUIntLE(24, 3) + 1, height: bytes.readUIntLE(27, 3) + 1 };
+    case 'VP8L': {
+      const bits = bytes.readUInt32LE(21);
+      return { width: (bits & 0x3fff) + 1, height: ((bits >> 14) & 0x3fff) + 1 };
+    }
+    case 'VP8 ':
+      return { width: bytes.readUInt16LE(26) & 0x3fff, height: bytes.readUInt16LE(28) & 0x3fff };
+    default:
+      return undefined;
+  }
+}
+
+/** How to read the size each image header declares, for the image types with a signature. */
+const IMAGE_SIZE_READERS: Record<string, (bytes: Buffer) => ImageSize | undefined> = {
+  'image/png': bytes =>
+    bytes.length >= 24 ? { width: bytes.readUInt32BE(16), height: bytes.readUInt32BE(20) } : undefined,
+  'image/gif': bytes =>
+    bytes.length >= 10 ? { width: bytes.readUInt16LE(6), height: bytes.readUInt16LE(8) } : undefined,
+  'image/webp': webpSize,
+  'image/jpeg': jpegSize,
+};
+
+/**
+ * Why an image can't go to the model as a media part because of its size, or undefined when it can.
+ * An image whose header can't be read is let through, as before this check existed.
+ */
+export function oversizedImageNote(bytes: Uint8Array, mediaType: string): string | undefined {
+  const readSize = IMAGE_SIZE_READERS[mediaType];
+  const size = readSize?.(Buffer.from(bytes.buffer, bytes.byteOffset, bytes.byteLength));
+  if (!size || Math.max(size.width, size.height) <= MAX_IMAGE_SIDE_PX) return undefined;
+  return `${size.width}x${size.height} px, larger than the ${MAX_IMAGE_SIDE_PX} px per side that providers such as Anthropic accept, so it was not sent as media`;
+}
+
 /** Whether a whole file is UTF-8 text: no NUL bytes and no invalid sequences. */
 export function isUtf8Text(content: Uint8Array): boolean {
   if (content.includes(0)) return false;

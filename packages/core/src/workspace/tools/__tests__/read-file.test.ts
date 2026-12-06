@@ -6,6 +6,7 @@ import { describe, it, expect, beforeEach, afterEach } from 'vitest';
 import { WORKSPACE_TOOLS } from '../../constants';
 import { LocalFilesystem } from '../../filesystem';
 import { Workspace } from '../../workspace';
+import { pngHeader } from '../test-utils/image-headers';
 import { createWorkspaceTools } from '../tools';
 
 describe('workspace_read_file', () => {
@@ -176,6 +177,19 @@ describe('workspace_read_file', () => {
         { type: 'media', data: png.toString('base64'), mediaType: 'image/png' },
       ],
     });
+  });
+
+  // Anthropic rejects an image past 8000 px on a side, and the stored result then fails every later call in the thread.
+  it('returns metadata and a downscale hint instead of media for an image taller than 8000 px', async () => {
+    await fs.writeFile(path.join(tempDir, 'sheet.png'), pngHeader(2562, 9256));
+    const workspace = new Workspace({ filesystem: new LocalFilesystem({ basePath: tempDir }) });
+    const tools = await createWorkspaceTools(workspace);
+
+    const result = await tools[WORKSPACE_TOOLS.FILESYSTEM.READ_FILE].execute({ path: 'sheet.png' }, { workspace });
+
+    expect(result).toMatch(
+      /^sheet\.png \(24 bytes, image\/png\) — 2562x9256 px, larger than the 8000 px per side .*, so it was not sent as media\. Downscale a copy so neither side exceeds 8000 px, then read the copy\.$/,
+    );
   });
 
   it('should return a media tool result for PDFs with no explicit encoding', async () => {

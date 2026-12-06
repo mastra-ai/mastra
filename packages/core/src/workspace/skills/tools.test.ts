@@ -7,6 +7,7 @@ import { describe, it, expect, vi } from 'vitest';
 import { InMemoryBlobStore } from '../../storage/domains/blobs/inmemory';
 import type { SkillVersionTree } from '../../storage/types';
 import { DEFAULT_MAX_MEDIA_BYTES } from '../tools/media';
+import { pngHeader } from '../tools/test-utils/image-headers';
 import { CompositeVersionedSkillSource } from './composite-versioned-skill-source';
 import { LocalSkillSource } from './local-skill-source';
 import type { SkillSource } from './skill-source';
@@ -885,6 +886,22 @@ describe('skill_read tool', () => {
     const result = await exec(tool, { skillName: 'test-skill', path: 'references/file.md' });
 
     expect(result).toBe('line 1\nline 2\nline 3');
+  });
+
+  // Anthropic rejects an image past 8000 px on a side, and the stored result then fails every later call in the thread.
+  it('returns metadata instead of media for an image asset taller than 8000 px', async () => {
+    const skill = makeSkill({ name: 'test-skill', path: 'skills/test-skill' });
+    const skills = createMockWorkspaceSkills({
+      get: vi.fn(async () => skill),
+      getAsset: vi.fn(async () => pngHeader(2562, 9256)),
+    });
+    const { skill_read: tool } = createSkillTools(skills);
+
+    const result = await exec(tool, { skillName: 'test-skill', path: 'assets/sheet.png' });
+
+    expect(result).toMatch(
+      /^Binary file: skills\/test-skill\/assets\/sheet\.png \(24 bytes\) — 2562x9256 px, .*, so it was not sent as media\.$/,
+    );
   });
 
   describe.each(['local', 'versioned'] as const)('%s skill assets', sourceType => {
