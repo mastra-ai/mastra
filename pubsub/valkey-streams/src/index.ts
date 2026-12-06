@@ -238,7 +238,8 @@ export class ValkeyStreamsPubSub extends PubSub implements LeaseProvider {
   // `workflows-finish`) survive intact. Mirrors the same contract honored by
   // `UnixSocketPubSub` so consumers like `Mastra.__registerInternalWorkflow`
   // get consistent semantics across transports.
-  #localCallbacks: Map<string, Map<EventCallback, { uncappedEventTypes?: readonly string[] }>> = new Map();
+  #localCallbacks: Map<string, Map<EventCallback, { uncappedEventTypes?: readonly string[]; ready?: Promise<void> }>> =
+    new Map();
   #closed = false;
   #writerReleased = false;
   #evictionPolicyChecked = false;
@@ -465,8 +466,26 @@ export class ValkeyStreamsPubSub extends PubSub implements LeaseProvider {
       localBucket = new Map();
       this.#localCallbacks.set(topic, localBucket);
     }
-    localBucket.set(cb, { uncappedEventTypes: options?.uncappedEventTypes });
+    const pending = localBucket.get(cb);
+    if (pending) return pending.ready;
+    const registration = {
+      uncappedEventTypes: options?.uncappedEventTypes,
+      ready: undefined as Promise<void> | undefined,
+    };
+    localBucket.set(cb, registration);
+    try {
+      registration.ready = this.#subscribeReader(topic, cb, key, options);
+      await registration.ready;
+    } catch (error) {
+      if (localBucket.get(cb) === registration) {
+        localBucket.delete(cb);
+        if (localBucket.size === 0) this.#localCallbacks.delete(topic);
+      }
+      throw error;
+    }
+  }
 
+  async #subscribeReader(topic: string, cb: EventCallback, key: string, options?: SubscribeOptions) {
     await this.#ensureWriterConnected();
 
     const groupAnchor = options?.startFrom === 'latest' ? '$' : '0';
