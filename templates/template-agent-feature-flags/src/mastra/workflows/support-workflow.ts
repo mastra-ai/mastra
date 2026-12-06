@@ -310,8 +310,7 @@ const retainOutcome = createStep({
     const state = await getState();
     const checkpoint = restoreAssignment(state, requireAuthority(requestContext).subject);
     const outcome = inputData[checkpoint.workflowId];
-    if (!outcome || outcome.audit.workflowId !== checkpoint.workflowId)
-      throw new Error('A workflow outcome is required.');
+    if (!outcome) throw new Error('A workflow outcome is required.');
     await setState({ ...state, audit: outcome.audit });
     return outcome.result;
   },
