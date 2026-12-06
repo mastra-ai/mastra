@@ -12570,6 +12570,35 @@ describe('a run queued for an agent Factory does not run', () => {
     lastError: "This phase runs on agent 'support-agent', and Factory runs only 'code-agent'.",
   };
 
+  it('prepares a hosted kickoff and wakes the dispatcher without opening an OSS session', async () => {
+    const storage = (await createFactoryStorageForTests()).workItems;
+    const { item, transitionService } = await queueDecision(storage, OTHER_AGENT_RUN, { armed: true });
+    const controller = { getSession: vi.fn(), listActiveThreadRuns: vi.fn(() => []) };
+    const preparePhaseKickoff = vi.fn(async () => {});
+    const executePhaseKickoff = vi.fn(async () => ({ runId: 'managed-run-1' }));
+    const dispatcher = new FactoryDecisionDispatcher({
+      controller,
+      transitionService,
+      storage,
+      preparePhaseKickoff,
+      executePhaseKickoff,
+    });
+    const wake = vi.spyOn(dispatcher, 'wake');
+
+    await dispatcher.runOnce(new Date('2030-01-01T00:00:00Z'));
+
+    const [record] = await storage.listDeferredDecisions('org-1', PROJECT_ID);
+    expect(record).toMatchObject({ workItemId: item.id, status: 'succeeded' });
+    expect(preparePhaseKickoff).toHaveBeenCalledExactlyOnceWith({
+      record: expect.objectContaining({ id: record!.id, workItemId: item.id }),
+      decision: expect.objectContaining(OTHER_AGENT_RUN),
+    });
+    // Preparation wakes the kickoff drain; settling the decision wakes it again.
+    expect(wake).toHaveBeenCalledTimes(2);
+    expect(controller.getSession).not.toHaveBeenCalled();
+    expect(executePhaseKickoff).not.toHaveBeenCalled();
+  });
+
   it('fails, with a reason the card can show, and starts nothing', async () => {
     const { storage, dispatcher, sendNotificationSignal, startedRuns } = await queueRun(OTHER_AGENT_RUN);
 
