@@ -1,9 +1,13 @@
+import type { CardElement } from 'chat';
+
+import type { IMastraLogger } from '../logger';
 import { parseMemoryRequestContext } from '../memory/types';
-import type { Processor, ProcessOutputStepArgs, ProcessOutputStreamArgs } from '../processors';
+import type { Processor, ProcessInputStepArgs, ProcessOutputStepArgs, ProcessOutputStreamArgs } from '../processors';
 import { REPROCESS_PART_KEY } from '../processors/stream-reprocess';
 import type { RequestContext } from '../request-context';
 import type { ChunkType } from '../stream/types';
 
+import { getChatModule } from './chat-lazy';
 import { CHAT_CHANNEL_RENDER_CONTEXT_KEY } from './output-processor';
 import type { ChatChannelRenderContext } from './output-processor';
 
@@ -29,6 +33,29 @@ export interface ChannelThreadLinkProcessorOptions {
   link: (target: ChannelThreadLinkTarget) => string | undefined;
   /** Link text. */
   label?: string;
+  /**
+   * Where the link goes. `'reply'` (default) ends the agent's first reply with a markdown link.
+   * `'start'` posts it as a link button on its own as soon as the run starts, before the agent
+   * replies. Only use `'start'` where every new thread gets a reply (e.g. it is opened by a
+   * mention or a DM): the button posts even if the agent then stays silent.
+   */
+  placement?: 'reply' | 'start';
+}
+
+/**
+ * Which post carries the link of a new thread: `claimed` while that post is in flight, `posted`
+ * once it landed. Shared by the start button and the reply tool, so the link posts once.
+ */
+export const THREAD_LINK_STATE_KEY = 'mastra__channelReplyLinked';
+export type ThreadLinkState = 'claimed' | 'posted' | undefined;
+
+export function threadLinkState(requestContext: RequestContext): ThreadLinkState {
+  const state = requestContext.get(THREAD_LINK_STATE_KEY);
+  return state === 'claimed' || state === 'posted' ? state : undefined;
+}
+
+export function setThreadLinkState(requestContext: RequestContext, state: ThreadLinkState): void {
+  requestContext.set(THREAD_LINK_STATE_KEY, state);
 }
 
 /** Text-part id of the link delta; never collides with a model block id. */
@@ -66,8 +93,13 @@ export class ChannelThreadLinkProcessor implements Processor {
     this.#options = typeof options === 'function' ? options : () => options;
   }
 
-  async processOutputStream({ part, state, requestContext }: ProcessOutputStreamArgs): Promise<ChunkType> {
+  async processOutputStream({
+    part,
+    state,
+    requestContext,
+  }: Pick<ProcessOutputStreamArgs, 'part' | 'state' | 'requestContext'>): Promise<ChunkType> {
     if (state.linked || !linksThisRun(requestContext)) return part;
+    if (threadLinkState(requestContext) === 'posted') return part;
     if (part.type === 'text-delta') {
       if (part.payload.text.trim()) state.textStarted = true;
       return part;
@@ -117,4 +149,75 @@ function linksThisRun(requestContext: RequestContext | undefined): requestContex
   if (!requestContext?.get(NEW_CHANNEL_THREAD_KEY)) return false;
   const render = requestContext.get(CHAT_CHANNEL_RENDER_CONTEXT_KEY) as ChatChannelRenderContext | undefined;
   return render?.textDisplay !== 'hidden';
+}
+
+/** What the link button needs of a run's render context; a `ChatChannelRenderContext` has it. */
+export interface ChannelThreadLinkButtonRender {
+  chatThread: {
+    post(message: CardElement): Promise<unknown>;
+    startTyping(status?: string): Promise<void>;
+  };
+  logger?: Pick<IMastraLogger, 'warn' | 'debug'>;
+}
+
+export interface ChannelThreadLinkButtonDeps {
+  /** Link options for the run, e.g. by its platform. Only `placement: 'start'` posts. */
+  options: (requestContext: RequestContext) => ChannelThreadLinkProcessorOptions | undefined;
+  /** The run's chat thread. */
+  resolveRender: (requestContext: RequestContext) => Promise<ChannelThreadLinkButtonRender | undefined>;
+  /**
+   * Status to set again after the button posts: Slack clears a thread's status when the bot posts
+   * in it, which would drop the status shown since the message came in. Undefined sets none.
+   */
+  typingStatus?: (requestContext: RequestContext) => string | undefined;
+}
+
+/**
+ * Posts the link of a new channel thread as a link button the moment the run starts (`placement:
+ * 'start'`), so the thread links to the session before the agent's first reply. The button is its
+ * own message and never part of the agent's messages, so nothing needs stripping from memory.
+ * A failed post is logged and leaves the link to the first reply.
+ */
+export class ChannelThreadLinkButtonProcessor implements Processor {
+  readonly id = 'channel-thread-link-button';
+  readonly #deps: ChannelThreadLinkButtonDeps;
+
+  constructor(deps: ChannelThreadLinkButtonDeps) {
+    this.#deps = deps;
+  }
+
+  async processInputStep({
+    requestContext,
+    messageList,
+  }: Pick<ProcessInputStepArgs, 'requestContext' | 'messageList'>) {
+    if (!requestContext?.get(NEW_CHANNEL_THREAD_KEY) || threadLinkState(requestContext)) return messageList;
+    const options = this.#deps.options(requestContext);
+    if (options?.placement !== 'start') return messageList;
+    const memory = parseMemoryRequestContext(requestContext);
+    const url = options.link({ requestContext, threadId: memory?.thread?.id, resourceId: memory?.resourceId });
+    if (!url) return messageList;
+    const render = await this.#deps.resolveRender(requestContext);
+    if (!render) return messageList;
+    setThreadLinkState(requestContext, 'claimed');
+    try {
+      const { Card, Actions, LinkButton } = await getChatModule();
+      await render.chatThread.post(
+        Card({ children: [Actions([LinkButton({ url, label: options.label ?? DEFAULT_LINK_LABEL })])] }),
+      );
+    } catch (error) {
+      setThreadLinkState(requestContext, undefined);
+      render.logger?.warn('[channels] could not post the thread link button; the first reply carries the link', {
+        error,
+      });
+      return messageList;
+    }
+    setThreadLinkState(requestContext, 'posted');
+    const status = this.#deps.typingStatus?.(requestContext);
+    if (status) {
+      render.chatThread.startTyping(status).catch(error => {
+        render.logger?.debug('[channels] typing status after the thread link button failed', { error });
+      });
+    }
+    return messageList;
+  }
 }
