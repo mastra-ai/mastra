@@ -369,8 +369,8 @@ overrides:
   # Dependabot #3589 / CVE-2026-137199 (cross-spawn >=7.0.0 <7.1.0, Critical). @hey-api/shared and @opencode-ai/sdk pin
   # cross-spawn 7.0.6 exactly (also in their latest releases), so a lockfile bump can't reach them; 7.1.2 is the same-major fix.
   'cross-spawn@>=7.0.0 <7.1.0': 7.1.2
-  # Vanta 2026-11-13: hono <4.13.16 advisories; 4.13.18 is the latest 4.x
-  hono@<4.13.18: 4.13.18
+  # Vanta 2026-12-06: hono <4.13.23 advisories; 4.13.23 is the latest 4.x
+  hono@<4.13.23: 4.13.23
   # @mastra/server imports @mastra/mcp-apps-components only when an app installs it (an optional peer).
   # Keep the published one out of the workspace: the server's tests mock it, and @mastra/hono's resolve
   # the workspace build (see its vitest config).
