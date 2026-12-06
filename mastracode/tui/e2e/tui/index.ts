@@ -52,6 +52,7 @@ import { browserWizardBrowserbaseScenario } from './browser-wizard-browserbase.j
 import { browserWizardExportScenario } from './browser-wizard-export.js';
 import { browserbaseStartupRestoreScenario } from './browserbase-startup-restore.js';
 import { clipboardImagePasteScenario } from './clipboard-image-paste.js';
+import { codeModeNestedCallsScenario, codeModePausedCallsScenario } from './code-mode-nested-calls.js';
 import { codexFastModelPickerScenario } from './codex-fast-model-picker.js';
 import { commitAttributionPromptScenario } from './commit-attribution-prompt.js';
 import { connectCommandScenario } from './connect-command.js';
@@ -73,6 +74,7 @@ import { customSlashCommandScenario } from './custom-slash-command.js';
 import { debugLoggingScenario } from './debug-logging.js';
 import { experimentalAgentDurableScenario, experimentalAgentEventedScenario } from './experimental-agent-runtime.js';
 import { experimentalAgentSettingsScenario } from './experimental-agent-settings.js';
+import { experimentalCodeModeRuntimeScenario, experimentalCodeModeSettingsScenario } from './experimental-code-mode.js';
 import { factoryClientModeScenario } from './factory-client-mode.js';
 import { fileAttachmentBlockedRetryScenario } from './file-attachment-blocked-retry.js';
 import { fileAttachmentHistoryReloadScenario } from './file-attachment-history-reload.js';
@@ -246,6 +248,7 @@ import { taskPatchToolsScenario } from './task-patch-tools.js';
 import { taskProgressEventsScenario } from './task-progress-events.js';
 import { taskPromptContextNextTurnScenario } from './task-prompt-context-next-turn.js';
 import { terminalResizeReflowScenario } from './terminal-resize-reflow.js';
+import { themeFocusRecheckScenario, themeLiveSwitchScenario } from './theme-live-switch.js';
 import { thinkPickerPerModelScenario } from './think-picker-per-model.js';
 import { threadHistoryScenario } from './thread-history.js';
 import { toolHistoryParityScenario } from './tool-history-parity.js';
@@ -307,6 +310,8 @@ export const scenarios: Record<ScenarioName, McE2eScenario> = {
   'experimental-agent-durable': experimentalAgentDurableScenario,
   'experimental-agent-evented': experimentalAgentEventedScenario,
   'experimental-agent-settings': experimentalAgentSettingsScenario,
+  'experimental-code-mode-runtime': experimentalCodeModeRuntimeScenario,
+  'experimental-code-mode-settings': experimentalCodeModeSettingsScenario,
   'browser-active-pending-status': browserActivePendingStatusScenario,
   'browser-profile-provider-mismatch': browserProfileProviderMismatchScenario,
   'browser-model-picker': browserModelPickerScenario,
@@ -321,6 +326,8 @@ export const scenarios: Record<ScenarioName, McE2eScenario> = {
   'browser-wizard-browserbase': browserWizardBrowserbaseScenario,
   'browser-wizard-export': browserWizardExportScenario,
   'clipboard-image-paste': clipboardImagePasteScenario,
+  'code-mode-nested-calls': codeModeNestedCallsScenario,
+  'code-mode-paused-calls': codeModePausedCallsScenario,
   'connect-command': connectCommandScenario,
   'commit-attribution-prompt': commitAttributionPromptScenario,
   'codex-fast-model-picker': codexFastModelPickerScenario,
@@ -458,6 +465,8 @@ export const scenarios: Record<ScenarioName, McE2eScenario> = {
   'legacy-settings-no-prompt': legacySettingsNoPromptScenario,
   'legacy-settings-upgrade': legacySettingsUpgradeScenario,
   'preview-lines-settings': previewLinesSettingsScenario,
+  'theme-live-switch': themeLiveSwitchScenario,
+  'theme-focus-recheck': themeFocusRecheckScenario,
   'shell-description': shellDescriptionScenario,
   'shell-grouped': shellGroupedScenario,
   'web-search-provider-settings': webSearchProviderSettingsScenario,

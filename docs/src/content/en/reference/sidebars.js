@@ -618,6 +618,11 @@ const sidebars = {
       collapsed: true,
       items: [
         { type: 'doc', id: 'processors/agents-md-injector', label: 'AgentsMDInjector' },
+        {
+          type: 'doc',
+          id: 'processors/anthropic-cache-processor',
+          label: 'AnthropicCacheProcessor',
+        },
         { type: 'doc', id: 'processors/batch-parts-processor', label: 'BatchPartsProcessor' },
         { type: 'doc', id: 'processors/classifier-processor', label: 'ClassifierProcessor' },
         { type: 'doc', id: 'processors/cyber-refusal-handler', label: 'CyberRefusalHandler' },
@@ -808,6 +813,7 @@ const sidebars = {
         { type: 'doc', id: 'tools/isolated-vm-transport', label: 'IsolatedVmCodeModeTransport' },
         { type: 'doc', id: 'tools/mcp-client', label: 'MCPClient' },
         { type: 'doc', id: 'tools/mcp-server', label: 'MCPServer' },
+        { type: 'doc', id: 'tools/psychoscript-code-mode', label: 'PsychoscriptCodeModeProcessor' },
         { type: 'doc', id: 'tools/quickjs-transport', label: 'QuickJsCodeModeTransport' },
         { type: 'doc', id: 'tools/submit-plan-tool', label: 'submitPlanTool' },
         { type: 'doc', id: 'tools/task-tools', label: 'Task tools' },

@@ -4213,6 +4213,25 @@ describe('om-tools', () => {
       }
     });
 
+    it('keeps search and observations out of every parameter description when search is not enabled (#31924)', () => {
+      for (const retrievalScope of ['thread', 'resource'] as const) {
+        const schema = getInputJSONSchema(recallTool(undefined, { retrievalScope, searchEnabled: false }));
+
+        for (const name of ['before', 'after', 'limit']) {
+          const description = schema.properties[name]?.description ?? '';
+          expect(description).not.toMatch(/search/i);
+          expect(description).not.toMatch(/observations/i);
+        }
+      }
+    });
+
+    it('still describes search filters and paging when search is enabled', () => {
+      const schema = getInputJSONSchema(recallTool(undefined, { retrievalScope: 'resource' }));
+
+      expect(schema.properties.before.description).toContain('mode="search"');
+      expect(schema.properties.limit.description).toContain('For search');
+    });
+
     it('keeps "search" advertised by default for direct callers', () => {
       const tool = recallTool(undefined, { retrievalScope: 'resource' });
       const schema = getInputJSONSchema(tool);

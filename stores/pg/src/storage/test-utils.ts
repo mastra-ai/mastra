@@ -3,8 +3,10 @@ import { createSampleMessageV2, createSampleThread } from '@internal/storage-tes
 import { SPAN_SCHEMA, TABLE_SPANS } from '@mastra/core/storage';
 import type { MemoryStorage, StorageColumn, TABLE_NAMES } from '@mastra/core/storage';
 import { Pool } from 'pg';
+import type { PoolClient } from 'pg';
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it } from 'vitest';
 import type { PostgresStoreConfig } from '../shared/config';
+import type { TxClient } from './client';
 import { PgDB } from './db';
 import { MemoryPG } from './domains/memory';
 import { exportSchemas, PostgresStore } from '.';
@@ -16,9 +18,91 @@ export const TEST_CONFIG: PostgresStoreConfig = {
   database: process.env.POSTGRES_DB || 'postgres',
   user: process.env.POSTGRES_USER || 'postgres',
   password: process.env.POSTGRES_PASSWORD || 'postgres',
+  // Local switch, not set in CI: PG_TEST_PIPELINE=true runs every suite built on TEST_CONFIG, including the
+  // shared conformance and engine cases, on pipelined connections. CI covers pipelining through test files
+  // that build a pipelined store themselves.
+  ...(process.env.PG_TEST_PIPELINE === 'true' && { pipeline: true }),
 } as PostgresStoreConfig;
 
+/**
+ * `t` behind a `TxClient` written by hand with only the members it had before flights, as user code
+ * and the knowledge support template's writer lock write it. This file is type-checked (test files
+ * are not), so the literal below fails `tsc` if `flight` ever becomes required again.
+ */
+export function txClientWithoutFlight(t: TxClient): TxClient {
+  const client: TxClient = {
+    none: (query, values) => t.none(query, values),
+    one: (query, values) => t.one(query, values),
+    oneOrNone: (query, values) => t.oneOrNone(query, values),
+    any: (query, values) => t.any(query, values),
+    manyOrNone: (query, values) => t.manyOrNone(query, values),
+    many: (query, values) => t.many(query, values),
+    query: (query, values) => t.query(query, values),
+    batch: promises => t.batch(promises),
+  };
+  return client;
+}
+
 export const connectionString = `postgresql://${(TEST_CONFIG as any).user}:${(TEST_CONFIG as any).password}@${(TEST_CONFIG as any).host}:${(TEST_CONFIG as any).port}/${(TEST_CONFIG as any).database}`;
+
+/** A statement as a connection was asked to send it, and how many earlier ones on it were still unanswered. */
+export type Sent = { client: PoolClient; sql: string; unanswered: number };
+
+/**
+ * Records what each connection of `pool` is asked to send. A statement sent while an earlier one on
+ * the same connection is unanswered travels in the same round trip, which only a pipelined
+ * connection does. Wraps `client.query` in both its forms, since `pool.query` passes a callback.
+ *
+ * The first statement matching `failing.next` is recorded as issued, but the server gets one that
+ * fails (division by zero), so the transaction really aborts there.
+ */
+export function recordSent(pool: Pool, failing: { next?: RegExp } = {}): Sent[] {
+  const sent: Sent[] = [];
+  pool.on('connect', client => {
+    const query = client.query.bind(client) as (...args: unknown[]) => unknown;
+    let unanswered = 0;
+    (client as { query: unknown }).query = (...args: unknown[]) => {
+      const text = typeof args[0] === 'string' ? args[0] : ((args[0] as { text?: string } | undefined)?.text ?? '');
+      sent.push({ client, sql: text.trim(), unanswered });
+      unanswered++;
+      const answered = () => {
+        unanswered--;
+      };
+      const callback = typeof args.at(-1) === 'function' ? (args.pop() as (...a: unknown[]) => void) : undefined;
+      if (failing.next?.test(text.trim())) {
+        failing.next = undefined;
+        args.splice(0, args.length, 'SELECT 1/0');
+      }
+      if (callback) {
+        return query(...args, (...reply: unknown[]) => {
+          answered();
+          callback(...reply);
+        });
+      }
+      const result = query(...args) as Promise<unknown>;
+      result.then(answered, answered);
+      return result;
+    };
+  });
+  return sent;
+}
+
+/**
+ * The round trips of the last transaction in `sent`: its statements from `BEGIN` through `COMMIT` or
+ * `ROLLBACK` on its connection, split where a statement went out with nothing unanswered.
+ */
+export function roundTrips(sent: Sent[]): string[][] {
+  const begin = sent.findLastIndex(statement => statement.sql.startsWith('BEGIN'));
+  if (begin < 0) throw new Error('no transaction was sent');
+  const { client } = sent[begin]!;
+  const trips: string[][] = [];
+  for (const statement of sent.slice(begin).filter(s => s.client === client)) {
+    if (statement.unanswered === 0) trips.push([]);
+    trips.at(-1)!.push(statement.sql);
+    if (statement.sql === 'COMMIT' || statement.sql === 'ROLLBACK') break;
+  }
+  return trips;
+}
 
 export function pgTests() {
   let store: PostgresStore;

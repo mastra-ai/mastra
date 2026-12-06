@@ -208,6 +208,8 @@ export type {
   IntakeTestResponse,
   IntakeRouteResponse,
   IntakeDecisionInfo,
+  FactoryFeedEvent,
+  FactoryMoveAnswer,
 } from './resources/factory';
 export { FactoryRequestError } from './resources/factory';
 export type {

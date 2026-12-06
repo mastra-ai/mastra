@@ -7,7 +7,7 @@ description: "Browse Hugging Face model IDs, capabilities, context windows, and 
 
 # <img src="https://models.dev/logos/huggingface.svg" alt="Hugging Face logo" className="inline w-8 h-8 mr-2 align-middle dark:invert dark:brightness-0 dark:contrast-200" />Hugging Face
 
-Access 105 Hugging Face models through Mastra's model router. Authentication is handled automatically using the `HF_TOKEN` environment variable.
+Access 106 Hugging Face models through Mastra's model router. Authentication is handled automatically using the `HF_TOKEN` environment variable.
 
 Learn more in the [Hugging Face documentation](https://huggingface.co).
 
@@ -54,8 +54,8 @@ Mastra uses the OpenAI-compatible `/chat/completions` endpoint. Some provider-sp
     "reasoning": true,
     "contextWindow": 1048576,
     "maxOutput": 131072,
-    "inputCost": 0.9,
-    "outputCost": 2.7
+    "inputCost": 0.8,
+    "outputCost": 2.5
   },
   {
     "model": "huggingface/anthracite-org/magnum-v4-72b",
@@ -210,8 +210,8 @@ Mastra uses the OpenAI-compatible `/chat/completions` endpoint. Some provider-sp
     "reasoning": true,
     "contextWindow": 1048576,
     "maxOutput": 384000,
-    "inputCost": 0.05,
-    "outputCost": 0.3
+    "inputCost": 0.0503,
+    "outputCost": 0.48
   },
   {
     "model": "huggingface/deepseek-ai/DeepSeek-V4.1-Flash-1017",
@@ -222,8 +222,8 @@ Mastra uses the OpenAI-compatible `/chat/completions` endpoint. Some provider-sp
     "reasoning": true,
     "contextWindow": 1048576,
     "maxOutput": 384000,
-    "inputCost": 0.02,
-    "outputCost": 0.2
+    "inputCost": 0.051,
+    "outputCost": 0.25
   },
   {
     "model": "huggingface/dphn/Dolphin-Mistral-24B-Venice-Edition",
@@ -294,8 +294,8 @@ Mastra uses the OpenAI-compatible `/chat/completions` endpoint. Some provider-sp
     "reasoning": true,
     "contextWindow": 262144,
     "maxOutput": 32768,
-    "inputCost": 0.055,
-    "outputCost": 0.197
+    "inputCost": 0.0675,
+    "outputCost": 0.225
   },
   {
     "model": "huggingface/google/gemma-4-31B-it",
@@ -316,7 +316,7 @@ Mastra uses the OpenAI-compatible `/chat/completions` endpoint. Some provider-sp
     "videoInput": false,
     "toolUsage": false,
     "reasoning": false,
-    "contextWindow": 8192,
+    "contextWindow": 4096,
     "maxOutput": 3200,
     "inputCost": 0.08,
     "outputCost": 0.11
@@ -844,10 +844,10 @@ Mastra uses the OpenAI-compatible `/chat/completions` endpoint. Some provider-sp
     "videoInput": false,
     "toolUsage": true,
     "reasoning": false,
-    "contextWindow": 262144,
+    "contextWindow": 256000,
     "maxOutput": 65536,
-    "inputCost": 0.3,
-    "outputCost": 1
+    "inputCost": 0.35,
+    "outputCost": 1.5
   },
   {
     "model": "huggingface/Qwen/Qwen3-Coder-Next",
@@ -978,8 +978,8 @@ Mastra uses the OpenAI-compatible `/chat/completions` endpoint. Some provider-sp
     "reasoning": true,
     "contextWindow": 262144,
     "maxOutput": 65536,
-    "inputCost": 0.085,
-    "outputCost": 0.125
+    "inputCost": 0.083,
+    "outputCost": 0.122
   },
   {
     "model": "huggingface/Qwen/Qwen3.6-27B",
@@ -1002,8 +1002,8 @@ Mastra uses the OpenAI-compatible `/chat/completions` endpoint. Some provider-sp
     "reasoning": true,
     "contextWindow": 262144,
     "maxOutput": 65536,
-    "inputCost": 0.116,
-    "outputCost": 0.867
+    "inputCost": 0.113,
+    "outputCost": 0.85
   },
   {
     "model": "huggingface/Qwen/Qwen3.8-2.4T-A95B",
@@ -1040,6 +1040,18 @@ Mastra uses the OpenAI-compatible `/chat/completions` endpoint. Some provider-sp
     "maxOutput": 131072,
     "inputCost": 0.15,
     "outputCost": 0.5
+  },
+  {
+    "model": "huggingface/Qwen/Qwen4-35B-A3B",
+    "imageInput": true,
+    "audioInput": false,
+    "videoInput": false,
+    "toolUsage": true,
+    "reasoning": true,
+    "contextWindow": 1048576,
+    "maxOutput": 262144,
+    "inputCost": 0.04,
+    "outputCost": 0.3
   },
   {
     "model": "huggingface/RadixArk/DaisyRose-27B",
@@ -1302,8 +1314,8 @@ Mastra uses the OpenAI-compatible `/chat/completions` endpoint. Some provider-sp
     "reasoning": true,
     "contextWindow": 1048576,
     "maxOutput": 131072,
-    "inputCost": 0.0375,
-    "outputCost": 0.125
+    "inputCost": 0.0356,
+    "outputCost": 0.0815
   }
 ]}
 />

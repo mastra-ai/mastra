@@ -157,10 +157,15 @@ const workspace = new Workspace({
       "'pending' | 'initializing' | 'ready' | 'starting' | 'running' | 'stopping' | 'stopped' | 'destroying' | 'destroyed' | 'error'",
   },
   {
-    name: 'instance',
+    name: 'blaxel',
     type: 'SandboxInstance',
     description:
       'The underlying Blaxel SandboxInstance for direct access to Blaxel APIs. Throws SandboxNotReadyError if the sandbox has not been started.',
+  },
+  {
+    name: 'instance',
+    type: 'SandboxInstance',
+    description: 'Deprecated. Use `blaxel` instead.',
   },
   {
     name: 'processes',

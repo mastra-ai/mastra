@@ -439,8 +439,8 @@ Streams audio data in real-time to the OpenAI service for continuous audio strea
   content={[
   {
     name: 'audioData',
-    type: 'NodeJS.ReadableStream',
-    description: 'Audio stream to send to the service.',
+    type: 'NodeJS.ReadableStream | Int16Array',
+    description: 'Audio stream or PCM samples to send to the service.',
     isOptional: false,
   },
 ]}

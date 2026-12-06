@@ -1,5 +1,26 @@
 # @mastra/pg
 
+## 1.40.0-alpha.2
+
+### Minor Changes
+
+- Added an experimental `pipeline` option to `PostgresStore`. With it, workflow run writes that use a transaction take two database round trips where they took five or six (a checkpoint three, four when it builds on another run's state). A pool you pass yourself gets the same when you create it with `new Pool({ pipeline: true })`; otherwise nothing changes. ([#32436](https://github.com/mastra-ai/mastra/pull/32436))
+
+  ```ts
+  const storage = new PostgresStore({ id: 'pg-storage', connectionString: process.env.DATABASE_URL, pipeline: true });
+  ```
+
+  The exported `TxClient` type gains an optional `flight` method, so a `TxClient` you wrote yourself keeps working without it.
+
+### Patch Changes
+
+- With `pipeline: true`, selected memory writes of an agent run now take fewer database round trips. Saving messages, saving a thread during a durable run, updating thread metadata, and starting, claiming and closing an agent's queued signals each run their transaction in two round trips where they took four to six. Nothing changes without the option. ([#32500](https://github.com/mastra-ai/mastra/pull/32500))
+
+- Workflow steps on storage v2 start with less data sent between the client and Postgres: the previous step is marked as continued in SQL from its stored row, instead of its result being read by the client and written back. ([#32433](https://github.com/mastra-ai/mastra/pull/32433))
+
+- Updated dependencies [[`5f831b4`](https://github.com/mastra-ai/mastra/commit/5f831b4b1aebe87d27ac0d50ff64ede41bbde523), [`cdf256f`](https://github.com/mastra-ai/mastra/commit/cdf256f1aa326f354dfe8f958cc191d262bc62f1), [`80d49e3`](https://github.com/mastra-ai/mastra/commit/80d49e35ba424e0fcda8b2299c93f1e271422b4d), [`5d27003`](https://github.com/mastra-ai/mastra/commit/5d27003b443b90cc65aae20aa0421fb22575a26e), [`30121c0`](https://github.com/mastra-ai/mastra/commit/30121c09186530b8def105a90d97fa3db5acd2e5), [`6f9e7e8`](https://github.com/mastra-ai/mastra/commit/6f9e7e82408e6c466cae9cc2727f7d7b8a6a3ee8), [`bd11476`](https://github.com/mastra-ai/mastra/commit/bd11476b59b460559b3f200ff65c4a6b22c366ad)]:
+  - @mastra/core@1.88.0-alpha.4
+
 ## 1.40.0-alpha.1
 
 ### Patch Changes
