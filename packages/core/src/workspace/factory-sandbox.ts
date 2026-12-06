@@ -123,7 +123,14 @@ export interface FactorySandboxBuild {
   startedAt?: string;
   finishedAt?: string;
   error?: string;
+  /** Log lines from the read's `logsOffset` on; absent when no offset was asked for. */
   logs?: string[];
+}
+
+/** How to read one build, like E2B's `getBuildStatus` options. */
+export interface FactorySandboxBuildReadOptions {
+  /** Also return the build's log from this line on. Without it, only status and error are read. */
+  logsOffset?: number;
 }
 
 /**
@@ -134,7 +141,12 @@ export interface FactorySandboxBuild {
  */
 export interface FactorySandboxBuilds<TSettings> {
   start(ctx: FactorySandboxContext, settings: TSettings): Promise<FactorySandboxBuildStart>;
-  get(ctx: FactorySandboxContext, settings: TSettings, buildId: string): Promise<FactorySandboxBuild>;
+  get(
+    ctx: FactorySandboxContext,
+    settings: TSettings,
+    buildId: string,
+    options?: FactorySandboxBuildReadOptions,
+  ): Promise<FactorySandboxBuild>;
   list?(ctx: FactorySandboxContext, settings: TSettings): Promise<FactorySandboxBuild[]>;
 }
 

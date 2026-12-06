@@ -1,0 +1,5 @@
+---
+'@mastra/e2b': patch
+---
+
+Factory environment build reads fetch the build log only when asked, from the given `logsOffset`, so polling a build's status no longer downloads its whole log each time.

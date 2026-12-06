@@ -183,6 +183,69 @@ describe('Template', () => {
     });
   });
 
+  it('asks for a rebuild only when told to', async () => {
+    vi.stubEnv('MASTRA_WORKSPACE_PROXY_URL', 'https://proxy.test');
+    const fetchMock = vi.fn().mockImplementation(
+      async () =>
+        new Response(JSON.stringify({ status: 'pending', templateId: 'tpl_123' }), {
+          status: 202,
+          headers: { 'content-type': 'application/json' },
+        }),
+    );
+    const options = {
+      accessToken: 'sk_test',
+      projectId: 'proj_123',
+      environmentId: 'env_123',
+      sandboxProvider: 'e2b' as const,
+      fetch: fetchMock,
+    };
+
+    await Template()
+      .runCmd('pnpm install')
+      .build({ ...options, rebuild: true });
+    await Template().runCmd('pnpm install').build(options);
+
+    expect(JSON.parse(fetchMock.mock.calls[0]![1].body as string).rebuild).toBe(true);
+    expect(JSON.parse(fetchMock.mock.calls[1]![1].body as string)).not.toHaveProperty('rebuild');
+  });
+
+  it('reads a build status with its log from an offset, like E2B getBuildStatus', async () => {
+    vi.stubEnv('MASTRA_WORKSPACE_PROXY_URL', 'https://proxy.test');
+    const status = {
+      templateId: 'tpl 1',
+      status: 'failed',
+      updatedAt: '2026-11-30T20:00:00.000Z',
+      error: 'Template build failed',
+      logEntries: [{ timestamp: '2026-11-30T20:00:00.000Z', level: 'error', message: 'Step 3/9 pnpm install' }],
+    };
+    const json = (body: unknown, code = 200) =>
+      new Response(JSON.stringify(body), { status: code, headers: { 'content-type': 'application/json' } });
+    const fetchMock = vi
+      .fn()
+      .mockResolvedValueOnce(json(status))
+      .mockResolvedValueOnce(json({ templateId: 'tpl 1', status: 'ready', updatedAt: '2026-11-30T20:00:00.000Z' }))
+      .mockResolvedValueOnce(json({ error: 'Template build not found' }, 404));
+    const options = {
+      accessToken: 'sk_test',
+      projectId: 'proj_123',
+      environmentId: 'env_123',
+      sandboxProvider: 'e2b' as const,
+      fetch: fetchMock,
+    };
+
+    await expect(Template.getBuildStatus({ templateId: 'tpl 1' }, { ...options, logsOffset: 3 })).resolves.toEqual(
+      status,
+    );
+    const url = new URL(String(fetchMock.mock.calls[0]![0]));
+    expect(url.pathname).toBe('/v1/e2b/projects/proj_123/sandbox/templates/builds/tpl%201');
+    expect(Object.fromEntries(url.searchParams)).toEqual({ environmentId: 'env_123', logsOffset: '3' });
+
+    await Template.getBuildStatus({ templateId: 'tpl 1' }, options);
+    expect(new URL(String(fetchMock.mock.calls[1]![0])).searchParams.has('logsOffset')).toBe(false);
+
+    await expect(Template.getBuildStatus({ templateId: 'tpl_gone' }, options)).resolves.toBeUndefined();
+  });
+
   it('exposes only fluent template methods on the public builder type', () => {
     expect(platformWorkspace.Template).toBe(Template);
     expect(platformWorkspace).not.toHaveProperty('PlatformTemplateClient');

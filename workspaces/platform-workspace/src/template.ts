@@ -65,6 +65,14 @@ export interface SandboxTemplateBuildOptions extends PlatformClientOptions {
   environmentId?: string;
 }
 
+export interface SandboxTemplateStartBuildOptions extends SandboxTemplateBuildOptions {
+  /**
+   * Build again even when this definition's last build failed. A failed build
+   * otherwise stays failed until the definition changes.
+   */
+  rebuild?: boolean;
+}
+
 export interface SandboxTemplateBuildResult {
   status: 'ready' | 'pending' | 'failed';
   templateId: string;
@@ -91,7 +99,7 @@ export interface SandboxTemplateBuilder {
    */
   docker(): SandboxTemplateBuilder;
   /** Start or reuse this template's provider build without provisioning a sandbox. */
-  build(options?: SandboxTemplateBuildOptions): Promise<SandboxTemplateBuildResult>;
+  build(options?: SandboxTemplateStartBuildOptions): Promise<SandboxTemplateBuildResult>;
   runCmd(command: string | string[]): SandboxTemplateBuilder;
   setWorkdir(path: string): SandboxTemplateBuilder;
   /**
@@ -151,7 +159,7 @@ class SerializableSandboxTemplateBuilder implements SandboxTemplateBuilder {
     return this.#append('docker', [true]);
   }
 
-  async build(options: SandboxTemplateBuildOptions = {}): Promise<SandboxTemplateBuildResult> {
+  async build(options: SandboxTemplateStartBuildOptions = {}): Promise<SandboxTemplateBuildResult> {
     return buildSandboxTemplate(this, options);
   }
 
@@ -257,6 +265,7 @@ function assertSerializedSize(operations: readonly SandboxTemplateOperation[], f
 export function Template(): SandboxTemplateBuilder {
   return new SerializableSandboxTemplateBuilder();
 }
+Template.getBuildStatus = getBuildStatus;
 
 function isSandboxTemplateBuilder(value: unknown): value is SerializableSandboxTemplateBuilder {
   return value instanceof SerializableSandboxTemplateBuilder;
@@ -274,7 +283,7 @@ export function getSandboxTemplateBuildEnvs(template: SandboxTemplateBuilder): R
 
 async function buildSandboxTemplate(
   template: SandboxTemplateBuilder,
-  options: SandboxTemplateBuildOptions,
+  options: SandboxTemplateStartBuildOptions,
 ): Promise<SandboxTemplateBuildResult> {
   const environmentId = options.environmentId ?? process.env.MASTRA_ENVIRONMENT_ID;
   if (!environmentId) {
@@ -290,9 +299,16 @@ async function buildSandboxTemplate(
       environmentId,
       templateDefinition: serializeSandboxTemplate(template),
       ...(templateBuildEnvs !== undefined && { templateBuildEnvs }),
+      ...(options.rebuild === true && { rebuild: true }),
     }),
   });
   return (await response.json()) as SandboxTemplateBuildResult;
+}
+
+export interface SandboxTemplateBuildLogEntry {
+  timestamp: string;
+  level: 'debug' | 'info' | 'warn' | 'error';
+  message: string;
 }
 
 export interface SandboxTemplateBuildStatus {
@@ -300,16 +316,27 @@ export interface SandboxTemplateBuildStatus {
   status: 'pending' | 'building' | 'ready' | 'failed';
   updatedAt: string;
   error?: string;
+  /** Log lines from `logsOffset` on, masked. Present only when `logsOffset` was passed. */
+  logEntries?: SandboxTemplateBuildLogEntry[];
+}
+
+export interface GetSandboxTemplateBuildStatusOptions extends SandboxTemplateBuildOptions {
+  /**
+   * Also return the build's log from this entry on. Add the number of entries
+   * returned to read only newer lines next time.
+   */
+  logsOffset?: number;
 }
 
 /**
  * Reads one template build's status by id, in the environment it was started
- * in. Takes no definition, so a status check never starts or retries a build.
- * `undefined` when the environment has no such build.
+ * in, like E2B's `Template.getBuildStatus`. Takes no definition, so a status
+ * check never starts or retries a build. `undefined` when the environment has
+ * no such build.
  */
-export async function getSandboxTemplateBuild(
-  templateId: string,
-  options: SandboxTemplateBuildOptions = {},
+async function getBuildStatus(
+  build: { templateId: string },
+  options: GetSandboxTemplateBuildStatusOptions = {},
 ): Promise<SandboxTemplateBuildStatus | undefined> {
   const environmentId = options.environmentId ?? process.env.MASTRA_ENVIRONMENT_ID;
   if (!environmentId) {
@@ -317,8 +344,8 @@ export async function getSandboxTemplateBuild(
   }
   const client = new PlatformClient(options);
   try {
-    const response = await client.requestProvider(`/sandbox/templates/builds/${encodeURIComponent(templateId)}`, {
-      query: { environmentId },
+    const response = await client.requestProvider(`/sandbox/templates/builds/${encodeURIComponent(build.templateId)}`, {
+      query: { environmentId, logsOffset: options.logsOffset },
     });
     return (await response.json()) as SandboxTemplateBuildStatus;
   } catch (error) {
