@@ -72,9 +72,17 @@ export const KNOWLEDGE_SEQUENCE_DDL = [
   )`,
   `CREATE INDEX IF NOT EXISTS idx_kseq_items_order ON "${T.items}" (sequenceId, occurredAt, id)`,
   `CREATE INDEX IF NOT EXISTS idx_kseq_items_position ON "${T.items}" (sequenceId, position, id) WHERE position IS NOT NULL`,
-  // Summaries add the stamped items a reader can see to the stored count; this keeps that read small.
-  `CREATE INDEX IF NOT EXISTS idx_kseq_items_stamped ON "${T.items}" (sequenceId) WHERE stampScopeIds IS NOT NULL AND deletedAt IS NULL`,
 ];
+
+/** Adds the columns an item table from before page items, placement identity and stamps lacks. */
+export async function upgradeKnowledgeSequenceItemColumns(tx: Executor): Promise<void> {
+  const columns = await tx.execute(`SELECT name FROM pragma_table_info('${T.items}')`);
+  for (const column of ['placementIdentity', 'pageId', 'stampScopeIds']) {
+    if (!columns.rows.some(row => String(row.name) === column)) {
+      await tx.execute(`ALTER TABLE "${T.items}" ADD COLUMN ${column} TEXT`);
+    }
+  }
+}
 
 /** An item row `row` (NEW or OLD) that the stored count includes: live and unstamped, as 1 or 0. */
 const counted = (row: 'NEW' | 'OLD') => `(${row}.deletedAt IS NULL AND ${row}.stampScopeIds IS NULL)`;
@@ -85,9 +93,14 @@ const addToCount = (delta: string, row: 'NEW' | 'OLD') =>
  * `unstampedItemCount` on a sequence: its live items with no stamps, the part of a summary count
  * that is the same for every reader. Triggers keep it, so every writer moves it in the transaction
  * that changes the items. Added after the tables shipped: the first init counts existing items.
- * Run after {@link KNOWLEDGE_SEQUENCE_DDL}, in the same transaction; idempotent.
+ * Run after {@link upgradeKnowledgeSequenceItemColumns}, in the same transaction; idempotent.
  */
 export async function upgradeKnowledgeSequenceItemCount(tx: Executor): Promise<void> {
+  // Summaries add the stamped items a reader can see to the stored count; this keeps that read small.
+  // Built here, after the item columns upgrade, since tables from earlier builds lack stampScopeIds.
+  await tx.execute(
+    `CREATE INDEX IF NOT EXISTS idx_kseq_items_stamped ON "${T.items}" (sequenceId) WHERE stampScopeIds IS NOT NULL AND deletedAt IS NULL`,
+  );
   const columns = await tx.execute(`SELECT name FROM pragma_table_info('${T.sequences}')`);
   if (!columns.rows.some(row => String(row.name) === 'unstampedItemCount')) {
     await tx.execute(`ALTER TABLE "${T.sequences}" ADD COLUMN unstampedItemCount INTEGER NOT NULL DEFAULT 0`);
