@@ -207,6 +207,30 @@ test('preserves_valid_flags_and_exposes_only_consumed_assignments', async t => {
     assert.deepEqual(late.consume(key), { value: 'stable', source: 'default', reason: 'timeout' });
   });
 
+  await t.test('distinguishes absent and explicit null payloads in enabled variant responses', async t => {
+    const key = flags.experimentalModel;
+    const server = await postHogServer(t, ({ distinct_id }, response) => {
+      sendFlags(response, {
+        [key]: {
+          key,
+          enabled: true,
+          variant: 'beta',
+          metadata: { payload: distinct_id === 'absent' ? null : 'null' },
+        },
+      });
+    });
+    const provider = createPostHogFlagProvider({ projectApiKey: 'test-project', host: server.host });
+    t.after(() => provider.shutdown());
+    const absent = await resolveFlags(provider, { userId: 'absent' }, [key]);
+    const explicit = await resolveFlags(provider, { userId: 'explicit' }, [key]);
+    assert.deepEqual(absent.snapshot.decisions[key], { value: 'beta', source: 'provider' });
+    assert.deepEqual(explicit.snapshot.decisions[key], {
+      value: 'stable',
+      source: 'default',
+      reason: 'invalid-payload',
+    });
+  });
+
   await t.test('normalizes SDK responses and reports only consumed variants', { timeout: 5_000 }, async t => {
     const variants: Record<string, unknown> = {
       control: 'stable',

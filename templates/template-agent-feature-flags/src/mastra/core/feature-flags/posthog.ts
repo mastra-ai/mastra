@@ -39,8 +39,10 @@ function readWireValue(value: unknown): WireFlag {
 function readWireFlag(flag: unknown): WireFlag {
   if (!isRecord(flag)) return { reason: 'invalid-value' };
   if (flag.failed === true) return { reason: 'provider-error' };
+  const { metadata } = flag;
+  let wire: WireFlag;
   if (Object.hasOwn(flag, 'value')) {
-    const { value, reason, metadata } = flag;
+    const { value, reason } = flag;
     if (
       isRecord(reason) &&
       reason.code === 'experiment_split' &&
@@ -50,16 +52,16 @@ function readWireFlag(flag: unknown): WireFlag {
     ) {
       return { reason: 'invalid-value' };
     }
-    const wire = readWireValue(value);
-    // V2 uses literal null for absent payloads. Serialized JSON null remains an explicit payload.
-    return 'value' in wire && isRecord(metadata) && metadata.payload === null ? { ...wire, payloadAbsent: true } : wire;
+    wire = readWireValue(value);
+  } else {
+    const { enabled, variant } = flag;
+    if (typeof enabled !== 'boolean' || (variant != null && typeof variant !== 'string')) {
+      return { reason: 'invalid-value' };
+    }
+    wire = { value: enabled ? (variant ?? true) : false };
   }
-
-  const { enabled, variant } = flag;
-  if (typeof enabled !== 'boolean' || (variant != null && typeof variant !== 'string')) {
-    return { reason: 'invalid-value' };
-  }
-  return { value: enabled ? (variant ?? true) : false };
+  // Literal null means an absent payload. Serialized JSON null remains an explicit payload.
+  return 'value' in wire && isRecord(metadata) && metadata.payload === null ? { ...wire, payloadAbsent: true } : wire;
 }
 
 function readFlagStatus(data: unknown, status: RequestStatus): void {
