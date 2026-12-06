@@ -200,7 +200,7 @@ test('preserves_valid_flags_and_exposes_only_consumed_assignments', async t => {
     assert.deepEqual(late.consume(key), { value: 'stable', source: 'default', reason: 'timeout' });
   });
 
-  await t.test('distinguishes empty, partial, and failed SDK responses and reports only consumed variants', async t => {
+  await t.test('normalizes SDK responses and reports only consumed variants', { timeout: 5_000 }, async t => {
     const variants: Record<string, unknown> = {
       control: 'stable',
       treatment: 'beta',
