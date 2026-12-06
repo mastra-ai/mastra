@@ -713,6 +713,29 @@ export function createKnowledgeSequenceTests(createStore: () => Promise<Knowledg
         expect(read.items.map(i => i.externalId)).toEqual(['a', 'b']);
       });
 
+      it("reports a refused item in its own slot with refusals: 'report', and writes the rest", async () => {
+        const { page, sequences } = await setup();
+        await sequences.upsertItems({ sequenceId: page.id, items: [body('root', 0)] });
+        const results = await sequences.upsertItems({
+          sequenceId: page.id,
+          refusals: 'report',
+          items: [
+            body('fine', 2),
+            body('empty', 3, { body: undefined }),
+            body('page:x', 6),
+            // A refused item is not in the call's view: sent again, it is new.
+            body('empty', 7),
+          ],
+        });
+        expect(results.map(result => result.status)).toEqual(['created', 'refused', 'refused', 'created']);
+        const errors = results.map(result => (result.status === 'refused' ? result.error : null));
+        expect(errors[1]).toBeInstanceOf(KnowledgeSequenceItemInvalidError);
+        expect(errors[2]).toBeInstanceOf(KnowledgeSequencePageItemError);
+        expect(results[3]).toMatchObject({ item: { externalId: 'empty', version: 1 } });
+        const read = await sequences.listItems({ sequenceId: page.id, read: 'all', limit: 10, order: 'asc' });
+        expect(read.items.map(i => i.externalId)).toEqual(['root', 'fine', 'empty']);
+      });
+
       it('reports the first refusal in input order, as single upserts in turn would', async () => {
         const { page, sequences } = await setup();
         await expect(
@@ -1160,6 +1183,23 @@ export function createKnowledgeSequenceTests(createStore: () => Promise<Knowledg
         await put('d', { before: 'b' });
         await put('e', { before: 'a' });
         expect(await ids()).toEqual(['e', 'a', 'c', 'd', 'b']);
+      });
+
+      it("reports a held key or unknown anchor in its slot with refusals: 'report', and places the rest", async () => {
+        const { put, ids, sequences, list } = await positioned();
+        await put('a', { position: 'm' });
+        const results = await sequences.upsertItems({
+          sequenceId: list.id,
+          refusals: 'report',
+          items: [
+            { externalId: 'b', position: 'm', body: 'b', writtenBy: importer, resolvedSchema: null },
+            { externalId: 'c', after: 'nope', body: 'c', writtenBy: importer, resolvedSchema: null },
+            { externalId: 'd', after: 'a', body: 'd', writtenBy: importer, resolvedSchema: null },
+            { externalId: 'e', after: 'b', body: 'e', writtenBy: importer, resolvedSchema: null },
+          ],
+        });
+        expect(results.map(result => result.status)).toEqual(['refused', 'refused', 'created', 'refused']);
+        expect(await ids()).toEqual(['a', 'd']);
       });
 
       it('gives concurrent appends distinct keys in call order', async () => {
@@ -1978,6 +2018,39 @@ export function createKnowledgeSequenceTests(createStore: () => Promise<Knowledg
             stampScopeIds: [eng.id],
           }),
         ).rejects.toThrow();
+      });
+
+      it("checks stamps in a batch: a stamps-only change is an edit, and a dead stamp is refused in its own slot with refusals: 'report'", async () => {
+        const { page, sequences, item, eng } = await stamped();
+        await item('x', 1);
+        const row = (externalId: string, minute: number, extra: Record<string, unknown> = {}) => ({
+          resolvedSchema: null,
+          externalId,
+          occurredAt: at(minute),
+          body: `message ${externalId}`,
+          writtenBy: importer,
+          ...extra,
+        });
+        const results = await sequences.upsertItems({
+          sequenceId: page.id,
+          refusals: 'report',
+          items: [
+            row('x', 1, { stampScopeIds: [eng.id] }),
+            row('dead', 2, { stampScopeIds: ['no-such-scope'] }),
+            row('y', 3),
+          ],
+        });
+        expect(results.map(result => result.status)).toEqual(['updated', 'refused', 'created']);
+        expect(results[0]).toMatchObject({ item: { version: 2, stampScopeIds: [eng.id] } });
+        expect(results[1]?.status === 'refused' ? results[1].error : null).toBeInstanceOf(TypeError);
+        const again = await sequences.upsertItems({ sequenceId: page.id, items: [row('x', 1)] });
+        expect(again.map(result => result.status)).toEqual(['unchanged']);
+        await expect(
+          sequences.upsertItems({ sequenceId: page.id, items: [row('z', 4, { stampScopeIds: ['no-such-scope'] })] }),
+        ).rejects.toBeInstanceOf(TypeError);
+        expect(
+          ids((await sequences.listItems({ sequenceId: page.id, read: 'all', limit: 10, order: 'asc' })).items),
+        ).toEqual(['x', 'y']);
       });
 
       it('counts a stamps-only change as an edit, and keeps stamps through a delete and a restore', async () => {
