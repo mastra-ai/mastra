@@ -8206,8 +8206,8 @@ importers:
   stores/mssql:
     dependencies:
       mssql:
-        specifier: ^12.7.14
-        version: 12.8.0(supports-color@10.2.2)
+        specifier: ^12.8.1
+        version: 12.8.4(supports-color@10.2.2)
     devDependencies:
       '@internal/core':
         specifier: workspace:*
@@ -28019,8 +28019,8 @@ packages:
   msgpackr@2.1.4:
     resolution: {integrity: sha512-TvP18sX5U3MXoHHSUZen/FagaNTEJObyb8OlnJcNbqN6Ux/oCwYJrHhCOzi31bItyW/Efz1IDnRDKQ23j4ZuvA==}
 
-  mssql@12.8.0:
-    resolution: {integrity: sha512-ykINnAFFlKbMhHADMllX80bvHjcY0Fik1Cc+OJ7Wc/l5ddxW7Sb76Aj9fK6ASO/UqrEKN6YB9yVp+zonAi3INg==}
+  mssql@12.8.4:
+    resolution: {integrity: sha512-Y4U0X6RJ73pfuWqRRoYkuRfe6hSexVFvTtRWIQKrWgtC1JnHZEiAzYqEmg3/vB4zv4wsO+1IqOHJ22yCiISuCQ==}
     engines: {node: '>=18.19.0'}
     hasBin: true
 
@@ -52943,7 +52943,7 @@ snapshots:
     optionalDependencies:
       msgpackr-extract: 3.0.6
 
-  mssql@12.8.0(supports-color@10.2.2):
+  mssql@12.8.4(supports-color@10.2.2):
     dependencies:
       '@tediousjs/connection-string': 1.1.3
       commander: 11.1.0
