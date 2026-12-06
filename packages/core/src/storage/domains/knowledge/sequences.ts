@@ -1,3 +1,4 @@
+import { createKnowledgeUlid } from './base';
 import { isJsonValue, parseKnowledgeSequenceTime } from './json';
 import { knowledgePositionBetween } from './pages';
 import type { KnowledgeReadScope } from './pages';
@@ -188,6 +189,12 @@ export type KnowledgeSequenceItemRemoveResult =
   | { status: 'removed' | 'unchanged'; item: KnowledgeSequenceItemRecord }
   /** No item with that `externalId`; nothing was stored. */
   | { status: 'missing' };
+
+export interface KnowledgeSequenceItemRemoveInput {
+  externalId: string;
+  writtenBy: string;
+  deletedAt?: Date;
+}
 
 export interface ListKnowledgeSequenceItemsInput {
   sequenceId: string;
@@ -395,17 +402,49 @@ export abstract class KnowledgeSequencesStorage {
    * Page items aren't written here: the page store writes them as child pages are created, moved in,
    * out or within the sequence, merged or deleted, in the same transaction as the page.
    */
-  abstract upsertItem(input: UpsertKnowledgeSequenceItemInput): Promise<KnowledgeSequenceItemUpsertResult>;
+  async upsertItem(input: UpsertKnowledgeSequenceItemInput): Promise<KnowledgeSequenceItemUpsertResult> {
+    const { sequenceId, ...item } = input;
+    return (await this.upsertItems({ sequenceId, items: [item] }))[0]!;
+  }
+  /**
+   * Upserts `items` in order, in one transaction, each as {@link upsertItem} would after the ones
+   * before it: an item may name an `after` / `before` anchor written earlier in the call, and an
+   * `externalId` may repeat. Results come in input order. Any refusal refuses the whole call and writes nothing.
+   * Stores read and write in chunks ({@link planKnowledgeSequenceItemUpserts}), so the statements a
+   * call costs grow with its chunks, not its items; an `after` / `before` placement reads its
+   * neighbour on its own. An empty call writes and checks nothing.
+   */
+  abstract upsertItems(input: {
+    sequenceId: string;
+    items: Omit<UpsertKnowledgeSequenceItemInput, 'sequenceId'>[];
+  }): Promise<KnowledgeSequenceItemUpsertResult[]>;
   /**
    * Marks the item deleted and clears its content, keeping its type. Only on a positive signal from the
    * source. Refuses a page item with {@link KnowledgeSequencePageItemError}.
    */
-  abstract removeItem(input: {
+  async removeItem(input: {
     sequenceId: string;
     externalId: string;
     writtenBy: string;
     deletedAt?: Date;
-  }): Promise<KnowledgeSequenceItemRemoveResult>;
+  }): Promise<KnowledgeSequenceItemRemoveResult> {
+    const { sequenceId, ...item } = input;
+    return (await this.removeItems({ sequenceId, items: [item] }))[0]!;
+  }
+  /** {@link removeItem} for each of `items` in order, in one transaction; a refusal writes nothing. */
+  abstract removeItems(input: {
+    sequenceId: string;
+    items: KnowledgeSequenceItemRemoveInput[];
+  }): Promise<KnowledgeSequenceItemRemoveResult[]>;
+  /**
+   * The stored items of the sequence among `externalIds`, deleted ones included, keyed by
+   * `externalId`; unknown ids are left out. For the host: no read scope, so it is never reached
+   * from agent tools, routes or `knowledge_read`.
+   */
+  abstract getItemsByExternalId(input: {
+    sequenceId: string;
+    externalIds: string[];
+  }): Promise<Map<string, KnowledgeSequenceItemRecord>>;
   /**
    * One item by its store `id`, deleted ones included (content cleared), or null when the sequence
    * isn't a live sequence page readable under `read` or has no such item.
@@ -790,4 +829,362 @@ export function decodeKnowledgeSequenceCursor(
   const occurredAt = Number(match?.[1]);
   if (!match || !Number.isSafeInteger(occurredAt)) throw new TypeError('Not a timeline sequence cursor.');
   return { orderBy, occurredAt, id: match[2]! };
+}
+
+/** What a store reads for {@link planKnowledgeSequenceItemUpserts}, under its sequence row lock. Each call is one read per chunk. */
+export interface KnowledgeSequenceItemReads {
+  /** Stored items among `externalIds`, deleted ones included. */
+  items(externalIds: string[]): Promise<KnowledgeSequenceItemRecord[]>;
+  /** Stored items holding any of `positions`. */
+  holders(positions: string[]): Promise<Array<{ position: string; externalId: string }>>;
+  /** The highest stored position, or null. */
+  last(): Promise<string | null>;
+  /**
+   * For each request, the two nearest stored positions past `position` on `side` (`after`: greater,
+   * ascending; `before`: less, descending), not among its `exclude`, with their holders; fewer when
+   * there are fewer. In request order.
+   */
+  nearest(requests: KnowledgeSequenceNearestRequest[]): Promise<KnowledgeSequenceHolder[][]>;
+  /** The live scope pages among `ids`; called once per call, only when an item sets stamps. */
+  scopes(ids: string[]): Promise<string[]>;
+}
+
+/** A position to look past, for {@link KnowledgeSequenceItemReads.nearest}. */
+export interface KnowledgeSequenceNearestRequest {
+  position: string;
+  side: 'after' | 'before';
+  /** Stored positions to skip: keys the call already moved their items away from. */
+  exclude?: string[];
+}
+
+/** A stored position and the item holding it. */
+export interface KnowledgeSequenceHolder {
+  position: string;
+  externalId: string;
+}
+
+/** An item a call writes: its final record (`searchText` aside), and whether it was stored before the call. */
+export interface KnowledgeSequenceItemWrite {
+  item: KnowledgeSequenceItemRecord;
+  stored: boolean;
+}
+
+/** A deep copy that goes through JSON for properties, which may nest deeper than `structuredClone` reaches. */
+export function copyKnowledgeSequenceItem(item: KnowledgeSequenceItemRecord): KnowledgeSequenceItemRecord {
+  return {
+    ...item,
+    occurredAt: item.occurredAt && new Date(item.occurredAt),
+    writtenAt: new Date(item.writtenAt),
+    editedAt: item.editedAt && new Date(item.editedAt),
+    deletedAt: item.deletedAt && new Date(item.deletedAt),
+    links: item.links.map(link => ({ ...link })),
+    stampScopeIds: item.stampScopeIds && [...item.stampScopeIds],
+    properties: item.properties === null ? null : JSON.parse(JSON.stringify(item.properties)),
+  };
+}
+
+/**
+ * Plans {@link KnowledgeSequencesStorage.upsertItems} for a store: checks every item, reads what the
+ * call needs in a fixed number of batched reads (anchors on stored items in one grouped read), applies
+ * the items in order over what it read, and returns each result and the rows to write. The store
+ * writes the rows, one per `externalId`, in chunks. Throws on the first refusal, before anything is
+ * written. Every store runs this, so the item rules live in one place.
+ */
+export async function planKnowledgeSequenceItemUpserts(
+  sequence: KnowledgeSequenceRecord,
+  inputs: Omit<UpsertKnowledgeSequenceItemInput, 'sequenceId'>[],
+  reads: KnowledgeSequenceItemReads,
+  /** Takes each result at its turn, so a store still sees the ones before a refusal the plan throws. */
+  onResult?: (result: KnowledgeSequenceItemUpsertResult) => void,
+): Promise<{ results: KnowledgeSequenceItemUpsertResult[]; writes: KnowledgeSequenceItemWrite[] }> {
+  const sequenceId = sequence.pageId;
+  const items = inputs.map(input => ({ ...input, sequenceId }));
+  // A malformed input is refused at its turn, so an earlier refusal still wins; it reads nothing.
+  const refused = new Map<number, unknown>();
+  items.forEach((input, i) => {
+    try {
+      checkKnowledgeSequenceLightItem(sequenceId, input.externalId);
+      checkKnowledgeSequenceItemInput(input, sequence);
+    } catch (error) {
+      refused.set(i, error);
+    }
+  });
+  const valid = items.filter((_, i) => !refused.has(i));
+  const wanted = new Set<string>();
+  for (const input of valid) {
+    wanted.add(input.externalId);
+    if (input.after !== undefined) wanted.add(input.after);
+    if (input.before !== undefined) wanted.add(input.before);
+  }
+  // What each item looks like now: stored, then as the call has written it so far.
+  const now = new Map<string, KnowledgeSequenceItemRecord>();
+  // The keys the items in `now` hold, sorted, and which items hold each: placement looks up
+  // neighbours, the tail and holders here instead of scanning every item the call has written.
+  const keys: string[] = [];
+  const keyHolders = new Map<string, Set<string>>();
+  const firstAtOrPast = (key: string) => {
+    let lo = 0;
+    let hi = keys.length;
+    while (lo < hi) {
+      const mid = (lo + hi) >> 1;
+      if (keys[mid]! < key) lo = mid + 1;
+      else hi = mid;
+    }
+    return lo;
+  };
+  const setNow = (item: KnowledgeSequenceItemRecord) => {
+    const old = now.get(item.externalId)?.position;
+    if (old) {
+      const held = keyHolders.get(old)!;
+      held.delete(item.externalId);
+      if (held.size === 0) {
+        keyHolders.delete(old);
+        keys.splice(firstAtOrPast(old), 1);
+      }
+    }
+    now.set(item.externalId, item);
+    if (item.position) {
+      const held = keyHolders.get(item.position);
+      if (held) held.add(item.externalId);
+      else {
+        keyHolders.set(item.position, new Set([item.externalId]));
+        keys.splice(firstAtOrPast(item.position), 0, item.position);
+      }
+    }
+  };
+  const heldByOther = (key: string, self: string) => {
+    const held = keyHolders.get(key);
+    return held !== undefined && (held.size > 1 || !held.has(self));
+  };
+  for (const item of await reads.items([...wanted])) setNow(item);
+  const before = new Set(now.keys());
+  // Which item held each stored key before the call, among those it read.
+  const storedAt = new Map(
+    [...now.values()].flatMap(item => (item.position ? [[item.position, item.externalId]] : [])),
+  );
+  const positioned = sequence.orderBy === 'position';
+  const explicit = positioned
+    ? [...new Set(valid.flatMap(input => (input.position === undefined ? [] : [input.position])))]
+    : [];
+  const holders = new Map<string, string[]>();
+  for (const { position, externalId } of explicit.length > 0 ? await reads.holders(explicit) : []) {
+    holders.set(position, [...(holders.get(position) ?? []), externalId]);
+  }
+  let storedLast: Promise<string | null> | undefined;
+  const stampIds = [...new Set(valid.flatMap(input => input.stampScopeIds ?? []))];
+  const liveScopes = new Set(stampIds.length > 0 ? await reads.scopes(stampIds) : []);
+
+  // Stored neighbours past anchor keys. One grouped read covers every anchor stored before the call;
+  // an anchor the call itself placed lands inside a gap already read, so it needs no read of its own.
+  const gaps: Array<KnowledgeSequenceNearestRequest & { rows: KnowledgeSequenceHolder[] }> = [];
+  const exactGaps = new Map<string, (typeof gaps)[number]>();
+  const readGaps = async (requests: KnowledgeSequenceNearestRequest[]) => {
+    const rows = requests.length > 0 ? await reads.nearest(requests) : [];
+    requests.forEach((request, i) => {
+      const gap = { ...request, rows: rows[i] ?? [] };
+      gaps.push(gap);
+      const key = `${request.side}:${request.position}`;
+      if (!exactGaps.has(key)) exactGaps.set(key, gap);
+    });
+  };
+  if (positioned) {
+    const anchored = new Map<string, KnowledgeSequenceNearestRequest>();
+    for (const input of valid) {
+      for (const [side, anchor] of [
+        ['after', input.after],
+        ['before', input.before],
+      ] as const) {
+        const position = anchor === undefined ? null : (now.get(anchor)?.position ?? null);
+        if (position !== null) anchored.set(`${side}:${position}`, { position, side });
+      }
+    }
+    await readGaps([...anchored.values()]);
+  }
+  // The rows past `at` are the rows past a read key `k` when no stored key lies between them.
+  const covering = (at: string, side: 'after' | 'before') =>
+    exactGaps.get(`${side}:${at}`) ??
+    gaps.find(gap => {
+      if (gap.side !== side) return false;
+      const first = gap.rows[0]?.position;
+      return side === 'after'
+        ? gap.position <= at && (first === undefined || at < first)
+        : gap.position >= at && (first === undefined || at > first);
+    });
+  const holds = (externalId: string, position: string) => now.get(externalId)?.position === position;
+  // The nearest stored key past `at` still held by its stored item: a key the call moved away from
+  // is free now, so placement reads past it, as a call per item would. A read past `from` skips the
+  // keys the call vacated there, so a run of moved neighbours costs one read, not one per pair.
+  const storedNext = async (at: string, side: 'after' | 'before', skip: string) => {
+    for (let from = at; ;) {
+      let gap = covering(from, side);
+      if (!gap) {
+        const exclude = [...storedAt.keys()].filter(
+          position => (side === 'after' ? position > from : position < from) && vacated(position),
+        );
+        await readGaps([exclude.length > 0 ? { position: from, side, exclude } : { position: from, side }]);
+        gap = gaps[gaps.length - 1]!;
+      }
+      const live = gap.rows.find(
+        row => row.externalId !== skip && (!now.has(row.externalId) || holds(row.externalId, row.position)),
+      );
+      if (live) return live.position;
+      // Fewer than two rows means nothing lies further out.
+      if (gap.rows.length < 2) return null;
+      from = gap.rows[gap.rows.length - 1]!.position;
+    }
+  };
+  const vacated = (position: string) => {
+    const holder = storedAt.get(position);
+    return holder !== undefined && !holds(holder, position);
+  };
+  const taken = (position: string, self: string) => {
+    if (heldByOther(position, self)) return true;
+    // A stored holder the call has read since governs by what it looks like now.
+    return (holders.get(position) ?? []).some(
+      holder => holder !== self && (!now.has(holder) || holds(holder, position)),
+    );
+  };
+  /** The nearest key past `at` held by an item the call knows, other than `skip`. */
+  const writtenNext = (at: string, side: 'after' | 'before', skip: string) => {
+    if (side === 'after') {
+      for (let i = firstAtOrPast(at); i < keys.length; i++) {
+        if (keys[i]! > at && heldByOther(keys[i]!, skip)) return keys[i]!;
+      }
+    } else {
+      for (let i = firstAtOrPast(at) - 1; i >= 0; i--) if (heldByOther(keys[i]!, skip)) return keys[i]!;
+    }
+    return null;
+  };
+  const place = async (input: UpsertKnowledgeSequenceItemInput, stored: KnowledgeSequenceItemRecord | undefined) =>
+    knowledgeSequenceItemPosition(input, stored, {
+      neighbour: async (externalId, side) => {
+        const anchor = externalId === input.externalId ? undefined : now.get(externalId);
+        if (!anchor?.position) return null;
+        const at = anchor.position;
+        // The nearest key past the anchor, stored and still held, or written by the call.
+        const found = [await storedNext(at, side, input.externalId), writtenNext(at, side, input.externalId)].filter(
+          (key): key is string => key !== null && (side === 'after' ? key > at : key < at),
+        );
+        const next = found.length === 0 ? null : found.reduce((a, b) => ((side === 'after' ? b < a : b > a) ? b : a));
+        return { position: at, next };
+      },
+      last: async () => {
+        let tail = await (storedLast ??= reads.last());
+        // The stored tail moved earlier in the call: the last key still held is further in.
+        if (tail !== null && vacated(tail)) tail = await storedNext(tail, 'before', '');
+        let i = keys.length - 1;
+        while (i >= 0 && !heldByOther(keys[i]!, input.externalId)) i--;
+        const found = [tail, i >= 0 ? keys[i]! : null].filter((key): key is string => key !== null);
+        return found.length === 0 ? null : found.reduce((a, b) => (b > a ? b : a));
+      },
+      taken: async position => taken(position, input.externalId),
+    });
+
+  const planned: KnowledgeSequenceItemUpsertResult[] = [];
+  const results = {
+    push(result: KnowledgeSequenceItemUpsertResult) {
+      planned.push(result);
+      onResult?.(result);
+    },
+  };
+  const changed = new Set<string>();
+  for (const [i, input] of items.entries()) {
+    if (refused.has(i)) throw refused.get(i);
+    const stored = now.get(input.externalId);
+    // Settled before placement, so an older edit is ignored rather than refused over a key it no longer holds.
+    if (stored?.deletedAt && !input.restore) {
+      results.push({ status: 'ignored', reason: 'deleted', item: copyKnowledgeSequenceItem(stored) });
+      continue;
+    }
+    if (stored && !stored.deletedAt && isStaleKnowledgeSequenceEdit(stored, input)) {
+      results.push({ status: 'ignored', reason: 'stale', item: copyKnowledgeSequenceItem(stored) });
+      continue;
+    }
+    const stampScopeIds = knowledgeSequenceItemStamps(input, stored);
+    const deadStamp = input.stampScopeIds?.find(id => !liveScopes.has(id));
+    if (deadStamp !== undefined) {
+      throw new KnowledgeSequenceItemInvalidError(
+        'stampScopeIds',
+        `A sequence item's stamp ${deadStamp} is not a live scope.`,
+      );
+    }
+    const position = positioned ? await place(input, stored) : null;
+    const fields = {
+      occurredAt: input.occurredAt ? new Date(input.occurredAt) : null,
+      position,
+      editedAt: input.editedAt ? new Date(input.editedAt) : null,
+      ...knowledgeSequenceItemContent(input),
+      writtenBy: input.writtenBy,
+      pageId: null,
+      placementIdentity: knowledgeSequencePlacementIdentity(input, stored),
+      stampScopeIds,
+    };
+    let item: KnowledgeSequenceItemRecord;
+    let status: 'created' | 'updated';
+    if (!stored) {
+      item = {
+        id: createKnowledgeUlid(),
+        sequenceId,
+        externalId: input.externalId,
+        writtenAt: new Date(),
+        deletedAt: null,
+        version: 1,
+        ...fields,
+      };
+      status = 'created';
+    } else {
+      if (!stored.deletedAt && sameKnowledgeSequenceItem(stored, input, position)) {
+        results.push({ status: 'unchanged', item: copyKnowledgeSequenceItem(stored) });
+        continue;
+      }
+      item = { ...stored, ...fields, deletedAt: null, version: stored.version + 1 };
+      // An item the call created stays `created` in the store's eyes; only its result says `updated`.
+      status = 'updated';
+    }
+    setNow(item);
+    changed.add(input.externalId);
+    results.push({ status, item: copyKnowledgeSequenceItem(item) });
+  }
+  return {
+    results: planned,
+    writes: [...changed].map(externalId => ({ item: now.get(externalId)!, stored: before.has(externalId) })),
+  };
+}
+
+/** Plans {@link KnowledgeSequencesStorage.removeItems} over the stored items the call names, as {@link planKnowledgeSequenceItemUpserts} does. */
+export function planKnowledgeSequenceItemRemoves(
+  sequenceId: string,
+  inputs: KnowledgeSequenceItemRemoveInput[],
+  stored: KnowledgeSequenceItemRecord[],
+): { results: KnowledgeSequenceItemRemoveResult[]; writes: KnowledgeSequenceItemRecord[] } {
+  for (const input of inputs) checkKnowledgeSequenceLightItem(sequenceId, input.externalId);
+  const now = new Map(stored.map(item => [item.externalId, item]));
+  const changed = new Set<string>();
+  const results: KnowledgeSequenceItemRemoveResult[] = inputs.map(input => {
+    const item = now.get(input.externalId);
+    if (!item) return { status: 'missing' };
+    if (item.deletedAt) return { status: 'unchanged', item: copyKnowledgeSequenceItem(item) };
+    const removed = {
+      ...item,
+      title: null,
+      body: null,
+      links: [],
+      properties: null,
+      placementIdentity: null,
+      deletedAt: input.deletedAt ? new Date(input.deletedAt) : new Date(),
+      writtenBy: input.writtenBy,
+      version: item.version + 1,
+    };
+    now.set(input.externalId, removed);
+    changed.add(input.externalId);
+    return { status: 'removed', item: copyKnowledgeSequenceItem(removed) };
+  });
+  return { results, writes: [...changed].map(externalId => now.get(externalId)!) };
+}
+
+/** Splits `values` into runs of at most `size`, for stores that bind each value as a parameter. */
+export function chunkKnowledgeSequenceValues<T>(values: T[], size: number): T[][] {
+  const chunks: T[][] = [];
+  for (let i = 0; i < values.length; i += size) chunks.push(values.slice(i, i + size));
+  return chunks;
 }
