@@ -107,10 +107,12 @@ function Explorer({
     pending.current = null;
   }, [searchParams]);
   // A null value drops the param: an empty-canvas click clears `page`.
-  const update = (name: string, value: string | null) => {
+  const update = (name: string, value: string | null, also?: Record<string, string | null>) => {
     const next = new URLSearchParams(pending.current ?? searchParams);
-    if (value === null) next.delete(name);
-    else next.set(name, value);
+    for (const [key, val] of Object.entries({ [name]: value, ...also })) {
+      if (val === null) next.delete(key);
+      else next.set(key, val);
+    }
     pending.current = next;
     setSearchParams(next);
   };
@@ -119,7 +121,9 @@ function Explorer({
       graph={graph}
       source={source}
       selectedPageId={selectedPageId}
-      onSelect={pageId => update('page', pageId)}
+      selectedItemId={searchParams.get('item')}
+      // `item` names one item of the page, from a `[[page@itemId]]` link; any other selection drops it.
+      onSelect={(pageId, itemId) => update('page', pageId, { item: itemId ?? null })}
       view={view}
       onViewChange={next => update('view', next)}
       sequencePreviews={sequencePreviews}

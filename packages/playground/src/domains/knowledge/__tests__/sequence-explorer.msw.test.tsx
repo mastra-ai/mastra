@@ -2,7 +2,7 @@ import type { KnowledgePageResponse, KnowledgeSequenceResponse } from '@mastra/c
 import { KnowledgePageExplorer } from '@mastra/playground-ui/domains/knowledge/components/KnowledgePageExplorer';
 import { act, fireEvent, screen, waitFor, within } from '@testing-library/react';
 import { http, HttpResponse } from 'msw';
-import { describe, expect, it, vi } from 'vitest';
+import { afterEach, describe, expect, it, vi } from 'vitest';
 import { KnowledgeSequenceView } from '../../../pages/knowledge/sequence';
 import { server } from '../../../test/msw-server';
 import { renderWithProviders, TEST_BASE_URL } from '../../../test/render';
@@ -63,15 +63,18 @@ function setup({
 
 function Explorer({
   pageId = 'general',
+  itemId,
   onSelect = () => {},
 }: {
   pageId?: string;
-  onSelect?: (id: string | null) => void;
+  itemId?: string;
+  onSelect?: (id: string | null, itemId?: string) => void;
 }) {
   return (
     <KnowledgePageExplorer
       graph={explorerGraph}
       selectedPageId={pageId}
+      selectedItemId={itemId}
       onSelect={onSelect}
       view="page"
       onViewChange={() => {}}
@@ -85,8 +88,12 @@ function Explorer({
     />
   );
 }
-async function renderPage(pageId = 'general', onSelect?: (id: string | null) => void) {
-  const result = renderWithProviders(<Explorer pageId={pageId} onSelect={onSelect} />);
+async function renderPage(
+  pageId = 'general',
+  onSelect?: (id: string | null, itemId?: string) => void,
+  itemId?: string,
+) {
+  const result = renderWithProviders(<Explorer pageId={pageId} onSelect={onSelect} itemId={itemId} />);
   await screen.findByRole('list', { name: 'Sequence items' });
   return result;
 }
@@ -355,6 +362,55 @@ describe('Knowledge sequence explorer through the SDK', () => {
         await within(screen.getByRole('list', { name: 'Sequence items' })).findByRole('button', { name: 'Runbook' }),
       );
       expect(onSelect).toHaveBeenCalledWith('runbook');
+    });
+  });
+  describe('when item text links one item of a timeline', () => {
+    it('opens that timeline with the item named, and leaves an unknown page unresolved', async () => {
+      setup({
+        respond: () =>
+          sequenceResponse(
+            [item('l1', '2026-11-03T09:00:00.000Z', 'Follow-up to [[general@e1]] and [[Nowhere@e1]]'), root],
+            null,
+          ),
+      });
+      const onSelect = vi.fn();
+      await renderPage('general', onSelect);
+      const list = within(screen.getByRole('list', { name: 'Sequence items' }));
+      fireEvent.click(await list.findByRole('button', { name: '#general' }));
+      expect(onSelect).toHaveBeenLastCalledWith('general', 'e1');
+      expect(list.getByText('Nowhere@e1').dataset.testid).toBe('knowledge-body-link-unresolved');
+    });
+  });
+  describe('when the selection names an item of the timeline', () => {
+    const original = Element.prototype.scrollIntoView;
+    afterEach(() => {
+      Element.prototype.scrollIntoView = original;
+    });
+    it('marks that item and scrolls it into view', async () => {
+      const scrolled: Element[] = [];
+      const scrollIntoView = vi.fn(function (this: Element) {
+        scrolled.push(this);
+      });
+      Element.prototype.scrollIntoView = scrollIntoView;
+      setup();
+      await renderPage('general', undefined, 'e1');
+      const rows = within(screen.getByRole('list', { name: 'Sequence items' })).getAllByRole('listitem');
+      const current = rows.filter(row => row.getAttribute('aria-current') === 'true');
+      expect(current).toHaveLength(1);
+      expect(current[0]?.textContent).toContain('Deploy is starting');
+      expect(scrolled).toContain(current[0]);
+    });
+    it('marks nothing when the item is not in the list', async () => {
+      const scrolled: Element[] = [];
+      Element.prototype.scrollIntoView = vi.fn(function (this: Element) {
+        scrolled.push(this);
+      });
+      setup();
+      await renderPage('general', undefined, 'missing');
+      const list = screen.getByRole('list', { name: 'Sequence items' });
+      const rows = within(list).getAllByRole('listitem');
+      expect(rows.some(row => row.hasAttribute('aria-current'))).toBe(false);
+      expect(scrolled.filter(element => list.contains(element))).toEqual([]);
     });
   });
   describe('when a linked page is renamed after it loads', () => {

@@ -189,8 +189,10 @@ export interface KnowledgeExplorerSequenceViewProps {
   pageId: string;
   info: KnowledgeExplorerSequenceInfo;
   onOpenPage?: (pageId: string) => void;
-  onPageClick?: (page: KnowledgePagePayload) => void;
+  onPageClick?: (page: KnowledgePagePayload, itemId?: string) => void;
   knownPages?: ReadonlyMap<string, KnowledgePagePayload>;
+  /** The item to mark and scroll to, when it is in the list. */
+  focusItemId?: string;
 }
 
 export interface KnowledgeExplorerSource {
@@ -225,8 +227,13 @@ export interface KnowledgePageExplorerProps {
   graph: KnowledgeExplorerGraph;
   source: KnowledgeExplorerSource;
   selectedPageId: string | null;
-  /** `null` clears the selection: a click on empty graph canvas. */
-  onSelect: (pageId: string | null) => void;
+  /** The item of the selected timeline page to show, from a `[[page@itemId]]` link. */
+  selectedItemId?: string | null;
+  /**
+   * `null` clears the selection: a click on empty graph canvas. `itemId` names one item of the page, from a
+   * `[[page@itemId]]` link; it is left out for every other selection, which shows no item.
+   */
+  onSelect: (pageId: string | null, itemId?: string) => void;
   view: KnowledgeExplorerView;
   onViewChange: (view: KnowledgeExplorerView) => void;
   toolbarEnd?: ReactNode;
@@ -753,15 +760,17 @@ function SelectedPage({
   compact,
   onOpenPage,
   sequencePreview,
+  focusItemId,
 }: {
   source: KnowledgeExplorerSource;
   pageId: string;
   pagesById: ReadonlyMap<string, KnowledgePagePayload>;
-  onSelect: (pageId: string) => void;
+  onSelect: (pageId: string, itemId?: string) => void;
   highlightMentionOf?: string;
   compact?: boolean;
   onOpenPage?: () => void;
   sequencePreview?: ReactNode;
+  focusItemId?: string;
 }) {
   const detail = source.usePage(pageId);
   const activity = (source.useActivity ?? noActivity)(pageId);
@@ -785,7 +794,7 @@ function SelectedPage({
       />
     );
   }
-  const onPageClick = (page: KnowledgePagePayload) => onSelect(page.id);
+  const onPageClick = (page: KnowledgePagePayload, itemId?: string) => onSelect(page.id, itemId);
   const next = detail.data.notesNextCursor;
   return (
     <KnowledgePageDetail
@@ -811,6 +820,7 @@ function SelectedPage({
               onOpenPage: onSelect,
               onPageClick,
               knownPages: known,
+              focusItemId,
             })
           : undefined
       }
@@ -1053,6 +1063,7 @@ export function KnowledgePageExplorer({
   flush = false,
   fullBleedGraph = false,
   sequencePreviews: hostPreviews,
+  selectedItemId,
 }: KnowledgePageExplorerProps) {
   const narrow = useIsMobile(1024);
   const view = !narrow && requestedView === 'tree' ? 'graph' : requestedView;
@@ -1360,8 +1371,9 @@ export function KnowledgePageExplorer({
     setHistory(current => current.slice(0, -1));
     onSelect(backTo);
   };
-  const openPage = (pageId: string) => {
-    onSelect(pageId);
+  const openPage = (pageId: string, itemId?: string) => {
+    if (itemId === undefined) onSelect(pageId);
+    else onSelect(pageId, itemId);
     onViewChange('page');
   };
   const frameInGraph = (pageId: string) => {
@@ -1382,9 +1394,9 @@ export function KnowledgePageExplorer({
       setFocusScopeId(null);
     }
   };
-  const openAnywhere = (pageId: string) => {
+  const openAnywhere = (pageId: string, itemId?: string) => {
     leaveScopeFocusFor(pageId);
-    openPage(pageId);
+    openPage(pageId, itemId);
   };
   // An item opens its child page when it places one, else its sequence's full list on the Page tab.
   const openSequenceItem = (sequence: KnowledgePagePayload, item: KnowledgeExplorerSequenceItem) =>
@@ -1400,11 +1412,12 @@ export function KnowledgePageExplorer({
   );
   // From search: in the graph, a first pick frames the page there and a second pick of the focused page opens
   // it, like the tree. A fixed graph that lacks the page has nothing to frame, so it opens as a page.
-  const selectFromSearch = (pageId: string) => {
-    if (view === 'graph' && (lazyMode || pagesById.has(pageId)) && pageId !== selectedPageId) {
+  // A link to one item always opens its timeline as a page, where the item shows.
+  const selectFromSearch = (pageId: string, itemId?: string) => {
+    if (itemId === undefined && view === 'graph' && (lazyMode || pagesById.has(pageId)) && pageId !== selectedPageId) {
       leaveScopeFocusFor(pageId);
       frameInGraph(pageId);
-    } else openAnywhere(pageId);
+    } else openAnywhere(pageId, itemId);
   };
   const focusScope = focusScopeId
     ? (lazy.pages.find(page => page.id === focusScopeId) ?? pagesById.get(focusScopeId))
@@ -1649,6 +1662,7 @@ export function KnowledgePageExplorer({
                 pageId={selectedPageId}
                 pagesById={pagesById}
                 onSelect={openAnywhere}
+                focusItemId={selectedItemId ?? undefined}
                 highlightMentionOf={highlightMentionOf}
               />
             </section>
@@ -1848,6 +1862,7 @@ export function KnowledgePageExplorer({
                         pageId={selectedPageId}
                         pagesById={pagesById}
                         onSelect={openAnywhere}
+                        focusItemId={selectedItemId ?? undefined}
                         highlightMentionOf={highlightMentionOf}
                       />
                     </div>

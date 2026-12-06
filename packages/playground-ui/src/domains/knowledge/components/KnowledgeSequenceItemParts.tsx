@@ -1,4 +1,4 @@
-import { useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import type { ReactNode } from 'react';
 
 import { knowledgePageRefIndex } from '../lib/pageRefs';
@@ -75,19 +75,36 @@ function ItemRow({
   info,
   onOpenPage,
   links,
+  focused,
 }: {
   item: KnowledgeExplorerSequenceItem;
   info?: KnowledgeExplorerSequenceInfo;
   onOpenPage?: (pageId: string) => void;
-  links?: { index: KnowledgePageRefIndex; onPageClick: (page: KnowledgePagePayload) => void };
+  links?: { index: KnowledgePageRefIndex; onPageClick: (page: KnowledgePagePayload, itemId?: string) => void };
+  /** The item a `[[page@itemId]]` link opened: marked and scrolled into view. */
+  focused?: boolean;
 }) {
+  const rowRef = useRef<HTMLLIElement | null>(null);
+  useEffect(() => {
+    if (focused) rowRef.current?.scrollIntoView?.({ block: 'center' });
+  }, [focused]);
   const typeLabel = item.type ? (info?.itemSchema?.resolved?.types?.[item.type]?.label ?? item.type) : null;
   const properties = item.properties
     ? orderedProperties(item.properties, propertiesSchemaFor(info, item.type)?.properties)
     : [];
   const pageId = item.pageId;
   return (
-    <li className="flex flex-col gap-1 border-b border-border pb-3 last:border-b-0 last:pb-0">
+    <li
+      ref={rowRef}
+      aria-current={focused ? 'true' : undefined}
+      data-item-id={item.id}
+      className="flex flex-col gap-1 border-b border-border pb-3 last:border-b-0 last:pb-0"
+      style={
+        focused
+          ? { borderColor: 'var(--chart-blue)', boxShadow: '0 0 0 1px var(--chart-blue)', borderRadius: 4, padding: 8 }
+          : undefined
+      }
+    >
       <div className="flex flex-wrap items-center gap-x-2 gap-y-1">
         {typeLabel ? (
           <Badge variant="neutral" size="sm">
@@ -313,15 +330,18 @@ export function KnowledgeSequenceItemsList({
   isError,
   error,
   query,
+  focusItemId,
 }: {
   items: KnowledgeExplorerSequenceItem[];
   info: KnowledgeExplorerSequenceInfo;
   onOpenPage?: (pageId: string) => void;
-  links?: { index: KnowledgePageRefIndex; onPageClick: (page: KnowledgePagePayload) => void };
+  links?: { index: KnowledgePageRefIndex; onPageClick: (page: KnowledgePagePayload, itemId?: string) => void };
   isPending?: boolean;
   isError?: boolean;
   error?: Error | null;
   query?: string;
+  /** The item to mark and scroll to, when it is in the list. */
+  focusItemId?: string;
 }) {
   return (
     <>
@@ -343,7 +363,14 @@ export function KnowledgeSequenceItemsList({
       ) : (
         <ol aria-label="Sequence items" className="flex flex-col gap-3">
           {items.map(item => (
-            <ItemRow key={item.id} item={item} info={info} onOpenPage={onOpenPage} links={links} />
+            <ItemRow
+              key={item.id}
+              item={item}
+              info={info}
+              onOpenPage={onOpenPage}
+              links={links}
+              focused={focusItemId !== undefined && item.id === focusItemId}
+            />
           ))}
         </ol>
       )}

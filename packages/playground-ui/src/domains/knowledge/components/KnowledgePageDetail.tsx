@@ -17,7 +17,7 @@ import {
   KNOWLEDGE_PEEK_COUNTS,
   KNOWLEDGE_PEEK_PREVIEW,
 } from '../lib/pageLayout';
-import { bodyLinkRefs, knowledgePageRefIndex, noteMentionTarget } from '../lib/pageRefs';
+import { bodyLinkRefs, knowledgePageRefIndex, noteMentionTarget, resolveKnowledgeItemRef } from '../lib/pageRefs';
 import type { KnowledgePageRefIndex } from '../lib/pageRefs';
 import { KnowledgePagesByRef } from '../lib/pagesByRefContext';
 import { parseRecordSegments } from '../lib/recordText';
@@ -102,7 +102,7 @@ function knowledgePagePath(page: KnowledgePagePayload, ancestors: KnowledgePageP
 
 const BodyLinks = createContext<{
   index: KnowledgePageRefIndex;
-  onPageClick: (page: KnowledgePagePayload) => void;
+  onPageClick: (page: KnowledgePagePayload, itemId?: string) => void;
 } | null>(null);
 
 /**
@@ -113,14 +113,16 @@ function BodySpan({ node, ...props }: ComponentProps<'span'> & ExtraProps) {
   const links = useContext(BodyLinks);
   const ref = node?.properties[KNOWLEDGE_REF_PROPERTY];
   if (typeof ref !== 'string' || !links) return <span {...props} />;
-  const target = links.index.resolve(ref);
+  const page = links.index.resolve(ref);
+  const item = page ? undefined : resolveKnowledgeItemRef(links.index, ref);
+  const target = page ?? item?.page;
   return target ? (
     <KnowledgeTooltip label={ref}>
       <button
         type="button"
         data-testid="knowledge-body-link"
         className="rounded bg-badge-blue-subtle px-1 text-left font-medium wrap-anywhere text-badge-blue-foreground hover:underline"
-        onClick={() => links.onPageClick(target)}
+        onClick={() => links.onPageClick(target, item?.itemId)}
       >
         {target.name}
       </button>
@@ -180,7 +182,7 @@ export function KnowledgeLinkedMarkdown({
 }: {
   text: string;
   index: KnowledgePageRefIndex;
-  onPageClick: (page: KnowledgePagePayload) => void;
+  onPageClick: (page: KnowledgePagePayload, itemId?: string) => void;
   /** Show single line breaks as written, as chat-like item text expects. */
   keepLineBreaks?: boolean;
 }) {
@@ -374,7 +376,7 @@ export function KnowledgePageDetail({
   pin?: KnowledgePinPayload;
   /** Loaded pages, for scope names and mention links. */
   pagesById: ReadonlyMap<string, KnowledgePagePayload>;
-  onPageClick: (page: KnowledgePagePayload) => void;
+  onPageClick: (page: KnowledgePagePayload, itemId?: string) => void;
   /** Marks the notes that mention this page, e.g. after a mention line in the graph was clicked. */
   highlightMentionOf?: string;
   /** Readable ancestors, root first: a breadcrumb and the page's path. */

@@ -70,6 +70,21 @@ export function knowledgePageRefIndex(
 }
 
 /**
+ * A `[[page@itemId]]` ref to one item of a timeline page, as core reads it: only when no page answers to
+ * the whole ref, split at the last `@`. The item id keeps its case.
+ */
+export function resolveKnowledgeItemRef(
+  index: KnowledgePageRefIndex,
+  raw: string,
+): { page: KnowledgePagePayload; itemId: string } | undefined {
+  const ref = raw.trim();
+  const at = ref.lastIndexOf('@');
+  if (at <= 0 || at === ref.length - 1 || index.resolve(ref)) return undefined;
+  const page = index.resolve(ref.slice(0, at));
+  return page ? { page, itemId: ref.slice(at + 1) } : undefined;
+}
+
+/**
  * The page a note's `[[ref]]` links to: only one the server resolved the note's mentions to. When the index
  * can't walk the ref's path (pages on the way aren't loaded), a mentioned page stands for it if it is the only
  * one in the ref's scope (which must be loaded) whose key ends the path and whose loaded parents match the

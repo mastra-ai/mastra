@@ -5,6 +5,7 @@ import { KnowledgeSequenceView } from '../../../pages/knowledge/sequence';
 import { server } from '../../../test/msw-server';
 import { renderWithProviders, TEST_BASE_URL } from '../../../test/render';
 import { sequenceItem, sequencePage, sequenceResponse, timelineInfo } from './fixtures/sequence';
+import { pageResponse } from './fixtures/sequence-explorer-responses';
 
 function Sequence({
   info = timelineInfo,
@@ -58,6 +59,38 @@ describe('Studio sequence link lookups', () => {
       await waitFor(() => expect(queryClient.isFetching()).toBe(0));
       expect(lookups).toHaveLength(expected);
       expect(lookups).not.toContain('Unresolved name');
+    });
+  });
+
+  describe('when an item links one item of a page the view does not hold', () => {
+    it('fetches the page part of the ref and opens that page at the item', async () => {
+      server.use(
+        http.get(`${TEST_BASE_URL}/api/knowledge/main/pages/general/sequence`, () =>
+          HttpResponse.json(
+            sequenceResponse(
+              [sequenceItem('links', { title: 'Item link', body: 'See [[scope:docs#runbook@E-1]]' })],
+              null,
+            ),
+          ),
+        ),
+        http.get(`${TEST_BASE_URL}/api/knowledge/main/pages/:ref`, ({ params }) =>
+          params.ref === 'scope:docs#runbook'
+            ? HttpResponse.json(pageResponse('runbook'))
+            : HttpResponse.json({ error: 'Not found' }, { status: 404 }),
+        ),
+      );
+      const onPageClick = vi.fn();
+      renderWithProviders(
+        <KnowledgeSequenceView
+          knowledgeKey="main"
+          live={false}
+          pageId="general"
+          info={timelineInfo}
+          onPageClick={onPageClick}
+        />,
+      );
+      fireEvent.click(await screen.findByRole('button', { name: 'Runbook' }));
+      expect(onPageClick).toHaveBeenCalledWith(expect.objectContaining({ id: 'runbook' }), 'E-1');
     });
   });
 });

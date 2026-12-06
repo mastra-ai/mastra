@@ -24,6 +24,7 @@ export function KnowledgeSequenceView({
   onOpenPage,
   onPageClick,
   knownPages,
+  focusItemId,
 }: KnowledgeExplorerSequenceViewProps & { knowledgeKey: string; live: boolean }) {
   const [from, setFrom] = useState('');
   const [to, setTo] = useState('');
@@ -73,7 +74,14 @@ export function KnowledgeSequenceView({
   const items = results.slice(0, loaded).flatMap(result => result.data?.items ?? []);
   const failed = loaded > 0 && results[loaded]?.isError ? results[loaded] : undefined;
   const refKeys = onPageClick
-    ? [...new Set(items.flatMap(item => (item.body ? bodyLinkRefs(item.body).map(ref => ref.trim()) : [])))]
+    ? [
+        ...new Set(
+          items
+            .flatMap(item => (item.body ? bodyLinkRefs(item.body).map(ref => ref.trim()) : []))
+            // A `[[page@itemId]]` ref also asks for its page, since no page answers to the whole ref.
+            .flatMap(ref => (ref.lastIndexOf('@') > 0 ? [ref, ref.slice(0, ref.lastIndexOf('@'))] : [ref])),
+        ),
+      ]
         .filter(
           ref =>
             ref.includes(':') ||
@@ -132,6 +140,7 @@ export function KnowledgeSequenceView({
         isError={results[0]?.isError}
         error={results[0]?.error}
         query={query}
+        focusItemId={focusItemId}
       />
       <KnowledgeSequenceItems.Pagination
         error={failed ? (failed.error ?? new Error('Failed to load more items')) : null}

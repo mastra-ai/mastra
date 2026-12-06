@@ -1,7 +1,13 @@
 import { describe, expect, it } from 'vitest';
 
 import type { KnowledgePagePayload } from '../pageTypes';
-import { bodyLinkEdges, bodyLinkRefs, knowledgePageRefIndex, noteMentionTarget } from './pageRefs';
+import {
+  bodyLinkEdges,
+  bodyLinkRefs,
+  knowledgePageRefIndex,
+  noteMentionTarget,
+  resolveKnowledgeItemRef,
+} from './pageRefs';
 
 function page(id: string, parentId: string | null, extra: Partial<KnowledgePagePayload> = {}): KnowledgePagePayload {
   return {
@@ -85,6 +91,28 @@ describe('knowledgePageRefIndex with pages fetched by ref', () => {
         'notion:acme:conn#parent/abc123',
       ),
     ).toBeUndefined();
+  });
+});
+
+describe('resolveKnowledgeItemRef', () => {
+  const mailbox = page('mailbox', 'docs', { name: 'ops@Night', key: 'mailbox' });
+  const index = knowledgePageRefIndex([docs, workflows, mailbox]);
+  const item = (ref: string) => {
+    const target = resolveKnowledgeItemRef(index, ref);
+    return target && [target.page.id, target.itemId];
+  };
+
+  it('splits at the last @ and keeps the item id as written', () => {
+    expect(item('Workflows@Item-7')).toEqual(['workflows', 'Item-7']);
+    expect(item('docs:mastra#workflows@a@B')).toBeUndefined();
+    expect(item(' docs:mastra#workflows@B ')).toEqual(['workflows', 'B']);
+  });
+
+  it('leaves a ref a page answers to whole, and one with no page or no item, to page links', () => {
+    expect(item('ops@Night')).toBeUndefined();
+    expect(item('Nowhere@Item-7')).toBeUndefined();
+    expect(item('Workflows@')).toBeUndefined();
+    expect(item('@Item-7')).toBeUndefined();
   });
 });
 

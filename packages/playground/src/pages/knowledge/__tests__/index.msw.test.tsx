@@ -15,11 +15,13 @@ import {
   knowledgeTreeLevel,
   knowledgeTreeLevelWithChargebacks,
   paymentsActivity,
+  paymentsPage,
   paymentsPageMarkdownView,
   paymentsPageView,
   paymentsPageViewAfterEdit,
   paymentsUpdatedNotice,
   runbookSearch,
+  runbookPage,
   knowledgeGraphWithDisplayLabel,
 } from './fixtures/knowledge';
 import { Link } from '@/lib/link';
@@ -332,6 +334,45 @@ describe('Knowledge page', () => {
       fireEvent.click(screen.getByRole('tab', { name: 'Graph' }));
       expect(await screen.findByTestId('knowledge-graph-container')).toBeTruthy();
       expect(screen.queryByRole('region', { name: 'Selected page' })).toBeNull();
+    });
+  });
+
+  describe('when a page body links one item of a timeline', () => {
+    const withLinks = () => {
+      withInstance();
+      server.use(
+        http.get(`${api}/main/pages/page-payments`, () =>
+          HttpResponse.json({
+            ...paymentsPageView,
+            page: { ...paymentsPage, body: 'See [[Deploy Runbook@Item-7]] or [[Deploy Runbook]].' },
+          }),
+        ),
+        http.get(`${api}/main/pages/page-runbook`, () =>
+          HttpResponse.json({ ...paymentsPageView, page: runbookPage, notes: [] }),
+        ),
+      );
+    };
+    const search = () =>
+      Object.fromEntries(new URLSearchParams(screen.getByTestId('location-search').textContent ?? ''));
+
+    it('opens the timeline page with the item, in its case, in the URL', async () => {
+      withLinks();
+      renderPage('/knowledge?page=page-payments&view=page');
+      const detail = await screen.findByRole('region', { name: 'Selected page' });
+      const [itemLink] = await within(detail).findAllByRole('button', { name: 'Deploy Runbook' });
+      if (!itemLink) throw new Error('no item link');
+      fireEvent.click(itemLink);
+      await waitFor(() => expect(search()).toEqual({ page: 'page-runbook', view: 'page', item: 'Item-7' }));
+    });
+
+    it('drops the item from the URL when a plain page link opens', async () => {
+      withLinks();
+      renderPage('/knowledge?page=page-payments&view=page&item=old');
+      const detail = await screen.findByRole('region', { name: 'Selected page' });
+      const [, pageLink] = await within(detail).findAllByRole('button', { name: 'Deploy Runbook' });
+      if (!pageLink) throw new Error('no page link');
+      fireEvent.click(pageLink);
+      await waitFor(() => expect(search()).toEqual({ page: 'page-runbook', view: 'page' }));
     });
   });
 
