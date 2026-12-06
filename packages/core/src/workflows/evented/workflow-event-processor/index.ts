@@ -1675,8 +1675,8 @@ export class WorkflowEventProcessor extends EventProcessor {
     return false;
   }
 
-  private async publishFinishEvent(event: Pick<Event, 'type' | 'runId' | 'data'>) {
-    if (event.type === 'workflow.end' || event.type === 'workflow.fail') {
+  private async publishFinishEvent(event: Pick<Event, 'type' | 'runId' | 'data'>, terminal = false) {
+    if (terminal) {
       try {
         await this.onWorkflowTerminal?.(event);
       } catch (cause) {
@@ -1829,16 +1829,19 @@ export class WorkflowEventProcessor extends EventProcessor {
     }
 
     try {
-      await this.publishFinishEvent({
-        type: 'workflow.end',
-        runId,
-        data: {
-          ...finishArgs,
-          workflow: undefined,
-          state: finalState,
-          finishPendingCleanup: deleteSnapshotAfterEnd === true && !loopFailure,
+      await this.publishFinishEvent(
+        {
+          type: 'workflow.end',
+          runId,
+          data: {
+            ...finishArgs,
+            workflow: undefined,
+            state: finalState,
+            finishPendingCleanup: deleteSnapshotAfterEnd === true && !loopFailure,
+          },
         },
-      });
+        !paused,
+      );
 
       await this.assertCurrentRunFence(runId);
       // A loop failure still to report keeps the snapshot, accepting that a declined one can outlive the run.
@@ -2247,11 +2250,19 @@ export class WorkflowEventProcessor extends EventProcessor {
       });
     }
 
-    await this.publishFinishEvent({
-      type: 'workflow.fail',
-      runId,
-      data: { ...args, workflow: undefined, state: finalState, finishPendingCleanup: !ownershipLost && !shouldPersist },
-    });
+    await this.publishFinishEvent(
+      {
+        type: 'workflow.fail',
+        runId,
+        data: {
+          ...args,
+          workflow: undefined,
+          state: finalState,
+          finishPendingCleanup: !ownershipLost && !shouldPersist,
+        },
+      },
+      !ownershipLost,
+    );
 
     if (!ownershipLost && !shouldPersist) {
       // As with successful runs, cleanup must wait for every terminal publication.

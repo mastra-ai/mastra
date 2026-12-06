@@ -28,8 +28,11 @@ export interface OrchestrationWorkerConfig {
   /**
    * For terminal events handled by this worker's processor, awaited before publishing
    * the terminal result or deleting the snapshot. Must be idempotent.
+   * A rejection withholds finish publication and asks the transport to redeliver.
+   * Only Redis Streams and Valkey Streams bypass their delivery attempt cap;
+   * local-only deliveries retry in memory and do not survive process restart.
    * Delegated events are handled by the run owner's processor, not this worker's.
-   * To guarantee delivery of this callback, all processors that can own those runs
+   * To observe delegated runs, all processors that can own those runs
    * must configure it; the in-process Mastra handler does not invoke it.
    */
   onWorkflowTerminal?: (event: Pick<Event, 'type' | 'runId' | 'data'>) => Promise<void>;

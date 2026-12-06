@@ -59,7 +59,8 @@ async function setup({
   const mastra = new Mastra({ logger: false, storage, pubsub, workflows: { parent } });
   instances.push(mastra);
   mastra.__registerInternalWorkflow(workflow, 'child-run');
-  const processor = new TerminalProcessor({ mastra });
+  const onWorkflowTerminal = vi.fn(async (_event: Pick<Event, 'type' | 'runId' | 'data'>) => {});
+  const processor = new TerminalProcessor({ mastra, onWorkflowTerminal });
   const args: ProcessorArgs = {
     workflow,
     workflowId: 'child',
@@ -137,7 +138,8 @@ async function setup({
     rejectWhen: (predicate?: typeof reject) => {
       reject = predicate;
     },
-    consume: (event = endEvent()) => new TerminalProcessor({ mastra }).handle(event),
+    onWorkflowTerminal,
+    consume: (event = endEvent()) => new TerminalProcessor({ mastra, onWorkflowTerminal }).handle(event),
   };
 }
 
@@ -333,6 +335,7 @@ describe('evented terminal publication ordering', () => {
       expect(await f.consume()).toEqual({ ok: true });
       expect(await f.row()).toEqual(f.original);
       expect(f.deleted).not.toHaveBeenCalled();
+      expect(f.onWorkflowTerminal).not.toHaveBeenCalled();
     });
   }
 
@@ -354,7 +357,22 @@ describe('evented terminal publication ordering', () => {
     expect(await f.row()).toEqual(f.original);
     expect(f.deleted).not.toHaveBeenCalled();
     expect(updated).not.toHaveBeenCalled();
+    expect(f.onWorkflowTerminal).not.toHaveBeenCalled();
     expect(f.events.some(({ topic }) => topic === 'workflows-finish')).toBe(true);
+  });
+
+  it('reports a terminal failure before publishing the finish and deleting the snapshot', async () => {
+    const f = await setup();
+    f.args.prevResult = failedResult();
+    f.onWorkflowTerminal.mockImplementation(async () => {
+      expect(f.publish).not.toHaveBeenCalled();
+      expect(f.deleted).not.toHaveBeenCalled();
+    });
+    await f.processor.fail(f.args);
+    expect(f.onWorkflowTerminal).toHaveBeenCalledExactlyOnceWith(
+      expect.objectContaining({ type: 'workflow.fail', runId: f.args.runId }),
+    );
+    expect(await f.row()).toBeNull();
   });
 
   it('overrides inherited cleanup intent when the workflow uses default persistence', async () => {
