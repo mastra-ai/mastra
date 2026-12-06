@@ -90,9 +90,9 @@ export const mastra = new Mastra({
     name: 'allowPublicKeyRetrieval',
     type: 'boolean',
     description:
-      "Lets mysql2 fetch the server's RSA public key over a connection without TLS, which MySQL 8 needs for `caching_sha2_password` logins. Set to `false` when the connection uses SSL.",
+      "Lets mysql2 fetch the server's RSA public key over a connection without TLS, which MySQL 8 needs for `caching_sha2_password` logins. The key arrives unauthenticated, so only enable this on a network you trust; prefer `ssl`.",
     isOptional: true,
-    defaultValue: 'true',
+    defaultValue: 'false',
   },
 ]}
 />
@@ -142,9 +142,9 @@ export const mastra = new Mastra({
     name: 'allowPublicKeyRetrieval',
     type: 'boolean',
     description:
-      "Lets mysql2 fetch the server's RSA public key over a connection without TLS, which MySQL 8 needs for `caching_sha2_password` logins. Set to `false` when the connection uses SSL.",
+      "Lets mysql2 fetch the server's RSA public key over a connection without TLS, which MySQL 8 needs for `caching_sha2_password` logins. The key arrives unauthenticated, so only enable this on a network you trust; prefer `ssl`.",
     isOptional: true,
-    defaultValue: 'true',
+    defaultValue: 'false',
   },
   {
     name: 'max',
@@ -234,4 +234,15 @@ const memoryStore = await storage.getStore('memory')
 
 Use a durable MySQL database that your Mastra deployment can reach. Store credentials in environment variables, and enable SSL when your database provider requires it.
 
-MySQL 8 logs in with `caching_sha2_password` by default. Without TLS, the client has to fetch the server's RSA public key to complete that handshake, so `allowPublicKeyRetrieval` is enabled by default. When the connection uses SSL, set `allowPublicKeyRetrieval: false` to keep the client from requesting that key over a plaintext connection.
+MySQL 8 logs in with `caching_sha2_password` by default. Without TLS, the client can only finish that handshake by asking the server for its RSA public key, and mysql2 does not do that unless you opt in.
+
+<Callout type="warning">
+  **Public key retrieval is off by default.** A connection without TLS that
+  needs full `caching_sha2_password` authentication fails with
+  `PUBLIC_KEY_RETRIEVAL_NOT_ALLOWED` until you either enable `ssl` or set
+  `allowPublicKeyRetrieval: true`. The key the server sends is not
+  authenticated, so a rogue server or anyone on the network path can supply
+  their own key, receive the password encrypted to it, and decrypt it. Enable
+  `allowPublicKeyRetrieval` only when the path to the database is trusted, and
+  prefer `ssl` wherever you can.
+</Callout>

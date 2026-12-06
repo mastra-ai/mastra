@@ -73,7 +73,7 @@ describe('MySQLStore configuration', () => {
       waitForConnections: true,
       queueLimit: 2,
       dateStrings: true,
-      allowPublicKeyRetrieval: true,
+      allowPublicKeyRetrieval: false,
     });
 
     expect(poolInstances).toHaveLength(1);
@@ -167,23 +167,22 @@ describe('MySQLStore configuration', () => {
     await store.close();
   });
 
-  it('forwards allowPublicKeyRetrieval when the caller opts out', async () => {
+  it('forwards allowPublicKeyRetrieval when the caller opts in', async () => {
     const hostStore = new MySQLStore({
       host: 'localhost',
       user: 'user',
       password: 'pw',
       database: 'db',
-      ssl: true,
-      allowPublicKeyRetrieval: false,
+      allowPublicKeyRetrieval: true,
     });
-    expect(createPool).toHaveBeenLastCalledWith(expect.objectContaining({ allowPublicKeyRetrieval: false }));
+    expect(createPool).toHaveBeenLastCalledWith(expect.objectContaining({ allowPublicKeyRetrieval: true }));
     await hostStore.close();
 
     const connectionStringStore = new MySQLStore({
       connectionString: 'mysql://user:pass@localhost:3306/db',
-      allowPublicKeyRetrieval: false,
+      allowPublicKeyRetrieval: true,
     });
-    expect(createPool).toHaveBeenLastCalledWith(expect.objectContaining({ allowPublicKeyRetrieval: false }));
+    expect(createPool).toHaveBeenLastCalledWith(expect.objectContaining({ allowPublicKeyRetrieval: true }));
     await connectionStringStore.close();
   });
 

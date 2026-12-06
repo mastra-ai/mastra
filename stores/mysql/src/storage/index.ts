@@ -79,10 +79,12 @@ export type MySQLStoreConfig = (
   retention?: RetentionConfig;
 };
 
-// mysql2 3.26.0 made retrieving the server's RSA public key over a connection
-// without TLS an explicit opt-in. @mastra/mysql allowed it before that release,
-// so keep that behaviour by default; callers can opt out when they connect over TLS.
-const DEFAULT_ALLOW_PUBLIC_KEY_RETRIEVAL = true;
+// mysql2 3.26.0 requires an explicit opt-in to fetch the server's RSA public key
+// over a connection without TLS: the key arrives unauthenticated, so a rogue
+// server or anyone on the network path can supply their own key, receive the
+// encrypted password, and decrypt it. Keep that default. Connect over TLS, or set
+// allowPublicKeyRetrieval to true only on a network you trust.
+const DEFAULT_ALLOW_PUBLIC_KEY_RETRIEVAL = false;
 
 function validateConfig(config: MySQLStoreConfig): void {
   if ('connectionString' in config) {
