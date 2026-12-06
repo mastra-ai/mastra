@@ -1,7 +1,7 @@
 import { knowledgeSearchWords } from '@internal/core/knowledge-compat';
 import { createKnowledgeUlid, KnowledgeNotFoundError } from './base';
 import { knowledgePositionBetween } from './pages';
-import type { KnowledgePage, KnowledgeReadScope } from './pages';
+import type { KnowledgePage, KnowledgeProvenance, KnowledgeReadScope } from './pages';
 import {
   checkKnowledgeSequenceLightItem,
   checkKnowledgeSequenceMark,
@@ -11,6 +11,7 @@ import {
   encodeKnowledgeSequenceCursor,
   knowledgeSequenceItemSearchText,
   knowledgeSequenceTypeFilter,
+  knowledgeSequenceWriteChanged,
   planKnowledgeSequenceItemRemoves,
   planKnowledgeSequenceItemUpserts,
   knowledgeSequenceTypeMatches,
@@ -54,6 +55,8 @@ export interface InMemoryKnowledgeSequencePages {
   children(parentId: string): KnowledgePage[];
   /** Gives a page a new position, as marking a `position` sequence does for a missing or repeated key. */
   reposition(pageId: string, position: string): void;
+  /** Logs a `sequence-updated` event on the sequence page. */
+  logSequenceUpdated(pageId: string, provenance: KnowledgeProvenance): void;
 }
 
 const keyOf = (sequenceId: string, externalId: string) => JSON.stringify([sequenceId, externalId]);
@@ -264,6 +267,13 @@ export class InMemoryKnowledgeSequencesStorage extends KnowledgeSequencesStorage
     return record;
   }
 
+  /** The owning store runs write transactions one at a time, so a transaction already holds off the others. */
+  async lockSequence({ sequenceId }: { sequenceId: string }): Promise<KnowledgeSequenceRecord | null> {
+    const found = this.lookup(sequenceId);
+    if (!found || found.page.deletedAt) return null;
+    return this.getSequence({ pageId: sequenceId });
+  }
+
   /** Unstamped, or a stamp scope is live and readable under `read`. */
   #stampVisible(item: KnowledgeSequenceItemRecord, read: KnowledgeReadScope): boolean {
     if (read === 'all' || item.stampScopeIds === null) return true;
@@ -287,16 +297,19 @@ export class InMemoryKnowledgeSequencesStorage extends KnowledgeSequencesStorage
     sequenceId: string;
     items: Omit<UpsertKnowledgeSequenceItemInput, 'sequenceId'>[];
     refusals: 'report';
+    activity?: KnowledgeProvenance;
   }): Promise<KnowledgeSequenceItemBatchResult[]>;
   upsertItems(input: {
     sequenceId: string;
     items: Omit<UpsertKnowledgeSequenceItemInput, 'sequenceId'>[];
     refusals?: 'throw';
+    activity?: KnowledgeProvenance;
   }): Promise<KnowledgeSequenceItemUpsertResult[]>;
   upsertItems(input: {
     sequenceId: string;
     items: Omit<UpsertKnowledgeSequenceItemInput, 'sequenceId'>[];
     refusals?: 'throw' | 'report';
+    activity?: KnowledgeProvenance;
   }): Promise<KnowledgeSequenceItemBatchResult[]> {
     if (input.items.length === 0) return Promise.resolve([]);
     return this.serialize([input.sequenceId], async () => {
@@ -337,6 +350,8 @@ export class InMemoryKnowledgeSequencesStorage extends KnowledgeSequencesStorage
         { refusals: input.refusals },
       );
       for (const { item } of writes) this.#s.items.set(keyOf(sequenceId, item.externalId), copy(item));
+      if (input.activity && knowledgeSequenceWriteChanged(results))
+        this.pages.logSequenceUpdated(sequenceId, input.activity);
       return results;
     });
   }
@@ -344,6 +359,7 @@ export class InMemoryKnowledgeSequencesStorage extends KnowledgeSequencesStorage
   removeItems(input: {
     sequenceId: string;
     items: KnowledgeSequenceItemRemoveInput[];
+    activity?: KnowledgeProvenance;
   }): Promise<KnowledgeSequenceItemRemoveResult[]> {
     if (input.items.length === 0) return Promise.resolve([]);
     return this.serialize([input.sequenceId], async () => {
@@ -353,6 +369,8 @@ export class InMemoryKnowledgeSequencesStorage extends KnowledgeSequencesStorage
       );
       const { results, writes } = planKnowledgeSequenceItemRemoves(input.sequenceId, input.items, stored.map(copy));
       for (const item of writes) this.#s.items.set(keyOf(input.sequenceId, item.externalId), item);
+      if (input.activity && knowledgeSequenceWriteChanged(results))
+        this.pages.logSequenceUpdated(input.sequenceId, input.activity);
       return results;
     });
   }

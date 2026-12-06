@@ -57,6 +57,7 @@ const ACTIVITY_LABELS: Record<KnowledgeActivityAction, string> = {
   'note-restored': 'Note restored',
   'pin-added': 'Pinned',
   'pin-removed': 'Unpinned',
+  'sequence-updated': 'Items updated',
 };
 
 /** Who wrote something, readably: an importer's run id reads as "Importer". */

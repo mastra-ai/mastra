@@ -14,6 +14,7 @@ export class InMemoryKnowledgeStorage extends KnowledgeStorage {
   readonly #sequences = new InMemoryKnowledgeSequencesStorage((id, read) => this.#pageStore.sequencePage(id, read), {
     children: parentId => this.#pageStore.sequenceChildren(parentId),
     reposition: (pageId, position) => this.#pageStore.repositionForSequence(pageId, position),
+    logSequenceUpdated: (pageId, provenance) => this.#pageStore.logSequenceUpdated(pageId, provenance),
   });
 
   override get importers(): InMemoryKnowledgeImportersStorage {

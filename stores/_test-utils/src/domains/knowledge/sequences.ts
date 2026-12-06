@@ -1,9 +1,11 @@
+import { Knowledge, knowledgeMemoryScopes } from '@mastra/core/knowledge';
 import type { KnowledgeStorage, KnowledgeSequencesStorage } from '@mastra/core/storage';
 import {
   KnowledgeNotFoundError,
   KnowledgeSchemaRequiredError,
   KnowledgeSequenceItemInvalidError,
   KnowledgeSequenceItemPropertiesError,
+  KnowledgeSequenceItemVersionError,
   KnowledgeSequenceNotFoundError,
   KnowledgeSequenceOrderByChangeError,
   KnowledgeSequencePageItemError,
@@ -13,6 +15,7 @@ import {
   MAX_KNOWLEDGE_SEQUENCE_ITEM_STAMPS,
   MAX_KNOWLEDGE_SEQUENCE_JSON_DEPTH,
   MAX_KNOWLEDGE_SEQUENCE_MARK_CHILDREN,
+  MastraCompositeStore,
 } from '@mastra/core/storage';
 import { describe, expect, it } from 'vitest';
 
@@ -169,6 +172,59 @@ export function createKnowledgeSequenceTests(createStore: () => Promise<Knowledg
       expect(older).toMatchObject({ status: 'ignored', reason: 'stale', item: { body: 'edited', version: 2 } });
       const unedited = await item('1', 0, { body: 'message 1' });
       expect(unedited).toMatchObject({ status: 'ignored', reason: 'stale', item: { body: 'edited' } });
+    });
+
+    it('writes or removes an item only at the expected version, and reports the current one on a miss', async () => {
+      const { page, sequences, item } = await setup();
+      const created = await item('1', 0);
+      const stale = item('1', 0, { body: 'late', editedAt: at(1), expectedVersion: 2 });
+      await expect(stale).rejects.toBeInstanceOf(KnowledgeSequenceItemVersionError);
+      await expect(stale).rejects.toMatchObject({ externalId: '1', expectedVersion: 2, currentVersion: 1 });
+      await expect(item('new', 0, { expectedVersion: 1 })).rejects.toMatchObject({
+        externalId: 'new',
+        currentVersion: null,
+      });
+      expect(await sequences.getItemsByExternalId({ sequenceId: page.id, externalIds: ['new'] })).toEqual(new Map());
+
+      const edited = await item('1', 0, { body: 'edited', editedAt: at(1), expectedVersion: created.item.version });
+      expect(edited.item).toMatchObject({ body: 'edited', version: 2 });
+      const remove = (expectedVersion: number) =>
+        sequences.removeItem({ sequenceId: page.id, externalId: '1', writtenBy: importer, expectedVersion });
+      await expect(remove(1)).rejects.toMatchObject({ expectedVersion: 1, currentVersion: 2 });
+      expect((await item('1', 0, { body: 'edited', editedAt: at(1) })).status).toBe('unchanged');
+      expect(await remove(2)).toMatchObject({ status: 'removed', item: { version: 3 } });
+    });
+
+    it('logs one sequence-updated event per write call that changed an item, when asked', async () => {
+      const { store, page, sequences, item } = await setup();
+      const agent = { author: 'agent:sam' };
+      const events = async () =>
+        (await store.listPageActivity({ read: acme, pageId: page.id })).events.filter(
+          event => event.action === 'sequence-updated',
+        );
+
+      await item('quiet', 0);
+      expect(await events()).toEqual([]);
+
+      const created = await item('1', 1, { activity: agent });
+      expect(await events()).toMatchObject([{ action: 'sequence-updated', pageId: page.id, provenance: agent }]);
+
+      expect((await item('1', 1, { activity: agent })).status).toBe('unchanged');
+      await expect(
+        item('1', 1, { body: 'late', editedAt: at(2), expectedVersion: 9, activity: agent }),
+      ).rejects.toBeInstanceOf(KnowledgeSequenceItemVersionError);
+      expect(await events()).toHaveLength(1);
+
+      await sequences.removeItem({
+        sequenceId: page.id,
+        externalId: '1',
+        writtenBy: 'agent:sam',
+        expectedVersion: created.item.version,
+        activity: agent,
+      });
+      expect(await events()).toHaveLength(2);
+      await sequences.removeItem({ sequenceId: page.id, externalId: '1', writtenBy: 'agent:sam', activity: agent });
+      expect(await events()).toHaveLength(2);
     });
 
     it('keeps a deleted item deleted on replay unless restored', async () => {
@@ -633,6 +689,137 @@ export function createKnowledgeSequenceTests(createStore: () => Promise<Knowledg
       ).rejects.toThrow('roll back');
       const read = await sequencesOf(store).listItems({ sequenceId: page.id, read: 'all', limit: 10 });
       expect(read.items).toEqual([]);
+    });
+
+    it('holds off item writes in other transactions until the locking transaction ends', async () => {
+      const { store, page, item } = await setup();
+      const written = await item('a', 1);
+      let release!: () => void;
+      const released = new Promise<void>(resolve => (release = resolve));
+      let locked!: () => void;
+      const lockTaken = new Promise<void>(resolve => (locked = resolve));
+      const first = store.transaction(async tx => {
+        const record = await sequencesOf(tx).lockSequence({ sequenceId: page.id });
+        expect(record).toMatchObject({ pageId: page.id, orderBy: 'timeline' });
+        locked();
+        await released;
+        await sequencesOf(tx).upsertItem({
+          resolvedSchema: null,
+          sequenceId: page.id,
+          externalId: 'a',
+          occurredAt: at(1),
+          editedAt: at(2),
+          body: 'first',
+          writtenBy: importer,
+        });
+      });
+      await lockTaken;
+      let secondDone = false;
+      const second = store
+        .transaction(tx =>
+          sequencesOf(tx).upsertItem({
+            resolvedSchema: null,
+            sequenceId: page.id,
+            externalId: 'a',
+            occurredAt: at(1),
+            editedAt: at(3),
+            body: 'second',
+            writtenBy: 'importer:linear',
+          }),
+        )
+        .then(() => {
+          secondDone = true;
+        });
+      await new Promise(resolve => setTimeout(resolve, 200));
+      const doneWhileLocked = secondDone;
+      release();
+      await first;
+      await second;
+      expect(doneWhileLocked).toBe(false);
+      const now = await sequencesOf(store).getItem({ sequenceId: page.id, id: written.item.id, read: 'all' });
+      expect(now).toMatchObject({ body: 'second', writtenBy: 'importer:linear', version: 3 });
+    });
+
+    it('locks nothing and returns null for a sequence that is not live', async () => {
+      const { store, scope, page } = await setup();
+      const plain = await store.createPage({ parentId: scope.id, name: 'Plain', provenance: host });
+      expect(await store.transaction(tx => sequencesOf(tx).lockSequence({ sequenceId: plain.id }))).toBeNull();
+      const live = await store.getPage({ id: page.id, read: 'all' });
+      await store.deletePage({ id: page.id, expectedVersion: live!.version, deletedBy: 'host' });
+      expect(await store.transaction(tx => sequencesOf(tx).lockSequence({ sequenceId: page.id }))).toBeNull();
+    });
+
+    describe('agent item writes and a concurrent importer flush', () => {
+      // The importer's flush starts just after the agent read the item its write depends on, inside
+      // the agent's transaction, and runs in its own transaction as the importer host's does.
+      async function race(op: 'edit' | 'remove') {
+        const { store } = await setup();
+        const storage = new MastraCompositeStore({ id: 'agent-item-race', domains: { knowledge: store } });
+        const knowledge = new Knowledge({ storage, scopes: knowledgeMemoryScopes(), tools: true });
+        const tools = knowledge.createTools();
+        const resourceId = `u-${Math.random().toString(36).slice(2, 10)}`;
+        const call = async (tool: string, input: Record<string, unknown>): Promise<any> =>
+          tools[tool]!.execute!(
+            input as never,
+            { agent: { agentId: 'a', resourceId, threadId: `t-${resourceId}` } } as never,
+          );
+        const { page } = await call('knowledge_page', { op: 'write', scope: `resource:${resourceId}`, name: 'Log' });
+        await sequencesOf(store).markSequence({ pageId: page.id, orderBy: 'timeline' });
+        const { item } = await call('knowledge_sequence', { op: 'append', in: page.ref, body: 'mine' });
+        const flush = () =>
+          store.transaction<unknown>(tx =>
+            sequencesOf(tx).upsertItems({
+              sequenceId: page.id,
+              items: [
+                {
+                  resolvedSchema: null,
+                  externalId: item.externalId,
+                  occurredAt: new Date(item.occurredAt),
+                  editedAt: new Date(Date.now() + 60_000),
+                  body: 'imported',
+                  writtenBy: importer,
+                },
+              ],
+            }),
+          );
+        const proto = Object.getPrototypeOf(sequencesOf(store)) as KnowledgeSequencesStorage;
+        const read = proto.getItemsByExternalId;
+        let flushed: Promise<unknown> | undefined;
+        let flushedDuringWrite = false;
+        proto.getItemsByExternalId = async function (this: KnowledgeSequencesStorage, input) {
+          const found = await read.call(this, input);
+          if (!flushed) {
+            flushed = flush().then(() => (flushedDuringWrite = true));
+            await Promise.race([flushed, new Promise(resolve => setTimeout(resolve, 200))]);
+          }
+          return found;
+        };
+        try {
+          const input =
+            op === 'edit'
+              ? { op, item: item.ref, version: item.version, body: 'agent edit' }
+              : { op, item: item.ref, version: item.version };
+          const result = await call('knowledge_sequence', input);
+          const flushedFirst = flushedDuringWrite;
+          await flushed;
+          const now = await sequencesOf(store).getItemsByExternalId({
+            sequenceId: page.id,
+            externalIds: [item.externalId],
+          });
+          return { result, flushedFirst, now: now.get(item.externalId)! };
+        } finally {
+          proto.getItemsByExternalId = read;
+        }
+      }
+
+      it.each(['edit', 'remove'] as const)('holds the flush off until the agent %s commits', async op => {
+        const { result, flushedFirst, now } = await race(op);
+        expect(flushedFirst).toBe(false);
+        expect(result).toHaveProperty(op === 'edit' ? 'item' : 'removed');
+        // The flush ran after the agent's write: an edit is then overwritten, a removal stays removed.
+        if (op === 'edit') expect(now).toMatchObject({ body: 'imported', writtenBy: importer });
+        else expect(now).toMatchObject({ writtenBy: 'agent:a', deletedAt: expect.any(Date) });
+      });
     });
 
     it('refuses a read limit over 100 and an invalid time', async () => {
@@ -1129,6 +1316,33 @@ export function createKnowledgeSequenceTests(createStore: () => Promise<Knowledg
         await put('c', { before: 'a' });
         expect(await put('x', { before: 'a', editedAt: at(1) })).toMatchObject({ status: 'unchanged' });
         expect(await ids()).toEqual(['x', 'c', 'a', 'b']);
+      });
+
+      it('re-places a version-checked edit against where its anchor is now', async () => {
+        const { put, ids } = await positioned();
+        await put('a');
+        await put('b');
+        const placed = await put('x', { after: 'a', editedAt: at(1) });
+        const version = placed.status === 'created' ? placed.item.version : -1;
+        await put('a', { after: 'b', editedAt: at(1) });
+        expect(await ids()).toEqual(['x', 'b', 'a']);
+        // Same request, same edit time: an unversioned replay keeps its key.
+        expect(await put('x', { after: 'a', editedAt: at(1) })).toMatchObject({ status: 'unchanged' });
+        expect(await ids()).toEqual(['x', 'b', 'a']);
+        // A writer that read the current version asked for "after a", so it lands after a.
+        expect(await put('x', { after: 'a', editedAt: at(1), expectedVersion: version })).toMatchObject({
+          status: 'updated',
+          item: { version: version + 1 },
+        });
+        expect(await ids()).toEqual(['b', 'a', 'x']);
+        // Already beside its anchor: the same version-checked request leaves the key alone.
+        expect(await put('x', { after: 'a', editedAt: at(1), expectedVersion: version + 1 })).toMatchObject({
+          status: 'unchanged',
+        });
+        // A stale retry is still refused by its version.
+        await expect(put('x', { after: 'a', editedAt: at(1), expectedVersion: version })).rejects.toMatchObject({
+          currentVersion: version + 1,
+        });
       });
 
       it('treats a changed placement kind as a move, and keeps the last placement across content-only edits', async () => {

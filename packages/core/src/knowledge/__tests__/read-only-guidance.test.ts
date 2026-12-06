@@ -99,7 +99,7 @@ async function seedPins(storage: InMemoryStore, pins: PinCase) {
 describe('Knowledge guidance for an agent without read tools', () => {
   it('gives a write-only agent pinned guidance that names only the tools it has', async () => {
     const { system, registered, named } = await probe('write-only', { write: true });
-    expect(registered).toEqual(['knowledge_note', 'knowledge_page', 'knowledge_pin']);
+    expect(registered).toEqual(['knowledge_note', 'knowledge_page', 'knowledge_pin', 'knowledge_sequence']);
     expect(system).toContain('To edit it, write from that body and pass that ref and version to knowledge_page');
     expect(system).not.toMatch(/knowledge_read|knowledge_search|knowledge_list/);
     expect(named.filter(name => !registered.includes(name))).toEqual([]);
