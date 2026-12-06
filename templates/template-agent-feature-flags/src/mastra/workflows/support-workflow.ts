@@ -45,18 +45,25 @@ const decisionSchema = z.discriminatedUnion('source', [
     reason: z.enum(fallbackReasons),
   }),
 ]);
-const snapshotSchema = z.strictObject({
+const snapshotShape = z.strictObject({
   evaluatedAt: z.iso.datetime(),
   decisions: z.record(z.string(), decisionSchema),
 });
-const legacyCheckpointSchema = z.strictObject({
-  version: z.literal(1),
+const snapshotSchema = snapshotShape.superRefine((snapshot, ctx) => {
+  if (!isSupportSnapshotShape(snapshot)) {
+    ctx.addIssue({ code: 'custom', path: ['decisions'], message: 'Invalid support flag decisions.', continue: false });
+  }
+}) as z.ZodType<z.infer<typeof snapshotShape> & FlagSnapshot, z.input<typeof snapshotShape>>;
+const checkpointFields = z.strictObject({
   userId: z.string().min(1),
   organizationId: z.string().min(1).optional(),
   agentId: supportAgentIdSchema,
   snapshot: snapshotSchema,
 });
-const checkpointSchema = legacyCheckpointSchema.extend({ version: z.literal(2), workflowId: supportWorkflowIdSchema });
+const legacyCheckpointSchema = checkpointFields.extend({ version: z.literal(1) }).superRefine(validateCheckpointRoute);
+const checkpointSchema = checkpointFields
+  .extend({ version: z.literal(2), workflowId: supportWorkflowIdSchema })
+  .superRefine(validateCheckpointRoute);
 const auditSchema = z.strictObject({
   workflowId: supportWorkflowIdSchema,
   checkpoint: z.enum(['workflow-response', 'document-analysis']),
@@ -94,9 +101,7 @@ function requireAuthority(context: RequestContext) {
   if (!authority) throw new Error('A trusted support subject is required.');
   return authority;
 }
-function isSupportSnapshot(
-  snapshot: z.infer<typeof snapshotSchema>,
-): snapshot is z.infer<typeof snapshotSchema> & FlagSnapshot {
+function isSupportSnapshotShape(snapshot: z.infer<typeof snapshotShape>): boolean {
   if (Object.keys(snapshot.decisions).length !== rolloutFlagKeys.length) return false;
   return rolloutFlagKeys.every(key => {
     const flag: FlagDefinition = flagCatalog[key];
@@ -106,19 +111,31 @@ function isSupportSnapshot(
     return !Object.hasOwn(decision, 'payload') || flag.parsePayload?.(decision.payload) !== undefined;
   });
 }
+function validateCheckpointRoute(
+  checkpoint: z.infer<typeof checkpointFields> & { workflowId?: z.infer<typeof supportWorkflowIdSchema> },
+  ctx: z.RefinementCtx,
+) {
+  const route = supportRouter.select(checkpoint.snapshot);
+  if (route.agentId !== checkpoint.agentId) {
+    ctx.addIssue({ code: 'custom', path: ['agentId'], message: 'Agent does not match the support flag decisions.' });
+  }
+  if (
+    checkpoint.workflowId !== undefined &&
+    supportWorkflowIds[route.decisions.workflowVariant] !== checkpoint.workflowId
+  ) {
+    ctx.addIssue({
+      code: 'custom',
+      path: ['workflowId'],
+      message: 'Workflow does not match the support flag decisions.',
+    });
+  }
+}
 function selectedWorkflow(snapshot: FlagSnapshot) {
   return supportWorkflowIds[supportRouter.select(snapshot).decisions.workflowVariant];
 }
 function restoreAssignment(state: unknown, subject: FlagSubject): Checkpoint {
   const checkpoint = stateSchema.safeParse(state).data?.checkpoint;
-  if (
-    !checkpoint ||
-    checkpoint.userId !== subject.userId ||
-    checkpoint.organizationId !== subject.organizationId ||
-    !isSupportSnapshot(checkpoint.snapshot) ||
-    supportRouter.select(checkpoint.snapshot).agentId !== checkpoint.agentId ||
-    (checkpoint.version === 2 && selectedWorkflow(checkpoint.snapshot) !== checkpoint.workflowId)
-  )
+  if (!checkpoint || checkpoint.userId !== subject.userId || checkpoint.organizationId !== subject.organizationId)
     throw new Error('The stored support assignment is invalid for this run.');
   return checkpoint.version === 2
     ? checkpoint
@@ -190,7 +207,7 @@ function implementation(variant: 'stable' | 'beta') {
       authority.dispatch = undefined;
       const execution = authority.execution;
       authority.execution = undefined;
-      const snapshot = execution?.snapshot ?? (checkpoint.snapshot as FlagSnapshot);
+      const snapshot = execution?.snapshot ?? checkpoint.snapshot;
       const route = supportRouter.select(snapshot);
       const audit: z.infer<typeof auditSchema> = {
         workflowId: id,
