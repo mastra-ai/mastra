@@ -74,6 +74,10 @@ export function pgKnowledgeSequencesDDL(schemaName?: string): string[] {
       "stampScopeIds" text[] COLLATE "C",
       UNIQUE ("sequenceId", "externalId")
     )`,
+    // Item tables from before page items, placement identity and stamps.
+    `ALTER TABLE ${t.items} ADD COLUMN IF NOT EXISTS "placementIdentity" text`,
+    `ALTER TABLE ${t.items} ADD COLUMN IF NOT EXISTS "pageId" text`,
+    `ALTER TABLE ${t.items} ADD COLUMN IF NOT EXISTS "stampScopeIds" text[] COLLATE "C"`,
     `CREATE INDEX IF NOT EXISTS mastra_knowledge_sequence_items_order ON ${t.items} ("sequenceId", "occurredAt", "id")`,
     `CREATE INDEX IF NOT EXISTS mastra_knowledge_sequence_items_position ON ${t.items} ("sequenceId", "position", "id") WHERE "position" IS NOT NULL`,
   ];

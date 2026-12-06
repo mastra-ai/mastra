@@ -69,6 +69,16 @@ export const KNOWLEDGE_SEQUENCE_DDL = [
   `CREATE INDEX IF NOT EXISTS idx_kseq_items_position ON "${T.items}" (sequenceId, position, id) WHERE position IS NOT NULL`,
 ];
 
+/** Adds the columns an item table from before page items, placement identity and stamps lacks. */
+export async function upgradeKnowledgeSequenceItemColumns(tx: Executor): Promise<void> {
+  const columns = await tx.execute(`SELECT name FROM pragma_table_info('${T.items}')`);
+  for (const column of ['placementIdentity', 'pageId', 'stampScopeIds']) {
+    if (!columns.rows.some(row => String(row.name) === column)) {
+      await tx.execute(`ALTER TABLE "${T.items}" ADD COLUMN ${column} TEXT`);
+    }
+  }
+}
+
 /** Loaded when first needed, so this adapter keeps loading on cores without `knowledge-sequences`. */
 let core: Promise<typeof import('@mastra/core/storage')> | undefined;
 const loadCore = () => (core ??= import('@mastra/core/storage'));
