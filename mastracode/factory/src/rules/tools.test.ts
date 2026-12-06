@@ -115,7 +115,7 @@ describe('factory_report_outcome', () => {
     );
   });
 
-  it('rejects a report when its binding is revoked immediately before the write', async () => {
+  it('rejects a report when a replacement binding is installed immediately before the write', async () => {
     const storage = (await createFactoryStorageForTests()).workItems;
     const { item, binding } = await prepareBoundItem(storage);
     await inPhase(storage, item.id, 'planning');
@@ -135,7 +135,21 @@ describe('factory_report_outcome', () => {
         bindingId: binding.id,
         revokedAt: new Date(),
       });
-      return update(input);
+      const replacement = await storage.prepareRunStart({
+        orgId: binding.orgId,
+        userId: 'user-1',
+        factoryProjectId: PROJECT_ID,
+        workItem: { id: item.id, input: { title: item.title, stages: ['planning'], sessions: {}, metadata: {} } },
+        role: 'work',
+        session: { sessionId: 'resource-2', branch: 'factory/item', threadId: 'thread-2' },
+        resourceId: 'resource-2',
+        kickoffKey: 'kickoff-2',
+        kickoffMessage: null,
+      });
+      expect(replacement.binding).toMatchObject({ status: 'active', workItemId: item.id });
+      expect(replacement.binding.id).not.toBe(binding.id);
+      // Model the card read seeing the replacement's revision after binding resolution.
+      return update({ ...input, expectedRevision: replacement.item.revision });
     });
 
     await expect(execute(tool, context, { outcome: 'advance', reason: 'Ready.' })).rejects.toThrow(/no longer active/);
