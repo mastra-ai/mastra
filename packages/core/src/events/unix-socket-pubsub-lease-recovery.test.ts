@@ -30,6 +30,8 @@ const recoveryRace = vi.hoisted(() => ({
   resumeLateOwnerWrite: undefined as (() => void) | undefined,
   lateOwnerWriteDone: undefined as Promise<void> | undefined,
   signalLateOwnerWriteDone: undefined as (() => void) | undefined,
+  resumeLateOwnerCleanup: undefined as Promise<void> | undefined,
+  signalLateOwnerCleanup: undefined as (() => void) | undefined,
   ownerRemovalError: undefined as string | undefined,
 }));
 
@@ -77,6 +79,8 @@ vi.mock('node:fs/promises', async importOriginal => {
           });
           await actual.writeFile(...args);
           recoveryRace.signalLateOwnerWriteDone?.();
+          // Hold the loser until the winner's rmdir has run, so its own cleanup cannot turn ENOTEMPTY into ENOENT.
+          await recoveryRace.resumeLateOwnerCleanup;
           return;
         }
       }
@@ -86,7 +90,20 @@ vi.mock('node:fs/promises', async importOriginal => {
       if (recoveryRace.interleaveOwnerRemoval && String(path).endsWith('.owners')) {
         // Replays rm's own steps (list, unlink, rmdir) with the late contender's write landing between them.
         recoveryRace.interleaveOwnerRemoval = false;
-        await recoveryRace.lateOwnerWritePaused;
+        let timer: NodeJS.Timeout | undefined;
+        try {
+          await Promise.race([
+            recoveryRace.lateOwnerWritePaused,
+            new Promise<never>((_, reject) => {
+              timer = setTimeout(
+                () => reject(new Error('losing contender never stalled before its owner write')),
+                2_000,
+              );
+            }),
+          ]);
+        } finally {
+          clearTimeout(timer);
+        }
         for (const name of await actual.readdir(path)) await actual.unlink(`${String(path)}/${name}`);
         recoveryRace.resumeLateOwnerWrite?.();
         await recoveryRace.lateOwnerWriteDone;
@@ -95,6 +112,8 @@ vi.mock('node:fs/promises', async importOriginal => {
         } catch (error) {
           recoveryRace.ownerRemovalError = (error as NodeJS.ErrnoException).code;
           throw error;
+        } finally {
+          recoveryRace.signalLateOwnerCleanup?.();
         }
         return;
       }
@@ -166,6 +185,8 @@ describe('UnixSocketPubSub lease recovery', () => {
     recoveryRace.resumeLateOwnerWrite = undefined;
     recoveryRace.lateOwnerWriteDone = undefined;
     recoveryRace.signalLateOwnerWriteDone = undefined;
+    recoveryRace.resumeLateOwnerCleanup = undefined;
+    recoveryRace.signalLateOwnerCleanup = undefined;
     recoveryRace.ownerRemovalError = undefined;
     await Promise.allSettled(pubsubs.splice(0).map(pubsub => pubsub.close()));
     if (tempDir) {
@@ -361,6 +382,9 @@ describe('UnixSocketPubSub lease recovery', () => {
     });
     recoveryRace.lateOwnerWriteDone = new Promise<void>(resolve => {
       recoveryRace.signalLateOwnerWriteDone = resolve;
+    });
+    recoveryRace.resumeLateOwnerCleanup = new Promise<void>(resolve => {
+      recoveryRace.signalLateOwnerCleanup = resolve;
     });
     recoveryRace.interleaveOwnerRemoval = true;
 
