@@ -60,6 +60,14 @@ export interface KnowledgeSequenceRecord {
   itemSchema: string | null;
 }
 
+/** One sequence in {@link KnowledgeSequencesStorage.listSequenceSummaries}. */
+export interface KnowledgeSequenceSummary {
+  pageId: string;
+  orderBy: KnowledgeSequenceOrderBy;
+  /** Non-deleted items readable by the caller, page items included. */
+  itemCount: number;
+}
+
 /** The input to {@link KnowledgeSequencesStorage.markSequence}. */
 export interface MarkKnowledgeSequenceInput {
   pageId: string;
@@ -458,8 +466,15 @@ export abstract class KnowledgeSequencesStorage {
    * sequence page (`lockPages`), never before, and before reading the items a write depends on.
    */
   abstract lockSequence(input: { sequenceId: string }): Promise<KnowledgeSequenceRecord | null>;
-  /** The sequences among `pageIds`, live or deleted. */
-  abstract listSequenceIds(input: { pageIds: string[] }): Promise<string[]>;
+  /**
+   * Readable sequences among `pageIds`, in input order, with the number of readable non-deleted
+   * items (page items count). Other pages are left out. `read: 'all'` also includes deleted sequences.
+   * One read per call; callers batch large lists.
+   */
+  abstract listSequenceSummaries(input: {
+    pageIds: string[];
+    read: KnowledgeReadScope;
+  }): Promise<KnowledgeSequenceSummary[]>;
   /**
    * Upserts by `(sequenceId, externalId)`. Unchanged fields are `unchanged` and write nothing. The
    * sequence must be live; properties are checked against the input's `resolvedSchema` (required;

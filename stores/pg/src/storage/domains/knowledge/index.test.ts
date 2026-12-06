@@ -16,7 +16,7 @@ import {
 } from '@internal/storage-test-utils';
 import { parseKnowledgeSequenceTime } from '@mastra/core/storage';
 import { Pool } from 'pg';
-import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest';
+import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
 
 import { PoolAdapter } from '../../client';
 import type { DbClient } from '../../db';
@@ -101,6 +101,11 @@ describe('KnowledgePG storage isolation', () => {
       });
       await knowledge.deletePage({ id: moved.id, expectedVersion: moved.version, deletedBy: 'host' });
       expect((await knowledge.listChildPages({ parentId: other.id, read: 'all', limit: 10 })).pages).toEqual([]);
+      // Page, tree and graph reads ask for sequence metadata; without the tables every page is a plain page.
+      expect(await knowledge.sequences!.getSequence({ pageId: parent.id })).toBeNull();
+      expect(await knowledge.sequences!.listSequenceSummaries({ read: 'all', pageIds: [parent.id, other.id] })).toEqual(
+        [],
+      );
     } finally {
       await pool.query(`DROP SCHEMA IF EXISTS "${schemaName}" CASCADE`);
     }
@@ -526,4 +531,132 @@ createKnowledgeImporterExportDDLTests(async () => {
       await pool.query(`DROP SCHEMA IF EXISTS "${schemaName}" CASCADE`);
     },
   };
+});
+
+describe('KnowledgePG stamp scope lifecycle', () => {
+  it('counts only items stamped to live scopes', async () => {
+    const schemaName = 'knowledge_summary_stamp_test';
+    await pool.query(`DROP SCHEMA IF EXISTS "${schemaName}" CASCADE`);
+    try {
+      const storage = new PostgresStore({ id: 'summary-stamp', pool, schemaName });
+      const knowledge = (await storage.getStore('knowledge'))!;
+      const provenance = { author: 'host' };
+      const { scope } = await knowledge.materializeScope({
+        address: 'org:summary',
+        declaration: 'org:$orgId',
+        name: 'Summary',
+        provenance,
+      });
+      const { scope: stamp } = await knowledge.materializeScope({
+        address: 'team:summary',
+        declaration: 'team:$teamId',
+        name: 'Team',
+        provenance,
+      });
+      const page = await knowledge.createPage({ parentId: scope.id, name: 'Timeline', provenance });
+      const sequences = knowledge.sequences!;
+      await sequences.markSequence({ pageId: page.id });
+      await sequences.upsertItem({
+        sequenceId: page.id,
+        externalId: 'one',
+        title: 'Stamped item',
+        occurredAt: new Date(0),
+        stampScopeIds: [stamp.id],
+        resolvedSchema: null,
+        writtenBy: 'importer:test',
+      });
+      const read = { addresses: ['org:summary', 'team:summary'], prefixes: [], children: [] };
+      const count = async () => (await sequences.listSequenceSummaries({ pageIds: [page.id], read }))[0]!.itemCount;
+      expect(await count()).toBe(1);
+      // Model a tombstoned scope retained by the host.
+      await pool.query(`UPDATE "${schemaName}".mastra_knowledge_pages SET "deletedAt" = NOW() WHERE id = $1`, [
+        stamp.id,
+      ]);
+      expect(await count()).toBe(0);
+    } finally {
+      await pool.query(`DROP SCHEMA IF EXISTS "${schemaName}" CASCADE`);
+    }
+  });
+});
+
+describe('KnowledgePG stored sequence item count', () => {
+  // A schema per test: a store remembers the schemas it already created on this pool.
+  let schemaName = '';
+  let run = 0;
+  const table = (name: string) => `"${schemaName}"."${name}"`;
+  const provenance = { author: 'host' };
+  const seed = async () => {
+    const storage = new PostgresStore({ id: 'item-count', pool, schemaName });
+    const knowledge = (await storage.getStore('knowledge'))!;
+    const { scope } = await knowledge.materializeScope({
+      address: 'org:count',
+      declaration: 'org:$orgId',
+      name: 'Count',
+      provenance,
+    });
+    const page = await knowledge.createPage({ parentId: scope.id, name: 'Timeline', provenance });
+    const sequences = knowledge.sequences!;
+    await sequences.markSequence({ pageId: page.id });
+    await sequences.upsertItems({
+      sequenceId: page.id,
+      items: ['a', 'b', 'c'].map((externalId, minute) => ({
+        externalId,
+        title: externalId,
+        occurredAt: new Date(minute * 60_000),
+        resolvedSchema: null,
+        writtenBy: 'importer:test',
+      })),
+    });
+    await sequences.removeItem({ sequenceId: page.id, externalId: 'c', writtenBy: 'importer:test' });
+    const count = async () =>
+      (await sequences.listSequenceSummaries({ pageIds: [page.id], read: 'all' }))[0]!.itemCount;
+    return { storage, page, count };
+  };
+
+  beforeEach(async () => {
+    schemaName = `knowledge_item_count_test_${++run}`;
+    await pool.query(`DROP SCHEMA IF EXISTS "${schemaName}" CASCADE`);
+  });
+  afterEach(() => pool.query(`DROP SCHEMA IF EXISTS "${schemaName}" CASCADE`));
+
+  it('reads unstamped items from the stored count instead of counting them', async () => {
+    const { page, count } = await seed();
+    const stored = await pool.query(
+      `SELECT "unstampedItemCount" FROM ${table('mastra_knowledge_sequences')} WHERE "pageId" = $1`,
+      [page.id],
+    );
+    expect(stored.rows[0].unstampedItemCount).toBe(2);
+    expect(await count()).toBe(2);
+    // A count the summary takes from the column, not from the rows.
+    await pool.query(
+      `UPDATE ${table('mastra_knowledge_sequences')} SET "unstampedItemCount" = 40 WHERE "pageId" = $1`,
+      [page.id],
+    );
+    expect(await count()).toBe(40);
+  });
+
+  it('counts the existing items of a database from before the stored count, once', async () => {
+    const { page, count } = await seed();
+    await pool.query(`ALTER TABLE ${table('mastra_knowledge_sequences')} DROP COLUMN "unstampedItemCount"`);
+    for (const event of ['insert', 'update', 'delete']) {
+      await pool.query(
+        `DROP TRIGGER mastra_knowledge_sequence_items_count_${event} ON ${table('mastra_knowledge_sequence_items')}`,
+      );
+    }
+    const upgraded = new PostgresStore({ id: 'item-count-upgrade', pool, schemaName });
+    const knowledge = (await upgraded.getStore('knowledge'))!;
+    await knowledge.init();
+    expect(await count()).toBe(2);
+    await knowledge.init();
+    expect(await count()).toBe(2);
+    await knowledge.sequences!.upsertItem({
+      sequenceId: page.id,
+      externalId: 'd',
+      title: 'd',
+      occurredAt: new Date(0),
+      resolvedSchema: null,
+      writtenBy: 'importer:test',
+    });
+    expect(await count()).toBe(3);
+  });
 });

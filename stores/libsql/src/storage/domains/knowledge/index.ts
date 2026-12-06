@@ -29,7 +29,12 @@ import {
   upgradeKnowledgeActivityFeed,
   upgradeKnowledgePinKinds,
 } from './pages';
-import { KNOWLEDGE_SEQUENCE_DDL, LibSQLKnowledgeSequences, upgradeKnowledgeSequenceItemColumns } from './sequences';
+import {
+  KNOWLEDGE_SEQUENCE_DDL,
+  LibSQLKnowledgeSequences,
+  upgradeKnowledgeSequenceItemColumns,
+  upgradeKnowledgeSequenceItemCount,
+} from './sequences';
 
 interface Executor {
   execute(statement: string | { sql: string; args?: InValue[] }): Promise<ResultSet>;
@@ -210,6 +215,7 @@ export class KnowledgeLibSQL extends KnowledgeStorage {
       if (this.#sequences) {
         for (const statement of KNOWLEDGE_SEQUENCE_DDL) await tx.execute(statement);
         await upgradeKnowledgeSequenceItemColumns(tx);
+        await upgradeKnowledgeSequenceItemCount(tx);
       }
       await upgradeKnowledgePinKinds(tx);
       await tx.execute({

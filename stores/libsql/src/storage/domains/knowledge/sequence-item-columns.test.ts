@@ -23,6 +23,11 @@ it('adds the page, placement and stamp columns to a sequence item table from bef
   await open(url);
   // Back to the item table shape before page items, placement identity and stamps.
   const raw = createClient({ url });
+  // A table that old had no index or count triggers on stamps either; init builds them again after the columns.
+  await raw.execute('DROP INDEX IF EXISTS idx_kseq_items_stamped');
+  for (const trigger of ['insert', 'delete', 'update']) {
+    await raw.execute(`DROP TRIGGER IF EXISTS trg_kseq_items_count_${trigger}`);
+  }
   for (const column of ['pageId', 'placementIdentity', 'stampScopeIds']) {
     await raw.execute(`ALTER TABLE mastra_knowledge_sequence_items DROP COLUMN ${column}`);
   }
