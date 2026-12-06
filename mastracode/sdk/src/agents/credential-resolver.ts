@@ -41,6 +41,7 @@ const CREDENTIAL_POLICY_KEY = 'mastracode__credentialPolicy';
 let credentialStoreProvider: CredentialStoreProvider | undefined;
 let credentialTenantResolver: CredentialTenantResolver | undefined;
 let trustedTenants = new WeakMap<object, { tenant?: CredentialTenant; sourceContext: RequestContext }>();
+let preparationOrder = new WeakMap<RequestContext, { started: number; installed: number }>();
 
 type CredentialLogger = { error(message: string, meta?: Record<string, unknown>): void };
 const consoleLogger: CredentialLogger = { error: (message, meta) => console.error(message, meta) };
@@ -73,6 +74,7 @@ export function setCredentialStoreProvider(
   credentialStoreProvider = provider;
   credentialTenantResolver = provider ? resolveTenant : undefined;
   trustedTenants = new WeakMap();
+  preparationOrder = new WeakMap();
 }
 
 /** Refresh authority before a fresh model invocation; cloned contexts inherit only an opaque token. */
@@ -90,9 +92,28 @@ export async function prepareCredentialTenant(requestContext?: RequestContext): 
   const token = {};
   requestContext.set(CREDENTIAL_POLICY_KEY, token);
   trustedTenants.set(token, { sourceContext });
-  const tenant = await credentialTenantResolver(sourceContext);
+  // Overlapping preparations of one context share its policy slot. Each installs its outcome
+  // only if no preparation that started after it has installed one already, so a slow or
+  // failing older lookup can't replace a newer result, and each caller reads a resolved policy.
+  const order = preparationOrder.get(requestContext) ?? { started: 0, installed: 0 };
+  preparationOrder.set(requestContext, order);
+  const sequence = ++order.started;
+  const install = (tenant?: CredentialTenant) => {
+    if (sequence < order.installed) return;
+    order.installed = sequence;
+    const resolved = {};
+    trustedTenants.set(resolved, { tenant, sourceContext });
+    requestContext.set(CREDENTIAL_POLICY_KEY, resolved);
+  };
+  let tenant: CredentialTenant | undefined;
+  try {
+    tenant = await credentialTenantResolver(sourceContext);
+  } catch (error) {
+    install();
+    throw error;
+  }
+  install(tenant);
   if (!tenant) throw unresolvedTenantError(sourceContext, Boolean(inheritedPolicy));
-  trustedTenants.set(token, { tenant, sourceContext });
 }
 
 /**
