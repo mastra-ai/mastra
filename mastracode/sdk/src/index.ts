@@ -1154,12 +1154,17 @@ export async function createMastraCodeAgentController(config?: MastraCodeConfig)
       const value = metadata?.[key];
       if (value !== undefined) (baseState as Record<string, unknown>)[key] = value;
     }
-    // Permission rules belong to each thread. A woken thread the session isn't
-    // holding is judged by its own saved rules. Without saved rules it uses the
-    // initial rules, as core does for a thread it opens.
+    // Permission rules and memoryScope belong to each thread. A woken thread the
+    // session isn't holding is judged by its own saved metadata, never the active
+    // thread's state.
     if (session.thread.getId() !== threadId) {
       baseState.permissionRules = (metadata?.permissionRules as MastraCodeState['permissionRules'] | undefined) ??
         config?.initialState?.permissionRules ?? { categories: {}, tools: {} };
+    }
+    if (metadata?.memoryScope === 'thread') {
+      baseState.memoryScope = 'thread';
+    } else if (session.thread.getId() !== threadId || metadata !== undefined) {
+      delete baseState.memoryScope;
     }
     let notificationState = baseState;
     const getNotificationState = () => ({ ...notificationState });
@@ -2030,6 +2035,11 @@ export async function createMastraCodeAgentController(config?: MastraCodeConfig)
       // with MCP/hooks/storage which were already initialized with this value.
       configDir,
     },
+    threadDerivedStateKeys: ['memoryScope'],
+    defaultThreadMetadata: () =>
+      !config?.disableSettingsOmSeed && loadSettings(config?.settingsPath).preferences.isolatedNewThreads
+        ? { memoryScope: 'thread' }
+        : undefined,
     modes,
     intervalHandlers,
     modelUseCountProvider: () => loadSettings().modelUseCounts,

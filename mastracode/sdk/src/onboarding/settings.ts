@@ -366,6 +366,11 @@ export interface GlobalSettings {
     mouseDialogs: boolean;
     /** Opt-in mouse mode for the TUI input box: clicks and drags edit the prompt while typing. */
     mouseInput: boolean;
+    /**
+     * Start new threads with memory of their own: observations and recall stay inside the thread
+     * instead of reaching earlier threads. Applies to threads created after it is turned on.
+     */
+    isolatedNewThreads: boolean;
   };
   // Storage backend configuration
   storage: StorageSettings;
@@ -544,6 +549,7 @@ const DEFAULTS: GlobalSettings = {
     webSearchProvider: 'auto',
     mouseDialogs: false,
     mouseInput: false,
+    isolatedNewThreads: false,
   },
   storage: { ...STORAGE_DEFAULTS },
   customModelPacks: [],
@@ -734,6 +740,7 @@ function parsePreferences(rawPreferences: unknown): GlobalSettings['preferences'
     webSearchProvider: parseWebSearchProvider(raw.webSearchProvider),
     mouseDialogs: raw.mouseDialogs === true,
     mouseInput: raw.mouseInput === true,
+    isolatedNewThreads: raw.isolatedNewThreads === true,
   };
 }
 

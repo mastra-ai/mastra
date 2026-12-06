@@ -102,6 +102,7 @@ function createConfig(overrides: Partial<SettingsConfig> = {}): SettingsConfig {
     escapeAsCancel: false,
     mouse: { dialogs: false, input: false },
     previewLines: 2,
+    isolatedNewThreads: false,
     storageBackend: 'libsql',
     pgConnectionString: '',
     libsqlUrl: '',
@@ -126,6 +127,7 @@ function createCallbacks(overrides: Partial<SettingsCallbacks> = {}): SettingsCa
     onEscapeAsCancelChange: vi.fn(),
     onMouseChange: vi.fn(),
     onPreviewLinesChange: vi.fn(),
+    onIsolatedNewThreadsChange: vi.fn(),
     onStorageBackendChange: vi.fn(),
     onExperimentalGithubSignalsChange: vi.fn(),
     onExperimentalCrossAgentSignalsChange: vi.fn(),
@@ -278,6 +280,36 @@ describe('SettingsComponent background tools submenu', () => {
     item.submenu('', done);
     mocks.selectLists.at(-1).onCancel();
     expect(callbacks.onBackgroundToolsChange).not.toHaveBeenCalled();
+    expect(done).toHaveBeenCalledWith();
+  });
+});
+
+describe('SettingsComponent isolated new threads submenu', () => {
+  it.each([false, true])('displays and changes the saved setting from %s', async enabled => {
+    const config = createConfig({ isolatedNewThreads: enabled });
+    const callbacks = createCallbacks();
+    new SettingsComponent(config, callbacks);
+    const item = mocks.lastSettingsList.items.find((setting: { id: string }) => setting.id === 'isolatedNewThreads');
+    expect(item.label).toBe('New threads: isolated memory');
+    expect(item.currentValue).toBe(enabled ? 'On' : 'Off');
+    const done = vi.fn();
+    item.submenu('', done);
+    const select = mocks.selectLists.at(-1);
+    expect(select.selectedIndex).toBe(enabled ? 0 : 1);
+    await select.onSelect({ value: enabled ? 'off' : 'on' });
+    expect(callbacks.onIsolatedNewThreadsChange).toHaveBeenCalledWith(!enabled);
+    expect(config.isolatedNewThreads).toBe(!enabled);
+    expect(done).toHaveBeenCalledWith(enabled ? 'Off' : 'On');
+  });
+
+  it('does not change the setting when the submenu is cancelled', () => {
+    const callbacks = createCallbacks();
+    new SettingsComponent(createConfig(), callbacks);
+    const item = mocks.lastSettingsList.items.find((setting: { id: string }) => setting.id === 'isolatedNewThreads');
+    const done = vi.fn();
+    item.submenu('', done);
+    mocks.selectLists.at(-1).onCancel();
+    expect(callbacks.onIsolatedNewThreadsChange).not.toHaveBeenCalled();
     expect(done).toHaveBeenCalledWith();
   });
 });

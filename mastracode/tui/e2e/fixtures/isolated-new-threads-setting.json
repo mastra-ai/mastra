@@ -1,0 +1,25 @@
+{
+  "fixtures": [
+    {
+      "match": {
+        "userMessage": "User: Reply with the isolated thread phrase.",
+        "systemMessage": "you will generate a short title",
+        "model": "gpt-5.4-mini",
+        "endpoint": "chat"
+      },
+      "response": {
+        "content": "MC isolated thread title"
+      }
+    },
+    {
+      "match": {
+        "userMessage": "Reply with the isolated thread phrase.",
+        "model": "gpt-5.4-mini",
+        "endpoint": "chat"
+      },
+      "response": {
+        "content": "MC isolated thread response"
+      }
+    }
+  ]
+}

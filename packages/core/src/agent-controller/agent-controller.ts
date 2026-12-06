@@ -555,6 +555,7 @@ export class AgentController<TState = {}> {
     id,
     tags,
     threadId,
+    metadata,
     createInitialThread = true,
     resumeOnly = false,
     resumeLatestThread = true,
@@ -576,6 +577,8 @@ export class AgentController<TState = {}> {
     tags?: Record<string, string>;
     /** Exact thread id to bind during session creation. Existing threads are resumed; missing threads are created with this id. */
     threadId?: string;
+    /** Metadata merged into the initial thread row if session creation creates a new thread. */
+    metadata?: Record<string, unknown>;
     /** Create a thread when no existing thread matches. Set false to defer creation until first use, so unused sessions leave no empty thread behind. */
     createInitialThread?: boolean;
     /**
@@ -671,10 +674,10 @@ export class AgentController<TState = {}> {
             }
             await session.thread.switch({ threadId, requestContext });
           } else {
-            await session.thread.create({ id: threadId, requestContext });
+            await session.thread.create({ id: threadId, metadata, requestContext });
           }
         } else if (createInitialThread && !resumeOnly && session.thread.getId() === null) {
-          await session.thread.create({ requestContext });
+          await session.thread.create({ metadata, requestContext });
         }
         // A deletion may have started during the thread-rebinding awaits.
         pendingDeletion = this.#deletionsInProgress.get(registryKey);
@@ -695,6 +698,7 @@ export class AgentController<TState = {}> {
 
       const creation = this.#createSessionForResource(effectiveOwnerId, effectiveSessionId, effectiveResourceId, tags, {
         threadId,
+        metadata,
         createInitialThread: resumeOnly ? false : createInitialThread,
         resumeOnly,
         resumeLatestThread,
@@ -729,6 +733,7 @@ export class AgentController<TState = {}> {
     tags?: Record<string, string>,
     overrides?: {
       threadId?: string;
+      metadata?: Record<string, unknown>;
       createInitialThread?: boolean;
       resumeOnly?: boolean;
       resumeLatestThread?: boolean;
@@ -823,7 +828,9 @@ export class AgentController<TState = {}> {
         state: {
           initialState,
           stateSchema: this.config.stateSchema,
+          threadDerivedStateKeys: this.config.threadDerivedStateKeys,
         },
+        defaultThreadMetadata: this.config.defaultThreadMetadata,
         workspace: workspaceToConnect,
         browser: browserToConnect,
       }),
@@ -840,10 +847,12 @@ export class AgentController<TState = {}> {
         await session.thread.loadMetadata({ preserveTokenUsageOnFailure: false });
         await session.thread.ensureCurrentSubscription(requestContext);
       } else {
-        await session.thread.create({ id: overrides.threadId, requestContext });
+        await session.thread.create({ id: overrides.threadId, metadata: overrides.metadata, requestContext });
       }
     } else if (overrides?.resumeLatestThread === false && !overrides.resumeOnly) {
-      if (overrides.createInitialThread !== false) await session.thread.create({ requestContext });
+      if (overrides.createInitialThread !== false) {
+        await session.thread.create({ metadata: overrides.metadata, requestContext });
+      }
     } else {
       // Same scope `thread.create()` stamps, matched strictly: a thread outside
       // this session's scope — including one carrying no scope at all — belongs
@@ -867,7 +876,7 @@ export class AgentController<TState = {}> {
       });
 
       if (candidates.length === 0 && overrides?.createInitialThread !== false) {
-        await session.thread.create({ requestContext });
+        await session.thread.create({ metadata: overrides?.metadata, requestContext });
       } else if (candidates.length > 0) {
         const mostRecent = [...candidates].sort((a, b) => b.updatedAt.getTime() - a.updatedAt.getTime())[0]!;
         await this.config.threadLock?.acquire(mostRecent.id);
@@ -1358,7 +1367,14 @@ export class AgentController<TState = {}> {
         'contextWindowOnly copies only the messages in the context window and cannot be combined with messageFilter or messageLimit',
       );
     }
-    const callerMemory = this.config.memory ? await this.resolveMemory(session, requestContext) : undefined;
+    const sourceThread = this.config.memory ? await session.thread.getById({ threadId: sourceThreadId }) : null;
+    const callerMemory = this.config.memory
+      ? await this.resolveMemory(
+          session,
+          requestContext,
+          sourceThread ? { threadId: sourceThreadId, resourceId: sourceThread.resourceId } : undefined,
+        )
+      : undefined;
     const memory = callerMemory ? callerMemory : storage ? await storage.getStore('memory') : undefined;
     if (!memory) {
       throw new Error(
@@ -2626,6 +2642,15 @@ export class AgentController<TState = {}> {
         cloneThreadForFork: hasMemory
           ? async ({ sourceThreadId, resourceId, title, requestContext }) => {
               const memory = await this.resolveMemory(session, requestContext);
+              const parentState = ((
+                requestContext?.get('controller') as AgentControllerRequestContext<TState> | undefined
+              )?.getState() ?? session.state.get()) as Record<string, unknown>;
+              const derivedMetadata: Record<string, unknown> = {};
+              for (const key of session.getExtraThreadDerivedStateKeys()) {
+                if (Object.prototype.hasOwnProperty.call(parentState, key) && parentState[key] !== undefined) {
+                  derivedMetadata[key] = parentState[key];
+                }
+              }
               // The fork only needs the new thread id, so copy without loading
               // the message payloads into the Node heap.
               const result = await memory.copyThread({
@@ -2633,6 +2658,7 @@ export class AgentController<TState = {}> {
                 resourceId: resourceId ?? session.identity.getResourceId(),
                 title,
                 metadata: {
+                  ...derivedMetadata,
                   forkedSubagent: true,
                   parentThreadId: sourceThreadId,
                 },
@@ -2715,7 +2741,12 @@ export class AgentController<TState = {}> {
               id: sessionId,
               resourceId,
               ownerId,
-              state: { initialState: this.config.initialState, stateSchema: this.config.stateSchema },
+              state: {
+                initialState: this.config.initialState,
+                stateSchema: this.config.stateSchema,
+                threadDerivedStateKeys: this.config.threadDerivedStateKeys,
+              },
+              defaultThreadMetadata: this.config.defaultThreadMetadata,
             }),
           );
     const restored = await this.buildRequestContext(session, requestContext, {
@@ -2871,7 +2902,11 @@ export class AgentController<TState = {}> {
    * Resolve memory from config — handles both static instances and dynamic factory functions.
    * Pass the caller's context so a dynamic factory sees the caller's user.
    */
-  private async resolveMemory(session: Session<TState>, callerContext?: RequestContext): Promise<MastraMemory> {
+  private async resolveMemory(
+    session: Session<TState>,
+    callerContext?: RequestContext,
+    scope?: { threadId?: string; resourceId?: string },
+  ): Promise<MastraMemory> {
     const mem = this.config.memory;
     if (!mem) {
       throw new Error('Memory is not configured on this AgentController');
@@ -2879,7 +2914,7 @@ export class AgentController<TState = {}> {
     if (typeof mem !== 'function') {
       return mem;
     }
-    const requestContext = await this.buildRequestContext(session, callerContext);
+    const requestContext = await this.buildRequestContext(session, callerContext, scope);
     const resolved = await resolveDynamicArgument(mem, { requestContext, mastra: this.getMastra() });
     if (!resolved) {
       throw new Error('Dynamic memory factory returned empty value');

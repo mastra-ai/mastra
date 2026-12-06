@@ -94,6 +94,7 @@ export type ScenarioName =
   | 'goal-api-error-stops-loop'
   | 'goal-duration-tool-approval'
   | 'goal-fresh-thread-persistence'
+  | 'isolated-new-threads-setting'
   | 'goal-judge-om-model-isolation'
   | 'goal-judge-single-render'
   | 'goal-judge-esc-loaded'
