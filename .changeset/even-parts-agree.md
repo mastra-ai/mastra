@@ -25,7 +25,6 @@ Made design system components look the same wherever they are placed, without pe
 ```
 
 - `InputGroup`, `SearchInput` and `InputNumber` keep their 30px height when stacked in a column, matching `Input`. They used to shrink to 28px.
-- `KpiCard` now uses the same 12px padding as other cards.
 - `Dialog` header, body and footer now use 16px side padding, which lines the title up with the close button.
 - The `ThinkingLevelPicker` trigger is a 28px square icon button instead of stretching to fill its container.
 - `EmptyState` accepts a `Spinner` or loader in `statusSlot` without an invalid-HTML warning.
