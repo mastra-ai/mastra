@@ -26,6 +26,7 @@
     "@mastra/pg": "latest",
     "@mastra/posthog": "latest",
     "@mastra/server": "latest",
+    "pg-connection-string": "^2.14.1",
     "posthog-node": "^6.4.0",
     "zod": "^4.6.7"
   },

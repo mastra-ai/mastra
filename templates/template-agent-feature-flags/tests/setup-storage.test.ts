@@ -91,7 +91,8 @@ test('setup_preserves_existing_environment_and_starts_local_storage', async t =>
 test('storage_selects_configured_driver_or_rejects_managed_configuration', async () => {
   const platform = { MASTRA_ENVIRONMENT_ID: 'test-environment' };
   const turso = { TURSO_DATABASE_URL: 'https://turso.example.invalid', TURSO_AUTH_TOKEN: 'test-credential' };
-  const postgres = { DATABASE_URL: 'postgresql://tester:test-credential@postgres.example.invalid/db' };
+  const postgres = { DATABASE_URL: 'postgresql://tester:test-credential%25@postgres.example.invalid/db' };
+  const invalidPostgres = { DATABASE_URL: 'postgresql://tester:test-credential%FF@postgres.example.invalid/db' };
   const invalidTurso = { ...turso, TURSO_DATABASE_URL: 'libsql://turso.example.invalid?tls=0' };
   const tursoWithUrlToken = {
     ...turso,
@@ -99,6 +100,7 @@ test('storage_selects_configured_driver_or_rejects_managed_configuration', async
   };
   const supported = [
     { env: { ...platform, ...turso }, driver: LibSQLStore },
+    { env: { ...platform, ...turso, ...invalidPostgres }, driver: LibSQLStore },
     { env: { ...platform, ...postgres, TURSO_AUTH_TOKEN: 'test-credential' }, driver: PostgresStore },
     { env: { ...platform, ...postgres, ...invalidTurso }, driver: PostgresStore },
     { env: { ...platform, ...postgres, ...tursoWithUrlToken }, driver: PostgresStore },
@@ -136,6 +138,11 @@ test('storage_selects_configured_driver_or_rejects_managed_configuration', async
       message: /Invalid Turso/,
     },
     { env: { ...platform, DATABASE_URL: 'https://test-credential@example.invalid' }, message: /Invalid PostgreSQL/ },
+    { env: { ...platform, ...invalidPostgres }, message: /Invalid PostgreSQL/ },
+    {
+      env: { ...platform, ...turso, ...invalidPostgres, DATABASE_PROVIDER: 'postgres' },
+      message: /Invalid PostgreSQL/,
+    },
     { env: { ...platform, DATABASE_PROVIDER: 'postgres' }, message: /PostgreSQL requires DATABASE_URL/ },
     { env: { DATABASE_PROVIDER: 'test-credential' }, message: /Set DATABASE_PROVIDER/ },
     { env: { DATABASE_PROVIDER: 'local', MASTRA_STORAGE_URL: 'file::memory:' }, message: /persistent file/ },

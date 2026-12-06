@@ -4,6 +4,7 @@ import { expandConfig, isInMemoryConfig } from '@libsql/core/config';
 import { encodeBaseUrl, parseUri } from '@libsql/core/uri';
 import { LibSQLStore } from '@mastra/libsql';
 import { PostgresStore } from '@mastra/pg';
+import { parse as parsePostgresConnectionString } from 'pg-connection-string';
 
 const STORAGE_ID = 'mastra-storage';
 const TURSO_PROTOCOLS = ['libsql:', 'https:', 'http:', 'wss:', 'ws:'];
@@ -24,9 +25,12 @@ export function createDatabaseStorage(env: NodeJS.ProcessEnv = process.env): Lib
   const postgresUrl = env.DATABASE_URL?.trim();
   const tursoConfiguration = validateTursoConfiguration(tursoUrl, tursoToken);
   const validTurso = tursoConfiguration === 'valid';
-  const validPostgres = isDatabaseUrl(postgresUrl, POSTGRES_PROTOCOLS);
+  const postgresConnectionString =
+    !explicit || explicit === 'postgres' || explicit === 'neon'
+      ? preparePostgresConnectionString(postgresUrl)
+      : undefined;
 
-  if (!explicit && validTurso && validPostgres) {
+  if (!explicit && validTurso && postgresConnectionString) {
     throw new Error('Both Turso and PostgreSQL are configured. Set DATABASE_PROVIDER explicitly.');
   }
 
@@ -34,7 +38,7 @@ export function createDatabaseStorage(env: NodeJS.ProcessEnv = process.env): Lib
   if (!provider) {
     // Complete credentials take precedence over stale or partial configuration for the other driver.
     if (validTurso) provider = 'turso';
-    else if (validPostgres) provider = 'postgres';
+    else if (postgresConnectionString) provider = 'postgres';
     else if (tursoUrl || tursoToken) provider = 'turso';
     else if (postgresUrl) provider = 'postgres';
   }
@@ -50,13 +54,11 @@ export function createDatabaseStorage(env: NodeJS.ProcessEnv = process.env): Lib
 
   if (provider === 'postgres' || provider === 'neon') {
     if (!postgresUrl) throw new Error('PostgreSQL requires DATABASE_URL.');
-    if (!validPostgres) throw new Error('Invalid PostgreSQL connection configuration. Check DATABASE_URL.');
+    if (!postgresConnectionString) {
+      throw new Error('Invalid PostgreSQL connection configuration. Check DATABASE_URL.');
+    }
     try {
-      const connection = new URL(postgresUrl);
-      for (const option of ['connectionTimeoutMillis', 'statement_timeout', 'query_timeout']) {
-        if (!connection.searchParams.has(option)) connection.searchParams.set(option, '30000');
-      }
-      return new PostgresStore({ id: STORAGE_ID, connectionString: connection.href });
+      return new PostgresStore({ id: STORAGE_ID, connectionString: postgresConnectionString });
     } catch {
       throw new Error('Invalid PostgreSQL connection configuration. Check DATABASE_URL.');
     }
@@ -81,6 +83,20 @@ function isDatabaseUrl(value: string | undefined, protocols: readonly string[]):
     return Boolean(url.hostname) && protocols.includes(url.protocol);
   } catch {
     return false;
+  }
+}
+
+function preparePostgresConnectionString(url: string | undefined): string | undefined {
+  if (!url || !isDatabaseUrl(url, POSTGRES_PROTOCOLS)) return undefined;
+  try {
+    const connection = new URL(url);
+    for (const option of ['connectionTimeoutMillis', 'statement_timeout', 'query_timeout']) {
+      if (!connection.searchParams.has(option)) connection.searchParams.set(option, '30000');
+    }
+    parsePostgresConnectionString(connection.href);
+    return connection.href;
+  } catch {
+    return undefined;
   }
 }
 
