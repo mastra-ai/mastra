@@ -61,7 +61,7 @@ export function AgentSystemPrompt({ instructions, children }: { instructions: st
               )}
               <CopyButton
                 content={instructions}
-                tooltip="Copy system prompt"
+                label="system prompt"
                 variant="ghost"
                 size="icon-sm"
                 className="pointer-coarse:min-h-11 pointer-coarse:min-w-11"

@@ -236,7 +236,7 @@ function ProcessorDetailPanel({ processor }: ProcessorDetailPanelProps) {
       </div>
 
       <div className="absolute top-4 right-4 z-10">
-        <CopyButton content={resultCode} tooltip="Copy JSON result to clipboard" />
+        <CopyButton content={resultCode} label="JSON result" />
       </div>
 
       <div className="relative h-full overflow-x-auto overflow-y-auto p-5">

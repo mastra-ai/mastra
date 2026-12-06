@@ -85,19 +85,19 @@ function McpTaskDrawerBody({ serverId, task }: { serverId: string; task: McpServ
           {task.expiresAt ? <RelativeTimestamp value={task.expiresAt} /> : 'never'}
         </DataKeysAndValues.Value>
         <DataKeysAndValues.Key>Task key</DataKeysAndValues.Key>
-        <DataKeysAndValues.ValueWithCopyBtn copyValue={task.taskKey} copyTooltip="Copy task key">
+        <DataKeysAndValues.ValueWithCopyBtn copyValue={task.taskKey} copyLabel="task key">
           {shortTaskKey(task.taskKey)}
         </DataKeysAndValues.ValueWithCopyBtn>
         {task.clientLabel && (
           <>
             <DataKeysAndValues.Key>Client</DataKeysAndValues.Key>
-            <DataKeysAndValues.ValueWithCopyBtn copyValue={task.clientLabel} copyTooltip="Copy client">
+            <DataKeysAndValues.ValueWithCopyBtn copyValue={task.clientLabel} copyLabel="client">
               {task.clientLabel}
             </DataKeysAndValues.ValueWithCopyBtn>
           </>
         )}
         <DataKeysAndValues.Key>Client key</DataKeysAndValues.Key>
-        <DataKeysAndValues.ValueWithCopyBtn copyValue={task.principalKey} copyTooltip="Copy client key">
+        <DataKeysAndValues.ValueWithCopyBtn copyValue={task.principalKey} copyLabel="client key">
           {shortTaskKey(task.principalKey)}
         </DataKeysAndValues.ValueWithCopyBtn>
       </DataKeysAndValues>

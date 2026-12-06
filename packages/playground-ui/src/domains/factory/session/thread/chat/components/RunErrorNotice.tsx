@@ -68,7 +68,7 @@ export function RunErrorNotice({ error, entryId }: { error: MastraErrorPart['err
                 <DialogTitle>Error details</DialogTitle>
               </DialogHeader>
               <DialogBody>
-                <CodeBlock code={diagnostics} lang="json" copyTooltip="Copy error details" />
+                <CodeBlock code={diagnostics} lang="json" copyLabel="error details" />
               </DialogBody>
             </DialogContent>
           </Dialog>

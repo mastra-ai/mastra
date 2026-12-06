@@ -43,7 +43,7 @@ export function WorkspaceFileViewer({
         </Txt>
         <div className="flex shrink-0 items-center gap-1">
           {file?.contentType === 'text' ? (
-            <CopyButton content={content} size="icon-sm" variant="ghost" tooltip="Copy file contents" />
+            <CopyButton content={content} size="icon-sm" variant="ghost" label="file contents" />
           ) : null}
           <Button size="icon-sm" variant="ghost" onClick={onRefresh} aria-label="Refresh file" loading={isRefreshing}>
             <IconArrowRotateClockwise />

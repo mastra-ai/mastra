@@ -85,7 +85,7 @@ export function ScoreDataPanelView({
             <DataPanel.Header>
               <DataPanel.Heading>
                 Score
-                <DataPanel.CopyId id={score.id} />
+                <DataPanel.CopyId id={score.id} label="score ID" />
               </DataPanel.Heading>
               <DataPanel.HeaderActions>
                 {(onPrevious || onNext) && (

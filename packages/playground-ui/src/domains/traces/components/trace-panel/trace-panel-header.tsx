@@ -64,7 +64,7 @@ export function TracePanelTraceId() {
     <DataPanel.HeaderContent>
       <DataPanel.Heading>
         <span className="sr-only">Trace</span>
-        <DataPanel.CopyId id={traceId} maxLength={6} ellipsis={false} icon={<TraceIcon />} />
+        <DataPanel.CopyId id={traceId} label="trace ID" maxLength={6} ellipsis={false} icon={<TraceIcon />} />
       </DataPanel.Heading>
     </DataPanel.HeaderContent>
   );
