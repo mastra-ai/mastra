@@ -54,7 +54,7 @@ export function ActivityChart({
     <div ref={frame} className="relative">
       <ActivityReveal id={id} open={open} className="-mx-1.5">
         <div className="px-1.5 pb-1.5">
-          <div className="rounded-card bg-card p-3.5 shadow-raised sm:p-4 dark:bg-muted">
+          <div className="rounded-card bg-card p-4 shadow-raised dark:bg-muted">
             {quiet ? (
               <div className="flex items-center justify-center" style={{ height: FIELD_HEIGHT }}>
                 <Txt as="p" variant="body-sm" tone="muted" className="m-0">

@@ -97,39 +97,38 @@ function WorkflowInformationTopSection({
   const [isOpen, setIsOpen] = useState(true);
   return (
     <FloatingPanel className="max-h-[75%] flex-initial">
-      <Collapsible
-        render={<section />}
-        open={isOpen}
-        onOpenChange={setIsOpen}
+      <section
         data-testid="workflow-information-top-section"
         className={cn(FLOATING_PANEL_SURFACE, 'flex min-h-0 min-w-0 flex-col overflow-hidden')}
       >
-        <div className="flex shrink-0 items-center gap-1 pr-2">
-          <CollapsibleTrigger className="flex min-w-0 flex-1 items-center gap-2 px-4 py-3 text-column text-muted-foreground">
-            <DisclosureChevron direction="right" className="size-4 text-muted-foreground" />
-            <span>Workflow run</span>
-            {!isOpen && result?.status && <WorkflowRunStatusBadge status={result.status} />}
-          </CollapsibleTrigger>
-          {showNewRunButton && (
-            <NewWorkflowRunButton
-              workflowId={workflowId}
-              onClick={() => {
-                setIsOpen(true);
-                onNewRun();
-              }}
-            />
-          )}
-        </div>
-        <CollapsibleContent keepMounted fill className="flex min-h-0 flex-col">
-          <ScrollArea
-            data-testid="workflow-information-top-scroll-area"
-            className="min-h-0 flex-1 border-t border-border"
-            mask={{ top: false, bottom: false }}
-          >
-            <ScrollAreaViewport className="h-full">{children}</ScrollAreaViewport>
-          </ScrollArea>
-        </CollapsibleContent>
-      </Collapsible>
+        <Collapsible open={isOpen} onOpenChange={setIsOpen} className="min-h-0 flex-1">
+          <div className="flex shrink-0 items-center gap-1 pr-2">
+            <CollapsibleTrigger variant="column" tone="muted" inset="md" className="min-w-0 flex-1">
+              <DisclosureChevron direction="right" className="size-4" />
+              <span>Workflow run</span>
+              {!isOpen && result?.status && <WorkflowRunStatusBadge status={result.status} />}
+            </CollapsibleTrigger>
+            {showNewRunButton && (
+              <NewWorkflowRunButton
+                workflowId={workflowId}
+                onClick={() => {
+                  setIsOpen(true);
+                  onNewRun();
+                }}
+              />
+            )}
+          </div>
+          <CollapsibleContent keepMounted fill divided>
+            <ScrollArea
+              data-testid="workflow-information-top-scroll-area"
+              className="min-h-0 flex-1"
+              mask={{ top: false, bottom: false }}
+            >
+              <ScrollAreaViewport className="h-full">{children}</ScrollAreaViewport>
+            </ScrollArea>
+          </CollapsibleContent>
+        </Collapsible>
+      </section>
     </FloatingPanel>
   );
 }

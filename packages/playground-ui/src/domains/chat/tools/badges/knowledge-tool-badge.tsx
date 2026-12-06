@@ -72,7 +72,7 @@ function ReadLines({ page }: { page: unknown }) {
   const lines = parts.filter((part): part is string => part !== undefined);
   if (!lines.length) return null;
   return (
-    <Txt as="p" variant="meta" font="mono" className="whitespace-pre-wrap">
+    <Txt as="p" variant="meta" font="mono" wrap="pre">
       {lines.join('\n⋯\n')}
     </Txt>
   );
@@ -86,7 +86,7 @@ function PageLink({ page }: { page: PageSummary }) {
 
 function Meta({ children }: { children: ReactNode }) {
   return (
-    <Txt as="span" variant="meta" tone="muted" className="truncate">
+    <Txt as="span" variant="meta" tone="muted" truncate>
       {children}
     </Txt>
   );
@@ -247,7 +247,7 @@ function ListTree({ entries }: { entries: ListEntry[] }) {
           className={`flex min-w-0 flex-col ${DEPTH_INDENT[Math.min(Math.max(entry.depth, 1), 3) - 1]}`}
         >
           <div className="flex min-w-0 items-baseline gap-2">
-            <Txt as="span" variant="label" className="truncate">
+            <Txt as="span" variant="label" truncate>
               <KnowledgePageLink pageRef={entry.ref}>{entry.name}</KnowledgePageLink>
             </Txt>
             {entry.ref !== entry.name ? <Meta>{entry.ref}</Meta> : null}
@@ -282,6 +282,7 @@ const FAILED_TITLES: Record<string, string> = {
  * What each Knowledge tool's settled result says, or null when the shape isn't one we know.
  * A failed call (`errorText` set) gets a card naming what it tried and the error it got.
  */
+// oxlint-disable-next-line react/only-export-components -- builder intentionally co-located with the parts it renders
 export function knowledgeCard(
   toolName: string,
   input: unknown,

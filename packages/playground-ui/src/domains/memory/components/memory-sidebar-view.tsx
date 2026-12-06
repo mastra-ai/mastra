@@ -37,7 +37,7 @@ function ConfigBadge({ icon: Icon, tooltip, enabled, value }: ConfigBadgeProps) 
         >
           <Icon className="size-3 shrink-0" />
           {value !== undefined && (
-            <Txt as="span" variant="meta" className="tabular-nums">
+            <Txt as="span" variant="meta" numeric>
               {value}
             </Txt>
           )}
@@ -152,7 +152,7 @@ export function MemorySidebarView({
               onClick={() => onTabChange(showMemory ? 'threads' : 'memory')}
               aria-pressed={showMemory}
               data-testid="memory-sidebar-card"
-              className="group/memory-card w-full shrink-0 cursor-pointer bg-transparent px-3 py-2.5 text-left"
+              className="group/memory-card w-full shrink-0 cursor-pointer bg-transparent p-3 text-left"
             >
               <span className="flex items-center justify-between gap-2">
                 <span className="flex min-w-0 items-center gap-1.5 text-foreground">
@@ -161,7 +161,7 @@ export function MemorySidebarView({
                     Memory
                   </Txt>
                 </span>
-                <DisclosureChevron direction="up" open={showMemory} className="size-icon-md text-muted-foreground" />
+                <DisclosureChevron direction="up" open={showMemory} tone="muted" className="size-icon-md" />
               </span>
 
               {!showMemory ? (

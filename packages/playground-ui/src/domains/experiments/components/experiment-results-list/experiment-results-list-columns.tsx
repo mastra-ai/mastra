@@ -25,7 +25,7 @@ export const itemIdColumn = (width = '7rem'): ExperimentResultsListColumn => ({
   key: 'itemId',
   width,
   header: header('Item ID'),
-  cell: result => <DataList.Cell className="text-muted-foreground">{result.itemId.slice(0, 8)}</DataList.Cell>,
+  cell: result => <DataList.Cell>{result.itemId.slice(0, 8)}</DataList.Cell>,
 });
 
 /** The result's review status. */
@@ -34,7 +34,7 @@ export const statusColumn = (): ExperimentResultsListColumn => ({
   width: 'auto',
   header: header('Status'),
   cell: result => (
-    <DataList.Cell className="flex items-center" data-testid={`result-status-${result.id}`}>
+    <DataList.Cell data-testid={`result-status-${result.id}`}>
       {result.status ? <ReviewStatusBadge status={result.status} /> : <span className="text-subtle-foreground">—</span>}
     </DataList.Cell>
   ),
@@ -54,9 +54,9 @@ export const outputColumn = (): ExperimentResultsListColumn => ({
   width: '20rem',
   header: header('Output'),
   cell: result => (
-    <DataList.Cell className="truncate font-mono" data-testid={`result-output-${result.id}`}>
+    <DataList.TextCell font="mono" data-testid={`result-output-${result.id}`}>
       {getResultOutputPreview(result) ?? ''}
-    </DataList.Cell>
+    </DataList.TextCell>
   ),
 });
 
@@ -66,9 +66,9 @@ export const errorColumn = (): ExperimentResultsListColumn => ({
   width: '20rem',
   header: header('Error'),
   cell: result => (
-    <DataList.Cell className="truncate text-destructive-foreground" data-testid={`result-error-${result.id}`}>
+    <DataList.TextCell tone="destructive" data-testid={`result-error-${result.id}`}>
       {getResultErrorMessage(result) ?? ''}
-    </DataList.Cell>
+    </DataList.TextCell>
   ),
 });
 
@@ -86,10 +86,14 @@ export const tagsColumn = (): ExperimentResultsListColumn => ({
   width: 'auto',
   header: header('Tags'),
   cell: result => (
-    <DataList.Cell className="flex items-center gap-1 overflow-hidden" data-testid={`result-tags-${result.id}`}>
-      {result.tags?.map(tag => (
-        <ComputedTag key={tag} value={tag} className="shrink-0" />
-      ))}
+    <DataList.Cell data-testid={`result-tags-${result.id}`}>
+      {result.tags?.length ? (
+        <span className="flex items-center gap-1 overflow-hidden">
+          {result.tags.map(tag => (
+            <ComputedTag key={tag} value={tag} className="shrink-0" />
+          ))}
+        </span>
+      ) : null}
     </DataList.Cell>
   ),
 });
@@ -112,7 +116,7 @@ export const durationColumn = (): ExperimentResultsListColumn => ({
   width: 'auto',
   header: header('Duration'),
   cell: result => (
-    <DataList.Cell className="text-muted-foreground tabular-nums" data-testid={`result-duration-${result.id}`}>
+    <DataList.Cell numeric data-testid={`result-duration-${result.id}`}>
       {formatDuration(runDurationMs(result)) ?? '-'}
     </DataList.Cell>
   ),
@@ -149,9 +153,11 @@ export function scorerColumns(scoresByItemId: ScoresByItemId): ExperimentResults
       const score = scoresByItemId[result.itemId]?.find(s => s.scorerId === scorerId);
       const reason = score?.reason?.trim();
       return (
-        <DataList.Cell className="flex items-center gap-1.5 text-muted-foreground tabular-nums">
-          {score != null ? score.score.toFixed(3) : '-'}
-          {reason && <ScoreReasonHoverCard scorerId={scorerId} reason={reason} nested />}
+        <DataList.Cell numeric>
+          <span className="flex items-center gap-1.5">
+            {score != null ? score.score.toFixed(3) : '-'}
+            {reason && <ScoreReasonHoverCard scorerId={scorerId} reason={reason} nested />}
+          </span>
         </DataList.Cell>
       );
     },

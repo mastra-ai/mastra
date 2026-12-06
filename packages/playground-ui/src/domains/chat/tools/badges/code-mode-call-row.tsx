@@ -59,12 +59,12 @@ function CodeModeCallRowView({ call, live = false }: CodeModeCallRowProps) {
           <ActivityLabel>{call.tool}</ActivityLabel>
           {summary && <ActivityDetail>{`[${summary}]`}</ActivityDetail>}
           <ActivitySpacer />
-          <ActivityTrailing className="gap-2">
+          <ActivityTrailing gap="text">
             <Txt as="span" variant="meta" tone="muted">
               {STATUS_LABEL[call.status]}
             </Txt>
             {duration && (
-              <Txt as="span" variant="meta" tone="muted" font="mono" className="tabular-nums">
+              <Txt as="span" variant="meta" tone="muted" font="mono" numeric>
                 {duration}
               </Txt>
             )}

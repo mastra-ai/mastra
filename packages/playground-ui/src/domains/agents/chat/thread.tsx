@@ -46,6 +46,7 @@ import type { ThreadRailTurn } from '@/ds/components/ThreadRail';
 import { Txt } from '@/ds/components/Txt';
 import { IconArrowUp } from '@/ds/icons/central/IconArrowUp';
 import { quietTextHover } from '@/ds/primitives/typography';
+import { cn } from '@/lib/utils';
 
 const EMPTY_SUGGESTED_PROMPTS: string[] = [];
 
@@ -213,61 +214,53 @@ const ThreadContent = ({
                   data-testid="thread-history-older-skeleton"
                   aria-busy="true"
                   aria-label="Loading older messages"
-                  className="py-3"
                 >
-                  {LoadingSkeleton ? <LoadingSkeleton /> : null}
+                  <div className="py-3">{LoadingSkeleton ? <LoadingSkeleton /> : null}</div>
                 </ChatShell.Column>
               )}
               {isEmpty && isHistoryLoading ? (
-                <ChatShell.Column data-testid="thread-history-skeleton" aria-busy="true" className="flex-1 py-4">
-                  {LoadingSkeleton ? <LoadingSkeleton /> : null}
+                <ChatShell.Column data-testid="thread-history-skeleton" aria-busy="true" className="flex-1">
+                  <div className="py-4">{LoadingSkeleton ? <LoadingSkeleton /> : null}</div>
                 </ChatShell.Column>
               ) : landingShown ? null : (
-                <ChatShell.Transcript
-                  ref={messagesContainerRef}
-                  data-testid="thread-message-column"
-                  className="flex-1 gap-4 py-4"
-                >
-                  <BracketOverlay containerRef={messagesContainerRef} />
-                  <TranscriptAnnotations />
-                  {features.slots?.transcriptStart}
-                  {/* Everything already here when the reader arrived is theirs; what lands after fades in. */}
-                  <ArrivalScope>
-                    {turnGroups.map((group, index) => {
-                      const isLiveTurn = index === turnGroups.length - 1;
-                      // The first turn opens at the top already; room under it would only add empty scroll.
-                      const holdsRoom = isLiveTurn && isRunning && group.opensTurn && index > 0;
-                      return (
-                        <ChatShell.Turn
-                          key={group.key}
-                          opensTurn={group.opensTurn}
-                          holdsRoom={holdsRoom}
-                          className="gap-4"
-                        >
-                          {group.entries.map(message => (
-                            <MessageScrollerItem
-                              key={getClientMessageKey(message)}
-                              messageId={message.id}
-                              scrollAnchor={threadRailAnchorIds.has(message.id)}
-                            >
-                              <MessageRow
-                                message={message}
-                                hasModelList={hasModelList}
-                                isSpeaking={readAloud?.isSpeaking ?? false}
-                                onReadAloud={readAloud?.readAloud}
-                                onStopSpeaking={readAloud?.stop}
-                                mcpAppTools={mcpAppTools ?? features.mcpAppTools}
-                              />
-                            </MessageScrollerItem>
-                          ))}
-                          {isLiveTurn && showPending && (
-                            <PendingIndicator className="animate-in delay-300 duration-200 fade-in-0 fill-mode-backwards" />
-                          )}
-                        </ChatShell.Turn>
-                      );
-                    })}
-                  </ArrivalScope>
-                  {!isRunning && <SaveFullConversationAction />}
+                <ChatShell.Transcript ref={messagesContainerRef} data-testid="thread-message-column" className="flex-1">
+                  <div className="flex flex-1 flex-col gap-4 py-4">
+                    <BracketOverlay containerRef={messagesContainerRef} />
+                    <TranscriptAnnotations />
+                    {features.slots?.transcriptStart}
+                    {/* Everything already here when the reader arrived is theirs; what lands after fades in. */}
+                    <ArrivalScope>
+                      {turnGroups.map((group, index) => {
+                        const isLiveTurn = index === turnGroups.length - 1;
+                        // The first turn opens at the top already; room under it would only add empty scroll.
+                        const holdsRoom = isLiveTurn && isRunning && group.opensTurn && index > 0;
+                        return (
+                          <ChatShell.Turn key={group.key} opensTurn={group.opensTurn} holdsRoom={holdsRoom}>
+                            <div className="flex flex-col gap-4">
+                              {group.entries.map(message => (
+                                <MessageScrollerItem
+                                  key={getClientMessageKey(message)}
+                                  messageId={message.id}
+                                  scrollAnchor={threadRailAnchorIds.has(message.id)}
+                                >
+                                  <MessageRow
+                                    message={message}
+                                    hasModelList={hasModelList}
+                                    isSpeaking={readAloud?.isSpeaking ?? false}
+                                    onReadAloud={readAloud?.readAloud}
+                                    onStopSpeaking={readAloud?.stop}
+                                    mcpAppTools={mcpAppTools ?? features.mcpAppTools}
+                                  />
+                                </MessageScrollerItem>
+                              ))}
+                              {isLiveTurn && showPending && <PendingIndicator delayed />}
+                            </div>
+                          </ChatShell.Turn>
+                        );
+                      })}
+                    </ArrivalScope>
+                    {!isRunning && <SaveFullConversationAction />}
+                  </div>
                 </ChatShell.Transcript>
               )}
             </ChatShell.Content>
@@ -276,33 +269,37 @@ const ThreadContent = ({
               className={landingShown ? landingDockClasses(features.landing) : undefined}
             >
               {landingShown ? null : <ChatShell.ScrollButton busy={isRunning} />}
-              <ChatShell.Column className={landingShown ? 'gap-6 px-1 md:px-1' : 'gap-2 px-1 md:px-1'}>
-                {landingShown ? (
-                  <>
-                    <ThreadWelcome
-                      agentName={agentName}
-                      avatarUrl={agentAvatarUrl}
-                      nameSlot={features.slots?.welcomeAgentName}
+              <ChatShell.Column composer>
+                <div className={cn('flex flex-col', landingShown ? 'gap-6' : 'gap-2')}>
+                  {landingShown ? (
+                    <>
+                      <ThreadWelcome
+                        agentName={agentName}
+                        avatarUrl={agentAvatarUrl}
+                        nameSlot={features.slots?.welcomeAgentName}
+                      />
+                      {agentId ? features.slots?.channelsCard?.(agentId) : null}
+                    </>
+                  ) : (
+                    <>
+                      {showThumbnailInChat && agentId && threadId
+                        ? features.slots?.browserThumbnail?.(agentName)
+                        : null}
+                      <TaskPanel />
+                    </>
+                  )}
+                  <div className={landingShown ? 'starter-prompt' : undefined}>
+                    <AgentComposer
+                      agentId={agentId}
+                      threadId={threadId}
+                      hasModelList={hasModelList}
+                      hideModelSwitcher={hideModelSwitcher}
+                      runOptionsSlot={runOptionsSlot}
+                      refreshThreadList={refreshThreadList}
                     />
-                    {agentId ? features.slots?.channelsCard?.(agentId) : null}
-                  </>
-                ) : (
-                  <>
-                    {showThumbnailInChat && agentId && threadId ? features.slots?.browserThumbnail?.(agentName) : null}
-                    <TaskPanel />
-                  </>
-                )}
-                <div className={landingShown ? 'starter-prompt' : undefined}>
-                  <AgentComposer
-                    agentId={agentId}
-                    threadId={threadId}
-                    hasModelList={hasModelList}
-                    hideModelSwitcher={hideModelSwitcher}
-                    runOptionsSlot={runOptionsSlot}
-                    refreshThreadList={refreshThreadList}
-                  />
+                  </div>
+                  {landingShown ? <SuggestedPromptList prompts={suggestedPrompts ?? EMPTY_SUGGESTED_PROMPTS} /> : null}
                 </div>
-                {landingShown ? <SuggestedPromptList prompts={suggestedPrompts ?? EMPTY_SUGGESTED_PROMPTS} /> : null}
               </ChatShell.Column>
             </ChatShell.Dock>
           </ChatShell.Viewport>
@@ -334,15 +331,12 @@ const ThreadWelcome = ({
       <div className="starter-heading">
         <Avatar src={avatarUrl} name={agentName || 'Agent'} size="lg" />
       </div>
-      <Txt
-        as="h1"
-        variant="display"
-        tone="muted"
-        className="starter-heading mx-auto max-w-2xl text-center font-normal text-balance"
-      >
-        What can {nameSlot ?? <span className="font-medium text-foreground">{agentName || 'this agent'}</span>} do for
-        you today?
-      </Txt>
+      <div className="starter-heading">
+        <Txt as="h1" variant="display" tone="muted" align="center" wrap="balance" className="mx-auto max-w-2xl">
+          What can {nameSlot ?? <span className="font-medium text-foreground">{agentName || 'this agent'}</span>} do for
+          you today?
+        </Txt>
+      </div>
     </div>
   );
 };

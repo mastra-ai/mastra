@@ -120,7 +120,7 @@ export function WorkspaceSearchResults() {
             )}
           >
             <Icon size="sm">{hit.kind === 'skill' ? <SkillIcon /> : <FileIcon />}</Icon>
-            <Txt as="span" variant="body-sm" className="truncate">
+            <Txt as="span" variant="body-sm" truncate>
               {hit.label}
             </Txt>
           </button>

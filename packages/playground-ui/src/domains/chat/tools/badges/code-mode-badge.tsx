@@ -183,7 +183,10 @@ export const CodeModeBadge = ({
               <SectionLabel>Error</SectionLabel>
               <Code
                 data-testid="code-mode-error"
-                className="rounded-md bg-muted px-3 py-2 text-caption break-words whitespace-pre-wrap text-destructive-foreground"
+                size="caption"
+                tone="destructive"
+                overflow="wrap"
+                inset
                 code={`${error.name ? `${error.name}: ` : ''}${error.message}${typeof error.line === 'number' ? ` (line ${error.line})` : ''}`}
               />
             </div>
@@ -194,7 +197,10 @@ export const CodeModeBadge = ({
               <SectionLabel>Result</SectionLabel>
               {typeof resultValue === 'string' ? (
                 <Code
-                  className="max-h-60 overflow-auto rounded-md bg-muted px-3 py-2 text-caption break-words whitespace-pre-wrap"
+                  size="caption"
+                  overflow="wrap"
+                  inset
+                  className="max-h-60"
                   data-testid="code-mode-result"
                   code={resultValue}
                 />
@@ -209,7 +215,10 @@ export const CodeModeBadge = ({
               <SectionLabel>Logs</SectionLabel>
               <Code
                 data-testid="code-mode-logs"
-                className="max-h-60 overflow-auto rounded-md bg-muted px-3 py-2 text-caption break-words whitespace-pre-wrap"
+                size="caption"
+                overflow="wrap"
+                inset
+                className="max-h-60"
                 code={logs.join('\n')}
               />
             </div>

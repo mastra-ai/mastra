@@ -232,7 +232,7 @@ describe('KnowledgePageGraph', () => {
       expect(node.getAttribute('aria-label')).toBe('Internationalisation-and-localisation');
       const name = within(node).getByTestId('knowledge-circle-name');
       expect(name.textContent).toContain('\u2026');
-      expect(name.className).toContain('[overflow-wrap:normal]');
+      expect(name.closest('.knowledge-circle')?.className).toContain('[overflow-wrap:normal]');
     });
 
     it('uses smaller type and two lines in a small circle, and larger type and three in a full-size one', () => {

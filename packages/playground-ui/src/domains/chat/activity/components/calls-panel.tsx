@@ -14,7 +14,7 @@ export function CallsPanel({ calls, live }: { calls: readonly ActivityCall[]; li
   const [onFollowingChange] = useState(() => keepFollowing(rows, store));
 
   return (
-    <ActivityContent className="max-w-[40rem] py-0.5 pr-0 pl-2.5">
+    <ActivityContent rows className="max-w-[40rem]">
       <ScrollArea
         maxHeight="min(18rem, 50dvh)"
         revealScrollbarOnHover={false}
@@ -22,7 +22,7 @@ export function CallsPanel({ calls, live }: { calls: readonly ActivityCall[]; li
         autoScrollStartFollowing={store.isFollowing(calls.map(call => call.key))}
         onAutoScrollFollowingChange={onFollowingChange}
       >
-        <ScrollAreaViewport ref={viewportRef} className="overscroll-y-contain">
+        <ScrollAreaViewport ref={viewportRef} containOverscroll>
           {calls.map(call => (
             <div key={call.key} ref={listRow(rows, call.key)}>
               {call.row}

@@ -19,26 +19,28 @@ function AttachmentFocusChat({ factory = false, hiddenPanel = false }: { factory
         <ChatShell.Stage>
           <ChatShell.Viewport>
             <ChatShell.Content>
-              <ChatShell.Column className="gap-4 py-4">
-                <Message from="user">Hello there!</Message>
-                <Message from="assistant">Hello! How can I assist you today?</Message>
-                <MessageScrollerItem className={factory ? '[content-visibility:visible]' : undefined}>
-                  <Message
-                    from="user"
-                    attachments={
-                      <UserFilePartRenderer
-                        part={{
-                          type: 'file',
-                          mimeType: 'image/svg+xml',
-                          data: `data:image/svg+xml,${encodeURIComponent(imageSvg)}`,
-                        }}
-                      />
-                    }
-                  >
-                    Can you see this image?
-                  </Message>
-                </MessageScrollerItem>
-                <Message from="assistant">Yes, I can see the image you uploaded.</Message>
+              <ChatShell.Column>
+                <div className="flex flex-col gap-4 py-4">
+                  <Message from="user">Hello there!</Message>
+                  <Message from="assistant">Hello! How can I assist you today?</Message>
+                  <MessageScrollerItem renderOffscreen={factory}>
+                    <Message
+                      from="user"
+                      attachments={
+                        <UserFilePartRenderer
+                          part={{
+                            type: 'file',
+                            mimeType: 'image/svg+xml',
+                            data: `data:image/svg+xml,${encodeURIComponent(imageSvg)}`,
+                          }}
+                        />
+                      }
+                    >
+                      Can you see this image?
+                    </Message>
+                  </MessageScrollerItem>
+                  <Message from="assistant">Yes, I can see the image you uploaded.</Message>
+                </div>
               </ChatShell.Column>
             </ChatShell.Content>
             <ChatShell.Dock>
