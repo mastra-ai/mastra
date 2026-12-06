@@ -425,6 +425,7 @@ export class RedisStreamsPubSub extends PubSub implements LeaseProvider {
   // `UnixSocketPubSub` so consumers like `Mastra.__registerInternalWorkflow`
   // get consistent semantics across transports.
   #localCallbacks: Map<string, Map<EventCallback, Set<ReturnType<typeof setTimeout>>>> = new Map();
+  #localRetryPolicies = new WeakMap<Set<ReturnType<typeof setTimeout>>, readonly string[]>();
   #closed = false;
   /** Set once close() has drained publishes and is about to release the writer. */
   #writerReleased = false;
@@ -779,6 +780,7 @@ export class RedisStreamsPubSub extends PubSub implements LeaseProvider {
     }
     const timers = new Set<ReturnType<typeof setTimeout>>();
     localBucket.set(cb, timers);
+    if (options?.uncappedEventTypes) this.#localRetryPolicies.set(timers, options.uncappedEventTypes);
 
     try {
       await this.#ensureWriterConnected();
@@ -1894,7 +1896,7 @@ export class RedisStreamsPubSub extends PubSub implements LeaseProvider {
       settled = true;
       if (this.#closed || this.#localCallbacks.get(topic)?.get(cb) !== timers) return;
       const attempt = event.deliveryAttempt ?? 1;
-      const uncapped = this.#subscriptions.get(this.#subKey(topic, cb))?.uncappedEventTypes?.includes(event.type);
+      const uncapped = this.#localRetryPolicies.get(timers)?.includes(event.type);
       if (attempt >= this.#maxDeliveryAttempts && !uncapped) {
         this.#logger?.warn?.('redis-streams: dropping local event after max delivery attempts', {
           topic,

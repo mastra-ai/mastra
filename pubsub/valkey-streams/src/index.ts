@@ -238,7 +238,7 @@ export class ValkeyStreamsPubSub extends PubSub implements LeaseProvider {
   // `workflows-finish`) survive intact. Mirrors the same contract honored by
   // `UnixSocketPubSub` so consumers like `Mastra.__registerInternalWorkflow`
   // get consistent semantics across transports.
-  #localCallbacks: Map<string, Set<EventCallback>> = new Map();
+  #localCallbacks: Map<string, Map<EventCallback, { uncappedEventTypes?: readonly string[] }>> = new Map();
   #closed = false;
   #writerReleased = false;
   #evictionPolicyChecked = false;
@@ -462,10 +462,10 @@ export class ValkeyStreamsPubSub extends PubSub implements LeaseProvider {
     // racing publisher in the same process never misses this subscriber.
     let localBucket = this.#localCallbacks.get(topic);
     if (!localBucket) {
-      localBucket = new Set();
+      localBucket = new Map();
       this.#localCallbacks.set(topic, localBucket);
     }
-    localBucket.add(cb);
+    localBucket.set(cb, { uncappedEventTypes: options?.uncappedEventTypes });
 
     await this.#ensureWriterConnected();
 
@@ -1607,14 +1607,13 @@ export class ValkeyStreamsPubSub extends PubSub implements LeaseProvider {
   #deliverLocal(topic: string, event: Event): void {
     const callbacks = this.#localCallbacks.get(topic);
     if (!callbacks || callbacks.size === 0) return;
-    for (const cb of callbacks) {
+    for (const cb of callbacks.keys()) {
       this.#invokeLocalCallback(topic, event, cb);
     }
   }
 
   #invokeLocalCallback(topic: string, event: Event, cb: EventCallback): void {
-    const key = this.#subKey(topic, cb);
-    const subscription = this.#subscriptions.get(key);
+    const registration = this.#localCallbacks.get(topic)?.get(cb);
     let settled = false;
     const ack = async () => {
       settled = true;
@@ -1622,12 +1621,12 @@ export class ValkeyStreamsPubSub extends PubSub implements LeaseProvider {
     const nack = async () => {
       if (settled) return;
       settled = true;
-      if (!subscription?.uncappedEventTypes?.includes(event.type)) return;
+      if (!registration?.uncappedEventTypes?.includes(event.type)) return;
       const attempt = event.deliveryAttempt ?? 1;
       const delay = Math.min(1_000, 50 * 2 ** Math.min(attempt - 1, 5));
       setTimeout(
         () => {
-          if (!this.#closed && this.#subscriptions.get(key) === subscription) {
+          if (!this.#closed && this.#localCallbacks.get(topic)?.get(cb) === registration) {
             this.#invokeLocalCallback(topic, { ...event, deliveryAttempt: attempt + 1 }, cb);
           }
         },
