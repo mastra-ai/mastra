@@ -234,13 +234,13 @@ const memoryStore = await storage.getStore('memory')
 
 Use a durable MySQL database that your Mastra deployment can reach. Store credentials in environment variables, and enable SSL when your database provider requires it.
 
-MySQL 8 logs in with `caching_sha2_password` by default. Without TLS, the client can only finish that handshake by asking the server for its RSA public key, and mysql2 does not do that unless you opt in.
+MySQL 8 logs in with `caching_sha2_password` by default. Without TLS, the client can only finish that handshake by asking the server for its RSA public key, and mysql2 doesn't do that unless you opt in.
 
 <Callout type="warning">
   **Public key retrieval is off by default.** A connection without TLS that
   needs full `caching_sha2_password` authentication fails with
   `PUBLIC_KEY_RETRIEVAL_NOT_ALLOWED` until you either enable `ssl` or set
-  `allowPublicKeyRetrieval: true`. The key the server sends is not
+  `allowPublicKeyRetrieval: true`. The key the server sends isn't
   authenticated, so a rogue server or anyone on the network path can supply
   their own key, receive the password encrypted to it, and decrypt it. Enable
   `allowPublicKeyRetrieval` only when the path to the database is trusted, and
