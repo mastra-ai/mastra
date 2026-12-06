@@ -383,6 +383,7 @@ export class ReflectorRunner {
       // withRetry owns retries and restarts each attempt from a clean prompt.
       // Processor retries would continue from the failed attempt instead.
       errorProcessorDefaults: false,
+      ...(this.reflectionConfig.inputProcessors ? { inputProcessors: this.reflectionConfig.inputProcessors } : {}),
       ...(memory ? { memory } : {}),
       ...(this.mastra ? { mastra: this.mastra } : {}),
     });

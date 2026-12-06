@@ -201,6 +201,7 @@ export class ObserverRunner {
         extractors,
       ),
       model: agentModel,
+      ...(this.observationConfig.inputProcessors ? { inputProcessors: this.observationConfig.inputProcessors } : {}),
       ...(memory ? { memory } : {}),
       ...(this.mastra ? { mastra: this.mastra } : {}),
     });

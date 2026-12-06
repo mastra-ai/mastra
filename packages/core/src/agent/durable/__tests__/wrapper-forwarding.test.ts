@@ -71,6 +71,7 @@ const RUNS_ON_WRAPPER = new Set([
   'generate',
   'generateLegacy',
   'generateTitleFromUserMessage',
+  'getTitleUiMessages',
   'getActiveThreadRunId',
   'getLegacyHandler',
   'getMastraInstance',

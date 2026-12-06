@@ -226,7 +226,6 @@ describe('getDynamicMemory', () => {
     expect(resolveModelMock).toHaveBeenLastCalledWith('google/gemini-3.8-flash', {
       remapForCodexOAuth: true,
       requestContext,
-      anthropicPromptCacheScope: 'system',
     });
 
     // Memory routes its auto pick through Mastra Code's credential-aware resolver.
@@ -234,7 +233,6 @@ describe('getDynamicMemory', () => {
     expect(resolveModelMock).toHaveBeenLastCalledWith('openai/gpt-5.4-mini', {
       remapForCodexOAuth: true,
       requestContext,
-      anthropicPromptCacheScope: 'system',
     });
   });
 
@@ -676,12 +674,10 @@ describe('getDynamicMemory', () => {
     expect(resolveModelMock).toHaveBeenNthCalledWith(1, 'openai/gpt-5.4-mini', {
       remapForCodexOAuth: true,
       requestContext,
-      anthropicPromptCacheScope: 'system',
     });
     expect(resolveModelMock).toHaveBeenNthCalledWith(2, 'anthropic/claude-sonnet-4-5', {
       remapForCodexOAuth: true,
       requestContext,
-      anthropicPromptCacheScope: 'system',
     });
   });
 });

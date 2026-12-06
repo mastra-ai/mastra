@@ -2466,6 +2466,7 @@ ${workingMemory}`;
             blockAfter: omConfig.observation.blockAfter,
             previousObserverTokens: omConfig.observation.previousObserverTokens,
             instruction: omConfig.observation.instruction,
+            inputProcessors: omConfig.observation.inputProcessors,
             threadTitle: omConfig.observation.threadTitle,
             observeAttachments: omConfig.observation.observeAttachments,
             continuationHints: omConfig.observation.continuationHints,
@@ -2485,6 +2486,7 @@ ${workingMemory}`;
             bufferActivation: omConfig.reflection.bufferActivation,
             blockAfter: omConfig.reflection.blockAfter,
             instruction: omConfig.reflection.instruction,
+            inputProcessors: omConfig.reflection.inputProcessors,
             continuationHints: omConfig.reflection.continuationHints,
             extract: omConfig.reflection.extract,
           }
