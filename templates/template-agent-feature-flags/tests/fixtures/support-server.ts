@@ -1,9 +1,10 @@
 import assert from 'node:assert/strict';
 import { once } from 'node:events';
 import { Mastra } from '@mastra/core';
-import { Agent } from '@mastra/core/agent';
+import { Agent, type AgentExecutionOptionsBase } from '@mastra/core/agent';
 import { DurableAgent } from '@mastra/core/agent/durable';
 import type { InputProcessor, ProcessOutputStreamArgs } from '@mastra/core/processors';
+import { MASTRA_SCOPES_KEY } from '@mastra/core/request-context';
 import { createTool, type ToolExecutionContext } from '@mastra/core/tools';
 import { createNodeServer } from '@mastra/deployer/server';
 import { z } from 'zod';
@@ -15,6 +16,26 @@ import { flagRequestContextSchema } from '../../src/mastra/core/feature-flags/re
 import { createDemoAccess } from '../../src/mastra/server/access.ts';
 import { createDatabaseStorage } from '../../src/mastra/core/storage.ts';
 import { createSupportWorkflowContext } from '../../src/mastra/workflows/support-workflow.ts';
+
+class ExpressShippingAgent extends Agent {
+  #expressInstructions = 'Use the express carrier instructions.';
+
+  override stream = function (
+    this: ExpressShippingAgent,
+    messages: Parameters<Agent['stream']>[0],
+    options?: AgentExecutionOptionsBase<unknown> & { structuredOutput?: never },
+  ) {
+    const stream: (input: typeof messages, config: typeof options) => ReturnType<Agent['stream']> =
+      Agent.prototype.stream;
+    return stream.call(
+      this,
+      messages,
+      messages === 'Check the express carrier instructions.'
+        ? { ...options, instructions: this.#expressInstructions }
+        : options,
+    );
+  } as Agent['stream'];
+}
 
 function createShippingDemo() {
   const thread = { threadId: 'shipping-thread', resourceId: 'shipping-fixture' };
@@ -127,11 +148,12 @@ function createShippingDemo() {
       outputProcessors: [shippingOutputPolicy],
     }),
   });
-  const express = new Agent({
+  const express = new ExpressShippingAgent({
     id: 'shipping-express',
     name: 'Express Shipping',
-    model: 'openai/gpt-5-mini',
+    model: 'openai/gpt-5-nano',
     instructions: 'Handle express shipping requests.',
+    scopes: ['org:acme'],
     requestContextSchema: flagRequestContextSchema,
     defaultOptions,
     inputProcessors: [shippingInputPolicy],
@@ -145,16 +167,21 @@ function createShippingDemo() {
         execute: async () => ({ confirmed: true }),
       }),
     },
-    outputProcessors: [
-      shippingOutputPolicy,
-      {
-        id: 'shipping-output-policy',
-        processOutputResult({ result, messageList, abort }) {
-          if (result.text === 'Internal carrier note.') abort('Shipping note is internal.');
-          return messageList;
-        },
-      },
-    ],
+    outputProcessors: ({ requestContext }) => {
+      const scopes = requestContext.get(MASTRA_SCOPES_KEY);
+      return Array.isArray(scopes) && scopes.includes('org:acme')
+        ? [
+            shippingOutputPolicy,
+            {
+              id: 'shipping-output-policy',
+              processOutputResult({ result, messageList, abort }) {
+                if (result.text === 'Internal carrier note.') abort('Shipping note is internal.');
+                return messageList;
+              },
+            },
+          ]
+        : [shippingOutputPolicy];
+    },
   });
   const shippingRouter = createAgentRouter({
     evaluate: subject => resolvePostHogFlags(subject, [featureFlags.experimentalModel.key]),
@@ -163,11 +190,13 @@ function createShippingDemo() {
       return { agentId: variant === 'beta' ? express.id : standard.id, variant };
     },
   });
-  return new Mastra({
+  const mastra = new Mastra({
     agents: { standard, express, agentRouter: createAgentRouterAgent('openai/gpt-5-nano') },
     storage: createDatabaseStorage(),
     ...createDemoAccess(process.env, shippingRouter.route),
   });
+  express.model = 'openai/gpt-5-mini';
+  return mastra;
 }
 
 const supportDemo = process.argv.includes('--custom-agent-router')

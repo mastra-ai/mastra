@@ -1,8 +1,9 @@
+import { AsyncLocalStorage } from 'node:async_hooks';
 import type { Mastra } from '@mastra/core';
 import { isDurableAgentLike, type AgentExecutionOptionsBase } from '@mastra/core/agent';
 import type { DurableAgentStreamResult } from '@mastra/core/agent/durable';
 import type { TracingContext } from '@mastra/core/observability';
-import type { OutputProcessor } from '@mastra/core/processors';
+import type { OutputProcessor, OutputProcessorOrWorkflow } from '@mastra/core/processors';
 import type { RequestContext } from '@mastra/core/request-context';
 import type { ChunkType, MastraModelOutput } from '@mastra/core/stream';
 import { z } from 'zod';
@@ -73,6 +74,51 @@ function durableStepHasPendingTools(finish: FinishPayload | undefined) {
   );
 }
 
+type ResolveOutputProcessors = (
+  requestContext?: RequestContext,
+  overrides?: OutputProcessorOrWorkflow[],
+) => Promise<OutputProcessorOrWorkflow[]>;
+const outputObservation = new AsyncLocalStorage<{ agent: object; observer: OutputProcessor }>();
+const outputResolverInstalls = new WeakMap<object, { users: number; restore: () => void }>();
+
+async function observeOpeningStream<T>(agent: object, observer: OutputProcessor, open: () => Promise<T>) {
+  let install = outputResolverInstalls.get(agent);
+  if (!install) {
+    // Mastra's plain stream resolves these processors after defaults and run scopes. Observe
+    // the resolved pipeline while keeping its configured workflows on the registered agent.
+    const key = 'listResolvedOutputProcessors';
+    const target = agent as { [key]?: ResolveOutputProcessors };
+    const resolve = target[key];
+    if (!resolve) return open();
+    const original = Object.getOwnPropertyDescriptor(agent, key);
+    const observe: ResolveOutputProcessors = async function (this: object, ...args) {
+      const current = outputObservation.getStore();
+      const processors = await resolve.apply(this, args);
+      return current?.agent === this ? [current.observer, ...processors] : processors;
+    };
+    Object.defineProperty(agent, key, { configurable: true, writable: true, ...original, value: observe });
+    install = {
+      users: 0,
+      restore() {
+        if (target[key] !== observe) return;
+        if (original) Object.defineProperty(agent, key, original);
+        else delete target[key];
+      },
+    };
+    outputResolverInstalls.set(agent, install);
+  }
+
+  install.users++;
+  try {
+    return await outputObservation.run({ agent, observer }, open);
+  } finally {
+    if (--install.users === 0) {
+      install.restore();
+      outputResolverInstalls.delete(agent);
+    }
+  }
+}
+
 interface AgentRouterOptions<Route> {
   evaluate: (subject: FlagSubject, abortSignal?: AbortSignal) => Promise<FlagExecution>;
   select: (snapshot: FlagSnapshot) => Route;
@@ -141,38 +187,26 @@ export function createAgentRouter<Route extends { agentId: string }>(
     let outcome: GenerationOutcome = 'error';
     try {
       const stepOutcomes = new Map<string, Map<string, string>>();
-      const selectedAgent = isDurableAgentLike(agent) ? agent : agent.__fork();
-      if (selectedAgent !== agent) {
-        // Observe the model step before user processors filter its events. Compose this on
-        // the run's fork when Mastra resolves the defaults, leaving the registered agent intact.
-        const observer: OutputProcessor = {
-          id: 'route-tool-outcomes',
-          async processOutputStream({ part }) {
-            if (part.type === 'step-start') stepOutcomes.set(part.runId, new Map());
-            if (
-              (part.type === 'tool-result' && !part.payload.preliminary) ||
-              part.type === 'tool-error' ||
-              part.type === 'tool-output-denied'
-            ) {
-              stepOutcomes.get(part.runId)?.set(part.payload.toolCallId, part.payload.toolName);
-            }
-            return part;
-          },
-        };
-        selectedAgent.getDefaultOptions = async runtime => {
-          const defaults = await agent.getDefaultOptions(runtime);
-          const processors =
-            defaults.outputProcessors ?? (await agent.listConfiguredOutputProcessors(runtime?.requestContext));
-          return { ...defaults, outputProcessors: [observer, ...processors] };
-        };
-      }
-      // Keep the registered stream entry point, including any instrumentation around it.
+      const observer: OutputProcessor = {
+        id: 'route-tool-outcomes',
+        async processOutputStream({ part }) {
+          if (part.type === 'step-start') stepOutcomes.set(part.runId, new Map());
+          if (
+            (part.type === 'tool-result' && !part.payload.preliminary) ||
+            part.type === 'tool-error' ||
+            part.type === 'tool-output-denied'
+          ) {
+            stepOutcomes.get(part.runId)?.set(part.payload.toolCallId, part.payload.toolName);
+          }
+          return part;
+        },
+      };
       const streamAgent: (
         message: string,
         options: AgentExecutionOptionsBase<unknown> & { structuredOutput?: never },
       ) => Promise<MastraModelOutput<unknown> | DurableAgentStreamResult<unknown>> = agent.stream;
-      const attempt = await streamAgent
-        .call(selectedAgent, message, {
+      const open = () =>
+        streamAgent.call(agent, message, {
           requestContext,
           abortSignal,
           closeOnSuspend: true,
@@ -185,7 +219,8 @@ export function createAgentRouter<Route extends { agentId: string }>(
                   for (const key of exposureKeys) execution.consume(key);
                 }
               : undefined,
-        })
+        });
+      const attempt = await (isDurableAgentLike(agent) ? open() : observeOpeningStream(agent, observer, open))
         .then(async (stream: MastraModelOutput<unknown> | DurableAgentStreamResult<unknown>) => {
           const wrapped = 'output' in stream;
           const output = wrapped ? stream.output : stream;

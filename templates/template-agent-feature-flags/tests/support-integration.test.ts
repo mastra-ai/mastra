@@ -1249,14 +1249,26 @@ test('routes_custom_agents_with_a_configured_flag_policy', { timeout: 40_000 }, 
   );
   assert.ok(!suspendedChunks.some(chunk => chunk.type === 'text-delta' || chunk.type === 'finish'));
 
-  const declined = await requireStatus(
-    await request(routerPath, studio, studioAgentTurn('bob', 'Check the carrier note.')),
-    200,
-  );
-  const declinedChunks = studioStreamChunks(declined);
-  assert.ok(declinedChunks.some(chunk => chunk.type === 'tripwire'));
-  assert.ok(!declinedChunks.some(chunk => chunk.type === 'text-delta' || chunk.type === 'finish'));
-  assert.ok(!declined.includes('Internal carrier note.'));
+  await t.test('withholds a carrier note under the selected agent scope', async () => {
+    const declined = await requireStatus(
+      await request(routerPath, studio, studioAgentTurn('bob', 'Check the carrier note.')),
+      200,
+    );
+    const chunks = studioStreamChunks(declined);
+    assert.ok(chunks.some(chunk => chunk.type === 'tripwire'));
+    assert.ok(!chunks.some(chunk => chunk.type === 'text-delta' || chunk.type === 'finish'));
+    assert.ok(!declined.includes('Internal carrier note.'));
+  });
+  await t.test('uses private carrier instructions from the registered agent', async () => {
+    const firstRequest = requests.length;
+    const reply = await requireStatus(
+      await request(routerPath, studio, studioAgentTurn('bob', 'Check the express carrier instructions.')),
+      200,
+    );
+    assert.equal(requests.length - firstRequest, 1);
+    assert.match(JSON.stringify(requests.at(-1)?.input), /Use the express carrier instructions\./);
+    assert.ok(studioStreamChunks(reply).some(chunk => chunk.type === 'finish'));
+  });
   const notice = await requireStatus(
     await request(
       routerPath,
@@ -1274,12 +1286,12 @@ test('routes_custom_agents_with_a_configured_flag_policy', { timeout: 40_000 }, 
       .join(''),
     'Your shipment arrives Friday.\n\nAgent: `shipping-express` · Variant: `beta`',
   );
-  assert.deepEqual(evaluations, [...Array(10).fill('alice'), ...Array(13).fill('bob')]);
+  assert.deepEqual(evaluations, [...Array(10).fill('alice'), ...Array(14).fill('bob')]);
   assert.deepEqual(
     requestedFlags,
     evaluations.map(() => [experimentalModel]),
   );
-  assert.equal(requests.length, 37);
+  assert.equal(requests.length, 38);
 });
 
 test('denies_untrusted_identity_and_direct_or_cross_profile_execution', { timeout: 40_000 }, async t => {
