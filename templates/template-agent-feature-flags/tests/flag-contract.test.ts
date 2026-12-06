@@ -32,12 +32,20 @@ async function postHogServer(t: TestContext, respond: (request: WireRequest, res
       response.writeHead(404).end();
       return;
     }
-    let body: WireRequest & { batch: WireEvent[] };
+    let body: WireRequest;
+    let batch: WireEvent[] | undefined;
     try {
       const chunks: Buffer[] = [];
       for await (const chunk of request) chunks.push(chunk);
       const buffer = Buffer.concat(chunks);
       body = JSON.parse((request.headers['content-encoding'] === 'gzip' ? gunzipSync(buffer) : buffer).toString());
+      if (request.url === '/i/v1/analytics/events') {
+        const received = body?.batch;
+        if (!Array.isArray(received) || received.some(event => typeof event?.uuid !== 'string')) {
+          throw new Error('The analytics request must contain a batch of events with UUIDs');
+        }
+        batch = received;
+      }
     } catch (error) {
       bodyErrors.push(error);
       response.writeHead(400).end();
@@ -46,8 +54,7 @@ async function postHogServer(t: TestContext, respond: (request: WireRequest, res
     if (request.url?.startsWith('/flags/')) {
       evaluations.push(body);
       respond(body, response);
-    } else if (request.url === '/i/v1/analytics/events') {
-      const batch: WireEvent[] = body.batch;
+    } else if (batch) {
       events.push(...batch);
       const results = Object.fromEntries(batch.map(event => [event.uuid, { result: 'ok' }]));
       response.writeHead(200, { 'Content-Type': 'application/json' }).end(JSON.stringify({ results }));
