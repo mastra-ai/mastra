@@ -1,5 +1,5 @@
 import * as coreProcessors from '@mastra/core/processors';
-import type { AnthropicCacheScope, InputProcessor } from '@mastra/core/processors';
+import type { InputProcessor } from '@mastra/core/processors';
 import type { LanguageModelMiddleware } from 'ai';
 
 /**
@@ -21,7 +21,7 @@ export type AnthropicPromptCacheScope = 'conversation' | 'system';
  * - `system`: the observer and reflector, which share instructions across calls but send different content each
  *   time, so they cache the system prompt only, for 5 minutes.
  */
-export function createAnthropicCacheProcessor({ scope = 'conversation' }: { scope?: AnthropicCacheScope } = {}):
+export function createAnthropicCacheProcessor({ scope = 'conversation' }: { scope?: AnthropicPromptCacheScope } = {}):
   | InputProcessor
   | undefined {
   const { AnthropicCacheProcessor } = coreProcessors as Partial<typeof coreProcessors>;
