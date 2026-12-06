@@ -16,11 +16,15 @@ import {
   checkKnowledgeSchemaName,
   createKnowledgeUlid,
   KNOWLEDGE_SCHEMA_NAME,
+  KNOWLEDGE_SEQUENCE_ITEM_TYPE,
   KnowledgePageHasChildrenError,
   knowledgeScopeReadable,
+  knowledgeSequenceTypeFilter,
+  knowledgeSequenceTypeMatches,
   KnowledgeUnsupportedCapabilityError,
   MAX_KNOWLEDGE_PIN_LIST_DEPTH,
   MAX_KNOWLEDGE_SEQUENCE_READ_LIMIT,
+  MAX_KNOWLEDGE_SEQUENCE_TYPE_FILTER,
   parseKnowledgeSequenceTime,
 } from '../storage/domains/knowledge';
 import { KNOWLEDGE_SEQUENCE_TIME_PATTERN } from '../storage/domains/knowledge/json';
@@ -94,6 +98,11 @@ async function embed(
   } catch (error) {
     host.warn?.(`${typeof failure === 'string' ? failure : await failure()}: ${String(error)}`);
   }
+}
+
+/** The embed-failure warning for a sequence item. */
+function itemEmbedFailed(item: KnowledgeSequenceItemRecord): string {
+  return `Knowledge couldn't embed sequence item ${item.id} after retrying; it is saved, but meaning matches may be missing or stale until it is rewritten`;
 }
 
 /** The embed-failure warning for `page`, naming its ref; only looked up when every try failed. */
@@ -263,8 +272,9 @@ async function itemWriteSchema(host: KnowledgePageToolHost, sequence: KnowledgeS
 
 const typesSchema = {
   type: 'array',
-  items: { type: 'string', minLength: 1 },
+  items: { type: 'string', pattern: KNOWLEDGE_SEQUENCE_ITEM_TYPE.source },
   minItems: 1,
+  maxItems: MAX_KNOWLEDGE_SEQUENCE_TYPE_FILTER,
   description: 'Only items of these types, e.g. ["deploy"]. With `untyped`, untyped items as well.',
 } satisfies JSONSchema7;
 const untypedSchema = {
@@ -430,6 +440,9 @@ function fuse(lists: SearchHit[][], max: number): SearchHit[] {
     list.forEach((hit, rank) => {
       const key = hitKey(hit);
       const item = fused.get(key) ?? { hit, score: 0 };
+      if (hit.type === 'item' && item.hit.type === 'item' && hit.item.version > item.hit.item.version) {
+        item.hit = hit;
+      }
       item.score += 1 / (RRF_K + rank + 1);
       fused.set(key, item);
     });
@@ -445,7 +458,8 @@ function searchTool(host: KnowledgePageToolHost) {
     id: 'knowledge_search',
     description:
       'Search the knowledge this run can read: page names, descriptions, bodies, notes and sequence items (dated entries, e.g. events or messages). A page hit whose body contains a matched word carries a short `snippet` around it, numbered line by line like knowledge_read (with the heading it sits under when that is out of view), the `line` the snippet is centred on and `matchingLines`, how many lines match; read from that line, or with `match`, before relying on a snippet. Optional `scope` narrows to pages in those scopes. ' +
-      'Items match by keyword only, not by meaning. `in` (a sequence page), `since`, `until`, `types` or `untyped` search items alone. ' +
+      (host.semantic ? 'Items match by keyword and by meaning. ' : 'Items match by keyword only, not by meaning. ') +
+      '`in` (a sequence page), `since`, `until`, `types` or `untyped` search items alone. ' +
       'Results are the best matches up to `limit`; more may match, so narrow the query or raise `limit` when a list looks short.',
     inputSchema: {
       type: 'object',
@@ -536,11 +550,33 @@ function searchTool(host: KnowledgePageToolHost) {
           ? await run.storage.searchPages({ query: words, read: run.read, scopeIds, limit: max })
           : [];
       let hits = lexical;
-      if (host.semantic && !itemsOnly) {
+      let itemList = itemHits;
+      if (host.semantic) {
         const inScope = (page: KnowledgePage) => !scopeIds || scopeIds.includes(page.scopeId);
+        // Built here, outside the vector callback, so a malformed type key throws to the caller.
+        const typeFilter = knowledgeSequenceTypeFilter({ types, untyped });
+        // An item hit passes the same filters keyword item search applies.
+        const itemPasses = (item: KnowledgeSequenceItemRecord) =>
+          !item.deletedAt &&
+          (!sequenceIds || sequenceIds.includes(item.sequenceId)) &&
+          (!since || (!!item.occurredAt && item.occurredAt >= since)) &&
+          (!until || (!!item.occurredAt && item.occurredAt < until)) &&
+          knowledgeSequenceTypeMatches(typeFilter, item.type);
         // Every vector hit is re-read under the run's read scope before it can take a slot.
         const semantic = await host.semantic
-          .search<KnowledgePageSearchHit>(query, max, async candidate => {
+          .search<SearchHit>(query, max, async candidate => {
+            if (candidate.kind === 'item') {
+              if (!sequences) return null;
+              const item = await sequences.getItem({
+                sequenceId: candidate.sequenceId,
+                id: candidate.id,
+                read: run.read,
+              });
+              if (!item || !itemPasses(item)) return null;
+              const page = await run.storage.getPage({ id: item.sequenceId, read: run.read });
+              return page && !page.deletedAt && inScope(page) ? { type: 'item', item, page } : null;
+            }
+            if (itemsOnly) return null;
             if (candidate.kind === 'page') {
               const page = await run.storage.getPage({ id: candidate.id, read: run.read });
               return page && !page.deletedAt && !page.isScope && inScope(page) ? { type: 'page', page } : null;
@@ -553,13 +589,14 @@ function searchTool(host: KnowledgePageToolHost) {
           // Keyword results still answer when the embedder or vector store is down.
           .catch(error => {
             host.warn?.(`Knowledge semantic search failed; returning keyword results only: ${String(error)}`);
-            return [];
+            return [] as SearchHit[];
           });
-        hits = fuse([lexical, semantic], max);
+        hits = fuse([lexical, semantic.filter(hit => hit.type !== 'item')], max);
+        itemList = fuse([itemHits, semantic.filter(hit => hit.type === 'item')], max);
       }
-      // Items are found by keyword alone, so they join as one more ranked list.
-      if (itemsOnly) hits = itemHits;
-      else if (itemHits.length) hits = fuse([hits, itemHits], max);
+      // Items join as one more ranked list.
+      if (itemsOnly) hits = itemList;
+      else if (itemList.length) hits = fuse([hits, itemList], max);
       const addresses = await pageRefs(
         run,
         hits.map(hit => hit.page),
@@ -2392,6 +2429,37 @@ function sequenceTool(host: KnowledgePageToolHost, canRead: boolean) {
       const writer = `agent:${agentId}`;
       const activity = { ...run.provenance, author: writer };
 
+      // Best effort across processes: recheck each write, but bound repairs under continuous edits.
+      const embedItem = async (sequenceId: string, item: KnowledgeSequenceItemRecord) => {
+        if (!host.semantic) return;
+        await embed(host, index => index.indexItems(sequenceId, [item]), itemEmbedFailed(item));
+        let indexed = item;
+        for (let repairs = 0; repairs <= 3; repairs++) {
+          let now: KnowledgeSequenceItemRecord | undefined;
+          try {
+            now = (await sequences.getItemsByExternalId({ sequenceId, externalIds: [item.externalId] })).get(
+              item.externalId,
+            );
+          } catch (error) {
+            host.warn?.(`Knowledge semantic index recheck failed for sequence item ${item.id}: ${String(error)}`);
+            return;
+          }
+          if (!now || now.deletedAt) {
+            await embed(host, index => index.removeItems(sequenceId, [item.id]), UNEMBED_FAILED);
+            return;
+          }
+          if (now.version <= indexed.version) return;
+          if (repairs === 3) {
+            host.warn?.(
+              `Knowledge semantic index reconciliation exhausted 3 repairs for sequence item ${item.id}; search ranking may be stale`,
+            );
+            return;
+          }
+          indexed = now;
+          await embed(host, index => index.indexItems(sequenceId, [indexed]), itemEmbedFailed(indexed));
+        }
+      };
+
       // The sequence page a ref names, refusing one that isn't a sequence.
       const sequencePage = async (ref: string) => {
         const page = await run.page(ref);
@@ -2486,6 +2554,7 @@ function sequenceTool(host: KnowledgePageToolHost, canRead: boolean) {
           });
           return one!;
         });
+        await embedItem(page.id, result.item);
         return { item: itemSummary(result.item, ref) };
       }
 
@@ -2515,6 +2584,7 @@ function sequenceTool(host: KnowledgePageToolHost, canRead: boolean) {
             activity,
           });
         });
+        await embed(host, index => index.removeItems(page.id, [item.id]), UNEMBED_FAILED);
         return { removed: `${ref}@${item.id}` };
       }
       const resolvedSchema = await itemWriteSchema(host, sequence);
@@ -2545,6 +2615,7 @@ function sequenceTool(host: KnowledgePageToolHost, canRead: boolean) {
       });
       // A version-checked edit is never ignored as stale (see the planner); one that raced a removal is.
       if (result.status === 'ignored') throw new KnowledgeNotFoundError(itemRef);
+      await embedItem(page.id, result.item);
       return { item: itemSummary(result.item, ref) };
     },
   });

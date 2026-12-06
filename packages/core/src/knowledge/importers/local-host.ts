@@ -25,6 +25,7 @@ import type {
   NormalizedKnowledgeImporterFinish,
 } from './host';
 import { applyKnowledgeImportSequenceOps } from './sequence-sink';
+import type { KnowledgeImportItemEmbedJob } from './sequence-sink';
 import {
   applyKnowledgeImportFlush,
   coalesceKnowledgeImportOps,
@@ -422,6 +423,67 @@ export function createLocalKnowledgeImporterHost(
     }
   };
 
+  // Batch each sequence's items, then recheck after publishing. Repairs stay bounded and best effort.
+  const runItemEmbeds = async (storage: KnowledgeStorage, jobs: KnowledgeImportItemEmbedJob[]) => {
+    const semantic = writer.semantic;
+    const sequences = storage.sequences;
+    if (!semantic || !sequences) return;
+    for (const job of jobs) {
+      try {
+        let items = await sequences.getItemsByExternalId({
+          sequenceId: job.sequenceId,
+          externalIds: job.externalIds,
+        });
+        for (let repairs = 0; items.size; repairs++) {
+          const batch = [...items.values()];
+          await semantic.indexItems(job.sequenceId, batch).catch(error => {
+            const stored = (error as { knowledgeStoredItems?: number }).knowledgeStoredItems;
+            if (stored === undefined) throw error;
+            writer.warn(
+              `Knowledge importer: indexing items of sequence ${job.sequenceId} failed after commit: ${String(error)}`,
+            );
+            // A later batch can fail after earlier vectors publish; reconcile that prefix anyway.
+            items = new Map([...items].slice(0, stored));
+          });
+          const latest = await sequences.getItemsByExternalId({
+            sequenceId: job.sequenceId,
+            externalIds: [...items.keys()],
+          });
+          const removed = [...items].filter(([id]) => !latest.get(id) || latest.get(id)?.deletedAt);
+          // A store that can't delete vectors (Astra) must not stop the repair of live items below.
+          await semantic
+            .removeItems(
+              job.sequenceId,
+              removed.map(([, item]) => item.id),
+            )
+            .catch(error =>
+              writer.warn(
+                `Knowledge importer: removing vectors of ${removed.length} removed items of sequence ${job.sequenceId} failed after commit: ${String(error)}`,
+              ),
+            );
+          const changed = new Map(
+            [...items].flatMap(([id, indexed]) => {
+              const item = latest.get(id);
+              return item && !item.deletedAt && item.version > indexed.version ? [[id, item] as const] : [];
+            }),
+          );
+          if (!changed.size) break;
+          if (repairs === MAX_REINDEX_ROUNDS) {
+            writer.warn(
+              `Knowledge importer: sequence ${job.sequenceId} items ${[...changed.keys()].join(', ')} changed during indexing; stopped after ${MAX_REINDEX_ROUNDS} repairs.`,
+            );
+            break;
+          }
+          items = changed;
+        }
+      } catch (error) {
+        writer.warn(
+          `Knowledge importer: indexing ${job.externalIds.length} items of sequence ${job.sequenceId} failed after commit: ${String(error)}`,
+        );
+      }
+    }
+  };
+
   /**
    * Ends the binding's running run when its runner is gone (O3 §D): past its deadline, or no
    * heartbeat within `staleRunAfterMs`. Called under the writer guard and registration lock; the run row is
@@ -663,6 +725,7 @@ export function createLocalKnowledgeImporterHost(
         if (cutoff > Date.now()) deadlineAt = Math.min(deadlineAt, cutoff);
       }
       let embeds: KnowledgeImportEmbedJob[] = [];
+      let itemEmbeds: KnowledgeImportItemEmbedJob[] = [];
       // Only a timeout after the settle slice started counts against settling (O3 §C″).
       let settling = false;
       // Logged once the flush commits: a rollback after the op-by-op save applies nothing.
@@ -800,6 +863,7 @@ export function createLocalKnowledgeImporterHost(
               });
               if ((applied.applied || sequenced.applied) && !guard.firstWriteAt) await importers.markFirstWrite();
               embeds = applied.embeds;
+              itemEmbeds = sequenced.embeds;
               return receipt;
             },
             { deadlineAt },
@@ -824,6 +888,7 @@ export function createLocalKnowledgeImporterHost(
           );
         }
         await runEmbeds(storage, embeds);
+        await runItemEmbeds(storage, itemEmbeds);
         return receipt;
       } catch (error) {
         if (settling && timedOut(error)) await countSettleTimeout(flush.runId, flush.generation);
