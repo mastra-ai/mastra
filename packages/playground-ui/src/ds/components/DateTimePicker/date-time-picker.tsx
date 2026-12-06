@@ -310,7 +310,9 @@ export const DefaultTrigger = React.forwardRef<HTMLButtonElement, DefaultButtonP
         {value ? (
           <span className="text-foreground">{formatDate(value, 'date-time')}</span>
         ) : (
-          <span className="text-muted-foreground">{placeholder ?? 'Pick a date'}</span>
+          <span className={variant === 'default' ? 'text-placeholder' : 'text-muted-foreground'}>
+            {placeholder ?? 'Pick a date'}
+          </span>
         )}
       </Button>
     );
