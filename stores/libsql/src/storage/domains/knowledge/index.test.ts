@@ -16,6 +16,7 @@ import {
   createKnowledgePersonaScopeTests,
   createKnowledgeHostWriteTests,
   createKnowledgePageStoreTests,
+  createKnowledgeSequenceTests,
   createKnowledgeTransactionTests,
   createKnowledgeUnicodeCaseSearchTests,
   knowledgeStoreThroughTransactions,
@@ -32,6 +33,7 @@ import { afterAll, describe, expect, it } from 'vitest';
 
 import { withClientWriteLock } from '../../db/write-lock';
 import { LibSQLStore } from '../../index';
+import { LIBSQL_KNOWLEDGE_SEQUENCE_TABLES } from './sequences';
 import { getLibSQLKnowledgeIsolationKey, KnowledgeLibSQL, libsqlKnowledgeTransaction } from '.';
 
 const COMPAT_CONSTANTS = [
@@ -61,6 +63,14 @@ createKnowledgePageStoreTests(() => new KnowledgeLibSQL({ url: 'file::memory:?ca
 createKnowledgeHostWriteTests(() => new KnowledgeLibSQL({ url: 'file::memory:?cache=shared' }));
 createKnowledgeHeldScopeTests(() => new KnowledgeLibSQL({ url: 'file::memory:?cache=shared' }));
 createKnowledgePersonaScopeTests(() => new KnowledgeLibSQL({ url: 'file::memory:?cache=shared' }));
+
+// One shared database, emptied before each case by the reset that must also empty the sequence tables.
+createKnowledgeSequenceTests(async () => {
+  const store = new KnowledgeLibSQL({ url: 'file::memory:?cache=shared' });
+  await store.init();
+  await store.dangerouslyReset();
+  return store;
+});
 
 createKnowledgeUnicodeCaseSearchTests(() => new KnowledgeLibSQL({ url: 'file::memory:?cache=shared' }));
 
@@ -231,7 +241,12 @@ createKnowledgeSchemaResetTests(async () => {
       );
       const names = new Set(tables.rows.map(row => String(row.name)));
       expect(names).toEqual(
-        new Set([...KNOWLEDGE_PAGES_TABLE_NAMES, 'mastra_knowledge_pin_audiences', 'mastra_knowledge_page_links']),
+        new Set([
+          ...KNOWLEDGE_PAGES_TABLE_NAMES,
+          'mastra_knowledge_pin_audiences',
+          'mastra_knowledge_page_links',
+          ...Object.values(LIBSQL_KNOWLEDGE_SEQUENCE_TABLES),
+        ]),
       );
     },
     cleanup: async () => client.close(),
@@ -347,4 +362,43 @@ createKnowledgeImporterExportDDLTests(async () => {
       rmSync(dir, { recursive: true, force: true });
     },
   };
+});
+
+describe('KnowledgeLibSQL clear-all', () => {
+  it('clears sequences and pages together, so a failed page clear keeps every sequence', async () => {
+    const dir = mkdtempSync(join(tmpdir(), 'knowledge-clear-atomic-'));
+    const url = `file:${join(dir, 'knowledge.db')}`;
+    const storage = new LibSQLStore({ id: 'clear-atomic', url });
+    const client = createClient({ url });
+    try {
+      const knowledge = (await storage.getStore('knowledge'))!;
+      const { scope } = await knowledge.materializeScope({
+        address: 'org:acme',
+        declaration: 'org:$orgId',
+        name: 'Acme',
+        provenance: { author: 'host' },
+      });
+      const page = await knowledge.createPage({ parentId: scope.id, name: 'Events', provenance: { author: 'host' } });
+      await knowledge.sequences!.markSequence({ pageId: page.id });
+      await knowledge.sequences!.upsertItem({
+        resolvedSchema: null,
+        sequenceId: page.id,
+        externalId: '1',
+        body: 'Kept',
+        occurredAt: new Date(0),
+        writtenBy: 'importer:slack',
+      });
+      await client.execute(
+        `CREATE TRIGGER refuse_clear BEFORE DELETE ON mastra_knowledge_pages BEGIN SELECT RAISE(ABORT, 'page clear refused'); END`,
+      );
+      await expect(knowledge.dangerouslyClearAll()).rejects.toThrow('page clear refused');
+      expect(await knowledge.sequences!.getSequence({ pageId: page.id })).not.toBeNull();
+      const items = await knowledge.sequences!.listItems({ sequenceId: page.id, read: 'all', limit: 10 });
+      expect(items.items.map(item => item.body)).toEqual(['Kept']);
+    } finally {
+      client.close();
+      await storage.close?.();
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
 });
