@@ -15,7 +15,9 @@ export function useInterruptedPhases(
       const phases = new Map<string, string>();
       itemIds.forEach((id, index) => {
         const state = results[index]?.data;
-        if (state?.state === 'needs_attention' && state.failure === 'run_failed') phases.set(id, state.phase);
+        if (state?.state === 'needs_attention' && state.failure === 'run_failed' && state.phase !== undefined) {
+          phases.set(id, state.phase);
+        }
       });
       return phases;
     },
