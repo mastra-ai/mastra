@@ -34,7 +34,13 @@ import { knowledgeRoleOn } from './access';
 import { knowledgeRoleAtLeast } from './declarations';
 import type { KnowledgeRole } from './declarations';
 import { moveKnowledgePageAndRelink } from './host-writes';
-import { knowledgeSubtree, refreshKnowledgeLinksTo, syncKnowledgePageBodyLinks, updateKnowledgeLinks } from './links';
+import {
+  knowledgeItemBodyLinks,
+  knowledgeSubtree,
+  refreshKnowledgeLinksTo,
+  syncKnowledgePageBodyLinks,
+  updateKnowledgeLinks,
+} from './links';
 import {
   KNOWLEDGE_READ_BODY_TOKENS,
   KNOWLEDGE_READ_INLINE_TOKENS,
@@ -2588,6 +2594,7 @@ function sequenceTool(host: KnowledgePageToolHost, canRead: boolean) {
         } else if (sequence.orderBy === 'timeline') occurredAt = new Date();
         const after = args.after !== undefined ? await anchor(args.after, page) : undefined;
         const before = args.before !== undefined ? await anchor(args.before, page) : undefined;
+        const [bodyLinks] = await knowledgeItemBodyLinks(run.storage, page, [args.body]);
         const { result, ref } = await bound(page, async (tx, locked) => {
           sameSchema(locked, sequence);
           const [one] = await tx.upsertItems({
@@ -2602,6 +2609,7 @@ function sequenceTool(host: KnowledgePageToolHost, canRead: boolean) {
                 ...(before !== undefined ? { before } : {}),
                 writtenBy: writer,
                 resolvedSchema,
+                bodyLinks,
               },
             ],
             activity,
@@ -2644,6 +2652,7 @@ function sequenceTool(host: KnowledgePageToolHost, canRead: boolean) {
       const resolvedSchema = await itemWriteSchema(host, sequence);
       const after = args.after !== undefined ? await anchor(args.after, page) : undefined;
       const before = args.before !== undefined ? await anchor(args.before, page) : undefined;
+      const [bodyLinks] = await knowledgeItemBodyLinks(run.storage, page, [args.body]);
       const { result, ref } = await bound(page, async (tx, locked) => {
         const now = await stillYours(tx);
         sameSchema(locked, sequence);
@@ -2661,6 +2670,7 @@ function sequenceTool(host: KnowledgePageToolHost, canRead: boolean) {
               writtenBy: writer,
               expectedVersion: args.version,
               resolvedSchema,
+              bodyLinks,
             },
           ],
           activity,

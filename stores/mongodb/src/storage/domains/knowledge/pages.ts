@@ -1458,6 +1458,11 @@ export class MongoKnowledgePages implements KnowledgePageStore {
     return Object.fromEntries([...linked].map(([id, sets]) => [id, { in: sets.in.size, out: sets.out.size }]));
   }
 
+  // This store keeps no sequences, so no link can name a timeline item.
+  async listItemLinks(_input: { pageId: string; read: KnowledgeReadScope; limit?: number }): Promise<never[]> {
+    return [];
+  }
+
   async listPageLinks(input: {
     pageIds: string[];
     read: KnowledgeReadScope;
