@@ -1,6 +1,5 @@
 import { useStoredPromptBlocks } from '@mastra/react/hooks/prompt-blocks';
 import { useState } from 'react';
-import { DataList } from '@/ds/components/DataList';
 import {
   Dialog,
   DialogContent,
@@ -12,6 +11,7 @@ import {
 import { EmptyState } from '@/ds/components/EmptyState';
 import { SearchInput } from '@/ds/components/SearchInput';
 import { Spinner } from '@/ds/components/Spinner';
+import { TablePagination } from '@/ds/components/Table/table-pagination';
 import { Txt } from '@/ds/components/Txt';
 
 import { IconFileText } from '@/ds/icons/central/IconFileText';
@@ -36,13 +36,10 @@ export function PromptBlockPickerDialog({ open, onOpenChange, onSelect }: Prompt
   });
 
   const blocks = data?.promptBlocks ?? [];
-  const hasMore = data?.hasMore ?? false;
+  const pageCount = Math.ceil((data?.total ?? 0) / PROMPT_BLOCKS_PER_PAGE);
 
-  const handleNextPage = () => {
-    if (!isPlaceholderData) setPage(p => p + 1);
-  };
-  const handlePrevPage = () => {
-    if (!isPlaceholderData) setPage(p => Math.max(0, p - 1));
+  const handlePageChange = (next: number) => {
+    if (!isPlaceholderData) setPage(next);
   };
   const filtered = rankBySearch(
     blocks,
@@ -121,12 +118,13 @@ export function PromptBlockPickerDialog({ open, onOpenChange, onSelect }: Prompt
             </div>
           )}
 
-          {(page > 0 || hasMore) && (
-            <DataList.Pagination
-              currentPage={page}
-              hasMore={hasMore}
-              onNextPage={handleNextPage}
-              onPrevPage={handlePrevPage}
+          {(pageCount > 1 || page > 0) && (
+            <TablePagination
+              aria-label="Prompt block pages"
+              className="pt-3"
+              page={page}
+              pageCount={pageCount}
+              onPageChange={handlePageChange}
             />
           )}
         </DialogBody>

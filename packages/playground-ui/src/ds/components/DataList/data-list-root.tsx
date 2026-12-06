@@ -43,6 +43,8 @@ export type DataListVariant = 'default' | 'light';
 export type DataListRootProps = Omit<ScrollAreaProps, 'children' | 'orientation' | 'mask'> & {
   children: ReactNode;
   columns: string;
+  /** Under the rows, inside the list's frame, such as its `TablePagination`. It stays in view while the rows scroll. */
+  footer?: ReactNode;
   /** Grid width behavior; defaults to `content` (existing horizontal-scroll sizing). */
   fit?: DataListFit;
   /** Surface treatment; defaults to `default` (rows on a raised card panel). */
@@ -288,6 +290,7 @@ function DataListBase({
   autoScroll,
   scrollButtons,
   revealScrollbarOnHover,
+  footer,
   ...props
 }: DataListBaseProps) {
   const scopeId = useId();
@@ -333,6 +336,7 @@ function DataListBase({
         className={cn('w-full rounded-xl p-1', dataListVariantClasses[variant], className)}
       >
         <DataListReorderContext.Provider value={reorder}>{grid}</DataListReorderContext.Provider>
+        {footer && <DataListFooter>{footer}</DataListFooter>}
       </ScrollAreaPrimitive.Root>
     );
   }
@@ -373,6 +377,15 @@ function DataListBase({
       >
         <DataListReorderContext.Provider value={reorder}>{grid}</DataListReorderContext.Provider>
       </ScrollAreaViewport>
+      {footer && <DataListFooter>{footer}</DataListFooter>}
     </ScrollArea>
+  );
+}
+
+function DataListFooter({ children }: { children: ReactNode }) {
+  return (
+    <div data-slot="data-list-footer" className="relative shrink-0 px-2 pt-2 pb-1">
+      {children}
+    </div>
   );
 }

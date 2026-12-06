@@ -394,6 +394,26 @@ describe('Table.Pagination', () => {
     expect(onPageChange).not.toHaveBeenCalled();
   });
 
+  it('numbers the pages up to the current one, plus the next while hasMore, without a page count', async () => {
+    const user = userEvent.setup();
+    const onPageChange = vi.fn();
+    const { rerender } = render(<Table.Pagination page={1} hasMore onPageChange={onPageChange} />);
+
+    expect(pageLabels()).toEqual(['Prev', '1', '2', '3', 'Next']);
+    await user.click(screen.getByRole('button', { name: 'Page 1' }));
+    expect(onPageChange).toHaveBeenCalledWith(0);
+
+    rerender(<Table.Pagination page={1} hasMore={false} onPageChange={onPageChange} />);
+    expect(pageLabels()).toEqual(['Prev', '1', '2', 'Next']);
+    expect(screen.getByRole('button', { name: 'Next' }).getAttribute('aria-disabled')).toBe('true');
+  });
+
+  it('shows Prev and Next only with numbers off', () => {
+    render(<Table.Pagination page={1} hasMore numbers={false} onPageChange={() => {}} />);
+
+    expect(pageLabels()).toEqual(['Prev', 'Next']);
+  });
+
   it('renders outside the table as a named navigation landmark', () => {
     render(
       <>

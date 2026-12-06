@@ -2,6 +2,7 @@ import type { StoredPromptBlockResponse } from '@mastra/client-js';
 import { useMemo } from 'react';
 import { DataList, DataListSkeleton, useDataListKeyboard } from '@/ds/components/DataList';
 import type { DataListSort } from '@/ds/components/DataList';
+import { TablePagination } from '@/ds/components/Table/table-pagination';
 import { IconCheckmark2Medium } from '@/ds/icons/central/IconCheckmark2Medium';
 import { useLinkComponent } from '@/lib/framework';
 import { filterBySearch } from '@/lib/search/search-score';
@@ -11,10 +12,11 @@ export interface PromptsListProps {
   promptBlocks: StoredPromptBlockResponse[];
   isLoading: boolean;
   search?: string;
-  currentPage?: number;
-  hasMore?: boolean;
-  onNextPage?: () => void;
-  onPrevPage?: () => void;
+  /** The page shown, from 0. */
+  page?: number;
+  /** Pages in all; the pager shows when there is more than one. */
+  pageCount?: number;
+  onPageChange?: (page: number) => void;
   updatedSort?: DataListSort;
   onSortChange?: (sort: DataListSort, key: string) => void;
 }
@@ -25,10 +27,9 @@ export function PromptsList({
   promptBlocks,
   isLoading,
   search = '',
-  currentPage,
-  hasMore,
-  onNextPage,
-  onPrevPage,
+  page = 0,
+  pageCount = 0,
+  onPageChange,
   updatedSort,
   onSortChange,
 }: PromptsListProps) {
@@ -51,8 +52,18 @@ export function PromptsList({
     return <DataListSkeleton columns={COLUMNS} />;
   }
 
+  const showPager = onPageChange && (pageCount > 1 || page > 0);
+
   return (
-    <DataList columns={COLUMNS} scrollRef={containerRef}>
+    <DataList
+      columns={COLUMNS}
+      scrollRef={containerRef}
+      footer={
+        showPager && (
+          <TablePagination aria-label="Prompt pages" page={page} pageCount={pageCount} onPageChange={onPageChange} />
+        )
+      }
+    >
       <DataList.Top>
         <DataList.TopCell>Name</DataList.TopCell>
         <DataList.TopCell>Description</DataList.TopCell>
@@ -92,13 +103,6 @@ export function PromptsList({
           </DataList.RowLink>
         );
       })}
-
-      <DataList.Pagination
-        currentPage={currentPage}
-        hasMore={hasMore}
-        onNextPage={onNextPage}
-        onPrevPage={onPrevPage}
-      />
     </DataList>
   );
 }

@@ -12,7 +12,7 @@ export type FeedbackThreadProps = {
   /**
    * `FeedbackThread.Composer`, then the feedback the host picks where it loads it:
    * `FeedbackThread.ListSkeleton` while the page loads, `FeedbackThread.ListError` when it failed, then
-   * `FeedbackThread.Items` and `FeedbackThread.Pagination`.
+   * `FeedbackThread.Items` and a `TablePagination`.
    */
   children: ReactNode;
 };
