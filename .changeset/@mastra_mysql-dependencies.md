@@ -16,7 +16,9 @@ const storage = new MySQLStore({
   password: process.env.MYSQL_PASSWORD,
   database: 'mastra',
 });
+```
 
+```ts
 // After: a network you trust can opt back in.
 const storage = new MySQLStore({
   host: 'localhost',
@@ -28,3 +30,5 @@ const storage = new MySQLStore({
 ```
 
 Enable `ssl` instead where you can. TLS connections skip the check either way.
+
+The option is read from the `MySQLStore` config only. A `allowPublicKeyRetrieval=true` query parameter in `connectionString` is ignored, so a connection-string config has to pass the option alongside it.

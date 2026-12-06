@@ -246,3 +246,5 @@ MySQL 8 logs in with `caching_sha2_password` by default. When the server's authe
   `allowPublicKeyRetrieval` only when the path to the database is trusted, and
   prefer `ssl` wherever you can.
 </Callout>
+
+`allowPublicKeyRetrieval` is read from the `MySQLStore` config. It isn't one of the `connectionString` query parameters, so a connection-string config has to pass it as a separate option next to the connection string.
