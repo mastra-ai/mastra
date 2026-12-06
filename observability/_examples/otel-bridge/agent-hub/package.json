@@ -14,7 +14,7 @@
   },
   "license": "UNLICENSED",
   "engines": {
-    "node": ">=20",
+    "node": "^22.19.0 || >=24.11.0",
     "pnpm": ">=11.0.0"
   },
   "packageManager": "pnpm@11.21.0",
