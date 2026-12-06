@@ -117,23 +117,31 @@ export function createAgentRouter<Route extends { agentId: string }>(
         .then(async (stream: MastraModelOutput<unknown> | DurableAgentStreamResult<unknown>) => {
           const wrapped = 'output' in stream;
           const output = wrapped ? stream.output : stream;
-          const settledTools = new Set<string>();
+          const settledTools = new Map<string, string>();
           let stopCause: StopCause;
           let suspended = false;
           try {
             for await (const chunk of output.fullStream) {
               if (chunk.runId !== stream.runId) continue;
+              if (chunk.type === 'step-start') settledTools.clear();
               if (chunk.type === 'finish') stopCause = chunk.payload.stopCause;
               if (chunk.type === 'tool-error' || chunk.type === 'tool-output-denied') {
-                settledTools.add(chunk.payload.toolCallId);
+                settledTools.set(chunk.payload.toolCallId, chunk.payload.toolName);
               }
             }
             const result = await output.getFullOutput();
             suspended = result.finishReason === 'suspended';
-            for (const { payload } of result.toolResults) settledTools.add(payload.toolCallId);
-            const finalToolCalls = result.steps.at(-1)?.toolCalls ?? result.toolCalls;
+            const finalStep = result.steps.at(-1);
+            for (const { payload } of finalStep?.toolResults ?? result.toolResults) {
+              settledTools.set(payload.toolCallId, payload.toolName);
+            }
+            // The step's model content also includes results that output processors omitted from the stream.
+            for (const part of finalStep?.content ?? []) {
+              if (part.type === 'tool-result') settledTools.set(part.toolCallId, part.toolName);
+            }
+            const finalToolCalls = finalStep?.toolCalls ?? result.toolCalls;
             const pendingTool = finalToolCalls.some(
-              ({ payload }) => !payload.providerExecuted && !settledTools.has(payload.toolCallId),
+              ({ payload }) => !payload.providerExecuted && settledTools.get(payload.toolCallId) !== payload.toolName,
             );
             return { result, stopCause, pendingTool };
           } finally {

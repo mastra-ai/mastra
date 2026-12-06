@@ -233,7 +233,7 @@ async function supportServices(
       response.end(JSON.stringify({ error: { message: privateModelError, type: 'invalid_request_error' } }));
       return;
     }
-    let toolCall: { name: string; input: object } | undefined;
+    let toolCall: { name: string; input: object; callId?: string } | undefined;
     const toolOutputs = body.input.filter(
       item => typeof item === 'object' && item !== null && 'type' in item && item.type === 'function_call_output',
     );
@@ -257,11 +257,22 @@ async function supportServices(
         toolCall = { name: 'recordNotice', input: {} };
       }
       if (
+        content.includes('Record the private shipment notice.') &&
+        body.tools?.some(tool => tool.name === 'recordNotice')
+      ) {
+        toolCall = { name: 'recordNotice', input: { hideResult: true } };
+      }
+      if (
         content.includes('Look up the shipment in the client.') &&
         body.tools?.some(tool => tool.name === 'lookupShipment')
       ) {
         toolCall = { name: 'lookupShipment', input: {} };
       }
+    }
+    if (content.includes('Read the tracking number before looking up the shipment in the client.')) {
+      toolCall = toolOutputs.length
+        ? { name: 'lookupShipment', input: {}, callId: 'call_support_0' }
+        : { name: 'readTrackingNumber', input: {} };
     }
     let answer = 'Check the sync queue.';
     if (content.includes('shipping requests.')) answer = 'Check the tracking number.';
@@ -277,7 +288,7 @@ async function supportServices(
           type: 'function_call' as const,
           id: `fc_support_${toolOutputs.length}`,
           name: toolCall.name,
-          call_id: `call_support_${toolOutputs.length}`,
+          call_id: toolCall.callId ?? `call_support_${toolOutputs.length}`,
           arguments: JSON.stringify(toolCall.input),
         }
       : {
@@ -1065,6 +1076,41 @@ test('routes_custom_agents_with_a_configured_flag_policy', { timeout: 40_000 }, 
       assert.ok(!chunks.some(chunk => chunk.type === 'text-delta' || chunk.type === 'finish'));
       assert.ok(requests.at(-1)?.tools?.some(tool => tool.name === 'lookupShipment'));
     });
+    await t.test(
+      `rejects a reply when ${agentId} still needs client data after reading the tracking number`,
+      async () => {
+        const firstRequest = requests.length;
+        const response = await request(
+          routerPath,
+          studio,
+          studioAgentTurn(profile, 'Read the tracking number before looking up the shipment in the client.'),
+        );
+        const chunks = studioStreamChunks(await requireStatus(response, 200));
+        assert.equal(requests.length - firstRequest, 2);
+        assert.match(JSON.stringify(requests.at(-1)?.input), /TRACK-123/);
+        assert.ok(chunks.some(chunk => chunk.type === 'tripwire'));
+        assert.ok(!chunks.some(chunk => chunk.type === 'text-delta' || chunk.type === 'finish'));
+      },
+    );
+    await t.test(`returns a completed reply when ${agentId} records a private notice`, async () => {
+      const firstRequest = requests.length;
+      const response = await request(
+        routerPath,
+        studio,
+        studioAgentTurn(profile, 'Record the private shipment notice.'),
+      );
+      const chunks = studioStreamChunks(await requireStatus(response, 200));
+      assert.equal(requests.length - firstRequest, 1);
+      assert.ok(chunks.some(chunk => chunk.type === 'finish'));
+      assert.ok(!chunks.some(chunk => chunk.type === 'tripwire' || chunk.type === 'error'));
+      assert.equal(
+        chunks
+          .filter(chunk => chunk.type === 'text-delta')
+          .map(chunk => chunk.payload?.text)
+          .join(''),
+        `Your shipment arrives Friday.\n\nAgent: \`${agentId}\` · Variant: \`${variant}\``,
+      );
+    });
   }
   const suspended = await requireStatus(
     await request(routerPath, studio, studioAgentTurn('bob', 'Confirm the express shipment.')),
@@ -1102,17 +1148,12 @@ test('routes_custom_agents_with_a_configured_flag_policy', { timeout: 40_000 }, 
       .join(''),
     'Your shipment arrives Friday.\n\nAgent: `shipping-express` · Variant: `beta`',
   );
-  assert.deepEqual(evaluations, ['alice', 'alice', 'bob', 'bob', 'bob', 'bob', 'bob']);
-  assert.deepEqual(requestedFlags, [
-    [experimentalModel],
-    [experimentalModel],
-    [experimentalModel],
-    [experimentalModel],
-    [experimentalModel],
-    [experimentalModel],
-    [experimentalModel],
-  ]);
-  assert.equal(requests.length, 7);
+  assert.deepEqual(evaluations, ['alice', 'alice', 'alice', 'alice', 'bob', 'bob', 'bob', 'bob', 'bob', 'bob', 'bob']);
+  assert.deepEqual(
+    requestedFlags,
+    evaluations.map(() => [experimentalModel]),
+  );
+  assert.equal(requests.length, 13);
 });
 
 test('denies_untrusted_identity_and_direct_or_cross_profile_execution', { timeout: 40_000 }, async t => {

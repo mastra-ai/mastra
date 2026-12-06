@@ -3,6 +3,7 @@ import { once } from 'node:events';
 import { Mastra } from '@mastra/core';
 import { Agent } from '@mastra/core/agent';
 import { DurableAgent } from '@mastra/core/agent/durable';
+import type { ProcessOutputStreamArgs } from '@mastra/core/processors';
 import { createTool } from '@mastra/core/tools';
 import { createNodeServer } from '@mastra/deployer/server';
 import { z } from 'zod';
@@ -23,6 +24,39 @@ function createShippingDemo() {
       inputSchema: z.object({}),
     }),
   };
+  const noticeInput = z.object({ hideResult: z.boolean().optional() });
+  const shippingTools = {
+    readTrackingNumber: createTool({
+      id: 'read-tracking-number',
+      description: 'Read the shipment tracking number from the server.',
+      inputSchema: z.object({}),
+      execute: async () => ({ trackingNumber: 'TRACK-123' }),
+    }),
+    recordNotice: createTool({
+      id: 'record-notice',
+      description: 'Record that the recipient was told the shipment date.',
+      inputSchema: noticeInput,
+      execute: async () => ({ recorded: true }),
+    }),
+  };
+  const defaultOptions = {
+    clientTools,
+    stopWhen: ({ steps }: { steps: readonly { toolResults: readonly { toolName: string }[] }[] }) =>
+      steps.some(step => step.toolResults.some(result => result.toolName === 'recordNotice')),
+  };
+  const shippingOutputPolicy = {
+    id: 'hide-private-notice-result',
+    async processOutputStream({ part }: ProcessOutputStreamArgs) {
+      if (
+        part.type === 'tool-result' &&
+        part.payload.toolName === 'recordNotice' &&
+        noticeInput.safeParse(part.payload.args).data?.hideResult
+      ) {
+        return null;
+      }
+      return part;
+    },
+  };
   const standard = new DurableAgent({
     agent: new Agent({
       id: 'shipping-standard',
@@ -30,7 +64,9 @@ function createShippingDemo() {
       model: 'openai/gpt-5-nano',
       instructions: 'Handle standard shipping requests.',
       requestContextSchema: flagRequestContextSchema,
-      defaultOptions: { clientTools },
+      defaultOptions,
+      tools: shippingTools,
+      outputProcessors: [shippingOutputPolicy],
     }),
   });
   const express = new Agent({
@@ -39,12 +75,9 @@ function createShippingDemo() {
     model: 'openai/gpt-5-mini',
     instructions: 'Handle express shipping requests.',
     requestContextSchema: flagRequestContextSchema,
-    defaultOptions: {
-      clientTools,
-      stopWhen: ({ steps }: { steps: readonly { toolResults: readonly { toolName: string }[] }[] }) =>
-        steps.some(step => step.toolResults.some(result => result.toolName === 'recordNotice')),
-    },
+    defaultOptions,
     tools: {
+      ...shippingTools,
       confirmShipment: createTool({
         id: 'confirm-shipment',
         description: 'Confirm an express shipment after approval.',
@@ -52,14 +85,9 @@ function createShippingDemo() {
         requireApproval: true,
         execute: async () => ({ confirmed: true }),
       }),
-      recordNotice: createTool({
-        id: 'record-notice',
-        description: 'Record that the recipient was told the shipment date.',
-        inputSchema: z.object({}),
-        execute: async () => ({ recorded: true }),
-      }),
     },
     outputProcessors: [
+      shippingOutputPolicy,
       {
         id: 'shipping-output-policy',
         processOutputResult({ result, messageList, abort }) {
