@@ -3,4 +3,4 @@
 ---
 
 dependencies updates:
-  - Updated transitive dependency `websocket-driver` to `0.8.3` (from `0.8.2`, via `firebase-admin`).
+  - Repository lockfile now resolves `websocket-driver` `0.8.3` for the `firebase-admin` chain (from `0.8.2`). Declared dependency ranges are unchanged, so what consumers resolve is unaffected.
