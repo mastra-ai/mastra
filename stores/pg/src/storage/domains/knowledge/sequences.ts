@@ -11,6 +11,7 @@ import type {
   KnowledgeSequenceOrderBy,
   KnowledgeSequencePurgeResult,
   KnowledgeSequenceRecord,
+  KnowledgeSequenceSummary,
   KnowledgeSequencesStorage,
   ListKnowledgeSequenceItemsInput,
   MarkKnowledgeSequenceInput,
@@ -80,6 +81,58 @@ export function pgKnowledgeSequencesDDL(schemaName?: string): string[] {
     )`,
     `CREATE INDEX IF NOT EXISTS mastra_knowledge_sequence_items_order ON ${t.items} ("sequenceId", "occurredAt", "id")`,
     `CREATE INDEX IF NOT EXISTS mastra_knowledge_sequence_items_position ON ${t.items} ("sequenceId", "position", "id") WHERE "position" IS NOT NULL`,
+    // Summaries add the stamped items a reader can see to the stored count; this keeps that read small.
+    `CREATE INDEX IF NOT EXISTS mastra_knowledge_sequence_items_stamped ON ${t.items} ("sequenceId") WHERE "stampScopeIds" IS NOT NULL AND "deletedAt" IS NULL`,
+    ...itemCountDDL(t, schemaName),
+  ];
+}
+
+/**
+ * `unstampedItemCount` on a sequence: its live items with no stamps, the part of a summary count
+ * that is the same for every reader. Statement triggers keep it, so every writer, this one or an
+ * older one sharing the database, moves it in the transaction that changes the items. Added after
+ * the tables shipped: the first init counts existing items, with item writes locked out until the
+ * triggers exist.
+ */
+function itemCountDDL(t: ReturnType<typeof tables>, schemaName?: string): string[] {
+  const fn = schemaName
+    ? `"${schemaName}".mastra_knowledge_sequence_item_count`
+    : 'mastra_knowledge_sequence_item_count';
+  const counted = (table: string, sign: number) =>
+    `SELECT "sequenceId", ${sign} AS "n" FROM ${table} WHERE "deletedAt" IS NULL AND "stampScopeIds" IS NULL`;
+  const apply = (rows: string) =>
+    `UPDATE ${t.sequences} s SET "unstampedItemCount" = s."unstampedItemCount" + d."n"
+      FROM (SELECT "sequenceId", SUM("n")::int AS "n" FROM (${rows}) r GROUP BY "sequenceId" HAVING SUM("n") <> 0) d
+      WHERE s."pageId" = d."sequenceId";`;
+  const trigger = (name: string, event: string, referencing: string) =>
+    `DO $$ BEGIN
+      IF NOT EXISTS (SELECT 1 FROM pg_trigger WHERE tgrelid = to_regclass('${t.items}') AND tgname = '${name}') THEN
+        CREATE TRIGGER ${name} AFTER ${event} ON ${t.items} REFERENCING ${referencing}
+          FOR EACH STATEMENT EXECUTE FUNCTION ${fn}();
+      END IF;
+    END $$`;
+  return [
+    `CREATE OR REPLACE FUNCTION ${fn}() RETURNS trigger LANGUAGE plpgsql AS $f$
+    BEGIN
+      IF TG_OP = 'INSERT' THEN
+        ${apply(counted('new_items', 1))}
+      ELSIF TG_OP = 'DELETE' THEN
+        ${apply(counted('old_items', -1))}
+      ELSE
+        ${apply(`${counted('new_items', 1)} UNION ALL ${counted('old_items', -1)}`)}
+      END IF;
+      RETURN NULL;
+    END $f$`,
+    `DO $$ BEGIN
+      IF NOT EXISTS (SELECT 1 FROM pg_attribute WHERE attrelid = to_regclass('${t.sequences}') AND attname = 'unstampedItemCount' AND NOT attisdropped) THEN
+        LOCK TABLE ${t.items} IN SHARE ROW EXCLUSIVE MODE;
+        ALTER TABLE ${t.sequences} ADD COLUMN "unstampedItemCount" integer NOT NULL DEFAULT 0;
+        ${apply(counted(t.items, 1))}
+      END IF;
+    END $$`,
+    trigger('mastra_knowledge_sequence_items_count_insert', 'INSERT', 'NEW TABLE AS new_items'),
+    trigger('mastra_knowledge_sequence_items_count_update', 'UPDATE', 'OLD TABLE AS old_items NEW TABLE AS new_items'),
+    trigger('mastra_knowledge_sequence_items_count_delete', 'DELETE', 'OLD TABLE AS old_items'),
   ];
 }
 
@@ -541,7 +594,10 @@ export class PgKnowledgeSequences implements KnowledgeSequencesStorage {
   }
 
   async getSequence({ pageId }: { pageId: string }): Promise<KnowledgeSequenceRecord | null> {
-    const row = await this.#client.oneOrNone(`SELECT * FROM ${this.#t.sequences} WHERE "pageId" = $1`, [pageId]);
+    const row = await withoutSequenceTables(
+      () => this.#client.oneOrNone(`SELECT * FROM ${this.#t.sequences} WHERE "pageId" = $1`, [pageId]),
+      null,
+    );
     return row ? toSequence(row) : null;
   }
 
@@ -553,13 +609,35 @@ export class PgKnowledgeSequences implements KnowledgeSequencesStorage {
     return row ? toSequence(row) : null;
   }
 
-  async listSequenceIds({ pageIds }: { pageIds: string[] }): Promise<string[]> {
+  async listSequenceSummaries({
+    pageIds,
+    read,
+  }: {
+    pageIds: string[];
+    read: KnowledgeReadScope;
+  }): Promise<KnowledgeSequenceSummary[]> {
     if (pageIds.length === 0) return [];
-    const rows = await this.#client.any(`SELECT "pageId" FROM ${this.#t.sequences} WHERE "pageId" = ANY($1::text[])`, [
-      pageIds,
-    ]);
-    const found = new Set(rows.map(row => String(row.pageId)));
-    return pageIds.filter(id => found.has(id));
+    const params = new Params();
+    const ids = params.add(pageIds);
+    const stamped = this.#stampReadable('i', new ReadFilter(read, params, this.#t.pages));
+    const readable = read === 'all' ? '' : this.#readableSequence('t', read, params);
+    const rows = await withoutSequenceTables(
+      () =>
+        this.#client.any(
+          `SELECT t."pageId", t."orderBy",
+        t."unstampedItemCount" + (SELECT COUNT(*) FROM ${this.#t.items} i WHERE i."sequenceId" = t."pageId" AND i."stampScopeIds" IS NOT NULL AND i."deletedAt" IS NULL AND ${stamped}) AS "itemCount"
+      FROM ${this.#t.sequences} t ${readable} WHERE t."pageId" = ANY(${ids}::text[])`,
+          params.values,
+        ),
+      [],
+    );
+    const found = new Map(rows.map(row => [String(row.pageId), row]));
+    return pageIds.flatMap(pageId => {
+      const row = found.get(pageId);
+      return row
+        ? [{ pageId, orderBy: row.orderBy as KnowledgeSequenceOrderBy, itemCount: Number(row.itemCount) }]
+        : [];
+    });
   }
 
   async upsertItem(
@@ -819,7 +897,7 @@ export class PgKnowledgeSequences implements KnowledgeSequencesStorage {
   #stampReadable(alias: string, filter: ReadFilter): string {
     const readable = filter.readable('sp');
     if (readable === 'TRUE') return 'TRUE';
-    return `(${alias}."stampScopeIds" IS NULL OR EXISTS (SELECT 1 FROM unnest(${alias}."stampScopeIds") st("id") JOIN ${this.#t.pages} sp ON sp."id" = st."id" AND sp."isScope" WHERE ${readable}))`;
+    return `(${alias}."stampScopeIds" IS NULL OR EXISTS (SELECT 1 FROM unnest(${alias}."stampScopeIds") st("id") JOIN ${this.#t.pages} sp ON sp."id" = st."id" AND sp."isScope" AND sp."deletedAt" IS NULL WHERE ${readable}))`;
   }
 
   async getItem(input: {
@@ -934,5 +1012,19 @@ export class PgKnowledgeSequences implements KnowledgeSequencesStorage {
       if (done) await tx.none(`DELETE FROM ${this.#t.sequences} WHERE "pageId" = $1`, [input.sequenceId]);
       return { purgedIds, done };
     });
+  }
+}
+
+/**
+ * A database provisioned from an export older than sequences, with init disabled, has no sequence tables
+ * (`42P01`, undefined_table). Its pages hold no sequence, so the page, tree and graph reads that ask for
+ * sequence metadata get none instead of failing. Only for reads outside a transaction: the error would abort one.
+ */
+async function withoutSequenceTables<T>(read: () => Promise<T>, none: T): Promise<T> {
+  try {
+    return await read();
+  } catch (error) {
+    if ((error as { code?: string })?.code === '42P01') return none;
+    throw error;
   }
 }

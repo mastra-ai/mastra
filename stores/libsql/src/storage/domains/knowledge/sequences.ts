@@ -11,6 +11,7 @@ import type {
   KnowledgeSequenceOrderBy,
   KnowledgeSequencePurgeResult,
   KnowledgeSequenceRecord,
+  KnowledgeSequenceSummary,
   KnowledgeSequencesStorage,
   ListKnowledgeSequenceItemsInput,
   MarkKnowledgeSequenceInput,
@@ -71,7 +72,41 @@ export const KNOWLEDGE_SEQUENCE_DDL = [
   )`,
   `CREATE INDEX IF NOT EXISTS idx_kseq_items_order ON "${T.items}" (sequenceId, occurredAt, id)`,
   `CREATE INDEX IF NOT EXISTS idx_kseq_items_position ON "${T.items}" (sequenceId, position, id) WHERE position IS NOT NULL`,
+  // Summaries add the stamped items a reader can see to the stored count; this keeps that read small.
+  `CREATE INDEX IF NOT EXISTS idx_kseq_items_stamped ON "${T.items}" (sequenceId) WHERE stampScopeIds IS NOT NULL AND deletedAt IS NULL`,
 ];
+
+/** An item row `row` (NEW or OLD) that the stored count includes: live and unstamped, as 1 or 0. */
+const counted = (row: 'NEW' | 'OLD') => `(${row}.deletedAt IS NULL AND ${row}.stampScopeIds IS NULL)`;
+const addToCount = (delta: string, row: 'NEW' | 'OLD') =>
+  `UPDATE "${T.sequences}" SET unstampedItemCount = unstampedItemCount + ${delta} WHERE pageId = ${row}.sequenceId;`;
+
+/**
+ * `unstampedItemCount` on a sequence: its live items with no stamps, the part of a summary count
+ * that is the same for every reader. Triggers keep it, so every writer moves it in the transaction
+ * that changes the items. Added after the tables shipped: the first init counts existing items.
+ * Run after {@link KNOWLEDGE_SEQUENCE_DDL}, in the same transaction; idempotent.
+ */
+export async function upgradeKnowledgeSequenceItemCount(tx: Executor): Promise<void> {
+  const columns = await tx.execute(`SELECT name FROM pragma_table_info('${T.sequences}')`);
+  if (!columns.rows.some(row => String(row.name) === 'unstampedItemCount')) {
+    await tx.execute(`ALTER TABLE "${T.sequences}" ADD COLUMN unstampedItemCount INTEGER NOT NULL DEFAULT 0`);
+    await tx.execute(
+      `UPDATE "${T.sequences}" SET unstampedItemCount = (SELECT COUNT(*) FROM "${T.items}" i WHERE i.sequenceId = "${T.sequences}".pageId AND i.deletedAt IS NULL AND i.stampScopeIds IS NULL)`,
+    );
+  }
+  await tx.execute(
+    `CREATE TRIGGER IF NOT EXISTS trg_kseq_items_count_insert AFTER INSERT ON "${T.items}" WHEN ${counted('NEW')} BEGIN ${addToCount('1', 'NEW')} END`,
+  );
+  await tx.execute(
+    `CREATE TRIGGER IF NOT EXISTS trg_kseq_items_count_delete AFTER DELETE ON "${T.items}" WHEN ${counted('OLD')} BEGIN ${addToCount('-1', 'OLD')} END`,
+  );
+  await tx.execute(
+    `CREATE TRIGGER IF NOT EXISTS trg_kseq_items_count_update AFTER UPDATE ON "${T.items}"
+      WHEN ${counted('OLD')} <> ${counted('NEW')} OR OLD.sequenceId <> NEW.sequenceId
+      BEGIN ${addToCount(`-${counted('OLD')}`, 'OLD')} ${addToCount(counted('NEW'), 'NEW')} END`,
+  );
+}
 
 /** Loaded when first needed, so this adapter keeps loading on cores without `knowledge-sequences`. */
 let core: Promise<typeof import('@mastra/core/storage')> | undefined;
@@ -111,7 +146,7 @@ function stampReadable(alias: string, read: KnowledgeReadScope): { sql: string; 
   if (read === 'all') return { sql: 'TRUE', args: [] };
   const scopes = readableScopes(read);
   return {
-    sql: `(${alias}.stampScopeIds IS NULL OR EXISTS (SELECT 1 FROM json_each(${alias}.stampScopeIds) st WHERE st.value IN (${scopes.sql})))`,
+    sql: `(${alias}.stampScopeIds IS NULL OR EXISTS (SELECT 1 FROM json_each(${alias}.stampScopeIds) st JOIN "${PAGES}" sp ON sp.id = st.value AND sp.isScope = 1 AND sp.deletedAt IS NULL WHERE sp.id IN (${scopes.sql})))`,
     args: scopes.args,
   };
 }
@@ -486,8 +521,11 @@ export class LibSQLKnowledgeSequences implements KnowledgeSequencesStorage {
   }
 
   async getSequence({ pageId }: { pageId: string }): Promise<KnowledgeSequenceRecord | null> {
-    const row = (await this.#read.execute({ sql: `SELECT * FROM "${T.sequences}" WHERE pageId = ?`, args: [pageId] }))
-      .rows[0];
+    const row = await withoutSequenceTables(
+      async () =>
+        (await this.#read.execute({ sql: `SELECT * FROM "${T.sequences}" WHERE pageId = ?`, args: [pageId] })).rows[0],
+      undefined,
+    );
     return row ? toSequence(row) : null;
   }
 
@@ -500,14 +538,35 @@ export class LibSQLKnowledgeSequences implements KnowledgeSequencesStorage {
     return rows[0] ? toSequence(rows[0]) : null;
   }
 
-  async listSequenceIds({ pageIds }: { pageIds: string[] }): Promise<string[]> {
+  async listSequenceSummaries({
+    pageIds,
+    read,
+  }: {
+    pageIds: string[];
+    read: KnowledgeReadScope;
+  }): Promise<KnowledgeSequenceSummary[]> {
     if (pageIds.length === 0) return [];
-    const { rows } = await this.#read.execute({
-      sql: `SELECT pageId FROM "${T.sequences}" WHERE pageId IN (SELECT value FROM json_each(?))`,
-      args: [JSON.stringify(pageIds)],
+    const stamped = stampReadable('i', read);
+    const readable = read === 'all' ? { sql: '', args: [] } : readableSequence('s', read);
+    const rows = await withoutSequenceTables(
+      async () =>
+        (
+          await this.#read.execute({
+            sql: `SELECT s.pageId, s.orderBy,
+        s.unstampedItemCount + (SELECT COUNT(*) FROM "${T.items}" i WHERE i.sequenceId = s.pageId AND i.stampScopeIds IS NOT NULL AND i.deletedAt IS NULL AND ${stamped.sql}) AS itemCount
+      FROM "${T.sequences}" s ${readable.sql} WHERE s.pageId IN (SELECT value FROM json_each(?))`,
+            args: [...stamped.args, ...readable.args, JSON.stringify(pageIds)],
+          })
+        ).rows,
+      [],
+    );
+    const found = new Map(rows.map(row => [String(row.pageId), row]));
+    return pageIds.flatMap(pageId => {
+      const row = found.get(pageId);
+      return row
+        ? [{ pageId, orderBy: String(row.orderBy) as KnowledgeSequenceOrderBy, itemCount: Number(row.itemCount) }]
+        : [];
     });
-    const found = new Set(rows.map(row => String(row.pageId)));
-    return pageIds.filter(id => found.has(id));
   }
 
   /** One `sequence-updated` event on the sequence page when the call changed an item and asked to be logged. */
@@ -857,5 +916,18 @@ export class LibSQLKnowledgeSequences implements KnowledgeSequencesStorage {
       if (done) await tx.execute({ sql: `DELETE FROM "${T.sequences}" WHERE pageId = ?`, args: [input.sequenceId] });
       return { purgedIds, done };
     });
+  }
+}
+
+/**
+ * A database provisioned before sequences, with init disabled, has no sequence tables. Its pages hold
+ * no sequence, so the page, tree and graph reads that ask for sequence metadata get none instead of failing.
+ */
+async function withoutSequenceTables<T>(read: () => Promise<T>, none: T): Promise<T> {
+  try {
+    return await read();
+  } catch (error) {
+    if (/no such table: mastra_knowledge_sequence/.test(String((error as Error)?.message))) return none;
+    throw error;
   }
 }
