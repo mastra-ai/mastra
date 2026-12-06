@@ -24,6 +24,28 @@ export function createKnowledgeHostWriteTests(createStore: () => Promise<Knowled
       knowledge = new Knowledge({ storage, scopes: knowledgeMemoryScopes() });
     });
 
+    /**
+     * Runs `race` once, after the move's lookup and just before its write: before the write's
+     * transaction on stores that have them (another writer can't get in once it holds its locks).
+     */
+    const beforeMoveWrite = (race: () => Promise<unknown>) => {
+      if (store.getCapabilities().supportsTransactions) {
+        const transaction = store.transaction.bind(store);
+        store.transaction = async (operation, options) => {
+          store.transaction = transaction;
+          await race();
+          return transaction(operation, options);
+        };
+        return;
+      }
+      const move = store.movePage.bind(store);
+      store.movePage = async input => {
+        store.movePage = move;
+        await race();
+        return move(input);
+      };
+    };
+
     it('fills the page it read, and refuses once someone else has written it', async () => {
       const { page } = await knowledge.upsertPage({ ...faq, body: 'placeholder' });
 
@@ -164,6 +186,121 @@ export function createKnowledgeHostWriteTests(createStore: () => Promise<Knowled
       await expect(knowledge.removePage({ ...faq, expected: { id: page.id, version: 2 } })).rejects.toMatchObject(
         conflict,
       );
+    });
+
+    it('moves only the page it read: refuses one that took the path, before or after the lookup', async () => {
+      const move = store.movePage.bind(store);
+      for (const before of [true, false]) {
+        const shelf = await knowledge.upsertPage({ scope: 'org:acme', path: `shelf-${before}`, name: 'Shelf' });
+        const { page } = await knowledge.upsertPage({ ...faq, body: 'placeholder' });
+        // The page moves away and a fresh page, also at version 1, takes its path.
+        const swap = async () => {
+          await move({ id: page.id, expectedVersion: 1, parentId: shelf.page.id, provenance: { author: 'agent:a' } });
+          return (await knowledge.upsertPage({ ...faq, body: 'Newcomer' })).page;
+        };
+        let newcomer = before ? await swap() : undefined;
+        if (!before) beforeMoveWrite(async () => (newcomer = await swap()));
+        await expect(
+          knowledge.movePage({ ...faq, toScope: 'org:other', expected: { id: page.id, version: 1 } }),
+        ).rejects.toMatchObject(conflict);
+        const [other] = await store.getScopesByAddress(['org:other']);
+        expect(other ? await store.getPageByPath({ scopeId: other.id, path: ['faq'], read: 'all' }) : null).toBeNull();
+        expect(await store.getPage({ id: newcomer!.id, read: 'all' })).toMatchObject({
+          version: 1,
+          parentId: page.parentId,
+        });
+        await knowledge.removePage(faq);
+      }
+      const { page } = await knowledge.upsertPage({ ...faq, body: 'placeholder' });
+      const moved = await knowledge.movePage({ ...faq, toScope: 'org:other', expected: { id: page.id, version: 1 } });
+      expect(moved).toMatchObject({ id: page.id, version: 2 });
+    });
+
+    it('refuses a move whose page an ancestor move carried off after the lookup; a removed parent stays not found', async () => {
+      const guides = (await knowledge.upsertPage({ scope: 'org:acme', path: 'guides', name: 'Guides' })).page;
+      const page = (await knowledge.upsertPage({ scope: 'org:acme', path: 'guides/setup', name: 'Setup' })).page;
+      const shelf = (await knowledge.upsertPage({ scope: 'org:acme', path: 'shelf', name: 'Shelf' })).page;
+      const lookup = store.getPageByPath.bind(store);
+      store.getPageByPath = async input => {
+        store.getPageByPath = lookup;
+        const found = await lookup(input);
+        // Changes the page's path, not its version.
+        await store.movePage({
+          id: guides.id,
+          expectedVersion: guides.version,
+          parentId: shelf.id,
+          provenance: { author: 'agent:a' },
+        });
+        return found;
+      };
+      await expect(
+        knowledge.movePage({
+          scope: 'org:acme',
+          path: 'guides/setup',
+          toScope: 'org:other',
+          expected: { id: page.id, version: 1 },
+        }),
+      ).rejects.toMatchObject(conflict);
+      expect(await store.getPage({ id: page.id, read: 'all' })).toMatchObject({ version: 1, parentId: guides.id });
+
+      const bin = (await knowledge.upsertPage({ scope: 'org:acme', path: 'bin', name: 'Bin' })).page;
+      beforeMoveWrite(() => store.deletePage({ id: bin.id, expectedVersion: bin.version, deletedBy: 'agent:a' }));
+      await expect(
+        knowledge.movePage({
+          scope: 'org:acme',
+          path: 'shelf/guides/setup',
+          parent: 'bin',
+          expected: { id: page.id, version: 1 },
+        }),
+      ).rejects.toMatchObject({ name: 'KnowledgeNotFoundError' });
+      expect(await store.getPage({ id: page.id, read: 'all' })).toMatchObject({ version: 1, parentId: guides.id });
+    });
+
+    it('re-resolves links by a renamed page’s former name', async () => {
+      const out = async (pageId: string) =>
+        (await store.listPageLinks({ pageIds: [pageId], read: 'all', direction: 'out' })).map(l => l.toPageId);
+      const kept = (await knowledge.upsertPage({ scope: 'org:acme', path: 'notes-a', name: 'Notes' })).page;
+      const renamed = (await knowledge.upsertPage({ scope: 'org:acme', path: 'notes-b', name: 'Notes' })).page;
+      const hub = (await knowledge.upsertPage({ scope: 'org:acme', path: 'notes-hub', name: 'Hub', body: '[[Notes]]' }))
+        .page;
+      expect(await out(hub.id)).toEqual([]);
+      await store.updatePage({ id: renamed.id, expectedVersion: 1, name: 'Other', provenance: { author: 'agent:a' } });
+      await knowledge.relinkPage({ id: renamed.id, change: 'renamed', formerName: 'Notes' });
+      expect(await out(hub.id)).toEqual([kept.id]);
+    });
+
+    it('relinks a page written by id: its own links, links to it, and a moved subtree', async () => {
+      const provenance = { author: 'agent:a' };
+      const out = async (pageId: string) =>
+        (await store.listPageLinks({ pageIds: [pageId], read: 'all', direction: 'out' })).map(l => l.toPageId);
+      const hub = (
+        await knowledge.upsertPage({
+          scope: 'org:acme',
+          path: 'hub',
+          name: 'Hub',
+          body: 'See [[Target]] and [[org:acme#new/doc/kid]].',
+        })
+      ).page;
+      const doc = (await knowledge.upsertPage({ scope: 'org:acme', path: 'doc', name: 'Doc', body: 'none' })).page;
+      const target = (await knowledge.upsertPage({ scope: 'org:acme', path: 'draft', name: 'Draft' })).page;
+      const kid = (await knowledge.upsertPage({ scope: 'org:acme', path: 'doc/kid', name: 'Kid' })).page;
+
+      const edited = await store.updatePage({ id: doc.id, expectedVersion: 1, body: 'See [[Draft]].', provenance });
+      await knowledge.relinkPage({ id: doc.id, change: 'body' });
+      expect(await out(doc.id)).toEqual([target.id]);
+
+      await store.updatePage({ id: target.id, expectedVersion: 1, name: 'Target', provenance });
+      await knowledge.relinkPage({ id: target.id, change: 'renamed', formerName: 'Draft' });
+      expect(await out(hub.id)).toEqual([target.id]);
+
+      const destination = (await knowledge.upsertPage({ scope: 'org:acme', path: 'new', name: 'New' })).page;
+      await store.movePage({ id: doc.id, expectedVersion: edited.version, parentId: destination.id, provenance });
+      await knowledge.relinkPage({ id: doc.id, change: 'moved' });
+      expect((await out(hub.id)).sort()).toEqual([target.id, kid.id].sort());
+
+      await store.deletePage({ id: target.id, expectedVersion: 2, deletedBy: 'agent:a' });
+      await knowledge.relinkPage({ id: target.id, change: 'removed' });
+      expect(await out(hub.id)).toEqual([kid.id]);
     });
   });
 }

@@ -124,9 +124,14 @@ export class KnowledgeConflictError extends Error {
 }
 
 export class KnowledgeNotFoundError extends Error {
+  /** What was missing (`page`, `note`, ...) and the id or ref it was looked up by. */
+  readonly type: string;
+  readonly id: string;
   constructor(type: string, id: string) {
     super(`Knowledge ${type} not found: ${id}`);
     this.name = 'KnowledgeNotFoundError';
+    this.type = type;
+    this.id = id;
   }
 }
 
