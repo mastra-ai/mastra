@@ -961,6 +961,253 @@ export function createSuspendResumeWorkflows(ctx: WorkflowCreatorContext) {
     };
   }
 
+  // Test: labels of steps suspended inside a nested workflow carry the full resume path
+  {
+    const approvalAAction = vi.fn().mockImplementation(async ({ suspend, resumeData }) => {
+      if (!resumeData) {
+        return await suspend({ waitingFor: 'a' }, { resumeLabel: 'approve-a' });
+      }
+      return { approvedBy: 'a' };
+    });
+    const approvalBAction = vi.fn().mockImplementation(async ({ suspend, resumeData }) => {
+      if (!resumeData) {
+        return await suspend({ waitingFor: 'b' }, { resumeLabel: 'approve-b' });
+      }
+      return { approvedBy: 'b' };
+    });
+
+    const approvalA = createStep({
+      id: 'approval-a',
+      inputSchema: z.object({}),
+      outputSchema: z.object({ approvedBy: z.string() }),
+      suspendSchema: z.object({ waitingFor: z.string() }),
+      resumeSchema: z.object({}),
+      execute: approvalAAction,
+    });
+
+    const approvalB = createStep({
+      id: 'approval-b',
+      inputSchema: z.object({}),
+      outputSchema: z.object({ approvedBy: z.string() }),
+      suspendSchema: z.object({ waitingFor: z.string() }),
+      resumeSchema: z.object({}),
+      execute: approvalBAction,
+    });
+
+    const nestedWorkflow = createWorkflow({
+      id: 'nested-parallel-labels-inner',
+      inputSchema: z.object({}),
+      outputSchema: z.object({
+        'approval-a': z.object({ approvedBy: z.string() }),
+        'approval-b': z.object({ approvedBy: z.string() }),
+      }),
+      options: { validateInputs: false },
+    })
+      .parallel([approvalA, approvalB])
+      .commit();
+
+    const mainWorkflow = createWorkflow({
+      id: 'nested-parallel-labels-workflow',
+      inputSchema: z.object({}),
+      outputSchema: z.object({
+        'approval-a': z.object({ approvedBy: z.string() }),
+        'approval-b': z.object({ approvedBy: z.string() }),
+      }),
+      options: { validateInputs: false },
+    });
+
+    mainWorkflow.then(nestedWorkflow).commit();
+
+    workflows['nested-parallel-labels-workflow'] = {
+      workflow: mainWorkflow,
+      nestedWorkflowId: 'nested-parallel-labels-inner',
+      mocks: { approvalAAction, approvalBAction },
+      resetMocks: () => {
+        approvalAAction.mockClear();
+        approvalBAction.mockClear();
+      },
+    };
+  }
+
+  // Test: an ambiguous resume two nesting levels down is rejected up front
+  {
+    const makeLeaf = (id: 'a' | 'b') => {
+      const action = vi.fn().mockImplementation(async ({ suspend, resumeData }) => {
+        if (!resumeData) {
+          return await suspend({ waitingFor: id }, { resumeLabel: `deep-approve-${id}` });
+        }
+        return { approvedBy: id };
+      });
+      const step = createStep({
+        id: `deep-leaf-${id}`,
+        inputSchema: z.object({}),
+        outputSchema: z.object({ approvedBy: z.string() }),
+        suspendSchema: z.object({ waitingFor: z.string() }),
+        resumeSchema: z.object({}),
+        execute: action,
+      });
+      return { action, step };
+    };
+    const leafA = makeLeaf('a');
+    const leafB = makeLeaf('b');
+
+    const deepInner = createWorkflow({
+      id: 'deep-labels-inner',
+      inputSchema: z.object({}),
+      outputSchema: z.any(),
+      options: { validateInputs: false },
+    })
+      .parallel([leafA.step, leafB.step])
+      .commit();
+
+    const midWorkflow = createWorkflow({
+      id: 'mid-labels-inner',
+      inputSchema: z.object({}),
+      outputSchema: z.any(),
+      options: { validateInputs: false },
+    })
+      .then(deepInner)
+      .commit();
+
+    const topWorkflow = createWorkflow({
+      id: 'nested-parallel-labels-deep-workflow',
+      inputSchema: z.object({}),
+      outputSchema: z.any(),
+      options: { validateInputs: false },
+    });
+
+    topWorkflow.then(midWorkflow).commit();
+
+    workflows['nested-parallel-labels-deep-workflow'] = {
+      workflow: topWorkflow,
+      nestedWorkflowId: 'mid-labels-inner',
+      mocks: { leafAAction: leafA.action, leafBAction: leafB.action },
+      resetMocks: () => {
+        leafA.action.mockClear();
+        leafB.action.mockClear();
+      },
+    };
+  }
+
+  // Test: a nested workflow holding a suspended foreach next to another suspended step is ambiguous
+  {
+    const gateBAction = vi.fn().mockImplementation(async ({ suspend, resumeData }) => {
+      if (!resumeData) {
+        return await suspend({ waitingFor: 'b' });
+      }
+      return { approvedBy: 'b' };
+    });
+    const itemGateAction = vi.fn().mockImplementation(async ({ suspend, resumeData }) => {
+      if (!resumeData) {
+        return await suspend({ waitingFor: 'item' });
+      }
+      return { approvedBy: 'item' };
+    });
+
+    const gateB = createStep({
+      id: 'foreach-mix-gate-b',
+      inputSchema: z.any(),
+      outputSchema: z.any(),
+      execute: gateBAction,
+    });
+    const items = createStep({
+      id: 'foreach-mix-items',
+      inputSchema: z.any(),
+      outputSchema: z.array(z.object({ n: z.number() })),
+      execute: async () => [{ n: 1 }, { n: 2 }],
+    });
+    const itemGate = createStep({
+      id: 'foreach-mix-item-gate',
+      inputSchema: z.object({ n: z.number() }),
+      outputSchema: z.any(),
+      execute: itemGateAction,
+    });
+
+    const foreachWorkflow = createWorkflow({
+      id: 'foreach-mix-fe',
+      inputSchema: z.any(),
+      outputSchema: z.any(),
+      options: { validateInputs: false },
+    })
+      .then(items)
+      .foreach(itemGate)
+      .commit();
+
+    const reviewWorkflow = createWorkflow({
+      id: 'foreach-mix-review',
+      inputSchema: z.any(),
+      outputSchema: z.any(),
+      options: { validateInputs: false },
+    })
+      .parallel([gateB, foreachWorkflow])
+      .commit();
+
+    const outer = createWorkflow({
+      id: 'nested-foreach-mix-workflow',
+      inputSchema: z.any(),
+      outputSchema: z.any(),
+      options: { validateInputs: false },
+    });
+
+    outer.then(reviewWorkflow).commit();
+
+    workflows['nested-foreach-mix-workflow'] = {
+      workflow: outer,
+      nestedWorkflowId: 'foreach-mix-review',
+      mocks: { gateBAction, itemGateAction },
+      resetMocks: () => {
+        gateBAction.mockClear();
+        itemGateAction.mockClear();
+      },
+    };
+  }
+
+  // Test: a nested workflow with a single suspended step still resumes without naming it
+  {
+    const singleAction = vi.fn().mockImplementation(async ({ suspend, resumeData }) => {
+      if (!resumeData) {
+        return await suspend({ waitingFor: 'single' }, { resumeLabel: 'single-approve' });
+      }
+      return { approvedBy: 'single' };
+    });
+
+    const singleStep = createStep({
+      id: 'single-approval',
+      inputSchema: z.object({}),
+      outputSchema: z.object({ approvedBy: z.string() }),
+      suspendSchema: z.object({ waitingFor: z.string() }),
+      resumeSchema: z.object({}),
+      execute: singleAction,
+    });
+
+    const singleInner = createWorkflow({
+      id: 'nested-single-label-inner',
+      inputSchema: z.object({}),
+      outputSchema: z.any(),
+      options: { validateInputs: false },
+    })
+      .then(singleStep)
+      .commit();
+
+    const singleOuter = createWorkflow({
+      id: 'nested-single-label-workflow',
+      inputSchema: z.object({}),
+      outputSchema: z.any(),
+      options: { validateInputs: false },
+    });
+
+    singleOuter.then(singleInner).commit();
+
+    workflows['nested-single-label-workflow'] = {
+      workflow: singleOuter,
+      nestedWorkflowId: 'nested-single-label-inner',
+      mocks: { singleAction },
+      resetMocks: () => {
+        singleAction.mockClear();
+      },
+    };
+  }
+
   // Test: should handle basic suspend and resume in a dountil workflow
   {
     let iterationCount = 0;
@@ -2987,6 +3234,18 @@ export function createSuspendResumeWorkflows(ctx: WorkflowCreatorContext) {
 export function createSuspendResumeTests(ctx: WorkflowTestContext, registry?: WorkflowRegistry) {
   const { execute } = ctx;
 
+  /**
+   * Read the resume labels an engine persisted for a run. Labels live in the run snapshot, which
+   * every engine writes, unlike `outputOptions.includeResumeLabels`, which only some engines
+   * attach to the result.
+   */
+  const readResumeLabels = async (workflowName: string, runId: string) => {
+    const storage = ctx.getStorage?.();
+    const workflowsStore = await storage?.getStore('workflows');
+    const snapshot = await workflowsStore?.loadWorkflowSnapshot({ workflowName, runId });
+    return snapshot?.resumeLabels;
+  };
+
   // A suspended run stays resumable either as the cached in-memory run or, once the engine
   // evicts it, through its snapshot stored as suspended (#30774).
   const isResumable = async (workflow: { id: string; runs: Map<string, unknown> }, runId: string) => {
@@ -4102,6 +4361,192 @@ export function createSuspendResumeTests(ctx: WorkflowTestContext, registry?: Wo
         expect(mocks.otherAction).toHaveBeenCalledTimes(2); // Called on initial + resume
         expect(mocks.finalAction).toHaveBeenCalledTimes(1);
         expect(mocks.lastAction).toHaveBeenCalledTimes(1);
+      },
+    );
+
+    it.skipIf(ctx.skipTests.resumeNestedLabelPath || !ctx.resume || !ctx.getStorage)(
+      'should carry the full nested path on labels of steps suspended in a nested workflow',
+      async () => {
+        const { workflow, nestedWorkflowId } = registry!['nested-parallel-labels-workflow']!;
+
+        const runId = `nested-parallel-labels-paths-${Date.now()}-${Math.random().toString(36).substring(7)}`;
+
+        const startResult = await execute(workflow, {}, { runId });
+
+        expect(startResult.status).toBe('suspended');
+        expect(startResult.steps[nestedWorkflowId]).toMatchObject({ status: 'suspended' });
+
+        // Each label names the nested workflow (for backwards compatibility) plus the
+        // full path down to the step that actually suspended.
+        const resumeLabels = await readResumeLabels(workflow.id, runId);
+        expect(resumeLabels?.['approve-a']).toMatchObject({
+          stepId: nestedWorkflowId,
+          path: [nestedWorkflowId, 'approval-a'],
+        });
+        expect(resumeLabels?.['approve-b']).toMatchObject({
+          stepId: nestedWorkflowId,
+          path: [nestedWorkflowId, 'approval-b'],
+        });
+      },
+    );
+
+    it.skipIf(ctx.skipTests.resumeNestedLabelPath || !ctx.resume || !ctx.getStorage)(
+      'should resume only the labelled step of a nested workflow using its label path',
+      async () => {
+        const { workflow, mocks, resetMocks } = registry!['nested-parallel-labels-workflow']!;
+        resetMocks?.();
+
+        const runId = `nested-parallel-labels-resume-${Date.now()}-${Math.random().toString(36).substring(7)}`;
+
+        const startResult = await execute(workflow, {}, { runId });
+        expect(startResult.status).toBe('suspended');
+        expect(mocks.approvalAAction).toHaveBeenCalledTimes(1);
+        expect(mocks.approvalBAction).toHaveBeenCalledTimes(1);
+
+        // Capture both paths before resuming: resuming one step can clear the other label
+        // on some engines (#29781), so the second resume must not re-read the snapshot.
+        const resumeLabels = await readResumeLabels(workflow.id, runId);
+        const approvalBPath = resumeLabels?.['approve-b']?.path;
+        const approvalAPath = resumeLabels?.['approve-a']?.path;
+        expect(approvalBPath).toBeDefined();
+        expect(approvalAPath).toBeDefined();
+
+        // Resuming by the label's path resumes only `approval-b`; `approval-a` stays suspended.
+        const afterB = await ctx.resume!(workflow, { runId, step: approvalBPath, resumeData: {} });
+        expect(afterB.status).toBe('suspended');
+        expect(mocks.approvalBAction).toHaveBeenCalledTimes(2); // initial + resume
+        expect(mocks.approvalAAction).toHaveBeenCalledTimes(1);
+
+        const afterA = await ctx.resume!(workflow, { runId, step: approvalAPath, resumeData: {} });
+        expect(afterA.status).toBe('success');
+        expect(mocks.approvalAAction).toHaveBeenCalledTimes(2); // initial + resume
+      },
+    );
+
+    it.skipIf(ctx.skipTests.resumeNestedLabelPath || !ctx.resume)(
+      'should reject an ambiguous nested resume before executing and leave the run suspended',
+      async () => {
+        const { workflow, nestedWorkflowId } = registry!['nested-parallel-labels-workflow']!;
+
+        const runId = `nested-parallel-labels-ambiguous-${Date.now()}-${Math.random().toString(36).substring(7)}`;
+
+        const startResult = await execute(workflow, {}, { runId });
+        expect(startResult.status).toBe('suspended');
+
+        // Two inner steps are suspended, so naming only the nested workflow is ambiguous.
+        await expect(ctx.resume!(workflow, { runId, step: nestedWorkflowId, resumeData: {} })).rejects.toThrow(
+          /Multiple suspended steps/,
+        );
+
+        // The run is still suspended (not failed), so a labelled resume still works.
+        const afterB = await ctx.resume!(workflow, { runId, label: 'approve-b', resumeData: {} });
+        expect(afterB.status).toBe('suspended');
+      },
+    );
+
+    it.skipIf(ctx.skipTests.resumeNestedLabelPath || !ctx.resume || !ctx.getStorage)(
+      'should reject a resume that names no step while a nested workflow has several suspended steps',
+      async () => {
+        const { workflow, mocks, resetMocks } = registry!['nested-parallel-labels-workflow']!;
+        resetMocks?.();
+
+        const runId = `nested-parallel-labels-autoselect-${Date.now()}-${Math.random().toString(36).substring(7)}`;
+
+        const startResult = await execute(workflow, {}, { runId });
+        expect(startResult.status).toBe('suspended');
+        const resumeLabels = await readResumeLabels(workflow.id, runId);
+        const approvalBPath = resumeLabels?.['approve-b']?.path;
+        expect(approvalBPath).toBeDefined();
+
+        // Without a step the engine would otherwise pick one of the two inner steps by itself.
+        await expect(ctx.resume!(workflow, { runId, resumeData: {} })).rejects.toThrow(/Multiple suspended steps/);
+        expect(mocks.approvalAAction).toHaveBeenCalledTimes(1);
+        expect(mocks.approvalBAction).toHaveBeenCalledTimes(1);
+
+        const afterB = await ctx.resume!(workflow, { runId, step: approvalBPath, resumeData: {} });
+        expect(afterB.status).toBe('suspended');
+        expect(mocks.approvalBAction).toHaveBeenCalledTimes(2);
+      },
+    );
+
+    it.skipIf(ctx.skipTests.resumeNestedLabelPath || !ctx.resume || !ctx.getStorage)(
+      'should reject an ambiguous resume two nesting levels down and leave the run suspended',
+      async () => {
+        const { workflow, nestedWorkflowId, mocks, resetMocks } = registry!['nested-parallel-labels-deep-workflow']!;
+        resetMocks?.();
+
+        const runId = `nested-parallel-labels-deep-${Date.now()}-${Math.random().toString(36).substring(7)}`;
+
+        const startResult = await execute(workflow, {}, { runId });
+        expect(startResult.status).toBe('suspended');
+        const resumeLabels = await readResumeLabels(workflow.id, runId);
+        const leafAPath = resumeLabels?.['deep-approve-a']?.path;
+        const leafBPath = resumeLabels?.['deep-approve-b']?.path;
+        expect(leafAPath).toEqual([nestedWorkflowId, 'deep-labels-inner', 'deep-leaf-a']);
+        expect(leafBPath).toEqual([nestedWorkflowId, 'deep-labels-inner', 'deep-leaf-b']);
+
+        await expect(ctx.resume!(workflow, { runId, step: nestedWorkflowId, resumeData: {} })).rejects.toThrow(
+          /Multiple suspended steps/,
+        );
+        await expect(ctx.resume!(workflow, { runId, resumeData: {} })).rejects.toThrow(/Multiple suspended steps/);
+        expect(mocks.leafAAction).toHaveBeenCalledTimes(1);
+        expect(mocks.leafBAction).toHaveBeenCalledTimes(1);
+
+        const afterA = await ctx.resume!(workflow, { runId, step: leafAPath, resumeData: {} });
+        expect(afterA.status).toBe('suspended');
+        const afterB = await ctx.resume!(workflow, { runId, step: leafBPath, resumeData: {} });
+        expect(afterB.status).toBe('success');
+      },
+    );
+
+    it.skipIf(ctx.skipTests.resumeNestedLabelPath || !ctx.resume || !ctx.getStorage)(
+      'should reject a nested resume when a suspended foreach sits next to another suspended step',
+      async () => {
+        const { workflow, nestedWorkflowId, mocks, resetMocks } = registry!['nested-foreach-mix-workflow']!;
+        resetMocks?.();
+
+        const runId = `nested-foreach-mix-${Date.now()}-${Math.random().toString(36).substring(7)}`;
+
+        const startResult = await execute(workflow, {}, { runId });
+        expect(startResult.status).toBe('suspended');
+
+        await expect(ctx.resume!(workflow, { runId, step: nestedWorkflowId, resumeData: {} })).rejects.toThrow(
+          /Multiple suspended steps/,
+        );
+        expect(mocks.gateBAction).toHaveBeenCalledTimes(1);
+
+        // The run is still suspended, so naming the inner step resumes just that one.
+        const afterB = await ctx.resume!(workflow, {
+          runId,
+          step: [nestedWorkflowId, 'foreach-mix-gate-b'],
+          resumeData: {},
+        });
+        expect(afterB.status).toBe('suspended');
+        expect(mocks.gateBAction).toHaveBeenCalledTimes(2);
+      },
+    );
+
+    it.skipIf(ctx.skipTests.resumeNestedLabelPath || !ctx.resume)(
+      'should resume a nested workflow with a single suspended step without naming the step',
+      async () => {
+        const { workflow, nestedWorkflowId, mocks, resetMocks } = registry!['nested-single-label-workflow']!;
+        resetMocks?.();
+
+        const runId = `nested-single-label-${Date.now()}-${Math.random().toString(36).substring(7)}`;
+
+        const startResult = await execute(workflow, {}, { runId });
+        expect(startResult.status).toBe('suspended');
+
+        const byNestedId = await ctx.resume!(workflow, { runId, step: nestedWorkflowId, resumeData: {} });
+        expect(byNestedId.status).toBe('success');
+        expect(mocks.singleAction).toHaveBeenCalledTimes(2);
+
+        resetMocks?.();
+        const runId2 = `${runId}-auto`;
+        const startResult2 = await execute(workflow, {}, { runId: runId2 });
+        expect(startResult2.status).toBe('suspended');
+        const auto = await ctx.resume!(workflow, { runId: runId2, resumeData: {} });
+        expect(auto.status).toBe('success');
       },
     );
 

@@ -168,10 +168,12 @@ import type {
   InferWorkflowRequestContext,
 } from './types';
 import {
+  assertNestedResumeIsUnambiguous,
   cleanStepResult,
   createRestartExecutionParams,
   createTimeTravelExecutionParams,
   getSingleStepEntryId,
+  getSuspendedStepPaths,
   hydrateSerializedStepErrors,
 } from './utils';
 
@@ -4032,6 +4034,14 @@ export class Workflow<
     const handedBack = handBackBase && !parentState ? toJsonState(res.state) : undefined;
 
     if (suspendedSteps?.length) {
+      // Where each label recorded inside this nested run actually sits. A label propagated out of
+      // a deeper nested workflow already knows its own path; one recorded directly on a step in
+      // this run is just its own step id. The parent prepends this step's id to get the full path.
+      const nestedResumeLabelPaths: Record<string, string[]> = {};
+      for (const [label, labelData] of Object.entries(res.resumeLabels ?? {})) {
+        nestedResumeLabelPaths[label] = labelData.path ?? [labelData.stepId];
+      }
+
       for (const [stepName, stepResult] of suspendedSteps) {
         const suspendPath: string[] = [stepName, ...(stepResult?.suspendPayload?.__workflow_meta?.path ?? [])];
         const nestedMeta = (stepResult as any)?.suspendPayload?.__workflow_meta ?? {};
@@ -4065,6 +4075,7 @@ export class Workflow<
           },
           {
             resumeLabel: Object.keys(res.resumeLabels ?? {}),
+            __nestedResumeLabelPaths: nestedResumeLabelPaths,
           },
         );
       }
@@ -6282,25 +6293,7 @@ export class Run<
       );
     } else {
       // Use suspendedPaths to detect suspended steps
-      const suspendedStepPaths: string[][] = [];
-
-      Object.entries(snapshot?.suspendedPaths ?? {}).forEach(([stepId, _executionPath]) => {
-        // Check if this step has nested workflow suspension data
-        const stepResult = snapshot?.context?.[stepId];
-        if (stepResult && typeof stepResult === 'object' && 'status' in stepResult) {
-          const stepRes = stepResult as any;
-          if (stepRes.status === 'suspended') {
-            const nestedPath = stepRes.suspendPayload?.__workflow_meta?.path;
-            if (nestedPath && Array.isArray(nestedPath)) {
-              // For nested workflows, combine the parent step ID with the nested path
-              suspendedStepPaths.push([stepId, ...nestedPath]);
-            } else {
-              // For single-level suspension, just use the step ID
-              suspendedStepPaths.push([stepId]);
-            }
-          }
-        }
-      });
+      const suspendedStepPaths = getSuspendedStepPaths(snapshot);
 
       if (suspendedStepPaths.length === 0) {
         throw new Error('No suspended steps found in this workflow run');
@@ -6328,6 +6321,20 @@ export class Run<
           `This workflow step "${steps?.[0]}" was not suspended. Available suspended steps: [${suspendedStepIds.join(', ')}]`,
         );
       }
+    }
+
+    // A path that stops at a nested workflow (or one the engine filled in by itself) says nothing
+    // about which of several suspended steps below it to resume, so reject that up front rather than
+    // letting the nested step pick one or fail the run (#29782).
+    if (!params.label && params.forEachIndex === undefined) {
+      await assertNestedResumeIsUnambiguous({
+        snapshot,
+        selectedPath: stepParam ? steps : steps.slice(0, 1),
+        workflowSteps: this.workflowSteps,
+        workflowId: this.workflowId,
+        runId: this.runId,
+        loadSnapshot: workflowsStore && (args => workflowsStore.loadWorkflowSnapshot(args)),
+      });
     }
 
     const suspendedStep = this.workflowSteps[steps?.[0] ?? ''];
