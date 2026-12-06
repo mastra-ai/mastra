@@ -59,6 +59,7 @@ const node = (
   unresolvedLinks: extra.unresolvedLinks ?? [],
   links: extra.links ?? [],
   linkSection: extra.linkSection ?? null,
+  template: null as string | null,
   stub: extra.stub ?? false,
   adopted: extra.adopted ?? false,
   unsettled: extra.unsettled ?? false,
