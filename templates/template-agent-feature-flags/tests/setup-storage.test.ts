@@ -1,6 +1,8 @@
 import assert from 'node:assert/strict';
 import { execFileSync } from 'node:child_process';
+import { once } from 'node:events';
 import { copyFileSync, mkdirSync, mkdtempSync, readFileSync, rmSync, statSync, writeFileSync } from 'node:fs';
+import { createServer } from 'node:net';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { test } from 'node:test';
@@ -158,5 +160,38 @@ test('storage_selects_configured_driver_or_rejects_managed_configuration', async
         return true;
       },
     );
+  }
+});
+
+test('PostgreSQL connects with an explicit zero timeout even when the handshake is delayed', async t => {
+  const startupResponse = Buffer.concat([
+    Buffer.from('520000000800000000', 'hex'), // AuthenticationOk
+    Buffer.from('5a0000000549', 'hex'), // ReadyForQuery (idle)
+  ]);
+  const server = createServer(socket => {
+    socket.setTimeout(2000, () => socket.destroy());
+    socket.on('error', () => socket.destroy());
+    socket.once('data', () => {
+      const reply = setTimeout(() => socket.write(startupResponse), 25);
+      socket.once('close', () => clearTimeout(reply));
+    });
+  });
+  server.listen(0, '127.0.0.1');
+  await once(server, 'listening');
+  t.after(() => new Promise<void>(resolve => server.close(() => resolve())));
+  const address = server.address();
+  assert.ok(address && typeof address !== 'string');
+  const url = `postgresql://tester:test-credential@127.0.0.1:${address.port}/db?sslmode=disable`;
+
+  for (const options of ['connectionTimeoutMillis=0', 'connectionTimeoutMillis=1&connectionTimeoutMillis=0']) {
+    const store = createDatabaseStorage({ DATABASE_URL: `${url}&${options}` });
+    assert.ok(store instanceof PostgresStore);
+    try {
+      const client = await store.pool.connect();
+      client.release();
+      assert.ok(!store.pool.options.connectionTimeoutMillis, 'Explicit zero must disable the pool timeout.');
+    } finally {
+      await store.close();
+    }
   }
 });
