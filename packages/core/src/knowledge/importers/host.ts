@@ -96,7 +96,22 @@ export interface KnowledgeImporterHost {
    */
   heartbeat(runId: string, generation: number): Promise<{ cancel: boolean }>;
   finishRun(request: KnowledgeImporterFinishRequest): Promise<KnowledgeImporterRunReceipt>;
+  /**
+   * The fingerprints the run's binding holds for these items, by sourceId; an item with none is left
+   * out. Read-only. A host without it makes `ctx.items.fingerprints` read nothing, so the importer
+   * fetches every item again. At most {@link MAX_KNOWLEDGE_IMPORT_FINGERPRINT_READ} sourceIds a call.
+   * Refuses a run that isn't running, like `heartbeat`.
+   * @experimental
+   */
+  readFingerprints?(request: {
+    runId: string;
+    generation: number;
+    sourceIds: string[];
+  }): Promise<Record<string, string>>;
 }
+
+/** The most sourceIds one `readFingerprints` call takes. */
+export const MAX_KNOWLEDGE_IMPORT_FINGERPRINT_READ = 500;
 
 export type KnowledgeImporterHostConflictCode =
   /** seq isn't the committed seq + 1, or finish's lastSeq isn't the committed seq. */
@@ -257,6 +272,7 @@ const DECLARATION_FIELDS: Record<string, { kind: FieldKind; required?: boolean }
   parent: { kind: 'nullableString' },
   fallbackParent: { kind: 'nonEmpty' },
   path: { kind: 'segments' },
+  key: { kind: 'string' },
 };
 
 const ITEM_FIELDS: Record<string, { kind: FieldKind; required?: boolean }> = {
@@ -265,6 +281,7 @@ const ITEM_FIELDS: Record<string, { kind: FieldKind; required?: boolean }> = {
   body: { kind: 'string', required: true },
   links: { kind: 'links' },
   aliases: { kind: 'aliases' },
+  fingerprint: { kind: 'string' },
 };
 
 function checkString(value: unknown, where: string, nonEmpty = false): string {
