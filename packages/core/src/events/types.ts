@@ -95,6 +95,8 @@ export interface SubscribeOptions {
    * When not set, behaves as fan-out (all subscribers get every message).
    */
   group?: string;
+  /** Event types exempt from the delivery-attempt cap on grouped Redis/Valkey Streams subscriptions. */
+  uncappedEventTypes?: readonly string[];
   /**
    * Where a newly created subscription should begin reading.
    * Defaults to 'earliest'. Existing consumer groups keep their checkpoint.
