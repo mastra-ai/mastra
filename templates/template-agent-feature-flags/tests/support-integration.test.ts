@@ -588,10 +588,15 @@ function studioAgentTurn(exampleProfile: string, message = supportMessage) {
 }
 
 function studioStreamChunks(stream: string) {
-  return stream.split('\n').flatMap(line => {
-    if (!line.startsWith('data: {')) return [];
-    return [JSON.parse(line.slice(6)) as { type: string; payload?: { text?: string } }];
-  });
+  const frames = stream.includes('\u001e')
+    ? stream.split('\u001e').filter(Boolean)
+    : stream
+        .split('\n')
+        .filter(line => line.startsWith('data: {'))
+        .map(line => line.slice(6));
+  return frames.map(
+    frame => JSON.parse(frame) as { type: string; payload?: { text?: string; id?: string; output?: unknown } },
+  );
 }
 
 test('requires_unique_demo_credentials_and_a_loopback_development_launch', async () => {
@@ -1518,12 +1523,16 @@ test('dispatches_registered_workflow_versions_and_restores_owned_checkpoints', {
   );
   assert.equal(nativeRun.status, 'success');
   await t.test('keeps persisted targeting out of native Studio step outputs', () => {
-    assert.equal(
-      nativeRun.steps['respond-to-support-request'].output?.checkpoint,
-      undefined,
-      'Native run step output exposes the complete persisted assignment',
+    const stepId = 'respond-to-support-request';
+    const publicOutput = { message: supportMessage, workflowId: 'support-workflow-beta' };
+    const streamedOutputs = studioStreamChunks(nativeStream)
+      .filter(chunk => chunk.type === 'workflow-step-result' && chunk.payload?.id === stepId)
+      .map(chunk => chunk.payload?.output);
+
+    assert.deepEqual(
+      { run: nativeRun.steps[stepId]?.output, stream: streamedOutputs },
+      { run: publicOutput, stream: [publicOutput] },
     );
-    assert.ok(!nativeStream.includes('"snapshot":{'), 'Native Studio stream exposes the saved flag snapshot');
   });
 });
 
