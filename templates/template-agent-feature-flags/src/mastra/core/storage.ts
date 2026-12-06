@@ -94,6 +94,8 @@ function preparePostgresConnectionString(url: string | undefined): string | unde
       const value = connection.searchParams.getAll(option).at(-1);
       if (value === undefined) {
         connection.searchParams.set(option, '30000');
+      } else if (option === 'connectionTimeoutMillis' && (!/^\d+$/.test(value) || Number(value) > 2_147_483_647)) {
+        return undefined;
       } else if (option !== 'statement_timeout' && Number(value) === 0) {
         // Omit zero so pg does not start a client-side timer for the truthy string "0".
         connection.searchParams.delete(option);

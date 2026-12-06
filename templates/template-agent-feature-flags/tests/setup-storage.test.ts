@@ -98,6 +98,16 @@ test('storage_selects_configured_driver_or_rejects_managed_configuration', async
   const invalidPostgresPorts = ['not-a-number', '5432suffix', '0', '65536'].map(port => ({
     DATABASE_URL: `${postgres.DATABASE_URL}?port=${port}`,
   }));
+  const invalidPostgresTimeouts = [
+    'abc',
+    '30s',
+    '-1',
+    '1.5',
+    '',
+    '%20',
+    '2147483648',
+    '1000&connectionTimeoutMillis=abc',
+  ].map(timeout => ({ DATABASE_URL: `${postgres.DATABASE_URL}?connectionTimeoutMillis=${timeout}` }));
   const invalidTurso = { ...turso, TURSO_DATABASE_URL: 'libsql://turso.example.invalid?tls=0' };
   const tursoWithUrlToken = {
     ...turso,
@@ -107,6 +117,7 @@ test('storage_selects_configured_driver_or_rejects_managed_configuration', async
     { env: { ...platform, ...turso }, driver: LibSQLStore },
     { env: { ...platform, ...turso, ...invalidPostgres }, driver: LibSQLStore },
     ...invalidPostgresPorts.map(env => ({ env: { ...platform, ...turso, ...env }, driver: LibSQLStore })),
+    ...invalidPostgresTimeouts.map(env => ({ env: { ...platform, ...turso, ...env }, driver: LibSQLStore })),
     { env: { ...platform, ...postgres, TURSO_AUTH_TOKEN: 'test-credential' }, driver: PostgresStore },
     { env: { ...platform, ...postgres, ...invalidTurso }, driver: PostgresStore },
     { env: { ...platform, ...postgres, ...tursoWithUrlToken }, driver: PostgresStore },
@@ -150,6 +161,10 @@ test('storage_selects_configured_driver_or_rejects_managed_configuration', async
     { env: { ...platform, DATABASE_URL: 'https://test-credential@example.invalid' }, message: /Invalid PostgreSQL/ },
     { env: { ...platform, ...invalidPostgres }, message: /Invalid PostgreSQL/ },
     ...invalidPostgresPorts.map(env => ({
+      env: { ...platform, ...env, DATABASE_PROVIDER: 'postgres' },
+      message: /Invalid PostgreSQL/,
+    })),
+    ...invalidPostgresTimeouts.map(env => ({
       env: { ...platform, ...env, DATABASE_PROVIDER: 'postgres' },
       message: /Invalid PostgreSQL/,
     })),
@@ -228,6 +243,7 @@ test('PostgreSQL honors connection and query timeouts during delayed responses',
     ['&connectionTimeoutMillis=1&connectionTimeoutMillis=0&query_timeout=1&query_timeout=0', 0, 0],
     ['', 30_000, 30_000],
     ['&connectionTimeoutMillis=1000&query_timeout=0&query_timeout=1500', 1000, 1500],
+    ['&connectionTimeoutMillis=abc&connectionTimeoutMillis=2147483647', 2_147_483_647, 30_000],
   ] as const) {
     const store = createDatabaseStorage({ DATABASE_URL: `${url}${options}` });
     assert.ok(store instanceof PostgresStore);
