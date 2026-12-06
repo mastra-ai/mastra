@@ -18,31 +18,77 @@ import type { ReviewItem } from './types';
 
 type ReviewStatus = 'needs-review' | 'complete';
 
-type ScoresByItemId = Record<string, Record<string, number>>;
+type Scores = Record<string, number>;
 
-/** The scores of an experiment as `{ [scorerId]: score }` per dataset item id. */
-const loadScoresByItemId = async (
+/** An experiment's scores per dataset item, and per item and trace for items run more than once. */
+interface ExperimentScores {
+  latestByItemId: Record<string, Scores>;
+  /** Newest scores per item among rows that name no trace, the only fallback for a traced attempt. */
+  untracedByItemId: Record<string, Scores>;
+  byItemAndTrace: Record<string, Scores>;
+}
+
+const NO_SCORES: ExperimentScores = { latestByItemId: {}, untracedByItemId: {}, byItemAndTrace: {} };
+
+const traceKey = (itemId: string, traceId: string) => `${itemId}\u0000${traceId}`;
+
+type ScoreRow = { scorerId: string; score: number; createdAt: string; traceId?: string | null };
+
+/** The newest score of each scorer, whatever order the store returns them in. */
+const newestByScorer = (rows: ScoreRow[]): Scores => {
+  const latestByScorer = new Map<string, ScoreRow>();
+  for (const row of rows) {
+    const latest = latestByScorer.get(row.scorerId);
+    if (!latest || Date.parse(row.createdAt) > Date.parse(latest.createdAt)) latestByScorer.set(row.scorerId, row);
+  }
+  return Object.fromEntries([...latestByScorer].map(([scorerId, row]) => [scorerId, row.score]));
+};
+
+/** The scores of an experiment as `{ [scorerId]: score }` per dataset item id, and per item and trace. */
+const loadExperimentScores = async (
   queryClient: QueryClient,
   client: MastraClient,
   experimentId: string,
-): Promise<ScoresByItemId> => {
+): Promise<ExperimentScores> => {
   // Like on the experiment page, scores that fail to load leave the results visible.
   const rowsByItemId = await queryClient
     .fetchQuery(experimentScoresQueryOptions(client, experimentId, undefined))
     .catch(() => undefined);
-  if (!rowsByItemId) return {};
+  if (!rowsByItemId) return NO_SCORES;
 
-  const scoresByItemId: ScoresByItemId = {};
+  // Repeated trials store one score per attempt, each on the attempt's trace.
+  const scores: ExperimentScores = { latestByItemId: {}, untracedByItemId: {}, byItemAndTrace: {} };
   for (const [itemId, rows] of Object.entries(rowsByItemId)) {
-    for (const row of rows) (scoresByItemId[itemId] ??= {})[row.scorerId] = row.score;
+    scores.latestByItemId[itemId] = newestByScorer(rows);
+    scores.untracedByItemId[itemId] = newestByScorer(rows.filter(row => !row.traceId));
+    const rowsByTrace = new Map<string, ScoreRow[]>();
+    for (const row of rows) {
+      if (!row.traceId) continue;
+      const traceRows = rowsByTrace.get(row.traceId) ?? [];
+      traceRows.push(row);
+      rowsByTrace.set(row.traceId, traceRows);
+    }
+    for (const [traceId, traceRows] of rowsByTrace) {
+      scores.byItemAndTrace[traceKey(itemId, traceId)] = newestByScorer(traceRows);
+    }
   }
-  return scoresByItemId;
+  return scores;
+};
+
+/**
+ * The scores of the attempt that produced `result`. A traced attempt with no
+ * scores on its own trace falls back only to scores that name no trace, never
+ * to another attempt's; an untraced result shows the item's newest scores.
+ */
+const scoresOf = (result: DatasetExperimentResult, scores: ExperimentScores): Scores => {
+  if (!result.traceId) return scores.latestByItemId[result.itemId] ?? {};
+  return scores.byItemAndTrace[traceKey(result.itemId, result.traceId)] ?? scores.untracedByItemId[result.itemId] ?? {};
 };
 
 const toReviewItem = (
   result: DatasetExperimentResult,
   datasetId: string | undefined,
-  scoresByItemId: ScoresByItemId,
+  scores: ExperimentScores,
 ): ReviewItem => ({
   id: result.id,
   input: result.input,
@@ -52,7 +98,7 @@ const toReviewItem = (
   experimentId: result.experimentId,
   datasetId,
   traceId: result.traceId ?? undefined,
-  scores: scoresByItemId[result.itemId] ?? {},
+  scores: scoresOf(result, scores),
   tags: result.tags ?? [],
   targetType: result.targetType,
   createdAt: result.createdAt,
@@ -120,8 +166,8 @@ const useReviewItemsByStatus = (
             const { results } = await client.listDatasetExperimentResults(exp.datasetId, exp.id);
             const flagged = results.filter(r => r.status === status);
             if (flagged.length === 0) return [];
-            const scoresByItemId = await loadScoresByItemId(queryClient, client, exp.id);
-            return flagged.map(r => toReviewItem(r, exp.datasetId ?? undefined, scoresByItemId));
+            const scores = await loadExperimentScores(queryClient, client, exp.id);
+            return flagged.map(r => toReviewItem(r, exp.datasetId ?? undefined, scores));
           } catch {
             return [];
           }
@@ -179,12 +225,12 @@ const loadReviewItemsPage = async (
           { page, perPage: RESULTS_PER_PAGE, status },
         );
         // Only experiments with results in this queue need their scores
-        const scoresByItemId = results.some(r => r.status === status)
-          ? await loadScoresByItemId(queryClient, client, experiment.experimentId)
-          : {};
-        return { experiment, results, scoresByItemId, hasMore: pagination.hasMore && results.length > 0 };
+        const scores = results.some(r => r.status === status)
+          ? await loadExperimentScores(queryClient, client, experiment.experimentId)
+          : NO_SCORES;
+        return { experiment, results, scores, hasMore: pagination.hasMore && results.length > 0 };
       } catch {
-        return { experiment, results: [], scoresByItemId: {}, hasMore: false };
+        return { experiment, results: [], scores: NO_SCORES, hasMore: false };
       }
     }),
   );
@@ -192,8 +238,8 @@ const loadReviewItemsPage = async (
 
   return {
     // Servers without the `status` filter return every result.
-    items: pages.flatMap(({ experiment, results, scoresByItemId }) =>
-      results.filter(r => r.status === status).map(r => toReviewItem(r, experiment.datasetId, scoresByItemId)),
+    items: pages.flatMap(({ experiment, results, scores }) =>
+      results.filter(r => r.status === status).map(r => toReviewItem(r, experiment.datasetId, scores)),
     ),
     next: withMore.length > 0 ? { page: page + 1, experiments: withMore } : undefined,
   };
