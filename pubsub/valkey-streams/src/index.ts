@@ -1327,6 +1327,10 @@ export class ValkeyStreamsPubSub extends PubSub implements LeaseProvider {
         }
         return;
       }
+      if (sub.uncappedEventTypes?.includes(event.type)) {
+        const delay = Math.min(1_000, 50 * 2 ** Math.min(attempt - 1, 5));
+        await new Promise<void>(resolve => setTimeout(resolve, delay * (0.75 + Math.random() * 0.25)));
+      }
       // Republish with incremented deliveryAttempt FIRST, then ack the
       // original entry. If the republish fails we deliberately leave the
       // original message pending so the reclaim loop (or another consumer) can
@@ -1609,11 +1613,27 @@ export class ValkeyStreamsPubSub extends PubSub implements LeaseProvider {
   }
 
   #invokeLocalCallback(topic: string, event: Event, cb: EventCallback): void {
-    // `localOnly` deliveries don't have an external broker to redeliver from,
-    // so ack/nack are no-ops here. The caller still gets a real Event object
-    // and can branch on `deliveryAttempt` if it cares.
-    const ack = async () => {};
-    const nack = async () => {};
+    const key = this.#subKey(topic, cb);
+    const subscription = this.#subscriptions.get(key);
+    let settled = false;
+    const ack = async () => {
+      settled = true;
+    };
+    const nack = async () => {
+      if (settled) return;
+      settled = true;
+      if (!subscription?.uncappedEventTypes?.includes(event.type)) return;
+      const attempt = event.deliveryAttempt ?? 1;
+      const delay = Math.min(1_000, 50 * 2 ** Math.min(attempt - 1, 5));
+      setTimeout(
+        () => {
+          if (!this.#closed && this.#subscriptions.get(key) === subscription) {
+            this.#invokeLocalCallback(topic, { ...event, deliveryAttempt: attempt + 1 }, cb);
+          }
+        },
+        delay * (0.75 + Math.random() * 0.25),
+      );
+    };
     try {
       const result: unknown = (cb as (event: Event, ack: () => Promise<void>, nack: () => Promise<void>) => unknown)(
         event,
