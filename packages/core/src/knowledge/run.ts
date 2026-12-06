@@ -34,6 +34,17 @@ export class KnowledgeNotFoundError extends Error {
   }
 }
 
+/** A page name that matches more than one readable page; `candidates` are their refs. */
+export class KnowledgeAmbiguousNameError extends Error {
+  constructor(
+    name: string,
+    readonly candidates: string[],
+  ) {
+    super(`Knowledge page name "${name}" is ambiguous; use one of these refs: ${candidates.join(', ')}.`);
+    this.name = 'KnowledgeAmbiguousNameError';
+  }
+}
+
 /** A run with no scopes and no Memory identity: it has no Knowledge view. @internal */
 export class KnowledgeRunScopesError extends Error {
   constructor() {
@@ -161,10 +172,9 @@ export class KnowledgeRun {
     if (named.length === 1) return named[0]!;
     if (named.length > 1) {
       const { refs } = await knowledgePageRefs(this.storage, this.read, named);
-      throw new Error(
-        `Knowledge page name "${ref}" is ambiguous; use one of these refs: ${named
-          .map(page => refs.get(page.id) ?? page.id)
-          .join(', ')}.`,
+      throw new KnowledgeAmbiguousNameError(
+        ref,
+        named.map(page => refs.get(page.id) ?? page.id),
       );
     }
     throw new KnowledgeNotFoundError(ref);
