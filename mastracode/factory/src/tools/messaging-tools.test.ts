@@ -155,11 +155,12 @@ function setup({
     auditRecorder: auditRecorder as unknown as FactoryMessagingToolDependencies['auditRecorder'],
     messaging: async () => ({ controller: controller as unknown as FactoryDeliveryController, notifications }),
   };
-  const run = async (scope: FactoryToolScope, name: string, input: Record<string, unknown>) => {
+  /** Runs a tool as the agent does; `runId` is the agent run the call belongs to. */
+  const run = async (scope: FactoryToolScope, name: string, input: Record<string, unknown>, runId?: string) => {
     const tools = createFactoryMessagingTools(scope, deps);
     const tool = tools[name];
     if (!tool?.execute) throw new Error(`tool ${name} not registered for this scope`);
-    return tool.execute(input as never, {} as never);
+    return tool.execute(input as never, (runId ? { agent: { runId } } : {}) as never);
   };
   return {
     notifications,
@@ -465,6 +466,13 @@ describe('factory_message_origin', () => {
     return sent.notificationId;
   }
 
+  it('names the run a reply was made in', async () => {
+    const env = setup();
+    const messageId = await messaged(env);
+    await env.run(WORKER, 'factory_message_origin', { message: 'Yes.', inReplyTo: messageId, status: 'done' }, 'run-8');
+    expect(env.sent.at(-1)!.input).toMatchObject({ kind: 'reply', attributes: { status: 'done', run: 'run-8' } });
+  });
+
   it('answers a message on the original sender’s thread, audited as a reply', async () => {
     const env = setup();
     const messageId = await messaged(env);
@@ -657,6 +665,13 @@ describe('factory_message_origin reports', () => {
       attributes: { status: 'done', 'from-session': 'session-side', 'from-thread': 'thread-session-side' },
     });
     expect(env.auditRecorder.record).toHaveBeenCalledTimes(1);
+  });
+
+  // The run-end notice reads this to tell whether the agent already reported its run.
+  it('names the run a report was made in', async () => {
+    const env = setup();
+    await env.run(SIDE, 'factory_message_origin', { message: 'all done', status: 'done' }, 'run-7');
+    expect(env.sent[0]!.input.attributes).toMatchObject({ status: 'done', run: 'run-7' });
   });
 
   it("drops a muted side session's reports without failing its run, but still delivers blocked reports and explicit replies", async () => {
