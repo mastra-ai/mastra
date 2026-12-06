@@ -3,7 +3,6 @@ import { Field, FieldError, FieldLabel } from '@mastra/playground-ui/components/
 import { Form } from '@mastra/playground-ui/components/Form';
 import { Input } from '@mastra/playground-ui/components/Input';
 import { TooltipProvider } from '@mastra/playground-ui/components/Tooltip';
-import { IconFloppyDisk1 } from '@mastra/playground-ui/icons/central/IconFloppyDisk1';
 import { toast } from '@mastra/playground-ui/utils/toast';
 import { useRef, useState } from 'react';
 import { useStudioConfig } from '../context/studio-config-state';
@@ -54,36 +53,35 @@ export const StudioConfigForm = ({ initialConfig, onSave }: StudioConfigFormProp
     setHeaders(prev => prev.filter((_, i) => i !== index));
   };
 
-  const connectionFields = [
-    {
-      name: 'url',
-      label: 'Mastra instance URL',
-      placeholder: 'e.g: http://localhost:4111',
-      required: true,
-      defaultValue: initialConfig?.baseUrl,
-    },
-    {
-      name: 'apiPrefix',
-      label: 'API prefix',
-      placeholder: 'e.g: /api (default)',
-      defaultValue: initialConfig?.apiPrefix || '',
-    },
-  ];
-
   return (
     <TooltipProvider delayDuration={0}>
       <Form onSubmit={handleSubmit} className="gap-6">
-        {connectionFields.map(({ label, ...field }) => (
-          <Field key={field.name}>
-            <FieldLabel required={field.required}>{label}</FieldLabel>
-            <Input {...field} />
-            <FieldError />
-          </Field>
-        ))}
+        <Field>
+          <FieldLabel required>Mastra instance URL</FieldLabel>
+          <Input
+            name="url"
+            placeholder="http://localhost:4111"
+            spellCheck={false}
+            required
+            defaultValue={initialConfig?.baseUrl}
+          />
+          <FieldError />
+        </Field>
+
+        <Field>
+          <FieldLabel>API prefix</FieldLabel>
+          <Input
+            name="apiPrefix"
+            placeholder="/api (default)"
+            spellCheck={false}
+            defaultValue={initialConfig?.apiPrefix ?? ''}
+          />
+        </Field>
+
         <HeaderListForm headers={headers} onAddHeader={handleAddHeader} onRemoveHeader={handleRemoveHeader} />
 
-        <Button type="submit" className="mt-4 ml-auto" icon={<IconFloppyDisk1 />}>
-          Save configuration
+        <Button type="submit" variant="primary" size="lg">
+          Connect
         </Button>
       </Form>
     </TooltipProvider>
