@@ -1,7 +1,7 @@
+import type { IconAppearance } from '@internal/icons';
 import type { HTMLAttributes, ReactNode } from 'react';
 import { ICON_CATALOG } from './icon-catalog';
 import { ICON_COLOR_STYLES } from './icon-color-styles';
-import type { IconAppearance } from './lib/icon-appearance';
 import { iconSizeClasses } from '@/ds/icons/icon-size-classes';
 import type { IconSize } from '@/ds/icons/icon-size-classes';
 import { cn } from '@/lib/utils';

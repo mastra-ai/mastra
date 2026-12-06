@@ -1,6 +1,6 @@
 import type { DragPayload } from './board-drag';
-import { BoardStageIcon } from './board-icons';
-import type { BoardPhaseKind, BoardStageId } from './board-icons';
+import { PhaseIcon } from './board-icons';
+import type { BoardStageId, PhaseLook } from './board-icons';
 
 import { useBoardDropZone } from './use-board-drop-zone';
 import { Txt } from '@/ds/components/Txt';
@@ -46,7 +46,7 @@ export function BoardColumnTaskBadge({ count, total, label }: { count: number; t
 }
 
 export function BoardColumnHeader({
-  phaseKind,
+  phase,
   stage,
   label,
   taskCount,
@@ -59,7 +59,8 @@ export function BoardColumnHeader({
   stage: BoardStageId;
   label: string;
   taskCount: number;
-  phaseKind?: BoardPhaseKind;
+  /** What the phase's icon is drawn from: its stored icon and its kind. */
+  phase?: PhaseLook;
   /** Beside the label of an open column: `BoardColumnTaskBadge`, or a skeleton while the cards load. */
   badge?: React.ReactNode;
   collapsed: boolean;
@@ -102,7 +103,7 @@ export function BoardColumnHeader({
       className={cn(columnWidthClass(false), 'flex min-h-8 items-start justify-between gap-2')}
     >
       <div className="flex h-8 min-w-0 items-center gap-2">
-        <BoardStageIcon stage={stage} kind={phaseKind} />
+        <PhaseIcon kind={phase?.kind} icon={phase?.icon} />
         <Txt tone="muted" as="h2" variant="label" className="m-0 truncate">
           {label}
         </Txt>

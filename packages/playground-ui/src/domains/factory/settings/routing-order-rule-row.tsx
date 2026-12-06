@@ -1,6 +1,6 @@
 import type { InstalledBoardInfo } from '@mastra/client-js';
 
-import { RuleRank, OrderRuleRow as SharedOrderRuleRow, phaseName, boardPhaseIconKind, ruleNotes } from '..';
+import { RuleRank, OrderRuleRow as SharedOrderRuleRow, phaseName, phaseLookOf, ruleNotes } from '..';
 import type { RuleLine } from '..';
 import { LaneIcon } from './lane-icon';
 
@@ -23,7 +23,7 @@ export function RoutingOrderRuleRow({
       icon={<LaneIcon event={line.event} />}
       rank={line.of > 1 && <RuleRank line={line} />}
       skipped={!rule.enabled || line.hiddenBy !== undefined || line.movesCardsOnly}
-      stage={board && phaseKey ? { key: phaseKey, kind: boardPhaseIconKind(board, phaseKey) } : undefined}
+      stage={board && phaseKey ? { key: phaseKey, ...phaseLookOf(board, phaseKey) } : undefined}
       phase={board ? (phaseName(board, rule.target.phaseKey) ?? phaseKey) : rule.target.phaseKey}
       filed={line.filed}
       notes={ruleNotes(line)}

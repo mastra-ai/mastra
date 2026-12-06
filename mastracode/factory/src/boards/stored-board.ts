@@ -1,5 +1,7 @@
 import { storedBoardFields, storedPhaseInputSchema, storedBoardDefinitionSchema } from '@internal/factory-contract';
 
+import { storedIconFormatSchema } from '@internal/icons';
+import type { StoredIcon } from '@internal/icons';
 import { z } from 'zod';
 import type { StoredBoardInput, StoredPhaseInput } from '../storage/domains/boards/base.js';
 import { BoardDefinitionError, compileBoardDefinition, declarationOf, FACTORY_AGENT_ID } from './define-board.js';
@@ -183,6 +185,7 @@ function storedBoardConfig(board: StoredBoardInput, behaviour?: BoardBehaviour):
     phases[phase.key] = withoutUndefined({
       name: phase.name,
       description: phase.description ?? undefined,
+      icon: readableIcon(phase.icon),
       kind: phase.kind,
       nextPhases: storedNextPhases(phase, board.phases),
       runner,
@@ -193,10 +196,12 @@ function storedBoardConfig(board: StoredBoardInput, behaviour?: BoardBehaviour):
       outcomes: phase.outcomes?.length ? phase.outcomes : undefined,
     }) as BoardPhaseDefinition<string>;
   }
+  const icon = readableIcon(board.icon);
   return {
     id: board.key,
     name: board.name,
     ...(board.description != null ? { description: board.description } : {}),
+    ...(icon ? { icon } : {}),
     initialPhase: initial.key,
     phases,
     ...(behaviour?.tools ? { tools: behaviour.tools } : {}),
@@ -283,6 +288,7 @@ export function boardDefinitionOf(board: InstalledBoard): StoredBoardInput {
     key: board.id,
     name: board.name,
     ...(board.description !== undefined ? { description: board.description } : {}),
+    ...(board.icon ? { icon: { ...board.icon } } : {}),
     phases: order.map(key => storedPhase(key, board.phases[key]!)),
   };
 }
@@ -299,6 +305,14 @@ export function withImplicitDefaultAgent(board: StoredBoardInput): StoredBoardIn
   };
 }
 
+/**
+ * A stored icon the board can carry. Only an edit to the row by hand stores a malformed one, and it draws as
+ * unset rather than taking the board down.
+ */
+function readableIcon(icon: StoredIcon | null | undefined): StoredIcon | undefined {
+  return storedIconFormatSchema.safeParse(icon).data;
+}
+
 /** The default agent stays implicit, so boards that never named one read back unchanged. */
 function implicitDefault(agentId: string | undefined): string | undefined {
   return agentId === FACTORY_AGENT_ID ? undefined : agentId;
@@ -309,6 +323,7 @@ function storedPhase(key: string, phase: BoardPhase<string>): StoredPhaseInput {
     key,
     name: phase.name,
     description: phase.description,
+    icon: phase.icon ? { ...phase.icon } : undefined,
     kind: phase.kind,
     nextPhases: [...phase.nextPhases],
     ...(phase.kind === 'working'

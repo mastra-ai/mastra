@@ -11,9 +11,10 @@ import {
   relatedCardName,
   workItemReference,
   WorkItemSourceIcon,
-  BoardStageIcon,
-  boardPhaseIconKind,
-  stageColorClass,
+  PhaseIcon,
+  phaseAppearance,
+  phaseColorClass,
+  phaseLookOf,
 } from '..';
 import type { PullRequestSubscription } from '..';
 import { useCardPanelHost } from './card-panel-host';
@@ -39,7 +40,7 @@ export function CardPanelRelatedCardLink({
   const to = host.relatedCardHref(item, session);
   const board = boardOf(boards, item);
   const stage = boards === undefined ? undefined : currentItemStage(item, board);
-  const kind = stage === undefined ? undefined : boardPhaseIconKind(board, stage);
+  const look = stage === undefined ? undefined : phaseLookOf(board, stage);
   const phase = stage === undefined ? undefined : phaseLabel(board, stage);
   const request = cardChangeRequest(item);
   const status = request && changeRequestStatus(request, subscriptions);
@@ -52,17 +53,17 @@ export function CardPanelRelatedCardLink({
       reference={workItemReference(item, repository)}
       title={item.title}
       phase={
-        stage === undefined || phase === undefined
+        look === undefined || phase === undefined
           ? undefined
           : {
               icon: (
                 <span
                   className={cn(
                     'flex [--control-icon:currentColor] [&>:first-child]:size-3.5',
-                    stageColorClass(stage, kind),
+                    phaseColorClass(phaseAppearance(look)),
                   )}
                 >
-                  <BoardStageIcon stage={stage} kind={kind} decorative />
+                  <PhaseIcon {...look} decorative />
                 </span>
               ),
               label: phase,

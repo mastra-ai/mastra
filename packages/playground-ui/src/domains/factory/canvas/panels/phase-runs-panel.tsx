@@ -1,5 +1,5 @@
 import type { ReactNode } from 'react';
-import { BoardStageIcon, phaseIconKind } from '../../board/board-icons';
+import { PhaseIcon } from '../../board/board-icons';
 import {
   MAX_PHASE_GOAL_RUNS,
   MAX_PHASE_INSTRUCTIONS,
@@ -40,7 +40,6 @@ const sessionOf = (phase: PanelPhase, defaultSession: string) => phase.runner?.c
 export function PhaseRunsPanel<Tool extends string>({
   phase,
   phases,
-  boardId,
   defaultSession,
   phaseTools,
   disabled,
@@ -50,7 +49,6 @@ export function PhaseRunsPanel<Tool extends string>({
 }: {
   phase: PanelPhase;
   phases: readonly PanelPhase[];
-  boardId: string;
   /** The session a phase that names none works in. */
   defaultSession: string;
   /** The Factory tools a phase can grant. */
@@ -77,7 +75,7 @@ export function PhaseRunsPanel<Tool extends string>({
         <Button size="icon-sm" variant="ghost" tooltip={`Back to ${phase.name}`} onClick={onBack}>
           <IconChevronLeftMedium />
         </Button>
-        <BoardStageIcon stage={phase.key} kind={phaseIconKind(boardId, phase.kind)} decorative />
+        <PhaseIcon kind={phase.kind} icon={phase.icon} decorative />
         <Txt as="h2" variant="card-title-strong" className="min-w-0 truncate">
           {phase.name}
         </Txt>

@@ -76,12 +76,14 @@ export function catalogInfo(board: InstalledBoard, extra: Partial<InstalledBoard
     id: board.id,
     name: board.name,
     title: board.name,
+    ...(board.icon ? { icon: { ...board.icon } } : {}),
     initialPhase: board.initialPhase,
     flow: catalogFlow(boardFlow(board)),
     phases: Object.entries(board.phases).map(([id, phase]) => ({
       id,
       name: phase.name,
       title: phase.name,
+      ...(phase.icon ? { icon: { ...phase.icon } } : {}),
       kind: phase.kind,
       nextPhases: [...phase.nextPhases],
       ...(phase.kind === 'working'

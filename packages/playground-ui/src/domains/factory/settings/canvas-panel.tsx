@@ -59,7 +59,6 @@ export function CanvasPanel({
         skills={skills?.skills}
         skillsEditable={skills?.canEdit ?? false}
         runners={runners}
-        boardId={boardId}
         disabled={disabled}
         total={totals.get(phase.key)}
         unfinished={unfinished}

@@ -19,6 +19,7 @@ export const ICON_NAMES = [
   'branch',
   'bug',
   'buildings',
+  'burst',
   'calculator',
   'calendar',
   'camera',
@@ -26,6 +27,10 @@ export const ICON_NAMES = [
   'chat',
   'checklist',
   'chip',
+  'circle-arrow',
+  'circle-check',
+  'circle-dashed',
+  'circle-x',
   'clock',
   'cloud',
   'code',
@@ -77,6 +82,7 @@ export const ICON_NAMES = [
   'magic-wand',
   'map',
   'map-pin',
+  'merge-request',
   'microphone',
   'moon',
   'package',
@@ -86,6 +92,8 @@ export const ICON_NAMES = [
   'phone',
   'pin',
   'plugin',
+  'progress-half',
+  'progress-quarter',
   'pull-request',
   'puzzle',
   'radar',
@@ -143,3 +151,16 @@ export function parseIconAppearance(raw: unknown): IconAppearance | undefined {
   const parsed = storedIconAppearanceSchema.safeParse(raw);
   return parsed.success ? parsed.data : undefined;
 }
+
+const SLUG = /^[a-z0-9]+(-[a-z0-9]+)*$/;
+
+// What a server accepts and stores. It checks the shape, never the lists above,
+// so a server older than the UI still saves a name that UI added.
+export const storedIconFormatSchema = z
+  .object({
+    name: z.string().max(64).regex(SLUG, 'Icon names are kebab-case slugs'),
+    color: z.string().max(32).regex(SLUG, 'Icon colors are kebab-case slugs'),
+  })
+  .strict();
+
+export type StoredIcon = z.infer<typeof storedIconFormatSchema>;

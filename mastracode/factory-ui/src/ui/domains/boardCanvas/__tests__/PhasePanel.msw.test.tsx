@@ -77,7 +77,6 @@ function Board({
       skills={SKILLS}
       skillsEditable={skillsEditable}
       runners={runners}
-      boardId="work"
       disabled={disabled}
       total={111}
       unfinished={RULE_FIELDS.filter(field => unfinished[field])}

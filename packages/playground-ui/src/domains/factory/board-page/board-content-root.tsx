@@ -1,4 +1,4 @@
-import { BUSY_CARD_MOVE_REFUSAL, DEFAULT_BOARD_ID } from '@internal/factory-contract';
+import { BUSY_CARD_MOVE_REFUSAL } from '@internal/factory-contract';
 import type { WorkItem } from '@mastra/client-js';
 import { useMemo, useState } from 'react';
 import { BoardEmptyStateActions, boardLoop, canMoveTo, relatedWorkItemIndex, WorkItemCard } from '..';
@@ -153,7 +153,7 @@ export function BoardContentRoot(props: BoardContentProps | BoardContentSkeleton
   const stageViews = stages.map(stage => {
     const shared = {
       stage,
-      phaseKind: definition.id === DEFAULT_BOARD_ID ? undefined : stage.kind,
+      phase: { kind: stage.kind, icon: stage.icon },
       setup: setupFor(stage),
       groupOpen: collapsedStages.isStageOpen(stage.id),
       onGroupOpenChange: (open: boolean) => collapsedStages.setStageOpen(stage.id, open),
