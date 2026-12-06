@@ -1280,12 +1280,16 @@ for (const key of ['supportAgent', 'supportAgentV2']) {
     BETA_CRITICAL_MAX_AGE_MS: '1500',
   };
   const command = (...args: string[]) =>
-    promisify(execFile)(process.execPath, ['--experimental-strip-types', '--import', observer, script, ...args], {
-      env,
-      cwd: directory,
-      timeout: 20_000,
-      maxBuffer: 2_000_000,
-    });
+    promisify(execFile)(
+      process.execPath,
+      ['--experimental-strip-types', '--import', pathToFileURL(observer).href, script, ...args],
+      {
+        env,
+        cwd: directory,
+        timeout: 20_000,
+        maxBuffer: 2_000_000,
+      },
+    );
   const run = async (...args: string[]) => {
     const { stdout } = await command(...args);
     const records = stdout.split('\n').filter(line => line.startsWith('{'));
