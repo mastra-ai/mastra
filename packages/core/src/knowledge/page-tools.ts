@@ -30,7 +30,7 @@ import { knowledgeRoleOn } from './access';
 import { knowledgeRoleAtLeast } from './declarations';
 import type { KnowledgeRole } from './declarations';
 import { moveKnowledgePageAndRelink } from './host-writes';
-import { refreshKnowledgeLinksTo, syncKnowledgePageBodyLinks, updateKnowledgeLinks } from './links';
+import { knowledgeSubtree, refreshKnowledgeLinksTo, syncKnowledgePageBodyLinks, updateKnowledgeLinks } from './links';
 import {
   KNOWLEDGE_READ_BODY_TOKENS,
   KNOWLEDGE_READ_INLINE_TOKENS,
@@ -46,6 +46,7 @@ import {
 import type { KnowledgeLinePosition, KnowledgeLineRange } from './page-body';
 import { knowledgePageRefs } from './page-refs';
 import type { KnowledgePageRefs } from './page-refs';
+import { deleteKnowledgePageTree, knowledgePageHasChildrenMessage } from './page-trees';
 import { KnowledgeNotFoundError, KnowledgeRun } from './run';
 import type { KnowledgeRunContext } from './run';
 import type { KnowledgeSchemaRuntime } from './schema-runtime';
@@ -72,6 +73,8 @@ export interface KnowledgePageToolHost {
   author?: string;
   /** Refuse edits, moves, merges and deletes without `expectedVersion` (see `createTools({ requireExpectedVersion })`). */
   requireExpectedVersion?: boolean;
+  /** Let `knowledge_page` delete a page with its subtree (`tools.write.allowBulkEdits`). */
+  allowBulkEdits?: boolean;
 }
 
 function maxTokensOf(host: KnowledgePageToolHost): number {
@@ -1581,6 +1584,8 @@ type PageInput = {
   expectedVersion?: number;
   /** Create only. `itemSchema` names a property schema from Knowledge config; schemas themselves live in config. */
   sequence?: { orderBy: 'timeline' | 'position'; itemSchema?: string };
+  withChildren?: boolean;
+  expectedPages?: number;
 };
 
 function pageTool(host: KnowledgePageToolHost, canRead: boolean) {
@@ -1590,7 +1595,9 @@ function pageTool(host: KnowledgePageToolHost, canRead: boolean) {
       'Write, move, merge or delete pages. A page body is the curated summary of its topic (needs editor to change); discrete attributed details belong in notes (knowledge_note). ' +
       'op "write": with `page`, edits that page (name, description, body; a scope page takes body only); without `page`, creates a page named `name` in `scope`. ' +
       'op "move": moves `page` under `parent` or to the top of `scope`. op "merge": merges `page` into `into`, keeping both pages\' notes. ' +
-      'op "delete": deletes `page` (needs owner on its scope); a page with child pages, a scope page and a page declared in config can\'t be deleted. ' +
+      (host.allowBulkEdits
+        ? 'op "delete": deletes `page` (needs owner on its scope); a page with child pages needs `withChildren` and `expectedPages`, and a scope page or a page declared in config can\'t be deleted. '
+        : 'op "delete": deletes `page` (needs owner on its scope); a page with child pages, a scope page and a page declared in config can\'t be deleted. ') +
       '`scope` is only for where content lands (create, move destination); edits and merges take none. ' +
       'Pages declared in config can be edited and merged into, but not moved, merged away or deleted.',
     inputSchema: {
@@ -1643,6 +1650,21 @@ function pageTool(host: KnowledgePageToolHost, canRead: boolean) {
           required: ['orderBy'],
           additionalProperties: false,
         },
+        ...(host.allowBulkEdits
+          ? {
+              withChildren: {
+                type: 'boolean',
+                description:
+                  'Delete: also delete every page under `page`. Needs expectedPages. Refused when any of them is declared in config.',
+              },
+              expectedPages: {
+                type: 'integer',
+                minimum: 1,
+                description:
+                  'Delete with withChildren: how many pages you expect to delete, the page itself included, at most 10,000. A refused delete says the count; a different count deletes nothing.',
+              },
+            }
+          : {}),
       },
       required: ['op'],
       additionalProperties: false,
@@ -1656,6 +1678,15 @@ function pageTool(host: KnowledgePageToolHost, canRead: boolean) {
       }
       if (args.sequence && (args.op !== 'write' || args.page)) {
         throw new Error('knowledge_page: sequence is taken only when creating a page.');
+      }
+      if (!host.allowBulkEdits && (args.withChildren !== undefined || args.expectedPages !== undefined)) {
+        throw new Error('withChildren and expectedPages need tools.write.allowBulkEdits in the Knowledge config.');
+      }
+      if (args.withChildren && args.op !== 'delete') throw new Error('withChildren only applies to op "delete".');
+      if (args.withChildren && args.expectedPages === undefined) {
+        throw new Error(
+          'withChildren needs expectedPages: how many pages you expect to delete, the page itself included.',
+        );
       }
       const run = await start(host, context, true);
       const { storage, provenance } = run;
@@ -1751,6 +1782,22 @@ function pageTool(host: KnowledgePageToolHost, canRead: boolean) {
 
       if (args.op === 'delete') {
         await run.require(home, 'owner', 'Deleting a page');
+        if (args.withChildren) {
+          const pages = await deleteKnowledgePageTree(
+            { runtime: host.runtime, getStorage: async () => storage, semantic: host.semantic, warn: host.warn },
+            {
+              page,
+              expectedVersion: args.expectedVersion ?? page.version,
+              expectedPages: args.expectedPages!,
+              deletedBy: provenance.author,
+            },
+          );
+          const root = pages.find(candidate => candidate.id === page.id)!;
+          return {
+            ...(await done(root)),
+            deleted: pages.map(gone => ({ id: gone.id, name: gone.name })),
+          };
+        }
         let deleted: KnowledgePage;
         try {
           deleted = await storage.deletePage({
@@ -1760,7 +1807,11 @@ function pageTool(host: KnowledgePageToolHost, canRead: boolean) {
           });
         } catch (error) {
           if (error instanceof KnowledgePageHasChildrenError) {
-            throw new Error(`"${page.name}" has child pages; move or delete them first.`);
+            throw new Error(
+              host.allowBulkEdits
+                ? await knowledgePageHasChildrenMessage(storage, page)
+                : `"${page.name}" has child pages; move or delete them first.`,
+            );
           }
           throw error;
         }
@@ -1802,6 +1853,8 @@ function pageTool(host: KnowledgePageToolHost, canRead: boolean) {
         targetHome.id === home.id ? 'editor' : 'owner',
         targetHome.id === home.id ? 'Merging into a page' : 'Merging a page across scopes',
       );
+      // Only the pages the merge carries change paths; the target's own subtree stays where it was.
+      const carried = (await knowledgeSubtree(storage, page)).slice(1).map(child => child.id);
       const merged = await storage.mergePages({
         sourceId: page.id,
         sourceVersion: args.expectedVersion ?? page.version,
@@ -1813,7 +1866,8 @@ function pageTool(host: KnowledgePageToolHost, canRead: boolean) {
       await updateKnowledgeLinks(host.warn, async () => {
         const source = { ...page, deletedAt: merged.updatedAt, mergedInto: merged.id };
         await syncKnowledgePageBodyLinks(storage, source);
-        await refreshKnowledgeLinksTo(storage, [source, merged], { withDescendants: true });
+        const moved = carried.length ? await storage.getPages({ ids: carried, read: 'all' }) : [];
+        await refreshKnowledgeLinksTo(storage, [source, merged, ...moved]);
       });
       return done(merged);
     },
