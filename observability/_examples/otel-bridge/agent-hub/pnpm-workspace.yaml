@@ -5,6 +5,7 @@ packages:
 minimumReleaseAgeExclude:
   - fastify@5.12.4
   - '@opentelemetry/auto-instrumentations-node@0.80.0'
+  - systeminformation@5.33.32
 
 overrides:
   # Vanta 2026-11-10: CVE-2026-118764 (minimatch >=7 <11.0.1, fixed in 11.0.1; target 11.0.9 since 2026-11-18) / CVE-2026-118773 (glob >=9 <=14.0.1; CVE-2026-137196 glob >=13.0.5 <=14.0.5, target 14.0.7 since 2026-12-01); cross-major, approved
@@ -17,7 +18,7 @@ overrides:
   '@mastra/observability': link:../../../mastra
   '@mastra/otel-bridge': link:../../../otel-bridge
   '@mastra/server': link:../../../../packages/server
-  systeminformation: 5.33.16
+  systeminformation: 5.33.32
   ajv@>=8.0.0 <8.20.0: 8.20.0
   fast-uri@<3.1.9: 3.1.9
   fast-uri@>=4.0.0 <4.2.3: 4.2.3

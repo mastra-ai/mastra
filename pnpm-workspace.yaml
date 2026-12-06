@@ -296,6 +296,8 @@ minimumReleaseAgeExclude:
   - 'ip-address@10.7.2'
   # Renovate security update: systeminformation@5.33.16
   - 'systeminformation@5.33.13 || 5.33.16'
+  # Security update: systeminformation@5.33.32 (adopted inside the 1-day window)
+  - 'systeminformation@5.33.32'
   - 'tinypool@2.1.2'
   - '@fastify/forwarded@3.0.2'
   - 'ajv@8.20.0'
