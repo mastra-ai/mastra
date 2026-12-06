@@ -106,6 +106,7 @@ describe('MySQLStore configuration', () => {
         waitForConnections: false,
         queueLimit: 3,
         dateStrings: true,
+        allowPublicKeyRetrieval: false,
       }),
     );
 
