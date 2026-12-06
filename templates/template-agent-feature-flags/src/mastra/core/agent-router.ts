@@ -47,16 +47,40 @@ interface AgentRouterOptions<Route> {
   };
 }
 
-export function createAgentRouter<Route extends { agentId: string }>(options: AgentRouterOptions<Route>) {
-  const { evaluate, select, generation, startTelemetry } = options;
+type RouteAnswer<Route> = Route & { answer: string };
+type RouteResult<Route> = RouteAnswer<Route> | (Route & { stop: ProtectedStop });
 
-  async function generate(
+interface AgentRouter<Route, Result = RouteResult<Route>> {
+  evaluate: AgentRouterOptions<Route>['evaluate'];
+  select: AgentRouterOptions<Route>['select'];
+  generate(
     mastra: Mastra,
     message: string,
     assignment: FlagSnapshot | FlagExecution,
     tracingContext?: TracingContext,
     runtime?: { subject: FlagSubject; abortSignal?: AbortSignal; requestContext?: RequestContext<any> },
-  ): Promise<Route & ({ answer: string } | { stop: ProtectedStop })> {
+  ): Promise<Result>;
+  route(
+    mastra: Mastra,
+    message: string,
+    subject: FlagSubject,
+    tracingContext?: TracingContext,
+    abortSignal?: AbortSignal,
+  ): Promise<Result>;
+}
+
+export function createAgentRouter<Route extends { agentId: string }>(
+  options: AgentRouterOptions<Route> & { getStop?: undefined },
+): AgentRouter<Route, RouteAnswer<Route>>;
+export function createAgentRouter<Route extends { agentId: string }>(
+  options: AgentRouterOptions<Route>,
+): AgentRouter<Route>;
+export function createAgentRouter<Route extends { agentId: string }>(
+  options: AgentRouterOptions<Route>,
+): AgentRouter<Route> {
+  const { evaluate, select, generation, startTelemetry } = options;
+
+  const generate: AgentRouter<Route>['generate'] = async (mastra, message, assignment, tracingContext, runtime) => {
     const abortSignal = runtime?.abortSignal;
     abortSignal?.throwIfAborted();
     const execution = 'snapshot' in assignment ? assignment : undefined;
@@ -98,7 +122,12 @@ export function createAgentRouter<Route extends { agentId: string }>(options: Ag
       if ('error' in attempt) throw attempt.error;
       const { result } = attempt;
       if (result.error) throw result.error;
-      if (result.tripwire || result.finishReason === 'suspended' || !agentAnswerSchema.safeParse(result.text).success) {
+      if (
+        result.tripwire ||
+        result.finishReason === 'suspended' ||
+        result.finishReason === 'tool-calls' ||
+        !agentAnswerSchema.safeParse(result.text).success
+      ) {
         throw new Error('The selected agent did not produce a completed response.');
       }
       outcome = 'success';
@@ -106,19 +135,13 @@ export function createAgentRouter<Route extends { agentId: string }>(options: Ag
     } finally {
       telemetry?.finish(outcome);
     }
-  }
+  };
 
-  async function route(
-    mastra: Mastra,
-    message: string,
-    subject: FlagSubject,
-    tracingContext?: TracingContext,
-    abortSignal?: AbortSignal,
-  ) {
+  const route: AgentRouter<Route>['route'] = async (mastra, message, subject, tracingContext, abortSignal) => {
     const prompt = agentMessageSchema.parse(message);
     abortSignal?.throwIfAborted();
     return generate(mastra, prompt, await evaluate(subject, abortSignal), tracingContext, { subject, abortSignal });
-  }
+  };
 
   return { evaluate, select, generate, route };
 }

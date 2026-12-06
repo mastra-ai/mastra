@@ -278,7 +278,18 @@ async function supportServices(
         created_at: 0,
         status: 'completed',
         usage: { input_tokens: 30, output_tokens: 8 },
-        output: [item],
+        output:
+          toolCall && content.includes('Include a brief preamble.')
+            ? [
+                {
+                  type: 'message',
+                  id: 'msg_support_preamble',
+                  role: 'assistant',
+                  content: [{ type: 'output_text', text: 'I will check the document.', annotations: [] }],
+                },
+                item,
+              ]
+            : [item],
       }),
     );
   });
@@ -482,15 +493,26 @@ test('routes_stable_and_beta_with_one_native_context', { timeout: 30_000 }, asyn
     });
     const assignment = (await supportRouter.evaluate(subject)).snapshot;
     const contextEntries = [...createProtectedActionContext(assignment, subject).entries()];
+    const requestContext = new RequestContext<{ [key: string]: unknown; featureFlags: unknown }>(
+      contextEntries.filter(entry => entry !== undefined),
+    );
     const result = await documentAnalysis.execute!(
       { document: '    - [ ] Code example\n\n- [ ] Real task' },
-      {
-        requestContext: new RequestContext<{ [key: string]: unknown; featureFlags: unknown }>(
-          contextEntries.filter(entry => entry !== undefined),
-        ),
-      },
+      { requestContext },
     );
     assert.deepEqual(result, { wordCount: 4, headings: [], actionItems: ['Real task'] });
+
+    const atLimit = 'x'.repeat(12_000);
+    assert.deepEqual(await documentAnalysis.execute!({ document: `${atLimit}\n` }, { requestContext }), {
+      wordCount: 1,
+      headings: [],
+      actionItems: [],
+    });
+    for (const invalidDocument of [`${atLimit}x\n`, '  \n']) {
+      const validation = await documentAnalysis.execute!({ document: invalidDocument }, { requestContext });
+      assert.ok(validation && 'error' in validation && validation.error);
+      assert.match(validation.message, /Document must contain between 1 and 12,000 characters/);
+    }
   });
 });
 
@@ -935,12 +957,15 @@ test('reports an incomplete response when its only model step calls a tool', { t
   const { env, metrics, requests } = await supportServices(t, () => betaFlags, { experiment: true, maxSteps: 1 });
   const { request, flushObservability } = await startSupportServer(t, env, 'hosted');
   const auth = bearer(demoTokens.DEMO_ALICE_TOKEN);
-  const response = await request('/demo/support', auth, { message: `Analyze the supplied document:\n${document}` });
-  await requireStatus(response, 500);
-  assert.equal(requests.length, 1);
+  for (const instruction of ['', 'Include a brief preamble. ']) {
+    const response = await request('/demo/support', auth, {
+      message: `${instruction}Analyze the supplied document:\n${document}`,
+    });
+    await requireStatus(response, 500);
+  }
   assert.deepEqual(
-    requests[0].tools?.map(tool => tool.name),
-    ['analyzeDocument'],
+    requests.map(request => request.tools?.map(tool => tool.name)),
+    [['analyzeDocument'], ['analyzeDocument']],
   );
 
   const direct = await request('/demo/support', auth, { message: supportMessage });
@@ -951,7 +976,7 @@ test('reports an incomplete response when its only model step calls a tool', { t
       .filter(metric => metric.name === 'support_release_executions')
       .map(metric => metric.labels.release_outcome)
       .sort(),
-    ['error', 'success'],
+    ['error', 'error', 'success'],
   );
 });
 

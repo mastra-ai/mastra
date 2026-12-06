@@ -10,8 +10,11 @@ export const documentAnalysis = createTool({
   inputSchema: z.object({
     document: z
       .string()
-      .max(12_000)
-      .refine(document => Boolean(document.trim())),
+      .refine(document => {
+        const length = document.trim().length;
+        return length >= 1 && length <= 12_000;
+      }, 'Document must contain between 1 and 12,000 characters after trimming surrounding whitespace.')
+      .describe('Markdown document with 1 to 12,000 characters after trimming surrounding whitespace.'),
   }),
   outputSchema: z.union([
     protectedStopSchema,
