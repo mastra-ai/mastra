@@ -6,7 +6,7 @@ settings:
 
 overrides:
   '@modelcontextprotocol/sdk@>=1.0.0 <1.32.0': 1.32.1
-  hono@<4.13.18: 4.13.18
+  hono@<4.13.23: 4.13.23
   postcss@<8.5.23: 8.5.23
   undici@<8.12.4: 8.12.4
   yargs@<18.1.0: 18.2.0
@@ -79,7 +79,7 @@ importers:
         specifier: 22.20.5
         version: 22.20.5
       hono:
-        specifier: ^4.13.18
+        specifier: 4.13.23
         version: 4.13.23
       ioredis-mock:
         specifier: ^9.0.0
