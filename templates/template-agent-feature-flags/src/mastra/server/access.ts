@@ -67,7 +67,11 @@ const studioStreamSchema = z.strictObject({
   // Studio can hide more detail. Correlation IDs and release tags are assigned by the server.
   tracingOptions: z.strictObject({ hideInput: z.boolean().optional(), hideOutput: z.boolean().optional() }).optional(),
   perStep: z.boolean().optional(),
-  closeOnSuspend: z.boolean().optional(),
+  // Studio previews suspensions without exposing a resume endpoint.
+  closeOnSuspend: z
+    .boolean()
+    .optional()
+    .transform(() => true),
 });
 
 const studioAgentStreamSchema = z.object({
@@ -200,11 +204,14 @@ export function createDemoAccess(
 
     const parsed = studioStreamSchema.safeParse(body);
     const subject = parsed.success ? profiles.get(parsed.data.requestContext.exampleProfile) : undefined;
-    if (!subject)
+    if (!parsed.success || !subject)
       return c.json({ error: 'Use a support message and an example profile with empty initial state.' }, 400);
     // Native ownership uses the signed-in principal, independently of the selected example subject.
     // Native atomic start/lease safeguards handle concurrent starts after this preflight check.
     createSupportWorkflowContext(subject, c.get('requestContext'));
+    const headers = new Headers(c.req.raw.headers);
+    headers.delete('content-length');
+    c.req.raw = new Request(c.req.raw, { headers, body: JSON.stringify(parsed.data) });
     return next();
   };
 

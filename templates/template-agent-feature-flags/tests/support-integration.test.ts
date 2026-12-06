@@ -684,6 +684,21 @@ test('shares_router_across_studio_and_verified_http_identity', { timeout: 40_000
     ],
   );
   assert.equal(requests.length, 5);
+  await t.test('closes the Studio stream after showing a suspended workflow', async () => {
+    const created = await request(workflowPath + '/create-run', studioSession, {});
+    const { runId } = JSON.parse(await requireStatus(created, 200));
+    const streamPath = `${workflowPath}/stream?runId=${runId}`;
+    const body = {
+      inputData: { message: supportMessage, pauseBeforeResponse: true },
+      requestContext: presets.Bob,
+      closeOnSuspend: false,
+    };
+    const preview = await requireStatus(await request(streamPath, studioSession, body), 200);
+    assert.match(preview, /workflow-step-suspended/);
+    const run = JSON.parse(await requireStatus(await request(`${workflowPath}/runs/${runId}`, studioSession), 200));
+    assert.equal(run.status, 'suspended');
+    assert.equal(requests.length, 5);
+  });
   await flushObservability();
 });
 
