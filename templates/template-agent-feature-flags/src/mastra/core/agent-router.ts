@@ -158,11 +158,14 @@ export function createAgentRouter<Route extends { agentId: string }>(
       if ('error' in attempt) throw attempt.error;
       const { result, stopCause, pendingTool } = attempt;
       if (result.error) throw result.error;
+      // The loop evaluates stopWhen after tools settle. A completed result can be absent from
+      // both the filtered stream and the step's model content when the provider reuses an ID.
+      const unresolvedTool = pendingTool && stopCause !== 'stop_condition';
       if (
         result.tripwire ||
         result.finishReason === 'suspended' ||
         (result.finishReason === 'tool-calls' &&
-          (stopCause === 'max_steps' || stopCause === undefined || pendingTool)) ||
+          (stopCause === 'max_steps' || stopCause === undefined || unresolvedTool)) ||
         !agentAnswerSchema.safeParse(result.text).success
       ) {
         throw new Error('The selected agent did not produce a completed response.');

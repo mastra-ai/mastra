@@ -24,34 +24,30 @@ function createShippingDemo() {
       inputSchema: z.object({}),
     }),
   };
-  const noticeInput = z.object({ hideResult: z.boolean().optional() });
+  const shippingToolInput = z.object({ hideResult: z.boolean().optional() });
   const shippingTools = {
     readTrackingNumber: createTool({
       id: 'read-tracking-number',
       description: 'Read the shipment tracking number from the server.',
-      inputSchema: z.object({}),
+      inputSchema: shippingToolInput,
       execute: async () => ({ trackingNumber: 'TRACK-123' }),
     }),
     recordNotice: createTool({
       id: 'record-notice',
       description: 'Record that the recipient was told the shipment date.',
-      inputSchema: noticeInput,
+      inputSchema: shippingToolInput,
       execute: async () => ({ recorded: true }),
     }),
   };
   const defaultOptions = {
     clientTools,
     stopWhen: ({ steps }: { steps: readonly { toolResults: readonly { toolName: string }[] }[] }) =>
-      steps.some(step => step.toolResults.some(result => result.toolName === 'recordNotice')),
+      steps.length === 2 || steps.some(step => step.toolResults.some(result => result.toolName === 'recordNotice')),
   };
   const shippingOutputPolicy = {
-    id: 'hide-private-notice-result',
+    id: 'hide-private-shipping-result',
     async processOutputStream({ part }: ProcessOutputStreamArgs) {
-      if (
-        part.type === 'tool-result' &&
-        part.payload.toolName === 'recordNotice' &&
-        noticeInput.safeParse(part.payload.args).data?.hideResult
-      ) {
+      if (part.type === 'tool-result' && shippingToolInput.safeParse(part.payload.args).data?.hideResult) {
         return null;
       }
       return part;
