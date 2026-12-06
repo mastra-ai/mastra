@@ -1294,26 +1294,35 @@ test('routes_custom_agents_with_a_configured_flag_policy', { timeout: 40_000 }, 
   assert.equal(requests.length, 38);
 });
 
-test('routes a sealed agent with its configured output policy', { timeout: 20_000 }, async t => {
-  const { env, requests } = await supportServices(t, () => ({ [experimentalModel]: 'beta' }));
-  const { request } = await startSupportServer(t, { ...env, SUPPORT_TEST_SEAL_EXPRESS: 'true' }, 'custom-studio');
-  const studio = { ...studioHeaders, ...bearer(demoTokens.DEMO_BOB_TOKEN) };
-  const prompt = 'Check approval again without showing the result.';
-  const response = await request(routerPath, studio, studioAgentTurn('bob', prompt));
-  const chunks = studioStreamChunks(await requireStatus(response, 200));
-  assert.deepEqual(
-    requests.map(request => request.model),
-    ['gpt-5-mini', 'gpt-5-mini'],
-  );
-  assert.equal(
-    chunks
-      .filter(chunk => chunk.type === 'text-delta')
-      .map(chunk => chunk.payload?.text)
-      .join(''),
-    'The notice was already approved.\n\nAgent: `shipping-express` · Variant: `beta`',
-  );
-  assert.ok(chunks.some(chunk => chunk.type === 'finish'));
-});
+for (const [frozen, variable] of [
+  ['SDK processor prototype', 'SUPPORT_TEST_FREEZE_PROCESSORS'],
+  ['SDK processor-state prototype', 'SUPPORT_TEST_FREEZE_PROCESSOR_STATE'],
+] as const) {
+  test(`routes a sealed agent with the ${frozen} frozen`, { timeout: 20_000 }, async t => {
+    const { env, requests } = await supportServices(t, () => ({ [experimentalModel]: 'beta' }));
+    const { request } = await startSupportServer(
+      t,
+      { ...env, SUPPORT_TEST_SEAL_EXPRESS: 'true', [variable]: 'true' },
+      'custom-studio',
+    );
+    const studio = { ...studioHeaders, ...bearer(demoTokens.DEMO_BOB_TOKEN) };
+    const prompt = 'Check approval again without showing the result.';
+    const response = await request(routerPath, studio, studioAgentTurn('bob', prompt));
+    const chunks = studioStreamChunks(await requireStatus(response, 200));
+    assert.deepEqual(
+      requests.map(request => request.model),
+      ['gpt-5-mini', 'gpt-5-mini'],
+    );
+    assert.equal(
+      chunks
+        .filter(chunk => chunk.type === 'text-delta')
+        .map(chunk => chunk.payload?.text)
+        .join(''),
+      'The notice was already approved.\n\nAgent: `shipping-express` · Variant: `beta`',
+    );
+    assert.ok(chunks.some(chunk => chunk.type === 'finish'));
+  });
+}
 
 test('denies_untrusted_identity_and_direct_or_cross_profile_execution', { timeout: 40_000 }, async t => {
   const { evaluations, requests, env } = await supportServices(t, userId =>

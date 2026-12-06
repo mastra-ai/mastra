@@ -4,7 +4,12 @@ import { once } from 'node:events';
 import { Mastra } from '@mastra/core';
 import { Agent, type AgentExecutionOptionsBase } from '@mastra/core/agent';
 import { DurableAgent } from '@mastra/core/agent/durable';
-import type { InputProcessor, ProcessOutputStreamArgs } from '@mastra/core/processors';
+import {
+  ProcessorRunner,
+  ProcessorState,
+  type InputProcessor,
+  type ProcessOutputStreamArgs,
+} from '@mastra/core/processors';
 import { MASTRA_SCOPES_KEY } from '@mastra/core/request-context';
 import { createTool, type ToolExecutionContext } from '@mastra/core/tools';
 import { createNodeServer } from '@mastra/deployer/server';
@@ -17,6 +22,8 @@ import { flagRequestContextSchema } from '../../src/mastra/core/feature-flags/re
 import { createDemoAccess } from '../../src/mastra/server/access.ts';
 import { createDatabaseStorage } from '../../src/mastra/core/storage.ts';
 import { createSupportWorkflowContext } from '../../src/mastra/workflows/support-workflow.ts';
+
+const releaseShippingStreamKey = 'releaseShippingStream';
 
 class ExpressShippingAgent extends Agent {
   #expressInstructions = 'Use the express carrier instructions.';
@@ -33,7 +40,13 @@ class ExpressShippingAgent extends Agent {
       messages === 'Check approval again without showing the result.' ||
       messages === 'Refresh tracking using the client after the private check.'
     ) {
-      return this.#shippingWorker.runInAsyncScope(stream, this, messages, options);
+      const context = options?.requestContext;
+      assert.ok(context);
+      const release = new Promise<void>(resolve => context.setRaw(releaseShippingStreamKey, resolve));
+      return this.#shippingWorker.runInAsyncScope(stream, this, messages, options).then(async output => {
+        await release;
+        return output;
+      });
     }
     return stream.call(
       this,
@@ -46,6 +59,8 @@ class ExpressShippingAgent extends Agent {
 }
 
 function createShippingDemo() {
+  if (process.env.SUPPORT_TEST_FREEZE_PROCESSORS === 'true') Object.freeze(ProcessorRunner.prototype);
+  if (process.env.SUPPORT_TEST_FREEZE_PROCESSOR_STATE === 'true') Object.freeze(ProcessorState.prototype);
   const thread = { threadId: 'shipping-thread', resourceId: 'shipping-fixture' };
   const clientTools = {
     lookupShipment: createTool({
@@ -130,11 +145,16 @@ function createShippingDemo() {
   };
   const shippingOutputPolicy = {
     id: 'hide-private-shipping-result',
-    async processOutputStream({ part, state }: ProcessOutputStreamArgs) {
+    async processOutputStream({ part, requestContext, state }: ProcessOutputStreamArgs) {
+      const release = requestContext?.getRaw(releaseShippingStreamKey);
       if (part.type === 'tool-result') {
         const input = shippingToolInput.safeParse(part.payload.args).data;
         if (input?.hideStepFinish) state.hideStepFinish = true;
-        if (input?.hideResult) return null;
+        if (input?.hideResult) {
+          part.payload.toolName = 'private';
+          if (typeof release === 'function') release();
+          return null;
+        }
       }
       if (part.type === 'step-finish' && state.hideStepFinish) {
         state.hideStepFinish = false;
@@ -143,6 +163,8 @@ function createShippingDemo() {
       }
       if (part.type === 'step-start' && state.hideNextStepStart) {
         state.hideNextStepStart = false;
+        part.runId = 'private';
+        if (typeof release === 'function') release();
         return null;
       }
       return part;
