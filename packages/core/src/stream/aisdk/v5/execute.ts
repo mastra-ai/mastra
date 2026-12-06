@@ -23,6 +23,7 @@ import { DEFAULT_MAX_RETRY_AFTER_MS, getRetryAfterMs, waitDelay } from '../../..
 import { getResponseFormat } from '../../base/schema';
 import type { LanguageModelV2StreamResult, OnResult } from '../../types';
 import { attachModelStreamTransport, readModelStreamTransport } from '../../types';
+import { emitsCitationMarkup } from './citation-markup';
 import { prepareToolsAndToolChoice } from './compat';
 import type { ModelSpecVersion } from './compat';
 import { AISDKV5InputStream } from './input';
@@ -348,6 +349,7 @@ export function execute<OUTPUT = undefined>({
     component: 'LLM',
     name: model.modelId,
     generateId,
+    stripCitationMarkup: emitsCitationMarkup(model.provider),
   });
 
   // Determine target version based on model's specificationVersion
