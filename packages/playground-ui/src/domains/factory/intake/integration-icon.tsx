@@ -1,3 +1,5 @@
+import { Siren } from 'lucide-react';
+
 import gitlab from './brand-icons/gitlab.svg';
 import incidentio from './brand-icons/incidentio.svg';
 import jira from './brand-icons/jira.svg';
@@ -10,7 +12,15 @@ import { cn } from '@/utils/cn';
 
 const brandAssets = { gitlab, incidentio, jira, linear };
 
-type SettingsIntegrationProvider = 'github' | 'gitlab' | 'linear' | 'jira' | 'incidentio' | 'vanta' | 'slack';
+type SettingsIntegrationProvider =
+  | 'github'
+  | 'gitlab'
+  | 'linear'
+  | 'jira'
+  | 'incidentio'
+  | 'vanta'
+  | 'slack'
+  | 'mastra-alerts';
 
 export function SettingsIntegrationIcon({
   provider,
@@ -23,6 +33,9 @@ export function SettingsIntegrationIcon({
 
   if (provider === 'github') {
     return <GithubIcon aria-hidden="true" focusable="false" className={iconClassName} />;
+  }
+  if (provider === 'mastra-alerts') {
+    return <Siren aria-hidden="true" focusable="false" className={iconClassName} />;
   }
   if (provider === 'slack') {
     return <SlackIcon aria-hidden="true" focusable="false" className={iconClassName} />;
