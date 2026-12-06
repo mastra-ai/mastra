@@ -261,6 +261,8 @@ https://mastra.ai/en/docs/memory/semantic-recall`,
    */
   __registerMastra(mastra: Mastra): void {
     this.#mastra = mastra;
+    // Lets `mastra.shutdown()` wait for this memory's background work before it closes storage.
+    mastra.__trackMemoryInUse?.(this);
   }
 
   /**

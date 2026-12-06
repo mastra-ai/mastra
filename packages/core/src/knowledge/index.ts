@@ -21,6 +21,7 @@ import type { HeldScopeEntry } from './held-scopes-state-processor';
 import {
   addKnowledgeNote,
   moveKnowledgePage,
+  relinkKnowledgePage,
   removeKnowledgeNote,
   removeKnowledgePage,
   updateKnowledgeNote,
@@ -30,6 +31,7 @@ import type {
   KnowledgeAddNoteInput,
   KnowledgeHostWriter,
   KnowledgeMovePageInput,
+  KnowledgeRelinkPageInput,
   KnowledgeRemovePageInput,
   KnowledgeUpdateNoteInput,
   KnowledgeUpsertPageInput,
@@ -110,7 +112,7 @@ export class Knowledge extends MastraBase {
   #storagePromise?: Promise<KnowledgeStorage>;
   #runtime: KnowledgeScopeRuntime;
   readonly #schemas: KnowledgeSchemaRuntime;
-  #tools: { read: boolean; write: boolean; maxTokens?: number };
+  #tools: { read: boolean; write: boolean; maxTokens?: number; allowBulkEdits?: boolean };
   #pins: false | PinBudget;
   #instructions?: KnowledgeInstructionsOption;
   #importers?: KnowledgeConfig['importers'];
@@ -155,6 +157,7 @@ export class Knowledge extends MastraBase {
             read: Boolean(tools.read),
             write: Boolean(tools.write),
             maxTokens: typeof tools.read === 'object' ? tools.read.maxTokens : undefined,
+            allowBulkEdits: typeof tools.write === 'object' && tools.write.allowBulkEdits === true,
           }
         : { read: Boolean(tools), write: Boolean(tools) };
     const maxTokens = this.#tools.maxTokens;
@@ -313,6 +316,7 @@ export class Knowledge extends MastraBase {
         schemas: this.#schemas,
         warn: message => this.logger.warn(message),
         maxTokens: this.#tools.maxTokens,
+        ...(this.#tools.allowBulkEdits ? { allowBulkEdits: true } : {}),
         ...(principals ? { principals } : {}),
         ...(options?.author ? { author: options.author } : {}),
         ...(options?.requireExpectedVersion ? { requireExpectedVersion: true } : {}),
@@ -344,8 +348,13 @@ export class Knowledge extends MastraBase {
   }
 
   /**
-   * Deletes the page at `scope#path`; `null` when there is none. Refuses a page with child pages
-   * and a page declared in config. Host-only, like {@link Knowledge.upsertPage}. Not retried: a
+   * Deletes the page at `scope#path`, or with this `id`; `null` when there is no page at the path.
+   * Refuses a page declared in config, and a page with child pages unless `withChildren` and
+   * `expectedPages` (the subtree's page count, at most 10,000) are given; then the whole subtree goes,
+   * deepest first in chunks of 1,000 pages, and the root page is returned. A failed chunk stops the
+   * delete with every page left still under its parent; on stores with transactions the failed chunk
+   * deletes none of its pages, on others the pages it already deleted stay deleted and are counted.
+   * The error gives the `expectedPages` that finishes it. Host-only, like {@link Knowledge.upsertPage}. Not retried: a
    * concurrent write to the same page between the read and the delete throws, so remove from one
    * sync worker or retry the call. Pass `expected` to delete only the page you read, at the version
    * you read: anything else at the path throws `KnowledgeConflictError` and nothing is deleted.
@@ -363,12 +372,27 @@ export class Knowledge extends MastraBase {
    * `KnowledgeNotFoundError` for a missing page or parent, and refuses a page declared in config, a
    * move into its own subtree, a key the new parent already has, and a move past the depth limit.
    * Host-only, like {@link Knowledge.upsertPage}. Not retried: a concurrent write to the page
-   * between the read and the move throws.
+   * between the read and the move throws. Pass `expected` to move only the page you read, at the
+   * version you read: anything else at the path throws `KnowledgeConflictError` and nothing moves.
    *
    * @experimental
    */
   movePage(input: KnowledgeMovePageInput): Promise<KnowledgePage> {
     return moveKnowledgePage(this.#hostWriter(), input);
+  }
+
+  /**
+   * Updates the link index for one page after a write that didn't go through `upsertPage`,
+   * `removePage` or `movePage` (for example a write by id through the store), running the same link
+   * steps those methods run: `change` says what the write changed. Cheaper than
+   * {@link Knowledge.reindexLinks}, which reads every page. Throws `KnowledgeNotFoundError` for an id
+   * no page has; a failed link update throws, and `reindexLinks()` repairs it. Host-only, like
+   * {@link Knowledge.upsertPage}.
+   *
+   * @experimental
+   */
+  relinkPage(input: KnowledgeRelinkPageInput): Promise<void> {
+    return relinkKnowledgePage(this.#hostWriter(), input);
   }
 
   /**
@@ -730,6 +754,7 @@ export type { KnowledgeReembedOptions, KnowledgeReembedResult } from './reembed'
 export type {
   KnowledgeAddNoteInput,
   KnowledgeMovePageInput,
+  KnowledgeRelinkPageInput,
   KnowledgeRemovePageInput,
   KnowledgeUpdateNoteInput,
   KnowledgeUpsertPageInput,

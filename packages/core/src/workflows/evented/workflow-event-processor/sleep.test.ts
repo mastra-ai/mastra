@@ -36,6 +36,9 @@ const cases = [
         pubsub,
         stepExecutor: new StepExecutor({}),
         runStorage,
+        onPublishError: error => {
+          throw error;
+        },
         step: { type: 'sleep', id: 'nap', duration: thirtyDays } as Extract<StepFlowEntry, { type: 'sleep' }>,
       }),
   },
@@ -46,6 +49,9 @@ const cases = [
         pubsub,
         stepExecutor: new StepExecutor({}),
         runStorage,
+        onPublishError: error => {
+          throw error;
+        },
         step: { type: 'sleepUntil', id: 'until', date: new Date(Date.now() + thirtyDays) } as Extract<
           StepFlowEntry,
           { type: 'sleepUntil' }
@@ -64,7 +70,7 @@ describe('evented sleep longer than the largest timer delay', () => {
   });
 
   // Node and Bun fire a `setTimeout` delay above 2^31-1 ms after 1 ms.
-  it.each(cases)('$name publishes the next step only after 30 days', async ({ run }) => {
+  it.each(cases)('$name publishes completion only after 30 days', async ({ run }) => {
     const publish = vi.fn().mockResolvedValue(undefined);
     const nextStepRuns = () => publish.mock.calls.filter(([topic]) => topic === 'workflows');
 
@@ -75,6 +81,6 @@ describe('evented sleep longer than the largest timer delay', () => {
 
     await vi.advanceTimersByTimeAsync(1);
     expect(nextStepRuns()).toHaveLength(1);
-    expect(nextStepRuns()[0]![1]).toMatchObject({ type: 'workflow.step.run', data: { executionPath: [2] } });
+    expect(nextStepRuns()[0]![1]).toMatchObject({ type: 'workflow.step.end', data: { executionPath: [1] } });
   });
 });
