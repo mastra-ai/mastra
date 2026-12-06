@@ -163,6 +163,13 @@ const linkSection = (lines: Iterable<string>): string | null => {
   const sorted = [...new Set(lines)].sort();
   return sorted.length ? `${LINKS_HEADING}\n${sorted.join('\n')}` : null;
 };
+/** A links section line as `linkLine` writes it: `- [[ref]]` or `- <rel>: [[ref]]`. */
+const LINK_SECTION_LINE = /^- (?:[^\n]*: )?\[\[[^\n]+\]\]$/;
+/** Whether this text is a links section: the heading, then only link lines. */
+const isLinkSection = (text: string) => {
+  const [heading, ...lines] = text.split('\n');
+  return heading === LINKS_HEADING && lines.length > 0 && lines.every(line => LINK_SECTION_LINE.test(line));
+};
 const withSection = (text: string, section: string | null) =>
   section === null ? text : text ? `${text}\n\n${section}` : section;
 /**
@@ -851,7 +858,7 @@ export async function applyKnowledgeImportFlush(input: KnowledgeImportSinkInput)
     const template = node.template;
     const own = ownText(current.body ?? '', node.linkSection);
     // A whole body written from a template the store didn't keep: it can't be written again.
-    const lost = template === null && node.linkSection !== null && !node.linkSection.startsWith(`${LINKS_HEADING}\n`);
+    const lost = template === null && node.linkSection !== null && !isLinkSection(node.linkSection);
     if (own === null || lost || (template !== null && own !== '')) {
       return { page: current, changed: false, section: node.linkSection, unresolved: [] };
     }

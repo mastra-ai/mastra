@@ -116,6 +116,18 @@ describe('importer item keys', () => {
     expect((await page('crm/same'))?.body).toBe('body of a');
   });
 
+  it("refuses a key change onto a key another of the binding's items holds", async () => {
+    const { run, page } = setup();
+    await run([
+      { op: 'upsert', item: item({ sourceId: 'a', key: 'taken' }) },
+      { op: 'upsert', item: item({ sourceId: 'b', key: 'mine' }) },
+    ]);
+    const receipt = await run([{ op: 'upsert', item: item({ sourceId: 'b', key: 'taken', body: 'moved?' }) }]);
+    expect(receipt.refused).toEqual([{ sourceId: 'b', reason: 'occupied' }]);
+    expect((await page('crm/taken'))?.body).toBe('body of a');
+    expect((await page('crm/mine'))?.body).toBe('body of b');
+  });
+
   it.each([
     ['key with path', { key: 'a', path: ['a'] }, /key is not allowed with path/],
     ['an empty key', { key: '' }, /key must not be empty or blank/],
@@ -270,6 +282,34 @@ describe('importer inline links', () => {
     await run([{ op: 'upsert', item: item({ sourceId: 'bob', parent: 'folder' }) }]);
     // Without the template the sink can't write the body again; it must not turn it into a links section.
     expect((await page('crm/deal'))?.body).toBe('Owner [[docs:acme#crm/bob]]');
+  });
+
+  it("leaves an inline-linked body that starts with the links heading alone when the store didn't keep its template", async () => {
+    const proto = InMemoryKnowledgeImportersStorage.prototype;
+    const saveNode = proto.saveNode;
+    const writeNodes = proto.writeNodes;
+    vi.spyOn(proto, 'saveNode').mockImplementation(function (this: InMemoryKnowledgeImportersStorage, node) {
+      return saveNode.call(this, { ...node, template: null });
+    });
+    vi.spyOn(proto, 'writeNodes').mockImplementation(function (this: InMemoryKnowledgeImportersStorage, input) {
+      return writeNodes.call(this, { ...input, saves: input.saves.map(n => ({ ...n, template: null })) });
+    });
+    const { run, page } = setup();
+    await run([
+      { op: 'upsert', item: item({ sourceId: 'folder' }) },
+      { op: 'upsert', item: item({ sourceId: 'bob' }) },
+      {
+        op: 'upsert',
+        item: item({
+          sourceId: 'deal',
+          body: `Links:\nOwner ${knowledgeImportLinkMarker('bob')}`,
+          links: [{ sourceId: 'bob' }],
+        }),
+      },
+    ]);
+    expect((await page('crm/deal'))?.body).toBe('Links:\nOwner [[docs:acme#crm/bob]]');
+    await run([{ op: 'upsert', item: item({ sourceId: 'bob', parent: 'folder' }) }]);
+    expect((await page('crm/deal'))?.body).toBe('Links:\nOwner [[docs:acme#crm/bob]]');
   });
 
   it('leaves a page a person edited when the inline link target moves', async () => {
