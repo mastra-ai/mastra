@@ -246,35 +246,44 @@ describe('credential store provider registry', () => {
     return { promise, ...settle };
   }
 
-  it('gives each overlapping preparation of one context a usable tenant, whichever finishes first', async () => {
-    const tenant = { orgId: 'org_1', userId: 'owner', credentialScope: 'user' as const };
-    const store = fakeStore({});
-    const lookups: Array<ReturnType<typeof deferred<typeof tenant>>> = [];
+  it.each([
+    [0, 1],
+    [1, 0],
+  ])('keeps the newest successful tenant policy when lookups finish %i then %i', async (first, second) => {
+    const tenants = [
+      { orgId: 'org_1', userId: 'owner_1', credentialScope: 'user' as const },
+      { orgId: 'org_2', userId: 'owner_2', credentialScope: 'user' as const },
+    ];
+    const stores = [
+      fakeStore({ openai: { type: 'api_key', key: 'tenant-1-key' } }),
+      fakeStore({ openai: { type: 'api_key', key: 'tenant-2-key' } }),
+    ];
+    type Tenant = (typeof tenants)[number];
+    const lookups: Array<ReturnType<typeof deferred<Tenant>>> = [];
     setCredentialStoreProvider(
-      () => store,
+      tenant =>
+        stores[tenants.findIndex(candidate => candidate.orgId === tenant.orgId && candidate.userId === tenant.userId)],
       async () => {
-        const lookup = deferred<typeof tenant>();
+        const lookup = deferred<Tenant>();
         lookups.push(lookup);
         return lookup.promise;
       },
     );
     const readStore = withCredentialTenantPreparation(({ requestContext }) => resolveCredentialStore(requestContext));
-
-    for (const finishOrder of [
-      [0, 1],
-      [1, 0],
-    ]) {
-      const ctx = new RequestContext();
-      lookups.length = 0;
-      const reads = [readStore({ requestContext: ctx }), readStore({ requestContext: ctx })];
-      await vi.waitFor(() => expect(lookups).toHaveLength(2));
-      for (const index of finishOrder) {
-        lookups[index]!.resolve(tenant);
-        await reads[index];
-      }
-      await expect(Promise.all(reads)).resolves.toEqual([store, store]);
-      expect(resolveTenantFromRequestContext(ctx)).toEqual(tenant);
+    const ctx = new RequestContext();
+    const reads = [readStore({ requestContext: ctx }), readStore({ requestContext: ctx })];
+    await vi.waitFor(() => expect(lookups).toHaveLength(2));
+    let newest = -1;
+    for (const index of [first, second]) {
+      lookups[index]!.resolve(tenants[index]!);
+      newest = Math.max(newest, index);
+      await expect(reads[index]).resolves.toBe(stores[newest]);
+      expect(resolveTenantFromRequestContext(ctx)).toEqual(tenants[newest]);
+      expect(resolveCredentialStore(ctx)).toBe(stores[newest]);
+      await expect(resolveCredentialStore(ctx)?.getApiKey('openai')).resolves.toBe(`tenant-${newest + 1}-key`);
     }
+    expect(resolveTenantFromRequestContext(ctx)).toEqual(tenants[1]);
+    expect(resolveCredentialStore(ctx)).toBe(stores[1]);
   });
 
   // Guard, not a regression test: it passes on main, which never installs on failure. It stops a fix
