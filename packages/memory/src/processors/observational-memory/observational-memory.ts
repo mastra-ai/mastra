@@ -1574,13 +1574,18 @@ export class ObservationalMemory {
       // Capture the timezone used for Observer date formatting
       const observedTimezone = Intl.DateTimeFormat().resolvedOptions().timeZone;
 
+      // Processors are runtime objects: keep them out of the stored snapshot so
+      // records stay cloneable (copyThread/cloneThread use structuredClone).
+      const { inputProcessors: _observationProcessors, ...observation } = this.observationConfig;
+      const { inputProcessors: _reflectionProcessors, ...reflection } = this.reflectionConfig;
+
       return this.storage.initializeObservationalMemory({
         threadId: ids.threadId,
         resourceId: ids.resourceId,
         scope: this.scope,
         config: {
-          observation: this.observationConfig,
-          reflection: this.reflectionConfig,
+          observation,
+          reflection,
           scope: this.scope,
         },
         observedTimezone,
