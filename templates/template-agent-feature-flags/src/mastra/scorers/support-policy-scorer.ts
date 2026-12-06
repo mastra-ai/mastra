@@ -13,10 +13,15 @@ export const releasePolicyScorer = createScorer({
   name: 'Support release policy',
   description: 'Checks observed tool names against the release policy for an explicit example task.',
   type: { input: releasePolicyInputSchema, output: releasePolicyOutputSchema },
+  prepareRun: run => ({
+    ...run,
+    input: releasePolicyInputSchema.parse(run.input),
+    output: releasePolicyOutputSchema.parse(run.output),
+  }),
 }).generateScore(({ run }) => {
-  const input = releasePolicyInputSchema.parse(run.input);
-  const { toolNames } = releasePolicyOutputSchema.parse(run.output);
-  const required = input.task === 'document-analysis' && input.documentAnalysisEnabled;
+  const { input, output } = run;
+  const { toolNames } = output;
+  const required = input?.task === 'document-analysis' && input.documentAnalysisEnabled;
   return required
     ? Number(toolNames.length > 0 && toolNames.every(name => name === 'analyzeDocument'))
     : Number(toolNames.length === 0);

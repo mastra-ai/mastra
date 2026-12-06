@@ -1211,7 +1211,14 @@ test('isolates_telemetry_failures_and_labels_fallback', { timeout: 45_000 }, asy
       });
       assert.equal(result.score, expected, JSON.stringify({ task, documentAnalysisEnabled, toolNames }));
     }
-    await assert.rejects(releasePolicyScorer.run({ output: { toolNames: [] } }));
+    await assert.rejects(releasePolicyScorer.run({ output: { toolNames: [] } }), { name: 'ZodError' });
+    await assert.rejects(
+      releasePolicyScorer.run({
+        input: { task: 'general-support', documentAnalysisEnabled: false },
+        output: { toolNames: [null as unknown as string] },
+      }),
+      { name: 'ZodError', message: /toolNames/ },
+    );
   });
 });
 
