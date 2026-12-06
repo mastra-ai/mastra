@@ -9310,6 +9310,15 @@ describe('FactoryDecisionDispatcher', () => {
     expect((await storage.listPendingStarts('org-1', PROJECT_ID))[0]?.status).toBe('sent');
   });
 
+  it('rejects a kickoff preparer without an external executor', async () => {
+    const storage = (await createFactoryStorageForTests()).workItems;
+    const { transitionService } = await preparePromptKickoff(storage);
+    const controller = { getSession: vi.fn(), listActiveThreadRuns: vi.fn(() => []) };
+    expect(
+      () => new FactoryDecisionDispatcher({ controller, transitionService, storage, preparePhaseKickoff: vi.fn() }),
+    ).toThrow(/preparePhaseKickoff.*executePhaseKickoff/);
+  });
+
   it('settles a prepared kickoff through an external executor without opening a session', async () => {
     const storage = (await createFactoryStorageForTests()).workItems;
     const { transitionService } = await preparePromptKickoff(storage);

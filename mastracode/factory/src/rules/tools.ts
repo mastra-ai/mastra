@@ -55,11 +55,10 @@ export async function createFactoryOutcomeTools(options: {
   storage: WorkItemsStorage;
   sessions?: FactorySessionSourceLookup;
   boards?: BoardRegistry | ProjectBoardSource;
-  /** Hosted runs use their pinned phase revision; the host records and applies review verdicts. */
+  /** Hosted runs are scoped to a binding and phase; the host records and applies review verdicts. */
   resolveBoundRun?: (context: RequestContext) => Promise<{
     binding: FactoryRunBindingRecord;
     phase: string;
-    revision: number;
   } | null>;
 }): Promise<IntegrationTools> {
   const boundRun = await options.resolveBoundRun?.(options.requestContext);
@@ -124,15 +123,15 @@ export async function createFactoryOutcomeTools(options: {
         if (!currentAddress || !execution.agent?.toolCallId) {
           throw new Error('Factory outcomes require an authenticated bound agent tool call.');
         }
-        const binding = await options.storage.findActiveRunBinding(currentAddress);
-        // Authority is the work item this session is bound to, not the individual binding row:
-        // handing the next role its turn rotates the binding while this turn's tools stay live.
-        // Re-pointing a session at a different item is the hijack this guards against.
-        if (!binding || binding.workItemId !== availableBinding.workItemId) {
-          throw new Error('Factory agent binding is unavailable, revoked, or no longer matches this session.');
-        }
-        const boards = await toBoardSource(options.boards).load(binding);
         for (let attempt = 1; ; attempt++) {
+          const binding = await options.storage.findActiveRunBinding(currentAddress);
+          // Authority is the work item this session is bound to, not the individual binding row:
+          // handing the next role its turn rotates the binding while this turn's tools stay live.
+          // Re-pointing a session at a different item is the hijack this guards against.
+          if (!binding || binding.workItemId !== availableBinding.workItemId) {
+            throw new Error('Factory agent binding is unavailable, revoked, or no longer matches this session.');
+          }
+          const boards = await toBoardSource(options.boards).load(binding);
           const item = await options.storage.get({ orgId: binding.orgId, id: binding.workItemId });
           if (!item) throw new Error('Bound Factory work item not found.');
           const stage = item.stages.length === 1 ? item.stages[0]! : undefined;
@@ -141,9 +140,9 @@ export async function createFactoryOutcomeTools(options: {
             (binding.id !== boundRun?.binding.id ||
               binding.id !== currentBoundRun.binding.id ||
               stage !== currentBoundRun.phase ||
-              item.revision !== currentBoundRun.revision)
+              stage !== boundRun?.phase)
           ) {
-            throw new Error('Factory outcome no longer matches the bound phase revision.');
+            throw new Error('Factory outcome no longer matches the bound run and phase.');
           }
           const board = boards.get(boardForWorkItem(item));
           const phase = stage === undefined ? undefined : board?.phases[stage];
@@ -177,11 +176,7 @@ export async function createFactoryOutcomeTools(options: {
               patch: { metadata: { [PHASE_OUTCOME_METADATA_KEY]: stamp } },
             });
           } catch (error) {
-            if (error instanceof WorkItemUpdateConflictError) {
-              // A hosted kickoff cannot change the revision it was authorized to work on.
-              if (currentBoundRun) throw new Error('Factory outcome no longer matches the bound phase revision.');
-              if (attempt < 3) continue;
-            }
+            if (error instanceof WorkItemUpdateConflictError && attempt < 3) continue;
             throw error;
           }
           return {
