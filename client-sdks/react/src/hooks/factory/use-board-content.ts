@@ -112,9 +112,16 @@ export function useBoardContent(
   const attentionReasons = useAttentionReasons(factoryProjectId, decisions.effectByItem);
   const interruptedPhases = useInterruptedPhases(
     factoryProjectId,
-    (phases.data?.workItems ?? [])
-      .filter(item => Object.keys(item.sessions).length > 0 && decisions.effectByItem.get(item.id)?.status !== 'failed')
-      .map(item => item.id),
+    decisions.isCurrent && sessions.current && !phases.isPlaceholderData
+      ? (phases.data?.workItems ?? [])
+          .filter(
+            item =>
+              Object.keys(item.sessions).length > 0 &&
+              !sessions.held.has(item.id) &&
+              decisions.effectByItem.get(item.id)?.status !== 'failed',
+          )
+          .map(item => item.id)
+      : [],
   );
   const runQueue = useRunQueue(factoryProjectId);
   const filterOptions = useWorkItemFilterOptionsQuery(factoryProjectId);

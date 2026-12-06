@@ -501,7 +501,7 @@ describe('Board card pending states', () => {
     server.use(
       http.get(`${TEST_BASE_URL}/web/factory/projects/${FACTORY_ID}/work-items/${ITEM_ID}/run-state`, () =>
         HttpResponse.json({
-          runState: { state: 'needs_attention', phase: 'triage', failure: 'run_failed', attempts: 1, probes: 0 },
+          runState: { state: 'needs_attention', phase: 'triage', attempts: 1, probes: 0 },
         }),
       ),
       http.post(
@@ -528,6 +528,30 @@ describe('Board card pending states', () => {
     await user.click(within(card).getByRole('button', { name: 'Retry interrupted run' }));
     await waitFor(() => expect(requests).toEqual([expect.objectContaining({ stage: 'triage', reenter: true })]));
     await waitForMutationsIdle(client);
+  });
+
+  it('does not offer phase reentry for an interruption in a previous phase', async () => {
+    stubBoardEndpoints();
+    let reads = 0;
+    server.use(
+      http.get(`${TEST_BASE_URL}/web/factory/projects/${FACTORY_ID}/work-items/${ITEM_ID}/run-state`, () => {
+        reads += 1;
+        return HttpResponse.json({
+          runState: {
+            state: 'needs_attention',
+            phase: 'intake',
+            reason: 'Previous phase interrupted',
+            attempts: 1,
+            probes: 0,
+          },
+        });
+      }),
+    );
+    const { client } = renderWorkBoard();
+    const card = await screen.findByRole('article', { name: 'Fix login bug' });
+    await waitFor(() => expect(reads).toBeGreaterThan(0));
+    await waitFor(() => expect(client.isFetching()).toBe(0));
+    expect(within(card).queryByRole('button', { name: 'Retry interrupted run' })).not.toBeInTheDocument();
   });
 
   it("keeps the generic failure until the card's board run records the failure the card shows", async () => {
@@ -586,6 +610,7 @@ describe('Board card pending states', () => {
     // Once the run records the refusal, its reason is the card's.
     runState = {
       ...runState,
+      phase: 'triage',
       attempts: 1,
       failure: 'forbidden',
       reason: "A board rule refused the run's move: the board refused the move",
@@ -595,6 +620,7 @@ describe('Board card pending states', () => {
     expect(
       await within(refused).findByText("A board rule refused the run's move: the board refused the move"),
     ).toBeVisible();
+    expect(within(refused).queryByRole('button', { name: 'Retry interrupted run' })).not.toBeInTheDocument();
   });
 
   it('opens the session a card shows from the card itself', async () => {
