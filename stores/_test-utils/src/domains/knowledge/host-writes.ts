@@ -416,8 +416,8 @@ export function createKnowledgeHostWriteTests(createStore: () => Promise<Knowled
     });
 
     /** `org:acme#wiki` and keyless pages under it, `count` pages in all: 100 sections, the rest spread under them. */
-    const bigWiki = async (count: number) => {
-      const root = (await knowledge.upsertPage({ scope: 'org:acme', path: 'wiki', name: 'Wiki' })).page;
+    const bigWiki = async (count: number, scope = 'org:acme') => {
+      const root = (await knowledge.upsertPage({ scope, path: 'wiki', name: 'Wiki' })).page;
       const provenance = { author: 'agent:seed' };
       const create = async (parentId: string, depth: number, prefix: string, n: number) => {
         const positions: string[] = [];
@@ -532,5 +532,29 @@ export function createKnowledgeHostWriteTests(createStore: () => Promise<Knowled
         expect(await liveUnder(root.scopeId)).toEqual([]);
       },
     );
+
+    it('refuses a stale root version from an agent before deleting any chunk', { timeout: 600_000 }, async () => {
+      // The agent tool takes expectedVersion from the caller; the root itself goes in the last chunk.
+      const tools = new Knowledge({
+        storage: new MastraCompositeStore({ id: 'host-tree-deletes-tool', domains: { knowledge: store } }),
+        scopes: knowledgeMemoryScopes(),
+        tools: { read: true, write: { allowBulkEdits: true } },
+      }).createTools();
+      const root = await bigWiki(1_002, 'resource:u-1');
+      await knowledge.upsertPage({ scope: 'resource:u-1', path: 'wiki', name: 'Wiki', body: 'edited after the read' });
+      await expect(
+        tools.knowledge_page!.execute!(
+          {
+            op: 'delete',
+            page: root.id,
+            expectedVersion: root.version,
+            withChildren: true,
+            expectedPages: 1_002,
+          } as never,
+          { agent: { agentId: 'a', resourceId: 'u-1', threadId: 't-1' } } as never,
+        ),
+      ).rejects.toThrow('version conflict');
+      expect(await livePages(root.scopeId)).toHaveLength(1_002);
+    });
   });
 }

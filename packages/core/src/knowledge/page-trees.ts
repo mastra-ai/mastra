@@ -1,3 +1,4 @@
+import { KnowledgeConflictError } from '../storage/domains/knowledge/base';
 import type { KnowledgeStorage } from '../storage/domains/knowledge/base';
 import { MAX_KNOWLEDGE_DELETE_CHUNK_PAGES, MAX_KNOWLEDGE_DELETE_PAGES } from '../storage/domains/knowledge/pages';
 import type { KnowledgePage } from '../storage/domains/knowledge/pages';
@@ -70,6 +71,11 @@ export async function deleteKnowledgePageTree(
   input: KnowledgePageTreeDelete,
 ): Promise<KnowledgePage[]> {
   const storage = await host.getStorage();
+  // The root goes in the last chunk; check its version now so a stale read deletes nothing.
+  const root = await storage.getPage({ id: input.page.id, read: 'all' });
+  if (!root || root.deletedAt || root.version !== input.expectedVersion) {
+    throw new KnowledgeConflictError(input.page.id);
+  }
   const pages = await countedSubtree(storage, input);
   for (const page of pages) {
     const template = await host.runtime.templatePageRef(page);

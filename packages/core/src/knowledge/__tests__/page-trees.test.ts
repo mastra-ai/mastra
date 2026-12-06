@@ -218,6 +218,27 @@ describe('page-tree limits', () => {
     for (const { page } of [pages[0]!, pages[1_250]!, pages[2_499]!]) expect(await live(page.id)).toBe(false);
   });
 
+  it('refuses a stale root version before deleting any chunk', async () => {
+    const { knowledge, call, live } = setup({ allowBulkEdits: true });
+    const { root, pages } = await wiki(knowledge, 1_002);
+    await knowledge.upsertPage({ scope: 'org:acme', path: 'wiki', name: 'Wiki', body: 'edited after the read' });
+
+    await expect(
+      call('knowledge_page', {
+        op: 'delete',
+        page: root.id,
+        expectedVersion: root.version,
+        withChildren: true,
+        expectedPages: 1_002,
+      }),
+    ).rejects.toThrow('version conflict');
+    for (const { page } of [pages[1]!, pages[1_001]!]) expect(await live(page.id)).toBe(true);
+    await expect(
+      knowledge.removePage({ id: root.id, expectedVersion: root.version, withChildren: true, expectedPages: 1_002 }),
+    ).rejects.toMatchObject({ name: 'KnowledgeConflictError' });
+    expect(await live(pages[1]!.page.id)).toBe(true);
+  });
+
   it('refuses a delete past 10,000 pages before deleting anything', async () => {
     const { knowledge, live } = setup();
     const { root } = await wiki(knowledge, 10_001);
