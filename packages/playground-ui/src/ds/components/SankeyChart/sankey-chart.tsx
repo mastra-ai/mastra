@@ -56,7 +56,7 @@ export function SankeyChart({
   getNodeColor,
   getLinkColor,
 }: SankeyChartProps) {
-  const { graph, enabledColumns, colorMap, usesFixedGeometry } = useSankeyRenderContext();
+  const { graph, enabledColumns, colorMap, usesFixedGeometry, align } = useSankeyRenderContext();
   const { chartContainerRef, fixedGeometry, labelWidths } = useSankeyChartMeasurements({
     graph,
     height,
@@ -99,6 +99,7 @@ export function SankeyChart({
           >
             <RechartsSankey
               data={graph}
+              align={align}
               nodeWidth={SANKEY_NODE_WIDTH}
               nodePadding={56}
               margin={margin}

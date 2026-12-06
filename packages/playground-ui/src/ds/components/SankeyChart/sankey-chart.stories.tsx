@@ -45,6 +45,62 @@ export const Default: Story = {
   ),
 };
 
+// Counted links between stages, like a theme flow: what users came for, how the agent handled it, how it ended.
+const flowColumns = [
+  { id: 'goal', label: 'Goal' },
+  { id: 'approach', label: 'Approach' },
+  { id: 'outcome', label: 'Outcome' },
+];
+
+const flowNodes = [
+  { id: 'goal-refund', columnId: 'goal', label: 'Request a refund', value: 1840 },
+  { id: 'goal-order', columnId: 'goal', label: 'Track an order', value: 1312 },
+  { id: 'goal-plan', columnId: 'goal', label: 'Change plan', value: 764 },
+  { id: 'goal-other', columnId: 'goal', label: 'Other', value: 402 },
+  { id: 'approach-tool', columnId: 'approach', label: 'Looked up the order', value: 2210 },
+  { id: 'approach-policy', columnId: 'approach', label: 'Quoted the policy', value: 1306 },
+  { id: 'approach-handoff', columnId: 'approach', label: 'Handed off to a person', value: 802 },
+  { id: 'outcome-resolved', columnId: 'outcome', label: 'Resolved', value: 2894 },
+  { id: 'outcome-escalated', columnId: 'outcome', label: 'Escalated', value: 951 },
+  { id: 'outcome-abandoned', columnId: 'outcome', label: 'Abandoned', value: 473 },
+];
+
+const flowLinks = [
+  { source: 'goal-refund', target: 'approach-tool', value: 980 },
+  { source: 'goal-refund', target: 'approach-policy', value: 512 },
+  { source: 'goal-refund', target: 'approach-handoff', value: 348 },
+  { source: 'goal-order', target: 'approach-tool', value: 1104 },
+  { source: 'goal-order', target: 'approach-policy', value: 208 },
+  { source: 'goal-plan', target: 'approach-policy', value: 462 },
+  { source: 'goal-plan', target: 'approach-handoff', value: 302 },
+  { source: 'goal-other', target: 'approach-tool', value: 126 },
+  { source: 'goal-other', target: 'approach-policy', value: 124 },
+  { source: 'goal-other', target: 'approach-handoff', value: 152 },
+  { source: 'approach-tool', target: 'outcome-resolved', value: 1820 },
+  { source: 'approach-tool', target: 'outcome-escalated', value: 214 },
+  { source: 'approach-tool', target: 'outcome-abandoned', value: 176 },
+  { source: 'approach-policy', target: 'outcome-resolved', value: 874 },
+  { source: 'approach-policy', target: 'outcome-escalated', value: 205 },
+  { source: 'approach-policy', target: 'outcome-abandoned', value: 227 },
+  { source: 'approach-handoff', target: 'outcome-resolved', value: 200 },
+  { source: 'approach-handoff', target: 'outcome-escalated', value: 532 },
+  { source: 'approach-handoff', target: 'outcome-abandoned', value: 70 },
+];
+
+export const FromLinks: Story = {
+  render: () => (
+    <div className="w-full p-8">
+      <Sankey columns={flowColumns} nodes={flowNodes} links={flowLinks}>
+        <SankeyChart
+          height={440}
+          onNodeClick={() => {}}
+          isNodeClickable={selection => selection.value !== 'goal-other'}
+        />
+      </Sankey>
+    </div>
+  ),
+};
+
 function UserLandControls() {
   const { columns: controlColumns, toggleColumn, reorderColumns } = useSankey();
   const visibleColumns = controlColumns.filter(column => column.visible);
