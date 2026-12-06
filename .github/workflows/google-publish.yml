@@ -1,0 +1,270 @@
+name: Publish to Google Artifact Registry
+run-name: GAR publish ${{ inputs.publish_type }} on ${{ github.ref_name }}
+
+# Publishes branch snapshots and Playground UI snapshots to Google Artifact
+# Registry. Alphas and stable releases stay on npm (npm-publish.yml): users
+# install those with trusted-publisher and provenance checks that only
+# npmjs.org can give.
+#
+# Artifact Registry makes a version installable within seconds of the upload;
+# npm takes 1-25 minutes. It needs no npm trusted publishing (OIDC on a
+# GitHub-hosted runner), so each publish is one StarSling job: build, version,
+# publish, without handing the build to a second runner.
+#
+# Install from it with an .npmrc like:
+#   @mastra:registry=https://us-central1-npm.pkg.dev/mastra-cloud/mastra-npm-virtual/
+# The virtual repository serves these versions ahead of its npmjs.org proxy.
+
+permissions:
+  contents: read
+
+on:
+  workflow_dispatch:
+    inputs:
+      publish_type:
+        description: 'What to publish'
+        required: true
+        type: choice
+        options:
+          - snapshot
+          - playground-snapshot
+        default: snapshot
+      tag:
+        description: 'Dist-tag for snapshots (default: the branch name)'
+        required: false
+        type: string
+      dry_run:
+        description: 'Dry run (pack and check, upload nothing)'
+        required: false
+        type: boolean
+        default: false
+
+concurrency: ${{ github.workflow }}-${{ github.ref }}
+
+env:
+  # Where packages are published. Installs go through mastra-npm-virtual.
+  GAR_NPM_REGISTRY: https://us-central1-npm.pkg.dev/mastra-cloud/mastra-npm/
+  GCP_SERVICE_ACCOUNT: npm-publisher@mastra-cloud.iam.gserviceaccount.com
+
+jobs:
+  publish:
+    if: github.repository == 'mastra-ai/mastra' && github.ref != 'refs/heads/main'
+    runs-on: starsling-ubuntu-26.04
+    timeout-minutes: 45
+    permissions:
+      contents: read
+      id-token: write
+    env:
+      PUBLISH_TYPE: ${{ inputs.publish_type }}
+      TURBO_CACHE: local:rw
+      NODE_OPTIONS: --max-old-space-size=8192
+      # Docusaurus starts one page-rendering thread per CPU and each holds its
+      # own copy of the site: 12 threads peaked at 7 GB, 4 at 5 GB, in the same
+      # build time.
+      DOCUSAURUS_SSG_WORKER_THREAD_COUNT: '4'
+    steps:
+      - name: Checkout repo
+        uses: actions/checkout@e8d4307400f9427dba7cb98e488d6ab85f1cec5f
+        timeout-minutes: 20
+        with:
+          # Changesets looks up the commit that added each changeset to write
+          # changelog links. Partial clone: full history without every
+          # historical file version.
+          fetch-depth: 0
+          filter: blob:none
+          persist-credentials: false
+
+      - uses: pnpm/action-setup@0ebf47130e4866e96fce0953f49152a61190b271
+        name: Install pnpm
+        with:
+          run_install: false
+
+      - name: Setup Node.js 24.x
+        uses: actions/setup-node@04be95cf3511ea51ebf9f224ddfb99cc7ab87cd4
+        with:
+          node-version: 24.22.1
+          cache: 'pnpm'
+          package-manager-cache: false
+
+      - name: Determine dist-tag
+        env:
+          REQUESTED_TAG: ${{ inputs.tag }}
+        run: |
+          SLUG=$(echo "$GITHUB_REF_NAME" | iconv -t ascii//TRANSLIT | sed -r 's/[^a-zA-Z0-9]+/-/g' | sed -r 's/^-+|-+$//g' | tr 'A-Z' 'a-z')
+          TAG="${REQUESTED_TAG:-$SLUG}"
+          if [[ ! "$TAG" =~ ^[a-zA-Z][a-zA-Z0-9-]*$ ]] || [[ "$TAG" =~ ^(latest|next|alpha|beta|rc|stable)$ ]]; then
+            echo "::error::Use a non-release snapshot tag starting with a letter and containing only letters, numbers, or hyphens."
+            exit 1
+          fi
+          echo "TAG=$TAG" >> "$GITHUB_ENV"
+
+      - name: Install dependencies
+        run: pnpm install
+
+      - name: Build
+        run: |
+          case "$PUBLISH_TYPE" in
+            snapshot) pnpm turbo --filter "!./examples/**/*" --filter "!./docs/" build ;;
+            playground-snapshot) pnpm turbo build --filter '@mastra/playground-ui...' --filter '@mastra/observability...' --filter '@mastra/mcp-apps-components...' ;;
+          esac
+
+      # ===========================================
+      # SNAPSHOT versioning (same as npm-publish.yml's snapshot job)
+      # ===========================================
+      - name: Dane App Auth
+        if: env.PUBLISH_TYPE == 'snapshot'
+        id: app-auth
+        uses: ./.github/actions/app-auth
+        with:
+          client-id: ${{ vars.DANE_CLIENT_ID }}
+          private-key: ${{ secrets.DANE_APP_PRIVATE_KEY }}
+          repositories: ${{ github.event.repository.name }}
+          permission-contents: read
+
+      - name: Pin workspace dependencies for the snapshot
+        if: env.PUBLISH_TYPE == 'snapshot'
+        run: |
+          node <<'EOF'
+          const { execSync } = require('child_process');
+          const fs = require('fs');
+          const workspacePackages = new Set(
+            JSON.parse(execSync('pnpm m ls --depth -1 --json', { maxBuffer: 64 * 1024 * 1024 }))
+              .map(pkg => pkg.name)
+              .filter(Boolean),
+          );
+          const files = execSync('git ls-files "*/package.json"').toString().trim().split('\n');
+          // Snapshot versions (0.0.0-<tag>-<date>) satisfy no semver range, so
+          // every @mastra/* workspace dep is pinned to workspace:*. A peer is
+          // only rewritten when the package also installs it: pnpm can't
+          // resolve workspace:* for an optional peer that isn't installed.
+          const sections = ['dependencies', 'devDependencies', 'optionalDependencies', 'peerDependencies'];
+          for (const file of files) {
+            const content = fs.readFileSync(file, 'utf8');
+            const pkg = JSON.parse(content);
+            const installed = new Set([...Object.keys(pkg.dependencies ?? {}), ...Object.keys(pkg.devDependencies ?? {})]);
+            for (const section of sections) {
+              const deps = pkg[section];
+              if (!deps) continue;
+              for (const [name, range] of Object.entries(deps)) {
+                if (range === 'workspace:^') deps[name] = 'workspace:*';
+                if (!name.startsWith('@mastra/') || !workspacePackages.has(name)) continue;
+                if (section === 'peerDependencies' && !installed.has(name)) continue;
+                deps[name] = 'workspace:*';
+              }
+            }
+            const updated = JSON.stringify(pkg, null, 2) + '\n';
+            if (updated !== content) fs.writeFileSync(file, updated);
+          }
+          EOF
+          pnpm install --no-frozen-lockfile --lockfile-only
+          if [[ -f .changeset/pre.json ]]; then pnpm changeset-cli pre exit; fi
+          cat > .changeset/snapshot-forced-packages.md <<'EOF'
+          ---
+          '@mastra/observability': patch
+          '@mastra/auth-studio': patch
+          '@mastra/core': patch
+          'mastra': patch
+          'create-mastra': patch
+          ---
+
+          Include observability, auth studio, core, and the create-mastra CLI in snapshot publishes.
+          EOF
+          pnpm changeset-cli version --snapshot "$TAG"
+        env:
+          GITHUB_TOKEN: ${{ steps.app-auth.outputs.token }}
+
+      # Only the playground packages and their dependencies, all on one
+      # snapshot version (same as npm-publish.yml's playground-snapshot job).
+      - name: Version playground UI snapshot packages
+        if: env.PUBLISH_TYPE == 'playground-snapshot'
+        run: |
+          pnpm --filter-prod '@mastra/playground-ui...' --filter-prod '@mastra/observability...' --filter-prod '@mastra/mcp-apps-components...' list --depth -1 --json > "$RUNNER_TEMP/playground-snapshot-packages.json"
+          node <<'NODE'
+          const fs = require('node:fs');
+          const path = require('node:path');
+          const packages = JSON.parse(fs.readFileSync(path.join(process.env.RUNNER_TEMP, 'playground-snapshot-packages.json'), 'utf8'))
+            .map(pkg => ({ path: path.join(pkg.path, 'package.json'), manifest: JSON.parse(fs.readFileSync(path.join(pkg.path, 'package.json'), 'utf8')) }))
+            .filter(pkg => !pkg.manifest.private);
+          for (const required of ['@mastra/playground-ui', '@mastra/observability', '@mastra/mcp-apps-components']) {
+            if (!packages.some(pkg => pkg.manifest.name === required)) {
+              throw new Error(`${required} is missing from the snapshot package set`);
+            }
+          }
+          const names = new Set(packages.map(pkg => pkg.manifest.name));
+          const timestamp = new Date().toISOString().replace(/[-:TZ.]/g, '').slice(0, 14);
+          const version = `0.0.0-${process.env.TAG}-${timestamp}`;
+          for (const { path: file, manifest } of packages) {
+            manifest.version = version;
+            for (const field of ['dependencies', 'devDependencies', 'peerDependencies', 'optionalDependencies']) {
+              for (const name of Object.keys(manifest[field] || {})) {
+                if (names.has(name)) manifest[field][name] = 'workspace:*';
+              }
+            }
+            fs.writeFileSync(file, JSON.stringify(manifest, null, 2) + '\n');
+            console.log(`${manifest.name}@${version}`);
+          }
+          NODE
+
+      # ===========================================
+      # PUBLISH
+      # ===========================================
+      # Workload Identity Federation: GitHub's OIDC token for this run is
+      # exchanged for a short-lived token of a service account that can only
+      # write to the mastra-npm repository. No stored credentials. The
+      # gar-npm-publish pool only accepts tokens from this workflow file in
+      # mastra-ai/mastra.
+      - name: Authenticate to Google Cloud
+        id: gcp
+        uses: google-github-actions/auth@7c6bc770dae815cd3e89ee6cdf493a5fab2cc093 # v3.0.0
+        with:
+          # projects/<project number>/locations/global/workloadIdentityPools/gar-npm-publish/providers/github
+          # A secret only to keep the project number out of the repo.
+          workload_identity_provider: ${{ secrets.GCP_WORKLOAD_IDENTITY_PROVIDER }}
+          service_account: ${{ env.GCP_SERVICE_ACCOUNT }}
+          token_format: access_token
+          create_credentials_file: false
+
+      - name: Publish packages
+        env:
+          DRY_RUN: ${{ inputs.dry_run }}
+          PUBLISH_REGISTRY_TOKEN: ${{ steps.gcp.outputs.access_token }}
+          NPM_CONFIG_USERCONFIG: ${{ runner.temp }}/gar.npmrc
+          # With id-token: write, `pnpm publish` first tries an npm OIDC token
+          # exchange for every package; Artifact Registry takes no such token.
+          ACTIONS_ID_TOKEN_REQUEST_URL: ''
+          ACTIONS_ID_TOKEN_REQUEST_TOKEN: ''
+        run: |
+          echo "${GAR_NPM_REGISTRY#https:}:_authToken=${PUBLISH_REGISTRY_TOKEN}" > "$NPM_CONFIG_USERCONFIG"
+          # Only this run's snapshot versions. Packages it left at their npm
+          # version stay npm-only; installs get them through the virtual
+          # repo's npmjs.org proxy.
+          args=(--registry "$GAR_NPM_REGISTRY" --tag "$TAG" --only-prerelease "$TAG")
+          if [[ "$PUBLISH_TYPE" == 'playground-snapshot' ]]; then
+            args+=(--pnpm-filter-prod '@mastra/playground-ui...' --pnpm-filter-prod '@mastra/observability...' --pnpm-filter-prod '@mastra/mcp-apps-components...')
+          fi
+          if [[ "$DRY_RUN" == 'true' ]]; then
+            args+=(--dry-run)
+          fi
+          node .github/scripts/publish-packages.mjs "${args[@]}"
+
+      - name: Summary
+        if: ${{ !inputs.dry_run }}
+        run: |
+          {
+            echo "### Published to Google Artifact Registry under \`$TAG\`"
+            echo
+            echo 'Add to .npmrc. The first line covers `@mastra/*`; the second covers unscoped packages such as `mastra` and `create-mastra` (the registry proxies npmjs.org for everything else):'
+            echo '```'
+            echo '@mastra:registry=https://us-central1-npm.pkg.dev/mastra-cloud/mastra-npm-virtual/'
+            echo 'registry=https://us-central1-npm.pkg.dev/mastra-cloud/mastra-npm-virtual/'
+            echo '```'
+            echo "Then: \`pnpm add @mastra/core@$TAG\`"
+            # Playground snapshots don't publish create-mastra.
+            if [[ "$PUBLISH_TYPE" == 'snapshot' ]]; then
+              echo
+              echo 'Or start a new project from it, then add the same .npmrc to the project before installing more snapshot packages:'
+              echo '```'
+              echo "npm_config_registry=https://us-central1-npm.pkg.dev/mastra-cloud/mastra-npm-virtual/ pnpm dlx create-mastra@$TAG"
+              echo '```'
+            fi
+          } >> "$GITHUB_STEP_SUMMARY"
