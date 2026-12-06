@@ -520,6 +520,7 @@ async function startSupportServer(
     },
     stdio: ['ignore', 'pipe', 'pipe', 'ipc'],
   });
+  const closed = new Promise<void>(resolve => child.once('close', () => resolve()));
   let output = '';
   for (const stream of [child.stdout, child.stderr]) {
     stream?.on('data', chunk => {
@@ -527,9 +528,7 @@ async function startSupportServer(
     });
   }
   t.after(async () => {
-    if (child.exitCode !== null || child.signalCode !== null) return;
-    const closed = once(child, 'exit');
-    child.kill();
+    if (child.pid !== undefined && child.exitCode === null && child.signalCode === null) child.kill();
     await closed;
   });
   const ready = await new Promise<FixtureReady>((resolve, reject) => {
