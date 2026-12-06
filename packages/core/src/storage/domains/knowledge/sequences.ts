@@ -576,8 +576,8 @@ export abstract class KnowledgeSequencesStorage {
     bodyLinks: KnowledgePageBodyLink[];
   }): Promise<void>;
   /**
-   * Items (distinct, unfiltered: core-internal) with a body link that is unresolved with a `ref` in
-   * `refs`, or resolved to a page in `toPageIds`, as `listPageBodyLinkSources` for pages: ordered by
+   * Items (distinct, unfiltered: core-internal) with a body link whose `ref` is in `refs`
+   * (resolved or not), or resolved to a page in `toPageIds`: ordered by
    * `sequenceId` then `itemId`, after `after` when given, at most `limit` when given.
    */
   abstract listItemLinkSources(input: {
@@ -586,17 +586,6 @@ export abstract class KnowledgeSequencesStorage {
     after?: KnowledgeSequenceItemLinkSource;
     limit?: number;
   }): Promise<KnowledgeSequenceItemLinkSource[]>;
-  /**
-   * Live items whose body links `toPageId`, on live sequence pages readable under `read`, other than
-   * `toPageId`'s own items: newest `occurredAt` first (undated last), then `position`, then `id`. At most
-   * `limit` (1 to {@link MAX_KNOWLEDGE_SEQUENCE_READ_LIMIT}). Empty when `toPageId` is missing, deleted
-   * or unreadable.
-   */
-  abstract listLinkingItems(input: {
-    toPageId: string;
-    read: KnowledgeReadScope;
-    limit: number;
-  }): Promise<KnowledgeSequenceItemRecord[]>;
   /**
    * Deletes up to `limit` items of a sequence whose page was deleted before `deletedBefore`, and
    * the sequence mark with the last batch (`done`). Refuses a live page, or one deleted since.

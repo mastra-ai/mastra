@@ -317,6 +317,62 @@ describe('timeline item body links', () => {
     expect(getItem).toHaveBeenCalledTimes(1);
   });
 
+  it.each(['immediate', 'batched'])('repairs namesake item links after a local claim or ambiguity (%s)', async mode => {
+    const { storage, scope, timeline, write, edges } = await setup();
+    const { scope: other } = await storage.materializeScope({
+      address: 'org:other',
+      declaration: 'org:$orgId',
+      name: 'Other',
+      parentId: null,
+      provenance,
+    });
+    const old = await storage.createPage({ parentId: other.id, key: 'rota', name: 'Rota', provenance });
+    await write('by-name', '[[Rota]]');
+    await write('by-path', '[[org:other#rota]]');
+    const refresh = async (page: typeof old) => {
+      if (mode === 'immediate') await refreshKnowledgeLinksTo(storage, [page]);
+      else {
+        const repaired = await repairKnowledgeLinks(storage, {
+          synced: [],
+          refreshed: [{ page, withDescendants: false }],
+        });
+        await repairKnowledgeItemLinks(storage, repaired.items, { limit: 100 });
+      }
+    };
+    const local = await storage.createPage({ parentId: scope.id, key: 'local', name: 'Rota', provenance });
+    await refresh(local);
+    expect(await edges(local.id)).toEqual([[timeline.id, 'body', 1]]);
+    expect(await edges(old.id)).toEqual([[timeline.id, 'body', 1]]);
+    const tie = await storage.createPage({ parentId: scope.id, key: 'tie', name: 'Rota', provenance });
+    await refresh(tie);
+    expect(await edges(local.id)).toEqual([]);
+    expect(await edges(old.id)).toEqual([[timeline.id, 'body', 1]]);
+  });
+
+  it('bounds the item-source query by the remaining page-write budget plus one overflow row', async () => {
+    const { storage, scope, timeline, write, edges } = await setup();
+    const page = await storage.createPage({
+      parentId: scope.id,
+      key: 'source',
+      name: 'Source',
+      body: '[[Rota]]',
+      provenance,
+    });
+    await syncKnowledgePageBodyLinks(storage, page);
+    for (let i = 0; i < 150; i++) await write(`m${i}`, '[[Rota]]');
+    const listed = vi.spyOn(storage.sequences, 'listItemLinkSources');
+    const rota = await storage.createPage({ parentId: scope.id, key: 'rota', name: 'Rota', provenance });
+    await expect(refreshKnowledgeLinksTo(storage, [rota])).rejects.toBeInstanceOf(KnowledgeLinkRefreshIncompleteError);
+    expect(listed.mock.calls[0]![0].limit).toBe(MAX_KNOWLEDGE_LINK_REFRESH_SOURCES);
+    expect((await listed.mock.results[0]!.value).length).toBe(MAX_KNOWLEDGE_LINK_REFRESH_SOURCES);
+    expect(await edges(rota.id)).toEqual(
+      expect.arrayContaining([
+        [timeline.id, 'body', MAX_KNOWLEDGE_LINK_REFRESH_SOURCES - 1],
+        [page.id, 'body', 1],
+      ]),
+    );
+  });
+
   it('a batched repair leaves item links to repairKnowledgeItemLinks, which resolves them', async () => {
     const { storage, scope, timeline, write, edges } = await setup();
     await write('m1', 'ask [[Rota]]');

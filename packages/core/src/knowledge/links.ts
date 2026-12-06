@@ -354,17 +354,11 @@ export async function refreshKnowledgeLinksTo(
   }
   const found = await linkSources(storage, { refs, affected, names, namesakes }, MAX_KNOWLEDGE_LINK_REFRESH_SOURCES);
   const sources = found.ids.sort();
-  // Timeline items link like page bodies; only the items that link these refs or pages are re-read.
-  const itemSources =
-    (await storage.sequences?.listItemLinkSources({
-      refs: [...refs],
-      toPageIds: affected.map(page => page.id),
-    })) ?? [];
   const crowdedError = () =>
     new KnowledgeLinkRefreshIncompleteError(
       `More than ${MAX_KNOWLEDGE_LINK_REFRESH_NAMESAKES} pages are named ${crowded.join(', ')}; links to the rest were left as they were`,
     );
-  if (!sources.length && !itemSources.length) {
+  if (!sources.length && !storage.sequences) {
     if (crowded.length) throw crowdedError();
     return;
   }
@@ -391,17 +385,23 @@ export async function refreshKnowledgeLinksTo(
     }
     budget -= done;
   }
-  if (itemSources.length) {
-    // Items share the source budget with pages; past it they keep their links until reindexed.
-    const now = itemSources.slice(0, resolver.looked >= MAX_KNOWLEDGE_PAGE_BODY_LINKS ? 0 : Math.max(budget, 0));
-    await refreshKnowledgeItemLinks(storage, now, resolver);
-    done += now.length;
-  }
+  // Items share the remaining source budget with pages. One overflow row detects incomplete work
+  // without loading every linking item on a high-fanout target.
+  const itemBudget = resolver.looked >= MAX_KNOWLEDGE_PAGE_BODY_LINKS ? 0 : Math.max(budget, 0);
+  const itemSources =
+    (await storage.sequences?.listItemLinkSources({
+      refs: [...refs],
+      toPageIds: affected.map(page => page.id),
+      limit: itemBudget + 1,
+    })) ?? [];
+  const now = itemSources.slice(0, itemBudget);
+  await refreshKnowledgeItemLinks(storage, now, resolver);
+  done += now.length;
   const left = sources.length + itemSources.length - done;
   if (left > 0) {
     const names = pages.map(page => `"${page.name}"`).join(', ');
     throw new KnowledgeLinkRefreshIncompleteError(
-      `${left} more pages or timeline items link to ${names}; their links were left as they were`,
+      `At least ${left} more pages or timeline items link to ${names}; their links were left as they were`,
     );
   }
   if (crowded.length) throw crowdedError();
@@ -648,7 +648,7 @@ export async function repairKnowledgeLinks(
   return { rewritten: now.length, deferred, items };
 }
 
-/** What timeline items' links are looked up by after pages changed: unresolved refs, and pages they resolve to. */
+/** What timeline items' links are looked up by after pages changed: refs, and pages they resolve to. */
 export interface KnowledgeItemLinkTargets {
   refs: string[];
   toPageIds: string[];

@@ -931,40 +931,9 @@ export class LibSQLKnowledgeSequences implements KnowledgeSequencesStorage {
       limit = ' LIMIT ?';
     }
     const { rows } = await this.#read.execute({
-      sql: `SELECT DISTINCT sequenceId, itemId FROM "${T.itemLinks}" WHERE ((toPageId IS NULL AND ref IN (SELECT value FROM json_each(?))) OR toPageId IN (SELECT value FROM json_each(?)))${after} ORDER BY sequenceId, itemId${limit}`,
+      sql: `SELECT DISTINCT sequenceId, itemId FROM "${T.itemLinks}" WHERE (ref IN (SELECT value FROM json_each(?)) OR toPageId IN (SELECT value FROM json_each(?)))${after} ORDER BY sequenceId, itemId${limit}`,
       args,
     });
     return rows.map(row => ({ sequenceId: String(row.sequenceId), itemId: String(row.itemId) }));
-  }
-
-  async listLinkingItems(input: {
-    toPageId: string;
-    read: KnowledgeReadScope;
-    limit: number;
-  }): Promise<KnowledgeSequenceItemRecord[]> {
-    const { checkKnowledgeSequenceReadLimit } = await loadCore();
-    checkKnowledgeSequenceReadLimit(input.limit);
-    const target = pageReadable('tp', input.read);
-    const source = pageReadable('p', input.read);
-    const stamped = stampReadable('i', input.read);
-    const { rows } = await this.#read.execute({
-      sql: `SELECT i.* FROM "${T.items}" i
-        JOIN "${PAGES}" p ON p.id = i.sequenceId AND p.deletedAt IS NULL AND ${source.sql}
-        WHERE i.deletedAt IS NULL AND i.sequenceId <> ? AND ${stamped.sql}
-          AND EXISTS (SELECT 1 FROM "${T.itemLinks}" il WHERE il.sequenceId = i.sequenceId AND il.itemId = i.id AND il.toPageId = ?)
-          AND EXISTS (SELECT 1 FROM "${PAGES}" tp WHERE tp.id = ? AND tp.deletedAt IS NULL AND ${target.sql})
-        ORDER BY i.occurredAt IS NULL, i.occurredAt DESC, i.position IS NULL, i.position, i.id
-        LIMIT ?`,
-      args: [
-        ...source.args,
-        input.toPageId,
-        ...stamped.args,
-        input.toPageId,
-        input.toPageId,
-        ...target.args,
-        input.limit,
-      ],
-    });
-    return rows.map(toItem);
   }
 }

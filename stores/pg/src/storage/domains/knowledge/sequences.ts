@@ -1024,33 +1024,9 @@ export class PgKnowledgeSequences implements KnowledgeSequencesStorage {
       limit = ` LIMIT $${params.length}`;
     }
     const rows = await this.#client.any(
-      `SELECT DISTINCT "sequenceId", "itemId" FROM ${this.#t.itemLinks} WHERE (("toPageId" IS NULL AND "ref" = ANY($1::text[])) OR "toPageId" = ANY($2::text[]))${after} ORDER BY "sequenceId", "itemId"${limit}`,
+      `SELECT DISTINCT "sequenceId", "itemId" FROM ${this.#t.itemLinks} WHERE ("ref" = ANY($1::text[]) OR "toPageId" = ANY($2::text[]))${after} ORDER BY "sequenceId", "itemId"${limit}`,
       params,
     );
     return rows.map(row => ({ sequenceId: String(row.sequenceId), itemId: String(row.itemId) }));
-  }
-
-  async listLinkingItems(input: {
-    toPageId: string;
-    read: KnowledgeReadScope;
-    limit: number;
-  }): Promise<KnowledgeSequenceItemRecord[]> {
-    const { checkKnowledgeSequenceReadLimit } = await loadCore();
-    checkKnowledgeSequenceReadLimit(input.limit);
-    const params = new Params();
-    const target = params.add(input.toPageId);
-    const readable = this.#readableSequence('t', input.read, params);
-    const filter = new ReadFilter(input.read, params, this.#t.pages);
-    const limit = params.add(input.limit);
-    const rows = await this.#client.any(
-      `SELECT e.* FROM ${this.#t.items} e JOIN ${this.#t.sequences} t ON t."pageId" = e."sequenceId" ${readable}
-        WHERE e."deletedAt" IS NULL AND e."sequenceId" <> ${target} AND ${this.#stampReadable('e', filter)}
-          AND EXISTS (SELECT 1 FROM ${this.#t.itemLinks} il WHERE il."sequenceId" = e."sequenceId" AND il."itemId" = e."id" AND il."toPageId" = ${target})
-          AND EXISTS (SELECT 1 FROM ${this.#t.pages} tp JOIN ${this.#t.pages} ts ON ts."id" = tp."scopeId" WHERE tp."id" = ${target} AND tp."deletedAt" IS NULL AND ${filter.readable('ts')})
-        ORDER BY e."occurredAt" DESC NULLS LAST, e."position" ASC NULLS LAST, e."id"
-        LIMIT ${limit}`,
-      params.values,
-    );
-    return rows.map(toItem);
   }
 }

@@ -533,7 +533,7 @@ export class InMemoryKnowledgeSequencesStorage extends KnowledgeSequencesStorage
     const after = input.after;
     const sources: KnowledgeSequenceItemLinkSource[] = [];
     for (const [key, links] of this.#s.itemLinks) {
-      if (links.some(link => (link.toPageId === null ? refs.has(link.ref) : targets.has(link.toPageId)))) {
+      if (links.some(link => refs.has(link.ref) || (link.toPageId !== null && targets.has(link.toPageId)))) {
         const [sequenceId, itemId] = JSON.parse(key) as [string, string];
         if (after && (sequenceId < after.sequenceId || (sequenceId === after.sequenceId && itemId <= after.itemId)))
           continue;
@@ -571,39 +571,5 @@ export class InMemoryKnowledgeSequencesStorage extends KnowledgeSequencesStorage
         count: 1,
       })),
     );
-  }
-
-  async listLinkingItems(input: {
-    toPageId: string;
-    read: KnowledgeReadScope;
-    limit: number;
-  }): Promise<KnowledgeSequenceItemRecord[]> {
-    checkKnowledgeSequenceReadLimit(input.limit);
-    const target = this.lookup(input.toPageId, input.read);
-    if (!target?.readable || target.page.deletedAt) return [];
-    const readable = new Map<string, boolean>();
-    const visible = (sequenceId: string) => {
-      if (!readable.has(sequenceId)) {
-        const found = this.lookup(sequenceId, input.read);
-        readable.set(sequenceId, !!found?.readable && !found.page.deletedAt);
-      }
-      return readable.get(sequenceId)!;
-    };
-    const newestFirst = (a: KnowledgeSequenceItemRecord, b: KnowledgeSequenceItemRecord) =>
-      (a.occurredAt === null ? 1 : 0) - (b.occurredAt === null ? 1 : 0) ||
-      (b.occurredAt?.getTime() ?? 0) - (a.occurredAt?.getTime() ?? 0) ||
-      byPosition(a.position, b.position) ||
-      byCode(a.id, b.id);
-    return this.#linkingItems(input.read)
-      .filter(
-        ({ item, links }) =>
-          item.sequenceId !== input.toPageId &&
-          links.some(link => link.toPageId === input.toPageId) &&
-          visible(item.sequenceId),
-      )
-      .map(({ item }) => item)
-      .sort(newestFirst)
-      .slice(0, input.limit)
-      .map(copy);
   }
 }
