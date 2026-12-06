@@ -10,6 +10,7 @@ import type { StructuredOutputOptions } from '../../agent/types';
 import { ErrorCategory, ErrorDomain, MastraError } from '../../error';
 import type { MastraLLMVNext } from '../../llm/model/model.loop';
 import { noopLogger } from '../../logger';
+import type { MemoryConfigInternal } from '../../memory/types';
 import type { ObservabilityContext } from '../../observability';
 import { createObservabilityContext, InternalSpans, resolveObservabilityContext } from '../../observability';
 import { ProcessorRunner } from '../../processors/runner';
@@ -75,8 +76,17 @@ function assertNetworkSupportsMemory(memory: Awaited<ReturnType<Agent['getMemory
       ? (memoryConfig as { observationalMemory?: unknown }).observationalMemory
       : undefined;
 
+  // A call-level OM opt-in counts only if it is still on after merging with the Memory instance's config.
+  const runtimeObservationalMemoryEnabled =
+    isObservationalMemoryEnabled(runtimeObservationalMemory) &&
+    isObservationalMemoryEnabled(
+      memory
+        ? memory.getMergedThreadConfig(memoryConfig as MemoryConfigInternal).observationalMemory
+        : runtimeObservationalMemory,
+    );
+
   if (
-    isObservationalMemoryEnabled(runtimeObservationalMemory) ||
+    runtimeObservationalMemoryEnabled ||
     (runtimeObservationalMemory === undefined && isObservationalMemoryEnabled(configuredObservationalMemory))
   ) {
     throw new MastraError({
