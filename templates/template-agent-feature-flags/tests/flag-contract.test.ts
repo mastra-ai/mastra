@@ -478,18 +478,49 @@ test('rejects_critical_permits_without_fresh_remote_evidence', async t => {
     );
     assert.equal(pending.reason, 'timeout');
     assert.equal(pendingSignal?.aborted, true, 'The deadline cancels the remote transport');
-    let resolveLate!: (value: CriticalObservation) => void;
-    const late = await checkCriticalAdmission(
-      {
-        evaluateCritical: () =>
-          new Promise(resolve => {
-            resolveLate = resolve;
-          }),
-      },
-      subject,
-      { requestTimeoutMs: 10, maxAgeMs: 10 },
-    );
-    resolveLate(observation);
+  });
+
+  await t.test('admits a timely permit and discards the same evidence after the deadline', async () => {
+    const policy = { requestTimeoutMs: 10, maxAgeMs: 20 };
+    function requestPermit() {
+      let now = 100;
+      let deliver!: () => void;
+      const result = checkCriticalAdmission(
+        {
+          evaluateCritical: () => {
+            const startedAtMs = now;
+            return new Promise(resolve => {
+              deliver = () => resolve({ mode: 'remote', startedAtMs, completedAtMs: startedAtMs + 5, value: true });
+            });
+          },
+        },
+        { userId: 'clock-subject' },
+        policy,
+        () => now,
+      );
+      return {
+        result,
+        deliver,
+        advanceClock(elapsedMs: number) {
+          now += elapsedMs;
+        },
+      };
+    }
+
+    const timely = requestPermit();
+    timely.advanceClock(5);
+    timely.deliver();
+    assert.equal((await timely.result).reason, 'permit');
+
+    const overdue = requestPermit();
+    overdue.advanceClock(11);
+    overdue.deliver();
+    assert.equal((await overdue.result).reason, 'timeout', 'An overdue reply cannot win before the timer runs');
+
+    const afterTimer = requestPermit();
+    afterTimer.advanceClock(11);
+    const late = await afterTimer.result;
+    afterTimer.deliver();
     await Promise.resolve();
     assert.equal(late.reason, 'timeout', 'A late permit cannot replace the completed decision');
     assert.equal(late.outcome, 'uncertain');
