@@ -61,3 +61,31 @@ it.each([false, true])(
   },
   10_000,
 );
+
+it('retains local terminal retry policy before subscribe finishes', async () => {
+  const pubsub = new ValkeyStreamsPubSub({
+    url: process.env.VALKEY_URL ?? 'valkey://localhost:6381',
+    keyPrefix: randomUUID(),
+    blockMs: 50,
+    maxDeliveryAttempts: 1,
+  });
+  const delivered: number[] = [];
+  const subscribed = pubsub.subscribe(
+    'workflows',
+    async (event, ack, nack) => {
+      delivered.push(event.deliveryAttempt ?? 1);
+      if (delivered.length === 1) await nack?.();
+      else await ack();
+    },
+    { group: 'worker', uncappedEventTypes: ['workflow.end'] },
+  );
+  try {
+    await pubsub.publish('workflows', { type: 'workflow.end', data: {} }, { localOnly: true });
+    expect(delivered).toEqual([1]);
+    await subscribed;
+    await vi.waitFor(() => expect(delivered).toEqual([1, 2]));
+  } finally {
+    await subscribed;
+    await pubsub.close();
+  }
+});
