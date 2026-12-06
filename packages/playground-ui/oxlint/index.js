@@ -10,6 +10,7 @@
 // Rules (plugin name `playground-ui`):
 //   playground-ui/icon-button-size   a <Button> holding only an icon uses an `icon-*` size
 //   playground-ui/button-icon-prop   an icon beside a <Button>'s label is its `icon` / `iconEnd`, not a child
+//   playground-ui/button-loading     a <Button> shows loading through `loading`, not a Spinner or spinning icon inside
 //   playground-ui/text-role          typography comes from a DS text role, not Tailwind's text-sm / text-[13px]
 //   playground-ui/txt-tone           ink on <Txt> is its `tone` prop, not a text-* colour class
 //   playground-ui/font-mono          mono comes from <Txt font="mono">, <InlineCode> or <CodeBlock>
@@ -243,12 +244,135 @@ function buttonIconProp(context) {
       const content = contentOf(node);
       for (const prop of components[name]) {
         if (attributes.has(prop)) continue;
-        for (const icon of iconsAtEdge(content, prop, iconImports))
+        for (const icon of iconsAtEdge(content, prop, iconImports)) {
+          // A loader belongs to `loading`, not to `icon`: button-loading reports it.
+          if (loadersIn(context.sourceCode, icon).length > 0) continue;
           context.report({
             node: icon,
             message: `Pass this icon through <${name}>'s \`${prop}\` prop, not as a child beside the label.`,
           });
+        }
       }
+    },
+  };
+}
+
+// The `const` declarator a name refers to, or undefined for a prop, a `let` or a destructured value.
+function constDeclarator(sourceCode, identifier) {
+  for (let scope = sourceCode.getScope(identifier); scope; scope = scope.upper) {
+    const variable = scope.set.get(identifier.name);
+    if (!variable) continue;
+    const declarator = variable.defs.length === 1 ? variable.defs[0].node : undefined;
+    const isConst = declarator?.type === 'VariableDeclarator' && declarator.parent.kind === 'const';
+    return isConst && declarator.id.type === 'Identifier' && declarator.init ? declarator : undefined;
+  }
+  return undefined;
+}
+
+// What `const name = …` holds. A constant that refers back to itself through other constants
+// (`const glyph = on ? <Icon /> : false && glyph`) stays unknown, so walking it ends.
+function constantInit(sourceCode, identifier) {
+  const declarator = constDeclarator(sourceCode, identifier);
+  return declarator && !refersBack(sourceCode, declarator.init, [declarator]) ? declarator.init : undefined;
+}
+
+function refersBack(sourceCode, node, path) {
+  if (!node || typeof node.type !== 'string') return false;
+  if (node.type === 'Identifier') {
+    const declarator = constDeclarator(sourceCode, node);
+    if (!declarator) return false;
+    return path.includes(declarator) || refersBack(sourceCode, declarator.init, [...path, declarator]);
+  }
+  for (const [key, value] of Object.entries(node)) {
+    if (key === 'parent' || !value || typeof value !== 'object') continue;
+    // A member's property and an object's key are names, not references.
+    if (
+      !node.computed &&
+      ((node.type === 'MemberExpression' && key === 'property') || (node.type === 'Property' && key === 'key'))
+    )
+      continue;
+    for (const child of Array.isArray(value) ? value : [value]) if (refersBack(sourceCode, child, path)) return true;
+  }
+  return false;
+}
+
+// --- button-loading ------------------------------------------------------------------------------------
+// A button shows that its action is running through its `loading` prop, not a loader of its own: a `Spinner` or
+// a spinning icon in its children or its `icon` / `iconEnd`, under any wrapper, condition or `const`. What the
+// label says while it loads is the call site's choice.
+// Options: { components: ['Button'] }, the component names to check.
+const LOADING_BUTTONS = [...Object.keys(BUTTON_ICON_PROPS), 'AlertDialog.Action'];
+
+function attributesOf(element) {
+  const attributes = new Map();
+  for (const attribute of element.openingElement.attributes)
+    if (attribute.type === 'JSXAttribute') attributes.set(jsxName(attribute.name), attribute);
+  return attributes;
+}
+
+// A `Spinner`, or any glyph that spins (its class, or a `const` holding it, has `animate-spin`).
+function isLoader(sourceCode, node) {
+  if (node.type !== 'JSXElement') return false;
+  if (jsxName(node.openingElement.name) === 'Spinner') return true;
+  const className = attributesOf(node).get('className')?.value;
+  const resolve = identifier => constantInit(sourceCode, identifier);
+  return classValues(className, resolve).some(value => /(^|[\s:])animate-spin(\s|$)/.test(value));
+}
+
+// What a node renders: an element's children (its `children` prop too, not other props such as `render`), the
+// results of its conditions, what a `const` holds.
+function renderedParts(sourceCode, node) {
+  switch (node.type) {
+    case 'JSXExpressionContainer':
+    case 'TSAsExpression':
+    case 'TSNonNullExpression':
+    case 'ParenthesizedExpression':
+      return [node.expression];
+    case 'JSXElement': {
+      const childrenProp = attributesOf(node).get('children')?.value;
+      return childrenProp ? [...node.children, childrenProp] : node.children;
+    }
+    case 'JSXFragment':
+      return node.children;
+    case 'ArrayExpression':
+      return node.elements.filter(Boolean);
+    case 'ConditionalExpression':
+      return [node.consequent, node.alternate];
+    case 'LogicalExpression':
+      return node.operator === '&&' ? [node.right] : [node.left, node.right];
+    case 'Identifier': {
+      const value = constantInit(sourceCode, node);
+      return value ? [value] : [];
+    }
+    default:
+      return [];
+  }
+}
+
+// The loaders a node renders, each reported where the button uses it: a `const spinner = <Spinner />` shared by
+// several buttons is reported (and can be disabled) at each use, not where it's declared.
+function loadersIn(sourceCode, node, at) {
+  if (isLoader(sourceCode, node)) return [at ?? node];
+  const place = at ?? (node.type === 'Identifier' ? node : undefined);
+  return renderedParts(sourceCode, node).flatMap(part => loadersIn(sourceCode, part, place));
+}
+
+function buttonLoading(context) {
+  const { components = LOADING_BUTTONS } = context.options[0] ?? {};
+  const names = new Set(components);
+  const { sourceCode } = context;
+
+  return {
+    JSXElement(node) {
+      const name = jsxName(node.openingElement.name);
+      if (!names.has(name)) return;
+      const attributes = attributesOf(node);
+      const content = [...node.children, ...['children', 'icon', 'iconEnd'].map(prop => attributes.get(prop)?.value)];
+      for (const loader of new Set(content.filter(Boolean).flatMap(part => loadersIn(sourceCode, part))))
+        context.report({
+          node: loader,
+          message: `Show loading with <${name}>'s \`loading\` prop, not a loader inside it.`,
+        });
     },
   };
 }
@@ -257,25 +381,31 @@ const ICON_SIZE_CLASS = /(^|\s|:)(size|h|w)-(?!(icon-(xs|sm|md|lg)|full|auto|\[[
 const ICON_SIZE_MESSAGE =
   'Size an icon from its parent component or an <Icon size> wrapper, or with a size-icon-* class, not a size of its own.';
 
-function classValues(node) {
+function classValues(node, resolve) {
   if (!node) return [];
+  const next = child => classValues(child, resolve);
   switch (node.type) {
+    case 'Identifier':
+      return resolve ? next(resolve(node)) : [];
     case 'Literal':
       return [String(node.value)];
     case 'TemplateLiteral':
-      return [...node.quasis.map(quasi => quasi.value.raw), ...node.expressions.flatMap(classValues)];
+      return [...node.quasis.map(quasi => quasi.value.raw), ...node.expressions.flatMap(next)];
     case 'JSXExpressionContainer':
-      return classValues(node.expression);
+      return next(node.expression);
     case 'CallExpression':
-      return node.arguments.flatMap(classValues);
+      return node.arguments.flatMap(next);
     case 'ArrayExpression':
-      return node.elements.flatMap(classValues);
+      return node.elements.flatMap(next);
     case 'ObjectExpression':
-      return node.properties.flatMap(property => (property.type === 'Property' ? classValues(property.key) : []));
+      // A key is a class name, not a variable: only a computed key is read through `resolve`.
+      return node.properties.flatMap(property =>
+        property.type === 'Property' ? classValues(property.key, property.computed ? resolve : undefined) : [],
+      );
     case 'ConditionalExpression':
-      return [...classValues(node.consequent), ...classValues(node.alternate)];
+      return [...next(node.consequent), ...next(node.alternate)];
     case 'LogicalExpression':
-      return [...classValues(node.left), ...classValues(node.right)];
+      return [...next(node.left), ...next(node.right)];
     default:
       return [];
   }
@@ -863,6 +993,7 @@ const plugin = {
   rules: {
     'icon-button-size': { meta: { type: 'suggestion', schema: false }, create: iconButtonSize },
     'button-icon-prop': { meta: { type: 'suggestion', schema: false }, create: buttonIconProp },
+    'button-loading': { meta: { type: 'suggestion', schema: false }, create: buttonLoading },
     'icon-size-from-parent': { meta: { type: 'suggestion', schema: false }, create: iconSizeFromParent },
     'text-role': { meta: { type: 'suggestion', schema: false }, create: textRole },
     'txt-tone': { meta: { type: 'suggestion', schema: false }, create: txtTone },
@@ -898,6 +1029,7 @@ export const copyRuleExclusions = {
 export const recommended = {
   'playground-ui/icon-button-size': 'error',
   'playground-ui/button-icon-prop': 'error',
+  'playground-ui/button-loading': 'error',
   'playground-ui/icon-size-from-parent': 'error',
   'playground-ui/text-role': 'error',
   'playground-ui/txt-tone': 'error',

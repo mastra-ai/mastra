@@ -43,6 +43,7 @@ import {
   getAssistantRenderParts,
   getBackgroundCompletionView,
   getBackgroundWorkLifecycleView,
+  getCodeModePause,
   getMessageText,
   getNotificationSummaryView,
   getNotificationView,
@@ -1159,6 +1160,10 @@ export async function renderExistingMessages(state: TUIState, isCurrent: () => b
             // Nothing will deliver this call's result to a reloaded row, so show it stopped rather
             // than running forever.
             toolComponent.stopLiveUpdates();
+            // History only draws what a paused call waits on. Like ask_user and submit_plan, its
+            // prompt comes back only when the session emits `tool_suspended` again for the parked run.
+            const pause = getCodeModePause(message, { toolCallId: part.toolCallId, toolName, args: toolArgs });
+            if (pause) toolComponent.setCodeModePause(pause);
           }
 
           if (cancelledBackgroundToolCalls.has(part.toolCallId)) {

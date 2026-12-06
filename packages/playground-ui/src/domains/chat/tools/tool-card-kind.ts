@@ -86,8 +86,22 @@ export function badgeStatus(
   return 'running';
 }
 
-export const codeModeCall = (input: unknown, output: unknown) =>
-  isRecord(input) || typeof input === 'string' ? getCodeModeCall(input, output) : null;
+export const codeModeCall = (input: unknown, output: unknown) => getCodeModeCall(input, output);
+
+/** The suspend payload of this call; a suspension saved under its tool name may belong to another call of that tool. */
+export function ownSuspendPayload(suspended: SuspendedToolMetadata | undefined, toolCallId: string): unknown {
+  return ownSuspension(suspended, toolCallId)?.suspendPayload;
+}
+
+/** This call's suspension record, with its payload and (once stored) the resume schema. */
+export function ownSuspension(
+  suspended: SuspendedToolMetadata | undefined,
+  toolCallId: string,
+): SuspendedToolMetadata | undefined {
+  if (!suspended) return undefined;
+  if (typeof suspended.toolCallId === 'string' && suspended.toolCallId !== toolCallId) return undefined;
+  return suspended;
+}
 
 /** Approval and suspension land keyed by tool name on older runs and by call id on newer ones. */
 export function toolInteraction(

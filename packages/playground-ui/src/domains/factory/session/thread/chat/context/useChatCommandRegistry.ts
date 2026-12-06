@@ -239,7 +239,7 @@ export function useChatCommandRegistry(prefillComposer: (draft: string) => void)
       execute: async () => {
         pushNotice(
           [
-            `Factory: ${data.project?.name ?? '(none)'}`,
+            ...(data.project ? [`Factory: ${data.project.name}`] : []),
             `Session: ${sessionId || '—'}`,
             `Model: ${activeModelId ?? '—'}`,
             `Thread: ${transcript.threadId ?? '—'}`,
