@@ -123,6 +123,7 @@ export function createDemoAccess(
   for (const [id, { tokenEnv, ...profile }] of Object.entries(exampleProfiles)) {
     const token = env[tokenEnv]?.trim();
     if (!token) throw new Error(`Configure ${tokenEnv}. Run npm run setup to generate local demo tokens.`);
+    if (/\s/.test(token)) throw new Error(`${tokenEnv} must not contain whitespace.`);
     if (Object.hasOwn(tokens, token)) throw new Error('Demo authentication tokens must be unique.');
     const user = Object.freeze({ id, ...profile });
     tokens[token] = user;
