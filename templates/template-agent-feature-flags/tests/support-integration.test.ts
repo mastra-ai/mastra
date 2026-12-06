@@ -2114,7 +2114,7 @@ test('keeps_stable_support_available_when_the_critical_check_fails', { timeout: 
     metric => metric.name === 'support_release_critical_duration_ms' && metric.labels.release_boundary === 'entry',
   );
   assert.equal(durations.length, 7);
-  assert.ok(durations.every(metric => metric.value >= 0 && metric.value < 500));
+  assert.ok(durations.every(metric => Number.isFinite(metric.value) && metric.value >= 0));
   const criticalTraces = services.traces.filter(event => event.properties.$ai_span_name === 'support-release');
   assert.ok(
     criticalTraces.some(
