@@ -65,12 +65,12 @@ export function StoredSkillsPicker({
                       onCheckedChange={next => (next === true ? onAttach(skill.id) : onRemove(skill.id))}
                     />
                   </span>
-                  <span className="flex min-w-0 flex-col">
+                  <span className="flex min-w-0 flex-col wrap-anywhere">
                     <Txt as="span" variant="column" tone="ink">
                       {skill.name}
                     </Txt>
                     {skill.description && (
-                      <Txt as="span" variant="meta" tone="muted" className="mt-0.5 truncate" title={skill.description}>
+                      <Txt as="span" variant="meta" tone="muted" className="mt-0.5">
                         {skill.description}
                       </Txt>
                     )}
