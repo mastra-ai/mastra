@@ -86,6 +86,14 @@ export const mastra = new Mastra({
     description: 'Enables SSL or provides mysql2-compatible connection SSL options.',
     isOptional: true,
   },
+  {
+    name: 'allowPublicKeyRetrieval',
+    type: 'boolean',
+    description:
+      "Lets mysql2 fetch the server's RSA public key over a connection without TLS, which MySQL 8 needs for `caching_sha2_password` logins. Set to `false` when the connection uses SSL.",
+    isOptional: true,
+    defaultValue: 'true',
+  },
 ]}
 />
 
@@ -129,6 +137,14 @@ export const mastra = new Mastra({
     type: 'boolean | Record<string, unknown>',
     description: 'Enables SSL or provides mysql2-compatible connection SSL options.',
     isOptional: true,
+  },
+  {
+    name: 'allowPublicKeyRetrieval',
+    type: 'boolean',
+    description:
+      "Lets mysql2 fetch the server's RSA public key over a connection without TLS, which MySQL 8 needs for `caching_sha2_password` logins. Set to `false` when the connection uses SSL.",
+    isOptional: true,
+    defaultValue: 'true',
   },
   {
     name: 'max',
@@ -217,3 +233,5 @@ const memoryStore = await storage.getStore('memory')
 ## Production
 
 Use a durable MySQL database that your Mastra deployment can reach. Store credentials in environment variables, and enable SSL when your database provider requires it.
+
+MySQL 8 logs in with `caching_sha2_password` by default. Without TLS, the client has to fetch the server's RSA public key to complete that handshake, so `allowPublicKeyRetrieval` is enabled by default. When the connection uses SSL, set `allowPublicKeyRetrieval: false` to keep the client from requesting that key over a plaintext connection.

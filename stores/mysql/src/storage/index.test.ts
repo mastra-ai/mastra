@@ -52,6 +52,7 @@ describe('MySQL dataset field fidelity', () => {
         charset: 'latin1',
         connectionLimit: 1,
         dateStrings: true,
+        allowPublicKeyRetrieval: true,
       });
       const reader = new DatasetsMySQL({
         pool,
