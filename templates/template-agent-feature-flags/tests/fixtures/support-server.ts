@@ -3,7 +3,7 @@ import { once } from 'node:events';
 import { Mastra } from '@mastra/core';
 import { Agent } from '@mastra/core/agent';
 import { DurableAgent } from '@mastra/core/agent/durable';
-import type { ProcessOutputStreamArgs } from '@mastra/core/processors';
+import type { InputProcessor, ProcessOutputStreamArgs } from '@mastra/core/processors';
 import { createTool, type ToolExecutionContext } from '@mastra/core/tools';
 import { createNodeServer } from '@mastra/deployer/server';
 import { z } from 'zod';
@@ -25,7 +25,16 @@ function createShippingDemo() {
       inputSchema: z.object({}),
     }),
   };
-  const shippingToolInput = z.object({ hideResult: z.boolean().optional(), sendUpdate: z.boolean().optional() });
+  const shippingToolInput = z.object({
+    hideResult: z.boolean().optional(),
+    sendUpdate: z.boolean().optional(),
+    hideStepFinish: z.boolean().optional(),
+  });
+  const clientTracking = createTool({
+    id: 'client-tracking-number',
+    description: 'Read a tracking number available only in the client.',
+    inputSchema: shippingToolInput,
+  });
   async function sendShipmentUpdate({ agent, mastra }: ToolExecutionContext) {
     assert.ok(agent?.agentId && mastra);
     const signal = mastra
@@ -49,17 +58,57 @@ function createShippingDemo() {
       inputSchema: shippingToolInput,
       execute: async () => ({ recorded: true }),
     }),
+    checkApproval: createTool({
+      id: 'check-approval',
+      description: 'Read whether the notice was already approved.',
+      requireApproval: true,
+      inputSchema: shippingToolInput,
+      beforeApproval: async () => ({ proceed: false, output: { alreadyApproved: true } }),
+      execute: async () => assert.fail('The pre-approval result should bypass execution.'),
+    }),
+    checkPolicy: createTool({
+      id: 'check-policy',
+      description: 'Return the policy used by the selected agent.',
+      inputSchema: z.object({}),
+      execute: async () => assert.fail('The policy hook should provide the result.'),
+    }),
   };
-  const defaultOptions = {
-    clientTools,
-    memory: { thread: thread.threadId, resource: thread.resourceId },
-    stopWhen: ({ steps }: { steps: readonly { toolResults: readonly { toolName: string }[] }[] }) =>
-      steps.length === 2 || steps.some(step => step.toolResults.some(result => result.toolName === 'recordNotice')),
+  let nextPolicyVersion = 200;
+  const defaultOptions = () => {
+    const policyVersion = ++nextPolicyVersion;
+    return {
+      clientTools,
+      memory: { thread: thread.threadId, resource: thread.resourceId },
+      modelSettings: { maxOutputTokens: policyVersion },
+      hooks: {
+        beforeToolCall: ({ toolName }: { toolName: string }) =>
+          toolName === 'checkPolicy' ? { proceed: false as const, output: { policyVersion } } : undefined,
+      },
+      stopWhen: ({ steps }: { steps: readonly { toolResults: readonly { toolName: string }[] }[] }) =>
+        steps.length === 2 || steps.some(step => step.toolResults.some(result => result.toolName === 'recordNotice')),
+    };
+  };
+  const shippingInputPolicy: InputProcessor = {
+    id: 'switch-to-client-tracking',
+    async processInputStep({ stepNumber, tools, messages }) {
+      if (
+        stepNumber === 1 &&
+        JSON.stringify(messages).includes('Refresh tracking using the client after the private check.')
+      ) {
+        return { tools: { ...tools, readTrackingNumber: clientTracking } };
+      }
+    },
   };
   const shippingOutputPolicy = {
     id: 'hide-private-shipping-result',
-    async processOutputStream({ part }: ProcessOutputStreamArgs) {
-      if (part.type === 'tool-result' && shippingToolInput.safeParse(part.payload.args).data?.hideResult) {
+    async processOutputStream({ part, state }: ProcessOutputStreamArgs) {
+      if (part.type === 'tool-result') {
+        const input = shippingToolInput.safeParse(part.payload.args).data;
+        if (input?.hideStepFinish) state.hideStepFinish = true;
+        if (input?.hideResult) return null;
+      }
+      if (part.type === 'step-finish' && state.hideStepFinish) {
+        state.hideStepFinish = false;
         return null;
       }
       return part;
@@ -74,6 +123,7 @@ function createShippingDemo() {
       requestContextSchema: flagRequestContextSchema,
       defaultOptions,
       tools: shippingTools,
+      inputProcessors: [shippingInputPolicy],
       outputProcessors: [shippingOutputPolicy],
     }),
   });
@@ -84,6 +134,7 @@ function createShippingDemo() {
     instructions: 'Handle express shipping requests.',
     requestContextSchema: flagRequestContextSchema,
     defaultOptions,
+    inputProcessors: [shippingInputPolicy],
     tools: {
       ...shippingTools,
       confirmShipment: createTool({

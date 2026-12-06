@@ -1,6 +1,8 @@
 import type { Mastra } from '@mastra/core';
+import { isDurableAgentLike, type AgentExecutionOptionsBase } from '@mastra/core/agent';
 import type { DurableAgentStreamResult } from '@mastra/core/agent/durable';
 import type { TracingContext } from '@mastra/core/observability';
+import type { OutputProcessor } from '@mastra/core/processors';
 import type { RequestContext } from '@mastra/core/request-context';
 import type { ChunkType, MastraModelOutput } from '@mastra/core/stream';
 import { z } from 'zod';
@@ -16,7 +18,6 @@ const agentRouteSuccessSchema = z.object({
   answer: agentAnswerSchema,
   variant: z.string().optional(),
 });
-const toolCallContextSchema = z.object({ toolCallId: z.string() });
 export const agentRouteResultSchema = z.union([
   agentRouteSuccessSchema,
   agentRouteSuccessSchema.omit({ answer: true }).extend({ stop: protectedStopSchema }),
@@ -31,7 +32,46 @@ export type AgentRouteHandler = (
 ) => Promise<z.infer<typeof agentRouteResultSchema>>;
 
 type GenerationOutcome = 'success' | 'error' | 'blocked';
-type StopCause = Extract<ChunkType, { type: 'finish' }>['payload']['stopCause'];
+type FinishPayload = Extract<ChunkType, { type: 'finish' }>['payload'];
+
+const toolCallSchema = z.object({
+  toolCallId: z.string(),
+  toolName: z.string(),
+  providerExecuted: z.boolean().optional(),
+});
+const toolCallsSchema = z.array(toolCallSchema);
+const durableToolStepSchema = z.object({
+  toolCalls: toolCallsSchema,
+  toolResults: z.array(
+    toolCallSchema.extend({
+      result: z.unknown().optional(),
+      error: z.unknown().optional(),
+      aborted: z.boolean().optional(),
+      resultBlocked: z.boolean().optional(),
+      approval: z.object({ approved: z.boolean().optional() }).optional(),
+    }),
+  ),
+});
+
+function durableStepHasPendingTools(finish: FinishPayload | undefined) {
+  const step = durableToolStepSchema.safeParse(finish?.output?.steps?.at(-1));
+  if (!step.success) return undefined;
+  return step.data.toolCalls.some(
+    call =>
+      !call.providerExecuted &&
+      !step.data.toolResults.some(
+        outcome =>
+          outcome.toolCallId === call.toolCallId &&
+          outcome.toolName === call.toolName &&
+          (outcome.providerExecuted ||
+            outcome.result !== undefined ||
+            outcome.error !== undefined ||
+            outcome.aborted ||
+            outcome.resultBlocked ||
+            outcome.approval?.approved === false),
+      ),
+  );
+}
 
 interface AgentRouterOptions<Route> {
   evaluate: (subject: FlagSubject, abortSignal?: AbortSignal) => Promise<FlagExecution>;
@@ -93,42 +133,50 @@ export function createAgentRouter<Route extends { agentId: string }>(
     const agent = mastra.getAgentById(route.agentId);
     const settings = generation?.(snapshot);
     const exposureKeys = settings?.expose;
-    const requestContext: RequestContext<any> =
+    const requestContext =
       runtime?.requestContext ??
       options.createRequestContext?.(snapshot, runtime?.subject) ??
       createFlagRequestContext(snapshot);
     const telemetry = startTelemetry?.(mastra, snapshot, route.agentId, tracingContext, requestContext);
     let outcome: GenerationOutcome = 'error';
     try {
-      const defaults = await agent.getDefaultOptions({ requestContext });
-      const configuredHooks = agent.getConfiguredToolHooks();
-      const beforeToolCall = defaults.hooks?.beforeToolCall ?? configuredHooks?.beforeToolCall;
-      const afterToolCall = defaults.hooks?.afterToolCall ?? configuredHooks?.afterToolCall;
-      const observedToolOutcomes = new Map<string, number>();
-      const recordToolOutcome = (call: { context: unknown; toolName: string }) => {
-        const context = toolCallContextSchema.safeParse(call.context);
-        if (context.success) {
-          const key = JSON.stringify([context.data.toolCallId, call.toolName]);
-          observedToolOutcomes.set(key, (observedToolOutcomes.get(key) ?? 0) + 1);
-        }
-      };
-      const attempt = await agent
-        .stream(message, {
+      const stepOutcomes = new Map<string, Map<string, string>>();
+      const selectedAgent = isDurableAgentLike(agent) ? agent : agent.__fork();
+      if (selectedAgent !== agent) {
+        // Observe the model step before user processors filter its events. Compose this on
+        // the run's fork when Mastra resolves the defaults, leaving the registered agent intact.
+        const observer: OutputProcessor = {
+          id: 'route-tool-outcomes',
+          async processOutputStream({ part }) {
+            if (part.type === 'step-start') stepOutcomes.set(part.runId, new Map());
+            if (
+              (part.type === 'tool-result' && !part.payload.preliminary) ||
+              part.type === 'tool-error' ||
+              part.type === 'tool-output-denied'
+            ) {
+              stepOutcomes.get(part.runId)?.set(part.payload.toolCallId, part.payload.toolName);
+            }
+            return part;
+          },
+        };
+        selectedAgent.getDefaultOptions = async runtime => {
+          const defaults = await agent.getDefaultOptions(runtime);
+          const processors =
+            defaults.outputProcessors ?? (await agent.listConfiguredOutputProcessors(runtime?.requestContext));
+          return { ...defaults, outputProcessors: [observer, ...processors] };
+        };
+      }
+      // Keep the registered stream entry point, including any instrumentation around it.
+      const streamAgent: (
+        message: string,
+        options: AgentExecutionOptionsBase<unknown> & { structuredOutput?: never },
+      ) => Promise<MastraModelOutput<unknown> | DurableAgentStreamResult<unknown>> = agent.stream;
+      const attempt = await streamAgent
+        .call(selectedAgent, message, {
           requestContext,
           abortSignal,
           closeOnSuspend: true,
           eagerToolExecution: false,
-          hooks: {
-            async beforeToolCall(call) {
-              const replacement = await beforeToolCall?.(call);
-              if (replacement?.proceed === false && replacement.output !== undefined) recordToolOutcome(call);
-              return replacement;
-            },
-            async afterToolCall(call) {
-              await afterToolCall?.(call);
-              if (call.output !== undefined || call.error !== undefined) recordToolOutcome(call);
-            },
-          },
           ...(settings?.maxSteps === undefined ? {} : { maxSteps: settings.maxSteps }),
           tracingContext: telemetry?.tracingContext ?? tracingContext,
           onStepFinish:
@@ -142,13 +190,13 @@ export function createAgentRouter<Route extends { agentId: string }>(
           const wrapped = 'output' in stream;
           const output = wrapped ? stream.output : stream;
           const settledTools = new Map<string, string>();
-          let stopCause: StopCause;
+          let finish: FinishPayload | undefined;
           let suspended = false;
           try {
             for await (const chunk of output.fullStream) {
               if (chunk.runId !== stream.runId) continue;
               if (chunk.type === 'step-start') settledTools.clear();
-              if (chunk.type === 'finish') stopCause = chunk.payload.stopCause;
+              if (chunk.type === 'finish') finish = chunk.payload;
               if (chunk.type === 'tool-error' || chunk.type === 'tool-output-denied') {
                 settledTools.set(chunk.payload.toolCallId, chunk.payload.toolName);
               }
@@ -163,20 +211,19 @@ export function createAgentRouter<Route extends { agentId: string }>(
             for (const part of finalStep?.content ?? []) {
               if (part.type === 'tool-result') settledTools.set(part.toolCallId, part.toolName);
             }
-            const finalToolCalls = finalStep?.toolCalls ?? result.toolCalls;
-            const earlierCalls = result.steps.slice(0, -1).flatMap(step => step.toolCalls);
-            const pendingTool = finalToolCalls.some(({ payload: { providerExecuted, toolCallId, toolName } }) => {
-              if (providerExecuted || settledTools.get(toolCallId) === toolName) return false;
-
-              // Count outcomes before output processors can filter a result. An earlier
-              // outcome with a reused ID does not settle the final call.
-              const outcomes = observedToolOutcomes.get(JSON.stringify([toolCallId, toolName])) ?? 0;
-              const earlierOccurrences = earlierCalls.filter(
-                ({ payload }) => payload.toolCallId === toolCallId && payload.toolName === toolName,
-              ).length;
-              return outcomes <= earlierOccurrences;
-            });
-            return { result, stopCause, pendingTool };
+            // Use the calls the SDK actually dispatched, including any edits by processors.
+            const nativeOutput = finish?.output;
+            const nativeCalls = toolCallsSchema.safeParse(
+              nativeOutput && 'toolCalls' in nativeOutput ? nativeOutput.toolCalls : undefined,
+            );
+            const finalCalls = nativeCalls.success
+              ? nativeCalls.data
+              : (finalStep?.toolCalls ?? result.toolCalls).map(({ payload }) => payload);
+            const outcomes = stepOutcomes.get(stream.runId) ?? settledTools;
+            const pendingTool =
+              (wrapped ? durableStepHasPendingTools(finish) : undefined) ??
+              finalCalls.some(call => !call.providerExecuted && outcomes.get(call.toolCallId) !== call.toolName);
+            return { result, stopCause: finish?.stopCause, pendingTool };
           } finally {
             if (wrapped && !suspended) stream.cleanup();
           }

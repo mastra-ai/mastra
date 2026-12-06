@@ -38,6 +38,7 @@ type ModelRequest = {
   input: unknown[];
   tools?: { name: string }[];
   stream?: boolean;
+  max_output_tokens?: number;
 };
 
 type ExposureEvent = {
@@ -285,17 +286,44 @@ async function supportServices(
         callId: lookupWithUpdate ? undefined : 'call_support_0',
       };
     }
+    const privateClientCheck = content.includes('Refresh tracking using the client after the private check.');
+    if (privateClientCheck) {
+      toolCall = {
+        name: 'readTrackingNumber',
+        input: toolOutputs.length ? {} : { hideStepFinish: true },
+        callId: 'call_support_0',
+      };
+    }
+    if (content.includes('Check approval again without showing the result.')) {
+      toolCall = { name: 'checkApproval', input: { hideResult: toolOutputs.length > 0 }, callId: 'call_support_0' };
+    }
+    const verifyingPolicy = content.includes('Check that the tool and model use the same policy.');
+    if (verifyingPolicy && toolOutputs.length === 0) toolCall = { name: 'checkPolicy', input: {} };
     let answer = 'Check the sync queue.';
     if (content.includes('shipping requests.')) answer = 'Check the tracking number.';
     if (content.includes('Check the carrier note.')) answer = 'Internal carrier note.';
+    if (verifyingPolicy && toolOutputs.length) {
+      answer = toolOutputs.some(
+        item =>
+          typeof item === 'object' &&
+          item !== null &&
+          'output' in item &&
+          typeof item.output === 'string' &&
+          item.output.includes(`"policyVersion":${body.max_output_tokens}}`),
+      )
+        ? 'The tool and model used the same policy.'
+        : 'The tool and model used different policies.';
+    }
     let textWithTool: string | undefined;
     if (toolCall) {
       if (content.includes('Include a brief preamble.')) textWithTool = 'I will check the document.';
       if (toolCall.name === 'recordNotice') textWithTool = 'Your shipment arrives Friday.';
       if (toolCall.name === 'lookupShipment') textWithTool = 'I will look up the shipment.';
       if (toolCall.name === 'readTrackingNumber' && toolOutputs.length) {
-        textWithTool = lookupWithUpdate ? 'I will look up the shipment.' : 'I refreshed the tracking number.';
+        textWithTool =
+          lookupWithUpdate || privateClientCheck ? 'I will look up the shipment.' : 'I refreshed the tracking number.';
       }
+      if (toolCall.name === 'checkApproval' && toolOutputs.length) textWithTool = 'The notice was already approved.';
     }
     const item = toolCall
       ? {
@@ -1185,6 +1213,30 @@ test('routes_custom_agents_with_a_configured_flag_policy', { timeout: 40_000 }, 
         `I refreshed the tracking number.\n\nAgent: \`${agentId}\` · Variant: \`${variant}\``,
       );
     });
+    for (const [prompt, expectedReply] of [
+      ['Refresh tracking using the client after the private check.', undefined],
+      ['Check approval again without showing the result.', 'The notice was already approved.'],
+      ['Check that the tool and model use the same policy.', 'The tool and model used the same policy.'],
+    ] as const) {
+      await t.test(`${agentId}: ${prompt}`, async () => {
+        const firstRequest = requests.length;
+        const response = await request(routerPath, studio, studioAgentTurn(profile, prompt));
+        const chunks = studioStreamChunks(await requireStatus(response, 200));
+        assert.equal(requests.length - firstRequest, 2);
+        const answer = chunks
+          .filter(chunk => chunk.type === 'text-delta')
+          .map(chunk => chunk.payload?.text)
+          .join('');
+        if (expectedReply === undefined) {
+          assert.match(JSON.stringify(requests.at(-1)?.input), /TRACK-123/);
+          assert.ok(chunks.some(chunk => chunk.type === 'tripwire'));
+          assert.equal(answer, '');
+          return;
+        }
+        assert.ok(chunks.some(chunk => chunk.type === 'finish'));
+        assert.equal(answer, `${expectedReply}\n\nAgent: \`${agentId}\` · Variant: \`${variant}\``);
+      });
+    }
   }
   const suspended = await requireStatus(
     await request(routerPath, studio, studioAgentTurn('bob', 'Confirm the express shipment.')),
@@ -1222,12 +1274,12 @@ test('routes_custom_agents_with_a_configured_flag_policy', { timeout: 40_000 }, 
       .join(''),
     'Your shipment arrives Friday.\n\nAgent: `shipping-express` · Variant: `beta`',
   );
-  assert.deepEqual(evaluations, [...Array(7).fill('alice'), ...Array(10).fill('bob')]);
+  assert.deepEqual(evaluations, [...Array(10).fill('alice'), ...Array(13).fill('bob')]);
   assert.deepEqual(
     requestedFlags,
     evaluations.map(() => [experimentalModel]),
   );
-  assert.equal(requests.length, 25);
+  assert.equal(requests.length, 37);
 });
 
 test('denies_untrusted_identity_and_direct_or_cross_profile_execution', { timeout: 40_000 }, async t => {
