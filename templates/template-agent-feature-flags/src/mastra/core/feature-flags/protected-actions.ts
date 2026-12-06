@@ -100,7 +100,7 @@ export async function runDocumentAnalysis(
     // The controlled action is synchronous: permission is consumed without another await.
     const lines = document.split(/\r?\n/);
     const result = {
-      wordCount: document.match(/[\p{L}\p{N}]+/gu)?.length ?? 0,
+      wordCount: document.match(/[\p{L}\p{N}][\p{L}\p{N}\p{M}]*/gu)?.length ?? 0,
       headings: lines.flatMap(line => line.match(/^\s{0,3}#{1,6}\s+(.+)$/)?.[1]?.trim() ?? []),
       actionItems: lines.flatMap(line => line.match(/^\s*[-*+]\s+\[ \]\s+(.+)$/)?.[1]?.trim() ?? []),
     };

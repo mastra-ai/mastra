@@ -421,6 +421,19 @@ test('routes_stable_and_beta_with_one_native_context', { timeout: 30_000 }, asyn
     metrics.find(metric => metric.name === 'support_release_duration_ms' && metric.value === sampleDuration)?.labels,
     { release_outcome: 'success' },
   );
+
+  await t.test('counts canonically equivalent words without counting standalone marks', async () => {
+    const { createProtectedActionContext, runDocumentAnalysis } =
+      await import('../src/mastra/core/feature-flags/protected-actions.ts');
+    const context = createProtectedActionContext({ evaluatedAt: new Date().toISOString(), decisions: {} }, subject);
+    for (const [text, wordCount] of [
+      ['caféine', 1],
+      ['cafe\u0301ine', 1],
+      ['\u0301', 0],
+    ] as const) {
+      assert.deepEqual(await runDocumentAnalysis(context, text), { wordCount, headings: [], actionItems: [] });
+    }
+  });
 });
 
 test('resumes_persisted_assignment_and_rejects_invalid_state', { timeout: 30_000 }, async t => {
