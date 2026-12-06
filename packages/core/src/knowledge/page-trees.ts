@@ -32,10 +32,14 @@ export interface KnowledgePageTreeDelete {
 }
 
 /** The refusal for a page with child pages, naming how many pages a delete with children would take. @internal */
-export async function knowledgePageHasChildrenMessage(storage: KnowledgeStorage, page: KnowledgePage): Promise<string> {
+export async function knowledgePageHasChildrenMessage(
+  storage: KnowledgeStorage,
+  page: KnowledgePage,
+  label = `"${page.name}"`,
+): Promise<string> {
   const count = (await knowledgeSubtree(storage, page, MAX_KNOWLEDGE_DELETE_PAGES)).length;
   if (count > MAX_KNOWLEDGE_DELETE_PAGES) return tooLarge(page);
-  return `"${page.name}" has child pages: ${count} pages with it. To delete them all, pass withChildren: true and expectedPages: ${count}.`;
+  return `${label} has child pages: ${count} pages with it. To delete them all, pass withChildren: true and expectedPages: ${count}.`;
 }
 
 function tooLarge(page: KnowledgePage): string {
@@ -54,14 +58,48 @@ async function countedSubtree(storage: KnowledgeStorage, input: KnowledgePageTre
   return pages;
 }
 
+/** Refuses the tree when a scope page sits under one of its pages: no store deletes a scope page. */
+async function refuseChildScopes(storage: KnowledgeStorage, pages: KnowledgePage[]): Promise<void> {
+  for (let start = 0; start < pages.length; start += MAX_KNOWLEDGE_DELETE_CHUNK_PAGES) {
+    const chunk = pages.slice(start, start + MAX_KNOWLEDGE_DELETE_CHUNK_PAGES);
+    const counts = await storage.countChildScopes({ parentIds: chunk.map(page => page.id), read: 'all' });
+    const parent = chunk.find(page => counts[page.id]);
+    if (!parent) continue;
+    const [scope] = (await storage.listChildScopes({ parentId: parent.id, read: 'all', limit: 1 })).pages;
+    throw new Error(
+      `"${parent.name}" has a scope under it ("${scope?.name ?? '?'}"); a scope page can't be deleted, so move that scope out first.`,
+    );
+  }
+}
+
+/**
+ * Refuses the next chunk when a page still to delete has changed since the tree was read: a page
+ * moved out of the tree takes its subtree with it, and those pages' own versions don't change.
+ * Locks the pages first where the store locks rows, so the check holds until the chunk commits.
+ */
+async function checkRemaining(store: KnowledgeStorage, remaining: KnowledgePage[], versions: Map<string, number>) {
+  const ids = remaining.map(page => page.id);
+  await store.lockPages(ids);
+  const now = new Map((await store.getPages({ ids, read: 'all' })).map(page => [page.id, page]));
+  for (const page of remaining) {
+    const current = now.get(page.id);
+    if (!current || current.version !== versions.get(page.id) || current.parentId !== page.parentId) {
+      throw new KnowledgeConflictError(page.id);
+    }
+  }
+}
+
 /**
  * Deletes a page and every page under it, deepest first, when the subtree holds exactly
  * `expectedPages` pages (at most {@link MAX_KNOWLEDGE_DELETE_PAGES}) and none is declared in config.
  * Pages go in chunks of {@link MAX_KNOWLEDGE_DELETE_CHUNK_PAGES}, each in its own transaction where
- * the store has them (one page at a time elsewhere). A failed chunk deletes nothing of its own and
- * stops the delete: the chunks before it stay deleted, and since children go before their parents,
- * every page left still has its parent. The error says how many were deleted and the `expectedPages`
- * that finishes it in a second call. The root goes last, so its `expectedVersion` still holds then.
+ * the store has them (one page at a time elsewhere). A failed chunk stops the delete: the chunks before
+ * it stay deleted and, on a store with transactions, the failed chunk deletes nothing of its own (on
+ * others, the pages it deleted before the failure stay deleted and are counted). Since children go
+ * before their parents, every page left still has its parent. The error says how many were deleted
+ * and the `expectedPages` that finishes it in a second call. Before each chunk, every page still to
+ * delete must be where and as it was read, so a page moved out of the tree meanwhile stops the delete
+ * instead of losing the pages under it. A tree with a scope page under it is refused up front.
  * The deleted pages lose their vectors and pins, and links to them are re-resolved. Shared by the
  * host and the `knowledge_page` tool; access is the caller's to check.
  * @internal
@@ -81,6 +119,10 @@ export async function deleteKnowledgePageTree(
     const template = await host.runtime.templatePageRef(page);
     if (template) throw new Error(`"${template}" is declared in config; change the scope's pages to remove it.`);
   }
+  await refuseChildScopes(storage, pages);
+  const versions = new Map(
+    pages.map(page => [page.id, page.id === input.page.id ? input.expectedVersion : page.version]),
+  );
 
   // Breadth-first puts every page after its parent, so the reverse deletes children first.
   const order = pages.reverse();
@@ -90,11 +132,12 @@ export async function deleteKnowledgePageTree(
     for (let start = 0; start < order.length; start += MAX_KNOWLEDGE_DELETE_CHUNK_PAGES) {
       const chunk = order.slice(start, start + MAX_KNOWLEDGE_DELETE_CHUNK_PAGES);
       const remove = async (store: KnowledgeStorage, into: KnowledgePage[]) => {
+        await checkRemaining(store, order.slice(start), versions);
         for (const page of chunk) {
           into.push(
             await store.deletePage({
               id: page.id,
-              expectedVersion: page.id === input.page.id ? input.expectedVersion : page.version,
+              expectedVersion: versions.get(page.id)!,
               deletedBy: input.deletedBy,
             }),
           );

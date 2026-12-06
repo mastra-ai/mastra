@@ -21,7 +21,7 @@ import { knowledgeRoleOn } from './access';
 import { knowledgeRoleAtLeast } from './declarations';
 import type { KnowledgeRole } from './declarations';
 import { moveKnowledgePageAndRelink } from './host-writes';
-import { refreshKnowledgeLinksTo, syncKnowledgePageBodyLinks, updateKnowledgeLinks } from './links';
+import { knowledgeSubtree, refreshKnowledgeLinksTo, syncKnowledgePageBodyLinks, updateKnowledgeLinks } from './links';
 import {
   KNOWLEDGE_READ_BODY_TOKENS,
   KNOWLEDGE_READ_INLINE_TOKENS,
@@ -1471,6 +1471,8 @@ function pageTool(host: KnowledgePageToolHost, canRead: boolean) {
         targetHome.id === home.id ? 'editor' : 'owner',
         targetHome.id === home.id ? 'Merging into a page' : 'Merging a page across scopes',
       );
+      // Only the pages the merge carries change paths; the target's own subtree stays where it was.
+      const carried = (await knowledgeSubtree(storage, page)).slice(1).map(child => child.id);
       const merged = await storage.mergePages({
         sourceId: page.id,
         sourceVersion: args.expectedVersion ?? page.version,
@@ -1482,7 +1484,8 @@ function pageTool(host: KnowledgePageToolHost, canRead: boolean) {
       await updateKnowledgeLinks(host.warn, async () => {
         const source = { ...page, deletedAt: merged.updatedAt, mergedInto: merged.id };
         await syncKnowledgePageBodyLinks(storage, source);
-        await refreshKnowledgeLinksTo(storage, [source, merged], { withDescendants: true });
+        const moved = carried.length ? await storage.getPages({ ids: carried, read: 'all' }) : [];
+        await refreshKnowledgeLinksTo(storage, [source, merged, ...moved]);
       });
       return done(merged);
     },

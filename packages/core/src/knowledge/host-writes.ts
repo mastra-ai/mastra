@@ -413,8 +413,7 @@ export async function removeKnowledgePage(
       throw new KnowledgeConflictError(expected.id);
     }
     if ((error as Error | undefined)?.name === 'KnowledgePageHasChildrenError') {
-      if ('id' in input) throw new Error(await knowledgePageHasChildrenMessage(storage, page));
-      throw new Error(`${ref} has child pages; remove them first.`);
+      throw new Error(await knowledgePageHasChildrenMessage(storage, page, ref));
     }
     throw error;
   }

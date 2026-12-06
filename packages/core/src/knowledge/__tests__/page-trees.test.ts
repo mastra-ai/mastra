@@ -277,6 +277,101 @@ describe('page-tree limits', () => {
     expect(await live(root.id)).toBe(false);
   });
 
+  it('refuses a tree with a scope under one of its pages before deleting anything', async () => {
+    const { knowledge, live } = setup();
+    const { root, pages } = await wiki(knowledge, 1_002);
+    const store = await knowledge.getStorage();
+    // pages[1] goes in the last chunk, and no store deletes a scope page, so a scope under it would
+    // stop the delete there. Core only puts scopes under scope pages and the in-memory store
+    // refuses others, but PostgreSQL, LibSQL, MySQL and MongoDB take any live parent.
+    const scopeParent = pages[1]!.page.id;
+    const countChildScopes = store.countChildScopes.bind(store);
+    store.countChildScopes = async input => ({
+      ...(await countChildScopes(input)),
+      ...(input.parentIds.includes(scopeParent) ? { [scopeParent]: 1 } : {}),
+    });
+    const listChildScopes = store.listChildScopes.bind(store);
+    store.listChildScopes = async input =>
+      input.parentId === scopeParent
+        ? { pages: [{ ...root, id: 'scope-inner', name: 'Inner', isScope: true }] }
+        : listChildScopes(input);
+
+    await expect(knowledge.removePage({ id: root.id, withChildren: true, expectedPages: 1_002 })).rejects.toThrow(
+      '"Wiki p1" has a scope under it ("Inner"); a scope page can\'t be deleted, so move that scope out first.',
+    );
+    for (const { page } of pages) expect(await live(page.id)).toBe(true);
+  });
+
+  it('stops before a chunk when a page left in the tree moved since it was read', async () => {
+    const { knowledge, live } = setup();
+    const { root, pages } = await wiki(knowledge, 2_500);
+    const archive = (await knowledge.upsertPage({ scope: 'org:acme', path: 'archive', name: 'Archive' })).page;
+    const store = await knowledge.getStorage();
+    // pages[50] goes in the last chunk and its children, pages[501..510], in the second.
+    const moved = pages[50]!.page;
+    const child = pages[501]!.page;
+    expect(child.parentId).toBe(moved.id);
+    let transactions = 0;
+    const transaction = store.transaction.bind(store);
+    store.transaction = async (operation, options) => {
+      if (++transactions === 2) {
+        await store.movePage({
+          id: moved.id,
+          expectedVersion: moved.version,
+          parentId: archive.id,
+          provenance: { author: 'other' },
+        });
+      }
+      return transaction(operation, options);
+    };
+
+    await expect(knowledge.removePage({ id: root.id, withChildren: true, expectedPages: 2_500 })).rejects.toThrow(
+      /^Deleted 1000 of 2500 pages under "Wiki", then stopped/,
+    );
+    // The moved page took its children out of the tree: none of them is deleted.
+    expect(await live(moved.id)).toBe(true);
+    expect(await live(child.id)).toBe(true);
+  });
+
+  it('re-resolves the pages a merge carries, however large the page it merges into', async () => {
+    const { knowledge, call } = setup({ allowBulkEdits: true });
+    const target = (await knowledge.upsertPage({ scope: 'org:acme', path: 'big', name: 'Big' })).page;
+    const store = await knowledge.getStorage();
+    for (let i = 0; i < 10_001; i++) {
+      await store.createPage({ parentId: target.id, name: `Big ${i}`, provenance: { author: 'host' } });
+    }
+    await knowledge.upsertPage({ scope: 'org:acme', path: 'small', name: 'Small' });
+    await knowledge.upsertPage({ scope: 'org:acme', path: 'small/carried', name: 'Carried' });
+    const [linker] = await linkers(knowledge, 1, ['big/carried']);
+    expect(await resolvedLinks(knowledge, [linker!])).toBe(0);
+
+    await call('knowledge_page', { op: 'merge', page: 'org:acme#small', into: 'org:acme#big' });
+    // The carried page sits past the first 10,000 pages under "Big", where a walk of the whole tree stops.
+    expect(await resolvedLinks(knowledge, [linker!])).toBe(1);
+  }, 120_000);
+
+  it('goes on to the next 100 linking pages when one 100 uses up its lookups', async () => {
+    const { knowledge } = setup();
+    const { root } = await wiki(knowledge, 2);
+    const ids: string[] = [];
+    // Each linking page looks up 11 refs of its own, so 100 of them pass the 1,000-lookup budget.
+    for (let i = 0; i < 150; i++) {
+      const missing = Array.from({ length: 11 }, (_, j) => `[[Missing ${i}-${j}]]`).join(' ');
+      const { page } = await knowledge.upsertPage({
+        scope: 'org:acme',
+        path: `linker-${i}`,
+        name: `Linker ${i}`,
+        body: `See [[org:acme#wiki]] ${missing}`,
+      });
+      ids.push(page.id);
+    }
+
+    await knowledge.removePage({ id: root.id, withChildren: true, expectedPages: 2 });
+    const store = await knowledge.getStorage();
+    // The first 100 stop after 91 pages (1,002 lookups); the second 100 holds the last 50 and does them all.
+    expect(await store.listPageBodyLinkSources({ toPageIds: [root.id] })).toHaveLength(9);
+  });
+
   it('stops reading a refused tree once it passes the delete limit', async () => {
     const { knowledge, live } = setup();
     const root = (await knowledge.upsertPage({ scope: 'org:acme', path: 'flat', name: 'Flat' })).page;

@@ -340,11 +340,7 @@ export async function refreshKnowledgeLinksTo(
     return;
   }
   let done = 0;
-  chunks: for (
-    let start = 0;
-    start < Math.min(sources.length, maxSources);
-    start += MAX_KNOWLEDGE_LINK_REFRESH_SOURCES
-  ) {
+  for (let start = 0; start < Math.min(sources.length, maxSources); start += MAX_KNOWLEDGE_LINK_REFRESH_SOURCES) {
     const batch = sources.slice(start, Math.min(start + MAX_KNOWLEDGE_LINK_REFRESH_SOURCES, maxSources));
     const toRead = batch.filter(id => !found.read.has(id));
     const live = new Map(
@@ -356,7 +352,8 @@ export async function refreshKnowledgeLinksTo(
     }
     const resolver = new BodyLinkResolver(storage);
     for (const id of batch) {
-      if (resolver.looked >= MAX_KNOWLEDGE_PAGE_BODY_LINKS) break chunks;
+      // The rest of this chunk keeps its links; the next chunk gets its own lookups.
+      if (resolver.looked >= MAX_KNOWLEDGE_PAGE_BODY_LINKS) break;
       const source = live.get(id);
       // A source that is gone keeps no links.
       if (source) await syncKnowledgePageBodyLinks(storage, source, resolver);
