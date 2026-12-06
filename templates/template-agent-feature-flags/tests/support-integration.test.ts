@@ -91,6 +91,7 @@ async function supportServices(
   const exposureWaiters: { count: number; resolve: () => void }[] = [];
   const criticalWaiters: { count: number; resolve: () => void }[] = [];
   const criticalResponses: Promise<void | { error: unknown }>[] = [];
+  let criticalObserverStatus = 204;
 
   async function assertCriticalResponses() {
     const failure = (await Promise.all(criticalResponses)).find(result => result !== undefined);
@@ -202,7 +203,7 @@ async function supportServices(
       const count = Number(new URL(request.url, 'http://localhost').searchParams.get('count'));
       if (criticalEvaluations.length < count)
         await new Promise<void>(resolve => criticalWaiters.push({ count, resolve }));
-      response.writeHead(204).end();
+      response.writeHead(criticalObserverStatus).end();
       return;
     }
 
@@ -324,6 +325,9 @@ async function supportServices(
     metrics,
     rejected,
     assertCriticalResponses,
+    failCriticalObserver() {
+      criticalObserverStatus = 503;
+    },
     env,
   };
 }
@@ -1753,6 +1757,24 @@ test('stops_protected_tool_and_workflow_actions_without_changing_assignment', { 
     'Cancellation while checking permission never invokes the action',
   );
   assert.deepEqual(cancelledActive.snapshot.value.checkpoint, activeCancellation.snapshot.value.checkpoint);
+  mode = 'permit';
+
+  await t.test('settles an active resume when the cancellation observer fails', async () => {
+    const saved = await run('start');
+    const modelCalls = services.requests.length;
+    mode = 'cancel';
+    services.failCriticalObserver();
+    const stopped = await checkpointProcess(
+      { ...services.env, BETA_CRITICAL_REQUEST_TIMEOUT_MS: '5000' },
+      'resume-cancel',
+      { runId: saved.runId, criticalCount: services.criticalEvaluations.length + 1 },
+    );
+    assert.match(stopped.error, /503 !== 204/);
+    assert.equal(stopped.snapshot.status, 'canceled');
+    assert.deepEqual(stopped.snapshot.value.checkpoint, saved.snapshot.value.checkpoint);
+    assert.deepEqual(await run('inspect', { runId: saved.runId }), stopped.snapshot);
+    assert.equal(services.requests.length, modelCalls);
+  });
   mode = 'permit';
 
   flags = stableFlags;

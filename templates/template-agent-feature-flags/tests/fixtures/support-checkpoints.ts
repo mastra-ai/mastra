@@ -40,10 +40,19 @@ if (operation === 'start') {
             },
           );
           assert.equal(response.status, 204);
-          return true;
         })();
-        const checkpointObserved = await Promise.race([pending.then(() => false), checkpoint]);
-        if (checkpointObserved) await run.cancel();
+        const outcome = await Promise.race([
+          pending.then(() => ({ observed: false }) as const),
+          checkpoint.then(
+            () => ({ observed: true }) as const,
+            (error: unknown) => ({ observed: false, error }) as const,
+          ),
+        ]);
+        if ('error' in outcome) {
+          await Promise.allSettled([run.cancel(), pending]);
+          throw outcome.error;
+        }
+        if (outcome.observed) await run.cancel();
       } finally {
         observer.abort();
       }
