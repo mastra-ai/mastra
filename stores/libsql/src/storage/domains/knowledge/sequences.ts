@@ -83,7 +83,8 @@ export const KNOWLEDGE_SEQUENCE_DDL = [
     count INTEGER NOT NULL,
     PRIMARY KEY (sequenceId, itemId, ref)
   )`,
-  `CREATE INDEX IF NOT EXISTS idx_kseq_item_links_ref ON "${T.itemLinks}" (ref) WHERE toPageId IS NULL`,
+  // Every row by ref, resolved or not: a page claiming a name finds the item links resolved to a namesake.
+  `CREATE INDEX IF NOT EXISTS idx_kseq_item_links_by_ref ON "${T.itemLinks}" (ref)`,
   `CREATE INDEX IF NOT EXISTS idx_kseq_item_links_to ON "${T.itemLinks}" (toPageId)`,
 ];
 
