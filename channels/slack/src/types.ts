@@ -212,6 +212,19 @@ interface SlackProviderConfigBase extends SlackAdapterChannelConfigBase {
   logger?: SlackAdapterConfig['logger'];
 
   /**
+   * Use Slack's `agent_view` manifest feature and adapter mode instead of the
+   * default `assistant_view`. Enables per-message DM threading, automatic DM
+   * session titles, and mid-run DM replies.
+   *
+   * Apps this provider manages switch to `agent_view` on creation, or on the
+   * next startup for existing installations (preserving custom manifest fields
+   * and suggested prompts).
+   *
+   * @default false
+   */
+  agentView?: boolean;
+
+  /**
    * Base URL for webhook callbacks.
    * Required when calling connect() to create apps.
    * Can also be set later via setBaseUrl() or auto-detected from server config.
@@ -581,6 +594,13 @@ export interface SlackAppManifest {
     }>;
     assistant_view?: {
       assistant_description: string;
+      suggested_prompts?: Array<{
+        title: string;
+        message: string;
+      }>;
+    };
+    agent_view?: {
+      agent_description: string;
       suggested_prompts?: Array<{
         title: string;
         message: string;
