@@ -128,6 +128,28 @@ export function restoreRunAgentScopes(requestContext: RequestContext<any>): void
 }
 
 /**
+ * Re-marks `mastra__scopes` on a run context a step received as JSON (an evented step's event) while
+ * it still equals the scopes the run saved when it started. The event carries the context from one
+ * step to the next, so scopes a processor or tool wrote or deleted stay unmarked and give the run
+ * nothing, as they do on a run whose steps share one context.
+ */
+export function restoreSavedRunAgentScopes(
+  requestContext: RequestContext<any>,
+  savedEntries: Record<string, unknown> | undefined,
+): void {
+  const scopes = requestContext.get(MASTRA_SCOPES_KEY);
+  const saved = savedEntries?.[MASTRA_SCOPES_KEY];
+  if (
+    Array.isArray(scopes) &&
+    Array.isArray(saved) &&
+    scopes.length === saved.length &&
+    scopes.every((scope, index) => scope === saved[index])
+  ) {
+    restoreRunAgentScopes(requestContext);
+  }
+}
+
+/**
  * True when Mastra has a registered server that does not mark itself as reserving agent scopes.
  * Such a server (released before agent scopes) passes a request body's `scopes` option and
  * `requestContext.mastra__scopes` through to the agent.
