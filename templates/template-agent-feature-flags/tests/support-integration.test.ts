@@ -1683,6 +1683,14 @@ test('stops_protected_tool_and_workflow_actions_without_changing_assignment', { 
   assert.deepEqual(cancelledSnapshot.value.checkpoint, cancelled.snapshot.value.checkpoint);
   assert.deepEqual([services.requests.length, services.criticalEvaluations.length], beforeCancel);
 
+  await t.test('reports a rejected resume before the critical checkpoint', async () => {
+    const missing = await run('resume-cancel', {
+      runId: 'missing-checkpoint-run',
+      criticalCount: services.criticalEvaluations.length + 1,
+    });
+    assert.match(missing.error, /This workflow run was not suspended/);
+  });
+
   mode = 'permit';
   const activeCancellation = await run('start');
   mode = 'cancel';

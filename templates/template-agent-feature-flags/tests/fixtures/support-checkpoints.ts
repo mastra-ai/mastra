@@ -29,12 +29,23 @@ if (operation === 'start') {
   try {
     const pending = run.resume({ resumeData: { proceed: true }, requestContext: context() });
     if (operation === 'resume-cancel') {
-      const observed = await fetch(
-        new URL(`/wait-for-critical?count=${args.criticalCount}`, process.env.POSTHOG_HOST),
-        { signal: AbortSignal.timeout(12_000) },
-      );
-      assert.equal(observed.status, 204);
-      await run.cancel();
+      const observer = new AbortController();
+      try {
+        const checkpoint = (async () => {
+          const response = await fetch(
+            new URL(`/wait-for-critical?count=${args.criticalCount}`, process.env.POSTHOG_HOST),
+            {
+              signal: AbortSignal.any([observer.signal, AbortSignal.timeout(12_000)]),
+            },
+          );
+          assert.equal(response.status, 204);
+          return true;
+        })();
+        const checkpointObserved = await Promise.race([pending.then(() => false), checkpoint]);
+        if (checkpointObserved) await run.cancel();
+      } finally {
+        observer.abort();
+      }
     }
     const result = await pending;
     payload = { result, snapshot: await load(args.runId) };
