@@ -148,7 +148,7 @@ export type PageLinkLists = { in: LinkedPage[]; out: LinkedPage[] };
 function linkedPages(page: KnowledgePagePayload, index: KnowledgePageRefIndex) {
   const counts = new Map<string, { page: KnowledgePagePayload; count: number }>();
   for (const ref of page.body ? bodyLinkRefs(page.body) : []) {
-    const target = index.resolve(ref);
+    const target = index.resolve(ref) ?? resolveKnowledgeItemRef(index, ref)?.page;
     if (!target || target.id === page.id) continue;
     counts.set(target.id, { page: target, count: (counts.get(target.id)?.count ?? 0) + 1 });
   }

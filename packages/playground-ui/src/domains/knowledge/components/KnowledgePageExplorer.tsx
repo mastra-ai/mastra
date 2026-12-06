@@ -1130,6 +1130,8 @@ export function KnowledgePageExplorer({
     const mentions = detail.notes.flatMap(note => note.mentions).filter(key => key && key !== own);
     const refs = bodyLinkRefs(detail.page.body ?? '')
       .map(ref => ref.trim())
+      // A `[[page@itemId]]` ref also asks for its page, since no page answers to the whole ref.
+      .flatMap(ref => (ref.lastIndexOf('@') > 0 ? [ref, ref.slice(0, ref.lastIndexOf('@'))] : [ref]))
       .filter(key => key && key !== own);
     const out = [...mentions, ...refs];
     // The page route resolves ids and `scope#path` refs, never a bare name: a `[[Name]]` the explorer does not hold
