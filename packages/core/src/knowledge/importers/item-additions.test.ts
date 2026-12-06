@@ -115,6 +115,19 @@ describe('importer item keys', () => {
     expect((await page('crm/same'))?.body).toBe('body of a');
   });
 
+  it('refuses a key change onto one a sibling holds, and leaves both pages as they were', async () => {
+    const { run, page } = setup();
+    await run([
+      { op: 'upsert', item: item({ sourceId: 'a', key: 'a' }) },
+      { op: 'upsert', item: item({ sourceId: 'b', key: 'b' }) },
+    ]);
+    const receipt = await run([{ op: 'upsert', item: item({ sourceId: 'a', key: 'b' }) }]);
+    expect(receipt).toMatchObject({ outcome: 'succeeded', counts: { refused: 1 } });
+    expect(receipt.refused).toEqual([{ sourceId: 'a', reason: 'occupied' }]);
+    expect((await page('crm/a'))?.body).toBe('body of a');
+    expect((await page('crm/b'))?.body).toBe('body of b');
+  });
+
   it.each([
     ['key with path', { key: 'a', path: ['a'] }, /key is not allowed with path/],
     ['an empty key', { key: '' }, /key must not be empty or blank/],
