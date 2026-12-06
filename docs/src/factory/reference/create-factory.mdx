@@ -67,12 +67,16 @@ The Factory UI is available at `http://localhost:4111`.
 
 ## Platform provisioning
 
-Platform setup creates a project with Factory enabled and an organization API key. It also ensures a production environment exists and attaches a Neon Postgres database. The project region (`us` unless you pass `--region eu`) determines the database region:
+Platform setup creates a project with Factory enabled and an organization API key. It also ensures a production environment exists and attaches a Neon Postgres database. The project region comes only from `--region` (there is no region prompt) and defaults to `us`. It determines the database region:
 
 | Project region | Neon region |
 | - | - |
+| `us` (default) | `aws-us-west-2` |
 | `eu` | `aws-eu-central-1` |
-| `us` | `aws-us-west-2` |
+| `pdx` | `aws-us-west-2` |
+| `iad` | `aws-us-east-1` |
+| `sfo` | `aws-us-west-2` |
+| `ams` | `aws-eu-central-1` |
 
 Successful provisioning writes these values to `.env`, preserving unrelated entries:
 
@@ -119,9 +123,9 @@ If provisioning fails, the command warns and preserves the local project. Values
     },
     {
       name: '--region <region>',
-      type: "'eu' | 'us'",
+      type: "'us' | 'eu' | 'pdx' | 'iad' | 'sfo' | 'ams'",
       description:
-        'Platform project region. Defaults to us. Other values are rejected before downloading the template, including with --no-platform.',
+        'Platform project region. Defaults to us; the installer does not prompt for it. See the region table above for the database region each value maps to. Other values are rejected before downloading the template, including with --no-platform.',
       isOptional: true,
     },
     {
