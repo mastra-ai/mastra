@@ -5697,10 +5697,10 @@ export class WorkflowEventProcessor extends EventProcessor {
     // retry the publish instead of rerunning the handler. Each publish retry
     // spends one delivery past the budget, so the publish count is derived
     // from the delivery count and survives eviction.
+    const hasTerminalCallback =
+      this.onWorkflowTerminal && (event.type === 'workflow.end' || event.type === 'workflow.fail');
     try {
-      const mayRetryTerminalCallback =
-        this.onWorkflowTerminal && (event.type === 'workflow.end' || event.type === 'workflow.fail');
-      if (priorAttempts >= WorkflowEventProcessor.MAX_DELIVERY_ATTEMPTS && !mayRetryTerminalCallback) {
+      if (priorAttempts >= WorkflowEventProcessor.MAX_DELIVERY_ATTEMPTS && !hasTerminalCallback) {
         // Its dispatch must read the run after the checks below, not before them.
         prefetched = undefined;
         if ((event.type === 'workflow.step.run' || event.type === 'workflow.step.end') && baseWorkflowData.workflowId) {
@@ -5796,7 +5796,9 @@ export class WorkflowEventProcessor extends EventProcessor {
       // Deterministic failures (e.g. a throwing user callback) would fail the
       // same way on every redelivery, so fail them on the first attempt.
       const exhausted =
-        missingSnapshot || attempts >= WorkflowEventProcessor.MAX_DELIVERY_ATTEMPTS || isNonRedeliverable(err);
+        missingSnapshot ||
+        (!hasTerminalCallback && attempts >= WorkflowEventProcessor.MAX_DELIVERY_ATTEMPTS) ||
+        isNonRedeliverable(err);
       // Record an exhausted event at the full budget so a redelivery never
       // reruns its handler, even if its pending-failure entry is evicted.
       this.#setDeliveryAttempts(

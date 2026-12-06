@@ -143,7 +143,7 @@ async function setup({
 
 describe('evented terminal publication ordering', () => {
   it('redelivers the original terminal event when the callback exceeds the execution retry budget', async () => {
-    const { args, mastra, processor, endEvent, events, deleted } = await setup();
+    const { args, mastra, processor, endEvent, events, deleted, rejectWhen } = await setup();
     await processor.end(args);
     const event = endEvent();
     let failures = 4;
@@ -159,8 +159,14 @@ describe('evented terminal publication ordering', () => {
     expect(events.filter(({ topic }) => topic === 'workflows-finish')).toEqual([]);
     expect(events.some(({ event }) => event.type === 'workflow.fail')).toBe(false);
 
-    expect(await consumer.handle({ ...event, deliveryAttempt: 5 })).toEqual({ ok: true });
-    expect(onWorkflowTerminal).toHaveBeenCalledTimes(5);
+    rejectWhen(topic => topic === 'workflows-finish');
+    expect(await consumer.handle({ ...event, deliveryAttempt: 5 })).toEqual({ ok: false, retry: true });
+    expect(deleted).not.toHaveBeenCalled();
+    expect(events.some(({ event }) => event.type === 'workflow.fail')).toBe(false);
+
+    rejectWhen();
+    expect(await consumer.handle({ ...event, deliveryAttempt: 6 })).toEqual({ ok: true });
+    expect(onWorkflowTerminal).toHaveBeenCalledTimes(6);
     expect(events.filter(({ topic }) => topic === 'workflows-finish').map(({ event }) => event.type)).toContain(
       'workflow.end',
     );
