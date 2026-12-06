@@ -10,6 +10,7 @@ export const documentAnalysis = createTool({
   inputSchema: z.object({
     document: z
       .string()
+      .max(16_000, 'Document input must contain at most 16,000 characters including surrounding whitespace.')
       .refine(document => {
         const length = document.trim().length;
         return length >= 1 && length <= 12_000;

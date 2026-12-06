@@ -28,6 +28,10 @@ function createShippingDemo() {
     model: 'openai/gpt-5-mini',
     instructions: 'Handle express shipping requests.',
     requestContextSchema: flagRequestContextSchema,
+    defaultOptions: {
+      stopWhen: ({ steps }: { steps: readonly { toolResults: readonly { toolName: string }[] }[] }) =>
+        steps.some(step => step.toolResults.some(result => result.toolName === 'recordNotice')),
+    },
     tools: {
       confirmShipment: createTool({
         id: 'confirm-shipment',
@@ -35,6 +39,12 @@ function createShippingDemo() {
         inputSchema: z.object({}),
         requireApproval: true,
         execute: async () => ({ confirmed: true }),
+      }),
+      recordNotice: createTool({
+        id: 'record-notice',
+        description: 'Record that the recipient was told the shipment date.',
+        inputSchema: z.object({}),
+        execute: async () => ({ recorded: true }),
       }),
     },
     outputProcessors: [

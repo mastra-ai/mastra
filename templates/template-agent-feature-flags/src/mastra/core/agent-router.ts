@@ -1,6 +1,7 @@
 import type { Mastra } from '@mastra/core';
 import type { TracingContext } from '@mastra/core/observability';
 import type { RequestContext } from '@mastra/core/request-context';
+import type { ChunkType } from '@mastra/core/stream';
 import { z } from 'zod';
 import { createFlagRequestContext } from './feature-flags/request-context.ts';
 import { protectedStopSchema, type ProtectedStop } from './feature-flags/critical-control.ts';
@@ -28,6 +29,7 @@ export type AgentRouteHandler = (
 ) => Promise<z.infer<typeof agentRouteResultSchema>>;
 
 type GenerationOutcome = 'success' | 'error' | 'blocked';
+type StopCause = Extract<ChunkType, { type: 'finish' }>['payload']['stopCause'];
 
 interface AgentRouterOptions<Route> {
   evaluate: (subject: FlagSubject, abortSignal?: AbortSignal) => Promise<FlagExecution>;
@@ -97,9 +99,11 @@ export function createAgentRouter<Route extends { agentId: string }>(
     let outcome: GenerationOutcome = 'error';
     try {
       const attempt = await agent
-        .generate(message, {
+        .stream(message, {
           requestContext,
           abortSignal,
+          closeOnSuspend: true,
+          eagerToolExecution: false,
           ...(settings?.maxSteps === undefined ? {} : { maxSteps: settings.maxSteps }),
           tracingContext: telemetry?.tracingContext ?? tracingContext,
           onStepFinish:
@@ -109,10 +113,14 @@ export function createAgentRouter<Route extends { agentId: string }>(
                 }
               : undefined,
         })
-        .then(
-          result => ({ result }),
-          (error: unknown) => ({ error }),
-        );
+        .then(async stream => {
+          let stopCause: StopCause;
+          for await (const chunk of stream.fullStream) {
+            if (chunk.type === 'finish' && chunk.runId === stream.runId) stopCause = chunk.payload.stopCause;
+          }
+          return { result: await stream.getFullOutput(), stopCause };
+        })
+        .catch((error: unknown) => ({ error }));
       const stop = options.getStop?.(requestContext);
       if (stop) {
         outcome = 'blocked';
@@ -120,12 +128,12 @@ export function createAgentRouter<Route extends { agentId: string }>(
       }
       abortSignal?.throwIfAborted();
       if ('error' in attempt) throw attempt.error;
-      const { result } = attempt;
+      const { result, stopCause } = attempt;
       if (result.error) throw result.error;
       if (
         result.tripwire ||
         result.finishReason === 'suspended' ||
-        result.finishReason === 'tool-calls' ||
+        (result.finishReason === 'tool-calls' && (stopCause === 'max_steps' || stopCause === undefined)) ||
         !agentAnswerSchema.safeParse(result.text).success
       ) {
         throw new Error('The selected agent did not produce a completed response.');

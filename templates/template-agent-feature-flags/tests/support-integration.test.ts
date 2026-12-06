@@ -37,6 +37,7 @@ type ModelRequest = {
   model: string;
   input: unknown[];
   tools?: { name: string }[];
+  stream?: boolean;
 };
 
 type ExposureEvent = {
@@ -252,46 +253,75 @@ async function supportServices(
       ) {
         toolCall = { name: 'confirmShipment', input: {} };
       }
+      if (content.includes('Record the shipment notice.') && body.tools?.some(tool => tool.name === 'recordNotice')) {
+        toolCall = { name: 'recordNotice', input: {} };
+      }
     }
     let answer = 'Check the sync queue.';
     if (content.includes('shipping requests.')) answer = 'Check the tracking number.';
     if (content.includes('Check the carrier note.')) answer = 'Internal carrier note.';
+    const textWithTool =
+      toolCall?.name === 'recordNotice'
+        ? 'Your shipment arrives Friday.'
+        : toolCall && content.includes('Include a brief preamble.')
+          ? 'I will check the document.'
+          : undefined;
     const item = toolCall
       ? {
-          type: 'function_call',
+          type: 'function_call' as const,
           id: `fc_support_${toolOutputs.length}`,
           name: toolCall.name,
           call_id: `call_support_${toolOutputs.length}`,
           arguments: JSON.stringify(toolCall.input),
         }
       : {
-          type: 'message',
+          type: 'message' as const,
           id: 'msg_support',
           role: 'assistant',
           content: [{ type: 'output_text', text: answer, annotations: [] }],
         };
-    response.setHeader('content-type', 'application/json');
-    response.end(
-      JSON.stringify({
-        id: 'resp_support',
-        model: body.model,
-        created_at: 0,
-        status: 'completed',
-        usage: { input_tokens: 30, output_tokens: 8 },
-        output:
-          toolCall && content.includes('Include a brief preamble.')
-            ? [
-                {
-                  type: 'message',
-                  id: 'msg_support_preamble',
-                  role: 'assistant',
-                  content: [{ type: 'output_text', text: 'I will check the document.', annotations: [] }],
-                },
-                item,
-              ]
-            : [item],
-      }),
-    );
+    const output = textWithTool
+      ? [
+          {
+            type: 'message' as const,
+            id: 'msg_support_preamble',
+            role: 'assistant',
+            content: [{ type: 'output_text', text: textWithTool, annotations: [] }],
+          },
+          item,
+        ]
+      : [item];
+    const payload = {
+      id: 'resp_support',
+      model: body.model,
+      created_at: 0,
+      status: 'completed',
+      usage: { input_tokens: 30, output_tokens: 8 },
+      output,
+    };
+
+    if (!body.stream) {
+      response.setHeader('content-type', 'application/json');
+      response.end(JSON.stringify(payload));
+      return;
+    }
+
+    response.setHeader('content-type', 'text/event-stream');
+    const send = (event: object) => response.write(`data: ${JSON.stringify(event)}\n\n`);
+    send({ type: 'response.created', response: { ...payload, status: 'in_progress', output: [] } });
+    for (const [outputIndex, outputItem] of output.entries()) {
+      const field = { output_index: outputIndex, item_id: outputItem.id };
+      if (outputItem.type === 'function_call') {
+        send({ type: 'response.output_item.added', ...field, item: { ...outputItem, arguments: '' } });
+        send({ type: 'response.function_call_arguments.delta', ...field, delta: outputItem.arguments });
+      } else {
+        send({ type: 'response.output_item.added', ...field, item: { ...outputItem, content: [] } });
+        send({ type: 'response.output_text.delta', ...field, delta: outputItem.content[0].text });
+      }
+      send({ type: 'response.output_item.done', ...field, item: { ...outputItem, status: 'completed' } });
+    }
+    send({ type: 'response.completed', response: payload });
+    response.end();
   });
 
   await new Promise<void>((resolve, reject) => {
@@ -497,7 +527,7 @@ test('routes_stable_and_beta_with_one_native_context', { timeout: 30_000 }, asyn
       contextEntries.filter(entry => entry !== undefined),
     );
     const result = await documentAnalysis.execute!(
-      { document: '    - [ ] Code example\n\n- [ ] Real task' },
+      { document: '\n \t\n    - [ ] Code example\n\n- [ ] Real task\n' },
       { requestContext },
     );
     assert.deepEqual(result, { wordCount: 4, headings: [], actionItems: ['Real task'] });
@@ -513,6 +543,12 @@ test('routes_stable_and_beta_with_one_native_context', { timeout: 30_000 }, asyn
       assert.ok(validation && 'error' in validation && validation.error);
       assert.match(validation.message, /Document must contain between 1 and 12,000 characters/);
     }
+    const oversizedInput = await documentAnalysis.execute!(
+      { document: 'Notes\n'.padEnd(16_001, '\n') },
+      { requestContext },
+    );
+    assert.ok(oversizedInput && 'error' in oversizedInput && oversizedInput.error);
+    assert.match(oversizedInput.message, /Document input must contain at most 16,000 characters/);
   });
 });
 
@@ -1030,14 +1066,32 @@ test('routes_custom_agents_with_a_configured_flag_policy', { timeout: 40_000 }, 
   assert.ok(declinedChunks.some(chunk => chunk.type === 'tripwire'));
   assert.ok(!declinedChunks.some(chunk => chunk.type === 'text-delta' || chunk.type === 'finish'));
   assert.ok(!declined.includes('Internal carrier note.'));
-  assert.deepEqual(evaluations, ['alice', 'bob', 'bob', 'bob']);
+  const notice = await requireStatus(
+    await request(
+      routerPath,
+      studio,
+      studioAgentTurn('bob', 'When will the shipment arrive? Record the shipment notice.'),
+    ),
+    200,
+  );
+  const noticeChunks = studioStreamChunks(notice);
+  assert.ok(noticeChunks.some(chunk => chunk.type === 'finish'));
+  assert.equal(
+    noticeChunks
+      .filter(chunk => chunk.type === 'text-delta')
+      .map(chunk => chunk.payload?.text)
+      .join(''),
+    'Your shipment arrives Friday.\n\nAgent: `shipping-express` · Variant: `beta`',
+  );
+  assert.deepEqual(evaluations, ['alice', 'bob', 'bob', 'bob', 'bob']);
   assert.deepEqual(requestedFlags, [
     [experimentalModel],
     [experimentalModel],
     [experimentalModel],
     [experimentalModel],
+    [experimentalModel],
   ]);
-  assert.equal(requests.length, 4);
+  assert.equal(requests.length, 5);
 });
 
 test('denies_untrusted_identity_and_direct_or_cross_profile_execution', { timeout: 40_000 }, async t => {
@@ -1434,10 +1488,10 @@ test('checkpoint_demo_cli_preserves_a_stopped_beta_run_across_processes', { time
 import { mastra } from ${JSON.stringify(new URL('../src/mastra/index.ts', import.meta.url).href)};
 for (const key of ['supportAgent', 'supportAgentV2']) {
   const agent = mastra.getAgent(key);
-  const generate = agent.generate;
-  agent.generate = function (...args) {
+  const stream = agent.stream;
+  agent.stream = function (...args) {
     appendFileSync(${JSON.stringify(invocations)}, JSON.stringify({ agentId: agent.id }) + '\\n');
-    return generate.apply(this, args);
+    return stream.apply(this, args);
   };
 }
 `,

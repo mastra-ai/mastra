@@ -80,10 +80,12 @@ export function protectedWorkflowFor(context: Pick<RequestContext, 'getRaw'>) {
 }
 
 function linesOutsideCodeBlocks(document: string): string[] {
+  // Skip blank boundary lines while retaining the first content line's indentation.
+  const markdown = document.trimEnd().replace(/^(?:[ \t]*(?:\r\n?|\n))+/, '');
   const events = postprocess(
     parse()
       .document()
-      .write(preprocess()(document, undefined, true)),
+      .write(preprocess()(markdown, undefined, true)),
   );
   const codeLines = new Set<number>();
   for (const [event, token] of events) {
@@ -92,7 +94,7 @@ function linesOutsideCodeBlocks(document: string): string[] {
     const lastLine = token.end.column === 1 ? token.end.line - 1 : token.end.line;
     for (let line = token.start.line; line <= lastLine; line++) codeLines.add(line);
   }
-  return document.split(/\r\n?|\n/).filter((_, index) => !codeLines.has(index + 1));
+  return markdown.split(/\r\n?|\n/).filter((_, index) => !codeLines.has(index + 1));
 }
 
 export async function runDocumentAnalysis(
