@@ -128,12 +128,32 @@ describe('importer item keys', () => {
     expect((await page('crm/mine'))?.body).toBe('body of b');
   });
 
+  it('refuses an item whose link rel holds a newline, so every links section line stays one line', async () => {
+    const { run, page } = setup();
+    const receipt = await run([
+      { op: 'upsert', item: item({ sourceId: 'bob' }) },
+      { op: 'upsert', item: item({ sourceId: 'deal', links: [{ sourceId: 'bob', rel: 'owned\nby' }] }) },
+      { op: 'upsert', item: item({ sourceId: 'deal2', links: [{ sourceId: 'bob', rel: 'owned by' }] }) },
+    ]);
+    expect(receipt.refused).toEqual([{ sourceId: 'deal', reason: 'invalid' }]);
+    expect(await page('crm/deal')).toBeNull();
+    expect((await page('crm/deal2'))?.body).toBe('body of deal2\n\nLinks:\n- owned by: [[docs:acme#crm/bob]]');
+  });
+
   it.each([
     ['key with path', { key: 'a', path: ['a'] }, /key is not allowed with path/],
     ['an empty key', { key: '' }, /key must not be empty or blank/],
     ['a blank key', { key: '  ' }, /key must not be empty or blank/],
     ['a key too long encoded', { key: ':'.repeat(171) }, /512/],
     ['a fingerprint over 256 characters', { fingerprint: 'f'.repeat(257) }, /fingerprint must be at most 256/],
+    ['a newline in a key', { key: 'a\nb' }, /key must not contain a newline/],
+    ['a newline in a path segment', { path: ['a\nb'] }, /path segments must not contain a newline/],
+    ['a newline in the sourceId it is keyed by', { sourceId: 'a\nb' }, /sourceId must not contain a newline/],
+    [
+      'a newline in a link rel',
+      { links: [{ sourceId: 'y', rel: 'owned\nby' }] },
+      /link rel must not contain a newline/,
+    ],
   ])('refuses %s', (_name, fields, problem) => {
     expect(knowledgeImportItemProblem({ sourceId: 'x', title: 'X', ...fields }, 1)).toMatch(problem);
   });

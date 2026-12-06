@@ -272,13 +272,21 @@ function fitKnowledgeImportDescription(description: string): string {
 }
 
 /**
- * Why an item can never land, whatever the store holds: a reserved `sourceId`, or a `path` the host
+ * Why an item can never land, whatever the store holds: a reserved `sourceId`, a newline in a link's
+ * `rel` or in a page key (its `key`, a `path` segment, or the `sourceId` it is keyed by), or a `path` the host
  * can't place (with `parent` or `fallbackParent`, empty, an empty or blank segment, a page key too long to
  * link to, or deeper than a page can sit under a target `targetDepth` keys deep). Null when it can.
  */
 export function knowledgeImportItemProblem(item: KnowledgeImportDeclaration, targetDepth: number): string | null {
   if (item.sourceId.startsWith(KNOWLEDGE_IMPORT_PATH_STUB_PREFIX)) {
     return `sourceId must not start with "${KNOWLEDGE_IMPORT_PATH_STUB_PREFIX}"`;
+  }
+  // A links section line holds a rel and page keys; a newline in either would split it.
+  if ((item as Partial<KnowledgeImportItem>).links?.some(link => link.rel?.includes('\n'))) {
+    return 'link rel must not contain a newline';
+  }
+  if (item.key === undefined && item.path === undefined && item.sourceId.includes('\n')) {
+    return 'sourceId must not contain a newline when it is the page key';
   }
   const fingerprint = (item as Partial<KnowledgeImportItem>).fingerprint;
   if (fingerprint !== undefined && fingerprint.length > MAX_KNOWLEDGE_IMPORT_FINGERPRINT_LENGTH) {
@@ -287,6 +295,7 @@ export function knowledgeImportItemProblem(item: KnowledgeImportDeclaration, tar
   if (item.key !== undefined) {
     if (item.path !== undefined) return 'key is not allowed with path';
     if (!item.key.trim()) return 'key must not be empty or blank';
+    if (item.key.includes('\n')) return 'key must not contain a newline';
     if (knowledgeImportKey(item.key).length > MAX_KNOWLEDGE_PAGE_LINK_REF_LENGTH) {
       return `key must be at most ${MAX_KNOWLEDGE_PAGE_LINK_REF_LENGTH} characters encoded`;
     }
@@ -297,6 +306,7 @@ export function knowledgeImportItemProblem(item: KnowledgeImportDeclaration, tar
     return 'path is not allowed with parent or fallbackParent';
   if (path.length === 0) return 'path must have at least one segment';
   if (path.some(segment => !segment.trim())) return 'path segments must not be empty or blank';
+  if (path.some(segment => segment.includes('\n'))) return 'path segments must not contain a newline';
   // The encoded key, which can be three times the segment.
   if (path.some(segment => knowledgeImportKey(segment).length > MAX_KNOWLEDGE_PAGE_LINK_REF_LENGTH)) {
     return `path segment keys must be at most ${MAX_KNOWLEDGE_PAGE_LINK_REF_LENGTH} characters`;
