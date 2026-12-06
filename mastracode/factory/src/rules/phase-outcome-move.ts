@@ -21,13 +21,16 @@ export interface PhaseOutcomeMoveDeps {
  * ended. False when the card holds no outcome for its current phase. A refusal throws a
  * {@link FactoryRuleRejectedError}, settled unless the card kept changing under the request.
  *
+ * With `expected`, return false unless the active phase still holds a pending outcome
+ * reported by this binding. Hosted review verdicts are not applied by this helper.
+ *
  * Every caller asks under the same ingress for one report, so a run end seen twice (by the
  * dispatcher watching the run and by the session itself) asks once and gets one verdict.
  */
 export async function applyPhaseOutcome(
   deps: PhaseOutcomeMoveDeps,
   binding: FactoryRunEndedBinding,
-  expected?: { phase: string; revision: number },
+  expected?: { phase: string },
 ): Promise<boolean> {
   for (let attempt = 1; ; attempt++) {
     const item = await deps.storage.get({ orgId: binding.orgId, id: binding.workItemId });
@@ -36,7 +39,6 @@ export async function applyPhaseOutcome(
     if (
       expected &&
       (item.factoryProjectId !== binding.factoryProjectId ||
-        item.revision !== expected.revision ||
         item.stages.length !== 1 ||
         item.stages[0] !== expected.phase ||
         reported?.bindingId !== binding.id ||

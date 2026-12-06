@@ -55,6 +55,7 @@ export async function createFactoryOutcomeTools(options: {
   storage: WorkItemsStorage;
   sessions?: FactorySessionSourceLookup;
   boards?: BoardRegistry | ProjectBoardSource;
+  /** Hosted runs use their pinned phase revision; the host records and applies review verdicts. */
   resolveBoundRun?: (context: RequestContext) => Promise<{
     binding: FactoryRunBindingRecord;
     phase: string;
@@ -176,8 +177,11 @@ export async function createFactoryOutcomeTools(options: {
               patch: { metadata: { [PHASE_OUTCOME_METADATA_KEY]: stamp } },
             });
           } catch (error) {
-            // Something else wrote the card; read it again and report on what it is now.
-            if (error instanceof WorkItemUpdateConflictError && attempt < 3) continue;
+            if (error instanceof WorkItemUpdateConflictError) {
+              // A hosted kickoff cannot change the revision it was authorized to work on.
+              if (currentBoundRun) throw new Error('Factory outcome no longer matches the bound phase revision.');
+              if (attempt < 3) continue;
+            }
             throw error;
           }
           return {
