@@ -197,6 +197,9 @@ function parseConnectionString(
       }
     }
   }
+  if (typeof sslParam === 'boolean') {
+    sslParam = sslParam ? {} : undefined;
+  }
   if (sslParam && typeof sslParam === 'object') {
     base.ssl = sslParam as PoolOptions['ssl'];
   }

@@ -168,6 +168,28 @@ describe('MySQLStore configuration', () => {
     await store.close();
   });
 
+  it('enables ssl for a connection string when ssl is true', async () => {
+    const store = new MySQLStore({
+      connectionString: 'mysql://user:pass@localhost:3306/mastra',
+      ssl: true,
+    });
+
+    expect(createPool).toHaveBeenLastCalledWith(expect.objectContaining({ ssl: {} }));
+
+    await store.close();
+  });
+
+  it('leaves ssl unset for a connection string when ssl is false', async () => {
+    const store = new MySQLStore({
+      connectionString: 'mysql://user:pass@localhost:3306/mastra?ssl=true',
+      ssl: false,
+    });
+
+    expect(createPool).toHaveBeenLastCalledWith(expect.not.objectContaining({ ssl: expect.anything() }));
+
+    await store.close();
+  });
+
   it('forwards allowPublicKeyRetrieval when the caller opts in', async () => {
     const hostStore = new MySQLStore({
       host: 'localhost',
