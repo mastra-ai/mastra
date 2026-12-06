@@ -85,10 +85,11 @@ export interface KnowledgeMovePageInput {
    * was edited, moved (or one of its ancestors moved), removed, or replaced by a new page at the same
    * path, before or after the lookup, it throws `KnowledgeConflictError` and moves nothing; a `parent`
    * removed after the lookup throws `KnowledgeNotFoundError`. On stores whose transactions keep
-   * outside writes out (PostgreSQL, libSQL), a change between the check and the move is caught too;
-   * elsewhere it isn't, and on the in-memory store, whose transaction lets outside writes in, a
-   * refused move can roll back another write made during the call. Takes the place of
-   * `expectedVersion`.
+   * outside writes out (PostgreSQL, libSQL), an ancestor moved between the check and the move is
+   * caught too; elsewhere it isn't, and on the in-memory store, whose transaction lets outside writes
+   * in, a refused move can roll back another write made during the call. A move or edit of the page
+   * itself in that gap conflicts on every store, because it changes the page's version. Takes the
+   * place of `expectedVersion`.
    */
   expected?: { id: string; version: number };
 }
