@@ -1625,7 +1625,7 @@ interface GithubPullRequestData {
   merged_at?: string | null;
   mergeable?: boolean | null;
   base: { ref: string };
-  head: { ref: string; sha: string };
+  head: { ref: string; sha: string; repo?: { id: number } | null };
   created_at: string;
   updated_at: string;
 }
@@ -1674,6 +1674,7 @@ function parsePullRequest(pr: GithubPullRequestData): PullRequest {
     baseBranch: pr.base.ref,
     headBranch: pr.head.ref,
     headSha: pr.head.sha,
+    ...(pr.head.repo?.id != null ? { headRepositoryExternalId: String(pr.head.repo.id) } : {}),
     createdAt: pr.created_at,
     updatedAt: pr.updated_at,
   };

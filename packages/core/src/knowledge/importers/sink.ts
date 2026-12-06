@@ -46,7 +46,7 @@ import type {
   KnowledgeImportItem,
   KnowledgeImportRefusal,
   KnowledgeImportRefusalReason,
-  KnowledgeImporterOp,
+  KnowledgeImporterPageOp,
 } from './types';
 
 /**
@@ -86,7 +86,7 @@ export interface KnowledgeImportChange {
 }
 
 export interface KnowledgeImportSinkResult {
-  counts: Omit<KnowledgeImportCounts, 'refused'>;
+  counts: Omit<KnowledgeImportCounts, 'refused' | 'items'>;
   refused: KnowledgeImportRefusal[];
   changes: KnowledgeImportChange[];
   embeds: KnowledgeImportEmbedJob[];
@@ -163,6 +163,13 @@ const linkSection = (lines: Iterable<string>): string | null => {
   const sorted = [...new Set(lines)].sort();
   return sorted.length ? `${LINKS_HEADING}\n${sorted.join('\n')}` : null;
 };
+/** A links section line as `linkLine` writes it: `- [[ref]]` or `- <rel>: [[ref]]`. */
+const LINK_SECTION_LINE = /^- (?:[^\n]*: )?\[\[[^\n]+\]\]$/;
+/** Whether this text is a links section: the heading, then only link lines. */
+const isLinkSection = (text: string) => {
+  const [heading, ...lines] = text.split('\n');
+  return heading === LINKS_HEADING && lines.length > 0 && lines.every(line => LINK_SECTION_LINE.test(line));
+};
 const withSection = (text: string, section: string | null) =>
   section === null ? text : text ? `${text}\n\n${section}` : section;
 /**
@@ -214,6 +221,26 @@ export function knowledgeImportKey(sourceId: string): string {
   return sourceId.replace(/[/#%:~]/g, char => `~${char.charCodeAt(0).toString(16).toUpperCase()}`);
 }
 
+const LINK_MARKER_OPEN = '\uE000';
+const LINK_MARKER_CLOSE = '\uE001';
+/** A link marker in a body: the sourceId between the two delimiters, with the space before it. */
+const LINK_MARKER = /( ?)\uE000([^\uE000\uE001]+)\uE001/g;
+const LINK_MARKER_DELIMITERS = /[\uE000\uE001]/g;
+
+/**
+ * Where in an item's body its link to `sourceId` goes: the host writes a link to that item's page
+ * there. The sourceId must also be in the item's `links`. Two private-use characters delimit it, so
+ * strip them from source text you put in a body (`text.replace(/[\uE000\uE001]/g, '')`), or the
+ * source can place a link.
+ * @experimental
+ */
+export function knowledgeImportLinkMarker(sourceId: string): string {
+  return `${LINK_MARKER_OPEN}${sourceId.replace(LINK_MARKER_DELIMITERS, '')}${LINK_MARKER_CLOSE}`;
+}
+
+/** The longest fingerprint an item may carry. */
+export const MAX_KNOWLEDGE_IMPORT_FINGERPRINT_LENGTH = 256;
+
 const live = (page: KnowledgePage | null): page is KnowledgePage => !!page && !page.deletedAt && !page.mergedInto;
 
 /** Source IDs the host keeps for the folders it makes on an item's path; importers can't send them. */
@@ -245,7 +272,8 @@ function fitKnowledgeImportDescription(description: string): string {
 }
 
 /**
- * Why an item can never land, whatever the store holds: a reserved `sourceId`, or a `path` the host
+ * Why an item can never land, whatever the store holds: a reserved `sourceId`, a newline in a link's
+ * `rel` or in a page key (its `key`, a `path` segment, or the `sourceId` it is keyed by), or a `path` the host
  * can't place (with `parent` or `fallbackParent`, empty, an empty or blank segment, a page key too long to
  * link to, or deeper than a page can sit under a target `targetDepth` keys deep). Null when it can.
  */
@@ -253,12 +281,32 @@ export function knowledgeImportItemProblem(item: KnowledgeImportDeclaration, tar
   if (item.sourceId.startsWith(KNOWLEDGE_IMPORT_PATH_STUB_PREFIX)) {
     return `sourceId must not start with "${KNOWLEDGE_IMPORT_PATH_STUB_PREFIX}"`;
   }
+  // A links section line holds a rel and page keys; a newline in either would split it.
+  if ((item as Partial<KnowledgeImportItem>).links?.some(link => link.rel?.includes('\n'))) {
+    return 'link rel must not contain a newline';
+  }
+  if (item.key === undefined && item.path === undefined && item.sourceId.includes('\n')) {
+    return 'sourceId must not contain a newline when it is the page key';
+  }
+  const fingerprint = (item as Partial<KnowledgeImportItem>).fingerprint;
+  if (fingerprint !== undefined && fingerprint.length > MAX_KNOWLEDGE_IMPORT_FINGERPRINT_LENGTH) {
+    return `fingerprint must be at most ${MAX_KNOWLEDGE_IMPORT_FINGERPRINT_LENGTH} characters`;
+  }
+  if (item.key !== undefined) {
+    if (item.path !== undefined) return 'key is not allowed with path';
+    if (!item.key.trim()) return 'key must not be empty or blank';
+    if (item.key.includes('\n')) return 'key must not contain a newline';
+    if (knowledgeImportKey(item.key).length > MAX_KNOWLEDGE_PAGE_LINK_REF_LENGTH) {
+      return `key must be at most ${MAX_KNOWLEDGE_PAGE_LINK_REF_LENGTH} characters encoded`;
+    }
+  }
   const { path } = item;
   if (path === undefined) return null;
   if (item.parent != null || item.fallbackParent !== undefined)
     return 'path is not allowed with parent or fallbackParent';
   if (path.length === 0) return 'path must have at least one segment';
   if (path.some(segment => !segment.trim())) return 'path segments must not be empty or blank';
+  if (path.some(segment => segment.includes('\n'))) return 'path segments must not contain a newline';
   // The encoded key, which can be three times the segment.
   if (path.some(segment => knowledgeImportKey(segment).length > MAX_KNOWLEDGE_PAGE_LINK_REF_LENGTH)) {
     return `path segment keys must be at most ${MAX_KNOWLEDGE_PAGE_LINK_REF_LENGTH} characters`;
@@ -305,25 +353,27 @@ async function syncLinks(work: () => Promise<void>): Promise<void> {
   }
 }
 
-/** The ops as the sink applies them: the last op per sourceId, upserts parent-first, then removes. */
-function order(ops: KnowledgeImporterOp[]): KnowledgeImporterOp[] {
-  const last = new Map<string, KnowledgeImporterOp>();
+/** The op that wins for each source ID in a flush, in the order the winners were last given. */
+export function coalesceKnowledgeImportOps(ops: KnowledgeImporterPageOp[]): KnowledgeImporterPageOp[] {
+  const last = new Map<string, KnowledgeImporterPageOp>();
   for (const op of ops) {
     const id = op.op === 'remove' ? op.sourceId : op.item.sourceId;
     const before = last.get(id);
     // A declare after an upsert in the same flush keeps the upsert's body. A declare that sends a
-    // placement of the other kind (a path after a parent, or a parent after a path) replaces the
-    // upsert's placement; one that sends neither keeps it.
+    // placement of the other kind (a path after a parent or key, or a parent or key after a path)
+    // replaces the upsert's placement; one that sends neither keeps it. A key goes with a parent
+    // placement.
     if (op.op === 'declare' && before?.op === 'upsert') {
-      const { parent, fallbackParent, path, ...rest } = before.item;
+      const { parent, fallbackParent, path, key, ...rest } = before.item;
       const kept =
         op.item.path !== undefined
           ? rest
-          : op.item.parent !== undefined || op.item.fallbackParent !== undefined
+          : op.item.parent !== undefined || op.item.fallbackParent !== undefined || op.item.key !== undefined
             ? {
                 ...rest,
                 ...(parent !== undefined ? { parent } : {}),
                 ...(fallbackParent !== undefined ? { fallbackParent } : {}),
+                ...(key !== undefined ? { key } : {}),
               }
             : before.item;
       last.delete(id);
@@ -333,14 +383,17 @@ function order(ops: KnowledgeImporterOp[]): KnowledgeImporterOp[] {
     last.delete(id);
     last.set(id, op);
   }
-  const writes = [...last.values()].filter(op => op.op !== 'remove') as Exclude<
-    KnowledgeImporterOp,
-    { op: 'remove' }
-  >[];
-  const removes = [...last.values()].filter(op => op.op === 'remove');
+  return [...last.values()];
+}
+
+/** The ops as the sink applies them: the last op per sourceId, upserts parent-first, then removes. */
+function order(ops: KnowledgeImporterPageOp[]): KnowledgeImporterPageOp[] {
+  const last = coalesceKnowledgeImportOps(ops);
+  const writes = last.filter(op => op.op !== 'remove') as Exclude<KnowledgeImporterPageOp, { op: 'remove' }>[];
+  const removes = last.filter(op => op.op === 'remove');
   const pending = new Map(writes.map(op => [op.item.sourceId, op]));
-  const sorted: KnowledgeImporterOp[] = [];
-  const visit = (op: Exclude<KnowledgeImporterOp, { op: 'remove' }>, seen: Set<string>) => {
+  const sorted: KnowledgeImporterPageOp[] = [];
+  const visit = (op: Exclude<KnowledgeImporterPageOp, { op: 'remove' }>, seen: Set<string>) => {
     if (!pending.has(op.item.sourceId) || seen.has(op.item.sourceId)) return;
     seen.add(op.item.sourceId);
     for (const dep of [op.item.parent, op.item.fallbackParent]) {
@@ -362,7 +415,7 @@ export interface KnowledgeImportSinkInput {
   /** The scope page of the binding's target, materialized before the flush. */
   scope: KnowledgePage;
   runId: string;
-  ops: KnowledgeImporterOp[];
+  ops: KnowledgeImporterPageOp[];
   provenance: KnowledgeProvenance;
   /** Run one settle slice after the ops. */
   settle?: KnowledgeImportSettleBudget;
@@ -415,8 +468,8 @@ export async function applyKnowledgeImportFlush(input: KnowledgeImportSinkInput)
       op.op === 'remove'
         ? sourceId.startsWith(KNOWLEDGE_IMPORT_PATH_STUB_PREFIX)
         : !!knowledgeImportItemProblem(op.item, 1);
-    // Placing by path needs a store that can change a page's key when its path changes.
-    const unplaceable = op.op !== 'remove' && op.item.path !== undefined && !rekey;
+    // Placing by path or key needs a store that can change a page's key when its path changes.
+    const unplaceable = op.op !== 'remove' && (op.item.path !== undefined || op.item.key !== undefined) && !rekey;
     if (!problem && !unplaceable) return true;
     if (!problem) result.pathsUnsupported = true;
     result.refused.push({ sourceId, reason: 'invalid' });
@@ -716,6 +769,7 @@ export async function applyKnowledgeImportFlush(input: KnowledgeImportSinkInput)
         unresolvedLinks: [],
         links: [],
         linkSection: null,
+        template: null,
         stub: false,
         adopted: false,
         unsettled: false,
@@ -729,17 +783,22 @@ export async function applyKnowledgeImportFlush(input: KnowledgeImportSinkInput)
     return { destination: at, parentSourceId };
   };
 
-  // A link's line, or null while its target has no live page.
+  // A link's line, or null while its target has no live page. A newline in the rel or the target's
+  // key path would split the line so the section no longer reads as one, so that link waits too.
   const linkLine = async (
     link: KnowledgeImporterNodeLink,
     node: KnowledgeImporterNodeRecord | undefined,
-  ): Promise<string | null> => {
+  ): Promise<{ line: string; ref: string } | null> => {
     const page = node ? await storage.getPage({ id: node.pageId, read: 'all' }) : null;
     const path = live(page) ? await keyPath(page) : null;
-    return path ? `- ${link.rel ? `${link.rel}: ` : ''}[[${ref(path.keys)}]]` : null;
+    if (!path) return null;
+    const target = `[[${ref(path.keys)}]]`;
+    const line = `- ${link.rel ? `${link.rel}: ` : ''}${target}`;
+    return line.includes('\n') ? null : { line, ref: target };
   };
-  // The links section for where the links' targets are now, and the links still waiting on one.
-  const renderLinks = async (links: KnowledgeImporterNodeLink[]) => {
+  // The links section for where the links' targets are now, the links still waiting on one, and,
+  // for a body with link markers, its text with each marker's link in place.
+  const renderLinks = async (links: KnowledgeImporterNodeLink[], template: string | null = null) => {
     const lines: string[] = [];
     const unresolved: string[] = [];
     // Where the targets are, in one read before the pages and one after: another binding's flush
@@ -758,41 +817,80 @@ export async function applyKnowledgeImportFlush(input: KnowledgeImportSinkInput)
     };
     const read = async (sourceIds: string[]) => new Map((await getNodes(sourceIds)).map(node => [node.sourceId, node]));
     const before = await read(links.map(link => link.sourceId));
-    const rendered: { link: KnowledgeImporterNodeLink; line: string | null; pageId?: string }[] = [];
+    const rendered: {
+      link: KnowledgeImporterNodeLink;
+      line: { line: string; ref: string } | null;
+      pageId?: string;
+    }[] = [];
     for (const link of links) {
       const node = before.get(link.sourceId);
       rendered.push({ link, line: await linkLine(link, node), pageId: node?.pageId });
     }
     const after = await read(rendered.filter(each => each.line).map(each => each.link.sourceId));
+    const linked = new Set(links.map(link => link.sourceId));
+    const inline = new Set(
+      template === null ? [] : [...template.matchAll(LINK_MARKER)].map(m => m[2]!).filter(id => linked.has(id)),
+    );
+    const refs = new Map<string, string>();
     for (const { link, line, pageId } of rendered) {
-      if (line && after.get(link.sourceId)?.pageId === pageId) lines.push(line);
-      else unresolved.push(encodeLink(link));
+      if (line && after.get(link.sourceId)?.pageId === pageId) {
+        if (inline.has(link.sourceId)) refs.set(link.sourceId, line.ref);
+        else lines.push(line.line);
+      } else unresolved.push(encodeLink(link));
     }
-    return { section: linkSection(lines), unresolved };
+    // A marker naming no link is left out; one whose item has no page yet is too, with its space.
+    const text =
+      template === null
+        ? null
+        : template.replace(LINK_MARKER, (_, space: string, sourceId: string) =>
+            !inline.has(sourceId) ? space : refs.has(sourceId) ? `${space}${refs.get(sourceId)}` : '',
+          );
+    return { section: linkSection(lines), unresolved, text };
   };
-  type Rendered = { body: string; links: KnowledgeImporterNodeLink[]; section: string | null; unresolved: string[] };
+  /**
+   * `section` is what the sink wrote at the body's end and checks before rewriting it: the links
+   * section, or the whole body for one with link markers, whose text changes with its targets too.
+   */
+  type Rendered = {
+    body: string;
+    links: KnowledgeImporterNodeLink[];
+    section: string | null;
+    unresolved: string[];
+    template: string | null;
+  };
   const renderBody = async (item: KnowledgeImportItem): Promise<Rendered> => {
     const links = (item.links ?? []).map(link => ({ sourceId: link.sourceId, rel: link.rel ?? null }));
-    const { section, unresolved } = await renderLinks(links);
-    return { body: withSection(item.body.trim(), section), links, section, unresolved };
+    const own = item.body.trim();
+    const template = own.search(LINK_MARKER_DELIMITERS) >= 0 ? own : null;
+    const { section, unresolved, text } = await renderLinks(links, template);
+    const body = withSection(text ?? own, section);
+    return { body, links, section: template === null ? section : body, unresolved, template };
   };
   /**
    * Writes a node's links section again from where its targets are now. Only the section the sink
-   * wrote is replaced; the source's text before it stays byte for byte. A page edited past that
-   * section is left as it is, with nothing left waiting, until the source sends it again.
+   * wrote is replaced; the source's text before it stays byte for byte. A body with link markers is
+   * written whole again from its template, and left as it is when the store didn't keep the
+   * template. A page edited past what the sink wrote is left as it is,
+   * with nothing left waiting, until the source sends it again.
    */
   const relink = async (
     node: KnowledgeImporterNodeRecord,
     current: KnowledgePage,
   ): Promise<{ page: KnowledgePage; changed: boolean; section: string | null; unresolved: string[] }> => {
-    const text = ownText(current.body ?? '', node.linkSection);
-    if (text === null) return { page: current, changed: false, section: node.linkSection, unresolved: [] };
-    const { section, unresolved } = await renderLinks(node.links);
-    const body = withSection(text, section);
-    if (body === (current.body ?? '')) return { page: current, changed: false, section, unresolved };
+    const template = node.template;
+    const own = ownText(current.body ?? '', node.linkSection);
+    // A whole body written from a template the store didn't keep: it can't be written again.
+    const lost = template === null && node.linkSection !== null && !isLinkSection(node.linkSection);
+    if (own === null || lost || (template !== null && own !== '')) {
+      return { page: current, changed: false, section: node.linkSection, unresolved: [] };
+    }
+    const { section, unresolved, text } = await renderLinks(node.links, template);
+    const body = withSection(text ?? own, section);
+    const written = template === null ? section : body;
+    if (body === (current.body ?? '')) return { page: current, changed: false, section: written, unresolved };
     const page = await storage.updatePage({ id: current.id, expectedVersion: current.version, body, provenance });
     await links(page);
-    return { page, changed: true, section, unresolved };
+    return { page, changed: true, section: written, unresolved };
   };
   // Away from its source parent: that parent hasn't arrived, or the page isn't under it yet.
   // A page a person moved out of the target is where they want it, not misplaced.
@@ -975,7 +1073,7 @@ export async function applyKnowledgeImportFlush(input: KnowledgeImportSinkInput)
     // A flush with writes always has an anchor. A path item goes where its path says, unless a person
     // moved its page out of the target: it stays where they put it.
     let destination = parentNode ? await owned(parentNode.pageId, parentNode.sourceId) : anchor!;
-    let key = knowledgeImportKey(item.sourceId);
+    let key = knowledgeImportKey(item.key ?? item.sourceId);
     let parentSourceId = item.parent ?? null;
     if (item.path) {
       const current = existing ? await owned(existing.pageId, item.sourceId) : null;
@@ -1023,8 +1121,8 @@ export async function applyKnowledgeImportFlush(input: KnowledgeImportSinkInput)
       const holder = await importers.getNodeByPage(fresh.id);
       renamed = fields.name !== fresh.name;
       if (holder?.bindingId === binding.id) {
-        // Another of this binding's items: two sources never share a page. Only a path item reaches
-        // this: a new item without a path is keyed by its own sourceId, which no other node has.
+        // Another of this binding's items: two sources never share a page. A path or key item
+        // reaches this; an item with neither is keyed by its own sourceId, which no other node has.
         if (!holder.sourceId.startsWith(KNOWLEDGE_IMPORT_PATH_STUB_PREFIX)) {
           throw new KnowledgeImportRefusalError('occupied');
         }
@@ -1076,7 +1174,7 @@ export async function applyKnowledgeImportFlush(input: KnowledgeImportSinkInput)
       }
       // A page a person moved out of the target stays where they put it, and so does the child of
       // a merged-away parent.
-      const rekey = !!item.path && !current.outside && page.key !== key;
+      const rekey = (item.path !== undefined || item.key !== undefined) && !current.outside && page.key !== key;
       if (!current.outside && !parentMerged && (page.parentId !== destination.page.id || rekey)) {
         // A page can't move under its own subtree.
         if (
@@ -1090,7 +1188,12 @@ export async function applyKnowledgeImportFlush(input: KnowledgeImportSinkInput)
           page = absorbed.page;
           if (absorbed.kept) adopted = true;
         }
-        ({ page, relinked } = await moveOwned(item.sourceId, page, destination, item.path ? key : undefined));
+        ({ page, relinked } = await moveOwned(
+          item.sourceId,
+          page,
+          destination,
+          item.path !== undefined || item.key !== undefined ? key : undefined,
+        ));
         moved = true;
         // Its own links into its subtree were rendered at the old path.
         if (hasBody) {
@@ -1127,6 +1230,8 @@ export async function applyKnowledgeImportFlush(input: KnowledgeImportSinkInput)
       unresolvedLinks: rendered ? rendered.unresolved : (existing?.unresolvedLinks ?? []),
       links: rendered ? rendered.links : (existing?.links ?? []),
       linkSection: rendered ? rendered.section : (existing?.linkSection ?? null),
+      template: hasBody ? (rendered as Rendered).template : (existing?.template ?? null),
+      fingerprint: hasBody ? ((item as KnowledgeImportItem).fingerprint ?? null) : (existing?.fingerprint ?? null),
       stub: false,
       adopted,
       unsettled: misplaced || (rendered ? rendered.unresolved : (existing?.unresolvedLinks ?? [])).length > 0,
@@ -1153,7 +1258,7 @@ export async function applyKnowledgeImportFlush(input: KnowledgeImportSinkInput)
     }
     const writes = ops.filter(op => op.op !== 'remove');
     const removes = ops
-      .filter((op): op is Extract<KnowledgeImporterOp, { op: 'remove' }> => op.op === 'remove')
+      .filter((op): op is Extract<KnowledgeImporterPageOp, { op: 'remove' }> => op.op === 'remove')
       .sort((a, b) => depth.get(b.sourceId)! - depth.get(a.sourceId)!);
 
     for (const op of [...writes, ...removes]) {
@@ -1196,7 +1301,7 @@ export async function applyKnowledgeImportFlush(input: KnowledgeImportSinkInput)
                   (children > 0 ? REMOVED_PARENT_BODY : folder ? REMOVED_FOLDER_BODY : REMOVED_ADOPTED_BODY),
                 provenance,
               });
-              await importers.saveNode({ ...node, stub: true });
+              await importers.saveNode({ ...node, stub: true, fingerprint: null });
               await links(page);
               embeds.push({ kind: 'index', pageId: page.id });
               result.counts.stubbed++;
@@ -1419,8 +1524,9 @@ export async function applyKnowledgeImportFlush(input: KnowledgeImportSinkInput)
         if (!op || seen.has(sourceId)) return null;
         return { id: null, keys: [...destinationOf(op, new Set([...seen, sourceId])).keys, leafOf(op)] };
       };
-      type WriteOp = Exclude<KnowledgeImporterOp, { op: 'remove' }>;
-      const leafOf = (op: WriteOp) => knowledgeImportKey(op.item.path?.at(-1) ?? op.item.sourceId);
+      type WriteOp = Exclude<KnowledgeImporterPageOp, { op: 'remove' }>;
+      const leafOf = (op: WriteOp) => knowledgeImportKey(op.item.path?.at(-1) ?? op.item.key ?? op.item.sourceId);
+      const keyed = (op: WriteOp) => op.item.path !== undefined || op.item.key !== undefined;
       // A path item's folders are the pages at its path's prefixes, when they are there yet.
       const destinationOf = (op: WriteOp, seen: Set<string>): Place => {
         if (op.item.path) {
@@ -1454,7 +1560,7 @@ export async function applyKnowledgeImportFlush(input: KnowledgeImportSinkInput)
           destination.id &&
           live(page ?? null) &&
           page!.parentId === destination.id &&
-          (!op.item.path || page!.key === leafOf(op))
+          (!keyed(op) || page!.key === leafOf(op))
         ) {
           if (op.item.path && op.item.path.length > 1) out.holders!.push(destination.id);
           continue;
@@ -1466,7 +1572,7 @@ export async function applyKnowledgeImportFlush(input: KnowledgeImportSinkInput)
         if (
           destination.id !== undefined &&
           live(page ?? null) &&
-          (page!.parentId !== destination.id || (op.item.path && page!.key !== leafOf(op)))
+          (page!.parentId !== destination.id || (keyed(op) && page!.key !== leafOf(op)))
         ) {
           out.subtrees.push(page!.id);
           if (page!.parentId) left.add(page!.parentId);

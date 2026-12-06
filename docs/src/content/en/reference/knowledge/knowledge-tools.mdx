@@ -1,18 +1,18 @@
 ---
 title: 'Reference: Knowledge tools | Knowledge'
-description: 'Arguments, operations, required roles and errors of the seven Knowledge tools.'
+description: 'Arguments, operations, required roles and errors of the eight Knowledge tools.'
 packages:
   - '@mastra/core'
 ---
 
 # Knowledge tools
 
-Knowledge gives agents seven tools. Which ones an agent gets depends on the Knowledge `tools` and `pinnedContext` options, or on the groups passed to [`createTools()`](/reference/knowledge/knowledge-class#createtools). See [Agents and tools](/docs/knowledge/agents-and-tools) for how agents use them.
+Knowledge gives agents eight tools. Which ones an agent gets depends on the Knowledge `tools` and `pinnedContext` options, or on the groups passed to [`createTools()`](/reference/knowledge/knowledge-class#createtools). See [Agents and tools](/docs/knowledge/agents-and-tools) for how agents use them.
 
 | Group | Tools | Enabled by |
 | - | - | - |
 | Read | `knowledge_list`, `knowledge_search`, `knowledge_read`, `knowledge_activity` | `tools: true` or `tools: { read: true }` |
-| Write | `knowledge_page`, `knowledge_note` | `tools: true` or `tools: { write: true }` |
+| Write | `knowledge_page`, `knowledge_note`, `knowledge_sequence` | `tools: true` or `tools: { write: true }` |
 | Pins | `knowledge_pin` | `pinnedContext` |
 
 Every tool acts with the run's scopes and the roles Knowledge declarations give them. A run that holds no scopes fails with:
@@ -56,7 +56,7 @@ A read of a page that doesn't exist lists up to three close matches by `ref`.
 
 ## `knowledge_search`
 
-Searches the pages and notes the run can read.
+Searches the pages, notes and sequence items the run can read. A sequence is a page that holds ordered items: dated ones, such as the messages of a Slack channel, or ones in a set order, such as the steps of a runbook. A sequence's child pages are items too.
 
 The query is split into words, and quote marks are ignored. Each word matches case-insensitively as part of any word, so `refund` matches `refunds`. A page matches when its name, description or body contains at least one of the words. A note matches when its own text does. A search uses the first 16 distinct words. A word longer than 128 characters fails the search with a `KnowledgeInvalidSearchError` instead of being dropped or cut.
 
@@ -67,20 +67,42 @@ Keyword results are ranked in this order:
 
 Access checks and `scope` filter results before ranking. `limit` applies after it. With `vector` and `embedder` on the Knowledge instance, keyword and semantic results are merged by rank, so this order no longer holds.
 
+Sequence items match by keyword, and by meaning when the Knowledge instance has `vector` and `embedder`. By keyword, an item matches when its title, body, a link's title or a text property contains at least one of the words. A child page's item matches on the page's name. Items rank by how many words they contain, then newest first (or by position, in a sequence ordered by position), and join the page and note results by rank. With `in`, `since`, `until`, `types` or `untyped`, a search returns only items.
+
 <PropertiesTable
   content={[
   {
     name: 'query',
     type: 'string',
     description:
-      'Words to look for. A result contains at least one of them, case-insensitively. An empty query returns nothing.',
+      'Words to look for. A keyword match contains at least one of them, case-insensitively; a match by meaning may contain none of them. An empty query returns nothing.',
   },
   { name: 'scope', type: 'string[]', description: 'Only search pages in these scope addresses.', isOptional: true },
   { name: 'limit', type: 'number', description: 'Maximum results, 1 to 50.', isOptional: true, defaultValue: '10' },
+  { name: 'in', type: 'string', description: 'Only items of this sequence page.', isOptional: true },
+  {
+    name: 'since',
+    type: 'string',
+    description: 'Only items that happened at or after this ISO 8601 date-time, with a zone.',
+    isOptional: true,
+  },
+  {
+    name: 'until',
+    type: 'string',
+    description: 'Only items that happened before this ISO 8601 date-time, with a zone.',
+    isOptional: true,
+  },
+  {
+    name: 'types',
+    type: 'string[]',
+    description: 'Only items of these types, such as `["deploy"]`. With `untyped`, untyped items as well.',
+    isOptional: true,
+  },
+  { name: 'untyped', type: 'boolean', description: 'Only items without a type.', isOptional: true },
 ]}
 />
 
-Returns `{ results }`, each `{ type: 'page', page }` or `{ type: 'note', page, note }`. A page result's `page` can also include body matches: a `snippet` of about 60 tokens around the words that matched, not counting the `…` it puts where the body was cut; the `line` the snippet is centred on, numbered as `knowledge_read` numbers lines; and `matchingLines`, how many lines contain a matched word. Every line of the snippet carries its line number, as in `knowledge_read` (`9│Any reimbursement over $500 needs a manager.`), and a line cut at either end keeps its number and the `…`. When the nearest markdown heading above the snippet isn't in it, the snippet starts with that heading line and its number (`6│## Expenses`), then the excerpt. The matching is the search's own (quote marks removed, case-insensitive), so these fields are included only when the body contains at least one of the words, and left out when only the name or description matched. When any page result has them, `more` says how to read on from `line` with `knowledge_read` (`from`) or see every match (`match`). Snippets are built only for pages the run can read.
+Returns `{ results }`, each `{ type: 'page', page }`, `{ type: 'note', page, note }` or `{ type: 'item', page, item }`. An item is `{ ref, externalId, occurredAt?, position?, editedAt?, deleted?, type?, title?, page?, body?, links?, properties? }`: fields it doesn't have are left out, and `page` is the ref of the child page it stands for. The result's own `page` is its sequence. A page result's `page` can also include body matches: a `snippet` of about 60 tokens around the words that matched, not counting the `…` it puts where the body was cut; the `line` the snippet is centred on, numbered as `knowledge_read` numbers lines; and `matchingLines`, how many lines contain a matched word. Every line of the snippet carries its line number, as in `knowledge_read` (`9│Any reimbursement over $500 needs a manager.`), and a line cut at either end keeps its number and the `…`. When the nearest markdown heading above the snippet isn't in it, the snippet starts with that heading line and its number (`6│## Expenses`), then the excerpt. The matching is the search's own (quote marks removed, case-insensitive), so these fields are included only when the body contains at least one of the words, and left out when only the name or description matched. When any page result has them, `more` says how to read on from `line` with `knowledge_read` (`from`) or see every match (`match`). Snippets are built only for pages the run can read.
 
 These searches also return `more`:
 
@@ -133,6 +155,8 @@ A result stops at `limit` entries or at the read cap (about 1,000 tokens of entr
 ## `knowledge_read`
 
 Reads a page: its body, notes, child pages, and the notes on other pages that mention it. A scope address reads that scope's page, which lists its pages and child scopes. Without `page`, it returns `{ scopes }`: every scope the run holds, including scopes before any pages exist. Each scope is `{ address, name, description?, role?, can, empty? }`. `role` is there when the run has one. `can` says what the run may do there: `write`, `read` or `none`. A scope with no page the run can read yet has `empty: true`, and its `name` is the scope address. A held scope the run can't read shows only its address, not its stored name or description.
+
+A sequence page also returns its first 20 items as `sequence: { orderBy, itemSchema, items, nextCursor? }`: newest first when its items are dated, by position otherwise. Pass `sequence` to read more of them instead of the page. `itemSchema` is `null` for free-form items, or `{ name, resolved, schemaMissing, schemaUnavailable? }`: the property schema the sequence names, resolved now from the Knowledge `propertySchemas` config first, then from the schemas the store declares. `schemaMissing: true` means neither has it. `schemaUnavailable: true` means the lookup failed, so the read can not say. In both cases the items still read, but appends and edits are refused. Authorized removals still work. A later page of items (with `cursor`) returns `items` and `orderBy`, plus `nextCursor` when more items remain, without `itemSchema`. Each item carries its `ref` and `version`. Pass that version to edit or remove it. An item ref, `<page ref>@<item id>`, reads that one item as `{ page, item }`. A deleted item reads with `deleted: true` and no content.
 
 <PropertiesTable
   content={[
@@ -201,6 +225,13 @@ Reads a page: its body, notes, child pages, and the notes on other pages that me
     description: 'Maximum notes, child pages and mentioning notes, 1 to 50.',
     isOptional: true,
     defaultValue: '10',
+  },
+  {
+    name: 'sequence',
+    type: '{ since?: string; until?: string; order?: "desc" | "asc"; types?: string[]; untyped?: boolean; cursor?: string; limit?: number }',
+    description:
+      "Read a sequence page's items instead of the page. `since` and `until` are ISO 8601 date-times, refused on a sequence ordered by position; `order` is `desc` or `asc`, defaulting to `desc` (newest first) on a dated sequence and `asc` (first first) on one ordered by position; `types` and `untyped` keep only items of those types or with none; `cursor` is the previous read's `nextCursor`, with the same other arguments; `limit` is 1 to 100, default 20. Can't be combined with `outline`, `section`, `match`, `from`, `notes` or `mentionedIn`.",
+    isOptional: true,
   },
 ]}
 />
@@ -331,6 +362,13 @@ Creates, edits, moves, merges and deletes pages. `scope` only names the destinat
     description: 'The version you read. The write is refused if the page changed since.',
     isOptional: true,
   },
+  {
+    name: 'sequence',
+    type: "{ orderBy: 'timeline' | 'position'; itemSchema?: string }",
+    description:
+      "Create only: make the new page a sequence, for items written with `knowledge_sequence`. `timeline` orders items by when they happened, newest first; `position` keeps them in a set order. The order can't change later. `itemSchema` names a property schema, from the Knowledge `propertySchemas` config or the store's schemas, that the items' properties must meet; left out, properties are free-form. An unknown name refuses the call without creating the page (the run's held scope pages may already exist, as on any write). Refused on any operation but creating a page, and on storage without sequences or transactions.",
+    isOptional: true,
+  },
 ]}
 />
 
@@ -380,6 +418,97 @@ Merging a page across scopes needs owner on "team-public:acme:support"; this run
 Deleting a page needs owner on "org:acme"; this run has editor there.
 Knowledge page description exceeds the 100 token limit; put long-form text in the page body
 Knowledge record version conflict: 37c1e879-b328-47a9-9d3c-5788ad35ca2d
+```
+
+## `knowledge_sequence`
+
+Writes items on a sequence page: a dated log, such as deploys or a channel's messages, or an ordered list, such as the steps of a runbook. An agent edits and removes only the items it wrote. An owner of the scope can also remove another writer's ordinary item. Items that stand for child pages are changed through the page operations of `knowledge_page`, not removed here. Items an importer wrote can't be edited by agents.
+
+The run must have an agent ID: it names the item's writer (`agent:<agentId>`) and is part of the item's `externalId`, which Knowledge makes itself. Ownership is per agent ID, not per resource or thread. Runs with the same agent ID can edit and remove that agent's items across resource and thread contexts when those runs have the required scope access. The tool takes no `externalId`, `writtenBy` or author, and refuses a call that passes one.
+
+<PropertiesTable
+  content={[
+  { name: 'op', type: "'append' | 'edit' | 'remove'", description: 'What to do.' },
+  { name: 'in', type: 'string', description: 'Append: the sequence page, as a page reference.', isOptional: true },
+  {
+    name: 'item',
+    type: 'string',
+    description: 'Edit or remove: the item ref, `<page ref>@<item id>`, as `knowledge_read` and `append` return it.',
+    isOptional: true,
+  },
+  {
+    name: 'version',
+    type: 'number',
+    description: 'Edit or remove: the version you last read. The call is refused if the item changed since.',
+    isOptional: true,
+  },
+  { name: 'title', type: 'string', description: 'Append or edit: one line.', isOptional: true },
+  { name: 'body', type: 'string', description: 'Append or edit: markdown.', isOptional: true },
+  {
+    name: 'links',
+    type: '{ url: string; title?: string }[]',
+    description: 'Append or edit: up to 10 http(s) links.',
+    isOptional: true,
+  },
+  {
+    name: 'properties',
+    type: 'object',
+    description: "Append or edit: structured fields, checked against the sequence's schema when it has one.",
+    isOptional: true,
+  },
+  { name: 'type', type: 'string', description: 'Append or edit: the item kind, such as `deploy`.', isOptional: true },
+  {
+    name: 'occurredAt',
+    type: 'string',
+    description:
+      'Append: when it happened, an ISO 8601 date-time with a zone, at most a minute ahead of now and a day back. Defaults to now on a timeline. Edit keeps the stored time.',
+    isOptional: true,
+  },
+  {
+    name: 'position',
+    type: 'string',
+    description:
+      'Append or edit, ordered lists: an explicit position key. Without `position`, `after` or `before`, append adds the item at the end.',
+    isOptional: true,
+  },
+  {
+    name: 'after',
+    type: 'string',
+    description: 'Append or edit, ordered lists: place after this item ref.',
+    isOptional: true,
+  },
+  {
+    name: 'before',
+    type: 'string',
+    description: 'Append or edit, ordered lists: place before this item ref.',
+    isOptional: true,
+  },
+]}
+/>
+
+Append needs `in`. Edit and remove need `item` and `version`. An item needs at least one of `title`, `body`, `links` or `properties`. Edit replaces the item's whole content, so pass every field you want to keep. Append and edit return `{ item }`, with the item's `ref` and new `version`. Remove returns `{ removed }`. Each write that creates, changes or removes an item notifies `Knowledge.onChange` listeners with `{ kind: 'item', op, pageId, itemId }`. `pageId` is the sequence page. The item write is refused, and no item changes, if the sequence page moves to another scope or is deleted while the call runs. Append and edit also refuse a changed item schema. Edit and remove refuse an item that stops being yours, except that a scope owner may still remove another writer's item. The refusal covers only the item write: scope pages the run created when it started stay. The returned ref names where the sequence page is when the write commits. Give at most one of `position`, `after` and `before`. A removed item stays in the sequence as deleted, with no content.
+
+| Operation | Role needed |
+| - | - |
+| Append | `contributor` on the sequence page's scope |
+| Edit your own item | `contributor` on the sequence page's scope |
+| Remove your own item | `contributor` on the sequence page's scope |
+| Remove another writer's item (not a child-page item) | `owner` on the sequence page's scope |
+
+An item the run may not edit or remove reads as not found. Each call that changes an item logs one `sequence-updated` event on the sequence page, which `knowledge_activity` returns.
+
+Errors:
+
+```text
+knowledge_sequence needs the run's agent id: items belong to the agent that wrote them.
+Appending an item needs in: the sequence page.
+op "edit" needs item and version.
+Knowledge page "Plain" is not a sequence.
+knowledge_sequence: occurredAt must be at most a minute ahead of now and a day back.
+knowledge_sequence: this sequence's item schema "deploys" is no longer in Knowledge config, so its items can't be written until it is back.
+knowledge_sequence: this sequence's item schema changed while writing to it; read it again.
+A sequence item's "env" property is not one of its allowed values (type "deploy").
+Appending an item needs contributor on "org:acme"; this run has viewer there.
 ```
 
 ## `knowledge_note`
@@ -480,6 +609,8 @@ Pin audience "project:x" does not match a declared scope type.
 | | `owner` | The page that stays, in another scope |
 | Delete a page | `owner` | The page's scope |
 | Add a note | `contributor` | The page's scope and each stamp |
+| Append, edit or remove your own sequence item | `contributor` | The sequence page's scope |
+| Remove another writer's sequence item (not a child-page item) | `owner` | The sequence page's scope |
 | Restamp, remove a note | `editor` | The page's scope (and `contributor` on each new stamp) |
 | Pin, unpin a page or listing | `editor` | The page's scope, plus authority over each audience |
 

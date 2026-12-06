@@ -11,6 +11,7 @@ import {
   LogViewTitle,
 } from './log-view-header';
 import { LogViewRoot } from './log-view-root';
+import { LogViewSkeleton } from './log-view-skeleton';
 
 export const LogView = Object.assign(LogViewRoot, {
   Header: LogViewHeader,
@@ -22,6 +23,7 @@ export const LogView = Object.assign(LogViewRoot, {
   Copy: LogViewCopy,
   Refresh: LogViewRefresh,
   List: LogViewList,
+  Skeleton: LogViewSkeleton,
   Empty: LogViewEmpty,
   Fill: LogViewFill,
 });

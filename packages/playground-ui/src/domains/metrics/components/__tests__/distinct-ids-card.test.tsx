@@ -5,7 +5,7 @@ import type { ReactElement } from 'react';
 import { beforeEach, describe, expect, it } from 'vitest';
 import type { PropertyFilterToken } from '../../../../ds/components/PropertyFilter/types';
 import { MetricsProvider } from '../../hooks/use-metrics';
-import { DistinctIdsCard } from '../distinct-ids-card';
+import { DistinctIds } from './fixtures/hosts/distinct-ids';
 import {
   distinctIdsSeriesFixture,
   distinctIdsTotalsFixture,
@@ -112,7 +112,7 @@ function render(ui: ReactElement, filterTokens: PropertyFilterToken[] = []) {
 function atPreset(preset: '24h' | '7d') {
   return (
     <MetricsProvider preset={preset} filterTokens={[]} onPresetChange={() => {}} onFilterTokensChange={() => {}}>
-      <DistinctIdsCard />
+      <DistinctIds />
     </MetricsProvider>
   );
 }
@@ -150,7 +150,7 @@ describe('when the server answers aggregateTraces()', () => {
 
   it('labels each id in the legend, without its range total', async () => {
     serveCard();
-    render(<DistinctIdsCard />);
+    render(<DistinctIds />);
 
     await screen.findByText('Resources', LEGEND);
     expect(legendEntry('Resources')).toBe('Resources');
@@ -159,7 +159,7 @@ describe('when the server answers aggregateTraces()', () => {
 
   it("shows each id's range total top right, from the range request", async () => {
     serveCard();
-    render(<DistinctIdsCard />);
+    render(<DistinctIds />);
 
     // 5 and 14 for the range, not the sum of the hourly counts.
     expect(await screen.findByText((_, el) => el?.textContent === 'Resources 5')).toBeDefined();
@@ -168,7 +168,7 @@ describe('when the server answers aggregateTraces()', () => {
 
   it('asks for all four distinct ids once per hour and once for the range', async () => {
     serveCard();
-    render(<DistinctIdsCard />);
+    render(<DistinctIds />);
     await screen.findByText('Resources', LEGEND);
 
     expect(requests).toHaveLength(2);
@@ -184,7 +184,7 @@ describe('when the server answers aggregateTraces()', () => {
   describe('when the traces set no user or session ids', () => {
     it('leaves users and sessions out of the legend', async () => {
       serveCard();
-      render(<DistinctIdsCard />);
+      render(<DistinctIds />);
       await screen.findByText('Resources', LEGEND);
 
       expect(screen.getByText('Threads', LEGEND)).toBeDefined();
@@ -196,7 +196,7 @@ describe('when the server answers aggregateTraces()', () => {
   describe('when the traces also set user and session ids', () => {
     it('adds them to the legend', async () => {
       serveCard({ totals: distinctIdsWithUsersTotalsFixture });
-      render(<DistinctIdsCard />);
+      render(<DistinctIds />);
       await screen.findByText('Resources', LEGEND);
 
       expect(legendEntry('Users')).toBe('Users');
@@ -206,14 +206,14 @@ describe('when the server answers aggregateTraces()', () => {
 
   it('says when no traces in the range set any of the ids', async () => {
     serveCard({ empty: true });
-    render(<DistinctIdsCard />);
+    render(<DistinctIds />);
 
     expect(await screen.findByText('No data in this range')).toBeDefined();
   });
 
   it('loads after Retry when both requests failed', async () => {
     const outage = failUntilRecovered();
-    const { queryClient } = render(<DistinctIdsCard />);
+    const { queryClient } = render(<DistinctIds />);
 
     expect(await screen.findByText(ERROR, undefined, { timeout: 5000 })).toBeDefined();
     // The card reports the error once both requests have failed, so Retry has to send both again.
@@ -230,7 +230,7 @@ describe('when the server answers aggregateTraces()', () => {
     // One request failed while the other is still loading: the card must not report a failure
     // Retry cannot fix, and Retry must re-request both once it does.
     const card = failTotalsWhileBucketsLoad();
-    const { queryClient } = render(<DistinctIdsCard />);
+    const { queryClient } = render(<DistinctIds />);
 
     await waitFor(() => {
       const totals = queryClient
@@ -294,7 +294,7 @@ describe('when the server answers aggregateTraces()', () => {
 
   it('says a service filter has no trace equivalent, and sends nothing', async () => {
     serveCard();
-    render(<DistinctIdsCard />, [{ fieldId: 'serviceName', value: 'checkout' }]);
+    render(<DistinctIds />, [{ fieldId: 'serviceName', value: 'checkout' }]);
 
     expect(await screen.findByText('Not available with a service filter.')).toBeDefined();
     expect(requests).toHaveLength(0);
@@ -308,7 +308,7 @@ describe.each([
   it('hides the card and sends no aggregate request', async () => {
     serveCapabilities(capabilities);
     serveCard();
-    const { container } = render(<DistinctIdsCard />);
+    const { container } = render(<DistinctIds />);
 
     await waitFor(() => expect(container.textContent).toBe(''));
     expect(requests).toHaveLength(0);

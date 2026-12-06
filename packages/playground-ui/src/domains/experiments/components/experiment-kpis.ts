@@ -14,7 +14,7 @@ import { ExperimentKpisTokensSkeleton } from './experiment-kpis-tokens-skeleton'
  * @example
  * <ExperimentKpis>
  *   {supportsMetrics && <CostKpi />}   // the host's: `ExperimentKpis.Cost` or `.CostSkeleton`
- *   <ExperimentKpis.RunDuration experiment={experiment} avgItemDurationMs={metrics.data?.avgAgentDurationMs} />
+ *   <ExperimentKpis.RunDuration experiment={experiment} />
  *   {supportsMetrics && <TokensKpi />}
  *   <AvgScoreKpi />                    // `ExperimentKpis.AvgScore` or `.AvgScoreSkeleton`
  * </ExperimentKpis>
