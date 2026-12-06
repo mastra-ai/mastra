@@ -2075,7 +2075,15 @@ export class MessageList {
       }
     }
 
-    this.logger?.warn(`updateToolInvocation: no matching tool call found for toolCallId=${toolCallId}`);
+    const message = `updateToolInvocation: no matching tool call found for toolCallId=${toolCallId}`;
+    // A provider-executed result streamed in the same step as its call (or
+    // before it) has no part in the list yet; buildMessagesFromChunks merges it
+    // at step end, so a miss here is expected rather than a warning.
+    if (inputPart.providerExecuted === true) {
+      this.logger?.debug(message);
+    } else {
+      this.logger?.warn(message);
+    }
     return false;
   }
 

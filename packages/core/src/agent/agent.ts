@@ -12109,6 +12109,19 @@ export class Agent<
             results.push({ record: failed, decision });
             continue;
           }
+          // Another run holds the thread, so the summary was not taken. Keep it
+          // due for the dispatcher without counting a failed attempt.
+          if (summaryAccepted.action === 'blocked') {
+            const deferred = await notifications.updateNotification({
+              id: updated.id,
+              threadId: updated.threadId,
+              summaryAt: now,
+              lastDeliveryAttemptAt: new Date(),
+            });
+            needsDispatcher = true;
+            results.push({ record: deferred, decision, signal: result.signal, accepted: result.accepted });
+            continue;
+          }
           // The routing policy can resolve to `persist`/`discard` (no run, no
           // delivery). Only stamp `summarySignalId` when a run actually picked
           // the signal up (`wake`/`deliver`).
@@ -12176,6 +12189,21 @@ export class Agent<
         });
         needsDispatcher = true;
         results.push({ record: failed, decision });
+        continue;
+      }
+
+      // Another run holds the thread, so the signal was not taken. Schedule the
+      // record for the dispatcher without counting a failed attempt.
+      if (delivered.action === 'blocked') {
+        const deferred = await notifications.updateNotification({
+          id: record.id,
+          threadId: record.threadId,
+          deliverAt: now,
+          lastDeliveryAttemptAt: new Date(),
+          deliveryReason: decision.reason,
+        });
+        needsDispatcher = true;
+        results.push({ record: deferred, decision, signal: result.signal, accepted: result.accepted });
         continue;
       }
 
