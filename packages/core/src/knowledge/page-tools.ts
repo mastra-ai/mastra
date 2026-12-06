@@ -37,7 +37,7 @@ import {
 import type { KnowledgeLinePosition, KnowledgeLineRange } from './page-body';
 import { knowledgePageRefs } from './page-refs';
 import type { KnowledgePageRefs } from './page-refs';
-import { KnowledgeNotFoundError, KnowledgeRun } from './run';
+import { KnowledgeNotFoundError, KnowledgeRun, KnowledgeScopePageRefusedError } from './run';
 import type { KnowledgeRunContext } from './run';
 import type { KnowledgeScopeRuntime } from './scope-runtime';
 import { knowledgeBodyHit, knowledgeSearchQuery } from './search-snippet';
@@ -249,7 +249,10 @@ export async function heldScopes(run: KnowledgeRun): Promise<HeldScope[]> {
   );
 }
 
-/** Scope pages for addresses the run names; each must be readable. */
+/**
+ * Scope pages for addresses the run names; each must be readable. A held scope start left for its first
+ * write that doesn't exist yet has nothing in it, as an empty scope created at start would, so it adds none.
+ */
 async function readableScopes(run: KnowledgeRun, addresses: string[]): Promise<KnowledgePage[]> {
   const page = addresses.find(address => address.includes('#'));
   if (page) {
@@ -260,6 +263,7 @@ async function readableScopes(run: KnowledgeRun, addresses: string[]): Promise<K
   const scopes = await run.storage.getScopesByAddress(addresses);
   for (const address of addresses) {
     const scope = scopes.find(candidate => candidate.address === address);
+    if (!scope && run.principals.includes(address) && run.runtime.defersOnWrite(address)) continue;
     if (!scope || !knowledgeScopeReadable(scope, run.read)) throw new KnowledgeNotFoundError(address);
   }
   return scopes;
@@ -327,11 +331,12 @@ function searchTool(host: KnowledgePageToolHost) {
       // Keyword search has no quoting: a quote mark would be matched as a literal character, so
       // `"api" "responses"` would find nothing. Search the quoted words instead.
       const words = knowledgeSearchQuery(query);
-      const lexical = words
-        ? await run.storage.searchPages({ query: words, read: run.read, scopeIds, limit: max })
-        : [];
+      // Every scope named is a held one that doesn't exist yet: nothing can match.
+      const none = scopeIds?.length === 0;
+      const lexical =
+        words && !none ? await run.storage.searchPages({ query: words, read: run.read, scopeIds, limit: max }) : [];
       let hits = lexical;
-      if (host.semantic) {
+      if (host.semantic && !none) {
         const inScope = (page: KnowledgePage) => !scopeIds || scopeIds.includes(page.scopeId);
         // Every vector hit is re-read under the run's read scope before it can take a slot.
         const semantic = await host.semantic
@@ -1356,9 +1361,8 @@ function pageTool(host: KnowledgePageToolHost, canRead: boolean) {
       }
 
       if (!args.page) throw new Error(`op "${args.op}" needs page.`);
-      const page = await run.page(args.page);
-      if (page.isScope)
-        throw new Error(`"${args.page}" is a scope page; scope pages can't be moved, merged or deleted.`);
+      const page = await run.page(args.page, undefined, { refusesScope: true });
+      if (page.isScope) throw new KnowledgeScopePageRefusedError(args.page);
       const home = await run.scopeOf(page);
       const template = await host.runtime.templatePageRef(page);
       if (template) {
@@ -1411,7 +1415,7 @@ function pageTool(host: KnowledgePageToolHost, canRead: boolean) {
       }
 
       if (!args.into) throw new Error('Merging needs into: the page that remains.');
-      const target = await run.page(args.into, 'editor');
+      const target = await run.page(args.into, 'editor', { refusesScope: true });
       await run.require(home, 'owner', 'Merging a page away');
       const targetHome = await run.scopeOf(target);
       // Merging carries the source's child pages into the target's scope, so across scopes it is a move.
