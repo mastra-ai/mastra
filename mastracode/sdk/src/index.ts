@@ -64,7 +64,7 @@ import {
 } from './agents/credential-resolver.js';
 import { getDynamicInstructions } from './agents/instructions.js';
 import { getDynamicMemory } from './agents/memory.js';
-import type { MemoryEmbedder } from './agents/memory.js';
+import type { MastraCodeObservationalMemoryOptions, MemoryEmbedder } from './agents/memory.js';
 import {
   canUseProvider,
   createMastraCodeGateway,
@@ -368,6 +368,13 @@ export interface MastraCodeConfig {
    */
   plansDir?: string;
   /**
+   * Token cap for the output of the default workspace's command, file-reading
+   * and search tools (`execute_command`, `get_process_output`, `kill_process`,
+   * `view`, `search_content`). Longer output is truncated. Defaults to 2,000
+   * tokens. Ignored when a custom `workspace` is passed.
+   */
+  workspaceToolMaxOutputTokens?: number;
+  /**
    * Custom storage config instead of auto-detected default, or a pre-built
    * store instance. An instance is used as-is: no connection test and no
    * LibSQL fallback — if the injected store fails, that's a hard error.
@@ -476,6 +483,13 @@ export interface MastraCodeConfig {
    * TUI settings file never leaks into server sessions. Default: false.
    */
   disableSettingsOmSeed?: boolean;
+  /**
+   * Opt-in observational memory tuning for the default memory: a default
+   * observation threshold, idle buffering, buffer activation, blocking
+   * thresholds and custom extractors. Unset fields keep the defaults.
+   * Ignored when `memory` is passed.
+   */
+  observationalMemory?: MastraCodeObservationalMemoryOptions;
   /** Override the plugin manager. Primarily useful for tests or embedding. */
   pluginManager?: PluginManager;
   /**
@@ -980,6 +994,7 @@ export async function createMastraCodeAgentController(config?: MastraCodeConfig)
           disableSettingsOmSeed: config?.disableSettingsOmSeed,
           embedder,
           embedderOptions: config?.embedderOptions,
+          observationalMemory: config?.observationalMemory,
         })
       : undefined;
   const memory =
@@ -1919,6 +1934,11 @@ export async function createMastraCodeAgentController(config?: MastraCodeConfig)
       globalInitialState.observeAttachments = effectiveObserveAttachments;
     }
   }
+  // The state schema defaults the threshold to 30k, so a host-configured
+  // default has to be seeded here to reach sessions. settings.json still wins.
+  if (globalInitialState.observationThreshold === undefined && config?.observationalMemory?.observationThreshold) {
+    globalInitialState.observationThreshold = config.observationalMemory.observationThreshold;
+  }
   if (globalSettings.preferences.yolo !== null) {
     globalInitialState.yolo = globalSettings.preferences.yolo;
   }
@@ -1943,7 +1963,12 @@ export async function createMastraCodeAgentController(config?: MastraCodeConfig)
   // Used when the host passes no `workspace`. Its plan-mode write guard must
   // allow the same plans directory the prompts tell the agent to write to.
   const defaultWorkspace = (args: { requestContext: RequestContext; mastra?: Mastra }) =>
-    getDynamicWorkspace({ ...args, backgroundToolsEnabled, plansDir: config?.plansDir });
+    getDynamicWorkspace({
+      ...args,
+      backgroundToolsEnabled,
+      plansDir: config?.plansDir,
+      maxOutputTokens: config?.workspaceToolMaxOutputTokens,
+    });
   // `submit_plan` ships as a filesystem-free builtin: it only knows the plan file path and
   // expects the host to read the plan and fill `title`/`plan` on the suspension. The host tool
   // below does that, so approval cards render the plan inline instead of re-reading a file that
