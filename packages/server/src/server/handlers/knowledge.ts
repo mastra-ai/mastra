@@ -2,7 +2,7 @@ import * as coreKnowledge from '@mastra/core/knowledge';
 import type { Knowledge, KnowledgeChangeEvent } from '@mastra/core/knowledge';
 import type { Mastra } from '@mastra/core/mastra';
 import type { RequestContext } from '@mastra/core/request-context';
-import type { KnowledgeReadScope, KnowledgeStorage } from '@mastra/core/storage';
+import type { KnowledgeReadScope, KnowledgeSequenceItemRecord, KnowledgeStorage } from '@mastra/core/storage';
 import { MASTRA_KNOWLEDGE_PRINCIPALS_KEY } from '../constants';
 import { MastraFGAPermissions } from '../fga-permissions';
 import { HTTPException } from '../http-exception';
@@ -413,6 +413,17 @@ export const SEARCH_KNOWLEDGE_ROUTE = createRoute({
   },
 });
 
+/** A caller sees an item when it can read one of its stamp scopes; it is shown only those. */
+async function readableStamps(store: KnowledgeStorage, items: KnowledgeSequenceItemRecord[], read: KnowledgeReadScope) {
+  if (read === 'all') return items.map(item => ({ ...item }));
+  const stamped = [...new Set(items.flatMap(item => item.stampScopeIds ?? []))];
+  const readable = new Set((await store.getPages({ ids: stamped, read })).map(page => page.id));
+  return items.map(item => ({
+    ...item,
+    stampScopeIds: item.stampScopeIds && item.stampScopeIds.filter(id => readable.has(id)),
+  }));
+}
+
 export const GET_KNOWLEDGE_SEQUENCE_ROUTE = createRoute({
   method: 'GET',
   path: '/knowledge/:knowledgeKey/pages/:pageId/sequence',
@@ -464,7 +475,7 @@ export const GET_KNOWLEDGE_SEQUENCE_ROUTE = createRoute({
           ...filter,
           limit: limit ?? 20,
         });
-        return { items: items.map(item => ({ ...item })), nextCursor: null };
+        return { items: await readableStamps(store, items, read), nextCursor: null };
       }
       const result = await sequences.listItems({
         sequenceId: page.id,
@@ -476,7 +487,7 @@ export const GET_KNOWLEDGE_SEQUENCE_ROUTE = createRoute({
         includeDeleted: includeDeleted ?? true,
         limit: limit ?? 50,
       });
-      return { items: result.items.map(item => ({ ...item })), nextCursor: result.nextCursor };
+      return { items: await readableStamps(store, result.items, read), nextCursor: result.nextCursor };
     } catch (error) {
       return handleError(error, 'Error reading Knowledge sequence');
     }

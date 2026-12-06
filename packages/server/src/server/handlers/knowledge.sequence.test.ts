@@ -64,7 +64,7 @@ async function setup(propertySchemas?: ConstructorParameters<typeof Knowledge>[0
   await post(channel.id, 'm4', 4, 'unrelated standup notes');
   await post(engChannel.id, 'e1', 2, 'refund service deploy');
   const mastra = new Mastra({ logger: false, knowledge: { main: knowledge } });
-  return { mastra, knowledge, channel, engChannel, refunds, support };
+  return { mastra, knowledge, channel, engChannel, refunds, support, eng };
 }
 
 const call = (route: { handler: (args: any) => Promise<any> }, args: Record<string, unknown>) => route.handler(args);
@@ -311,6 +311,36 @@ describe('Knowledge sequence route', () => {
     await expect(call(GET_KNOWLEDGE_SEQUENCE_ROUTE, { ...args, pageId: engChannel.id })).rejects.toMatchObject({
       status: 404,
     });
+  });
+
+  it("returns only the stamp scopes the caller's principals can read", async () => {
+    const { mastra, knowledge, channel, support, eng } = await setup();
+    const store = await knowledge.getStorage();
+    await store.sequences!.upsertItem({
+      sequenceId: channel.id,
+      externalId: 'm5',
+      occurredAt: new Date(Date.UTC(2026, 10, 5, 12)),
+      body: 'refund escalated to engineering',
+      stampScopeIds: [support.id, eng.id],
+      writtenBy,
+      resolvedSchema: null,
+    });
+    (knowledge as unknown as Record<string, unknown>).readScopeFor = vi.fn(async (principals: string[]) => ({
+      addresses: principals,
+      prefixes: [],
+      children: [],
+    }));
+    (mastra as any).getServer = () => ({ auth: { authenticateToken: async () => ({ id: 'u1' }) } });
+    const requestContext = new RequestContext();
+    requestContext.set('user', { id: 'u1' });
+    requestContext.set(MASTRA_KNOWLEDGE_PRINCIPALS_KEY, ['team:acme:support']);
+    const args = { mastra, requestContext, knowledgeKey: 'main', pageId: channel.id };
+    const stamps = (result: { items: Array<{ externalId: string; stampScopeIds: string[] | null }> }) =>
+      result.items.find(item => item.externalId === 'm5')?.stampScopeIds;
+    expect(stamps(await call(GET_KNOWLEDGE_SEQUENCE_ROUTE, args))).toEqual([support.id]);
+    expect(stamps(await call(GET_KNOWLEDGE_SEQUENCE_ROUTE, { ...args, q: 'escalated' }))).toEqual([support.id]);
+    requestContext.set(MASTRA_KNOWLEDGE_PRINCIPALS_KEY, ['team:acme:support', 'team:acme:eng']);
+    expect(stamps(await call(GET_KNOWLEDGE_SEQUENCE_ROUTE, args))).toEqual([support.id, eng.id]);
   });
 
   it('bounds its query values and is a knowledge:read GET', () => {
