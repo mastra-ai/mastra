@@ -86,7 +86,7 @@ export default function AgentBuilderSkillsPage() {
             descriptionSlot="Create your first skill to give agents new capabilities."
             actionSlot={
               canWriteSkills ? (
-                <div className="flex items-center gap-2">
+                <>
                   <Button variant="primary" onClick={goToCreate} icon={<IconPlusMedium />}>
                     New skill
                   </Button>
@@ -99,7 +99,7 @@ export default function AgentBuilderSkillsPage() {
                       Browse registry
                     </Button>
                   )}
-                </div>
+                </>
               ) : undefined
             }
           />

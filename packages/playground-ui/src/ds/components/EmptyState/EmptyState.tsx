@@ -21,6 +21,7 @@ export type EmptyStateProps = {
   iconSlot?: React.ReactNode;
   titleSlot: React.ReactNode;
   descriptionSlot?: React.ReactNode;
+  /** One or more buttons, passed as they are: the slot lays them out in a wrapping row with an 8px gap, centered, or start-aligned once a split layout splits. */
   actionSlot?: React.ReactNode;
   statusSlot?: React.ReactNode;
   className?: string;
@@ -56,7 +57,17 @@ export function EmptyState({
           {descriptionSlot}
         </Txt>
       )}
-      {actionSlot && <div className={cn('max-w-full', split ? 'mt-6' : 'mt-4')}>{actionSlot}</div>}
+      {actionSlot && (
+        <div
+          data-slot="empty-state-actions"
+          className={cn(
+            'flex max-w-full flex-wrap items-center justify-center gap-2',
+            split ? 'mt-6 @2xl:justify-start' : 'mt-4',
+          )}
+        >
+          {actionSlot}
+        </div>
+      )}
       {statusSlot && (
         <Txt as="p" variant="caption" tone="muted" className="mt-2 flex max-w-full items-center gap-2">
           {statusSlot}

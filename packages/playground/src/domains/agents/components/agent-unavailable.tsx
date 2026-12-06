@@ -9,10 +9,10 @@ export function AgentUnavailable() {
       titleSlot="Agent not found"
       descriptionSlot="This agent may have been renamed or removed. Reload to check again, or choose another agent."
       actionSlot={
-        <div className="flex flex-wrap justify-center gap-2">
+        <>
           <Button onClick={() => window.location.reload()}>Reload</Button>
           <Button render={<Link to="/agents" />}>Choose agent</Button>
-        </div>
+        </>
       }
     />
   );
