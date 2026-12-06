@@ -228,7 +228,7 @@ export function BoardContentRoot(props: BoardContentProps | BoardContentSkeleton
             pinnedKey={targetItemId && workItemCardKey(stage.id, targetItemId)}
             renderItem={(item: WorkItem) => (
               <WorkItemCard
-                factoryProjectId={props.factoryProjectId}
+                interrupted={content.interruptedPhases?.get(item.id) === stage.id}
                 layout={layout}
                 repository={repository}
                 item={item}

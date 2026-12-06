@@ -495,17 +495,31 @@ describe('Board card pending states', () => {
     expect(within(moved).queryByText('Agent run ended in error')).not.toBeInTheDocument();
   });
 
-  it('reenters the current phase to retry an interrupted run', async () => {
+  it('reenters the current phase when the board host loads an interrupted run', async () => {
     stubBoardEndpoints();
     const requests: unknown[] = [];
     server.use(
       http.get(`${TEST_BASE_URL}/web/factory/projects/${FACTORY_ID}/work-items/${ITEM_ID}/run-state`, () =>
-        HttpResponse.json({ runState: { state: 'needs_attention', phase: 'triage', failure: 'run_failed', attempts: 1, probes: 0 } }),
+        HttpResponse.json({
+          runState: { state: 'needs_attention', phase: 'triage', failure: 'run_failed', attempts: 1, probes: 0 },
+        }),
       ),
-      http.post(`${TEST_BASE_URL}/web/factory/projects/${FACTORY_ID}/work-items/${ITEM_ID}/transition`, async ({ request }) => {
-        requests.push(await request.json());
-        return HttpResponse.json({ result: { status: 'accepted', transitionId: 'retry', itemId: ITEM_ID, revision: 2, stage: 'triage', decisions: [] } });
-      }),
+      http.post(
+        `${TEST_BASE_URL}/web/factory/projects/${FACTORY_ID}/work-items/${ITEM_ID}/transition`,
+        async ({ request }) => {
+          requests.push(await request.json());
+          return HttpResponse.json({
+            result: {
+              status: 'accepted',
+              transitionId: 'retry',
+              itemId: ITEM_ID,
+              revision: 2,
+              stage: 'triage',
+              decisions: [],
+            },
+          });
+        },
+      ),
     );
     const user = userEvent.setup();
     const { client } = renderWorkBoard();
