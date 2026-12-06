@@ -30,10 +30,11 @@ export interface KnowledgeImportDeclaration {
    */
   path?: string[];
   /**
-   * The item's page key under its parent, in place of one made from `sourceId`. Encoded like a
-   * `path` segment. A page already at another key is re-keyed; a sibling already at this key
-   * refuses the op as `occupied`. Not with `path`, whose last segment is the key. Stores that can't
-   * change a page's key refuse it.
+   * The item's page key under its parent, or under the target when it has none, in place of one
+   * made from `sourceId`. Encoded like a `path` segment. A page already at another key is re-keyed.
+   * Another of this binding's items at this key refuses the op as `occupied`; a page no item holds
+   * there is taken over, as for `path`. Not with `path`, whose last segment is the key. Stores that
+   * can't change a page's key refuse every op with a key, first writes included.
    * @experimental
    */
   key?: string;
@@ -55,7 +56,7 @@ export interface KnowledgeImportItem extends KnowledgeImportDeclaration {
   links?: KnowledgeImportLink[];
   /**
    * What the importer last read of this item at the source, e.g. a content hash or an updated-at.
-   * `ctx.items.fingerprint(sourceId)` reads it back, so an importer can skip fetching what didn't
+   * `ctx.items.fingerprints(sourceIds)` reads it back, so an importer can skip fetching what didn't
    * change. At most 256 characters. A declare keeps it; an upsert without it clears it.
    * @experimental
    */

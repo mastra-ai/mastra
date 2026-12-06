@@ -43,9 +43,13 @@ export interface KnowledgeImporterNodeRecord {
    * whole body.
    */
   linkSection: string | null;
-  /** The body as the item sent it, link markers in place, when it had any; the sink renders it again when targets move. */
-  template?: string | null;
-  /** The item's last `fingerprint`, read back by `ctx.items.fingerprint`. */
+  /**
+   * The body as the item sent it, link markers in place, when it had any, else null; the sink
+   * renders it again when targets move. A store must keep it: without it, a body with link markers
+   * is never written again.
+   */
+  template: string | null;
+  /** The item's last `fingerprint`, read back by `ctx.items.fingerprints`. */
   fingerprint?: string | null;
   /** The page was kept as a stub after the source removed it, because pages are nested under it. */
   stub: boolean;

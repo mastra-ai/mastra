@@ -748,6 +748,7 @@ export async function applyKnowledgeImportFlush(input: KnowledgeImportSinkInput)
         unresolvedLinks: [],
         links: [],
         linkSection: null,
+        template: null,
         stub: false,
         adopted: false,
         unsettled: false,
@@ -839,16 +840,19 @@ export async function applyKnowledgeImportFlush(input: KnowledgeImportSinkInput)
   /**
    * Writes a node's links section again from where its targets are now. Only the section the sink
    * wrote is replaced; the source's text before it stays byte for byte. A body with link markers is
-   * written whole again from its template. A page edited past what the sink wrote is left as it is,
+   * written whole again from its template, and left as it is when the store didn't keep the
+   * template. A page edited past what the sink wrote is left as it is,
    * with nothing left waiting, until the source sends it again.
    */
   const relink = async (
     node: KnowledgeImporterNodeRecord,
     current: KnowledgePage,
   ): Promise<{ page: KnowledgePage; changed: boolean; section: string | null; unresolved: string[] }> => {
-    const template = node.template ?? null;
+    const template = node.template;
     const own = ownText(current.body ?? '', node.linkSection);
-    if (own === null || (template !== null && own !== '')) {
+    // A whole body written from a template the store didn't keep: it can't be written again.
+    const lost = template === null && node.linkSection !== null && !node.linkSection.startsWith(`${LINKS_HEADING}\n`);
+    if (own === null || lost || (template !== null && own !== '')) {
       return { page: current, changed: false, section: node.linkSection, unresolved: [] };
     }
     const { section, unresolved, text } = await renderLinks(node.links, template);
@@ -1088,8 +1092,8 @@ export async function applyKnowledgeImportFlush(input: KnowledgeImportSinkInput)
       const holder = await importers.getNodeByPage(fresh.id);
       renamed = fields.name !== fresh.name;
       if (holder?.bindingId === binding.id) {
-        // Another of this binding's items: two sources never share a page. Only a path item reaches
-        // this: a new item without a path is keyed by its own sourceId, which no other node has.
+        // Another of this binding's items: two sources never share a page. A path or key item
+        // reaches this; an item with neither is keyed by its own sourceId, which no other node has.
         if (!holder.sourceId.startsWith(KNOWLEDGE_IMPORT_PATH_STUB_PREFIX)) {
           throw new KnowledgeImportRefusalError('occupied');
         }

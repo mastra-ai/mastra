@@ -1,5 +1,6 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { InMemoryStore } from '../../storage';
+import { InMemoryKnowledgeImportersStorage } from '../../storage/domains/knowledge/importers-inmemory';
 import { Knowledge, createKnowledgeImporterHost } from '../index';
 import { KnowledgeImporter } from './define';
 import type { KnowledgeImporterContext } from './define';
@@ -158,6 +159,10 @@ describe('importer item keys', () => {
 });
 
 describe('importer inline links', () => {
+  afterEach(() => {
+    vi.restoreAllMocks();
+  });
+
   it('writes a marked link in place and leaves it out of the links section', async () => {
     const { run, page } = setup();
     await run([
@@ -236,6 +241,35 @@ describe('importer inline links', () => {
     expect((await page('crm/deal'))?.body).toBe('Owner [[docs:acme#crm/bob]]');
     await run([{ op: 'upsert', item: item({ sourceId: 'bob', parent: 'folder' }) }]);
     expect((await page('crm/deal'))?.body).toBe('Owner [[docs:acme#crm/folder/bob]]');
+  });
+
+  it("leaves an inline-linked body alone when the store didn't keep its template", async () => {
+    const proto = InMemoryKnowledgeImportersStorage.prototype;
+    const saveNode = proto.saveNode;
+    const writeNodes = proto.writeNodes;
+    vi.spyOn(proto, 'saveNode').mockImplementation(function (this: InMemoryKnowledgeImportersStorage, node) {
+      return saveNode.call(this, { ...node, template: null });
+    });
+    vi.spyOn(proto, 'writeNodes').mockImplementation(function (this: InMemoryKnowledgeImportersStorage, input) {
+      return writeNodes.call(this, { ...input, saves: input.saves.map(n => ({ ...n, template: null })) });
+    });
+    const { run, page } = setup();
+    await run([
+      { op: 'upsert', item: item({ sourceId: 'folder' }) },
+      { op: 'upsert', item: item({ sourceId: 'bob' }) },
+      {
+        op: 'upsert',
+        item: item({
+          sourceId: 'deal',
+          body: `Owner ${knowledgeImportLinkMarker('bob')}`,
+          links: [{ sourceId: 'bob' }],
+        }),
+      },
+    ]);
+    expect((await page('crm/deal'))?.body).toBe('Owner [[docs:acme#crm/bob]]');
+    await run([{ op: 'upsert', item: item({ sourceId: 'bob', parent: 'folder' }) }]);
+    // Without the template the sink can't write the body again; it must not turn it into a links section.
+    expect((await page('crm/deal'))?.body).toBe('Owner [[docs:acme#crm/bob]]');
   });
 
   it('leaves a page a person edited when the inline link target moves', async () => {
