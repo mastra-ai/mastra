@@ -1,0 +1,250 @@
+import { describe, expect, it } from 'vitest';
+import { setRunAgentScopes } from '../../agent/scopes';
+import { RequestContext } from '../../request-context';
+import { InMemoryStore } from '../../storage';
+import { MAX_KNOWLEDGE_PAGE_LIST_LIMIT } from '../../storage/domains/knowledge';
+import { knowledgeMemoryScopes } from '../declarations';
+import { Knowledge } from '../index';
+import { MAX_KNOWLEDGE_KEY_REF_LOOKUPS } from '../links';
+
+const memory = knowledgeMemoryScopes();
+
+function setup() {
+  const storage = new InMemoryStore();
+  const knowledge = new Knowledge({
+    storage,
+    tools: true,
+    scopes: {
+      ...memory,
+      'org:$orgId': { ...memory['org:$orgId'], access: [{ principal: 'self', role: 'owner' }] },
+    },
+  });
+  const tools = knowledge.createTools();
+  const requestContext = new RequestContext();
+  setRunAgentScopes(requestContext, ['org:acme']);
+  const context = { requestContext, agent: { agentId: 'a', resourceId: 'u-1', threadId: 't-1' } };
+  const call = (input: Record<string, unknown>) =>
+    tools.knowledge_page!.execute!({ op: 'write', ...input } as never, context as never) as Promise<any>;
+  const create = async (name: string, key: string, parent?: string, body = '') =>
+    (await call({ scope: 'org:acme', name, key, body, ...(parent ? { parent } : {}) })).page;
+  const out = async (pageId: string) =>
+    (
+      await (await storage.getStore('knowledge'))!.listPageLinks({ pageIds: [pageId], read: 'all', direction: 'out' })
+    ).map(link => link.toPageId);
+  const body = async (pageId: string) =>
+    (await (await storage.getStore('knowledge'))!.getPage({ id: pageId, read: 'all' }))!.body;
+
+  /** The demo layout: docs pages named like concept keys, concepts and people under a map folder. */
+  const layout = async () => {
+    await create('docs', 'docs');
+    const docsKnowledge = await create('knowledge', 'knowledge', 'org:acme#docs');
+    const docsOverview = await create('Knowledge', 'overview', 'org:acme#docs/knowledge');
+    await create('Map', 'map');
+    await create('Concepts', 'concepts', 'org:acme#map');
+    await create('People', 'people', 'org:acme#map');
+    const concept = await create('Concept: Knowledge', 'knowledge', 'org:acme#map/concepts');
+    const abhi = await create('Abhi Aiyer', 'abhi-aiyer', 'org:acme#map/people');
+    return { docsKnowledge, docsOverview, concept, abhi };
+  };
+
+  /** Counts the lookups the key search spends: paths checked and pages of children listed. */
+  const countLookups = async () => {
+    const store = (await storage.getStore('knowledge'))!;
+    const counted = { paths: 0, lists: 0 };
+    const byPaths = store.getPagesByPaths!.bind(store);
+    const byPath = store.getPageByPath.bind(store);
+    const list = store.listChildPages.bind(store);
+    store.getPagesByPaths = async input => ((counted.paths += input.paths.length), byPaths(input));
+    store.getPageByPath = async input => ((counted.paths += 1), byPath(input));
+    store.listChildPages = async input => ((counted.lists += 1), list(input));
+    return counted;
+  };
+
+  return { call, create, out, body, layout, countLookups };
+}
+
+describe('knowledge_page write: [[key]] links', () => {
+  it('rewrites a bare key to the one nearby page with that key, even when the name is ambiguous', async () => {
+    const { call, out, body, layout } = setup();
+    const { concept, abhi } = await layout();
+
+    const result = await call({
+      scope: 'org:acme',
+      parent: 'org:acme#map/people',
+      key: 'tyler',
+      name: 'Tyler',
+      body: 'Works on [[knowledge]] with [[abhi-aiyer]]. Code `[[knowledge]]` stays.',
+    });
+
+    expect(await body(result.page.id)).toBe(
+      'Works on [[org:acme#map/concepts/knowledge]] with [[org:acme#map/people/abhi-aiyer]]. Code `[[knowledge]]` stays.',
+    );
+    expect((await out(result.page.id)).sort()).toEqual([concept.id, abhi.id].sort());
+    expect(result.rewrittenLinks).toEqual([
+      { ref: 'knowledge', to: 'org:acme#map/concepts/knowledge' },
+      { ref: 'abhi-aiyer', to: 'org:acme#map/people/abhi-aiyer' },
+    ]);
+    expect(result.unresolvedLinks).toBeUndefined();
+  });
+
+  it('rewrites on edit too, from the edited page folder', async () => {
+    const { call, create, out, body, layout } = setup();
+    const { abhi } = await layout();
+    const page = await create('Concept: Memory', 'memory', 'org:acme#map/concepts', 'First.');
+
+    await call({ page: page.id, expectedVersion: page.version, body: 'Ask [[abhi-aiyer]].' });
+
+    expect(await body(page.id)).toBe('Ask [[org:acme#map/people/abhi-aiyer]].');
+    expect(await out(page.id)).toEqual([abhi.id]);
+  });
+
+  it('on a range edit, rewrites only links in the new text and keeps links written before', async () => {
+    const { call, create, body, layout } = setup();
+    await layout();
+    const page = await create('Concept: Memory', 'memory', 'org:acme#map/concepts', 'See [[later]].\nTwo.\nThree.');
+    await create('Lena Later', 'later', 'org:acme#map/people');
+
+    const result = await call({
+      page: page.id,
+      expectedVersion: page.version,
+      range: { start: { line: 3 }, end: { line: 3 } },
+      body: 'Ask [[abhi-aiyer]].',
+    });
+
+    expect(await body(page.id)).toBe('See [[later]].\nTwo.\nAsk [[org:acme#map/people/abhi-aiyer]].');
+    expect(result.rewrittenLinks).toEqual([{ ref: 'abhi-aiyer', to: 'org:acme#map/people/abhi-aiyer' }]);
+    expect(result.unresolvedLinks).toBeUndefined();
+  });
+
+  it('on a range edit inside a code fence opened above it, leaves the link as code', async () => {
+    const { call, create, body, layout } = setup();
+    await layout();
+    const page = await create('Concept: Memory', 'memory', 'org:acme#map/concepts', '```\nold\n```');
+
+    const result = await call({
+      page: page.id,
+      expectedVersion: page.version,
+      range: { start: { line: 2 }, end: { line: 2 } },
+      body: '[[abhi-aiyer]]',
+    });
+
+    expect(await body(page.id)).toBe('```\n[[abhi-aiyer]]\n```');
+    expect(result.rewrittenLinks).toBeUndefined();
+  });
+
+  it('leaves links that already resolve as written', async () => {
+    const { call, body, layout } = setup();
+    const { abhi } = await layout();
+
+    const result = await call({
+      scope: 'org:acme',
+      parent: 'org:acme#map/people',
+      key: 'shane',
+      name: 'Shane',
+      body: `See [[Abhi Aiyer]] and [[${abhi.id}]].`,
+    });
+
+    expect(await body(result.page.id)).toBe(`See [[Abhi Aiyer]] and [[${abhi.id}]].`);
+    expect(result.rewrittenLinks).toBeUndefined();
+    expect(result.unresolvedLinks).toBeUndefined();
+  });
+
+  it('prefers the key nearest the page', async () => {
+    const { call, create, body, layout } = setup();
+    await layout();
+    await create('Concept: Evals', 'evals', 'org:acme#map/concepts');
+    await create('Evals (person)', 'evals', 'org:acme#map/people');
+
+    const result = await call({
+      scope: 'org:acme',
+      parent: 'org:acme#map/people',
+      key: 'romain',
+      name: 'Romain',
+      body: 'Owns [[evals]].',
+    });
+
+    expect(await body(result.page.id)).toBe('Owns [[org:acme#map/people/evals]].');
+  });
+
+  it('reports a key two equally near pages share, and a ref that names nothing, without changing the body', async () => {
+    const { call, create, body, layout } = setup();
+    await layout();
+    await create('Concept: Evals', 'evals', 'org:acme#map/concepts');
+    await create('Evals (person)', 'evals', 'org:acme#map/people');
+
+    const result = await call({
+      scope: 'org:acme',
+      parent: 'org:acme#map',
+      key: 'romain',
+      name: 'Romain',
+      body: 'Owns [[evals]], not [[nobody-here]].',
+    });
+
+    expect(await body(result.page.id)).toBe('Owns [[evals]], not [[nobody-here]].');
+    expect(result.rewrittenLinks).toBeUndefined();
+    expect(result.unresolvedLinks).toEqual([
+      { ref: 'evals', candidates: ['org:acme#map/concepts/evals', 'org:acme#map/people/evals'] },
+      { ref: 'nobody-here', candidates: [] },
+    ]);
+  });
+
+  it('finds a key below the 101st sibling folder, paging through the children', async () => {
+    const { call, create, body } = setup();
+    await create('Hub', 'hub');
+    for (let i = 0; i <= MAX_KNOWLEDGE_PAGE_LIST_LIMIT; i++) await create(`Folder ${i}`, `f${i}`, 'org:acme#hub');
+    await create('Deep', 'deep-key', `org:acme#hub/f${MAX_KNOWLEDGE_PAGE_LIST_LIMIT}`);
+
+    const result = await call({
+      scope: 'org:acme',
+      parent: 'org:acme#hub',
+      key: 'w',
+      name: 'W',
+      body: 'See [[deep-key]].',
+    });
+
+    expect(await body(result.page.id)).toBe(`See [[org:acme#hub/f${MAX_KNOWLEDGE_PAGE_LIST_LIMIT}/deep-key]].`);
+    expect(result.unresolvedLinks).toBeUndefined();
+  });
+
+  it('stops at its lookup budget and marks the refs it could not finish incomplete', async () => {
+    const { call, create, countLookups } = setup();
+    await create('Hub', 'hub');
+    for (let i = 0; i < 41; i++) await create(`Folder ${i}`, `f${i}`, 'org:acme#hub');
+    const refs = Array.from({ length: 20 }, (_, i) => `missing-${i}`);
+    const counted = await countLookups();
+
+    const result = await call({
+      scope: 'org:acme',
+      parent: 'org:acme#hub',
+      key: 'w',
+      name: 'W',
+      body: refs.map(ref => `[[${ref}]]`).join(' '),
+    });
+
+    expect(counted.paths + counted.lists).toBeLessThanOrEqual(MAX_KNOWLEDGE_KEY_REF_LOOKUPS);
+    expect(result.unresolvedLinks).toEqual(refs.map(ref => ({ ref, candidates: [], incomplete: true })));
+  });
+
+  it('stops listing children once their lookups could not fit the budget, and checks no paths', async () => {
+    const { call, create, countLookups } = setup();
+    await create('Hub', 'hub');
+    for (let i = 0; i <= 2 * MAX_KNOWLEDGE_PAGE_LIST_LIMIT; i++) await create(`Folder ${i}`, `f${i}`, 'org:acme#hub');
+    const counted = await countLookups();
+
+    const result = await call({
+      scope: 'org:acme',
+      parent: 'org:acme#hub',
+      key: 'w',
+      name: 'W',
+      body: '[[missing-a]] [[missing-b]]',
+    });
+
+    // One page of 100 folders: 2 refs × 101 folders already needs more than the 199 lookups left,
+    // so it lists no further and checks no candidate paths (the one path is the write's own parent).
+    expect(counted).toEqual({ paths: 1, lists: 1 });
+    expect(result.unresolvedLinks).toEqual([
+      { ref: 'missing-a', candidates: [], incomplete: true },
+      { ref: 'missing-b', candidates: [], incomplete: true },
+    ]);
+  });
+});
