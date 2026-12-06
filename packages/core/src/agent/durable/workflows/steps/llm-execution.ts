@@ -1608,6 +1608,13 @@ export function createDurableLLMExecutionStep(_options?: DurableLLMExecutionStep
                   apiProviderId: await resolveApiProviderId(currentModel),
                   messageList,
                   workspace: registryEntry?.workspace,
+                  // A native structured-output request under toolChoice 'none' sends no tools (see prepareToolsAndToolChoice).
+                  tools:
+                    currentToolChoice === 'none' && sendsNativeResponseFormat(structuredOutput, currentModel)
+                      ? {}
+                      : currentTools,
+                  activeTools: currentActiveTools,
+                  providerOptions: currentProviderOptions,
                   stepNumber: inputData.stepIndex ?? 0,
                   steps: expandDurableSteps(previousSteps),
                   retryCount: processorRetryCount,
