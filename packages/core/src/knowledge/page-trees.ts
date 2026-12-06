@@ -1,5 +1,5 @@
 import type { KnowledgeStorage } from '../storage/domains/knowledge/base';
-import { MAX_KNOWLEDGE_DELETE_PAGES } from '../storage/domains/knowledge/pages';
+import { MAX_KNOWLEDGE_DELETE_CHUNK_PAGES, MAX_KNOWLEDGE_DELETE_PAGES } from '../storage/domains/knowledge/pages';
 import type { KnowledgePage } from '../storage/domains/knowledge/pages';
 import {
   knowledgeSubtree,
@@ -56,10 +56,13 @@ async function countedSubtree(storage: KnowledgeStorage, input: KnowledgePageTre
 /**
  * Deletes a page and every page under it, deepest first, when the subtree holds exactly
  * `expectedPages` pages (at most {@link MAX_KNOWLEDGE_DELETE_PAGES}) and none is declared in config.
- * On a store with transactions it is all or nothing: the subtree is locked, counted again and
- * deleted in one transaction. Elsewhere pages go one at a time and a failure stops there, throwing
- * with how many were deleted. The deleted pages lose their vectors and pins, and links to them are
- * re-resolved. Shared by the host and the `knowledge_page` tool; access is the caller's to check.
+ * Pages go in chunks of {@link MAX_KNOWLEDGE_DELETE_CHUNK_PAGES}, each in its own transaction where
+ * the store has them (one page at a time elsewhere). A failed chunk deletes nothing of its own and
+ * stops the delete: the chunks before it stay deleted, and since children go before their parents,
+ * every page left still has its parent. The error says how many were deleted and the `expectedPages`
+ * that finishes it in a second call. The root goes last, so its `expectedVersion` still holds then.
+ * The deleted pages lose their vectors and pins, and links to them are re-resolved. Shared by the
+ * host and the `knowledge_page` tool; access is the caller's to check.
  * @internal
  */
 export async function deleteKnowledgePageTree(
@@ -67,42 +70,43 @@ export async function deleteKnowledgePageTree(
   input: KnowledgePageTreeDelete,
 ): Promise<KnowledgePage[]> {
   const storage = await host.getStorage();
-  // The config check reads through the host's store, so it runs before any transaction; the
-  // count is checked again under the lock.
-  for (const page of await countedSubtree(storage, input)) {
+  const pages = await countedSubtree(storage, input);
+  for (const page of pages) {
     const template = await host.runtime.templatePageRef(page);
     if (template) throw new Error(`"${template}" is declared in config; change the scope's pages to remove it.`);
   }
 
-  const remove = async (store: KnowledgeStorage, into: KnowledgePage[], locked: boolean) => {
-    if (locked) await store.lockSubtree(input.page.id);
-    const pages = await countedSubtree(store, input);
-    // Breadth-first puts every page after its parent, so the reverse deletes children first.
-    for (const page of pages.reverse()) {
-      into.push(
-        await store.deletePage({
-          id: page.id,
-          expectedVersion: page.id === input.page.id ? input.expectedVersion : page.version,
-          deletedBy: input.deletedBy,
-        }),
-      );
+  // Breadth-first puts every page after its parent, so the reverse deletes children first.
+  const order = pages.reverse();
+  const transactional = storage.getCapabilities().supportsTransactions;
+  const deleted: KnowledgePage[] = [];
+  try {
+    for (let start = 0; start < order.length; start += MAX_KNOWLEDGE_DELETE_CHUNK_PAGES) {
+      const chunk = order.slice(start, start + MAX_KNOWLEDGE_DELETE_CHUNK_PAGES);
+      const remove = async (store: KnowledgeStorage, into: KnowledgePage[]) => {
+        for (const page of chunk) {
+          into.push(
+            await store.deletePage({
+              id: page.id,
+              expectedVersion: page.id === input.page.id ? input.expectedVersion : page.version,
+              deletedBy: input.deletedBy,
+            }),
+          );
+        }
+        return into;
+      };
+      // A store's deletePage refuses a page that still has live children, so a page added under
+      // the tree since the count stops the delete instead of being left without its parent.
+      if (transactional) deleted.push(...(await storage.transaction(view => remove(view, []))));
+      else await remove(storage, deleted);
     }
-    return into;
-  };
-
-  let deleted: KnowledgePage[] = [];
-  if (storage.getCapabilities().supportsTransactions) {
-    deleted = await storage.transaction(view => remove(view, [], true));
-  } else {
-    try {
-      await remove(storage, deleted, false);
-    } catch (error) {
-      if (!deleted.length) throw error;
-      await afterDelete(host, storage, deleted);
-      throw new Error(
-        `Deleted ${deleted.length} of ${input.expectedPages} pages under "${input.page.name}", then stopped: ${(error as Error).message}`,
-      );
-    }
+  } catch (error) {
+    if (!deleted.length) throw error;
+    await afterDelete(host, storage, deleted);
+    const left = input.expectedPages - deleted.length;
+    throw new Error(
+      `Deleted ${deleted.length} of ${input.expectedPages} pages under "${input.page.name}", then stopped: ${(error as Error).message}. The rest of the tree is whole; to delete it, call again with expectedPages: ${left}.`,
+    );
   }
   await afterDelete(host, storage, deleted);
   return deleted;

@@ -88,7 +88,7 @@ export type KnowledgeRemovePageInput = (
   /**
    * With `withChildren`: how many pages you expect to delete, the page itself included. A subtree of
    * any other size (pages added or removed since you looked) is refused and nothing is deleted. At
-   * most 2,000.
+   * most 10,000.
    */
   expectedPages?: number;
 };

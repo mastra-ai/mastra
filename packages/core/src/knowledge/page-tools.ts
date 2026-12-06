@@ -1303,7 +1303,7 @@ function pageTool(host: KnowledgePageToolHost, canRead: boolean) {
                 type: 'integer',
                 minimum: 1,
                 description:
-                  'Delete with withChildren: how many pages you expect to delete, the page itself included, at most 2,000. A refused delete says the count; a different count deletes nothing.',
+                  'Delete with withChildren: how many pages you expect to delete, the page itself included, at most 10,000. A refused delete says the count; a different count deletes nothing.',
               },
             }
           : {}),

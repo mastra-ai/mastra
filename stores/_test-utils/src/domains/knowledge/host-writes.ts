@@ -1,5 +1,5 @@
 import { Knowledge, knowledgeMemoryScopes } from '@mastra/core/knowledge';
-import { MastraCompositeStore } from '@mastra/core/storage';
+import { knowledgePositionBetween, MastraCompositeStore } from '@mastra/core/storage';
 import type { KnowledgeStorage } from '@mastra/core/storage';
 import { beforeEach, describe, expect, it } from 'vitest';
 
@@ -414,5 +414,123 @@ export function createKnowledgeHostWriteTests(createStore: () => Promise<Knowled
       await knowledge.movePage({ scope: 'org:acme', path: 'wiki', parent: 'archive' });
       expect(await resolved(linkers)).toBe(0);
     });
+
+    /** `org:acme#wiki` and keyless pages under it, `count` pages in all: 100 sections, the rest spread under them. */
+    const bigWiki = async (count: number) => {
+      const root = (await knowledge.upsertPage({ scope: 'org:acme', path: 'wiki', name: 'Wiki' })).page;
+      const provenance = { author: 'agent:seed' };
+      const create = async (parentId: string, depth: number, prefix: string, n: number) => {
+        const positions: string[] = [];
+        for (let i = 0; i < n; i++) positions.push(knowledgePositionBetween(positions[i - 1]));
+        const rows = positions.map((position, i) => ({ id: `${prefix}-${i}`, name: `${prefix} ${i}`, position }));
+        for (let start = 0; start < rows.length; start += 1000) {
+          const batch = rows.slice(start, start + 1000);
+          if (store.applyPageWrites) {
+            await store.applyPageWrites({
+              writes: batch.map(row => ({
+                op: 'create' as const,
+                ...row,
+                scopeId: root.scopeId,
+                parentId,
+                depth,
+                provenance,
+              })),
+            });
+          } else {
+            for (let i = 0; i < batch.length; i += 50) {
+              await Promise.all(
+                batch
+                  .slice(i, i + 50)
+                  .map(row => store.createPage({ parentId, name: row.name, position: row.position, provenance })),
+              );
+            }
+          }
+        }
+        return (await store.listChildPages({ parentId, read: 'all', limit: 100 })).pages;
+      };
+      // The root sits right under the scope page, at depth 1.
+      const sections = await create(root.id, 2, 'section', 100);
+      const rest = count - 101;
+      for (const [i, section] of sections.entries()) {
+        await create(section.id, 3, `s${i}-page`, Math.floor(rest / 100) + (i < rest % 100 ? 1 : 0));
+      }
+      return root;
+    };
+    /** Every live ordinary page in the scope, read page by page. */
+    const livePages = async (scopeId: string) => {
+      const pages: Awaited<ReturnType<KnowledgeStorage['listPages']>>['pages'] = [];
+      let cursor: string | undefined;
+      do {
+        const out = await store.listPages({ scopeId, read: 'all', cursor, limit: 100 });
+        pages.push(...out.pages);
+        cursor = out.nextCursor;
+      } while (cursor);
+      return pages;
+    };
+    /** Counts transactions on the store, and how long each took. */
+    const timedTransactions = () => {
+      const transaction = store.transaction.bind(store);
+      const times: number[] = [];
+      store.transaction = async (operation, options) => {
+        const start = performance.now();
+        try {
+          return await transaction(operation, options);
+        } finally {
+          times.push(Math.round(performance.now() - start));
+        }
+      };
+      return { times, restore: () => (store.transaction = transaction) };
+    };
+
+    it('deletes a 10,000-page tree in one call, 1,000 pages per transaction', { timeout: 600_000 }, async () => {
+      if (!store.getCapabilities().supportsTransactions) return;
+      const root = await bigWiki(10_000);
+      expect(await livePages(root.scopeId)).toHaveLength(10_000);
+
+      const { times, restore } = timedTransactions();
+      const start = performance.now();
+      await knowledge.removePage({ id: root.id, withChildren: true, expectedPages: 10_000 });
+      restore();
+      console.info(
+        `[tree-delete] 10,000 pages: ${Math.round(performance.now() - start)} ms total; per transaction ms: ${times.join(', ')}`,
+      );
+      expect(times).toHaveLength(10);
+      expect(await liveUnder(root.scopeId)).toEqual([]);
+    });
+
+    it(
+      'stops after a failed chunk with the rest of the tree whole, and a second call finishes it',
+      { timeout: 600_000 },
+      async () => {
+        if (!store.getCapabilities().supportsTransactions) return;
+        const root = await bigWiki(2_500);
+        const transaction = store.transaction.bind(store);
+        let chunks = 0;
+        store.transaction = (operation, options) =>
+          transaction(view => {
+            if (++chunks !== 2) return operation(view);
+            const remove = view.deletePage.bind(view);
+            let calls = 0;
+            view.deletePage = async input => {
+              if (++calls === 500) throw new Error('disk full');
+              return remove(input);
+            };
+            return operation(view);
+          }, options);
+
+        await expect(knowledge.removePage({ id: root.id, withChildren: true, expectedPages: 2_500 })).rejects.toThrow(
+          'Deleted 1000 of 2500 pages under "Wiki", then stopped: disk full. The rest of the tree is whole; to delete it, call again with expectedPages: 1500.',
+        );
+        store.transaction = transaction;
+        // The failed chunk rolled back whole; every page left still has its parent.
+        const left = await livePages(root.scopeId);
+        const ids = new Set(left.map(p => p.id));
+        expect(left).toHaveLength(1_500);
+        for (const page of left) if (page.parentId !== root.scopeId) expect(ids.has(page.parentId!)).toBe(true);
+
+        await knowledge.removePage({ id: root.id, withChildren: true, expectedPages: 1_500 });
+        expect(await liveUnder(root.scopeId)).toEqual([]);
+      },
+    );
   });
 }
