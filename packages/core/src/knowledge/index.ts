@@ -313,6 +313,7 @@ export class Knowledge extends MastraBase {
         runtime: this.#runtime,
         getStorage: () => this.getStorage(),
         semantic: this.#semantic,
+        schemas: this.#schemas,
         warn: message => this.logger.warn(message),
         maxTokens: this.#tools.maxTokens,
         ...(this.#tools.allowBulkEdits ? { allowBulkEdits: true } : {}),

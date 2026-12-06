@@ -1,5 +1,6 @@
 import { knowledgeSearchWords } from '@internal/core/knowledge-compat';
 import type {
+  KnowledgeProvenance,
   KnowledgeReadScope,
   KnowledgeSequenceItemsPage,
   KnowledgeSequenceItemRecord,
@@ -31,6 +32,7 @@ export const LIBSQL_KNOWLEDGE_SEQUENCE_TABLES = {
 
 const T = LIBSQL_KNOWLEDGE_SEQUENCE_TABLES;
 const PAGES = KNOWLEDGE_PAGE_TABLES.pages;
+const ACTIVITY = KNOWLEDGE_PAGE_TABLES.activity;
 
 /**
  * Items carry no scope column: a read joins through the sequence page, so moving or deleting the
@@ -499,6 +501,15 @@ export class LibSQLKnowledgeSequences implements KnowledgeSequencesStorage {
     return row ? toSequence(row) : null;
   }
 
+  /** A LibSQL write transaction holds the database's one write lock, so it already holds off the others. */
+  async lockSequence({ sequenceId }: { sequenceId: string }): Promise<KnowledgeSequenceRecord | null> {
+    const { rows } = await this.#read.execute({
+      sql: `SELECT t.* FROM "${T.sequences}" t JOIN "${PAGES}" p ON p.id = t.pageId WHERE t.pageId = ? AND p.deletedAt IS NULL`,
+      args: [sequenceId],
+    });
+    return rows[0] ? toSequence(rows[0]) : null;
+  }
+
   async listSequenceIds({ pageIds }: { pageIds: string[] }): Promise<string[]> {
     if (pageIds.length === 0) return [];
     const { rows } = await this.#read.execute({
@@ -509,25 +520,46 @@ export class LibSQLKnowledgeSequences implements KnowledgeSequencesStorage {
     return pageIds.filter(id => found.has(id));
   }
 
-  async upsertItem(input: UpsertKnowledgeSequenceItemInput): Promise<KnowledgeSequenceItemUpsertResult> {
-    const { sequenceId, ...item } = input;
-    return (await this.upsertItems({ sequenceId, items: [item] }))[0]!;
+  /** One `sequence-updated` event on the sequence page when the call changed an item and asked to be logged. */
+  async #logActivity(
+    tx: Executor,
+    sequenceId: string,
+    activity: KnowledgeProvenance | undefined,
+    results: ReadonlyArray<{ status: string }>,
+  ): Promise<void> {
+    const { createKnowledgeUlid, knowledgeSequenceWriteChanged } = await loadCore();
+    if (!activity || !knowledgeSequenceWriteChanged(results)) return;
+    // seq numbered inside the write transaction, as the page store numbers it.
+    await tx.execute({
+      sql: `INSERT INTO "${ACTIVITY}" (id, action, scopeId, pageId, noteId, provenance, createdAt, seq) SELECT ?, 'sequence-updated', scopeId, id, NULL, ?, ?, (SELECT COALESCE(MAX(seq), 0) + 1 FROM "${ACTIVITY}") FROM "${PAGES}" WHERE id = ?`,
+      args: [createKnowledgeUlid(), JSON.stringify(activity), new Date().toISOString(), sequenceId],
+    });
+  }
+
+  async upsertItem(
+    input: UpsertKnowledgeSequenceItemInput & { activity?: KnowledgeProvenance },
+  ): Promise<KnowledgeSequenceItemUpsertResult> {
+    const { sequenceId, activity, ...item } = input;
+    return (await this.upsertItems({ sequenceId, items: [item], activity }))[0]!;
   }
 
   upsertItems(input: {
     sequenceId: string;
     items: Omit<UpsertKnowledgeSequenceItemInput, 'sequenceId'>[];
     refusals: 'report';
+    activity?: KnowledgeProvenance;
   }): Promise<KnowledgeSequenceItemBatchResult[]>;
   upsertItems(input: {
     sequenceId: string;
     items: Omit<UpsertKnowledgeSequenceItemInput, 'sequenceId'>[];
     refusals?: 'throw';
+    activity?: KnowledgeProvenance;
   }): Promise<KnowledgeSequenceItemUpsertResult[]>;
   async upsertItems(input: {
     sequenceId: string;
     items: Omit<UpsertKnowledgeSequenceItemInput, 'sequenceId'>[];
     refusals?: 'throw' | 'report';
+    activity?: KnowledgeProvenance;
   }): Promise<KnowledgeSequenceItemBatchResult[]> {
     if (input.items.length === 0) return [];
     const {
@@ -638,6 +670,7 @@ export class LibSQLKnowledgeSequences implements KnowledgeSequencesStorage {
           writes.map(write => write.item),
         ),
       );
+      await this.#logActivity(tx, sequenceId, input.activity, stored);
       let next = 0;
       return input.items.map((_, index) => refused.get(index) ?? stored[next++]!);
     });
@@ -648,14 +681,17 @@ export class LibSQLKnowledgeSequences implements KnowledgeSequencesStorage {
     externalId: string;
     writtenBy: string;
     deletedAt?: Date;
+    expectedVersion?: number;
+    activity?: KnowledgeProvenance;
   }): Promise<KnowledgeSequenceItemRemoveResult> {
-    const { sequenceId, ...item } = input;
-    return (await this.removeItems({ sequenceId, items: [item] }))[0]!;
+    const { sequenceId, activity, ...item } = input;
+    return (await this.removeItems({ sequenceId, items: [item], activity }))[0]!;
   }
 
   async removeItems(input: {
     sequenceId: string;
     items: KnowledgeSequenceItemRemoveInput[];
+    activity?: KnowledgeProvenance;
   }): Promise<KnowledgeSequenceItemRemoveResult[]> {
     if (input.items.length === 0) return [];
     const { planKnowledgeSequenceItemRemoves } = await loadCore();
@@ -668,7 +704,9 @@ export class LibSQLKnowledgeSequences implements KnowledgeSequencesStorage {
         input.items.map(item => item.externalId),
       );
       const { results, writes } = planKnowledgeSequenceItemRemoves(sequenceId, input.items, before);
-      return storedResults(results, await this.#write(tx, writes));
+      const stored = await this.#write(tx, writes);
+      await this.#logActivity(tx, sequenceId, input.activity, results);
+      return storedResults(results, stored);
     });
   }
 

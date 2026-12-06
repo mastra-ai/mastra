@@ -1,7 +1,7 @@
 import { createKnowledgeUlid } from './base';
 import { isJsonValue, parseKnowledgeSequenceTime } from './json';
 import { knowledgePositionBetween } from './pages';
-import type { KnowledgeReadScope } from './pages';
+import type { KnowledgeProvenance, KnowledgeReadScope } from './pages';
 import {
   checkKnowledgeProperties,
   checkKnowledgeSchemaName,
@@ -163,6 +163,12 @@ export interface UpsertKnowledgeSequenceItemInput {
   /** Bring back an item the source deleted. Without it, a deleted item stays deleted. */
   restore?: boolean;
   /**
+   * Write only if the stored item is at this version; otherwise the call fails with
+   * {@link KnowledgeSequenceItemVersionError} and writes nothing. A missing item has no version, so it fails too.
+   * A matched version is authoritative: the edit is not ignored as stale by its `editedAt`.
+   */
+  expectedVersion?: number;
+  /**
    * Scope page ids that may see the item (any of them), at most
    * {@link MAX_KNOWLEDGE_SEQUENCE_ITEM_STAMPS}, each a live scope page. Unlike the other fields,
    * left out keeps the stored stamps, so a replay that doesn't know them can't widen the item; `null`
@@ -175,6 +181,14 @@ export interface UpsertKnowledgeSequenceItemInput {
    * refused with {@link KnowledgeSchemaRequiredError}.
    */
   resolvedSchema: KnowledgePropertySchema | null;
+}
+
+/**
+ * Who a sequence write is logged as. Left out, the write logs no page activity (the importer host
+ * leaves it out; its run is the record).
+ */
+export interface KnowledgeSequenceWriteActivity {
+  activity?: KnowledgeProvenance;
 }
 
 export type KnowledgeSequenceItemUpsertResult =
@@ -206,6 +220,8 @@ export interface KnowledgeSequenceItemRemoveInput {
   externalId: string;
   writtenBy: string;
   deletedAt?: Date;
+  /** Remove only if the stored item is at this version, as on {@link UpsertKnowledgeSequenceItemInput.expectedVersion}. */
+  expectedVersion?: number;
 }
 
 export interface ListKnowledgeSequenceItemsInput {
@@ -378,6 +394,38 @@ export class KnowledgeSequenceNotFoundError extends Error {
   }
 }
 
+/**
+ * The item isn't at the version the call expected: someone wrote it since, or it doesn't exist
+ * (`currentVersion` null). The whole call failed and wrote nothing.
+ */
+export class KnowledgeSequenceItemVersionError extends Error {
+  constructor(
+    readonly sequenceId: string,
+    readonly externalId: string,
+    readonly expectedVersion: number,
+    readonly currentVersion: number | null,
+  ) {
+    super(
+      `Knowledge sequence item ${JSON.stringify(externalId)} on ${sequenceId} is at version ${currentVersion ?? 'none'}, not ${expectedVersion}.`,
+    );
+    this.name = 'KnowledgeSequenceItemVersionError';
+  }
+}
+
+function checkKnowledgeSequenceItemVersion(
+  sequenceId: string,
+  input: { externalId: string; expectedVersion?: number },
+  stored: KnowledgeSequenceItemRecord | undefined,
+): void {
+  if (input.expectedVersion === undefined || stored?.version === input.expectedVersion) return;
+  throw new KnowledgeSequenceItemVersionError(
+    sequenceId,
+    input.externalId,
+    input.expectedVersion,
+    stored?.version ?? null,
+  );
+}
+
 /** Items of a sequence are only purged once its page has been deleted longer than the caller's cutoff. */
 export class KnowledgeSequencePurgeRefusedError extends Error {
   constructor(readonly pageId: string) {
@@ -403,6 +451,13 @@ export abstract class KnowledgeSequencesStorage {
   abstract markSequence(input: MarkKnowledgeSequenceInput): Promise<{ status: 'created' | 'unchanged' | 'updated' }>;
   /** What the page was marked with, live or deleted, or null when it isn't a sequence. For the host; no read scope. */
   abstract getSequence(input: { pageId: string }): Promise<KnowledgeSequenceRecord | null>;
+  /**
+   * Inside a write transaction (`storage.transaction`): holds off item writes on the sequence in every
+   * other transaction until this one ends, and returns what the sequence is marked with, read under
+   * the lock. Null, locking nothing, when it isn't a live sequence. Take it after any lock on the
+   * sequence page (`lockPages`), never before, and before reading the items a write depends on.
+   */
+  abstract lockSequence(input: { sequenceId: string }): Promise<KnowledgeSequenceRecord | null>;
   /** The sequences among `pageIds`, live or deleted. */
   abstract listSequenceIds(input: { pageIds: string[] }): Promise<string[]>;
   /**
@@ -414,9 +469,11 @@ export abstract class KnowledgeSequencesStorage {
    * Page items aren't written here: the page store writes them as child pages are created, moved in,
    * out or within the sequence, merged or deleted, in the same transaction as the page.
    */
-  async upsertItem(input: UpsertKnowledgeSequenceItemInput): Promise<KnowledgeSequenceItemUpsertResult> {
-    const { sequenceId, ...item } = input;
-    return (await this.upsertItems({ sequenceId, items: [item] }))[0]!;
+  async upsertItem(
+    input: UpsertKnowledgeSequenceItemInput & KnowledgeSequenceWriteActivity,
+  ): Promise<KnowledgeSequenceItemUpsertResult> {
+    const { sequenceId, activity, ...item } = input;
+    return (await this.upsertItems({ sequenceId, items: [item], activity }))[0]!;
   }
   /**
    * Upserts `items` in order, in one transaction, each as {@link upsertItem} would after the ones
@@ -427,17 +484,21 @@ export abstract class KnowledgeSequencesStorage {
    * as if it was never sent.
    * Stores read and write in chunks ({@link planKnowledgeSequenceItemUpserts}), so the statements a
    * call costs grow with its chunks, not its items; an `after` / `before` placement reads its
-   * neighbour on its own. An empty call writes and checks nothing.
+   * neighbour on its own. An empty call writes and checks nothing. With `activity`, a call that
+   * changed at least one item logs one `sequence-updated` event on the sequence page, in the same
+   * transaction.
    */
   abstract upsertItems(input: {
     sequenceId: string;
     items: Omit<UpsertKnowledgeSequenceItemInput, 'sequenceId'>[];
     refusals: 'report';
+    activity?: KnowledgeProvenance;
   }): Promise<KnowledgeSequenceItemBatchResult[]>;
   abstract upsertItems(input: {
     sequenceId: string;
     items: Omit<UpsertKnowledgeSequenceItemInput, 'sequenceId'>[];
     refusals?: 'throw';
+    activity?: KnowledgeProvenance;
   }): Promise<KnowledgeSequenceItemUpsertResult[]>;
   /**
    * Marks the item deleted and clears its content, keeping its type. Only on a positive signal from the
@@ -448,19 +509,25 @@ export abstract class KnowledgeSequencesStorage {
     externalId: string;
     writtenBy: string;
     deletedAt?: Date;
+    expectedVersion?: number;
+    activity?: KnowledgeProvenance;
   }): Promise<KnowledgeSequenceItemRemoveResult> {
-    const { sequenceId, ...item } = input;
-    return (await this.removeItems({ sequenceId, items: [item] }))[0]!;
+    const { sequenceId, activity, ...item } = input;
+    return (await this.removeItems({ sequenceId, items: [item], activity }))[0]!;
   }
-  /** {@link removeItem} for each of `items` in order, in one transaction; a refusal writes nothing. */
+  /**
+   * {@link removeItem} for each of `items` in order, in one transaction; a refusal writes nothing.
+   * `activity` logs as on {@link upsertItems}.
+   */
   abstract removeItems(input: {
     sequenceId: string;
     items: KnowledgeSequenceItemRemoveInput[];
+    activity?: KnowledgeProvenance;
   }): Promise<KnowledgeSequenceItemRemoveResult[]>;
   /**
    * The stored items of the sequence among `externalIds`, deleted ones included, keyed by
-   * `externalId`; unknown ids are left out. For the host: no read scope, so it is never reached
-   * from agent tools, routes or `knowledge_read`.
+   * `externalId`; unknown ids are left out. No read scope: the host calls it, and a tool calls it
+   * only for a sequence it already read under the run's scope.
    */
   abstract getItemsByExternalId(input: {
     sequenceId: string;
@@ -799,10 +866,12 @@ export async function knowledgeSequenceItemPosition(
     }
     return input.position;
   }
-  // A replay of a relative placement (same edit time, same item, same anchor) keeps its key, even if items arrived
-  // around it since. A different anchor at the same edit time is a move.
+  // An unversioned replay of a relative placement (same edit time, same item, same anchor) keeps its key, even if
+  // items arrived around it since. A different anchor at the same edit time is a move. A version-checked edit was
+  // made against what the writer read, so it is always placed against where its anchor is now.
   if (
     (input.after !== undefined || input.before !== undefined) &&
+    input.expectedVersion === undefined &&
     stored?.position &&
     !stored.deletedAt &&
     input.editedAt &&
@@ -815,6 +884,12 @@ export async function knowledgeSequenceItemPosition(
     if (anchor === undefined) continue;
     const found = await find.neighbour(anchor, side);
     if (!found) invalid('position', `names no item ${JSON.stringify(anchor)} to go ${side}.`);
+    // Already right beside the anchor on that side: keep the key.
+    const kept = stored && !stored.deletedAt ? stored.position : null;
+    if (kept !== null && input.expectedVersion !== undefined) {
+      const [low, high] = side === 'after' ? [found.position, found.next] : [found.next, found.position];
+      if ((low === null || kept > low) && (high === null || kept < high)) return kept;
+    }
     return side === 'after'
       ? knowledgePositionBetween(found.position, found.next ?? undefined)
       : knowledgePositionBetween(found.next ?? undefined, found.position);
@@ -1128,12 +1203,19 @@ export async function planKnowledgeSequenceItemUpserts(
       continue;
     }
     const stored = now.get(input.externalId);
+    checkKnowledgeSequenceItemVersion(sequenceId, input, stored);
     // Settled before placement, so an older edit is ignored rather than refused over a key it no longer holds.
     if (stored?.deletedAt && !input.restore) {
       results.push({ status: 'ignored', reason: 'deleted', item: copyKnowledgeSequenceItem(stored) });
       continue;
     }
-    if (stored && !stored.deletedAt && isStaleKnowledgeSequenceEdit(stored, input)) {
+    // A matched expectedVersion is authoritative: the writer read this version, so a skewed clock can't make it stale.
+    if (
+      stored &&
+      !stored.deletedAt &&
+      input.expectedVersion === undefined &&
+      isStaleKnowledgeSequenceEdit(stored, input)
+    ) {
       results.push({ status: 'ignored', reason: 'stale', item: copyKnowledgeSequenceItem(stored) });
       continue;
     }
@@ -1211,6 +1293,7 @@ export function planKnowledgeSequenceItemRemoves(
   const changed = new Set<string>();
   const results: KnowledgeSequenceItemRemoveResult[] = inputs.map(input => {
     const item = now.get(input.externalId);
+    checkKnowledgeSequenceItemVersion(sequenceId, input, item);
     if (!item) return { status: 'missing' };
     if (item.deletedAt) return { status: 'unchanged', item: copyKnowledgeSequenceItem(item) };
     const removed = {
@@ -1236,4 +1319,14 @@ export function chunkKnowledgeSequenceValues<T>(values: T[], size: number): T[][
   const chunks: T[][] = [];
   for (let i = 0; i < values.length; i += size) chunks.push(values.slice(i, i + size));
   return chunks;
+}
+
+/**
+ * Whether a sequence write call changed an item, so a store logs its `sequence-updated` event:
+ * a created, updated or removed slot. Unchanged, ignored, missing and refused slots wrote nothing.
+ */
+export function knowledgeSequenceWriteChanged(results: ReadonlyArray<{ status: string }>): boolean {
+  return results.some(
+    result => result.status === 'created' || result.status === 'updated' || result.status === 'removed',
+  );
 }

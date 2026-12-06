@@ -67,6 +67,34 @@ const items = (n: number, label: string) =>
   }));
 
 describe('LibSQL sequence encoding', () => {
+  it('logs only stored items when a report-mode batch also refuses an item', async () => {
+    const sequenceId = await sequence('mixed-activity');
+    const bad = { ...items(1, 'bad')[0]!, body: 'a\u0000b' };
+    const results = await store.sequences!.upsertItems({
+      sequenceId,
+      refusals: 'report',
+      activity: provenance,
+      items: [bad, ...items(1, 'good')],
+    });
+    expect(results.map(result => result.status)).toEqual(['refused', 'created']);
+    const activity = async () =>
+      (await store.listPageActivity({ read: 'all', pageId: sequenceId })).events.filter(
+        event => event.action === 'sequence-updated',
+      );
+    expect(await activity()).toHaveLength(1);
+    const refused = await store.sequences!.upsertItems({
+      sequenceId,
+      refusals: 'report',
+      activity: provenance,
+      items: [bad],
+    });
+    expect(refused.map(result => result.status)).toEqual(['refused']);
+    expect(await activity()).toHaveLength(1);
+    expect(
+      (await store.sequences!.listItems({ sequenceId, read: 'all', limit: 10 })).items.map(item => item.externalId),
+    ).toEqual(['good-0']);
+  });
+
   it.each(['property', 'array-property', 'link-title'])(
     'refuses NUL in derived search text from %s without changing a stored item',
     async source => {
