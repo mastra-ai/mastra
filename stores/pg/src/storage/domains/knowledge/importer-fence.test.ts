@@ -167,6 +167,7 @@ describe('PG importer sink fences (r347 O3)', () => {
           unresolvedLinks: [],
           links: [],
           linkSection: null,
+          template: null,
           stub: false,
           adopted: false,
           unsettled: false,
