@@ -538,7 +538,7 @@ export class PgKnowledgeSequences implements KnowledgeSequencesStorage {
           (
             await tx.any(
               `SELECT "id" FROM ${this.#t.pages} WHERE "id" = ANY($1::text[]) AND "isScope" AND "deletedAt" IS NULL`,
-              [ids],
+              [ids.filter(bindable)],
             )
           ).map(row => row.id as string),
         nearest: async requests => {

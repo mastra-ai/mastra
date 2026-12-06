@@ -257,6 +257,20 @@ describe('PostgreSQL bulk sequence item writes', () => {
     expect(read.items).toEqual([]);
   });
 
+  it('refuses a stamp scope ID PostgreSQL cannot bind as an invalid item', async () => {
+    const sequenceId = await sequence('nul-stamp');
+    const [first, second] = items(2, 's');
+    const stamped = { ...second!, stampScopeIds: ['org\u0000x'] };
+    const single = await store.sequences!.upsertItems({ sequenceId, items: [stamped] }).catch(e => e);
+    expect(single).toMatchObject({ name: 'KnowledgeSequenceItemInvalidError', field: 'stampScopeIds' });
+    // An earlier input error still wins over the later unbindable stamp.
+    const invalid = { ...first!, title: 'two\nlines' };
+    const batch = await store.sequences!.upsertItems({ sequenceId, items: [invalid, stamped] }).catch(e => e);
+    expect(batch).toMatchObject({ name: 'KnowledgeSequenceItemInvalidError', field: 'title' });
+    const read = await store.sequences!.listItems({ sequenceId, read: 'all', limit: 10 });
+    expect(read.items).toEqual([]);
+  });
+
   it.each(['page:reserved', 'bad\u0000id'])(
     'reports an earlier unstorable removal before %s without committing siblings',
     async laterId => {
