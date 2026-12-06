@@ -163,17 +163,28 @@ test('storage_selects_configured_driver_or_rejects_managed_configuration', async
   }
 });
 
-test('PostgreSQL connects with an explicit zero timeout even when the handshake is delayed', async t => {
+test('PostgreSQL honors connection and query timeouts during delayed responses', async t => {
+  const ready = Buffer.from('5a0000000549', 'hex'); // ReadyForQuery (idle)
   const startupResponse = Buffer.concat([
     Buffer.from('520000000800000000', 'hex'), // AuthenticationOk
-    Buffer.from('5a0000000549', 'hex'), // ReadyForQuery (idle)
+    ready,
+  ]);
+  const queryResponse = Buffer.concat([
+    Buffer.from('430000000853455400', 'hex'), // CommandComplete (SET)
+    ready,
   ]);
   const server = createServer(socket => {
     socket.setTimeout(2000, () => socket.destroy());
     socket.on('error', () => socket.destroy());
+    const reply = (response: Buffer) => {
+      const timer = setTimeout(() => socket.write(response), 25);
+      socket.once('close', () => clearTimeout(timer));
+    };
     socket.once('data', () => {
-      const reply = setTimeout(() => socket.write(startupResponse), 25);
-      socket.once('close', () => clearTimeout(reply));
+      reply(startupResponse);
+      socket.once('data', data => {
+        if (data[0] === 0x51) reply(queryResponse); // Simple Query
+      });
     });
   });
   server.listen(0, '127.0.0.1');
@@ -183,13 +194,19 @@ test('PostgreSQL connects with an explicit zero timeout even when the handshake 
   assert.ok(address && typeof address !== 'string');
   const url = `postgresql://tester:test-credential@127.0.0.1:${address.port}/db?sslmode=disable`;
 
-  for (const options of ['connectionTimeoutMillis=0', 'connectionTimeoutMillis=1&connectionTimeoutMillis=0']) {
-    const store = createDatabaseStorage({ DATABASE_URL: `${url}&${options}` });
+  for (const [options, connectionTimeout, queryTimeout] of [
+    ['&connectionTimeoutMillis=0&query_timeout=0', 0, 0],
+    ['&connectionTimeoutMillis=1&connectionTimeoutMillis=0&query_timeout=1&query_timeout=0', 0, 0],
+    ['', 30_000, 30_000],
+    ['&connectionTimeoutMillis=1000&query_timeout=0&query_timeout=1500', 1000, 1500],
+  ] as const) {
+    const store = createDatabaseStorage({ DATABASE_URL: `${url}${options}` });
     assert.ok(store instanceof PostgresStore);
     try {
-      const client = await store.pool.connect();
-      client.release();
-      assert.ok(!store.pool.options.connectionTimeoutMillis, 'Explicit zero must disable the pool timeout.');
+      const result = await store.pool.query("SET application_name = 'template-test'");
+      assert.equal(result.command, 'SET');
+      assert.equal(Number(store.pool.options.connectionTimeoutMillis ?? 0), connectionTimeout);
+      assert.equal(Number(store.pool.options.query_timeout ?? 0), queryTimeout);
     } finally {
       await store.close();
     }

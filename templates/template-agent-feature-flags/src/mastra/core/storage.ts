@@ -91,11 +91,13 @@ function preparePostgresConnectionString(url: string | undefined): string | unde
   try {
     const connection = new URL(url);
     for (const option of ['connectionTimeoutMillis', 'statement_timeout', 'query_timeout']) {
-      if (!connection.searchParams.has(option)) connection.searchParams.set(option, '30000');
-    }
-    // pg uses the last URL value. Omitting the option disables the pool timer that the string "0" would start.
-    if (Number(connection.searchParams.getAll('connectionTimeoutMillis').at(-1)) === 0) {
-      connection.searchParams.delete('connectionTimeoutMillis');
+      const value = connection.searchParams.getAll(option).at(-1);
+      if (value === undefined) {
+        connection.searchParams.set(option, '30000');
+      } else if (option !== 'statement_timeout' && Number(value) === 0) {
+        // Omit zero so pg does not start a client-side timer for the truthy string "0".
+        connection.searchParams.delete(option);
+      }
     }
     parsePostgresConnectionString(connection.href);
     return connection.href;
