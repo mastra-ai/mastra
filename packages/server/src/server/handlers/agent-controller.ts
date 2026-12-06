@@ -1195,7 +1195,9 @@ export const ABORT_AGENT_CONTROLLER_SESSION_ROUTE = createRoute({
       const controller = getAgentControllerOrThrow(mastra, controllerId);
       const session = await getSession(controller, sessionId, requestContext);
       await authorizeActiveControllerSession({ mastra, controller, session, requestContext });
-      session.abort();
+      // Reply once the denial of any parked tool call is stored, so a client that
+      // refetches the thread right after the ack sees it.
+      await session.abort();
       return { ok: true };
     } catch (error) {
       return handleError(error, 'error aborting controller session');

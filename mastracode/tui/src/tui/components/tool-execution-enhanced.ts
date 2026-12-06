@@ -33,6 +33,20 @@ import { appendBoundedOutput } from '../utils/bounded-output.js';
 import { truncateAnsi } from './ansi.js';
 import { PENDING_SHELL_GROUP_KEY } from './chat-spacing.js';
 import type { ChatSpacingKind } from './chat-spacing.js';
+import {
+  formatCallDuration,
+  formatCodeModeError,
+  formatCompactValue,
+  formatExpandedValue,
+  formatNestedCallArgs,
+  getCodeModeProgram,
+  getPausedCodeModeView,
+  getProgramLines,
+  isCodeModeArgs,
+  parseCodeModeResult,
+  toSingleLine,
+} from './code-mode-result.js';
+import type { CodeModeNestedCall, CodeModePause, CodeModeResult } from './code-mode-result.js';
 import { ErrorDisplayComponent } from './error-display.js';
 import { statusDot, toolBlock } from './surface.js';
 import type {
@@ -53,6 +67,11 @@ const TERMINAL_SEQUENCE_RE =
 const COMPACT_TOOL_COLOR = mastra.orange;
 const CODE_PREVIEW_MAX_CHARS = 2_000;
 const SHELL_COMMAND_HIGHLIGHT_MAX_CHARS = 2_000;
+/** Collapsed Code Mode rows: nested calls and log lines shown before the rest is folded behind ctrl+e. */
+const CODE_MODE_COLLAPSED_CALLS = 8;
+const CODE_MODE_COLLAPSED_LOGS = 2;
+/** Expanded Code Mode sections stay bounded so a huge program or result cannot flood the chat. */
+const CODE_MODE_EXPANDED_MAX_LINES = 200;
 
 function normalizeHexColor(color: string | undefined): string | undefined {
   if (!color || !/^#[0-9a-f]{6}$/i.test(color)) return undefined;
@@ -212,6 +231,9 @@ export class ToolExecutionComponentEnhanced extends WidthAwareContainer implemen
   private compactToolPreviousSummary: string | undefined;
   private compactToolGroupLabelColor: CompactToolLabelColor | undefined;
   private compactToolModeColor: string | undefined;
+  private codeModeCache?: { result: ToolResult | undefined; args: unknown; value: CodeModeResult | undefined };
+  /** What a Code Mode call waits on while it has no result yet. */
+  private codeModePause?: CodeModePause;
 
   constructor(toolName: string, args: unknown, options: ToolExecutionOptions = {}, ui: TUI) {
     super();
@@ -254,8 +276,21 @@ export class ToolExecutionComponentEnhanced extends WidthAwareContainer implemen
   updateResult(result: ToolResult, isPartial = false): void {
     this.result = result;
     this.isPartial = isPartial;
-    if (!isPartial) this.endTime ??= Date.now();
+    if (!isPartial) {
+      this.endTime ??= Date.now();
+      this.codeModePause = undefined;
+    }
     // Keep streaming output for colored display in final result
+    this.rebuild();
+  }
+
+  /**
+   * Shows what a paused Code Mode call waits on. Ignored for other tools; the call's final result,
+   * once it arrives, replaces it.
+   */
+  setCodeModePause(pause: CodeModePause | undefined): void {
+    if (pause && !this.isCodeModeCall()) return;
+    this.codeModePause = pause;
     this.rebuild();
   }
 
@@ -480,7 +515,7 @@ export class ToolExecutionComponentEnhanced extends WidthAwareContainer implemen
       !this.fullRender &&
       this.toolName !== MC_TOOLS.EXECUTE_COMMAND &&
       this.previewLineLimit > 0 &&
-      (this.previewRowFloor > 0 || this.getActivePreview() !== '')
+      (this.previewRowFloor > 0 || this.getCodeModeDisplay() !== undefined || this.getActivePreview() !== '')
     );
   }
 
@@ -784,7 +819,11 @@ export class ToolExecutionComponentEnhanced extends WidthAwareContainer implemen
     const toolLabel = this.getCompactToolLabel();
     const toolLabelColor = this.getCompactToolLabelColor();
     const summary = this.compactToolContinuation ? this.getCompactContinuationSummary() : this.getCompactToolSummary();
-    const detailLines = this.getPreviewLines(this.renderWidth - BOX_INDENT * 2 - 2);
+    const maxDetailWidth = this.renderWidth - BOX_INDENT * 2 - 2;
+    const codeMode = this.getCodeModeDisplay();
+    const detailLines = codeMode
+      ? this.getCodeModeDetailLines(codeMode, maxDetailWidth)
+      : this.getPreviewLines(maxDetailWidth);
     const firstLine = this.compactToolContinuation
       ? summary
         ? `${this.getCompactContinuationIndent()}${this.formatCompactContinuationLine(summary)}${status}`
@@ -865,6 +904,8 @@ export class ToolExecutionComponentEnhanced extends WidthAwareContainer implemen
   private isErrorResult(): boolean {
     if (this.result?.isError) return true;
     if (!this.result) return false;
+    // A failed program comes back as a regular result with `success: false`, not as a tool error.
+    if (this.getCodeModeResult()?.success === false) return true;
 
     const output = this.getFormattedOutput();
     if (this.toolName === MC_TOOLS.STRING_REPLACE_LSP && /specified text was not found/i.test(output)) return true;
@@ -1247,8 +1288,140 @@ export class ToolExecutionComponentEnhanced extends WidthAwareContainer implemen
       case 'subagent':
         return this.formatSubagentSummary();
       default:
+        // Until a result proves otherwise, a `{ code }` call reads as a program; a `null` result counts
+        // as none yet. A finished call whose result is not Code Mode's falls back to the args summary.
+        if (
+          this.isCodeModeCall() &&
+          (!this.result || this.isPartial || !this.getResultText().trim() || this.getCodeModeResult())
+        ) {
+          return this.formatProgramSummary();
+        }
         return this.formatPlainArgsSummary().trim();
     }
+  }
+
+  /** A `{ code }` call: Code Mode's input, whatever its configured tool id. */
+  private isCodeModeCall(): boolean {
+    return isCodeModeArgs(this.args);
+  }
+
+  private formatProgramSummary(): string {
+    const lines = getProgramLines(getCodeModeProgram(this.args) ?? '');
+    const first = toSingleLine(lines[0]?.trim() ?? '');
+    const truncated = first.length > 60 ? `${first.slice(0, 60)}…` : first;
+    const more = lines.length - 1;
+    return more > 0 ? `${truncated} (+${more} ${more === 1 ? 'line' : 'lines'})` : truncated;
+  }
+
+  /** The rows to draw for a Code Mode call: its final result, or what it waits on while paused. */
+  private getCodeModeDisplay(): CodeModeResult | undefined {
+    const final = this.getCodeModeResult();
+    if (final) return final;
+    if (!this.codeModePause || (this.result && !this.isPartial)) return undefined;
+    return getPausedCodeModeView(this.codeModePause);
+  }
+
+  /** The parsed Code Mode result once the call has finished, `undefined` for any other tool or result. */
+  private getCodeModeResult(): CodeModeResult | undefined {
+    if (!this.result || this.isPartial || this.fullRender) return undefined;
+    const cache = this.codeModeCache;
+    if (cache && cache.result === this.result && cache.args === this.args) return cache.value;
+    const value = this.isCodeModeCall() ? parseCodeModeResult(this.args, this.getResultText()) : undefined;
+    this.codeModeCache = { result: this.result, args: this.args, value };
+    return value;
+  }
+
+  private getResultText(): string {
+    return (this.result?.content ?? [])
+      .filter(c => c.type === 'text' && c.text)
+      .map(c => c.text!)
+      .join('\n');
+  }
+
+  /**
+   * Rows under a Code Mode call's header: the program (expanded only), one row per nested call,
+   * then the return value or error and the logs. Collapsed, long lists fold behind ctrl+e.
+   */
+  private getCodeModeDetailLines(codeMode: CodeModeResult, maxLineWidth: number): string[] {
+    if (!this.expanded && this.previewLineLimit <= 0) return [];
+    const rail = `  ${chalk.hex(this.getToolRailColor())('│')} `;
+    const rows: string[] = [];
+    const foldHint = this.expanded ? '' : ' (ctrl+e to expand)';
+
+    if (this.expanded) {
+      const program = getProgramLines(getCodeModeProgram(this.args) ?? '').map(toSingleLine);
+      const shown = program.slice(0, CODE_MODE_EXPANDED_MAX_LINES);
+      let highlighted: string[];
+      try {
+        highlighted = highlightCode(shown.join('\n'), 'javascript').split('\n');
+      } catch {
+        highlighted = shown.map(line => theme.fg('toolArgs', line));
+      }
+      rows.push(...highlighted);
+      if (program.length > shown.length) {
+        rows.push(theme.fg('muted', `… ${program.length - shown.length} more program lines`));
+      }
+      rows.push('');
+    }
+
+    const calls = codeMode.toolCalls ?? [];
+    const visibleCalls = this.expanded ? calls : calls.slice(0, CODE_MODE_COLLAPSED_CALLS);
+    for (const call of visibleCalls) rows.push(...this.formatNestedCallRows(call));
+    if (calls.length > visibleCalls.length) {
+      rows.push(theme.fg('muted', `… ${calls.length - visibleCalls.length} more calls${foldHint}`));
+    }
+    // Calls dropped by the result's size cap: nothing to expand, so no ctrl+e hint.
+    const omitted = codeMode.toolCallsOmitted ?? 0;
+    if (omitted > 0) {
+      rows.push(theme.fg('muted', `… ${omitted} more ${omitted === 1 ? 'call' : 'calls'} not recorded`));
+    }
+
+    if (!codeMode.success) {
+      const message = codeMode.error ? formatCodeModeError(codeMode.error) : 'Program failed';
+      rows.push(theme.fg('error', `✗ ${message}`));
+    } else if (codeMode.result !== undefined) {
+      if (this.expanded) {
+        const lines = formatExpandedValue(codeMode.result);
+        const shown = lines.slice(0, CODE_MODE_EXPANDED_MAX_LINES);
+        rows.push(
+          ...shown.map(
+            (line, index) => `${theme.fg('muted', index === 0 ? '→ ' : '  ')}${theme.fg('toolOutput', line)}`,
+          ),
+        );
+        if (lines.length > shown.length) rows.push(theme.fg('muted', `  … ${lines.length - shown.length} more lines`));
+      } else {
+        rows.push(`${theme.fg('muted', '→ ')}${theme.fg('toolOutput', formatCompactValue(codeMode.result))}`);
+      }
+    }
+
+    const logs = codeMode.logs.flatMap(log => log.split('\n')).map(toSingleLine);
+    const visibleLogs = this.expanded
+      ? logs.slice(0, CODE_MODE_EXPANDED_MAX_LINES)
+      : logs.slice(0, CODE_MODE_COLLAPSED_LOGS);
+    for (const log of visibleLogs) rows.push(`${theme.fg('muted', 'log ')}${theme.fg('text', log)}`);
+    if (logs.length > visibleLogs.length) {
+      rows.push(theme.fg('muted', `… ${logs.length - visibleLogs.length} more log lines${foldHint}`));
+    }
+
+    return rows.map(row => truncateAnsi(row ? `${rail}${row}` : rail.trimEnd(), maxLineWidth));
+  }
+
+  private formatNestedCallRows(call: CodeModeNestedCall): string[] {
+    const mark =
+      call.status === 'success'
+        ? theme.fg('success', '✓')
+        : call.status === 'error'
+          ? theme.fg('error', '✗')
+          : theme.fg('warning', '◷');
+    const args = formatNestedCallArgs(call.input);
+    const duration = formatCallDuration(call.durationMs);
+    const state = call.awaitingApproval ? 'awaiting approval' : call.status === 'suspended' ? 'suspended' : '';
+    const suffix = [state, duration].filter(Boolean).join(' · ');
+    const row = `${mark} ${theme.fg('text', toSingleLine(call.tool))}${args ? ` ${theme.fg('toolArgs', args)}` : ''}${
+      suffix ? theme.fg('muted', `  ${suffix}`) : ''
+    }`;
+    if (call.status !== 'error' || !call.error) return [row];
+    return [row, theme.fg('error', `  └▸ ${formatCodeModeError(call.error)}`)];
   }
 
   private getCompactToolLabel(): string {

@@ -1,6 +1,6 @@
 import { MastraReactProvider } from '@mastra/react';
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
-import { cleanup, render, screen, waitFor } from '@testing-library/react';
+import { cleanup, render, screen, waitFor, within } from '@testing-library/react';
 import { http, HttpResponse } from 'msw';
 import { createMemoryRouter, RouterProvider } from 'react-router';
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
@@ -72,15 +72,22 @@ beforeEach(() => {
   );
 });
 
+/** Waits for the KPI card a label heads (its label sits in the card's label row) to show `text`. */
+const expectKpi = (label: string, text: string | RegExp) =>
+  waitFor(() => {
+    const card = screen.getByText(label).parentElement?.parentElement;
+    if (!card) throw new Error(`No KPI card for ${label}`);
+    expect(within(card).getByText(text)).toBeDefined();
+  });
+
 describe('Experiment page — usage and scores', () => {
   describe('when the observability store serves metrics', () => {
     it('totals the run cost and tokens in the KPIs', async () => {
       renderExperimentPage();
 
-      // The split and the cost detail only render once the usage has loaded.
-      expect(await screen.findByText('1,200 in')).toBeDefined();
-      expect(screen.getByText('300 out')).toBeDefined();
-      expect(screen.getByText('estimated')).toBeDefined();
+      // 1,200 input and 300 output tokens.
+      await expectKpi('Total tokens', '1,500');
+      await expectKpi('Total cost', /^\$/);
     });
 
     it('marks the cost and tokens of each result as loading while the usage loads', async () => {
@@ -130,7 +137,7 @@ describe('Experiment page — usage and scores', () => {
       expect(breakdownRequests).toHaveLength(0);
 
       releaseExperiment();
-      expect(await screen.findByText('1,200 in')).toBeDefined();
+      await expectKpi('Total tokens', '1,500');
     });
   });
 
@@ -154,7 +161,7 @@ describe('Experiment page — usage and scores', () => {
     it('averages them in the KPIs', async () => {
       renderExperimentPage();
 
-      expect(await screen.findByText('across all scorers')).toBeDefined();
+      await expectKpi('Avg score', '0.900');
       // The KPI and the one scored item.
       expect(screen.getAllByText('0.900')).toHaveLength(2);
     });
@@ -176,7 +183,7 @@ describe('Experiment page — usage and scores', () => {
     it('shows no average score', async () => {
       renderExperimentPage();
 
-      expect(await screen.findByText('no scores')).toBeDefined();
+      await expectKpi('Avg score', '—');
     });
   });
 });

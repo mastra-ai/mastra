@@ -79,6 +79,11 @@ const sidebars = {
               id: 'agents/code-mode',
               label: 'Code Mode',
             },
+            {
+              type: 'doc',
+              id: 'agents/psychoscript-code-mode',
+              label: 'Code Mode on psychoscript',
+            },
           ],
         },
         {
