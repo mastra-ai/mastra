@@ -46,6 +46,7 @@ export function knowledgeBodyLinkRefs(body: string | undefined): Map<string, num
 class BodyLinkResolver {
   readonly #storage: KnowledgeStorage;
   readonly #answers = new Map<string, string | null>();
+  readonly #pages = new Map<string, string | null>();
   /** The item a `<page>@<item>` answer names, by the same key as {@link #answers}. */
   readonly #items = new Map<string, string>();
   /** Refs looked up in the store so far (answers reused from earlier calls don't count). */
@@ -59,15 +60,11 @@ class BodyLinkResolver {
     return new Map([...(await this.resolveTargets(refs, homeScopeId))].map(([ref, target]) => [ref, target.toPageId]));
   }
 
-  /** Like {@link resolve}, with the item each `<page>@<item>` ref names. */
-  async resolveTargets(
-    refs: string[],
-    homeScopeId: string,
-  ): Promise<Map<string, { toPageId: string | null; toItemId: string | null }>> {
+  async #resolvePages(refs: string[], homeScopeId: string): Promise<Map<string, string | null>> {
     const keyOf = (ref: string) => `${homeScopeId}\u0000${ref}`;
-    const pending = [...new Set(refs)].filter(ref => !this.#answers.has(keyOf(ref)));
+    const pending = [...new Set(refs)].filter(ref => !this.#pages.has(keyOf(ref)));
     this.looked += pending.length;
-    const answer = (ref: string, id: string | null) => this.#answers.set(keyOf(ref), id);
+    const answer = (ref: string, id: string | null) => this.#pages.set(keyOf(ref), id);
 
     const remaining: string[] = [];
     if (pending.length) {
@@ -118,13 +115,26 @@ class BodyLinkResolver {
       answer(ref, anywhere.length === 1 ? anywhere[0]!.id : null);
     }
 
+    return new Map(refs.map(ref => [ref, this.#pages.get(keyOf(ref)) ?? null]));
+  }
+
+  /** Like {@link resolve}, with the item each `<page>@<item>` ref names. */
+  async resolveTargets(
+    refs: string[],
+    homeScopeId: string,
+  ): Promise<Map<string, { toPageId: string | null; toItemId: string | null }>> {
+    const keyOf = (ref: string) => `${homeScopeId}\u0000${ref}`;
+    const pending = [...new Set(refs)].filter(ref => !this.#answers.has(keyOf(ref)));
+    const answer = (ref: string, id: string | null) => this.#answers.set(keyOf(ref), id);
+    for (const [ref, id] of await this.#resolvePages(pending, homeScopeId)) answer(ref, id);
+
     // `<page ref>@<item id>` links an item on a timeline: it resolves to the timeline page, but only
     // when nothing answers to the whole ref (a page can be named `x@y`).
     for (const ref of pending) {
       if (this.#answers.get(keyOf(ref)) !== null) continue;
       const at = ref.lastIndexOf('@');
       if (at <= 0 || at === ref.length - 1) continue;
-      const [pageId] = (await this.resolve([ref.slice(0, at)], homeScopeId)).values();
+      const [pageId] = (await this.#resolvePages([ref.slice(0, at)], homeScopeId)).values();
       const itemId = ref.slice(at + 1);
       if (pageId && (await this.#isLiveItem(pageId, itemId))) {
         answer(ref, pageId);

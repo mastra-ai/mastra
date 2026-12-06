@@ -307,6 +307,38 @@ describe('timeline item body links', () => {
     expect(await storage.listPageBodyLinkSources({ refs: [knowledgeLinkRefKey('#general@nope')] })).toEqual([notes.id]);
   });
 
+  it.each([2, 200])('uses two page lookup passes for an unresolved ref with %i @ characters', async count => {
+    const { storage, timeline } = await setup();
+    const getPages = vi.spyOn(storage, 'getPages');
+    const getScopes = vi.spyOn(storage, 'getScopesByAddress');
+    const findPages = vi.spyOn(storage, 'findPagesByName');
+    const [links] = await knowledgeItemBodyLinks(storage, timeline, [`[[missing${'@x'.repeat(count)}]]`]);
+    expect(links?.map(link => [link.toPageId, link.toItemId])).toEqual([[null, null]]);
+    expect(getPages).toHaveBeenCalledTimes(2);
+    expect(getScopes).toHaveBeenCalledTimes(2);
+    expect(findPages).toHaveBeenCalledTimes(4);
+  });
+
+  it('treats the page prefix literally while preserving @ in page names and whole-name priority', async () => {
+    const { storage, scope, timeline, write } = await setup();
+    const decision = await write('m1', 'decision');
+    const name = 'General@archive';
+    await storage.updatePage({ id: timeline.id, expectedVersion: timeline.version, name, provenance });
+    const wholeName = `${name}@${decision.id}`;
+    const named = await storage.createPage({ parentId: scope.id, key: 'whole', name: wholeName, provenance });
+    const [links] = await knowledgeItemBodyLinks(storage, timeline, [
+      `[[${name}@${decision.id}]] [[org:acme#general@${decision.id}]] [[org:acme#general@${decision.id}@${decision.id}]]`,
+    ]);
+    expect(links?.map(link => [link.toPageId, link.toItemId])).toEqual([
+      [named.id, null],
+      [timeline.id, decision.id],
+      [null, null],
+    ]);
+    const other = await write('m2', 'another decision', 2);
+    const [itemLinks] = await knowledgeItemBodyLinks(storage, timeline, [`[[${name}@${other.id}]]`]);
+    expect(itemLinks?.map(link => [link.toPageId, link.toItemId])).toEqual([[timeline.id, other.id]]);
+  });
+
   it('keeps the item a <page>@<item> ref names, in its case, and lists the link under that item', async () => {
     const { storage, scope, timeline, write } = await setup();
     const decision = await write('m1', 'the decision');
