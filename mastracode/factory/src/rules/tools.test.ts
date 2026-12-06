@@ -94,6 +94,27 @@ async function inPhase(storage: WorkItemsStorage, id: string, stage: string, boa
 }
 
 describe('factory_report_outcome', () => {
+  it('accepts repeated hosted reports after unrelated edits but rejects a foreign binding', async () => {
+    const storage = (await createFactoryStorageForTests()).workItems;
+    const { item, binding } = await prepareBoundItem(storage);
+    await inPhase(storage, item.id, 'planning');
+    const context = requestContext();
+    const resolveBoundRun = vi.fn().mockResolvedValue({ binding, phase: 'planning' });
+    const tool = (await createFactoryOutcomeTools({ requestContext: context, storage, resolveBoundRun }))
+      .factory_report_outcome as ExecutableTool;
+    await storage.update({ orgId: binding.orgId, id: item.id, userId: 'user-1', patch: { title: 'Edited' } });
+    await execute(tool, context, { outcome: 'advance', reason: 'Ready.' });
+    await execute(tool, context, { outcome: 'rest', reason: 'Wait.' });
+    expect((await storage.get({ orgId: binding.orgId, id: item.id }))?.metadata?.phaseOutcome).toMatchObject({
+      outcome: 'rest',
+      bindingId: binding.id,
+    });
+    resolveBoundRun.mockResolvedValue({ binding: { ...binding, id: 'foreign' }, phase: 'planning' });
+    await expect(execute(tool, context, { outcome: 'advance', reason: 'Ready.' })).rejects.toThrow(
+      'bound run and phase',
+    );
+  });
+
   it('records one of the outcomes of the phase the card is in, and moves nothing', async () => {
     const storage = (await createFactoryStorageForTests()).workItems;
     const prepared = await prepareBoundItem(storage);
