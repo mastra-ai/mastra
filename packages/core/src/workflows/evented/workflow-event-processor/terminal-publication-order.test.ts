@@ -142,6 +142,30 @@ async function setup({
 }
 
 describe('evented terminal publication ordering', () => {
+  it('redelivers the original terminal event when the callback exceeds the execution retry budget', async () => {
+    const { args, mastra, processor, endEvent, events, deleted } = await setup();
+    await processor.end(args);
+    const event = endEvent();
+    let failures = 4;
+    const onWorkflowTerminal = vi.fn(async () => {
+      if (failures-- > 0) throw new Error('terminal receipt unavailable');
+    });
+    const consumer = new TerminalProcessor({ mastra, onWorkflowTerminal });
+
+    for (let deliveryAttempt = 1; deliveryAttempt <= 4; deliveryAttempt++) {
+      expect(await consumer.handle({ ...event, deliveryAttempt })).toEqual({ ok: false, retry: true });
+    }
+    expect(deleted).not.toHaveBeenCalled();
+    expect(events.filter(({ topic }) => topic === 'workflows-finish')).toEqual([]);
+    expect(events.some(({ event }) => event.type === 'workflow.fail')).toBe(false);
+
+    expect(await consumer.handle({ ...event, deliveryAttempt: 5 })).toEqual({ ok: true });
+    expect(onWorkflowTerminal).toHaveBeenCalledTimes(5);
+    expect(events.filter(({ topic }) => topic === 'workflows-finish').map(({ event }) => event.type)).toContain(
+      'workflow.end',
+    );
+  });
+
   for (const nested of [false, true]) {
     describe(nested ? 'nested run' : 'top-level run', () => {
       for (const boundary of ['watch', 'workflow.end']) {
