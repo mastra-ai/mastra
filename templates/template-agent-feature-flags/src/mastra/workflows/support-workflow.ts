@@ -169,16 +169,16 @@ const respond = createStep({
       authority.execution = execution;
       const { snapshot } = execution;
       const route = supportRouter.select(snapshot);
-      checkpoint = checkpointSchema.parse({
+      checkpoint = {
         version: 2,
         userId: subject.userId,
         organizationId: subject.organizationId,
         agentId: route.agentId,
-        workflowId: selectedWorkflow(snapshot),
+        workflowId: supportWorkflowIds[route.decisions.workflowVariant],
         snapshot,
-      });
-      await setState({ checkpoint });
+      };
       if (inputData.pauseBeforeResponse) {
+        await setState({ checkpoint });
         execution.consume(featureFlags.experimentalModel.key);
         startReleaseTelemetry(mastra, snapshot, route.agentId, tracingContext).finish('suspended');
         return suspend(route);
