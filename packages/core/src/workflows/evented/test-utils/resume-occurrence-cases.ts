@@ -399,8 +399,7 @@ export function describeResumeOccurrenceCases({
         });
         // Both copies claim the step as the resume left it: neither claim is written before the
         // other copy reads the run. Otherwise the repeated resume's copy, already on its way, can
-        // finish the step before the held copy is read, and on storage v2 the held copy then
-        // expects that finished occurrence and runs the step again (COR-1666).
+        // finish the step before the held copy is read, and the copies no longer claim together.
         const store = (await storage.getStore('workflows'))!;
         const method = storageVersion === 1 ? 'updateWorkflowResults' : 'appendWorkflowRunEntries';
         const write = (store[method] as (args: any) => Promise<any>).bind(store);
@@ -444,9 +443,8 @@ export function describeResumeOccurrenceCases({
     // A step after a resume delivered again after it finished, while the run is still in the next
     // step. The workflow declines running snapshots, so the finished-step check cannot tell and
     // only the guard decides. With the event's own ID the guard refuses it on both storage
-    // versions. Under a new ID, storage v1 refuses it too, because the event expected no occurrence
-    // of the step; storage v2 reads the expected occurrence from the stored step, so it runs the
-    // step again (COR-1666). The next step still runs once there: its guard refuses the second start.
+    // versions, and under a new ID too: the event expected no occurrence of the step, which storage
+    // v1 reads from the event's step results and storage v2 from what its publisher saw.
     it.each(['same-id', 'publish'] as const)(
       'refuses a late duplicate of a step after a resume (%s)',
       async mode => {
@@ -464,8 +462,7 @@ export function describeResumeOccurrenceCases({
             wf.held.next.resolve();
             expect(await result).toMatchObject({ status: 'success', result: { n: 2 } });
             await drainHandlers();
-            const rerunsOnV2 = mode === 'publish' && storageVersion === 2;
-            expect(wf.calls).toEqual({ gate: 1, after: rerunsOnV2 ? 2 : 1, next: 1 });
+            expect(wf.calls).toEqual({ gate: 1, after: 1, next: 1 });
           } finally {
             wf.releaseAll();
           }
@@ -1242,7 +1239,9 @@ export function describeResumeOccurrenceCases({
     // the step after it ran twice. Under the guards the slower copy is refused once the next step
     // started. When it completes first it continues from the saved result and publishes the next
     // step again, and that step runs for whichever start comes first (the order Postgres hit in
-    // CI). Either way the next step ends once and the run ends once.
+    // CI). The other start arrives after that step finished, before the run ended: on storage v2 its
+    // dispatch loads the finished step, which must not pass as the occurrence it continues. Either
+    // way the next step ends once and the run ends once.
     it.each(['as delivered', 'the slower copy completes first'] as const)(
       'runs the step after an evented agent finishes once when its finishing step is delivered twice after a tool approval (%s)',
       async order => {
@@ -1327,6 +1326,7 @@ export function describeResumeOccurrenceCases({
               // The faster copy's next step event waits until the slower copy's completion was handled.
               const publish = driver.pubsub.publish.bind(driver.pubsub);
               let heldNext: (() => Promise<void>) | undefined;
+              let heldEnd: (() => Promise<void>) | undefined;
               interceptor = vi.spyOn(driver.pubsub, 'publish').mockImplementation(async (topic, event, options) => {
                 if (
                   order === 'the slower copy completes first' &&
@@ -1337,6 +1337,17 @@ export function describeResumeOccurrenceCases({
                   event.data.executionPath?.[0] === afterPath[0]
                 ) {
                   heldNext = () => publish(topic, event, options);
+                  return;
+                }
+                // The run stays stored until the held start arrives.
+                if (
+                  order === 'the slower copy completes first' &&
+                  !heldEnd &&
+                  event.type === 'workflow.end' &&
+                  event.runId === started.runId &&
+                  event.data.workflowId === DurableStepIds.AGENTIC_LOOP
+                ) {
+                  heldEnd = () => publish(topic, event, options);
                   return;
                 }
                 return publish(topic, event, options);
@@ -1354,7 +1365,20 @@ export function describeResumeOccurrenceCases({
                 DurableStepIds.AGENTIC_LOOP,
                 finishing.data.executionPath,
               );
-              await heldNext?.();
+              if (order === 'the slower copy completes first') {
+                await expect
+                  .poll(
+                    () => stepEndsSince(driver, from, started.runId, DurableStepIds.AGENTIC_LOOP, afterPath).length,
+                    {
+                      timeout: 10_000,
+                    },
+                  )
+                  .toBe(1);
+                await expect.poll(() => heldEnd, { timeout: 10_000 }).toBeDefined();
+                await heldNext!();
+                await drainHandlers();
+                await heldEnd!();
+              }
               await finished;
               await drainHandlers();
               expect(processed).toBe(2);
