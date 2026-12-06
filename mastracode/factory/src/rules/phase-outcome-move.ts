@@ -41,7 +41,8 @@ export async function applyPhaseOutcome(
         item.stages[0] !== expected.phase ||
         reported?.bindingId !== binding.id ||
         reported.source !== 'reported')
-    ) return false;
+    )
+      return false;
     const board = boardForWorkItem(item);
     const definition = (await toBoardSource(deps.boards).load(binding)).get(board);
     const pending = definition ? pendingPhaseOutcome(definition, item) : undefined;
