@@ -11,6 +11,7 @@ import type { KnowledgeImporterHost, KnowledgeImporterStartRunOptions } from './
 import type {
   KnowledgeImportDeclaration,
   KnowledgeImportItem,
+  KnowledgeImportSequenceItem,
   KnowledgeImportRefusal,
   KnowledgeImporterFinishRequest,
   KnowledgeImporterOp,
@@ -352,6 +353,17 @@ export async function runKnowledgeImport(options: RunKnowledgeImportOptions): Pr
     if (buffer.length >= bufferSize) await flush();
   };
 
+  // A host without sequences refuses a whole flush holding one, so it is never buffered.
+  const sequenceOp = async (op: KnowledgeImporterOp) => {
+    if (!started.capabilities?.sequences) {
+      throw new KnowledgeImporterHostConflictError(
+        'unsupported',
+        'This host takes no sequence items (capabilities.sequences is false).',
+      );
+    }
+    return push(op);
+  };
+
   const finish = async (request: Omit<KnowledgeImporterFinishRequest, 'runId' | 'generation' | 'lastSeq'>) => {
     const result = await finishRun(host, { runId, generation, ...request }, lastSeq, unsettledSeq, send =>
       withRetries(send, 'finish'),
@@ -431,6 +443,10 @@ export async function runKnowledgeImport(options: RunKnowledgeImportOptions): Pr
       upsert: (item: KnowledgeImportItem) => push({ op: 'upsert', item }),
       declare: (item: KnowledgeImportDeclaration) => push({ op: 'declare', item }),
       remove: (sourceId: string) => push({ op: 'remove', sourceId }),
+      sequenceItem: (sequence: string, sequenceItem: KnowledgeImportSequenceItem) =>
+        sequenceOp({ op: 'sequenceItem', sequence, sequenceItem }),
+      removeSequenceItem: (sequence: string, externalId: string) =>
+        sequenceOp({ op: 'removeSequenceItem', sequence, externalId }),
     },
     reportBacklog: () => {
       backlog = true;

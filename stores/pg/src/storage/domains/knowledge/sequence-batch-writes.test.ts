@@ -78,6 +78,91 @@ const items = (n: number, label: string) =>
 const formula = (n: number) => 1 + 2 * Math.ceil(n / PG_SEQUENCE_ITEM_CHUNK);
 
 describe('PostgreSQL bulk sequence item writes', () => {
+  it.each(['append', 'position'] as const)(
+    'bounds placement reads across dense %s refusal replans',
+    async placement => {
+      const page = await store.createPage({
+        parentId: scopeId,
+        key: `dense-position-${placement}`,
+        name: placement,
+        provenance,
+      });
+      const sequenceId = page.id;
+      await store.sequences!.markSequence({ pageId: sequenceId, orderBy: 'position' });
+      const input = items(41, 'position').map((item, index) => ({
+        ...item,
+        body: index < 40 ? 'bad\u0000body' : 'valid',
+        ...(placement === 'position' ? { position: `${index.toString(36).padStart(3, '0')}1` } : {}),
+      }));
+      const count = await statementsFor(async () => {
+        const results = await store.sequences!.upsertItems({ sequenceId, items: input, refusals: 'report' });
+        expect(results.map(result => result.status)).toEqual([...Array(40).fill('refused'), 'created']);
+      });
+      console.log(`${placement} placement refusal statements: ${count}`);
+      expect(count).toBeLessThanOrEqual(5);
+      expect(
+        (await store.sequences!.listItems({ sequenceId, read: 'all', limit: 10 })).items.map(item => item.externalId),
+      ).toEqual(['position-40']);
+    },
+  );
+
+  it.each(['after', 'before'] as const)('bounds neighbor reads across dense %s refusal replans', async side => {
+    const page = await store.createPage({ parentId: scopeId, key: `dense-relative-${side}`, name: side, provenance });
+    const sequenceId = page.id;
+    await store.sequences!.markSequence({ pageId: sequenceId, orderBy: 'position' });
+    await store.sequences!.upsertItems({ sequenceId, items: items(2, 'anchor') });
+    const input = items(41, 'relative').map((item, index) => ({
+      ...item,
+      body: index < 40 ? 'bad\u0000body' : 'valid',
+      [side]: 'anchor-0',
+    }));
+    const count = await statementsFor(async () => {
+      const results = await store.sequences!.upsertItems({ sequenceId, items: input, refusals: 'report' });
+      expect(results.map(result => result.status)).toEqual([...Array(40).fill('refused'), 'created']);
+    });
+    console.log(`${side} placement refusal statements: ${count}`);
+    expect(count).toBeLessThanOrEqual(5);
+    const rows = (await store.sequences!.listItems({ sequenceId, read: 'all', limit: 10 })).items;
+    expect(rows.map(item => item.externalId)).toEqual(
+      side === 'after' ? ['anchor-0', 'relative-40', 'anchor-1'] : ['relative-40', 'anchor-0', 'anchor-1'],
+    );
+  });
+
+  it('reads each item once while replanning a dense batch of encoding refusals', async () => {
+    const sequenceId = await sequence('dense-encoding-refusals');
+    const input = items(40, 'dense').map(item => ({ ...item, body: 'bad\u0000body' }));
+    input.push({ ...items(1, 'valid')[0]!, body: 'valid body' });
+    const statements = await statementsFor(async () => {
+      const results = await store.sequences!.upsertItems({ sequenceId, items: input, refusals: 'report' });
+      expect(results.map(result => result.status)).toEqual([...Array(40).fill('refused'), 'created']);
+    });
+    console.log(`dense encoding refusal statements: ${statements}`);
+    expect(statements).toBeLessThanOrEqual(4);
+    expect(
+      (await store.sequences!.listItems({ sequenceId, read: 'all', limit: 10 })).items.map(item => item.body),
+    ).toEqual(['valid body']);
+  });
+
+  it('replans report-mode siblings without rows refused for PostgreSQL encoding', async () => {
+    const sequenceId = await sequence('report-encoding');
+    const input = items(5, 'report');
+    input[0] = { ...input[0]!, body: 'bad\u0000body' };
+    const results = await store.sequences!.upsertItems({
+      sequenceId,
+      refusals: 'report',
+      items: [
+        input[0]!,
+        input[1]!,
+        { ...input[2]!, externalId: input[0]!.externalId, properties: { emoji: '😀' } },
+        { ...input[3]!, properties: { invalid: '\uD800' } },
+        { ...input[4]!, properties: { literal: '\\u0000' } },
+      ],
+    });
+    expect(results.map(result => result.status)).toEqual(['refused', 'created', 'created', 'refused', 'created']);
+    const { items: stored } = await store.sequences!.listItems({ sequenceId, read: 'all', limit: 10 });
+    expect(stored.map(item => item.externalId).sort()).toEqual(['report-0', 'report-1', 'report-4']);
+    expect(stored.find(item => item.externalId === 'report-0')?.properties).toEqual({ emoji: '😀' });
+  });
   it.each(['missing', 'deleted', 'repeated'] as const)(
     'bounds input reads for %s no-op removals with unstorable writers',
     async state => {
@@ -340,6 +425,21 @@ describe('PostgreSQL bulk sequence item writes on a position sequence', () => {
       writtenBy: 'notion',
       ...place(i),
     }));
+
+  it.each([
+    ['anchor', { after: 'base\u00000' }],
+    ['position key', { position: 'a\u00001' }],
+  ])('refuses a NUL in a placement %s in report mode and keeps siblings', async (_, placement) => {
+    const sequenceId = await positioned(`nul-placement-${Object.keys(placement)[0]}`);
+    await store.sequences!.upsertItems({ sequenceId, items: step(1, 'base', () => ({ position: 'a1' })) });
+    const input = [
+      ...step(1, 'one', () => ({})),
+      { ...step(1, 'bad', () => ({}))[0]!, ...placement },
+      ...step(1, 'two', () => ({})),
+    ];
+    const results = await store.sequences!.upsertItems({ sequenceId, items: input, refusals: 'report' });
+    expect(results.map(result => result.status)).toEqual(['created', 'refused', 'created']);
+  });
 
   it('keeps one anchor bounded after 78 adjacent stored neighbours move', async () => {
     const bulk = await positioned('moved-neighbours-bulk');
