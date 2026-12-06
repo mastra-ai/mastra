@@ -3,4 +3,4 @@
 '@mastra/inngest': patch
 ---
 
-Updated the transitive `systeminformation` dependency to 5.33.32.
+Updated the transitive `systeminformation` dependency to 5.33.31.
