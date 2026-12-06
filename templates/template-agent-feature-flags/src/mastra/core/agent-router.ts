@@ -1,7 +1,8 @@
 import type { Mastra } from '@mastra/core';
+import type { DurableAgentStreamResult } from '@mastra/core/agent/durable';
 import type { TracingContext } from '@mastra/core/observability';
 import type { RequestContext } from '@mastra/core/request-context';
-import type { ChunkType } from '@mastra/core/stream';
+import type { ChunkType, MastraModelOutput } from '@mastra/core/stream';
 import { z } from 'zod';
 import { createFlagRequestContext } from './feature-flags/request-context.ts';
 import { protectedStopSchema, type ProtectedStop } from './feature-flags/critical-control.ts';
@@ -113,12 +114,31 @@ export function createAgentRouter<Route extends { agentId: string }>(
                 }
               : undefined,
         })
-        .then(async stream => {
+        .then(async (stream: MastraModelOutput<unknown> | DurableAgentStreamResult<unknown>) => {
+          const wrapped = 'output' in stream;
+          const output = wrapped ? stream.output : stream;
+          const settledTools = new Set<string>();
           let stopCause: StopCause;
-          for await (const chunk of stream.fullStream) {
-            if (chunk.type === 'finish' && chunk.runId === stream.runId) stopCause = chunk.payload.stopCause;
+          let suspended = false;
+          try {
+            for await (const chunk of output.fullStream) {
+              if (chunk.runId !== stream.runId) continue;
+              if (chunk.type === 'finish') stopCause = chunk.payload.stopCause;
+              if (chunk.type === 'tool-error' || chunk.type === 'tool-output-denied') {
+                settledTools.add(chunk.payload.toolCallId);
+              }
+            }
+            const result = await output.getFullOutput();
+            suspended = result.finishReason === 'suspended';
+            for (const { payload } of result.toolResults) settledTools.add(payload.toolCallId);
+            const finalToolCalls = result.steps.at(-1)?.toolCalls ?? result.toolCalls;
+            const pendingTool = finalToolCalls.some(
+              ({ payload }) => !payload.providerExecuted && !settledTools.has(payload.toolCallId),
+            );
+            return { result, stopCause, pendingTool };
+          } finally {
+            if (wrapped && !suspended) stream.cleanup();
           }
-          return { result: await stream.getFullOutput(), stopCause };
         })
         .catch((error: unknown) => ({ error }));
       const stop = options.getStop?.(requestContext);
@@ -128,12 +148,13 @@ export function createAgentRouter<Route extends { agentId: string }>(
       }
       abortSignal?.throwIfAborted();
       if ('error' in attempt) throw attempt.error;
-      const { result, stopCause } = attempt;
+      const { result, stopCause, pendingTool } = attempt;
       if (result.error) throw result.error;
       if (
         result.tripwire ||
         result.finishReason === 'suspended' ||
-        (result.finishReason === 'tool-calls' && (stopCause === 'max_steps' || stopCause === undefined)) ||
+        (result.finishReason === 'tool-calls' &&
+          (stopCause === 'max_steps' || stopCause === undefined || pendingTool)) ||
         !agentAnswerSchema.safeParse(result.text).success
       ) {
         throw new Error('The selected agent did not produce a completed response.');

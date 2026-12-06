@@ -256,16 +256,22 @@ async function supportServices(
       if (content.includes('Record the shipment notice.') && body.tools?.some(tool => tool.name === 'recordNotice')) {
         toolCall = { name: 'recordNotice', input: {} };
       }
+      if (
+        content.includes('Look up the shipment in the client.') &&
+        body.tools?.some(tool => tool.name === 'lookupShipment')
+      ) {
+        toolCall = { name: 'lookupShipment', input: {} };
+      }
     }
     let answer = 'Check the sync queue.';
     if (content.includes('shipping requests.')) answer = 'Check the tracking number.';
     if (content.includes('Check the carrier note.')) answer = 'Internal carrier note.';
-    const textWithTool =
-      toolCall?.name === 'recordNotice'
-        ? 'Your shipment arrives Friday.'
-        : toolCall && content.includes('Include a brief preamble.')
-          ? 'I will check the document.'
-          : undefined;
+    let textWithTool: string | undefined;
+    if (toolCall) {
+      if (content.includes('Include a brief preamble.')) textWithTool = 'I will check the document.';
+      if (toolCall.name === 'recordNotice') textWithTool = 'Your shipment arrives Friday.';
+      if (toolCall.name === 'lookupShipment') textWithTool = 'I will look up the shipment.';
+    }
     const item = toolCall
       ? {
           type: 'function_call' as const,
@@ -1034,18 +1040,31 @@ test('routes_custom_agents_with_a_configured_flag_policy', { timeout: 40_000 }, 
     ['alice', 'shipping-standard', 'gpt-5-nano', 'stable'],
     ['bob', 'shipping-express', 'gpt-5-mini', 'beta'],
   ] as const) {
-    const response = await request(routerPath, studio, studioAgentTurn(profile, 'When will the shipment arrive?'));
-    const chunks = studioStreamChunks(await requireStatus(response, 200));
-    assert.ok(chunks.some(chunk => chunk.type === 'finish'));
-    assert.ok(!chunks.some(chunk => chunk.type === 'tripwire' || chunk.type === 'error'));
-    assert.equal(
-      chunks
-        .filter(chunk => chunk.type === 'text-delta')
-        .map(chunk => chunk.payload?.text)
-        .join(''),
-      `Check the tracking number.\n\nAgent: \`${agentId}\` · Variant: \`${variant}\``,
-    );
-    assert.equal(requests.at(-1)?.model, model);
+    await t.test(`returns a completed reply from ${agentId}`, async () => {
+      const response = await request(routerPath, studio, studioAgentTurn(profile, 'When will the shipment arrive?'));
+      const chunks = studioStreamChunks(await requireStatus(response, 200));
+      assert.ok(chunks.some(chunk => chunk.type === 'finish'));
+      assert.ok(!chunks.some(chunk => chunk.type === 'tripwire' || chunk.type === 'error'));
+      assert.equal(
+        chunks
+          .filter(chunk => chunk.type === 'text-delta')
+          .map(chunk => chunk.payload?.text)
+          .join(''),
+        `Check the tracking number.\n\nAgent: \`${agentId}\` · Variant: \`${variant}\``,
+      );
+      assert.equal(requests.at(-1)?.model, model);
+    });
+    await t.test(`rejects a reply awaiting a client tool from ${agentId}`, async () => {
+      const response = await request(
+        routerPath,
+        studio,
+        studioAgentTurn(profile, 'Look up the shipment in the client.'),
+      );
+      const chunks = studioStreamChunks(await requireStatus(response, 200));
+      assert.ok(chunks.some(chunk => chunk.type === 'tripwire'));
+      assert.ok(!chunks.some(chunk => chunk.type === 'text-delta' || chunk.type === 'finish'));
+      assert.ok(requests.at(-1)?.tools?.some(tool => tool.name === 'lookupShipment'));
+    });
   }
   const suspended = await requireStatus(
     await request(routerPath, studio, studioAgentTurn('bob', 'Confirm the express shipment.')),
@@ -1083,15 +1102,17 @@ test('routes_custom_agents_with_a_configured_flag_policy', { timeout: 40_000 }, 
       .join(''),
     'Your shipment arrives Friday.\n\nAgent: `shipping-express` · Variant: `beta`',
   );
-  assert.deepEqual(evaluations, ['alice', 'bob', 'bob', 'bob', 'bob']);
+  assert.deepEqual(evaluations, ['alice', 'alice', 'bob', 'bob', 'bob', 'bob', 'bob']);
   assert.deepEqual(requestedFlags, [
     [experimentalModel],
     [experimentalModel],
     [experimentalModel],
     [experimentalModel],
     [experimentalModel],
+    [experimentalModel],
+    [experimentalModel],
   ]);
-  assert.equal(requests.length, 5);
+  assert.equal(requests.length, 7);
 });
 
 test('denies_untrusted_identity_and_direct_or_cross_profile_execution', { timeout: 40_000 }, async t => {

@@ -2,6 +2,7 @@ import assert from 'node:assert/strict';
 import { once } from 'node:events';
 import { Mastra } from '@mastra/core';
 import { Agent } from '@mastra/core/agent';
+import { DurableAgent } from '@mastra/core/agent/durable';
 import { createTool } from '@mastra/core/tools';
 import { createNodeServer } from '@mastra/deployer/server';
 import { z } from 'zod';
@@ -15,12 +16,22 @@ import { createDatabaseStorage } from '../../src/mastra/core/storage.ts';
 import { createSupportWorkflowContext } from '../../src/mastra/workflows/support-workflow.ts';
 
 function createShippingDemo() {
-  const standard = new Agent({
-    id: 'shipping-standard',
-    name: 'Standard Shipping',
-    model: 'openai/gpt-5-nano',
-    instructions: 'Handle standard shipping requests.',
-    requestContextSchema: flagRequestContextSchema,
+  const clientTools = {
+    lookupShipment: createTool({
+      id: 'lookup-shipment',
+      description: 'Read shipment details stored in the client.',
+      inputSchema: z.object({}),
+    }),
+  };
+  const standard = new DurableAgent({
+    agent: new Agent({
+      id: 'shipping-standard',
+      name: 'Standard Shipping',
+      model: 'openai/gpt-5-nano',
+      instructions: 'Handle standard shipping requests.',
+      requestContextSchema: flagRequestContextSchema,
+      defaultOptions: { clientTools },
+    }),
   });
   const express = new Agent({
     id: 'shipping-express',
@@ -29,6 +40,7 @@ function createShippingDemo() {
     instructions: 'Handle express shipping requests.',
     requestContextSchema: flagRequestContextSchema,
     defaultOptions: {
+      clientTools,
       stopWhen: ({ steps }: { steps: readonly { toolResults: readonly { toolName: string }[] }[] }) =>
         steps.some(step => step.toolResults.some(result => result.toolName === 'recordNotice')),
     },
