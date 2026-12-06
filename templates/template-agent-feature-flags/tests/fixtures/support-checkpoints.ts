@@ -1,5 +1,6 @@
 import assert from 'node:assert/strict';
 import { readFile } from 'node:fs/promises';
+import { supportWorkflowIds } from '../../src/mastra/core/feature-flags/protected-actions.ts';
 import { mastra } from '../../src/mastra/index.ts';
 import { createSupportWorkflowContext } from '../../src/mastra/workflows/support-workflow.ts';
 
@@ -67,7 +68,10 @@ if (operation === 'start') {
   const value = structuredClone(snapshot.value) as Record<string, any>;
   if (args.kind === 'missing') delete value.checkpoint;
   if (args.kind === 'invalid') value.checkpoint.snapshot.decisions['experimental-model'].value = 'unknown';
-  if (args.kind === 'mismatch') value.checkpoint.workflowId = 'support-workflow-stable';
+  if (args.kind === 'mismatch') {
+    value.checkpoint.workflowId =
+      value.checkpoint.workflowId === supportWorkflowIds.stable ? supportWorkflowIds.beta : supportWorkflowIds.stable;
+  }
   if (args.kind === 'foreign') value.checkpoint.userId = 'bob';
   await store.persistWorkflowSnapshot({ ...selection(args.runId), snapshot: { ...snapshot, value } });
   payload = await load(args.runId);

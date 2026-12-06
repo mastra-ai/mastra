@@ -1442,8 +1442,14 @@ test('dispatches_registered_workflow_versions_and_restores_owned_checkpoints', {
     assert.equal(JSON.stringify(request.input).includes('most likely cause'), variant === 'beta');
   }
 
-  flags = betaFlags;
-  for (const kind of ['invalid', 'mismatch', 'missing', 'foreign']) {
+  for (const [kind, rollout] of [
+    ['invalid', betaFlags],
+    ['mismatch', stableFlags],
+    ['mismatch', betaFlags],
+    ['missing', betaFlags],
+    ['foreign', betaFlags],
+  ] as const) {
+    flags = rollout;
     const saved = await run('start');
     await run('corrupt', { runId: saved.runId, kind });
     const before: number[] = [
