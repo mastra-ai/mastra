@@ -2,8 +2,6 @@
 
 Terminal chat UI for any Mastra `Agent`. The same UI works with a local `new Agent()` and a `PlatformAgent` running on Mastra Platform.
 
-Requires Node.js 26.4 or later (OpenTUI native renderer).
-
 ```typescript
 import { renderTUI } from '@mastra/tui';
 
@@ -14,10 +12,12 @@ The UI uses only the agent's thread methods (`subscribeToThread`, `sendMessage`,
 
 Keys: `Enter` sends (queues if a run is active), `Esc` aborts the run, `y`/`n` answers a tool approval, `Ctrl+C` exits.
 
-To build your own UI, use `AgentChatSession` directly:
+In `mastra-tui`, picking an agent resumes your most recent conversation with it (or starts one if you have none). In a chat, send `/threads` to switch conversations or `/new` to start a new one. `listAgentThreads(agent, resourceId)` from `@mastra/surface-engine` gives the same list for a local `Agent` (from its memory) or a `PlatformAgent`.
+
+To build your own UI, use `AgentChatSession` from `@mastra/surface-engine`:
 
 ```typescript
-import { AgentChatSession } from '@mastra/tui';
+import { AgentChatSession } from '@mastra/surface-engine';
 
 const session = new AgentChatSession({ agent, resourceId, threadId });
 session.onChange(state => console.log(state.items, state.pendingApproval));

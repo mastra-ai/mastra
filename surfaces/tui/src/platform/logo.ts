@@ -13,4 +13,3 @@ const WIDTH = Math.max(...ROWS.map(r => r.length));
 export const LOGO = ROWS.map(r => r.padEnd(WIDTH));
 
 /** Mastra brand green, lifted for dark backgrounds (Mastra Code's `accent`). */
-export const ACCENT = '#62f69d';

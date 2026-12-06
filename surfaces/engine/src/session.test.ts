@@ -93,6 +93,19 @@ describe('AgentChatSession', () => {
     await vi.waitFor(() => expect(a.state.runId).toBeNull());
   });
 
+  it('shows a sent message right away and keeps one copy once the thread echoes it', async () => {
+    const { agent } = setup(scriptedModel([{ parts: text('t', 'hi there') }]));
+    const a = open(agent);
+    await a.start();
+
+    const sent = a.send('hello');
+    expect(view(a)).toEqual(['user:hello']);
+    await sent;
+
+    await vi.waitFor(() => expect(view(a)).toEqual(['user:hello', 'assistant:hi there']));
+    expect(a.state.items[0]!.id).not.toMatch(/^local:/);
+  });
+
   it('loads stored history when attaching to an existing thread', async () => {
     const { agent } = setup(scriptedModel([{ parts: text('t', 'first reply') }]));
     const a = open(agent);

@@ -1,11 +1,11 @@
 import { randomUUID } from 'node:crypto';
-import { createCliRenderer } from '@opentui/core';
-import type { CliRenderer } from '@opentui/core';
-import { createRoot, flushSync } from '@opentui/react';
+import { ProcessTerminal, TUI } from '@earendil-works/pi-tui';
+import type { Terminal } from '@earendil-works/pi-tui';
 
-import { ChatApp } from './app';
-import { AgentChatSession } from './session';
-import type { ThreadAgent } from './session';
+import { AgentChatSession, agentModelLabel } from '@mastra/surface-engine';
+import type { ThreadAgent } from '@mastra/surface-engine';
+import { ChatView } from './chat';
+import { applyTerminalTheme } from './detect-theme';
 
 export interface RenderTUIOptions {
   /** A local `Agent` or a `PlatformAgent`. */
@@ -13,13 +13,13 @@ export interface RenderTUIOptions {
   resourceId: string;
   /** Thread to attach to. A new thread is created when omitted. */
   threadId?: string;
-  /** Defaults to a renderer on the process terminal. */
-  renderer?: CliRenderer;
+  /** Defaults to the process terminal. */
+  terminal?: Terminal;
 }
 
 export interface RenderedTUI {
   session: AgentChatSession;
-  renderer: CliRenderer;
+  tui: TUI;
   /** Resolves when the user exits or `stop()` is called. */
   closed: Promise<void>;
   stop(): void;
@@ -36,8 +36,8 @@ export async function renderTUI(options: RenderTUIOptions): Promise<RenderedTUI>
     resourceId: options.resourceId,
     threadId: options.threadId ?? randomUUID(),
   });
-  const renderer = options.renderer ?? (await createCliRenderer({ exitOnCtrlC: false }));
-  const root = createRoot(renderer);
+  if (!options.terminal) await applyTerminalTheme();
+  const tui = new TUI(options.terminal ?? new ProcessTerminal());
 
   let resolveClosed!: () => void;
   const closed = new Promise<void>(resolve => (resolveClosed = resolve));
@@ -45,18 +45,21 @@ export async function renderTUI(options: RenderTUIOptions): Promise<RenderedTUI>
   const stop = () => {
     if (stopped) return;
     stopped = true;
-    root.unmount();
+    view.dispose();
     session.close();
-    if (!options.renderer) renderer.destroy();
+    tui.stop();
     resolveClosed();
   };
 
-  flushSync(() => root.render(<ChatApp session={session} title={options.agent.name} onExit={stop} />));
+  const view = new ChatView(tui, { session, title: options.agent.name, onExit: stop });
+  tui.addChild(view);
+  void agentModelLabel(options.agent).then(model => view.setModel(model));
+  tui.start();
   try {
     await session.start();
   } catch (error) {
     stop();
     throw error;
   }
-  return { session, renderer, closed, stop };
+  return { session, tui, closed, stop };
 }

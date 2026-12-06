@@ -58,6 +58,8 @@ export class AgentChatSession {
   #unsubscribe?: () => void;
   #ready?: Promise<void>;
   #seenUserMessages = new Set<string>();
+  /** Messages shown before the thread echoes them back, oldest first. */
+  #optimistic: { id: string; text: string }[] = [];
 
   constructor(options: AgentChatSessionOptions) {
     this.agent = options.agent;
@@ -105,6 +107,9 @@ export class AgentChatSession {
 
   /** Sends a message. While a run is active it is queued to run next. */
   async send(text: string): Promise<void> {
+    const local = { id: `local:${crypto.randomUUID()}`, text };
+    this.#optimistic.push(local);
+    this.#push({ kind: 'user', id: local.id, text });
     const target = { resourceId: this.resourceId, threadId: this.threadId };
     const result = this.#state.runId ? this.agent.queueMessage(text, target) : this.agent.sendMessage(text, target);
     try {
@@ -112,8 +117,14 @@ export class AgentChatSession {
       // A local wake hands us the run's output; drain it so the run isn't held back by backpressure.
       if (accepted.action === 'wake') void accepted.output.consumeStream().catch(() => {});
     } catch (error) {
+      this.#dropOptimistic(local.id);
       this.#push({ kind: 'error', id: crypto.randomUUID(), text: errorText(error) });
     }
+  }
+
+  #dropOptimistic(id: string) {
+    this.#optimistic = this.#optimistic.filter(o => o.id !== id);
+    this.#set({ items: this.#state.items.filter(item => item.id !== id) });
   }
 
   abort(): boolean {
@@ -155,7 +166,14 @@ export class AgentChatSession {
         const data = chunk.data as { id: string; contents: unknown };
         if (this.#seenUserMessages.has(data.id)) return;
         this.#seenUserMessages.add(data.id);
-        this.#push({ kind: 'user', id: data.id, text: contentsText(data.contents) });
+        const text = contentsText(data.contents);
+        const local = this.#optimistic.find(o => o.text === text);
+        if (local) {
+          this.#optimistic = this.#optimistic.filter(o => o !== local);
+          this.#set({ items: this.#state.items.map(item => (item.id === local.id ? { ...item, id: data.id } : item)) });
+        } else {
+          this.#push({ kind: 'user', id: data.id, text });
+        }
         this.#set({ runId: chunk.runId || this.#state.runId });
         return;
       }
