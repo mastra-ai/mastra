@@ -192,12 +192,29 @@ test('PostgreSQL honors connection and query timeouts during delayed responses',
       const timer = setTimeout(() => socket.write(response), 25);
       socket.once('close', () => clearTimeout(timer));
     };
-    socket.once('data', () => {
-      reply(startupResponse);
-      socket.once('data', data => {
-        if (data[0] === 0x51) reply(queryResponse); // Simple Query
-      });
-    });
+    let buffered = Buffer.alloc(0);
+    let awaitingStartup = true;
+    function readMessages(data: Buffer) {
+      buffered = Buffer.concat([buffered, data]);
+      if (awaitingStartup) {
+        if (buffered.length < 4) return;
+        const startupLength = buffered.readUInt32BE(0);
+        if (buffered.length < startupLength) return;
+
+        buffered = buffered.subarray(startupLength);
+        awaitingStartup = false;
+        reply(startupResponse);
+      }
+
+      // The query length excludes the message type byte.
+      if (buffered.length < 5) return;
+      const queryLength = 1 + buffered.readUInt32BE(1);
+      if (buffered.length < queryLength) return;
+
+      socket.off('data', readMessages);
+      if (buffered[0] === 0x51) reply(queryResponse); // Simple Query
+    }
+    socket.on('data', readMessages);
   });
   server.listen(0, '127.0.0.1');
   await once(server, 'listening');
