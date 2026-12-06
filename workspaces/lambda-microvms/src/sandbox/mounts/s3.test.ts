@@ -1,0 +1,84 @@
+import { describe, expect, it } from 'vitest';
+import type { VmCommandOptions, VmCommandResult } from '../vm-command';
+import { mountS3 } from './s3';
+import { MountToolMissingError } from './types';
+
+const quiet = { debug: () => {}, info: () => {}, warn: () => {}, error: () => {} };
+
+function ctx(answer: (command: string) => Partial<VmCommandResult> = () => ({})) {
+  const runs: { command: string; stdin?: string }[] = [];
+  const run = async (command: string, o: VmCommandOptions = {}): Promise<VmCommandResult> => {
+    runs.push({ command, stdin: o.stdin });
+    if (command === 'id -u && id -g') return { exitCode: 0, stdout: '0\n0\n', stderr: '' };
+    return { exitCode: 0, stdout: '', stderr: '', ...answer(command) };
+  };
+  return { run, runs, logger: quiet };
+}
+
+describe('mountS3', () => {
+  it('passes session credentials through a 0600 file on stdin, never on a command line, and removes it', async () => {
+    const c = ctx();
+    await mountS3(
+      '/data',
+      {
+        type: 's3',
+        bucket: 'my-bucket',
+        region: 'eu-west-1',
+        accessKeyId: 'AKID',
+        secretAccessKey: 'SECRET',
+        sessionToken: 'TOKEN',
+      },
+      c,
+    );
+    const write = c.runs.find(r => r.stdin);
+    expect(write?.command).toMatch(/^umask 077 && rm -f \/tmp\/\.passwd-s3fs-[0-9a-f]{8} && cat > /);
+    expect(write?.stdin).toMatch(/^export AWS_SESSION_TOKEN='?TOKEN'?$/m);
+    const mount = c.runs.find(r => r.command.startsWith('sh -c'))!;
+    expect(mount.command).toContain('use_session_token');
+    for (const r of c.runs) expect(r.command).not.toMatch(/AKID|SECRET|TOKEN/);
+    expect(c.runs.at(-2)?.command).toMatch(/^rm -f \/tmp\/\.passwd-s3fs-/);
+  });
+
+  it("uses the bucket's regional S3 endpoint, and a custom endpoint when given one", async () => {
+    const c = ctx();
+    await mountS3('/data', { type: 's3', bucket: 'my-bucket', region: 'eu-west-1' }, c);
+    expect(c.runs.find(r => r.command.startsWith('s3fs'))?.command).toContain(
+      '-o url=https://s3.eu-west-1.amazonaws.com -o endpoint=eu-west-1',
+    );
+    const cn = ctx();
+    await mountS3('/data', { type: 's3', bucket: 'my-bucket', region: 'cn-north-1' }, cn);
+    expect(cn.runs.find(r => r.command.startsWith('s3fs'))?.command).toContain(
+      'url=https://s3.cn-north-1.amazonaws.com.cn',
+    );
+    const minio = ctx();
+    await mountS3(
+      '/data',
+      {
+        type: 's3',
+        bucket: 'my-bucket',
+        region: 'us-east-1',
+        endpoint: 'http://minio:9000/',
+        accessKeyId: 'a',
+        secretAccessKey: 's',
+      },
+      minio,
+    );
+    const cmd = minio.runs.find(r => r.command.startsWith('s3fs'))!.command;
+    expect(cmd).toContain('url=http://minio:9000 ');
+    expect(cmd).not.toContain('amazonaws');
+  });
+
+  it('fails when s3fs exits 0 but nothing was mounted', async () => {
+    const c = ctx(cmd => (cmd.includes('/proc/self/mountinfo') ? { exitCode: 1 } : {}));
+    await expect(mountS3('/data', { type: 's3', bucket: 'my-bucket', region: 'eu-west-1' }, c)).rejects.toThrow(
+      /s3fs returned exit 0 but \/data is not a mountpoint/,
+    );
+  });
+
+  it('reports a missing s3fs as a missing tool', async () => {
+    const c = ctx(cmd => (cmd === 'command -v s3fs' ? { exitCode: 1 } : {}));
+    await expect(mountS3('/data', { type: 's3', bucket: 'my-bucket', region: 'eu-west-1' }, c)).rejects.toBeInstanceOf(
+      MountToolMissingError,
+    );
+  });
+});

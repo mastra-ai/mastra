@@ -1,0 +1,353 @@
+/**
+ * Processes in the MicroVM through sandboxd's long-poll API: spawn returns at once, and a reader loop pulls output
+ * (GET /v1/processes/:id/output?since=&waitMs=) into the handle until the process is done. Output lives in sandboxd
+ * until the process is released (or, once it has finished, until sandboxd's bounded retention drops it), so a handle
+ * reattached later (`get` after the host process restarts) reads from offset 0.
+ *
+ * Every command has a time limit, as with Mastra's E2B provider: the caller's `timeout`, else the manager's default
+ * (5 minutes, E2B's), enforced by sandboxd inside the VM, which ends everything the command started at the limit (exit
+ * 124). `timeout: 0` asks for none.
+ *
+ * Handles and the idle policy: Lambda MicroVMs measures idleness by traffic through the VM's endpoint (inbound requests
+ * only, never the VM's CPU), so only this host's calls keep a VM awake. A reader's long poll is such a call: while a
+ * handle is attached to a running process, the VM is not suspended for being idle, so a command is never frozen half
+ * way through its time limit because nobody else called the VM meanwhile. The time limit bounds that: the poll ends with
+ * the command. What a command leaves running on its own (`setsid`, or a job detached from its output) has no reader and
+ * keeps nothing awake: once nobody calls, the VM is suspended with it, and it runs on when the VM is resumed. Release
+ * the handle (`processes.release(pid)`) or kill the process to let the VM idle sooner. `stop()` pauses every reader (no
+ * polls, no AWS calls) until the next `start()`, when each reads on from where it was.
+ */
+import { ProcessHandle, SandboxProcessManager } from '@mastra/core/workspace';
+import type { CommandResult, ProcessInfo, SpawnProcessOptions } from '@mastra/core/workspace';
+import { MicrovmGoneError, SandboxdError, sleep } from './endpoint';
+import type { Endpoint } from './endpoint';
+import type { LambdaMicrovmSandbox } from './index';
+
+/** How long one output poll is held in sandboxd (it caps this at its own LIMITS.maxWaitMs, 25 s). */
+const POLL_WAIT_MS = 20_000;
+/** A failed poll is retried after this pause, doubled on each failure in a row up to the cap. */
+const POLL_RETRY_MS = 1_000;
+const POLL_RETRY_MAX_MS = 30_000;
+/** While AWS says the VM is suspended (by someone else), the reader checks back this often; it never resumes it. */
+const SUSPENDED_POLL_MS = 5_000;
+const SUSPENDED_POLL_MAX_MS = 60_000;
+
+interface OutputReply {
+  chunks: { s: 'o' | 'e'; d: string }[];
+  next: number;
+  dropped?: number;
+  /** False once the process and whatever it left behind holding its output are done. */
+  running?: boolean;
+  exitCode?: number;
+  /** It reached its time limit, and sandboxd ended what it started. */
+  timedOut?: boolean;
+}
+
+/** A process as sandboxd lists it: `id` is sandboxd's own (never reused), `pid` the OS's. */
+interface SandboxdProcess {
+  id: string;
+  pid: string;
+  command: string;
+  running: boolean;
+  exitCode?: number;
+  timedOut?: boolean;
+}
+
+/**
+ * A process in one VM. The handle holds the endpoint of the VM it runs in, never the sandbox's current one: when that
+ * VM ends, the handle ends with it (exit 137) and never reaches a process on a VM that replaced it. It names the
+ * process by sandboxd's own id, so a reused OS pid never reattaches it to another process.
+ */
+export class LambdaMicrovmProcessHandle extends ProcessHandle {
+  readonly pid: string;
+  /** sandboxd's id for the process. */
+  readonly ref: string;
+  #exitCode: number | undefined;
+  #exited: Promise<number>;
+  #reportExit!: (code: number) => void;
+  #startedAt = Date.now();
+  #timedOut = false;
+  #stopped = false;
+  #paused?: { promise: Promise<void>; resume: () => void };
+  #wake?: () => void;
+
+  constructor(
+    pid: string,
+    ref: string,
+    readonly endpoint: Endpoint,
+    private readonly stdinMode: 'pipe' | 'ignore' | undefined,
+    options?: SpawnProcessOptions,
+  ) {
+    super(options);
+    this.pid = pid;
+    this.ref = ref;
+    this.#exited = new Promise<number>(resolve => (this.#reportExit = resolve));
+    void this.#pump().then(code => this.#reportExit(code));
+  }
+
+  /**
+   * Set once the process is done: it exited and nothing it left behind (`cmd &`) still holds its output. Until then the
+   * handle counts as running, so `kill()` still reaches what it left behind, as with Mastra's local process manager;
+   * `wait()` returns at the exit itself.
+   */
+  get exitCode(): number | undefined {
+    return this.#exitCode;
+  }
+
+  #end(code: number): number {
+    this.#exitCode ??= code;
+    this.#reportExit(this.#exitCode);
+    return this.#exitCode;
+  }
+
+  /** Wait while paused, or until `ms` passes (or the reader is paused, resumed or stopped meanwhile). */
+  async #rest(ms: number): Promise<void> {
+    if (this.#paused) return this.#paused.promise;
+    await new Promise<void>(resolve => {
+      const t = setTimeout(done, ms);
+      function done() {
+        clearTimeout(t);
+        resolve();
+      }
+      this.#wake = done;
+    });
+    this.#wake = undefined;
+  }
+
+  /**
+   * Pull output until the process is done. A poll that fails is retried; it never resumes a suspended VM (the owner
+   * suspended it, and the process is frozen with it), it waits for the VM to run again. Only a gone VM ends it (137),
+   * including one the sandbox ended because it stopped answering (Endpoint `unresponsive`).
+   */
+  async #pump(): Promise<number> {
+    let since = 0;
+    let exitKnown = false;
+    let failures = 0;
+    for (;;) {
+      if (this.#paused) await this.#paused.promise;
+      if (this.#stopped) return this.#exitCode ?? -1;
+      let r: OutputReply;
+      try {
+        r = await this.endpoint.json<OutputReply>(`/v1/processes/${this.ref}/output`, {
+          query: { since, waitMs: POLL_WAIT_MS, exited: exitKnown ? 1 : undefined },
+          resume: false,
+        });
+        failures = 0;
+      } catch (e) {
+        if (this.#stopped) return this.#exitCode ?? -1;
+        // 404: sandboxd no longer has it (released or dropped), so it will never report an end: the handle ends as killed.
+        if (e instanceof SandboxdError && e.status === 404) return this.#end(137);
+        if (this.#paused) continue;
+        const state = e instanceof MicrovmGoneError ? e : await this.endpoint.state().catch((err: unknown) => err);
+        if (state instanceof MicrovmGoneError) {
+          this.emitStderr(`\n[the sandbox ended: ${state.message}]\n`);
+          this.#exitCode = 137;
+          return this.#end(137);
+        }
+        const suspended = state === 'SUSPENDED' || state === 'SUSPENDING';
+        const base = suspended ? SUSPENDED_POLL_MS : POLL_RETRY_MS;
+        const max = suspended ? SUSPENDED_POLL_MAX_MS : POLL_RETRY_MAX_MS;
+        await this.#rest(Math.min(max, base * 2 ** failures++));
+        continue;
+      }
+      if (this.#stopped) return this.#exitCode ?? -1;
+      if (r.dropped) this.emitStderr(`\n[${r.dropped} characters of output were dropped before they could be read]\n`);
+      for (const c of r.chunks) {
+        if (c.s === 'o') this.emitStdout(c.d);
+        else this.emitStderr(c.d);
+      }
+      since = r.next;
+      if (r.timedOut) this.#timedOut = true;
+      if (r.exitCode !== undefined) {
+        // wait() returns at the exit; the handle counts as running until the output closes too.
+        if (!exitKnown) this.#reportExit(r.exitCode);
+        exitKnown = true;
+        if (r.running === false) {
+          this.#exitCode = r.exitCode;
+          return r.exitCode;
+        }
+      }
+    }
+  }
+
+  /** ProcessHandle's constructor wraps this with the output callbacks, the abort signal and the output limits. */
+  override async wait(): Promise<CommandResult> {
+    const exitCode = await this.#exited;
+    return {
+      success: exitCode === 0,
+      exitCode,
+      stdout: this.stdout,
+      stderr: this.stderr,
+      executionTimeMs: Date.now() - this.#startedAt,
+      ...(this.#timedOut ? { timedOut: true, killed: true } : {}),
+    };
+  }
+
+  async kill(): Promise<boolean> {
+    if (this.#exitCode !== undefined) return false;
+    try {
+      const r = await this.endpoint.json<{ killed: boolean }>(`/v1/processes/${this.ref}/kill`, {
+        json: { signal: 'SIGKILL' },
+      });
+      return r.killed;
+    } catch (e) {
+      if ((e instanceof SandboxdError && e.status === 404) || e instanceof MicrovmGoneError) return false;
+      throw e;
+    }
+  }
+
+  async sendStdin(data: string): Promise<void> {
+    if (this.#exitCode !== undefined)
+      throw new Error(`Process ${this.pid} has already exited with code ${this.#exitCode}`);
+    if (this.stdinMode === 'ignore') throw new Error(`Process ${this.pid} was not started with stdin support`);
+    await this.endpoint.json(`/v1/processes/${this.ref}/stdin`, { json: { data } });
+  }
+
+  override async closeStdin(): Promise<void> {
+    if (this.#exitCode !== undefined) return;
+    await this.endpoint.json(`/v1/processes/${this.ref}/stdin/close`, { json: {} });
+  }
+
+  /** Stop reading (the handle is released); the process itself is left alone. */
+  detach(): void {
+    this.#stopped = true;
+    this.#paused?.resume();
+    this.#wake?.();
+  }
+
+  /** Stop polling until `resume()`: the sandbox was stopped, and nothing should call its VM or AWS meanwhile. */
+  pause(): void {
+    if (this.#paused || this.#stopped) return;
+    let resume!: () => void;
+    const promise = new Promise<void>(r => (resume = r));
+    this.#paused = { promise, resume };
+    this.#wake?.();
+  }
+
+  resume(): void {
+    const p = this.#paused;
+    this.#paused = undefined;
+    p?.resume();
+  }
+
+  /** The VM was destroyed: the process went with it. */
+  ended(note: string): void {
+    if (this.#exitCode !== undefined) return;
+    this.emitStderr(`\n[${note}]\n`);
+    this.#stopped = true;
+    this.#end(137);
+    this.#paused?.resume();
+    this.#wake?.();
+  }
+}
+
+/** A command's time limit when neither the caller nor the sandbox gives one: 5 minutes, as Mastra's E2B provider. */
+export const DEFAULT_COMMAND_TIMEOUT_MS = 300_000;
+
+export interface LambdaMicrovmProcessManagerOptions {
+  env?: Record<string, string | undefined>;
+  /** A command's time limit in ms when the caller gives none. Default {@link DEFAULT_COMMAND_TIMEOUT_MS}; 0 for none. */
+  defaultTimeout?: number;
+}
+
+export class LambdaMicrovmProcessManager extends SandboxProcessManager<LambdaMicrovmSandbox> {
+  readonly defaultTimeout: number;
+
+  constructor({ defaultTimeout = DEFAULT_COMMAND_TIMEOUT_MS, ...options }: LambdaMicrovmProcessManagerOptions = {}) {
+    super(options);
+    this.defaultTimeout = defaultTimeout;
+  }
+
+  override async spawn(command: string, options: SpawnProcessOptions = {}): Promise<ProcessHandle> {
+    const env = Object.fromEntries(
+      Object.entries({ ...this.env, ...options.env }).filter((e): e is [string, string] => typeof e[1] === 'string'),
+    );
+    // sandboxd ends the command, and everything it started, at its time limit (0: none).
+    const timeoutMs = options.timeout ?? this.defaultTimeout;
+    if (!Number.isFinite(timeoutMs) || timeoutMs < 0) {
+      throw new RangeError(`timeout must be a number of ms, 0 (no limit) or more; got ${timeoutMs}`);
+    }
+    // A VM that ended before the spawn reached it is replaced and the spawn sent once more (nothing ran yet). One that
+    // may have reached the ended VM's sandboxd (cut mid-flight) is not sent to the new one: the command could run
+    // twice. A repeat to the same VM is safe: sandboxd answers it from the first attempt (Endpoint.fetch).
+    const { started, endpoint } = await this.sandbox.retryOnDead(
+      async e => ({
+        endpoint: e,
+        started: await e.json<{ id: string; pid: string }>('/v1/processes', {
+          json: {
+            command,
+            // `/` without a workingDirectory, where the filesystem resolves relative paths too.
+            cwd: options.cwd ?? this.sandbox.workingDirectory ?? '/',
+            env,
+            stdin: options.stdinMode ?? 'pipe',
+            timeoutMs,
+          },
+        }),
+      }),
+      { onceOnly: true },
+    );
+    const handle = new LambdaMicrovmProcessHandle(started.pid, started.id, endpoint, options.stdinMode, options);
+    handle.command = options.originalInvocation
+      ? [options.originalInvocation.command, ...options.originalInvocation.args].join(' ')
+      : command;
+    this._tracked.set(started.pid, handle);
+    return handle;
+  }
+
+  override async list(): Promise<ProcessInfo[]> {
+    const listed = await (await this.sandbox.endpoint()).json<SandboxdProcess[]>('/v1/processes');
+    return listed.map(({ pid, command, running, exitCode }) => ({
+      pid,
+      command,
+      running,
+      ...(exitCode !== undefined ? { exitCode } : {}),
+    }));
+  }
+
+  override async get(pid: string): Promise<ProcessHandle | undefined> {
+    const tracked = this._tracked.get(pid);
+    // A handle on a VM since replaced (ended, 137) comes after a process with that pid in the VM in use now. A stopped
+    // sandbox is not woken for this: its handles stand.
+    const now = this.sandbox.microvmId;
+    const stale =
+      tracked instanceof LambdaMicrovmProcessHandle && now !== undefined && tracked.endpoint.target.microvmId !== now;
+    if (tracked && !stale) return tracked;
+    if (!/^\d+$/.test(pid)) return tracked;
+    const endpoint = await this.sandbox.endpoint();
+    // The OS may have given a pid to more than one process the VM still knows: the running one, else the latest.
+    const known = (await endpoint.json<SandboxdProcess[]>('/v1/processes'))
+      .filter(p => p.pid === pid)
+      .sort((a, b) => Number(b.running) - Number(a.running) || Number(b.id) - Number(a.id))[0];
+    if (!known) return tracked;
+    const handle = new LambdaMicrovmProcessHandle(pid, known.id, endpoint, undefined);
+    handle.command = known.command;
+    this._tracked.set(pid, handle);
+    return handle;
+  }
+
+  override release(pid: string): void {
+    const handle = this._tracked.get(pid);
+    super.release(pid);
+    if (handle instanceof LambdaMicrovmProcessHandle) {
+      handle.detach();
+      // sandboxd forgets it now, or at its end if it still runs: nobody reads it again.
+      void handle.endpoint.fetch(`/v1/processes/${handle.ref}`, { method: 'DELETE', resume: false }).catch(() => {});
+    }
+  }
+
+  /** Pause every reader (the sandbox is stopping), or let them read on (it started again). */
+  pauseReaders(): void {
+    for (const h of this._tracked.values()) if (h instanceof LambdaMicrovmProcessHandle) h.pause();
+  }
+
+  resumeReaders(): void {
+    for (const h of this._tracked.values()) if (h instanceof LambdaMicrovmProcessHandle) h.resume();
+  }
+
+  /** The VM `microvmId` was terminated: its processes' handles end (137) and stop calling it. */
+  vmEnded(microvmId: string, note: string): void {
+    for (const h of this._tracked.values()) {
+      if (h instanceof LambdaMicrovmProcessHandle && h.endpoint.target.microvmId === microvmId) h.ended(note);
+    }
+  }
+}
