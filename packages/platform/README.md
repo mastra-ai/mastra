@@ -57,6 +57,38 @@ const { messages } = await agent.listMessages('thread-1', { resourceId: 'user-1'
 
 A managed agent is a Mastra `Agent` that runs on the Platform: `stream` and `generate` return the same output a local agent does, and you can register it in `new Mastra({ agents })`, hand it to another agent as a sub-agent, or run it as a workflow step. Every run acts for an end user, whose memory, threads, and connected accounts it uses. Pass `memory.resource` or `resourceId`; in a workflow step or a server route, the request context's end user is used. Use `await platform.getAgent(id)` for an existing agent; agents also have `details`, `update`, `delete`, and `listThreads`.
 
+Thread methods run on the Platform too, so every client on a thread shares one queue, one run, and one event stream. `subscribeToThread`, `sendMessage`, `queueMessage`, `sendSignal`, `queueSignal`, `cancelQueuedMessages`, `abortThreadStream`, `listSuspendedRuns`, `approveToolCall`, `declineToolCall`, `sendToolApproval`, and the objective methods (`getObjective`, `setObjective`, `updateObjectiveOptions`, `clearObjective`) behave as they do on a local `Agent`:
+
+```ts
+const subscription = await agent.subscribeToThread({ resourceId: 'user-1', threadId: 'thread-1' });
+
+await agent.sendMessage('Refund my last invoice', {
+  resourceId: 'user-1',
+  threadId: 'thread-1',
+  ifIdle: { streamOptions: { requireToolApproval: true } },
+});
+
+for await (const chunk of subscription.stream) {
+  if (chunk.type === 'tool-call-approval') {
+    await agent.approveToolCall({
+      runId: chunk.runId,
+      toolCallId: chunk.payload.toolCallId,
+      resourceId: 'user-1',
+      threadId: 'thread-1',
+    });
+  }
+}
+```
+
+Subscribing again after a disconnect replays the thread's history and reattaches to the active run. A project access token acts for the `resourceId` you pass; a user token acts for its signed-in user. With a project access token, `approveToolCall`, `declineToolCall`, and `sendToolApproval` also need the end user's `resourceId`.
+
+The Platform owns each thread's runs, so a few methods differ from a local `Agent`:
+
+- `claimThreadOwnership` throws.
+- `getActiveThreadRunId`, `listActiveThreadRuns`, and `getThreadRunTarget` return empty results; use `subscription.activeRunId()` instead.
+- `cancelQueuedMessages` with `queueOwnerId` throws; pass `signalIds`.
+- `abortThreadStream({ localOnly: true })` returns `false`.
+
 ### Memory, knowledge, connected accounts, and sandboxes
 
 The same client reaches the project's other services with the same token.

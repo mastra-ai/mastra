@@ -2,22 +2,62 @@ import type {
   ListMemoryThreadMessagesResponse,
   MastraClient,
   MastraDBMessage,
+  SendAgentSignalParams,
   StreamParamsBaseWithoutMessages,
 } from '@mastra/client-js';
-import { Agent, MessageList } from '@mastra/core/agent';
-import type { AgentExecutionOptionsBase, PublicStructuredOutputOptions, ToolsInput } from '@mastra/core/agent';
+import { Agent, MessageList, createMessageSignal, createSignal } from '@mastra/core/agent';
+import type {
+  AgentAbortThreadOptions,
+  AgentExecutionOptionsBase,
+  AgentListSuspendedRunsOptions,
+  AgentListSuspendedRunsResult,
+  AgentMessageInput,
+  AgentSignal,
+  AgentSignalType,
+  AgentSubscribeToThreadOptions,
+  AgentThreadPeerAdvertisement,
+  AgentThreadSubscription,
+  CancelQueuedAgentMessagesOptions,
+  CancelQueuedAgentMessagesResult,
+  CreatedAgentSignal,
+  PublicStructuredOutputOptions,
+  QueueAgentMessageOptions,
+  QueueAgentMessageResult,
+  QueueAgentSignalOptions,
+  QueueAgentSignalResult,
+  SendAgentMessageOptions,
+  SendAgentMessageResult,
+  SendAgentSignalAccepted,
+  SendAgentSignalOptions,
+  SendAgentSignalResult,
+  ToolsInput,
+} from '@mastra/core/agent';
 import type { AIV5ResponseMessage, MessageListInput } from '@mastra/core/agent/message-list';
 import { getErrorFromUnknown } from '@mastra/core/error';
 import type { LanguageModel } from '@mastra/core/llm';
 import type { MastraMemory } from '@mastra/core/memory';
 import { MASTRA_RESOURCE_ID_KEY, RequestContext, withoutLiveRequestKeys } from '@mastra/core/request-context';
 import { toStandardSchema } from '@mastra/core/schema';
+import type { GoalObjectiveRecord } from '@mastra/core/storage';
 import { MastraModelOutput } from '@mastra/core/stream';
 import type { ChunkType, FullOutput } from '@mastra/core/stream';
 import { createTool } from '@mastra/core/tools';
 import { MastraPlatformError } from '../provisioning/index';
 
 type ClientAgent = ReturnType<MastraClient['getAgent']>;
+
+const SIGNAL_CATEGORY: Record<string, string> = { 'system-reminder': 'reactive', 'user-message': 'user' };
+
+/** Whether a subscriber asked not to see this signal chunk, as `hideSignals` does locally. */
+function isHiddenSignal(chunk: unknown, hideSignals: boolean | AgentSignalType[] | undefined): boolean {
+  if (!hideSignals || !chunk || typeof chunk !== 'object' || !('type' in chunk) || !('data' in chunk)) return false;
+  if (!['data-signal', 'data-user-message', 'data-user-message-pending'].includes(chunk.type as string)) return false;
+  const data = chunk.data as { type?: unknown } | null;
+  if (typeof data?.type !== 'string') return false;
+  if (hideSignals === true) return true;
+  const category = SIGNAL_CATEGORY[data.type] ?? data.type;
+  return hideSignals.some(type => (SIGNAL_CATEGORY[type] ?? type) === category);
+}
 
 /** Agent configuration accepted by the Managed Agents API when creating an agent. */
 export interface CreatePlatformAgentInput {
@@ -77,10 +117,10 @@ export interface PlatformAgentConfig {
  * Run options for a managed agent. The run happens on the Platform, so only options that cross the
  * wire apply: `memory`, `resourceId`, `runId`, `requestContext`, `structuredOutput`,
  * `maxSteps`, `modelSettings`, `toolChoice`, `activeTools`, `instructions`, `system`, `context`,
- * `savePerStep`, `providerOptions`, and `abortSignal`. `onChunk`, `onStepFinish`, `onFinish`, and
- * `onError` run locally. Options that act on a local run, such as tools or processors, are ignored.
- * `requireToolApproval` is refused: the Platform can't yet pause a run for approval, and ignoring
- * it would run the tools unapproved.
+ * `savePerStep`, `providerOptions`, `requireToolApproval`, and `abortSignal`. `onChunk`,
+ * `onStepFinish`, `onFinish`, and `onError` run locally. Options that act on a local run, such as
+ * tools or processors, are ignored. A run that waits for tool approval suspends on the Platform;
+ * continue it with `approveToolCall`, `declineToolCall`, or `sendToolApproval`.
  *
  * A project access token is not tied to a user, so a run must name the end user it acts for with
  * `resourceId`, `memory.resource`, or the request context's `mastra__resourceId`.
@@ -105,6 +145,7 @@ const FORWARDED_OPTIONS = [
   'savePerStep',
   'providerOptions',
   'abortSignal',
+  'requireToolApproval',
 ] as const;
 
 export function toAgentBody(input: UpdatePlatformAgentInput): Record<string, unknown> {
@@ -333,19 +374,329 @@ export class PlatformAgent extends Agent<string> {
     return (await this.#run(messages, options)).getFullOutput();
   }
 
-  async #run(messages: MessageListInput, options: PlatformAgentRunOptions<any> = {}) {
-    if (options.requireToolApproval) {
+  // The thread runtime lives on the Platform: messages, signals, queues, aborts, approvals, and
+  // goals act on the Platform's copy of the thread, so every client on it sees the same runs.
+
+  /**
+   * Sends a message to a thread on the Platform. The Platform runs the agent, so `accepted`
+   * resolves to `deliver` with the run's ID; read the run's output with `subscribeToThread`.
+   */
+  override sendMessage<OUTPUT = unknown>(
+    message: AgentMessageInput,
+    target: SendAgentMessageOptions<OUTPUT>,
+  ): SendAgentMessageResult<OUTPUT> {
+    return this.#signal('signals', createMessageSignal(message), target);
+  }
+
+  /** Queues a message to run after the thread's active run on the Platform. */
+  override queueMessage<OUTPUT = unknown>(
+    message: AgentMessageInput,
+    target: QueueAgentMessageOptions<OUTPUT>,
+  ): QueueAgentMessageResult<OUTPUT> {
+    return this.#signal('queue-signal', createMessageSignal(message), target);
+  }
+
+  override sendSignal<OUTPUT = unknown>(
+    signal: AgentSignal,
+    target: SendAgentSignalOptions<OUTPUT>,
+  ): SendAgentSignalResult<OUTPUT> {
+    return this.#signal('signals', createSignal(signal), target);
+  }
+
+  override queueSignal<OUTPUT = unknown>(
+    signal: AgentSignal,
+    target: QueueAgentSignalOptions<OUTPUT>,
+  ): QueueAgentSignalResult<OUTPUT> {
+    return this.#signal('queue-signal', createSignal(signal), target);
+  }
+
+  /** Sends a signal created here, so its ID matches the one the Platform stores. */
+  #signal<OUTPUT>(
+    route: 'signals' | 'queue-signal',
+    signal: CreatedAgentSignal,
+    target: SendAgentSignalOptions<OUTPUT>,
+  ): SendAgentSignalResult<OUTPUT> {
+    const accepted = (async (): Promise<SendAgentSignalAccepted<OUTPUT>> => {
+      const { ifIdle, ifActive, scopes, runId, threadId, resourceId } = target;
+      const streamOptions = (ifIdle?.streamOptions ?? {}) as PlatformAgentRunOptions<any>;
+      // The app's own users still need `agents:execute`, as for `stream`.
+      const wire = await this.#wireOptions({
+        ...streamOptions,
+        resourceId: resourceId ?? streamOptions.resourceId,
+        memory: threadId ? { ...streamOptions.memory, thread: threadId, resource: resourceId! } : streamOptions.memory,
+      });
+      if (!streamOptions.runId) delete wire.body.runId;
+      const body = {
+        signal: {
+          id: signal.id,
+          type: signal.type,
+          tagName: signal.tagName,
+          contents: signal.contents,
+          createdAt: signal.createdAt.toISOString(),
+          ...(signal.attributes ? { attributes: signal.attributes } : {}),
+          ...(signal.metadata ? { metadata: signal.metadata } : {}),
+          ...(signal.providerOptions ? { providerOptions: signal.providerOptions } : {}),
+          ...(signal.transient !== undefined ? { transient: signal.transient } : {}),
+        },
+        ...(runId ? { runId } : {}),
+        ...(threadId ? { threadId } : {}),
+        ...(wire.resourceId ? { resourceId: wire.resourceId } : {}),
+        ...(ifActive ? { ifActive } : {}),
+        ...(scopes ? { scopes } : {}),
+        ...(ifIdle || !runId ? { ifIdle: { ...ifIdle, streamOptions: wire.body } } : {}),
+      } as unknown as SendAgentSignalParams;
+      const response = route === 'signals' ? await this.#remote.sendSignal(body) : await this.#remote.queueSignal(body);
+      // The run is the Platform's, not this process's: there's no local output to hand back.
+      return { action: 'deliver', runId: response.runId };
+    })();
+    return { accepted, signal };
+  }
+
+  /** Drops signals still queued on the thread on the Platform. */
+  override async cancelQueuedMessages(
+    target: CancelQueuedAgentMessagesOptions,
+  ): Promise<CancelQueuedAgentMessagesResult> {
+    if (!target.signalIds) {
       throw new Error(
-        `Managed agent ${this.id} can't require tool approval: the Platform runs its tools without pausing for approval`,
+        `Managed agent ${this.id} can't cancel by queueOwnerId: queue owners are local to one process; pass signalIds`,
       );
     }
+    return this.#remote.cancelQueuedMessages({
+      resourceId: target.resourceId,
+      threadId: target.threadId,
+      signalIds: target.signalIds,
+    });
+  }
+
+  /**
+   * Aborts the thread's active run on the Platform. Returns `true` once the abort is sent: the
+   * Platform settles it asynchronously, and the subscription reports the run's end.
+   */
+  override abortThreadStream(options: AgentAbortThreadOptions): boolean {
+    // No run of a managed agent is local, so a local-only abort has nothing to stop.
+    if (options.localOnly) return false;
+    void this.#abortThread(options).catch(error => this.logger.error('Failed to abort thread run', error));
+    return true;
+  }
+
+  async #abortThread(options: AgentAbortThreadOptions): Promise<boolean> {
+    const { aborted } = await this.#remote.abortThread({
+      resourceId: options.resourceId,
+      threadId: options.threadId,
+      clearPendingSignals: options.clearPendingSignals,
+      expectedRunId: options.expectedRunId,
+    });
+    return aborted;
+  }
+
+  /**
+   * Streams the thread's activity on the Platform, including runs other clients start. The
+   * stream reconnects if the connection drops, so a subscriber picks up runs still in progress.
+   */
+  override async subscribeToThread<OUTPUT = unknown>(
+    options: AgentSubscribeToThreadOptions,
+  ): Promise<AgentThreadSubscription<OUTPUT, any, any>> {
+    const { resourceId, threadId, withInitialHistory, withRunStatus, hideSignals } = options;
+    const remote = await this.#remote.subscribeToThread({ resourceId, threadId, withInitialHistory, withRunStatus });
+    let activeRunId: string | null = null;
+    let cancelled = false;
+    const stream = new ReadableStream<any>({
+      start: controller => {
+        remote
+          .processDataStream({
+            reconnect: true,
+            onChunk: chunk => {
+              if (cancelled) return;
+              const runId = 'runId' in chunk && typeof chunk.runId === 'string' ? chunk.runId : undefined;
+              if (chunk.type === 'thread-run-status' || chunk.type === 'finish' || chunk.type === 'abort') {
+                if (runId === undefined || runId === activeRunId) activeRunId = null;
+              } else if (runId && chunk.type !== 'thread-history') {
+                activeRunId = runId;
+              }
+              if (!isHiddenSignal(chunk, hideSignals)) controller.enqueue(chunk);
+            },
+          })
+          .then(
+            () => !cancelled && controller.close(),
+            error => !cancelled && controller.error(error),
+          );
+      },
+      cancel: () => {
+        cancelled = true;
+        remote.unsubscribe();
+      },
+    });
+    return {
+      stream,
+      activeRunId: () => activeRunId,
+      abort: abortOptions => this.abortThreadStream({ resourceId, threadId, ...abortOptions }),
+      unsubscribe: () => remote.unsubscribe(),
+    };
+  }
+
+  /** The Platform holds each thread's run lease, so a client can't claim a thread. */
+  override async claimThreadOwnership(_options: unknown): Promise<{ claimed: boolean; unsubscribe: () => void }> {
+    throw new Error(
+      `PlatformAgent "${this.id}": threads are owned by the Platform, which runs every message sent to them. Call sendMessage or queueMessage instead of claimThreadOwnership.`,
+    );
+  }
+
+  /** Peers are advertised in-process; a Platform thread has none, so nothing is advertised. */
+  override updateThreadPeerAdvertisement(_options: unknown): boolean {
+    return false;
+  }
+
+  override async discoverThreadPeers(_options?: unknown): Promise<AgentThreadPeerAdvertisement[]> {
+    return [];
+  }
+
+  /**
+   * Runs execute on the Platform, not in this process, so there are no local runs to look up.
+   * Use `subscribeToThread(...).activeRunId()` for the run active on a thread.
+   */
+  override getActiveThreadRunId(_options: unknown): string | undefined {
+    return undefined;
+  }
+
+  override listActiveThreadRuns(): ReturnType<Agent['listActiveThreadRuns']> {
+    return [];
+  }
+
+  override getThreadRunTarget(_runId: string): undefined {
+    return undefined;
+  }
+
+  override async listSuspendedRuns(options: AgentListSuspendedRunsOptions = {}): Promise<AgentListSuspendedRunsResult> {
+    const { runs, total } = await this.#remote.listSuspendedRuns(options);
+    return { runs: runs.map(run => ({ ...run, suspendedAt: new Date(run.suspendedAt) })), total };
+  }
+
+  /** Approves a tool call a run on the Platform is waiting on, and streams the rest of the run. */
+  override async approveToolCall<OUTPUT = undefined>(
+    options: PlatformAgentRunOptions<OUTPUT> & { runId: string; toolCallId?: string },
+  ): Promise<MastraModelOutput<OUTPUT>> {
+    return this.#resume('approve', options);
+  }
+
+  /** Declines a tool call a run on the Platform is waiting on, and streams the rest of the run. */
+  override async declineToolCall<OUTPUT = undefined>(
+    options: PlatformAgentRunOptions<OUTPUT> & { runId: string; toolCallId?: string; reason?: string },
+  ): Promise<MastraModelOutput<OUTPUT>> {
+    return this.#resume('decline', options);
+  }
+
+  async #resume(
+    decision: 'approve' | 'decline',
+    options: PlatformAgentRunOptions<any> & { runId: string; toolCallId?: string; reason?: string },
+  ) {
+    const toolCallId = options.toolCallId ?? (await this.#pendingToolCallId(options.runId, options));
+    const { runId, resourceId, threadId, localContext, body } = await this.#wireOptions(options);
+    const cancel = new AbortController();
+    const params = {
+      runId,
+      toolCallId,
+      // The Platform reads a project token's end user from the top-level `resourceId`.
+      ...(resourceId !== undefined && { resourceId }),
+      memory: body.memory as StreamParamsBaseWithoutMessages['memory'],
+      requestContext: body.requestContext as Record<string, unknown> | undefined,
+      abortSignal: AbortSignal.any([cancel.signal, options.abortSignal].filter(s => !!s)),
+    };
+    const response =
+      decision === 'approve'
+        ? await this.#remote.approveToolCall(params)
+        : await this.#remote.declineToolCall({ ...params, reason: options.reason });
+    return this.#output(response as never, { options, runId, resourceId, threadId, localContext, cancel });
+  }
+
+  /** The tool call a suspended run waits on, when the caller didn't name one. */
+  async #pendingToolCallId(runId: string, options: PlatformAgentRunOptions<any>) {
+    const thread = options.memory?.thread;
+    const { runs } = await this.#remote.listSuspendedRuns({
+      threadId: typeof thread === 'string' ? thread : thread?.id,
+      resourceId: options.resourceId ?? options.memory?.resource,
+    });
+    const toolCalls = (runs.find(run => run.runId === runId)?.toolCalls ?? []).filter(
+      (call): call is typeof call & { toolCallId: string } => typeof call.toolCallId === 'string',
+    );
+    if (toolCalls.length !== 1) {
+      throw new Error(
+        `Managed agent ${this.id} can't tell which tool call of run ${runId} to resume: ` +
+          `it waits on ${toolCalls.length}; pass toolCallId`,
+      );
+    }
+    return toolCalls[0]!.toolCallId;
+  }
+
+  /**
+   * Approves or declines a tool call on a thread on the Platform without waiting for the run;
+   * the thread's subscribers see the run continue.
+   */
+  override async sendToolApproval<OUTPUT = undefined>(
+    options: PlatformAgentRunOptions<OUTPUT> & {
+      threadId: string;
+      resourceId: string;
+      toolCallId?: string;
+      approved: boolean;
+      resumeData?: unknown;
+      declineContext?: { reason?: string; message?: string };
+      messages?: MessageListInput;
+      streamOptions?: PlatformAgentRunOptions<OUTPUT>;
+    },
+  ): Promise<{ accepted: true; runId: string; toolCallId?: string }> {
+    const { threadId, resourceId, toolCallId, approved, resumeData, declineContext, messages, streamOptions } = options;
+    if (!toolCallId) throw new Error(`Managed agent ${this.id} needs the toolCallId to send a tool approval`);
+    const wire = await this.#wireOptions({
+      ...streamOptions,
+      resourceId,
+      memory: { thread: threadId, resource: resourceId },
+    });
+    delete wire.body.runId;
+    return this.#remote.sendToolApproval({
+      threadId,
+      resourceId,
+      toolCallId,
+      approved,
+      ...(resumeData !== undefined ? { resumeData } : {}),
+      ...(declineContext ? { declineContext } : {}),
+      ...(messages !== undefined ? { messages } : {}),
+      streamOptions: wire.body as StreamParamsBaseWithoutMessages,
+    } as Parameters<ClientAgent['sendToolApproval']>[0]);
+  }
+
+  // `resourceId` names the end user that owns the thread, as for `stream`.
+
+  override async getObjective(options: { threadId: string; resourceId?: string }) {
+    return (await this.#remote.getObjective(options)).goal as GoalObjectiveRecord | undefined;
+  }
+
+  override async setObjective(
+    objective: string,
+    options: Parameters<Agent['setObjective']>[1],
+  ): Promise<GoalObjectiveRecord | undefined> {
+    return (await this.#remote.setObjective({ objective, ...options })).goal as GoalObjectiveRecord | undefined;
+  }
+
+  override async updateObjectiveOptions(
+    options: Parameters<Agent['updateObjectiveOptions']>[0] & { resourceId?: string },
+  ): Promise<GoalObjectiveRecord | undefined> {
+    return (await this.#remote.updateObjective(options)).goal as GoalObjectiveRecord | undefined;
+  }
+
+  override async clearObjective(options: { threadId: string; resourceId?: string }): Promise<void> {
+    await this.#remote.clearObjective(options);
+  }
+
+  /**
+   * Run options as the Platform takes them, after the app's own `agents:execute` check. The
+   * Platform reads the caller's end user from a top-level `resourceId`; `memory.resource` alone is
+   * not enough for a project access token. A server that authenticated the end user carries it in
+   * the request context, which also reaches agents run as workflow steps.
+   */
+  async #wireOptions(options: PlatformAgentRunOptions<any>) {
     const runId = options.runId ?? crypto.randomUUID();
     const localContext = options.requestContext instanceof RequestContext ? options.requestContext : undefined;
     // The Platform authorizes the project token; the app's own users still need `agents:execute`.
     await this.requireAgentExecutionFGA({ requestContext: localContext, memory: options.memory, runId });
-    // The Platform reads the caller's end user from a top-level `resourceId`; `memory.resource`
-    // alone is not enough for a project access token. A server that authenticated the end user
-    // carries it in the request context, which also reaches agents run as workflow steps.
     const contextResourceId = localContext?.get(MASTRA_RESOURCE_ID_KEY);
     // As in a local run, the request context's end user wins over `memory.resource`.
     const resourceId =
@@ -364,20 +715,45 @@ export class PlatformAgent extends Agent<string> {
     if (requestContext && Object.keys(requestContext).length > 0) body.requestContext = requestContext;
     // The model that would repair structured output locally cannot cross the wire.
     if (options.structuredOutput) body.structuredOutput = { ...options.structuredOutput, model: undefined };
+    return { body, runId, resourceId, threadId, localContext };
+  }
 
+  async #run(messages: MessageListInput, options: PlatformAgentRunOptions<any> = {}) {
+    const { body, runId, resourceId, threadId, localContext } = await this.#wireOptions(options);
     const cancel = new AbortController();
-    const signals = [cancel.signal, options.abortSignal].filter((signal): signal is AbortSignal => !!signal);
-    body.abortSignal = AbortSignal.any(signals);
-
+    body.abortSignal = AbortSignal.any([cancel.signal, options.abortSignal].filter(s => !!s));
     const response = await this.#remote.stream(messages, body as StreamParamsBaseWithoutMessages);
+    return this.#output(response, { messages, options, runId, resourceId, threadId, localContext, cancel });
+  }
 
+  /** A run streaming from the Platform, as the `MastraModelOutput` a local run returns. */
+  async #output(
+    response: { processDataStream: (o: { onChunk: (chunk: ChunkType) => Promise<void> }) => Promise<void> },
+    {
+      messages,
+      options,
+      runId,
+      resourceId,
+      threadId,
+      localContext,
+      cancel,
+    }: {
+      messages?: MessageListInput;
+      options: PlatformAgentRunOptions<any>;
+      runId: string;
+      resourceId?: string;
+      threadId?: string;
+      localContext?: RequestContext;
+      cancel: AbortController;
+    },
+  ) {
     let replyId: string | undefined;
     const messageList = new MessageList({
       threadId,
       resourceId,
       generateMessageId: () => replyId ?? crypto.randomUUID(),
     });
-    messageList.add(messages, 'input');
+    if (messages !== undefined) messageList.add(messages, 'input');
 
     // Each part of the reply keeps the ID the Platform saved it under, so saving the reply again
     // (as a supervisor does with a sub-agent's transcript) updates those messages instead of

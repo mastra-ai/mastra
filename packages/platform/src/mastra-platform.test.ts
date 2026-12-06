@@ -46,6 +46,10 @@ function invoiceModel(prompts: unknown[] = []) {
       prompts.push(options.prompt);
       const prompt = JSON.stringify(options.prompt);
       if (prompt.includes('Fail please')) throw new Error('The model is down');
+      // Keeps the run in progress long enough for another client to act on the thread.
+      if (prompt.includes('Take your time') && options.prompt.at(-1)?.role !== 'tool') {
+        await new Promise(resolve => setTimeout(resolve, 300));
+      }
       const answer = (text: string) =>
         streamOf([
           { type: 'text-start', id: 'text-1' },
@@ -213,6 +217,244 @@ async function shape(output: Awaited<ReturnType<Agent['generate']>>) {
   };
 }
 
+/** Reads a thread subscription until a chunk matches, returning every chunk seen. */
+async function readUntil(stream: ReadableStream<any>, done: (chunk: any) => boolean, timeoutMs = 5000) {
+  const reader = stream.getReader();
+  const seen: any[] = [];
+  const timer = setTimeout(() => reader.cancel(), timeoutMs);
+  try {
+    while (true) {
+      const { value, done: ended } = await reader.read();
+      if (ended) throw new Error(`Stream ended before the expected chunk; saw ${seen.map(c => c.type).join(', ')}`);
+      seen.push(value);
+      if (done(value)) return seen;
+    }
+  } finally {
+    clearTimeout(timer);
+    reader.releaseLock();
+  }
+}
+
+const runEnded = (chunk: any) => ['thread-run-status', 'finish', 'abort'].includes(chunk.type);
+
+describe('PlatformAgent thread runtime', () => {
+  it('shows every subscriber on a thread the runs another client starts', async () => {
+    const created = await platform().createAgent({ name: 'Support', instructions: 'Answer billing questions.' });
+    // Three separate clients, as three processes would have.
+    const [watcherA, watcherB, sender] = await Promise.all([1, 2, 3].map(() => platform().getAgent(created.id)));
+    const target = { resourceId: 'user-t1', threadId: 'thread-shared' };
+
+    const subA = await watcherA.subscribeToThread(target);
+    const subB = await watcherB.subscribeToThread(target);
+    const { accepted, signal } = sender.sendMessage('Where is my invoice?', target);
+    const { runId } = await accepted;
+
+    const [seenA, seenB] = await Promise.all([readUntil(subA.stream, runEnded), readUntil(subB.stream, runEnded)]);
+    for (const seen of [seenA, seenB]) {
+      const text = seen
+        .filter(chunk => chunk.type === 'text-delta')
+        .map(chunk => chunk.payload.text)
+        .join('');
+      expect(text).toBe(REPLY);
+      expect(seen.some(chunk => chunk.runId === runId)).toBe(true);
+      // The message sent is the one the Platform stored, under the ID the sender created.
+      expect(JSON.stringify(seen)).toContain(signal.id);
+    }
+    subA.unsubscribe();
+    subB.unsubscribe();
+  });
+
+  it('hides signals from subscribers that ask, as a local agent does', async () => {
+    const agent = await platform().createAgent({ name: 'Support', instructions: 'Answer billing questions.' });
+    const target = { resourceId: 'user-t2', threadId: 'thread-hidden' };
+
+    const sub = await agent.subscribeToThread({ ...target, hideSignals: true });
+    await agent.sendMessage('Where is my invoice?', target).accepted;
+    const seen = await readUntil(sub.stream, runEnded);
+
+    expect(seen.some(chunk => chunk.type === 'text-delta')).toBe(true);
+    expect(seen.filter(chunk => ['data-signal', 'data-user-message'].includes(chunk.type))).toEqual([]);
+    sub.unsubscribe();
+  });
+
+  it('replays the thread to a subscriber that reconnects', async () => {
+    const agent = await platform().createAgent({ name: 'Support', instructions: 'Answer billing questions.' });
+    const target = { resourceId: 'user-t3', threadId: 'thread-reattach' };
+
+    const first = await agent.subscribeToThread(target);
+    await agent.sendMessage('Where is my invoice?', target).accepted;
+    await readUntil(first.stream, runEnded);
+    first.unsubscribe();
+
+    const again = await agent.subscribeToThread({ ...target, withInitialHistory: true });
+    const [history] = await readUntil(again.stream, chunk => chunk.type === 'thread-history');
+    expect(JSON.stringify(history)).toContain('Where is my invoice?');
+    expect(JSON.stringify(history)).toContain(REPLY);
+    again.unsubscribe();
+  });
+
+  it('runs a message queued during an active run after that run, on the Platform', async () => {
+    const agent = await platform().createAgent({ name: 'Support', instructions: 'Answer billing questions.' });
+    const target = { resourceId: 'user-t6', threadId: 'thread-queue' };
+
+    const sub = await agent.subscribeToThread(target);
+    const first = await agent.sendMessage('Take your time: where is my invoice?', target).accepted;
+    const second = await agent.queueMessage('And my receipt?', target).accepted;
+
+    const seen = await readUntil(sub.stream, chunk => runEnded(chunk) && chunk.runId === second.runId, 10000);
+    const runOrder = [...new Set(seen.filter(chunk => chunk.type === 'text-delta').map(chunk => chunk.runId))];
+    expect(runOrder).toEqual([first.runId, second.runId]);
+    sub.unsubscribe();
+  });
+
+  it("aborts the thread's active run on the Platform", async () => {
+    const agent = await platform().createAgent({ name: 'Support', instructions: 'Answer billing questions.' });
+    const other = await platform().getAgent(agent.id);
+    const target = { resourceId: 'user-t7', threadId: 'thread-abort' };
+
+    const sub = await agent.subscribeToThread(target);
+    const { runId } = await agent.sendMessage('Take your time: where is my invoice?', target).accepted;
+    await readUntil(sub.stream, chunk => chunk.runId === runId);
+    expect(sub.activeRunId()).toBe(runId);
+
+    // A different client stops it.
+    expect(other.abortThreadStream(target)).toBe(true);
+    const seen = await readUntil(sub.stream, runEnded);
+    expect(seen.some(chunk => chunk.type === 'text-delta')).toBe(false);
+    expect(sub.activeRunId()).toBeNull();
+    sub.unsubscribe();
+  });
+
+  it('round-trips a thread objective on the Platform', async () => {
+    const agent = await platform().createAgent({ name: 'Support', instructions: 'Answer billing questions.' });
+    const other = await platform().getAgent(agent.id);
+    const target = { resourceId: 'user-t5', threadId: 'thread-goal' };
+    await agent.generate('Where is my invoice?', { memory: { thread: target.threadId, resource: target.resourceId } });
+
+    const set = await agent.setObjective('Find the May invoice', target);
+    expect(set?.objective).toBe('Find the May invoice');
+    // A different client reads the same goal: it lives on the Platform's thread.
+    expect((await other.getObjective(target))?.objective).toBe('Find the May invoice');
+
+    await other.clearObjective(target);
+    expect(await agent.getObjective(target)).toBeUndefined();
+  });
+
+  it("updates a thread objective's options on the Platform", async () => {
+    const agent = await platform().createAgent({ name: 'Support', instructions: 'Answer billing questions.' });
+    const other = await platform().getAgent(agent.id);
+    const target = { resourceId: 'user-t8', threadId: 'thread-goal-update' };
+    await agent.generate('Where is my invoice?', { memory: { thread: target.threadId, resource: target.resourceId } });
+    await agent.setObjective('Find the May invoice', target);
+
+    const updated = await agent.updateObjectiveOptions({ ...target, maxRuns: 3, status: 'paused' });
+    expect(updated).toMatchObject({ objective: 'Find the May invoice', maxRuns: 3, status: 'paused' });
+    expect(await other.getObjective(target)).toMatchObject({ maxRuns: 3, status: 'paused' });
+  });
+
+  it('drops a queued message cancelled before it runs', async () => {
+    const agent = await platform().createAgent({ name: 'Support', instructions: 'Answer billing questions.' });
+    const target = { resourceId: 'user-t9', threadId: 'thread-cancel' };
+
+    const sub = await agent.subscribeToThread(target);
+    const first = await agent.sendMessage('Take your time: where is my invoice?', target).accepted;
+    const queued = agent.queueMessage('And my receipt?', target);
+    await queued.accepted;
+    const { cancelledSignalIds } = await agent.cancelQueuedMessages({ ...target, signalIds: [queued.signal.id] });
+    expect(cancelledSignalIds).toEqual([queued.signal.id]);
+
+    const seen = await readUntil(sub.stream, chunk => runEnded(chunk) && chunk.runId === first.runId, 10000);
+    const runs = new Set(seen.filter(chunk => chunk.type === 'text-delta').map(chunk => chunk.runId));
+    expect([...runs]).toEqual([first.runId]);
+    // Nothing else runs on the thread once the active run ends.
+    await expect(readUntil(sub.stream, chunk => chunk.type === 'text-delta', 1500)).rejects.toThrow();
+    sub.unsubscribe();
+  });
+
+  it("can't cancel by queue owner, which only exists in one local process", async () => {
+    const agent = await platform().createAgent({ name: 'Support', instructions: 'Answer billing questions.' });
+    await expect(
+      agent.cancelQueuedMessages({ resourceId: 'user-t9', threadId: 'thread-cancel', queueOwnerId: 'tui-1' } as never),
+    ).rejects.toThrow(/pass signalIds/);
+  });
+
+  it('resumes a paused run from its thread with sendToolApproval, visible to subscribers', async () => {
+    const agent = await platform().createAgent({ name: 'Support', instructions: 'Answer billing questions.' });
+    const watcher = await platform().getAgent(agent.id);
+    const target = { resourceId: 'user-t10', threadId: 'thread-send-approval' };
+
+    const sub = await watcher.subscribeToThread(target);
+    const paused = await agent.stream('Where is my invoice?', {
+      memory: { thread: target.threadId, resource: target.resourceId },
+      requireToolApproval: true,
+    });
+    let toolCallId: string | undefined;
+    for await (const chunk of paused.fullStream) {
+      if (chunk.type === 'tool-call-approval') toolCallId = (chunk.payload as { toolCallId: string }).toolCallId;
+    }
+    expect(toolCallId).toBeDefined();
+
+    const { runId } = await agent.sendToolApproval({ ...target, toolCallId, approved: true });
+    const seen = await readUntil(sub.stream, chunk => chunk.type === 'tool-result' && chunk.runId === runId, 10000);
+    expect(seen.at(-1).payload.result).toEqual({ month: 'May', location: 'Billing > Invoices' });
+    sub.unsubscribe();
+  });
+
+  it('pauses a message sent with requireToolApproval on its thread until approved', async () => {
+    const agent = await platform().createAgent({ name: 'Support', instructions: 'Answer billing questions.' });
+    const target = { resourceId: 'user-t11', threadId: 'thread-readme-approval' };
+
+    const sub = await agent.subscribeToThread(target);
+    const { runId } = await agent.sendMessage('Where is my invoice?', {
+      ...target,
+      ifIdle: { streamOptions: { requireToolApproval: true } },
+    }).accepted;
+    const [approval] = (await readUntil(sub.stream, chunk => chunk.type === 'tool-call-approval')).slice(-1);
+    expect(approval.runId).toBe(runId);
+
+    const resumed = await agent.approveToolCall({ runId, toolCallId: approval.payload.toolCallId, ...target });
+    expect(await resumed.text).toBe(REPLY);
+    const seen = await readUntil(sub.stream, chunk => chunk.type === 'tool-result', 10000);
+    expect(seen.at(-1).payload.result).toEqual({ month: 'May', location: 'Billing > Invoices' });
+    sub.unsubscribe();
+  });
+
+  it('gives a subscriber that reconnects mid-run the rest of that run', async () => {
+    const agent = await platform().createAgent({ name: 'Support', instructions: 'Answer billing questions.' });
+    const target = { resourceId: 'user-t12', threadId: 'thread-reattach-live' };
+
+    const first = await agent.subscribeToThread(target);
+    const { runId } = await agent.sendMessage('Take your time: where is my invoice?', target).accepted;
+    await readUntil(first.stream, chunk => chunk.runId === runId);
+    first.unsubscribe();
+
+    const again = await agent.subscribeToThread(target);
+    const seen = await readUntil(again.stream, chunk => runEnded(chunk) && chunk.runId === runId, 10000);
+    expect(seen.some(chunk => chunk.runId === runId && chunk.type !== 'thread-history')).toBe(true);
+    again.unsubscribe();
+  });
+
+  it('leaves thread ownership and run tracking to the Platform', async () => {
+    const agent = await platform().createAgent({ name: 'Support', instructions: 'Answer billing questions.' });
+    const target = { resourceId: 'user-t13', threadId: 'thread-owner' };
+
+    await expect(agent.claimThreadOwnership(target)).rejects.toThrow(/owned by the Platform/);
+    expect(agent.updateThreadPeerAdvertisement({ ...target, peer: {} })).toBe(false);
+    expect(await agent.discoverThreadPeers()).toEqual([]);
+
+    const sub = await agent.subscribeToThread(target);
+    const { runId } = await agent.sendMessage('Take your time: where is my invoice?', target).accepted;
+    await readUntil(sub.stream, chunk => chunk.runId === runId);
+    // The run is on the Platform: the subscription tracks it, this process does not.
+    expect(sub.activeRunId()).toBe(runId);
+    expect(agent.getActiveThreadRunId(target)).toBeUndefined();
+    expect(agent.listActiveThreadRuns()).toEqual([]);
+    expect(agent.getThreadRunTarget(runId)).toBeUndefined();
+    await readUntil(sub.stream, runEnded, 10000);
+    sub.unsubscribe();
+  });
+});
+
 describe('MastraPlatform managed agents', () => {
   it('creates an agent that answers with its instructions, using only the project access token', async () => {
     const agent = await platform().createAgent({
@@ -351,14 +593,40 @@ describe('MastraPlatform managed agents', () => {
     );
   });
 
-  it('refuses requireToolApproval instead of running tools unapproved', async () => {
+  it('pauses a run for tool approval on the Platform and finishes it once approved', async () => {
     const agent = await platform().createAgent({ name: 'Support', instructions: 'Answer billing questions.' });
-    const runsBefore = platformApi.runs.length;
+    const memory = { thread: 'thread-approve', resource: 'user-5' };
 
-    await expect(
-      agent.stream('Where is my invoice?', { resourceId: 'user-5', requireToolApproval: true }),
-    ).rejects.toThrow(/can't require tool approval/);
-    expect(platformApi.runs.length).toBe(runsBefore);
+    const paused = await agent.stream('Where is my invoice?', { memory, requireToolApproval: true });
+    const chunkTypes: string[] = [];
+    for await (const chunk of paused.fullStream) chunkTypes.push(chunk.type);
+    expect(chunkTypes).toContain('tool-call-approval');
+    expect(chunkTypes).not.toContain('tool-result');
+
+    const { runs } = await agent.listSuspendedRuns({ threadId: 'thread-approve', resourceId: 'user-5' });
+    expect(runs.map(run => run.runId)).toEqual([paused.runId]);
+
+    const resumed = await agent.approveToolCall({ runId: paused.runId, memory });
+    expect(await resumed.text).toBe(REPLY);
+    expect((await resumed.toolResults).map(result => result.payload.result)).toEqual([
+      { month: 'May', location: 'Billing > Invoices' },
+    ]);
+  });
+
+  it('declines a paused tool call on the Platform without running the tool', async () => {
+    const agent = await platform().createAgent({ name: 'Support', instructions: 'Answer billing questions.' });
+    const memory = { thread: 'thread-decline', resource: 'user-5' };
+
+    const paused = await agent.stream('Where is my invoice?', { memory, requireToolApproval: true });
+    await paused.consumeStream();
+
+    const resumed = await agent.declineToolCall({ runId: paused.runId, memory });
+    await resumed.consumeStream();
+    expect(await resumed.toolResults).not.toContainEqual(
+      expect.objectContaining({
+        payload: expect.objectContaining({ result: expect.objectContaining({ month: 'May' }) }),
+      }),
+    );
   });
 
   it('never sends local run state in the request context', async () => {
