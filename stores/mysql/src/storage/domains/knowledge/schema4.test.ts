@@ -13,6 +13,7 @@ const pool = createPool({
   password: process.env.MYSQL_PASSWORD || 'mastra',
   database,
   connectionLimit: 10,
+  allowPublicKeyRetrieval: true,
 });
 afterAll(() => pool.end());
 const createStore = () => new KnowledgeMySQL({ pool, operations: new StoreOperationsMySQL({ pool, database }) });
