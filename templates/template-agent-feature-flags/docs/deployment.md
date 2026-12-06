@@ -10,6 +10,12 @@ Click **Deploy to Mastra Platform** in the published README to create a project 
 
 Managed Postgres is private to the deployed server's network. Use a trusted process within that network to connect. Turso and Neon support external connections when permitted by their access settings.
 
+## Rotate a Turso token
+
+Use a credential-free endpoint in `TURSO_DATABASE_URL` and store the token in `TURSO_AUTH_TOKEN`. The template rejects Turso URLs with an `authToken` query parameter.
+
+To rotate credentials you manage, create a replacement token and update the `TURSO_AUTH_TOKEN` secret in the target environment. Restart or redeploy the application. Verify database reads and writes on the new process before revoking the old token. For an attached database, rotate through the system that supplies the environment credentials so the restarted application receives the updated `TURSO_AUTH_TOKEN`.
+
 ## Deploy from a local checkout
 
 Use Node 24 and run from `templates/template-agent-feature-flags` in the Mastra checkout or the root of a generated template project. Create a project in Platform and verify the compute setting before the first deploy. For a serverless test, select **Serverless** and confirm Always-On is disabled. Platform also exposes a Server API operation to disable Always-On on a project created through the API. Set the organization and project IDs, then run the creation commands once for a new US `staging` environment with Turso. [Compute options](https://mastra.ai/pricing), [Server API](https://mastra.ai/docs/mastra-platform/api#server-api).

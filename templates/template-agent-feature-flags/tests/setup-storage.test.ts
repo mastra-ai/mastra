@@ -93,10 +93,15 @@ test('storage_selects_configured_driver_or_rejects_managed_configuration', async
   const turso = { TURSO_DATABASE_URL: 'https://turso.example.invalid', TURSO_AUTH_TOKEN: 'test-credential' };
   const postgres = { DATABASE_URL: 'postgresql://tester:test-credential@postgres.example.invalid/db' };
   const invalidTurso = { ...turso, TURSO_DATABASE_URL: 'libsql://turso.example.invalid?tls=0' };
+  const tursoWithUrlToken = {
+    ...turso,
+    TURSO_DATABASE_URL: `${turso.TURSO_DATABASE_URL}?authToken=old-test-credential`,
+  };
   const supported = [
     { env: { ...platform, ...turso }, driver: LibSQLStore },
     { env: { ...platform, ...postgres, TURSO_AUTH_TOKEN: 'test-credential' }, driver: PostgresStore },
     { env: { ...platform, ...postgres, ...invalidTurso }, driver: PostgresStore },
+    { env: { ...platform, ...postgres, ...tursoWithUrlToken }, driver: PostgresStore },
     {
       env: { ...platform, ...postgres, ...turso, TURSO_DATABASE_URL: `${turso.TURSO_DATABASE_URL}?tls=0` },
       driver: PostgresStore,
@@ -117,6 +122,14 @@ test('storage_selects_configured_driver_or_rejects_managed_configuration', async
     { env: { ...platform, DATABASE_PROVIDER: 'local', MASTRA_DEV: 'true' }, message: /Configure Turso or PostgreSQL/ },
     { env: { ...platform, ...turso, ...postgres }, message: /Both Turso and PostgreSQL/ },
     { env: { ...platform, ...postgres, ...invalidTurso, DATABASE_PROVIDER: 'turso' }, message: /Invalid Turso/ },
+    {
+      env: { ...platform, ...tursoWithUrlToken, DATABASE_PROVIDER: 'turso' },
+      message: /Remove authToken from TURSO_DATABASE_URL and set TURSO_AUTH_TOKEN/,
+    },
+    {
+      env: { ...platform, TURSO_DATABASE_URL: `${turso.TURSO_DATABASE_URL}?%61uthToken=old-test-credential` },
+      message: /Remove authToken from TURSO_DATABASE_URL and set TURSO_AUTH_TOKEN/,
+    },
     { env: { ...platform, TURSO_AUTH_TOKEN: 'test-credential' }, message: /Turso requires TURSO_DATABASE_URL/ },
     {
       env: { ...platform, TURSO_DATABASE_URL: 'file:test-credential', TURSO_AUTH_TOKEN: 'test-credential' },

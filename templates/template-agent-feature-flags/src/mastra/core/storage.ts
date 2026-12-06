@@ -1,7 +1,7 @@
 import { resolve } from 'node:path';
 import { pathToFileURL } from 'node:url';
 import { expandConfig, isInMemoryConfig } from '@libsql/core/config';
-import { encodeBaseUrl } from '@libsql/core/uri';
+import { encodeBaseUrl, parseUri } from '@libsql/core/uri';
 import { LibSQLStore } from '@mastra/libsql';
 import { PostgresStore } from '@mastra/pg';
 
@@ -22,7 +22,8 @@ export function createDatabaseStorage(env: NodeJS.ProcessEnv = process.env): Lib
   const tursoUrl = env.TURSO_DATABASE_URL?.trim();
   const tursoToken = env.TURSO_AUTH_TOKEN?.trim();
   const postgresUrl = env.DATABASE_URL?.trim();
-  const validTurso = isTursoConfiguration(tursoUrl, tursoToken);
+  const tursoConfiguration = validateTursoConfiguration(tursoUrl, tursoToken);
+  const validTurso = tursoConfiguration === 'valid';
   const validPostgres = isDatabaseUrl(postgresUrl, POSTGRES_PROTOCOLS);
 
   if (!explicit && validTurso && validPostgres) {
@@ -39,6 +40,9 @@ export function createDatabaseStorage(env: NodeJS.ProcessEnv = process.env): Lib
   }
 
   if (provider === 'turso') {
+    if (tursoConfiguration === 'url-token') {
+      throw new Error('Remove authToken from TURSO_DATABASE_URL and set TURSO_AUTH_TOKEN.');
+    }
     if (!tursoUrl || !tursoToken) throw new Error('Turso requires TURSO_DATABASE_URL and TURSO_AUTH_TOKEN.');
     if (!validTurso) throw new Error('Invalid Turso connection configuration. Check TURSO_DATABASE_URL.');
     return createLibSQLStorage(tursoUrl, 'TURSO_DATABASE_URL', tursoToken);
@@ -80,16 +84,21 @@ function isDatabaseUrl(value: string | undefined, protocols: readonly string[]):
   }
 }
 
-function isTursoConfiguration(url: string | undefined, authToken: string | undefined): boolean {
-  if (!url || !authToken || !isDatabaseUrl(url, TURSO_PROTOCOLS)) return false;
+function validateTursoConfiguration(
+  url: string | undefined,
+  authToken: string | undefined,
+): 'valid' | 'invalid' | 'url-token' {
+  if (!url || !isDatabaseUrl(url, TURSO_PROTOCOLS)) return 'invalid';
   try {
     // Use the driver's URL parsing without opening a connection to an unselected database.
+    if (parseUri(url).query?.pairs.some(({ key }) => key === 'authToken')) return 'url-token';
+    if (!authToken) return 'invalid';
     const config = expandConfig({ url, authToken }, true);
-    if (config.tls !== (config.scheme === 'https' || config.scheme === 'wss')) return false;
+    if (config.tls !== (config.scheme === 'https' || config.scheme === 'wss')) return 'invalid';
     encodeBaseUrl(config.scheme, config.authority, config.path);
-    return true;
+    return 'valid';
   } catch {
-    return false;
+    return 'invalid';
   }
 }
 
