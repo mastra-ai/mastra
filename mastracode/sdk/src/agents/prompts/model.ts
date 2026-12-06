@@ -1,3 +1,7 @@
+import { stripMastraGatewayPrefix } from '@mastra/core/llm/reasoning';
+
+import { parseCodexModelSelection } from '../../providers/model-ids.js';
+
 export const modelSpecificPrompts = {
   'openai/gpt-5.4': `<autonomy_and_persistence>
 Persist until the task is fully handled end-to-end within the current turn whenever feasible: do not stop at analysis or partial fixes; carry changes through implementation, verification, and a clear explanation of outcomes unless the user explicitly pauses or redirects you.
@@ -16,3 +20,21 @@ For coding work, make focused changes that follow the surrounding conventions. A
 </coding_behavior>
 `,
 };
+
+const OPENAI_GPT_VERSION = /^openai\/gpt-(\d+)(?:\.(\d+))?(?:-|$)/;
+
+/**
+ * The model-specific prompt for a model selection. `:fast` and the `mastra/`
+ * gateway prefix select the same model, so they get its prompt. OpenAI models
+ * from GPT-5.5 on that have no prompt of their own get the GPT-5.5 prompt.
+ */
+export function getModelSpecificPrompt(modelId: string): string {
+  const canonical = parseCodexModelSelection(stripMastraGatewayPrefix(modelId)).modelId;
+  const exact = modelSpecificPrompts[canonical as keyof typeof modelSpecificPrompts];
+  if (exact !== undefined) return exact;
+  const version = OPENAI_GPT_VERSION.exec(canonical);
+  if (!version) return '';
+  const major = Number(version[1]);
+  const minor = Number(version[2] ?? 0);
+  return major > 5 || (major === 5 && minor >= 5) ? modelSpecificPrompts['openai/gpt-5.5'] : '';
+}

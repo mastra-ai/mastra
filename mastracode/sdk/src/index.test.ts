@@ -550,6 +550,45 @@ describe('settings.json OM seeding', () => {
       vi.mocked(loadSettings).mockReturnValue(baseSettings);
     }
   });
+
+  it('seeds the configured observationalMemory threshold when settings.json has none', async () => {
+    const { createMastraCode } = await import('./index.js');
+
+    await createMastraCode({
+      cwd: '/tmp/project-om-config-default',
+      observationalMemory: { observationThreshold: 150_000 },
+    });
+    await createMastraCode({
+      cwd: '/tmp/project-om-config-default-no-seed',
+      disableSettingsOmSeed: true,
+      observationalMemory: { observationThreshold: 150_000 },
+    });
+
+    expect(controllerInitialStates).toHaveLength(2);
+    expect(controllerInitialStates[0]!.observationThreshold).toBe(150_000);
+    expect(controllerInitialStates[1]!.observationThreshold).toBe(150_000);
+  });
+
+  it('lets a settings.json threshold win over the configured observationalMemory default', async () => {
+    const { loadSettings } = await import('./onboarding/settings.js');
+    const baseSettings = vi.mocked(loadSettings)();
+    vi.mocked(loadSettings).mockReturnValue({
+      ...baseSettings,
+      models: { ...baseSettings.models, omObservationThreshold: 60_000 },
+    });
+    const { createMastraCode } = await import('./index.js');
+
+    try {
+      await createMastraCode({
+        cwd: '/tmp/project-om-config-user',
+        observationalMemory: { observationThreshold: 150_000 },
+      });
+
+      expect(controllerInitialStates[0]!.observationThreshold).toBe(60_000);
+    } finally {
+      vi.mocked(loadSettings).mockReturnValue(baseSettings);
+    }
+  });
 });
 
 describe('AgentController session id and ownerId wiring', () => {

@@ -5,6 +5,7 @@ import type { MastraCompositeStore } from '@mastra/core/storage';
 import type { MastraEmbeddingModel, MastraEmbeddingOptions, MastraVector } from '@mastra/core/vector';
 import type { fastembed } from '@mastra/fastembed';
 import { Memory } from '@mastra/memory';
+import type { Extractor } from '@mastra/memory';
 import { DEFAULT_OBS_THRESHOLD, DEFAULT_REF_THRESHOLD, MIN_OBSERVATION_THRESHOLD } from '../constants.js';
 import { LOCAL_KNOWLEDGE_ORG_ID } from '../knowledge-scope.js';
 import { MASTRACODE_AUTO_OM_MODELS, resolveAutoOMModelId } from '../onboarding/packs.js';
@@ -238,6 +239,36 @@ export const TITLE_INSTRUCTIONS = `
   - the entire text you return will be used as the title`;
 
 /**
+ * Opt-in observational memory tuning. Every field is optional; unset fields keep
+ * Mastra Code's defaults. Async buffering settings only apply to thread-scoped OM.
+ */
+export interface MastraCodeObservationalMemoryOptions {
+  /**
+   * Observation threshold used when neither the session nor the Factory memory
+   * settings set one. Defaults to 30,000 tokens.
+   */
+  observationThreshold?: number;
+  observation?: {
+    /** Buffer observations in the background when a turn ends. Defaults to `false`. */
+    bufferOnIdle?: boolean;
+    /** Ratio (0-1) or absolute token count of buffered observations to activate. Defaults to 2,000 tokens. */
+    bufferActivation?: number;
+    /** Threshold multiplier (or absolute token count) at which observation blocks the turn. Defaults to 2. */
+    blockAfter?: number;
+    /** Extra values to extract from observer output. */
+    extract?: Extractor<any>[];
+  };
+  reflection?: {
+    /** Ratio (0-1) of the reflection threshold at which buffered reflection activates. Defaults to 0.5. */
+    bufferActivation?: number;
+    /** Threshold multiplier at which reflection blocks the turn. Defaults to 1.1. */
+    blockAfter?: number;
+    /** Extra values to extract from reflector output. */
+    extract?: Extractor<any>[];
+  };
+}
+
+/**
  * Dynamic memory factory function.
  * Reads OM thresholds from controller state via requestContext.
  * Model functions also read from requestContext (no mutable bridge needed).
@@ -252,8 +283,12 @@ export function getDynamicMemory(
     embedder?: MemoryEmbedder;
     /** Options passed to every embedding call, e.g. provider options or headers. */
     embedderOptions?: MastraEmbeddingOptions;
+    /** Opt-in observational memory tuning; unset fields keep the defaults. */
+    observationalMemory?: MastraCodeObservationalMemoryOptions;
   },
 ) {
+  const omTuning = options?.observationalMemory;
+  const defaultObsThreshold = omTuning?.observationThreshold ?? DEFAULT_OBS_THRESHOLD;
   // Built now, so a missing provider key throws here rather than on the first embed.
   const embedder = !vector
     ? undefined
@@ -305,8 +340,8 @@ export function getDynamicMemory(
     // Resource scope has no activation buffer and keeps its saved value.
     const storedObsThreshold =
       factorySettings !== undefined
-        ? (factorySettings?.observationThreshold ?? DEFAULT_OBS_THRESHOLD)
-        : (state?.observationThreshold ?? DEFAULT_OBS_THRESHOLD);
+        ? (factorySettings?.observationThreshold ?? defaultObsThreshold)
+        : (state?.observationThreshold ?? defaultObsThreshold);
     const obsThreshold = isResourceScope ? storedObsThreshold : Math.max(storedObsThreshold, MIN_OBSERVATION_THRESHOLD);
     const refThreshold =
       factorySettings !== undefined
@@ -388,21 +423,24 @@ export function getDynamicMemory(
                 activateOnProviderChange: true,
                 observation: {
                   bufferTokens: isResourceScope ? false : 1 / 5,
-                  bufferActivation: isResourceScope ? undefined : 2000,
+                  bufferActivation: isResourceScope ? undefined : (omTuning?.observation?.bufferActivation ?? 2000),
+                  bufferOnIdle: omTuning?.observation?.bufferOnIdle,
                   model: getObserverModel,
                   messageTokens: obsThreshold,
-                  blockAfter: 2,
+                  blockAfter: omTuning?.observation?.blockAfter ?? 2,
                   previousObserverTokens: observerPreviousObservationTokens,
                   threadTitle: true,
                   instruction: observerInstruction,
                   observeAttachments,
+                  extract: omTuning?.observation?.extract,
                 },
                 reflection: {
-                  bufferActivation: isResourceScope ? undefined : 1 / 2,
-                  blockAfter: 1.1,
+                  bufferActivation: isResourceScope ? undefined : (omTuning?.reflection?.bufferActivation ?? 1 / 2),
+                  blockAfter: omTuning?.reflection?.blockAfter ?? 1.1,
                   model: getReflectorModel,
                   observationTokens: refThreshold,
                   instruction: reflectionInstruction,
+                  extract: omTuning?.reflection?.extract,
                 },
               },
       },

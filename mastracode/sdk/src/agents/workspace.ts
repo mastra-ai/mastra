@@ -256,6 +256,7 @@ export async function getDynamicWorkspace({
   skillExtension,
   backgroundToolsEnabled = false,
   plansDir,
+  maxOutputTokens,
 }: {
   requestContext: RequestContext;
   mastra?: Mastra;
@@ -263,6 +264,8 @@ export async function getDynamicWorkspace({
   backgroundToolsEnabled?: boolean;
   /** Host-configured plans directory the plan-mode write guard allows. */
   plansDir?: string;
+  /** Token cap for workspace tool output. Defaults to the core limit (2,000). */
+  maxOutputTokens?: number;
 }) {
   const ctx = requestContext.get('controller') as AgentControllerRequestContext<MastraCodeState> | undefined;
   const state = ctx?.getState();
@@ -292,7 +295,7 @@ export async function getDynamicWorkspace({
   // All modes share the same workspace tool configuration.  Per-mode tool
   // visibility is enforced at LLM-call time via `availableTools` /
   // `activeTools` on the AgentController, not by mutating workspace capabilities.
-  const workspaceTools = createMastraCodeWorkspaceTools(backgroundToolsEnabled, plansDir);
+  const workspaceTools = createMastraCodeWorkspaceTools(backgroundToolsEnabled, plansDir, { maxOutputTokens });
 
   // Reuse existing workspace if already registered (preserves ProcessManager state).
   // `optional` skips the error log on a miss; older cores ignore it and throw instead.

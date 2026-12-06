@@ -98,3 +98,38 @@ describe('mastracode workspace reuse', () => {
     }
   });
 });
+
+describe('mastracode workspace tool output cap', () => {
+  async function viewLargeFile(options: { maxOutputTokens?: number }) {
+    const tempDir = await fs.mkdtemp(path.join(os.tmpdir(), 'mastracode-workspace-output-cap-'));
+    let workspace: Awaited<ReturnType<typeof import('./workspace.js').getDynamicWorkspace>> | undefined;
+    try {
+      // ~4k tokens: over the core default of 2k, under a 6k cap.
+      const lines = Array.from({ length: 400 }, (_, i) => `line ${i} alpha beta gamma delta epsilon`);
+      await fs.writeFile(path.join(tempDir, 'big.txt'), lines.join('\n'));
+      const { getDynamicWorkspace } = await import('./workspace.js');
+      const { createWorkspaceTools } = await import('@mastra/core/workspace');
+      workspace = await getDynamicWorkspace({ requestContext: createRequestContext(tempDir) as any, ...options });
+      const tools = await createWorkspaceTools(workspace);
+      return String(await tools.view.execute({ path: path.join(tempDir, 'big.txt') }, { workspace }));
+    } finally {
+      try {
+        await workspace?.destroy();
+      } finally {
+        await fs.rm(tempDir, { recursive: true, force: true });
+      }
+    }
+  }
+
+  it('keeps the core default cap when no limit is configured', async () => {
+    const output = await viewLargeFile({});
+    expect(output).toContain('[output truncated');
+    expect(output).not.toContain('line 399 ');
+  });
+
+  it('applies a configured maxOutputTokens to the workspace tools', async () => {
+    const output = await viewLargeFile({ maxOutputTokens: 6_000 });
+    expect(output).not.toContain('[output truncated');
+    expect(output).toContain('line 399 ');
+  });
+});
