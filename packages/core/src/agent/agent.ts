@@ -7662,7 +7662,8 @@ export class Agent<
                     prompt: effectivePrompt,
                     result,
                     duration: Date.now() - startTime,
-                    success: result.finishReason !== 'error',
+                    // A cancelled child did not complete its work (#32324).
+                    success: result.finishReason !== 'error' && result.finishReason !== 'aborted',
                     iteration: derivedIteration,
                     runId: runId || globalThis.crypto.randomUUID(),
                     toolCallId,
