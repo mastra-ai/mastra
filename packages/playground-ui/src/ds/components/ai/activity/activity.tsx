@@ -285,8 +285,19 @@ export const ActivitySpacer = ({ rule, className, ...props }: ActivitySpacerProp
   );
 };
 
-export const ActivityTrailing = ({ className, ...props }: ComponentProps<'span'>) => (
-  <span className={cn('flex shrink-0 items-center gap-1', className)} {...props} />
+const trailingGaps = {
+  icons: 'gap-1',
+  text: 'gap-2',
+};
+
+export interface ActivityTrailingProps extends ComponentProps<'span'> {
+  /** Room between what it holds: `icons` 4px (default), `text` 8px for words and figures side by side, such as a
+   * status and its duration. */
+  gap?: keyof typeof trailingGaps;
+}
+
+export const ActivityTrailing = ({ gap = 'icons', className, ...props }: ActivityTrailingProps) => (
+  <span className={cn('flex shrink-0 items-center', trailingGaps[gap], className)} {...props} />
 );
 
 export const ActivityDisclosure = ({ className, children, ...props }: ComponentProps<'span'>) => {

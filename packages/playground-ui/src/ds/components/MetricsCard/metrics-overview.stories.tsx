@@ -1,8 +1,8 @@
 import type { Meta, StoryObj } from '@storybook/react-vite';
 import { useState } from 'react';
 import type { ReactNode } from 'react';
+import { KpiCard, KpiCardChange } from '../KpiCard';
 import { MetricsCardGroup } from '../MetricsCardGroup';
-import { MetricsKpiCard } from '../MetricsKpiCard';
 import { MetricsLineChart, MetricsLineChartLegend } from '../MetricsLineChart';
 import type { MetricsLineChartSeries } from '../MetricsLineChart';
 import { MetricsStackedBarChart } from '../MetricsStackedBarChart';
@@ -33,7 +33,6 @@ const kpis = [
     icon: <IconRobot />,
     value: '147',
     changePct: -8.1,
-    detail: '9 failed',
     prev: '160',
   },
   {
@@ -42,16 +41,14 @@ const kpis = [
     value: '$30.02',
     changePct: 40,
     lowerIsBetter: true,
-    detail: '4 models',
     prev: '$21.44',
   },
-  { label: 'Tokens', icon: <IconHashtag />, value: '39.4M', changePct: -15, detail: '76% input', prev: '46.4M' },
+  { label: 'Tokens', icon: <IconHashtag />, value: '39.4M', changePct: -15, prev: '46.4M' },
   {
     label: 'Threads',
     icon: <IconChatBubbles />,
     value: '12',
     changePct: -14,
-    detail: '7 active today',
     prev: '14',
   },
 ];
@@ -60,14 +57,14 @@ function Kpis({ isLoading }: { isLoading: boolean }) {
   return (
     <MetricsCardGroup>
       {kpis.map(kpi => (
-        <MetricsKpiCard key={kpi.label}>
-          <MetricsKpiCard.Label icon={kpi.icon}>{kpi.label}</MetricsKpiCard.Label>
-          <MetricsKpiCard.ValueRow className="mt-1" isLoading={isLoading}>
-            <MetricsKpiCard.Value>{kpi.value}</MetricsKpiCard.Value>
-            <MetricsKpiCard.Change changePct={kpi.changePct} prevValue={kpi.prev} lowerIsBetter={kpi.lowerIsBetter} />
-          </MetricsKpiCard.ValueRow>
-          <MetricsKpiCard.Footer detail={kpi.detail} prevValue={kpi.prev} isLoading={isLoading} />
-        </MetricsKpiCard>
+        <KpiCard
+          key={kpi.label}
+          label={kpi.label}
+          icon={kpi.icon}
+          value={kpi.value}
+          isLoading={isLoading}
+          change={<KpiCardChange changePct={kpi.changePct} previous={kpi.prev} lowerIsBetter={kpi.lowerIsBetter} />}
+        />
       ))}
     </MetricsCardGroup>
   );

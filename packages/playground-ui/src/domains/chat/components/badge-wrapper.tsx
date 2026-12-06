@@ -1,4 +1,4 @@
-import { useEffect, useState } from 'react';
+import { useState } from 'react';
 
 import { useChatRunning } from '../context/chat-context';
 import {
@@ -49,9 +49,13 @@ export const BadgeWrapper = ({
   // A badge already on screen when the thread loaded was not just called.
   const [arrivedLive] = useState(() => isRunning);
 
-  useEffect(() => {
+  // Follow a change of `initialCollapsed` while rendering, not in an effect: a mount effect would
+  // run after a click that landed right after the badge appeared, and close it again.
+  const [appliedInitialCollapsed, setAppliedInitialCollapsed] = useState(initialCollapsed);
+  if (appliedInitialCollapsed !== initialCollapsed) {
+    setAppliedInitialCollapsed(initialCollapsed);
     setOpen(!initialCollapsed);
-  }, [initialCollapsed]);
+  }
 
   const header = headerOverride ?? (
     <ActivityHeadline icon={icon} label={title} detail={detail} description={description} badges={badges} />

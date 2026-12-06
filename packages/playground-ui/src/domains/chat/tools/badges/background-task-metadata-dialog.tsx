@@ -144,7 +144,13 @@ export const BackgroundTaskMetadataDialogTrigger = ({ backgroundTask }: Backgrou
         tooltip="Show background task information"
         onClick={() => setIsOpen(s => !s)}
       >
-        {backgroundTask.completedAt || backgroundTask.suspendedAt ? <IconShareAndroid /> : <IconLoadingCircle spin />}
+        {backgroundTask.completedAt || backgroundTask.suspendedAt ? (
+          <IconShareAndroid />
+        ) : (
+          // The task's status: the button itself only opens the details.
+          // oxlint-disable-next-line playground-ui/button-loading
+          <IconLoadingCircle spin />
+        )}
       </Button>
 
       <BackgroundTaskMetadata

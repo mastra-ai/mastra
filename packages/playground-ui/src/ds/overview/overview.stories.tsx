@@ -75,11 +75,11 @@ import {
 import { Item, ItemGroup, ItemIcon } from '../components/Item';
 import { Kbd } from '../components/Kbd';
 import { KeyValueList } from '../components/KeyValueList';
+import { KpiCard, KpiCardChange } from '../components/KpiCard';
 import { Label } from '../components/Label';
 import { Logo } from '../components/Logo';
 import { Message } from '../components/Message';
 import { Meter } from '../components/Meter';
-import { MetricsKpiCard } from '../components/MetricsKpiCard';
 import { MetricsLineChart } from '../components/MetricsLineChart';
 import { Notice } from '../components/Notice';
 import {
@@ -1120,16 +1120,12 @@ const requestData = ['Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat', 'Sun'].map((day, 
 
 function RunsKpiCard() {
   return (
-    <MetricsKpiCard>
-      <MetricsKpiCard.Label icon={<IconRobot />}>Runs, last 24h</MetricsKpiCard.Label>
-      <MetricsKpiCard.ValueRow>
-        <MetricsKpiCard.Value>
-          <CompactNumber value={12310} />
-        </MetricsKpiCard.Value>
-        <MetricsKpiCard.Change comparison="vs previous 24h" changePct={15.3} prevValue="10,676" />
-      </MetricsKpiCard.ValueRow>
-      <MetricsKpiCard.Footer detail="41 runs today" prevValue="10,676" />
-    </MetricsKpiCard>
+    <KpiCard
+      label="Agent runs"
+      icon={<IconRobot />}
+      value={<CompactNumber value={12310} />}
+      change={<KpiCardChange changePct={15.3} comparison="vs previous 24h" previous="10,676" />}
+    />
   );
 }
 

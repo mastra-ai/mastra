@@ -40,7 +40,7 @@ The rule reads class strings in literals, `cn()` calls, ternaries, clsx objects 
 
 **New props for icons and loaders**
 
-- Icons take `tone`, `spin` and `filled`. `Icon` takes `tone` and a `fill` size.
+- Icons take `tone`, `spin` and `filled`. The `button-loading` rule counts an icon with `spin` as a loader inside a button. `Icon` takes `tone` and a `fill` size.
 - `Spinner` and `DisclosureChevron` take `tone`.
 - `Skeleton` takes a `tone` and the `card` and `pill` shapes. `SkeletonText` `line` takes a text role, such as `title` or `caption`; a class string still works.
 - `PendingIndicator` takes `delayed`.
@@ -59,7 +59,7 @@ The rule reads class strings in literals, `cn()` calls, ternaries, clsx objects 
 **New props for surfaces and lists**
 
 - `Card`: `clip`, `fill`, `stretched`, `truncate`, `bleed` and `flush`.
-- `MetricsCard`: `fill` drops its minimum size, so it fills a grid cell. `stale` dims it while it updates. `MetricsKpiCard` takes `stale`.
+- `MetricsCard`: `fill` drops its minimum size, so it fills a grid cell. `stale` dims it while it updates. `KpiCard` draws its value in the same style as `Stat`, with tabular digits.
 - `Popover`: `padding`, `fill` and `animateSize`. `HoverCard`: `padding`. `ScrollArea`: `frame`, `fill` and `containOverscroll`.
 - `Message`, `MessageScroller` and `CodeBlock`: `flush`. `MessageScroller` also takes `renderOffscreen`.
 - `Collapsible`: `inset`, `gap`, `divided`, `nested` and `subgrid`. `Drawer`: `safeArea` and `divided`. `Dialog`: `align`.
@@ -71,4 +71,4 @@ The rule reads class strings in literals, `cn()` calls, ternaries, clsx objects 
 - `Table` `Cell`: `wrap`. `ThreadList`: `multiline`. `Columns`: `count`. `Steps` step: `number`. `Sidebar` `NavLink`: `revealOnHover`.
 - `Entity`: `surface` (`raised` or `nested`), `align`, `interactive` and `truncate`.
 - `Tree`: `variant` on the root, `tone` on an icon, `font` on a label.
-- `Activity`: `prominent`, `appear`, `clip` and `rows`. `Plan`: `align`. `BillingIllustration`: `fade`.
+- `Activity`: `prominent`, `appear`, `clip` and `rows`; `ActivityTrailing` takes `gap` (`text` spaces a status and a duration 8px apart). `HypnogramLegendItem`: `tone`. `Plan`: `align`. `BillingIllustration`: `fade`.

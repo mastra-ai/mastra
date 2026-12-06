@@ -1636,6 +1636,21 @@ export function createLLMExecutionStep<TOOLS extends ToolSet = ToolSet, OUTPUT =
         ? `${messageIdPassed}-${currentIteration}`
         : inputData.messageId || messageIdPassed;
 
+      // A signal sent while a tool was running seals the message holding that tool call, but
+      // this step's id was carried over from before the tool ran. Streaming into the sealed
+      // message would place the reply ahead of the signal it answers.
+      const carriedMessageSealed =
+        !inputData.isTaskCompleteCheckFailed &&
+        !inputData.processorRetryFeedback &&
+        (
+          messageList.get.all.db().find(message => message.id === currentMessageId)?.content.metadata?.mastra as
+            | { responseBoundary?: boolean }
+            | undefined
+        )?.responseBoundary === true;
+      if (carriedMessageSealed) {
+        currentMessageId = rotateLoopResponseMessageId(currentMessageId);
+      }
+
       // The abort reason from a processor-requested retry goes at the end of the conversation,
       // verbatim, as a reminder signal, so the retry reuses the cached prompt prefix. A system message would
       // sit ahead of the whole conversation and invalidate it. The response message id is
@@ -2015,6 +2030,7 @@ export function createLLMExecutionStep<TOOLS extends ToolSet = ToolSet, OUTPUT =
                       requestContext: requestContext || new RequestContext(),
                       outputWriter,
                       workspace: currentStep.workspace,
+                      model: currentStep.model,
                       requireApproval: (tool as any).requireApproval,
                       backgroundConfig: (tool as any).background,
                       agentBackgroundConfig: readScoped(scopeCtx, AGENT_BACKGROUND_CONFIG_KEY, 'agentBackgroundConfig'),

@@ -49,7 +49,7 @@ export function AgentProviderDetails({ agentName, provider, modelId }: AgentProv
             <span aria-hidden="true">
               <ProviderLogo providerId={provider} />
             </span>
-            <span className="overflow-wrap-anywhere min-w-0">{provider}</span>
+            <span className="min-w-0 wrap-anywhere">{provider}</span>
           </TextAndIcon>
           <Txt as="span" variant="caption" tone="ink" wrap="anywhere" className="min-w-0">
             {modelId || 'No model configured'}

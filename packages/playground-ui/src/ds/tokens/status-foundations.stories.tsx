@@ -163,6 +163,11 @@ export const StatusFoundations: Story = {
             <StatusSwatch token="session-initializing" />
           </div>
         </SpecimenGroup>
+        <SpecimenGroup label="database">
+          <div className="grid grid-cols-2 gap-3 sm:grid-cols-4 lg:grid-cols-5">
+            <StatusSwatch token="database-indicator" />
+          </div>
+        </SpecimenGroup>
       </FoundationSection>
 
       <FoundationSection

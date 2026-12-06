@@ -154,7 +154,7 @@ const BODY_COMPONENTS: Components = { span: BodyRef };
 
 function Body({ markdown, refIds = new Map() }: { markdown: string; refIds?: RefIds }) {
   return (
-    <div className="border-border1 max-h-64 overflow-auto rounded-md border p-2" data-testid="knowledge-tool-body">
+    <div className="max-h-64 overflow-auto rounded-md border border-border p-2" data-testid="knowledge-tool-body">
       <BodyRefs.Provider value={refIds}>
         <MarkdownRenderer remarkPlugins={BODY_REMARK_PLUGINS} components={BODY_COMPONENTS}>
           {markdown}
@@ -282,6 +282,7 @@ const FAILED_TITLES: Record<string, string> = {
  * What each Knowledge tool's settled result says, or null when the shape isn't one we know.
  * A failed call (`errorText` set) gets a card naming what it tried and the error it got.
  */
+// oxlint-disable-next-line react/only-export-components -- builder intentionally co-located with the parts it renders
 export function knowledgeCard(
   toolName: string,
   input: unknown,

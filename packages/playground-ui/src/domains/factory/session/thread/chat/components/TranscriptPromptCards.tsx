@@ -1,9 +1,11 @@
 import type { ComponentProps } from 'react';
+import { suspensionResumeSchema } from '../services/transcript';
 import type { SubagentEntry, SuspensionPrompt } from '../services/transcript';
 import { AskUserPromptAnswers } from './AskUserPromptAnswers';
 import { SubmitPlanCard } from './SubmitPlanCard';
 import { useTranscriptSlots } from '@/domains/chat/transcript/components/slots';
 import type { TranscriptSlots } from '@/domains/chat/transcript/components/slots';
+import { SuspensionResumeForm } from '@/domains/chat/transcript/components/SuspensionResumeForm';
 import * as AskUser from '@/ds/components/ai/ask-user';
 import type { AskUserAnswer, AskUserPayload } from '@/ds/components/ai/ask-user';
 
@@ -127,7 +129,23 @@ export function SuspensionCard({ prompt, isSubmitting, onRespond }: SuspensionCa
     );
   }
 
+  // A tool that says what answer it takes gets a form from that schema; ask_user keeps its own card.
+  const resumeSchema = suspensionResumeSchema(prompt);
+  if (resumeSchema) {
+    return (
+      <SchemaSuspensionCard prompt={prompt} schema={resumeSchema} isSubmitting={isSubmitting} onRespond={onRespond} />
+    );
+  }
+
   return <AskUserCard prompt={prompt} payload={payload} isSubmitting={isSubmitting} onRespond={onRespond} />;
+}
+
+function SchemaSuspensionCard(props: SuspensionCardProps & { schema: Record<string, unknown> }) {
+  return (
+    <div className={promptCardSuspension} role="group" aria-label={`${props.prompt.toolName} is waiting for input`}>
+      <SuspensionResumeForm {...props} />
+    </div>
+  );
 }
 
 function AskUserCard({

@@ -201,8 +201,14 @@ export class RemoteSession {
         this.#running = false;
         break;
     }
-    for (const listener of this.#listeners) {
-      void Promise.resolve(listener(event)).catch(() => {});
+    for (const listener of [...this.#listeners]) {
+      try {
+        void Promise.resolve(listener(event)).catch(error =>
+          console.error('Error in remote session event listener:', error),
+        );
+      } catch (error) {
+        console.error('Error in remote session event listener:', error);
+      }
     }
   }
 
@@ -460,13 +466,18 @@ export class RemoteSession {
 
   releaseToolResponse(): void {}
 
-  abort(): void {
-    void this.#remote
+  /**
+   * Resolves once the Factory's abort request settles. The Factory waits for a
+   * bounded abort settlement, not for the run's stream to go idle. Never
+   * rejects; a failed request is reported as an error event.
+   */
+  abort(): Promise<void> {
+    return this.#remote
       .abort()
       .catch(error => this.#emitError(`Abort failed: ${error instanceof Error ? error.message : String(error)}`));
   }
 
   abortRun(): void {
-    this.abort();
+    void this.abort();
   }
 }

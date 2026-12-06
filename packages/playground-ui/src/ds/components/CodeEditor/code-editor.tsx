@@ -59,8 +59,7 @@ const contentFocusRim = cn('has-[.cm-content:focus-visible]:shadow-rim', content
 
 const codeEditorVariants = cva(
   cn(
-    // A capped editor (`max-h-*` from the call site) scrolls as one box rather than clipping its last lines.
-    'relative overflow-auto font-mono outline-hidden focus-within:outline-hidden focus:outline-hidden',
+    'relative flex flex-col font-mono outline-hidden focus-within:outline-hidden focus:outline-hidden',
     'transition-colors duration-normal ease-out-custom',
   ),
   {
@@ -244,6 +243,9 @@ export const CodeEditor = forwardRef<ReactCodeMirrorRef, CodeEditorProps>(
           placeholder={placeholder}
           height="100%"
           style={{ height: '100%' }}
+          // A column of boxes that may shrink, so a wrapper capped with `max-h-*` squeezes CodeMirror's scroller,
+          // the editor's one scrolling box, rather than spilling past the wrapper.
+          className="flex min-h-0 grow flex-col [&>.cm-editor]:min-h-0"
           autoFocus={autoFocus}
           basicSetup={{ lineNumbers, foldGutter: false }}
         />
