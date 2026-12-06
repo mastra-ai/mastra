@@ -594,6 +594,18 @@ export interface FactoryDecisionDispatcherOptions {
   reconcileToolResults?: () => Promise<void>;
   reconcileRunBinding?: (binding: FactoryRunBindingRecord) => Promise<void>;
   prepareBinding?: (input: FactoryBindingPreparationInput) => Promise<void>;
+  /** Persist a binding and pending start for a named phase agent before completing its deferred decision. */
+  preparePhaseKickoff?: (input: {
+    record: FactoryDeferredDecisionRecord;
+    decision: Extract<FactoryCommitDecision, { type: 'invokeSkill' }>;
+  }) => Promise<void>;
+  /** Accept a pending phase kickoff without an OSS session. Replays must return the same durable run ID. */
+  executePhaseKickoff?: (input: {
+    record: FactoryPendingStartRecord;
+    binding: FactoryRunBindingRecord;
+    item: Card;
+    startedBy: string;
+  }) => Promise<{ runId: string } | { notificationId: string }>;
   /** Called before a skill run starts on a card's bound session, once the session is up. Failures are logged, never fatal. */
   beforeSkillRun?: (input: {
     item: Card;
@@ -861,6 +873,8 @@ export class FactoryDecisionDispatcher {
   readonly #reconcileToolResults?: () => Promise<void>;
   readonly #reconcileRunBinding?: FactoryDecisionDispatcherOptions['reconcileRunBinding'];
   readonly #prepareBinding?: (input: FactoryBindingPreparationInput) => Promise<void>;
+  readonly #preparePhaseKickoff?: FactoryDecisionDispatcherOptions['preparePhaseKickoff'];
+  readonly #executePhaseKickoff?: FactoryDecisionDispatcherOptions['executePhaseKickoff'];
   readonly #beforeSkillRun?: FactoryDecisionDispatcherOptions['beforeSkillRun'];
   readonly #primeCredentials?: (tenant: { orgId: string; userId: string }) => Promise<void>;
   readonly #reportRunEnd?: FactoryRunEndReporter;
@@ -936,6 +950,11 @@ export class FactoryDecisionDispatcher {
     this.#reconcileToolResults = options.reconcileToolResults;
     this.#reconcileRunBinding = options.reconcileRunBinding;
     this.#prepareBinding = options.prepareBinding;
+    if (options.preparePhaseKickoff && !options.executePhaseKickoff) {
+      throw new Error('preparePhaseKickoff requires executePhaseKickoff.');
+    }
+    this.#preparePhaseKickoff = options.preparePhaseKickoff;
+    this.#executePhaseKickoff = options.executePhaseKickoff;
     this.#beforeSkillRun = options.beforeSkillRun;
     this.#primeCredentials = options.primeCredentials;
     this.#reportRunEnd = options.reportRunEnd;
@@ -1351,7 +1370,12 @@ export class FactoryDecisionDispatcher {
       if (decision.type === 'reject') throw new Error('Deferred Factory decisions cannot reject.');
       // Only a board another host stored can queue it. Refused before the approval gate: an
       // approval would start nothing either.
-      if (decision.type === 'invokeSkill' && decision.agentId !== undefined && decision.agentId !== FACTORY_AGENT_ID) {
+      if (
+        decision.type === 'invokeSkill' &&
+        decision.agentId !== undefined &&
+        decision.agentId !== FACTORY_AGENT_ID &&
+        !(this.#preparePhaseKickoff && this.#executePhaseKickoff)
+      ) {
         throw new FactoryDispatchError(
           'unsupported_agent',
           `This phase runs on agent '${decision.agentId}', and Factory runs only '${FACTORY_AGENT_ID}'.`,
@@ -1832,11 +1856,17 @@ export class FactoryDecisionDispatcher {
         ) {
           throw new FactoryDecisionSuperseded();
         }
+        if (decision.agentId !== undefined && decision.agentId !== FACTORY_AGENT_ID && this.#preparePhaseKickoff) {
+          await this.#preparePhaseKickoff({ record, decision });
+          this.wake();
+          return;
+        }
         const binding = await this.#requireOrPrepareBinding(record, decision.role);
         await this.#withBindingSkillRun(binding.id, async () => {
           const item = record.workItemId
             ? await this.#storage.get({ orgId: record.orgId, id: record.workItemId })
             : null;
+          // Wake runs build the Factory workspace under the authenticated session owner.
           const startedBy = item?.sessions[binding.role]?.startedBy;
           if (!startedBy) throw new Error(`Factory binding ${binding.id} has no authenticated session owner.`);
           await this.#primeCredentials?.({ orgId: record.orgId, userId: startedBy });
@@ -3774,11 +3804,17 @@ export class FactoryDecisionDispatcher {
               'Prepared Factory binding is unavailable or revoked.',
             );
           }
-          // Wake runs build the Factory workspace, which requires the
-          // authenticated session owner on the request context.
           const item = await this.#storage.get({ orgId: record.orgId, id: binding.workItemId });
+          // Wake runs build the Factory workspace under the authenticated session owner.
           const startedBy = item?.sessions[binding.role]?.startedBy;
-          if (!startedBy) throw new Error(`Factory binding ${binding.id} has no authenticated session owner.`);
+          if (!item || !startedBy) throw new Error(`Factory binding ${binding.id} has no authenticated session owner.`);
+          if (this.#executePhaseKickoff) {
+            const receipt = await this.#executePhaseKickoff({ record, binding, item, startedBy });
+            if (!('runId' in receipt ? receipt.runId : receipt.notificationId)) {
+              throw new Error('Factory phase executor did not return a durable receipt.');
+            }
+            return;
+          }
           await this.#primeCredentials?.({ orgId: record.orgId, userId: startedBy });
           const session = await this.#requireSession(binding, { userId: startedBy, orgId: record.orgId });
           const requestContext = factoryRequestContext({

@@ -50,7 +50,7 @@ export interface BoardWorkItemRoutesDeps extends RouteDependencies {
   workItems: WorkItemsStorage;
   boards: ProjectBoardSource;
   /** Places a filed card in its first phase and moves cards between phases; both refuse with 503 when absent. */
-  boardEngine?: Pick<FactoryBoardEngine, 'requestMove' | 'cardDeleted' | 'submitMove'>;
+  boardEngine?: Pick<FactoryBoardEngine, 'requestMove' | 'cardDeleted' | 'submitMove' | 'describe'>;
   /** Tells the project's open boards how a move answered `202` ended. */
   announceMove?: (scope: { orgId: string; factoryProjectId: string }, move: FeedMove) => void;
   intakeRoutes?: IntakeRoutesReader;
@@ -400,6 +400,29 @@ export class BoardWorkItemRoutes extends Route<BoardWorkItemRoutesDeps> {
             }
             throw error;
           }
+        },
+      }),
+
+      registerApiRoute(FACTORY_ROUTE_CONTRACTS.workItemRunState.path, {
+        method: FACTORY_ROUTE_CONTRACTS.workItemRunState.method,
+        requiresAuth: false,
+        handler: async c => {
+          const context = loose(c);
+          const resolved = await this.#resolve(context);
+          if ('response' in resolved) return resolved.response;
+          const parsed = FACTORY_ROUTE_CONTRACTS.workItemRunState.pathSchema.safeParse({
+            id: resolved.factoryProjectId,
+            workItemId: context.req.param('workItemId'),
+          });
+          if (!parsed.success) return c.json({ error: 'Work item not found' }, 404);
+          await this.deps.workItems.ensureReady();
+          const item = await this.deps.workItems.get({ orgId: resolved.orgId, id: parsed.data.workItemId });
+          if (!item || item.factoryProjectId !== resolved.factoryProjectId) {
+            return c.json({ error: 'Work item not found' }, 404);
+          }
+          // The card read above scopes the run state to this organization and project.
+          const runState = await boardEngine?.describe?.({ workItemId: item.id });
+          return c.json(runState ? { runState } : {});
         },
       }),
 
