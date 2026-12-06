@@ -173,6 +173,7 @@ export async function createFactoryOutcomeTools(options: {
               id: item.id,
               userId: `agent:${binding.id}`,
               expectedRevision: item.revision,
+              activeBindingId: binding.id,
               patch: { metadata: { [PHASE_OUTCOME_METADATA_KEY]: stamp } },
             });
           } catch (error) {

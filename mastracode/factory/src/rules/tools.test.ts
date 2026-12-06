@@ -115,6 +115,33 @@ describe('factory_report_outcome', () => {
     );
   });
 
+  it('rejects a report when its binding is revoked immediately before the write', async () => {
+    const storage = (await createFactoryStorageForTests()).workItems;
+    const { item, binding } = await prepareBoundItem(storage);
+    await inPhase(storage, item.id, 'planning');
+    const context = requestContext();
+    const tool = (
+      await createFactoryOutcomeTools({
+        requestContext: context,
+        storage,
+        resolveBoundRun: async () => ({ binding, phase: 'planning' }),
+      })
+    ).factory_report_outcome as ExecutableTool;
+    const update = storage.update.bind(storage);
+    vi.spyOn(storage, 'update').mockImplementationOnce(async input => {
+      await storage.revokeRunBinding({
+        orgId: binding.orgId,
+        factoryProjectId: PROJECT_ID,
+        bindingId: binding.id,
+        revokedAt: new Date(),
+      });
+      return update(input);
+    });
+
+    await expect(execute(tool, context, { outcome: 'advance', reason: 'Ready.' })).rejects.toThrow(/no longer active/);
+    expect((await storage.get({ orgId: binding.orgId, id: item.id }))?.metadata?.phaseOutcome).toBeUndefined();
+  });
+
   it('records one of the outcomes of the phase the card is in, and moves nothing', async () => {
     const storage = (await createFactoryStorageForTests()).workItems;
     const prepared = await prepareBoundItem(storage);

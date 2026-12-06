@@ -495,10 +495,13 @@ describe('Board card pending states', () => {
     expect(within(moved).queryByText('Agent run ended in error')).not.toBeInTheDocument();
   });
 
-  it('reenters the current phase when the board host loads an interrupted run', async () => {
+  it('reenters the current phase of a multi-stage card when the board host loads an interrupted run', async () => {
     stubBoardEndpoints();
     const requests: unknown[] = [];
     server.use(
+      http.get(`${TEST_BASE_URL}/web/factory/projects/${FACTORY_ID}/work-items`, () =>
+        HttpResponse.json({ workItems: [{ ...workItem, stages: ['triage', 'review'] }] }),
+      ),
       http.get(`${TEST_BASE_URL}/web/factory/projects/${FACTORY_ID}/work-items/${ITEM_ID}/run-state`, () =>
         HttpResponse.json({
           runState: { state: 'needs_attention', phase: 'triage', attempts: 1, probes: 0 },

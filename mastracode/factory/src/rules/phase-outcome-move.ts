@@ -56,6 +56,7 @@ export async function applyPhaseOutcome(
       board,
       stage: pending.to,
       expectedRevision: item.revision,
+      activeBindingId: expected ? binding.id : undefined,
       actor: { type: 'agent', bindingId: binding.id, role: binding.role },
       ingress: { type: 'agent', identity: `${binding.id}:outcome:${item.stages[0]}:${pending.at}` },
       cause: `${pending.label}: ${pending.reason}`,
