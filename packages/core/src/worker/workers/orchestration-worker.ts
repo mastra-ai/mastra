@@ -25,7 +25,13 @@ export interface OrchestrationWorkerConfig {
    * A rejection redelivers it. Without this, every event runs on the worker's own Mastra.
    */
   resolveMastra?: (event: Event) => Promise<ResolvedMastra | undefined>;
-  /** Awaited before a terminal result is published and its snapshot is deleted. Must be idempotent. */
+  /**
+   * For terminal events handled by this worker's processor, awaited before publishing
+   * the terminal result or deleting the snapshot. Must be idempotent.
+   * Delegated events are handled by the run owner's processor, not this worker's.
+   * To guarantee delivery of this callback, all processors that can own those runs
+   * must configure it; the in-process Mastra handler does not invoke it.
+   */
   onWorkflowTerminal?: (event: Pick<Event, 'type' | 'runId' | 'data'>) => Promise<void>;
 }
 
