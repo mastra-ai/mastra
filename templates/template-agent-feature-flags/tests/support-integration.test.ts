@@ -443,6 +443,35 @@ test('routes_stable_and_beta_with_one_native_context', { timeout: 30_000 }, asyn
       assert.deepEqual(await runDocumentAnalysis(context, text), { wordCount, headings: [], actionItems: [] });
     }
   });
+
+  await t.test('extracts headings and tasks outside fenced code', async () => {
+    const { createProtectedActionContext, runDocumentAnalysis } =
+      await import('../src/mastra/core/feature-flags/protected-actions.ts');
+    const context = createProtectedActionContext({ evaluatedAt: new Date().toISOString(), decisions: {} }, subject);
+    const text = [
+      '# Before',
+      '   ````md',
+      '# Example',
+      '```',
+      '~~~~',
+      '```` with text',
+      '- [ ] Example task',
+      '   ````` \t',
+      '- Item',
+      '',
+      '  ~~~',
+      '  - [ ] Nested example',
+      '- [ ] After',
+      '~~~',
+      '# Unclosed example',
+      '- [ ] Unclosed task',
+    ].join('\r\n');
+    assert.deepEqual(await runDocumentAnalysis(context, text), {
+      wordCount: 15,
+      headings: ['Before'],
+      actionItems: ['After'],
+    });
+  });
 });
 
 test('resumes_persisted_assignment_and_rejects_invalid_state', { timeout: 30_000 }, async t => {

@@ -1,6 +1,7 @@
 import type { Mastra } from '@mastra/core';
 import type { TracingContext } from '@mastra/core/observability';
 import type { RequestContext } from '@mastra/core/request-context';
+import { parse, postprocess, preprocess } from 'micromark';
 import { z } from 'zod';
 import { recordProtectedAction } from '../observability.ts';
 import {
@@ -70,6 +71,22 @@ export function protectedStopFor(context: Pick<RequestContext, 'getRaw'>): Prote
   return typeof reference === 'object' && reference !== null ? authorities.get(reference)?.stopped : undefined;
 }
 
+function linesOutsideFencedCode(document: string): string[] {
+  const events = postprocess(
+    parse()
+      .document()
+      .write(preprocess()(document, undefined, true)),
+  );
+  const fencedLines = new Set<number>();
+  for (const [event, token] of events) {
+    if (event !== 'enter' || token.type !== 'codeFenced') continue;
+    // The exclusive end can point to the start of the next line when a containing block ends.
+    const lastLine = token.end.column === 1 ? token.end.line - 1 : token.end.line;
+    for (let line = token.start.line; line <= lastLine; line++) fencedLines.add(line);
+  }
+  return document.split(/\r\n?|\n/).filter((_, index) => !fencedLines.has(index + 1));
+}
+
 export async function runDocumentAnalysis(
   context: Pick<RequestContext, 'getRaw'>,
   document: string,
@@ -98,7 +115,7 @@ export async function runDocumentAnalysis(
       return authority.stopped;
     }
     // The controlled action is synchronous: permission is consumed without another await.
-    const lines = document.split(/\r?\n/);
+    const lines = linesOutsideFencedCode(document);
     const result = {
       wordCount: document.match(/[\p{L}\p{N}][\p{L}\p{N}\p{M}]*/gu)?.length ?? 0,
       headings: lines.flatMap(line => line.match(/^\s{0,3}#{1,6}\s+(.+)$/)?.[1]?.trim() || []),
