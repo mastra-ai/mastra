@@ -373,7 +373,7 @@ export class ObserverRunner {
           includeThreadTitle: this.observationConfig.threadTitle,
           extractors: activeExtractors,
         },
-        { attachmentFilter, timeZone: options?.timeZone },
+        { attachmentFilter, timeZone: options?.timeZone, includeReasoning: this.observationConfig.observeReasoning },
       ),
     ];
 
@@ -730,7 +730,11 @@ export class ObserverRunner {
         wasTruncated,
         this.observationConfig.threadTitle,
         batchExtractors,
-        { attachmentFilter: multiThreadAttachmentFilter, timeZone },
+        {
+          attachmentFilter: multiThreadAttachmentFilter,
+          timeZone,
+          includeReasoning: this.observationConfig.observeReasoning,
+        },
       ),
     ];
 

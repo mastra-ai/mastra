@@ -3522,6 +3522,7 @@ describe('Memory', () => {
             observation: {
               observeAttachments: 'auto',
               bufferOnIdle: true,
+              observeReasoning: false,
             },
           },
         },
@@ -3531,6 +3532,7 @@ describe('Memory', () => {
 
       expect(engine?.getObservationConfig().observeAttachments).toBe('auto');
       expect(engine?.getObservationConfig().bufferOnIdle).toBe(true);
+      expect(engine?.getObservationConfig().observeReasoning).toBe(false);
     });
 
     it('passes continuationHints to the ObservationalMemory engine on both pipelines', async () => {
