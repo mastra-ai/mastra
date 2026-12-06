@@ -2327,7 +2327,7 @@ importers:
         version: link:../../packages/_types-builder
       '@opencode-ai/plugin':
         specifier: 1.14.48
-        version: 1.14.48
+        version: 1.14.48(@opentui/core@0.9.13(typescript@7.0.2)(web-tree-sitter@0.25.10))
       '@opencode-ai/sdk':
         specifier: ^1.19.4
         version: 1.19.5
@@ -4449,6 +4449,9 @@ importers:
       '@mastra/loggers':
         specifier: workspace:^
         version: link:../loggers
+      '@mastra/platform':
+        specifier: workspace:^
+        version: link:../platform
       archiver:
         specifier: ^8.0.0
         version: 8.0.0
@@ -6649,6 +6652,52 @@ importers:
       zod-to-ts:
         specifier: ^2.1.0
         version: 2.1.0(patch_hash=4fd3930faeffe118339c6942a03d3eb69e27314979282e96314285c45a89099b)(typescript@6.0.3)(zod@4.6.7)
+
+  packages/tui:
+    dependencies:
+      '@mastra/platform':
+        specifier: workspace:*
+        version: link:../platform
+      '@opentui/core':
+        specifier: 0.9.13
+        version: 0.9.13(typescript@7.0.2)(web-tree-sitter@0.25.10)
+      '@opentui/react':
+        specifier: 0.9.13
+        version: 0.9.13(react-devtools-core@7.0.1(bufferutil@4.1.0))(react@19.3.1)(typescript@7.0.2)(web-tree-sitter@0.25.10)(ws@8.23.0(bufferutil@4.1.0))
+      react:
+        specifier: ^19.3.1
+        version: 19.3.1
+    devDependencies:
+      '@internal/ai-sdk-v5':
+        specifier: workspace:*
+        version: link:../_vendored/ai_v5
+      '@internal/lint':
+        specifier: workspace:*
+        version: link:../_config
+      '@internal/types-builder':
+        specifier: workspace:*
+        version: link:../_types-builder
+      '@mastra/core':
+        specifier: workspace:*
+        version: link:../core
+      '@types/node':
+        specifier: 22.19.15
+        version: 22.19.15
+      '@types/react':
+        specifier: ^19.3.0
+        version: 19.3.0
+      tsdown:
+        specifier: 0.22.9
+        version: 0.22.9(oxc-resolver@11.21.2)(tsx@4.23.15)(typescript@7.0.2)
+      typescript:
+        specifier: 'catalog:'
+        version: 7.0.2
+      vitest:
+        specifier: 'catalog:'
+        version: 5.1.0(@opentelemetry/api@1.10.0)(@types/node@22.19.15)(@vitest/coverage-v8@5.1.0)(@vitest/ui@5.1.0)(jsdom@30.1.3(@noble/hashes@2.4.0))(msw@2.15.0(@types/node@22.19.15)(typescript@7.0.2))(vite@8.3.8(@types/node@22.19.15)(esbuild@0.28.2)(jiti@2.7.0)(sass@1.108.2)(terser@5.51.4)(tsx@4.23.15)(yaml@2.9.1))
+      zod:
+        specifier: 'catalog:'
+        version: 4.6.7
 
   pubsub/google-cloud-pubsub:
     dependencies:
@@ -18036,6 +18085,61 @@ packages:
     peerDependencies:
       '@opentelemetry/api': ^1.1.0
 
+  '@opentui/core-darwin-arm64@0.9.13':
+    resolution: {integrity: sha512-KHOfP/L8uoYdYNabDa03ttPxCfZoKE1uFGdgsEDp9iTEEfc9e/Y/5AcgnsWbO3kdtfujG94sryno5QcBwxq7sg==}
+    cpu: [arm64]
+    os: [darwin]
+
+  '@opentui/core-darwin-x64@0.9.13':
+    resolution: {integrity: sha512-/FReVcC5edtjILASd04lxfYL2Y1qJLc3GCc7rzBJYAXHp0IEnRzKNnVxOHe5kg/FjkOufHd7T86rzNcxnLRvNw==}
+    cpu: [x64]
+    os: [darwin]
+
+  '@opentui/core-linux-arm64-musl@0.9.13':
+    resolution: {integrity: sha512-lXIIEGnhVBBnApKXYny5VmqQIpcq1Ga4aFdp5A2j6eYrAQMsdCTbsdXN5hokBqkW92ZYbZ/iW1ybIwDj9Xtn9Q==}
+    cpu: [arm64]
+    os: [linux]
+    libc: [musl]
+
+  '@opentui/core-linux-arm64@0.9.13':
+    resolution: {integrity: sha512-ph7Eak7njGmQFluHBToxB+1KtsgVvq3x3E+S059EcyciZ7f3ojDV9qJr6a3Xj4EtDPnN+km8NIDUdLS2wDIWfg==}
+    cpu: [arm64]
+    os: [linux]
+
+  '@opentui/core-linux-x64-musl@0.9.13':
+    resolution: {integrity: sha512-4jGsG4MiBJKBoZ5TCFRcI5PxqzRFO0WJRSmfkZhZFfulR+6WaitJQ4UqOAjouf8C+q+deNTraw/TkW24hPVd5w==}
+    cpu: [x64]
+    os: [linux]
+    libc: [musl]
+
+  '@opentui/core-linux-x64@0.9.13':
+    resolution: {integrity: sha512-jNN3P+YQdHMpAePE6hVtSB4lr79na335NYYjMgiw3z+BKIkLmcZ6CZkTlP9r1m1KyefxHCFegk2/+s8IHZUykw==}
+    cpu: [x64]
+    os: [linux]
+
+  '@opentui/core-win32-arm64@0.9.13':
+    resolution: {integrity: sha512-p5LtzdM6qFIqiD0goUNHVXVCt8G6IlKM7DsaTFXqkEw4eXZ0V8O8eJf5zvgftiaxcNv9ZFhubMaV6owzPNUSmQ==}
+    cpu: [arm64]
+    os: [win32]
+
+  '@opentui/core-win32-x64@0.9.13':
+    resolution: {integrity: sha512-DbkSWgKKNgi2gO0FgRmqEB1opSUo44hiEpwuktbVcwgB886V6zNMbTPP/sfMMUT7F156jaxhguMxutw4QZm8Rw==}
+    cpu: [x64]
+    os: [win32]
+
+  '@opentui/core@0.9.13':
+    resolution: {integrity: sha512-jEq8bxDnaGJSAXrgx2qmrbP+3Q2tKlsXp/C2lcH59017QlcC7CAYETnaCZ27CVtJ/gGmznJUAOiZt1YppRifaw==}
+    engines: {bun: '>=1.3.14', node: '>=26.4.0'}
+    peerDependencies:
+      web-tree-sitter: 0.25.10
+
+  '@opentui/react@0.9.13':
+    resolution: {integrity: sha512-QcqRCKRMVuCI2Z2XY1RffEubwLr/eU88x2UiIfSzd+q4UCAU0468PCyhBNsizqMRDMjoB1bEAw4u8JrifLpY9A==}
+    peerDependencies:
+      react: '>=19.2.0'
+      react-devtools-core: ^7.0.1
+      ws: 8.23.0
+
   '@optimize-lodash/rollup-plugin@6.0.0':
     resolution: {integrity: sha512-zTNVDRHGcezQCT2UVK7CSqJi7YKyM1YTJPvCkbE3NecHCsI/mdlizXGqcXgoshzyemsfscY7Tf8MmGnor2HAFg==}
     engines: {node: '>= 18'}
@@ -23046,7 +23150,7 @@ packages:
   babel-plugin-polyfill-regenerator@0.6.8:
     resolution: {integrity: sha512-M762rNHfSF1EV3SLtnCJXFoQbbIIz0OyRwnCmV0KPC7qosSfCO0QLTSuJX3ayAebubhE6oYBAYPrBA5ljowaZg==}
     peerDependencies:
-      '@babel/core': 8.1.4
+      '@babel/core': 8.0.7
 
   bail@2.0.2:
     resolution: {integrity: sha512-0xO6mYd7JB2YesxDKplafRpsiOzPt9V02ddPCLbY1xYGPOX24NTyN50qnUxgCPcSoYMhKpAuBTjQoRZCAkUDRw==}
@@ -23331,6 +23435,11 @@ packages:
   buildcheck@0.0.7:
     resolution: {integrity: sha512-lHblz4ahamxpTmnsk+MNTRWsjYKv965MwOrSJyeD588rR3Jcu7swE+0wN5F+PbL5cjgu/9ObkhfzEPuofEMwLA==}
     engines: {node: '>=10.0.0'}
+
+  bun-ffi-structs@0.3.1:
+    resolution: {integrity: sha512-3gM7PpVWLyrwxWjcilSiGuhWanhZivvo6l0u573NziPH6f/gwk6McbaYgn7oJWov6pKGRTDbrg94W5DcJsKTtQ==}
+    peerDependencies:
+      typescript: ^5
 
   bundle-name@4.1.1:
     resolution: {integrity: sha512-DdH81/zPLVS11EUgWq3tEu/xn+EzljlMYooDNdzWEnFha3R3NBMpMV1UqYIpjYHV/SgpFKMIX1Oh7o06SjM/oA==}
@@ -29519,6 +29628,9 @@ packages:
     peerDependencies:
       react: '>=16.8.0'
 
+  react-devtools-core@7.0.1:
+    resolution: {integrity: sha512-C3yNvRHaizlpiASzy7b9vbnBGLrhvdhl1CbdU6EnZgxPNbai60szdLtl+VL76UNOt5bOoVTOz5rNWZxgGt+Gsw==}
+
   react-docgen-typescript@2.4.0:
     resolution: {integrity: sha512-ZtAp5XTO5HRzQctjPU0ybY0RRCQO19X/8fxn3w7y2VVTUbGHDKULPTL4ky3vB05euSgG5NpALhEhDPvQ56wvXg==}
     peerDependencies:
@@ -29610,6 +29722,12 @@ packages:
     peerDependencies:
       react: ^0.14.0 || ^15.0.0 || ^16 || ^17 || ^18 || ^19
       react-dom: ^0.14.0 || ^15.0.0 || ^16 || ^17 || ^18 || ^19
+
+  react-reconciler@0.33.0:
+    resolution: {integrity: sha512-KetWRytFv1epdpJc3J4G75I4WrplZE5jOL7Yq0p34+OVOKF4Se7WrdIdVC45XsSSmUTlht2FM/fM1FZb1mfQeA==}
+    engines: {node: '>=0.10.0'}
+    peerDependencies:
+      react: ^19.2.0
 
   react-redux@9.3.1:
     resolution: {integrity: sha512-vxMLT0lalUjbZPkoTepWyKAZbjIIFssNx/CEL9lTfwQBU6XpkGSmCNdcCIrkOBUgB68uftZMnbXVb6DwGnhRKQ==}
@@ -30299,6 +30417,9 @@ packages:
   saxes@6.0.0:
     resolution: {integrity: sha512-xAg7SOnEhrm5zI3puOOKyy1OMcMlIJZYNJY7xLBwSze0UjhPLnWfj2GF2EpT0jmzaJKIWKHLsaSSajf35bcYnA==}
     engines: {node: '>=v12.22.7'}
+
+  scheduler@0.27.0:
+    resolution: {integrity: sha512-eNv+WrVbKu1f3vbYJT/xtiF5syA5HPIMtf9IgY/nKg0sWqzAUEvqY/xm7OcZc/qafLx/iO9FgOmeSAp4v5ti/Q==}
 
   scheduler@0.28.0:
     resolution: {integrity: sha512-juorfCmIkIw8tT+p5BXSm6PJjQF/ycEYmKyzURCIt/RaZIhL+PulbQ9Yu2z1HdOJDdqDTlxA1+xKBmHXJsczAw==}
@@ -32118,6 +32239,14 @@ packages:
   web-streams-polyfill@4.0.0-beta.3:
     resolution: {integrity: sha512-QW95TCTaHmsYfHDybGMwO5IJIM93I/6vTRk+daHTWFPhwh+C8Cg7j7XyKrwrj8Ib6vYXe0ocYNrmzY4xAAN6ug==}
     engines: {node: '>= 14'}
+
+  web-tree-sitter@0.25.10:
+    resolution: {integrity: sha512-Y09sF44/13XvgVKgO2cNDw5rGk6s26MgoZPXLESvMXeefBf7i6/73eFurre0IsTW6E14Y0ArIzhUMmjoc7xyzA==}
+    peerDependencies:
+      '@types/emscripten': ^1.40.0
+    peerDependenciesMeta:
+      '@types/emscripten':
+        optional: true
 
   web-vitals@6.2.1:
     resolution: {integrity: sha512-rLcLXA2sx6+9dE88NHFubwTtGxpK4yYBLj6qHPdFoCaLr0cXGb4efOqtKLlm4loGA4OEKHIQKMKzZkKyOh5ctw==}
@@ -40675,11 +40804,13 @@ snapshots:
       - utf-8-validate
       - ws
 
-  '@opencode-ai/plugin@1.14.48':
+  '@opencode-ai/plugin@1.14.48(@opentui/core@0.9.13(typescript@7.0.2)(web-tree-sitter@0.25.10))':
     dependencies:
       '@opencode-ai/sdk': 1.14.48
       effect: 4.0.0-beta.103
       zod: 4.6.7
+    optionalDependencies:
+      '@opentui/core': 0.9.13(typescript@7.0.2)(web-tree-sitter@0.25.10)
 
   '@opencode-ai/sdk@1.14.48':
     dependencies:
@@ -42000,6 +42131,59 @@ snapshots:
     dependencies:
       '@opentelemetry/api': 1.10.0
       '@opentelemetry/core': 3.1.1(@opentelemetry/api@1.10.0)
+
+  '@opentui/core-darwin-arm64@0.9.13':
+    optional: true
+
+  '@opentui/core-darwin-x64@0.9.13':
+    optional: true
+
+  '@opentui/core-linux-arm64-musl@0.9.13':
+    optional: true
+
+  '@opentui/core-linux-arm64@0.9.13':
+    optional: true
+
+  '@opentui/core-linux-x64-musl@0.9.13':
+    optional: true
+
+  '@opentui/core-linux-x64@0.9.13':
+    optional: true
+
+  '@opentui/core-win32-arm64@0.9.13':
+    optional: true
+
+  '@opentui/core-win32-x64@0.9.13':
+    optional: true
+
+  '@opentui/core@0.9.13(typescript@7.0.2)(web-tree-sitter@0.25.10)':
+    dependencies:
+      bun-ffi-structs: 0.3.1(typescript@7.0.2)
+      diff: 9.0.0
+      string-width: 7.2.0
+      web-tree-sitter: 0.25.10
+    optionalDependencies:
+      '@opentui/core-darwin-arm64': 0.9.13
+      '@opentui/core-darwin-x64': 0.9.13
+      '@opentui/core-linux-arm64': 0.9.13
+      '@opentui/core-linux-arm64-musl': 0.9.13
+      '@opentui/core-linux-x64': 0.9.13
+      '@opentui/core-linux-x64-musl': 0.9.13
+      '@opentui/core-win32-arm64': 0.9.13
+      '@opentui/core-win32-x64': 0.9.13
+    transitivePeerDependencies:
+      - typescript
+
+  '@opentui/react@0.9.13(react-devtools-core@7.0.1(bufferutil@4.1.0))(react@19.3.1)(typescript@7.0.2)(web-tree-sitter@0.25.10)(ws@8.23.0(bufferutil@4.1.0))':
+    dependencies:
+      '@opentui/core': 0.9.13(typescript@7.0.2)(web-tree-sitter@0.25.10)
+      react: 19.3.1
+      react-devtools-core: 7.0.1(bufferutil@4.1.0)
+      react-reconciler: 0.33.0(react@19.3.1)
+      ws: 8.23.0(bufferutil@4.1.0)
+    transitivePeerDependencies:
+      - typescript
+      - web-tree-sitter
 
   '@optimize-lodash/rollup-plugin@6.0.0(rollup@4.67.4)':
     dependencies:
@@ -47038,6 +47222,10 @@ snapshots:
 
   buildcheck@0.0.7:
     optional: true
+
+  bun-ffi-structs@0.3.1(typescript@7.0.2):
+    dependencies:
+      typescript: 7.0.2
 
   bundle-name@4.1.1:
     dependencies:
@@ -54582,6 +54770,14 @@ snapshots:
       date-fns-jalali: 4.1.0-0
       react: 19.3.1
 
+  react-devtools-core@7.0.1(bufferutil@4.1.0):
+    dependencies:
+      shell-quote: 1.12.0
+      ws: 7.5.14(bufferutil@4.1.0)
+    transitivePeerDependencies:
+      - bufferutil
+      - utf-8-validate
+
   react-docgen-typescript@2.4.0(patch_hash=72ad9e4cf9a40a5fe81ef734342a161c384244ff341bd04215a405bbea3bbbe6)(typescript@6.0.3):
     dependencies:
       typescript: 6.0.3
@@ -54697,6 +54893,11 @@ snapshots:
       react-dom: 19.3.1(react@19.3.1)
       react-lifecycles-compat: 3.0.4
       warning: 4.0.3
+
+  react-reconciler@0.33.0(react@19.3.1):
+    dependencies:
+      react: 19.3.1
+      scheduler: 0.27.0
 
   react-redux@9.3.1(@types/react@19.3.0)(react@19.3.1)(redux@5.0.1):
     dependencies:
@@ -55739,6 +55940,8 @@ snapshots:
   saxes@6.0.0:
     dependencies:
       xmlchars: 2.2.0
+
+  scheduler@0.27.0: {}
 
   scheduler@0.28.0: {}
 
@@ -57898,6 +58101,8 @@ snapshots:
   web-streams-polyfill@3.3.3: {}
 
   web-streams-polyfill@4.0.0-beta.3: {}
+
+  web-tree-sitter@0.25.10: {}
 
   web-vitals@6.2.1: {}
 

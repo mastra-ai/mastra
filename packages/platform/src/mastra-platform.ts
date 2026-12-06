@@ -24,9 +24,9 @@ import {
   PlatformKnowledgeInstances,
   PlatformMemoryInstances,
   PlatformProjects,
-  waitUntilReady,
+  setupManagedAgents,
 } from './provisioning/index';
-import type { WaitOptions } from './provisioning/index';
+import type { ManagedAgentsSetupStatus, WaitOptions } from './provisioning/index';
 
 export interface PlatformStorageOptions {
   /** The storage's id in Mastra. Defaults to the database id. */
@@ -69,7 +69,7 @@ export interface MastraProjectOptions {
  */
 export type MastraPlatformOptions = MastraProjectOptions;
 
-export type ManagedAgentsSetupStatus = 'none' | 'provisioning' | 'ready' | 'failed';
+export type { ManagedAgentsSetupStatus };
 
 const DEFAULT_API_URL = 'https://platform.mastra.ai';
 
@@ -276,17 +276,7 @@ export class MastraProject {
    * it is ready. Safe to call on a project that is already set up.
    */
   async setupAgents(options: WaitOptions = {}): Promise<void> {
-    const { ready } = await this.#api.request<{ ready: boolean }>('POST', `${this.#agentsPath}/setup`);
-    if (ready) return;
-    await waitUntilReady(
-      async () => {
-        const status = await this.agentsSetupStatus();
-        // `none` until the setup started above is recorded.
-        return { status: status === 'none' ? 'provisioning' : status };
-      },
-      `Managed agents setup for project ${this.projectId}`,
-      options,
-    );
+    await setupManagedAgents(this.#api, this.projectId, options);
   }
 
   get #agentsPath() {

@@ -140,65 +140,46 @@ describe('Credentials interface shape', () => {
   });
 });
 
-describe('openBrowser', () => {
-  const originalPlatform = process.platform;
-
-  async function loadWithMockedExec() {
-    vi.resetModules();
-    const execFileSync = vi.fn();
-    vi.doMock('node:child_process', () => ({ execFileSync }));
-    const { openBrowser } = await import('./credentials.js');
-    return { openBrowser, execFileSync };
-  }
-
-  function setPlatform(platform: NodeJS.Platform) {
-    Object.defineProperty(process, 'platform', { value: platform, configurable: true });
-  }
-
+describe('login', () => {
   afterEach(() => {
-    setPlatform(originalPlatform);
     vi.doUnmock('node:child_process');
+    vi.doUnmock('node:os');
   });
 
-  it.each(['file:///etc/passwd', 'javascript:alert(1)', 'calc.exe', '--help', '', 'ftp://example.com/x'])(
-    'refuses to open %j and never spawns a process',
-    async url => {
-      const { openBrowser, execFileSync } = await loadWithMockedExec();
+  it('prints the sign-in URL and saves credentials from the browser callback', async () => {
+    const { mkdtemp, readFile } = await import('node:fs/promises');
+    const { tmpdir } = await import('node:os');
+    const home = await mkdtemp(`${tmpdir()}/mastra-login-`);
+    vi.resetModules();
+    vi.doMock('node:child_process', () => ({ execFileSync: vi.fn() }));
+    vi.doMock('node:os', async orig => ({ ...(await orig<typeof import('node:os')>()), homedir: () => home }));
+    const { login } = await import('./credentials.js');
+    const consoleInfo = vi.spyOn(console, 'info');
 
-      expect(() => openBrowser(url)).toThrow(/Refusing to open/);
-      expect(execFileSync).not.toHaveBeenCalled();
-    },
-  );
+    const pending = login(undefined, { source: 'create-factory' });
+    let loginUrl = '';
+    await vi.waitFor(() => {
+      loginUrl =
+        consoleInfo.mock.calls.map(([m]) => String(m).match(/https?:\/\/\S+login\S+/)?.[0]).find(Boolean) ?? '';
+      expect(loginUrl).not.toBe('');
+    });
 
-  it('passes the URL as a single argument on macOS', async () => {
-    setPlatform('darwin');
-    const { openBrowser, execFileSync } = await loadWithMockedExec();
+    const url = new URL(loginUrl);
+    expect(url.searchParams.get('source')).toBe('create-factory');
+    const user = { id: 'u1', email: 'e@e.com', firstName: 'A', lastName: 'B' };
+    const callback = new URL(`http://127.0.0.1:${url.searchParams.get('cli_port')}/callback`);
+    callback.search = new URLSearchParams({
+      state: url.searchParams.get('state')!,
+      token: 'tok',
+      refresh_token: 'ref',
+      user: JSON.stringify(user),
+      org: 'org-1',
+    }).toString();
+    const res = await fetch(callback);
 
-    openBrowser('https://example.com/login?a=1&b=2');
-
-    expect(execFileSync).toHaveBeenCalledWith('open', ['https://example.com/login?a=1&b=2']);
-  });
-
-  it('does not route the URL through cmd.exe on Windows', async () => {
-    setPlatform('win32');
-    const { openBrowser, execFileSync } = await loadWithMockedExec();
-
-    openBrowser('https://example.com/login?a=1&calc.exe');
-
-    expect(execFileSync).toHaveBeenCalledWith('rundll32.exe', [
-      'url.dll,FileProtocolHandler',
-      'https://example.com/login?a=1&calc.exe',
-    ]);
-    expect(execFileSync.mock.calls.some(([cmd]) => /^cmd/i.test(String(cmd)))).toBe(false);
-  });
-
-  it('percent-encodes shell metacharacters that are not valid in a URL', async () => {
-    setPlatform('darwin');
-    const { openBrowser, execFileSync } = await loadWithMockedExec();
-
-    openBrowser('http://localhost:3000/a b"$(touch x)`id`');
-
-    const [, args] = execFileSync.mock.calls[0]!;
-    expect(args).toEqual(['http://localhost:3000/a%20b%22$(touch%20x)%60id%60']);
+    expect(res.status).toBe(200);
+    await expect(pending).resolves.toMatchObject({ token: 'tok', organizationId: 'org-1', user });
+    expect(JSON.parse(await readFile(`${home}/.mastra/credentials.json`, 'utf-8'))).toMatchObject({ token: 'tok' });
+    expect(consoleInfo).toHaveBeenCalledWith('   Logged in as e@e.com\n');
   });
 });

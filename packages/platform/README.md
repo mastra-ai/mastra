@@ -132,9 +132,9 @@ Signed in as an organization member (for example with a token from `mastra auth 
 ```ts
 const platform = new MastraPlatform({ accessToken: process.env.MASTRA_API_TOKEN, organizationId: 'org_123' });
 
-const created = await platform.projects.create({ name: 'Support Desk' });
+// `agents` sets the project up to run managed agents and waits until it's ready.
+const created = await platform.projects.create({ name: 'Support Desk', agents: true });
 const project = platform.getProject(created.id);
-await project.setupAgents();
 
 const [production] = await project.environments.list();
 const memory = await project.memoryInstances.create({ name: 'support-memory' });

@@ -122,8 +122,26 @@ export interface PlatformProject {
 
 export interface CreatePlatformProjectInput {
   name: string;
-  /** Region to run the project in, e.g. `us-east`. */
-  region?: string;
+  /** Set the project up to run managed agents, and wait until it's ready. Off by default. */
+  agents?: boolean | WaitOptions;
+}
+
+export type ManagedAgentsSetupStatus = 'none' | 'provisioning' | 'ready' | 'failed';
+
+/** Sets a project up to run managed agents, then waits until it's ready. Safe to repeat. */
+export async function setupManagedAgents(api: PlatformApi, projectId: string, options: WaitOptions = {}) {
+  const path = `/v1/server/projects/${id(projectId)}/agents/setup`;
+  const { ready } = await api.request<{ ready: boolean }>('POST', path);
+  if (ready) return;
+  await waitUntilReady(
+    async () => {
+      const { status } = await api.request<{ status: ManagedAgentsSetupStatus }>('GET', path);
+      // `none` until the setup started above is recorded.
+      return { status: status === 'none' ? 'provisioning' : status };
+    },
+    `Managed agents setup for project ${projectId}`,
+    options,
+  );
 }
 
 /** Projects in the organization. Needs a user session or an organization API key. */
@@ -134,8 +152,11 @@ export class PlatformProjects {
     return (await this.api.request<{ projects: PlatformProject[] }>('GET', '/v1/server/projects')).projects;
   }
 
-  async create(input: CreatePlatformProjectInput): Promise<PlatformProject> {
-    return (await this.api.request<{ project: PlatformProject }>('POST', '/v1/server/projects', input)).project;
+  /** Creates a project. Pass `agents` to also set it up to run managed agents. */
+  async create({ name, agents }: CreatePlatformProjectInput): Promise<PlatformProject> {
+    const project = await this.api.request<PlatformProject>('POST', '/v1/projects', { name });
+    if (agents) await setupManagedAgents(this.api, project.id, typeof agents === 'object' ? agents : {});
+    return project;
   }
 
   async get(projectId: string): Promise<PlatformProject> {

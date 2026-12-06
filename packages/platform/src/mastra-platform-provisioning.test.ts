@@ -88,14 +88,16 @@ function platformControlPlane() {
     };
 
     let m: RegExpMatchArray | null;
-    if (path === '/v1/server/projects') {
-      if (method === 'GET') return send(200, { projects: [...projects.values()] });
+    const newProject = () => {
       const id = `proj_${nextId++}`;
       const project = { id, name: body.name, slug: body.name.toLowerCase(), organizationId: ORG_ID };
       projects.set(id, project);
-      const production = { id: `env_${nextId++}`, projectId: id, name: 'Production', type: 'production' };
-      environments.set(production.id, production);
-      return send(200, { project, deploys: [] });
+      return project;
+    };
+    // A new project has no environments yet.
+    if (path === '/v1/projects' && method === 'POST') return send(201, newProject());
+    if (path === '/v1/server/projects') {
+      if (method === 'GET') return send(200, { projects: [...projects.values()] });
     }
 
     const projectMatch = path.match(/^\/v1\/(?:server\/)?projects\/([^/]+)(\/.*)?$/);
@@ -251,8 +253,8 @@ describe('MastraPlatform project provisioning', () => {
     expect(await platform.projects.list()).toContainEqual(created);
 
     const project = platform.getProject(created.id);
-    const [production] = await project.environments.list();
-    expect(production).toMatchObject({ type: 'production' });
+    const production = await project.environments.create({ name: 'production', type: 'production' });
+    expect(await project.environments.list()).toEqual([production]);
 
     const memory = await project.memoryInstances.create({ name: 'support-memory' });
     expect(memory.status).toBe('provisioning');
@@ -272,13 +274,13 @@ describe('MastraPlatform project provisioning', () => {
       'TURSO_AUTH_TOKEN',
     ]);
 
-    const filesystem = await project.filesystems.create({ environmentId: production!.id, name: 'uploads' });
+    const filesystem = await project.filesystems.create({ environmentId: production.id, name: 'uploads' });
     expect(await project.filesystems.waitUntilReady(filesystem.id, wait)).toMatchObject({
       name: 'uploads',
-      environmentId: production!.id,
+      environmentId: production.id,
       status: 'ready',
     });
-    expect((await project.filesystems.list(production!.id)).map(fs => fs.id)).toEqual([filesystem.id]);
+    expect((await project.filesystems.list(production.id)).map(fs => fs.id)).toEqual([filesystem.id]);
   });
 
   it('turns a provisioned database into Mastra storage that memory saves to', async () => {
@@ -304,15 +306,29 @@ describe('MastraPlatform project provisioning', () => {
     }
   });
 
+  it('creates a project with no environments or agents until asked', async () => {
+    const platform = signedIn();
+    const created = await platform.projects.create({ name: 'Plain' });
+    expect(await platform.projects.list()).toContainEqual(created);
+    expect(await platform.getProject(created.id).environments.list()).toEqual([]);
+    expect(await platform.getProject(created.id).agentsSetupStatus()).toBe('none');
+  });
+
+  it('creates a project that is ready to run managed agents', async () => {
+    const platform = signedIn();
+    const created = await platform.projects.create({ name: 'Agents ready', agents: wait });
+    expect(await platform.getProject(created.id).agentsSetupStatus()).toBe('ready');
+  });
+
   it('picks the store for each kind of database', async () => {
     const project = signedIn().getProject((await signedIn().projects.create({ name: 'Stores' })).id);
     const { environments } = project;
-    const [production] = await environments.list();
+    const production = await environments.create({ name: 'production', type: 'production' });
     const stores = [];
     for (const input of [
       { kind: 'neon', name: 'neon-db' },
-      { kind: 'postgres', name: 'pg-db', environmentId: production!.id },
-      { kind: 'redis', name: 'cache', environmentId: production!.id },
+      { kind: 'postgres', name: 'pg-db', environmentId: production.id },
+      { kind: 'redis', name: 'cache', environmentId: production.id },
     ] as const) {
       const database = await project.databases.create(input);
       await project.databases.waitUntilReady(database.id, wait);
@@ -332,14 +348,14 @@ describe('MastraPlatform project provisioning', () => {
   it('removes what it provisioned, and the project itself', async () => {
     const platform = signedIn();
     const project = platform.getProject((await platform.projects.create({ name: 'Scratch' })).id);
-    const [production] = await project.environments.list();
+    const production = await project.environments.create({ name: 'production', type: 'production' });
     const memory = await project.memoryInstances.create({ name: 'scratch' });
-    const filesystem = await project.filesystems.create({ environmentId: production!.id, name: 'tmp' });
+    const filesystem = await project.filesystems.create({ environmentId: production.id, name: 'tmp' });
 
     await project.memoryInstances.delete(memory.id);
     await project.filesystems.delete(filesystem);
     expect(await project.memoryInstances.list()).toEqual([]);
-    expect(await project.filesystems.list(production!.id)).toEqual([]);
+    expect(await project.filesystems.list(production.id)).toEqual([]);
 
     await platform.projects.delete(project.projectId);
     await expect(platform.projects.get(project.projectId)).rejects.toMatchObject({ status: 404 });
