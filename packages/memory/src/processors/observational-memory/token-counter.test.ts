@@ -1,8 +1,11 @@
 import { AsyncLocalStorage } from 'node:async_hooks';
+import { createHash, randomBytes } from 'node:crypto';
 import type { MastraToolInvocation } from '@mastra/core/agent/message-list';
+import { ModelRouterLanguageModel } from '@mastra/core/llm';
 import probeImageSize from 'probe-image-size';
 import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
 
+import { buildPdf } from './__tests__/pdf-fixture';
 import { TokenCounter } from './token-counter';
 
 vi.mock('probe-image-size', () => ({
@@ -22,6 +25,20 @@ function getCachedEstimateByKind(part: any, kind: string) {
   const cache = part.providerMetadata.mastra.tokenEstimate;
   const entries = cache.key ? [cache] : Object.values(cache);
   return entries.filter((entry: any) => entry.key.includes(kind)).at(-1);
+}
+
+function pdfMessage(pdf: Buffer) {
+  return createMessage({
+    format: 2,
+    parts: [
+      {
+        type: 'file',
+        data: `data:application/pdf;base64,${pdf.toString('base64')}`,
+        mimeType: 'application/pdf',
+        filename: 'drawing.pdf',
+      },
+    ],
+  });
 }
 
 const TOOL_NAME = 'findUserTool';
@@ -461,14 +478,268 @@ describe('TokenCounter', () => {
       expect(pdfUrlTokens).toBeLessThan(50);
     });
 
+    describe('PDF page-based estimates', () => {
+      const MB = 1024 * 1024;
+      const providers = [
+        { name: 'OpenAI', model: { provider: 'openai', modelId: 'gpt-5' } },
+        { name: 'an unknown provider', model: undefined },
+      ] as const;
+
+      for (const { name, model } of providers) {
+        it(`estimates a 1-page 1 MB PDF under 5,000 tokens for ${name}`, () => {
+          const tokens = new TokenCounter(model ? { model } : undefined).countMessage(
+            pdfMessage(buildPdf({ pages: 1, sizeBytes: MB })),
+          );
+
+          expect(tokens).toBeLessThan(5_000);
+        });
+
+        it(`estimates a 30-page PDF at least 10x a 1-page PDF of the same size for ${name}`, () => {
+          const onePage = new TokenCounter(model ? { model } : undefined).countMessage(
+            pdfMessage(buildPdf({ pages: 1, sizeBytes: MB })),
+          );
+          const thirtyPages = new TokenCounter(model ? { model } : undefined).countMessage(
+            pdfMessage(buildPdf({ pages: 30, sizeBytes: MB })),
+          );
+
+          expect(thirtyPages).toBeGreaterThanOrEqual(onePage * 10);
+        });
+      }
+
+      it('does not grow with file size for a single page', () => {
+        const small = new TokenCounter().countMessage(pdfMessage(buildPdf({ pages: 1, sizeBytes: 200 * 1024 })));
+        const large = new TokenCounter().countMessage(pdfMessage(buildPdf({ pages: 1, sizeBytes: 6 * MB })));
+
+        expect(large - small).toBeLessThan(100);
+      });
+
+      it('reads the page count from compressed object streams', () => {
+        const plain = new TokenCounter().countMessage(pdfMessage(buildPdf({ pages: 30, sizeBytes: MB })));
+        const compressed = new TokenCounter().countMessage(
+          pdfMessage(buildPdf({ pages: 30, sizeBytes: MB, objectStreams: true })),
+        );
+
+        expect(compressed).toBe(plain);
+      });
+
+      it('orders providers by their per-page cost for the same PDF', () => {
+        const pdf = buildPdf({ pages: 10, sizeBytes: MB });
+        const count = (provider: string, modelId: string) =>
+          new TokenCounter({ model: { provider, modelId } }).countMessage(pdfMessage(pdf));
+
+        const google = count('google', 'gemini-2.5-flash');
+        const openai = count('openai', 'gpt-5');
+        const anthropic = count('anthropic', 'claude-sonnet-4-5');
+
+        expect(google).toBeLessThan(openai);
+        expect(openai).toBeLessThanOrEqual(anthropic);
+        // Ten pages at 560 tokens each (measured with Gemini countTokens on 2.5 and 3), plus the
+        // message overhead.
+        expect(google).toBeGreaterThanOrEqual(5_600);
+        expect(google).toBeLessThan(5_600 + 100);
+      });
+
+      it('uses the real provider behind mastra/ and openrouter/ model IDs', () => {
+        const pdf = buildPdf({ pages: 10, sizeBytes: MB });
+        const count = (model: string | { provider: string; modelId: string }) =>
+          new TokenCounter({ model }).countMessage(pdfMessage(pdf));
+
+        const google = count('google/gemini-2.5-flash');
+        const anthropic = count('anthropic/claude-sonnet-4-5');
+
+        // String IDs, as passed in OM config.
+        expect(count('mastra/google/gemini-2.5-flash')).toBe(google);
+        expect(count('openrouter/google/gemini-2.5-flash')).toBe(google);
+        expect(count('openrouter/anthropic/claude-sonnet-4.5')).toBe(anthropic);
+        // The model router reports OpenRouter models as provider 'openrouter', model 'anthropic/...'.
+        expect(count({ provider: 'openrouter', modelId: 'anthropic/claude-sonnet-4.5' })).toBe(anthropic);
+        expect(count({ provider: 'mastra', modelId: 'google/gemini-2.5-flash' })).toBe(google);
+      });
+
+      it('never sends mastra/ or openrouter/ PDFs to a provider count endpoint', async () => {
+        vi.stubEnv('ANTHROPIC_API_KEY', 'test-anthropic-key');
+        vi.stubEnv('GOOGLE_GENERATIVE_AI_API_KEY', 'test-google-key');
+        const fetchMock = vi
+          .fn()
+          .mockResolvedValue({ ok: true, json: async () => ({ input_tokens: 1, totalTokens: 1 }) });
+        globalThis.fetch = fetchMock as typeof fetch;
+        const pdf = buildPdf({ pages: 10, sizeBytes: MB });
+        const countAsync = (model: string | { provider: string; modelId: string }) =>
+          new TokenCounter({ model }).countMessageAsync(pdfMessage(pdf));
+        const estimate = (model: string) => new TokenCounter({ model }).countMessage(pdfMessage(pdf));
+
+        const anthropic = estimate('anthropic/claude-sonnet-4-5');
+        const google = estimate('google/gemini-2.5-flash');
+        expect(await countAsync('openrouter/anthropic/claude-sonnet-4.5')).toBe(anthropic);
+        expect(await countAsync({ provider: 'openrouter', modelId: 'anthropic/claude-sonnet-4.5' })).toBe(anthropic);
+        expect(await countAsync('openrouter/google/gemini-2.5-flash')).toBe(google);
+        expect(await countAsync('mastra/google/gemini-2.5-flash')).toBe(google);
+        expect(await countAsync({ provider: 'mastra', modelId: 'anthropic/claude-sonnet-4-5' })).toBe(anthropic);
+        expect(fetchMock).not.toHaveBeenCalled();
+
+        // The same keys do reach the endpoint when the user configured the provider directly.
+        await countAsync('anthropic/claude-sonnet-4-5');
+        expect(fetchMock).toHaveBeenCalledTimes(1);
+        expect(String(fetchMock.mock.calls[0]![0])).toContain('api.anthropic.com');
+      });
+
+      it('keeps configured gateway routing when counting PDFs', async () => {
+        vi.stubEnv('GOOGLE_GENERATIVE_AI_API_KEY', 'test-google-key');
+        const fetchMock = vi.fn().mockResolvedValue({ ok: true, json: async () => ({ totalTokens: 1 }) });
+        globalThis.fetch = fetchMock as typeof fetch;
+        const model = new ModelRouterLanguageModel('mastra/google/gemini-2.5-flash');
+        const message = pdfMessage(buildPdf({ pages: 1, sizeBytes: MB }));
+        const counter = new TokenCounter();
+        const expected = new TokenCounter({ model: 'google/gemini-2.5-flash' }).countMessage(
+          pdfMessage(buildPdf({ pages: 1, sizeBytes: MB })),
+        );
+        const actual = await counter.runWithModelContext(model, () => counter.countMessageAsync(message));
+        const actorContext = { provider: model.provider, modelId: model.modelId, model };
+        const actorMessage = pdfMessage(buildPdf({ pages: 1, sizeBytes: MB }));
+        const actorActual = await counter.runWithModelContext(actorContext, () =>
+          counter.countMessageAsync(actorMessage),
+        );
+        expect(fetchMock).not.toHaveBeenCalled();
+        expect(actual).toBe(expected);
+        expect(actorActual).toBe(expected);
+      });
+
+      it('still counts PDFs at the provider endpoint for a direct router model', async () => {
+        vi.stubEnv('GOOGLE_GENERATIVE_AI_API_KEY', 'test-google-key');
+        const fetchMock = vi.fn().mockResolvedValue({ ok: true, json: async () => ({ totalTokens: 777 }) });
+        globalThis.fetch = fetchMock as typeof fetch;
+        const model = new ModelRouterLanguageModel('google/gemini-2.5-flash');
+        const counter = new TokenCounter();
+        await counter.runWithModelContext({ provider: model.provider, modelId: model.modelId, model }, () =>
+          counter.countMessageAsync(pdfMessage(buildPdf({ pages: 1, sizeBytes: MB }))),
+        );
+        expect(fetchMock).toHaveBeenCalledTimes(1);
+        expect(fetchMock.mock.calls[0]![0]).toContain('gemini-2.5-flash:countTokens');
+      });
+
+      it('invalidates persisted v8 PDF local-fallback estimates', async () => {
+        vi.stubEnv('GOOGLE_GENERATIVE_AI_API_KEY', 'test-google-key');
+        globalThis.fetch = vi.fn().mockResolvedValue({ ok: false }) as typeof fetch;
+        const model = 'google/gemini-2.5-flash';
+        const message = pdfMessage(buildPdf({ pages: 1, sizeBytes: MB }));
+        await new TokenCounter({ model }).countMessageAsync(message);
+        const part = message.content.parts[0];
+        const cache = part.providerMetadata.mastra.tokenEstimate;
+        const entries = cache.key ? [cache] : Object.values(cache);
+        for (const entry of entries as any[]) {
+          entry.v = 8;
+          entry.source = 'v8:tokenx';
+          entry.tokens = 52_341;
+        }
+        const persisted = JSON.parse(JSON.stringify(message));
+        const fresh = await new TokenCounter({ model }).countMessageAsync(
+          pdfMessage(buildPdf({ pages: 1, sizeBytes: MB })),
+        );
+        expect(await new TokenCounter({ model }).countMessageAsync(persisted)).toBe(fresh);
+      });
+
+      it('reads the provider and model after a mastra/ or openrouter/ prefix', () => {
+        const contextOf = (model: string | { provider: string; modelId: string }) =>
+          new TokenCounter({ model })['getModelContext']();
+
+        expect(contextOf('mastra/openai/gpt-5')).toEqual({ provider: 'openai', modelId: 'gpt-5', gateway: 'mastra' });
+        expect(contextOf('openrouter/anthropic/claude-sonnet-4.5')).toEqual({
+          provider: 'anthropic',
+          modelId: 'claude-sonnet-4.5',
+          gateway: 'openrouter',
+        });
+        expect(contextOf({ provider: 'openrouter', modelId: 'google/gemini-2.5-flash' })).toEqual({
+          provider: 'google',
+          modelId: 'gemini-2.5-flash',
+          gateway: 'openrouter',
+        });
+        // Without a second segment there is no provider to read, so the gateway name stays.
+        expect(contextOf('openrouter/auto')).toEqual({ provider: 'openrouter', modelId: 'auto' });
+        expect(contextOf('openai/gpt-5')).toEqual({ provider: 'openai', modelId: 'gpt-5' });
+      });
+
+      it('falls back to a bounded size-based page guess when the PDF cannot be read', () => {
+        const unreadable = createMessage({
+          format: 2,
+          parts: [
+            {
+              type: 'file',
+              data: `data:application/pdf;base64,${randomBytes(MB).toString('base64')}`,
+              mimeType: 'application/pdf',
+              filename: 'broken.pdf',
+            },
+          ],
+        });
+
+        const tokens = new TokenCounter().countMessage(unreadable);
+
+        // ~10 assumed pages, far below the old bytes/4 count of ~262K.
+        expect(tokens).toBeGreaterThan(5_000);
+        expect(tokens).toBeLessThan(20_000);
+      });
+
+      it('persists the PDF page count on the part so later counts skip parsing', () => {
+        const part: Record<string, any> = {
+          type: 'file',
+          data: `data:application/pdf;base64,${buildPdf({ pages: 3, sizeBytes: 50_000 }).toString('base64')}`,
+          mimeType: 'application/pdf',
+          filename: 'drawing.pdf',
+        };
+        const message = createMessage({ format: 2, parts: [part] });
+        const first = new TokenCounter().countMessage(message);
+
+        expect(part.providerMetadata.mastra.pdfPageCount).toBe(3);
+
+        // A persisted count wins over the bytes, so the stored value is what gets used.
+        part.providerMetadata.mastra.pdfPageCount = 6;
+        delete part.providerMetadata.mastra.tokenEstimate;
+        const second = new TokenCounter().countMessage(message);
+
+        expect(second - first).toBe(3 * 1300);
+      });
+
+      it('recomputes PDF estimates that were cached by the old bytes-based estimator', () => {
+        const pdf = buildPdf({ pages: 1, sizeBytes: MB });
+        const part: Record<string, any> = {
+          type: 'file',
+          data: `data:application/pdf;base64,${pdf.toString('base64')}`,
+          mimeType: 'application/pdf',
+          filename: 'drawing.pdf',
+        };
+        const message = createMessage({ format: 2, parts: [part] });
+        const counter = new TokenCounter();
+        counter.countMessage(message);
+
+        // Rewrite the stored entry to look like one persisted by the bytes/4 estimator.
+        const entry = getCachedEstimateByKind(part, 'non-image-file');
+        const legacyPayload = JSON.stringify({
+          kind: 'non-image-file',
+          provider: 'fallback',
+          modelId: null,
+          estimator: 'bytes',
+          source: 'data-uri',
+          sizeBytes: pdf.length,
+          mimeType: 'application/pdf',
+          filename: 'drawing.pdf',
+        });
+        const legacyKey = entry.key.replace(/[0-9a-f]{64}$/, createHash('sha256').update(legacyPayload).digest('hex'));
+        part.providerMetadata.mastra.tokenEstimate = { ...entry, key: legacyKey, tokens: 262_144 };
+
+        const recount = new TokenCounter().countMessage(message);
+
+        expect(recount).toBeLessThan(5_000);
+      });
+    });
+
     // The local/sync counting path used to count only the descriptor JSON
     // (~8 tokens) for inline file bodies, so the Observational Memory
     // threshold never tripped on large attachments. Local counting now
-    // estimates token cost from the attachment's byte size and mime type
-    // so large inline files are reflected in OM and context budgets.
+    // estimates token cost from the attachment's contents and mime type
+    // (page count for PDFs) so large inline files are reflected in OM and
+    // context budgets.
     // (countMessagesAsync() can still use provider token-count endpoints
     // for supported providers; this only improves the local fallback.)
-    it('counts inline PDF file bytes instead of only the file descriptor', () => {
+    it('counts an inline PDF body instead of only the file descriptor', () => {
       const counter = new TokenCounter();
       const uploadedPdfMessage = createMessage({
         format: 2,
@@ -484,10 +755,10 @@ describe('TokenCounter', () => {
 
       const uploadedPdfTokens = counter.countMessage(uploadedPdfMessage);
 
-      // 200_000 base64 chars decodes to ~150_000 bytes; with the default
-      // PDF heuristic (bytes/4) that's ~37_500 tokens — well above the
+      // 200_000 base64 chars decodes to ~150_000 bytes with no readable page
+      // tree, so two pages are assumed: ~2_600 tokens, well above the
       // ~8-token descriptor estimate that used to be returned.
-      expect(uploadedPdfTokens).toBeGreaterThan(10_000);
+      expect(uploadedPdfTokens).toBeGreaterThan(1_000);
     });
 
     it('scales local non-image file estimates with byte size for text mime types', () => {
@@ -528,8 +799,8 @@ describe('TokenCounter', () => {
       const googleTokens = googleCounter.countMessage(buildMessage());
       const anthropicTokens = anthropicCounter.countMessage(buildMessage());
 
-      // Google bills PDFs at 258 tokens/page (~5KB/page); Anthropic bills at
-      // 1500–3000 tokens/page. So for any given non-trivial size Google's
+      // Google bills PDFs at 560 tokens/page (measured with Gemini countTokens);
+      // Anthropic bills at 1500–3000 tokens/page. So for the same PDF Google's
       // estimate is significantly smaller.
       expect(googleTokens).toBeLessThan(anthropicTokens);
     });
