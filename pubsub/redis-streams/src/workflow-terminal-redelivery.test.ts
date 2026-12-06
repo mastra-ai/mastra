@@ -9,35 +9,52 @@ import { z } from 'zod';
 import { REDIS_URL } from '../test-fixtures/harness';
 import { RedisStreamsPubSub } from './index';
 
-it('redelivers the original successful terminal event beyond the stream delivery cap', async () => {
-  const pubsub = new RedisStreamsPubSub({ url: REDIS_URL, keyPrefix: randomUUID(), blockMs: 50 });
-  const execute = vi.fn(async () => 'done');
-  const workflow = createWorkflow({ id: 'terminal', inputSchema: z.string(), outputSchema: z.string() })
-    .then(createStep({ id: 'finish', inputSchema: z.string(), outputSchema: z.string(), execute }))
-    .commit();
-  let attempts = 0;
-  const onWorkflowTerminal = vi.fn<NonNullable<OrchestrationWorkerConfig['onWorkflowTerminal']>>(async () => {
-    if (++attempts <= 5) throw new Error('receipt store unavailable');
-  });
-  const mastra = new Mastra({
-    workflows: { workflow },
-    storage: new InMemoryStore(),
-    pubsub,
-    workers: [new OrchestrationWorker({ onWorkflowTerminal })],
-    logger: false,
-  });
-  try {
-    await mastra.startWorkers();
-    const run = await mastra.getWorkflow('workflow').createRun();
-    const result = run.start({ inputData: 'start' });
-    await vi.waitFor(() => expect(onWorkflowTerminal).toHaveBeenCalledTimes(6), { timeout: 5_000 });
-    expect(await result).toMatchObject({ status: 'success', result: 'done' });
-    expect(execute).toHaveBeenCalledTimes(1);
-    for (const [event] of onWorkflowTerminal.mock.calls) {
-      expect(event).toMatchObject({ type: 'workflow.end', runId: run.runId });
+it.each([false, true])(
+  'redelivers the original terminal event with backoff (localOnly=%s)',
+  async localOnly => {
+    const pubsub = new RedisStreamsPubSub({ url: REDIS_URL, keyPrefix: randomUUID(), blockMs: 50 });
+    const publish = pubsub.publish.bind(pubsub);
+    vi.spyOn(pubsub, 'publish').mockImplementation((topic, event, options) =>
+      publish(
+        topic,
+        event,
+        localOnly && topic === 'workflows' && event.type === 'workflow.end' ? { localOnly } : options,
+      ),
+    );
+    const execute = vi.fn(async () => 'done');
+    const workflow = createWorkflow({ id: 'terminal', inputSchema: z.string(), outputSchema: z.string() })
+      .then(createStep({ id: 'finish', inputSchema: z.string(), outputSchema: z.string(), execute }))
+      .commit();
+    const deliveries: number[] = [];
+    const onWorkflowTerminal = vi.fn<NonNullable<OrchestrationWorkerConfig['onWorkflowTerminal']>>(async () => {
+      deliveries.push(performance.now());
+      if (deliveries.length <= 7) throw new Error('receipt store unavailable');
+    });
+    const mastra = new Mastra({
+      workflows: { workflow },
+      storage: new InMemoryStore(),
+      pubsub,
+      workers: [new OrchestrationWorker({ onWorkflowTerminal })],
+      logger: false,
+    });
+    try {
+      await mastra.startWorkers();
+      const run = await mastra.getWorkflow('workflow').createRun();
+      const result = run.start({ inputData: 'start' });
+      await vi.waitFor(() => expect(onWorkflowTerminal).toHaveBeenCalledTimes(8), { timeout: 8_000 });
+      for (const [index, previous] of deliveries.slice(0, -1).entries()) {
+        const delay = Math.min(1_000, 50 * 2 ** index);
+        expect(deliveries[index + 1]! - previous).toBeGreaterThanOrEqual(delay * 0.75 - 5);
+      }
+      expect(await result).toMatchObject({ status: 'success', result: 'done' });
+      expect(execute).toHaveBeenCalledTimes(1);
+      for (const [event] of onWorkflowTerminal.mock.calls) {
+        expect(event).toMatchObject({ type: 'workflow.end', runId: run.runId });
+      }
+    } finally {
+      await mastra.stopWorkers();
+      await pubsub.close();
     }
-  } finally {
-    await mastra.stopWorkers();
-    await pubsub.close();
-  }
-});
+  },
+  10_000,
+);

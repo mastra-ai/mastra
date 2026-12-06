@@ -1591,6 +1591,10 @@ export class RedisStreamsPubSub extends PubSub implements LeaseProvider {
         }
         return;
       }
+      if (sub.uncappedEventTypes?.includes(event.type)) {
+        const delay = Math.min(1_000, 50 * 2 ** Math.min(attempt - 1, 5));
+        await new Promise<void>(resolve => setTimeout(resolve, delay * (0.75 + Math.random() * 0.25)));
+      }
       // Republish with incremented deliveryAttempt FIRST, then ack the
       // original entry. If the republish fails we deliberately leave the
       // original message pending so the reclaim loop (or another consumer) can
@@ -1890,7 +1894,8 @@ export class RedisStreamsPubSub extends PubSub implements LeaseProvider {
       settled = true;
       if (this.#closed || this.#localCallbacks.get(topic)?.get(cb) !== timers) return;
       const attempt = event.deliveryAttempt ?? 1;
-      if (attempt >= this.#maxDeliveryAttempts) {
+      const uncapped = this.#subscriptions.get(this.#subKey(topic, cb))?.uncappedEventTypes?.includes(event.type);
+      if (attempt >= this.#maxDeliveryAttempts && !uncapped) {
         this.#logger?.warn?.('redis-streams: dropping local event after max delivery attempts', {
           topic,
           eventId: event.id,
@@ -1900,7 +1905,9 @@ export class RedisStreamsPubSub extends PubSub implements LeaseProvider {
         });
         return;
       }
-      const delay = Math.min(1000 * 2 ** Math.min(attempt - 1, 5), 30_000);
+      const delay = uncapped
+        ? Math.min(1_000, 50 * 2 ** Math.min(attempt - 1, 5)) * (0.75 + Math.random() * 0.25)
+        : Math.min(1000 * 2 ** Math.min(attempt - 1, 5), 30_000);
       const timer = setTimeout(() => {
         timers.delete(timer);
         this.#invokeLocalCallback(topic, { ...event, deliveryAttempt: attempt + 1 }, cb, timers);
