@@ -99,7 +99,11 @@ function preparePostgresConnectionString(url: string | undefined): string | unde
         connection.searchParams.delete(option);
       }
     }
-    parsePostgresConnectionString(connection.href);
+    const { port } = parsePostgresConnectionString(connection.href);
+    if (port) {
+      const portNumber = Number(port);
+      if (!/^\d+$/.test(port) || portNumber < 1 || portNumber > 65_535) return undefined;
+    }
     return connection.href;
   } catch {
     return undefined;

@@ -95,6 +95,9 @@ test('storage_selects_configured_driver_or_rejects_managed_configuration', async
   const turso = { TURSO_DATABASE_URL: 'https://turso.example.invalid', TURSO_AUTH_TOKEN: 'test-credential' };
   const postgres = { DATABASE_URL: 'postgresql://tester:test-credential%25@postgres.example.invalid/db' };
   const invalidPostgres = { DATABASE_URL: 'postgresql://tester:test-credential%FF@postgres.example.invalid/db' };
+  const invalidPostgresPorts = ['not-a-number', '5432suffix', '0', '65536'].map(port => ({
+    DATABASE_URL: `${postgres.DATABASE_URL}?port=${port}`,
+  }));
   const invalidTurso = { ...turso, TURSO_DATABASE_URL: 'libsql://turso.example.invalid?tls=0' };
   const tursoWithUrlToken = {
     ...turso,
@@ -103,6 +106,7 @@ test('storage_selects_configured_driver_or_rejects_managed_configuration', async
   const supported = [
     { env: { ...platform, ...turso }, driver: LibSQLStore },
     { env: { ...platform, ...turso, ...invalidPostgres }, driver: LibSQLStore },
+    ...invalidPostgresPorts.map(env => ({ env: { ...platform, ...turso, ...env }, driver: LibSQLStore })),
     { env: { ...platform, ...postgres, TURSO_AUTH_TOKEN: 'test-credential' }, driver: PostgresStore },
     { env: { ...platform, ...postgres, ...invalidTurso }, driver: PostgresStore },
     { env: { ...platform, ...postgres, ...tursoWithUrlToken }, driver: PostgresStore },
@@ -125,6 +129,10 @@ test('storage_selects_configured_driver_or_rejects_managed_configuration', async
     { env: { NODE_ENV: 'production' }, message: /Configure Turso or PostgreSQL/ },
     { env: { ...platform, DATABASE_PROVIDER: 'local', MASTRA_DEV: 'true' }, message: /Configure Turso or PostgreSQL/ },
     { env: { ...platform, ...turso, ...postgres }, message: /Both Turso and PostgreSQL/ },
+    {
+      env: { ...platform, ...turso, DATABASE_URL: `${postgres.DATABASE_URL}?port=5433` },
+      message: /Both Turso and PostgreSQL/,
+    },
     { env: { ...platform, ...postgres, ...invalidTurso, DATABASE_PROVIDER: 'turso' }, message: /Invalid Turso/ },
     {
       env: { ...platform, ...tursoWithUrlToken, DATABASE_PROVIDER: 'turso' },
@@ -141,6 +149,10 @@ test('storage_selects_configured_driver_or_rejects_managed_configuration', async
     },
     { env: { ...platform, DATABASE_URL: 'https://test-credential@example.invalid' }, message: /Invalid PostgreSQL/ },
     { env: { ...platform, ...invalidPostgres }, message: /Invalid PostgreSQL/ },
+    ...invalidPostgresPorts.map(env => ({
+      env: { ...platform, ...env, DATABASE_PROVIDER: 'postgres' },
+      message: /Invalid PostgreSQL/,
+    })),
     {
       env: { ...platform, ...turso, ...invalidPostgres, DATABASE_PROVIDER: 'postgres' },
       message: /Invalid PostgreSQL/,
@@ -192,7 +204,7 @@ test('PostgreSQL honors connection and query timeouts during delayed responses',
   t.after(() => new Promise<void>(resolve => server.close(() => resolve())));
   const address = server.address();
   assert.ok(address && typeof address !== 'string');
-  const url = `postgresql://tester:test-credential@127.0.0.1:${address.port}/db?sslmode=disable`;
+  const url = `postgresql://tester:test-credential@127.0.0.1:1/db?port=${address.port}&sslmode=disable`;
 
   for (const [options, connectionTimeout, queryTimeout] of [
     ['&connectionTimeoutMillis=0&query_timeout=0', 0, 0],
