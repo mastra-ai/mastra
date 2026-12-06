@@ -42,6 +42,24 @@ export interface KnowledgeImportDeclaration {
    * @experimental
    */
   key?: string;
+  /**
+   * Makes the page a sequence, with this order and item schema. Importers send it on every run;
+   * the same declaration writes nothing, another `itemSchema` replaces the old one, and a different
+   * `orderBy` is refused.
+   */
+  sequence?: KnowledgeImportSequenceDeclaration;
+}
+
+/** A sequence page's declaration, as `markSequence` takes it. */
+export interface KnowledgeImportSequenceDeclaration {
+  /** `timeline` (by `occurredAt`, the default) or `position`. Fixed once the page is a sequence. */
+  orderBy?: 'timeline' | 'position';
+  /**
+   * The name of the property schema its items' properties meet, declared in Knowledge config
+   * `propertySchemas`. Left out, items are free-form. While config doesn't declare the name, the
+   * sequence reads as `schemaMissing` and its item writes are refused.
+   */
+  itemSchema?: string;
 }
 
 /**
@@ -69,12 +87,55 @@ export interface KnowledgeImportItem extends KnowledgeImportDeclaration {
   aliases?: string[];
 }
 
-/** A buffered importer call, as sent in a flush. */
-export type KnowledgeImporterOp =
+/** A buffered importer call that writes a page, as sent in a flush. */
+export type KnowledgeImporterPageOp =
   | { op: 'upsert'; item: KnowledgeImportItem }
   | { op: 'declare'; item: KnowledgeImportDeclaration }
   /** Only on a positive signal from the source (archived, trashed); never because an item was missing. */
   | { op: 'remove'; sourceId: string };
+
+/**
+ * One item of a sequence page (a chat message, a deploy, a runbook step), keyed by the source's
+ * own ID. It needs at least one of `title`, `body`, `links` and `properties`. Times are ISO 8601
+ * strings so a flush survives a JSON round trip unchanged.
+ */
+export interface KnowledgeImportSequenceItem {
+  /** The source's own ID for the item, unique within its sequence. */
+  externalId: string;
+  /** When it happened at the source. Required on a timeline sequence, which orders by it. */
+  occurredAt?: string;
+  /** When the source last edited it. */
+  editedAt?: string;
+  /** Its kind, e.g. `deploy`, matching a type its item schema declares, or free-form. */
+  type?: string;
+  /** One line. */
+  title?: string;
+  body?: string;
+  /** Up to 10 http(s) links. */
+  links?: { url: string; title?: string }[];
+  /** Plain JSON, up to 16 KB; checked against the sequence's item schema. */
+  properties?: Record<string, unknown>;
+  /** On a position sequence: an explicit position key, or the item to go `after` or `before`; else last. */
+  position?: string;
+  after?: string;
+  before?: string;
+}
+
+/**
+ * A buffered importer call that writes sequence items. Only hosts whose run start advertises
+ * `capabilities.sequences` take these; any other refuses the whole flush as `unsupported`.
+ */
+export type KnowledgeImporterSequenceOp =
+  | { op: 'sequenceItem'; sequence: string; sequenceItem: KnowledgeImportSequenceItem }
+  /** Only on a positive signal from the source (deleted); never because an item was missing. */
+  | { op: 'removeSequenceItem'; sequence: string; externalId: string };
+
+/** A buffered importer call, as sent in a flush. */
+export type KnowledgeImporterOp = KnowledgeImporterPageOp | KnowledgeImporterSequenceOp;
+
+export function isKnowledgeImporterSequenceOp(op: KnowledgeImporterOp): op is KnowledgeImporterSequenceOp {
+  return op.op === 'sequenceItem' || op.op === 'removeSequenceItem';
+}
 
 /** Staged `ctx.state.set` values. They commit with the ops of the same flush, or not at all. */
 export type KnowledgeImporterState = Record<string, string>;
