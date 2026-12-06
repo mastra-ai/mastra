@@ -23,7 +23,11 @@ const flags = {
 type WireRequest = Record<string, unknown> & { distinct_id: string };
 type WireEvent = { uuid: string; event: string; distinct_id: string; properties: Record<string, unknown> };
 
-async function postHogServer(t: TestContext, respond: (request: WireRequest, response: ServerResponse) => void) {
+async function postHogServer(
+  t: TestContext,
+  respond: (request: WireRequest, response: ServerResponse) => void,
+  requestTimeoutMs?: number,
+) {
   const evaluations: WireRequest[] = [];
   const events: WireEvent[] = [];
   const bodyErrors: unknown[] = [];
@@ -66,14 +70,25 @@ async function postHogServer(t: TestContext, respond: (request: WireRequest, res
     server.once('error', reject);
     server.listen(0, '127.0.0.1', resolve);
   });
-  t.after(() => {
-    server.close();
-    server.closeAllConnections();
-    assert.deepEqual(bodyErrors, [], 'The SDK sent an unreadable request body');
-  });
   const address = server.address();
   assert.ok(address && typeof address !== 'string');
-  return { host: `http://127.0.0.1:${address.port}`, evaluations, events };
+  const provider = createPostHogFlagProvider({
+    projectApiKey: 'test-project',
+    host: `http://127.0.0.1:${address.port}`,
+    requestTimeoutMs,
+  });
+  let shutdown: Promise<void> | undefined;
+  const shutdownProvider = () => (shutdown ??= provider.shutdown());
+  t.after(async () => {
+    try {
+      if (!shutdown) await shutdownProvider();
+    } finally {
+      server.close();
+      server.closeAllConnections();
+      assert.deepEqual(bodyErrors, [], 'The SDK sent an unreadable request body');
+    }
+  });
+  return { provider, shutdownProvider, evaluations, events };
 }
 
 function sendFlags(response: ServerResponse, records: Record<string, unknown>, errorsWhileComputingFlags = false) {
@@ -87,7 +102,7 @@ test('evaluates_once_for_the_trusted_subject_and_requested_keys', async t => {
   const server = await postHogServer(t, (_request, response) => {
     sendFlags(response, { [flags.advancedDocumentAnalysis]: { value: enabled }, [flags.workflowV2]: { value: false } });
   });
-  const provider = createPostHogFlagProvider({ projectApiKey: 'test-project', host: server.host });
+  const { provider } = server;
   const subject = {
     userId: 'alice',
     organizationId: 'acme',
@@ -115,7 +130,7 @@ test('evaluates_once_for_the_trusted_subject_and_requested_keys', async t => {
   assert.equal(second.snapshot.decisions[flags.advancedDocumentAnalysis]?.value, false);
   assert.equal(readFlag(context, flags.advancedDocumentAnalysis)?.value, true);
   assert.equal(server.evaluations.length, 2);
-  await provider.shutdown();
+  await server.shutdownProvider();
   assert.deepEqual(server.events, []);
 });
 
@@ -219,8 +234,7 @@ test('preserves_valid_flags_and_exposes_only_consumed_assignments', async t => {
         },
       });
     });
-    const provider = createPostHogFlagProvider({ projectApiKey: 'test-project', host: server.host });
-    t.after(() => provider.shutdown());
+    const { provider } = server;
     const absent = await resolveFlags(provider, { userId: 'absent' }, [key]);
     const explicit = await resolveFlags(provider, { userId: 'explicit' }, [key]);
     assert.deepEqual(absent.snapshot.decisions[key], { value: 'beta', source: 'provider' });
@@ -243,7 +257,7 @@ test('preserves_valid_flags_and_exposes_only_consumed_assignments', async t => {
       nullPayload: 'beta',
       inactive: false,
     };
-    const server = await postHogServer(t, ({ distinct_id: id }, response) => {
+    const respond = ({ distinct_id: id }: WireRequest, response: ServerResponse) => {
       if (id === 'timeout') return;
       if (id === 'unavailable') {
         response.writeHead(503).end();
@@ -290,12 +304,9 @@ test('preserves_valid_flags_and_exposes_only_consumed_assignments', async t => {
         },
         id === 'control',
       );
-    });
-    const provider = createPostHogFlagProvider({
-      projectApiKey: 'test-project',
-      host: server.host,
-      requestTimeoutMs: 350,
-    });
+    };
+    const server = await postHogServer(t, respond, 350);
+    const { provider } = server;
     const run = (userId: string) => resolveFlags(provider, { userId, organizationId: 'acme' });
     const [
       control,
@@ -374,7 +385,7 @@ test('preserves_valid_flags_and_exposes_only_consumed_assignments', async t => {
     control.consume(flags.experimentalModel);
     const repeatedTreatment = await run('treatment');
     repeatedTreatment.consume(flags.experimentalModel);
-    await provider.shutdown();
+    await server.shutdownProvider();
     assert.equal(server.evaluations.length, 14);
     assert.equal(server.events.length, 4);
     for (const [person, variant] of [
@@ -425,8 +436,7 @@ test('rejects_critical_permits_without_fresh_remote_evidence', async t => {
     const scenario = cases.find(([name]) => name === distinct_id)!;
     reply.writeHead(scenario[3] ?? 200, { 'Content-Type': 'application/json' }).end(JSON.stringify(scenario[1]));
   });
-  const provider = createPostHogFlagProvider({ projectApiKey: 'test-project', host: server.host });
-  t.after(() => provider.shutdown());
+  const { provider } = server;
   for (const [name, , reason] of cases) {
     await t.test(name, async () => {
       const admission = await checkCriticalAdmission(provider, { userId: name, organizationId: 'acme' });
@@ -445,7 +455,7 @@ test('rejects_critical_permits_without_fresh_remote_evidence', async t => {
   assert.ok(
     server.evaluations.every(request => JSON.stringify(request.groups) === JSON.stringify({ organization: 'acme' })),
   );
-  await provider.shutdown();
+  await server.shutdownProvider();
   assert.deepEqual(server.events, [], 'Critical reads must never report experiment or flag exposure');
 
   await t.test('uses configured monotonic age and deadline and rejects unsupported evidence', async () => {
