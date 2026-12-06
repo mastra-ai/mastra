@@ -107,6 +107,8 @@ export interface KnowledgeImportSinkResult {
   pathsUnsupported?: true;
   /** How many linking pages' links this flush re-resolved in batches, its settle slice included; absent when none. */
   linksRepaired?: number;
+  /** Timeline items whose links this flush re-resolved. */
+  itemsRepaired?: number;
   /**
    * Set when the timeline items waiting for their links to be re-resolved changed: the host saves
    * it under {@link KNOWLEDGE_IMPORT_ITEM_LINKS_PENDING_KEY} with the flush's other state, '' once
@@ -1450,6 +1452,7 @@ export async function applyKnowledgeImportFlush(input: KnowledgeImportSinkInput)
         until: input.settle.until,
       });
       waiting = repaired.left;
+      result.itemsRepaired = repaired.repaired;
     }
     const pending = waiting.current || waiting.refs.length || waiting.toPageIds.length ? JSON.stringify(waiting) : '';
     if (pending !== saved) result.itemLinksPending = pending;

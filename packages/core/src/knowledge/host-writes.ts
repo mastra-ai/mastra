@@ -12,6 +12,7 @@ import {
   knowledgeSubtree,
   MAX_KNOWLEDGE_TREE_LINK_REFRESH_SOURCES,
   refreshKnowledgeLinksTo,
+  reindexKnowledgeItemLinks,
   syncKnowledgePageBodyLinks,
   updateKnowledgeLinks,
 } from './links';
@@ -447,7 +448,10 @@ export async function moveKnowledgePageAndRelink(
 
 async function relinkMovedSubtree(storage: KnowledgeStorage, moved: KnowledgePage): Promise<void> {
   // Every carried page may now sit in another scope, where its links by name resolve differently.
-  for (const page of await knowledgeSubtree(storage, moved)) await syncKnowledgePageBodyLinks(storage, page);
+  for (const page of await knowledgeSubtree(storage, moved)) {
+    await syncKnowledgePageBodyLinks(storage, page);
+    await reindexKnowledgeItemLinks(storage, page);
+  }
   await refreshKnowledgeLinksTo(storage, [moved], {
     withDescendants: true,
     maxSources: MAX_KNOWLEDGE_TREE_LINK_REFRESH_SOURCES,

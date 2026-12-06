@@ -1,7 +1,7 @@
 import { describe, expect, it, vi } from 'vitest';
 import { InMemoryStore } from '../../storage';
 import { Knowledge } from '../index';
-import { knowledgeItemBodyLinks } from '../links';
+import { knowledgeItemBodyLinks, repairKnowledgeItemLinks } from '../links';
 import { KnowledgeImporter } from './define';
 import type { KnowledgeImporterContext } from './define';
 import { knowledgeImporterFlushDigest } from './host';
@@ -24,7 +24,7 @@ describe('importer settle re-resolves timeline item links', () => {
       ],
     });
     const host = knowledge.importers!.host;
-    const started = await host.startRun('b1');
+    let started = await host.startRun('b1');
     if (started.status !== 'started') throw new Error('not started');
     let seq = started.lastSeq;
     const flush = async (ops: KnowledgeImporterOp[]) =>
@@ -99,7 +99,7 @@ describe('importer settle re-resolves timeline item links', () => {
       ],
     });
     const host = knowledge.importers!.host;
-    const started = await host.startRun('b1');
+    let started = await host.startRun('b1');
     if (started.status !== 'started') throw new Error('not started');
     let seq = started.lastSeq;
     const flush = async (ops: KnowledgeImporterOp[]) =>
@@ -154,7 +154,7 @@ describe('importer settle re-resolves timeline item links', () => {
     expect((await importers.getState('b1'))[KNOWLEDGE_IMPORT_ITEM_LINKS_PENDING_KEY] ?? '').toBe('');
   });
 
-  it('re-resolves at most 100 items per slice, resuming where the last slice stopped', async () => {
+  it('chains item-only repairs across runs until all 250 items are repaired', async () => {
     const knowledge = new Knowledge({
       storage: new InMemoryStore(),
       scopes: { 'docs:$orgId': {} },
@@ -165,7 +165,7 @@ describe('importer settle re-resolves timeline item links', () => {
       ],
     });
     const host = knowledge.importers!.host;
-    const started = await host.startRun('b1');
+    let started = await host.startRun('b1');
     if (started.status !== 'started') throw new Error('not started');
     let seq = started.lastSeq;
     const flush = async (ops: KnowledgeImporterOp[]) =>
@@ -212,6 +212,12 @@ describe('importer settle re-resolves timeline item links', () => {
       [KNOWLEDGE_IMPORT_ITEM_LINKS_PENDING_KEY]: JSON.stringify({ refs: [], toPageIds: [rota.id] }),
     });
     const writes = vi.spyOn(storage.sequences!, 'replaceItemLinks');
+    const targets = { refs: [], toPageIds: [rota.id] };
+    expect(await repairKnowledgeItemLinks(storage, targets, { limit: 100, until: Date.now() - 1 })).toEqual({
+      repaired: 0,
+      left: targets,
+    });
+    expect(writes).not.toHaveBeenCalled();
     const written = new Set<string>();
     const slices: number[] = [];
     const states: string[] = [];
@@ -221,6 +227,20 @@ describe('importer settle re-resolves timeline item links', () => {
       slices.push(writes.mock.calls.length);
       for (const [input] of writes.mock.calls) written.add(input.itemId);
       states.push(await pending());
+      expect(
+        await host.finishRun({
+          runId: started.runId,
+          generation: started.generation,
+          outcome: 'succeeded',
+          backlog: false,
+          lastSeq: seq,
+        }),
+      ).toMatchObject({ chain: slice < 2 });
+      if (slice < 2) {
+        started = await host.startRun('b1');
+        if (started.status !== 'started') throw new Error('not started');
+        seq = started.lastSeq;
+      }
     }
     expect(slices).toEqual([100, 100, 50]);
     expect(written.size).toBe(250);

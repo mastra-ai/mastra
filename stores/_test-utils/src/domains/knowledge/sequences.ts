@@ -2212,6 +2212,20 @@ export function createKnowledgeSequenceTests(createStore: () => Promise<Knowledg
         expect(await sequences.listItemLinkSources({ toPageIds: [target.id], after: all[4]! })).toEqual([]);
       });
 
+      it('discovers unresolved composite refs by literal page prefix with bounded continuation', async () => {
+        const { sequences, item } = await linked();
+        const prefix = 'future_%@archive';
+        const firstItem = await item('first', 1, { bodyLinks: [link(null, `${prefix}@I1`)] });
+        const secondItem = await item('second', 2, { bodyLinks: [link(null, `${prefix}@I2`)] });
+        await item('other', 3, { bodyLinks: [link(null, 'future-xx@archive@I3')] });
+        const expected = [firstItem.item.id, secondItem.item.id].sort();
+        const first = await sequences.listItemLinkSources({ refs: [prefix], limit: 1 });
+        expect(first.map(source => source.itemId)).toEqual(expected.slice(0, 1));
+        const second = await sequences.listItemLinkSources({ refs: [prefix], after: first[0]!, limit: 1 });
+        expect(second.map(source => source.itemId)).toEqual(expected.slice(1));
+        expect(await sequences.listItemLinkSources({ refs: [prefix], after: second[0]!, limit: 1 })).toEqual([]);
+      });
+
       it('finds resolved name refs as bounded repair sources without including unrelated path refs', async () => {
         const { sequences, item, target, rota } = await linked();
         const named = await item('name', 1, { bodyLinks: [link(target.id, 'runbook')] });
@@ -2272,6 +2286,21 @@ export function createKnowledgeSequenceTests(createStore: () => Promise<Knowledg
         expect(results.map(result => result.status)).toEqual(['created', 'updated', 'updated']);
         expect(await sources(sequences, { toPageIds: [target.id] })).toEqual([]);
         expect(await sources(sequences, { toPageIds: [rota.id] })).toEqual([[page.id, results[0]!.item.id]]);
+      });
+
+      it('does not overwrite current links with a repair from an older item version', async () => {
+        const { sequences, page, item, target, rota } = await linked();
+        const first = await item('m1', 1, { bodyLinks: [link(target.id, 'runbook')] });
+        const edited = await item('m1', 2, { body: '[[Rota]]', bodyLinks: [link(rota.id, 'rota')] });
+        expect(edited.item.version).toBeGreaterThan(first.item.version);
+        await sequences.replaceItemLinks({
+          sequenceId: page.id,
+          itemId: first.item.id,
+          expectedVersion: first.item.version,
+          bodyLinks: [link(target.id, 'runbook')],
+        });
+        expect(await sources(sequences, { toPageIds: [target.id] })).toEqual([]);
+        expect(await sources(sequences, { toPageIds: [rota.id] })).toEqual([[page.id, first.item.id]]);
       });
 
       it('replaces one item’s rows without a version bump', async () => {

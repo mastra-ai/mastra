@@ -1084,10 +1084,25 @@ export class PgKnowledgeSequences implements KnowledgeSequencesStorage {
     });
   }
 
-  async replaceItemLinks(input: { sequenceId: string; itemId: string; bodyLinks: KnowledgePageBodyLink[] }) {
-    await this.#client.tx(tx =>
-      this.#writeItemLinks(tx, input.sequenceId, [{ itemId: input.itemId, bodyLinks: input.bodyLinks }]),
-    );
+  async replaceItemLinks(input: {
+    sequenceId: string;
+    itemId: string;
+    expectedVersion?: number;
+    bodyLinks: KnowledgePageBodyLink[];
+  }) {
+    await this.#client.tx(async tx => {
+      if (input.expectedVersion !== undefined) {
+        await tx.oneOrNone(`SELECT "pageId" FROM ${this.#t.sequences} WHERE "pageId" = $1 FOR UPDATE`, [
+          input.sequenceId,
+        ]);
+        const item = await tx.oneOrNone(
+          `SELECT "version" FROM ${this.#t.items} WHERE "sequenceId" = $1 AND "id" = $2`,
+          [input.sequenceId, input.itemId],
+        );
+        if (!item || Number(item.version) !== input.expectedVersion) return;
+      }
+      await this.#writeItemLinks(tx, input.sequenceId, [{ itemId: input.itemId, bodyLinks: input.bodyLinks }]);
+    });
   }
 
   async listItemLinkSources(input: {
@@ -1111,7 +1126,7 @@ export class PgKnowledgeSequences implements KnowledgeSequencesStorage {
       limit = ` LIMIT $${params.length}`;
     }
     const rows = await this.#client.any(
-      `SELECT DISTINCT "sequenceId", "itemId" FROM ${this.#t.itemLinks} WHERE ("ref" = ANY($1::text[]) OR "toPageId" = ANY($2::text[]))${after} ORDER BY "sequenceId", "itemId"${limit}`,
+      `SELECT DISTINCT "sequenceId", "itemId" FROM ${this.#t.itemLinks} WHERE (EXISTS (SELECT 1 FROM unnest($1::text[]) r WHERE "ref" = r OR starts_with("ref", r || '@')) OR "toPageId" = ANY($2::text[]))${after} ORDER BY "sequenceId", "itemId"${limit}`,
       params,
     );
     return rows.map(row => ({ sequenceId: String(row.sequenceId), itemId: String(row.itemId) }));

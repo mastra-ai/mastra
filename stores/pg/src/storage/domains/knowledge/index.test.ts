@@ -79,7 +79,7 @@ describe('KnowledgePG storage isolation', () => {
       await pool.query(KnowledgePG.getExportDDL(schemaName).join('\n'));
       // The previous export had no sequence tables.
       await pool.query(
-        `DROP TABLE "${schemaName}".mastra_knowledge_sequence_items, "${schemaName}".mastra_knowledge_sequences`,
+        `DROP TABLE "${schemaName}".mastra_knowledge_sequence_item_links, "${schemaName}".mastra_knowledge_sequence_items, "${schemaName}".mastra_knowledge_sequences`,
       );
       const store = new PostgresStore({ id: 'pre-sequence-export', pool, schemaName, disableInit: true });
       const knowledge = (await store.getStore('knowledge'))!;
@@ -101,6 +101,17 @@ describe('KnowledgePG storage isolation', () => {
       });
       await knowledge.deletePage({ id: moved.id, expectedVersion: moved.version, deletedBy: 'host' });
       expect((await knowledge.listChildPages({ parentId: other.id, read: 'all', limit: 10 })).pages).toEqual([]);
+      await knowledge.replacePageBodyLinks({
+        pageId: parent.id,
+        links: [{ ref: 'Other', toPageId: other.id, count: 1 }],
+      });
+      expect(await knowledge.listPageLinks({ pageIds: [other.id], read: 'all' })).toEqual([
+        { fromPageId: parent.id, toPageId: other.id, kind: 'body', count: 1 },
+      ]);
+      expect(await knowledge.countPageLinks({ pageIds: [other.id], read: 'all' })).toEqual({
+        [other.id]: { in: 1, out: 0 },
+      });
+      expect(await knowledge.listItemLinks({ pageId: other.id, read: 'all' })).toEqual([]);
       // Page, tree and graph reads ask for sequence metadata; without the tables every page is a plain page.
       expect(await knowledge.sequences!.getSequence({ pageId: parent.id })).toBeNull();
       expect(await knowledge.sequences!.listSequenceSummaries({ read: 'all', pageIds: [parent.id, other.id] })).toEqual(

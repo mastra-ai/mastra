@@ -4,6 +4,7 @@ import { InMemoryDB } from '../storage/domains/inmemory-db';
 import { InMemoryKnowledgeStorage } from '../storage/domains/knowledge/inmemory';
 import { knowledgeLinkRefKey, MAX_KNOWLEDGE_PAGE_BODY_LINKS } from '../storage/domains/knowledge/pages';
 import { readKnowledgeItemLinks } from './explorer-pages';
+import { moveKnowledgePageAndRelink } from './host-writes';
 import {
   KnowledgeLinkRefreshIncompleteError,
   knowledgeItemBodyLinks,
@@ -274,6 +275,102 @@ describe('timeline item body links', () => {
     return { storage, scope, timeline, write, edges };
   }
 
+  it('re-resolves carried timeline items in the destination scope after a subtree move', async () => {
+    const { storage, scope, timeline, write, edges } = await setup();
+    const oldBook = await storage.createPage({ parentId: scope.id, key: 'runbook', name: 'Runbook', provenance });
+    const { scope: destination } = await storage.materializeScope({
+      address: 'org:other',
+      declaration: 'org:$orgId',
+      name: 'Other',
+      parentId: null,
+      provenance,
+    });
+    const newBook = await storage.createPage({ parentId: destination.id, key: 'runbook', name: 'Runbook', provenance });
+    const folder = await storage.createPage({ parentId: scope.id, key: 'folder', name: 'Folder', provenance });
+    await storage.movePage({ id: timeline.id, expectedVersion: timeline.version, parentId: folder.id, provenance });
+    await write('m1', 'see [[Runbook]]');
+    expect(await edges(oldBook.id)).toEqual([[timeline.id, 'body', 1]]);
+    await moveKnowledgePageAndRelink(
+      storage,
+      message => {
+        throw new Error(message);
+      },
+      {
+        id: folder.id,
+        expectedVersion: folder.version,
+        parentId: destination.id,
+        provenance,
+      },
+    );
+    expect(await edges(oldBook.id)).toEqual([]);
+    expect(await edges(newBook.id)).toEqual([[timeline.id, 'body', 1]]);
+  });
+
+  it.each(['immediate', 'batched'])('discovers unresolved item refs after a timeline rename (%s)', async mode => {
+    const { storage, scope, timeline, write, edges } = await setup();
+    const target = await storage.createPage({ parentId: scope.id, key: 'old', name: 'Old', provenance });
+    await storage.sequences.markSequence({ pageId: target.id });
+    const result = await storage.sequences.upsertItem({
+      sequenceId: target.id,
+      externalId: 'target',
+      body: 'decision',
+      occurredAt: new Date(0),
+      writtenBy: 'host',
+      resolvedSchema: null,
+    });
+    const ref = `Future@${result.item!.id}`;
+    await write('source', `[[${ref}]]`);
+    expect(await edges(target.id)).toEqual([]);
+    const renamed = await storage.updatePage({
+      id: target.id,
+      expectedVersion: target.version,
+      name: 'Future',
+      provenance,
+    });
+    if (mode === 'immediate') await refreshKnowledgeLinksTo(storage, [renamed]);
+    else await repairKnowledgeItemLinks(storage, { refs: ['future'], toPageIds: [target.id] }, { limit: 100 });
+    expect(await edges(target.id)).toEqual([[timeline.id, 'body', 1]]);
+  });
+
+  it('includes sequence and item reads in the immediate refresh lookup budget', async () => {
+    const { storage, scope, timeline } = await setup();
+    const sources = [];
+    for (let n = 0; n < 3; n++) {
+      const source = await storage.createPage({
+        parentId: scope.id,
+        key: `source-${n}`,
+        name: `Source ${n}`,
+        body: Array.from({ length: 400 }, (_, i) => `[[#general@missing-${n}-${i}]]`).join(' '),
+        provenance,
+      });
+      await storage.replacePageBodyLinks({
+        pageId: source.id,
+        links: [{ ref: '#general', toPageId: timeline.id, count: 1 }],
+      });
+      sources.push(source);
+    }
+    await expect(refreshKnowledgeLinksTo(storage, [timeline])).rejects.toBeInstanceOf(
+      KnowledgeLinkRefreshIncompleteError,
+    );
+    const remaining = await storage.listPageLinks({ pageIds: [timeline.id], direction: 'in', read: 'all' });
+    expect(remaining).toHaveLength(2);
+  });
+
+  it('checks target item visibility in one scan and keeps self-item detail without page self-edges', async () => {
+    const { storage, timeline, write } = await setup();
+    const items = [];
+    for (let i = 0; i < 20; i++) items.push(await write(`item-${i}`, 'entry', i));
+    const body = items.map(item => `[[#general@${item.id}]]`).join(' ');
+    const page = await storage.updatePage({ id: timeline.id, expectedVersion: timeline.version, body, provenance });
+    await syncKnowledgePageBodyLinks(storage, page);
+    const state = storage.sequences.snapshot();
+    const scans = vi.spyOn(state.items, 'values');
+    storage.sequences.restore(state);
+    expect(await storage.listItemLinks({ pageId: timeline.id, read: 'all' })).toHaveLength(items.length);
+    expect(scans.mock.calls.length).toBeLessThanOrEqual(2);
+    expect(await storage.listPageLinks({ pageIds: [timeline.id], read: 'all' })).toEqual([]);
+  });
+
   it('resolves item [[refs]] like page body refs and counts them as links from the timeline', async () => {
     const { storage, scope, timeline, write, edges } = await setup();
     const runbook = await storage.createPage({ parentId: scope.id, key: 'runbook', name: 'Runbook', provenance });
@@ -305,6 +402,48 @@ describe('timeline item body links', () => {
     expect(await edges(timeline.id)).toEqual([[notes.id, 'body', 1]]);
     expect(await edges(named.id)).toEqual([[notes.id, 'body', 1]]);
     expect(await storage.listPageBodyLinkSources({ refs: [knowledgeLinkRefKey('#general@nope')] })).toEqual([notes.id]);
+  });
+
+  it.each(['immediate', 'batched'])('does not resolve an ambiguous whole page name as an item (%s)', async mode => {
+    const { storage, scope, timeline, write } = await setup();
+    const item = await write('decision', 'a decision');
+    const name = `#general@${item.id}`;
+    for (const key of ['first', 'second']) {
+      await storage.createPage({ parentId: scope.id, key, name, provenance });
+    }
+    const source = await storage.createPage({
+      parentId: scope.id,
+      key: 'source',
+      name: 'Source',
+      body: `[[${name}]]`,
+      provenance,
+    });
+    if (mode === 'immediate') await syncKnowledgePageBodyLinks(storage, source);
+    else await repairKnowledgeLinks(storage, { synced: [source], refreshed: [] }, { limit: 100 });
+    expect(await storage.listPageLinks({ pageIds: [source.id], read: 'all' })).toEqual([]);
+    expect((await knowledgeItemBodyLinks(storage, timeline, [`[[${name}]]`]))[0]?.map(link => link.toPageId)).toEqual([
+      null,
+    ]);
+  });
+
+  it('keeps the page backlink to a removed item after reindexing, but not an unknown item', async () => {
+    const { storage, scope, timeline, write, edges } = await setup();
+    const item = await write('decision', 'a decision');
+    const source = await storage.createPage({
+      parentId: scope.id,
+      key: 'source',
+      name: 'Source',
+      body: `[[org:acme#general@${item.id}]] [[org:acme#general@unknown]]`,
+      provenance,
+    });
+    await syncKnowledgePageBodyLinks(storage, source);
+    await storage.sequences.removeItems({
+      sequenceId: timeline.id,
+      items: [{ externalId: 'decision', writtenBy: 'test' }],
+    });
+    await reindexKnowledgeLinks(storage);
+    expect(await edges(timeline.id)).toEqual([[source.id, 'body', 1]]);
+    expect(await storage.listItemLinks({ pageId: timeline.id, read: 'all' })).toEqual([]);
   });
 
   it.each([2, 200])('uses two page lookup passes for an unresolved ref with %i @ characters', async count => {

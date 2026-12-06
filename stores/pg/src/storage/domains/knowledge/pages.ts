@@ -2073,6 +2073,17 @@ export class PgKnowledgePages implements KnowledgePageStore {
     return rows.map(row => String(row.fromPageId));
   }
 
+  async #hasItemLinkTables(): Promise<boolean> {
+    if (!this.#itemLinks) return false;
+    // Check before querying: a missing relation would abort the caller's transaction.
+    const rows = await this.#rows(
+      this.#client,
+      'SELECT bool_and(to_regclass(name) IS NOT NULL) AS present FROM unnest($1::text[]) name',
+      [Object.values(this.#itemLinks).map(table => this.#q(table))],
+    );
+    return rows[0]?.present === true;
+  }
+
   /** Same rule as the sequences store: unstamped, or one live stamp scope is readable. */
   #itemStampReadable(alias: string, filter: ReadFilter): string {
     const readable = filter.readable('sp');
@@ -2090,6 +2101,7 @@ export class PgKnowledgePages implements KnowledgePageStore {
     ids: string[],
     direction: 'in' | 'out' | 'both',
     kinds: KnowledgePageLinkKind[] | undefined,
+    includeItemLinks: boolean,
   ): string {
     const wanted = new Set(kinds ?? ['body', 'note']);
     const idsParam = `${params.add(ids)}::text[]`;
@@ -2102,9 +2114,10 @@ export class PgKnowledgePages implements KnowledgePageStore {
     const branches: string[] = [];
     if (wanted.has('body')) {
       // One link per live item and target page, whatever its ref count, summed with the page body's.
-      const itemRows = this.#itemLinks
-        ? ` UNION ALL SELECT il."sequenceId", il."toPageId", 1 FROM (SELECT DISTINCT x."sequenceId", x."itemId", x."toPageId" FROM ${this.#q(this.#itemLinks.links)} x WHERE x."toPageId" IS NOT NULL AND ${touch('x."sequenceId"', 'x."toPageId"')}) il JOIN ${this.#q(this.#itemLinks.items)} i ON i."sequenceId" = il."sequenceId" AND i."id" = il."itemId" AND i."deletedAt" IS NULL WHERE ${this.#itemStampReadable('i', filter)}`
-        : '';
+      const itemRows =
+        includeItemLinks && this.#itemLinks
+          ? ` UNION ALL SELECT il."sequenceId", il."toPageId", 1 FROM (SELECT DISTINCT x."sequenceId", x."itemId", x."toPageId" FROM ${this.#q(this.#itemLinks.links)} x WHERE x."toPageId" IS NOT NULL AND ${touch('x."sequenceId"', 'x."toPageId"')}) il JOIN ${this.#q(this.#itemLinks.items)} i ON i."sequenceId" = il."sequenceId" AND i."id" = il."itemId" AND i."deletedAt" IS NULL WHERE ${this.#itemStampReadable('i', filter)}`
+          : '';
       branches.push(`SELECT l."fromPageId" AS "fromPageId", l."toPageId" AS "toPageId", 'body'::text AS "kind", sum(l."count")::int AS "count"
         FROM (SELECT pl."fromPageId", pl."toPageId", pl."count" FROM ${this.#links} pl WHERE pl."toPageId" IS NOT NULL AND ${touch('pl."fromPageId"', 'pl."toPageId"')}${itemRows}) l
         JOIN ${this.#pages} fp ON fp."id" = l."fromPageId" AND fp."deletedAt" IS NULL
@@ -2141,7 +2154,7 @@ export class PgKnowledgePages implements KnowledgePageStore {
     if (!ids.length) return counts;
     const params = new Params();
     const filter = new ReadFilter(input.read, params, this.#pages);
-    const edges = this.#visibleLinkEdges(filter, params, ids, 'both', input.kinds);
+    const edges = this.#visibleLinkEdges(filter, params, ids, 'both', input.kinds, await this.#hasItemLinkTables());
     const rows = await this.#rows(
       this.#client,
       `WITH e AS (${edges}), r AS (
@@ -2169,7 +2182,14 @@ export class PgKnowledgePages implements KnowledgePageStore {
     if (!ids.length) return [];
     const params = new Params();
     const filter = new ReadFilter(input.read, params, this.#pages);
-    const edges = this.#visibleLinkEdges(filter, params, ids, input.direction ?? 'both', input.kinds);
+    const edges = this.#visibleLinkEdges(
+      filter,
+      params,
+      ids,
+      input.direction ?? 'both',
+      input.kinds,
+      await this.#hasItemLinkTables(),
+    );
     const rows = await this.#rows(
       this.#client,
       `SELECT * FROM (${edges}) e ORDER BY "fromPageId" COLLATE "C", "toPageId" COLLATE "C", CASE "kind" WHEN 'body' THEN 0 ELSE 1 END LIMIT ${Math.min(limit, core.MAX_KNOWLEDGE_PAGE_LINKS)}`,
@@ -2190,7 +2210,7 @@ export class PgKnowledgePages implements KnowledgePageStore {
   }): Promise<KnowledgeItemLinkEdge[]> {
     const limit = input.limit ?? 1_000;
     if (!Number.isInteger(limit) || limit < 1) throw new RangeError('Knowledge link limit must be a positive integer');
-    if (!this.#itemLinks) return [];
+    if (!this.#itemLinks || !(await this.#hasItemLinkTables())) return [];
     const core = await loadPagesCore();
     const params = new Params();
     const filter = new ReadFilter(input.read, params, this.#pages);

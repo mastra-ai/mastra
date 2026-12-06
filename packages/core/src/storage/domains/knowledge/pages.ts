@@ -941,8 +941,9 @@ export interface KnowledgePageStore {
    * The resolved links to items on the timeline `pageId`, from page bodies and from item bodies. A
    * link is listed only when the timeline, the source page and the target item are live and readable
    * under `read`, and a source item is live and readable too; item stamps narrow both items as on item
-   * reads. Every listed link also counts as a body link to the
-   * timeline page in {@link listPageLinks}. Ordered by `toItemId`, `fromPageId`, then `fromItemId`
+   * reads. Each listed link also counts as a body link to the timeline page in {@link listPageLinks},
+   * except links within the same page: item detail includes these, but page edges exclude self-links.
+   * Ordered by `toItemId`, `fromPageId`, then `fromItemId`
    * (page bodies first); at most `limit`, a positive integer (default 1,000, capped at
    * {@link MAX_KNOWLEDGE_PAGE_LINKS}).
    */

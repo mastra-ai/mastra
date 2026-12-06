@@ -582,17 +582,18 @@ export abstract class KnowledgeSequencesStorage {
   /**
    * Replaces the body-link rows of one item (an empty list clears them), as core re-resolves them
    * after pages are created, moved, renamed or deleted. Rows are keyed by (`sequenceId`, `itemId`,
-   * `ref`), as {@link UpsertKnowledgeSequenceItemInput.bodyLinks}. Bumps no version and logs nothing;
-   * the store doesn't check the item exists.
+   * `ref`), as {@link UpsertKnowledgeSequenceItemInput.bodyLinks}. Bumps no version and logs nothing.
+   * When `expectedVersion` is supplied, a missing or changed item leaves its links untouched.
    */
   abstract replaceItemLinks(input: {
     sequenceId: string;
     itemId: string;
+    expectedVersion?: number;
     bodyLinks: KnowledgePageBodyLink[];
   }): Promise<void>;
   /**
    * Items (distinct, unfiltered: core-internal) with a body link whose `ref` is in `refs`
-   * (resolved or not), or resolved to a page in `toPageIds`: ordered by
+   * (resolved or not), starts with a ref followed by `@`, or resolved to a page in `toPageIds`: ordered by
    * `sequenceId` then `itemId`, after `after` when given, at most `limit` when given.
    */
   abstract listItemLinkSources(input: {

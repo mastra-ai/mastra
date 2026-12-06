@@ -973,10 +973,22 @@ export class LibSQLKnowledgeSequences implements KnowledgeSequencesStorage {
     });
   }
 
-  async replaceItemLinks(input: { sequenceId: string; itemId: string; bodyLinks: KnowledgePageBodyLink[] }) {
-    await this.#transaction(tx =>
-      this.#writeItemLinks(tx, input.sequenceId, [{ itemId: input.itemId, bodyLinks: input.bodyLinks }]),
-    );
+  async replaceItemLinks(input: {
+    sequenceId: string;
+    itemId: string;
+    expectedVersion?: number;
+    bodyLinks: KnowledgePageBodyLink[];
+  }) {
+    await this.#transaction(async tx => {
+      if (input.expectedVersion !== undefined) {
+        const { rows } = await tx.execute({
+          sql: `SELECT version FROM "${T.items}" WHERE sequenceId = ? AND id = ?`,
+          args: [input.sequenceId, input.itemId],
+        });
+        if (!rows[0] || Number(rows[0].version) !== input.expectedVersion) return;
+      }
+      await this.#writeItemLinks(tx, input.sequenceId, [{ itemId: input.itemId, bodyLinks: input.bodyLinks }]);
+    });
   }
 
   async listItemLinkSources(input: {
@@ -1000,7 +1012,7 @@ export class LibSQLKnowledgeSequences implements KnowledgeSequencesStorage {
       limit = ' LIMIT ?';
     }
     const { rows } = await this.#read.execute({
-      sql: `SELECT DISTINCT sequenceId, itemId FROM "${T.itemLinks}" WHERE (ref IN (SELECT value FROM json_each(?)) OR toPageId IN (SELECT value FROM json_each(?)))${after} ORDER BY sequenceId, itemId${limit}`,
+      sql: `SELECT DISTINCT sequenceId, itemId FROM "${T.itemLinks}" WHERE (EXISTS (SELECT 1 FROM json_each(?) r WHERE ref = r.value OR substr(ref, 1, length(r.value) + 1) = r.value || '@') OR toPageId IN (SELECT value FROM json_each(?)))${after} ORDER BY sequenceId, itemId${limit}`,
       args,
     });
     return rows.map(row => ({ sequenceId: String(row.sequenceId), itemId: String(row.itemId) }));

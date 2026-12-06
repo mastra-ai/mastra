@@ -1938,6 +1938,17 @@ export class LibSQLKnowledgePages implements KnowledgePageStore {
     return rows.map(row => String(row.fromPageId));
   }
 
+  async #hasItemLinkTables(): Promise<boolean> {
+    if (!this.#itemLinks) return false;
+    const rows = await this.#query(this.#read, 'SELECT name FROM sqlite_master WHERE type = ? AND name IN (?, ?, ?)', [
+      'table',
+      this.#itemLinks.links,
+      this.#itemLinks.items,
+      this.#itemLinks.sequences,
+    ]);
+    return rows.length === 3;
+  }
+
   /**
    * Visible links touching `ids` (from them for `out`, to them for `in`): resolved, both ends live
    * and readable, not self-links; a note link also needs a visible live note. One row per
@@ -1971,7 +1982,7 @@ export class LibSQLKnowledgePages implements KnowledgePageStore {
         `SELECT l.fromPageId AS fromPageId, l.toPageId AS toPageId, 'body' AS kind, l.count AS count FROM "${T.links}" l WHERE l.toPageId IS NOT NULL AND ${near.sql}`,
       );
       args.push(...near.args);
-      if (this.#itemLinks) {
+      if (this.#itemLinks && (await this.#hasItemLinkTables())) {
         // One link per live item and target page, whatever its ref count.
         const itemNear = touches('il.sequenceId', 'il.toPageId');
         const stamped = stampReadable('i', read);
@@ -2042,7 +2053,7 @@ export class LibSQLKnowledgePages implements KnowledgePageStore {
   ): ReturnType<KnowledgePageStore['listItemLinks']> {
     const limit = input.limit ?? 1_000;
     if (!Number.isInteger(limit) || limit < 1) throw new RangeError('Knowledge link limit must be a positive integer');
-    if (!this.#itemLinks) return [];
+    if (!this.#itemLinks || !(await this.#hasItemLinkTables())) return [];
     const core = await loadPagesCore();
     const { links, items, sequences } = this.#itemLinks;
     const timeline = pageReadable('tp', input.read);

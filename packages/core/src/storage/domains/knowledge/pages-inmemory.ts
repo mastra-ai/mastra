@@ -117,8 +117,8 @@ export interface InMemoryKnowledgePagePlacement {
   itemLinkEdges(read: KnowledgeReadScope): Array<{ fromPageId: string; toPageId: string; count: number }>;
   /** Live sequence items `read` may see that have body links, with those links; ends unchecked. */
   itemLinks(read: KnowledgeReadScope): Array<{ sequenceId: string; itemId: string; links: KnowledgePageBodyLink[] }>;
-  /** Whether the item is live on a live sequence and its stamps let `read` see it. */
-  itemVisible(sequenceId: string, itemId: string, read: KnowledgeReadScope): boolean;
+  /** Live item ids on a live sequence whose stamps let `read` see them, in one scan. */
+  visibleItemIds(sequenceId: string, read: KnowledgeReadScope): Set<string>;
 }
 
 export class InMemoryKnowledgePageStore implements KnowledgePageStore {
@@ -724,11 +724,8 @@ export class InMemoryKnowledgePageStore implements KnowledgePageStore {
     };
     const placement = this.placement;
     if (!placement || !live(input.pageId)) return [];
-    const visible = new Map<string, boolean>();
-    const targetVisible = (itemId: string) => {
-      if (!visible.has(itemId)) visible.set(itemId, placement.itemVisible(input.pageId, itemId, input.read));
-      return visible.get(itemId)!;
-    };
+    const visible = placement.visibleItemIds(input.pageId, input.read);
+    const targetVisible = (itemId: string) => visible.has(itemId);
     const edges = new Map<string, KnowledgeItemLinkEdge>();
     const add = (fromPageId: string, fromItemId: string | null, links: KnowledgePageBodyLink[]) => {
       if (!live(fromPageId)) return;

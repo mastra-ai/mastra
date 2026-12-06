@@ -378,9 +378,15 @@ describe('KnowledgeLibSQL before sequence tables', () => {
       provenance: host,
     });
     const page = await seedKnowledge.createPage({ parentId: scope.id, name: 'Plain', provenance: host });
+    const source = await seedKnowledge.createPage({ parentId: scope.id, name: 'Source', provenance: host });
+    await seedKnowledge.replacePageBodyLinks({
+      pageId: source.id,
+      links: [{ ref: 'Plain', toPageId: page.id, count: 1 }],
+    });
     await seeded.close?.();
     // A database from before sequences has no sequence tables.
     const client = createClient({ url });
+    await client.execute('DROP TABLE IF EXISTS "mastra_knowledge_sequence_item_links"');
     await client.execute('DROP TABLE IF EXISTS "mastra_knowledge_sequence_items"');
     await client.execute('DROP TABLE IF EXISTS "mastra_knowledge_sequences"');
     client.close();
@@ -389,6 +395,13 @@ describe('KnowledgeLibSQL before sequence tables', () => {
       const knowledge = (await storage.getStore('knowledge'))!;
       expect(await knowledge.sequences!.getSequence({ pageId: page.id })).toBeNull();
       expect(await knowledge.sequences!.listSequenceSummaries({ read: 'all', pageIds: [page.id] })).toEqual([]);
+      expect(await knowledge.listPageLinks({ pageIds: [page.id], read: 'all' })).toEqual([
+        { fromPageId: source.id, toPageId: page.id, kind: 'body', count: 1 },
+      ]);
+      expect(await knowledge.countPageLinks({ pageIds: [page.id], read: 'all' })).toEqual({
+        [page.id]: { in: 1, out: 0 },
+      });
+      expect(await knowledge.listItemLinks({ pageId: page.id, read: 'all' })).toEqual([]);
     } finally {
       await storage.close?.();
       rmSync(dir, { recursive: true, force: true });

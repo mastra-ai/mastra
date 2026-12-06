@@ -47,6 +47,7 @@ class BodyLinkResolver {
   readonly #storage: KnowledgeStorage;
   readonly #answers = new Map<string, string | null>();
   readonly #pages = new Map<string, string | null>();
+  readonly #ambiguous = new Set<string>();
   /** The item a `<page>@<item>` answer names, by the same key as {@link #answers}. */
   readonly #items = new Map<string, string>();
   /** Refs looked up in the store so far (answers reused from earlier calls don't count). */
@@ -108,10 +109,12 @@ class BodyLinkResolver {
       }
       const inHome = await this.#storage.findPagesByName({ name: ref, read: 'all', scopeId: homeScopeId, limit: 2 });
       if (inHome.length) {
+        if (inHome.length > 1) this.#ambiguous.add(keyOf(ref));
         answer(ref, inHome.length === 1 ? inHome[0]!.id : null);
         continue;
       }
       const anywhere = await this.#storage.findPagesByName({ name: ref, read: 'all', limit: 2 });
+      if (anywhere.length > 1) this.#ambiguous.add(keyOf(ref));
       answer(ref, anywhere.length === 1 ? anywhere[0]!.id : null);
     }
 
@@ -131,12 +134,12 @@ class BodyLinkResolver {
     // `<page ref>@<item id>` links an item on a timeline: it resolves to the timeline page, but only
     // when nothing answers to the whole ref (a page can be named `x@y`).
     for (const ref of pending) {
-      if (this.#answers.get(keyOf(ref)) !== null) continue;
+      if (this.#answers.get(keyOf(ref)) !== null || this.#ambiguous.has(keyOf(ref))) continue;
       const at = ref.lastIndexOf('@');
       if (at <= 0 || at === ref.length - 1) continue;
       const [pageId] = (await this.#resolvePages([ref.slice(0, at)], homeScopeId)).values();
       const itemId = ref.slice(at + 1);
-      if (pageId && (await this.#isLiveItem(pageId, itemId))) {
+      if (pageId && (await this.#isKnownItem(pageId, itemId))) {
         answer(ref, pageId);
         this.#items.set(keyOf(ref), itemId);
       }
@@ -150,11 +153,14 @@ class BodyLinkResolver {
     );
   }
 
-  async #isLiveItem(sequenceId: string, itemId: string): Promise<boolean> {
+  async #isKnownItem(sequenceId: string, itemId: string): Promise<boolean> {
     const sequences = this.#storage.sequences;
-    if (!sequences || !(await sequences.getSequence({ pageId: sequenceId }))) return false;
+    if (!sequences) return false;
+    this.looked++;
+    if (!(await sequences.getSequence({ pageId: sequenceId }))) return false;
+    this.looked++;
     const item = await sequences.getItem({ sequenceId, id: itemId, read: 'all' });
-    return !!item && !item.deletedAt;
+    return !!item;
   }
 }
 
@@ -481,8 +487,9 @@ export async function updateKnowledgeLinks(
 }
 
 /** Rebuilds the body links of every live item on the timeline `page` from its text. */
-async function reindexKnowledgeItemLinks(storage: KnowledgeStorage, page: KnowledgePage): Promise<void> {
-  const sequences = storage.sequences!;
+export async function reindexKnowledgeItemLinks(storage: KnowledgeStorage, page: KnowledgePage): Promise<void> {
+  const sequences = storage.sequences;
+  if (!sequences || !(await sequences.getSequence({ pageId: page.id }))) return;
   const resolver = new BodyLinkResolver(storage);
   let cursor: string | null = null;
   do {
@@ -495,7 +502,12 @@ async function reindexKnowledgeItemLinks(storage: KnowledgeStorage, page: Knowle
       });
     for (const item of items) {
       const bodyLinks = await bodyLinksOf(item.body, page.scopeId, resolver);
-      await sequences.replaceItemLinks({ sequenceId: page.id, itemId: item.id, bodyLinks });
+      await sequences.replaceItemLinks({
+        sequenceId: page.id,
+        itemId: item.id,
+        expectedVersion: item.version,
+        bodyLinks,
+      });
     }
     cursor = nextCursor;
   } while (cursor);
@@ -736,7 +748,7 @@ export function mergeKnowledgeItemLinkTargets(
  * Re-resolves the links of timeline items that link `targets`, from their text as it is now, a
  * chunk of up to {@link MAX_KNOWLEDGE_LINK_REFRESH_SOURCES} refs and page ids at a time: one read
  * finds up to the items still allowed of a chunk, and each item costs a read and a write. It stops
- * once `limit` items were re-resolved, or `until` (a time) passed after at least one chunk; the
+ * once `limit` items were re-resolved, or `until` (a time) passed; the
  * targets not looked up yet come back in `left`, with the chunk it stopped in as `left.current`.
  */
 export async function repairKnowledgeItemLinks(
@@ -751,9 +763,8 @@ export async function repairKnowledgeItemLinks(
   const resolver = new BodyLinkResolver(storage);
   let current = targets.current;
   let repaired = 0;
-  let chunks = 0;
   while ((current || refs.length || toPageIds.length) && repaired < options.limit) {
-    if (chunks > 0 && options.until !== undefined && Date.now() >= options.until) break;
+    if (options.until !== undefined && Date.now() >= options.until) break;
     const chunk = current ?? {
       refs: refs.splice(0, MAX_KNOWLEDGE_LINK_REFRESH_SOURCES),
       toPageIds: toPageIds.splice(0, MAX_KNOWLEDGE_LINK_REFRESH_SOURCES),
@@ -767,7 +778,6 @@ export async function repairKnowledgeItemLinks(
     });
     await refreshKnowledgeItemLinks(storage, sources, resolver);
     repaired += sources.length;
-    chunks++;
     // A full page may have more after it: the next repair resumes this chunk past its last item.
     const last = sources.at(-1);
     current =
@@ -876,10 +886,10 @@ async function resolveKnowledgeBodyLinks(
  * Re-resolves the body links of timeline items from their text, sharing `resolver`'s lookups. A
  * removed item, or one whose timeline is gone, keeps its rows: reads hide them.
  */
-async function refreshKnowledgeItemLinks(
+export async function refreshKnowledgeItemLinks(
   storage: KnowledgeStorage,
   sources: Array<{ sequenceId: string; itemId: string }>,
-  resolver: BodyLinkResolver,
+  resolver = new BodyLinkResolver(storage),
 ): Promise<void> {
   const sequences = storage.sequences;
   if (!sequences) return;
@@ -892,6 +902,7 @@ async function refreshKnowledgeItemLinks(
     await sequences.replaceItemLinks({
       sequenceId,
       itemId,
+      expectedVersion: item.version,
       bodyLinks: await bodyLinksOf(item.body, timeline.scopeId, resolver),
     });
   }

@@ -871,6 +871,7 @@ export function createLocalKnowledgeImporterHost(
                   refused: refused.length,
                   settled: settled?.settled ?? 0,
                   ...(applied.linksRepaired ? { linksRepaired: applied.linksRepaired } : {}),
+                  ...(applied.itemsRepaired ? { itemsRepaired: applied.itemsRepaired } : {}),
                   ...(applied.fallback ? { fallbacks: 1 } : {}),
                 },
               });
@@ -1109,7 +1110,9 @@ export function createLocalKnowledgeImporterHost(
             (normalized.outcome === 'succeeded' &&
               pending &&
               !gaveUp &&
-              ((run.counts.settled ?? 0) > 0 || (linksPending && linksRepaired && settleBudgetMs > 0)));
+              ((run.counts.settled ?? 0) > 0 ||
+                (linksPending && linksRepaired && settleBudgetMs > 0) ||
+                ((run.counts.itemsRepaired ?? 0) > 0 && settleBudgetMs > 0)));
           const finished = await importers.finishRun({
             runId: run.id,
             generation: request.generation,

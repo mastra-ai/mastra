@@ -541,7 +541,18 @@ export class InMemoryKnowledgeSequencesStorage extends KnowledgeSequencesStorage
       );
   }
 
-  async replaceItemLinks(input: { sequenceId: string; itemId: string; bodyLinks: KnowledgePageBodyLink[] }) {
+  async replaceItemLinks(input: {
+    sequenceId: string;
+    itemId: string;
+    expectedVersion?: number;
+    bodyLinks: KnowledgePageBodyLink[];
+  }) {
+    if (input.expectedVersion !== undefined) {
+      const item = [...this.#s.items.values()].find(
+        item => item.sequenceId === input.sequenceId && item.id === input.itemId,
+      );
+      if (!item || item.version !== input.expectedVersion) return;
+    }
     this.#setItemLinks(input.sequenceId, input.itemId, input.bodyLinks);
   }
 
@@ -556,7 +567,13 @@ export class InMemoryKnowledgeSequencesStorage extends KnowledgeSequencesStorage
     const after = input.after;
     const sources: KnowledgeSequenceItemLinkSource[] = [];
     for (const [key, links] of this.#s.itemLinks) {
-      if (links.some(link => refs.has(link.ref) || (link.toPageId !== null && targets.has(link.toPageId)))) {
+      if (
+        links.some(
+          link =>
+            [...refs].some(ref => link.ref === ref || link.ref.startsWith(`${ref}@`)) ||
+            (link.toPageId !== null && targets.has(link.toPageId)),
+        )
+      ) {
         const [sequenceId, itemId] = JSON.parse(key) as [string, string];
         if (after && (sequenceId < after.sequenceId || (sequenceId === after.sequenceId && itemId <= after.itemId)))
           continue;
@@ -589,13 +606,13 @@ export class InMemoryKnowledgeSequencesStorage extends KnowledgeSequencesStorage
     return this.#linkingItems(read).map(({ item, links }) => ({ sequenceId: item.sequenceId, itemId: item.id, links }));
   }
 
-  itemVisible(sequenceId: string, itemId: string, read: KnowledgeReadScope): boolean {
-    if (!this.#s.sequences.has(sequenceId)) return false;
+  visibleItemIds(sequenceId: string, read: KnowledgeReadScope): Set<string> {
+    const visible = new Set<string>();
+    if (!this.#s.sequences.has(sequenceId)) return visible;
     for (const item of this.#s.items.values()) {
-      if (item.sequenceId === sequenceId && item.id === itemId)
-        return !item.deletedAt && this.#stampVisible(item, read);
+      if (item.sequenceId === sequenceId && !item.deletedAt && this.#stampVisible(item, read)) visible.add(item.id);
     }
-    return false;
+    return visible;
   }
 
   itemLinkEdges(read: KnowledgeReadScope): Array<{ fromPageId: string; toPageId: string; count: number }> {
