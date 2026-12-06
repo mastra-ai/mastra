@@ -49,16 +49,28 @@
         "values": ["none", "high", "max"]
       }
     ],
+    "moonshotai/kimi-k3": [
+      {
+        "type": "effort",
+        "values": ["low", "high", "max"]
+      }
+    ],
+    "moonshotai/kimi-k3.1-pro": [
+      {
+        "type": "effort",
+        "values": ["low", "high", "max"]
+      }
+    ],
+    "openai/gpt-oss-120b": [
+      {
+        "type": "effort",
+        "values": ["low", "medium", "high"]
+      }
+    ],
     "google/gemma-4-31b-it": [
       {
         "type": "effort",
         "values": ["none", "high"]
-      }
-    ],
-    "amazon-fmr/ergo": [
-      {
-        "type": "effort",
-        "values": ["none", "max"]
       }
     ],
     "zai-org/glm-5.3": [
@@ -73,16 +85,16 @@
         "values": ["low", "high", "max"]
       }
     ],
-    "moonshotai/kimi-k3.1-pro": [
+    "qwen/qwen3.8-27b": [
       {
         "type": "effort",
-        "values": ["low", "high", "max"]
+        "values": ["none", "low", "medium", "xhigh"]
       }
     ],
-    "moonshotai/kimi-k3": [
+    "amazon-fmr/ergo": [
       {
         "type": "effort",
-        "values": ["low", "high", "max"]
+        "values": ["none", "max"]
       }
     ],
     "meta/muse-spark-open": [
@@ -95,18 +107,6 @@
       {
         "type": "effort",
         "values": ["none", "high"]
-      }
-    ],
-    "qwen/qwen3.8-27b": [
-      {
-        "type": "effort",
-        "values": ["none", "low", "medium", "xhigh"]
-      }
-    ],
-    "openai/gpt-oss-120b": [
-      {
-        "type": "effort",
-        "values": ["low", "medium", "high"]
       }
     ]
   }

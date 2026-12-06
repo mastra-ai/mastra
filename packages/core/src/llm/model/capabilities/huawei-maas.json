@@ -11,24 +11,28 @@
     "openpangu-2.0-pro"
   ],
   "reasoning": {
-    "glm-5.1": [
+    "deepseek-v4-flash": [
       {
         "type": "toggle"
+      },
+      {
+        "type": "effort",
+        "values": ["low", "high", "max"]
+      }
+    ],
+    "openpangu-2.0-flash": [
+      {
+        "type": "toggle"
+      },
+      {
+        "type": "effort",
+        "values": ["low", "high", "max"]
       }
     ],
     "glm-5.3": [
       {
         "type": "effort",
         "values": ["low", "high", "max"]
-      }
-    ],
-    "glm-5.2": [
-      {
-        "type": "toggle"
-      },
-      {
-        "type": "effort",
-        "values": ["high", "max"]
       }
     ],
     "deepseek-v4.1-flash-1017": [
@@ -40,22 +44,18 @@
         "values": ["low", "high", "max"]
       }
     ],
-    "deepseek-v4-flash": [
+    "glm-5.1": [
       {
         "type": "toggle"
-      },
-      {
-        "type": "effort",
-        "values": ["low", "high", "max"]
       }
     ],
-    "openpangu-2.0-pro": [
+    "glm-5.2": [
       {
         "type": "toggle"
       },
       {
         "type": "effort",
-        "values": ["low", "high", "max"]
+        "values": ["high", "max"]
       }
     ],
     "deepseek-v4.1-flash": [
@@ -67,7 +67,7 @@
         "values": ["low", "high", "max"]
       }
     ],
-    "openpangu-2.0-flash": [
+    "openpangu-2.0-pro": [
       {
         "type": "toggle"
       },

@@ -13525,6 +13525,13 @@
           "cache_read": 0.25
         }
       },
+      "Qwen/Qwen4-35B-A3B-TEE": {
+        "cost": {
+          "input": 0.04,
+          "output": 0.25,
+          "cache_read": 0.003
+        }
+      },
       "Qwen/Qwen4-Max": {
         "cost": {
           "input": 1.5,
@@ -13581,11 +13588,11 @@
           "cache_read": 0.03
         }
       },
-      "deepseek-ai/DeepSeek-V4.1-Flash-1017-TEE": {
+      "google/gemma-4-26B-A4B-it-TEE": {
         "cost": {
-          "input": 0.25,
-          "output": 1.07,
-          "cache_read": 0.025
+          "input": 0.04,
+          "output": 0.15,
+          "cache_read": 0.004
         }
       },
       "google/gemma-4-31B-turbo-TEE": {
@@ -13621,6 +13628,13 @@
           "input": 0.039,
           "output": 1.25,
           "cache_read": 0.0039
+        }
+      },
+      "thinkingmachines/Inkling-2-Mini-TEE": {
+        "cost": {
+          "input": 0.035,
+          "output": 0.14,
+          "cache_read": 0.0035
         }
       },
       "zai-org/GLM-5.1-TEE": {
@@ -18412,6 +18426,13 @@
         "cost": {
           "input": 0,
           "output": 0
+        }
+      },
+      "qwen4-35b-a3b": {
+        "cost": {
+          "input": 0.061,
+          "output": 0.368,
+          "cache_read": 0.003
         }
       },
       "voxtral-small-2507": {
@@ -30569,9 +30590,9 @@
       },
       "Qwen/Qwen3.5-9B": {
         "cost": {
-          "input": 0.082,
-          "output": 0.12,
-          "cache_read": 0.074
+          "input": 0.085,
+          "output": 0.125,
+          "cache_read": 0.0765
         }
       },
       "Qwen/Qwen3.6-27B": {
@@ -30582,9 +30603,9 @@
       },
       "Qwen/Qwen3.6-35B-A3B": {
         "cost": {
-          "input": 0.101,
-          "output": 0.755,
-          "cache_read": 0.091
+          "input": 0.107,
+          "output": 0.805,
+          "cache_read": 0.097
         }
       },
       "Qwen/Qwen3.8-2.4T-A95B": {
@@ -31059,9 +31080,8 @@
       },
       "zai-org/GLM-5.2": {
         "cost": {
-          "input": 0.5625,
-          "output": 1.8,
-          "cache_read": 0.105
+          "input": 0.0069,
+          "output": 2.61
         }
       },
       "zai-org/GLM-5.3": {
@@ -34414,8 +34434,8 @@
       },
       "deepseek/deepseek-chat": {
         "cost": {
-          "input": 0.2574,
-          "output": 1.0287
+          "input": 0.32,
+          "output": 0.89
         }
       },
       "deepseek/deepseek-chat-v3-0324": {
@@ -34453,9 +34473,9 @@
       },
       "deepseek/deepseek-v3.2": {
         "cost": {
-          "input": 0.28,
-          "output": 0.42,
-          "cache_read": 0.028
+          "input": 0.259,
+          "output": 0.8,
+          "cache_read": 0.14
         }
       },
       "deepseek/deepseek-v3.2-exp": {
@@ -34480,9 +34500,9 @@
       },
       "deepseek/deepseek-v4-flash-0731": {
         "cost": {
-          "input": 0.0458,
-          "output": 0.27,
-          "cache_read": 0.035
+          "input": 0.06,
+          "output": 0.18,
+          "cache_read": 0.015
         }
       },
       "deepseek/deepseek-v4-flash-vision-exp": {
@@ -34840,9 +34860,9 @@
       },
       "google/gemma-4-26b-a4b-it": {
         "cost": {
-          "input": 0.047,
-          "output": 0.169,
-          "cache_read": 0.023
+          "input": 0.044,
+          "output": 0.158,
+          "cache_read": 0.022
         }
       },
       "google/gemma-4-31b-it": {
@@ -35212,13 +35232,6 @@
           "cache_read": 0.03
         }
       },
-      "mistralai/devstral-2512": {
-        "cost": {
-          "input": 0.4,
-          "output": 2,
-          "cache_read": 0.04
-        }
-      },
       "mistralai/ministral-14b": {
         "cost": {
           "input": 0.2,
@@ -35261,20 +35274,6 @@
           "cache_read": 0.015
         }
       },
-      "mistralai/mistral-large": {
-        "cost": {
-          "input": 2,
-          "output": 6,
-          "cache_read": 0.2
-        }
-      },
-      "mistralai/mistral-large-2407": {
-        "cost": {
-          "input": 2,
-          "output": 6,
-          "cache_read": 0.2
-        }
-      },
       "mistralai/mistral-large-2512": {
         "cost": {
           "input": 0.5,
@@ -35301,13 +35300,6 @@
           "input": 0.023,
           "output": 0.03,
           "cache_read": 0.015
-        }
-      },
-      "mistralai/mistral-saba": {
-        "cost": {
-          "input": 0.2,
-          "output": 0.6,
-          "cache_read": 0.02
         }
       },
       "mistralai/mistral-small": {
@@ -35340,13 +35332,6 @@
         "cost": {
           "input": 0.06,
           "output": 0.16
-        }
-      },
-      "mistralai/mixtral-8x22b-instruct": {
-        "cost": {
-          "input": 2,
-          "output": 6,
-          "cache_read": 0.2
         }
       },
       "mistralai/pixtral-large-2502": {
@@ -35532,24 +35517,6 @@
           "input": 0.06,
           "output": 0.23,
           "reasoning": 0
-        }
-      },
-      "openai/gpt-3.5-turbo-0613": {
-        "cost": {
-          "input": 1,
-          "output": 2
-        }
-      },
-      "openai/gpt-3.5-turbo-16k": {
-        "cost": {
-          "input": 3,
-          "output": 4
-        }
-      },
-      "openai/gpt-4": {
-        "cost": {
-          "input": 30,
-          "output": 60
         }
       },
       "openai/gpt-4.1": {
@@ -36472,9 +36439,9 @@
       },
       "qwen/qwen3.5-9b": {
         "cost": {
-          "input": 0.034,
-          "output": 0.05,
-          "cache_read": 0.031
+          "input": 0.04,
+          "output": 0.059,
+          "cache_read": 0.036
         }
       },
       "qwen/qwen3.5-flash": {
@@ -37278,9 +37245,9 @@
       },
       "~deepseek/deepseek-v4-flash-latest": {
         "cost": {
-          "input": 0.0458,
-          "output": 0.27,
-          "cache_read": 0.035
+          "input": 0.06,
+          "output": 0.18,
+          "cache_read": 0.015
         }
       },
       "~google/gemini-carbon-latest": {
@@ -38614,6 +38581,13 @@
           "cache_read": 0.024
         }
       },
+      "deepseek-v4.1-flash-abliterated": {
+        "cost": {
+          "input": 0.3,
+          "output": 1.2,
+          "cache_read": 0.03
+        }
+      },
       "deepseek-v4.1-flash-cyber": {
         "cost": {
           "input": 0.3,
@@ -38647,6 +38621,13 @@
           "output": 2.7,
           "cache_read": 0.027,
           "cache_write": 1.25
+        }
+      },
+      "ergo-1.0-abliterated": {
+        "cost": {
+          "input": 2,
+          "output": 6,
+          "cache_read": 0.06
         }
       },
       "fugu-max": {
@@ -39518,6 +39499,13 @@
           "output": 9.5,
           "cache_read": 0.19,
           "cache_write": 2
+        }
+      },
+      "kimi-k3.1-pro-abliterated": {
+        "cost": {
+          "input": 5,
+          "output": 28,
+          "cache_read": 0.58
         }
       },
       "kimi-k3.1-pro-highspeed": {
@@ -42476,6 +42464,13 @@
           "cache_read": 0.008
         }
       },
+      "morph/deepseek-v4.1-flash-abliterated": {
+        "cost": {
+          "input": 0.3,
+          "output": 1.2,
+          "cache_read": 0.03
+        }
+      },
       "morph/deepseek-v4.1-flash-latest": {
         "cost": {
           "input": 0.12,
@@ -42488,6 +42483,13 @@
           "input": 1,
           "output": 3,
           "cache_read": 0.03
+        }
+      },
+      "morph/ergo-1.0-abliterated": {
+        "cost": {
+          "input": 2,
+          "output": 6,
+          "cache_read": 0.06
         }
       },
       "morph/glm-5.2": {
@@ -42530,6 +42532,13 @@
           "input": 2.5,
           "output": 14,
           "cache_read": 0.29
+        }
+      },
+      "morph/kimi-k3.1-pro-abliterated": {
+        "cost": {
+          "input": 5,
+          "output": 28,
+          "cache_read": 0.58
         }
       },
       "novita/deepseek-v4-flash-0731": {
@@ -50082,20 +50091,6 @@
           "input": 0.075,
           "output": 0.22,
           "cache_read": 0.015
-        }
-      },
-      "inclusionai/ling-3.0-tiny": {
-        "cost": {
-          "input": 0.015,
-          "output": 0.045,
-          "cache_read": 0.003
-        }
-      },
-      "inclusionai/ling-3.0-tiny:thinking": {
-        "cost": {
-          "input": 0.015,
-          "output": 0.045,
-          "cache_read": 0.003
         }
       },
       "inclusionai/ling-3.1-flash": {
@@ -59509,8 +59504,8 @@
       },
       "deepseek/deepseek-chat": {
         "cost": {
-          "input": 0.2574,
-          "output": 1.0287
+          "input": 0.32,
+          "output": 0.89
         }
       },
       "deepseek/deepseek-chat-v3-0324": {
@@ -59541,9 +59536,9 @@
       },
       "deepseek/deepseek-v3.2": {
         "cost": {
-          "input": 0.28,
-          "output": 0.42,
-          "cache_read": 0.028
+          "input": 0.259,
+          "output": 0.8,
+          "cache_read": 0.14
         }
       },
       "deepseek/deepseek-v3.2-exp": {
@@ -59561,9 +59556,9 @@
       },
       "deepseek/deepseek-v4-flash-0731": {
         "cost": {
-          "input": 0.0458,
-          "output": 0.27,
-          "cache_read": 0.035
+          "input": 0.06,
+          "output": 0.18,
+          "cache_read": 0.015
         }
       },
       "deepseek/deepseek-v4-flash-vision-exp": {
@@ -60201,13 +60196,6 @@
           "cache_read": 0.03
         }
       },
-      "mistralai/devstral-2512": {
-        "cost": {
-          "input": 0.4,
-          "output": 2,
-          "cache_read": 0.04
-        }
-      },
       "mistralai/ministral-14b-2512": {
         "cost": {
           "input": 0.2,
@@ -60227,20 +60215,6 @@
           "input": 0.15,
           "output": 0.15,
           "cache_read": 0.015
-        }
-      },
-      "mistralai/mistral-large": {
-        "cost": {
-          "input": 2,
-          "output": 6,
-          "cache_read": 0.2
-        }
-      },
-      "mistralai/mistral-large-2407": {
-        "cost": {
-          "input": 2,
-          "output": 6,
-          "cache_read": 0.2
         }
       },
       "mistralai/mistral-large-2512": {
@@ -60269,13 +60243,6 @@
           "output": 0.03
         }
       },
-      "mistralai/mistral-saba": {
-        "cost": {
-          "input": 0.2,
-          "output": 0.6,
-          "cache_read": 0.02
-        }
-      },
       "mistralai/mistral-small-24b-instruct-2501": {
         "cost": {
           "input": 0.05,
@@ -60299,13 +60266,6 @@
         "cost": {
           "input": 0.075,
           "output": 0.2
-        }
-      },
-      "mistralai/mixtral-8x22b-instruct": {
-        "cost": {
-          "input": 2,
-          "output": 6,
-          "cache_read": 0.2
         }
       },
       "mistralai/pixtral-large-2502": {
@@ -60352,7 +60312,7 @@
       "moonshotai/kimi-k3.1-pro": {
         "cost": {
           "input": 0.253,
-          "output": 8.8,
+          "output": 8.1,
           "cache_read": 0.18
         }
       },
@@ -60438,24 +60398,6 @@
         "cost": {
           "input": 0,
           "output": 0
-        }
-      },
-      "openai/gpt-3.5-turbo-0613": {
-        "cost": {
-          "input": 1,
-          "output": 2
-        }
-      },
-      "openai/gpt-3.5-turbo-16k": {
-        "cost": {
-          "input": 3,
-          "output": 4
-        }
-      },
-      "openai/gpt-4": {
-        "cost": {
-          "input": 30,
-          "output": 60
         }
       },
       "openai/gpt-4.1": {
@@ -61613,9 +61555,9 @@
       },
       "qwen/qwen3.6-35b-a3b": {
         "cost": {
-          "input": 0.106,
-          "output": 0.794,
-          "cache_read": 0.095
+          "input": 0.116,
+          "output": 0.867,
+          "cache_read": 0.104
         }
       },
       "qwen/qwen3.6-flash": {
