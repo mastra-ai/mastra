@@ -92,9 +92,15 @@ test('storage_selects_configured_driver_or_rejects_managed_configuration', async
   const platform = { MASTRA_ENVIRONMENT_ID: 'test-environment' };
   const turso = { TURSO_DATABASE_URL: 'https://turso.example.invalid', TURSO_AUTH_TOKEN: 'test-credential' };
   const postgres = { DATABASE_URL: 'postgresql://tester:test-credential@postgres.example.invalid/db' };
+  const invalidTurso = { ...turso, TURSO_DATABASE_URL: 'libsql://turso.example.invalid?tls=0' };
   const supported = [
     { env: { ...platform, ...turso }, driver: LibSQLStore },
     { env: { ...platform, ...postgres, TURSO_AUTH_TOKEN: 'test-credential' }, driver: PostgresStore },
+    { env: { ...platform, ...postgres, ...invalidTurso }, driver: PostgresStore },
+    {
+      env: { ...platform, ...postgres, ...turso, TURSO_DATABASE_URL: `${turso.TURSO_DATABASE_URL}?tls=0` },
+      driver: PostgresStore,
+    },
     { env: { ...platform, ...turso, ...postgres, DATABASE_PROVIDER: 'neon' }, driver: PostgresStore },
     { env: { ...platform, ...turso, ...postgres, DATABASE_PROVIDER: 'turso' }, driver: LibSQLStore },
     { env: { ...platform, ...postgres, DATABASE_PROVIDER: 'postgres' }, driver: PostgresStore },
@@ -110,6 +116,7 @@ test('storage_selects_configured_driver_or_rejects_managed_configuration', async
     { env: { NODE_ENV: 'production' }, message: /Configure Turso or PostgreSQL/ },
     { env: { ...platform, DATABASE_PROVIDER: 'local', MASTRA_DEV: 'true' }, message: /Configure Turso or PostgreSQL/ },
     { env: { ...platform, ...turso, ...postgres }, message: /Both Turso and PostgreSQL/ },
+    { env: { ...platform, ...postgres, ...invalidTurso, DATABASE_PROVIDER: 'turso' }, message: /Invalid Turso/ },
     { env: { ...platform, TURSO_AUTH_TOKEN: 'test-credential' }, message: /Turso requires TURSO_DATABASE_URL/ },
     {
       env: { ...platform, TURSO_DATABASE_URL: 'file:test-credential', TURSO_AUTH_TOKEN: 'test-credential' },

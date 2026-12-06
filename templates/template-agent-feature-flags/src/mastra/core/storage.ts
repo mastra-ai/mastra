@@ -1,6 +1,7 @@
 import { resolve } from 'node:path';
 import { pathToFileURL } from 'node:url';
 import { expandConfig, isInMemoryConfig } from '@libsql/core/config';
+import { encodeBaseUrl } from '@libsql/core/uri';
 import { LibSQLStore } from '@mastra/libsql';
 import { PostgresStore } from '@mastra/pg';
 
@@ -21,7 +22,7 @@ export function createDatabaseStorage(env: NodeJS.ProcessEnv = process.env): Lib
   const tursoUrl = env.TURSO_DATABASE_URL?.trim();
   const tursoToken = env.TURSO_AUTH_TOKEN?.trim();
   const postgresUrl = env.DATABASE_URL?.trim();
-  const validTurso = isDatabaseUrl(tursoUrl, TURSO_PROTOCOLS) && Boolean(tursoToken);
+  const validTurso = isTursoConfiguration(tursoUrl, tursoToken);
   const validPostgres = isDatabaseUrl(postgresUrl, POSTGRES_PROTOCOLS);
 
   if (!explicit && validTurso && validPostgres) {
@@ -74,6 +75,19 @@ function isDatabaseUrl(value: string | undefined, protocols: readonly string[]):
   try {
     const url = new URL(value);
     return Boolean(url.hostname) && protocols.includes(url.protocol);
+  } catch {
+    return false;
+  }
+}
+
+function isTursoConfiguration(url: string | undefined, authToken: string | undefined): boolean {
+  if (!url || !authToken || !isDatabaseUrl(url, TURSO_PROTOCOLS)) return false;
+  try {
+    // Use the driver's URL parsing without opening a connection to an unselected database.
+    const config = expandConfig({ url, authToken }, true);
+    if (config.tls !== (config.scheme === 'https' || config.scheme === 'wss')) return false;
+    encodeBaseUrl(config.scheme, config.authority, config.path);
+    return true;
   } catch {
     return false;
   }
