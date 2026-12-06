@@ -292,7 +292,17 @@ export const supportWorkflowBeta = implementation('beta');
 
 const retainOutcome = createStep({
   id: 'retain-support-outcome',
-  inputSchema: z.record(z.string(), implementationResultSchema.optional()),
+  inputSchema: z.record(z.string(), implementationResultSchema.optional()).superRefine((outcomes, ctx) => {
+    for (const [workflowId, outcome] of Object.entries(outcomes)) {
+      if (outcome && outcome.audit.workflowId !== workflowId) {
+        ctx.addIssue({
+          code: 'custom',
+          path: [workflowId, 'audit', 'workflowId'],
+          message: 'Audit workflow ID must match the outcome key.',
+        });
+      }
+    }
+  }),
   outputSchema: supportWorkflowResultSchema,
   stateSchema,
   retries: 0,
