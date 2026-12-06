@@ -288,12 +288,17 @@ async function supportServices(
         server.closeAllConnections();
       }),
   );
-  t.after(assertCriticalResponses);
   const address = server.address();
   assert.ok(address && typeof address !== 'string');
   const url = `http://127.0.0.1:${address.port}`;
   const directory = await mkdtemp(join(tmpdir(), 'mastra-support-'));
-  t.after(() => rm(directory, { recursive: true, force: true }));
+  t.after(async () => {
+    try {
+      await assertCriticalResponses();
+    } finally {
+      await rm(directory, { recursive: true, force: true });
+    }
+  });
   const env = {
     ...demoTokens,
     DATABASE_PROVIDER: 'local',
