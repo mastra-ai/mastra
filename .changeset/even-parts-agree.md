@@ -25,7 +25,7 @@ Made design system components look the same wherever they are placed, without pe
 ```
 
 - `InputGroup`, `SearchInput` and `InputNumber` keep their 30px height when stacked in a column, matching `Input`. They used to shrink to 28px.
-- `MetricsKpiCard` now uses the same 12px padding as other cards.
+- `KpiCard` now uses the same 12px padding as other cards.
 - `Dialog` header, body and footer now use 16px side padding, which lines the title up with the close button.
 - The `ThinkingLevelPicker` trigger is a 28px square icon button instead of stretching to fill its container.
 - `EmptyState` accepts a `Spinner` or loader in `statusSlot` without an invalid-HTML warning.
@@ -35,7 +35,7 @@ Made design system components look the same wherever they are placed, without pe
 - `KeyValueList`, `DataKeysAndValues` and `RadioGroup` rows are now all 28px apart, so lists in the same card line up. `KeyValueList` rows used to be 36px apart and `DataKeysAndValues` rows 30px. Link chips in a `KeyValueList` value are now 24px tall so they fit the row.
 - `TabContent` now starts 12px below the tab list and adds no space after its content. It used to add 8px above and below, so call sites added their own top padding.
 - `Steps` are tighter: 24px between steps instead of 32px, and 8px between a step's title and its content instead of 12px.
-- A title now sits 4px above its description in every component: `CardHeader`, `EmptyState`, `Steps` and `PageHeader` used 6 to 8px, while `Field` already used 4px. A `MetricsKpiCard` label sits 4px above its value, like `Stat`.
+- A title now sits 4px above its description in every component: `CardHeader`, `EmptyState`, `Steps` and `PageHeader` used 6 to 8px, while `Field` already used 4px. A `KpiCard` label sits 4px above its value, like `Stat`.
 - A `Steps` description now uses the same 12px caption as `CardDescription` and `FieldDescription`.
 - `CardContent` now stacks its children 16px apart (8px with `density="compact"`), so cards no longer need a `flex flex-col gap-4` wrapper. Set `gap-*` on `CardContent` for a different spacing.
 
@@ -64,7 +64,7 @@ Made design system components look the same wherever they are placed, without pe
 These replace patterns that call sites used to rebuild by hand with `className`:
 
 - `CardAction` places a control or a reading at the end of the card title's line. `CardMedia` is a full-bleed band, such as an image or a `GrainFill`, that takes the card's corners. `CardHeader variant="bar"` is a one-row header closed by a hairline.
-- The new `Stat` component (`Stat.Label`, `Stat.Value`, `Stat.Caption`) shows a reading. Its value uses the same size and tabular digits as `MetricsKpiCard.Value`. Put it in a `CardInset` to give it a tile.
+- The new `Stat` component (`Stat.Label`, `Stat.Value`, `Stat.Caption`) shows a reading. Its value uses the same size and tabular digits as a `KpiCard` value. Put it in a `CardInset` to give it a tile.
 - `Slider` takes a `label` and reads its current value out beside it, like `Meter`.
 - `KeyValueList` items take `mono: true` for identifiers.
 - `Skeleton` takes a `shape`: `line` (default), `box` or `circle`.
