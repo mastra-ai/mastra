@@ -1584,14 +1584,25 @@ export function createLLMExecutionStep<TOOLS extends ToolSet = ToolSet, OUTPUT =
       };
 
       /**
-       * A processor that trips after the run was aborted (memory refusing to prepare a
-       * stopped run, #32324) ends the run aborted, like every other abort exit, not as a tripwire.
+       * Ends a step that never reached the model as aborted, like every other abort exit (#32324):
+       * a run aborted before the step starts, or a processor that trips after the abort (memory
+       * refusing to prepare a stopped run). The processor's message is the abort's `reason`.
        */
-      const bailOnProcessorAbort = async (model: MastraLanguageModel, messageId: string, stepTools?: TOOLS) => {
+      const bailOnAbortBeforeModel = async (
+        model: MastraLanguageModel,
+        messageId: string,
+        stepTools?: TOOLS,
+        reason?: string,
+      ) => {
         cleanupProviderToolSpans(true);
         await options?.onAbort?.({ steps: inputData?.output?.steps ?? [], text: '' });
         await settleEagerWorkOnAbort(controller);
-        safeEnqueue(controller, { type: 'abort', runId, from: ChunkFrom.AGENT, payload: {} });
+        safeEnqueue(controller, {
+          type: 'abort',
+          runId,
+          from: ChunkFrom.AGENT,
+          payload: reason === undefined ? {} : { reason },
+        });
         return {
           callBail: true,
           bailReason: 'abort' as const,
@@ -1846,6 +1857,12 @@ export function createLLMExecutionStep<TOOLS extends ToolSet = ToolSet, OUTPUT =
           }
         }
 
+        // A run aborted during the previous step (an aborted delegation returns normally) takes no
+        // further step: its input processors would prepare a stopped run (#32324).
+        if (options?.abortSignal?.aborted) {
+          return bailOnAbortBeforeModel(model, currentStep.messageId, tools);
+        }
+
         // Captured before processors can rotate the active response id.
         const inputStepAttemptMessageId = currentMessageId;
         const inputStepProcessors = [
@@ -2018,7 +2035,7 @@ export function createLLMExecutionStep<TOOLS extends ToolSet = ToolSet, OUTPUT =
           } catch (error) {
             // Handle TripWire from processInputStep - emit tripwire chunk and signal abort
             if (error instanceof TripWire && options?.abortSignal?.aborted) {
-              return bailOnProcessorAbort(model, currentStep.messageId, tools);
+              return bailOnAbortBeforeModel(model, currentStep.messageId, tools, error.message);
             }
             if (error instanceof TripWire) {
               logger?.warn('Streaming input processor tripwire triggered', {
@@ -2157,7 +2174,7 @@ export function createLLMExecutionStep<TOOLS extends ToolSet = ToolSet, OUTPUT =
             cachedResponse = requestStepResult.response;
           } catch (error) {
             if (error instanceof TripWire && options?.abortSignal?.aborted) {
-              return bailOnProcessorAbort(currentStep.model, currentStep.messageId, currentStep.tools);
+              return bailOnAbortBeforeModel(currentStep.model, currentStep.messageId, currentStep.tools, error.message);
             }
             if (error instanceof TripWire) {
               logger?.warn('Streaming request processor tripwire triggered', {

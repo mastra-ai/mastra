@@ -90,3 +90,62 @@ describe.each(['processInputStep', 'processLLMRequest'] as const)(
     });
   },
 );
+
+describe('a run aborted by a delegation (#32324)', () => {
+  it('runs no input processors for another step', async () => {
+    const controller = new AbortController();
+    const steps: number[] = [];
+    const recorder: Processor = {
+      id: 'step-recorder',
+      processInputStep: async ({ stepNumber }) => {
+        steps.push(stepNumber);
+        return {};
+      },
+    };
+    const agent = new Agent({
+      id: 'supervisor',
+      name: 'supervisor',
+      instructions: 'test',
+      model: makeToolCallingModel(),
+      tools: { delegate: makeAbortingTool(controller) },
+      inputProcessors: [recorder],
+    });
+
+    const output = await agent.stream('hi', { abortSignal: controller.signal });
+    await output.consumeStream();
+
+    expect(steps).toEqual([0]);
+    await expect(output.finishReason).resolves.toBe('aborted');
+  });
+});
+
+describe.each(['processInputStep', 'processLLMRequest'] as const)(
+  '%s tripwire while the run is being aborted (#32324)',
+  hook => {
+    it("puts the processor's message on the abort chunk", async () => {
+      const controller = new AbortController();
+      const stopper: Processor = {
+        id: `stopper-${hook}`,
+        [hook]: async ({ abort }: { abort: (reason: string) => never }) => {
+          controller.abort(new Error('lease lost'));
+          abort('Agent execution was aborted: lease lost');
+        },
+      };
+      const agent = new Agent({
+        id: 'supervisor',
+        name: 'supervisor',
+        instructions: 'test',
+        model: makeToolCallingModel(),
+        inputProcessors: [stopper],
+      });
+
+      const output = await agent.stream('hi', { abortSignal: controller.signal });
+      const chunks: { type: string; payload?: { reason?: string } }[] = [];
+      for await (const chunk of output.fullStream) chunks.push(chunk as (typeof chunks)[number]);
+
+      expect(chunks.map(c => c.type)).not.toContain('tripwire');
+      expect(chunks.find(c => c.type === 'abort')?.payload?.reason).toBe('Agent execution was aborted: lease lost');
+      await expect(output.finishReason).resolves.toBe('aborted');
+    });
+  },
+);
