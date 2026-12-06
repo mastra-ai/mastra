@@ -90,7 +90,7 @@ export const mastra = new Mastra({
     name: 'allowPublicKeyRetrieval',
     type: 'boolean',
     description:
-      "Lets mysql2 fetch the server's RSA public key over a connection without TLS, which MySQL 8 needs for `caching_sha2_password` logins. The key arrives unauthenticated, so only enable this on a network you trust; prefer `ssl`.",
+      "Lets mysql2 fetch the server's RSA public key over a connection without TLS, which MySQL 8 needs to complete full `caching_sha2_password` authentication. The key arrives unauthenticated, so only enable this on a network you trust; prefer `ssl`.",
     isOptional: true,
     defaultValue: 'false',
   },
@@ -142,7 +142,7 @@ export const mastra = new Mastra({
     name: 'allowPublicKeyRetrieval',
     type: 'boolean',
     description:
-      "Lets mysql2 fetch the server's RSA public key over a connection without TLS, which MySQL 8 needs for `caching_sha2_password` logins. The key arrives unauthenticated, so only enable this on a network you trust; prefer `ssl`.",
+      "Lets mysql2 fetch the server's RSA public key over a connection without TLS, which MySQL 8 needs to complete full `caching_sha2_password` authentication. The key arrives unauthenticated, so only enable this on a network you trust; prefer `ssl`.",
     isOptional: true,
     defaultValue: 'false',
   },
@@ -234,7 +234,7 @@ const memoryStore = await storage.getStore('memory')
 
 Use a durable MySQL database that your Mastra deployment can reach. Store credentials in environment variables, and enable SSL when your database provider requires it.
 
-MySQL 8 logs in with `caching_sha2_password` by default. Without TLS, the client can only finish that handshake by asking the server for its RSA public key, and mysql2 doesn't do that unless you opt in.
+MySQL 8 logs in with `caching_sha2_password` by default. When the server's authentication cache is empty, for example after a restart, that login falls back to full authentication, and without TLS the client can only complete it by asking the server for its RSA public key. mysql2 doesn't do that unless you opt in.
 
 <Callout type="warning">
   **Public key retrieval is off by default.** A connection without TLS that
