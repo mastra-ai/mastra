@@ -207,7 +207,7 @@ export function createDemoAccess(
     if (!parsed.success || !subject)
       return c.json({ error: 'Use a support message and an example profile with empty initial state.' }, 400);
     // Native ownership uses the signed-in principal, independently of the selected example subject.
-    // Native atomic start/lease safeguards handle concurrent starts after this preflight check.
+    // Native atomic start handles concurrent starts after this preflight check.
     createSupportWorkflowContext(subject, c.get('requestContext'));
     const headers = new Headers(c.req.raw.headers);
     headers.delete('content-length');

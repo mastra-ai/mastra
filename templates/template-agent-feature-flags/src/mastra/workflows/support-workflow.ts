@@ -79,6 +79,9 @@ export const supportWorkflowResultSchema = supportRequestResultSchema;
 const implementationResultSchema = z.strictObject({ result: supportWorkflowResultSchema, audit: auditSchema });
 type Checkpoint = z.infer<typeof checkpointSchema>;
 
+// Boot recovery cannot reconstruct the process-local subject and dispatch.
+const supportWorkflowOptions = { autoRestartActiveRuns: false };
+
 // A serialized context cannot supply a subject or mint an implementation dispatch.
 const subjects = new WeakMap<object, { subject: FlagSubject; dispatch?: Checkpoint; execution?: FlagExecution }>();
 export function createSupportWorkflowContext(subject: FlagSubject, context = new RequestContext<unknown>()) {
@@ -285,7 +288,9 @@ function implementation(variant: 'stable' | 'beta') {
       }
     },
   });
-  return createWorkflow({ id, inputSchema, outputSchema: implementationResultSchema }).then(action).commit();
+  return createWorkflow({ id, inputSchema, outputSchema: implementationResultSchema, options: supportWorkflowOptions })
+    .then(action)
+    .commit();
 }
 export const supportWorkflowStable = implementation('stable');
 export const supportWorkflowBeta = implementation('beta');
@@ -321,6 +326,7 @@ export const supportWorkflow = createWorkflow({
   id: 'support-workflow',
   inputSchema: supportInputSchema,
   outputSchema: supportWorkflowResultSchema,
+  options: supportWorkflowOptions,
 })
   .then(respond)
   .branch([

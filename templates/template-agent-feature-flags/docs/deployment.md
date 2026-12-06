@@ -60,6 +60,8 @@ To smoke-test a production build with local LibSQL, set `DATABASE_PROVIDER=local
 
 ## Verify persistence across an application restart
 
+Automatic recovery of interrupted active support runs is disabled because the trusted subject and dispatch are held in the original process. Inspect an interrupted run before starting a replacement. A deliberately suspended run can still resume through the trusted checkpoint command after a restart.
+
 Use a trusted runner in the deployed application runtime with the deployed revision, configuration, and attached database. The runner must be able to execute the existing checkpoint script and its source dependencies. Arrange access through your deployment's supported operational tooling. The template exposes no hosted workflow administration endpoint. If runtime access is unavailable, report hosted workflow restart validation as pending. The separate [kill switch walkthrough](rollout-and-rollback.md#stop-a-suspended-beta-workflow-at-a-checkpoint) demonstrates a blocked resume.
 
 1. Keep Alice's beta flags and fresh permit enabled. In that trusted runtime, run `node scripts/checkpoint-demo.mjs start`. Require `nativeStatus: suspended` and `betaReady: true`. Save the `runId` and original assignment. Set `RUN_ID` to that ID in the runner shell and run `node scripts/checkpoint-demo.mjs inspect "$RUN_ID"` to capture the stored checkpoint.
