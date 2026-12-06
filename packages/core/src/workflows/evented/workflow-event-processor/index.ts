@@ -249,6 +249,8 @@ type PrefetchedRun = { control: ControlAtDispatch; run: Promise<WorkflowRunState
 /** A `workflow.fail` still to publish. `failRun` overrides the run of the event that failed. */
 type PendingFailure = { error: Error; publishAttempts: number; failRun?: Omit<ProcessorArgs, 'workflow'> };
 
+class WorkflowTerminalCallbackError extends Error {}
+
 export class WorkflowEventProcessor extends EventProcessor {
   private stepExecutor: StepExecutor;
   private stepExecutionStrategy?: StepExecutionStrategy;
@@ -1674,7 +1676,13 @@ export class WorkflowEventProcessor extends EventProcessor {
   }
 
   private async publishFinishEvent(event: Pick<Event, 'type' | 'runId' | 'data'>) {
-    if (event.type === 'workflow.end' || event.type === 'workflow.fail') await this.onWorkflowTerminal?.(event);
+    if (event.type === 'workflow.end' || event.type === 'workflow.fail') {
+      try {
+        await this.onWorkflowTerminal?.(event);
+      } catch (cause) {
+        throw new WorkflowTerminalCallbackError('Workflow terminal callback failed', { cause });
+      }
+    }
     for (;;) {
       try {
         await this.#pubsub.publish('workflows-finish', event);
@@ -5690,7 +5698,9 @@ export class WorkflowEventProcessor extends EventProcessor {
     // spends one delivery past the budget, so the publish count is derived
     // from the delivery count and survives eviction.
     try {
-      if (priorAttempts >= WorkflowEventProcessor.MAX_DELIVERY_ATTEMPTS) {
+      const mayRetryTerminalCallback =
+        this.onWorkflowTerminal && (event.type === 'workflow.end' || event.type === 'workflow.fail');
+      if (priorAttempts >= WorkflowEventProcessor.MAX_DELIVERY_ATTEMPTS && !mayRetryTerminalCallback) {
         // Its dispatch must read the run after the checks below, not before them.
         prefetched = undefined;
         if ((event.type === 'workflow.step.run' || event.type === 'workflow.step.end') && baseWorkflowData.workflowId) {
@@ -5746,6 +5756,15 @@ export class WorkflowEventProcessor extends EventProcessor {
       this.deliveryAttempts.delete(eventKey);
       return { ok: true };
     } catch (err) {
+      if (err instanceof WorkflowTerminalCallbackError) {
+        this.deliveryAttempts.delete(eventKey);
+        this.mastra.getLogger()?.warn('Retrying workflow terminal delivery after callback failure', {
+          type: event.type,
+          runId: event.runId,
+          error: err.cause,
+        });
+        return { ok: false, retry: true };
+      }
       if (isWorkflowStepConflictError(err) && (err.reason === 'stale' || err.reason === 'completed')) {
         if (err.reason === 'stale') {
           const data = event.data as Partial<Pick<ProcessorArgs, 'workflowId' | 'executionPath'>> | undefined;
