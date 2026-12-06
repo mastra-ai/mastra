@@ -214,6 +214,7 @@ export type ScenarioName =
   | 'shell-passthrough-configured-settings'
   | 'shell-passthrough-env-override'
   | 'shell-passthrough-long-output'
+  | 'shell-box-streaming-scrollback'
   | 'shell-passthrough-nonpersistent'
   | 'skill-tab-autocomplete'
   | 'skills-command-activation'
@@ -268,6 +269,10 @@ export type McE2eTerminal = {
   dragText?: (text: string, fromOffset: number, toOffset: number) => Promise<void>;
   /** Texts the app copied through OSC 52, oldest first. */
   clipboardWrites?: () => string[];
+  /** How many times the app cleared the terminal's scrollback (a full redraw of the chat). */
+  scrollbackClears?: () => number;
+  /** Scroll the terminal's own view by `lines` (negative is up), the way a wheel scrolls the scrollback. */
+  scrollViewport?: (lines: number) => void;
   /** Move the mouse (no button held) over the first on-screen occurrence of `text`. */
   hoverText?: (text: string) => void;
   /** Send SGR wheel events at the screen centre. */
