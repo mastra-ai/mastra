@@ -185,7 +185,13 @@ export class KnowledgePG extends KnowledgeStorage {
       placed: (tx, pageId, from, options) =>
         this.#sequences?.pagePlaced(tx, pageId, from, options) ?? Promise.resolve(),
       ...(coreFeatures.has('knowledge-sequences')
-        ? { itemLinks: { links: PG_KNOWLEDGE_SEQUENCE_TABLES.itemLinks, items: PG_KNOWLEDGE_SEQUENCE_TABLES.items } }
+        ? {
+            itemLinks: {
+              links: PG_KNOWLEDGE_SEQUENCE_TABLES.itemLinks,
+              items: PG_KNOWLEDGE_SEQUENCE_TABLES.items,
+              sequences: PG_KNOWLEDGE_SEQUENCE_TABLES.sequences,
+            },
+          }
         : {}),
     });
     if (coreFeatures.has('knowledge-sequences')) {
@@ -496,6 +502,12 @@ export class KnowledgePG extends KnowledgeStorage {
     input: Parameters<KnowledgePageStore['listPageLinks']>[0],
   ): ReturnType<KnowledgePageStore['listPageLinks']> {
     return this.#pages.listPageLinks(input);
+  }
+
+  override listItemLinks(
+    input: Parameters<KnowledgePageStore['listItemLinks']>[0],
+  ): ReturnType<KnowledgePageStore['listItemLinks']> {
+    return this.#pages.listItemLinks(input);
   }
 
   override countNotes(

@@ -682,6 +682,7 @@ export {
   listKnowledgeTreeChildren,
   MAX_KNOWLEDGE_EXPLORER_PAGE_LINKS,
   MAX_KNOWLEDGE_LINK_COUNT_PAGES,
+  readKnowledgeItemLinks,
   readKnowledgePage,
   readKnowledgePageLinkCounts,
   readKnowledgePageLinks,
@@ -692,6 +693,7 @@ export {
 } from './explorer-pages';
 export type {
   KnowledgeGraphScopeGrant,
+  KnowledgeItemLinks,
   KnowledgePageGraph,
   KnowledgePageGraphEdge,
   KnowledgePageGraphLimits,

@@ -194,7 +194,7 @@ describe('importer settle re-resolves timeline item links', () => {
     await storage.sequences!.markSequence({ pageId: timeline.id });
     // Each item's link already resolves to Rota, so listing by Rota keeps returning every one of them.
     const [bodyLinks] = await knowledgeItemBodyLinks(storage, timeline, ['ask [[Rota]]']);
-    expect(bodyLinks).toEqual([{ ref: 'rota', toPageId: rota.id, count: 1 }]);
+    expect(bodyLinks).toEqual([{ ref: 'rota', toPageId: rota.id, toItemId: null, count: 1 }]);
     await storage.sequences!.upsertItems({
       sequenceId: timeline.id,
       items: Array.from({ length: 250 }, (_, i) => ({

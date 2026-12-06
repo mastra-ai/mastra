@@ -3,6 +3,7 @@ import { describe, expect, it, vi } from 'vitest';
 import { InMemoryDB } from '../storage/domains/inmemory-db';
 import { InMemoryKnowledgeStorage } from '../storage/domains/knowledge/inmemory';
 import { knowledgeLinkRefKey, MAX_KNOWLEDGE_PAGE_BODY_LINKS } from '../storage/domains/knowledge/pages';
+import { readKnowledgeItemLinks } from './explorer-pages';
 import {
   KnowledgeLinkRefreshIncompleteError,
   knowledgeItemBodyLinks,
@@ -304,6 +305,42 @@ describe('timeline item body links', () => {
     expect(await edges(timeline.id)).toEqual([[notes.id, 'body', 1]]);
     expect(await edges(named.id)).toEqual([[notes.id, 'body', 1]]);
     expect(await storage.listPageBodyLinkSources({ refs: [knowledgeLinkRefKey('#general@nope')] })).toEqual([notes.id]);
+  });
+
+  it('keeps the item a <page>@<item> ref names, in its case, and lists the link under that item', async () => {
+    const { storage, scope, timeline, write } = await setup();
+    const decision = await write('m1', 'the decision');
+    // A name ref is matched in lower case; the item id must survive in its own case.
+    const runbook = await storage.createPage({ parentId: scope.id, key: 'runbook', name: 'Runbook', provenance });
+    await storage.updatePage({
+      id: timeline.id,
+      expectedVersion: timeline.version,
+      name: 'General',
+      provenance,
+    });
+    const notes = await storage.createPage({
+      parentId: scope.id,
+      key: 'notes',
+      name: 'Notes',
+      body: `[[General@${decision.id}]] and [[Runbook]]`,
+      provenance,
+    });
+    await syncKnowledgePageBodyLinks(storage, notes);
+    const reply = await write('m2', `per [[org:acme#general@${decision.id}]]`, 2);
+
+    const linked = await readKnowledgeItemLinks(storage, { pageId: timeline.id, read: 'all' });
+    expect(linked?.edges.map(edge => [edge.toItemId, edge.fromPageId, edge.fromItemId, edge.count]).sort()).toEqual(
+      [
+        [decision.id, notes.id, null, 1],
+        [decision.id, timeline.id, reply.id, 1],
+      ].sort(),
+    );
+    expect(linked?.pages.map(page => page.id)).toEqual([notes.id]);
+    expect(linked?.truncated).toBe(false);
+    // The page-level edge stays on the timeline; the page link carries no item.
+    expect(
+      (await storage.listPageLinks({ pageIds: [notes.id], read: 'all', direction: 'out' })).map(edge => edge.toPageId),
+    ).toEqual([timeline.id, runbook.id].sort());
   });
 
   it('a page created later resolves the item links that named it, re-reading only those items', async () => {

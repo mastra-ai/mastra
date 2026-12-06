@@ -80,6 +80,7 @@ export const KNOWLEDGE_SEQUENCE_DDL = [
     itemId TEXT NOT NULL,
     ref TEXT NOT NULL,
     toPageId TEXT,
+    toItemId TEXT,
     count INTEGER NOT NULL,
     PRIMARY KEY (sequenceId, itemId, ref)
   )`,
@@ -240,11 +241,11 @@ export class LibSQLKnowledgeSequences implements KnowledgeSequencesStorage {
       });
     }
     const rows = entries.flatMap(({ itemId, bodyLinks }) =>
-      bodyLinks.map(({ ref, toPageId, count }) => [itemId, ref, toPageId, count]),
+      bodyLinks.map(({ ref, toPageId, toItemId, count }) => [itemId, ref, toPageId, toItemId ?? null, count]),
     );
     if (rows.length === 0) return;
     await tx.execute({
-      sql: `INSERT INTO "${T.itemLinks}" (sequenceId, itemId, ref, toPageId, count) SELECT ?, json_extract(value, '$[0]'), json_extract(value, '$[1]'), json_extract(value, '$[2]'), json_extract(value, '$[3]') FROM json_each(?)`,
+      sql: `INSERT INTO "${T.itemLinks}" (sequenceId, itemId, ref, toPageId, toItemId, count) SELECT ?, json_extract(value, '$[0]'), json_extract(value, '$[1]'), json_extract(value, '$[2]'), json_extract(value, '$[3]'), json_extract(value, '$[4]') FROM json_each(?)`,
       args: [sequenceId, JSON.stringify(rows)],
     });
   }

@@ -562,6 +562,19 @@ export class InMemoryKnowledgeSequencesStorage extends KnowledgeSequencesStorage
     return found;
   }
 
+  itemLinks(read: KnowledgeReadScope): Array<{ sequenceId: string; itemId: string; links: KnowledgePageBodyLink[] }> {
+    return this.#linkingItems(read).map(({ item, links }) => ({ sequenceId: item.sequenceId, itemId: item.id, links }));
+  }
+
+  itemVisible(sequenceId: string, itemId: string, read: KnowledgeReadScope): boolean {
+    if (!this.#s.sequences.has(sequenceId)) return false;
+    for (const item of this.#s.items.values()) {
+      if (item.sequenceId === sequenceId && item.id === itemId)
+        return !item.deletedAt && this.#stampVisible(item, read);
+    }
+    return false;
+  }
+
   itemLinkEdges(read: KnowledgeReadScope): Array<{ fromPageId: string; toPageId: string; count: number }> {
     // One edge per linking item and target, whatever the ref's count: an item links a page or doesn't.
     return this.#linkingItems(read).flatMap(({ item, links }) =>

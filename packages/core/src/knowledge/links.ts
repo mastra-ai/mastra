@@ -46,6 +46,8 @@ export function knowledgeBodyLinkRefs(body: string | undefined): Map<string, num
 class BodyLinkResolver {
   readonly #storage: KnowledgeStorage;
   readonly #answers = new Map<string, string | null>();
+  /** The item a `<page>@<item>` answer names, by the same key as {@link #answers}. */
+  readonly #items = new Map<string, string>();
   /** Refs looked up in the store so far (answers reused from earlier calls don't count). */
   looked = 0;
 
@@ -54,6 +56,14 @@ class BodyLinkResolver {
   }
 
   async resolve(refs: string[], homeScopeId: string): Promise<Map<string, string | null>> {
+    return new Map([...(await this.resolveTargets(refs, homeScopeId))].map(([ref, target]) => [ref, target.toPageId]));
+  }
+
+  /** Like {@link resolve}, with the item each `<page>@<item>` ref names. */
+  async resolveTargets(
+    refs: string[],
+    homeScopeId: string,
+  ): Promise<Map<string, { toPageId: string | null; toItemId: string | null }>> {
     const keyOf = (ref: string) => `${homeScopeId}\u0000${ref}`;
     const pending = [...new Set(refs)].filter(ref => !this.#answers.has(keyOf(ref)));
     this.looked += pending.length;
@@ -115,10 +125,19 @@ class BodyLinkResolver {
       const at = ref.lastIndexOf('@');
       if (at <= 0 || at === ref.length - 1) continue;
       const [pageId] = (await this.resolve([ref.slice(0, at)], homeScopeId)).values();
-      if (pageId && (await this.#isLiveItem(pageId, ref.slice(at + 1)))) answer(ref, pageId);
+      const itemId = ref.slice(at + 1);
+      if (pageId && (await this.#isLiveItem(pageId, itemId))) {
+        answer(ref, pageId);
+        this.#items.set(keyOf(ref), itemId);
+      }
     }
 
-    return new Map(refs.map(ref => [ref, this.#answers.get(keyOf(ref)) ?? null]));
+    return new Map(
+      refs.map(ref => [
+        ref,
+        { toPageId: this.#answers.get(keyOf(ref)) ?? null, toItemId: this.#items.get(keyOf(ref)) ?? null },
+      ]),
+    );
   }
 
   async #isLiveItem(sequenceId: string, itemId: string): Promise<boolean> {
@@ -145,11 +164,14 @@ async function bodyLinksOf(
     else byKey.set(key, { ref, count });
   }
   const entries = [...byKey];
-  const resolved = await resolver.resolve(
+  const resolved = await resolver.resolveTargets(
     entries.map(([, { ref }]) => ref),
     homeScopeId,
   );
-  return entries.map(([key, { ref, count }]) => ({ ref: key, toPageId: resolved.get(ref) ?? null, count }));
+  return entries.map(([key, { ref, count }]) => {
+    const target = resolved.get(ref);
+    return { ref: key, toPageId: target?.toPageId ?? null, toItemId: target?.toItemId ?? null, count };
+  });
 }
 
 /**
@@ -633,7 +655,8 @@ export async function repairKnowledgeLinks(
           pageId,
           links: entries.map(([key, { ref, count }]) => ({
             ref: key,
-            toPageId: home === undefined ? null : (resolved.get(`${home}\u0000${ref}`) ?? null),
+            toPageId: home === undefined ? null : (resolved.pages.get(`${home}\u0000${ref}`) ?? null),
+            toItemId: home === undefined ? null : (resolved.items.get(`${home}\u0000${ref}`) ?? null),
             count,
           })),
         };
@@ -718,13 +741,17 @@ export async function repairKnowledgeItemLinks(
   return { repaired, left: { refs, toPageIds, ...(current ? { current } : {}) } };
 }
 
-/** What {@link BodyLinkResolver} answers for each `(home, ref)`, keyed `home\0ref`, in a fixed number of reads. */
+/**
+ * What {@link BodyLinkResolver} answers for each `(home, ref)`, keyed `home\0ref`, in a fixed number of
+ * reads: the page, and for a `<page>@<item>` ref the item.
+ */
 async function resolveKnowledgeBodyLinks(
   storage: KnowledgeStorage,
   lookups: Array<{ ref: string; home: string }>,
-): Promise<Map<string, string | null>> {
+): Promise<{ pages: Map<string, string | null>; items: Map<string, string> }> {
   const answers = new Map<string, string | null>();
-  if (!lookups.length) return answers;
+  const itemAnswers = new Map<string, string>();
+  if (!lookups.length) return { pages: answers, items: itemAnswers };
   const keyOf = (home: string, ref: string) => `${home}\u0000${ref}`;
   const byId = new Set(
     (await storage.getPages({ ids: [...new Set(lookups.map(item => item.ref))], read: 'all' })).map(page => page.id),
@@ -800,11 +827,12 @@ async function resolveKnowledgeBodyLinks(
   if (items.length) {
     const resolver = new BodyLinkResolver(storage);
     for (const { ref, home } of items) {
-      const [id] = (await resolver.resolve([ref], home)).values();
-      answers.set(keyOf(home, ref), id ?? null);
+      const [target] = (await resolver.resolveTargets([ref], home)).values();
+      answers.set(keyOf(home, ref), target?.toPageId ?? null);
+      if (target?.toItemId) itemAnswers.set(keyOf(home, ref), target.toItemId);
     }
   }
-  return answers;
+  return { pages: answers, items: itemAnswers };
 }
 
 /**

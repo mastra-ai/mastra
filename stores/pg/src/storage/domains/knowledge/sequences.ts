@@ -90,9 +90,12 @@ export function pgKnowledgeSequencesDDL(schemaName?: string): string[] {
       "itemId" text COLLATE "C" NOT NULL,
       "ref" text NOT NULL,
       "toPageId" text,
+      "toItemId" text COLLATE "C",
       "count" integer NOT NULL,
       PRIMARY KEY ("sequenceId", "itemId", "ref")
     )`,
+    // Item targets arrived after item links: additive, idempotent; older rows name only their page.
+    `ALTER TABLE ${t.itemLinks} ADD COLUMN IF NOT EXISTS "toItemId" text COLLATE "C"`,
     // Every row by ref, resolved or not: a page claiming a name finds the item links resolved to a namesake.
     `CREATE INDEX IF NOT EXISTS mastra_knowledge_sequence_item_links_by_ref ON ${t.itemLinks} ("ref")`,
     `CREATE INDEX IF NOT EXISTS mastra_knowledge_sequence_item_links_to ON ${t.itemLinks} ("toPageId")`,
@@ -304,12 +307,13 @@ export class PgKnowledgeSequences implements KnowledgeSequencesStorage {
     const rows = entries.flatMap(({ itemId, bodyLinks }) => bodyLinks.map(link => ({ itemId, ...link })));
     if (rows.length === 0) return;
     await tx.none(
-      `INSERT INTO ${this.#t.itemLinks} ("sequenceId","itemId","ref","toPageId","count") SELECT $1, i, r, t, c FROM unnest($2::text[], $3::text[], $4::text[], $5::int[]) AS x(i, r, t, c)`,
+      `INSERT INTO ${this.#t.itemLinks} ("sequenceId","itemId","ref","toPageId","toItemId","count") SELECT $1, i, r, t, ti, c FROM unnest($2::text[], $3::text[], $4::text[], $5::text[], $6::int[]) AS x(i, r, t, ti, c)`,
       [
         sequenceId,
         rows.map(row => row.itemId),
         rows.map(row => row.ref),
         rows.map(row => row.toPageId),
+        rows.map(row => row.toItemId ?? null),
         rows.map(row => row.count),
       ],
     );

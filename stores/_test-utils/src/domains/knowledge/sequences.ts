@@ -2339,6 +2339,83 @@ export function createKnowledgeSequenceTests(createStore: () => Promise<Knowledg
         expect(await edge(engReader)).toEqual([1]);
       });
 
+      it('lists the links that target one item when both ends and the item are readable', async () => {
+        const { store, sequences, page, item, scope, other, target } = await linked();
+        const { scope: eng } = await store.materializeScope({
+          address: 'team:eng',
+          declaration: 'team:$teamId',
+          name: 'Eng',
+          provenance: host,
+        });
+        const engReader = { addresses: ['org:acme', 'team:eng'], prefixes: [], children: [] };
+        const decision = (await item('decision', 1)).item;
+        const secret = (await item('secret', 2, { stampScopeIds: [eng.id] })).item;
+        const toItem = (itemId: string, count = 1) => ({
+          ref: `#general@${itemId}`,
+          toPageId: page.id,
+          toItemId: itemId,
+          count,
+        });
+        // A page body links the decision twice and the stamped item once; a plain timeline link has no item.
+        await store.replacePageBodyLinks({
+          pageId: target.id,
+          links: [toItem(decision.id, 2), toItem(secret.id), link(page.id, '#general')],
+        });
+        // Items link the decision too: one on the same timeline, one stamped.
+        const reply = (await item('reply', 3, { bodyLinks: [toItem(decision.id)] })).item;
+        const engReply = (await item('eng-reply', 4, { stampScopeIds: [eng.id], bodyLinks: [toItem(decision.id)] }))
+          .item;
+        // A page another scope holds links the decision; readers of acme alone never see it.
+        const outside = await store.createPage({ parentId: other.id, name: 'Outside', provenance: host });
+        await store.replacePageBodyLinks({ pageId: outside.id, links: [toItem(decision.id)] });
+
+        const links = async (read: typeof acme | 'all', limit?: number) =>
+          (await store.listItemLinks({ pageId: page.id, read, ...(limit ? { limit } : {}) })).map(found => [
+            found.toItemId,
+            found.fromPageId,
+            found.fromItemId,
+            found.count,
+          ]);
+        const sorted = (rows: unknown[][]) => rows.sort((a, b) => JSON.stringify(a).localeCompare(JSON.stringify(b)));
+        expect(sorted(await links(acme))).toEqual(
+          sorted([
+            [decision.id, target.id, null, 2],
+            [decision.id, page.id, reply.id, 1],
+          ]),
+        );
+        expect(sorted(await links(engReader))).toEqual(
+          sorted([
+            [decision.id, target.id, null, 2],
+            [decision.id, page.id, reply.id, 1],
+            [decision.id, page.id, engReply.id, 1],
+            [secret.id, target.id, null, 1],
+          ]),
+        );
+        expect(await links(engReader, 1)).toEqual([(await links(engReader))[0]]);
+        expect((await links('all')).map(row => row[1])).toContain(outside.id);
+
+        // Page-level edges are unchanged: every resolved row still links the timeline page.
+        expect(
+          (await store.listPageLinks({ pageIds: [page.id], read: acme, direction: 'in' })).map(found => [
+            found.fromPageId,
+            found.count,
+          ]),
+        ).toEqual([[target.id, 4]]);
+
+        // A removed target item and a removed linking item drop out; the page body link stays.
+        await sequences.removeItems({
+          sequenceId: page.id,
+          items: ['decision', 'eng-reply'].map(externalId => ({ externalId, writtenBy: importer })),
+        });
+        expect(await links(engReader)).toEqual([[secret.id, target.id, null, 1]]);
+        expect(await store.listItemLinks({ pageId: scope.id, read: 'all' })).toEqual([]);
+
+        // A deleted linking page drops out.
+        const live = await store.getPage({ id: target.id, read: 'all' });
+        await store.deletePage({ id: target.id, expectedVersion: live!.version, deletedBy: 'host' });
+        expect(await links(engReader)).toEqual([]);
+      });
+
       it('purging a deleted sequence clears its item link rows', async () => {
         const { store, sequences, page, item, target } = await linked();
         await item('a', 1, { bodyLinks: [link(target.id, 'runbook')] });
