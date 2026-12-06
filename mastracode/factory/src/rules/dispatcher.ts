@@ -950,6 +950,9 @@ export class FactoryDecisionDispatcher {
     this.#reconcileToolResults = options.reconcileToolResults;
     this.#reconcileRunBinding = options.reconcileRunBinding;
     this.#prepareBinding = options.prepareBinding;
+    if (options.preparePhaseKickoff && !options.executePhaseKickoff) {
+      throw new Error('preparePhaseKickoff requires executePhaseKickoff.');
+    }
     this.#preparePhaseKickoff = options.preparePhaseKickoff;
     this.#executePhaseKickoff = options.executePhaseKickoff;
     this.#beforeSkillRun = options.beforeSkillRun;
@@ -1863,6 +1866,7 @@ export class FactoryDecisionDispatcher {
           const item = record.workItemId
             ? await this.#storage.get({ orgId: record.orgId, id: record.workItemId })
             : null;
+          // Wake runs build the Factory workspace under the authenticated session owner.
           const startedBy = item?.sessions[binding.role]?.startedBy;
           if (!startedBy) throw new Error(`Factory binding ${binding.id} has no authenticated session owner.`);
           await this.#primeCredentials?.({ orgId: record.orgId, userId: startedBy });
@@ -3801,6 +3805,7 @@ export class FactoryDecisionDispatcher {
             );
           }
           const item = await this.#storage.get({ orgId: record.orgId, id: binding.workItemId });
+          // Wake runs build the Factory workspace under the authenticated session owner.
           const startedBy = item?.sessions[binding.role]?.startedBy;
           if (!item || !startedBy) throw new Error(`Factory binding ${binding.id} has no authenticated session owner.`);
           if (this.#executePhaseKickoff) {

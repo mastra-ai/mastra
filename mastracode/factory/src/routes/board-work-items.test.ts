@@ -1,6 +1,7 @@
 import { Hono } from 'hono';
 import { beforeEach, describe, expect, it } from 'vitest';
 
+import type { FactoryBoardEngine } from '../board-engine/engine.js';
 import { DispatcherBoardEngine } from '../board-engine/engine.js';
 import { toBoardSource } from '../boards/project-boards.js';
 import { createTriageWorkRegistry } from '../boards/test-utils.js';
@@ -21,7 +22,11 @@ let other = '';
 /** A host that serves only some of the org's projects. */
 function app(
   projects: Pick<FactoryProjectsStorage, 'ensureReady' | 'get'>,
-  { engine = true, emit = async () => undefined }: { engine?: boolean; emit?: () => Promise<void> } = {},
+  {
+    engine = true,
+    emit = async () => undefined,
+    describeRun,
+  }: { engine?: boolean; emit?: () => Promise<void>; describeRun?: FactoryBoardEngine['describe'] } = {},
 ) {
   const hono = new Hono();
   hono.use('*', async (c, next) => {
@@ -40,11 +45,18 @@ function app(
       // Places and moves cards; no run driver behind it.
       ...(engine
         ? {
-            boardEngine: new DispatcherBoardEngine({
-              workItems: seed.workItems,
-              boards,
-              transitionService: new FactoryTransitionService({ configVersion: 'v1', storage: seed.workItems, boards }),
-            }),
+            boardEngine: Object.assign(
+              new DispatcherBoardEngine({
+                workItems: seed.workItems,
+                boards,
+                transitionService: new FactoryTransitionService({
+                  configVersion: 'v1',
+                  storage: seed.workItems,
+                  boards,
+                }),
+              }),
+              { describe: describeRun },
+            ),
           }
         : {}),
     }).routes(),
@@ -95,11 +107,24 @@ describe('BoardWorkItemRoutes on a host serving some projects', () => {
   it('exposes run state only for cards in the requested project', async () => {
     const id = await file(served);
     const foreignId = await file(other);
-    const hono = app(seed.projects);
+    const runState = {
+      state: 'needs_attention',
+      phase: 'intake',
+      probes: 0,
+      attempts: 1,
+      failure: 'run_failed',
+      reason: 'Interrupted',
+    } as const;
+    const hono = app(seed.projects, {
+      describeRun: async ({ workItemId }) => {
+        expect(workItemId).toBe(id);
+        return runState;
+      },
+    });
     const path = `/web/factory/projects/${served}/work-items`;
     const response = await request(hono, 'GET', `${path}/${id}/run-state`);
     expect(response.status).toBe(200);
-    expect(await response.json()).toEqual({});
+    expect(await response.json()).toEqual({ runState });
     expect((await request(hono, 'GET', `${path}/${foreignId}/run-state`)).status).toBe(404);
   });
 
