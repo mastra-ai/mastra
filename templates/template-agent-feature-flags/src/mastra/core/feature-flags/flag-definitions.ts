@@ -45,8 +45,8 @@ export type FlagValue<Definition> = Definition extends { isValue: (value: unknow
   ? Value
   : never;
 
-export type FlagPayload<Definition> = Definition extends { parsePayload?: (input: unknown) => infer Payload }
-  ? Exclude<Payload, undefined>
+export type FlagPayload<Definition> = Definition extends { parsePayload: infer Parser }
+  ? Exclude<ReturnType<Extract<Parser, (input: unknown) => unknown>>, undefined>
   : never;
 
 export function parseModelPayload(input: unknown): Readonly<{ maxSteps: number }> | undefined {
