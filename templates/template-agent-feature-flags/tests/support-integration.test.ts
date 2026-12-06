@@ -274,11 +274,15 @@ async function supportServices(
         ? { name: 'lookupShipment', input: {}, callId: 'call_support_0' }
         : { name: 'readTrackingNumber', input: {} };
     }
-    if (content.includes('Refresh the private shipment tracking number.')) {
+    const refreshWithUpdate = content.includes('Refresh the private tracking number and queue a shipment update.');
+    const lookupWithUpdate = content.includes('Queue a shipment update while looking up client shipment details.');
+    if (content.includes('Refresh the private shipment tracking number.') || refreshWithUpdate || lookupWithUpdate) {
       toolCall = {
         name: 'readTrackingNumber',
-        input: toolOutputs.length ? { hideResult: true } : {},
-        callId: 'call_support_0',
+        input: toolOutputs.length
+          ? { hideResult: !lookupWithUpdate, sendUpdate: refreshWithUpdate || lookupWithUpdate }
+          : {},
+        callId: lookupWithUpdate ? undefined : 'call_support_0',
       };
     }
     let answer = 'Check the sync queue.';
@@ -290,7 +294,7 @@ async function supportServices(
       if (toolCall.name === 'recordNotice') textWithTool = 'Your shipment arrives Friday.';
       if (toolCall.name === 'lookupShipment') textWithTool = 'I will look up the shipment.';
       if (toolCall.name === 'readTrackingNumber' && toolOutputs.length) {
-        textWithTool = 'I refreshed the tracking number.';
+        textWithTool = lookupWithUpdate ? 'I will look up the shipment.' : 'I refreshed the tracking number.';
       }
     }
     const item = toolCall
@@ -318,6 +322,15 @@ async function supportServices(
           item,
         ]
       : [item];
+    if (lookupWithUpdate && toolOutputs.length) {
+      output.push({
+        type: 'function_call',
+        id: 'fc_client_lookup',
+        name: 'lookupShipment',
+        call_id: 'call_support_0',
+        arguments: '{}',
+      });
+    }
     const payload = {
       id: 'resp_support',
       model: body.model,
@@ -1141,6 +1154,37 @@ test('routes_custom_agents_with_a_configured_flag_policy', { timeout: 40_000 }, 
         `I refreshed the tracking number.\n\nAgent: \`${agentId}\` · Variant: \`${variant}\``,
       );
     });
+    await t.test(`withholds the reply when ${agentId} receives an update while awaiting client data`, async () => {
+      const firstRequest = requests.length;
+      const response = await request(
+        routerPath,
+        studio,
+        studioAgentTurn(profile, 'Queue a shipment update while looking up client shipment details.'),
+      );
+      const chunks = studioStreamChunks(await requireStatus(response, 200));
+      assert.equal(requests.length - firstRequest, 2);
+      assert.ok(chunks.some(chunk => chunk.type === 'tripwire'));
+      assert.ok(!chunks.some(chunk => chunk.type === 'text-delta' || chunk.type === 'finish'));
+    });
+    await t.test(`returns the completed private reply when ${agentId} receives an update`, async () => {
+      const firstRequest = requests.length;
+      const response = await request(
+        routerPath,
+        studio,
+        studioAgentTurn(profile, 'Refresh the private tracking number and queue a shipment update.'),
+      );
+      const chunks = studioStreamChunks(await requireStatus(response, 200));
+      assert.equal(requests.length - firstRequest, 2);
+      assert.ok(chunks.some(chunk => chunk.type === 'finish'));
+      assert.ok(!chunks.some(chunk => chunk.type === 'tripwire' || chunk.type === 'error'));
+      assert.equal(
+        chunks
+          .filter(chunk => chunk.type === 'text-delta')
+          .map(chunk => chunk.payload?.text)
+          .join(''),
+        `I refreshed the tracking number.\n\nAgent: \`${agentId}\` · Variant: \`${variant}\``,
+      );
+    });
   }
   const suspended = await requireStatus(
     await request(routerPath, studio, studioAgentTurn('bob', 'Confirm the express shipment.')),
@@ -1178,12 +1222,12 @@ test('routes_custom_agents_with_a_configured_flag_policy', { timeout: 40_000 }, 
       .join(''),
     'Your shipment arrives Friday.\n\nAgent: `shipping-express` · Variant: `beta`',
   );
-  assert.deepEqual(evaluations, [...Array(5).fill('alice'), ...Array(8).fill('bob')]);
+  assert.deepEqual(evaluations, [...Array(7).fill('alice'), ...Array(10).fill('bob')]);
   assert.deepEqual(
     requestedFlags,
     evaluations.map(() => [experimentalModel]),
   );
-  assert.equal(requests.length, 17);
+  assert.equal(requests.length, 25);
 });
 
 test('denies_untrusted_identity_and_direct_or_cross_profile_execution', { timeout: 40_000 }, async t => {

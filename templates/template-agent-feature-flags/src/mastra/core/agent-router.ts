@@ -16,6 +16,7 @@ const agentRouteSuccessSchema = z.object({
   answer: agentAnswerSchema,
   variant: z.string().optional(),
 });
+const toolCallContextSchema = z.object({ toolCallId: z.string() });
 export const agentRouteResultSchema = z.union([
   agentRouteSuccessSchema,
   agentRouteSuccessSchema.omit({ answer: true }).extend({ stop: protectedStopSchema }),
@@ -92,19 +93,42 @@ export function createAgentRouter<Route extends { agentId: string }>(
     const agent = mastra.getAgentById(route.agentId);
     const settings = generation?.(snapshot);
     const exposureKeys = settings?.expose;
-    const requestContext =
+    const requestContext: RequestContext<any> =
       runtime?.requestContext ??
       options.createRequestContext?.(snapshot, runtime?.subject) ??
       createFlagRequestContext(snapshot);
     const telemetry = startTelemetry?.(mastra, snapshot, route.agentId, tracingContext, requestContext);
     let outcome: GenerationOutcome = 'error';
     try {
+      const defaults = await agent.getDefaultOptions({ requestContext });
+      const configuredHooks = agent.getConfiguredToolHooks();
+      const beforeToolCall = defaults.hooks?.beforeToolCall ?? configuredHooks?.beforeToolCall;
+      const afterToolCall = defaults.hooks?.afterToolCall ?? configuredHooks?.afterToolCall;
+      const observedToolOutcomes = new Map<string, number>();
+      const recordToolOutcome = (call: { context: unknown; toolName: string }) => {
+        const context = toolCallContextSchema.safeParse(call.context);
+        if (context.success) {
+          const key = JSON.stringify([context.data.toolCallId, call.toolName]);
+          observedToolOutcomes.set(key, (observedToolOutcomes.get(key) ?? 0) + 1);
+        }
+      };
       const attempt = await agent
         .stream(message, {
           requestContext,
           abortSignal,
           closeOnSuspend: true,
           eagerToolExecution: false,
+          hooks: {
+            async beforeToolCall(call) {
+              const replacement = await beforeToolCall?.(call);
+              if (replacement?.proceed === false && replacement.output !== undefined) recordToolOutcome(call);
+              return replacement;
+            },
+            async afterToolCall(call) {
+              await afterToolCall?.(call);
+              if (call.output !== undefined || call.error !== undefined) recordToolOutcome(call);
+            },
+          },
           ...(settings?.maxSteps === undefined ? {} : { maxSteps: settings.maxSteps }),
           tracingContext: telemetry?.tracingContext ?? tracingContext,
           onStepFinish:
@@ -140,9 +164,18 @@ export function createAgentRouter<Route extends { agentId: string }>(
               if (part.type === 'tool-result') settledTools.set(part.toolCallId, part.toolName);
             }
             const finalToolCalls = finalStep?.toolCalls ?? result.toolCalls;
-            const pendingTool = finalToolCalls.some(
-              ({ payload }) => !payload.providerExecuted && settledTools.get(payload.toolCallId) !== payload.toolName,
-            );
+            const earlierCalls = result.steps.slice(0, -1).flatMap(step => step.toolCalls);
+            const pendingTool = finalToolCalls.some(({ payload: { providerExecuted, toolCallId, toolName } }) => {
+              if (providerExecuted || settledTools.get(toolCallId) === toolName) return false;
+
+              // Count outcomes before output processors can filter a result. An earlier
+              // outcome with a reused ID does not settle the final call.
+              const outcomes = observedToolOutcomes.get(JSON.stringify([toolCallId, toolName])) ?? 0;
+              const earlierOccurrences = earlierCalls.filter(
+                ({ payload }) => payload.toolCallId === toolCallId && payload.toolName === toolName,
+              ).length;
+              return outcomes <= earlierOccurrences;
+            });
             return { result, stopCause, pendingTool };
           } finally {
             if (wrapped && !suspended) stream.cleanup();
@@ -158,14 +191,11 @@ export function createAgentRouter<Route extends { agentId: string }>(
       if ('error' in attempt) throw attempt.error;
       const { result, stopCause, pendingTool } = attempt;
       if (result.error) throw result.error;
-      // The loop evaluates stopWhen after tools settle. A completed result can be absent from
-      // both the filtered stream and the step's model content when the provider reuses an ID.
-      const unresolvedTool = pendingTool && stopCause !== 'stop_condition';
       if (
         result.tripwire ||
         result.finishReason === 'suspended' ||
-        (result.finishReason === 'tool-calls' &&
-          (stopCause === 'max_steps' || stopCause === undefined || unresolvedTool)) ||
+        (pendingTool && (result.finishReason === 'tool-calls' || stopCause === 'stop_condition')) ||
+        (result.finishReason === 'tool-calls' && (stopCause === 'max_steps' || stopCause === undefined)) ||
         !agentAnswerSchema.safeParse(result.text).success
       ) {
         throw new Error('The selected agent did not produce a completed response.');

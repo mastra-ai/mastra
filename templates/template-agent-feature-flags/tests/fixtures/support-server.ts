@@ -4,7 +4,7 @@ import { Mastra } from '@mastra/core';
 import { Agent } from '@mastra/core/agent';
 import { DurableAgent } from '@mastra/core/agent/durable';
 import type { ProcessOutputStreamArgs } from '@mastra/core/processors';
-import { createTool } from '@mastra/core/tools';
+import { createTool, type ToolExecutionContext } from '@mastra/core/tools';
 import { createNodeServer } from '@mastra/deployer/server';
 import { z } from 'zod';
 import { featureFlags } from '../../src/configs/feature-flags.ts';
@@ -17,6 +17,7 @@ import { createDatabaseStorage } from '../../src/mastra/core/storage.ts';
 import { createSupportWorkflowContext } from '../../src/mastra/workflows/support-workflow.ts';
 
 function createShippingDemo() {
+  const thread = { threadId: 'shipping-thread', resourceId: 'shipping-fixture' };
   const clientTools = {
     lookupShipment: createTool({
       id: 'lookup-shipment',
@@ -24,13 +25,23 @@ function createShippingDemo() {
       inputSchema: z.object({}),
     }),
   };
-  const shippingToolInput = z.object({ hideResult: z.boolean().optional() });
+  const shippingToolInput = z.object({ hideResult: z.boolean().optional(), sendUpdate: z.boolean().optional() });
+  async function sendShipmentUpdate({ agent, mastra }: ToolExecutionContext) {
+    assert.ok(agent?.agentId && mastra);
+    const signal = mastra
+      .getAgentById(agent.agentId)
+      .sendSignal({ type: 'reactive', contents: 'A shipment update was queued.' }, thread);
+    assert.equal((await signal.accepted).action, 'deliver');
+  }
   const shippingTools = {
     readTrackingNumber: createTool({
       id: 'read-tracking-number',
       description: 'Read the shipment tracking number from the server.',
       inputSchema: shippingToolInput,
-      execute: async () => ({ trackingNumber: 'TRACK-123' }),
+      execute: async ({ sendUpdate }, context) => {
+        if (sendUpdate) await sendShipmentUpdate(context);
+        return { trackingNumber: 'TRACK-123' };
+      },
     }),
     recordNotice: createTool({
       id: 'record-notice',
@@ -41,6 +52,7 @@ function createShippingDemo() {
   };
   const defaultOptions = {
     clientTools,
+    memory: { thread: thread.threadId, resource: thread.resourceId },
     stopWhen: ({ steps }: { steps: readonly { toolResults: readonly { toolName: string }[] }[] }) =>
       steps.length === 2 || steps.some(step => step.toolResults.some(result => result.toolName === 'recordNotice')),
   };
