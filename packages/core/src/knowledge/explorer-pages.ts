@@ -3,6 +3,7 @@ import type {
   KnowledgePage,
   KnowledgePageActivityEvent,
   KnowledgePageLinkCounts,
+  KnowledgeItemLinkEdge,
   KnowledgePageLinkEdge,
   KnowledgePageSearchHit,
   KnowledgePageStore,
@@ -617,6 +618,47 @@ export async function readKnowledgePageLinks(
   const others = [
     ...new Set(edges.flatMap(edge => [edge.fromPageId, edge.toPageId]).filter(id => id !== input.pageId)),
   ];
+  const pages: KnowledgePage[] = [];
+  for (let start = 0; start < others.length; start += MAX_KNOWLEDGE_PAGE_LIST_LIMIT) {
+    pages.push(
+      ...(await store.getPages({ ids: others.slice(start, start + MAX_KNOWLEDGE_PAGE_LIST_LIMIT), read: input.read })),
+    );
+  }
+  return { edges, pages, truncated };
+}
+
+/** One timeline's item links, with the pages at their other ends so a UI can name and place them. */
+export interface KnowledgeItemLinks {
+  edges: KnowledgeItemLinkEdge[];
+  /** The source pages of `edges`, other than the timeline itself, that `read` can reach. */
+  pages: KnowledgePage[];
+  /** True when the timeline has more item links than {@link MAX_KNOWLEDGE_EXPLORER_PAGE_LINKS}. */
+  truncated: boolean;
+}
+
+/**
+ * The links into items on one readable timeline, by `[[page@item]]` in page or item bodies, for each
+ * item the pages and items that link to it. A link counts only when `read` can reach both ends and the
+ * item; an item a reader can't see shows no links. Returns `null` when the store has no link index.
+ */
+export async function readKnowledgeItemLinks(
+  store: KnowledgePageStore,
+  input: { pageId: string; read: KnowledgeReadScope },
+): Promise<KnowledgeItemLinks | null> {
+  let listed: KnowledgeItemLinkEdge[];
+  try {
+    listed = await store.listItemLinks({
+      pageId: input.pageId,
+      read: input.read,
+      limit: MAX_KNOWLEDGE_EXPLORER_PAGE_LINKS + 1,
+    });
+  } catch (error) {
+    if (error instanceof KnowledgeUnsupportedCapabilityError) return null;
+    throw error;
+  }
+  const truncated = listed.length > MAX_KNOWLEDGE_EXPLORER_PAGE_LINKS;
+  const edges = listed.slice(0, MAX_KNOWLEDGE_EXPLORER_PAGE_LINKS);
+  const others = [...new Set(edges.map(edge => edge.fromPageId).filter(id => id !== input.pageId))];
   const pages: KnowledgePage[] = [];
   for (let start = 0; start < others.length; start += MAX_KNOWLEDGE_PAGE_LIST_LIMIT) {
     pages.push(

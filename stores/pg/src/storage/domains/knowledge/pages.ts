@@ -25,6 +25,7 @@ import type {
   KnowledgePageActivityEvent,
   KnowledgePageBodyLink,
   KnowledgePageLinkCounts,
+  KnowledgeItemLinkEdge,
   KnowledgePageLinkEdge,
   KnowledgePageLinkKind,
   KnowledgePageListOutput,
@@ -186,9 +187,12 @@ export function pgKnowledgePagesDDL(schemaName?: string): string[] {
       "fromPageId" text NOT NULL,
       "ref" text COLLATE "C" NOT NULL,
       "toPageId" text,
+      "toItemId" text COLLATE "C",
       "count" integer NOT NULL,
       PRIMARY KEY ("fromPageId", "ref")
     )`,
+    // Item targets arrived after body links: additive, idempotent; older rows name only their page.
+    `ALTER TABLE ${q(t.links)} ADD COLUMN IF NOT EXISTS "toItemId" text COLLATE "C"`,
     index('mastra_knowledge_page_links_to_idx', t.links, '"toPageId"', '"toPageId" IS NOT NULL'),
     index('mastra_knowledge_page_links_ref_idx', t.links, '"ref"', '"toPageId" IS NULL'),
     index('mastra_knowledge_activity_page_idx', t.activity, '"pageId","createdAt","id"'),
@@ -544,13 +548,18 @@ export class PgKnowledgePages implements KnowledgePageStore {
     schemaName?: string;
     bounds: () => Promise<PgKnowledgePagesBounds>;
     placed?: PgPagePlaced;
+    itemLinks?: { links: string; items: string; sequences: string };
   }) {
     this.#client = options.client;
     this.#schemaName = options.schemaName;
     this.#bounds = options.bounds;
     this.#q = qualifier(options.schemaName);
     this.#placed = options.placed;
+    this.#itemLinks = options.itemLinks;
   }
+
+  /** The sequence item tables (unqualified), when sequences are on: item body links count as body links from their sequence page. */
+  readonly #itemLinks?: { links: string; items: string; sequences: string };
 
   get #pages() {
     return this.#q(PG_KNOWLEDGE_PAGES_TABLES.pages);
@@ -1979,8 +1988,14 @@ export class PgKnowledgePages implements KnowledgePageStore {
         const rows = [...links].flatMap(([pageId, list]) => list.map(link => ({ pageId, ...link })));
         if (rows.length) {
           await tx.query(
-            `INSERT INTO ${this.#links} ("fromPageId","ref","toPageId","count") SELECT * FROM unnest($1::text[], $2::text[], $3::text[], $4::int[])`,
-            [rows.map(r => r.pageId), rows.map(r => r.ref), rows.map(r => r.toPageId), rows.map(r => r.count)],
+            `INSERT INTO ${this.#links} ("fromPageId","ref","toPageId","toItemId","count") SELECT * FROM unnest($1::text[], $2::text[], $3::text[], $4::text[], $5::int[])`,
+            [
+              rows.map(r => r.pageId),
+              rows.map(r => r.ref),
+              rows.map(r => r.toPageId),
+              rows.map(r => r.toItemId ?? null),
+              rows.map(r => r.count),
+            ],
           );
         }
       }
@@ -2013,8 +2028,14 @@ export class PgKnowledgePages implements KnowledgePageStore {
       await tx.query(`DELETE FROM ${this.#links} WHERE "fromPageId" = $1`, [input.pageId]);
       if (!input.links.length) return;
       await tx.query(
-        `INSERT INTO ${this.#links} ("fromPageId","ref","toPageId","count") SELECT $1, r, t, c FROM unnest($2::text[], $3::text[], $4::int[]) AS x(r, t, c)`,
-        [input.pageId, input.links.map(l => l.ref), input.links.map(l => l.toPageId), input.links.map(l => l.count)],
+        `INSERT INTO ${this.#links} ("fromPageId","ref","toPageId","toItemId","count") SELECT $1, r, t, i, c FROM unnest($2::text[], $3::text[], $4::text[], $5::int[]) AS x(r, t, i, c)`,
+        [
+          input.pageId,
+          input.links.map(l => l.ref),
+          input.links.map(l => l.toPageId),
+          input.links.map(l => l.toItemId ?? null),
+          input.links.map(l => l.count),
+        ],
       );
     });
   }
@@ -2052,6 +2073,13 @@ export class PgKnowledgePages implements KnowledgePageStore {
     return rows.map(row => String(row.fromPageId));
   }
 
+  /** Same rule as the sequences store: unstamped, or one stamp scope is readable. */
+  #itemStampReadable(alias: string, filter: ReadFilter): string {
+    const readable = filter.readable('sp');
+    if (readable === 'TRUE') return 'TRUE';
+    return `(${alias}."stampScopeIds" IS NULL OR EXISTS (SELECT 1 FROM unnest(${alias}."stampScopeIds") st("id") JOIN ${this.#pages} sp ON sp."id" = st."id" AND sp."isScope" WHERE ${readable}))`;
+  }
+
   /**
    * Every resolved link touching `ids` whose both ends are live and readable, one row per
    * (from, to, kind); no self-links. Note links go through the same visible-note rule as listNotes.
@@ -2073,8 +2101,12 @@ export class PgKnowledgePages implements KnowledgePageStore {
           : `(${from} = ANY(${idsParam}) OR ${to} = ANY(${idsParam}))`;
     const branches: string[] = [];
     if (wanted.has('body')) {
+      // One link per live item and target page, whatever its ref count, summed with the page body's.
+      const itemRows = this.#itemLinks
+        ? ` UNION ALL SELECT il."sequenceId", il."toPageId", 1 FROM (SELECT DISTINCT x."sequenceId", x."itemId", x."toPageId" FROM ${this.#q(this.#itemLinks.links)} x WHERE x."toPageId" IS NOT NULL AND ${touch('x."sequenceId"', 'x."toPageId"')}) il JOIN ${this.#q(this.#itemLinks.items)} i ON i."sequenceId" = il."sequenceId" AND i."id" = il."itemId" AND i."deletedAt" IS NULL WHERE ${this.#itemStampReadable('i', filter)}`
+        : '';
       branches.push(`SELECT l."fromPageId" AS "fromPageId", l."toPageId" AS "toPageId", 'body'::text AS "kind", sum(l."count")::int AS "count"
-        FROM ${this.#links} l
+        FROM (SELECT pl."fromPageId", pl."toPageId", pl."count" FROM ${this.#links} pl WHERE pl."toPageId" IS NOT NULL AND ${touch('pl."fromPageId"', 'pl."toPageId"')}${itemRows}) l
         JOIN ${this.#pages} fp ON fp."id" = l."fromPageId" AND fp."deletedAt" IS NULL
         JOIN ${this.#pages} fs ON fs."id" = fp."scopeId"
         JOIN ${this.#pages} tp ON tp."id" = l."toPageId" AND tp."deletedAt" IS NULL
@@ -2147,6 +2179,56 @@ export class PgKnowledgePages implements KnowledgePageStore {
       fromPageId: String(row.fromPageId),
       toPageId: String(row.toPageId),
       kind: row.kind as KnowledgePageLinkKind,
+      count: Number(row.count),
+    }));
+  }
+
+  async listItemLinks(input: {
+    pageId: string;
+    read: KnowledgeReadScope;
+    limit?: number;
+  }): Promise<KnowledgeItemLinkEdge[]> {
+    const limit = input.limit ?? 1_000;
+    if (!Number.isInteger(limit) || limit < 1) throw new RangeError('Knowledge link limit must be a positive integer');
+    if (!this.#itemLinks) return [];
+    const core = await loadPagesCore();
+    const params = new Params();
+    const filter = new ReadFilter(input.read, params, this.#pages);
+    const page = `${params.add(input.pageId)}::text`;
+    const links = this.#q(this.#itemLinks.links);
+    const items = this.#q(this.#itemLinks.items);
+    const sequences = this.#q(this.#itemLinks.sequences);
+    // Page-body rows and item-body rows to items of this timeline, each end live and readable.
+    const rows = await this.#rows(
+      this.#client,
+      `SELECT e."fromPageId", e."fromItemId", e."toItemId", sum(e."count")::int AS "count"
+        FROM (
+          SELECT l."fromPageId", NULL::text AS "fromItemId", l."toItemId", l."count"
+            FROM ${this.#links} l WHERE l."toPageId" = ${page} AND l."toItemId" IS NOT NULL
+          UNION ALL
+          SELECT il."sequenceId", il."itemId", il."toItemId", il."count"
+            FROM ${links} il
+            JOIN ${items} si ON si."sequenceId" = il."sequenceId" AND si."id" = il."itemId" AND si."deletedAt" IS NULL
+            JOIN ${sequences} ss ON ss."pageId" = il."sequenceId"
+            WHERE il."toPageId" = ${page} AND il."toItemId" IS NOT NULL AND ${this.#itemStampReadable('si', filter)}
+        ) e
+        JOIN ${this.#pages} tp ON tp."id" = ${page} AND tp."deletedAt" IS NULL
+        JOIN ${this.#pages} ts ON ts."id" = tp."scopeId"
+        JOIN ${sequences} tq ON tq."pageId" = tp."id"
+        JOIN ${items} ti ON ti."sequenceId" = tp."id" AND ti."id" = e."toItemId" AND ti."deletedAt" IS NULL
+        JOIN ${this.#pages} fp ON fp."id" = e."fromPageId" AND fp."deletedAt" IS NULL
+        JOIN ${this.#pages} fs ON fs."id" = fp."scopeId"
+        WHERE ${filter.readable('ts')} AND ${filter.readable('fs')} AND ${this.#itemStampReadable('ti', filter)}
+        GROUP BY e."toItemId", e."fromPageId", e."fromItemId"
+        ORDER BY e."toItemId" COLLATE "C", e."fromPageId" COLLATE "C", e."fromItemId" IS NOT NULL, e."fromItemId" COLLATE "C"
+        LIMIT ${Math.min(limit, core.MAX_KNOWLEDGE_PAGE_LINKS)}`,
+      params.values,
+    );
+    return rows.map(row => ({
+      fromPageId: String(row.fromPageId),
+      fromItemId: row.fromItemId === null ? null : String(row.fromItemId),
+      toPageId: input.pageId,
+      toItemId: String(row.toItemId),
       count: Number(row.count),
     }));
   }

@@ -27,9 +27,10 @@ import {
   KNOWLEDGE_PAGE_TABLES,
   LibSQLKnowledgePages,
   upgradeKnowledgeActivityFeed,
+  upgradeKnowledgeLinkItemTargets,
   upgradeKnowledgePinKinds,
 } from './pages';
-import { KNOWLEDGE_SEQUENCE_DDL, LibSQLKnowledgeSequences } from './sequences';
+import { KNOWLEDGE_SEQUENCE_DDL, LIBSQL_KNOWLEDGE_SEQUENCE_TABLES, LibSQLKnowledgeSequences } from './sequences';
 
 interface Executor {
   execute(statement: string | { sql: string; args?: InValue[] }): Promise<ResultSet>;
@@ -119,6 +120,15 @@ export class KnowledgeLibSQL extends KnowledgeStorage {
       transaction: operation => this.#transaction(operation),
       placed: (tx, pageId, from, options) =>
         this.#sequences?.pagePlaced(tx, pageId, from, options) ?? Promise.resolve(),
+      ...(coreFeatures.has('knowledge-sequences')
+        ? {
+            itemLinks: {
+              links: LIBSQL_KNOWLEDGE_SEQUENCE_TABLES.itemLinks,
+              items: LIBSQL_KNOWLEDGE_SEQUENCE_TABLES.items,
+              sequences: LIBSQL_KNOWLEDGE_SEQUENCE_TABLES.sequences,
+            },
+          }
+        : {}),
     });
     if (coreFeatures.has('knowledge-importers')) {
       this.#importers = new LibSQLKnowledgeImporters({
@@ -208,6 +218,8 @@ export class KnowledgeLibSQL extends KnowledgeStorage {
       if (inspection.status === 'incompatible-reset-required') throw new KnowledgeSchemaResetRequiredError(inspection);
       for (const statement of KNOWLEDGE_PAGE_DDL) await tx.execute(statement);
       if (this.#sequences) for (const statement of KNOWLEDGE_SEQUENCE_DDL) await tx.execute(statement);
+      await upgradeKnowledgeLinkItemTargets(tx, KNOWLEDGE_PAGE_TABLES.links);
+      if (this.#sequences) await upgradeKnowledgeLinkItemTargets(tx, LIBSQL_KNOWLEDGE_SEQUENCE_TABLES.itemLinks);
       await upgradeKnowledgePinKinds(tx);
       await tx.execute({
         sql: `INSERT OR IGNORE INTO "${TABLE_KNOWLEDGE_PAGES_STATE}" (id, schemaVersion) VALUES ('knowledge', ?)`,
@@ -430,6 +442,12 @@ export class KnowledgeLibSQL extends KnowledgeStorage {
     input: Parameters<KnowledgePageStore['listPageLinks']>[0],
   ): ReturnType<KnowledgePageStore['listPageLinks']> {
     return this.#pages.listPageLinks(input);
+  }
+
+  override listItemLinks(
+    input: Parameters<KnowledgePageStore['listItemLinks']>[0],
+  ): ReturnType<KnowledgePageStore['listItemLinks']> {
+    return this.#pages.listItemLinks(input);
   }
 
   override countNotes(

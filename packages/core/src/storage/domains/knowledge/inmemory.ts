@@ -197,6 +197,11 @@ export class InMemoryKnowledgeStorage extends KnowledgeStorage {
   ): ReturnType<KnowledgePageStore['listPageLinks']> {
     return this.#pageStore.listPageLinks(input);
   }
+  override listItemLinks(
+    input: Parameters<KnowledgePageStore['listItemLinks']>[0],
+  ): ReturnType<KnowledgePageStore['listItemLinks']> {
+    return this.#pageStore.listItemLinks(input);
+  }
   override countNotes(
     input: Parameters<KnowledgePageStore['countNotes']>[0],
   ): ReturnType<KnowledgePageStore['countNotes']> {
