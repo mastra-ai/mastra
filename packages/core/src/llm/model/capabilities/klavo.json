@@ -31,7 +31,7 @@
     "z-ai/glm-5.3-flash"
   ],
   "reasoning": {
-    "xiaomi/mimo-v2.6-pro": [
+    "qwen/qwen3.6-35b-a3b": [
       {
         "type": "toggle"
       }
@@ -45,11 +45,6 @@
         "values": ["low", "medium", "xhigh"]
       }
     ],
-    "qwen/qwen3.6-35b-a3b": [
-      {
-        "type": "toggle"
-      }
-    ],
     "z-ai/glm-5.3": [
       {
         "type": "effort",
@@ -60,6 +55,17 @@
       {
         "type": "effort",
         "values": ["low", "high", "max"]
+      }
+    ],
+    "xiaomi/mimo-v2.6-pro": [
+      {
+        "type": "toggle"
+      }
+    ],
+    "minimax/minimax-m3.1-flash": [
+      {
+        "type": "effort",
+        "values": ["low", "medium", "high", "xhigh", "max"]
       }
     ],
     "deepseek/deepseek-v4.1-flash-1017": [
@@ -93,12 +99,6 @@
       {
         "type": "effort",
         "values": ["low", "medium", "high"]
-      }
-    ],
-    "minimax/minimax-m3.1-flash": [
-      {
-        "type": "effort",
-        "values": ["low", "medium", "high", "xhigh", "max"]
       }
     ]
   }

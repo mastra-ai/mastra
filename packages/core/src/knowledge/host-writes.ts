@@ -78,7 +78,48 @@ export interface KnowledgeMovePageInput {
   /** The page's version as you read it. Default: its current version. */
   expectedVersion?: number;
   author?: string;
+  /**
+   * The page as the caller read it, by id and version, as in {@link KnowledgeUpsertPageInput}. The
+   * call refuses unless `scope#path` holds that page at that version, and moves it by id guarded by
+   * that version, so a page that took the path after the caller's read is never moved. If the page
+   * was edited, moved (or one of its ancestors moved), removed, or replaced by a new page at the same
+   * path, before or after the lookup, it throws `KnowledgeConflictError` and moves nothing; a `parent`
+   * removed after the lookup throws `KnowledgeNotFoundError`. On stores whose transactions keep
+   * outside writes out (PostgreSQL, libSQL), an ancestor moved between the check and the move is
+   * caught too; elsewhere it isn't, and on the in-memory store, whose transaction lets outside writes
+   * in, a refused move can roll back another write made during the call. A move or edit of the page
+   * itself in that gap conflicts on every store, because it changes the page's version. Takes the
+   * place of `expectedVersion`.
+   */
+  expected?: { id: string; version: number };
 }
+
+/** @experimental */
+export type KnowledgeRelinkPageInput =
+  | {
+      /** The page's id. A removed page is still found by id. */
+      id: string;
+      /**
+       * What the write outside the host's by-ref methods changed:
+       * - `body`: the page's body. Its own links are synced.
+       * - `created`, `removed`: its own links are synced, and pages linking to it, or linking by a
+       *   name or ref it answers to, are re-resolved (a removed page's name and refs still count).
+       * - `moved`: every page in its subtree has its links synced, and links to any of them are
+       *   re-resolved.
+       */
+      change: 'body' | 'created' | 'removed' | 'moved';
+    }
+  | {
+      /** The page's id. */
+      id: string;
+      /**
+       * `renamed`: as `created`, and links by `formerName` are re-resolved too, since the rename may
+       * have left one other page answering to it.
+       */
+      change: 'renamed';
+      /** The page's name before the rename. */
+      formerName: string;
+    };
 
 /**
  * A note an app adds to a page from outside an agent run, e.g. a comment synced from a docs site.
@@ -339,12 +380,14 @@ export async function moveKnowledgePageAndRelink(
   input: MoveKnowledgePageInput,
 ): Promise<KnowledgePage> {
   const moved = await storage.movePage(input);
-  await updateKnowledgeLinks(warn, async () => {
-    // Every carried page may now sit in another scope, where its links by name resolve differently.
-    for (const page of await knowledgeSubtree(storage, moved)) await syncKnowledgePageBodyLinks(storage, page);
-    await refreshKnowledgeLinksTo(storage, [moved], { withDescendants: true });
-  });
+  await updateKnowledgeLinks(warn, () => relinkMovedSubtree(storage, moved));
   return moved;
+}
+
+async function relinkMovedSubtree(storage: KnowledgeStorage, moved: KnowledgePage): Promise<void> {
+  // Every carried page may now sit in another scope, where its links by name resolve differently.
+  for (const page of await knowledgeSubtree(storage, moved)) await syncKnowledgePageBodyLinks(storage, page);
+  await refreshKnowledgeLinksTo(storage, [moved], { withDescendants: true });
 }
 
 /** @internal */
@@ -359,6 +402,10 @@ export async function moveKnowledgePage(
   const storage = await host.getStorage();
   const [scope] = await storage.getScopesByAddress([input.scope]);
   const page = scope ? await storage.getPageByPath({ scopeId: scope.id, path: keys, read: 'all' }) : null;
+  const expected = input.expected;
+  if (expected && (page?.id !== expected.id || page.version !== expected.version)) {
+    throw new KnowledgeConflictError(expected.id);
+  }
   if (!scope || !page) throw new KnowledgeNotFoundError('page', ref);
   const template = await host.runtime.templatePageRef(page);
   if (template) throw new Error(`"${template}" is declared in config; change the scope's pages to move it.`);
@@ -375,20 +422,80 @@ export async function moveKnowledgePage(
     ? await storage.getPageByPath({ scopeId: destination.id, path: parentKeys, read: 'all' })
     : destination;
   if (!parent) throw new KnowledgeNotFoundError('page', `${toAddress}#${parentKeys.join('/')}`);
+  const destinationRef = parentKeys.length ? `${toAddress}#${parentKeys.join('/')}` : toAddress;
 
-  try {
-    return await moveKnowledgePageAndRelink(storage, host.warn, {
+  const write = async (store: KnowledgeStorage) => {
+    if (expected) await checkStillAt(store, scope.id, keys, page, parent.id, destinationRef);
+    return store.movePage({
       id: page.id,
-      expectedVersion: input.expectedVersion ?? page.version,
+      expectedVersion: expected?.version ?? input.expectedVersion ?? page.version,
       parentId: parent.id,
       provenance,
     });
+  };
+  try {
+    // With `expected`, the path check and the move share one transaction where the store has them.
+    // Where that transaction keeps outside writes out (PostgreSQL, libSQL), an ancestor moved after
+    // the lookup (which changes the path, not the page's version) is caught. The in-memory store's
+    // transaction lets outside writes in, so there it isn't, and a refused move rolls back with it
+    // any outside write made meanwhile.
+    const moved =
+      expected && storage.getCapabilities().supportsTransactions
+        ? await storage.transaction(write)
+        : await write(storage);
+    await updateKnowledgeLinks(host.warn, () => relinkMovedSubtree(storage, moved));
+    return moved;
   } catch (error) {
+    // The source removed after the read: a lost race when the caller named the page it read. A
+    // destination removed after the lookup stays not found.
+    if (expected && error instanceof Error && error.name === 'KnowledgeNotFoundError') {
+      if ((error as { id?: unknown }).id === page.id) throw new KnowledgeConflictError(expected.id);
+      throw error;
+    }
     if ((error as Error | undefined)?.name === 'KnowledgePageKeyConflictError') {
-      const at = parentKeys.length ? `${toAddress}#${parentKeys.join('/')}` : toAddress;
-      throw new Error(`"${at}" already has a page with key "${page.key}"; move or rename that one first.`);
+      throw new Error(`"${destinationRef}" already has a page with key "${page.key}"; move or rename that one first.`);
     }
     throw error;
+  }
+}
+
+/**
+ * Inside the move's transaction: refuses unless `scope#path` still holds `page` at its version, and
+ * locks the page, its ancestors and the destination so none of them moves before the move commits.
+ */
+async function checkStillAt(
+  store: KnowledgeStorage,
+  scopeId: string,
+  keys: string[],
+  page: KnowledgePage,
+  parentId: string,
+  destinationRef: string,
+): Promise<void> {
+  const ancestors = page.parentId ? await store.getPageParents({ parentId: page.parentId, read: 'all' }) : [];
+  await store.lockPages([page.id, parentId, ...ancestors.filter(a => !a.isScope).map(a => a.id)]);
+  const now = await store.getPageByPath({ scopeId, path: keys, read: 'all' });
+  if (now?.id !== page.id || now.version !== page.version) throw new KnowledgeConflictError(page.id);
+  const destination = await store.getPage({ id: parentId, read: 'all' });
+  if (!destination || destination.deletedAt) throw new KnowledgeNotFoundError('page', destinationRef);
+}
+
+/**
+ * Runs the link-index steps the by-ref host writes run after their write, for a page written another
+ * way (by id through the store). Throws what the link update throws, so the caller can fall back to
+ * `reindexLinks()`.
+ * @internal
+ */
+export async function relinkKnowledgePage(host: KnowledgeHostWriter, input: KnowledgeRelinkPageInput): Promise<void> {
+  await host.runtime.resolve();
+  const storage = await host.getStorage();
+  const page = await storage.getPage({ id: input.id, read: 'all' });
+  if (!page) throw new KnowledgeNotFoundError('page', input.id);
+  if (input.change === 'moved') return relinkMovedSubtree(storage, page);
+  await syncKnowledgePageBodyLinks(storage, page);
+  if (input.change !== 'body') {
+    await refreshKnowledgeLinksTo(storage, [page], {
+      formerNames: input.change === 'renamed' ? [input.formerName] : undefined,
+    });
   }
 }
 
