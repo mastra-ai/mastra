@@ -786,6 +786,7 @@ export class RedisStreamsPubSub extends PubSub implements LeaseProvider {
       const groupAnchor = options?.startFrom === 'latest' ? '$' : '0';
       if (options?.group) {
         const sub = await this.#openSubscription(topic, cb, options.group, groupAnchor);
+        sub.uncappedEventTypes = options.uncappedEventTypes;
         this.#subscriptions.set(key, sub);
         sub.loop = this.#runReadLoop(sub);
         this.#startReclaimLoop(sub);
@@ -1567,7 +1568,7 @@ export class RedisStreamsPubSub extends PubSub implements LeaseProvider {
       // Cap redelivery to avoid an infinite poison-pill loop. When the cap
       // is hit we drop the event (xAck without republish) and warn so an
       // operator can find it in logs.
-      if (attempt >= this.#maxDeliveryAttempts) {
+      if (attempt >= this.#maxDeliveryAttempts && !sub.uncappedEventTypes?.includes(event.type)) {
         this.#logger?.warn?.('redis-streams: dropping event after max delivery attempts', {
           topic: sub.topic,
           eventType: event.type,
@@ -1655,7 +1656,7 @@ export class RedisStreamsPubSub extends PubSub implements LeaseProvider {
       settled = true;
       sub.settling.delete(streamId);
       const attempt = event.deliveryAttempt ?? 1;
-      const drop = attempt >= this.#maxDeliveryAttempts;
+      const drop = attempt >= this.#maxDeliveryAttempts && !sub.uncappedEventTypes?.includes(event.type);
       const payload = drop ? '' : JSON.stringify({ ...event, deliveryAttempt: attempt + 1 } satisfies Event);
       let owned: unknown;
       try {
@@ -1946,6 +1947,7 @@ interface FanoutMember {
  * topic in this instance.
  */
 interface Subscription {
+  uncappedEventTypes?: readonly string[];
   members: Map<EventCallback, FanoutMember>;
   // Per in-flight entry: mark a member as settled-with-ack when it leaves
   // before settling, so the entry is not stranded.
