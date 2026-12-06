@@ -360,14 +360,15 @@ function order(ops: KnowledgeImporterOp[]): KnowledgeImporterOp[] {
     const id = op.op === 'remove' ? op.sourceId : op.item.sourceId;
     const before = last.get(id);
     // A declare after an upsert in the same flush keeps the upsert's body. A declare that sends a
-    // placement of the other kind (a path after a parent, or a parent after a path) replaces the
-    // upsert's placement; one that sends neither keeps it. A key goes with a parent placement.
+    // placement of the other kind (a path after a parent or key, or a parent or key after a path)
+    // replaces the upsert's placement; one that sends neither keeps it. A key goes with a parent
+    // placement.
     if (op.op === 'declare' && before?.op === 'upsert') {
       const { parent, fallbackParent, path, key, ...rest } = before.item;
       const kept =
         op.item.path !== undefined
           ? rest
-          : op.item.parent !== undefined || op.item.fallbackParent !== undefined
+          : op.item.parent !== undefined || op.item.fallbackParent !== undefined || op.item.key !== undefined
             ? {
                 ...rest,
                 ...(parent !== undefined ? { parent } : {}),
@@ -784,12 +785,13 @@ export async function applyKnowledgeImportFlush(input: KnowledgeImportSinkInput)
   const linkLine = async (
     link: KnowledgeImporterNodeLink,
     node: KnowledgeImporterNodeRecord | undefined,
-  ): Promise<string | null> => {
+  ): Promise<{ line: string; ref: string } | null> => {
     const page = node ? await storage.getPage({ id: node.pageId, read: 'all' }) : null;
     const path = live(page) ? await keyPath(page) : null;
     if (!path) return null;
-    const line = `- ${link.rel ? `${link.rel}: ` : ''}[[${ref(path.keys)}]]`;
-    return line.includes('\n') ? null : line;
+    const target = `[[${ref(path.keys)}]]`;
+    const line = `- ${link.rel ? `${link.rel}: ` : ''}${target}`;
+    return line.includes('\n') ? null : { line, ref: target };
   };
   // The links section for where the links' targets are now, the links still waiting on one, and,
   // for a body with link markers, its text with each marker's link in place.
@@ -812,7 +814,11 @@ export async function applyKnowledgeImportFlush(input: KnowledgeImportSinkInput)
     };
     const read = async (sourceIds: string[]) => new Map((await getNodes(sourceIds)).map(node => [node.sourceId, node]));
     const before = await read(links.map(link => link.sourceId));
-    const rendered: { link: KnowledgeImporterNodeLink; line: string | null; pageId?: string }[] = [];
+    const rendered: {
+      link: KnowledgeImporterNodeLink;
+      line: { line: string; ref: string } | null;
+      pageId?: string;
+    }[] = [];
     for (const link of links) {
       const node = before.get(link.sourceId);
       rendered.push({ link, line: await linkLine(link, node), pageId: node?.pageId });
@@ -825,8 +831,8 @@ export async function applyKnowledgeImportFlush(input: KnowledgeImportSinkInput)
     const refs = new Map<string, string>();
     for (const { link, line, pageId } of rendered) {
       if (line && after.get(link.sourceId)?.pageId === pageId) {
-        if (inline.has(link.sourceId)) refs.set(link.sourceId, line.slice(line.indexOf('[[')));
-        else lines.push(line);
+        if (inline.has(link.sourceId)) refs.set(link.sourceId, line.ref);
+        else lines.push(line.line);
       } else unresolved.push(encodeLink(link));
     }
     // A marker naming no link is left out; one whose item has no page yet is too, with its space.

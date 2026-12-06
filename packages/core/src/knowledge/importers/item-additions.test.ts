@@ -128,6 +128,42 @@ describe('importer item keys', () => {
     expect((await page('crm/mine'))?.body).toBe('body of b');
   });
 
+  it('lands an upsert sent at a path and then declared at a key in the same flush, with its body', async () => {
+    const { run, page } = setup();
+    const receipt = await run([
+      { op: 'upsert', item: item({ sourceId: 'a', path: ['docs', 'a'] }) },
+      { op: 'declare', item: { sourceId: 'a', title: 'A', key: 'chosen' } },
+    ]);
+    expect(receipt).toMatchObject({ outcome: 'succeeded', counts: { refused: 0 } });
+    expect((await page('crm/chosen'))?.body).toBe('body of a');
+    expect(await page('crm/docs/a')).toBeNull();
+  });
+
+  it("takes over a person's page at the key on a first write, and refuses a key change onto one", async () => {
+    const { knowledge, run, page } = setup();
+    await run([{ op: 'upsert', item: item({ sourceId: 'b', key: 'mine' }) }]);
+    const storage = await knowledge.getStorage();
+    const crm = (await page('crm'))!;
+    const who = { kind: 'user' as const, author: 'user:pat' };
+    const first = await storage.createPage({
+      parentId: crm.id,
+      key: 'first',
+      name: 'First',
+      body: 'mine',
+      provenance: who,
+    });
+    await storage.createPage({ parentId: crm.id, key: 'later', name: 'Later', body: 'mine', provenance: who });
+
+    const receipt = await run([
+      { op: 'upsert', item: item({ sourceId: 'a', key: 'first' }) },
+      { op: 'upsert', item: item({ sourceId: 'b', key: 'later' }) },
+    ]);
+    expect(receipt.refused).toEqual([{ sourceId: 'b', reason: 'occupied' }]);
+    expect(await page('crm/first')).toMatchObject({ id: first.id, body: 'body of a' });
+    expect((await page('crm/later'))?.body).toBe('mine');
+    expect((await page('crm/mine'))?.body).toBe('body of b');
+  });
+
   it('refuses an item whose link rel holds a newline, so every links section line stays one line', async () => {
     const { run, page } = setup();
     const receipt = await run([
@@ -323,6 +359,22 @@ describe('importer inline links', () => {
     expect((await page('crm/deal'))?.body).toBe('Owner [[docs:acme#crm/folder/bob]]');
   });
 
+  it('writes an inline link whose rel holds a wiki-link opener as the link alone', async () => {
+    const { run, page } = setup();
+    await run([
+      { op: 'upsert', item: item({ sourceId: 'bob' }) },
+      {
+        op: 'upsert',
+        item: item({
+          sourceId: 'deal',
+          body: `Owner ${knowledgeImportLinkMarker('bob')}`,
+          links: [{ sourceId: 'bob', rel: 'see [[x' }],
+        }),
+      },
+    ]);
+    expect((await page('crm/deal'))?.body).toBe('Owner [[docs:acme#crm/bob]]');
+  });
+
   it("leaves an inline-linked body alone when the store didn't keep its template", async () => {
     const proto = InMemoryKnowledgeImportersStorage.prototype;
     const saveNode = proto.saveNode;
@@ -477,6 +529,34 @@ describe('importer item fingerprints', () => {
     const back = await page('crm/deleted');
     expect(back).toMatchObject({ body: 'body of deleted' });
     expect(back!.id).not.toBe(deleted.id);
+  });
+
+  it('reads back an empty fingerprint and one for a sourceId named __proto__', async () => {
+    const { run } = setup();
+    await run([
+      { op: 'upsert', item: item({ sourceId: '__proto__', fingerprint: 'v1' }) },
+      { op: 'upsert', item: item({ sourceId: 'empty', fingerprint: '' }) },
+    ]);
+    let landed: Record<string, string> | undefined;
+    await run([], async ctx => {
+      landed = await ctx.items.fingerprints(['__proto__', 'empty']);
+    });
+    let sent: Record<string, string> | undefined;
+    await run(
+      [
+        { op: 'upsert', item: item({ sourceId: '__proto__', fingerprint: 'v2' }) },
+        { op: 'upsert', item: item({ sourceId: 'empty', fingerprint: '' }) },
+      ],
+      async ctx => {
+        sent = await ctx.items.fingerprints(['__proto__', 'empty']);
+      },
+    );
+    for (const read of [landed!, sent!]) {
+      expect(Object.hasOwn(read, '__proto__')).toBe(true);
+      expect(read.empty).toBe('');
+    }
+    expect(landed!['__proto__']).toBe('v1');
+    expect(sent!['__proto__']).toBe('v2');
   });
 
   it("reads this run's own upserts and removes before they land", async () => {

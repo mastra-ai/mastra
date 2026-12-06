@@ -815,7 +815,7 @@ export function createLocalKnowledgeImporterHost(
           importers.getNodes
             ? await importers.getNodes(run.bindingId, unique)
             : (await Promise.all(unique.map(id => importers.getNode(run.bindingId, id)))).filter(n => !!n)
-        ).filter(node => node.fingerprint && !node.stub);
+        ).filter(node => typeof node.fingerprint === 'string' && !node.stub);
         if (!nodes.length) return {};
         // Only items whose page is still live in the target scope (as the sink's stateOf): a page a
         // person deleted, merged away or moved out reads as no fingerprint, so the importer sends the
@@ -829,7 +829,8 @@ export function createLocalKnowledgeImporterHost(
         const live = new Set(
           pages.filter(page => !page.deletedAt && !page.mergedInto && page.scopeId === scope.id).map(page => page.id),
         );
-        const out: Record<string, string> = {};
+        // No prototype, so a sourceId such as `__proto__` is a key like any other.
+        const out: Record<string, string> = Object.create(null);
         for (const node of nodes) if (live.has(node.pageId)) out[node.sourceId] = node.fingerprint!;
         return out;
       } catch (error) {

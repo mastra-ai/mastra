@@ -17,6 +17,7 @@ await ctx.items.upsert({
   key: 'note-5',
   title: 'Call notes',
   body: `Follow-up with ${knowledgeImportLinkMarker('contact-9')}`,
+  links: [{ sourceId: 'contact-9' }],
   fingerprint: record.updatedAt,
 });
 ```

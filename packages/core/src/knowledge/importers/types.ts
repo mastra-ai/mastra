@@ -24,7 +24,9 @@ export interface KnowledgeImportDeclaration {
    * Where the item sits under the binding's target, as key segments: `['agents', 'tools']` puts it
    * at `<target>/agents/tools`, and its last segment is its page key. The host makes any missing
    * segment above it as an empty page, and the item that later sends that path takes the page over.
-   * Not with `fallbackParent`, nor with `parent` other than null. Stores that can't change a page's key
+   * On the item's first write, a page no item holds at the path is taken over too. Moving an item that
+   * already has a page onto a path a page holds refuses it as `occupied`, unless that page is one of
+   * these empty pages. Not with `fallbackParent`, nor with `parent` other than null. Stores that can't change a page's key
    * refuse it.
    * @experimental
    */
@@ -32,8 +34,10 @@ export interface KnowledgeImportDeclaration {
   /**
    * The item's page key under its parent, or under the target when it has none, in place of one
    * made from `sourceId`. Encoded like a `path` segment. A page already at another key is re-keyed.
-   * Another of this binding's items at this key refuses the op as `occupied`; a page no item holds
-   * there is taken over, as for `path`. Not with `path`, whose last segment is the key. Stores that
+   * On the item's first write, a page no item holds at this key is taken over, as for `path`, and
+   * another of this binding's items there refuses the op as `occupied`. Re-keying an item that
+   * already has a page onto a key any page holds refuses it as `occupied`. Not with `path`, whose
+   * last segment is the key. Stores that
    * can't change a page's key refuse every op with a key, first writes included.
    * @experimental
    */

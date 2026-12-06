@@ -441,11 +441,15 @@ export async function runKnowledgeImport(options: RunKnowledgeImportOptions): Pr
       remove: (sourceId: string) => push({ op: 'remove', sourceId }),
       fingerprints: async (sourceIds: string[]) => {
         if (stop) throw stop;
-        const out: Record<string, string> = {};
+        // No prototype, so a sourceId such as `__proto__` is a key like any other.
+        const out: Record<string, string> = Object.create(null);
         const unread: string[] = [];
         for (const sourceId of new Set(sourceIds)) {
           if (!sentFingerprints.has(sourceId)) unread.push(sourceId);
-          else if (sentFingerprints.get(sourceId)) out[sourceId] = sentFingerprints.get(sourceId)!;
+          else {
+            const sent = sentFingerprints.get(sourceId);
+            if (typeof sent === 'string') out[sourceId] = sent;
+          }
         }
         if (!host.readFingerprints) return out;
         for (let i = 0; i < unread.length; i += MAX_KNOWLEDGE_IMPORT_FINGERPRINT_READ) {
@@ -456,7 +460,7 @@ export async function runKnowledgeImport(options: RunKnowledgeImportOptions): Pr
             'mutation',
           ).catch(() => ({}) as Record<string, string>);
           for (const sourceId of sourceIds) {
-            const fingerprint = read[sourceId];
+            const fingerprint = Object.hasOwn(read, sourceId) ? read[sourceId] : undefined;
             if (typeof fingerprint === 'string') out[sourceId] = fingerprint;
           }
         }
