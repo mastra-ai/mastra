@@ -779,14 +779,17 @@ export async function applyKnowledgeImportFlush(input: KnowledgeImportSinkInput)
     return { destination: at, parentSourceId };
   };
 
-  // A link's line, or null while its target has no live page.
+  // A link's line, or null while its target has no live page. A newline in the rel or the target's
+  // key path would split the line so the section no longer reads as one, so that link waits too.
   const linkLine = async (
     link: KnowledgeImporterNodeLink,
     node: KnowledgeImporterNodeRecord | undefined,
   ): Promise<string | null> => {
     const page = node ? await storage.getPage({ id: node.pageId, read: 'all' }) : null;
     const path = live(page) ? await keyPath(page) : null;
-    return path ? `- ${link.rel ? `${link.rel}: ` : ''}[[${ref(path.keys)}]]` : null;
+    if (!path) return null;
+    const line = `- ${link.rel ? `${link.rel}: ` : ''}[[${ref(path.keys)}]]`;
+    return line.includes('\n') ? null : line;
   };
   // The links section for where the links' targets are now, the links still waiting on one, and,
   // for a body with link markers, its text with each marker's link in place.

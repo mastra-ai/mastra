@@ -140,6 +140,54 @@ describe('importer item keys', () => {
     expect((await page('crm/deal2'))?.body).toBe('body of deal2\n\nLinks:\n- owned by: [[docs:acme#crm/bob]]');
   });
 
+  it('holds a link whose target page was moved onto a key with a newline, then writes it once the key is fixed', async () => {
+    const { knowledge, run, page } = setup();
+    await run([
+      { op: 'upsert', item: item({ sourceId: 'bob' }) },
+      { op: 'upsert', item: item({ sourceId: 'deal', links: [{ sourceId: 'bob' }] }) },
+    ]);
+    const storage = await knowledge.getStorage();
+    const rename = async (from: string, key: string) => {
+      const bob = (await page(from))!;
+      await storage.movePage({
+        id: bob.id,
+        expectedVersion: bob.version,
+        parentId: bob.parentId!,
+        key,
+        provenance: { author: 'user:pat' },
+      });
+    };
+    await rename('crm/bob', 'bo\nb');
+    await run([{ op: 'upsert', item: item({ sourceId: 'deal', body: 'v2', links: [{ sourceId: 'bob' }] }) }]);
+    // A line split in two would no longer read as a links section, so the link waits instead.
+    expect((await page('crm/deal'))?.body).toBe('v2');
+    await rename('crm/bo\nb', 'bob');
+    await run([{ op: 'upsert', item: item({ sourceId: 'deal', body: 'v3', links: [{ sourceId: 'bob' }] }) }]);
+    expect((await page('crm/deal'))?.body).toBe('v3\n\nLinks:\n- [[docs:acme#crm/bob]]');
+  });
+
+  it('holds a stored link whose rel has a newline instead of splitting its links section line', async () => {
+    // A store written before rels were checked can still hold one.
+    const proto = InMemoryKnowledgeImportersStorage.prototype;
+    const saveNode = proto.saveNode;
+    const writeNodes = proto.writeNodes;
+    type Node = Parameters<typeof saveNode>[0];
+    const stale = (node: Node): Node =>
+      node.sourceId === 'deal' ? { ...node, links: node.links.map(link => ({ ...link, rel: 'owned\nby' })) } : node;
+    vi.spyOn(proto, 'saveNode').mockImplementation(function (this: InMemoryKnowledgeImportersStorage, node) {
+      return saveNode.call(this, stale(node));
+    });
+    vi.spyOn(proto, 'writeNodes').mockImplementation(function (this: InMemoryKnowledgeImportersStorage, input) {
+      return writeNodes.call(this, { ...input, saves: input.saves.map(stale) });
+    });
+    const { run, page } = setup();
+    await run([{ op: 'upsert', item: item({ sourceId: 'deal', links: [{ sourceId: 'bob', rel: 'owned by' }] }) }]);
+    expect((await page('crm/deal'))?.body).toBe('body of deal');
+    await run([{ op: 'upsert', item: item({ sourceId: 'bob' }) }]);
+    expect((await page('crm/bob'))?.body).toBe('body of bob');
+    expect((await page('crm/deal'))?.body).toBe('body of deal');
+  });
+
   it.each([
     ['key with path', { key: 'a', path: ['a'] }, /key is not allowed with path/],
     ['an empty key', { key: '' }, /key must not be empty or blank/],

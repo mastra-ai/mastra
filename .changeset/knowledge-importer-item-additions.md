@@ -23,4 +23,4 @@ await ctx.items.upsert({
 
 PostgreSQL and LibSQL add the `template` and `fingerprint` columns to the importer node table on startup. A custom importer store must keep a node's `template`, now a required field of `KnowledgeImporterNodeRecord`; the sink leaves an inline-linked body unchanged when the template is missing.
 
-Importers now refuse an item with a newline in a link's `rel` or in a page key (its `key`, a `path` segment, or the `sourceId` it is keyed by), so every links section line stays one line.
+Importers now refuse an item with a newline in a link's `rel` or in a page key (its `key`, a `path` segment, or the `sourceId` it is keyed by). A link whose stored `rel` or target page key still holds a newline waits unresolved, so every links section line stays one line.
