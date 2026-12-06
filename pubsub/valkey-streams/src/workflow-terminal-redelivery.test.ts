@@ -70,22 +70,24 @@ it('retains local terminal retry policy before subscribe finishes', async () => 
     maxDeliveryAttempts: 1,
   });
   const delivered: number[] = [];
-  const subscribed = pubsub.subscribe(
-    'workflows',
-    async (event, ack, nack) => {
-      delivered.push(event.deliveryAttempt ?? 1);
-      if (delivered.length === 1) await nack?.();
-      else await ack();
-    },
-    { group: 'worker', uncappedEventTypes: ['workflow.end'] },
-  );
+  const subscribe = () =>
+    pubsub.subscribe('workflows', callback, { group: 'worker', uncappedEventTypes: ['workflow.end'] });
+  const callback: Parameters<typeof pubsub.subscribe>[1] = async (event, ack, nack) => {
+    delivered.push(event.deliveryAttempt ?? 1);
+    if (delivered.length === 1) await nack?.();
+    else await ack();
+  };
+  const subscribed = subscribe();
   try {
     await pubsub.publish('workflows', { type: 'workflow.end', data: {} }, { localOnly: true });
     expect(delivered).toEqual([1]);
-    await subscribed;
+    await Promise.all([subscribed, subscribe()]);
     await vi.waitFor(() => expect(delivered).toEqual([1, 2]));
   } finally {
-    await subscribed;
-    await pubsub.close();
+    try {
+      await subscribed;
+    } finally {
+      await pubsub.close();
+    }
   }
 });

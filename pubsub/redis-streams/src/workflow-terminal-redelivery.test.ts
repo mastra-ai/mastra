@@ -82,7 +82,10 @@ it('retains local terminal retry policy before subscribe finishes', async () => 
     await subscribed;
     await vi.waitFor(() => expect(delivered).toEqual([1, 2]));
   } finally {
-    await subscribed;
-    await pubsub.close();
+    try {
+      await subscribed;
+    } finally {
+      await pubsub.close();
+    }
   }
 });
