@@ -61,7 +61,7 @@ type ExportedMetric = {
   costContext?: { estimatedCost?: number };
 };
 
-const document = '# Sync incident\n- [ ] Check the queue';
+const document = '# Sync incident\n##   \n- [ ] \t\n- [ ] Check the queue';
 const privateModelError = 'private-fixture-model-error-8d6a';
 const expectedAnalysis = { wordCount: 5, headings: ['Sync incident'], actionItems: ['Check the queue'] };
 const stableDecision = { documentAnalysis: false, modelVariant: 'stable', workflowVariant: 'stable' };
