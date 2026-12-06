@@ -252,7 +252,7 @@ export function BoardContentRoot(props: BoardContentProps | BoardContentSkeleton
                 onApproveProposal={approve}
                 onDismissProposal={dismiss}
                 onRetryDecision={retry}
-                onMove={toStage => items.move(item.id, toStage)}
+                onMove={(toStage, options) => items.move(item.id, toStage, options)}
                 onMoveToBoard={(toBoard, toStage) => items.moveToBoard(item.id, toBoard, toStage)}
                 onRemove={() => void tracked(actions.removeItem)(item.id).catch(() => {})}
               />

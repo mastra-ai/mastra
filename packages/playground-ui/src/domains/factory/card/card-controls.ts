@@ -36,7 +36,7 @@ interface CardControlsInput {
   interrupted?: boolean;
   onApproveProposal: (decisionId: string) => void;
   onRetryDecision: (decisionId: string) => void;
-  onMove: (toStage: string) => void;
+  onMove: (toStage: string, options?: { reenter: true }) => void;
 }
 
 /** What a card says about itself and the buttons it offers, wherever it renders. */
@@ -78,7 +78,8 @@ export function cardControls({
     held: awaitsTriageDecision(item, columnStage, definition),
     attentionReason,
   });
-  const retryPhase = interrupted && state.owner.kind === 'free' && decision?.status !== 'failed';
+  const retryPhase =
+    interrupted && state.status.kind !== 'waiting' && state.owner.kind === 'free' && decision?.status !== 'failed';
   if (retryPhase && transitionReason === undefined) {
     state.status = { kind: 'error', label: 'Agent run interrupted' };
   }
@@ -99,7 +100,7 @@ export function cardControls({
   const actions = cardActions({
     state,
     retry: retryPhase
-      ? { label: 'Retry', ariaLabel: 'Retry interrupted run', start: () => onMove(columnStage) }
+      ? { label: 'Retry', ariaLabel: 'Retry interrupted run', start: () => onMove(columnStage, { reenter: true }) }
       : retryButton({
           decisionId: status.kind === 'error' ? status.retryDecisionId : undefined,
           onRetry: onRetryDecision,

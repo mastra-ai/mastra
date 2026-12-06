@@ -88,7 +88,7 @@ export function WorkItemCard({
    * skips that rule on the server, so the card holds it back instead.
    */
   ownerCurrent?: boolean;
-  onMove: (toStage: string) => void;
+  onMove: (toStage: string, options?: { reenter: true }) => void;
   onMoveToBoard: (toBoard: string, toStage: string) => void;
   onRemove: () => void;
   layout: BoardLayout;

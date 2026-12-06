@@ -162,6 +162,48 @@ describe('applying the outcome of a phase', () => {
     );
   });
 
+  it('does not move the card when the binding is revoked just before transition commit', async () => {
+    const storage = (await createFactoryStorageForTests()).workItems;
+    const boards = createBoardRegistry();
+    const { item, binding } = await planningCard(storage);
+    await storage.update({
+      orgId: binding.orgId,
+      id: item.id,
+      userId: 'user-1',
+      patch: {
+        metadata: {
+          [PHASE_OUTCOME_METADATA_KEY]: {
+            phase: 'planning',
+            outcome: 'cancel',
+            to: 'canceled',
+            reason: 'No change needed',
+            source: 'reported',
+            at: new Date().toISOString(),
+            bindingId: binding.id,
+          },
+        },
+      },
+    });
+    const transitionService = new FactoryTransitionService({ storage, configVersion: 'rules-v1', boards });
+    const boardEngine = new DispatcherBoardEngine({ transitionService, workItems: storage, boards });
+    const commit = storage.commitTransition.bind(storage);
+    const commitSpy = vi.spyOn(storage, 'commitTransition').mockImplementationOnce(async input => {
+      await storage.revokeRunBinding({
+        orgId: binding.orgId,
+        factoryProjectId: PROJECT_ID,
+        bindingId: binding.id,
+        revokedAt: new Date(),
+      });
+      return commit(input);
+    });
+
+    await expect(applyPhaseOutcome({ storage, boards, boardEngine }, binding, { phase: 'planning' })).rejects.toThrow(
+      /binding is no longer active/,
+    );
+    expect(commitSpy).toHaveBeenCalledOnce();
+    expect((await storage.get({ orgId: binding.orgId, id: item.id }))?.stages).toEqual(['planning']);
+  });
+
   it('leaves the card for the run-incomplete check when the session reported nothing', async () => {
     const storage = (await createFactoryStorageForTests()).workItems;
     const boards = createBoardRegistry();
