@@ -1154,6 +1154,26 @@ export class WorkflowEventProcessor extends EventProcessor {
     }
   }
 
+  /**
+   * A sleep's completion event could not be published after retries. Fail the run so callers
+   * waiting on it hear back instead of hanging on a sleep that will never wake.
+   */
+  #failSleepCompletion(args: Omit<ProcessorArgs, 'workflow'>, error: unknown) {
+    const logger = this.mastra.getLogger();
+    logger?.error('Failed to publish workflow sleep completion; failing the run', {
+      workflowId: args.workflowId,
+      runId: args.runId,
+      error,
+    });
+    void this.errorWorkflow(args, getErrorFromUnknown(error)).catch(failError =>
+      logger?.error('Failed to publish workflow.fail after sleep completion failure', {
+        workflowId: args.workflowId,
+        runId: args.runId,
+        error: failError,
+      }),
+    );
+  }
+
   private async errorWorkflow(
     {
       parentWorkflow,
@@ -2491,6 +2511,23 @@ export class WorkflowEventProcessor extends EventProcessor {
           stepExecutor: this.stepExecutor,
           runStorage: this.#runStorage(workflowId, runId),
           step,
+          onPublishError: error =>
+            this.#failSleepCompletion(
+              {
+                workflowId,
+                runId,
+                executionPath,
+                stepResults,
+                activeStepsPath,
+                resumeSteps,
+                prevResult,
+                resumeData,
+                parentWorkflow,
+                requestContext,
+                actor,
+              },
+              error,
+            ),
         },
       );
     } else if (step?.type === 'sleepUntil') {
@@ -2520,6 +2557,23 @@ export class WorkflowEventProcessor extends EventProcessor {
           stepExecutor: this.stepExecutor,
           runStorage: this.#runStorage(workflowId, runId),
           step,
+          onPublishError: error =>
+            this.#failSleepCompletion(
+              {
+                workflowId,
+                runId,
+                executionPath,
+                stepResults,
+                activeStepsPath,
+                resumeSteps,
+                prevResult,
+                resumeData,
+                parentWorkflow,
+                requestContext,
+                actor,
+              },
+              error,
+            ),
         },
       );
     } else if (step?.type === 'foreach') {
@@ -4619,6 +4673,7 @@ export class WorkflowEventProcessor extends EventProcessor {
     requestContext,
     actor,
     perStep,
+    resumeData,
     state,
     outputOptions,
     guardedOnlySnapshotId,
@@ -4708,6 +4763,36 @@ export class WorkflowEventProcessor extends EventProcessor {
     }
 
     const runStorage = this.#runStorage(workflow.id, runId);
+
+    const isSleep = step.type === 'sleep' || step.type === 'sleepUntil';
+    const sleepSnapshot = isSleep ? await runStorage.loadStep(stepId) : undefined;
+    const savedSleep = sleepSnapshot?.context[stepId];
+    if (savedSleep && savedSleep.startedAt !== prevResult.startedAt) {
+      // A newer attempt of this sleep (restart/time travel) replaced the one whose timer fired.
+      this.mastra.getLogger()?.debug('Ignoring completion of a superseded sleep', {
+        workflowId: workflow.id,
+        runId,
+        stepId,
+        firedStartedAt: prevResult.startedAt,
+        currentStartedAt: savedSleep.startedAt,
+      });
+      return;
+    }
+    const completedSleep = savedSleep?.status === 'success' ? savedSleep : undefined;
+    if (sleepSnapshot && sleepSnapshot.status !== 'running') {
+      // The final sleep may have stored success before publishing workflow.end.
+      if (!completedSleep || !isRunEndingEvent('workflow.step.end', executionPath, sleepSnapshot, workflow.stepGraph)) {
+        // The run was cancelled, failed, or suspended while the timer was pending.
+        this.mastra.getLogger()?.debug('Ignoring sleep completion for a run that is no longer running', {
+          workflowId: workflow.id,
+          runId,
+          stepId,
+          runStatus: sleepSnapshot.status,
+        });
+        return;
+      }
+    }
+    if (completedSleep) prevResult = completedSleep;
 
     if (step.type === 'foreach') {
       const snapshot = await runStorage.loadStep(getEntryId(step.step));
@@ -5142,7 +5227,10 @@ export class WorkflowEventProcessor extends EventProcessor {
         );
         return;
       }
-    } else if (isExecutableStep(step)) {
+    } else if (completedSleep) {
+      stepResults = { ...stepResults, [stepId]: completedSleep };
+      delete activeStepsPath[stepId];
+    } else if (isExecutableStep(step) || isSleep) {
       // clear from activeStepsPath
       delete activeStepsPath[stepId];
 
@@ -5175,7 +5263,7 @@ export class WorkflowEventProcessor extends EventProcessor {
         startedBy && this.#guardsSteps(await this.mastra.getStorage()?.getStore('workflows')) && !restart;
       // Top-level continuations retain their full input until a guarded successor
       // starts, a control entry receives its durable event, or workflow.end runs.
-      const retainContinuation = guardCompletion && executionPath.length === 1;
+      const retainContinuation = executionPath.length === 1 && (guardCompletion || isSleep);
       const persistedResult =
         isParallelBranch || retainContinuation
           ? storedResult
@@ -5394,7 +5482,7 @@ export class WorkflowEventProcessor extends EventProcessor {
       return;
     }
 
-    if (step && isSingleStepEntry(step) && workflow.options.emitStepEvents !== false) {
+    if ((isSingleStepEntry(step) || isSleep) && workflow.options.emitStepEvents !== false) {
       await this.#pubsub.publish(`workflow.events.v2.${runId}`, {
         type: 'watch',
         runId,
@@ -5430,7 +5518,7 @@ export class WorkflowEventProcessor extends EventProcessor {
     // (parallel/conditional aggregation, foreach re-run, or advancing the index).
     const rawNextStep = workflow.stepGraph[executionPath[0]!];
     step = rawNextStep;
-    if (perStep) {
+    if (perStep && !isSleep) {
       if (parentWorkflow && executionPath[0]! < workflow.stepGraph.length - 1) {
         const { endedAt, output, status, ...nestedPrevResult } = prevResult as StepSuccess<any, any, any, any>;
         await this.endWorkflow({
@@ -5547,6 +5635,7 @@ export class WorkflowEventProcessor extends EventProcessor {
           state: currentState,
           outputOptions,
           guardedOnlySnapshotId,
+          ...(isSleep ? { perStep, resumeData } : {}),
         },
       });
     }
