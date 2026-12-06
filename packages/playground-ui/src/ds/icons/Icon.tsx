@@ -11,9 +11,10 @@ export interface IconProps extends HTMLAttributes<HTMLSpanElement> {
   size?: IconSize;
 }
 
+// A block glyph centers with its wrapper; an inline one (Spinner is `inline-block`) sits low on the text baseline.
 export const Icon = ({ children, className, size = 'md', ...props }: IconProps) => {
   return (
-    <span data-slot="icon" className={cn('block', iconSizeClasses[size], className)} {...props}>
+    <span data-slot="icon" className={cn('block [&>svg]:block', iconSizeClasses[size], className)} {...props}>
       {children}
     </span>
   );
