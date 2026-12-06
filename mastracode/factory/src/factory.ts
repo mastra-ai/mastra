@@ -2080,6 +2080,8 @@ export class MastraFactory {
       resolveReviewedChangeRequest({
         requestContext,
         providers: sourceControlToolProviders,
+        workItems: workItemsStorage,
+        auditHistory: auditDomain,
         boundChangeRequestId: async () => {
           const resolution = await resolveFactorySessionAddress({ requestContext, storage: workItemsStorage });
           if (!resolution) return undefined;
@@ -2348,6 +2350,7 @@ export class MastraFactory {
                 requestContext,
                 providers: sourceControlToolProviders,
                 audit: auditDomain,
+                auditHistory: auditDomain,
                 workItems: workItemsStorage,
                 intake: intakeStorage,
                 ...(workItemsStorage
