@@ -21,7 +21,7 @@ To rotate credentials you manage, create a replacement token and update the `TUR
 Use Node 24 and run from `templates/template-agent-feature-flags` in the Mastra checkout or the root of a generated template project. Create a project in Platform and verify the compute setting before the first deploy. For a serverless test, select **Serverless** and confirm Always-On is disabled. Platform also exposes a Server API operation to disable Always-On on a project created through the API. Set the organization and project IDs, then run the creation commands once for a new US `staging` environment with Turso. [Compute options](https://mastra.ai/pricing), [Server API](https://mastra.ai/docs/mastra-platform/api#server-api).
 
 ```sh
-npm ci
+npm install
 npx mastra auth login
 export PLATFORM_ORG_ID='your-organization-id'
 export PLATFORM_PROJECT_ID='your-project-id'
@@ -103,4 +103,6 @@ Use `https://observability.eu.mastra.ai` for EU telemetry. Wait for ingestion an
 | Entry and checkpoint permit duration   | `support_release_critical_duration_ms`                      | `release_boundary`, `release_critical_outcome`, `release_critical_reason` |
 | Protected action outcomes              | `support_protected_actions`                                 | `release_workflow`, `release_checkpoint`, `release_action`                |
 
-Suspended executions do not emit the completed execution count or duration. In local development, Mastra storage and PostHog receive filtered traces. On Platform, the runtime skips the storage trace exporter by default. The attached database still persists workflow state, and the custom metrics go to Platform Observability. Filtered traces exclude support text, full assignments, bearer tokens, and profile and organization IDs. PostHog records a separate exposure event with the user's distinct ID when a run consumes an experiment assignment.
+Suspended executions do not emit the completed execution count or duration. A kill switch stop at a protected checkpoint records `release_outcome=blocked`. In local development, Mastra storage and PostHog receive filtered traces. On Platform, the runtime skips the storage trace exporter by default. The attached database still persists workflow state, and the custom metrics go to Platform Observability. Filtered traces exclude support text, full assignments, bearer tokens, and profile and organization IDs.
+
+PostHog records exposure with the user's distinct ID when the agent completes a model step using an experiment assignment from the live SDK snapshot. A suspended workflow stores the assignment but skips exposure. On resume, the workflow uses its saved assignment without reevaluating PostHog or recreating an exposure event.

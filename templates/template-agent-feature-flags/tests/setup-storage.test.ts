@@ -98,16 +98,11 @@ test('storage_selects_configured_driver_or_rejects_managed_configuration', async
   const invalidPostgresPorts = ['not-a-number', '5432suffix', '0', '65536'].map(port => ({
     DATABASE_URL: `${postgres.DATABASE_URL}?port=${port}`,
   }));
-  const invalidPostgresTimeouts = [
-    'abc',
-    '30s',
-    '-1',
-    '1.5',
-    '',
-    '%20',
-    '2147483648',
-    '1000&connectionTimeoutMillis=abc',
-  ].map(timeout => ({ DATABASE_URL: `${postgres.DATABASE_URL}?connectionTimeoutMillis=${timeout}` }));
+  const invalidPostgresTimeouts = ['connectionTimeoutMillis', 'query_timeout', 'statement_timeout'].flatMap(option =>
+    ['abc', '30s', '-1', '1.5', '', '%20', '2147483648', `1000&${option}=abc`].map(timeout => ({
+      DATABASE_URL: `${postgres.DATABASE_URL}?${option}=${timeout}`,
+    })),
+  );
   const invalidTurso = { ...turso, TURSO_DATABASE_URL: 'libsql://turso.example.invalid?tls=0' };
   const tursoWithUrlToken = {
     ...turso,
@@ -242,7 +237,7 @@ test('PostgreSQL honors connection and query timeouts during delayed responses',
     ['&connectionTimeoutMillis=0&query_timeout=0', 0, 0],
     ['&connectionTimeoutMillis=1&connectionTimeoutMillis=0&query_timeout=1&query_timeout=0', 0, 0],
     ['', 30_000, 30_000],
-    ['&connectionTimeoutMillis=1000&query_timeout=0&query_timeout=1500', 1000, 1500],
+    ['&connectionTimeoutMillis=1000&query_timeout=0&query_timeout=1500&statement_timeout=1500', 1000, 1500],
     ['&connectionTimeoutMillis=abc&connectionTimeoutMillis=2147483647', 2_147_483_647, 30_000],
   ] as const) {
     const store = createDatabaseStorage({ DATABASE_URL: `${url}${options}` });

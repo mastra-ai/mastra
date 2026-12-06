@@ -75,9 +75,10 @@ const demoTokens = {
 async function supportServices(
   t: TestContext,
   flags: (userId: string) => Partial<Record<FlagKey, boolean | string>>,
-  telemetry?: { reject?: 'posthog' | 'platform'; experiment?: boolean },
+  telemetry?: { reject?: 'posthog' | 'platform'; experiment?: boolean; maxSteps?: number },
   critical?: (userId: string, response: ServerResponse) => void | Promise<void>,
   retryStoppedDocument = false,
+  beforeModelResponse?: (response: ServerResponse) => Promise<void>,
 ) {
   const evaluations: string[] = [];
   const criticalEvaluations: { userId: string; keys: string[] }[] = [];
@@ -146,7 +147,7 @@ async function supportServices(
                     rule_type: 'experiment',
                     rule_id: 'd8436614-7bba-4887-a373-77570bc8f95d',
                     variant_key: value,
-                    payload: JSON.stringify({ maxSteps: 3 }),
+                    payload: JSON.stringify({ maxSteps: telemetry?.maxSteps ?? 3 }),
                   },
                 }
               : {}),
@@ -221,6 +222,10 @@ async function supportServices(
 
     const body: ModelRequest = JSON.parse(Buffer.concat(chunks).toString());
     requests.push(body);
+    if (beforeModelResponse) {
+      await beforeModelResponse(response);
+      if (response.destroyed) return;
+    }
     const content = JSON.stringify(body.input);
     if (content.includes(privateModelError)) {
       response.writeHead(400, { 'content-type': 'application/json' });
@@ -444,12 +449,16 @@ test('routes_stable_and_beta_with_one_native_context', { timeout: 30_000 }, asyn
     }
   });
 
-  await t.test('extracts headings and tasks outside fenced code', async () => {
+  await t.test('extracts headings and tasks outside code blocks', async () => {
     const { createProtectedActionContext, runDocumentAnalysis } =
       await import('../src/mastra/core/feature-flags/protected-actions.ts');
+    const { documentAnalysis } = await import('../src/mastra/tools/document-analysis.ts');
     const context = createProtectedActionContext({ evaluatedAt: new Date().toISOString(), decisions: {} }, subject);
     const text = [
       '# Before',
+      '',
+      '    - [ ] Indented example',
+      '',
       '   ````md',
       '# Example',
       '```',
@@ -467,16 +476,29 @@ test('routes_stable_and_beta_with_one_native_context', { timeout: 30_000 }, asyn
       '- [ ] Unclosed task',
     ].join('\r\n');
     assert.deepEqual(await runDocumentAnalysis(context, text), {
-      wordCount: 15,
+      wordCount: 17,
       headings: ['Before'],
       actionItems: ['After'],
     });
+    const assignment = (await supportRouter.evaluate(subject)).snapshot;
+    const contextEntries = [...createProtectedActionContext(assignment, subject).entries()];
+    const result = await documentAnalysis.execute!(
+      { document: '    - [ ] Code example\n\n- [ ] Real task' },
+      {
+        requestContext: new RequestContext<{ [key: string]: unknown; featureFlags: unknown }>(
+          contextEntries.filter(entry => entry !== undefined),
+        ),
+      },
+    );
+    assert.deepEqual(result, { wordCount: 4, headings: [], actionItems: ['Real task'] });
   });
 });
 
 test('resumes_persisted_assignment_and_rejects_invalid_state', { timeout: 30_000 }, async t => {
   let flags: Record<string, boolean | string> = betaFlags;
-  const { evaluations, requests, exposures, metrics, env } = await supportServices(t, () => flags, {});
+  const { evaluations, requests, exposures, metrics, env } = await supportServices(t, () => flags, {
+    experiment: true,
+  });
   const fixture = fileURLToPath(new URL('./fixtures/support-restart.ts', import.meta.url));
 
   async function run(operation: string, ...ids: string[]) {
@@ -494,14 +516,10 @@ test('resumes_persisted_assignment_and_rejects_invalid_state', { timeout: 30_000
   assert.ok(
     !metrics.some(metric => ['support_release_executions', 'support_release_duration_ms'].includes(metric.name)),
   );
-  assert.ok(metrics.some(metric => metric.name === 'support_release_critical_decisions'));
-  assert.deepEqual(
-    exposures.map(event => ({
-      flag: event.properties.$feature_flag,
-      variant: event.properties.$feature_flag_response,
-    })),
-    [{ flag: experimentalModel, variant: 'beta' }],
-  );
+  const entryMetrics = metrics.filter(metric => metric.name === 'support_release_critical_decisions');
+  assert.equal(entryMetrics.length, 3);
+  assert.ok(entryMetrics.every(metric => metric.labels.release_workflow === 'support-workflow-beta'));
+  assert.equal(exposures.length, 0, 'Suspending before generation must not record experiment exposure');
   flags = stableFlags;
   const { original, unrelated, fresh } = await run('resume', ...runIds);
   assert.equal(original.agentId, 'support-agent-v2');
@@ -515,18 +533,28 @@ test('resumes_persisted_assignment_and_rejects_invalid_state', { timeout: 30_000
     ['gpt-5-mini', 'gpt-5-mini', 'gpt-5-nano'],
   );
   assert.deepEqual(
+    exposures
+      .map(event => [event.event, event.properties.$feature_flag, event.properties.$feature_flag_response])
+      .sort(),
+    [
+      ['$experiment_exposure', experimentalModel, 'stable'],
+      ['$feature_flag_called', experimentalModel, 'stable'],
+    ],
+  );
+  assert.deepEqual(
     metrics
       .filter(metric => metric.name === 'support_release_executions')
       .map(metric => [
         metric.labels.release_experimentalModel_value,
         metric.labels.release_experimentalModel_source,
         metric.labels.release_outcome,
+        metric.labels.release_workflow,
       ])
       .toSorted(),
     [
-      ['beta', 'provider', 'success'],
-      ['beta', 'provider', 'success'],
-      ['stable', 'provider', 'success'],
+      ['beta', 'provider', 'success', 'support-workflow-beta'],
+      ['beta', 'provider', 'success', 'support-workflow-beta'],
+      ['stable', 'provider', 'success', 'support-workflow-stable'],
     ],
   );
 });
@@ -578,12 +606,12 @@ async function startSupportServer(
     });
   });
   const url = `http://127.0.0.1:${ready.port}`;
-  const request = (path: string, headers: Record<string, string>, body?: unknown) =>
+  const request = (path: string, headers: Record<string, string>, body?: unknown, signal?: AbortSignal) =>
     fetch(url + path, {
       method: body === undefined ? 'GET' : 'POST',
       headers: body === undefined ? headers : { ...headers, 'content-type': 'application/json' },
       body: body === undefined ? undefined : JSON.stringify(body),
-      signal: AbortSignal.timeout(12_000),
+      signal: signal ? AbortSignal.any([signal, AbortSignal.timeout(12_000)]) : AbortSignal.timeout(12_000),
     });
   const flushObservability = async () => {
     const done = once(child, 'message', { signal: AbortSignal.timeout(15_000) });
@@ -868,6 +896,63 @@ test('guards_studio_delegation_and_keeps_the_workflow_available', { timeout: 40_
   assert.equal(workflowRun.result.agentId, 'support-agent-v2');
   assert.deepEqual(evaluations, ['bob', 'bob', 'bob']);
   assert.equal(requests.length, 3);
+});
+
+test('cancels the delegated model request when the Studio client disconnects', { timeout: 15_000 }, async t => {
+  const modelStarted = new AbortController();
+  const modelClosed = new AbortController();
+  const { env, requests } = await supportServices(
+    t,
+    () => stableFlags,
+    undefined,
+    undefined,
+    false,
+    async response => {
+      response.once('close', () => modelClosed.abort());
+      modelStarted.abort();
+      await once(modelClosed.signal, 'abort');
+    },
+  );
+  const { request } = await startSupportServer(t, env, 'studio');
+  const controller = new AbortController();
+  const stream = request(
+    routerPath,
+    { ...studioHeaders, ...bearer(demoTokens.DEMO_ALICE_TOKEN) },
+    studioAgentTurn('alice'),
+    controller.signal,
+  ).then(response => response.text());
+  const disconnected = assert.rejects(stream, { name: 'AbortError' });
+  await once(modelStarted.signal, 'abort');
+  controller.abort();
+  await disconnected;
+  assert.equal(requests.length, 1);
+  if (!modelClosed.signal.aborted) {
+    await once(modelClosed.signal, 'abort', { signal: AbortSignal.timeout(5_000) });
+  }
+});
+
+test('reports an incomplete response when its only model step calls a tool', { timeout: 20_000 }, async t => {
+  const { env, metrics, requests } = await supportServices(t, () => betaFlags, { experiment: true, maxSteps: 1 });
+  const { request, flushObservability } = await startSupportServer(t, env, 'hosted');
+  const auth = bearer(demoTokens.DEMO_ALICE_TOKEN);
+  const response = await request('/demo/support', auth, { message: `Analyze the supplied document:\n${document}` });
+  await requireStatus(response, 500);
+  assert.equal(requests.length, 1);
+  assert.deepEqual(
+    requests[0].tools?.map(tool => tool.name),
+    ['analyzeDocument'],
+  );
+
+  const direct = await request('/demo/support', auth, { message: supportMessage });
+  assert.equal(JSON.parse(await requireStatus(direct, 200)).answer, 'Check the sync queue.');
+  await flushObservability();
+  assert.deepEqual(
+    metrics
+      .filter(metric => metric.name === 'support_release_executions')
+      .map(metric => metric.labels.release_outcome)
+      .sort(),
+    ['error', 'success'],
+  );
 });
 
 test('routes_custom_agents_with_a_configured_flag_policy', { timeout: 40_000 }, async t => {
@@ -1736,6 +1821,13 @@ test('stops_protected_tool_and_workflow_actions_without_changing_assignment', { 
       );
     }
   }
+  await nativeServer.flushObservability();
+  assert.deepEqual(
+    services.metrics
+      .filter(metric => metric.name === 'support_release_executions' && metric.labels.release_workflow === undefined)
+      .map(metric => metric.labels.release_outcome),
+    ['blocked', 'blocked', 'blocked', 'blocked'],
+  );
   mode = 'permit';
   await executeSupportEntry(nativeServer, services, 'http', 'bob', betaDecision, 'support-agent-v2');
   mode = 'permit';

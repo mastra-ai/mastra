@@ -12,7 +12,13 @@ Create these flags in the PostHog project configured for the demo. Enable server
 
 For each boolean flag, use a 100% release condition with the `distinct_id equals` filter for each user marked `true`. Leave the `beta-runtime-enabled` payload empty. These rules use person targeting and work without group analytics. [PostHog release conditions](https://posthog.com/docs/feature-flags/creating-feature-flags).
 
-For `experimental-model`, create `stable` and `beta` variants. Set the default distribution to 100% `stable` and 0% `beta`. Put Alice's 100% condition first and override its variant to `beta`. Add a 100% **Everyone** condition that uses the default distribution. The agent runs up to three steps by default. To change the limit for a variant, set a payload such as `{"maxSteps":5}` with an integer from 1 to 10 and no other fields.
+For `experimental-model`, create `stable` and `beta` variants. Set the default distribution to 100% `stable` and 0% `beta`. Put Alice's 100% condition first and override its variant to `beta`. Add a 100% **Everyone** condition that uses the default distribution.
+
+The agent runs up to three steps by default. To change the limit, paste a JSON payload like this into the variant's payload field. Use an integer from 1 to 10 and allow at least two steps for a tool call followed by an answer.
+
+```json
+{ "maxSteps": 5 }
+```
 
 ## Add the example profiles to PostHog
 

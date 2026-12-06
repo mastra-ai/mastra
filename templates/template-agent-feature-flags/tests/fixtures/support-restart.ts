@@ -1,6 +1,7 @@
 import assert from 'node:assert/strict';
 import { mastra } from '../../src/mastra/index.ts';
 import { supportRouteSchema } from '../../src/configs/support-routing.ts';
+import { getPostHogCriticalProvider } from '../../src/mastra/core/feature-flags/posthog.ts';
 import { createSupportWorkflowContext } from '../../src/mastra/workflows/support-workflow.ts';
 
 const workflow = mastra.getWorkflow('supportWorkflow');
@@ -31,11 +32,6 @@ let payload: unknown;
 if (process.argv[2] === 'suspend') {
   const runIds = [];
   for (let index = 0; index < 3; index++) runIds.push(await suspendSupportRequest());
-  // Let the local PostHog server observe SDK delivery before ending this process.
-  const exposure = await fetch(new URL('/wait-for-exposure', process.env.POSTHOG_HOST), {
-    signal: AbortSignal.timeout(12_000),
-  });
-  assert.equal(exposure.status, 204);
   payload = runIds;
 } else {
   const [, , , originalId, invalidId, unrelatedId] = process.argv;
@@ -66,4 +62,5 @@ if (process.argv[2] === 'suspend') {
 }
 
 await mastra.shutdown();
+await getPostHogCriticalProvider()?.shutdown();
 console.log(JSON.stringify(payload));

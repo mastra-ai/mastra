@@ -1,11 +1,12 @@
 import { z } from 'zod';
-import { agentMessageSchema, createAgentRouter, type AgentRouteHandler } from '../mastra/core/agent-router.ts';
+import { agentAnswerSchema, createAgentRouter, type AgentRouteHandler } from '../mastra/core/agent-router.ts';
 import { getPostHogCriticalProvider, resolvePostHogFlags } from '../mastra/core/feature-flags/posthog.ts';
 import { admitSupportExecution } from '../mastra/core/feature-flags/critical-control.ts';
 import {
   createProtectedActionContext,
   protectedStopFor,
   protectedStopSchema,
+  protectedWorkflowFor,
 } from '../mastra/core/feature-flags/protected-actions.ts';
 import { rolloutFlagKeys } from '../mastra/core/feature-flags/resolver.ts';
 import { startReleaseTelemetry } from '../mastra/core/observability.ts';
@@ -25,16 +26,23 @@ export const supportRouteSchema = z.object({
   }),
 });
 
-export const supportResultSchema = supportRouteSchema.extend({ answer: z.string() });
+export const supportResultSchema = supportRouteSchema.extend({ answer: agentAnswerSchema });
 export const supportRequestResultSchema = z.union([
   supportResultSchema,
   supportRouteSchema.extend({ stop: protectedStopSchema }),
 ]);
 
-const configuredSupportRouter = createAgentRouter<z.infer<typeof supportRouteSchema>>({
+export const supportRouter = createAgentRouter<z.infer<typeof supportRouteSchema>>({
   createRequestContext: createProtectedActionContext,
-  evaluate: async subject =>
-    admitSupportExecution(await resolvePostHogFlags(subject, rolloutFlagKeys), getPostHogCriticalProvider(), subject),
+  getStop: protectedStopFor,
+  evaluate: async (subject, abortSignal) =>
+    admitSupportExecution(
+      await resolvePostHogFlags(subject, rolloutFlagKeys),
+      getPostHogCriticalProvider(),
+      subject,
+      undefined,
+      abortSignal,
+    ),
   select({ decisions }) {
     return {
       agentId: decisions[betaSupportAgent.key]?.value === true ? supportAgentIds.beta : supportAgentIds.stable,
@@ -52,51 +60,18 @@ const configuredSupportRouter = createAgentRouter<z.infer<typeof supportRouteSch
       expose: [experimentalModel.key],
     };
   },
-  startTelemetry: startReleaseTelemetry,
+  startTelemetry: (mastra, snapshot, agentId, tracingContext, requestContext) =>
+    startReleaseTelemetry(mastra, snapshot, agentId, tracingContext, protectedWorkflowFor(requestContext)),
 });
 
-async function generateSupport(...args: Parameters<typeof configuredSupportRouter.generate>) {
-  const [mastra, message, assignment, tracingContext, runtime] = args;
-  const snapshot = 'snapshot' in assignment ? assignment.snapshot : assignment;
-  const context = runtime?.requestContext ?? createProtectedActionContext(snapshot, runtime?.subject);
-  const stoppedResult = () => {
-    const stop = protectedStopFor(context);
-    return stop ? { ...configuredSupportRouter.select(snapshot), stop } : undefined;
-  };
-  try {
-    const result = await configuredSupportRouter.generate(
-      mastra,
-      message,
-      assignment,
-      tracingContext,
-      runtime ? { ...runtime, requestContext: context } : undefined,
-    );
-    return stoppedResult() ?? result;
-  } catch (error) {
-    // A verified tool stop remains the outcome even if the model's follow-up fails.
-    const stopped = stoppedResult();
-    if (stopped) return stopped;
-    throw error;
-  }
-}
-
-export const supportRouter = {
-  ...configuredSupportRouter,
-  generate: generateSupport,
-  async route(...args: Parameters<typeof configuredSupportRouter.route>) {
-    const [mastra, message, subject, tracingContext] = args;
-    return generateSupport(
-      mastra,
-      agentMessageSchema.parse(message),
-      await configuredSupportRouter.evaluate(subject),
-      tracingContext,
-      { subject },
-    );
-  },
-};
-
-export const routeSupportInStudio: AgentRouteHandler = async (mastra, message, subject, tracingContext) => {
-  const result = await supportRouter.route(mastra, message, subject, tracingContext);
+export const routeSupportInStudio: AgentRouteHandler = async (
+  mastra,
+  message,
+  subject,
+  tracingContext,
+  abortSignal,
+) => {
+  const result = await supportRouter.route(mastra, message, subject, tracingContext, abortSignal);
   const route = { agentId: result.agentId, variant: result.decisions.modelVariant };
   return 'stop' in result ? { ...route, stop: result.stop } : { ...route, answer: result.answer };
 };

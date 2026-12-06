@@ -66,25 +66,33 @@ export async function checkProtectedAction(subject: FlagSubject, signal?: AbortS
   return Object.freeze({ ...result, boundary: 'checkpoint' });
 }
 
-export function protectedStopFor(context: Pick<RequestContext, 'getRaw'>): ProtectedStop | undefined {
+function getAuthority(context: Pick<RequestContext, 'getRaw'>) {
   const reference = context.getRaw('protectedActionAuthority');
-  return typeof reference === 'object' && reference !== null ? authorities.get(reference)?.stopped : undefined;
+  return typeof reference === 'object' && reference !== null ? authorities.get(reference) : undefined;
 }
 
-function linesOutsideFencedCode(document: string): string[] {
+export function protectedStopFor(context: Pick<RequestContext, 'getRaw'>): ProtectedStop | undefined {
+  return getAuthority(context)?.stopped;
+}
+
+export function protectedWorkflowFor(context: Pick<RequestContext, 'getRaw'>) {
+  return getAuthority(context)?.workflowId;
+}
+
+function linesOutsideCodeBlocks(document: string): string[] {
   const events = postprocess(
     parse()
       .document()
       .write(preprocess()(document, undefined, true)),
   );
-  const fencedLines = new Set<number>();
+  const codeLines = new Set<number>();
   for (const [event, token] of events) {
-    if (event !== 'enter' || token.type !== 'codeFenced') continue;
+    if (event !== 'enter' || (token.type !== 'codeFenced' && token.type !== 'codeIndented')) continue;
     // The exclusive end can point to the start of the next line when a containing block ends.
     const lastLine = token.end.column === 1 ? token.end.line - 1 : token.end.line;
-    for (let line = token.start.line; line <= lastLine; line++) fencedLines.add(line);
+    for (let line = token.start.line; line <= lastLine; line++) codeLines.add(line);
   }
-  return document.split(/\r\n?|\n/).filter((_, index) => !fencedLines.has(index + 1));
+  return document.split(/\r\n?|\n/).filter((_, index) => !codeLines.has(index + 1));
 }
 
 export async function runDocumentAnalysis(
@@ -94,8 +102,7 @@ export async function runDocumentAnalysis(
   mastra?: Pick<Mastra, 'observability'>,
   tracingContext?: TracingContext,
 ) {
-  const reference = context.getRaw('protectedActionAuthority');
-  const authority = typeof reference === 'object' && reference !== null ? authorities.get(reference) : undefined;
+  const authority = getAuthority(context);
   if (!authority) throw new Error('A trusted action subject is required.');
   const previous = authority.pending;
   let release!: () => void;
@@ -115,7 +122,7 @@ export async function runDocumentAnalysis(
       return authority.stopped;
     }
     // The controlled action is synchronous: permission is consumed without another await.
-    const lines = linesOutsideFencedCode(document);
+    const lines = linesOutsideCodeBlocks(document);
     const result = {
       wordCount: document.match(/[\p{L}\p{N}][\p{L}\p{N}\p{M}]*/gu)?.length ?? 0,
       headings: lines.flatMap(line => line.match(/^\s{0,3}#{1,6}\s+(.+)$/)?.[1]?.trim() || []),

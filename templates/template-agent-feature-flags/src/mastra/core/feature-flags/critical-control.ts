@@ -183,6 +183,7 @@ export async function admitSupportExecution(
   provider: CriticalFlagProvider | undefined,
   subject: FlagSubject,
   policy?: CriticalPolicy,
+  signal?: AbortSignal,
 ): Promise<SupportFlagExecution> {
   const observedSnapshot = execution.snapshot;
   const betaKeys = rolloutFlagKeys.filter(key => {
@@ -190,7 +191,7 @@ export async function admitSupportExecution(
     return key === featureFlags.experimentalModel.key ? value === 'beta' : value === true;
   });
   const critical: CriticalAdmission = betaKeys.length
-    ? await checkCriticalAdmission(provider, subject, policy)
+    ? await checkCriticalAdmission(provider, subject, policy, undefined, signal)
     : Object.freeze({ outcome: 'skipped', reason: 'not-required', mode: 'skipped', boundary: 'entry', durationMs: 0 });
   const suppressed = new Set<FlagKey>(critical.outcome === 'allowed' ? [] : betaKeys);
   const decisions = { ...observedSnapshot.decisions };

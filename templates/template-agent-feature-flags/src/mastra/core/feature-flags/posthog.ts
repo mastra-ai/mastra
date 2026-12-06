@@ -298,6 +298,6 @@ export function resolvePostHogFlags(subject: FlagSubject, keys?: readonly FlagKe
   return resolveFlags(provider, subject, keys);
 }
 
-export function getPostHogCriticalProvider(): CriticalFlagProvider | undefined {
+export function getPostHogCriticalProvider() {
   return provider;
 }

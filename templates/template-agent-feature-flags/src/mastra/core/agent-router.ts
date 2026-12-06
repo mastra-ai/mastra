@@ -3,14 +3,15 @@ import type { TracingContext } from '@mastra/core/observability';
 import type { RequestContext } from '@mastra/core/request-context';
 import { z } from 'zod';
 import { createFlagRequestContext } from './feature-flags/request-context.ts';
-import { protectedStopSchema } from './feature-flags/critical-control.ts';
+import { protectedStopSchema, type ProtectedStop } from './feature-flags/critical-control.ts';
 import type { FlagExecution, FlagKey, FlagSnapshot, FlagSubject } from './feature-flags/resolver.ts';
 
 export const agentMessageSchema = z.string().trim().min(1).max(16_000);
+export const agentAnswerSchema = z.string().refine(answer => Boolean(answer.trim()));
 
 const agentRouteSuccessSchema = z.object({
   agentId: z.string().min(1),
-  answer: z.string(),
+  answer: agentAnswerSchema,
   variant: z.string().optional(),
 });
 export const agentRouteResultSchema = z.union([
@@ -23,21 +24,26 @@ export type AgentRouteHandler = (
   message: string,
   subject: FlagSubject,
   tracingContext?: TracingContext,
+  abortSignal?: AbortSignal,
 ) => Promise<z.infer<typeof agentRouteResultSchema>>;
 
+type GenerationOutcome = 'success' | 'error' | 'blocked';
+
 interface AgentRouterOptions<Route> {
-  evaluate: (subject: FlagSubject) => Promise<FlagExecution>;
+  evaluate: (subject: FlagSubject, abortSignal?: AbortSignal) => Promise<FlagExecution>;
   select: (snapshot: FlagSnapshot) => Route;
   generation?: (snapshot: FlagSnapshot) => { maxSteps?: number; expose?: readonly FlagKey[] };
   createRequestContext?: (snapshot: FlagSnapshot, subject?: FlagSubject) => RequestContext<any>;
+  getStop?: (requestContext: RequestContext<any>) => ProtectedStop | undefined;
   startTelemetry?: (
     mastra: Mastra,
     snapshot: FlagSnapshot,
     agentId: string,
-    tracingContext?: TracingContext,
+    tracingContext: TracingContext | undefined,
+    requestContext: RequestContext<any>,
   ) => {
     tracingContext?: TracingContext;
-    finish: (outcome: 'success' | 'error') => void;
+    finish: (outcome: GenerationOutcome) => void;
   };
 }
 
@@ -50,42 +56,68 @@ export function createAgentRouter<Route extends { agentId: string }>(options: Ag
     assignment: FlagSnapshot | FlagExecution,
     tracingContext?: TracingContext,
     runtime?: { subject: FlagSubject; abortSignal?: AbortSignal; requestContext?: RequestContext<any> },
-  ): Promise<Route & { answer: string }> {
+  ): Promise<Route & ({ answer: string } | { stop: ProtectedStop })> {
+    const abortSignal = runtime?.abortSignal;
+    abortSignal?.throwIfAborted();
     const execution = 'snapshot' in assignment ? assignment : undefined;
     const snapshot = 'snapshot' in assignment ? assignment.snapshot : assignment;
     const route = select(snapshot);
     const agent = mastra.getAgentById(route.agentId);
     const settings = generation?.(snapshot);
-    if (execution) {
-      for (const key of settings?.expose ?? []) execution.consume(key);
-    }
-
-    const telemetry = startTelemetry?.(mastra, snapshot, route.agentId, tracingContext);
+    const exposureKeys = settings?.expose;
+    const requestContext =
+      runtime?.requestContext ??
+      options.createRequestContext?.(snapshot, runtime?.subject) ??
+      createFlagRequestContext(snapshot);
+    const telemetry = startTelemetry?.(mastra, snapshot, route.agentId, tracingContext, requestContext);
+    let outcome: GenerationOutcome = 'error';
     try {
-      const result = await agent.generate(message, {
-        requestContext:
-          runtime?.requestContext ??
-          options.createRequestContext?.(snapshot, runtime?.subject) ??
-          createFlagRequestContext(snapshot),
-        abortSignal: runtime?.abortSignal,
-        ...(settings?.maxSteps === undefined ? {} : { maxSteps: settings.maxSteps }),
-        tracingContext: telemetry?.tracingContext ?? tracingContext,
-      });
+      const attempt = await agent
+        .generate(message, {
+          requestContext,
+          abortSignal,
+          ...(settings?.maxSteps === undefined ? {} : { maxSteps: settings.maxSteps }),
+          tracingContext: telemetry?.tracingContext ?? tracingContext,
+          onStepFinish:
+            execution && exposureKeys?.length
+              ? () => {
+                  for (const key of exposureKeys) execution.consume(key);
+                }
+              : undefined,
+        })
+        .then(
+          result => ({ result }),
+          (error: unknown) => ({ error }),
+        );
+      const stop = options.getStop?.(requestContext);
+      if (stop) {
+        outcome = 'blocked';
+        return { ...route, stop };
+      }
+      abortSignal?.throwIfAborted();
+      if ('error' in attempt) throw attempt.error;
+      const { result } = attempt;
       if (result.error) throw result.error;
-      if (result.tripwire || result.finishReason === 'suspended') {
+      if (result.tripwire || result.finishReason === 'suspended' || !agentAnswerSchema.safeParse(result.text).success) {
         throw new Error('The selected agent did not produce a completed response.');
       }
-      telemetry?.finish('success');
+      outcome = 'success';
       return { ...route, answer: result.text };
-    } catch (error) {
-      telemetry?.finish('error');
-      throw error;
+    } finally {
+      telemetry?.finish(outcome);
     }
   }
 
-  async function route(mastra: Mastra, message: string, subject: FlagSubject, tracingContext?: TracingContext) {
+  async function route(
+    mastra: Mastra,
+    message: string,
+    subject: FlagSubject,
+    tracingContext?: TracingContext,
+    abortSignal?: AbortSignal,
+  ) {
     const prompt = agentMessageSchema.parse(message);
-    return generate(mastra, prompt, await evaluate(subject), tracingContext, { subject });
+    abortSignal?.throwIfAborted();
+    return generate(mastra, prompt, await evaluate(subject, abortSignal), tracingContext, { subject, abortSignal });
   }
 
   return { evaluate, select, generate, route };

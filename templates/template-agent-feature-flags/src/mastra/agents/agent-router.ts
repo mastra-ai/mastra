@@ -7,8 +7,10 @@ export const agentRouterId = 'agent-router';
 
 const routeStudioRequest: InputProcessor = {
   id: 'route-studio-request',
-  async processLLMRequest({ requestContext, tracingContext, abort }) {
-    const toolResult = await routeAgentRequest.execute?.({}, { requestContext, tracingContext }).catch(() => undefined);
+  async processLLMRequest({ requestContext, tracingContext, abortSignal, abort }) {
+    const toolResult = await routeAgentRequest
+      .execute?.({}, { requestContext, tracingContext, abortSignal })
+      .catch(() => undefined);
     const verified = agentRouteResultSchema.safeParse(toolResult);
     if (!verified.success) return abort('Agent routing failed. Try again or use the example workflow.');
 

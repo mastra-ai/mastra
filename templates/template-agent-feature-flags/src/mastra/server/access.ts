@@ -92,12 +92,12 @@ const supportRoute = createRoute({
   authTransport: 'bearer',
   bodySchema: z.object({ message: agentMessageSchema }),
   responseSchema: supportResultSchema,
-  handler: async ({ mastra, message, request, requestContext }) => {
+  handler: async ({ mastra, message, request, requestContext, abortSignal }) => {
     const user = requestContext.get('user') as DemoUser | undefined;
     if (!user || !/^Bearer [^\s]+$/i.test(request?.headers.get('Authorization') ?? '')) {
       throw new HTTPException(401, { message: 'A valid bearer token is required.' });
     }
-    const result = await supportRouter.route(mastra, message, user);
+    const result = await supportRouter.route(mastra, message, user, undefined, abortSignal);
     if ('stop' in result) {
       throw new HTTPException(409, { res: Response.json(result, { status: 409 }) });
     }
@@ -173,8 +173,15 @@ export function createDemoAccess(
         return c.json({ error: 'Use a message and an example profile.' }, 400);
       }
       const mastra = c.get('mastra');
-      bindAgentRouterRequest(c.get('requestContext'), tracingContext =>
-        routeStudioAgent(mastra, message.data, subject, tracingContext),
+      const requestSignal = c.req.raw.signal;
+      bindAgentRouterRequest(c.get('requestContext'), (tracingContext, abortSignal) =>
+        routeStudioAgent(
+          mastra,
+          message.data,
+          subject,
+          tracingContext,
+          abortSignal ? AbortSignal.any([requestSignal, abortSignal]) : requestSignal,
+        ),
       );
       // Pass only server-owned execution options to the native agent route.
       const headers = new Headers(c.req.raw.headers);

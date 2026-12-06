@@ -7,7 +7,12 @@ import { runDocumentAnalysis, protectedStopSchema } from '../core/feature-flags/
 export const documentAnalysis = createTool({
   id: 'document-analysis',
   description: 'Extract headings, unchecked action items, and word count from a support document supplied by the user.',
-  inputSchema: z.object({ document: z.string().trim().min(1).max(12_000) }),
+  inputSchema: z.object({
+    document: z
+      .string()
+      .max(12_000)
+      .refine(document => Boolean(document.trim())),
+  }),
   outputSchema: z.union([
     protectedStopSchema,
     z.object({

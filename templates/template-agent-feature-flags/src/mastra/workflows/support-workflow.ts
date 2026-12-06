@@ -1,7 +1,6 @@
 import { RequestContext } from '@mastra/core/request-context';
 import { createStep, createWorkflow } from '@mastra/core/workflows';
 import { z } from 'zod';
-import { featureFlags } from '../../configs/feature-flags.ts';
 import {
   supportAgentIdSchema,
   supportRequestResultSchema,
@@ -14,7 +13,6 @@ import { criticalReasons, type CriticalAdmission } from '../core/feature-flags/c
 import {
   checkProtectedAction,
   createProtectedActionContext,
-  protectedStopFor,
   stoppedBy,
   supportWorkflowIds,
   supportWorkflowIdSchema,
@@ -154,7 +152,17 @@ const respond = createStep({
   resumeSchema: z.strictObject({ proceed: z.literal(true) }),
   suspendSchema: supportRouteSchema,
   retries: 0,
-  execute: async ({ mastra, inputData, requestContext, resume, getState, setState, suspend, tracingContext }) => {
+  execute: async ({
+    mastra,
+    inputData,
+    requestContext,
+    resume,
+    getState,
+    setState,
+    suspend,
+    tracingContext,
+    abortSignal,
+  }) => {
     const authority = requireAuthority(requestContext);
     const { subject } = authority;
     const stored = await getState();
@@ -165,8 +173,8 @@ const respond = createStep({
       if (stored.audit) throw new Error('This workflow action has already reached an outcome.');
     } else {
       if (Object.keys(stored).length) throw new Error('Initial support state must be empty.');
-      const execution = await supportRouter.evaluate(subject);
-      authority.execution = execution;
+      const execution = await supportRouter.evaluate(subject, abortSignal);
+      abortSignal.throwIfAborted();
       const { snapshot } = execution;
       const route = supportRouter.select(snapshot);
       checkpoint = {
@@ -179,10 +187,12 @@ const respond = createStep({
       };
       if (inputData.pauseBeforeResponse) {
         await setState({ checkpoint });
-        execution.consume(featureFlags.experimentalModel.key);
-        startReleaseTelemetry(mastra, snapshot, route.agentId, tracingContext).finish('suspended');
+        startReleaseTelemetry(mastra, snapshot, route.agentId, tracingContext, checkpoint.workflowId).finish(
+          'suspended',
+        );
         return suspend(route);
       }
+      authority.execution = execution;
     }
     // The native transition persists this state before entering either implementation.
     await setState({ checkpoint });
@@ -223,6 +233,7 @@ function implementation(variant: 'stable' | 'beta') {
         admission = await checkProtectedAction(authority.subject, abortSignal);
         if (admission.outcome !== 'allowed') {
           recordProtectedAction(mastra, admission, 'workflow-response', id, tracingContext);
+          startReleaseTelemetry(mastra, snapshot, route.agentId, tracingContext, id).finish('blocked');
           return {
             result: { ...route, stop: stoppedBy(admission) },
             audit: {
@@ -246,15 +257,14 @@ function implementation(variant: 'stable' | 'beta') {
           abortSignal,
           requestContext: generationContext,
         });
-        const stop = protectedStopFor(generationContext);
-        if (stop)
+        if ('stop' in result)
           return {
-            result: { ...route, stop },
+            result,
             audit: {
               ...audit,
               checkpoint: 'document-analysis' as const,
               action: 'blocked' as const,
-              reason: stop.reason,
+              reason: result.stop.reason,
             },
           };
         recordProtectedAction(

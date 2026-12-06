@@ -35,7 +35,7 @@ const flagFields = rolloutFlagEntries.map(([name, flag]) => ({
 }));
 const dimensions: Record<string, readonly string[]> = {
   release_agent: Object.values(supportAgentIds),
-  release_outcome: ['success', 'error', 'suspended'],
+  release_outcome: ['success', 'error', 'blocked', 'suspended'],
   release_effective_route: Object.values(supportAgentIds),
   release_boundary: ['entry', 'checkpoint'],
   release_workflow: ['support-workflow-stable', 'support-workflow-beta'],
@@ -261,9 +261,10 @@ export function startReleaseTelemetry(
   snapshot: FlagSnapshot,
   agentId: string,
   parent?: TracingContext,
+  workflowId?: string,
 ) {
   let span: AnySpan | undefined;
-  const labels: Record<string, string> = { release_agent: agentId };
+  const labels = releaseDimensions({ release_agent: agentId, release_workflow: workflowId });
   const critical = criticalAdmissionFor(snapshot);
   if (critical) {
     Object.assign(labels, {
@@ -291,7 +292,7 @@ export function startReleaseTelemetry(
   const started = performance.now();
   return {
     tracingContext: span ? { currentSpan: span } : parent,
-    finish(outcome: 'success' | 'error' | 'suspended') {
+    finish(outcome: 'success' | 'error' | 'blocked' | 'suspended') {
       if (!span) return;
       const dimensions = { ...labels, release_outcome: outcome };
       try {
