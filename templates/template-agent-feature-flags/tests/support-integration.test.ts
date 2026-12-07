@@ -715,6 +715,7 @@ test('resumes_persisted_assignment_and_rejects_invalid_state', { timeout: 30_000
 
 const studioHeaders = { 'x-mastra-client-type': 'studio' };
 const builderSettingsPath = '/api/editor/builder/settings';
+const routerMemoryStatusPath = '/api/memory/status?agentId=agent-router';
 const workflowPath = '/api/workflows/supportWorkflow';
 const routerPath = '/api/agents/agent-router/stream';
 const supportMessage = 'Help me troubleshoot a failed sync.';
@@ -966,6 +967,7 @@ test('routes_authenticated_studio_agent_requests_through_the_shared_tool_once', 
   const { targeting, requests, env } = await supportServices(t, userId => (userId === 'bob' ? betaFlags : stableFlags));
   const { request } = await startSupportServer(t, env, 'studio');
   await requireStatus(await request(builderSettingsPath, studioHeaders), 401);
+  await requireStatus(await request(routerMemoryStatusPath, studioHeaders), 401);
   const session = await request('/api/auth/credentials/sign-in', studioHeaders, {
     email: 'operator@example.test',
     password: demoTokens.DEMO_ALICE_TOKEN,
@@ -985,6 +987,8 @@ test('routes_authenticated_studio_agent_requests_through_the_shared_tool_once', 
   assert.ok(Object.values(router.tools).some(tool => (tool as { id: string }).id === 'route-agent-request'));
   const settings = JSON.parse(await requireStatus(await request(builderSettingsPath, studioSession), 200));
   assert.deepEqual(settings, { enabled: false, modelPolicy: { active: false } });
+  const memoryStatus = JSON.parse(await requireStatus(await request(routerMemoryStatusPath, studioSession), 200));
+  assert.equal(memoryStatus.result, false);
 
   for (const [profile, organizationId, token, agentId, variant] of [
     ['alice', 'acme', demoTokens.DEMO_ALICE_TOKEN, 'support-agent', 'stable'],
@@ -1489,6 +1493,7 @@ test('denies_untrusted_identity_and_direct_or_cross_profile_execution', { timeou
   );
   await requireStatus(await hosted.request('/demo/support', bob, { message: '   ' }), 400);
   await requireStatus(await hosted.request(builderSettingsPath, alice), 403);
+  await requireStatus(await hosted.request(routerMemoryStatusPath, alice), 403);
   await requireStatus(await hosted.request(workflowPath + '/create-run', alice, {}), 403);
   await requireStatus(
     await hosted.request(`${workflowPath}/stream?runId=${studio.suspendedRunId}`, alice, stream),
