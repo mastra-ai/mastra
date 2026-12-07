@@ -389,6 +389,31 @@ describe('SessionRunEngine compact message lifecycle', () => {
     ]);
     expect(events.filter(event => event.type === 'message_end')).toContainEqual({ type: 'message_end', id: 'msg-1' });
   });
+
+  it('adds an image a tool showed to the live message, after the tool call that sent it', async () => {
+    const { engine, events } = createHarness();
+    const state = engine.createStreamState();
+    const context = new RequestContext();
+    const image = { filename: 'shot.png', mediaType: 'image/png', data: 'iVBORw0KGgo=' };
+
+    for (const item of [
+      chunk({ type: 'tool-call', payload: { toolCallId: 'tool-1', toolName: 'factory_show_image', args: {} } }),
+      chunk({ type: 'data-factory-image', data: image }),
+      chunk({ type: 'tool-result', payload: { toolCallId: 'tool-1', toolName: 'factory_show_image', result: {} } }),
+    ]) {
+      await engine.processStreamChunk(state, item, context);
+    }
+
+    expect(events.filter(event => event.type === 'message_update')).toContainEqual({
+      type: 'message_update',
+      id: 'msg-1',
+      event: { type: 'part', index: 1, part: { type: 'data-factory-image', data: image } },
+    });
+    expect(state.currentMessage.content.parts.map(part => part.type)).toEqual([
+      'tool-invocation',
+      'data-factory-image',
+    ]);
+  });
 });
 
 describe('SessionRunEngine command exits', () => {

@@ -1961,6 +1961,7 @@ describe('MastraFactory.prepare', () => {
       'factory_unsubscribe_session',
       'factory_recreate_sandbox',
       'factory_sandbox_port_url',
+      'factory_show_image',
     ];
 
     it('gives a user session every tool on every turn, and other sessions none', async () => {

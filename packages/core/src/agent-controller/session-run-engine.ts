@@ -102,6 +102,7 @@ type StreamChunk =
   | StreamDataChunk<'data-om-thread-update'>
   | StreamDataChunk<'data-mastracode-tool-progress'>
   | StreamDataChunk<'data-mastracode-model-fallback'>
+  | StreamDataChunk<'data-factory-image'>
   | StreamDataChunk<'data-sandbox-stdout'>
   | StreamDataChunk<'data-sandbox-stderr'>
   | StreamDataChunk<'data-sandbox-exit'>;
@@ -1415,6 +1416,14 @@ export class SessionRunEngine {
       case 'data-mastracode-model-fallback':
         state.pendingModelFallbackParts.push({ type: chunk.type, data: chunk.data });
         break;
+
+      // An image a Factory tool showed. It is saved on the reply, so add it to the live message too,
+      // after the tool call that sent it, or it only appears once history is reloaded.
+      case 'data-factory-image': {
+        const index = state.currentMessage.content.parts.push({ type: chunk.type, data: chunk.data }) - 1;
+        this.emitMessagePart(state, index);
+        break;
+      }
 
       // Sandbox streaming data chunks (from workspace execute_command tool)
       case 'data-sandbox-stdout': {

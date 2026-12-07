@@ -961,11 +961,11 @@ describe('Factory toolset composition', () => {
   } as unknown as FactoryToolDependencies;
   const names = (scope: FactoryToolScope) => Object.keys(createFactoryTools({ scope, deps })).sort();
 
-  it('gives a worker session exactly factory_message_origin', () => {
-    expect(names(WORKER)).toEqual(['factory_message_origin']);
+  it('gives a worker session exactly factory_message_origin and factory_show_image', () => {
+    expect(names(WORKER)).toEqual(['factory_message_origin', 'factory_show_image']);
   });
 
-  it('gives a user session the Segment 1 tools, both messaging tools and factory_start_session', () => {
+  it('gives a user session the Segment 1 tools, both messaging tools, factory_start_session and factory_show_image', () => {
     expect(names(USER)).toEqual(
       [
         'factory_list_work_items',
@@ -988,6 +988,7 @@ describe('Factory toolset composition', () => {
         'factory_start_session',
         'factory_answer_approval',
         'factory_switch_session_model',
+        'factory_show_image',
       ].sort(),
     );
   });
