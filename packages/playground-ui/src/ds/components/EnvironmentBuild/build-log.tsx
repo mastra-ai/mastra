@@ -1,6 +1,6 @@
 import { ArrowDown, ArrowUp, EllipsisVertical, ListFilter } from 'lucide-react';
 import { useEffect, useMemo, useRef, useState } from 'react';
-import { parseBuildLogLine } from './build-log-line';
+import { pairRepoResults, parseBuildLogLine } from './build-log-line';
 import type { BuildLogLine } from './build-log-line';
 import { formatTimeAgo, formatUtcTime } from './environment-build';
 import type { EnvironmentBuild } from './environment-build';
@@ -10,6 +10,7 @@ import { Button } from '@/ds/components/Button';
 import { DropdownMenu } from '@/ds/components/DropdownMenu';
 import { Notice } from '@/ds/components/Notice';
 import { Skeleton } from '@/ds/components/Skeleton';
+import { Spinner } from '@/ds/components/Spinner';
 import { Tooltip, TooltipContent, TooltipTrigger } from '@/ds/components/Tooltip/tooltip';
 import { Txt } from '@/ds/components/Txt';
 import { useCopyToClipboard } from '@/hooks/use-copy-to-clipboard';
@@ -73,16 +74,19 @@ export function EnvironmentBuildLog({
     text: lines?.join('\n') ?? '',
     copyMessage: 'Build log copied',
   });
-  const parsed = useMemo(() => lines?.map(parseBuildLogLine), [lines]);
+  const parsed = useMemo(() => (lines ? pairRepoResults(lines.map(parseBuildLogLine)) : undefined), [lines]);
   const startedAt = parsed?.find(line => line.at !== undefined)?.at;
   const columns = {
     time: parsed?.some(line => line.at !== undefined) ?? false,
     level: parsed?.some(line => levelRank(line.level) >= 0) ?? false,
     label: parsed?.some(line => line.label !== undefined) ?? false,
   };
-  // Lines without a level are always shown.
+  // The helper step still waiting on its result, while the build runs.
+  const running = live ? parsed?.findLast(line => line.kind === 'step') : undefined;
+  // Lines without a level are always shown. A result line shows on its step instead, unless it carries an error.
   const shown = parsed
     ?.map((line, index) => ({ line, number: index + 1 }))
+    .filter(({ line }) => !line.paired || (line.result?.status === 'failed' && line.result.error))
     .filter(({ line }) => levelRank(line.level) < 0 || levelRank(line.level) >= levelRank(minLevel));
   if (newestFirst) shown?.reverse();
 
@@ -217,6 +221,7 @@ export function EnvironmentBuildLog({
                   startedAt={startedAt}
                   failedStep={failedStep}
                   columns={columns}
+                  running={line === running}
                 />
               ))}
               {shown.length === 0 && (
@@ -267,9 +272,12 @@ function BuildLogRow({
   startedAt,
   failedStep,
   columns,
+  running,
 }: {
   number: number;
   line: BuildLogLine;
+  /** The step is the build's current one and hasn't printed its result yet. */
+  running: boolean;
   startedAt: number | undefined;
   failedStep: string | undefined;
   /** Which columns the log has, so every row keeps them aligned. */
@@ -312,10 +320,12 @@ function BuildLogRow({
         </span>
       )}
       {header && line.cached && <span className="shrink-0 font-semibold text-badge-green-foreground">CACHED</span>}
-      {line.result ? (
+      {line.paired && line.result?.error ? (
+        <span className="text-destructive font-normal">{line.result.error}</span>
+      ) : line.result ? (
         <RepoResultText result={line.result} />
       ) : header && line.repoStep ? (
-        <RepoStepText step={line.repoStep} />
+        <RepoStepText step={line.repoStep} outcome={line.outcome} running={running && !line.outcome} />
       ) : (
         <span>{line.text}</span>
       )}
@@ -377,30 +387,52 @@ function RepoResultText({ result }: { result: NonNullable<BuildLogLine['result']
 
 const shortSha = (sha: string | undefined) => (sha && /^[0-9a-f]{40}$/.test(sha) ? sha.slice(0, 7) : (sha ?? ''));
 
-/** A build helper step in words, such as `Set up mastra` with its command after it. */
-function RepoStepText({ step }: { step: NonNullable<BuildLogLine['repoStep']> }) {
+/** A build helper step in words, with how it went once its result line arrived. */
+function RepoStepText({
+  step,
+  outcome,
+  running,
+}: {
+  step: NonNullable<BuildLogLine['repoStep']>;
+  outcome: BuildLogLine['outcome'];
+  running: boolean;
+}) {
   const repo = step.repo ?? '';
-  switch (step.action) {
-    case 'install':
-      return <span>Install build helpers</span>;
-    case 'clone':
-      return <span>Clone {step.args[0] ? repoName(step.args[0]) : repo}</span>;
-    case 'checkout':
-      return (
-        <span>
-          Check out {repo} @ {shortSha(step.args[1])}
-        </span>
-      );
-    case 'setup':
-      return (
-        <span>
-          Set up {repo}: <span className="font-normal">{step.args[0]}</span>
-        </span>
-      );
-    case 'done':
-      // Records that every step of the repository ran, whatever their outcome; the result rows above say how they went.
-      return <span className="font-normal text-muted-foreground">Finish {repo}</span>;
-    default:
-      return <span>{`${step.action} ${repo}`}</span>;
+  const name = step.action === 'clone' && step.args[0] ? repoName(step.args[0]) : repo;
+  const into = outcome?.path ? ` into ${outcome.path}` : '';
+  const sha = shortSha(step.args[1]);
+  const command = step.action === 'setup' ? step.args[0] : undefined;
+  const ok = outcome?.status === 'ok';
+  const failed = outcome?.status === 'failed';
+  const words: Record<string, { running: string; ok: string; failed: string }> = {
+    clone: { running: `Cloning ${name}`, ok: `Cloned ${name}${into}`, failed: `Failed to clone ${name}${into}` },
+    checkout: {
+      running: `Checking out ${repo} @ ${sha}`,
+      ok: `Checked out ${repo} @ ${sha}`,
+      failed: `Failed to check out ${repo} @ ${sha}`,
+    },
+    setup: { running: `Setting up ${repo}`, ok: `Set up ${repo}`, failed: `Failed to set up ${repo}` },
+  };
+  const text = words[step.action];
+  if (step.action === 'install') return <span>Install build helpers</span>;
+  if (step.action === 'done') {
+    // Records that every step of the repository ran, whatever their outcome; the steps above say how they went.
+    return <span className="font-normal text-muted-foreground">Finish {repo}</span>;
   }
+  if (!text) return <span>{`${step.action} ${repo}`}</span>;
+  return (
+    <span className={cn('flex items-center gap-2', ok && 'text-badge-green-foreground', failed && 'text-destructive')}>
+      <span className="inline-flex w-4 justify-center">
+        {running ? (
+          <Spinner size="sm" aria-label="Running" />
+        ) : (
+          <span aria-hidden>{ok ? '✓' : failed ? '✗' : null}</span>
+        )}
+      </span>
+      <span>
+        {failed ? text.failed : ok ? text.ok : running ? text.running : text.ok.replace(/ into .*$/, '')}
+        {command && <span className="font-normal">: {command}</span>}
+      </span>
+    </span>
+  );
 }

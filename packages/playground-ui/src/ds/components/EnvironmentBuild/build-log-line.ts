@@ -14,6 +14,10 @@ export interface BuildLogLine {
   /** A repository step's outcome, printed by the template as a `::mastra-repo-result` line. */
   /** A repository step run through the build helper, read from its `RUN` command. */
   repoStep?: { action: string; repo?: string; args: string[] };
+  /** On a helper step: the result line it printed, once {@link pairRepoResults} found it. */
+  outcome?: NonNullable<BuildLogLine['result']>;
+  /** On a result line: it belongs to the step above it, which now shows it. */
+  paired?: boolean;
   result?: { repo: string; step: string; status: 'ok' | 'failed'; error?: string; path?: string; url?: string };
   text: string;
 }
@@ -143,4 +147,23 @@ function shellWords(input: string): string[] {
   }
   if (started) words.push(word);
   return words;
+}
+
+/**
+ * Hands each build helper step the result line it printed, so the step can
+ * show how it went, and marks those result lines as paired. A result belongs
+ * to the nearest helper step above it for the same repository and step.
+ */
+export function pairRepoResults(lines: BuildLogLine[]): BuildLogLine[] {
+  const out = lines.map(line => ({ ...line }));
+  let open: BuildLogLine | undefined;
+  for (const line of out) {
+    if (line.kind === 'step') open = line.repoStep ? line : undefined;
+    else if (line.result && open?.repoStep?.action === line.result.step && open.repoStep.repo === line.result.repo) {
+      open.outcome = line.result;
+      line.paired = true;
+      open = undefined;
+    }
+  }
+  return out;
 }

@@ -417,17 +417,21 @@ describe('Environment builds', () => {
     expect(await screen.findByText(attemptedAt.slice(0, 19).replace('T', ' '))).toBeInTheDocument();
   });
 
-  it("shows each repository's clone and setup outcome instead of the raw result line", async () => {
+  it('shows each repository step on one row that ends in how it went', async () => {
     const holder = {
       environment: environmentPayload({ build: { buildId: 'bld-1', attemptedAt: '2026-10-08T10:00:00Z' } }),
     };
     useFactory();
     useEnvironment(holder);
+    const result = (fields: string) => `[stdout]: ::mastra-repo-result {${fields}}`;
     const log = [
       "[2026-10-08T10:00:00.500Z] [info] [builder 4/9] RUN sh .mastra-sandbox/mastra-repo clone hello 'https://github.com/octocat/hello'",
-      "[2026-10-08T10:00:00.600Z] [info] [builder 5/9] RUN sh .mastra-sandbox/mastra-repo setup hello 'pnpm i && pnpm build'",
-      '[2026-10-08T10:00:01.000Z] [info] [builder 4/9] [stdout]: ::mastra-repo-result {"repo":"hello","step":"clone","status":"ok","path":"/home/user/hello","url":"https://github.com/octocat/hello"}',
-      '[2026-10-08T10:00:02.000Z] [info] [builder 5/9] [stdout]: ::mastra-repo-result {"repo":"docs","step":"clone","status":"failed","error":"fatal: repository not found"}',
+      `[2026-10-08T10:00:01.000Z] [info] [builder 4/9] ${result('"repo":"hello","step":"clone","status":"ok","path":"/home/user/hello","url":"https://github.com/octocat/hello"')}`,
+      "[2026-10-08T10:00:01.100Z] [info] [builder 5/9] RUN sh .mastra-sandbox/mastra-repo setup hello 'pnpm i && pnpm build'",
+      '[2026-10-08T10:00:01.500Z] [info] [builder 5/9] [stdout]: built',
+      `[2026-10-08T10:00:01.600Z] [info] [builder 5/9] ${result('"repo":"hello","step":"setup","status":"ok"')}`,
+      "[2026-10-08T10:00:01.700Z] [info] [builder 6/9] RUN sh .mastra-sandbox/mastra-repo clone docs 'https://github.com/octocat/docs'",
+      `[2026-10-08T10:00:02.000Z] [info] [builder 6/9] ${result('"repo":"docs","step":"clone","status":"failed","path":"/home/user/docs","error":"fatal: repository not found"')}`,
     ];
     server.use(
       http.get(`${ENVIRONMENT_URL}/builds/:buildId`, ({ params, request }) => {
@@ -442,12 +446,44 @@ describe('Environment builds', () => {
 
     await user.click(await screen.findByRole('button', { name: 'Build bld-1' }));
     const view = await screen.findByRole('log', { name: 'Build log' });
-    await waitFor(() => expect(view).toHaveTextContent('✓ Cloned octocat/hello into /home/user/hello'));
-    expect(view).toHaveTextContent('✗ docs clone failed: fatal: repository not found');
+    await waitFor(() =>
+      expect(view.querySelector('[data-line="1"]')).toHaveTextContent('Cloned octocat/hello into /home/user/hello'),
+    );
+    expect(view.querySelector('[data-line="3"]')).toHaveTextContent('Set up hello: pnpm i && pnpm build');
+    expect(view.querySelector('[data-line="4"]')).toHaveTextContent('built');
+    expect(view.querySelector('[data-line="6"]')).toHaveTextContent(
+      'Failed to clone octocat/docs into /home/user/docs',
+    );
+    // A failure's error shows under its step; successful results only show on their step.
+    expect(view.querySelector('[data-line="7"]')).toHaveTextContent('fatal: repository not found');
+    expect(view.querySelector('[data-line="2"]')).toBeNull();
+    expect(view.querySelector('[data-line="5"]')).toBeNull();
     expect(view).not.toHaveTextContent('::mastra-repo-result');
-    expect(view).toHaveTextContent('Clone octocat/hello');
-    expect(view).toHaveTextContent('Set up hello: pnpm i && pnpm build');
     expect(view).not.toHaveTextContent('.mastra-sandbox/mastra-repo');
+  });
+
+  it('spins on the step the build is running until its result arrives', async () => {
+    const holder = {
+      environment: environmentPayload({ build: { buildId: 'bld-1', attemptedAt: '2026-10-08T10:00:00Z' } }),
+    };
+    useFactory();
+    useEnvironment(holder);
+    const log = [
+      "[2026-10-08T10:00:00.500Z] [info] [builder 4/9] RUN sh .mastra-sandbox/mastra-repo clone hello 'https://github.com/octocat/hello'",
+    ];
+    server.use(
+      http.get(`${ENVIRONMENT_URL}/builds/:buildId`, ({ params, request }) => {
+        const offset = new URL(request.url).searchParams.get('logsOffset');
+        const logs = offset === null ? undefined : log.slice(Number(offset));
+        return HttpResponse.json({ build: { buildId: params.buildId, status: 'building', ...(logs ? { logs } : {}) } });
+      }),
+    );
+
+    renderEnvironmentSettings();
+
+    const view = await screen.findByRole('log', { name: 'Build log' });
+    await waitFor(() => expect(view).toHaveTextContent('Cloning octocat/hello'));
+    expect(within(view).getByRole('status')).toBeInTheDocument();
   });
 
   it('shows every level, then hides lines below the chosen minimum level', async () => {

@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { parseBuildLogLine } from './build-log-line';
+import { pairRepoResults, parseBuildLogLine } from './build-log-line';
 
 const DIGEST = 'f'.repeat(64);
 
@@ -119,5 +119,17 @@ describe('parseBuildLogLine', () => {
       args: [],
     });
     expect(parseBuildLogLine('[builder 2/15] RUN pnpm install').repoStep).toBeUndefined();
+  });
+
+  it('pairs each helper step with the result it printed, and only that one', () => {
+    const lines = pairRepoResults(
+      [
+        "[builder 4/9] RUN sh .mastra-sandbox/mastra-repo setup web 'exit 1'",
+        '[builder 4/9] [stdout]: ::mastra-repo-result {"repo":"api","step":"setup","status":"ok"}',
+        '[builder 4/9] [stdout]: ::mastra-repo-result {"repo":"web","step":"setup","status":"failed"}',
+      ].map(parseBuildLogLine),
+    );
+    expect(lines[0]?.outcome).toEqual({ repo: 'web', step: 'setup', status: 'failed' });
+    expect(lines.map(line => line.paired ?? false)).toEqual([false, false, true]);
   });
 });
