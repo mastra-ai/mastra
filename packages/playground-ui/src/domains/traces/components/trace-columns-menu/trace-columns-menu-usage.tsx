@@ -22,9 +22,11 @@ export function TraceColumnsMenuUsage({ disabledReason }: { disabledReason?: str
         </DropdownMenu.CheckboxItem>
       ))}
       {disabledReason && (
-        <Txt variant="meta" tone="faint" className="px-2 py-1" role="note">
-          {disabledReason}
-        </Txt>
+        <div className="px-2 py-1">
+          <Txt variant="meta" tone="faint" role="note">
+            {disabledReason}
+          </Txt>
+        </div>
       )}
     </>
   );

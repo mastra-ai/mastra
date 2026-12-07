@@ -1,0 +1,37 @@
+name: Upload CLI studio and factory assets to R2
+description: Syncs packages/cli/dist/studio and packages/cli/dist/factory to Cloudflare R2
+
+inputs:
+  access-key-id:
+    description: 'Cloudflare R2 access key ID'
+    required: true
+  secret-access-key:
+    description: 'Cloudflare R2 secret access key'
+    required: true
+  bucket:
+    description: 'Cloudflare R2 bucket name'
+    required: true
+  endpoint-url:
+    description: 'Cloudflare R2 S3-compatible endpoint URL'
+    required: true
+
+runs:
+  using: composite
+  steps:
+    - name: Sync assets to R2
+      shell: bash
+      env:
+        AWS_ACCESS_KEY_ID: ${{ inputs.access-key-id }}
+        AWS_SECRET_ACCESS_KEY: ${{ inputs.secret-access-key }}
+        STUDIO_BUCKET_NAME: ${{ inputs.bucket }}
+        STUDIO_ENDPOINT_URL: ${{ inputs.endpoint-url }}
+      run: |
+        version=$(node -p 'require("./packages/cli/package.json").version')
+        status=0
+        aws s3 sync packages/cli/dist/studio "s3://${STUDIO_BUCKET_NAME}/${version}/studio/" \
+          --endpoint-url "${STUDIO_ENDPOINT_URL}" \
+          --delete || status=$?
+        aws s3 sync packages/cli/dist/factory "s3://${STUDIO_BUCKET_NAME}/${version}/factory/" \
+          --endpoint-url "${STUDIO_ENDPOINT_URL}" \
+          --delete || status=$?
+        exit "$status"

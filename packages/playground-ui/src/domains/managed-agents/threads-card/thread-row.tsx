@@ -50,7 +50,7 @@ export function ThreadRow({
             <Avatar key={agent.id} name={agent.name} src={agent.avatar} size="inline" />
           ))}
         </Avatar.Group>
-        <Txt as="span" variant="body-sm" className="min-w-0 flex-1 truncate">
+        <Txt as="span" variant="body-sm" truncate className="min-w-0 flex-1">
           {title}
         </Txt>
         {origin === 'slack' ? (

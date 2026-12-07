@@ -5,7 +5,7 @@ import type { PullRequest, VersionControl } from '../../capabilities/version-con
 import { FACTORY_PULL_REQUEST_RECONCILIATION_KEY } from '../../storage/domains/work-items/base.js';
 import { createFactoryStorageForTests } from '../../storage/test-utils.js';
 import type { IntegrationContext } from '../base.js';
-import { resolveGitLabRules } from './default-rules.js';
+import { defaultGitLabRules } from './default-rules.js';
 import { encodeSourceId } from './integration.js';
 import { attachGitLabMergeRequestReconciler } from './merge-request-reconciler.js';
 import { mergeRequestTargetKey, subscribeToMergeRequest } from './subscriptions.js';
@@ -157,7 +157,7 @@ function createReconciler(
       : vi.fn().mockResolvedValue(options.accessLevel);
   const gitlab = {
     versionControl: { getPullRequest } as VersionControl,
-    rules: resolveGitLabRules(),
+    rules: defaultGitLabRules,
     getProjectMemberAccessLevel,
     getWorkItemAuthorUsername: vi.fn().mockResolvedValue('maintainer'),
     resolveActiveConnectionForHost: vi

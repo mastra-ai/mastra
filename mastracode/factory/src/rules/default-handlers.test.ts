@@ -1031,35 +1031,24 @@ describe('built-in board and integration handlers', () => {
   });
 
   it.each(['issueOpened', 'pullRequestOpened'] as const)(
-    'keeps every %s in Intake and stamps whether it may be picked up on its own',
+    'files every %s in Intake, whoever sends it and whenever it was opened: the routes place it',
     async event => {
-      const trusted = githubContext(event);
-      const untrusted = {
-        ...githubContext(event),
-        actor: { type: 'github', login: 'reader', trusted: false, factoryAuthored: false } as const,
-      };
-      const factoryAuthored = {
-        ...githubContext(event),
-        actor: { type: 'github', login: 'factory-bot', trusted: false, factoryAuthored: true } as const,
-        ...(event === 'pullRequestOpened'
-          ? { pullRequest: { ...githubContext(event).pullRequest!, factoryAuthored: true } }
-          : {}),
-      };
-
-      const expectedEligibility = {
-        issueOpened: { trusted: true, factoryAuthored: false },
-        pullRequestOpened: { trusted: true, factoryAuthored: true },
-      }[event];
-
-      for (const [actor, eligible] of [
-        [trusted, expectedEligibility.trusted],
-        [untrusted, false],
-        [factoryAuthored, expectedEligibility.factoryAuthored],
-      ] as const) {
-        expect(await defaultGithubRules[event]?.(actor)).toMatchObject({
+      const contexts = [
+        githubContext(event),
+        githubContext(event, '2026-05-01T00:00:00Z'),
+        {
+          ...githubContext(event),
+          actor: { type: 'github', login: 'reader', trusted: false, factoryAuthored: false } as const,
+        },
+        {
+          ...githubContext(event),
+          actor: { type: 'github', login: 'factory-bot', trusted: false, factoryAuthored: true } as const,
+        },
+      ];
+      for (const context of contexts) {
+        expect(await defaultGithubRules[event]?.(context)).toMatchObject({
           type: 'upsertLinkedWorkItem',
           stage: 'intake',
-          metadata: { autoStartCandidate: eligible },
         });
       }
     },
@@ -1078,32 +1067,6 @@ describe('built-in board and integration handlers', () => {
       ).toBeUndefined();
     }
   });
-
-  it('keeps a factory-authored pull request opened before the Factory from being picked up on its own', async () => {
-    const older = {
-      ...githubContext('pullRequestOpened', '2026-05-01T00:00:00Z'),
-      actor: { type: 'github', login: 'factory-bot', trusted: false, factoryAuthored: true } as const,
-    };
-
-    expect(await defaultGithubRules.pullRequestOpened?.(older)).toMatchObject({
-      type: 'upsertLinkedWorkItem',
-      stage: 'intake',
-      metadata: { autoStartCandidate: false },
-    });
-  });
-
-  it.each(['issueOpened', 'pullRequestOpened'] as const)(
-    'keeps trusted %s items created before the Factory in Intake',
-    async event => {
-      const olderContext = githubContext(event, '2026-05-01T00:00:00Z');
-
-      expect(await defaultGithubRules[event]?.(olderContext)).toMatchObject({
-        type: 'upsertLinkedWorkItem',
-        stage: 'intake',
-        metadata: { autoStartCandidate: false },
-      });
-    },
-  );
 
   it('uses the same issue and pull-request identities as board Intake', async () => {
     expect(await defaultGithubRules.issueOpened?.(githubContext('issueOpened'))).toMatchObject({

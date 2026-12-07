@@ -1,0 +1,5 @@
+---
+'@mastra/playground-ui': patch
+---
+
+Fixed a spinner passed as a button's icon sitting low in the button. It now sits centered like any other icon.

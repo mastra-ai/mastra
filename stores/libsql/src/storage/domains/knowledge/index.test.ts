@@ -16,6 +16,7 @@ import {
   createKnowledgePersonaScopeTests,
   createKnowledgeHostWriteTests,
   createKnowledgePageStoreTests,
+  createKnowledgeSequenceTests,
   createKnowledgeTransactionTests,
   createKnowledgeUnicodeCaseSearchTests,
   knowledgeStoreThroughTransactions,
@@ -32,6 +33,7 @@ import { afterAll, describe, expect, it } from 'vitest';
 
 import { withClientWriteLock } from '../../db/write-lock';
 import { LibSQLStore } from '../../index';
+import { LIBSQL_KNOWLEDGE_SEQUENCE_TABLES } from './sequences';
 import { getLibSQLKnowledgeIsolationKey, KnowledgeLibSQL, libsqlKnowledgeTransaction } from '.';
 
 const COMPAT_CONSTANTS = [
@@ -61,6 +63,14 @@ createKnowledgePageStoreTests(() => new KnowledgeLibSQL({ url: 'file::memory:?ca
 createKnowledgeHostWriteTests(() => new KnowledgeLibSQL({ url: 'file::memory:?cache=shared' }));
 createKnowledgeHeldScopeTests(() => new KnowledgeLibSQL({ url: 'file::memory:?cache=shared' }));
 createKnowledgePersonaScopeTests(() => new KnowledgeLibSQL({ url: 'file::memory:?cache=shared' }));
+
+// One shared database, emptied before each case by the reset that must also empty the sequence tables.
+createKnowledgeSequenceTests(async () => {
+  const store = new KnowledgeLibSQL({ url: 'file::memory:?cache=shared' });
+  await store.init();
+  await store.dangerouslyReset();
+  return store;
+});
 
 createKnowledgeUnicodeCaseSearchTests(() => new KnowledgeLibSQL({ url: 'file::memory:?cache=shared' }));
 
@@ -231,7 +241,12 @@ createKnowledgeSchemaResetTests(async () => {
       );
       const names = new Set(tables.rows.map(row => String(row.name)));
       expect(names).toEqual(
-        new Set([...KNOWLEDGE_PAGES_TABLE_NAMES, 'mastra_knowledge_pin_audiences', 'mastra_knowledge_page_links']),
+        new Set([
+          ...KNOWLEDGE_PAGES_TABLE_NAMES,
+          'mastra_knowledge_pin_audiences',
+          'mastra_knowledge_page_links',
+          ...Object.values(LIBSQL_KNOWLEDGE_SEQUENCE_TABLES),
+        ]),
       );
     },
     cleanup: async () => client.close(),
@@ -347,4 +362,200 @@ createKnowledgeImporterExportDDLTests(async () => {
       rmSync(dir, { recursive: true, force: true });
     },
   };
+});
+
+describe('KnowledgeLibSQL before sequence tables', () => {
+  it('reads every page as a plain page when the sequence tables are missing and init is disabled', async () => {
+    const dir = mkdtempSync(join(tmpdir(), 'knowledge-pre-sequence-'));
+    const url = `file:${join(dir, 'knowledge.db')}`;
+    const seeded = new LibSQLStore({ id: 'pre-sequence-seed', url });
+    const host = { author: 'host' };
+    const seedKnowledge = (await seeded.getStore('knowledge'))!;
+    const { scope } = await seedKnowledge.materializeScope({
+      address: 'org:acme',
+      declaration: 'org:$orgId',
+      name: 'Acme',
+      provenance: host,
+    });
+    const page = await seedKnowledge.createPage({ parentId: scope.id, name: 'Plain', provenance: host });
+    await seeded.close?.();
+    // A database from before sequences has no sequence tables.
+    const client = createClient({ url });
+    await client.execute('DROP TABLE IF EXISTS "mastra_knowledge_sequence_items"');
+    await client.execute('DROP TABLE IF EXISTS "mastra_knowledge_sequences"');
+    client.close();
+    const storage = new LibSQLStore({ id: 'pre-sequence', url, disableInit: true });
+    try {
+      const knowledge = (await storage.getStore('knowledge'))!;
+      expect(await knowledge.sequences!.getSequence({ pageId: page.id })).toBeNull();
+      expect(await knowledge.sequences!.listSequenceSummaries({ read: 'all', pageIds: [page.id] })).toEqual([]);
+    } finally {
+      await storage.close?.();
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
+});
+
+describe('KnowledgeLibSQL clear-all', () => {
+  it('clears sequences and pages together, so a failed page clear keeps every sequence', async () => {
+    const dir = mkdtempSync(join(tmpdir(), 'knowledge-clear-atomic-'));
+    const url = `file:${join(dir, 'knowledge.db')}`;
+    const storage = new LibSQLStore({ id: 'clear-atomic', url });
+    const client = createClient({ url });
+    try {
+      const knowledge = (await storage.getStore('knowledge'))!;
+      const { scope } = await knowledge.materializeScope({
+        address: 'org:acme',
+        declaration: 'org:$orgId',
+        name: 'Acme',
+        provenance: { author: 'host' },
+      });
+      const page = await knowledge.createPage({ parentId: scope.id, name: 'Events', provenance: { author: 'host' } });
+      await knowledge.sequences!.markSequence({ pageId: page.id });
+      await knowledge.sequences!.upsertItem({
+        resolvedSchema: null,
+        sequenceId: page.id,
+        externalId: '1',
+        body: 'Kept',
+        occurredAt: new Date(0),
+        writtenBy: 'importer:slack',
+      });
+      await client.execute(
+        `CREATE TRIGGER refuse_clear BEFORE DELETE ON mastra_knowledge_pages BEGIN SELECT RAISE(ABORT, 'page clear refused'); END`,
+      );
+      await expect(knowledge.dangerouslyClearAll()).rejects.toThrow('page clear refused');
+      expect(await knowledge.sequences!.getSequence({ pageId: page.id })).not.toBeNull();
+      const items = await knowledge.sequences!.listItems({ sequenceId: page.id, read: 'all', limit: 10 });
+      expect(items.items.map(item => item.body)).toEqual(['Kept']);
+    } finally {
+      client.close();
+      await storage.close?.();
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
+});
+
+describe('KnowledgeLibSQL stamp scope lifecycle', () => {
+  it('counts only items stamped to live scopes', async () => {
+    const client = createClient({ url: 'file::memory:' });
+    try {
+      const knowledge = new KnowledgeLibSQL({ client });
+      await knowledge.init();
+      const provenance = { author: 'host' };
+      const { scope } = await knowledge.materializeScope({
+        address: 'org:summary',
+        declaration: 'org:$orgId',
+        name: 'Summary',
+        provenance,
+      });
+      const { scope: stamp } = await knowledge.materializeScope({
+        address: 'team:summary',
+        declaration: 'team:$teamId',
+        name: 'Team',
+        provenance,
+      });
+      const page = await knowledge.createPage({ parentId: scope.id, name: 'Timeline', provenance });
+      const sequences = knowledge.sequences!;
+      await sequences.markSequence({ pageId: page.id });
+      await sequences.upsertItem({
+        sequenceId: page.id,
+        externalId: 'one',
+        title: 'Stamped item',
+        occurredAt: new Date(0),
+        stampScopeIds: [stamp.id],
+        resolvedSchema: null,
+        writtenBy: 'importer:test',
+      });
+      const read = { addresses: ['org:summary', 'team:summary'], prefixes: [], children: [] };
+      const count = async () => (await sequences.listSequenceSummaries({ pageIds: [page.id], read }))[0]!.itemCount;
+      expect(await count()).toBe(1);
+      // Model a tombstoned scope retained by the host.
+      await client.execute({
+        sql: 'UPDATE mastra_knowledge_pages SET deletedAt = ? WHERE id = ?',
+        args: [new Date().toISOString(), stamp.id],
+      });
+      expect(await count()).toBe(0);
+    } finally {
+      client.close();
+    }
+  });
+});
+
+describe('KnowledgeLibSQL stored sequence item count', () => {
+  const provenance = { author: 'host' };
+  const seed = async (client: ReturnType<typeof createClient>) => {
+    const knowledge = new KnowledgeLibSQL({ client });
+    await knowledge.init();
+    const { scope } = await knowledge.materializeScope({
+      address: 'org:count',
+      declaration: 'org:$orgId',
+      name: 'Count',
+      provenance,
+    });
+    const page = await knowledge.createPage({ parentId: scope.id, name: 'Timeline', provenance });
+    const sequences = knowledge.sequences!;
+    await sequences.markSequence({ pageId: page.id });
+    await sequences.upsertItems({
+      sequenceId: page.id,
+      items: ['a', 'b', 'c'].map((externalId, minute) => ({
+        externalId,
+        title: externalId,
+        occurredAt: new Date(minute * 60_000),
+        resolvedSchema: null,
+        writtenBy: 'importer:test',
+      })),
+    });
+    await sequences.removeItem({ sequenceId: page.id, externalId: 'c', writtenBy: 'importer:test' });
+    const count = async () =>
+      (await sequences.listSequenceSummaries({ pageIds: [page.id], read: 'all' }))[0]!.itemCount;
+    return { page, count };
+  };
+
+  it('reads unstamped items from the stored count instead of counting them', async () => {
+    const client = createClient({ url: 'file::memory:' });
+    try {
+      const { page, count } = await seed(client);
+      const stored = await client.execute({
+        sql: 'SELECT unstampedItemCount FROM mastra_knowledge_sequences WHERE pageId = ?',
+        args: [page.id],
+      });
+      expect(Number(stored.rows[0]!.unstampedItemCount)).toBe(2);
+      expect(await count()).toBe(2);
+      // A count the summary takes from the column, not from the rows.
+      await client.execute({
+        sql: 'UPDATE mastra_knowledge_sequences SET unstampedItemCount = 40 WHERE pageId = ?',
+        args: [page.id],
+      });
+      expect(await count()).toBe(40);
+    } finally {
+      client.close();
+    }
+  });
+
+  it('counts the existing items of a database from before the stored count, once', async () => {
+    const client = createClient({ url: 'file::memory:' });
+    try {
+      const { page, count } = await seed(client);
+      for (const event of ['insert', 'update', 'delete']) {
+        await client.execute(`DROP TRIGGER trg_kseq_items_count_${event}`);
+      }
+      await client.execute('ALTER TABLE mastra_knowledge_sequences DROP COLUMN unstampedItemCount');
+      const upgraded = new KnowledgeLibSQL({ client });
+      await upgraded.init();
+      expect(await count()).toBe(2);
+      await upgraded.init();
+      expect(await count()).toBe(2);
+      await upgraded.sequences!.upsertItem({
+        sequenceId: page.id,
+        externalId: 'd',
+        title: 'd',
+        occurredAt: new Date(0),
+        resolvedSchema: null,
+        writtenBy: 'importer:test',
+      });
+      expect(await count()).toBe(3);
+    } finally {
+      client.close();
+    }
+  });
 });

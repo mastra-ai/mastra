@@ -64,7 +64,7 @@ export function ToolCallGroup({ steps, leading, children }: ToolCallGroupProps) 
           <ActivityDisclosure />
         </ActivityHeader>
       </ActivityTrigger>
-      <ActivityContent className="py-0.5 pr-0 pl-2.5">
+      <ActivityContent className="py-0.5 pr-0 pl-2">
         <ScrollArea maxHeight="18rem" autoScroll={Boolean(running)} revealScrollbarOnHover={false}>
           {children}
         </ScrollArea>

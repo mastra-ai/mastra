@@ -8,7 +8,7 @@ import type {
   SuspensionResumeData,
   TimelineEntry,
 } from '../services/transcript';
-import { suspensionResumeSchema } from '../services/transcript';
+import { suspensionResumeSchema, suspensionToAnswer } from '../services/transcript';
 import { replySteps } from '../services/turns';
 import { hasLiveStretch, planTurnActivity, sameEntryActivity } from './activity/activity-plan';
 import type { EntryActivity } from './activity/activity-plan';
@@ -146,7 +146,7 @@ export function TranscriptEntries({
                         activity={activityByEntry.get(entry.id)}
                         redundantSuspension={
                           entry.kind === 'suspension' &&
-                          entry.toolName !== 'request_access' &&
+                          suspensionToAnswer(entry).toolName !== 'request_access' &&
                           canonicalToolCallIds.has(entry.toolCallId)
                         }
                         isSubmitting={isSubmitting}
@@ -250,11 +250,12 @@ const TranscriptEntryContent = memo(function TranscriptEntryContent({
           <Suspension prompt={entry} isSubmitting={isSubmitting} onRespond={onRespond} />
         );
       }
-      const payload = entry.suspendPayload ?? entry.args;
+      const answering = suspensionToAnswer(entry);
+      const payload = answering.suspendPayload ?? entry.args;
       const answeredInline =
         answersWithForm ||
         (isRecord(payload) && typeof payload.question === 'string' && payload.question.length > 0) ||
-        (entry.toolName === 'submit_plan' && SubmitPlan !== undefined);
+        (answering.toolName === 'submit_plan' && SubmitPlan !== undefined);
       if (redundantSuspension && answeredInline) return null;
       const schema = suspensionResumeSchema(entry);
       // Without a tool row to carry it, the schema's form stands on its own.
@@ -263,7 +264,7 @@ const TranscriptEntryContent = memo(function TranscriptEntryContent({
           <SuspensionResumeForm prompt={entry} schema={schema} isSubmitting={isSubmitting} onRespond={onRespond} />
         </div>
       ) : (
-        <DefaultSuspension prompt={entry} />
+        <DefaultSuspension prompt={answering} />
       );
     }
     case 'subagent':
@@ -289,7 +290,8 @@ function TranscriptItem({
       messageId={entry.id}
       scrollAnchor={scrollAnchor}
       // Prepend anchoring needs real item heights, not off-screen estimates.
-      className={cn('[content-visibility:visible] empty:hidden', arriving)}
+      renderOffscreen
+      className={cn('empty:hidden', arriving)}
     >
       <ArrivalScope>{children}</ArrivalScope>
     </MessageScrollerItem>
@@ -301,7 +303,7 @@ function NoticeCard({ entry }: { entry: NoticeEntry }) {
   if (entry.error) return <RunErrorNotice error={entry.error} entryId={entry.id} />;
   return (
     <Notice className="my-2" variant={entry.level === 'error' ? 'destructive' : 'info'}>
-      <MarkdownRenderer className="text-current">{entry.text}</MarkdownRenderer>
+      <MarkdownRenderer tone="inherit">{entry.text}</MarkdownRenderer>
     </Notice>
   );
 }

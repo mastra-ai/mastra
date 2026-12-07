@@ -47,7 +47,9 @@ function createToolHandlerContext(): EventHandlerContext {
   const state = {
     chatContainer,
     options: {},
-    ui: { requestRender: vi.fn() },
+    ui: { requestRender: vi.fn(), showOverlay: vi.fn(() => ({ hide: vi.fn() })) },
+    editor: { handleInput: vi.fn() },
+    inlinePromptChoices: new Map(),
     terminal: { columns: 100 },
     pendingTools: new Map(),
     pendingTaskToolIds: new Set(),
@@ -445,12 +447,15 @@ describe('inline tool approval', () => {
     const rendered = stripAnsi(ctx.state.chatContainer.render(100).join('\n'));
     expect(rendered).toContain('Allow execute_command?');
     expect(rendered).toContain('command: pnpm test');
+    // The choices open in place of the input.
+    expect(ctx.state.inlinePromptChoices.has(approval as any)).toBe(true);
 
     approval!.handleInput('y');
 
     expect(respondToToolApproval).toHaveBeenCalledWith({ decision: 'approve', toolCallId: 'call-1' });
     expect(ctx.state.activeInlineApproval).toBeUndefined();
     expect(visibleChildren(ctx)).not.toContain(approval);
+    expect(ctx.state.inlinePromptChoices.size).toBe(0);
     expect(ctx.state.pendingApprovalDismiss).toBeNull();
   });
 

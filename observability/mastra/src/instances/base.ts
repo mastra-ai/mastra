@@ -35,8 +35,8 @@ import type {
 import { getNestedValue, setNestedValue } from '@mastra/core/utils';
 import { ObservabilityBus } from '../bus';
 import type { ObservabilityHandler } from '../bus/route-event';
-import type { ObservabilityInstanceConfig } from '../config';
-import { SamplingStrategyType } from '../config';
+import type { ObservabilityInstanceConfig, ResolvedObservabilityInstanceConfig } from '../config';
+import { SamplingStrategyType, resolveSamplingStrategy } from '../config';
 import { LoggerContextImpl } from '../context/logger';
 import { MetricsContextImpl } from '../context/metrics';
 import { resolveExportedSpanId } from '../ids';
@@ -86,7 +86,7 @@ function injectEnvironmentMetadata(
  * Abstract base class for all Observability implementations in Mastra.
  */
 export abstract class BaseObservabilityInstance extends MastraBase implements ObservabilityInstance {
-  protected config: ObservabilityInstanceConfig;
+  protected config: ResolvedObservabilityInstanceConfig;
 
   /**
    * Unified event bus for all observability signals.
@@ -129,7 +129,7 @@ export abstract class BaseObservabilityInstance extends MastraBase implements Ob
     this.config = {
       serviceName: config.serviceName,
       name: config.name,
-      sampling: config.sampling ?? { type: SamplingStrategyType.ALWAYS },
+      sampling: config.sampling ? resolveSamplingStrategy(config.sampling) : { type: SamplingStrategyType.ALWAYS },
       exporters: effectiveExporters,
       retainStorageExporterOnPlatform: config.retainStorageExporterOnPlatform ?? false,
       spanOutputProcessors: config.spanOutputProcessors ?? [],
@@ -448,7 +448,7 @@ export abstract class BaseObservabilityInstance extends MastraBase implements Ob
   /**
    * Get current configuration
    */
-  getConfig(): Readonly<ObservabilityInstanceConfig> {
+  getConfig(): Readonly<ResolvedObservabilityInstanceConfig> {
     return { ...this.config };
   }
 

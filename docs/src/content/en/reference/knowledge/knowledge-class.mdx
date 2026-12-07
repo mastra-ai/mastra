@@ -48,6 +48,13 @@ export const knowledge = new Knowledge({
       "Scope types and concrete scopes this Knowledge knows, keyed by pattern (`team:$orgId:$teamId`) or address (`org:acme`). Required. Every run scope of an attached agent must match a declaration. Spread `knowledgeMemoryScopes()` for Memory's scopes, or pass `{}` to declare none. See [Scope declarations](/reference/knowledge/scope-declarations) for the fields of each declaration.",
   },
   {
+    name: 'propertySchemas',
+    type: 'Record<string, KnowledgePropertySchema>',
+    description:
+      "Named property schemas, keyed by name (lowercase letters, digits, `_` and `-`, at most 64; at most 50 schemas). A sequence names the one its items follow with `itemSchema`. Each has an optional `description` (at most 500 characters), a `propertiesSchema` for untyped records and a `types` map of declared types (each with an optional `label`, `description` and `propertiesSchema`). A typed item follows its type's `propertiesSchema`, an untyped item the schema's, and any other item is free-form. Checked when Knowledge is constructed; a bad schema throws `KnowledgeSequenceSchemaInvalidError` naming its path, such as `propertySchemas.slack-message.types.deploy`. A store can add more with `getSchemas()`; a name here wins.",
+    isOptional: true,
+  },
+  {
     name: 'id',
     type: 'string',
     description: 'Identifier. Random if omitted.',
@@ -289,7 +296,7 @@ Returns the `displayLabel` for a scope address with its `$params` filled in: `'$
 
 ### Host writes
 
-`upsertPage()`, `removePage()`, `movePage()`, `addNote()`, `updateNote()` and `removeNote()` are host-only: they check no run scopes or access rules. Don't expose them through an agent tool, or through a server route without admin-level auth.
+`upsertPage()`, `removePage()`, `movePage()`, `relinkPage()`, `addNote()`, `updateNote()` and `removeNote()` are host-only: they check no run scopes or access rules. Don't expose them through an agent tool, or through a server route without admin-level auth.
 
 #### `upsertPage()`
 
@@ -331,12 +338,33 @@ movePage(input: {
   toScope?: string
   expectedVersion?: number
   author?: string
+  expected?: { id: string; version: number }
 }): Promise<KnowledgePage>
 ```
 
 Moves the page at `path` in `scope`, with its child pages, under the page at `parent` and resolves to the moved page. `parent` is a key path in the destination scope. Leave it out to move the page to the top of the scope. `toScope` moves the page to another scope, creating that scope on first write like `upsertPage()`. The page keeps its ID, notes, pins and embeddings, so use it instead of removing and re-creating a page when its source moves. Paths below the page change, and links by path are re-resolved.
 
 Throws `KnowledgeNotFoundError` when the page or the parent doesn't exist, `"<scope>#<path>" is declared in config; change the scope's pages to move it.` for a template page, `"<scope>#<path>" can't move under itself or its own subtree.`, and `"<parent>" already has a page with key "<key>"; move or rename that one first.` It also throws when the move would put pages more than 10 levels below the scope, and without retrying when another write changed the page first or when `expectedVersion` is stale.
+
+Pass `expected`, the page's `id` and `version` as you read it, to move only that page. If the page at `path` is a different page or another version, or nothing is there, the call throws `KnowledgeConflictError` and moves nothing. The same applies when another write changes or removes the page during the call, or moves one of its parents, though a `toScope` the call created stays. Edits to a parent's content don't cause a conflict. A `parent` removed during the call still throws `KnowledgeNotFoundError`. On any store with transactions, the final check and the move run in one transaction, but only PostgreSQL and libSQL transactions keep outside writes out. There, a parent moved in the short gap between the check and the move is caught. On other stores it isn't. A move or edit of the page itself in that gap conflicts on every store, because it changes the page's version. That includes the in-memory store, whose transaction lets outside writes in, and where a refused move can also roll back another write made during the call. `expected` takes the place of `expectedVersion`.
+
+#### `relinkPage()`
+
+```typescript oxfmt:false
+relinkPage(input:
+  | { id: string; change: 'body' | 'created' | 'removed' | 'moved' }
+  | { id: string; change: 'renamed'; formerName: string }
+): Promise<void>
+```
+
+Updates the page link index for one page after a write that didn't go through `upsertPage()`, `removePage()` or `movePage()`, such as a write by ID straight to the store. It runs the same link steps those methods run, so it costs far less than `reindexLinks()`, which reads every page. `change` says what the write changed:
+
+- `body`: syncs the links in the page's body.
+- `created` or `removed`: also re-resolves the pages that link to it, or link by a name or path it answers to. A removed page is still found by ID, and its name and path still count.
+- `renamed`: does the same as `created`, and also re-resolves links by `formerName`, the page's name before the rename. A link by that name that matched two pages can now match the one left.
+- `moved`: syncs the links of every page in the moved subtree, and re-resolves links to any of them.
+
+Throws `KnowledgeNotFoundError` when no page has the ID. A failed link update throws and may leave the index partly updated. `reindexLinks()` repairs it. Re-resolving stops at the same limits as other writes, described under `reindexLinks()`.
 
 #### `addNote()`
 
@@ -392,10 +420,10 @@ const page = await store.getPageByPath({ scopeId: scope.id, path: ['handbook', '
 reembed(options?: { scope?: string; limit?: number; cursor?: string }): Promise<KnowledgeReembedResult>
 ```
 
-Embeds pages and notes that already exist, without changing them. Use it for content written before you added `vector` and `embedder`, or after you switch embedders. Each call handles up to `limit` pages (default 50, at most 500) with their notes, and resolves to:
+Embeds pages, notes and sequence items that already exist, without changing them. Use it for content written before you added `vector` and `embedder`, or after you switch embedders. Each call handles up to `limit` pages (default 50, at most 500) with their notes, and a sequence page with its items, and resolves to:
 
-- `embedded`: how many pages and notes this call embedded.
-- `failed`: pages and notes whose embed still failed after Knowledge's own retries, each with its `kind`, `id` and `error`. The rest of the batch carries on, and a later run tries them again.
+- `embedded`: how many `pages`, `notes` and `items` this call embedded.
+- `failed`: pages, notes and items whose embed still failed after Knowledge's own retries, each with its `kind` (`page`, `note` or `item`), `id` and `error`. Items embed in batches of up to 100, so one failure lists every item of its batch. The rest carries on, and a later run tries them again.
 - `overChunkCap`: pages longer than the [chunk limit](/reference/knowledge/limits), with how many chunks they'd need. They're embedded up to the limit.
 - `rateLimited`: `true` when the embedder kept rate limiting, so the call stopped early. Wait before you resume from `nextCursor`, or the next call is rate limited too.
 - `nextCursor`: pass it as `cursor` to the next call. It's absent when everything has been handled.
@@ -431,6 +459,22 @@ Moves stored scopes created from declaration key `from`, and its child scopes (`
 On MongoDB, the rename runs in a transaction only on a replica set. On a standalone server it isn't atomic, and a failure partway can leave some scopes renamed.
 
 See [rename or retire a scope type](/reference/knowledge/scope-declarations#rename-or-retire-a-scope-type).
+
+#### `schema()`
+
+```typescript oxfmt:false
+schema(name: string): Promise<KnowledgePropertySchema | null>
+```
+
+Resolves a property schema name: `propertySchemas` first, then the store's `getSchemas()`, or `null` when neither declares it. Pass the result as `resolvedSchema` to `store.sequences.upsertItem()`, or `null` for free-form properties. The store's answer is reused for 30 seconds. An invalid store entry is skipped with a warning.
+
+#### `itemSchema()`
+
+```typescript oxfmt:false
+itemSchema(name: string | null): Promise<{ name: string; resolved: KnowledgePropertySchema | null; schemaMissing: boolean } | null>
+```
+
+A sequence's stored `itemSchema` name as reads show it. `schemaMissing` is `true` when no schema has that name any more: reads still work, and Knowledge refuses item writes to that sequence. Resolves to `null` for a sequence without an item schema.
 
 ### Events
 

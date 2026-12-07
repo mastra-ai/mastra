@@ -2757,6 +2757,33 @@ describe('ProcessorRunner', () => {
   });
 
   describe('processor state signals', () => {
+    // applyStateSignal updates only thread metadata, so the mock merges its patch into the thread getThreadById returns.
+    const withThreadUpdate = <T extends { getThreadById: (args: { threadId: string }) => Promise<any> }>(
+      memory: T,
+      onWrite?: (thread: any) => void,
+    ) => {
+      const writtenThreads: any[] = [];
+      const updateThreadMetadata = vi.fn(
+        async ({
+          threadId,
+          update,
+        }: {
+          threadId: string;
+          update: (thread: any) => Record<string, unknown> | undefined;
+        }) => {
+          const latest = await memory.getThreadById({ threadId });
+          if (!latest) return null;
+          const patch = update(latest);
+          if (!patch) return latest;
+          const written = { ...latest, metadata: { ...latest.metadata, ...patch } };
+          writtenThreads.push(written);
+          onWrite?.(written);
+          return written;
+        },
+      );
+      return Object.assign(memory, { updateThreadMetadata, writtenThreads });
+    };
+
     const createStateSignal = ({
       id,
       stateId = 'state-processor',
@@ -2797,8 +2824,7 @@ describe('ProcessorRunner', () => {
         },
         resourceId: 'resource-1',
       });
-      const savedThreads: unknown[] = [];
-      const memory = {
+      const memory = withThreadUpdate({
         getThreadById: vi.fn(async () => ({
           id: 'thread-1',
           resourceId: 'resource-1',
@@ -2806,11 +2832,8 @@ describe('ProcessorRunner', () => {
           updatedAt: new Date(),
           metadata: {},
         })),
-        saveThread: vi.fn(async ({ thread }) => {
-          savedThreads.push(thread);
-          return thread;
-        }),
-      };
+        saveThread: vi.fn(async ({ thread }) => thread),
+      });
       const chunks: unknown[] = [];
 
       runner = new ProcessorRunner({
@@ -2868,8 +2891,9 @@ describe('ProcessorRunner', () => {
           data: expect.objectContaining({ type: 'state', contents: 'state for resource-1/thread-1 (0)' }),
         }),
       ]);
-      expect(memory.saveThread).toHaveBeenCalledTimes(1);
-      expect(savedThreads[0]).toEqual(
+      expect(memory.updateThreadMetadata).toHaveBeenCalledTimes(1);
+      expect(memory.saveThread).not.toHaveBeenCalled();
+      expect(memory.writtenThreads[0]).toEqual(
         expect.objectContaining({
           metadata: expect.objectContaining({
             mastra: expect.objectContaining({
@@ -2899,7 +2923,7 @@ describe('ProcessorRunner', () => {
         },
         resourceId: 'resource-1',
       });
-      const memory = {
+      const memory = withThreadUpdate({
         getThreadById: vi.fn(async () => ({
           id: 'thread-1',
           resourceId: 'resource-1',
@@ -2908,7 +2932,7 @@ describe('ProcessorRunner', () => {
           metadata: {},
         })),
         saveThread: vi.fn(async ({ thread }) => thread),
-      };
+      });
       const computeStateSignal = vi.fn(() => ({
         cacheKey: 'workflow-state-cache-key',
         contents: 'workflow state',
@@ -2973,7 +2997,7 @@ describe('ProcessorRunner', () => {
         }),
       );
       expect(chunks).toHaveLength(1);
-      expect(memory.saveThread).toHaveBeenCalledTimes(1);
+      expect(memory.updateThreadMetadata).toHaveBeenCalledTimes(1);
     });
 
     it('forwards the abort signal to output-stream workflow processors', async () => {
@@ -3144,11 +3168,11 @@ describe('ProcessorRunner', () => {
         },
       };
       requestContext.set('MastraMemory', { thread, resourceId: 'resource-1' });
-      const memory = {
+      const memory = withThreadUpdate({
         getThreadById: vi.fn(async () => thread),
         saveThread: vi.fn(async ({ thread }) => thread),
         storage: { getStore: vi.fn(async () => null) },
-      };
+      });
       messageList.addSignal(
         createStateSignal({
           id: 'existing-delta',
@@ -3186,7 +3210,7 @@ describe('ProcessorRunner', () => {
 
       expect(messageList.get.all.db()).toHaveLength(2);
       expect(writer.custom).toHaveBeenCalledTimes(1);
-      expect(memory.saveThread).toHaveBeenCalledTimes(1);
+      expect(memory.updateThreadMetadata).toHaveBeenCalledTimes(1);
       expect(writer.custom).toHaveBeenCalledWith(
         expect.objectContaining({
           data: expect.objectContaining({
@@ -3221,11 +3245,11 @@ describe('ProcessorRunner', () => {
         },
       };
       requestContext.set('MastraMemory', { thread, resourceId: 'resource-1' });
-      const memory = {
+      const memory = withThreadUpdate({
         getThreadById: vi.fn(async () => thread),
         saveThread: vi.fn(async ({ thread }) => thread),
         storage: { getStore: vi.fn(async () => null) },
-      };
+      });
       const writer = { custom: vi.fn(async () => undefined) };
 
       runner = new ProcessorRunner({
@@ -3251,7 +3275,7 @@ describe('ProcessorRunner', () => {
 
       expect(messageList.get.all.db()).toHaveLength(1);
       expect(writer.custom).toHaveBeenCalledTimes(1);
-      expect(memory.saveThread).toHaveBeenCalledTimes(1);
+      expect(memory.updateThreadMetadata).toHaveBeenCalledTimes(1);
       expect(writer.custom).toHaveBeenCalledWith(
         expect.objectContaining({
           data: expect.objectContaining({
@@ -3545,8 +3569,7 @@ describe('ProcessorRunner', () => {
         },
         resourceId: 'resource-1',
       });
-      const savedThreads: unknown[] = [];
-      const memory = {
+      const memory = withThreadUpdate({
         getThreadById: vi.fn(async () => ({
           id: 'thread-1',
           resourceId: 'resource-1',
@@ -3554,11 +3577,8 @@ describe('ProcessorRunner', () => {
           updatedAt: new Date(),
           metadata: {},
         })),
-        saveThread: vi.fn(async ({ thread }) => {
-          savedThreads.push(thread);
-          return thread;
-        }),
-      };
+        saveThread: vi.fn(async ({ thread }) => thread),
+      });
 
       runner = new ProcessorRunner({
         inputProcessors: [
@@ -3600,7 +3620,7 @@ describe('ProcessorRunner', () => {
           }),
         }),
       );
-      expect(savedThreads[0]).toEqual(
+      expect(memory.writtenThreads[0]).toEqual(
         expect.objectContaining({
           metadata: expect.objectContaining({
             mastra: expect.objectContaining({
@@ -3677,10 +3697,10 @@ describe('ProcessorRunner', () => {
         metadata: {},
       };
       requestContext.set('MastraMemory', { thread, resourceId: 'resource-1' });
-      const memory = {
+      const memory = withThreadUpdate({
         getThreadById: vi.fn(async () => thread),
         saveThread: vi.fn(async ({ thread: t }) => t),
-      };
+      });
 
       runner = new ProcessorRunner({
         inputProcessors: [
@@ -3708,7 +3728,7 @@ describe('ProcessorRunner', () => {
 
       const signalMessage = messageList.get.all.db().at(-1);
       expect(signalMessage?.content.metadata?.signal?.metadata?.state?.id).toBe('custom-state-id');
-      const savedThread = memory.saveThread.mock.calls[0]?.[0]?.thread;
+      const savedThread = memory.writtenThreads[0];
       expect(savedThread.metadata.mastra.stateSignals['custom-state-id']).toBeDefined();
       expect(savedThread.metadata.mastra.stateSignals['default-id']).toBeUndefined();
     });
@@ -3724,10 +3744,10 @@ describe('ProcessorRunner', () => {
         metadata: {},
       };
       requestContext.set('MastraMemory', { thread, resourceId: 'resource-1' });
-      const memory = {
+      const memory = withThreadUpdate({
         getThreadById: vi.fn(async () => thread),
         saveThread: vi.fn(async ({ thread: t }) => t),
-      };
+      });
 
       runner = new ProcessorRunner({
         inputProcessors: [
@@ -3774,13 +3794,15 @@ describe('ProcessorRunner', () => {
         resourceId: 'resource-1',
       });
       let latestThread: any = thread;
-      const memory = {
-        getThreadById: vi.fn(async () => latestThread),
-        saveThread: vi.fn(async ({ thread: t }: { thread: any }) => {
-          latestThread = t;
-          return t;
-        }),
-      };
+      const memory = withThreadUpdate(
+        {
+          getThreadById: vi.fn(async () => latestThread),
+          saveThread: vi.fn(async ({ thread: t }: { thread: any }) => t),
+        },
+        written => {
+          latestThread = written;
+        },
+      );
 
       const computeCalls: Array<{ trackingVersion: number | undefined }> = [];
       const r = new ProcessorRunner({
@@ -3813,11 +3835,9 @@ describe('ProcessorRunner', () => {
       });
 
       expect(computeCalls).toHaveLength(1);
-      expect(memory.saveThread).toHaveBeenCalledTimes(2);
-      const firstTracking =
-        memory.saveThread.mock.calls[0]?.[0]?.thread?.metadata?.mastra?.stateSignals?.['state-processor'];
-      const secondTracking =
-        memory.saveThread.mock.calls[1]?.[0]?.thread?.metadata?.mastra?.stateSignals?.['state-processor'];
+      expect(memory.updateThreadMetadata).toHaveBeenCalledTimes(2);
+      const firstTracking = memory.writtenThreads[0]?.metadata?.mastra?.stateSignals?.['state-processor'];
+      const secondTracking = memory.writtenThreads[1]?.metadata?.mastra?.stateSignals?.['state-processor'];
       expect(firstTracking?.version).toBe(1);
       expect(secondTracking?.version).toBe(2);
       expect(secondTracking?.lastSignalId).not.toBe(firstTracking?.lastSignalId);
@@ -4647,13 +4667,15 @@ describe('ProcessorRunner', () => {
           );
         });
 
-        // On main a failed save leaves the sender's copy unchanged, so sending again saves again.
-        it('saves again when the same signal is resent after a failed save of a deleted thread', async () => {
+        // A failed save leaves the sender's copy unchanged, so sending again saves again.
+        it('saves again when the same signal is resent after a failed save', async () => {
           const { memory, store, lanes, keptSend, stateSignals } = await runTwoBatchedSteps(threadHome);
-          await memory.deleteThread('thread-1');
           // The memory with storage is observed on its store: a spy on the memory itself would change its path.
-          const saveTarget: any = threadHome === 'in its storage' ? store : memory;
-          vi.spyOn(saveTarget, 'saveThread').mockRejectedValueOnce(new Error('thread store unavailable'));
+          if (threadHome === 'in its storage') {
+            vi.spyOn(store, 'updateThreadMetadata').mockRejectedValueOnce(new Error('thread store unavailable'));
+          } else {
+            vi.spyOn(memory, 'saveThread').mockRejectedValueOnce(new Error('thread store unavailable'));
+          }
           const signal = { cacheKey: 'progress:C', contents: 'progress C' };
 
           await expect(keptSend(signal)).rejects.toThrow('thread store unavailable');
@@ -4665,15 +4687,14 @@ describe('ProcessorRunner', () => {
           expect(Object.keys(stored).sort()).toEqual([...lanes, 'progress'].sort());
         });
 
-        it('recreates a thread deleted after the step from the step copy', async () => {
-          const { memory, lanes, keptSend, stateSignals } = await runTwoBatchedSteps(threadHome);
+        // Saving the step's copy would bring back a thread someone deleted.
+        it('leaves a thread deleted after the step deleted', async () => {
+          const { memory, keptSend } = await runTwoBatchedSteps(threadHome);
           await memory.deleteThread('thread-1');
 
           await keptSend({ cacheKey: 'progress:C', contents: 'progress C' });
 
-          const stored = await stateSignals();
-          expect(stored.progress).toMatchObject({ currentCacheKey: 'progress:C' });
-          expect(Object.keys(stored).sort()).toEqual([...lanes, 'progress'].sort());
+          expect(await memory.getThreadById({ threadId: 'thread-1' })).toBeNull();
         });
       },
     );
@@ -4793,7 +4814,7 @@ describe('ProcessorRunner', () => {
     );
 
     it.each(['in its storage', 'behind its own API'] as const)(
-      'a thread deleted during the step is created again with its tracking (threads %s)',
+      'a thread deleted during the step stays deleted (threads %s)',
       async threadHome => {
         const storage = new InMemoryStore();
         const memory = threadHome === 'in its storage' ? new MockMemory({ storage }) : new ThreadApiMemory();
@@ -4837,11 +4858,119 @@ describe('ProcessorRunner', () => {
           resourceId: 'resource-1',
         });
 
-        const thread = await memory.getThreadById({ threadId: 'thread-1' });
-        expect(thread?.resourceId).toBe('resource-1');
-        expect(Object.keys((thread?.metadata?.mastra as any)?.stateSignals ?? {}).sort()).toEqual([...lanes].sort());
+        // Saving the step's copy would bring back a thread someone deleted.
+        expect(await memory.getThreadById({ threadId: 'thread-1' })).toBeNull();
       },
     );
+
+    describe('a thread deleted during the step', () => {
+      const runStep = async ({
+        memory,
+        processor,
+        contextThread,
+      }: {
+        memory: MockMemory;
+        processor: Processor;
+        contextThread: Record<string, unknown>;
+      }) => {
+        const requestContext = new RequestContext();
+        requestContext.set('MastraMemory', { thread: contextThread, resourceId: 'resource-1' });
+        const r = new ProcessorRunner({
+          inputProcessors: [processor],
+          outputProcessors: [],
+          logger: mockLogger,
+          agentName: 'test-agent',
+        });
+        await r.runProcessInputStep({
+          messageList: new MessageList({ threadId: contextThread.id as string, resourceId: 'resource-1' }),
+          stepNumber: 0,
+          steps: [],
+          model: {} as any,
+          tools: {},
+          retryCount: 0,
+          requestContext,
+          memory,
+          threadId: contextThread.id as string,
+          resourceId: 'resource-1',
+        });
+      };
+
+      const storedMemory = async () => {
+        const storage = new InMemoryStore();
+        const memory = new MockMemory({ storage });
+        await memory.saveThread({
+          thread: {
+            id: 'thread-1',
+            resourceId: 'resource-1',
+            title: 'Thread',
+            metadata: {},
+            createdAt: new Date(),
+            updatedAt: new Date(),
+          },
+        });
+        return { memory, store: (await storage.getStore('memory'))! };
+      };
+
+      it('stays deleted when computeStateSignal returns a signal after the delete', async () => {
+        const { memory, store } = await storedMemory();
+        await runStep({
+          memory,
+          contextThread: { id: 'thread-1' },
+          processor: {
+            id: 'phase',
+            computeStateSignal: async () => {
+              await memory.deleteThread('thread-1');
+              return { cacheKey: 'phase:v1', contents: 'phase' };
+            },
+          },
+        });
+
+        expect(await store.getThreadById({ threadId: 'thread-1' })).toBeNull();
+      });
+
+      it('stays deleted when computeStateSignal sends a state signal after the delete', async () => {
+        const { memory, store } = await storedMemory();
+        await runStep({
+          memory,
+          contextThread: { id: 'thread-1' },
+          processor: {
+            id: 'phase',
+            computeStateSignal: async ({ sendStateSignal }) => {
+              await memory.deleteThread('thread-1');
+              await sendStateSignal!({ cacheKey: 'phase:v1', contents: 'phase' });
+              return undefined;
+            },
+          },
+        });
+
+        expect(await store.getThreadById({ threadId: 'thread-1' })).toBeNull();
+      });
+
+      // The request context still holds a full copy of a thread someone deleted before the step read
+      // it: the copy does not show the thread was never stored, so nothing is written.
+      it('stays deleted when deleted before the first read and the request context holds a copy', async () => {
+        const { memory, store } = await storedMemory();
+        const copy = await store.getThreadById({ threadId: 'thread-1' });
+        await memory.deleteThread('thread-1');
+        await runStep({
+          memory,
+          contextThread: copy!,
+          processor: {
+            id: 'phase',
+            processInputStep: async ({ sendStateSignal }) => {
+              await sendStateSignal!({ cacheKey: 'phase:v1', contents: 'phase' });
+            },
+          },
+        });
+        await runStep({
+          memory,
+          contextThread: copy!,
+          processor: { id: 'phase-2', computeStateSignal: () => ({ cacheKey: 'phase-2:v1', contents: 'phase 2' }) },
+        });
+
+        expect(await store.getThreadById({ threadId: 'thread-1' })).toBeNull();
+      });
+    });
   });
 
   describe('applyMessagesToMessageList', () => {

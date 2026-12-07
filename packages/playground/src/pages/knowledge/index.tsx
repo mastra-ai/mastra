@@ -2,18 +2,21 @@ import type { KnowledgeGraphResponse } from '@mastra/client-js';
 import { EmptyState } from '@mastra/playground-ui/components/EmptyState';
 import { PageLayout } from '@mastra/playground-ui/components/PageLayout';
 import { PermissionDenied } from '@mastra/playground-ui/domains/auth/components/permission-denied';
-import { SessionExpired } from '@mastra/playground-ui/domains/auth/components/session-expired';
 import { KnowledgeGraphLoader } from '@mastra/playground-ui/domains/knowledge/components/KnowledgeGraphLoader';
 import { KnowledgePageExplorer } from '@mastra/playground-ui/domains/knowledge/components/KnowledgePageExplorer';
 import type {
   KnowledgeExplorerSource,
   KnowledgeExplorerView,
 } from '@mastra/playground-ui/domains/knowledge/components/KnowledgePageExplorer';
+import { SEQUENCE_PREVIEW_LIMIT } from '@mastra/playground-ui/domains/knowledge/lib/sequencePreview';
 import { is401UnauthorizedError, is403ForbiddenError, is404NotFoundError } from '@mastra/playground-ui/utils/errors';
-import { useEffect, useMemo, useRef } from 'react';
+import { useKnowledgeSequencePreviews } from '@mastra/react/hooks/knowledge';
+import { useEffect, useMemo, useRef, useState } from 'react';
 import { useSearchParams } from 'react-router';
 import { KnowledgeSetup } from './knowledge-setup';
+import { KnowledgeSequenceView } from './sequence';
 import { PageBreadcrumbs } from '@/components/ui/page-breadcrumbs';
+import { StudioSessionExpired } from '@/domains/auth/components/studio-session-expired';
 import {
   useKnowledgeActivity,
   useKnowledgeLinkCounts,
@@ -67,9 +70,22 @@ function Explorer({
       usePageLinks: pageId => useKnowledgePageLinks(knowledgeKey, pageId),
       useLinkedPages: keys => useKnowledgeLinkedPages(knowledgeKey, keys),
       useActivity: pageId => useKnowledgeActivity(knowledgeKey, live, pageId),
+      renderSequence: props => (
+        <KnowledgeSequenceView key={props.pageId} {...props} knowledgeKey={knowledgeKey} live={live} />
+      ),
     }),
     [knowledgeKey, live],
   );
+  const [previewIds, setPreviewIds] = useState<string[]>([]);
+  const previewResults = useKnowledgeSequencePreviews({
+    knowledgeKey,
+    pageIds: previewIds,
+    limit: SEQUENCE_PREVIEW_LIMIT,
+  });
+  const sequencePreviews = {
+    states: new Map(previewIds.map((id, index) => [id, previewResults[index]])),
+    onIdsChange: setPreviewIds,
+  };
   // Chat cards link pages by the reference a tool named them with (`site:mastra#pricing`); the server reads
   // the page by it, and the URL then switches to the page's id so the tree and graph can mark it.
   const selectedPageById = useKnowledgePage(knowledgeKey, live, selectedPageId).data?.page.id;
@@ -91,10 +107,12 @@ function Explorer({
     pending.current = null;
   }, [searchParams]);
   // A null value drops the param: an empty-canvas click clears `page`.
-  const update = (name: string, value: string | null) => {
+  const update = (name: string, value: string | null, also?: Record<string, string | null>) => {
     const next = new URLSearchParams(pending.current ?? searchParams);
-    if (value === null) next.delete(name);
-    else next.set(name, value);
+    for (const [key, val] of Object.entries({ [name]: value, ...also })) {
+      if (val === null) next.delete(key);
+      else next.set(key, val);
+    }
     pending.current = next;
     setSearchParams(next);
   };
@@ -103,9 +121,12 @@ function Explorer({
       graph={graph}
       source={source}
       selectedPageId={selectedPageId}
-      onSelect={pageId => update('page', pageId)}
+      selectedItemId={searchParams.get('item')}
+      // `item` names one item of the page, from a `[[page@itemId]]` link; any other selection drops it.
+      onSelect={(pageId, itemId) => update('page', pageId, { item: itemId ?? null })}
       view={view}
       onViewChange={next => update('view', next)}
+      sequencePreviews={sequencePreviews}
     />
   );
 }
@@ -121,7 +142,7 @@ export default function KnowledgePage() {
   if (error && is401UnauthorizedError(error)) {
     return (
       <Shell>
-        <SessionExpired variant="fill" />
+        <StudioSessionExpired variant="fill" />
       </Shell>
     );
   }

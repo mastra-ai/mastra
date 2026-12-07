@@ -58,6 +58,8 @@ function jsonDataArg(value: unknown): string | null {
   return value === undefined ? null : JSON.stringify(value);
 }
 
+const POSTGRES_MAX_BIND_PARAMETERS = 65535;
+
 // Read arbitrary JSON as text so pg cannot collapse JSON null into SQL NULL or
 // cause JSON-looking strings to be parsed a second time by the row transformers.
 const ITEM_SELECT_COLUMNS = [...Object.keys(DATASET_ITEMS_SCHEMA), 'createdAtZ', 'updatedAtZ']
@@ -1073,31 +1075,42 @@ export class DatasetsPG extends DatasetsStorage {
           const now = new Date();
           const nowIso = now.toISOString();
           await t.none(`UPDATE ${datasetsTable} SET "version" = $2 WHERE "id" = $1`, [input.datasetId, newVersion]);
-          for (const { id, item } of plan.inserts) {
+          // Values shared by every row are bound once per statement as $1..$6.
+          const sharedValues = [
+            input.datasetId,
+            newVersion,
+            dataset.organizationId ?? null,
+            dataset.projectId ?? null,
+            // createdAt/updatedAt and their Z twins have different column types, so each pair gets its own param.
+            nowIso,
+            nowIso,
+          ];
+          const rowValues = plan.inserts.map(({ id, item }) => [
+            id,
+            item.externalId ?? null,
+            JSON.stringify(item.input),
+            jsonDataArg(item.groundTruth),
+            jsonDataArg(item.expectedTrajectory),
+            jsonbArg(item.toolMocks),
+            item.unmockedToolPolicy ?? null,
+            jsonbArg(item.scorerIds),
+            jsonbArg(item.requestContext),
+            jsonbArg(item.metadata),
+            jsonbArg(item.source),
+          ]);
+          const rowsPerInsert = Math.floor((POSTGRES_MAX_BIND_PARAMETERS - sharedValues.length) / rowValues[0]!.length);
+          for (let start = 0; start < rowValues.length; start += rowsPerInsert) {
+            const params: unknown[] = [...sharedValues];
+            const rows = rowValues.slice(start, start + rowsPerInsert).map(values => {
+              const [rowId, externalId, ...data] = values.map(value => `$${params.push(value)}`);
+              return `(${rowId},$1,$2,${externalId},$3,$4,NULL,false,${data.join(',')},$5,$6,$5,$6)`;
+            });
             await t.none(
-              `INSERT INTO ${itemsTable} ("id","datasetId","datasetVersion","externalId","organizationId","projectId","validTo","isDeleted","input","groundTruth","expectedTrajectory","toolMocks","unmockedToolPolicy","scorerIds","requestContext","metadata","source","createdAt","createdAtZ","updatedAt","updatedAtZ") VALUES ($1,$2,$3,$4,$5,$6,NULL,false,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16,$17,$18,$19)`,
-              [
-                id,
-                input.datasetId,
-                newVersion,
-                item.externalId ?? null,
-                dataset.organizationId ?? null,
-                dataset.projectId ?? null,
-                JSON.stringify(item.input),
-                jsonDataArg(item.groundTruth),
-                jsonDataArg(item.expectedTrajectory),
-                jsonbArg(item.toolMocks),
-                item.unmockedToolPolicy ?? null,
-                jsonbArg(item.scorerIds),
-                jsonbArg(item.requestContext),
-                jsonbArg(item.metadata),
-                jsonbArg(item.source),
-                nowIso,
-                nowIso,
-                nowIso,
-                nowIso,
-              ],
+              `INSERT INTO ${itemsTable} ("id","datasetId","datasetVersion","externalId","organizationId","projectId","validTo","isDeleted","input","groundTruth","expectedTrajectory","toolMocks","unmockedToolPolicy","scorerIds","requestContext","metadata","source","createdAt","createdAtZ","updatedAt","updatedAtZ") VALUES ${rows.join(',')}`,
+              params,
             );
+          }
+          for (const { id, item } of plan.inserts) {
             resolved.set(id, {
               id,
               datasetId: input.datasetId,

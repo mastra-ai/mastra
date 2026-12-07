@@ -113,7 +113,7 @@ Agents can return structured data by defining the expected output with either [S
   </TabItem>
 </Tabs>
 
-Visit [`.generate()`](/reference/agents/generate) for a full list of configuration options.
+Visit [`.generate()`](/reference/agents/generate) for a full list of configuration options. For a durable or evented agent, read [schemas for durable and evented agents](#schemas-for-durable-and-evented-agents) before you choose a schema.
 
 **Example output:**
 
@@ -381,3 +381,11 @@ const response = await testAgent.generate('Tell me about TypeScript.', {
 console.log(response.object)
 console.log(response.usedFallbackValue) // true when the fallback value was substituted
 ```
+
+## Schemas for durable and evented agents
+
+On a [durable agent](/docs/harness/durable-agents), a model step can run on a server other than the one that received the call. With the evented engine and several servers, any of them can run the step. With the default engine, this happens when another server recovers or takes over the run. That server has only the JSON Schema saved with the run, not your schema object, and it validates the answer against that.
+
+JSON Schema describes shapes and types and runs no code. Schema features that convert a value before or while validating it, such as `z.coerce`, `z.preprocess` and `.catch()`, aren't part of it. An answer that only passes because of such a conversion can be rejected there: with `errorStrategy: 'strict'` the run fails, and with `'warn'` no object is returned.
+
+For these agents, write structured output schemas that JSON Schema fully describes, and convert values on the returned object in your own code.

@@ -17,8 +17,8 @@ import { createFactoryStorageForTests, createIsolatedFactoryPostgresForTests } f
 import { closingLinksIn } from '../../work-items/closing-pull-requests.js';
 import { relatedCardsIn } from '../../work-items/list-related-cards.js';
 import { matchesSearch, searchTerms } from '../../work-items/search-terms.js';
-import { resolveGitLabRules } from './default-rules.js';
-import type { GitLabRuleOverrides } from './default-rules.js';
+import { defaultGitLabRules } from './default-rules.js';
+import type { GitLabEventRules } from './default-rules.js';
 import { encodeIssueReference, encodeSourceId } from './integration.js';
 import { GitLabRules, updateEventFor } from './rules.js';
 import type { GitLabRulesIntegration } from './rules.js';
@@ -126,7 +126,7 @@ async function setup(
     platformOnly?: boolean;
     boards?: ReturnType<typeof createBoardRegistry>;
     storage?: FactoryStorage;
-    rules?: GitLabRuleOverrides;
+    rules?: Partial<GitLabEventRules>;
     /** The user Factory's GitLab connection acts as. */
     factoryUsername?: string;
   } = {},
@@ -190,7 +190,7 @@ async function setup(
   });
 
   const gitlab: GitLabRulesIntegration = {
-    rules: resolveGitLabRules(options.rules),
+    rules: { ...defaultGitLabRules, ...options.rules },
     getProjectMemberAccessLevel: vi.fn().mockResolvedValue(options.accessLevel ?? 40),
     getWorkItemAuthorUsername: vi.fn().mockResolvedValue('maintainer'),
     getCurrentUsername: vi.fn().mockResolvedValue(options.factoryUsername ?? 'factory-bot'),
@@ -232,7 +232,6 @@ describe('GitLabRules', () => {
           gitlabIssueIid: 42,
           identifier: 'acme/app#42',
           authorTrusted: true,
-          autoStartCandidate: true,
           assignees: ['grace'],
           labelColors: { bug: '#428BCA' },
         },
@@ -278,7 +277,7 @@ describe('GitLabRules', () => {
     await expect(service.ingest(issueOpened())).resolves.toMatchObject({ status: 'committed' });
     expect(gitlab.getProjectMemberAccessLevel).toHaveBeenCalledWith('direct', PROJECT_ID, 'maintainer');
     expect(await seeded.workItems.listDeferredDecisions('org-1', project.id)).toMatchObject([
-      { actor: { trusted: true }, decision: { metadata: { authorTrusted: true, autoStartCandidate: true } } },
+      { actor: { trusted: true }, decision: { metadata: { authorTrusted: true } } },
     ]);
   });
 
@@ -289,7 +288,7 @@ describe('GitLabRules', () => {
     expect(await seeded.workItems.listDeferredDecisions('org-1', project.id)).toMatchObject([
       {
         actor: { type: 'gitlab', trusted: false },
-        decision: { metadata: { authorTrusted: false, autoStartCandidate: false } },
+        decision: { metadata: { authorTrusted: false } },
       },
     ]);
   });
@@ -310,7 +309,6 @@ describe('GitLabRules', () => {
           metadata: {
             author: 'external-author',
             authorTrusted: false,
-            autoStartCandidate: false,
           },
         },
       },
@@ -359,7 +357,7 @@ describe('GitLabRules', () => {
     expect(await seeded.workItems.listDeferredDecisions('org-1', project.id)).toMatchObject([
       {
         actor: { username: 'external-editor', trusted: false },
-        decision: { metadata: { author: 'maintainer', authorTrusted: true, autoStartCandidate: false } },
+        decision: { metadata: { author: 'maintainer', authorTrusted: true } },
       },
     ]);
   });
@@ -380,7 +378,7 @@ describe('GitLabRules', () => {
       }),
     ).resolves.toMatchObject({ status: 'committed' });
     expect(await seeded.workItems.listDeferredDecisions('org-1', project.id)).toMatchObject([
-      { decision: { metadata: { authorTrusted: false, autoStartCandidate: false } } },
+      { decision: { metadata: { authorTrusted: false } } },
     ]);
   });
 
@@ -449,7 +447,7 @@ describe('GitLabRules', () => {
     expect(await seeded.workItems.listDeferredDecisions('org-1', project.id)).toMatchObject([
       {
         actor: { username: 'external-editor', trusted: false },
-        decision: { metadata: { author: 'maintainer', authorTrusted: true, autoStartCandidate: false } },
+        decision: { metadata: { author: 'maintainer', authorTrusted: true } },
       },
     ]);
   });
@@ -469,7 +467,6 @@ describe('GitLabRules', () => {
           metadata: {
             author: 'external-author',
             authorTrusted: false,
-            autoStartCandidate: false,
           },
         },
       },
@@ -814,8 +811,7 @@ describe('GitLabRules', () => {
           }),
           storage: seeded.workItems,
           boards: autoStartingBoards(boards),
-          // No intake rules to read: the route list, as before intake order.
-          intakeEvaluator: 'route-list',
+          intakeRoutes: seeded.boards,
           ownerId: 'worker-1',
         });
         // Run the dispatcher's poll tick right after the push's re-review
@@ -1272,8 +1268,7 @@ describe('merge request cards on the Work board', () => {
       }),
       storage: base.seeded.workItems,
       boards: autoStartingBoards(boards),
-      // No intake rules to read: the route list, as before intake order.
-      intakeEvaluator: 'route-list',
+      intakeRoutes: base.seeded.boards,
       ownerId: 'worker-1',
     });
     let tick = 0;
@@ -1343,7 +1338,7 @@ describe('merge request cards on the Work board', () => {
     expect(card).toMatchObject({
       board: 'work',
       stages: ['intake'],
-      metadata: { authorTrusted: false, autoStartCandidate: false },
+      metadata: { authorTrusted: false },
     });
     expect((await decisions()).filter(entry => entry.decision.type === 'invokeSkill')).toEqual([]);
   });
@@ -1517,12 +1512,12 @@ describe('GitLab board events', () => {
     const record = (context: FactoryGitLabRuleContext) => {
       seen.push({ event: context.event, boardEvent: context.boardEvent });
     };
-    gitlab.rules = resolveGitLabRules({
+    gitlab.rules = { ...defaultGitLabRules, ...{
       issueOpened: record,
       issueClosed: record,
       issueReopened: record,
       issueUpdated: record,
-    });
+    } };
     for (const action of ['open', 'close', 'reopen', 'update'] as const) {
       await service.ingest(issueHook(`board-event-${action}`, action));
     }
@@ -1564,7 +1559,7 @@ describe('GitLab board events', () => {
   it('lets an override of issueReopened apply without changing how opens are handled', async () => {
     const { gitlab, seeded, project, service } = await harness();
     const reopened = vi.fn(() => undefined);
-    gitlab.rules = resolveGitLabRules({ issueReopened: reopened });
+    gitlab.rules = { ...defaultGitLabRules, ...{ issueReopened: reopened } };
     await service.ingest(issueHook('override-open', 'open'));
     await service.ingest(issueHook('override-reopen', 'reopen'));
     expect(reopened).toHaveBeenCalledTimes(1);
@@ -2072,6 +2067,35 @@ describe.each(['libsql', ...(postgresUrl ? ['postgres'] : [])])(
 
       expect(await h.cards()).toEqual([expect.objectContaining({ id: issue.id, stages: ['pr-review'] })]);
     });
+
+    it.each(['the default close rule', 'no close rule'])(
+      "sends issue 42's card back to Intake when a maintainer's linked merge request closes and the first commit is stale, under %s",
+      async rules => {
+        const h = await harness();
+        if (rules === 'no close rule') {
+          const scope = { orgId: 'org-1', factoryProjectId: h.project.id };
+          for (const route of await h.seeded.boards.listIntakeRoutes(scope)) {
+            if (route.on.includes('pull_request.closed')) {
+              await h.seeded.boards.deleteIntakeRoute(scope, route.id, { expectedRevision: route.revision });
+            }
+          }
+        }
+        const issue = await h.issueCard('intake');
+        await h.ingest(mergeRequest(17, 'Closes #42'));
+        expect(await h.cards()).toEqual([expect.objectContaining({ id: issue.id, stages: ['pr-review'] })]);
+
+        // The close loses its first revision race, so it is evaluated again on a re-read card whose
+        // merge request source is already settled closed.
+        const commit = h.seeded.workItems.commitRuleEvaluation.bind(h.seeded.workItems);
+        const spy = vi
+          .spyOn(h.seeded.workItems, 'commitRuleEvaluation')
+          .mockImplementationOnce(async () => ({ status: 'stale' }) as Awaited<ReturnType<typeof commit>>);
+        await h.ingest(mergeRequest(17, 'Closes #42', { deliveryId: 'd-close-17', action: 'close' }));
+
+        expect(spy.mock.calls.length).toBeGreaterThan(1);
+        expect(await h.cards()).toEqual([expect.objectContaining({ id: issue.id, stages: ['intake'] })]);
+      },
+    );
 
     it("treats an outsider's fork merge request from a card's session branch as the outsider's, not Factory's", async () => {
       const h = await harness(10);

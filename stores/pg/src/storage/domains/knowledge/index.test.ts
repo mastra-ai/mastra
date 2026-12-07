@@ -9,12 +9,14 @@ import {
   createKnowledgeLegacyUpgradeTests,
   createKnowledgePageStoreTests,
   createKnowledgeSearchSnippetTests,
+  createKnowledgeSequenceTests,
   createKnowledgeTransactionTests,
   createKnowledgeUnicodeCaseSearchTests,
   knowledgeStoreThroughTransactions,
 } from '@internal/storage-test-utils';
+import { parseKnowledgeSequenceTime } from '@mastra/core/storage';
 import { Pool } from 'pg';
-import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest';
+import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
 
 import { PoolAdapter } from '../../client';
 import type { DbClient } from '../../db';
@@ -32,6 +34,131 @@ afterAll(async () => {
 });
 
 describe('KnowledgePG storage isolation', () => {
+  it('clears sequences and pages together, so a failed page clear keeps every sequence', async () => {
+    const schemaName = 'knowledge_clear_atomic_test';
+    await pool.query(`DROP SCHEMA IF EXISTS "${schemaName}" CASCADE`);
+    try {
+      const store = new PostgresStore({ id: 'clear-atomic', pool, schemaName });
+      const knowledge = (await store.getStore('knowledge'))!;
+      const { scope } = await knowledge.materializeScope({
+        address: 'org:acme',
+        declaration: 'org:$orgId',
+        name: 'Acme',
+        provenance: { author: 'host' },
+      });
+      const page = await knowledge.createPage({ parentId: scope.id, name: 'Events', provenance: { author: 'host' } });
+      await knowledge.sequences!.markSequence({ pageId: page.id });
+      await knowledge.sequences!.upsertItem({
+        resolvedSchema: null,
+        sequenceId: page.id,
+        externalId: '1',
+        body: 'Kept',
+        occurredAt: new Date(0),
+        writtenBy: 'importer:slack',
+      });
+      await pool.query(
+        `CREATE FUNCTION "${schemaName}".refuse_clear() RETURNS trigger LANGUAGE plpgsql AS $$ BEGIN RAISE EXCEPTION 'page clear refused'; END $$`,
+      );
+      await pool.query(
+        `CREATE TRIGGER refuse_clear BEFORE TRUNCATE ON "${schemaName}".mastra_knowledge_pages EXECUTE FUNCTION "${schemaName}".refuse_clear()`,
+      );
+      await expect(knowledge.dangerouslyClearAll()).rejects.toThrow('page clear refused');
+      expect(await knowledge.sequences!.getSequence({ pageId: page.id })).not.toBeNull();
+      const items = await knowledge.sequences!.listItems({ sequenceId: page.id, read: 'all', limit: 10 });
+      expect(items.items.map(item => item.body)).toEqual(['Kept']);
+    } finally {
+      await pool.query(`DROP SCHEMA IF EXISTS "${schemaName}" CASCADE`);
+    }
+  });
+
+  it('keeps ordinary page writes working on a database provisioned before sequences existed', async () => {
+    const schemaName = 'knowledge_pre_sequence_export_test';
+    await pool.query(`DROP SCHEMA IF EXISTS "${schemaName}" CASCADE`);
+    await pool.query(`CREATE SCHEMA "${schemaName}"`);
+    try {
+      await pool.query(KnowledgePG.getExportDDL(schemaName).join('\n'));
+      // The previous export had no sequence tables.
+      await pool.query(
+        `DROP TABLE "${schemaName}".mastra_knowledge_sequence_items, "${schemaName}".mastra_knowledge_sequences`,
+      );
+      const store = new PostgresStore({ id: 'pre-sequence-export', pool, schemaName, disableInit: true });
+      const knowledge = (await store.getStore('knowledge'))!;
+      const host = { author: 'host' };
+      const { scope } = await knowledge.materializeScope({
+        address: 'org:acme',
+        declaration: 'org:$orgId',
+        name: 'Acme',
+        provenance: host,
+      });
+      const parent = await knowledge.createPage({ parentId: scope.id, name: 'Parent', provenance: host });
+      const other = await knowledge.createPage({ parentId: scope.id, name: 'Other', provenance: host });
+      const child = await knowledge.createPage({ parentId: parent.id, name: 'Child', provenance: host });
+      const moved = await knowledge.movePage({
+        id: child.id,
+        parentId: other.id,
+        expectedVersion: child.version,
+        provenance: host,
+      });
+      await knowledge.deletePage({ id: moved.id, expectedVersion: moved.version, deletedBy: 'host' });
+      expect((await knowledge.listChildPages({ parentId: other.id, read: 'all', limit: 10 })).pages).toEqual([]);
+      // Page, tree and graph reads ask for sequence metadata; without the tables every page is a plain page.
+      expect(await knowledge.sequences!.getSequence({ pageId: parent.id })).toBeNull();
+      expect(await knowledge.sequences!.listSequenceSummaries({ read: 'all', pageIds: [parent.id, other.id] })).toEqual(
+        [],
+      );
+    } finally {
+      await pool.query(`DROP SCHEMA IF EXISTS "${schemaName}" CASCADE`);
+    }
+  });
+
+  it('provisions sequence tables and indexes from exported DDL with init disabled', async () => {
+    const schemaName = 'knowledge_sequence_export_test';
+    await pool.query(`DROP SCHEMA IF EXISTS "${schemaName}" CASCADE`);
+    await pool.query(`CREATE SCHEMA "${schemaName}"`);
+    try {
+      const ddl = KnowledgePG.getExportDDL(schemaName).join('\n');
+      expect(ddl).toContain('mastra_knowledge_sequences');
+      expect(ddl).toContain('mastra_knowledge_sequence_items_order');
+      expect(ddl).not.toContain('mastra_knowledge_sequence_items_parent');
+      await pool.query(ddl);
+      const store = new PostgresStore({ id: 'sequence-export', pool, schemaName, disableInit: true });
+      const knowledge = await store.getStore('knowledge');
+      const { scope } = await knowledge!.materializeScope({
+        address: 'org:acme',
+        declaration: 'org:$orgId',
+        name: 'Acme',
+        provenance: { author: 'host' },
+      });
+      const page = await knowledge!.createPage({ parentId: scope.id, name: 'Events', provenance: { author: 'host' } });
+      await knowledge!.sequences!.markSequence({ pageId: page.id });
+      const occurredAt = parseKnowledgeSequenceTime('2024-02-29T23:30:00.123-02:00')!;
+      const editedAt = parseKnowledgeSequenceTime('2024-03-01T02:00:00+00:00')!;
+      const written = await knowledge!.sequences!.upsertItem({
+        resolvedSchema: null,
+        sequenceId: page.id,
+        externalId: '1',
+        body: 'Leap day',
+        occurredAt,
+        editedAt,
+        writtenBy: 'importer:slack',
+      });
+      const reopened = new PostgresStore({ id: 'sequence-reopened', pool, schemaName, disableInit: true });
+      const read = await (await reopened.getStore('knowledge'))!.sequences!.listItems({
+        sequenceId: page.id,
+        read: 'all',
+        limit: 10,
+      });
+      expect(read.items).toHaveLength(1);
+      expect(read.items[0]).toMatchObject({
+        id: written.item.id,
+        body: 'Leap day',
+        occurredAt: new Date('2024-03-01T01:30:00.123Z'),
+        editedAt,
+      });
+    } finally {
+      await pool.query(`DROP SCHEMA "${schemaName}" CASCADE`);
+    }
+  });
   it('lets PostgresStore callers override the isolation key', () => {
     const derived = new PostgresStore({ id: 'derived', pool, schemaName: 'shared' });
     const overridden = new PostgresStore({
@@ -128,6 +255,15 @@ beforeAll(async () => {
 });
 const snippetStorage = new PostgresStore({ id: 'knowledge-snippets', pool, schemaName: 'knowledge_snippet_test' });
 createKnowledgeSearchSnippetTests(() => snippetStorage);
+
+// Reset before each case: the reset must also drop and recreate the sequence tables.
+createKnowledgeSequenceTests(async () => {
+  const store = new KnowledgePG({ pool, schemaName: 'knowledge_sequence_test' });
+  await pool.query('CREATE SCHEMA IF NOT EXISTS "knowledge_sequence_test"');
+  await store.init();
+  await store.dangerouslyReset();
+  return store;
+});
 
 describe('through transaction views', () => {
   beforeAll(async () => {
@@ -395,4 +531,132 @@ createKnowledgeImporterExportDDLTests(async () => {
       await pool.query(`DROP SCHEMA IF EXISTS "${schemaName}" CASCADE`);
     },
   };
+});
+
+describe('KnowledgePG stamp scope lifecycle', () => {
+  it('counts only items stamped to live scopes', async () => {
+    const schemaName = 'knowledge_summary_stamp_test';
+    await pool.query(`DROP SCHEMA IF EXISTS "${schemaName}" CASCADE`);
+    try {
+      const storage = new PostgresStore({ id: 'summary-stamp', pool, schemaName });
+      const knowledge = (await storage.getStore('knowledge'))!;
+      const provenance = { author: 'host' };
+      const { scope } = await knowledge.materializeScope({
+        address: 'org:summary',
+        declaration: 'org:$orgId',
+        name: 'Summary',
+        provenance,
+      });
+      const { scope: stamp } = await knowledge.materializeScope({
+        address: 'team:summary',
+        declaration: 'team:$teamId',
+        name: 'Team',
+        provenance,
+      });
+      const page = await knowledge.createPage({ parentId: scope.id, name: 'Timeline', provenance });
+      const sequences = knowledge.sequences!;
+      await sequences.markSequence({ pageId: page.id });
+      await sequences.upsertItem({
+        sequenceId: page.id,
+        externalId: 'one',
+        title: 'Stamped item',
+        occurredAt: new Date(0),
+        stampScopeIds: [stamp.id],
+        resolvedSchema: null,
+        writtenBy: 'importer:test',
+      });
+      const read = { addresses: ['org:summary', 'team:summary'], prefixes: [], children: [] };
+      const count = async () => (await sequences.listSequenceSummaries({ pageIds: [page.id], read }))[0]!.itemCount;
+      expect(await count()).toBe(1);
+      // Model a tombstoned scope retained by the host.
+      await pool.query(`UPDATE "${schemaName}".mastra_knowledge_pages SET "deletedAt" = NOW() WHERE id = $1`, [
+        stamp.id,
+      ]);
+      expect(await count()).toBe(0);
+    } finally {
+      await pool.query(`DROP SCHEMA IF EXISTS "${schemaName}" CASCADE`);
+    }
+  });
+});
+
+describe('KnowledgePG stored sequence item count', () => {
+  // A schema per test: a store remembers the schemas it already created on this pool.
+  let schemaName = '';
+  let run = 0;
+  const table = (name: string) => `"${schemaName}"."${name}"`;
+  const provenance = { author: 'host' };
+  const seed = async () => {
+    const storage = new PostgresStore({ id: 'item-count', pool, schemaName });
+    const knowledge = (await storage.getStore('knowledge'))!;
+    const { scope } = await knowledge.materializeScope({
+      address: 'org:count',
+      declaration: 'org:$orgId',
+      name: 'Count',
+      provenance,
+    });
+    const page = await knowledge.createPage({ parentId: scope.id, name: 'Timeline', provenance });
+    const sequences = knowledge.sequences!;
+    await sequences.markSequence({ pageId: page.id });
+    await sequences.upsertItems({
+      sequenceId: page.id,
+      items: ['a', 'b', 'c'].map((externalId, minute) => ({
+        externalId,
+        title: externalId,
+        occurredAt: new Date(minute * 60_000),
+        resolvedSchema: null,
+        writtenBy: 'importer:test',
+      })),
+    });
+    await sequences.removeItem({ sequenceId: page.id, externalId: 'c', writtenBy: 'importer:test' });
+    const count = async () =>
+      (await sequences.listSequenceSummaries({ pageIds: [page.id], read: 'all' }))[0]!.itemCount;
+    return { storage, page, count };
+  };
+
+  beforeEach(async () => {
+    schemaName = `knowledge_item_count_test_${++run}`;
+    await pool.query(`DROP SCHEMA IF EXISTS "${schemaName}" CASCADE`);
+  });
+  afterEach(() => pool.query(`DROP SCHEMA IF EXISTS "${schemaName}" CASCADE`));
+
+  it('reads unstamped items from the stored count instead of counting them', async () => {
+    const { page, count } = await seed();
+    const stored = await pool.query(
+      `SELECT "unstampedItemCount" FROM ${table('mastra_knowledge_sequences')} WHERE "pageId" = $1`,
+      [page.id],
+    );
+    expect(stored.rows[0].unstampedItemCount).toBe(2);
+    expect(await count()).toBe(2);
+    // A count the summary takes from the column, not from the rows.
+    await pool.query(
+      `UPDATE ${table('mastra_knowledge_sequences')} SET "unstampedItemCount" = 40 WHERE "pageId" = $1`,
+      [page.id],
+    );
+    expect(await count()).toBe(40);
+  });
+
+  it('counts the existing items of a database from before the stored count, once', async () => {
+    const { page, count } = await seed();
+    await pool.query(`ALTER TABLE ${table('mastra_knowledge_sequences')} DROP COLUMN "unstampedItemCount"`);
+    for (const event of ['insert', 'update', 'delete']) {
+      await pool.query(
+        `DROP TRIGGER mastra_knowledge_sequence_items_count_${event} ON ${table('mastra_knowledge_sequence_items')}`,
+      );
+    }
+    const upgraded = new PostgresStore({ id: 'item-count-upgrade', pool, schemaName });
+    const knowledge = (await upgraded.getStore('knowledge'))!;
+    await knowledge.init();
+    expect(await count()).toBe(2);
+    await knowledge.init();
+    expect(await count()).toBe(2);
+    await knowledge.sequences!.upsertItem({
+      sequenceId: page.id,
+      externalId: 'd',
+      title: 'd',
+      occurredAt: new Date(0),
+      resolvedSchema: null,
+      writtenBy: 'importer:test',
+    });
+    expect(await count()).toBe(3);
+  });
 });
