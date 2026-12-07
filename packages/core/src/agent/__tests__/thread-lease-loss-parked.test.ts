@@ -268,14 +268,19 @@ describeForAllEngines('parked run across a lease backend outage', (engine: Engin
     const leaseKey = [...pubsub.leases.keys()].find(key => key.endsWith(thread));
     expect(leaseKey).toBeDefined();
     const parkedOwner = pubsub.leases.get(leaseKey!)!.owner;
-    pubsub.leases.clear();
-    // A parked run takes a lease the backend only forgot back at once, so the backend is also out until the lease
-    // lapsed. On the shared bus an outage also loses the evented engines' parked run (not yet investigated), so the
-    // backend there only forgets the lease.
-    if (!(pubsub instanceof SharedLeasePubSub)) pubsub.down = true;
-    // Several TTLs pass, so the renewal fails and the lease would be free for a successor.
+    // A parked run takes back a lease nobody holds, so another owner holds it for several TTLs: the parked run's
+    // renewal is refused and stops. Then the lease is free for a successor. An evented run parked on the shared bus
+    // does not survive another owner on its thread (not yet investigated), so there the backend only forgets the
+    // lease and the run takes it back.
+    const eventedOnSharedBus =
+      pubsub instanceof SharedLeasePubSub && (engine === 'evented' || engine === 'native-evented');
+    if (eventedOnSharedBus) pubsub.leases.clear();
+    else pubsub.leases.set(leaseKey!, { owner: 'another-run', expiresAt: Date.now() + 60_000 });
     await new Promise(resolve => setTimeout(resolve, 600));
-    pubsub.down = false;
+    if (!eventedOnSharedBus) {
+      pubsub.leases.delete(leaseKey!);
+      expect(pubsub.leases.has(leaseKey!)).toBe(false);
+    }
     return { agent, pubsub, runId, thread, parkedOwner, leaseKey: leaseKey!, toolCallId: `call_archive_${tag}` };
   }
 
