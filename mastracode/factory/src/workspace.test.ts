@@ -5564,7 +5564,7 @@ describe('factory environment sandbox context', () => {
         expect((github.sourceControlStorage.projectRepositories as any).setBuildStatus).not.toHaveBeenCalled();
       });
 
-      it("reports the build's setup results on the repositories, not the session's own sync failures", async () => {
+      it('leaves repository badges to the environment build', async () => {
         const { resolver, github } = buildOnly([
           twoLinks[0]!,
           { ...twoLinks[1]!, setupCommand: 'pnpm docs' },
@@ -5580,45 +5580,12 @@ describe('factory environment sandbox context', () => {
 
         await boot(resolver, { repos: { hello: true, docs: 'failed-in-build', legacy: true }, workspace: true });
 
-        const writes = (github.sourceControlStorage.projectRepositories as any).setBuildStatus.mock.calls.map(
-          (call: [unknown]) => call[0],
-        );
-        expect(writes).toEqual([
-          { orgId: 'org-1', id: 'project-1', status: 'configured', error: null },
-          {
-            orgId: 'org-1',
-            id: 'link-2',
-            status: 'failed',
-            error: 'The setup command failed in the environment build.',
-          },
-          // Its sync failed in this session, but the build set it up.
-          { orgId: 'org-1', id: 'link-3', status: 'configured', error: null },
-        ]);
+        // The build that made this sandbox already set them from its log.
+        expect((github.sourceControlStorage.projectRepositories as any).setBuildStatus).not.toHaveBeenCalled();
         warn.mockRestore();
       });
 
-      it('clears an old failure on a repository with no setup command once the build cloned it', async () => {
-        const { resolver, github } = buildOnly([twoLinks[0]!, twoLinks[1]!]);
-        addProject({ setupCommand: 'pnpm i' });
-        addSession({ id: 'session-a', factoryProjectId: 'factory-1' });
-
-        await boot(resolver, { repos: { hello: true }, workspace: true });
-
-        expect(peekSessionEnvironment('session-a')?.repositories[1]).toMatchObject({
-          slug: 'octocat/docs',
-          setupStatus: 'skipped',
-        });
-        expect(
-          (github.sourceControlStorage.projectRepositories as any).setBuildStatus.mock.calls.map(
-            (call: [unknown]) => call[0],
-          ),
-        ).toEqual([
-          { orgId: 'org-1', id: 'project-1', status: 'configured', error: null },
-          { orgId: 'org-1', id: 'link-2', status: 'configured', error: null },
-        ]);
-      });
-
-      it("skips a repository the build couldn't clone and says why on the repository and to the agent", async () => {
+      it("skips a repository the build couldn't clone and tells the agent why", async () => {
         const { resolver, github } = buildOnly();
         addProject({ setupCommand: 'pnpm i' });
         addSession({ id: 'session-a', factoryProjectId: 'factory-1' });
@@ -5635,14 +5602,7 @@ describe('factory environment sandbox context', () => {
           { slug: 'octocat/hello', setupStatus: 'ok' },
           { slug: 'octocat/docs', setupStatus: 'failed', buildError: message },
         ]);
-        expect(
-          (github.sourceControlStorage.projectRepositories as any).setBuildStatus.mock.calls.map(
-            (call: [unknown]) => call[0],
-          ),
-        ).toEqual([
-          { orgId: 'org-1', id: 'project-1', status: 'configured', error: null },
-          { orgId: 'org-1', id: 'link-2', status: 'failed', error: message },
-        ]);
+        expect((github.sourceControlStorage.projectRepositories as any).setBuildStatus).not.toHaveBeenCalled();
       });
 
       it("never shows a credential from git's clone error to the agent", async () => {

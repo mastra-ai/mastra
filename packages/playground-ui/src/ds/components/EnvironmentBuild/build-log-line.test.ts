@@ -76,4 +76,48 @@ describe('parseBuildLogLine', () => {
       text: 'Uploading layer: c4d0e9eb [x]',
     });
   });
+
+  it('reads a repository result line the template printed', () => {
+    expect(
+      parseBuildLogLine(
+        '[2026-12-07T21:41:38.000Z] [info] [builder 4/15] [stdout]: ::mastra-repo-result {"repo":"docs","step":"clone","status":"failed","error":"fatal: repository not found"}',
+      ),
+    ).toMatchObject({
+      kind: 'result',
+      label: 'Step 4/15',
+      result: { repo: 'docs', step: 'clone', status: 'failed', error: 'fatal: repository not found' },
+    });
+    expect(
+      parseBuildLogLine(
+        '[builder 4/15] [stdout]: ::mastra-repo-result {"repo":"mastra","step":"clone","status":"ok","path":"/home/user/mastra","url":"https://github.com/mastra-ai/mastra"}',
+      ).result,
+    ).toEqual({
+      repo: 'mastra',
+      step: 'clone',
+      status: 'ok',
+      path: '/home/user/mastra',
+      url: 'https://github.com/mastra-ai/mastra',
+    });
+    expect(parseBuildLogLine('[builder 4/15] [stdout]: ::mastra-repo-result {broken').kind).toBe('stdout');
+  });
+
+  it('reads a build helper step as its action and unquoted arguments', () => {
+    expect(
+      parseBuildLogLine(
+        "[builder 7/15] RUN sh .mastra-sandbox/mastra-repo setup mastra 'sleep 30 && echo '\\''rig-check-4'\\'''",
+      ).repoStep,
+    ).toEqual({ action: 'setup', repo: 'mastra', args: ["sleep 30 && echo 'rig-check-4'"] });
+    expect(
+      parseBuildLogLine(
+        "[builder 4/15] RUN sh .mastra-sandbox/mastra-repo clone mastra 'https://github.com/mastra-ai/mastra' GH_TOKEN_0",
+      ).repoStep,
+    ).toEqual({ action: 'clone', repo: 'mastra', args: ['https://github.com/mastra-ai/mastra', 'GH_TOKEN_0'] });
+    expect(
+      parseBuildLogLine('CACHED [builder 3/15] RUN : install the mastra-repo build helper && mkdir -p x').repoStep,
+    ).toEqual({
+      action: 'install',
+      args: [],
+    });
+    expect(parseBuildLogLine('[builder 2/15] RUN pnpm install').repoStep).toBeUndefined();
+  });
 });

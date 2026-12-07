@@ -2,6 +2,7 @@ import { ArrowDown, ArrowUp, EllipsisVertical, ListFilter } from 'lucide-react';
 import { useEffect, useMemo, useRef, useState } from 'react';
 import { parseBuildLogLine } from './build-log-line';
 import type { BuildLogLine } from './build-log-line';
+import { formatTimeAgo, formatUtcTime } from './environment-build';
 import type { EnvironmentBuild } from './environment-build';
 import { Badge } from '@/ds/components/Badge';
 import type { BadgeVariant } from '@/ds/components/Badge';
@@ -311,31 +312,19 @@ function BuildLogRow({
         </span>
       )}
       {header && line.cached && <span className="shrink-0 font-semibold text-badge-green-foreground">CACHED</span>}
-      <span>{line.text}</span>
+      {line.result ? (
+        <RepoResultText result={line.result} />
+      ) : header && line.repoStep ? (
+        <RepoStepText step={line.repoStep} />
+      ) : (
+        <span>{line.text}</span>
+      )}
     </div>
   );
 }
 
-const RELATIVE = new Intl.RelativeTimeFormat(undefined, { numeric: 'auto' });
-const RELATIVE_UNITS: [Intl.RelativeTimeFormatUnit, number][] = [
-  ['day', 86_400_000],
-  ['hour', 3_600_000],
-  ['minute', 60_000],
-  ['second', 1_000],
-];
-
-function timeAgo(at: number): string {
-  const diff = at - Date.now();
-  for (const [unit, ms] of RELATIVE_UNITS) {
-    if (Math.abs(diff) >= ms || unit === 'second') return RELATIVE.format(Math.round(diff / ms), unit);
-  }
-  return '';
-}
-
 /** Seconds since the build log started; hovering shows how long ago it was and the UTC time. */
 function LogTime({ at, elapsed }: { at: number; elapsed: string }) {
-  const date = new Date(at);
-  const utc = date.toISOString().slice(0, 19).replace('T', ' ');
   return (
     <Tooltip>
       <TooltipTrigger
@@ -349,13 +338,76 @@ function LogTime({ at, elapsed }: { at: number; elapsed: string }) {
       />
       <TooltipContent side="right">
         <span className="flex flex-col gap-1">
-          <span className="text-muted-foreground">{timeAgo(at)}</span>
+          <span className="text-muted-foreground">{formatTimeAgo(at)}</span>
           <span className="flex gap-3">
             <span className="text-muted-foreground">UTC</span>
-            <span className="font-mono">{utc}</span>
+            <span className="font-mono">{formatUtcTime(at)}</span>
           </span>
         </span>
       </TooltipContent>
     </Tooltip>
   );
+}
+
+const RESULT_STEP: Record<string, { ok: string; failed: string }> = {
+  clone: { ok: 'cloned', failed: 'clone failed' },
+  fetch: { ok: 'fetched the commit', failed: "couldn't fetch the commit" },
+  checkout: { ok: 'checked out the commit', failed: "couldn't check out the commit" },
+  setup: { ok: 'setup command finished', failed: 'setup command failed' },
+};
+
+/** `owner/name` of a clone URL, such as `mastra-ai/mastra`. */
+function repoName(url: string): string {
+  return url.replace(/^[a-z][a-z0-9+.-]*:\/\/[^/]*\//i, '').replace(/\.git$/, '');
+}
+
+/** A repository step's outcome, in place of the raw result line. */
+function RepoResultText({ result }: { result: NonNullable<BuildLogLine['result']> }) {
+  const ok = result.status === 'ok';
+  const words =
+    ok && result.step === 'clone' && result.url
+      ? `Cloned ${repoName(result.url)}${result.path ? ` into ${result.path}` : ''}`
+      : `${result.repo} ${RESULT_STEP[result.step]?.[result.status] ?? `${result.step} ${ok ? 'finished' : 'failed'}`}`;
+  return (
+    <span className={cn('font-semibold', ok ? 'text-badge-green-foreground' : 'text-destructive')}>
+      {ok ? '✓' : '✗'} {words}
+      {result.error && <span className="font-normal">: {result.error}</span>}
+    </span>
+  );
+}
+
+const shortSha = (sha: string | undefined) => (sha && /^[0-9a-f]{40}$/.test(sha) ? sha.slice(0, 7) : (sha ?? ''));
+
+/** A build helper step in words, such as `Set up mastra` with its command after it. */
+function RepoStepText({ step }: { step: NonNullable<BuildLogLine['repoStep']> }) {
+  const repo = step.repo ?? '';
+  switch (step.action) {
+    case 'install':
+      return <span>Install build helpers</span>;
+    case 'clone':
+      return <span>Clone {step.args[0] ? repoName(step.args[0]) : repo}</span>;
+    case 'fetch':
+      return (
+        <span>
+          Fetch {repo} @ {shortSha(step.args[1])}
+        </span>
+      );
+    case 'checkout':
+      return (
+        <span>
+          Check out {repo} @ {shortSha(step.args[0])}
+        </span>
+      );
+    case 'setup':
+      return (
+        <span>
+          Set up {repo}: <span className="font-normal">{step.args[0]}</span>
+        </span>
+      );
+    case 'done':
+      // Records that every step of the repository ran, whatever their outcome; the result rows above say how they went.
+      return <span className="font-normal text-muted-foreground">Finish {repo}</span>;
+    default:
+      return <span>{`${step.action} ${repo}`}</span>;
+  }
 }

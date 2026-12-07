@@ -2,10 +2,11 @@ import { execFile } from 'node:child_process';
 import { createHash } from 'node:crypto';
 import { promisify } from 'node:util';
 import {
+  SETUP_MARKER_PATH,
   WORKSPACE_SETUP_MARKER_PATH,
   guardedRepoSteps,
   normalizeSetupCommands,
-  repoCloneCommand,
+  repoHelperInstallCommand,
   repoSetupMarkerPath,
   setupMarkerCommand,
   setupMarkerContent,
@@ -357,9 +358,10 @@ export function createRepoTemplate(options: PlatformRepoTemplateOptions): Platfo
     // layer once the platform positions ephemeral envs; caller order within
     // each group.
     const ordered = [...repos.filter(repo => !repo.token), ...repos.filter(repo => repo.token)];
+    // The guarded steps call the build helper, installed once before them.
+    if (continueOnFailure && ordered.length > 0) template = template.runCmd(repoHelperInstallCommand());
     for (const repo of ordered) {
       const { repoDir, sha, tokenEnv, setupCommands } = repo;
-      const auth = tokenEnv ? `${gitAuthFlag(tokenEnv)} ` : '';
       // Each operation gets its own cached provider build step. Same shallow
       // clone Factory makes at session start when no image provided one, so
       // both paths yield the same checkout.
@@ -369,16 +371,11 @@ export function createRepoTemplate(options: PlatformRepoTemplateOptions): Platfo
       const content = setupMarkerContent(setupCommands);
       for (const step of guardedRepoSteps({
         repoDir,
-        cloneCommand: repoCloneCommand({
-          cloneUrl: repo.cloneUrl,
-          destination: repoDir,
-          ...(tokenEnv ? { tokenEnv } : {}),
-        }),
-        pinCommands: sha
-          ? [`git -C "${repoDir}" ${auth}fetch origin ${sha}`, `git -C "${repoDir}" checkout ${sha}`]
-          : [],
+        cloneUrl: repo.cloneUrl,
+        ...(tokenEnv ? { tokenEnv } : {}),
+        ...(sha ? { sha } : {}),
         setupCommands,
-        markerCommand: isList ? setupMarkerCommand(content, repoSetupMarkerPath(repoDir)) : setupMarkerCommand(content),
+        marker: { path: isList ? repoSetupMarkerPath(repoDir) : SETUP_MARKER_PATH, content },
         continueOnFailure,
       })) {
         template = template.runCmd(step);
@@ -473,10 +470,6 @@ export function redactSecrets(value: unknown): string | undefined {
     .replace(/\/\/[^/@\s]+@/g, '//***@')
     .replace(/\b(bearer|basic)\s+[^\s"']+/gi, '$1 ***')
     .replace(/\b(gh[pousr]_|github_pat_)[A-Za-z0-9_]+/g, '$1***');
-}
-
-function gitAuthFlag(tokenEnv: string): string {
-  return `-c http.extraheader="AUTHORIZATION: basic $(printf 'x-access-token:%s' "$${tokenEnv}" | base64 -w0)"`;
 }
 
 /**

@@ -31,9 +31,10 @@ import { execFile } from 'node:child_process';
 import { createHash } from 'node:crypto';
 import { promisify } from 'node:util';
 import {
+  SETUP_MARKER_PATH,
   WORKSPACE_SETUP_MARKER_PATH,
   guardedRepoSteps,
-  repoCloneCommand,
+  repoHelperInstallCommand,
   repoSetupMarkerPath,
   setupMarkerCommand,
   setupMarkerContent,
@@ -116,7 +117,7 @@ export interface RepositoryAccess {
   /**
    * Credential for private repositories. `scheme` describes the credential
    * itself; git over https accepts only basic auth, so a bearer token is
-   * presented as `x-access-token:<token>` (see {@link gitAuthFlag}).
+   * presented as `x-access-token:<token>` (the build helper sends it as a per-call git header).
    */
   authorization?: { scheme: 'bearer'; token: string };
 }
@@ -568,16 +569,6 @@ function assertCloneUrl(cloneUrl: string): void {
   }
 }
 
-/**
- * In-shell git auth flag: computes a basic-auth header from the build env
- * var at execution time. The stored command contains only the env-var
- * REFERENCE — the token value never appears in the command string, and no
- * credential is written to the build filesystem.
- */
-function gitAuthFlag(tokenEnv: string): string {
-  return `-c http.extraheader="AUTHORIZATION: basic $(printf 'x-access-token:%s' "$${tokenEnv}" | base64 -w0)"`;
-}
-
 function buildRepoTemplateSpec(
   identity: RepoTemplateIdentity,
   repos: ResolvedRepository[],
@@ -606,10 +597,11 @@ function buildRepoTemplateSpec(
   // layout as the other templates (no cache benefit here, every build env is
   // one step ahead of every clone).
   const ordered = [...repos.filter(repo => !repo.token), ...repos.filter(repo => repo.token)];
+  // The guarded steps call the build helper, installed once before them.
+  if (continueOnFailure && ordered.length > 0) template = template.runCmd(repoHelperInstallCommand());
   for (const repo of ordered) {
     const { repoDir, sha, tokenEnv } = repo;
     const cloneUrl = normalizeCloneUrl(repo.cloneUrl);
-    const auth = tokenEnv ? `${gitAuthFlag(tokenEnv)} ` : '';
     const setupCommands = normalizeSetupCommands(repo.setupCommand);
     // Each command gets its own cached build layer. Same shallow clone Factory
     // makes at session start when no image provided one, so both paths yield
@@ -620,10 +612,11 @@ function buildRepoTemplateSpec(
     const content = setupMarkerContent(setupCommands);
     for (const step of guardedRepoSteps({
       repoDir,
-      cloneCommand: repoCloneCommand({ cloneUrl: cloneUrl, destination: repoDir, ...(tokenEnv ? { tokenEnv } : {}) }),
-      pinCommands: sha ? [`git -C "${repoDir}" ${auth}fetch origin ${sha}`, `git -C "${repoDir}" checkout ${sha}`] : [],
+      cloneUrl,
+      ...(tokenEnv ? { tokenEnv } : {}),
+      ...(sha ? { sha } : {}),
       setupCommands,
-      markerCommand: isList ? setupMarkerCommand(content, repoSetupMarkerPath(repoDir)) : setupMarkerCommand(content),
+      marker: { path: isList ? repoSetupMarkerPath(repoDir) : SETUP_MARKER_PATH, content },
       continueOnFailure,
     })) {
       template = template.runCmd(step);

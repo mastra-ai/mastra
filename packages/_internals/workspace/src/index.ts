@@ -13,6 +13,12 @@ export {
   repoCloneFailedPath,
   guardedRepoSteps,
   type GuardedRepoStepsOptions,
+  REPO_HELPER_PATH,
+  repoHelperInstallCommand,
+  REPO_RESULT_PREFIX,
+  parseRepoResult,
+  type RepoResult,
+  type RepoResultStep,
 } from './setup-marker';
 export { repoCloneCommand, type RepoCloneCommandOptions } from './repo-clone';
 export {

@@ -1,6 +1,7 @@
 import { useState } from 'react';
 import type { ReactNode } from 'react';
-import { ENVIRONMENT_BUILD_STATUS, formatEnvironmentBuildTime, isEnvironmentBuildActive } from './environment-build';
+import { EnvironmentBuildTime } from './build-time';
+import { ENVIRONMENT_BUILD_STATUS, isEnvironmentBuildActive } from './environment-build';
 import type { EnvironmentBuild } from './environment-build';
 import { Badge } from '@/ds/components/Badge';
 import { DisclosureChevron } from '@/ds/components/DisclosureChevron';
@@ -76,13 +77,9 @@ function BuildHistoryRows({
               <Badge size="sm" variant={status.variant}>
                 {status.label}
               </Badge>
-              <Txt as="span" variant="meta" tone="muted">
-                {build.finishedAt
-                  ? formatEnvironmentBuildTime(build.finishedAt)
-                  : build.startedAt
-                    ? formatEnvironmentBuildTime(build.startedAt)
-                    : ''}
-              </Txt>
+              {(build.finishedAt ?? build.startedAt) && (
+                <EnvironmentBuildTime iso={build.finishedAt ?? build.startedAt ?? ''} />
+              )}
               <Txt
                 as="span"
                 font="mono"

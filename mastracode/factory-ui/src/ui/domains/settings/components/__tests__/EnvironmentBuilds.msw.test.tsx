@@ -398,6 +398,58 @@ describe('Environment builds', () => {
     expect([...rows].map(row => row.textContent)).toEqual(['line 1', 'line 2', 'line 3']);
   });
 
+  it('says how long ago the latest build started, with the UTC time on hover', async () => {
+    const attemptedAt = new Date(Date.now() - 20 * 60_000).toISOString();
+    const holder = { environment: environmentPayload({ build: { buildId: 'bld-1', attemptedAt } }) };
+    useFactory();
+    useEnvironment(holder);
+    server.use(
+      http.get(`${ENVIRONMENT_URL}/builds/:buildId`, ({ params }) =>
+        HttpResponse.json({ build: { buildId: params.buildId, status: 'ready' } }),
+      ),
+    );
+
+    renderEnvironmentSettings();
+    const user = userEvent.setup();
+
+    const time = await within(await screen.findByRole('list', { name: 'Latest build' })).findByText('20 minutes ago');
+    await user.hover(time);
+    expect(await screen.findByText(attemptedAt.slice(0, 19).replace('T', ' '))).toBeInTheDocument();
+  });
+
+  it("shows each repository's clone and setup outcome instead of the raw result line", async () => {
+    const holder = {
+      environment: environmentPayload({ build: { buildId: 'bld-1', attemptedAt: '2026-10-08T10:00:00Z' } }),
+    };
+    useFactory();
+    useEnvironment(holder);
+    const log = [
+      "[2026-10-08T10:00:00.500Z] [info] [builder 4/9] RUN sh .mastra-sandbox/mastra-repo clone hello 'https://github.com/octocat/hello'",
+      "[2026-10-08T10:00:00.600Z] [info] [builder 5/9] RUN sh .mastra-sandbox/mastra-repo setup hello 'pnpm i && pnpm build'",
+      '[2026-10-08T10:00:01.000Z] [info] [builder 4/9] [stdout]: ::mastra-repo-result {"repo":"hello","step":"clone","status":"ok","path":"/home/user/hello","url":"https://github.com/octocat/hello"}',
+      '[2026-10-08T10:00:02.000Z] [info] [builder 5/9] [stdout]: ::mastra-repo-result {"repo":"docs","step":"clone","status":"failed","error":"fatal: repository not found"}',
+    ];
+    server.use(
+      http.get(`${ENVIRONMENT_URL}/builds/:buildId`, ({ params, request }) => {
+        const offset = new URL(request.url).searchParams.get('logsOffset');
+        const logs = offset === null ? undefined : log.slice(Number(offset));
+        return HttpResponse.json({ build: { buildId: params.buildId, status: 'ready', ...(logs ? { logs } : {}) } });
+      }),
+    );
+
+    renderEnvironmentSettings();
+    const user = userEvent.setup();
+
+    await user.click(await screen.findByRole('button', { name: 'Build bld-1' }));
+    const view = await screen.findByRole('log', { name: 'Build log' });
+    await waitFor(() => expect(view).toHaveTextContent('✓ Cloned octocat/hello into /home/user/hello'));
+    expect(view).toHaveTextContent('✗ docs clone failed: fatal: repository not found');
+    expect(view).not.toHaveTextContent('::mastra-repo-result');
+    expect(view).toHaveTextContent('Clone octocat/hello');
+    expect(view).toHaveTextContent('Set up hello: pnpm i && pnpm build');
+    expect(view).not.toHaveTextContent('.mastra-sandbox/mastra-repo');
+  });
+
   it('shows every level, then hides lines below the chosen minimum level', async () => {
     const holder = {
       environment: environmentPayload({ build: { buildId: 'bld-1', attemptedAt: '2026-10-08T10:00:00Z' } }),

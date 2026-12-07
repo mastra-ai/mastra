@@ -3,6 +3,7 @@ import {
   SETUP_MARKER_PATH,
   WORKSPACE_SETUP_MARKER_PATH,
   guardedRepoSteps,
+  repoHelperInstallCommand,
   repoSetupMarkerPath,
   setupMarkerContent,
 } from '@internal/workspace';
@@ -740,18 +741,20 @@ describe('createRepoTemplate with repos', () => {
       'cd "widgets" && exit 7',
       markerStepAt(repoSetupMarkerPath('widgets'), 'exit 7').args[0],
     ]);
-    expect(commands(guarded).slice(0, 5)).toEqual(
-      guardedRepoSteps({
+    // The helper is installed once, then each step of the repository calls it.
+    expect(commands(guarded).slice(0, 6)).toEqual([
+      repoHelperInstallCommand(),
+      ...guardedRepoSteps({
         repoDir: 'widgets',
-        cloneCommand: plainCommands[0]!,
-        pinCommands: plainCommands.slice(1, 3),
+        cloneUrl: widgets,
+        sha: SHA_1,
         setupCommands: ['exit 7'],
-        markerCommand: plainCommands[4]!,
+        marker: { path: repoSetupMarkerPath('widgets'), content: setupMarkerContent('exit 7') },
         continueOnFailure: true,
       }),
-    );
+    ]);
     // The workspace steps still fail the build.
-    expect(commands(guarded).slice(5)).toEqual(plainCommands.slice(5));
+    expect(commands(guarded).slice(6)).toEqual(plainCommands.slice(5));
   });
 
   it('clones a repository unpinned when its head cannot be resolved, keeping the others pinned', async () => {

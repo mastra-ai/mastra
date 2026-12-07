@@ -26,6 +26,7 @@ import { redactCredentials } from './environment/build.js';
 import { recordedHeadResolver } from './environment/heads.js';
 import type { EnvironmentHeads } from './environment/heads.js';
 import { groupRepositoryIds, groupedRepositoryAccess } from './environment/repository-access.js';
+import { cloneFailureMessage } from './environment/repository-results.js';
 import { environmentSandboxContext, resolveProjectEnvironment } from './environment/session-environment.js';
 import type { SessionEnvironment, SessionEnvironmentRepo } from './environment/session-environment.js';
 import type { GithubIntegration } from './integrations/github/integration.js';
@@ -89,11 +90,6 @@ const GITHUB_TOKEN_REFRESH_AFTER_MS = 30 * 60_000;
 const isGithubTokenStale = (registration: { tokenIssuedAt: number; patInstalled: boolean }): boolean =>
   !registration.patInstalled && Date.now() - registration.tokenIssuedAt >= GITHUB_TOKEN_REFRESH_AFTER_MS;
 /** What the agent and the repositories page say about a repository the environment build couldn't clone; never a credential. */
-function cloneFailureMessage(gitError: string): string {
-  return redactCredentials(
-    `The environment build couldn't clone this repository, so its setup command didn't run: ${gitError}`,
-  );
-}
 
 /** The Factory UI renders plans only from `.artifacts/`, so every session writes them there. */
 export const FACTORY_PLANS_DIR = '.artifacts/plans';
@@ -2002,7 +1998,8 @@ export function createWorkspaceFactory(options: CreateWorkspaceFactoryOptions = 
         }
       } finally {
         record();
-        await recordSetupResults(repos, states, failures, inFlight, repeated, gate.repos);
+        // A template-built session's badges come from its environment build's log.
+        if (!setupOnlyInBuild) await recordSetupResults(repos, states, failures, inFlight, repeated);
       }
       if (primaryError) throw primaryError;
     };
@@ -2010,43 +2007,17 @@ export function createWorkspaceFactory(options: CreateWorkspaceFactoryOptions = 
     // boot. A repository whose setup ran is `configured`; one whose setup or
     // sync failed is `failed` with the redacted message; one with no setup
     // command, whose setup was interrupted, or whose already-failed command
-    // was skipped is left as it was. When setup runs only in the environment
-    // build, the status reports that build: `configured` when its setup
-    // succeeded or it cloned a repository with no setup command, `failed`
-    // when it failed there, and nothing about this session's own sync
-    // failures or a setup the build doesn't have yet.
+    // was skipped is left as it was.
     const recordSetupResults = async (
       repos: SessionEnvironmentRepo[],
       states: SessionEnvironmentRepositoryState[],
       failures: Map<string, string>,
       inFlight: string | undefined,
       repeated: Set<string>,
-      gates: SessionEnvironmentGate['repos'],
     ) => {
       try {
         for (const state of states) {
-          if (state.setupStatus === 'not built') continue;
-          if (state.setupStatus === 'skipped' && !setupOnlyInBuild) continue;
-          if (setupOnlyInBuild) {
-            const repo = repos.find(candidate => candidate.slug === state.slug);
-            const gate = gates.find(candidate => candidate.slug === state.slug)?.gate;
-            if (!repo || !gate || !(gate.setupDone || gate.failedInBuild || gate.cloneFailedInBuild !== undefined)) {
-              continue;
-            }
-            const error =
-              gate.cloneFailedInBuild !== undefined
-                ? cloneFailureMessage(gate.cloneFailedInBuild).slice(-2000)
-                : gate.failedInBuild
-                  ? 'The setup command failed in the environment build.'
-                  : null;
-            await storage.projectRepositories.setBuildStatus({
-              orgId: session.orgId,
-              id: repo.projectRepositoryId,
-              status: error ? 'failed' : 'configured',
-              error,
-            });
-            continue;
-          }
+          if (state.setupStatus === 'not built' || state.setupStatus === 'skipped') continue;
           if (state.slug === inFlight && state.setupStatus !== 'failed') continue;
           if (repeated.has(state.slug)) continue;
           const repo = repos.find(candidate => candidate.slug === state.slug);
