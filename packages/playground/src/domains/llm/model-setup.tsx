@@ -33,7 +33,7 @@ export function platformUrls(orgId?: string, projectId?: string) {
   return {
     gatewayKeys: org ? `${org}/gateway/api-keys` : MASTRA_URL,
     // Mastra opens it on the organization's add-credits page; without one, the dashboard picks the organization.
-    addCredits: orgId ? `${MASTRA_URL}/add-credits/${orgId}` : MASTRA_URL,
+    addCredits: orgId ? `${MASTRA_URL}/add-credits/${encodeURIComponent(orgId)}` : MASTRA_URL,
     project: project
       ? { settings: `${project}/settings`, envVars: `${project}/settings/environment-variables` }
       : undefined,

@@ -5,7 +5,6 @@ import type {
   WarningRendererProps,
 } from '@mastra/react/ui';
 
-import type { MessageMetadata } from '../message-metadata';
 import { TripwireNotice } from '../tripwire-notice';
 import { GatewayCreditsRunError } from '@/domains/llm/gateway-credits';
 import { GATEWAY_CREDITS_ERROR } from '@/domains/llm/gateway-credits-context';

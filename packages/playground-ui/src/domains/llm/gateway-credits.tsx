@@ -19,9 +19,6 @@ export function GatewayCreditsProvider({ credits, children }: { credits?: Gatewa
   return <GatewayCreditsContext.Provider value={credits}>{children}</GatewayCreditsContext.Provider>;
 }
 
-// An element, not a component: `render` merges the button's props and children into it.
-const addCreditsLink = (credits: GatewayCredits) => <a href={credits.addCreditsUrl} target="_blank" rel="noreferrer" />;
-
 /** Warns while the gateway has no credits, e.g. under a provider list; nothing otherwise. */
 export function GatewayCreditsNotice({ credits }: { credits: GatewayCredits }) {
   if (!credits.outOfCredits) return null;
@@ -31,7 +28,13 @@ export function GatewayCreditsNotice({ credits }: { credits: GatewayCredits }) {
       variant="warning"
       title="No gateway credits left"
       actionPlacement={buy ? 'end' : 'below'}
-      action={buy && <Notice.Button render={addCreditsLink(credits)}>Add credits</Notice.Button>}
+      action={
+        buy && (
+          <Notice.Button render={<a href={credits.addCreditsUrl} target="_blank" rel="noreferrer" />}>
+            Add credits
+          </Notice.Button>
+        )
+      }
     >
       {credits.canAddCredits === false && ASK_ADMIN_FOR_CREDITS}
     </Notice>
@@ -54,7 +57,7 @@ export function AddGatewayCreditsAction() {
   }
   if (!credits.addCreditsUrl) return null;
   return (
-    <Button size="sm" variant="primary" render={addCreditsLink(credits)}>
+    <Button size="sm" variant="primary" render={<a href={credits.addCreditsUrl} target="_blank" rel="noreferrer" />}>
       Add credits
     </Button>
   );

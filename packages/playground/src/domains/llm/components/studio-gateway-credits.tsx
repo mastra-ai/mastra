@@ -1,6 +1,5 @@
 import { GatewayCreditsProvider } from '@mastra/playground-ui/domains/llm';
 import { useLLMProviders } from '@mastra/react/hooks/llm';
-import { useMemo } from 'react';
 import type { ReactNode } from 'react';
 import { gatewayCredits, useOnMastraPlatform } from '../model-setup';
 
@@ -11,7 +10,6 @@ import { gatewayCredits, useOnMastraPlatform } from '../model-setup';
 export function StudioGatewayCredits({ children }: { children: ReactNode }) {
   const { data } = useLLMProviders({ queryOptions: { refetchOnWindowFocus: 'always' } });
   const addCreditsUrl = useOnMastraPlatform().links.addCredits;
-  // A stable value, so the chat below re-renders only when the credits change.
-  const credits = useMemo(() => gatewayCredits(data?.providers ?? [], addCreditsUrl), [data?.providers, addCreditsUrl]);
+  const credits = gatewayCredits(data?.providers ?? [], addCreditsUrl);
   return <GatewayCreditsProvider credits={credits}>{children}</GatewayCreditsProvider>;
 }

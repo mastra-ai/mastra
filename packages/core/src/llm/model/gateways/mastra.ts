@@ -1,6 +1,7 @@
 import { createHash } from 'node:crypto';
 import { createAnthropic } from '@ai-sdk/anthropic-v6';
 import { createOpenRouter } from '@openrouter/ai-sdk-provider-v6';
+import { z } from 'zod/v4';
 import { MastraError } from '../../../error/index.js';
 import { markMastraGatewayChatModel, prepareToolsForMastraGateway } from '../mastra-gateway-provider-tools.js';
 import { PROVIDER_REGISTRY } from '../provider-registry.js';
@@ -86,6 +87,13 @@ export const gatewayChatModelCatalogs = new RefreshingCache<string, string[]>({
 });
 
 /** Whether the gateway's credits block this key's requests, as the gateway reports at `GET /v1/credits`. */
+/** The gateway's `GET /v1/credits` answer. */
+const creditsResponseSchema = z.object({
+  out_of_credits: z.boolean(),
+  remaining_usd: z.number().nullish(),
+  byok: z.boolean().optional(),
+});
+
 export interface MastraGatewayCredits {
   /** Requests fail until credits are added: none left, and no provider keys of the organization's own (BYOK) to route through. */
   outOfCredits: boolean;
@@ -223,15 +231,10 @@ export class MastraGateway extends MastraModelGateway {
         signal: AbortSignal.timeout(5_000),
       });
       if (!response.ok) return undefined;
-      const body: unknown = await response.json();
-      if (!body || typeof body !== 'object') return undefined;
-      const { out_of_credits, remaining_usd, byok } = body as Record<string, unknown>;
-      if (typeof out_of_credits !== 'boolean') return undefined;
-      return {
-        outOfCredits: out_of_credits,
-        remainingUsd: typeof remaining_usd === 'number' ? remaining_usd : null,
-        byok: byok === true,
-      };
+      const parsed = creditsResponseSchema.safeParse(await response.json());
+      if (!parsed.success) return undefined;
+      const { out_of_credits, remaining_usd, byok } = parsed.data;
+      return { outOfCredits: out_of_credits, remainingUsd: remaining_usd ?? null, byok: byok ?? false };
     } catch {
       return undefined;
     }
