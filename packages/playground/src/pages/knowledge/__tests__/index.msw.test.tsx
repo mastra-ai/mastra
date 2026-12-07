@@ -1,20 +1,23 @@
-import type { KnowledgeLinkCountsResponse } from '@mastra/client-js';
+import type { KnowledgeLinkCountsResponse, KnowledgePageLinksResponse } from '@mastra/client-js';
 import { TooltipProvider } from '@mastra/playground-ui/components/Tooltip';
 import { LinkComponentProvider } from '@mastra/playground-ui/lib/framework';
 import { fireEvent, screen, waitFor, within } from '@testing-library/react';
 import { http, HttpResponse } from 'msw';
 import { Route, Routes, useLocation } from 'react-router';
-import { afterEach, describe, expect, it } from 'vitest';
+import { afterEach, beforeAll, describe, expect, it } from 'vitest';
 import KnowledgePage from '..';
 import {
   emptyKnowledgeGraph,
   knowledgeGraph,
   knowledgeGraphWithGrants,
+  knowledgeGraphWithTimeline,
+  knowledgeTreeLevelWithTimeline,
   knowledgeInstances,
   noKnowledgeInstances,
   knowledgeTreeLevel,
   knowledgeTreeLevelWithChargebacks,
   paymentsActivity,
+  runbookTimelineItems,
   paymentsPage,
   paymentsPageMarkdownView,
   paymentsPageView,
@@ -334,6 +337,61 @@ describe('Knowledge page', () => {
       fireEvent.click(screen.getByRole('tab', { name: 'Graph' }));
       expect(await screen.findByTestId('knowledge-graph-container')).toBeTruthy();
       expect(screen.queryByRole('region', { name: 'Selected page' })).toBeNull();
+    });
+  });
+
+  describe('when a timeline is selected in the graph', () => {
+    beforeAll(() => {
+      // React Flow re-measures a node whose type changes (circle to card) and reads the pane zoom from this.
+      window.DOMMatrixReadOnly ??= class {
+        m22 = 1;
+      } as unknown as typeof DOMMatrixReadOnly;
+    });
+    const openCard = (sequence: () => Response, itemLinks: () => Response) => {
+      withInstance(knowledgeGraphWithTimeline);
+      server.use(
+        http.get(`${api}/main/link-counts`, () =>
+          HttpResponse.json({ counts: {} } satisfies KnowledgeLinkCountsResponse),
+        ),
+        http.get(`${api}/main/pages/page-runbook`, () =>
+          HttpResponse.json({
+            ...paymentsPageView,
+            page: runbookPage,
+            notes: [],
+            sequence: { orderBy: 'timeline', itemSchema: null },
+          }),
+        ),
+        http.get(`${api}/main/tree`, ({ request }) =>
+          HttpResponse.json(knowledgeTreeLevelWithTimeline(new URL(request.url).searchParams.get('parentId'))),
+        ),
+        http.get(`${api}/main/pages/page-runbook/links`, () =>
+          HttpResponse.json({ pages: [], edges: [], truncated: false } satisfies KnowledgePageLinksResponse),
+        ),
+        http.get(`${api}/main/pages/page-runbook/sequence`, sequence),
+        http.get(`${api}/main/pages/page-runbook/item-links`, itemLinks),
+      );
+      renderPage('/knowledge?view=graph&page=page-runbook');
+    };
+    // The card node is drawn again as its data arrives, so each check reads the one on screen now.
+    const cardText = () => screen.getByTestId('knowledge-timeline-card').textContent ?? '';
+
+    it('says the items could not load when the timeline read fails, not that it has none', async () => {
+      openCard(
+        () => HttpResponse.json({ error: 'boom' }, { status: 500 }),
+        () => HttpResponse.json({ error: 'unused' }, { status: 500 }),
+      );
+      await waitFor(() => expect(cardText()).toContain('Couldn’t load items.'));
+      expect(cardText()).not.toContain('No items yet.');
+    });
+
+    it('still lists the items when only their links fail to load', async () => {
+      openCard(
+        () => HttpResponse.json(runbookTimelineItems),
+        () => HttpResponse.json({ error: 'Not implemented' }, { status: 501 }),
+      );
+      await waitFor(() => expect(cardText()).toContain('Rolled out'));
+      expect(cardText()).toContain('Paused rollout');
+      expect(cardText()).not.toContain('Couldn’t load items.');
     });
   });
 

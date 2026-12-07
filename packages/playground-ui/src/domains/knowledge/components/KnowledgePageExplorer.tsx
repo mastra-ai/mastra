@@ -1302,6 +1302,7 @@ export function KnowledgePageExplorer({
           hasNewer: cardCursors.length > 1,
           hasOlder: cardPage?.pageId === timelineCardId && !!cardPage.nextCursor,
           pending: timelineCard?.state?.isPending ?? true,
+          failed: !!timelineCard?.state?.isError,
         }
       : undefined;
   const timelineOlder = () => {

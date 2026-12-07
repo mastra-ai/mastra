@@ -192,8 +192,9 @@ function useTimelineCard(knowledgeKey: string) {
     state: {
       data,
       isPending: !items || items.isPending || (itemIds.length > 0 && links.isPending),
-      isError: !!items?.isError || links.isError,
-      error: items?.error ?? links.error ?? null,
+      // Only a failed item read fails the card; without links the items still list, with no lines drawn.
+      isError: !!items?.isError,
+      error: items?.error ?? null,
     },
     onRequestChange: setRequest,
   };
@@ -260,7 +261,7 @@ export default function KnowledgePage() {
         {instances.data && instances.data.length > 1 ? (
           <select
             aria-label="Knowledge instance"
-            className="text-ui-md border-border bg-card h-8 w-fit rounded border px-2"
+            className="text-ui-md h-8 w-fit rounded border border-border bg-card px-2"
             value={knowledgeKey}
             onChange={event => setSearchParams(new URLSearchParams({ instance: event.target.value }))}
           >

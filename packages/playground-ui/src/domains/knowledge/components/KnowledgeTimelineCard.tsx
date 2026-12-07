@@ -44,6 +44,8 @@ export interface KnowledgeTimelineCardData {
   hasNewer: boolean;
   hasOlder: boolean;
   pending?: boolean;
+  /** The items failed to load: the card says so instead of claiming the timeline is empty. */
+  failed?: boolean;
 }
 
 const shortDate = new Intl.DateTimeFormat(undefined, { month: 'short', day: 'numeric' });
@@ -139,7 +141,7 @@ export function KnowledgeTimelineCard({
         {shown === 0 ? (
           <li className="flex items-center px-3" style={{ height: TIMELINE_CARD_ROW }}>
             <Txt as="span" variant="meta" tone="muted">
-              {data.pending ? 'Loading items…' : 'No items yet.'}
+              {data.pending ? 'Loading items…' : data.failed ? 'Couldn’t load items.' : 'No items yet.'}
             </Txt>
           </li>
         ) : (
