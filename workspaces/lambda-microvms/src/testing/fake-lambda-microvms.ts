@@ -116,9 +116,16 @@ async function stop(d: LocalSandboxd, signal: NodeJS.Signals): Promise<void> {
           }).catch(() => {}),
         ),
     );
-    // Running ones only: a finished command's pid may since lead someone else's session. One whose leftovers still run
-    // is listed as running.
-    listed = list.filter(p => p.running).map(p => Number(p.pid));
+    // A finished command's session can still hold a job that redirected its output away (`cmd >/dev/null &`), so it is
+    // taken too, unless its pid now leads someone else's session: Linux reuses a pid only once no process has it as
+    // its session id, so a session whose leader is gone (or is still sandboxd's child) is the command's own.
+    listed = list
+      .filter(p => {
+        if (p.running) return true;
+        const parent = parentOf(Number(p.pid));
+        return parent === undefined || parent === d.child.pid;
+      })
+      .map(p => Number(p.pid));
   } catch {
     // sandboxd already gone, or not answering: its sessions are those found in /proc.
   }
@@ -152,6 +159,16 @@ async function stop(d: LocalSandboxd, signal: NodeJS.Signals): Promise<void> {
     throw new Error(`sandboxd (pid ${d.child.pid}) did not exit after SIGKILL`);
   }
   unseen();
+}
+
+/** A process's parent pid, from /proc; `undefined` when it is gone (or there is no /proc). */
+function parentOf(pid: number, procDir = '/proc'): number | undefined {
+  try {
+    const stat = fs.readFileSync(path.join(procDir, String(pid), 'stat'), 'utf8');
+    return Number(stat.slice(stat.lastIndexOf(')') + 2).split(' ')[1]);
+  } catch {
+    return undefined;
+  }
 }
 
 /**

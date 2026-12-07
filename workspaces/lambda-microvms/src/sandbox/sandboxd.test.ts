@@ -648,6 +648,32 @@ describe('the fake control plane stopping sandboxd', () => {
     expect(alive(job)).toBe(false);
   });
 
+  it.skipIf(!procfs)('ends a job a finished command left running with its output redirected away', async () => {
+    const r = await fetch(`http://127.0.0.1:${d.api}/v1/processes`, {
+      method: 'POST',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({ command: 'sleep 60 </dev/null >/dev/null 2>&1 & echo $! > job.pid', cwd: tmp }),
+    });
+    const { id, pid } = (await r.json()) as { id: string; pid: string };
+    session = Number(pid);
+    // The shell exits and its output closes: sandboxd lists the command as finished, its job still running.
+    let running = true;
+    for (let i = 0; i < 100 && running; i++) {
+      await new Promise(res => setTimeout(res, 50));
+      const list = (await (await fetch(`http://127.0.0.1:${d.api}/v1/processes`)).json()) as {
+        id: string;
+        running: boolean;
+      }[];
+      running = list.find(p => p.id === id)?.running ?? true;
+    }
+    expect(running).toBe(false);
+    const job = Number(fs.readFileSync(path.join(tmp, 'job.pid'), 'utf8'));
+    expect(alive(job)).toBe(true);
+    await stopSandboxd(d);
+    for (let i = 0; i < 40 && alive(job); i++) await new Promise(res => setTimeout(res, 50));
+    expect(alive(job)).toBe(false);
+  });
+
   it.skipIf(procfs)(
     'fails the teardown when the sessions of a sandboxd that does not answer cannot be listed',
     async () => {
