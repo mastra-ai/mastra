@@ -31,6 +31,7 @@ import { WorkflowInformation } from '@mastra/playground-ui/domains/workflows/com
 import { WorkflowRecentRuns } from '@mastra/playground-ui/domains/workflows/runs/workflow-recent-runs';
 import { WorkflowTrigger } from '@mastra/playground-ui/domains/workflows/workflow/workflow-trigger';
 import { useWorkflowRunResourceId } from '@mastra/playground-ui/domains/workflows/workflow/workflow-run-resource-id';
+import { useLinkComponent } from '@mastra/playground-ui/lib/framework';
 import { toast } from '@mastra/playground-ui/utils/toast';
 import { useDeleteWorkflowRun, useWorkflowRuns } from '@mastra/react/hooks/workflows';
 
@@ -42,14 +43,19 @@ function RunActions() {
 function RecentRuns({ workflowId, canDelete }: { workflowId: string; canDelete: boolean }) {
   const { data: runs, isPending, error, hasNextPage, setEndOfListElement } = useWorkflowRuns({ workflowId });
   const { mutateAsync: deleteRun } = useDeleteWorkflowRun({ workflowId });
+  const { navigate, paths } = useLinkComponent();
 
-  // Each deletion awaits its own request, so each failure is reported. The run stays listed to try again.
+  // Each deletion awaits its own request, so each outcome is reported. A run that failed stays listed to try again;
+  // a deleted run goes back to the workflow, so a deleted open run does not stay on screen.
   const deleteOrReport = async (runId: string) => {
     try {
       await deleteRun({ runId });
     } catch {
       toast.error('Failed to delete workflow run');
+      return;
     }
+    toast.success('Workflow run deleted successfully');
+    navigate(paths.workflowLink(workflowId));
   };
 
   if (isPending)
