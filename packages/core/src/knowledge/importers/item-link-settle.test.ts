@@ -304,7 +304,8 @@ describe('importer settle re-resolves timeline item links', () => {
         after = page.edges.at(-1)!.from;
       }
     };
-    const pending = async () => (await storage.importers!.getState('b1'))[KNOWLEDGE_IMPORT_ITEM_LINKS_PENDING_KEY] ?? '';
+    const pending = async () =>
+      (await storage.importers!.getState('b1'))[KNOWLEDGE_IMPORT_ITEM_LINKS_PENDING_KEY] ?? '';
 
     await flush([{ op: 'upsert', item: { sourceId: 'rota', title: 'Rota', body: 'who is on call' } }]);
     const page = await storage.getPageByPath({ scopeId: scope!.id, path: ['notion', 'rota'], read: 'all' });
