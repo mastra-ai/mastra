@@ -64,6 +64,8 @@ export const knowledge = new Knowledge({
 
 The tenant row uses the `org` and `orgRole` options. Stored pins aimed at a scope with a higher `pinnedContextPriority` come first. A run gets its thread pins, then its resource pins, then tenant pins.
 
+The thread and resource declarations set only `access`, `belongsTo` and `pinnedContextPriority`, with `self` as `owner`, so each scope is created by the first write into it rather than whenever a write run starts. A thread's first write creates its resource first and places the thread under it. The tenant, where `self` is `editor`, is still created when a write run starts. The resource is placed under the org of the run that first links it, which can be earlier than its first write when a run holds a scope that belongs to it. See [run scopes](/reference/knowledge/scope-declarations#run-scopes).
+
 ```typescript oxfmt:false
 knowledgeMemoryScopes({ org: 'workspace:$workspaceId', orgRole: 'contributor' })
 // {
