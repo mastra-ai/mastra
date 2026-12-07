@@ -367,6 +367,10 @@ const failedSetupCommands = new Map<string, Set<string>>();
  */
 const SESSION_FAILED_MARKER_DIR = '.mastra-sandbox/session-failed';
 
+/**
+ * The marker file name for a failure key. The key holds the user's setup
+ * command; its sha256 digest keeps that text out of every shell command.
+ */
 function failedSetupMarkerName(key: string): string {
   return createHash('sha256').update(key).digest('hex');
 }
@@ -661,7 +665,10 @@ export function createEnvironmentSetupHook(
       probeCloneFailures(sandbox, root),
     );
     // The keys the boot records failures under: the session's own repository
-    // by its bare command, the others prefixed with their slug.
+    // by its bare command, the others prefixed with their slug. The boot finds
+    // its own repository by link id, this hook by name. Both names come from
+    // the same repository row and each appears once in the environment. If
+    // they ever disagree, the read-back misses and the command runs again.
     const failedSetupKey = (repo: SessionEnvironmentRepository) =>
       repo.slug.toLowerCase() === repoFullName.toLowerCase() ? repo.setupCommand! : `${repo.slug}:${repo.setupCommand}`;
     restoreFailedSetupCommands(
