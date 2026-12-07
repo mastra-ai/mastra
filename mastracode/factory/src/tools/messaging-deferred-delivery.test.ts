@@ -1,0 +1,245 @@
+import { mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import path from 'node:path';
+
+import { LLMock } from '@copilotkit/aimock';
+import { createMastraCode } from '@mastra/code-sdk';
+import {
+  resolveAuthenticatedCredentialTenant,
+  setCredentialStoreProvider,
+} from '@mastra/code-sdk/agents/credential-resolver';
+import { EventEmitterPubSub } from '@mastra/core/events';
+import { dispatchDueNotifications } from '@mastra/core/notifications';
+import { RequestContext } from '@mastra/core/request-context';
+import { LibSQLStore } from '@mastra/libsql';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+
+import { createSessionAsRowOwner } from '../integrations/subscription-session.js';
+import { createSourceControlSessionLookup } from '../session/factory-session.js';
+import { createFactoryStorageForTests } from '../storage/test-utils.js';
+import { SIGNAL_RATE_LIMIT, SIGNAL_RATE_WINDOW_MS, createFactoryMessagingTools } from './messaging-tools.js';
+import type { FactoryToolScope } from './scope.js';
+
+vi.setConfig({ testTimeout: 60_000 });
+
+const ORG = 'org-1';
+const SENDER = 'session-sender';
+const TARGET = 'session-target';
+const TARGET_OWNER = 'user-target';
+const MODEL = 'gpt-5.4-mini';
+
+let directory: string;
+let mock: LLMock;
+let stops: Array<() => Promise<void> | void>;
+
+beforeEach(async () => {
+  directory = mkdtempSync(path.join(tmpdir(), 'factory-deferred-messages-'));
+  mock = new LLMock({ port: 0 });
+  mock.onMessage(/.*/, { content: 'Read it.' });
+  await mock.start();
+  vi.stubEnv('OPENAI_BASE_URL', `${mock.url.replace(/\/+$/, '')}/v1`);
+  vi.stubEnv('OPENAI_API_KEY', 'process-env-key-must-not-be-used');
+  vi.stubEnv('MASTRA_APP_DATA_DIR', path.join(directory, 'app-data'));
+  vi.stubEnv('MASTRACODE_DISABLE_UNIX_SOCKET_PUBSUB', '1');
+  vi.stubEnv('MASTRACODE_DISABLE_OBSERVATIONAL_MEMORY', '1');
+  stops = [];
+  setCredentialStoreProvider(
+    tenant => ({
+      allowEnvironmentFallback: false,
+      reload: () => {},
+      get: () => ({ type: 'api_key', key: `key-for-${tenant.userId}` }),
+      getStoredApiKey: () => `key-for-${tenant.userId}`,
+      getApiKey: async () => `key-for-${tenant.userId}`,
+    }),
+    async requestContext => resolveAuthenticatedCredentialTenant(requestContext),
+  );
+});
+
+afterEach(async () => {
+  setCredentialStoreProvider(undefined);
+  for (const stop of stops.splice(0).reverse()) await stop();
+  await mock.stop();
+  vi.unstubAllEnvs();
+  rmSync(directory, { recursive: true, force: true });
+});
+
+async function seedSessions() {
+  const seed = await createFactoryStorageForTests();
+  const sourceControl = seed.sourceControl.forIntegration('github');
+  const project = await seed.projects.create({ orgId: ORG, userId: TARGET_OWNER, input: { name: 'Mastra' } });
+  const installation = await sourceControl.installations.upsert({
+    orgId: ORG,
+    connectedByUserId: TARGET_OWNER,
+    externalId: '1',
+  });
+  const repository = await sourceControl.repositories.upsert({
+    orgId: ORG,
+    input: { installationId: installation.id, externalId: '2', slug: 'mastra-ai/mastra', defaultBranch: 'main' },
+  });
+  const connection = await sourceControl.connections.create({
+    orgId: ORG,
+    factoryProjectId: project.id,
+    installationId: installation.id,
+    createdByUserId: TARGET_OWNER,
+  });
+  const link = await sourceControl.projectRepositories.link({
+    orgId: ORG,
+    connectionId: connection.id,
+    repositoryId: repository.id,
+  });
+  for (const [sessionId, userId] of [
+    [SENDER, 'user-sender'],
+    [TARGET, TARGET_OWNER],
+  ]) {
+    await sourceControl.sessions.create({
+      sessionId: sessionId!,
+      projectRepositoryId: link.id,
+      factoryProjectId: project.id,
+      orgId: ORG,
+      userId: userId!,
+      branch: `user/session-${sessionId}`,
+      baseBranch: 'main',
+      visibility: 'org',
+    });
+  }
+  return { seed, project, sessions: createSourceControlSessionLookup([sourceControl]) };
+}
+
+/** One Factory server process over the shared database, waking sessions as their row's owner as Factory does. */
+async function startInstance(sessions: Awaited<ReturnType<typeof seedSessions>>['sessions']) {
+  const settingsPath = path.join(directory, 'settings.json');
+  writeFileSync(
+    settingsPath,
+    JSON.stringify({
+      onboarding: { skippedAt: '2026-01-01T00:00:00.000Z', version: 1 },
+      models: { activeModelPackId: null, modeDefaults: { build: `openai/${MODEL}`, plan: `openai/${MODEL}` } },
+    }),
+  );
+  let controller: Awaited<ReturnType<typeof createMastraCode>>['controller'] | undefined;
+  const ownerOf = async (sessionId: string) => {
+    const row = await sessions.getBySessionId(sessionId);
+    if (!row?.factoryProjectId) throw new Error(`no row for ${sessionId}`);
+    return row;
+  };
+  const code = await createMastraCode({
+    cwd: directory,
+    homeDir: directory,
+    configDir: '.mastracode-test',
+    settingsPath,
+    storage: new LibSQLStore({ id: 'deferred-messages', url: `file:${path.join(directory, 'mastra.db')}` }),
+    storageBackend: 'libsql',
+    pubsub: new EventEmitterPubSub(),
+    disableMcp: true,
+    disableHooks: true,
+    disableEnvFile: true,
+    disablePlugins: true,
+    disableGithubSignals: true,
+    createInitialThread: false,
+    prepareWakeRequestContext: async ({ requestContext, resourceId }) => {
+      const row = await ownerOf(resourceId);
+      requestContext.set('user', { workosId: row.userId, organizationId: row.orgId });
+    },
+    resumeWakeSession: async ({ resourceId, threadId }) => {
+      const row = await ownerOf(resourceId);
+      await createSessionAsRowOwner(controller!, {
+        sessionId: resourceId,
+        ownerResourceId: resourceId,
+        row,
+        tags: { factoryProjectId: row.factoryProjectId! },
+        threadId,
+      });
+    },
+  });
+  controller = code.controller;
+  return code;
+}
+
+describe('session messages past the rate cap', () => {
+  it('are delivered once, in the order they were sent, by another server after the one that accepted them is gone', async () => {
+    const { seed, project, sessions } = await seedSessions();
+    const first = await startInstance(sessions);
+    let firstStopped = false;
+    const stopFirst = async () => {
+      if (firstStopped) return;
+      firstStopped = true;
+      await first.controller.shutdown?.();
+    };
+    stops.push(stopFirst);
+    const target = await first.controller.createSession({
+      id: TARGET,
+      resourceId: TARGET,
+      ownerId: TARGET_OWNER,
+      requestContext: new RequestContext([['user', { workosId: TARGET_OWNER, organizationId: ORG }]]),
+    });
+    const threadId = target.thread.getId()!;
+    await first.controller.deleteSession({ sessionId: TARGET });
+
+    // The sender already used its cap on the target's thread over the last few minutes.
+    const notifications = (await first.controller.getMastra()!.getStorage()!.getStore('notifications'))!;
+    const now = Date.now();
+    for (let i = 0; i < SIGNAL_RATE_LIMIT; i += 1) {
+      const record = await notifications.createNotification({
+        agentId: first.codeAgent.id,
+        resourceId: TARGET,
+        threadId,
+        source: 'factory-session',
+        kind: 'message',
+        priority: 'medium',
+        summary: `earlier ${i}`,
+        sourceId: SENDER,
+        attributes: { 'from-session': SENDER },
+        metadata: { factoryRateSlot: new Date(now - 9 * 60_000 + i * 30_000).toISOString() },
+      });
+      await notifications.updateNotification({ id: record.id, threadId, status: 'delivered' });
+    }
+
+    const scope: FactoryToolScope = {
+      orgId: ORG,
+      factoryProjectId: project.id,
+      userId: 'user-sender',
+      sessionId: SENDER,
+      resourceId: SENDER,
+      threadId: SENDER,
+      kind: 'user',
+      interactive: true,
+    };
+    const tools = createFactoryMessagingTools(scope, {
+      sessions,
+      workItems: seed.workItems,
+      auditRecorder: { record: async () => null } as never,
+      messaging: async () => ({ controller: first.controller, notifications, agent: first.codeAgent }),
+    }) as unknown as Record<string, { execute: (input: unknown, context: unknown) => Promise<{ deliverAt?: string }> }>;
+    const signal = (message: string) =>
+      tools.factory_signal_session!.execute({ sessionId: TARGET, message, priority: 'medium' }, {});
+
+    const queued = [await signal('first past the cap'), await signal('second past the cap')];
+    const dueTimes = queued.map(result => Date.parse(result.deliverAt!));
+    expect(queued).toMatchObject([{ delivered: 'queued' }, { delivered: 'queued' }]);
+    expect(dueTimes[0]).toBe(now - 9 * 60_000 + SIGNAL_RATE_WINDOW_MS);
+    expect(dueTimes[1]).toBe(now - 9 * 60_000 + 30_000 + SIGNAL_RATE_WINDOW_MS);
+    // Nothing woke the target to hold them.
+    expect(await first.controller.getSession(TARGET)).toBeUndefined();
+    await stopFirst();
+
+    const second = await startInstance(sessions);
+    stops.push(() => second.controller.shutdown?.());
+    const store = (await second.controller.getMastra()!.getStorage()!.getStore('notifications'))!;
+    const pass = () =>
+      dispatchDueNotifications({
+        mastra: second.controller.getMastra()!,
+        storage: store,
+        resourceId: TARGET,
+        now: new Date(dueTimes[1]! + 1_000),
+      });
+
+    const delivered = await pass();
+
+    expect(delivered.failed.map(failure => failure.error)).toEqual([]);
+    expect(delivered.delivered.map(record => record.summary)).toEqual(['first past the cap', 'second past the cap']);
+    await vi.waitFor(
+      () => expect(JSON.stringify(mock.getRequests().map(request => request.body))).toContain('second past the cap'),
+      { timeout: 30_000 },
+    );
+    expect((await pass()).delivered).toEqual([]);
+  });
+});

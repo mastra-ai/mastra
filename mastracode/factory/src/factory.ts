@@ -1559,9 +1559,9 @@ export class MastraFactory {
       : undefined;
     // Factory messaging needs the controller and its notifications store, which exist once the mount is up.
     const factoryMessaging = async () => {
-      const controller = this.#prepared?.base.controller;
-      const notifications = await controller?.getMastra()?.getStorage()?.getStore('notifications');
-      return controller && notifications ? { controller, notifications } : null;
+      const base = this.#prepared?.base;
+      const notifications = await base?.controller.getMastra()?.getStorage()?.getStore('notifications');
+      return base && notifications ? { controller: base.controller, notifications, agent: base.codeAgent } : null;
     };
     const factoryReporting = async (): Promise<FactoryReporting | null> => {
       const messaging = await factoryMessaging();
