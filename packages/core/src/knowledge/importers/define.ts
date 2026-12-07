@@ -5,7 +5,7 @@ import { createStandardSchemaIssuesError } from '../../tools/validation';
 import type { KnowledgeImporterRunBinding } from './host';
 import { EMPTY_KNOWLEDGE_IMPORTER_SETTINGS_SCHEMA, jsonSchemaRefs } from './manifest';
 import type { KnowledgeImporterManifest } from './manifest';
-import type { KnowledgeImportDeclaration, KnowledgeImportItem } from './types';
+import type { KnowledgeImportDeclaration, KnowledgeImportItem, KnowledgeImportSequenceItem } from './types';
 
 /** @experimental */
 export interface KnowledgeImporterCredentialSlot {
@@ -23,6 +23,22 @@ export interface KnowledgeImporterItems {
   declare(item: KnowledgeImportDeclaration): Promise<void>;
   /** Only on a positive signal from the source (archived, trashed), never because an item was missing. */
   remove(sourceId: string): Promise<void>;
+  /**
+   * Writes one item of a sequence page: `sequence` is the `sourceId` of a page this importer declared
+   * with `sequence`. Throws `KnowledgeImporterHostConflictError` (`unsupported`) when the host takes
+   * no sequence items (`capabilities.sequences` false at run start), before anything is buffered;
+   * uncaught, it ends the run as a non-retryable `importer_error`.
+   */
+  sequenceItem(sequence: string, item: KnowledgeImportSequenceItem): Promise<void>;
+  /** Removes a sequence item; only on a positive signal from the source (deleted). Throws as {@link sequenceItem} does. */
+  removeSequenceItem(sequence: string, externalId: string): Promise<void>;
+  /**
+   * The last `fingerprint` each item landed with, by sourceId; an item with none (never imported,
+   * removed, or sent without one) is left out. Reads this run's own upserts and removes first, landed
+   * or not. Empty on a host that doesn't keep fingerprints, so fetch what it leaves out.
+   * @experimental
+   */
+  fingerprints(sourceIds: string[]): Promise<Record<string, string>>;
 }
 
 /** The importer's cursor store. Values are strings; keep them small. */

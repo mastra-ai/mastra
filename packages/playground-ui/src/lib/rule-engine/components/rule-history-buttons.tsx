@@ -1,6 +1,7 @@
 import { Button } from '@/ds/components/Button';
 import { Kbd } from '@/ds/components/Kbd/kbd';
 import { IconArrowUndoUp } from '@/ds/icons/central/IconArrowUndoUp';
+import { RedoIcon } from '@/ds/icons/RedoIcon';
 import { isMacPlatform } from '@/lib/platform';
 
 /**
@@ -53,7 +54,7 @@ export function HistoryButtons({
         aria-disabled={!canRedo || undefined}
         onClick={onRedo}
       >
-        <IconArrowUndoUp className="-scale-x-100" />
+        <RedoIcon />
       </Button>
     </div>
   );

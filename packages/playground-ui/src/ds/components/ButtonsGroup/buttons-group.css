@@ -114,6 +114,13 @@
     --control-border: 1px;
   }
 
+  /* A pressed toggle of that material (`aria-pressed`) holds the hover tint and a full-ink glyph, so a group of
+     raised toggles shows which ones are on. Hover and press still answer over it. */
+  [data-slot='buttons-group'] > [aria-pressed='true']:is(.shadow-raised, .shadow-input) {
+    --surface-tint: var(--fill-hover);
+    --control-icon-rest: var(--foreground);
+  }
+
   /* One border per seam, and no overlap. A border is a translucent alpha of the
      foreground, so two 1px edges collapsed onto the same pixel (the `-ml-px` trick) stack
      to double the alpha and out-read the ring around the group. The left segment owns the

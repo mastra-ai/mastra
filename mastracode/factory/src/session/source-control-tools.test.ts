@@ -2,6 +2,7 @@ import { execFileSync, spawnSync } from 'node:child_process';
 import { cpSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import * as os from 'node:os';
 import * as path from 'node:path';
+import { workItemBranch } from '@internal/factory-contract';
 import type { AgentControllerRequestContext } from '@mastra/core/agent-controller';
 import { RequestContext } from '@mastra/core/request-context';
 import { afterAll, afterEach, beforeAll, describe, expect, it, vi } from 'vitest';
@@ -717,7 +718,8 @@ describe('createSourceControlTools', () => {
       expect(built.source_control_create_change_request!.description).toContain('acme/repo, acme/other');
       const pushSchema = built.source_control_push_branch!.inputSchema as any;
       expect(pushSchema.safeParse({}).success).toBe(true);
-      expect(Object.keys(pushSchema.shape)).toEqual(['repository']);
+      expect(Object.keys(pushSchema.shape)).toEqual(['repository', 'workItem']);
+      expect(pushSchema.safeParse({ workItem: 'refs/heads/main' }).success).toBe(false);
       const crSchema = built.source_control_create_change_request!.inputSchema as any;
       expect(Object.keys(crSchema.shape).sort()).toEqual(['body', 'draft', 'repository', 'title']);
     });
@@ -1382,18 +1384,15 @@ describe.each(['github', 'gitlab'])('source_control_push_branch with real Git (%
       cloneUrl,
       authorization: { scheme: 'bearer', token: 'test-token', username: 'test' },
     });
-    const built = await createSourceControlTools({
-      requestContext: requestContext(),
-      providers: [{ id: provider, storage: setup.storage, versionControl: setup.versionControl }],
-      audit: setup.audit,
-    });
     const hooks: { afterCommand?: (args: string[]) => void } = {};
     const sandbox = {
       id: 'real-git',
       provider: 'custom',
       workingDirectory: root,
       async executeCommand(command: string, args: string[] = [], options?: { env?: Record<string, string> }) {
-        const result = spawnSync(command === 'git' ? gitBinary : command, args, {
+        const localArgs =
+          args[2] === 'push' && args.includes(cloneUrl) ? ['-c', `url.${origin}.insteadOf=${cloneUrl}`, ...args] : args;
+        const result = spawnSync(command === 'git' ? gitBinary : command, localArgs, {
           encoding: 'utf8',
           env: { ...env, ...options?.env },
           timeout: 10_000,
@@ -1403,12 +1402,186 @@ describe.each(['github', 'gitlab'])('source_control_push_branch with real Git (%
         return { exitCode: result.status ?? 1, stdout: result.stdout, stderr: result.stderr };
       },
     };
-    const push = () =>
-      (built.source_control_push_branch!.execute as any)(repository === 'acme/repo' ? {} : { repository }, {
-        workspace: { sandbox },
+    const push = async (
+      workItem?: string,
+      cardStorage?: Pick<Awaited<ReturnType<typeof createFactoryStorageForTests>>, 'workItems' | 'intake'>,
+    ) => {
+      const built = await createSourceControlTools({
+        requestContext: requestContext(),
+        providers: [{ id: provider, storage: setup.storage, versionControl: setup.versionControl }],
+        audit: setup.audit,
+        ...cardStorage,
       });
+      return (built.source_control_push_branch!.execute as any)(
+        { ...(repository === 'acme/repo' ? {} : { repository }), ...(workItem ? { workItem } : {}) },
+        { workspace: { sandbox } },
+      );
+    };
     const remote = (...args: string[]) => git('--git-dir', origin, ...args);
     return { ...setup, root, checkout, git, commit, base, push, remote, hooks };
+  }
+
+  if (provider === 'github') {
+    describe('followed Work card', () => {
+      beforeAll(() => seedTemplate('acme/repo'));
+
+      async function followedCard({ followed = true, cardRepo = 'acme/repo', recorded = true, linear = false } = {}) {
+        const setup = await checkoutFixture('acme/repo');
+        const { workItems, intake } = await createFactoryStorageForTests();
+        const orgId = 'org-1';
+        const factoryProjectId = 'project-1';
+        if (linear) {
+          await intake.saveConfig({
+            orgId,
+            config: {
+              linear: { enabled: true, sourceIds: null, repositoryByLinearProject: { 'linear-project': cardRepo } },
+            },
+          });
+        }
+        const { item } = await workItems.upsert({
+          orgId,
+          userId: 'user-1',
+          factoryProjectId,
+          input: {
+            board: 'work',
+            title: 'Followed fix',
+            stages: ['pr-review'],
+            ...(linear ? { externalSource: { integrationId: 'linear', type: 'issue', externalId: 'ENG-1' } } : {}),
+            metadata: {
+              ...(linear ? { linearProjectId: 'linear-project', identifier: 'ENG-1' } : { repository: cardRepo }),
+              ...(recorded ? { openPullRequestNumber: 17 } : {}),
+            },
+          },
+        });
+        if (followed) {
+          await workItems.subscribeToWorkItem({
+            orgId,
+            factoryProjectId,
+            workItemId: item.id,
+            sessionId: 'session-1',
+            threadId: 'thread-1',
+            resourceId: factoryProjectId,
+            userId: 'user-1',
+            reason: 'subscribed',
+          });
+        }
+        const target = linear ? 'factory/linear-eng-1' : workItemBranch({ id: item.id, source: 'manual' });
+        const ref = 'refs/heads/' + target;
+        const pr = {
+          id: '17',
+          state: 'open',
+          merged: false,
+          headSha: setup.base,
+          headRepositoryExternalId: 'project-1',
+          headBranch: target,
+        };
+        setup.getPullRequest.mockResolvedValue(pr);
+        setup.remote('update-ref', ref, setup.base);
+        return { ...setup, ref, pr, target, run: () => setup.push(item.id, { workItems, intake }) };
+      }
+
+      it('pushes a followed card fix without moving the caller branch or changing its state (#29811)', async () => {
+        const { git, commit, base, target, ref, remote, run, storage, emitAgent } = await followedCard();
+        const head = commit('review fix');
+        const before = structuredClone(await storage.sessionRepositories.listBySession({ sessionId: 'session-1' }));
+        await expect(run()).resolves.toMatchObject({ branch: target, commit: head });
+        expect(remote('rev-parse', ref)).toBe(head);
+        expect(remote('rev-parse', 'refs/heads/main')).toBe(base);
+        expect(git('branch', '--show-current')).toBe('main');
+        expect(git('branch', '--list')).not.toContain(target);
+        expect(await storage.sessionRepositories.listBySession({ sessionId: 'session-1' })).toEqual(before);
+        expect(emitAgent).toHaveBeenCalledWith(
+          expect.objectContaining({
+            input: expect.objectContaining({
+              metadata: expect.objectContaining({ branch: target, commit: head, workItemId: expect.any(String) }),
+            }),
+          }),
+        );
+      });
+
+      it('updates the PR in the Linear project’s mapped repository', async () => {
+        const { commit, ref, remote, run } = await followedCard({ linear: true });
+        const head = commit('review fix');
+        await expect(run()).resolves.toMatchObject({ commit: head, upToDate: false });
+        expect(remote('rev-parse', ref)).toBe(head);
+      });
+
+      it('updates the PR even when checkout config would push only submodules', async () => {
+        const { git, commit, ref, remote, run } = await followedCard();
+        git('config', 'push.recurseSubmodules', 'only');
+        const head = commit('review fix');
+        await run();
+        expect(remote('rev-parse', ref)).toBe(head);
+      });
+
+      it('reports that the PR already has the commit', async () => {
+        const { base, ref, remote, run, emitAgent } = await followedCard();
+        await expect(run()).resolves.toMatchObject({ commit: base, upToDate: true });
+        expect(remote('rev-parse', ref)).toBe(base);
+        expect(emitAgent).toHaveBeenCalledWith(
+          expect.objectContaining({
+            input: expect.objectContaining({ metadata: expect.objectContaining({ upToDate: true }) }),
+          }),
+        );
+      });
+
+      it('refuses a card with no recorded PR without looking up a PR', async () => {
+        const { base, commit, ref, remote, run, getPullRequest, emitAgent } = await followedCard({ recorded: false });
+        commit('review fix');
+        await expect(run()).rejects.toThrow('The work item has no recorded open pull request.');
+        expect(getPullRequest).not.toHaveBeenCalled();
+        expect(remote('rev-parse', ref)).toBe(base);
+        expect(emitAgent).not.toHaveBeenCalled();
+      });
+
+      it.each(['not followed', 'different repository', 'missing PR', 'closed', 'fork', 'different branch'])(
+        'refuses to push when the destination is %s',
+        async condition => {
+          const setup = await followedCard({
+            followed: condition !== 'not followed',
+            cardRepo: condition === 'different repository' ? 'acme/other' : 'acme/repo',
+          });
+          if (condition === 'missing PR') setup.getPullRequest.mockResolvedValue(null);
+          if (condition === 'closed') setup.pr.state = 'closed';
+          if (condition === 'fork') setup.pr.headRepositoryExternalId = 'fork';
+          if (condition === 'different branch') setup.pr.headBranch = 'main';
+          setup.commit('review fix');
+          await expect(setup.run()).rejects.toThrow(/does not follow|selected repository|does not match/);
+          expect(setup.remote('rev-parse', setup.ref)).toBe(setup.base);
+          expect(setup.emitAgent).not.toHaveBeenCalled();
+        },
+      );
+
+      it('pushes the verified commit even if local HEAD advances before the push', async () => {
+        const { git, commit, ref, remote, run, hooks } = await followedCard();
+        const head = commit('verified fix');
+        hooks.afterCommand = args => {
+          if (args.includes('merge-base')) commit('later local change');
+        };
+        await expect(run()).resolves.toMatchObject({ commit: head });
+        expect(remote('rev-parse', ref)).toBe(head);
+        expect(git('rev-parse', 'HEAD')).not.toBe(head);
+      });
+
+      it.each(['diverged', 'grafted', 'deleted', 'updated'])(
+        'leaves the remote alone when the PR branch %s',
+        async condition => {
+          const { git, commit, base, checkout, ref, remote, pr, run } = await followedCard();
+          git('switch', '-c', 'other-change', base);
+          const moved = commit('other fix');
+          if (condition === 'deleted') remote('update-ref', '-d', ref);
+          else git('push', 'origin', `HEAD:${ref}`);
+          if (condition !== 'updated') git('switch', 'main');
+          const head = commit('review fix');
+          if (condition === 'grafted')
+            writeFileSync(path.join(checkout, '.git', 'info', 'grafts'), `${head} ${moved}\n`);
+          const diverged = condition === 'diverged' || condition === 'grafted';
+          if (diverged) pr.headSha = moved;
+          await expect(run()).rejects.toThrow(diverged ? /Update your checkout/ : /stale info/);
+          expect(remote('for-each-ref', '--format=%(objectname)', ref)).toBe(condition === 'deleted' ? '' : moved);
+        },
+      );
+    });
   }
 
   describe.each(['acme/repo', 'acme/other'])('%s', repository => {

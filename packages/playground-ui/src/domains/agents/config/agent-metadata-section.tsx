@@ -52,7 +52,7 @@ export const AgentMetadataSection = ({
                 {title}
               </Txt>
               {count !== undefined && count > 0 && (
-                <Txt as="span" variant="caption" tone="muted" className="tabular-nums">
+                <Txt as="span" variant="caption" tone="muted" numeric>
                   {count}
                 </Txt>
               )}
@@ -69,7 +69,7 @@ export const AgentMetadataSection = ({
                     rel="noopener noreferrer"
                     className="opacity-0 group-focus-within/metadata:opacity-100 group-hover/metadata:opacity-100 pointer-coarse:inline-flex pointer-coarse:min-h-11 pointer-coarse:min-w-11 pointer-coarse:items-center pointer-coarse:justify-center pointer-coarse:opacity-100"
                   >
-                    <Icon className="text-muted-foreground" size="xs">
+                    <Icon tone="muted" size="xs">
                       {hint.icon || <IconCircleInfo />}
                     </Icon>
                   </a>

@@ -59,7 +59,7 @@ export const studioComponents: Components<StudioCatalog> = {
   ),
   Card: ({ props, children }) => (
     <Card>
-      <CardContent className="flex flex-col gap-4">
+      <CardContent>
         {(props.title || props.description) && (
           <div className="flex flex-col gap-1">
             {props.title && <CardTitle>{props.title}</CardTitle>}
@@ -91,18 +91,20 @@ export const studioComponents: Components<StudioCatalog> = {
         <Txt as="span" variant="label" tone="muted">
           {props.label}
         </Txt>
-        <Txt as="span" variant="display" tone="ink" className="tabular-nums">
+        <Txt as="span" variant="display" tone="ink" numeric>
           {props.value}
         </Txt>
         {(props.detail || TrendIcon) && (
-          <Txt as="span" variant="caption" tone="muted" className="flex items-center gap-1">
+          <span className="flex items-center gap-1.5">
             {TrendIcon && (
-              <Icon size="sm">
+              <Icon size="sm" tone="muted">
                 <TrendIcon aria-hidden />
               </Icon>
             )}
-            {props.detail}
-          </Txt>
+            <Txt as="span" variant="caption" tone="muted">
+              {props.detail}
+            </Txt>
+          </span>
         )}
       </div>
     );
@@ -133,7 +135,7 @@ export const studioComponents: Components<StudioCatalog> = {
   List: ({ props }) => {
     const ListElement = props.ordered ? 'ol' : 'ul';
     return (
-      <ListElement className={cn('flex flex-col gap-1 ps-5', props.ordered ? 'list-decimal' : 'list-disc')}>
+      <ListElement className={cn('flex flex-col gap-1 ps-6', props.ordered ? 'list-decimal' : 'list-disc')}>
         {props.items.map((item, index) => (
           <li key={index}>
             <Txt as="span" variant="body" tone="ink">
@@ -209,7 +211,7 @@ export const studioComponents: Components<StudioCatalog> = {
     const interactive = useContext(GenUiInteractiveContext);
     const [checked, setChecked] = useBoundProp<boolean>(props.checked, bindings?.checked);
     return (
-      <Field orientation="horizontal" className="gap-1.5">
+      <Field orientation="horizontal">
         <Checkbox
           checked={checked ?? false}
           disabled={!interactive}

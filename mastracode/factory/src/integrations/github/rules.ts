@@ -1419,9 +1419,7 @@ export class GithubRules {
       const boardEvent = boardEventFor(context);
       if (boardEvent) context.boardEvent = boardEvent;
 
-      const ownedByDeployment = deploymentOwnsEvent(
-        this.options.github.rules,
-        boardEventHandlers(this.#boards(project), eventBoardId(context), 'github'),
+      const ownedByDeployment = deploymentOwnsEvent(boardEventHandlers(this.#boards(project), eventBoardId(context), 'github'),
         event,
       );
       const rule = selectEventRule(
