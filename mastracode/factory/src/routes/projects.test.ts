@@ -1612,7 +1612,7 @@ describe('ProjectRoutes', () => {
             if (this.logPages.length && options?.logsOffset !== undefined) {
               let start = 0;
               const page = this.logPages.find(lines => (start += lines.length) > options.logsOffset!) ?? [];
-              return { buildId, status: 'failed', error: 'setup failed', logs: page };
+              return { buildId, status: 'failed', error: 'setup failed', ...(page.length ? { logs: page } : {}) };
             }
             return this.printed
               ? {
@@ -1746,7 +1746,7 @@ describe('ProjectRoutes', () => {
         });
 
         const detail = await app.request(
-          `/web/factory/projects/${project.id}/environment/builds/${encodeURIComponent('tpl-1:build-2')}`,
+          `/web/factory/projects/${project.id}/environment/builds/${encodeURIComponent('tpl-1:build-2')}?logsOffset=0`,
         );
         expect(detail.status).toBe(200);
         const detailText = await detail.text();
@@ -1798,16 +1798,21 @@ describe('ProjectRoutes', () => {
         // The route decoded the composite id and resolved heads from the pinned template, not GitHub.
         expect(sandbox.reads.at(-1)).toEqual({ buildId: 'tpl-1:build-1', heads: { api: SHA } });
 
-        // Providers return one log page per read; the route reads pages until one is empty.
+        // The route passes `logsOffset` through and returns that one page; the caller pages on.
         sandbox.logPages = [['line 1', 'line 2'], ['line 3']];
-        const paged = await app.request(
-          `/web/factory/projects/${project.id}/environment/builds/${encodeURIComponent('tpl-1:build-1')}`,
-        );
-        expect(((await paged.json()) as { build: { logs: string[] } }).build.logs).toEqual([
-          'line 1',
-          'line 2',
-          'line 3',
-        ]);
+        const page = async (query: string) => {
+          const res = await app.request(
+            `/web/factory/projects/${project.id}/environment/builds/${encodeURIComponent('tpl-1:build-1')}${query}`,
+          );
+          return { status: res.status, build: ((await res.json()) as { build?: { logs?: string[] } }).build };
+        };
+        expect((await page('?logsOffset=0')).build?.logs).toEqual(['line 1', 'line 2']);
+        expect((await page('?logsOffset=2')).build?.logs).toEqual(['line 3']);
+        expect((await page('?logsOffset=3')).build?.logs).toBeUndefined();
+        // A status poll reads no log at all.
+        expect((await page('')).build?.logs).toBeUndefined();
+        expect((await page('?logsOffset=-1')).status).toBe(400);
+        expect((await page('?logsOffset=abc')).status).toBe(400);
         sandbox.logPages = [];
 
         sandbox.withHistory = true;
