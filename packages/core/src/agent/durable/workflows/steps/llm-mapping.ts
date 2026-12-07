@@ -68,6 +68,7 @@ const durableLLMMappingOutputSchema = z.object({
   tracingTermination: z.custom<SpanTermination>().optional(),
   deadlineTimeout: z.object({ timeoutType: z.literal('total'), timeoutMs: z.number() }).optional(),
   runAborted: z.boolean().optional(),
+  threadTripwire: z.boolean().optional(),
   processorRetryCount: z.number().optional(),
   processorRetryFeedback: z.string().optional(),
   releasedToolResultIds: z.array(z.string()).optional(),
@@ -531,6 +532,10 @@ export function createDurableLLMMappingStep() {
         ...(suspensionReportedUsage ? { suspensionReportedUsage } : {}),
         ...(deadlineTimeout ? { deadlineTimeout } : {}),
         ...(runAborted ? { runAborted } : {}),
+        // The model step or a tool call of this iteration closed the produced thread stream with a tripwire part.
+        ...(llmOutput.threadTripwire || toolResults.some(result => result?.threadTripwire === true)
+          ? { threadTripwire: true }
+          : {}),
         deferredStepFinishChunk,
         completionStartTime: llmOutput.completionStartTime,
         timeToFirstTokenMs: llmOutput.timeToFirstTokenMs,

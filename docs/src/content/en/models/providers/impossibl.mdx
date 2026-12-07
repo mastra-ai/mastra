@@ -7,7 +7,7 @@ description: "Browse Impossibl model IDs, capabilities, context windows, and pri
 
 # <img src="https://models.dev/logos/impossibl.svg" alt="Impossibl logo" className="inline w-8 h-8 mr-2 align-middle dark:invert dark:brightness-0 dark:contrast-200" />Impossibl
 
-Access 76 Impossibl models through Mastra's model router. Authentication is handled automatically using the `IMPOSSIBL_API_KEY` environment variable.
+Access 67 Impossibl models through Mastra's model router. Authentication is handled automatically using the `IMPOSSIBL_API_KEY` environment variable.
 
 Learn more in the [Impossibl documentation](https://impossibl.com/docs/models).
 
@@ -30,7 +30,7 @@ const response = await agent.generate("Hello!");
 
 // Stream a response
 const stream = await agent.stream("Tell me a story");
-for await (const chunk of stream) {
+for await (const chunk of stream.textStream) {
   console.log(chunk);
 }
 ```
@@ -286,30 +286,6 @@ Mastra uses the OpenAI-compatible `/chat/completions` endpoint. Some provider-sp
     "outputCost": 15
   },
   {
-    "model": "impossibl/openai/gpt-3.5-turbo",
-    "imageInput": false,
-    "audioInput": false,
-    "videoInput": false,
-    "toolUsage": false,
-    "reasoning": false,
-    "contextWindow": 16385,
-    "maxOutput": 4096,
-    "inputCost": 0.5,
-    "outputCost": 1.5
-  },
-  {
-    "model": "impossibl/openai/gpt-4-turbo",
-    "imageInput": true,
-    "audioInput": false,
-    "videoInput": false,
-    "toolUsage": true,
-    "reasoning": false,
-    "contextWindow": 128000,
-    "maxOutput": 4096,
-    "inputCost": 10,
-    "outputCost": 30
-  },
-  {
     "model": "impossibl/openai/gpt-4.1",
     "imageInput": true,
     "audioInput": false,
@@ -332,18 +308,6 @@ Mastra uses the OpenAI-compatible `/chat/completions` endpoint. Some provider-sp
     "maxOutput": 32768,
     "inputCost": 0.4,
     "outputCost": 1.6
-  },
-  {
-    "model": "impossibl/openai/gpt-4.1-nano",
-    "imageInput": true,
-    "audioInput": false,
-    "videoInput": false,
-    "toolUsage": true,
-    "reasoning": false,
-    "contextWindow": 1047576,
-    "maxOutput": 32768,
-    "inputCost": 0.1,
-    "outputCost": 0.4
   },
   {
     "model": "impossibl/openai/gpt-4o",
@@ -610,18 +574,6 @@ Mastra uses the OpenAI-compatible `/chat/completions` endpoint. Some provider-sp
     "outputCost": 12
   },
   {
-    "model": "impossibl/openai/o1",
-    "imageInput": true,
-    "audioInput": false,
-    "videoInput": false,
-    "toolUsage": true,
-    "reasoning": true,
-    "contextWindow": 200000,
-    "maxOutput": 100000,
-    "inputCost": 15,
-    "outputCost": 60
-  },
-  {
     "model": "impossibl/openai/o3",
     "imageInput": true,
     "audioInput": false,
@@ -632,30 +584,6 @@ Mastra uses the OpenAI-compatible `/chat/completions` endpoint. Some provider-sp
     "maxOutput": 100000,
     "inputCost": 2,
     "outputCost": 8
-  },
-  {
-    "model": "impossibl/openai/o3-mini",
-    "imageInput": false,
-    "audioInput": false,
-    "videoInput": false,
-    "toolUsage": true,
-    "reasoning": true,
-    "contextWindow": 200000,
-    "maxOutput": 100000,
-    "inputCost": 1.1,
-    "outputCost": 4.4
-  },
-  {
-    "model": "impossibl/openai/o4-mini",
-    "imageInput": true,
-    "audioInput": false,
-    "videoInput": false,
-    "toolUsage": true,
-    "reasoning": true,
-    "contextWindow": 200000,
-    "maxOutput": 100000,
-    "inputCost": 1.1,
-    "outputCost": 4.4
   },
   {
     "model": "impossibl/qwen/qwen3.6-flash",
@@ -754,30 +682,6 @@ Mastra uses the OpenAI-compatible `/chat/completions` endpoint. Some provider-sp
     "outputCost": 6
   },
   {
-    "model": "impossibl/xai/grok-build-0.1",
-    "imageInput": true,
-    "audioInput": false,
-    "videoInput": false,
-    "toolUsage": true,
-    "reasoning": true,
-    "contextWindow": 256000,
-    "maxOutput": 256000,
-    "inputCost": 1,
-    "outputCost": 2
-  },
-  {
-    "model": "impossibl/xiaomi/mimo-v2.5",
-    "imageInput": true,
-    "audioInput": true,
-    "videoInput": true,
-    "toolUsage": true,
-    "reasoning": true,
-    "contextWindow": 1048576,
-    "maxOutput": 131072,
-    "inputCost": 0.14,
-    "outputCost": 0.28
-  },
-  {
     "model": "impossibl/zai/glm-4.5",
     "imageInput": false,
     "audioInput": false,
@@ -808,7 +712,7 @@ Mastra uses the OpenAI-compatible `/chat/completions` endpoint. Some provider-sp
     "videoInput": false,
     "toolUsage": true,
     "reasoning": true,
-    "contextWindow": 204800,
+    "contextWindow": 202752,
     "maxOutput": 131072,
     "inputCost": 0.6,
     "outputCost": 2.2
@@ -820,7 +724,7 @@ Mastra uses the OpenAI-compatible `/chat/completions` endpoint. Some provider-sp
     "videoInput": false,
     "toolUsage": true,
     "reasoning": true,
-    "contextWindow": 204800,
+    "contextWindow": 202752,
     "maxOutput": 131072,
     "inputCost": 0.6,
     "outputCost": 2.2
@@ -832,7 +736,7 @@ Mastra uses the OpenAI-compatible `/chat/completions` endpoint. Some provider-sp
     "videoInput": false,
     "toolUsage": true,
     "reasoning": true,
-    "contextWindow": 204800,
+    "contextWindow": 202752,
     "maxOutput": 131072,
     "inputCost": 1,
     "outputCost": 3.2
@@ -844,7 +748,7 @@ Mastra uses the OpenAI-compatible `/chat/completions` endpoint. Some provider-sp
     "videoInput": false,
     "toolUsage": true,
     "reasoning": true,
-    "contextWindow": 200000,
+    "contextWindow": 202752,
     "maxOutput": 131072,
     "inputCost": 1.2,
     "outputCost": 4
@@ -856,7 +760,7 @@ Mastra uses the OpenAI-compatible `/chat/completions` endpoint. Some provider-sp
     "videoInput": false,
     "toolUsage": true,
     "reasoning": true,
-    "contextWindow": 200000,
+    "contextWindow": 202752,
     "maxOutput": 131072,
     "inputCost": 1.4,
     "outputCost": 4.4
@@ -888,6 +792,7 @@ import { Agent } from "@mastra/core/agent";
 const agent = new Agent({
   id: "custom-agent",
   name: "custom-agent",
+  instructions: "You are a helpful assistant",
   model: {
     url: "https://api.impossibl.com/v1",
     id: "impossibl/anthropic/claude-fable-5",
@@ -907,8 +812,9 @@ import { Agent } from "@mastra/core/agent";
 const agent = new Agent({
   id: "dynamic-agent",
   name: "Dynamic Agent",
+  instructions: "You are a helpful assistant",
   model: ({ requestContext }) => {
-    const useAdvanced = requestContext.task === "complex";
+    const useAdvanced = requestContext.get("task") === "complex";
     return useAdvanced
       ? "impossibl/zai/glm-5.2"
       : "impossibl/anthropic/claude-fable-5";

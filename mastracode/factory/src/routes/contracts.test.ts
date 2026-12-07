@@ -404,6 +404,24 @@ describe('Factory CLI metadata generator', () => {
     });
   });
 
+  it('keeps a list response a list when it gains optional properties', () => {
+    const list = z.object({
+      boards: z.array(z.string()),
+      problems: z.array(z.string()).optional(),
+      agents: z.array(z.string()).optional(),
+    });
+    expect(inferFactoryResponseShape(factorySchemaToJsonSchema(list))).toEqual({
+      kind: 'object-property',
+      listProperty: 'boards',
+    });
+    expect(
+      inferFactoryResponseShape(factorySchemaToJsonSchema(FACTORY_ROUTE_CONTRACTS.boardCatalog.responseSchema)),
+    ).toEqual({ kind: 'object-property', listProperty: 'boards' });
+
+    const record = z.object({ id: z.string(), name: z.string(), revision: z.number(), tags: z.array(z.string()) });
+    expect(inferFactoryResponseShape(factorySchemaToJsonSchema(record))).toEqual({ kind: 'single' });
+  });
+
   it('writes deterministic output and rejects stale check-mode output', () => {
     const directory = mkdtempSync(join(tmpdir(), 'factory-cli-metadata-'));
     const outputPath = join(directory, 'generated.ts');

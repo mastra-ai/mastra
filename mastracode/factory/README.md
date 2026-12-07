@@ -200,7 +200,7 @@ A release that changes what Factory's own boards need can carry a board migratio
 
 #### Writing a board into projects
 
-`factory.upsertBoard()` writes a board definition into projects after `prepare()`: each named project (or all of them) that has no board under its key gets it, and each one that has it, edited or not, has it replaced at the next revision. Run it after `prepare()` at every startup to ship your boards: with `projects: 'all'`, a project that has no boards yet when it first loads (one created later, during onboarding, or one that never loaded) gets the board too, before Factory's own, so a project that gets your `work` board never gets Factory's Work beside it. Factory only adds Work to a project with no boards. That lasts for the process, which is why it runs at every startup; a project that already has boards is changed only by the call itself. The board is checked once, as the boards API checks it, each replacement passes the checks an edit does (cards in a removed phase refuse it with `phase_in_use` there), and each write is audited as `factory.board.created` or `factory.board.updated` by `system:factory`. It returns the projects it stored the board in, the ones it replaced it in, and the ones that already had it unchanged. A refused board throws `BoardWriteError`, whose `code` is the boards API's error code (`invalid_board`, `unknown_skill`, `code_behaviour`, `phase_in_use`, `project_not_found`, or `board_in_use` when the key is `review` and [the retired Review board](#the-retired-review-board) still has an open card in a project). Projects are written one at a time and the call stops at the first one that refuses. The projects written before it keep the board, so move or finish what was refused and run the call again. A board under a new key has no code behaviour; an app board's key keeps the app board's, so it also brings back an app board a project deleted.
+`factory.upsertBoard()` writes a board definition into projects after `prepare()`: each named project (or all of them) that has no board under its key gets it, and each one that has it, edited or not, has it replaced at the next revision. Run it after `prepare()` at every startup to ship your boards: with `projects: 'all'`, a project that has no boards yet when it first loads (one created later, during onboarding, or one that never loaded) gets the board too, before Factory's own, so a project that gets your `work` board never gets Factory's Work beside it. Factory only adds Work to a project with no boards. That lasts for the process, which is why it runs at every startup; a project that already has boards is changed only by the call itself. The board is checked once, as the boards API checks it, each replacement passes the checks an edit does (cards in a removed phase refuse it with `phase_in_use` there), and each write is audited as `factory.board.created` or `factory.board.updated` by `system:factory`. It returns the projects it stored the board in, the ones it replaced it in, and the ones that already had it unchanged. A refused board throws `BoardWriteError`, whose `code` is the boards API's error code (`invalid_board`, `unknown_agent`, `unknown_model_pack`, `unknown_skill`, `code_behaviour`, `phase_in_use`, `project_not_found`, or `board_in_use` when the key is `review` and [the retired Review board](#the-retired-review-board) still has an open card in a project). Projects are written one at a time and the call stops at the first one that refuses. The projects written before it keep the board, so move or finish what was refused and run the call again. A board under a new key has no code behaviour; an app board's key keeps the app board's, so it also brings back an app board a project deleted.
 
 ```ts
 const bugs = {
@@ -222,11 +222,11 @@ const { inserted, updated, unchanged } = await factory.upsertBoard(bugs, { proje
 
 - Board and phase keys never change. Renaming changes `name`. Any phase may become the first phase, as long as it is `resting`.
 - Removing a phase, or changing its `kind`, while cards sit in it is refused with `409 phase_in_use` and the count per phase. Deleting a board that has cards is refused with `409 board_in_use`. Factory never moves cards for you, except the retired Review board's when a board takes its key (see [The retired Review board](#the-retired-review-board)). A card created between the check and the write can still land on a removed phase; it then shows as an unsupported item until it is moved.
-- A runner skill that does not exist is refused (`422 unknown_skill`). A review skill outside the `review` context is saved with a warning in `problems`. A skill that disappears later never stops a board from loading; it shows in the catalog's `problems`.
+- A runner skill that does not exist is refused (`422 unknown_skill`), and so is a runner agent the project does not have (`422 unknown_agent`), which in a `MastraFactory` is any agent but `code-agent`. A runner model naming a pack the project's runs don't share is refused too (`422 unknown_model_pack`), and so is any runner model where the project shares no packs. A review skill outside the `review` context is saved with a warning in `problems`. A skill that disappears later never stops a board from loading; it shows in the catalog's `problems`.
 
 **Replicas.** Each board write replaces the project's board version. The replica that wrote it sees the change at once; other replicas notice within a second, the next time they touch that project.
 
-**Integrations.** Integration event rules and reconcilers read only the code boards, which edits can't break: the initial phase and every phase with code behaviour are kept. Integration messages use the code names of phases. A project's [intake routes](#intake-routes) decide where new cards land, on its code or stored boards. Every card move goes through the transition service, which checks it against the project's boards.
+**Integrations.** Integration event rules and reconcilers read the project's boards, including stored boards. A project's [intake routes](#intake-routes) decide where new cards land; pull requests opened for existing cards can attach to those cards on their current boards. Every card move goes through the transition service, which checks it against the project's boards.
 
 **Routes.** All need project membership; changes need an organization admin when auth is enabled, and are recorded in the audit log as `factory.board.created`, `updated`, `deleted` and `reset`.
 
@@ -470,11 +470,11 @@ On a workflow board, a person's move wins over a run. When someone drags a card 
 
 Deleting a card ends its run. Factory tells the engine through the optional `cardDeleted(card)`; the workflow engine answers the inputs asked before the delete, then deletes the card's `factory-board` run.
 
-A custom engine reaches the card's runs through `context.runs` (`inFlight`, `stop(card, { userId })` for the person who moves the card, and `parked(card)`, whether a session of the card holds a run parked on a person's answer), which Factory fills in.
+A custom engine reaches the card's runs through `context.runs` (`inFlight`, `stop(card, { userId })` for the person who moves the card, and `parked({ ...card, role })`, whether the card's session in that context (the phase's `runner.context`) holds a run parked on a person's answer), which Factory fills in.
 
-A deployment that switches an existing Factory to `createWorkflowBoardEngine` has open cards no board run holds. After boot, Factory adopts each one in the background through the engine's optional `adopt(card)`: the card's run starts at the card's board and phase, in the state the card is in, without moving it. A card in a working phase is `running` when the dispatcher has its phase run queued, leased or waiting to retry (`pending`, `leased` or `retry`) or a run is going on it, `awaiting_approval` when one of its sessions holds a run parked on a person's answer (a submitted plan, say), and `awaiting_start` when its run waits for a person's Start (`proposed`) or no run is queued. A card in a resting phase is `resting`. Cards in a terminal phase, and cards whose run already records them on the board and in the phase they're in, are left alone (`adopt` reads the run first and writes nothing for them), so a second boot, or two processes adopting at once, adopts nothing new. Adoption only reads decisions, bindings and sessions: the dispatcher keeps starting, watching and retrying the runs. A card adoption fails on is logged and the rest go on; shutdown adopts no further card.
+A deployment that switches an existing Factory to `createWorkflowBoardEngine` has open cards no board run holds. After boot, Factory adopts each one in the background through the engine's optional `adopt(card)`: the card's run starts at the card's board and phase, in the state the card is in, without moving it. A card in a working phase is `running` when the dispatcher has its phase run queued, leased or waiting to retry (`pending`, `leased` or `retry`) or a run is going on it, `awaiting_approval` when one of its sessions holds a run parked on a person's answer (a submitted plan, say), and `awaiting_start` when its run waits for a person's Start (`proposed`) or no run is queued. A card in a resting phase is `resting`. Cards in a terminal phase, and cards whose run already records them on the board and in the phase they're in during the current engine era, are left alone, so a second boot, or two processes adopting at once, adopts nothing new; a card the first boot failed on is taken on by the next. The walk reads every board run in one query, through the engine's optional `holdsWhereTheyAre()`, and where every card sits in one more, and asks `adopt` only of the cards those records don't hold; `adopt` reads the card's run again before it writes. A project's own card list is read only for a project with a card stored the retired Review board's way. The walk repeats every five minutes, so a card a replica still on the default engine moved during a rolling deploy is taken on again. Retaken cards keep the moves and run ends their run already heard. Adoption only reads decisions, bindings and sessions: the dispatcher keeps starting, watching and retrying the runs. A card adoption fails on, or a project whose cards can't be read, is logged and the rest go on; shutdown adopts no further card.
 
-Switching back to the default engine leaves every card in its stage and its decisions as they are, but drops what the board runs recorded: a card waiting on approval, or a probe's count, is no longer tracked. Picked again later, the workflow engine takes on afresh each card that moved meanwhile, to another board's phase of the same name too; a card still on the board and in the phase its run recorded keeps that record.
+Switching back to the default engine leaves every card in its stage and its decisions as they are, and the board runs' records stay stored, but nothing updates or shows them: a card waiting on approval, or a probe's count, is no longer tracked. Factory keeps one engine era (`factory_board_engine_era`): a boot whose engine keeps board-run records or not, unlike the last, starts a new one, and every record is stamped with the era it was written in. Picked again later, the workflow engine takes every open card on afresh, since no record from before the switch back is trusted. The first era a deployment enters on the workflow engine counts records written before eras as its own, so upgrading a deployment already on it keeps its cards' records. Each adoption walk takes up the deployment's current era, so processes booted in different eras agree within one walk, and an input that leaves a record unchanged leaves its era unchanged too.
 
 A board move can be answered before it settles. An engine that has the optional `submitMove(request)` takes the move on after its first checks and settles it later. The workflow engine checks that the mover is a person, the card's revision matches and the board allows the move; a move that fails one of these is answered at once, with the same `409` or `422` as before. For a move it takes on, `POST /work-items/:id/transition` answers `202` with an `inputId`:
 
@@ -554,13 +554,7 @@ const deliveryBoard = defineBoard({
 
 A board handler runs only for events bound to a card on that board. Events without a card yet — issue intake and filing a pull request's own card — always use the integration's handlers.
 
-For each event, Factory picks the handler in this order:
-
-1. A handler the deployment set explicitly in the integration's `rules` (for example `new PlatformGithubIntegration({ rules })`). Existing integration-level handlers keep working unchanged.
-2. The card's board handler. `null` switches the event off for cards on that board only; cards on other boards are unaffected.
-3. The integration default.
-
-A board handler that returns a decision replaces the default for that card. One that returns nothing lets the default run, so card-independent defaults such as dismissing stale Factory reviews still apply. The stock Work behavior stays in the integration defaults and never acts on cards on other boards, so a custom board needs no board guards and no delegation to stock handlers.
+Integrations take no `rules` option, so the card's board decides. A board handler that returns a decision decides the event for that card. `null` switches the built-in handler off for cards on that board only; cards on other boards are unaffected. When the board has no handler for the event, or its handler returns nothing, the integration's built-in handler for that event runs as the fallback, if there is one (GitHub's `issueEdited`, for example, has none, so nothing happens), so card-independent defaults such as dismissing stale Factory reviews still apply. The stock Work behavior stays in the integration defaults and never acts on cards on other boards, so a custom board needs no board guards and no delegation to stock handlers.
 
 Every integration rule context bound to a card carries `phase`: `{ id, kind, context?, nextPhases }`, describing what the card's current phase means on its board. `context` is the session context of a working phase (`role` carries the same value and is deprecated), `nextPhases` lists the phases the card may move to. `phase` is absent when the card sits in more than one stage or its board does not declare the phase.
 
@@ -757,7 +751,7 @@ A board with no `factory_review_source` phase has no pull request loop: a pull r
 
 Boards and phases take `name` and an optional `description`. A phase lists the phases a card may move to in `nextPhases`. A working phase can also declare:
 
-- `runner` — `{ agentId?, skill?, context?, instructions?, goal? }`. The runner is the only way a phase starts work: when a card enters the phase, from any source and including a card filed straight into it, Factory starts `skill` in the `context` session. `context` names the session the phase runs in (defaults to `work`); phases that share a context share a session. When the agent moves its own card into another phase of its context, that phase's `skill` still starts: its kickoff is queued onto the agent's run. Moving a card back into the phase it is in (a re-entry, such as a re-review after a push) supersedes the run in flight and resumes the skill. `skill` names a built-in Factory skill or one of your app's skills (see [Skills for custom boards](#skills-for-custom-boards)); a phase without one starts nothing. The kickoff names the card only by its URL (or title, quoted as untrusted data when an outside author wrote it); the agent reads everything else from the [`factory-work-item` signal](#the-factory-work-item-signal). `instructions` (up to 1,000 characters) are added to the kickoff. `agentId` defaults to `code-agent`, the only agent Factory runs today.
+- `runner` — `{ agentId?, model?, skill?, context?, instructions?, goal? }`. The runner is the only way a phase starts work: when a card enters the phase, from any source and including a card filed straight into it, Factory starts `skill` in the `context` session. `context` names the session the phase runs in (defaults to `work`); phases that share a context share a session. When the agent moves its own card into another phase of its context, that phase's `skill` still starts: its kickoff is queued onto the agent's run. Moving a card back into the phase it is in (a re-entry, such as a re-review after a push) supersedes the run in flight and resumes the skill. `skill` names a built-in Factory skill or one of your app's skills (see [Skills for custom boards](#skills-for-custom-boards)); a phase without one starts nothing. The kickoff names the card only by its URL (or title, quoted as untrusted data when an outside author wrote it); the agent reads everything else from the [`factory-work-item` signal](#the-factory-work-item-signal). `instructions` (up to 1,000 characters) are added to the kickoff. `agentId` names the agent that works the phase and defaults to `code-agent`, the only agent Factory runs (see [Agents on a phase](#agents-on-a-phase)). `model` names the pack or the single model the code agent runs the phase on instead of the default pack (see [The model a phase runs on](#the-model-a-phase-runs-on)).
 - `runner.goal` — `{ objective, maxRuns? }`: the run pursues `objective` (up to 2,000 characters) as a Mastra goal. Factory stores it on the session's thread as the run starts, with the session's model as judge, and after each run the judge decides from the objective text and the latest messages whether the work is done, should continue (Factory starts another run, up to `maxRuns`, 1–50) or is waiting for a person. Waiting leaves the goal active and the card in its phase; the next message a person sends resumes it, and a skill asks people with `ask_user`, which parks the run in Factory's attention view. When `maxRuns` runs out, the goal pauses and the card stays: resume it from the session or move the card. When the card leaves the phase, by anyone, Factory marks the goal done. The judge sees only the objective and the latest messages, so state the done and waiting criteria in the objective. Work's Building pursues the approved plan this way, with up to 20 runs.
 - `autoStart` and `autoStartWhen` — the phase's runs start without a person's approval, for every card or only for cards matching the rule. To start only trusted authors' cards, add `item.trusted equals true` to `autoStartWhen`; by default, [intake routes](#intake-routes) file GitHub and GitLab cards from outside the write-access circle in Work › Intake, where nothing starts on its own.
 - `exitTool` — a tool name, or `{ id, autoApprove, autoApproveWhen }`, that ends the phase. The phase holds the card until that tool succeeds (for `submit_plan`, with an approved plan) in the session that works the card there: until then an agent or board rule asking to move the card on to another working phase is rejected with `approval_required`. Once it has succeeded during the card's current visit to the phase, the success is the phase's outcome: the phase's `advance` outcome, else its only outcome into a working phase (else the agent reports one). Factory moves the card when the run ends, unless a board tool rule for the exit tool moves it first. A person can move the card at any time. The phase needs at least one next phase. `autoApprove` and `autoApproveWhen` only decide whether the tool approves itself, for every card or only cards matching the rule, or waits for a person; they are the only way plans are approved without a person. Factory sessions already run tools without asking, so for `submit_plan` this means an auto-approved plan is accepted without a person. Any other exit tool that pauses for a yes or no is approved the same way, and the sessions following the card are told a run waits on them only when a person has to answer. Work's Planning declares `{ id: 'submit_plan', autoApprove: false }`: every plan waits for a person, who approves `submit_plan` in a signed-in chat (or moves the card), and its approval reports `advance`, so Factory moves the card to Building when the run ends.
@@ -883,6 +877,42 @@ const factory = new MastraFactory({
 ### The `factory-work-item` signal
 
 Every session bound to a card gets a `<factory-work-item>` state signal describing it, re-rendered only when the card, its sources or the binding change. It carries the card's key, title, URL, board and phase, next phases, labels, author and whether they're trusted, and the session's branch; its sources (issue and each pull or merge request, with state, head commit, a head branch that passes Factory's branch-name check, and the tool to fetch details); and Factory's state: whether the plan was approved, self-review rounds used, the last self-review and PR review verdicts with the commits they covered and findings, and the card's open change request. The session that reviews a pull request also gets the procedure to follow, the checkout steps and the pull request head to review. The source description is included, inside an `<untrusted-source-description>` block when an outside author wrote it. Comment threads are not included.
+
+### Agents on a phase
+
+A working phase's `runner.agentId` names the agent that works its cards. It defaults to `code-agent`, the only agent Factory runs.
+
+Naming another agent is for a host that serves boards from Factory storage and runs the cards with its own runner, without `MastraFactory`. For that host, Factory stores the agent and shows it:
+
+- The agent is stored on the phase and on the run queued when a card enters it: the `invokeSkill` decision carries `agentId`. Such a phase needs no `skill`. Without one the run is a plain prompt, the card's URL or title then the runner's `instructions`, and it keeps the phase's `goal`.
+- The board catalog lists the agents a phase of the project may name in `agents`, `code-agent` first, and gives each working phase its `agentId`. The Factory UI names the agent on the phase's card.
+- The host lists each project's agents through the `projectAgents` option of the `ProjectBoardCache` its board routes read. A board that names an agent its project does not have is refused when it is stored (`422 unknown_agent`). When a project loses an agent later, its boards still load, with the problem in the catalog's `problems`.
+
+```typescript
+import { ProjectBoardCache } from '@mastra/factory/boards/project-boards';
+
+const boards = new ProjectBoardCache({
+  ...options,
+  projectAgents: {
+    // Read again each time the project's boards are rechecked.
+    list: async ({ orgId, factoryProjectId }) => [{ id: 'support-agent', name: 'Support' }],
+  },
+});
+```
+
+Factory never runs that phase, and it has no API yet for a host to take over its runs. In a `MastraFactory`:
+
+- `new MastraFactory()` throws for a code board that names another agent, and the error names the phase and the agent.
+- Storing such a board, through the boards API or `upsertBoard()`, is refused with `422 unknown_agent`.
+- A queued run for another agent can only come from a board another host stored. It fails with `unsupported_agent`, shown on the card as "Factory does not run this phase's agent", and never starts on `code-agent`, whether or not a person approves the phase.
+
+An agent id is 1–64 letters, digits, hyphens and underscores, starting with a letter or digit. `code-agent` in another case, such as `Code-Agent`, is refused.
+
+### The model a phase runs on
+
+A working phase's `runner.model` sets what the code agent runs it on, the same choice a person makes in a session: `{ kind: 'pack', packId }` or `{ kind: 'model', modelId, thinkingLevel }`. Factory reads it each time a run resolves its model, so a card that moves on switches model, even within one session. A model a person picked in the session wins over it, and a phase without one runs on the default pack, as does a phase whose pack was deleted. Another agent working the phase runs on its own models.
+
+Phases name models only where the project's runs share one pack set (`factory` or `hybrid` model scope). A host serving boards from Factory storage passes those packs with `ProjectBoardCache`'s `projectModelPacks` option, `projectModelPacksOf(projectsStorage)`. Without it, the catalog lists no `modelPacks` and a board naming one is refused with `422 unknown_model_pack`.
 
 ### Skills for custom boards
 
@@ -1058,7 +1088,7 @@ Custom phase signals and persisted tool-result ingestion use the item's installe
 
 ### Custom boards in the Factory UI
 
-`GET /web/factory/projects/:id/boards` returns the project's boards (its code boards, then its stored boards) for an authorized user: each board's `id`, `title`, `initialPhase`, declaration-ordered `phases` (with `kind`, and for working phases `role` and the `skill` the runner starts), and transition topology. Handlers, policies, and prompts are never serialized. The Factory UI reads this catalog instead of assuming Work:
+`GET /web/factory/projects/:id/boards` returns the project's boards (its code boards, then its stored boards) for an authorized user: each board's `id`, `title`, `initialPhase`, declaration-ordered `phases` (with `kind`, and for working phases `role`, the `skill` the runner starts and the `agentId` that runs it), and transition topology. `agents` lists the agents a phase of the project may name, `code-agent` first. Working phases also give their `model`, and `modelPacks` and `defaultModelPackId` list the packs a phase may name (see [The model a phase runs on](#the-model-a-phase-runs-on)). Handlers, policies, and prompts are never serialized. The Factory UI reads this catalog instead of assuming Work:
 
 - Installed boards appear in the sidebar — built-ins first, then custom boards in registry order. Work keeps `/factories/:id/work` (`/factories/:id/review` redirects there, filtered to pull requests); custom boards open at `/factories/:id/boards/:boardId`. An unknown board ID or a failed catalog request shows an explicit unavailable state rather than falling back to Work.
 - Columns, phase labels, and working/terminal presentation come from the phase definitions. Card creation sends the selected `board`, so the server picks the initial phase. Card menus offer only moves the topology declares; the server still enforces policy, authorization, and revisions.
@@ -1155,7 +1185,7 @@ Routes are evaluated in `position` order (0 first). Rules can test the [card fac
 
 A card a route placed records the route's id in its `intakeRouteId` metadata and stays on that board afterwards: a GitHub label change, a reconcile that replays a known issue, and rebinding the card's source all leave it there (its labels still update). An edited route moves no existing card. If filing a card stopped partway (it entered the board's first phase but the move to the route's phase failed), the retry keeps the card on that board: it moves to the phase the route names now, or stays in the first phase when the route was deleted, disabled or pointed at another board. An explicit placement wins over routes, for example:
 
-- a custom rule with `skipRules`;
+- a code board's event handler returning a decision with `skipRules`;
 - a child card a board's own rule files;
 - a board named when the card is created. The board's **New card** button always names its board, so routes never place cards made there.
 
@@ -1210,7 +1240,7 @@ Both take unsaved edits: `boards` replaces the named boards' rules with drafts (
 
 A draft is held to the checks saving it faces: an order that misses or invents a board is refused with `intake_order_set_mismatch` (422), and two rules sharing an `id` with `intake_draft_rule_id_repeated` (422). A `url` already on a card, as its own source or one it holds since (such as a pull request linked to an issue card), reads the card's stored facts. A recent Not routed item's `url` is read again from its provider when it can be, since a label or a reopen takes it in again with the facts it has now; otherwise its stored arrival answers. A rule that files only issues (`work_item.opened`) or only pull requests (`pull_request.opened`) answers `no_match` for the other kind, with the `source.kind` it saw as the failed condition. Any other URL is read once from its provider, and only from a GitHub repository or GitLab project linked to this project, with that link's credentials; a URL for one that isn't linked is refused with `not_linked` (422) before anything is fetched. A fetched pull request is tested as a new arrival; if it closes an issue with a card, or comes from a card's branch, filing joins it to that card instead, which `note` says. Linear, Jira and incident.io items are tested from recent items by `itemId`.
 
-On a card, the tester also replays card moves. It sends the card's 10 newest status events (`opened`, `updated` with the labels and assignees that changed, `reopened`, `closed`, and the pull request events), plus one `event` sent in the request to try, through the card-move rules on the card's board, replayed against the card's current phase and facts. Pending `updated` events replay as the dispatcher acts on them: a burst is folded into its newest event with the dispatcher's own fold, and one whose labels and assignees end where they started answers `ignored`. An update that already acted replays as it was folded then, not with newer updates folded in. The tester reads the card's 200 newest decisions; an update whose burst may reach back past them answers `unknown` instead of guessing. Each answers `moves` (to which board, phase and rule), `stays`, `rule_default` (no rule handles it, so the integration's own move applies), `ignored` (the event can't move a card in its state, such as reopening one that isn't finished) or `unknown`, and lists what every rule answered: `took`, `lost`, `no_match` with the failed conditions, `skipped` (its target board or phase can't take the card) or `disabled`. The dispatcher moves cards through the same code, so a replay of a pending event answers what the dispatcher will do with it. A URL finds the card holding that item in any form that names it: another tab of a pull request (`/files`, `/diffs`), a query string, `www.` or a different case. Sending an `event` for an item with no card is refused with `intake_event_needs_card` (422).
+On a card, the tester also replays card moves. It sends the card's 10 newest status events (`opened`, `updated` with the labels and assignees that changed, `reopened`, `closed`, and the pull request events), plus one `event` sent in the request to try, through the card-move rules on the card's board, replayed against the card's current phase and facts. Pending `updated` events replay as the dispatcher acts on them: a burst is folded into its newest event with the dispatcher's own fold, and one whose labels and assignees end where they started answers `ignored`. An update that already acted replays as it was folded then, not with newer updates folded in. The tester reads the card's 200 newest decisions; an update whose burst may reach back past them answers `unknown` instead of guessing. Each answers `moves` (to which board, phase and rule), `stays`, `rule_default` (the integration's own move applies: no rule handles an issue event, no rule takes a merge or a close, or the pull request rule that took the event sends the card where the integration's move does, keeping its message and re-entry; any other pull request event no rule takes answers `stays`), `ignored` (the event can't move a card in its state, such as reopening one that isn't finished) or `unknown`, and lists what every rule answered: `took`, `lost`, `no_match` with the failed conditions, `skipped` (its target board or phase can't take the card) or `disabled`. The dispatcher moves cards through the same code, so a replay of a pending event answers what the dispatcher will do with it. A URL finds the card holding that item in any form that names it: another tab of a pull request (`/files`, `/diffs`), a query string, `www.` or a different case. Sending an `event` for an item with no card is refused with `intake_event_needs_card` (422).
 
 Stored facts are what Factory last saw of the item, so a dry run can differ from live data the provider changed since. A pull request's `closedIssue.*` facts come from the issue it closed at the time it arrived and aren't kept, so the dry run reads pull requests without them.
 
@@ -1231,16 +1261,16 @@ When one of these arrives for a card that already exists, the first enabled rout
 
 Pull request events (GitHub and GitLab) work the same way, with these differences:
 
-- The integration's default pull request rule decides first, then hands its move to the routes: a route on the card's board naming the event sends the card to the route's phase instead. A route that targets the phase the rule already chose keeps the rule's move whole, its message and its re-entry (a push re-enters Review to restart the pass) included. A rule that moves nothing (an older pull request merging while a newer one is open, a push to a card resting in its first phase) leaves routes out of it.
+- The integration's default pull request rule decides first, then hands its move to the routes: a route on the card's board naming the event sends the card to the route's phase instead. A route that targets the phase the rule already chose keeps the rule's move whole, its message and its re-entry (a push re-enters Review to restart the pass) included. A rule that moves nothing (an older pull request merging while a newer one is open) leaves routes out of it. Only routes move a card on `pull_request.opened`, `pull_request.synchronized`, `pull_request.review_requested` and `pull_request.updated`: when no route on the card's board names the event, or none enabled matches the card, the card stays where it is.
 - On a board with no pull request loop, a merge or close of a pull request's own card goes to the routes alone; without a route naming it the card stays put.
 - A merge or close moves only an unfinished card. `pull_request.opened`, `pull_request.synchronized` and `pull_request.review_requested` move finished cards too, so a done pull request is re-reviewed on a push as before.
-- When the card's board has routes on the event but none enabled matches the card, the rule's own move still runs: disabling the merge route doesn't strand a merged card in review.
+- Only merges and closes fall back to the rule's own move when no route takes the card, whether the board has no route on the event or none enabled matches: disabling the merge route doesn't strand a merged card in review.
 - Pull request events never drop one another: each concerns its own pull request.
 - `pull_request.reopened` (GitHub) moves a card only where a route on its board names it; there is no default move. Like `synchronized`, it moves the card whatever its phase.
 
-Only routes on the card's own board apply; a route naming another board is skipped. A route on the card's board with `moveToBoardKey` sends the card to that board's phase, keeping the same card: the old phase's session sandbox stops, the target phase's runner starts, and the old board's `nextPhases` don't matter. The target board must take the card (its phase exists and its lanes take the card), otherwise the route is skipped and the next one is tried; the skip is kept in the project's intake decision log as a `rule_skipped` entry naming the route, the target board and why. A move to another board fires no further routes, so two boards whose rules send cards to each other move a card once per event. For issue status events (`work_item.closed` and `work_item.reopened`), a route on the card's board that names the event owns it even when it is disabled or its `when` doesn't match: the card stays put. Pull request events differ, as above: when no enabled route takes the card, the rule's own move still runs. Only on a board where no route names the event does the board's `sourceClosed` mapping apply, so custom boards keep closing as before. To stop closes from moving Work cards, disable both close routes: deleting them hands closes back to Work's `sourceClosed` mapping, which moves the card to Done or Canceled.
+Only routes on the card's own board apply; a route naming another board is skipped. A route on the card's board with `moveToBoardKey` sends the card to that board's phase, keeping the same card: the old phase's session sandbox stops, the target phase's runner starts, and the old board's `nextPhases` don't matter. The target board must take the card (its phase exists and its lanes take the card), otherwise the route is skipped and the next one is tried; the skip is kept in the project's intake decision log as a `rule_skipped` entry naming the route, the target board and why. A move to another board fires no further routes, so two boards whose rules send cards to each other move a card once per event. For issue status events (`work_item.closed` and `work_item.reopened`), a route on the card's board that names the event owns it even when it is disabled or its `when` doesn't match: the card stays put. Pull request events differ, as above: when no enabled route takes the card, a merge or close still makes the rule's own move, and any other pull request event leaves the card where it is. Only on a board where no route names the event does the board's `sourceClosed` mapping apply, so custom boards keep closing as before. To stop closes from moving Work cards, disable both close routes: deleting them hands closes back to Work's `sourceClosed` mapping, which moves the card to Done or Canceled.
 
-A deployment that answers an event itself keeps routes out of it: a handler or `null` set explicitly on the integration's `rules` for `issueClosed`, `issueReopened`, `issueCommentCreated` and so on, or `null` on the card's board handlers. An override that moves nothing really moves nothing. A board handler that wraps or returns the stock close move is different: that move still goes to the routes, as the stock handler's own would.
+A board that switches an event off keeps routes out of it: `null` on the card's board handler for `issueClosed`, `issueReopened`, `issueCommentCreated` and so on means the event moves nothing for that card. A board handler that returns no decision leaves the built-in handler, if the event has one, as the fallback, and its move goes to the routes as usual. A board handler that wraps or returns the stock close move is the same: that move still goes to the routes, as the stock handler's own would.
 
 #### Label and assignee changes move existing cards
 
@@ -1326,108 +1356,15 @@ curl -X PATCH "$FACTORY_URL/web/factory/projects/$PROJECT/intake-routes/$DEFAULT
 
 ### GitHub event rules
 
-Both `GithubIntegration` and `PlatformGithubIntegration` own their GitHub event handlers. Existing installations retain the defaults without additional configuration.
+GitHub, GitLab, Linear, Jira and incident.io integrations take no `rules` option, and neither does `platform.github` on `MastraFactory`: passing one throws at construction, so a deployment that filtered intake in code never boots and quietly starts filing everything. Which items become cards, and where they go, is decided by the project's [intake routes](#intake-routes). To file only issues labelled `factory`, give the board a route with the condition `item.labels contains factory`. Replacing a filter with intake routes only keeps unmatched items out under the intake order evaluator. A project from before it still uses `route-list`, which files every item no route takes on the default board's first phase. Before dropping the old filter, check the project with `GET .../intake-order` (the evaluator in use and how the two evaluators compare), switch it with `PUT .../intake-order` and `{ "evaluator": "intake-order" }`, and confirm the evaluator in use is `intake-order`. The default `Everything else goes to Work › Intake` route also takes every item the routes above it don't, so narrow or disable it too. An item no route takes is then Not routed and gets no card.
 
-```typescript
-import { PlatformGithubIntegration } from '@mastra/factory/integrations/platform/github/integration';
+A board can still change how its own cards react to an event with `events` in its definition; see [Board event rules](#board-event-rules).
 
-const github = new PlatformGithubIntegration({
-  rules: {
-    issueOpened: context => ({
-      type: 'reject',
-      code: 'manual_intake',
-      reason: 'This deployment manages issue intake manually.',
-    }),
-    issueCommentCreated: null,
-  },
-});
-```
+Triage runs once per card: the built-in handlers ignore issue edits and comments (`issueEdited`, `issueCommentCreated`, `issueCommentEdited`, `issueCommentDeleted`, and GitLab's `issueUpdated` and `issueCommented`), so a person moves the card into Triage or starts the run to triage again.
 
-Pass the integration in `MastraFactory`'s `integrations` array. The direct `GithubIntegration` accepts the same `rules` option alongside its GitHub App credentials. A function replaces one default handler without composing with it. `null` disables that event's handler, not authentication, webhook ingestion, or reconciliation bookkeeping. Omitted events and `undefined` retain their defaults. Triage runs once per card: the default `issueEdited`, `issueCommentCreated`, `issueCommentEdited` and `issueCommentDeleted` handlers are `null` (as are GitLab's `issueUpdated` and `issueCommented`), so a person moves the card into Triage or starts the run to triage again. Supply a function for one of those events to re-run Triage on it. Each instance copies and freezes its resolved handler map; unknown event names and invalid handler values are rejected during construction.
+`platform.github` applies only to the integration the factory installs itself. An explicit `github` entry in `integrations` takes precedence and makes the key a no-op; the factory warns rather than ignoring it silently, and warns the same way when no Platform credentials and no explicit GitHub integration are present.
 
-When Platform credentials are present, `MastraFactory` installs a `PlatformGithubIntegration` itself, so a deploy can change its handlers without constructing one. Pass the same options under `platform.github` and they are forwarded to that integration's constructor:
-
-```typescript
-import { MastraFactory } from '@mastra/factory';
-
-new MastraFactory({
-  storage,
-  platform: {
-    github: {
-      rules: {
-        // File only issues labelled `factory`; leave the rest on GitHub.
-        issueOpened: context =>
-          context.issue?.labels.includes('factory')
-            ? {
-                type: 'upsertLinkedWorkItem',
-                idempotencyKey: `${context.ingress.id}:issue-intake`,
-                board: context.intake!.board,
-                source: 'github-issue',
-                sourceKey: `github-issue:${context.issue.number}`,
-                title: context.issue.title,
-                url: context.issue.url,
-                stage: context.intake!.initialPhase,
-              }
-            : { type: 'reject', code: 'not_for_factory', reason: 'Only issues labelled factory are filed.' },
-      },
-      // Optional. Overrides the sibling `githubAppSlug` for recognizing Factory's own writes.
-      slug: 'factory-app',
-    },
-  },
-});
-```
-
-A rule decides whether and what to file, not where: the project's [intake routes](#intake-routes) place every new card, whatever board and stage the decision names, so send labelled issues to another board with a route on `item.labels`. Only `skipRules: true` (see below) files a card exactly where the decision says.
-
-`platform.github` applies only to the integration the factory installs itself. An explicit `github` entry in `integrations` takes precedence and makes the key a no-op; the factory warns rather than ignoring it silently, and warns the same way when no Platform credentials and no explicit GitHub integration are present. `GithubRuleOverrides` (the `rules` option type) is exported from `@mastra/factory`.
-
-**Migration:** Move each global `rules.github[event].onEvent` value to the integration constructor's `rules[event]` option:
-
-```typescript
-// Before: global Factory rule overrides
-const overrides = { github: { issueCommentCreated: { onEvent: null } } };
-
-// After: GitHub integration constructor options
-const github = new PlatformGithubIntegration({ rules: { issueCommentCreated: null } });
-```
-
-Board definitions own lifecycle, topology, phase-semantics, and tool-result rules; nothing is configured globally. `MastraFactory({ configVersion })` supplies the deployment-owned label recorded on transition audit events and passed to GitHub rule handlers; it is not a hash of custom handler code, not ingress identity, and does not change delivery replay semantics. Update `configVersion` when changing handler behavior.
-
-Handlers receive the existing typed GitHub context and return one decision or `undefined`. External titles, bodies, and comments remain untrusted data after webhook authentication. Custom handlers must preserve any required actor-permission checks explicitly.
-
-**Placement, not transition.** An `upsertLinkedWorkItem` decision normally names a destination: the card is materialized on the board's initial phase, the arrival rule runs, and a governed transition moves it to `stage` where that phase's entry rule runs. Set `skipRules: true` to file it on `stage` directly instead, as its first entry, with none of the board's phase rules run for it — no arrival, no destination entry, no transition row. The card is filed and left parked for a person:
-
-```typescript
-import { PlatformGithubIntegration } from '@mastra/factory/integrations/platform/github/integration';
-import { defaultGithubRules } from '@mastra/factory/integrations/github/default-rules';
-
-new PlatformGithubIntegration({
-  rules: {
-    // An issue whose triage is already recorded skips the triage phase
-    // entirely and waits on Planning.
-    issueOpened: context => {
-      const decision = defaultGithubRules.issueOpened(context);
-      if (!decision || !context.issue) return decision;
-      const labels = context.issue.labels ?? [];
-      if (labels.some(label => label.toLowerCase() === 'status: auto-triaged')) {
-        return { ...decision, stage: 'planning', skipRules: true };
-      }
-      // A reconcile replay carries the existing card: a card that has already
-      // left the landing phase is re-placed, not landed again.
-      const moved = context.item !== undefined && !context.item.stages.includes(decision.stage);
-      return moved ? { ...decision, stage: 'triage', skipRules: true } : decision;
-    },
-  },
-});
-```
-
-Label-driven placement is a relocation, not a transition: `stage` must be a phase of `board`, and the card is written there in one step. An existing card the same decision reaches — a reconcile pass reacting to a label change, or a retry after a lost acknowledgement — is placed the same way, so the decision means the same thing whether the card is being created or already exists. The relocation guards apply: a terminal card, a card with a session attached to its current phase's role, and a card that changed under the dispatcher (revision conflict) all stay put. A retry whose materialization key already matches its card is a no-op, so a card that has since moved on is not dragged back to the stage this decision filed it at.
-
-A decision _without_ the flag that reaches a card which already exists keeps the governed path, so once a card has left the board's initial phase the decision cannot move it: a destination transition starts at the initial phase, and the initial phase is deliberately never re-entered. A handler that answers for an existing card — the reconcile replay below — therefore sets `skipRules` itself when the labels, not an arrival, are what decides where the card belongs.
-
-`AUTO_TRIAGED_LABEL` is exported from `@mastra/factory/rules/types` for the label the triage skill applies.
-
-Reconciliation re-applies label-derived placement. The issue sweep replays an open issue through the rules ingress whenever the issue's live labels differ from the card's stored ones — the `labeled`/`unlabeled` webhook may never have arrived (Factory was down, or the label was applied by something else). The deployment rule decides placement, exactly as at arrival, and the context carries the existing card on `item`, so one handler answers for both: a card still resting on the board's initial phase is landed the normal way, and a card that has already left it is re-placed with `skipRules` and no phase rule run. Cards parked by hand are untouched while an issue's labels are unchanged.
+`MastraFactory({ configVersion })` supplies the deployment-owned label recorded on transition audit events and passed to rule handlers; it is not ingress identity and does not change delivery replay semantics.
 
 A delivery that concerns two cards is evaluated once per card, each under its own ingress identity: every decision is committed against one card, at that card's revision. A merged pull request is the standard case — its own card closes, and the built-in `pullRequestMerged` rule moves the Work item that wrote the code to Done. If that Work item has another pull request open, it stays where it is and its session is told which pull request is still out. An opening pull request is evaluated the same way. The arrival is evaluated with `pullRequestIntake` set and, when a home card exists, `pullRequestHome` naming it; the built-in `pullRequestOpened` then attaches the pull request to that card (`upsertLinkedWorkItem` with `attachTo`) or files its own card. The authoring item is then answered in a second evaluation of its own (`pullRequestIntake` unset), which is where a handler places the item that is now out for review. On the authoring item's evaluation it moves that Work item from Building to Review when the pull request is open and comes from a trusted author or from Factory; otherwise it returns nothing.
 
@@ -1513,38 +1450,7 @@ Work Intake keeps disconnected workspaces' saved sources and routing. Their issu
 
 ### Linear event rules
 
-Both `LinearIntegration` and `PlatformLinearIntegration` automatically install the built-in `issueObserved` and `issueClosed` handlers. No default-rule imports or configuration are needed, including for `new PlatformLinearIntegration()` or direct construction with credentials only.
-
-```typescript
-import { PlatformLinearIntegration } from '@mastra/factory/integrations/platform/linear/integration';
-
-const linear = new PlatformLinearIntegration({
-  rules: {
-    issueObserved: context => ({
-      type: 'reject',
-      code: 'manual_intake',
-      reason: 'This deployment manages issue intake manually.',
-    }),
-    issueClosed: null,
-  },
-});
-```
-
-Install `linear` in `MastraFactory`'s `integrations` array. The direct `LinearIntegration` accepts the same `rules` option alongside `clientId` and `clientSecret`. A function replaces one default handler without composition; `null` disables that handler, not issue ingestion or reconciliation bookkeeping. Omitted events and `undefined` retain defaults. Both constructors validate event names and handler values, then copy and freeze an isolated resolved map.
-
-**Migration:** Move global `rules.linear[event].onEvent` values into the owning integration constructor's `rules[event]` option:
-
-```typescript
-// Before: global Factory rule overrides
-const overrides = { linear: { issueClosed: { onEvent: null } } };
-
-// After: Linear integration constructor options
-const linear = new PlatformLinearIntegration({ rules: { issueClosed: null } });
-```
-
-Linear event handlers are configured exclusively on the integration. Fetched issues, Linear events, and issue reconciliation use that instance's handlers. Defaults create intake items for observed open issues and close linked non-terminal Work items as Done or Canceled; closed unlinked issues do not create new items. Custom handlers receive the existing typed Linear context and return one decision or `undefined`. Treat issue titles, descriptions, and other external content as untrusted data.
-
-`MastraFactory({ configVersion })` is the deployment-owned label recorded on transition audit events and passed to Linear rule handlers. Update it when handler behavior changes; it is neither ingress identity nor replay state.
+Both `LinearIntegration` and `PlatformLinearIntegration` run the built-in `issueObserved` and `issueClosed` handlers. They create intake items for observed open issues and close linked non-terminal Work items as Done or Canceled; closed unlinked issues do not create new items. Fetched issues, Linear events, and issue reconciliation all use those handlers. Treat issue titles, descriptions, and other external content as untrusted data.
 
 ### GitHub review commands
 
@@ -1647,6 +1553,10 @@ Sessions run these tools without asking while automatic approval is on, so only 
 
 Connect caches the connection list for 30 seconds. When a later refresh fails, sessions keep the last list it got, including a connection removed since, until a refresh succeeds. A run with no list yet waits at most 15 seconds for one, then goes on without Connect tools, and Factory logs why. If the Platform stalls instead of failing, later runs also go without them until that listing answers or fails.
 
+**Update a Linear issue from a Factory session.** With the Factory Linear integration connected, use `linear_list_issue_states` with an issue identifier such as `ENG-42` to see its team's status names. Then call `linear_edit_issue`, for example with `{"issue":"ENG-42","state":"In Progress"}`. You can also set `title` or a Markdown `description`. Omit fields you want to keep, or pass `description: null` to clear it. If more than one Linear workspace is attached, use the issue UUID or pass the corresponding `sourceId` from `linear_list_projects`.
+
+Older Linear grants may still let sessions read and comment. If an edit asks you to reconnect, reconnect Linear in Settings to grant issue update permissions. Before enabling edits on a hosted Connect deployment, verify the Linear provider requests the `issues:create` scope on both new connections and reconnects in staging. Deploy the code and configure the hosted scope before inviting users to reconnect.
+
 `tools` replaces that default with the tools you choose: a record of tools, such as an MCP server's, or a function that returns them for each run from its `requestContext`. `tools: {}` offers none. Factory doesn't filter the tools you pass: the example below includes `linear_delete_issue`, so narrow it with Connect's `allowTools` or `disallowTools`.
 
 ```typescript
@@ -1730,16 +1640,25 @@ Voice clips recorded in Slack and sent to a Factory session (a mention, a DM, or
 A Factory with an auth provider and an OAuth authorization server serves an MCP endpoint over Streamable HTTP:
 
 ```
-https://<your-factory>/mcp
+https://<your-factory>/api/mcp
 ```
+
+It takes the place of Mastra's [built-in MCP server](https://mastra.ai/docs/server/mcp), which a Factory doesn't serve while this endpoint is on. The endpoint used to live at `https://<your-factory>/mcp`; that URL now answers `308` and redirects here, and tokens issued for it are still accepted, so clients connected before the move keep working.
 
 The endpoint serves the organization's Factory project. An organization that created more than one (deprecated, see [One project per Factory](#one-project-per-factory)) gets its first. The Factory UI does not show this URL yet.
 
 It exposes the Factory tools a signed-in web session has (list, inspect, create, update and transition work items, start and signal sessions, decisions, approvals), plus `search` and `fetch` over work items for ChatGPT. Each tool carries MCP annotations (read-only, destructive, idempotent) so clients can ask before changes.
 
-Callers must sign in. Requests without a valid bearer token get `401` with a `WWW-Authenticate` header pointing to the RFC 9728 metadata at `/.well-known/oauth-protected-resource/mcp`. Its `resource` is the endpoint URL, and clients ask the authorization server for a token bound to it.
+Callers must sign in. Requests without a valid bearer token get `401` with a `WWW-Authenticate` header pointing to the RFC 9728 metadata at `/.well-known/oauth-protected-resource/api/mcp`. Its `resource` is the endpoint URL, and clients ask the authorization server for a token bound to it.
 
-The Factory accepts only JWT access tokens issued for this endpoint: signed by a listed authorization server (keys from the `jwks_uri` in its `/.well-known/oauth-authorization-server` metadata, or its `/.well-known/openid-configuration` when it has none) with `aud` set to `https://<your-factory>/mcp`. The user and organization come from the token's `sub` and `org_id`. With self-managed WorkOS auth, the Factory also looks the user up in WorkOS on every request: someone removed from the organization is refused at once, even with an unexpired token, and audit entries carry their name. With Platform auth that lookup isn't available yet, so access lasts until the token expires. A Platform login token, a token issued for another Factory, or one issued for Platform's own MCP server is refused, and the Factory's other routes refuse tokens issued for this endpoint. With WorkOS or Platform auth they also refuse any token issued for another resource (one with an `aud` claim), since those providers don't check the audience themselves (also when they're wrapped in `CompositeAuth`). With Platform auth pinned to an organization, the endpoint refuses tokens for any other organization, like the rest of the Factory. The authorization server must have Resource Indicators (RFC 8707) enabled with the endpoint registered as a resource. Without them it issues tokens with no audience, which the endpoint refuses. An authorization server that doesn't know the endpoint as a resource may refuse to sign in at all: AuthKit answers `invalid_target`. A `http://localhost` Factory can't be registered there, so for local development use your own authorization server, or a public HTTPS tunnel: set `publicUrl` to the tunnel origin and register `https://<tunnel-origin>/mcp` as the resource, so the audience the endpoint expects matches the tokens it gets. When the Factory has a linked repository, each user gets one private connector session per Factory that the session tools act from.
+Over OAuth, the Factory accepts only JWT access tokens issued for this endpoint: signed by a listed authorization server (keys from the `jwks_uri` in its `/.well-known/oauth-authorization-server` metadata, or its `/.well-known/openid-configuration` when it has none) with `aud` set to `https://<your-factory>/api/mcp` (or the old `https://<your-factory>/mcp`). The user and organization come from the token's `sub` and `org_id`. With self-managed WorkOS auth, the Factory also looks the user up in WorkOS on every request: someone removed from the organization is refused at once, even with an unexpired token, and audit entries carry their name. With Platform auth that lookup isn't available yet, so access lasts until the token expires. Over OAuth, a Platform login token, a token issued for another Factory, or one issued for Platform's own MCP server is refused, and the Factory's other routes refuse tokens issued for this endpoint. With WorkOS or Platform auth they also refuse any token issued for another resource (one with an `aud` claim), since those providers don't check the audience themselves (also when they're wrapped in `CompositeAuth`). With Platform auth pinned to an organization, the endpoint refuses tokens for any other organization, like the rest of the Factory. The authorization server must have Resource Indicators (RFC 8707) enabled with the endpoint registered as a resource. Without them it issues tokens with no audience, which the endpoint refuses. An authorization server that doesn't know the endpoint as a resource may refuse to sign in at all: AuthKit answers `invalid_target`. A `http://localhost` Factory can't be registered there, so for local development use your own authorization server, or a public HTTPS tunnel: set `publicUrl` to the tunnel origin and register `https://<tunnel-origin>/api/mcp` as the resource, so the audience the endpoint expects matches the tokens it gets. When the Factory has a linked repository, each user gets one private connector session per Factory that the session tools act from.
+
+Clients that can't sign in with OAuth can send any token the rest of the Factory accepts in a static header instead, such as a Platform API key or a Platform login token. The call runs as that token's user, with the same organization checks. Only the header counts: browser session cookies are ignored. Tokens issued for this endpoint, or for any other resource where the Factory's other routes refuse them, are refused here too:
+
+```sh
+claude mcp add --transport http factory https://<your-factory>/api/mcp \
+  --header "Authorization: Bearer $MASTRA_API_KEY"
+```
 
 To connect a client:
 
@@ -1748,7 +1667,7 @@ To connect a client:
 
 The endpoint speaks MCP `2026-07-28` (clients open with `server/discover`). Clients that still open with a 2025-era `initialize` request, such as VS Code and Cursor, are served too, statelessly: they sign in the same way and get the same tools, but no session id, no `GET` event stream and no activity events. CORS allows the `Mcp-Protocol-Version`, `Mcp-Method` and `Mcp-Name` request headers and exposes `WWW-Authenticate`, so browser-based clients can connect too, from any origin the server's CORS settings accept.
 
-Factories on Mastra Platform auth advertise Platform's AuthKit (`https://auth-kit.mastra.ai`) automatically. Register `https://<your-factory>/mcp` as a Resource Indicator there. With other auth providers, set the authorization server the metadata advertises, or the endpoint isn't served:
+Factories on Mastra Platform auth advertise Platform's AuthKit (`https://auth-kit.mastra.ai`) automatically. Register `https://<your-factory>/api/mcp` as a Resource Indicator there. With other auth providers, set the authorization server the metadata advertises, or the endpoint isn't served:
 
 ```ts
 new MastraFactory({

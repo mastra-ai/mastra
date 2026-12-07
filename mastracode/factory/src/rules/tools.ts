@@ -24,7 +24,7 @@ import { toBoardSource } from '../boards/project-boards.js';
 import type { ProjectBoardSource } from '../boards/project-boards.js';
 import type { IntegrationTools } from '../integrations/base.js';
 import { WorkItemUpdateConflictError } from '../storage/domains/work-items/base.js';
-import type { Card, WorkItemsStorage } from '../storage/domains/work-items/base.js';
+import type { Card, FactoryRunBindingRecord, WorkItemsStorage } from '../storage/domains/work-items/base.js';
 import type { FactorySessionSourceLookup } from './binding-context.js';
 import { resolveFactorySessionAddress, setFactoryToolsRole } from './binding-context.js';
 import { phaseGrantsTool } from './phase-tools.js';
@@ -55,12 +55,21 @@ export async function createFactoryOutcomeTools(options: {
   storage: WorkItemsStorage;
   sessions?: FactorySessionSourceLookup;
   boards?: BoardRegistry | ProjectBoardSource;
+  /** Hosted runs are scoped to a binding and phase; the host records and applies review verdicts. */
+  resolveBoundRun?: (context: RequestContext) => Promise<{
+    binding: FactoryRunBindingRecord;
+    phase: string;
+  } | null>;
 }): Promise<IntegrationTools> {
-  const resolution = await resolveFactorySessionAddress({
-    requestContext: options.requestContext,
-    storage: options.storage,
-    sessions: options.sessions,
-  });
+  const boundRun = await options.resolveBoundRun?.(options.requestContext);
+  if (options.resolveBoundRun && !boundRun) return {};
+  const resolution = boundRun
+    ? { address: boundRun.binding, binding: boundRun.binding }
+    : await resolveFactorySessionAddress({
+        requestContext: options.requestContext,
+        storage: options.storage,
+        sessions: options.sessions,
+      });
   if (!resolution) return {};
   const availableBinding = resolution.binding ?? (await options.storage.findActiveRunBinding(resolution.address));
   if (!availableBinding) {
@@ -94,7 +103,7 @@ export async function createFactoryOutcomeTools(options: {
     .catch(() => false);
 
   return {
-    ...(recordsVerdict ? createReviewVerdictTool(options, availableBinding.workItemId) : {}),
+    ...(!boundRun && recordsVerdict ? createReviewVerdictTool(options, availableBinding.workItemId) : {}),
     factory_report_outcome: createTool({
       id: 'factory_report_outcome',
       description:
@@ -102,27 +111,39 @@ export async function createFactoryOutcomeTools(options: {
       inputSchema: reportOutcomeInputSchema,
       requireApproval: false,
       execute: async ({ outcome, reason }, execution) => {
-        const currentResolution = await resolveFactorySessionAddress({
-          requestContext: execution.requestContext,
-          storage: options.storage,
-          sessions: options.sessions,
-        });
+        const currentBoundRun = await options.resolveBoundRun?.(execution.requestContext);
+        const currentResolution = options.resolveBoundRun
+          ? currentBoundRun && { address: currentBoundRun.binding }
+          : await resolveFactorySessionAddress({
+              requestContext: execution.requestContext,
+              storage: options.storage,
+              sessions: options.sessions,
+            });
         const currentAddress = currentResolution?.address ?? null;
         if (!currentAddress || !execution.agent?.toolCallId) {
           throw new Error('Factory outcomes require an authenticated bound agent tool call.');
         }
-        const binding = await options.storage.findActiveRunBinding(currentAddress);
-        // Authority is the work item this session is bound to, not the individual binding row:
-        // handing the next role its turn rotates the binding while this turn's tools stay live.
-        // Re-pointing a session at a different item is the hijack this guards against.
-        if (!binding || binding.workItemId !== availableBinding.workItemId) {
-          throw new Error('Factory agent binding is unavailable, revoked, or no longer matches this session.');
-        }
-        const boards = await toBoardSource(options.boards).load(binding);
         for (let attempt = 1; ; attempt++) {
+          const binding = await options.storage.findActiveRunBinding(currentAddress);
+          // Authority is the work item this session is bound to, not the individual binding row:
+          // handing the next role its turn rotates the binding while this turn's tools stay live.
+          // Re-pointing a session at a different item is the hijack this guards against.
+          if (!binding || binding.workItemId !== availableBinding.workItemId) {
+            throw new Error('Factory agent binding is unavailable, revoked, or no longer matches this session.');
+          }
+          const boards = await toBoardSource(options.boards).load(binding);
           const item = await options.storage.get({ orgId: binding.orgId, id: binding.workItemId });
           if (!item) throw new Error('Bound Factory work item not found.');
           const stage = item.stages.length === 1 ? item.stages[0]! : undefined;
+          if (
+            currentBoundRun &&
+            (binding.id !== boundRun?.binding.id ||
+              binding.id !== currentBoundRun.binding.id ||
+              stage !== currentBoundRun.phase ||
+              stage !== boundRun?.phase)
+          ) {
+            throw new Error('Factory outcome no longer matches the bound run and phase.');
+          }
           const board = boards.get(boardForWorkItem(item));
           const phase = stage === undefined ? undefined : board?.phases[stage];
           if (!board || stage === undefined || phase?.kind !== 'working' || phase.runner.context !== binding.role) {
@@ -152,10 +173,10 @@ export async function createFactoryOutcomeTools(options: {
               id: item.id,
               userId: `agent:${binding.id}`,
               expectedRevision: item.revision,
+              activeBindingId: binding.id,
               patch: { metadata: { [PHASE_OUTCOME_METADATA_KEY]: stamp } },
             });
           } catch (error) {
-            // Something else wrote the card; read it again and report on what it is now.
             if (error instanceof WorkItemUpdateConflictError && attempt < 3) continue;
             throw error;
           }
@@ -214,7 +235,7 @@ function createReviewVerdictTool(
     factory_record_review_verdict: createTool({
       id: 'factory_record_review_verdict',
       description:
-        'Record the review verdict and the head SHA it covers on the card bound to this thread, ending the review pass. In the phase that reviews pull requests it records the published PR verdict and the card stays put. In a self-review phase with no change request open yet, approve keeps the card in place for you to open the change request from the approved head; once a GitHub pull request opens from that head, Factory moves the card to pull request review itself (elsewhere, report that outcome with factory_report_outcome). Request changes is the outcome of the phase: Factory sends the card back to the build phase with your findings once this run ends.',
+        'Record the review verdict and the head SHA it covers on the card bound to this thread, ending the review pass. In the phase that reviews pull requests it records the published PR verdict; approve keeps the card in place, and request changes sends the card that authored the pull request back to the build phase once this run ends. In a self-review phase with no change request open yet, approve keeps the card in place for you to open the change request from the approved head; once a GitHub pull request opens from that head, Factory moves the card to pull request review itself (elsewhere, report that outcome with factory_report_outcome). Request changes is the outcome of the phase: Factory sends the card back to the build phase with your findings once this run ends.',
       inputSchema: reviewVerdictInputSchema,
       requireApproval: false,
       execute: async ({ verdict, reviewedHeadSha, findings }, execution) => {
@@ -279,6 +300,25 @@ function createReviewVerdictTool(
         // An issue card can carry several pull requests; the verdict names the one it covers.
         const reviewedNumber = reviewedChangeRequest({ ...item, source })?.number;
         const reviewedAt = new Date().toISOString();
+        // Requested changes send the card that authored the pull request back to its build phase, once
+        // this run ends: moving it as soon as the review is posted would pull it out of review before
+        // this verdict is recorded.
+        const outcome: ReportedPhaseOutcome | undefined =
+          verdict === 'request changes' && !pullRequestCard && flow.build
+            ? {
+                phase: stage,
+                outcome: 'request-changes',
+                to: flow.build,
+                reason: `Pull request review requested changes on ${reviewedHeadSha.toLowerCase()}.`,
+                source: 'verdict',
+                at: reviewedAt,
+                bindingId: binding.id,
+              }
+            : undefined;
+        // A later approve clears the move an earlier request-changes verdict of this visit stamped:
+        // the reviewer withdrew those findings.
+        const earlier = item.metadata?.[PHASE_OUTCOME_METADATA_KEY] as ReportedPhaseOutcome | null | undefined;
+        const superseded = !outcome && earlier?.source === 'verdict' && earlier.phase === stage;
         // Revision-checked, so a merge that moves the card between the stage
         // check and this write fails the call instead of stamping a Done card.
         try {
@@ -294,6 +334,11 @@ function createReviewVerdictTool(
                 reviewedHeadSha: reviewedHeadSha.toLowerCase(),
                 reviewedAt,
                 ...(reviewedNumber !== undefined ? { reviewedPullRequestNumber: reviewedNumber } : {}),
+                ...(outcome
+                  ? { [PHASE_OUTCOME_METADATA_KEY]: outcome }
+                  : superseded
+                    ? { [PHASE_OUTCOME_METADATA_KEY]: null }
+                    : {}),
               },
             },
           });
@@ -323,7 +368,13 @@ function createReviewVerdictTool(
             },
           });
         }
-        return { status: 'recorded', verdict, reviewedHeadSha, reviewedAt };
+        return {
+          status: 'recorded',
+          verdict,
+          reviewedHeadSha,
+          reviewedAt,
+          ...(outcome ? { note: `Factory moves the card to ${outcome.to} once this run ends.` } : {}),
+        };
       },
     }),
   };

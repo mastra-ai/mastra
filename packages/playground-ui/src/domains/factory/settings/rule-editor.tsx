@@ -1,11 +1,15 @@
 import { matchesOutsiderPullRequests } from '@internal/factory-contract';
-import type { RuleCondition, InstalledBoardInfo, IntakeRouteInfo } from '@mastra/client-js';
-import {
-  useIntakeDryRunPreview,
-  useIntakeDryRunQuery,
-  useIntakeOrderQuery,
-  useSkippedRulesQuery,
-} from '@mastra/react/hooks/factory';
+import type {
+  RuleCondition,
+  InstalledBoardInfo,
+  IntakeDryRunBody,
+  IntakeDryRunResponse,
+  IntakeOrderResponse,
+  IntakeRouteInfo,
+  IntakeSkippedResponse,
+  IntakeTestBody,
+  IntakeTestResponse,
+} from '@mastra/client-js';
 import { useEffect, useRef, useState } from 'react';
 import {
   RuleEditorView,
@@ -27,15 +31,35 @@ import type { CanvasFocus } from './canvas-focus';
 import { boardRulesOf, ruleLines, ruleNotes, triggerFallback } from './canvas-model';
 import type { RuleSkips } from './canvas-model';
 import { ConditionCells } from './condition-cells';
-import { retestInfo, useRetest } from './retest';
+import { useLatestAnswer } from './latest-answer';
+import { retestBody, retestInfo } from './retest';
 import { MAX_RULE_NAME, draftRoutes, editOf, newEdit, resolveEdit, targetPhases, withCondition } from './rule-draft';
 import type { RuleEdit } from './rule-draft';
 import { CHANGED_FIRST, DELETED_FIRST } from './use-rule-writes';
 import type { RuleWrites } from './use-rule-writes';
 import { toast } from '@/ds/components/Toaster';
 
+/** What the rule panel reads around its rule, from the host. Each part is optional: the panel draws what it has. */
+export interface RuleSurroundings {
+  /** The order intake asks the boards in; absent, the rule doesn't say which boards ask first. */
+  order?: IntakeOrderResponse;
+  /** What the rules skipped in the last 30 days; absent, the rule shows no skips. */
+  skipped?: IntakeSkippedResponse;
+  /** What the saved rules filed in the last 30 days; absent, the rule shows no counts. */
+  dryRun?: IntakeDryRunResponse;
+  /** Where the saved rules put the test item the rule was opened from (`backTo`). */
+  retestWas?: IntakeTestResponse;
+}
+
+/** What the rule panel asks the host to run against its unsaved rules. Nothing is filed. */
+export interface RuleTrials {
+  /** The project's newest items, run through the unsaved rules. */
+  onPreview: (body: IntakeDryRunBody) => Promise<IntakeDryRunResponse>;
+  /** The test item the rule was opened from, run through the unsaved rules. */
+  onRetest: (body: IntakeTestBody) => Promise<IntakeTestResponse>;
+}
+
 export interface RuleEditorProps {
-  factoryId: string;
   /** The rule's own board. */
   board: InstalledBoardInfo;
   boards: readonly InstalledBoardInfo[];
@@ -47,6 +71,8 @@ export interface RuleEditorProps {
   /** A new rule's trigger and phase, as the canvas picked them. */
   seed: { on?: string; into?: string } | undefined;
   backTo: string | undefined;
+  surroundings: RuleSurroundings;
+  trials: RuleTrials;
   writes: RuleWrites;
   onFocus: (focus: CanvasFocus) => void;
   onClose: () => void;
@@ -54,7 +80,6 @@ export interface RuleEditorProps {
 
 /** One rule, saved or new, as a When → Only if → Move to flow, with its place among the board's rules. */
 export function RuleEditor({
-  factoryId,
   board,
   boards,
   rules,
@@ -62,16 +87,15 @@ export function RuleEditor({
   rule,
   seed,
   backTo,
+  surroundings: { order, skipped, dryRun, retestWas },
+  trials,
   writes,
   onFocus,
   onClose,
 }: RuleEditorProps) {
   const sources = useBoardSettingsHost().sourceSuggestions;
-  const order = useIntakeOrderQuery(factoryId);
-  const skipped = useSkippedRulesQuery(factoryId);
-  const dryRun = useIntakeDryRunQuery(factoryId);
-  const preview = useIntakeDryRunPreview(factoryId);
-  const retest = useRetest(factoryId, backTo);
+  const preview = useLatestAnswer(trials.onPreview);
+  const retest = useLatestAnswer(trials.onRetest);
   const [edit, setEdit] = useState<RuleEdit>();
   // Bumped when the panel rewrites the conditions itself: the editor reads them once per key.
   const [resets, setResets] = useState(0);
@@ -100,10 +124,14 @@ export function RuleEditor({
     if (Object.keys(patch).every(key => key === 'name')) return;
     const draft = resolveEdit(next, board, boards).draft;
     const drafted = draft && [{ boardKey: board.id, routes: draftRoutes(boardRules, draft, next.base) }];
-    retest.run(drafted);
+    if (backTo?.trim()) {
+      const body = retestBody(backTo, drafted);
+      if (body) retest.run(body);
+      else retest.reset();
+    }
     // Only rules that file new items change where the newest items land.
     if (drafted && (placesArrival(next.on) || (rule && placesArrival(rule.on)))) {
-      preview.mutate({ boards: drafted });
+      preview.run({ boards: drafted });
     } else {
       preview.reset();
     }
@@ -117,9 +145,9 @@ export function RuleEditor({
         : { on: next },
     );
 
-  // The rule moves cards on pull request events for whoever opened them, so it can narrow itself to trusted authors.
+  // The rule acts on pull request events whoever sent them, so it can narrow itself to people with write access.
   const addTrustedCondition = () => {
-    const trusted: RuleCondition = { field: 'pullRequest.trusted', operator: 'equals', value: true };
+    const trusted: RuleCondition = { field: 'actor.trusted', operator: 'equals', value: true };
     change({ when: withCondition(current.when, trusted), incomplete: false });
     setResets(count => count + 1);
   };
@@ -170,14 +198,13 @@ export function RuleEditor({
     if (rule && (await writes.remove(rule)) && live.current) onClose();
   };
 
-  const filed = new Map(dryRun.data?.boards.flatMap(entry => entry.rules.map(stats => [stats.routeId, stats.filed])));
-  const skips = new Map(skipped.data?.skipped.map((entry): [string, RuleSkips] => [entry.routeId, entry]));
+  const filed = new Map(dryRun?.boards.flatMap(entry => entry.rules.map(stats => [stats.routeId, stats.filed])));
+  const skips = new Map(skipped?.skipped.map((entry): [string, RuleSkips] => [entry.routeId, entry]));
   const lines = rule ? ruleLines(boardRules, { filed, skips }) : [];
   const own = lines.filter(line => line.rule.id === rule?.id);
-  const gated = rule?.outsiderPullRequestsGated === true;
-  const outsiders = !gated && matchesOutsiderPullRequests(current.on, current.when);
-  const at = order.data?.boards.findIndex(candidate => candidate.boardKey === board.id) ?? -1;
-  const before = at > 0 && order.data ? order.data.boards.slice(0, at).map(candidate => candidate.name) : [];
+  const outsiders = matchesOutsiderPullRequests(current.on, current.when);
+  const at = order?.boards.findIndex(candidate => candidate.boardKey === board.id) ?? -1;
+  const before = at > 0 && order ? order.boards.slice(0, at).map(candidate => candidate.name) : [];
 
   return (
     <RuleEditorView
@@ -216,8 +243,8 @@ export function RuleEditor({
       ).map(phase => phase.id)}
       placesNew={resolved.placesNew}
       dirty={dirty}
-      preview={preview.data}
-      retest={retestInfo(retest.now, retest.was, boards)}
+      preview={preview.answer}
+      retest={retestInfo(retest.answer, retestWas, boards)}
       saveError={saveError}
       canSave={Boolean(resolved.draft)}
       details={
@@ -228,18 +255,18 @@ export function RuleEditor({
           orders: own.map(line => ({
             event: line.event,
             label: laneText(line.event).label,
-            after: isOpenedLane(line.event) && order.data?.evaluator === 'intake-order' ? before : [],
+            after: isOpenedLane(line.event) && order?.evaluator === 'intake-order' ? before : [],
             fallback: triggerFallback(line.event, {
               boardKey: board.id,
               boardRules,
-              order: order.data?.boards,
-              evaluator: order.data?.evaluator,
+              order: order?.boards,
+              evaluator: order?.evaluator,
               phaseName: key => phaseName(board, key ?? null),
               flow: board.flow,
             }),
             lines: lines.filter(other => other.event === line.event),
           })),
-          dryRun: dryRun.data,
+          dryRun,
         }
       }
       onClose={onClose}
@@ -251,7 +278,6 @@ export function RuleEditor({
       onTarget={target => change(target)}
       onDiscard={discard}
       onSave={save}
-      onUngate={() => rule && instant(writes.ungate(rule))}
       onOpenRule={id => onFocus({ rule: id })}
       onMoveRule={(event, from, to) => instant(writes.move(board.id, event, from, to))}
       onAddRule={event => onFocus({ newRule: { on: event, board: board.id } })}

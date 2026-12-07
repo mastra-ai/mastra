@@ -59,7 +59,8 @@ describe('workspace overview of the branch’s changes', () => {
 
     const changes = await screen.findByRole('button', { name: 'Changes, 150 files' });
     expect(changes).toHaveTextContent('150 files');
-    expect(changes).toHaveTextContent('+104 more');
+    // Two rows of 25 tiles fill the dock's 308px: 10px tiles 2px apart.
+    expect(changes).toHaveTextContent('+100 more');
     expect(within(changes).queryByText('file-0.ts')).not.toBeInTheDocument();
   });
 

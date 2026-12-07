@@ -1,0 +1,52 @@
+{
+  "fixtures": [
+    {
+      "match": {
+        "model": "gpt-5.4-mini",
+        "endpoint": "chat",
+        "userMessage": "Ask a typed question I will abort.",
+        "hasToolResult": false
+      },
+      "response": {
+        "toolCalls": [
+          {
+            "id": "call_ask_abort",
+            "name": "ask_user",
+            "arguments": {
+              "question": "Which branch should ship?"
+            }
+          }
+        ]
+      }
+    },
+    {
+      "match": {
+        "model": "gpt-5.4-mini",
+        "endpoint": "chat",
+        "toolCallId": "call_ask_skip",
+        "hasToolResult": true
+      },
+      "response": {
+        "content": "Skipped question acknowledged."
+      }
+    },
+    {
+      "match": {
+        "model": "gpt-5.4-mini",
+        "endpoint": "chat",
+        "userMessage": "Ask a typed question I will skip."
+      },
+      "response": {
+        "toolCalls": [
+          {
+            "id": "call_ask_skip",
+            "name": "ask_user",
+            "arguments": {
+              "question": "Which tag should ship?"
+            }
+          }
+        ]
+      }
+    }
+  ]
+}

@@ -7,7 +7,11 @@
  * Directory layout emulation:
  * Each inline skill appears as a directory at `inline/<name>/` with:
  * - SKILL.md (generated from the skill's metadata + instructions)
- * - references/<file> (from the skill's `references` map)
+ * - references/<path> (from the skill's `references` map)
+ * - scripts/<path> (from the skill's `scripts` map)
+ * - assets/<path> (from the skill's `assets` map)
+ *
+ * Keys containing `/` become nested directories.
  */
 
 import { stringifyFrontmatter } from '@internal/core/frontmatter';
@@ -15,18 +19,21 @@ import { stringifyFrontmatter } from '@internal/core/frontmatter';
 import type { SkillSource, SkillSourceEntry, SkillSourceStat } from '../workspace/skills/skill-source';
 import type { InlineSkill } from './types';
 
+type FileContent = string | Uint8Array;
+
+interface SkillTree {
+  /** File contents keyed by skill-relative path (e.g. `SKILL.md`, `references/a/b.md`) */
+  files: Map<string, FileContent>;
+  /** Skill-relative directory paths, including the skill root (`''`) */
+  directories: Set<string>;
+}
+
 export class InlineSkillSource implements SkillSource {
-  readonly #skills: Map<string, InlineSkill>;
-  /** Pre-built SKILL.md content per skill name */
-  readonly #skillMdCache: Map<string, string>;
+  readonly #trees: Map<string, SkillTree>;
+  readonly #createdAt = new Date();
 
   constructor(skills: InlineSkill[]) {
-    this.#skills = new Map(skills.map(s => [s.name, s]));
-    this.#skillMdCache = new Map();
-
-    for (const skill of skills) {
-      this.#skillMdCache.set(skill.name, this.#buildSkillMd(skill));
-    }
+    this.#trees = new Map(skills.map(skill => [skill.name, this.#buildTree(skill)]));
   }
 
   /**
@@ -45,131 +52,109 @@ export class InlineSkillSource implements SkillSource {
     return stringifyFrontmatter(skill.instructions, frontmatter);
   }
 
+  #buildTree(skill: InlineSkill): SkillTree {
+    const files = new Map<string, FileContent>([['SKILL.md', this.#buildSkillMd(skill)]]);
+    const directories = new Set<string>(['']);
+
+    const subdirs: Array<[string, Record<string, FileContent> | undefined]> = [
+      ['references', skill.__referenceContents],
+      ['scripts', skill.__scriptContents],
+      ['assets', skill.__assetContents],
+    ];
+    for (const [subdir, contents] of subdirs) {
+      for (const [relativePath, content] of Object.entries(contents ?? {})) {
+        const filePath = `${subdir}/${relativePath}`;
+        files.set(filePath, content);
+        const segments = filePath.split('/');
+        for (let i = 1; i < segments.length; i++) {
+          directories.add(segments.slice(0, i).join('/'));
+        }
+      }
+    }
+
+    return { files, directories };
+  }
+
   /**
-   * Parse a path into skill name and relative sub-path.
-   * Paths look like `inline/<name>`, `inline/<name>/SKILL.md`, `inline/<name>/references/file.md`
+   * Resolve a path like `inline/<name>/references/file.md` to the skill's tree
+   * and the skill-relative sub-path.
    */
-  #parsePath(inputPath: string): { skillName: string; subPath: string } | null {
+  #resolve(inputPath: string): { name: string; tree: SkillTree; subPath: string } | null {
     const prefix = 'inline/';
     if (!inputPath.startsWith(prefix)) return null;
 
-    const rest = inputPath.slice(prefix.length);
+    const rest = inputPath.slice(prefix.length).replace(/\/+$/, '');
     const slashIdx = rest.indexOf('/');
-    if (slashIdx === -1) {
-      return { skillName: rest, subPath: '' };
-    }
-    return { skillName: rest.slice(0, slashIdx), subPath: rest.slice(slashIdx + 1) };
+    const name = slashIdx === -1 ? rest : rest.slice(0, slashIdx);
+    const tree = this.#trees.get(name);
+    if (!tree) return null;
+    return { name, tree, subPath: slashIdx === -1 ? '' : rest.slice(slashIdx + 1) };
   }
 
-  #getSkill(inputPath: string): { skill: InlineSkill; subPath: string } | null {
-    const parsed = this.#parsePath(inputPath);
-    if (!parsed) return null;
-    const skill = this.#skills.get(parsed.skillName);
-    if (!skill) return null;
-    return { skill, subPath: parsed.subPath };
+  #enoent(path: string): Error {
+    const error = new Error(`ENOENT: no such file or directory: ${path}`) as Error & { code: string };
+    error.code = 'ENOENT';
+    return error;
   }
 
   async exists(path: string): Promise<boolean> {
-    const result = this.#getSkill(path);
-    if (!result) return false;
-
-    const { skill, subPath } = result;
-
-    // Root skill directory
-    if (subPath === '') return true;
-    // SKILL.md
-    if (subPath === 'SKILL.md') return true;
-    // references/ directory
-    if (subPath === 'references') return (skill.references?.length ?? 0) > 0;
-    // references/<file>
-    if (subPath.startsWith('references/')) {
-      const refPath = subPath.slice('references/'.length);
-      return skill.references.includes(refPath);
-    }
-    return false;
+    const resolved = this.#resolve(path);
+    if (!resolved) return false;
+    return resolved.tree.files.has(resolved.subPath) || resolved.tree.directories.has(resolved.subPath);
   }
 
   async stat(path: string): Promise<SkillSourceStat> {
-    const result = this.#getSkill(path);
-    if (!result) {
-      throw new Error(`ENOENT: no such file or directory: ${path}`);
+    const resolved = this.#resolve(path);
+    if (!resolved) throw this.#enoent(path);
+
+    const { name, tree, subPath } = resolved;
+    const createdAt = this.#createdAt;
+    const baseName = subPath === '' ? name : subPath.slice(subPath.lastIndexOf('/') + 1);
+
+    if (tree.directories.has(subPath)) {
+      return { name: baseName, type: 'directory', size: 0, createdAt, modifiedAt: createdAt };
     }
 
-    const { skill, subPath } = result;
-    const now = new Date();
-
-    // Root skill directory
-    if (subPath === '') {
-      return { name: skill.name, type: 'directory', size: 0, createdAt: now, modifiedAt: now };
-    }
-    // SKILL.md
-    if (subPath === 'SKILL.md') {
-      const content = this.#skillMdCache.get(skill.name) ?? '';
-      return {
-        name: 'SKILL.md',
-        type: 'file',
-        size: Buffer.byteLength(content, 'utf-8'),
-        createdAt: now,
-        modifiedAt: now,
-        mimeType: 'text/markdown',
-      };
-    }
-    // references/ directory
-    if (subPath === 'references') {
-      return { name: 'references', type: 'directory', size: 0, createdAt: now, modifiedAt: now };
-    }
-
-    throw new Error(`ENOENT: no such file or directory: ${path}`);
+    const content = tree.files.get(subPath);
+    if (content === undefined) throw this.#enoent(path);
+    return {
+      name: baseName,
+      type: 'file',
+      size: typeof content === 'string' ? Buffer.byteLength(content, 'utf-8') : content.byteLength,
+      createdAt,
+      modifiedAt: createdAt,
+      ...(subPath === 'SKILL.md' ? { mimeType: 'text/markdown' } : {}),
+    };
   }
 
   async readFile(path: string): Promise<string | Buffer> {
-    const result = this.#getSkill(path);
-    if (!result) {
-      throw new Error(`ENOENT: no such file or directory: ${path}`);
-    }
-
-    const { skill, subPath } = result;
-
-    // SKILL.md
-    if (subPath === 'SKILL.md') {
-      return this.#skillMdCache.get(skill.name) ?? '';
-    }
-
-    // references/<file> — look up in the inline skill's bundled reference contents
-    if (subPath.startsWith('references/')) {
-      const refPath = subPath.slice('references/'.length);
-      const content = skill.__referenceContents[refPath];
-      if (content !== undefined) return content;
-    }
-
-    throw new Error(`ENOENT: no such file or directory: ${path}`);
+    const resolved = this.#resolve(path);
+    const content = resolved?.tree.files.get(resolved.subPath);
+    if (content === undefined) throw this.#enoent(path);
+    return typeof content === 'string' ? content : Buffer.from(content.buffer, content.byteOffset, content.byteLength);
   }
 
   async readdir(path: string): Promise<SkillSourceEntry[]> {
-    const parsed = this.#parsePath(path);
+    const resolved = this.#resolve(path);
+    if (!resolved || !resolved.tree.directories.has(resolved.subPath)) return [];
 
-    // Listing the root of all inline skills (when path is just the prefix base)
-    // This shouldn't normally be called, but handle it gracefully
-    if (!parsed) return [];
+    const { tree, subPath } = resolved;
+    const prefix = subPath === '' ? '' : `${subPath}/`;
+    const entries = new Map<string, SkillSourceEntry>();
 
-    const { skillName, subPath } = parsed;
-    const skill = this.#skills.get(skillName);
-    if (!skill) return [];
-
-    // Root skill directory
-    if (subPath === '') {
-      const entries: SkillSourceEntry[] = [{ name: 'SKILL.md', type: 'file' }];
-      if (skill.references.length > 0) {
-        entries.push({ name: 'references', type: 'directory' });
-      }
-      return entries;
+    for (const dir of tree.directories) {
+      if (dir === '' || !dir.startsWith(prefix)) continue;
+      const rest = dir.slice(prefix.length);
+      if (rest.includes('/')) continue;
+      entries.set(rest, { name: rest, type: 'directory' });
+    }
+    for (const filePath of tree.files.keys()) {
+      if (!filePath.startsWith(prefix)) continue;
+      const rest = filePath.slice(prefix.length);
+      if (rest.includes('/')) continue;
+      entries.set(rest, { name: rest, type: 'file' });
     }
 
-    // references/ directory
-    if (subPath === 'references') {
-      return skill.references.map(ref => ({ name: ref, type: 'file' as const }));
-    }
-
-    return [];
+    return [...entries.values()];
   }
 }

@@ -1,6 +1,3 @@
-import type { ReactNode } from 'react';
-import { useTraceAggregateGate } from '../hooks/use-metrics-trace-aggregate';
-import type { TraceAggregateScope } from '../hooks/use-metrics-trace-aggregate';
 import { ChartCard } from './chart-card';
 import type { ChartCardProps } from './chart-card';
 import { MetricsCard } from '@/ds/components/MetricsCard';
@@ -11,31 +8,37 @@ const FILTER_NAMES: Record<string, string> = {
   experimentId: 'experiment',
 };
 
-export type TraceAggregateCardProps = Pick<ChartCardProps, 'title' | 'className'> & {
-  /** The card groups or filters on the root span's type, which needs `traceQueryRootSpanFields`. */
-  requiresRootSpanFields?: boolean;
-  /** The loaded card, rendered once the server can answer it and the page filters apply to traces. */
-  children: (scope: TraceAggregateScope) => ReactNode;
-};
+/** A card built on `aggregateTraces()`, before it can load: its title, and where it sits. */
+export type TraceAggregateCardStateProps = Pick<ChartCardProps, 'title' | 'className'>;
 
 /**
- * Gates a card built on `aggregateTraces()`: hidden on a server without it, a note when a page
- * filter has no trace equivalent (rather than numbers that ignore the filter), else the card.
+ * A card built on `aggregateTraces()` while the host loads the server's capabilities
+ * (`traceAggregateGate`). A server without the aggregate gets no card at all.
  */
-export function TraceAggregateCard({ requiresRootSpanFields, children, ...layout }: TraceAggregateCardProps) {
-  const gate = useTraceAggregateGate({ requiresRootSpanFields });
-  if (gate.status === 'unavailable') return null;
-  if (gate.status === 'ready') return children(gate.scope);
+export function TraceAggregateCardSkeleton(layout: TraceAggregateCardStateProps) {
   return (
     // Keeps the legend row its loaded chart will have, so the card doesn't shift when it loads.
     <ChartCard {...layout} toolbar={null}>
-      {gate.status === 'loading' ? (
-        <MetricsCard.Loading />
-      ) : (
-        <MetricsCard.NoData
-          message={`Not available with a ${gate.unsupportedFields.map(f => FILTER_NAMES[f] ?? f).join(' or ')} filter.`}
-        />
-      )}
+      <MetricsCard.Loading />
+    </ChartCard>
+  );
+}
+
+export type TraceAggregateCardUnsupportedFilterProps = TraceAggregateCardStateProps & {
+  /** The page filters with no trace equivalent, from `traceAggregateGate`. */
+  unsupportedFields: string[];
+};
+
+/** A card built on `aggregateTraces()` when a page filter has no trace equivalent: a note, rather than numbers that ignore it. */
+export function TraceAggregateCardUnsupportedFilter({
+  unsupportedFields,
+  ...layout
+}: TraceAggregateCardUnsupportedFilterProps) {
+  return (
+    <ChartCard {...layout} toolbar={null}>
+      <MetricsCard.NoData
+        message={`Not available with a ${unsupportedFields.map(f => FILTER_NAMES[f] ?? f).join(' or ')} filter.`}
+      />
     </ChartCard>
   );
 }

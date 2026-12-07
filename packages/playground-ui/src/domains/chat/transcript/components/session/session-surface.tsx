@@ -58,7 +58,8 @@ export function SessionSurface({
 
   return (
     <ChatShell
-      className={cn('chat-surface-enter flex-1 [--chat-gutter:0.25rem]', className)}
+      appear
+      className={cn('flex-1 [--chat-gutter:0.25rem]', className)}
       scroller={{
         autoScroll: true,
         defaultScrollPosition: busy ? 'end' : 'last-anchor',
@@ -77,19 +78,22 @@ export function SessionSurface({
               role="region"
               aria-label="Conversation"
               aria-busy={preparing}
-              // A sibling selector, not `:has()`: under `:has()` every new message would restyle the whole transcript.
-              className="relative gap-0 pt-[calc(var(--chat-header-room,0px)+1.5rem)] [[data-slot=chat-shell-bar]:not(:empty)~[data-slot=message-scroller]_&]:pt-6"
+              flush
+              headroom
+              className="relative"
             >
               <SessionPreparationOverlay preparing={preparing} />
               <ChatShell.Transcript className="flex-1">{children}</ChatShell.Transcript>
             </ChatShell.Content>
-            <ChatShell.Dock className="pb-[calc(var(--chat-gutter)+env(safe-area-inset-bottom))]">
+            <ChatShell.Dock>
               <ChatShell.ScrollButton aria-label="Jump to latest message" busy={busy} />
-              <ChatShell.Column className={cn('gap-2', composerColumnClassName)}>
-                <TaskPanel tasks={tasks} />
-                <div role="region" aria-label={composerLabel}>
-                  <div className="composer-enter flex w-full max-w-full min-w-0 shrink-0 flex-col gap-1.5">
-                    {composer}
+              <ChatShell.Column composer className={composerColumnClassName}>
+                <div className="flex flex-col gap-2">
+                  <TaskPanel tasks={tasks} />
+                  <div role="region" aria-label={composerLabel}>
+                    <div className="composer-enter flex w-full max-w-full min-w-0 shrink-0 flex-col gap-1.5">
+                      {composer}
+                    </div>
                   </div>
                 </div>
               </ChatShell.Column>
@@ -116,7 +120,7 @@ export function TranscriptHistoryLoader({ loading }: { loading: boolean }) {
 
   return (
     <div className="flex w-full justify-center py-2">
-      <Spinner size="sm" className="text-muted-foreground" aria-label="Loading older messages" />
+      <Spinner size="sm" tone="muted" aria-label="Loading older messages" />
     </div>
   );
 }
@@ -129,12 +133,12 @@ export function TranscriptLoading() {
         <div key={turn} aria-hidden className="flex flex-col">
           {['w-1/2', 'w-1/3'].map(width => (
             <div key={width} className="flex h-6 items-center gap-2">
-              <Skeleton className="size-4 shrink-0 rounded-sm motion-reduce:before:animate-none" />
-              <Skeleton className={cn('h-3', width, 'motion-reduce:before:animate-none')} />
+              <Skeleton className="size-4 shrink-0" />
+              <Skeleton className={cn('h-3', width)} />
             </div>
           ))}
-          <SkeletonText line="text-body" className="w-full motion-reduce:before:animate-none" />
-          <SkeletonText line="text-body" className="w-2/3 motion-reduce:before:animate-none" />
+          <SkeletonText line="body" className="w-full" />
+          <SkeletonText line="body" className="w-2/3" />
         </div>
       ))}
     </div>
@@ -155,8 +159,11 @@ export function SessionPreparationOverlay({ preparing }: { preparing: boolean })
         <div aria-hidden="true" className="session-preparation-veil absolute inset-x-0 opacity-0" />
         <div className="session-preparation-loader invisible absolute inset-0 z-1 -translate-y-1 bg-(--chat-surface) opacity-0">
           {/* Stays mounted through the exit fade; `aria-hidden` above drops it from the accessibility tree. */}
-          <ChatShell.Column className="pt-[calc(var(--chat-header-room,0px)+1.5rem)]">
-            <TranscriptLoading />
+          <ChatShell.Column>
+            {/* The same room above as the transcript's `headroom`, so the placeholders sit where the turns land. */}
+            <div className="pt-[calc(var(--chat-header-room,0px)+1.5rem)]">
+              <TranscriptLoading />
+            </div>
           </ChatShell.Column>
         </div>
       </div>

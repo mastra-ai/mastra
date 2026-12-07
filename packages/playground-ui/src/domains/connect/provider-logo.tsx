@@ -21,7 +21,7 @@ export function ProviderLogo({ logoUrl, tinted = false }: ProviderLogoProps) {
           onError={() => setFailedSrc(logoUrl)}
         />
       ) : (
-        <IconBlocks aria-hidden className="size-icon-md text-muted-foreground" />
+        <IconBlocks aria-hidden tone="muted" className="size-icon-md" />
       )}
     </span>
   );

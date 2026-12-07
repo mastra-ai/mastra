@@ -247,47 +247,68 @@ type CommandInputProps = React.ComponentPropsWithoutRef<typeof CommandPrimitive.
 };
 
 const CommandInput = React.forwardRef<React.ElementRef<typeof CommandPrimitive.Input>, CommandInputProps>(
-  ({ className, rightSlot, wrapperClassName, ...props }, ref) => (
-    <div
-      data-slot="command-input-wrapper"
-      className={cn('flex items-center border-b border-border px-3', transitions.colors, wrapperClassName)}
-    >
-      <IconMagnifyingGlass className={cn('mr-2 size-icon-md shrink-0 text-muted-foreground', transitions.colors)} />
-      {/* cmdk renders autocomplete="off" itself; a command search is never a credential field. */}
-      <CommandPrimitive.Input
-        ref={ref}
-        className={cn(
-          'flex h-8 min-w-0 flex-1 rounded-md bg-transparent py-2 text-body-sm zoom-safe-text text-foreground',
-          'placeholder:text-placeholder disabled:cursor-not-allowed disabled:opacity-50',
-          'outline-none focus:outline-none focus-visible:outline-none',
-          transitions.colors,
-          className,
+  ({ className, rightSlot, wrapperClassName, ...props }, ref) => {
+    return (
+      <div
+        data-slot="command-input-wrapper"
+        className={cn('flex items-center border-b border-border px-3', transitions.colors, wrapperClassName)}
+      >
+        <IconMagnifyingGlass className={cn('mr-2 size-icon-md shrink-0 text-muted-foreground', transitions.colors)} />
+        {/* cmdk renders autocomplete="off" itself; a command search is never a credential field. */}
+        <CommandPrimitive.Input
+          ref={ref}
+          className={cn(
+            'flex h-8 min-w-0 flex-1 rounded-md bg-transparent py-2 text-body-sm zoom-safe-text text-foreground',
+            'placeholder:text-placeholder disabled:cursor-not-allowed disabled:opacity-50',
+            'outline-none focus:outline-none focus-visible:outline-none',
+            transitions.colors,
+            className,
+          )}
+          {...props}
+          {...passwordManagerOptOutProps}
+        />
+        {rightSlot && (
+          <div data-slot="command-input-right-slot" className="ml-2 flex shrink-0 items-center text-muted-foreground">
+            {rightSlot}
+          </div>
         )}
-        {...props}
-        {...passwordManagerOptOutProps}
-      />
-      {rightSlot && (
-        <div data-slot="command-input-right-slot" className="ml-2 flex shrink-0 items-center text-muted-foreground">
-          {rightSlot}
-        </div>
-      )}
-    </div>
-  ),
+      </div>
+    );
+  },
 );
 CommandInput.displayName = CommandPrimitive.Input.displayName;
 
+/** A counter of the times a search went from some text to none, fed each search cmdk's store reports. */
+function createSearchClearCounter() {
+  let clears = 0;
+  let searching = false;
+  return (search: string) => {
+    if (searching && search === '') clears += 1;
+    searching = search !== '';
+    return clears;
+  };
+}
+
 /**
- * Which pass the rows are in: cmdk does not rank an empty search, so rows a search moved would keep
- * their ranked places once it is cleared. Keying the rows by this remounts them, in source order, when
- * a search starts or clears.
+ * How many times the search has been cleared, typed away or reset by a host that controls the input.
+ * cmdk does not rank an empty search, so rows a search moved would keep their ranked places; the list
+ * keys its rows by this count to remount them, in source order, on each clear. Rows never remount when
+ * a search starts: cmdk would sort them before their groups re-register. A list its host filters keeps
+ * the host's order, so it never remounts.
  */
-function useRowsPass(): 'all' | 'search' {
+function useSearchClears(): number {
   const ranked = React.useContext(CommandRankedContext);
-  const searching = useCommandState(state => state.search !== '');
-  return ranked && searching ? 'search' : 'all';
+  const [countClears] = React.useState(createSearchClearCounter);
+  const clears = useCommandState(state => countClears(state.search));
+  return ranked ? clears : 0;
 }
 
 type CommandListProps = React.ComponentPropsWithoutRef<typeof CommandPrimitive.List> & {
+  /**
+   * Pads the rows in from the list's edges, for a list that sits straight on a card or a dialog rather than
+   * in a menu that brings its own inset.
+   */
+  inset?: boolean;
   scrollArea?: boolean;
   scrollAreaClassName?: string;
   scrollAreaViewportClassName?: string;
@@ -299,6 +320,7 @@ const CommandList = React.forwardRef<React.ElementRef<typeof CommandPrimitive.Li
     {
       className,
       children,
+      inset = false,
       scrollArea = false,
       scrollAreaClassName,
       scrollAreaViewportClassName,
@@ -308,19 +330,20 @@ const CommandList = React.forwardRef<React.ElementRef<typeof CommandPrimitive.Li
     ref,
   ) => {
     const animateHeight = React.useContext(CommandDialogVariantContext) === 'inset';
-    const rowsPass = useRowsPass();
+    const clears = useSearchClears();
     const list = (
       <CommandPrimitive.List
         className={cn(
           'outline-none focus:outline-none focus-visible:outline-none',
           scrollArea ? 'overflow-visible' : 'max-h-dropdown overflow-x-hidden overflow-y-auto',
+          inset && 'p-2',
           animateHeight && cn('h-(--cmdk-list-height)', heightTransition),
           className,
         )}
         {...props}
         ref={ref}
       >
-        <React.Fragment key={rowsPass}>{children}</React.Fragment>
+        <React.Fragment key={clears}>{children}</React.Fragment>
       </CommandPrimitive.List>
     );
 
@@ -377,7 +400,7 @@ const CommandItem = React.forwardRef<
   <CommandPrimitive.Item
     ref={ref}
     className={cn(
-      'relative flex cursor-pointer items-center gap-2.5 rounded-lg px-2 py-1.5 text-body-sm text-foreground select-none',
+      'relative flex cursor-pointer items-center gap-2 rounded-lg px-2 py-1.5 text-body-sm text-foreground select-none',
       'outline-none focus:outline-none focus-visible:outline-none',
       // cmdk's selection follows both the pointer and the arrow keys; the row paints it instantly.
       'data-[selected=true]:bg-fill',

@@ -144,7 +144,10 @@ export interface ValkeyStreamsPubSubConfig {
   /**
    * Minimum idle time (in ms) before a pending message is eligible for
    * reclaim. Should be much larger than typical in-flight processing time to
-   * avoid double-delivery. Defaults to 60_000 ms.
+   * avoid double-delivery. The orchestration worker's heartbeat resets an
+   * event's idle time every `leaseRenewIntervalMs` (10 seconds by default);
+   * keep this above that interval, or an evented workflow step that's still
+   * running can be delivered again. Defaults to 60_000 ms.
    */
   reclaimIdleMs?: number;
   /**
@@ -194,8 +197,6 @@ export class ValkeyStreamsPubSub extends PubSub implements LeaseProvider {
   /**
    * True while the reclaim loop runs (`reclaimIntervalMs > 0`): a message a dead
    * consumer held goes to a sibling once it has been idle for `reclaimIdleMs`.
-   * Keep `reclaimIdleMs` at 30 s or more, the evented step fence a dead worker
-   * leaves behind; a message reclaimed sooner is dropped as a duplicate.
    */
   override get redeliversUnacked(): boolean {
     return this.#reclaimIntervalMs > 0;
@@ -237,7 +238,8 @@ export class ValkeyStreamsPubSub extends PubSub implements LeaseProvider {
   // `workflows-finish`) survive intact. Mirrors the same contract honored by
   // `UnixSocketPubSub` so consumers like `Mastra.__registerInternalWorkflow`
   // get consistent semantics across transports.
-  #localCallbacks: Map<string, Set<EventCallback>> = new Map();
+  #localCallbacks: Map<string, Map<EventCallback, { uncappedEventTypes?: readonly string[]; ready?: Promise<void> }>> =
+    new Map();
   #closed = false;
   #writerReleased = false;
   #evictionPolicyChecked = false;
@@ -461,16 +463,35 @@ export class ValkeyStreamsPubSub extends PubSub implements LeaseProvider {
     // racing publisher in the same process never misses this subscriber.
     let localBucket = this.#localCallbacks.get(topic);
     if (!localBucket) {
-      localBucket = new Set();
+      localBucket = new Map();
       this.#localCallbacks.set(topic, localBucket);
     }
-    localBucket.add(cb);
+    const pending = localBucket.get(cb);
+    if (pending) return pending.ready;
+    const registration = {
+      uncappedEventTypes: options?.uncappedEventTypes,
+      ready: undefined as Promise<void> | undefined,
+    };
+    localBucket.set(cb, registration);
+    try {
+      registration.ready = this.#subscribeReader(topic, cb, key, options);
+      await registration.ready;
+    } catch (error) {
+      if (localBucket.get(cb) === registration) {
+        localBucket.delete(cb);
+        if (localBucket.size === 0) this.#localCallbacks.delete(topic);
+      }
+      throw error;
+    }
+  }
 
+  async #subscribeReader(topic: string, cb: EventCallback, key: string, options?: SubscribeOptions) {
     await this.#ensureWriterConnected();
 
     const groupAnchor = options?.startFrom === 'latest' ? '$' : '0';
     if (options?.group) {
       const sub = await this.#openSubscription(topic, cb, options.group, groupAnchor);
+      sub.uncappedEventTypes = options.uncappedEventTypes;
       this.#subscriptions.set(key, sub);
       sub.loop = this.#runReadLoop(sub);
       this.#startReclaimLoop(sub);
@@ -1081,8 +1102,9 @@ export class ValkeyStreamsPubSub extends PubSub implements LeaseProvider {
    * from other processes.
    */
   async releaseLease(key: string, owner: string): Promise<void> {
-    // Not `#closed`: a nack during close() still republishes through the
-    // writer, and the redelivery must not find the lease still held.
+    // Not `#closed`: a run that releases its agent thread lease and nacks during
+    // close() still republishes through the writer, so the release has to reach
+    // Valkey too, or the process that gets the redelivery finds the lease held.
     if (this.#writerReleased) return;
     await this.#ensureWriterConnected();
     const script = `
@@ -1301,7 +1323,7 @@ export class ValkeyStreamsPubSub extends PubSub implements LeaseProvider {
       // Cap redelivery to avoid an infinite poison-pill loop. When the cap
       // is hit we drop the event (xAck without republish) and warn so an
       // operator can find it in logs.
-      if (attempt >= this.#maxDeliveryAttempts) {
+      if (attempt >= this.#maxDeliveryAttempts && !sub.uncappedEventTypes?.includes(event.type)) {
         this.#logger?.warn?.('valkey-streams: dropping event after max delivery attempts', {
           topic: sub.topic,
           eventType: event.type,
@@ -1323,6 +1345,10 @@ export class ValkeyStreamsPubSub extends PubSub implements LeaseProvider {
           sub.inFlight.delete(streamId);
         }
         return;
+      }
+      if (sub.uncappedEventTypes?.includes(event.type)) {
+        const delay = Math.min(1_000, 50 * 2 ** Math.min(attempt - 1, 5));
+        await new Promise<void>(resolve => setTimeout(resolve, delay * (0.75 + Math.random() * 0.25)));
       }
       // Republish with incremented deliveryAttempt FIRST, then ack the
       // original entry. If the republish fails we deliberately leave the
@@ -1389,7 +1415,7 @@ export class ValkeyStreamsPubSub extends PubSub implements LeaseProvider {
       settled = true;
       sub.settling.delete(streamId);
       const attempt = event.deliveryAttempt ?? 1;
-      const drop = attempt >= this.#maxDeliveryAttempts;
+      const drop = attempt >= this.#maxDeliveryAttempts && !sub.uncappedEventTypes?.includes(event.type);
       const payload = drop ? '' : JSON.stringify({ ...event, deliveryAttempt: attempt + 1 } satisfies Event);
       let owned: unknown;
       try {
@@ -1600,17 +1626,32 @@ export class ValkeyStreamsPubSub extends PubSub implements LeaseProvider {
   #deliverLocal(topic: string, event: Event): void {
     const callbacks = this.#localCallbacks.get(topic);
     if (!callbacks || callbacks.size === 0) return;
-    for (const cb of callbacks) {
+    for (const cb of callbacks.keys()) {
       this.#invokeLocalCallback(topic, event, cb);
     }
   }
 
   #invokeLocalCallback(topic: string, event: Event, cb: EventCallback): void {
-    // `localOnly` deliveries don't have an external broker to redeliver from,
-    // so ack/nack are no-ops here. The caller still gets a real Event object
-    // and can branch on `deliveryAttempt` if it cares.
-    const ack = async () => {};
-    const nack = async () => {};
+    const registration = this.#localCallbacks.get(topic)?.get(cb);
+    let settled = false;
+    const ack = async () => {
+      settled = true;
+    };
+    const nack = async () => {
+      if (settled) return;
+      settled = true;
+      if (!registration?.uncappedEventTypes?.includes(event.type)) return;
+      const attempt = event.deliveryAttempt ?? 1;
+      const delay = Math.min(1_000, 50 * 2 ** Math.min(attempt - 1, 5));
+      setTimeout(
+        () => {
+          if (!this.#closed && this.#localCallbacks.get(topic)?.get(cb) === registration) {
+            this.#invokeLocalCallback(topic, { ...event, deliveryAttempt: attempt + 1 }, cb);
+          }
+        },
+        delay * (0.75 + Math.random() * 0.25),
+      );
+    };
     try {
       const result: unknown = (cb as (event: Event, ack: () => Promise<void>, nack: () => Promise<void>) => unknown)(
         event,
@@ -1649,6 +1690,7 @@ interface FanoutMember {
  * topic in this instance.
  */
 interface Subscription {
+  uncappedEventTypes?: readonly string[];
   members: Map<EventCallback, FanoutMember>;
   // Per in-flight entry: marks a member settled-with-ack when it leaves early.
   settling: Map<string, (cb: EventCallback) => Promise<void>>;

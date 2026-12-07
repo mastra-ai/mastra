@@ -18,6 +18,7 @@ import type {
   ItemChange,
   WorkItemSource,
 } from '@internal/factory-contract';
+import { CODE_AGENT_ID } from '@mastra/code-sdk/constants';
 import type { BoardRegistry } from '../boards/registry.js';
 
 // Kept so `@mastra/factory/rules/validation` still exports them after they moved to the shared contract.
@@ -47,6 +48,8 @@ const SOURCE_REFERENCE_RE = /^[a-z0-9_][a-z0-9_.\/-]*#\d+$/i;
 const LOGIN_RE = /^[a-z0-9_][a-z0-9_.-]*(\[bot\])?$/i;
 const MAX_LOGIN_LENGTH = 100;
 export const SKILL_NAME_RE = /^[a-z0-9]+(?:-[a-z0-9]+)*$/;
+/** An agent id as a board phase or a run decision names it: a slug or a UUID. */
+const AGENT_ID_RE = /^[a-z0-9][a-z0-9_-]{0,63}$/i;
 const SENSITIVE_KEY_RE = /(?:authorization|cookie|credential|password|secret|token)/i;
 const WORK_ITEM_SOURCES: readonly WorkItemSource[] = [
   'github-issue',
@@ -59,6 +62,7 @@ const WORK_ITEM_SOURCES: readonly WorkItemSource[] = [
   'github-dependabot-alert',
   'vanta-vulnerability',
   'detail-finding',
+  'platform-alert',
   'manual',
 ];
 const REJECTION_CODES: readonly FactoryRuleRejectionCode[] = [
@@ -103,6 +107,15 @@ function boundedString(value: unknown, label: string, max: number, pattern?: Reg
   return normalized;
 }
 
+/** Factory's code agent id in another case: no agent's id, or it would pass for a second agent beside it. */
+export function isMiscasedCodeAgentId(value: unknown): boolean {
+  return typeof value === 'string' && value !== CODE_AGENT_ID && value.toLowerCase() === CODE_AGENT_ID;
+}
+
+export function isAgentId(value: unknown): value is string {
+  return typeof value === 'string' && AGENT_ID_RE.test(value) && !isMiscasedCodeAgentId(value);
+}
+
 export function isBoardIdentifier(value: unknown): value is string {
   return typeof value === 'string' && value.length <= MAX_BOARD_IDENTIFIER_LENGTH && BOARD_IDENTIFIER_RE.test(value);
 }
@@ -118,7 +131,17 @@ function boardEvent(value: unknown, label: string): BoardEventFacts {
   if (!isPlainObject(value)) throw new FactoryRuleValidationError(`${label} event must be an object.`);
   assertExactKeys(
     value,
-    ['type', 'reason', 'labels', 'assignees', 'pullRequest', 'pullRequestTrusted', 'actorTrusted', 'closedIssue'],
+    [
+      'type',
+      'reason',
+      'labels',
+      'assignees',
+      'pullRequest',
+      'pullRequestTrusted',
+      'actorTrusted',
+      'pullRequestWorking',
+      'closedIssue',
+    ],
     `${label} event`,
   );
   const type = enumValue(value.type, STATUS_EVENTS, `${label} event type`);
@@ -135,6 +158,9 @@ function boardEvent(value: unknown, label: string): BoardEventFacts {
   if (value.actorTrusted !== undefined && typeof value.actorTrusted !== 'boolean') {
     throw new FactoryRuleValidationError(`${label} event actorTrusted must be a boolean.`);
   }
+  if (value.pullRequestWorking !== undefined && typeof value.pullRequestWorking !== 'boolean') {
+    throw new FactoryRuleValidationError(`${label} event pullRequestWorking must be a boolean.`);
+  }
   if (value.pullRequest !== undefined && (typeof value.pullRequest !== 'string' || value.pullRequest.length === 0)) {
     throw new FactoryRuleValidationError(`${label} event pullRequest must be a non-empty string.`);
   }
@@ -146,6 +172,7 @@ function boardEvent(value: unknown, label: string): BoardEventFacts {
     ...(typeof value.pullRequest === 'string' ? { pullRequest: value.pullRequest } : {}),
     ...(typeof value.pullRequestTrusted === 'boolean' ? { pullRequestTrusted: value.pullRequestTrusted } : {}),
     ...(typeof value.actorTrusted === 'boolean' ? { actorTrusted: value.actorTrusted } : {}),
+    ...(typeof value.pullRequestWorking === 'boolean' ? { pullRequestWorking: value.pullRequestWorking } : {}),
     ...(value.closedIssue !== undefined ? { closedIssue: closedIssueFacts(value.closedIssue, label) } : {}),
   };
 }
@@ -317,11 +344,14 @@ export function validateFactoryRuleDecision(value: unknown, causalDepth = 0): Fa
     case 'transition': {
       assertExactKeys(
         value,
-        ['type', 'idempotencyKey', 'board', 'stage', 'message', 'reenter', 'event'],
+        ['type', 'idempotencyKey', 'board', 'stage', 'message', 'reenter', 'afterRun', 'event'],
         'Factory transition decision',
       );
       if (value.reenter !== undefined && typeof value.reenter !== 'boolean') {
         throw new FactoryRuleValidationError('Factory transition reenter must be a boolean.');
+      }
+      if (value.afterRun !== undefined && typeof value.afterRun !== 'boolean') {
+        throw new FactoryRuleValidationError('Factory transition afterRun must be a boolean.');
       }
       let message: { text: string; role?: string } | undefined;
       if (value.message !== undefined) {
@@ -345,6 +375,7 @@ export function validateFactoryRuleDecision(value: unknown, causalDepth = 0): Fa
         stage: boardIdentifier(value.stage, 'Factory transition stage'),
         ...(message ? { message } : {}),
         ...(value.reenter === true ? { reenter: true } : {}),
+        ...(value.afterRun === true ? { afterRun: true } : {}),
         ...(value.event !== undefined ? { event: boardEvent(value.event, 'Factory transition') } : {}),
       };
     }
@@ -469,6 +500,7 @@ export function validateFactoryRuleDecision(value: unknown, causalDepth = 0): Fa
           'untrustedPullRequestEvent',
           'resume',
           'goal',
+          'agentId',
         ],
         'Factory invoke skill decision',
       );
@@ -502,10 +534,15 @@ export function validateFactoryRuleDecision(value: unknown, causalDepth = 0): Fa
         throw new FactoryRuleValidationError('Factory skill resume requires skillName.');
       }
       const goal = invokeSkillGoal(value.goal);
+      const agentId = value.agentId;
+      if (agentId !== undefined && !isAgentId(agentId)) {
+        throw new FactoryRuleValidationError('Factory skill agent is invalid.');
+      }
       return {
         type,
         ...commonCommitFields(value),
         role: boundedString(value.role, 'Factory skill role', MAX_ROLE_LENGTH, IDENTIFIER_RE),
+        ...(agentId === undefined ? {} : { agentId }),
         ...(value.skillName === undefined
           ? { prompt: boundedString(value.prompt, 'Factory skill prompt', MAX_MESSAGE_LENGTH) }
           : {

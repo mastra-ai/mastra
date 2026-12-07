@@ -59,7 +59,8 @@ async function setup({
   const mastra = new Mastra({ logger: false, storage, pubsub, workflows: { parent } });
   instances.push(mastra);
   mastra.__registerInternalWorkflow(workflow, 'child-run');
-  const processor = new TerminalProcessor({ mastra });
+  const onWorkflowTerminal = vi.fn(async (_event: Pick<Event, 'type' | 'runId' | 'data'>) => {});
+  const processor = new TerminalProcessor({ mastra, onWorkflowTerminal });
   const args: ProcessorArgs = {
     workflow,
     workflowId: 'child',
@@ -137,11 +138,42 @@ async function setup({
     rejectWhen: (predicate?: typeof reject) => {
       reject = predicate;
     },
-    consume: (event = endEvent()) => new TerminalProcessor({ mastra }).handle(event),
+    onWorkflowTerminal,
+    consume: (event = endEvent()) => new TerminalProcessor({ mastra, onWorkflowTerminal }).handle(event),
   };
 }
 
 describe('evented terminal publication ordering', () => {
+  it('redelivers the original terminal event when the callback exceeds the execution retry budget', async () => {
+    const { args, mastra, processor, endEvent, events, deleted, rejectWhen } = await setup();
+    await processor.end(args);
+    const event = endEvent();
+    let failures = 4;
+    const onWorkflowTerminal = vi.fn(async () => {
+      if (failures-- > 0) throw new Error('terminal receipt unavailable');
+    });
+    const consumer = new TerminalProcessor({ mastra, onWorkflowTerminal });
+
+    for (let deliveryAttempt = 1; deliveryAttempt <= 4; deliveryAttempt++) {
+      expect(await consumer.handle({ ...event, deliveryAttempt })).toEqual({ ok: false, retry: true });
+    }
+    expect(deleted).not.toHaveBeenCalled();
+    expect(events.filter(({ topic }) => topic === 'workflows-finish')).toEqual([]);
+    expect(events.some(({ event }) => event.type === 'workflow.fail')).toBe(false);
+
+    rejectWhen(topic => topic === 'workflows-finish');
+    expect(await consumer.handle({ ...event, deliveryAttempt: 5 })).toEqual({ ok: false, retry: true });
+    expect(deleted).not.toHaveBeenCalled();
+    expect(events.some(({ event }) => event.type === 'workflow.fail')).toBe(false);
+
+    rejectWhen();
+    expect(await consumer.handle({ ...event, deliveryAttempt: 6 })).toEqual({ ok: true });
+    expect(onWorkflowTerminal).toHaveBeenCalledTimes(6);
+    expect(events.filter(({ topic }) => topic === 'workflows-finish').map(({ event }) => event.type)).toContain(
+      'workflow.end',
+    );
+  });
+
   for (const nested of [false, true]) {
     describe(nested ? 'nested run' : 'top-level run', () => {
       for (const boundary of ['watch', 'workflow.end']) {
@@ -303,6 +335,7 @@ describe('evented terminal publication ordering', () => {
       expect(await f.consume()).toEqual({ ok: true });
       expect(await f.row()).toEqual(f.original);
       expect(f.deleted).not.toHaveBeenCalled();
+      expect(f.onWorkflowTerminal).not.toHaveBeenCalled();
     });
   }
 
@@ -324,7 +357,22 @@ describe('evented terminal publication ordering', () => {
     expect(await f.row()).toEqual(f.original);
     expect(f.deleted).not.toHaveBeenCalled();
     expect(updated).not.toHaveBeenCalled();
+    expect(f.onWorkflowTerminal).not.toHaveBeenCalled();
     expect(f.events.some(({ topic }) => topic === 'workflows-finish')).toBe(true);
+  });
+
+  it('reports a terminal failure before publishing the finish and deleting the snapshot', async () => {
+    const f = await setup();
+    f.args.prevResult = failedResult();
+    f.onWorkflowTerminal.mockImplementation(async () => {
+      expect(f.publish).not.toHaveBeenCalled();
+      expect(f.deleted).not.toHaveBeenCalled();
+    });
+    await f.processor.fail(f.args);
+    expect(f.onWorkflowTerminal).toHaveBeenCalledExactlyOnceWith(
+      expect.objectContaining({ type: 'workflow.fail', runId: f.args.runId }),
+    );
+    expect(await f.row()).toBeNull();
   });
 
   it('overrides inherited cleanup intent when the workflow uses default persistence', async () => {

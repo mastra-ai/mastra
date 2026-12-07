@@ -123,8 +123,15 @@ export function createMapResultsStep<OUTPUT = undefined>({
       messageList,
       onStepFinish: async (props: any) => {
         // When OM is enabled saving per step corrupts things because OM handles its own saving
+        // A call-level OM opt-in counts only if it is still on after merging with the Memory instance's config.
         const shouldSavePerStep =
-          options.savePerStep && !isObservationalMemoryEnabled(memoryConfig?.observationalMemory);
+          options.savePerStep &&
+          !(
+            isObservationalMemoryEnabled(memoryConfig?.observationalMemory) &&
+            isObservationalMemoryEnabled(
+              (memory ? memory.getMergedThreadConfig(memoryConfig) : memoryConfig)?.observationalMemory,
+            )
+          );
         if (shouldSavePerStep && !memoryConfig?.readOnly) {
           if (memoryData.thread?.id) {
             await authorizeMemory(MastraFGAPermissions.MEMORY_WRITE, memoryData.thread.id);

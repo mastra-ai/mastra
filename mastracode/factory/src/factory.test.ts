@@ -40,7 +40,7 @@ import { Hono } from 'hono';
 import { exportJWK, generateKeyPair, SignJWT } from 'jose';
 import { afterEach, beforeEach, describe, expect, it, onTestFinished, vi } from 'vitest';
 import { z } from 'zod';
-import { defineBoard } from './boards/index.js';
+import { defineBoard, REVIEW_CONTEXT } from './boards/index.js';
 import { createTestBoard } from './boards/test-utils.js';
 import type { VersionControl } from './capabilities/version-control.js';
 import { MastraFactory } from './factory.js';
@@ -544,6 +544,23 @@ describe('MastraFactory constructor', () => {
     });
   });
 
+  it('refuses a board whose phase runs on an agent other than the code agent', () => {
+    const triageBoard = defineBoard({
+      id: 'triage',
+      name: 'Triage',
+      initialPhase: 'inbox',
+      phases: {
+        inbox: { name: 'Inbox', kind: 'resting', nextPhases: ['sorting'] },
+        sorting: { name: 'Sorting', kind: 'working', runner: { agentId: 'support-agent' }, nextPhases: ['inbox'] },
+      },
+    });
+
+    // Factory would queue that phase's run and never start it.
+    expect(() => new MastraFactory({ secretEncryption, storage: fakeStorage(), boards: [triageBoard] })).toThrow(
+      "MastraFactory: board 'triage' phase 'sorting' runs on agent 'support-agent', but Factory runs only 'code-agent'.",
+    );
+  });
+
   it('accepts and ignores the retired includeDefaultBoards, warning once per process', () => {
     const warn = vi.spyOn(console, 'warn').mockImplementation(() => {});
     const retired = (message: unknown) => String(message).includes('MastraFactory({ includeDefaultBoards })');
@@ -737,6 +754,18 @@ describe('MastraFactory.prepare', () => {
     expect(config.coAuthor).toEqual({ name: 'Acme Bot' });
   });
 
+  it('keeps experimental Code Mode off by default', async () => {
+    const config = await prepareFactory({ storage: fakeStorage(), auth: null });
+
+    expect(config.experimentalCodeMode).toBe(false);
+  });
+
+  it('forwards experimental Code Mode when the Factory config turns it on', async () => {
+    const config = await prepareFactory({ storage: fakeStorage(), auth: null, experimentalCodeMode: true });
+
+    expect(config.experimentalCodeMode).toBe(true);
+  });
+
   it('warns and falls back to plaintext when auth is enabled without secret encryption', async () => {
     const warn = vi.spyOn(console, 'warn').mockImplementation(() => {});
     try {
@@ -812,7 +841,7 @@ describe('MastraFactory.prepare', () => {
     const blockingCalls = controllerMock.onSessionCreated.mock.calls.filter(
       call => (call[1] as { blocking?: boolean } | undefined)?.blocking === true,
     );
-    expect(blockingCalls).toHaveLength(3);
+    expect(blockingCalls).toHaveLength(4);
     const blockingCall = blockingCalls[0];
 
     // Seed the owner's web session row and stored memory settings through the
@@ -1478,8 +1507,11 @@ describe('MastraFactory.prepare', () => {
       mountApiRoutes(app as never, routes);
 
       const features = await (await app.request('/web/config/features')).json();
-      const mountsMcp = routes.some(route => route.path === '/mcp');
+      const mountsMcp = routes.some(route => route.path === '/api/mcp');
       expect({ features: features.mcp, mountsMcp }).toEqual({ features: serves, mountsMcp: serves });
+      // Factory's endpoint takes `/api/mcp` in place of the framework's built-in server.
+      const builtin = (config.buildServerConfig as () => ServerConfig)().mcp;
+      expect(builtin?.enabled === false).toBe(serves);
     }
   });
 
@@ -1982,6 +2014,192 @@ describe('MastraFactory.prepare', () => {
       expect(await toolsWith(undefined)).not.toHaveProperty('factory_recreate_sandbox');
     });
 
+    async function reviewFactory(
+      settings: Record<string, string> | null,
+      binding: 'review' | 'builder' | null | Error,
+      { interactive = false, settingsError }: { interactive?: boolean; settingsError?: Error } = {},
+    ) {
+      const reviewHead = 'cd1e5903851234567890abcdef1234567890abcd';
+      const storage = fakeStorage();
+      const createReview = vi.fn(async () => ({ id: 'review-1' }));
+      const getPullRequest = vi.fn(async () => ({ id: '34', state: 'open' as const, headSha: reviewHead }));
+      const settingsGet = vi.fn(async () => {
+        if (settingsError) throw settingsError;
+        return settings;
+      });
+      const github = fakeIntegration({
+        id: 'github',
+        versionControl: {
+          initialize: vi.fn(),
+          getRepositoryTarget: vi.fn(async () => ({
+            connection: { type: 'app-installation', installationId: 7 },
+            sourceId: 'mastra-ai/mastra',
+          })),
+          getPullRequest,
+          createReview,
+        } as unknown as VersionControl,
+        integrationStorage: { settings: { get: settingsGet } },
+      } as unknown as Partial<FactoryIntegration> & { id: string });
+
+      const config = await prepareFactory({ storage, integrations: [github] });
+      const project = await seedUserSession(storage);
+      const workItems = storage.getDomain<WorkItemsStorage>('work-items');
+      const lookup = vi.spyOn(workItems, 'findActiveRunBindingByThread');
+      lookup.mockResolvedValue(
+        binding === null || binding instanceof Error
+          ? null
+          : {
+              id: 'binding-1',
+              orgId: 'org-1',
+              factoryProjectId: project.id,
+              workItemId: 'item-1',
+              role: binding === 'review' ? REVIEW_CONTEXT : 'builder',
+              threadId: 'thread-1',
+              resourceId: 'session-1',
+              sessionId: 'session-1',
+              branch: 'factory/issue-1',
+              status: 'active',
+              createdAt: new Date(),
+              revokedAt: null,
+            },
+      );
+      const extraTools = config.extraTools as (args: {
+        requestContext: RequestContext;
+      }) => Promise<Record<string, { execute: (input: unknown) => Promise<unknown> }>>;
+      const tools = await extraTools({ requestContext: sessionContext(interactive) });
+      // `extraTools` resolves the session address through the same lookup, so the
+      // storage failure only applies once the verdict itself is being sent.
+      if (binding instanceof Error) lookup.mockRejectedValue(binding);
+      return {
+        createReview,
+        getPullRequest,
+        settingsGet,
+        lookup,
+        review: () =>
+          tools.source_control_review_change_request!.execute({
+            changeRequestId: 34,
+            event: 'approve',
+            body: `Verdict: approve\nReviewed head: ${reviewHead}\n`,
+          }),
+      };
+    }
+
+    it('signs a review-session verdict with the org reviewer PAT, not the App', async () => {
+      const { createReview, getPullRequest, review } = await reviewFactory(
+        { pat: 'ghp_worker', reviewerPat: 'ghp_reviewer' },
+        'review',
+      );
+
+      await expect(review()).resolves.toEqual({ id: 'review-1' });
+      // Head validation still runs as the App; only the published review changes identity.
+      expect(getPullRequest).toHaveBeenCalledWith(
+        expect.objectContaining({ connection: { type: 'app-installation', installationId: 7 } }),
+      );
+      expect(createReview).toHaveBeenCalledWith(
+        expect.objectContaining({ connection: { type: 'oauth', accessToken: 'ghp_reviewer' }, event: 'approve' }),
+      );
+    });
+
+    it('falls back to the worker PAT when no reviewer PAT is configured', async () => {
+      const { createReview, review } = await reviewFactory({ pat: 'ghp_worker' }, 'review');
+
+      await expect(review()).resolves.toEqual({ id: 'review-1' });
+      expect(createReview).toHaveBeenCalledWith(
+        expect.objectContaining({ connection: { type: 'oauth', accessToken: 'ghp_worker' } }),
+      );
+    });
+
+    it('posts as the App in a review session when the org has no PAT configured', async () => {
+      const { createReview, settingsGet, review } = await reviewFactory({}, 'review');
+
+      await expect(review()).resolves.toEqual({ id: 'review-1' });
+      expect(settingsGet).toHaveBeenCalled();
+      expect(createReview).toHaveBeenCalledWith(
+        expect.objectContaining({ connection: { type: 'app-installation', installationId: 7 } }),
+      );
+    });
+
+    it('posts as the App and reads no PAT in a builder session', async () => {
+      const { createReview, settingsGet, review } = await reviewFactory(
+        { pat: 'ghp_worker', reviewerPat: 'ghp_reviewer' },
+        'builder',
+      );
+
+      await expect(review()).resolves.toEqual({ id: 'review-1' });
+      expect(settingsGet).not.toHaveBeenCalled();
+      expect(createReview).toHaveBeenCalledWith(
+        expect.objectContaining({ connection: { type: 'app-installation', installationId: 7 } }),
+      );
+    });
+
+    it('posts as the App when the session has no run binding', async () => {
+      const { createReview, settingsGet, review } = await reviewFactory(
+        { pat: 'ghp_worker', reviewerPat: 'ghp_reviewer' },
+        null,
+      );
+
+      await expect(review()).resolves.toEqual({ id: 'review-1' });
+      expect(settingsGet).not.toHaveBeenCalled();
+      expect(createReview).toHaveBeenCalledWith(
+        expect.objectContaining({ connection: { type: 'app-installation', installationId: 7 } }),
+      );
+    });
+
+    it('signs a review-session verdict the same way on an interactive turn', async () => {
+      const { createReview, review } = await reviewFactory(
+        { pat: 'ghp_worker', reviewerPat: 'ghp_reviewer' },
+        'review',
+        { interactive: true },
+      );
+
+      await expect(review()).resolves.toEqual({ id: 'review-1' });
+      expect(createReview).toHaveBeenCalledWith(
+        expect.objectContaining({ connection: { type: 'oauth', accessToken: 'ghp_reviewer' } }),
+      );
+    });
+
+    it('publishes no review when the run binding cannot be read', async () => {
+      const { createReview, review } = await reviewFactory(
+        { pat: 'ghp_worker', reviewerPat: 'ghp_reviewer' },
+        new Error('work-items storage is unavailable'),
+      );
+
+      await expect(review()).rejects.toThrow(/work-items storage is unavailable/);
+      expect(createReview).not.toHaveBeenCalled();
+    });
+
+    it('publishes no review when the org PAT settings cannot be read', async () => {
+      // A settings failure must not read as "no PAT configured": falling back to
+      // the App here would publish the verdict as the identity this PR exists to
+      // stop using.
+      const { createReview, settingsGet, review } = await reviewFactory(
+        { pat: 'ghp_worker', reviewerPat: 'ghp_reviewer' },
+        'review',
+        { settingsError: new Error('integration settings storage is unavailable') },
+      );
+
+      await expect(review()).rejects.toThrow(/integration settings storage is unavailable/);
+      expect(settingsGet).toHaveBeenCalled();
+      expect(createReview).not.toHaveBeenCalled();
+    });
+
+    it('posts as the App in a builder session even when the org PAT settings cannot be read', async () => {
+      // The strict read is scoped to an active review session: a builder session
+      // never consults the reviewer credential, so a settings failure there
+      // cannot change where its verdict goes.
+      const { createReview, settingsGet, review } = await reviewFactory(
+        { pat: 'ghp_worker', reviewerPat: 'ghp_reviewer' },
+        'builder',
+        { settingsError: new Error('integration settings storage is unavailable') },
+      );
+
+      await expect(review()).resolves.toEqual({ id: 'review-1' });
+      expect(settingsGet).not.toHaveBeenCalled();
+      expect(createReview).toHaveBeenCalledWith(
+        expect.objectContaining({ connection: { type: 'app-installation', installationId: 7 } }),
+      );
+    });
+
     it('refuses an approval answer on a woken turn, which a person in the same session could give', async () => {
       const storage = fakeStorage();
       const config = await prepareFactory({ storage });
@@ -2348,7 +2566,7 @@ describe('MastraFactory.prepare', () => {
       const blockingCalls = controllerMock.onSessionCreated.mock.calls.filter(
         call => (call[1] as { blocking?: boolean } | undefined)?.blocking === true,
       );
-      const applyPermissions = blockingCalls[2]![0] as (session: unknown) => Promise<void>;
+      const applyPermissions = blockingCalls[3]![0] as (session: unknown) => Promise<void>;
 
       const controller = new AgentController({
         workspace: new Workspace({ name: 'test-workspace', skills: ['/tmp/test-skills'] }),
@@ -2516,15 +2734,6 @@ describe('MastraFactory.prepare', () => {
     }
   });
 
-  it('forwards platform.github.rules to the Platform GitHub integration it installs', async () => {
-    const issueOpened = () => undefined;
-
-    await prepareWithPlatformToken({ storage: fakeStorage(), platform: { github: { rules: { issueOpened } } } });
-
-    expect(platformGithubOptions).toHaveLength(1);
-    expect(platformGithubOptions[0]?.rules).toEqual({ issueOpened });
-  });
-
   it('falls back to platform.githubAppSlug for the installed GitHub integration slug', async () => {
     await prepareWithPlatformToken({ storage: fakeStorage(), platform: { githubAppSlug: 'platform-app' } });
 
@@ -2551,7 +2760,7 @@ describe('MastraFactory.prepare', () => {
     try {
       await prepareWithPlatformToken({
         storage: fakeStorage(),
-        platform: { github: { rules: { issueClosed: null } } },
+        platform: { github: { slug: 'factory-app' } },
         integrations: [fakeIntegration({ id: 'github' })],
       });
 
@@ -2565,7 +2774,7 @@ describe('MastraFactory.prepare', () => {
   it('warns when platform.github config is set but no Platform credentials or explicit github integration exist', async () => {
     const warn = vi.spyOn(console, 'warn').mockImplementation(() => {});
     try {
-      await prepareFactory({ storage: fakeStorage(), platform: { github: { rules: { issueClosed: null } } } });
+      await prepareFactory({ storage: fakeStorage(), platform: { github: { slug: 'factory-app' } } });
 
       expect(platformGithubOptions).toHaveLength(0);
       expect(warn).toHaveBeenCalledWith(expect.stringContaining("'platform.github' config was provided"));
@@ -2574,20 +2783,15 @@ describe('MastraFactory.prepare', () => {
     }
   });
 
-  it('rejects invalid platform.github rules at boot through the integration constructor', async () => {
-    vi.stubEnv('MASTRA_PLATFORM_ACCESS_TOKEN', 'platform-token');
-    try {
-      await expect(
-        prepareFactory({
+  it('rejects the removed platform.github rules option, pointing at intake rules', () => {
+    // A deploy that filtered intake in code must not boot and quietly start filing every item.
+    expect(
+      () =>
+        new MastraFactory({
           storage: fakeStorage(),
-          // A JavaScript caller can pass an unknown event name; the integration
-          // constructor must reject it rather than dropping the override silently.
-          platform: { github: { rules: { notARealEvent: () => undefined } as never } },
+          platform: { github: { rules: { issueOpened: () => undefined } } } as never,
         }),
-      ).rejects.toThrow('Unknown GitHub rule event: notARealEvent.');
-    } finally {
-      vi.unstubAllEnvs();
-    }
+    ).toThrow("MastraFactory platform.github: 'rules' was removed. Intake rules decide");
   });
 
   it('registers only a 404 /auth/me when auth is explicitly disabled (auth: null)', async () => {
@@ -2685,7 +2889,7 @@ describe('MastraFactory.prepare', () => {
       authStorage: {},
     });
     const app = await createHonoServer(new Mastra({ server: { ...server, apiRoutes } }), { tools: {} });
-    const url = 'http://localhost/mcp';
+    const url = 'http://localhost/api/mcp';
     const origin = 'https://inspector.example.com';
 
     const preflight = await app.request(url, {
@@ -2712,14 +2916,75 @@ describe('MastraFactory.prepare', () => {
     const challenge = anonymous.headers
       .get('WWW-Authenticate')
       ?.match(/^Bearer resource_metadata="(https?:\/\/[^/"]+)(\/\.well-known\/oauth-protected-resource\/[^"]+)"$/);
-    expect(challenge?.[2]).toBe('/.well-known/oauth-protected-resource/mcp');
+    expect(challenge?.[2]).toBe('/.well-known/oauth-protected-resource/api/mcp');
 
     const metadata = await app.request(`http://localhost${challenge![2]}`, { headers: { Origin: origin } });
     expect(metadata.status).toBe(200);
     expect(await metadata.json()).toMatchObject({
-      resource: `${challenge![1]}/mcp`,
+      resource: `${challenge![1]}/api/mcp`,
       authorization_servers: ['https://auth.example.com'],
     });
+
+    // The endpoint's old URL redirects past the auth gate, keeping the method.
+    const legacy = await app.request('http://localhost/mcp', { method: 'POST', headers: { Origin: origin } });
+    expect(legacy.status).toBe(308);
+    expect(legacy.headers.get('Location')).toBe('/api/mcp');
+  });
+
+  it('lets an MCP client set up with an API key header in through the real server stack', async () => {
+    const provider = fakeProvider({
+      authenticateToken: vi.fn(async (token: string, request: Request) =>
+        // Like Platform auth, a browser session cookie wins over the bearer; like
+        // self-managed WorkOS, a JWT's audience isn't checked.
+        token === 'sk_live' || token.startsWith('eyJ') || request.headers.get('Cookie') === 'session=valid'
+          ? { id: 'user_1', email: 'a@b.com', organizationId: 'org_1' }
+          : null,
+      ),
+    });
+    const config = await prepareFactory({
+      storage: fakeStorage(),
+      auth: provider,
+      publicUrl: 'https://factory.example.com',
+      mcp: { authorizationServers: ['https://auth.example.com'] },
+    });
+    const server = (config.buildServerConfig as () => ServerConfig)();
+    const apiRoutes = (config.buildApiRoutes as (deps: object) => ApiRoute[])({
+      controller: sessionNotifierStub,
+      authStorage: {},
+    });
+    const app = await createHonoServer(new Mastra({ server: { ...server, apiRoutes } }), { tools: {} });
+    const call = (token: string, headers: Record<string, string> = {}) =>
+      app.request('http://localhost/api/mcp', {
+        method: 'POST',
+        headers: {
+          ...headers,
+          Authorization: `Bearer ${token}`,
+          'Content-Type': 'application/json',
+          'Mcp-Protocol-Version': '2026-07-28',
+        },
+        body: JSON.stringify({ jsonrpc: '2.0', id: 1, method: 'server/discover', params: {} }),
+      });
+
+    // Past auth to the project lookup: this organization has no Factory project.
+    const accepted = await call('sk_live');
+    expect(accepted.status).toBe(404);
+    expect(await accepted.json()).toEqual({ error: 'not_found' });
+    expect(provider.authenticateToken).toHaveBeenCalledWith('sk_live', expect.anything());
+    expect((await call('sk_revoked')).status).toBe(401);
+    // A browser session cookie doesn't stand in for a bad key.
+    expect((await call('sk_revoked', { Cookie: 'session=valid' })).status).toBe(401);
+
+    // Tokens for this endpoint that sign-in refused (here: an untrusted issuer) aren't let in
+    // by the provider either, though it would accept them anywhere else.
+    const forMcp = (aud: string) =>
+      ['{"alg":"none"}', JSON.stringify({ sub: 'user_1', iss: 'https://attacker.example.com', aud }), 'sig']
+        .map(part => Buffer.from(part).toString('base64url'))
+        .join('.');
+    for (const aud of ['https://factory.example.com/api/mcp', 'https://factory.example.com/mcp']) {
+      const refused = await call(forMcp(aud));
+      expect(refused.status, aud).toBe(401);
+      expect(refused.headers.get('WWW-Authenticate'), aud).toContain('error="invalid_token"');
+    }
   });
 
   it('refuses tokens issued for the MCP endpoint on every other route', async () => {
@@ -2749,6 +3014,8 @@ describe('MastraFactory.prepare', () => {
       (await app.request(`http://localhost${path}`, { headers: { Authorization: `Bearer ${token}` } })).status;
 
     const mcpTokens = [
+      jwt({ aud: 'https://factory.example.com/api/mcp' }),
+      // Issued before the endpoint moved from `/mcp`.
       jwt({ aud: 'https://factory.example.com/mcp' }),
       jwt({ aud: ['https://factory.example.com/mcp', 'https://other.example.com'] }),
     ];

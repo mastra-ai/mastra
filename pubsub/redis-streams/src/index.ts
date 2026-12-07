@@ -305,7 +305,10 @@ export interface RedisStreamsPubSubConfig {
   /**
    * Minimum idle time (in ms) before a pending message is eligible for
    * reclaim. Should be much larger than typical in-flight processing time to
-   * avoid double-delivery. Defaults to 60_000 ms.
+   * avoid double-delivery. The orchestration worker's heartbeat resets an
+   * event's idle time every `leaseRenewIntervalMs` (10 seconds by default);
+   * keep this above that interval, or an evented workflow step that's still
+   * running can be delivered again. Defaults to 60_000 ms.
    */
   reclaimIdleMs?: number;
   /**
@@ -372,8 +375,6 @@ export class RedisStreamsPubSub extends PubSub implements LeaseProvider {
   /**
    * True while the reclaim loop runs (`reclaimIntervalMs > 0`): a message a dead
    * consumer held goes to a sibling once it has been idle for `reclaimIdleMs`.
-   * Keep `reclaimIdleMs` at 30 s or more, the evented step fence a dead worker
-   * leaves behind; a message reclaimed sooner is dropped as a duplicate.
    */
   override get redeliversUnacked(): boolean {
     return this.#reclaimIntervalMs > 0;
@@ -424,6 +425,7 @@ export class RedisStreamsPubSub extends PubSub implements LeaseProvider {
   // `UnixSocketPubSub` so consumers like `Mastra.__registerInternalWorkflow`
   // get consistent semantics across transports.
   #localCallbacks: Map<string, Map<EventCallback, Set<ReturnType<typeof setTimeout>>>> = new Map();
+  #localRetryPolicies = new WeakMap<Set<ReturnType<typeof setTimeout>>, readonly string[]>();
   #closed = false;
   /** Set once close() has drained publishes and is about to release the writer. */
   #writerReleased = false;
@@ -688,9 +690,8 @@ export class RedisStreamsPubSub extends PubSub implements LeaseProvider {
     const xaddOptions = this.#xaddTrimOptions();
     const streamKey = this.#streamKey(topic);
     const idleTtlMs = this.#idleTtlFor(topic);
-    // A retry after a lost reply can append the event twice. Both copies carry
-    // the same event id; a duplicate workflow.step.run is dropped by the step
-    // fence, and other events are already handled as at-least-once deliveries.
+    // A retry after a lost reply can append the event twice with the same event
+    // id. Every event is handled as an at-least-once delivery.
     const budgetMs = this.#publishRetryBudgetMs;
     const deadline = Date.now() + budgetMs;
     let lastError: unknown;
@@ -779,6 +780,7 @@ export class RedisStreamsPubSub extends PubSub implements LeaseProvider {
     }
     const timers = new Set<ReturnType<typeof setTimeout>>();
     localBucket.set(cb, timers);
+    if (options?.uncappedEventTypes) this.#localRetryPolicies.set(timers, options.uncappedEventTypes);
 
     try {
       await this.#ensureWriterConnected();
@@ -786,6 +788,7 @@ export class RedisStreamsPubSub extends PubSub implements LeaseProvider {
       const groupAnchor = options?.startFrom === 'latest' ? '$' : '0';
       if (options?.group) {
         const sub = await this.#openSubscription(topic, cb, options.group, groupAnchor);
+        sub.uncappedEventTypes = options.uncappedEventTypes;
         this.#subscriptions.set(key, sub);
         sub.loop = this.#runReadLoop(sub);
         this.#startReclaimLoop(sub);
@@ -1330,8 +1333,9 @@ export class RedisStreamsPubSub extends PubSub implements LeaseProvider {
    * from other processes.
    */
   async releaseLease(key: string, owner: string): Promise<void> {
-    // Not `#closed`: a nack during close() still republishes through the
-    // writer, and the redelivery must not find the lease still held.
+    // Not `#closed`: a run that releases its agent thread lease and nacks during
+    // close() still republishes through the writer, so the release has to reach
+    // Redis too, or the process that gets the redelivery finds the lease held.
     if (this.#writerReleased) return;
     await this.#ensureWriterConnected();
     const script = `
@@ -1566,7 +1570,7 @@ export class RedisStreamsPubSub extends PubSub implements LeaseProvider {
       // Cap redelivery to avoid an infinite poison-pill loop. When the cap
       // is hit we drop the event (xAck without republish) and warn so an
       // operator can find it in logs.
-      if (attempt >= this.#maxDeliveryAttempts) {
+      if (attempt >= this.#maxDeliveryAttempts && !sub.uncappedEventTypes?.includes(event.type)) {
         this.#logger?.warn?.('redis-streams: dropping event after max delivery attempts', {
           topic: sub.topic,
           eventType: event.type,
@@ -1588,6 +1592,10 @@ export class RedisStreamsPubSub extends PubSub implements LeaseProvider {
           sub.inFlight.delete(streamId);
         }
         return;
+      }
+      if (sub.uncappedEventTypes?.includes(event.type)) {
+        const delay = Math.min(1_000, 50 * 2 ** Math.min(attempt - 1, 5));
+        await new Promise<void>(resolve => setTimeout(resolve, delay * (0.75 + Math.random() * 0.25)));
       }
       // Republish with incremented deliveryAttempt FIRST, then ack the
       // original entry. If the republish fails we deliberately leave the
@@ -1654,7 +1662,7 @@ export class RedisStreamsPubSub extends PubSub implements LeaseProvider {
       settled = true;
       sub.settling.delete(streamId);
       const attempt = event.deliveryAttempt ?? 1;
-      const drop = attempt >= this.#maxDeliveryAttempts;
+      const drop = attempt >= this.#maxDeliveryAttempts && !sub.uncappedEventTypes?.includes(event.type);
       const payload = drop ? '' : JSON.stringify({ ...event, deliveryAttempt: attempt + 1 } satisfies Event);
       let owned: unknown;
       try {
@@ -1888,7 +1896,8 @@ export class RedisStreamsPubSub extends PubSub implements LeaseProvider {
       settled = true;
       if (this.#closed || this.#localCallbacks.get(topic)?.get(cb) !== timers) return;
       const attempt = event.deliveryAttempt ?? 1;
-      if (attempt >= this.#maxDeliveryAttempts) {
+      const uncapped = this.#localRetryPolicies.get(timers)?.includes(event.type);
+      if (attempt >= this.#maxDeliveryAttempts && !uncapped) {
         this.#logger?.warn?.('redis-streams: dropping local event after max delivery attempts', {
           topic,
           eventId: event.id,
@@ -1898,7 +1907,9 @@ export class RedisStreamsPubSub extends PubSub implements LeaseProvider {
         });
         return;
       }
-      const delay = Math.min(1000 * 2 ** Math.min(attempt - 1, 5), 30_000);
+      const delay = uncapped
+        ? Math.min(1_000, 50 * 2 ** Math.min(attempt - 1, 5)) * (0.75 + Math.random() * 0.25)
+        : Math.min(1000 * 2 ** Math.min(attempt - 1, 5), 30_000);
       const timer = setTimeout(() => {
         timers.delete(timer);
         this.#invokeLocalCallback(topic, { ...event, deliveryAttempt: attempt + 1 }, cb, timers);
@@ -1945,6 +1956,7 @@ interface FanoutMember {
  * topic in this instance.
  */
 interface Subscription {
+  uncappedEventTypes?: readonly string[];
   members: Map<EventCallback, FanoutMember>;
   // Per in-flight entry: mark a member as settled-with-ack when it leaves
   // before settling, so the entry is not stranded.

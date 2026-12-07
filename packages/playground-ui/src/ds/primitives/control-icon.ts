@@ -7,8 +7,9 @@ import { cn } from '@/lib/utils';
 // An icon on a neutral surface steps back with a colour token rather than opacity: opacity dims
 // against whatever sits behind the control, so the same glyph would clear contrast on one
 // surface and fail on another.
+// An icon given a `tone` (a favourite's amber star, a warning glyph) carries meaning, so it keeps its own ink.
 export const controlIconState = cn(
-  '[--control-icon:var(--control-icon-rest)] [&_svg]:text-(color:--control-icon)',
+  '[--control-icon:var(--control-icon-rest)] [&_svg:not([data-tone],[data-tone]_*)]:text-(color:--control-icon)',
   'not-disabled:hover:[--control-icon:var(--control-icon-hover)] aria-disabled:[--control-icon:var(--control-icon-rest)]',
   // An icon-only Button's glyph is its label, so it brightens like a label does.
   'data-[shape=icon]:[--control-icon-hover:var(--foreground)]',

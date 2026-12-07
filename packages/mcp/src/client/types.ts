@@ -186,10 +186,7 @@ export type MCPInputRequestHandler = (request: MCPInputRequest) => Promise<Elici
  * form support when a handler is configured. The deprecated roots and sampling
  * capabilities are not supported.
  */
-export type MCPClientCapabilities = Omit<
-  Pick<ClientCapabilities, 'elicitation' | 'extensions'>,
-  'extensions'
-> & {
+export type MCPClientCapabilities = Omit<Pick<ClientCapabilities, 'elicitation' | 'extensions'>, 'extensions'> & {
   /**
    * Client extensions to advertise, keyed by extension id.
    *
@@ -374,11 +371,10 @@ export type BaseServerOptions = {
    * Optional custom JSON Schema validator forwarded to the underlying MCP
    * client. Use this to opt into a non-default validator implementation.
    *
-   * Pass `CfWorkerJsonSchemaValidator` (from
-   * `@modelcontextprotocol/client/validators/cf-worker`) when running in
-   * Cloudflare Workers / V8 isolates: the default `AjvJsonSchemaValidator`
-   * compiles validators with `new Function(...)`, which workerd refuses to
-   * evaluate when a tool advertises an `outputSchema`.
+   * By default tool output is validated with `AjvJsonSchemaValidator`. On
+   * Cloudflare Workers, which forbid the code generation Ajv compiles with,
+   * the default is `CfWorkerJsonSchemaValidator`. A validator passed here is
+   * always used instead.
    */
   jsonSchemaValidator?: jsonSchemaValidator;
   /**

@@ -53,6 +53,7 @@ export interface FactoryTransitionRequest {
   board: string;
   stage: FactoryRuleStage;
   expectedRevision: number;
+  activeBindingId?: string;
   actor: FactoryRuleActor;
   actorProfile?: AuditActorProfileInput;
   /** Where a browser request came from; rules and agents carry none. */
@@ -76,12 +77,6 @@ export interface FactoryTransitionRequest {
   eventRoute?: {
     routeId: string;
   };
-  /**
-   * The move answers an outside author's pull request event. The move stands — a rule or a
-   * provider's default decided it — but any run the destination phase queues is compute and code
-   * execution on that author's say-so: it must wait for a person, however the phase starts.
-   */
-  untrustedPullRequestEvent?: boolean;
   /**
    * Internal: intake filing moves a fresh card from the board's first phase to the phase its
    * route names. Like `eventRoute` the target is admin-authored, so the first phase's next
@@ -779,19 +774,6 @@ export class FactoryTransitionService {
               return !(startsRun(decision) && runAlreadyUnderway(request, decision));
             },
           );
-          // An outside author's pull request event may move the card, but the run it queues is
-          // compute and code execution on that author's say-so: it waits for a person, even in a
-          // phase that starts on its own.
-          if (request.untrustedPullRequestEvent) {
-            for (const decision of validated) {
-              if (
-                decision.type === 'invokeSkill' ||
-                (decision.type === 'sendMessage' && decision.prepareBinding === true)
-              ) {
-                decision.untrustedPullRequestEvent = true;
-              }
-            }
-          }
           if (humanMove) {
             const message = stageTransitionMessage(
               fromStage,
@@ -887,6 +869,7 @@ export class FactoryTransitionService {
       factoryProjectId: request.factoryProjectId,
       workItemId: request.workItemId,
       expectedRevision: request.expectedRevision,
+      activeBindingId: request.activeBindingId,
       destinationStage: request.stage,
       ...(request.toBoard !== undefined && request.toBoard !== request.board
         ? { destinationBoard: request.toBoard }

@@ -1,11 +1,12 @@
 import type { ComponentProps } from 'react';
-import { use, useMemo } from 'react';
+import { use, useMemo, useRef } from 'react';
 
 import { ChatShellComposerInputContext } from '../ChatShell/chat-shell-context';
 import { ScrollArea } from '../ScrollArea';
-import { attachComposerEngagement, claimComposerPress } from './composer-engagement';
+import { attachComposerEngagement, claimComposerPress, COMPOSER_FIT_EVENT } from './composer-engagement';
 import { observeComposerStatus } from './composer-status-presence';
 import { textFieldAutofillProps } from '@/ds/primitives/password-manager-autofill';
+import { useIsomorphicLayoutEffect } from '@/hooks/use-isomorphic-layout-effect';
 import { mergeRefs } from '@/lib/merge-refs';
 import { cn } from '@/lib/utils';
 
@@ -23,8 +24,9 @@ export interface ComposerInputProps extends ComponentProps<'textarea'> {
 }
 
 /**
- * One line until the input is focused or holds a draft, then opens a row above the actions for the
- * input. Positioned so an overlay `ComposerHeader` can anchor to its top edge.
+ * One line while the placeholder or draft fits beside the actions, then opens a row above them for the
+ * input. Focus keeps the line but shows its hidden details, which can leave the text too little room.
+ * Positioned so an overlay `ComposerHeader` can anchor to its top edge.
  */
 export function Composer({ ref, className, onPointerDownCapture, ...props }: ComposerProps) {
   const rootRef = useMemo(() => mergeRefs(ref, attachComposerEngagement), [ref]);
@@ -96,12 +98,16 @@ export function ComposerRing({ busy = false, className, children, ...props }: Co
   );
 }
 
+/**
+ * The draft's attachments, in one row 12px apart and 8px in from the box's edge. Wrap it in a horizontal
+ * `ScrollArea` when the row can outgrow the composer.
+ */
 export function ComposerAttachments({ className, ...props }: ComponentProps<'div'>) {
   return (
     <div
       role="region"
       data-slot="composer-attachments"
-      className={cn('mx-auto w-full max-w-3xl pb-2', className)}
+      className={cn('flex w-full items-center gap-3 p-2', className)}
       {...props}
     />
   );
@@ -117,7 +123,12 @@ export function ComposerInput({
   ...props
 }: ComposerInputProps) {
   const shellInputRef = use(ChatShellComposerInputContext);
-  const inputRef = useMemo(() => mergeRefs(ref, shellInputRef), [ref, shellInputRef]);
+  const ownRef = useRef<HTMLTextAreaElement>(null);
+  const inputRef = useMemo(() => mergeRefs(ref, shellInputRef, ownRef), [ref, shellInputRef]);
+  // A controlled value set from outside, such as the reset after Send, fires no `input` event; nor does a new placeholder.
+  useIsomorphicLayoutEffect(() => {
+    ownRef.current?.dispatchEvent(new Event(COMPOSER_FIT_EVENT, { bubbles: true }));
+  }, [props.value, placeholder]);
   return (
     <ScrollArea maxHeight={maxHeight ?? (variant === 'textarea' ? '16rem' : '13rem')}>
       <textarea
@@ -125,7 +136,7 @@ export function ComposerInput({
         data-slot="composer-input"
         data-variant={variant}
         className={cn(
-          'field-sizing-content w-full resize-none overflow-hidden bg-transparent px-3 pt-2.5 pb-2 text-body zoom-safe-text text-muted-foreground outline-hidden placeholder:text-placeholder focus:outline-hidden disabled:cursor-not-allowed disabled:opacity-50',
+          'field-sizing-content w-full resize-none overflow-hidden bg-transparent px-3 pt-3 pb-2 text-body zoom-safe-text text-muted-foreground outline-hidden placeholder:text-placeholder focus:outline-hidden disabled:cursor-not-allowed disabled:opacity-50',
           variant === 'textarea' ? 'min-h-28' : 'min-h-10',
           className,
         )}
@@ -174,7 +185,7 @@ export function ComposerActionsEnd({ className, ...props }: ComponentProps<'div'
   );
 }
 
-/** Actions that only show once the composer opens, such as model settings. */
+/** Actions an idle one-line composer hides, shown once it is focused or open, such as model settings. */
 export function ComposerActionsDetail({ className, ...props }: ComponentProps<'div'>) {
   return <div data-slot="composer-actions-detail" className={cn('contents', className)} {...props} />;
 }
@@ -251,6 +262,13 @@ export interface ComposerToneLabelProps extends ComponentProps<'span'> {
   tone: ComposerTone;
 }
 
+/** A mode's name in its tone, with the mode's icon before it when one is given. */
 export function ComposerToneLabel({ tone, className, ...props }: ComposerToneLabelProps) {
-  return <span data-composer-tone={tone} className={cn('composer-tone-label', className)} {...props} />;
+  return (
+    <span
+      data-composer-tone={tone}
+      className={cn('composer-tone-label inline-flex items-center gap-1.5', className)}
+      {...props}
+    />
+  );
 }

@@ -6,7 +6,7 @@ import { ALL_LEVELS, LOW_HIGH_LEVELS } from './thinking-level-story-data';
 import type { Level } from './thinking-level-story-data';
 
 const meta: Meta<typeof ThinkingLevelRamp> = {
-  title: 'Elements/ThinkingLevel/Ramp',
+  title: 'Design System/Elements/ThinkingLevel/Ramp',
   component: ThinkingLevelRamp,
   parameters: {
     layout: 'centered',

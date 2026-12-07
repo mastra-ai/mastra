@@ -1,8 +1,6 @@
-export { ChatOverlays } from './components/ChatOverlays';
 export { ComposerPanel } from './components/ComposerPanel';
 export { Composer } from '@mastra/playground-ui/domains/factory/session/thread/chat/components/Composer';
 export { GoalPanel } from '@mastra/playground-ui/domains/factory/session/thread/chat/components/GoalPanel';
-export { ShortcutsOverlay } from './components/ShortcutsOverlay';
 export { StatusLine } from '@mastra/playground-ui/domains/factory/session/thread/chat/components/StatusLine';
 export { Transcript } from '@mastra/playground-ui/domains/factory/session/thread/chat/components/Transcript';
 export { ChatSessionProvider } from './context/ChatSessionProvider';

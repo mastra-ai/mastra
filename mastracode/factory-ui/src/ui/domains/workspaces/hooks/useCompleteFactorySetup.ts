@@ -58,6 +58,7 @@ export function useCompleteFactorySetup({ local }: { local: boolean }) {
       if (!parsed.success) throw new Error('Choose your setup and its required models before creating your factory.');
       const setup = parsed.data;
       const repo = setup.repository;
+      const factoryName = draft.name?.trim() || repo.name;
       const modelScope = setup.modelScope;
       // Read from the raw draft: the completion schema strips fields it doesn't know. Only an
       // explicit `false` turns the switch off, so the repository is selected by default.
@@ -96,11 +97,11 @@ export function useCompleteFactorySetup({ local }: { local: boolean }) {
       }
       const factory =
         existing ??
-        (await createFactoryProject(baseUrl, { name: repo.name, modelScope, defaultModelId: plan.factoryModelId }));
+        (await createFactoryProject(baseUrl, { name: factoryName, modelScope, defaultModelId: plan.factoryModelId }));
       // Linking refetches the Factory list; the marker keeps the root guard from leaving onboarding.
       persistOnboardingFactory(factory.id);
       if (existing) {
-        await updateFactoryProject(baseUrl, factory.id, { name: repo.name, defaultModelId: plan.factoryModelId });
+        await updateFactoryProject(baseUrl, factory.id, { name: factoryName, defaultModelId: plan.factoryModelId });
       }
       const previouslyLinked = existing ? readOnboardingLinkedRepositories() : [];
       await link.mutateAsync({

@@ -80,12 +80,13 @@ export interface EnvironmentDeploy {
   githubCommitSha: string | null;
 }
 
-export async function fetchProjects(token: string, orgId: string): Promise<Project[]> {
+export async function fetchProjects(token: string, orgId: string, signal?: AbortSignal): Promise<Project[]> {
   const resp = await fetch(`${getApiUrl()}/v1/projects`, {
     headers: {
       Authorization: `Bearer ${token}`,
       'x-organization-id': orgId,
     },
+    signal,
   });
 
   if (!resp.ok) {
@@ -95,6 +96,27 @@ export async function fetchProjects(token: string, orgId: string): Promise<Proje
 
   const data = (await resp.json()) as { projects: Project[] };
   return data.projects;
+}
+
+/** `PATCH /v1/projects/:id`: renames in place; slug and URLs stay. */
+export async function renameProject(token: string, orgId: string, projectId: string, name: string): Promise<Project> {
+  const resp = await fetch(`${getApiUrl()}/v1/projects/${encodeURIComponent(projectId)}`, {
+    method: 'PATCH',
+    headers: {
+      Authorization: `Bearer ${token}`,
+      'x-organization-id': orgId,
+      'Content-Type': 'application/json',
+    },
+    body: JSON.stringify({ name }),
+  });
+
+  if (!resp.ok) {
+    const err = await resp.json().catch(() => ({}));
+    throwApiError('Failed to rename project', resp.status, extractApiErrorDetail(err));
+  }
+
+  // Returns the bare project, not `{ project }`.
+  return (await resp.json()) as Project;
 }
 
 /**
@@ -195,15 +217,16 @@ export async function createEnvironment(
 }
 
 /**
- * Restart an environment's running service so saved env vars take effect
- * immediately. 409 means the environment has never been deployed.
+ * Restart an environment's running service so saved env vars take effect once
+ * the returned restart deploy reaches `running`. 409 means the environment has
+ * never been deployed.
  */
 export async function restartEnvironment(
   token: string,
   orgId: string,
   projectId: string,
   envId: string,
-): Promise<void> {
+): Promise<{ id: string; status: string }> {
   const resp = await fetch(`${getApiUrl()}/v1/projects/${projectId}/environments/${envId}/restart`, {
     method: 'POST',
     headers: {
@@ -216,6 +239,12 @@ export async function restartEnvironment(
     const err = await resp.json().catch(() => ({}));
     throwApiError('Failed to restart environment', resp.status, extractApiErrorDetail(err));
   }
+
+  const data = (await resp.json().catch(() => ({}))) as { id?: unknown; status?: unknown };
+  if (typeof data.id !== 'string' || !data.id) {
+    throw new Error('Restart started, but the API returned no deploy ID to track');
+  }
+  return { id: data.id, status: typeof data.status === 'string' ? data.status : 'unknown' };
 }
 
 /**
