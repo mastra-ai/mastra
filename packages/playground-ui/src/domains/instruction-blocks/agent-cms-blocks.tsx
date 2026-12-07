@@ -2,7 +2,7 @@ import type { CreateStoredPromptBlockParams } from '@mastra/client-js';
 import type { ReactNode } from 'react';
 import { useState } from 'react';
 import { AgentCMSBlock } from './agent-cms-block';
-import type { AgentCMSRefBlockSlotProps } from './ref-block-slot-props';
+import { PromptBlockPickerContext } from './prompt-block-picker-context';
 import type { InlineInstructionBlock, InstructionBlock, SaveAsPromptBlockFields } from './types';
 import { createInstructionBlock, createRefInstructionBlock } from './types';
 import { ContentBlocks } from '@/ds/components/ContentBlocks';
@@ -21,29 +21,23 @@ export interface AgentCMSBlocksProps {
   schema?: JsonSchema;
   readOnly?: boolean;
   /**
-   * Draws each reference to a shared prompt: the host loads the prompt and picks `AgentCMSRefBlock` or its
-   * skeleton, error or missing state.
+   * Drawn for each reference to a shared prompt. Its host component reads which one with
+   * `useAgentCMSRefBlockContext`, loads the prompt and renders `AgentCMSRefBlock` or its skeleton, error or missing
+   * state.
    */
-  renderRefBlock: (ref: AgentCMSRefBlockSlotProps) => ReactNode;
+  refBlockSlot: ReactNode;
   /**
-   * The host's prompt block picker, e.g. `PromptBlockPickerDialog` over the published prompt blocks. It stays
-   * mounted, so the host can load the prompt blocks before it opens. Leave it out to not offer shared prompts.
+   * The prompt block picker: a host component that loads prompt blocks and renders `PromptBlockPickerDialog` or its
+   * skeleton or error state, which `AgentCMSBlocks` opens and closes. It stays mounted, so it can load before it
+   * opens. Leave it out to not offer shared prompts.
    */
-  renderPromptBlockPicker?: (picker: PromptBlockPickerSlotProps) => ReactNode;
+  promptBlockPickerSlot?: ReactNode;
   /**
    * Creates a prompt block and resolves with it: offers Save as prompt block on each text block. Leave it out where
    * a shared block would be premature, like a first draft. Set it once per page: leaving it out mid-save drops the
    * dialog while the prompt block is still being made.
    */
   onCreatePromptBlock?: (params: CreateStoredPromptBlockParams) => Promise<{ id: string }>;
-}
-
-/** What `AgentCMSBlocks` hands the host's prompt block picker. */
-export interface PromptBlockPickerSlotProps {
-  open: boolean;
-  onOpenChange: (open: boolean) => void;
-  /** Adds a reference to the picked prompt block at the end. */
-  onSelect: (promptBlockId: string) => void;
 }
 
 /** Adds a block at the end. Blocks move by dragging, so one place to add them is enough. */
@@ -75,8 +69,8 @@ export const AgentCMSBlocks = ({
   placeholder,
   schema,
   readOnly = false,
-  renderRefBlock,
-  renderPromptBlockPicker,
+  refBlockSlot,
+  promptBlockPickerSlot,
   onCreatePromptBlock,
 }: AgentCMSBlocksProps) => {
   const [pickerOpen, setPickerOpen] = useState(false);
@@ -114,7 +108,7 @@ export const AgentCMSBlocks = ({
     onChange(items.map(item => (item.id === source.id ? createRefInstructionBlock(created.id) : item)));
   };
 
-  const canAddPrompt = !readOnly && renderPromptBlockPicker !== undefined;
+  const canAddPrompt = !readOnly && Boolean(promptBlockPickerSlot);
 
   return (
     <div className={cn('flex flex-col', className)}>
@@ -130,7 +124,7 @@ export const AgentCMSBlocks = ({
                   onDelete={readOnly ? undefined : handleDelete}
                   onDereference={readOnly ? undefined : handleDereference}
                   onSaveAsPromptBlock={readOnly || !onCreatePromptBlock ? undefined : saveAsPromptBlock}
-                  renderRefBlock={renderRefBlock}
+                  refBlockSlot={refBlockSlot}
                   placeholder={placeholder}
                   schema={schema}
                   readOnly={readOnly}
@@ -148,8 +142,13 @@ export const AgentCMSBlocks = ({
         </div>
       )}
 
-      {canAddPrompt &&
-        renderPromptBlockPicker({ open: pickerOpen, onOpenChange: setPickerOpen, onSelect: handleAddRef })}
+      {canAddPrompt && (
+        <PromptBlockPickerContext.Provider
+          value={{ open: pickerOpen, onOpenChange: setPickerOpen, onSelect: handleAddRef }}
+        >
+          {promptBlockPickerSlot}
+        </PromptBlockPickerContext.Provider>
+      )}
     </div>
   );
 };

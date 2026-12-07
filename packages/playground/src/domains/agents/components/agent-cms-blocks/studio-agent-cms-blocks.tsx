@@ -6,7 +6,7 @@ import { PromptBlockRef } from './prompt-block-ref';
 
 export type StudioAgentCMSBlocksProps = Omit<
   AgentCMSBlocksProps,
-  'renderRefBlock' | 'renderPromptBlockPicker' | 'onCreatePromptBlock'
+  'refBlockSlot' | 'promptBlockPickerSlot' | 'onCreatePromptBlock'
 >;
 
 /** An agent's instruction blocks, with shared prompts loaded, picked and saved through the stored prompt block API. */
@@ -16,8 +16,8 @@ export function StudioAgentCMSBlocks(props: StudioAgentCMSBlocksProps) {
   return (
     <AgentCMSBlocks
       {...props}
-      renderRefBlock={ref => <PromptBlockRef {...ref} />}
-      renderPromptBlockPicker={picker => <PromptBlockPicker {...picker} />}
+      refBlockSlot={<PromptBlockRef />}
+      promptBlockPickerSlot={<PromptBlockPicker />}
       onCreatePromptBlock={createStoredPromptBlock.mutateAsync}
     />
   );

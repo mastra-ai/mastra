@@ -1,5 +1,6 @@
 import type { StoredPromptBlockResponse } from '@mastra/client-js';
 import { useState } from 'react';
+import { usePromptBlockPickerContext } from './prompt-block-picker-context';
 import { PromptBlockPickerFrame } from './prompt-block-picker-frame';
 import { DataList } from '@/ds/components/DataList';
 import { EmptyState } from '@/ds/components/EmptyState';
@@ -10,9 +11,6 @@ import { rankBySearch } from '@/lib/search/search-score';
 import { cn } from '@/utils/cn';
 
 export interface PromptBlockPickerDialogProps {
-  open: boolean;
-  onOpenChange: (open: boolean) => void;
-  onSelect: (blockId: string) => void;
   /** The page of prompt blocks to pick from, loaded by the host. Search narrows it. */
   blocks: StoredPromptBlockResponse[];
   /** The page shown, from 0. */
@@ -22,15 +20,9 @@ export interface PromptBlockPickerDialogProps {
   onPageChange: (page: number) => void;
 }
 
-export function PromptBlockPickerDialog({
-  open,
-  onOpenChange,
-  onSelect,
-  blocks,
-  page,
-  hasMore,
-  onPageChange,
-}: PromptBlockPickerDialogProps) {
+/** Picks a prompt block to reference. Render it in the `promptBlockPickerSlot` of `AgentCMSBlocks`, which opens it. */
+export function PromptBlockPickerDialog({ blocks, page, hasMore, onPageChange }: PromptBlockPickerDialogProps) {
+  const { open, onOpenChange, onSelect } = usePromptBlockPickerContext();
   const [search, setSearch] = useState('');
 
   const filtered = rankBySearch(

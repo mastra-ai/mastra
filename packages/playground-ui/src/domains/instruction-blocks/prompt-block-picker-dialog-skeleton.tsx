@@ -1,13 +1,11 @@
+import { usePromptBlockPickerContext } from './prompt-block-picker-context';
 import { PromptBlockPickerFrame } from './prompt-block-picker-frame';
 import { Skeleton } from '@/ds/components/Skeleton';
 
-export interface PromptBlockPickerDialogSkeletonProps {
-  open: boolean;
-  onOpenChange: (open: boolean) => void;
-}
-
 /** The prompt block picker while the host loads the prompt blocks. */
-export function PromptBlockPickerDialogSkeleton({ open, onOpenChange }: PromptBlockPickerDialogSkeletonProps) {
+export function PromptBlockPickerDialogSkeleton() {
+  const { open, onOpenChange } = usePromptBlockPickerContext();
+
   return (
     <PromptBlockPickerFrame open={open} onOpenChange={onOpenChange}>
       <div role="status" aria-label="Loading prompt blocks" className="flex flex-col gap-2">

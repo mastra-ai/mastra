@@ -76,12 +76,10 @@ const tonePromptBlock: StoredPromptBlockResponse = {
 };
 
 // Stories stand in for the host: every reference shows the Tone prompt, and saves go nowhere.
-const sharedPrompts: Pick<AgentCMSBlocksProps, 'renderRefBlock' | 'renderPromptBlockPicker' | 'onCreatePromptBlock'> = {
-  renderRefBlock: ref => (
-    <AgentCMSRefBlock {...ref} promptBlock={tonePromptBlock} usedBy={[]} onSaveContent={() => {}} />
-  ),
-  renderPromptBlockPicker: picker => (
-    <PromptBlockPickerDialog {...picker} blocks={[tonePromptBlock]} page={0} hasMore={false} onPageChange={() => {}} />
+const sharedPrompts: Pick<AgentCMSBlocksProps, 'refBlockSlot' | 'promptBlockPickerSlot' | 'onCreatePromptBlock'> = {
+  refBlockSlot: <AgentCMSRefBlock promptBlock={tonePromptBlock} usedBy={[]} onSaveContent={() => {}} />,
+  promptBlockPickerSlot: (
+    <PromptBlockPickerDialog blocks={[tonePromptBlock]} page={0} hasMore={false} onPageChange={() => {}} />
   ),
   onCreatePromptBlock: async () => ({ id: tonePromptBlock.id }),
 };

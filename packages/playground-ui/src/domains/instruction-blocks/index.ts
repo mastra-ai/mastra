@@ -1,10 +1,12 @@
 export * from './agent-cms-blocks';
 export * from './agent-cms-block';
 export * from './agent-cms-ref-block';
+export * from './agent-cms-ref-block-context';
 export * from './agent-cms-ref-block-skeleton';
 export * from './agent-cms-ref-block-error';
 export * from './agent-cms-ref-block-missing';
 export * from './prompt-block-picker-dialog';
+export * from './prompt-block-picker-context';
 export * from './prompt-block-picker-dialog-skeleton';
 export * from './prompt-block-picker-dialog-error';
 export { DisplayConditionsDialog } from './display-conditions-dialog';

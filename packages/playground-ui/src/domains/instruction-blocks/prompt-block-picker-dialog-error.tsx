@@ -1,16 +1,17 @@
+import { usePromptBlockPickerContext } from './prompt-block-picker-context';
 import { PromptBlockPickerFrame } from './prompt-block-picker-frame';
 import { Button } from '@/ds/components/Button';
 import { EmptyState } from '@/ds/components/EmptyState';
 
 export interface PromptBlockPickerDialogErrorProps {
-  open: boolean;
-  onOpenChange: (open: boolean) => void;
   /** Loads the prompt blocks again. */
   onRetry: () => void;
 }
 
 /** The prompt block picker when the prompt blocks failed to load. */
-export function PromptBlockPickerDialogError({ open, onOpenChange, onRetry }: PromptBlockPickerDialogErrorProps) {
+export function PromptBlockPickerDialogError({ onRetry }: PromptBlockPickerDialogErrorProps) {
+  const { open, onOpenChange } = usePromptBlockPickerContext();
+
   return (
     <PromptBlockPickerFrame open={open} onOpenChange={onOpenChange}>
       <EmptyState

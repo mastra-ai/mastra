@@ -1,9 +1,9 @@
 import type { StoredAgentResponse, StoredPromptBlockResponse } from '@mastra/client-js';
 import { useEffect, useState } from 'react';
 import { useDebouncedCallback } from 'use-debounce';
+import { useAgentCMSRefBlockContext } from './agent-cms-ref-block-context';
 import { DisplayConditionsDialog } from './display-conditions-dialog';
 import { RefBlockFrame } from './ref-block-frame';
-import type { AgentCMSRefBlockSlotProps } from './ref-block-slot-props';
 import { Badge } from '@/ds/components/Badge';
 import { DropdownMenu } from '@/ds/components/DropdownMenu';
 import { MarkdownEditor } from '@/ds/components/MarkdownEditor';
@@ -17,9 +17,7 @@ import { IconSquareBehindSquare1 } from '@/ds/icons/central/IconSquareBehindSqua
 import { useLinkComponent } from '@/lib/framework';
 import type { JsonSchema } from '@/utils/json-schema';
 
-export type { AgentCMSRefBlockSlotProps, AgentCMSRefBlockFrameProps } from './ref-block-slot-props';
-
-export interface AgentCMSRefBlockProps extends AgentCMSRefBlockSlotProps {
+export interface AgentCMSRefBlockProps {
   /** The shared prompt the block references, loaded by the host. Its text seeds the editor. */
   promptBlock: StoredPromptBlockResponse;
   /** The agents whose instructions reference the prompt; see `agentsUsingPromptBlock`. */
@@ -33,20 +31,12 @@ const ANY_VARIABLES: JsonSchema = { type: 'object', properties: {} };
 
 const SAVE_DELAY_MS = 500;
 
-/** A reference to a shared prompt: its text, edited in place for every agent that uses it. */
-export function AgentCMSRefBlock({
-  index,
-  block,
-  onBlockChange,
-  onDelete,
-  onDereference,
-  className,
-  schema,
-  readOnly = false,
-  promptBlock,
-  usedBy = [],
-  onSaveContent,
-}: AgentCMSRefBlockProps) {
+/**
+ * A reference to a shared prompt: its text, edited in place for every agent that uses it. Render it in the
+ * `refBlockSlot` of `AgentCMSBlocks`, which says which reference it is and what may be done to it.
+ */
+export function AgentCMSRefBlock({ promptBlock, usedBy = [], onSaveContent }: AgentCMSRefBlockProps) {
+  const { index, block, onBlockChange, onDelete, onDereference, schema, readOnly } = useAgentCMSRefBlockContext();
   const { navigate, paths } = useLinkComponent();
   // The editor keeps its own text, so a refetch of the prompt doesn't undo what the person is typing.
   const [content, setContent] = useState(promptBlock.content);
@@ -126,7 +116,7 @@ export function AgentCMSRefBlock({
   );
 
   return (
-    <RefBlockFrame index={index} block={block} className={className} readOnly={readOnly} actions={actions}>
+    <RefBlockFrame actions={actions}>
       <div className="flex items-center gap-1.5 pb-1 text-muted-foreground">
         <IconFileText className="size-icon-sm shrink-0" aria-label="Shared prompt" />
         <Txt as="span" variant="meta" tone="muted" truncate>

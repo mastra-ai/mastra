@@ -1,8 +1,8 @@
 import type { DraggableProvidedDragHandleProps } from '@hello-pangea/dnd';
 import type { ReactNode } from 'react';
+import { AgentCMSRefBlockContext } from './agent-cms-ref-block-context';
 import { BlockActions } from './block-actions';
 import { BlockShell } from './block-shell';
-import type { AgentCMSRefBlockSlotProps } from './ref-block-slot-props';
 import type { InstructionBlock, InlineInstructionBlock, SaveAsPromptBlockFields } from './types';
 import { ContentBlock } from '@/ds/components/ContentBlocks';
 import { MarkdownEditor } from '@/ds/components/MarkdownEditor';
@@ -20,8 +20,8 @@ export interface AgentCMSBlockProps {
   onDereference?: (index: number, content: string) => void;
   /** Saves a text block as a prompt block and puts a reference to it in its place; leave it out to not offer it. */
   onSaveAsPromptBlock?: (source: InlineInstructionBlock, fields: SaveAsPromptBlockFields) => Promise<void>;
-  /** Draws a reference to a shared prompt: the host loads the prompt and picks the part for its state. */
-  renderRefBlock: (ref: AgentCMSRefBlockSlotProps) => ReactNode;
+  /** Drawn for a reference to a shared prompt, inside its `AgentCMSRefBlockContext`; see `AgentCMSBlocks`. */
+  refBlockSlot: ReactNode;
   placeholder?: string;
   className?: string;
   schema?: JsonSchema;
@@ -114,7 +114,7 @@ export const AgentCMSBlock = ({
   onDelete,
   onDereference,
   onSaveAsPromptBlock,
-  renderRefBlock,
+  refBlockSlot,
   placeholder,
   className,
   schema,
@@ -122,16 +122,22 @@ export const AgentCMSBlock = ({
   readOnly = false,
 }: AgentCMSBlockProps) => {
   if (block.type === 'prompt_block_ref') {
-    return renderRefBlock({
-      index,
-      block,
-      onBlockChange,
-      onDelete: readOnly ? undefined : onDelete,
-      onDereference: readOnly ? undefined : onDereference,
-      className,
-      schema,
-      readOnly,
-    });
+    return (
+      <AgentCMSRefBlockContext.Provider
+        value={{
+          index,
+          block,
+          onBlockChange,
+          onDelete: readOnly ? undefined : onDelete,
+          onDereference: readOnly ? undefined : onDereference,
+          className,
+          schema,
+          readOnly,
+        }}
+      >
+        {refBlockSlot}
+      </AgentCMSRefBlockContext.Provider>
+    );
   }
 
   return (
