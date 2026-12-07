@@ -2987,6 +2987,58 @@ describe('MastraFactory.prepare', () => {
     }
   });
 
+  it('holds read-only callers to their access on routes the gate never sees', async () => {
+    const users: Record<string, object> = {
+      viewer: { id: 'user_v', organizationId: 'org_1', role: 'viewer' },
+      member: { id: 'user_m', organizationId: 'org_1', role: 'member' },
+      reader: { id: 'key_r', organizationId: 'org_1', role: 'admin', apiKey: { scope: { permissions: ['org:read'] } } },
+      stranger: {
+        id: 'key_s',
+        organizationId: 'org_1',
+        role: 'admin',
+        apiKey: { scope: { permissions: ['agents:read'] } },
+      },
+      // A Platform user's role comes for their default org only.
+      roaming: { id: 'user_x', organizationId: 'org_1', memberOrgIds: ['org_1', 'org_2'], role: 'member' },
+    };
+    const config = await prepareFactory({
+      storage: fakeStorage(),
+      auth: fakeProvider({ authenticateToken: vi.fn(async (token: string) => users[token] ?? null) }),
+    });
+    const server = (config.buildServerConfig as () => ServerConfig)();
+    const apiRoutes = (config.buildApiRoutes as (deps: object) => ApiRoute[])({
+      controller: sessionNotifierStub,
+      authStorage: {},
+    });
+    const app = await createHonoServer(new Mastra({ server: { ...server, apiRoutes } }), { tools: {} });
+    const call = (token: string, method = 'POST', headers: Record<string, string> = {}) =>
+      app.request('http://localhost/web/factory/projects/p1/work-items', {
+        method,
+        headers: { Authorization: `Bearer ${token}`, 'Content-Type': 'application/json', ...headers },
+        body: method === 'GET' ? undefined : JSON.stringify({ title: 'x' }),
+      });
+
+    for (const token of ['viewer', 'reader']) {
+      const refused = await call(token);
+      expect(refused.status, token).toBe(403);
+      expect(await refused.json(), token).toEqual({
+        error: 'read_only',
+        message: 'Your access to this Factory is read-only.',
+      });
+    }
+    expect((await call('viewer', 'GET')).status).not.toBe(403);
+    expect((await call('member')).status).not.toBe(403);
+
+    const stranger = await call('stranger', 'GET');
+    expect(stranger.status).toBe(403);
+    expect(await stranger.json()).toEqual({ error: 'forbidden' });
+
+    expect((await call('roaming')).status).not.toBe(403);
+    const elsewhere = await call('roaming', 'POST', { 'X-Mastra-Organization-Id': 'org_2' });
+    expect(elsewhere.status).toBe(403);
+    expect(await elsewhere.json()).toMatchObject({ error: 'read_only' });
+  });
+
   it('refuses tokens issued for the MCP endpoint on every other route', async () => {
     // Like self-managed WorkOS, this provider checks a bearer's signature and issuer but not its audience.
     const provider = fakeProvider({

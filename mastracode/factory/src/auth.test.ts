@@ -717,6 +717,32 @@ describe('mountFactoryAuth gate: read-only callers', () => {
     const res = await app.request('/auth/me');
     expect((await res.json()).user.access).toBe('read');
   });
+
+  it('refuses /auth/me to a key granting no Factory access, and reports access in the org asked for', async () => {
+    const { app } = buildApp();
+    mockAuthenticate.mockResolvedValue({
+      id: 'api_key_1',
+      organizationId: 'org_1',
+      role: 'admin',
+      apiKey: { id: 'api_key_1', scope: { permissions: ['agents:read'] } },
+    });
+    const refused = await app.request('/auth/me', { headers: { Authorization: 'Bearer t' } });
+    expect(refused.status).toBe(403);
+    expect(await refused.json()).toEqual({ error: 'forbidden' });
+
+    // The Platform reports a role for the default org only; elsewhere the user is assumed a viewer.
+    mockAuthenticate.mockResolvedValue({
+      id: 'user_x',
+      organizationId: 'org_1',
+      memberOrgIds: ['org_1', 'org_2'],
+      role: 'member',
+    });
+    const me = (org: string) =>
+      app.request('/auth/me', { headers: { Authorization: 'Bearer t', 'X-Mastra-Organization-Id': org } });
+    expect((await (await me('org_1')).json()).user.access).toBe('write');
+    expect((await (await me('org_2')).json()).user).toMatchObject({ organizationId: 'org_2', access: 'read' });
+    expect((await me('org_other')).status).toBe(403);
+  });
 });
 
 describe('mountFactoryAuth /auth routes (enabled)', () => {

@@ -327,11 +327,25 @@ function userOrganizationRoles(
 
 /** What decides `user`'s Factory access in the org they act in now. */
 export function factoryAccessSubject(user: FactoryAuthUser): FactoryAccessSubject {
-  const roles = user.organizationId ? user.organizationRoles?.[user.organizationId] : undefined;
+  const known = user.organizationId ? user.organizationRoles?.[user.organizationId] : undefined;
+  // The provider reported roles, just not for this org (a Platform user's role
+  // comes for their default org only, so switching orgs loses it): never assume
+  // more than a viewer could do.
+  const roles = known ?? (user.organizationRoles ? ['viewer'] : undefined);
   return {
     ...(roles ? { roles } : {}),
     ...(user.scopedPermissions ? { scopedPermissions: user.scopedPermissions } : {}),
   };
+}
+
+const READ_ONLY_REFUSAL = { error: 'read_only', message: 'Your access to this Factory is read-only.' } as const;
+
+/** The 403 body refusing `user` this request, or `undefined` when their access allows it. */
+function accessRefusal(user: FactoryAuthUser, method: string, path: string) {
+  const access = factoryAccess(factoryAccessSubject(user));
+  if (!access) return { error: 'forbidden' } as const;
+  if (access === 'read' && !isReadRequest(method, path)) return READ_ONLY_REFUSAL;
+  return undefined;
 }
 
 /** A Platform API key's scope permissions, or `undefined` when the key is unscoped (or not a key). */
@@ -631,6 +645,10 @@ export async function ensureFactoryAuthUser(
   if (!(await applyRequestedOrganization(provider, c, token, user))) {
     throw new HTTPException(403, { message: 'organization_forbidden' });
   }
+  // The framework runs no middleware — so not the gate — on these routes; hold
+  // them to the same access the gate does.
+  const refusal = accessRefusal(user, c.req.method, c.req.path);
+  if (refusal) throw new HTTPException(403, { res: c.json(refusal, 403) });
 
   c.set(FACTORY_AUTH_USER_KEY, user);
   return user;
@@ -698,7 +716,11 @@ async function handleAuthMe(
   }
   // Resolve the org the same way gated requests do (providers cache, so this
   // is a lookup — not a create — after first bootstrap).
-  await ensureUserOrg(provider, user);
+  if (!(await applyRequestedOrganization(provider, c, token, user))) {
+    return c.json({ error: 'organization_forbidden' }, 403);
+  }
+  const access = factoryAccess(factoryAccessSubject(user));
+  if (!access) return c.json({ error: 'forbidden' }, 403);
   return c.json({
     authenticated: true,
     telemetryEnabled: isFactoryTelemetryEnabled(provider.name),
@@ -709,7 +731,7 @@ async function handleAuthMe(
       avatarUrl: user.avatarUrl,
       organizationId: user.organizationId,
       // `read`: the SPA can show the Factory without offering changes it would refuse.
-      access: factoryAccess(factoryAccessSubject(user)),
+      access,
     },
     ...meta,
   });
@@ -1131,11 +1153,8 @@ export function createFactoryAuthGate(provider: IMastraAuthProvider, options: Fa
       if (!(await applyRequestedOrganization(provider, c, token, user))) {
         return c.json({ error: 'organization_forbidden' }, 403);
       }
-      const access = factoryAccess(factoryAccessSubject(user));
-      if (!access) return c.json({ error: 'forbidden' }, 403);
-      if (access === 'read' && !isReadRequest(c.req.method, path)) {
-        return c.json({ error: 'read_only', message: 'Your access to this Factory is read-only.' }, 403);
-      }
+      const refusal = accessRefusal(user, c.req.method, path);
+      if (refusal) return c.json(refusal, 403);
       c.set(FACTORY_AUTH_USER_KEY, user);
       const requestContext = c.get('requestContext');
       requestContext?.set('user', user);
