@@ -78,6 +78,22 @@ function storageThatSwitchesThread(agent: Agent, session: Session<any>, call: Re
   return listSuspendedRuns;
 }
 
+/**
+ * Replay a call that must not be offered. Broken code arms a gate and the replay
+ * then blocks on it forever, so wait a bounded time and assert before awaiting it.
+ */
+async function replayExpectingNoOffer(
+  session: Session<any>,
+  chunk: Record<string, unknown>,
+  events: Array<{ type: string }>,
+) {
+  const replaying = replay(session, chunk);
+  await Promise.race([replaying, new Promise(resolve => setTimeout(resolve, 1_000))]);
+  expect(session.approval.list()).toEqual([]);
+  expect(events.map(event => event.type)).not.toContain('tool_approval_required');
+  await replaying;
+}
+
 async function replay(session: Session<any>, chunk: Record<string, unknown>) {
   const subscription = subscriptionOf([{ type: 'start', runId: 'run-a' }, chunk]);
   session.stream.attach({
@@ -275,11 +291,9 @@ describe('a call replayed from a run another process holds, while storage is dow
       return storedApproval as never;
     });
 
-    await replay(session, approvalChunk);
+    await replayExpectingNoOffer(session, approvalChunk, events);
 
     expect(session.thread.getId()).toBe('thread-a');
-    expect(session.approval.list()).toEqual([]);
-    expect(events.map(event => event.type)).not.toContain('tool_approval_required');
   });
 
   it('does not offer an approval whose run was stopped while storage was read', async () => {
@@ -293,10 +307,8 @@ describe('a call replayed from a run another process holds, while storage is dow
       return storedApproval as never;
     });
 
-    await replay(session, approvalChunk);
+    await replayExpectingNoOffer(session, approvalChunk, events);
 
     expect(reads).toBe(2);
-    expect(session.approval.list()).toEqual([]);
-    expect(events.map(event => event.type)).not.toContain('tool_approval_required');
   });
 });
