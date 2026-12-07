@@ -9310,6 +9310,36 @@ describe('FactoryDecisionDispatcher', () => {
     expect((await storage.listPendingStarts('org-1', PROJECT_ID))[0]?.status).toBe('sent');
   });
 
+  it('rejects a kickoff preparer without an external executor', async () => {
+    const storage = (await createFactoryStorageForTests()).workItems;
+    const { transitionService } = await preparePromptKickoff(storage);
+    const controller = { getSession: vi.fn(), listActiveThreadRuns: vi.fn(() => []) };
+    expect(
+      () => new FactoryDecisionDispatcher({ controller, transitionService, storage, preparePhaseKickoff: vi.fn() }),
+    ).toThrow(/preparePhaseKickoff.*executePhaseKickoff/);
+  });
+
+  it('settles a prepared kickoff through an external executor without opening a session', async () => {
+    const storage = (await createFactoryStorageForTests()).workItems;
+    const { transitionService } = await preparePromptKickoff(storage);
+    const controller = { getSession: vi.fn(), listActiveThreadRuns: vi.fn(() => []) };
+    const executePhaseKickoff = vi.fn(async () => ({ runId: 'managed-run-1' }));
+    const dispatcher = new FactoryDecisionDispatcher({ controller, transitionService, storage, executePhaseKickoff });
+
+    await dispatcher.runOnce(new Date('2030-01-01T00:00:00Z'));
+    await dispatcher.runOnce(new Date('2030-01-01T00:01:00Z'));
+
+    expect(executePhaseKickoff).toHaveBeenCalledExactlyOnceWith(
+      expect.objectContaining({
+        record: expect.objectContaining({ kickoffKey: 'kickoff-1' }),
+        binding: expect.objectContaining({ threadId: 'thread-1' }),
+        startedBy: 'user-1',
+      }),
+    );
+    expect(controller.getSession).not.toHaveBeenCalled();
+    expect((await storage.listPendingStarts('org-1', PROJECT_ID))[0]?.status).toBe('sent');
+  });
+
   it('redelivers a kickoff notification across consecutive ending runs until the session wakes', async () => {
     const storage = (await createFactoryStorageForTests()).workItems;
     // The first two sends land on consecutive runs that end without acting on
@@ -12539,6 +12569,35 @@ describe('a run queued for an agent Factory does not run', () => {
     failureCode: 'unsupported_agent',
     lastError: "This phase runs on agent 'support-agent', and Factory runs only 'code-agent'.",
   };
+
+  it('prepares a hosted kickoff and wakes the dispatcher without opening an OSS session', async () => {
+    const storage = (await createFactoryStorageForTests()).workItems;
+    const { item, transitionService } = await queueDecision(storage, OTHER_AGENT_RUN, { armed: true });
+    const controller = { getSession: vi.fn(), listActiveThreadRuns: vi.fn(() => []) };
+    const preparePhaseKickoff = vi.fn(async () => {});
+    const executePhaseKickoff = vi.fn(async () => ({ runId: 'managed-run-1' }));
+    const dispatcher = new FactoryDecisionDispatcher({
+      controller,
+      transitionService,
+      storage,
+      preparePhaseKickoff,
+      executePhaseKickoff,
+    });
+    const wake = vi.spyOn(dispatcher, 'wake');
+
+    await dispatcher.runOnce(new Date('2030-01-01T00:00:00Z'));
+
+    const [record] = await storage.listDeferredDecisions('org-1', PROJECT_ID);
+    expect(record).toMatchObject({ workItemId: item.id, status: 'succeeded' });
+    expect(preparePhaseKickoff).toHaveBeenCalledExactlyOnceWith({
+      record: expect.objectContaining({ id: record!.id, workItemId: item.id }),
+      decision: expect.objectContaining(OTHER_AGENT_RUN),
+    });
+    // Preparation wakes the kickoff drain; settling the decision wakes it again.
+    expect(wake).toHaveBeenCalledTimes(2);
+    expect(controller.getSession).not.toHaveBeenCalled();
+    expect(executePhaseKickoff).not.toHaveBeenCalled();
+  });
 
   it('fails, with a reason the card can show, and starts nothing', async () => {
     const { storage, dispatcher, sendNotificationSignal, startedRuns } = await queueRun(OTHER_AGENT_RUN);

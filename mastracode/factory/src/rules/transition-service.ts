@@ -53,6 +53,7 @@ export interface FactoryTransitionRequest {
   board: string;
   stage: FactoryRuleStage;
   expectedRevision: number;
+  activeBindingId?: string;
   actor: FactoryRuleActor;
   actorProfile?: AuditActorProfileInput;
   /** Where a browser request came from; rules and agents carry none. */
@@ -868,6 +869,7 @@ export class FactoryTransitionService {
       factoryProjectId: request.factoryProjectId,
       workItemId: request.workItemId,
       expectedRevision: request.expectedRevision,
+      activeBindingId: request.activeBindingId,
       destinationStage: request.stage,
       ...(request.toBoard !== undefined && request.toBoard !== request.board
         ? { destinationBoard: request.toBoard }
