@@ -31,7 +31,7 @@ Cloudflare Workers use an ephemeral filesystem, so any storage you configure (in
 
 Create a Worker project with `cf`:
 
-```bash
+```bash npm2yarn
 npx cf@latest init mastra-worker
 cd mastra-worker
 ```
@@ -193,7 +193,7 @@ OPENAI_API_KEY=sk-...
 
 Start the Worker in workerd:
 
-```bash
+```bash npm2yarn
 npx cf dev
 ```
 
@@ -219,7 +219,7 @@ curl -X POST http://localhost:8787/api/agents/assistant/generate \
   <StepItem>
     Log in to Cloudflare:
 
-    ```bash
+    ```bash npm2yarn
     npx cf auth login
     ```
   </StepItem>
@@ -227,7 +227,7 @@ curl -X POST http://localhost:8787/api/agents/assistant/generate \
   <StepItem>
     Deploy the Worker and upload its secrets from `.env`:
 
-    ```bash
+    ```bash npm2yarn
     npx cf deploy --secrets-file .env
     ```
 
