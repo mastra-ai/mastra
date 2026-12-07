@@ -14,10 +14,6 @@ inputs:
     description: 'Isolate pnpm store and cache in $RUNNER_TEMP (skips StarSling Disks and GitHub cache for production releases)'
     required: false
     default: 'false'
-  frozen-lockfile:
-    description: 'Pass --frozen-lockfile to pnpm install'
-    required: false
-    default: 'true'
   registry-url:
     description: 'Registry URL passed to actions/setup-node (e.g. https://registry.npmjs.org)'
     required: false
@@ -158,15 +154,9 @@ runs:
     - name: Install dependencies
       if: ${{ inputs.install-dependencies == 'true' }}
       shell: bash
-      env:
-        FROZEN_LOCKFILE: ${{ inputs.frozen-lockfile }}
-        FORCE_INSTALL: ${{ steps.reset-store.outputs.force-install }}
       run: |
-        args=()
-        if [ "$FROZEN_LOCKFILE" = "true" ]; then
-          args+=(--frozen-lockfile)
+        if [ "${{ steps.reset-store.outputs.force-install }}" = "true" ]; then
+          pnpm install --frozen-lockfile --force
+        else
+          pnpm install --frozen-lockfile
         fi
-        if [ "$FORCE_INSTALL" = "true" ]; then
-          args+=(--force)
-        fi
-        pnpm install "${args[@]}"

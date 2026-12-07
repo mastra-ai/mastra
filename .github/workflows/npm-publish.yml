@@ -78,7 +78,6 @@ jobs:
         with:
           package-manager-cache: 'false'
           isolate-store: 'true'
-          frozen-lockfile: 'false'
 
       - name: Verify alpha prerelease state
         run: |
@@ -128,7 +127,6 @@ jobs:
         with:
           package-manager-cache: 'false'
           isolate-store: 'true'
-          frozen-lockfile: 'false'
           registry-url: 'https://registry.npmjs.org'
           upgrade-npm: 'true'
 
@@ -356,7 +354,7 @@ jobs:
           package-manager-cache: false
 
       - name: Install dependencies
-        run: pnpm install --no-frozen-lockfile
+        run: pnpm install --frozen-lockfile
 
       - name: Exit prerelease mode
         id: version
@@ -475,7 +473,7 @@ jobs:
         run: npm install -g npm@latest
 
       - name: Install dependencies
-        run: pnpm install --no-frozen-lockfile
+        run: pnpm install --frozen-lockfile
 
       # Fail before the version commit is pushed to main and before anything
       # publishes. See the prerelease job for --oidc and --retry-404 details.
@@ -657,7 +655,6 @@ jobs:
         with:
           package-manager-cache: 'false'
           isolate-store: 'true'
-          frozen-lockfile: 'false'
 
       - name: Enter prerelease mode
         run: |
@@ -715,8 +712,6 @@ jobs:
 
       - name: Setup pnpm and Node.js
         uses: ./.github/actions/setup-pnpm-node
-        with:
-          frozen-lockfile: 'false'
 
       - name: Build
         run: |
@@ -752,7 +747,6 @@ jobs:
       - name: Setup pnpm and Node.js
         uses: ./.github/actions/setup-pnpm-node
         with:
-          frozen-lockfile: 'false'
           registry-url: 'https://registry.npmjs.org'
           upgrade-npm: 'true'
 

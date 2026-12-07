@@ -76,8 +76,6 @@ jobs:
 
       - name: Setup pnpm and Node.js
         uses: ./.github/actions/setup-pnpm-node
-        with:
-          frozen-lockfile: 'false'
 
       - name: Determine dist-tag
         id: tag
