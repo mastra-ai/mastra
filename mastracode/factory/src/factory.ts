@@ -58,6 +58,7 @@ import {
   getFactoryAuthOrgId,
   getFactoryAuthUserFromContext,
   getFactoryAuthUserId,
+  authenticateFactoryBearer,
 } from './auth.js';
 import { publishBoardChange, subscribeBoardChanges } from './board-changes.js';
 import { adoptOpenCards } from './board-engine/adopt-open-cards.js';
@@ -2559,6 +2560,18 @@ export class MastraFactory {
                     ? { resolveCaller: createWorkosMcpCallerResolver(workosAuth.getWorkOS().userManagement) }
                     : {}),
                 }),
+                ...(auth
+                  ? {
+                      authenticateBearer: async (token: string, request: Request) => {
+                        const user = await authenticateFactoryBearer(auth, token, request, authOptions);
+                        const userId = getFactoryAuthUserId(user ?? undefined);
+                        if (!user || !userId) return null;
+                        const orgId = getFactoryAuthOrgId(user);
+                        const profile = { name: user.name, email: user.email, avatarUrl: user.avatarUrl };
+                        return { userId, ...(orgId ? { orgId } : {}), profile };
+                      },
+                    }
+                  : {}),
                 publicOrigin,
                 authorizationServers: mcpAuthorizationServers,
                 ...(pinnedOrganizationId ? { organizationId: pinnedOrganizationId } : {}),

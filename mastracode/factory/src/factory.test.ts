@@ -2945,6 +2945,42 @@ describe('MastraFactory.prepare', () => {
     expect(legacy.headers.get('Location')).toBe('/api/mcp');
   });
 
+  it('lets an MCP client set up with an API key header in through the real server stack', async () => {
+    const provider = fakeProvider({
+      authenticateToken: vi.fn(async (token: string) =>
+        token === 'sk_live' ? { id: 'user_1', email: 'a@b.com', organizationId: 'org_1' } : null,
+      ),
+    });
+    const config = await prepareFactory({
+      storage: fakeStorage(),
+      auth: provider,
+      mcp: { authorizationServers: ['https://auth.example.com'] },
+    });
+    const server = (config.buildServerConfig as () => ServerConfig)();
+    const apiRoutes = (config.buildApiRoutes as (deps: object) => ApiRoute[])({
+      controller: sessionNotifierStub,
+      authStorage: {},
+    });
+    const app = await createHonoServer(new Mastra({ server: { ...server, apiRoutes } }), { tools: {} });
+    const call = (token: string) =>
+      app.request('http://localhost/api/mcp', {
+        method: 'POST',
+        headers: {
+          Authorization: `Bearer ${token}`,
+          'Content-Type': 'application/json',
+          'Mcp-Protocol-Version': '2026-07-28',
+        },
+        body: JSON.stringify({ jsonrpc: '2.0', id: 1, method: 'server/discover', params: {} }),
+      });
+
+    // Past auth to the project lookup: this organization has no Factory project.
+    const accepted = await call('sk_live');
+    expect(accepted.status).toBe(404);
+    expect(await accepted.json()).toEqual({ error: 'not_found' });
+    expect(provider.authenticateToken).toHaveBeenCalledWith('sk_live', expect.anything());
+    expect((await call('sk_revoked')).status).toBe(401);
+  });
+
   it('refuses tokens issued for the MCP endpoint on every other route', async () => {
     // Like self-managed WorkOS, this provider checks a bearer's signature and issuer but not its audience.
     const provider = fakeProvider({

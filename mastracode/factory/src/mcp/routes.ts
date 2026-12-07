@@ -21,7 +21,7 @@ import { cardFacts } from '../work-items/card-facts.js';
 import { matchesSearch, searchTerms } from '../work-items/search-terms.js';
 import { propagateClientDisconnect } from './disconnect.js';
 import { factoryActivityEvent } from './events.js';
-import type { McpTokenVerifier } from './token.js';
+import type { McpCaller, McpTokenVerifier } from './token.js';
 
 export const FACTORY_MCP_PATH = '/api/mcp';
 /** Where the endpoint was served before `/api/mcp`. It redirects there, so connected clients keep working. */
@@ -85,6 +85,11 @@ export function resolveMcpAuthorizationServers(
 export interface FactoryMcpRoutesDeps {
   /** Resolves a bearer token issued for this endpoint to its caller; `null` when it isn't one. */
   verifyAccessToken: McpTokenVerifier;
+  /**
+   * Resolves a token the Factory's other routes accept, such as a Platform API
+   * key, for clients set up with a static `Authorization` header instead of OAuth.
+   */
+  authenticateBearer?: (token: string, request: Request) => Promise<McpCaller | null>;
   publicOrigin: string;
   authorizationServers: string[];
   /**
@@ -251,7 +256,9 @@ async function handleMcp(deps: FactoryMcpRoutesDeps, c: Context): Promise<Respon
   const mcpPath = new URL(c.req.url).pathname;
 
   const token = /^Bearer\s+(.+)$/i.exec(c.req.header('Authorization') ?? '')?.[1]?.trim();
-  const tenant = token ? await deps.verifyAccessToken(token) : null;
+  const tenant = token
+    ? ((await deps.verifyAccessToken(token)) ?? (await deps.authenticateBearer?.(token, c.req.raw)) ?? null)
+    : null;
   if (!tenant) return unauthorized(deps, Boolean(token));
   if (!tenant.orgId) return c.json({ error: 'organization_required' }, 403);
   if (deps.organizationId && tenant.orgId !== deps.organizationId) {

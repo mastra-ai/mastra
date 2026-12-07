@@ -29,7 +29,9 @@ import {
   PLATFORM_MCP_AUTHORIZATION_SERVER,
   resolveMcpAuthorizationServers,
 } from './routes.js';
+import type { FactoryMcpRoutesDeps } from './routes.js';
 import { createMcpTokenVerifier } from './token.js';
+import type { McpCaller } from './token.js';
 
 describe('resolveMcpAuthorizationServers', () => {
   it('prefers config, then env, then Platform AuthKit', () => {
@@ -169,6 +171,7 @@ async function setup(
     issuerPath?: string;
     metadataMaxAgeMs?: number;
     organizationId?: string;
+    authenticateBearer?: FactoryMcpRoutesDeps['authenticateBearer'];
   } = {},
 ) {
   const seed = await createFactoryStorageForTests();
@@ -230,6 +233,7 @@ async function setup(
       ...(options.timeoutMs ? { timeoutMs: options.timeoutMs } : {}),
       ...(options.metadataMaxAgeMs ? { metadataMaxAgeMs: options.metadataMaxAgeMs } : {}),
     }),
+    ...(options.authenticateBearer ? { authenticateBearer: options.authenticateBearer } : {}),
     publicOrigin: PUBLIC_ORIGIN,
     authorizationServers: [authServer.issuer],
     ...(options.organizationId ? { organizationId: options.organizationId } : {}),
@@ -494,6 +498,40 @@ describe('Factory MCP server', () => {
     const response = await claudeRequest(`${base}/mcp`, 'tools/list', {}, token);
     expect(response.status).toBe(200);
     expect(response.body?.result.tools.length).toBeGreaterThan(0);
+  });
+
+  it('a client set up with an API key header instead of signing in acts as the key’s user', async () => {
+    const keys: Record<string, McpCaller> = {
+      sk_alice: { userId: 'alice', orgId: 'org-1', profile: { name: 'Alice Liddell' } },
+      sk_mallory: { userId: 'mallory', orgId: 'org-2' },
+    };
+    const { url, item, project, audit } = await setup({
+      organizationId: 'org-1',
+      authenticateBearer: async token => keys[token] ?? null,
+    });
+
+    const list = await claudeRequest(url, 'tools/list', {}, 'sk_alice');
+    expect(list.status).toBe(200);
+    expect(list.body?.result.tools.map((tool: { name: string }) => tool.name)).toContain('factory_list_work_items');
+    const call = await claudeRequest(
+      url,
+      'tools/call',
+      { name: 'factory_update_work_item', arguments: { workItem: item.id, title: 'Fix the sign-in page' } },
+      'sk_alice',
+    );
+    expect(call.body?.result.isError).not.toBe(true);
+    const { events } = await audit.list({
+      orgId: 'org-1',
+      factoryProjectId: project.id,
+      actions: ['factory.work_item.updated'],
+    });
+    expect(events).toEqual([expect.objectContaining({ actorId: 'alice' })]);
+
+    // A key for another organization, or one the Factory doesn't accept, is refused like a bad token.
+    expect((await claudeRequest(url, 'tools/list', {}, 'sk_mallory')).status).toBe(403);
+    const unknown = await claudeRequest(url, 'tools/list', {}, 'sk_revoked');
+    expect(unknown.status).toBe(401);
+    expect(unknown.headers.get('WWW-Authenticate')).toContain('error="invalid_token"');
   });
 
   it("serves an organization's first project when it has created others since", async () => {
