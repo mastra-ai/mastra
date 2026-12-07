@@ -4449,6 +4449,9 @@ importers:
       '@mastra/loggers':
         specifier: workspace:^
         version: link:../loggers
+      '@mastra/platform':
+        specifier: workspace:^
+        version: link:../platform
       archiver:
         specifier: ^8.0.0
         version: 8.0.0
