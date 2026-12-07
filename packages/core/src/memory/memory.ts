@@ -1573,6 +1573,7 @@ https://mastra.ai/en/docs/memory/overview`,
         blockAfter: obs.blockAfter,
         previousObserverTokens: obs.previousObserverTokens,
         observeAttachments: obs.observeAttachments,
+        observeReasoning: obs.observeReasoning,
         maxRetries: obs.maxRetries,
         failurePolicy: obs.failurePolicy,
       };
