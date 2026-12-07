@@ -75,8 +75,25 @@ export default defineConfig({
   settings: { tailwindcss: { entryPoint: './src/index.css' } },
   ignorePatterns: ['storybook-static/**'],
   rules: {
+    // Off in tests (root config), which run in Node.
+    'no-restricted-imports': [
+      'error',
+      {
+        paths: [
+          {
+            name: '@mastra/core/storage',
+            allowTypeImports: true,
+            message:
+              'This entry loads server-only code into the browser bundle. Import values from a browser-safe ' +
+              'entry instead: `@mastra/core/storage/dashboards`, `@mastra/core/storage/trace-query-text` or ' +
+              '`@mastra/core/storage/trace-aggregate-limits`. Type imports are fine.',
+          },
+        ],
+      },
+    ],
     'playground-ui/icon-button-size': 'error',
     'playground-ui/button-icon-prop': 'error',
+    'playground-ui/button-loading': 'error',
     'typescript/no-unnecessary-type-assertion': 'error',
     'typescript/no-unnecessary-template-expression': 'error',
     'typescript/no-unnecessary-type-arguments': 'error',
@@ -112,8 +129,24 @@ export default defineConfig({
     },
     copyRuleExclusions,
     {
+      // The design system styles its own parts; only its consumers are held to placement-only classNames.
       files: ['src/ds/**/*.{ts,tsx}'],
-      rules: { 'playground-ui/font-mono': 'off' },
+      rules: { 'playground-ui/font-mono': 'off', 'playground-ui/no-ds-class-override': 'off' },
+    },
+    {
+      // A story is a consumer: it shows the component as callers get it.
+      files: ['src/ds/**/*.stories.tsx'],
+      rules: { 'playground-ui/no-ds-class-override': 'error' },
+    },
+    {
+      // Storybook's fixtures and decorators render the components the way an app does.
+      files: ['.storybook/**/*.{ts,tsx}'],
+      rules: { 'playground-ui/no-ds-class-override': 'error', 'playground-ui/spacing-scale': 'error' },
+    },
+    {
+      // Tests render components the way an assertion needs them.
+      files: ['src/**/*.{test,spec}.*', 'src/**/__tests__/**'],
+      rules: { 'playground-ui/no-ds-class-override': 'off' },
     },
     {
       files: [

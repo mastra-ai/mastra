@@ -82,7 +82,7 @@ const InlineBlockContent = ({
       }
     >
       {countLeafRules(block.rules) > 0 && (
-        <Txt as="p" variant="meta" tone="muted" className="pb-1">
+        <Txt as="p" variant="meta" tone="muted" className="mb-1">
           Only when its conditions match
         </Txt>
       )}

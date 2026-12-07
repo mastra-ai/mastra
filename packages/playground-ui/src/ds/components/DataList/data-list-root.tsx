@@ -177,8 +177,8 @@ const dataListScrollbarStyles = [
 
 const dataListVariantClasses: Record<DataListVariant, string> = {
   default: raisedSurfaceStyle,
-  // No panel, so rows rest on the page and only show on hover.
-  light: '[--row:var(--background)]',
+  // No panel, so rows rest on the page and only show on hover. Nor its inset: the rows line up with the page.
+  light: '[--row:var(--background)] p-0',
 };
 
 // The sticky header reads this so it stays opaque while scrolling: the panel

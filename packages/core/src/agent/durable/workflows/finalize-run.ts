@@ -40,6 +40,8 @@ import { authorizeDurableMemory, getDurableMemoryAuthorizationChecks } from '../
 import { getLiveRunRequestContext, getRunRegistryEntry } from '../run-registry';
 import { toLiveStructuredOutputSchema } from '../structured-output-null-transform';
 import type { AgentFinishEventData, DurableAgenticWorkflowInput, RunRegistryEntry } from '../types';
+import { leavesOutputProcessorsToCaller } from '../utils/call-output-processors';
+import { installOutputProcessors } from '../utils/output-pipeline';
 import { resolveRuntimeDependencies } from '../utils/resolve-runtime';
 import { foldBackgroundResults } from './shared/background-results';
 import { hydrateMessageListState } from './shared/message-list-state';
@@ -168,7 +170,10 @@ export async function runDurableFinishSideEffects({
   // queue would still be missing one afterwards. Keep what it returns and prefer that.
   let rebuiltSaveQueueManager: RunRegistryEntry['saveQueueManager'] | undefined;
   let rebuiltMemory: MastraMemory | undefined;
-  const needsProcessorRebuild = registryEntry?.outputProcessors === undefined;
+  // A call that passed its own outputProcessors holds them only in the process that prepared the run.
+  // Elsewhere finalize runs no output processors, not even the agent's own, which the call replaced.
+  const leavesOutputToCaller = leavesOutputProcessorsToCaller(initData.options, registryEntry, requestContext, runId);
+  const needsProcessorRebuild = !leavesOutputToCaller && registryEntry?.outputProcessors === undefined;
   const needsMemoryRebuild = !!durableState?.threadId && !registryEntry?.saveQueueManager;
   if ((needsProcessorRebuild || needsMemoryRebuild) && mastra) {
     try {
@@ -185,12 +190,21 @@ export async function runDurableFinishSideEffects({
       rebuiltMemory = resolved.memory;
       registryEntry = getRunRegistryEntry(runId, mastra as Mastra | undefined);
     } catch (error) {
+      // The full rebuild also lists what finalization never uses (input processors, tools), so its
+      // failure alone does not fail a run whose answer is already computed; the output side is
+      // rebuilt on its own below.
       effectiveLogger.error('[DurableAgent] Failed to rebuild finish-time dependencies', {
         agentId: initData.agentId,
         runId,
         error,
       });
     }
+  }
+  if (needsProcessorRebuild && mastra && registryEntry?.outputProcessors === undefined) {
+    // Running on without the processors would skip processOutputResult and send its chunks
+    // unprocessed, so a failure to list them (DurableProcessorRebuildError) fails the run instead.
+    registryEntry =
+      (await installOutputProcessors({ mastra, runId, input: initData, requestContext })) ?? registryEntry;
   }
 
   const effectiveRequestContext = mergeRequestContextForFinalization(
@@ -228,8 +242,10 @@ export async function runDurableFinishSideEffects({
   // validated object here so the saved assistant message matches plain Agent output.
   // Like Agent, this runs before output processors so processors that persist the turn
   // themselves (observational memory) save the object too.
-  // This mirrors createObjectStreamTransformer's finalize: truncated finishes never validate,
-  // and failures follow errorStrategy. Prefer the live config (keeps Zod refinements/transforms
+  // This mirrors StructuredOutputAccumulator's finalize, which the LLM step ran to publish the
+  // object-result: truncated finishes never validate, and failures follow errorStrategy, so the
+  // saved value matches that object-result, including its `metadata.fallback`. When the step built
+  // it, a 'strict' failure already failed the step. Prefer the live config (keeps Zod refinements/transforms
   // and non-JSON fallback values). Remote and recovered runs only have the persisted config,
   // which is what cross-process observers use too.
   const structuredOutput = initData.options?.structuredOutput;
@@ -290,7 +306,9 @@ export async function runDurableFinishSideEffects({
       .findLast(message => message.role === 'assistant' && !message.content?.metadata?.completionResult);
     // The caller of a failed or aborted run gets no object.
     object = failed ? undefined : value;
-    if (value !== undefined && lastAssistantMessage) {
+    // A structured-output failure ends the run with reason 'error' (D1), so the finish reason no longer
+    // says the text was truncated or invalid. Like plain, a failed run saves no object.
+    if (value !== undefined && lastAssistantMessage && finishReason !== 'error') {
       lastAssistantMessage.content.metadata = {
         ...lastAssistantMessage.content.metadata,
         structuredOutput: value,
@@ -332,7 +350,7 @@ export async function runDurableFinishSideEffects({
   let rewrittenStepTexts: string[] | undefined;
   // Keep this MessageList for every later phase. ProcessorRunner applies
   // returned message arrays back onto it, including removals and replacements.
-  if (registryEntry?.outputProcessors?.length) {
+  if (!leavesOutputToCaller && registryEntry?.outputProcessors?.length) {
     try {
       let agent: AnyAgent | undefined = registryEntry.agent;
       if (!agent && mastra) {
@@ -721,7 +739,11 @@ export async function runDurableDeadlineOutputPass({
     inFlightMessageId = messageList.get.response.db().at(-1)!.id;
   }
 
-  if (entry.outputProcessors?.length) {
+  // A call that replaced the output processors keeps them in the preparing process only; none run elsewhere.
+  if (
+    !leavesOutputProcessorsToCaller(initData.options, entry, requestContext, runId) &&
+    entry.outputProcessors?.length
+  ) {
     const runner = new ProcessorRunner({
       inputProcessors: entry.inputProcessors ?? [],
       outputProcessors: entry.outputProcessors,

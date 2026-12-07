@@ -2,10 +2,9 @@ import { useState } from 'react';
 import { ENVIRONMENT_BUILD_STATUS, formatEnvironmentBuildTime } from './environment-build';
 import type { EnvironmentBuild } from './environment-build';
 import { Badge } from '@/ds/components/Badge';
+import { DisclosureChevron } from '@/ds/components/DisclosureChevron';
 import { Notice } from '@/ds/components/Notice';
 import { Txt } from '@/ds/components/Txt';
-import { IconChevronDownMedium } from '@/ds/icons/central/IconChevronDownMedium';
-import { IconChevronRightMedium } from '@/ds/icons/central/IconChevronRightMedium';
 import { SettingsContainer, SettingsEmptyRow, SettingsNoticeRow, SettingsSkeleton } from '@/ds/new/settings';
 import { focusRing } from '@/ds/primitives/transitions';
 import { cn } from '@/lib/utils';
@@ -55,11 +54,7 @@ function BuildHistoryRows({ builds, error }: { builds: EnvironmentBuild[] | unde
               aria-label={`Build ${build.buildId}`}
               onClick={() => setOpen(expanded ? undefined : build.buildId)}
             >
-              {expanded ? (
-                <IconChevronDownMedium className="size-icon-sm shrink-0" aria-hidden />
-              ) : (
-                <IconChevronRightMedium className="size-icon-sm shrink-0" aria-hidden />
-              )}
+              <DisclosureChevron direction="right" className="size-icon-sm" />
               <Badge size="sm" variant={status.variant}>
                 {status.label}
               </Badge>

@@ -1,9 +1,6 @@
 import type { FactoryLinearEventName, FactoryLinearRuleContext, FactoryRuleHandler } from '@internal/factory-contract';
-import { closedByRoutes, recordExplicitRuleOverrides } from '../../rules/event-rules.js';
+import { closedByRoutes } from '../../rules/event-rules.js';
 
-export type LinearRuleOverrides = Partial<
-  Record<FactoryLinearEventName, FactoryRuleHandler<FactoryLinearRuleContext> | null | undefined>
->;
 export type LinearEventRules = Readonly<
   Record<FactoryLinearEventName, FactoryRuleHandler<FactoryLinearRuleContext> | null>
 >;
@@ -64,27 +61,3 @@ export const defaultLinearRules = Object.freeze({
   issueObserved: linearIssueObserved,
   issueClosed: linearIssueClosed,
 } satisfies LinearEventRules);
-
-export function resolveLinearRules(overrides?: LinearRuleOverrides): LinearEventRules {
-  if (
-    overrides !== undefined &&
-    (overrides === null ||
-      typeof overrides !== 'object' ||
-      Array.isArray(overrides) ||
-      ![Object.prototype, null].includes(Object.getPrototypeOf(overrides)))
-  ) {
-    throw new Error('Linear rules must be a plain object.');
-  }
-  const rules: Record<string, FactoryRuleHandler<FactoryLinearRuleContext> | null> = { ...defaultLinearRules };
-  for (const key of Reflect.ownKeys(overrides ?? {})) {
-    if (typeof key !== 'string' || !Object.hasOwn(defaultLinearRules, key)) {
-      throw new Error(`Unknown Linear rule event: ${String(key)}.`);
-    }
-    const handler = overrides?.[key as FactoryLinearEventName];
-    if (handler !== undefined && handler !== null && typeof handler !== 'function') {
-      throw new Error(`Linear rule ${key} must be a function, null, or undefined.`);
-    }
-    if (handler !== undefined) rules[key] = handler;
-  }
-  return recordExplicitRuleOverrides(Object.freeze(rules) as LinearEventRules, overrides);
-}

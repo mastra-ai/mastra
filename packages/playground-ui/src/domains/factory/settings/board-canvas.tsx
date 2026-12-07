@@ -273,7 +273,7 @@ function BoardCanvasRoot({
           </>
         }
       >
-        <div className="flex flex-col gap-14">
+        <div className="flex flex-col gap-16">
           <BoardSettingsPhaseFlow
             factoryId={factoryId}
             boardId={boardId}

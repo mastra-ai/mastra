@@ -78,6 +78,61 @@ export function importerHostConformance(
       },
     ],
     [
+      'advertises its contract version and whether it takes sequences when a run starts',
+      async t => {
+        const run = await t.start();
+        const caps = run.capabilities;
+        check(caps, 'a run start carries capabilities');
+        check(
+          Number.isInteger(caps.contract) && caps.contract >= 2,
+          `capabilities.contract is 2 or later, got ${caps.contract}`,
+        );
+        check(typeof caps.sequences === 'boolean', 'capabilities.sequences is a boolean');
+      },
+    ],
+    [
+      'refuses a flush with sequence ops whole, as unsupported, when it takes no sequences',
+      async t => {
+        const run = await t.start();
+        if (run.capabilities?.sequences) return;
+        const ops = [upsert('a'), item('a', '1')];
+        await refused(() => t.flush(run, 1, ops, { cursor: 'after-items' }), 409, 'unsupported');
+        await refused(() => t.flush(run, 1, [removeItem('a', '1')]), 409, 'unsupported');
+        await refused(() => t.flush(run, 1, [declare('a')]), 409, 'unsupported');
+        // Nothing of the refused flush committed: seq 1 is still free and the state didn't move.
+        const next = await t.flush(run, 1, [upsert('b')]);
+        check(next.seq === 1 && next.created === 1, 'after an unsupported refusal, seq 1 is still the next seq');
+        await t.finish(run, { lastSeq: 1 });
+        const after = await t.start();
+        check(after.state.cursor === undefined, 'state sent with an unsupported flush never commits');
+      },
+    ],
+    [
+      'applies sequence items and counts them in the receipt when it takes sequences',
+      async t => {
+        const run = await t.start();
+        if (!run.capabilities?.sequences) return;
+        const sequence: KnowledgeImporterOp = {
+          op: 'upsert',
+          item: { sourceId: 'a', title: 'A', body: '', sequence: {} },
+        };
+        const ops = [sequence, item('a', '1'), item('a', '2')];
+        const first = await t.flush(run, 1, ops);
+        check(first.created === 1, `the sequence page is one created page, got ${first.created}`);
+        check(first.items?.created === 2, `two new items are two created items, got ${first.items?.created}`);
+        check(same(first, await t.flush(run, 1, ops)), 'a replayed sequence flush returns its stored receipt');
+        const second = await t.flush(run, 2, [item('a', '2'), removeItem('a', '1')]);
+        check(second.items?.unchanged === 1, `a resent item is unchanged, got ${second.items?.unchanged}`);
+        check(second.items?.removed === 1, `a deleted item is removed, got ${second.items?.removed}`);
+        const stray = await t.flush(run, 3, [item('nope', '1')]);
+        check(stray.items?.refused === 1, 'an item for a page that is no sequence is refused alone');
+        check(
+          stray.refused.some(r => r.sourceId === 'nope' && r.externalId === '1'),
+          'its refusal names the item',
+        );
+      },
+    ],
+    [
       'refuses a seq gap',
       async t => {
         const run = await t.start();
@@ -117,6 +172,26 @@ export function importerHostConformance(
           () => t.host.flush({ runId: run.runId, generation: run.generation, seq: 1, digest: '0'.repeat(64), ops }),
           400,
         );
+        await t.flush(run, 1, [upsert('a')]);
+      },
+    ],
+    [
+      'refuses an item whose times are not ISO 8601 date-times, whether or not it takes sequences',
+      async t => {
+        const run = await t.start();
+        const bad = (field: 'occurredAt' | 'editedAt', value: string): KnowledgeImporterOp[] => [
+          {
+            op: 'sequenceItem',
+            sequence: 'a',
+            sequenceItem: { externalId: '1', occurredAt: '2026-11-23T22:13:20Z', body: '', [field]: value },
+          },
+        ];
+        for (const ops of [bad('occurredAt', 'yesterday'), bad('occurredAt', '2026-11-23'), bad('editedAt', 'soon')]) {
+          await refused(
+            () => t.host.flush({ runId: run.runId, generation: run.generation, seq: 1, digest: '0'.repeat(64), ops }),
+            400,
+          );
+        }
         await t.flush(run, 1, [upsert('a')]);
       },
     ],
@@ -273,6 +348,23 @@ function session({ host, bindingId }: KnowledgeImporterHostConformanceFixture): 
 const upsert = (sourceId: string): KnowledgeImporterOp => ({
   op: 'upsert',
   item: { sourceId, title: sourceId.toUpperCase(), body: `body of ${sourceId}` },
+});
+
+const declare = (sourceId: string): KnowledgeImporterOp => ({
+  op: 'upsert',
+  item: { sourceId, title: sourceId.toUpperCase(), body: '', sequence: { orderBy: 'timeline' } },
+});
+
+const item = (sequence: string, externalId: string): KnowledgeImporterOp => ({
+  op: 'sequenceItem',
+  sequence,
+  sequenceItem: { externalId, occurredAt: '2026-11-23T22:13:20.123Z', body: `item ${externalId}` },
+});
+
+const removeItem = (sequence: string, externalId: string): KnowledgeImporterOp => ({
+  op: 'removeSequenceItem',
+  sequence,
+  externalId,
 });
 
 function check(condition: unknown, message: string): asserts condition {

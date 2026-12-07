@@ -14,12 +14,6 @@
         "values": ["low", "high", "max"]
       }
     ],
-    "glm-5.3-flash-abliterated": [
-      {
-        "type": "effort",
-        "values": ["low", "high", "max"]
-      }
-    ],
     "deepseek-v4.1-flash-fast": [
       {
         "type": "effort",
@@ -27,6 +21,12 @@
       }
     ],
     "glm-5.3-abliterated": [
+      {
+        "type": "effort",
+        "values": ["low", "high", "max"]
+      }
+    ],
+    "glm-5.3-flash-abliterated": [
       {
         "type": "effort",
         "values": ["low", "high", "max"]

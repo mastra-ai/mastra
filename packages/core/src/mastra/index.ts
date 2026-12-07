@@ -133,7 +133,7 @@ import {
 import { computeScheduleDefinitionHash } from '../workflows/scheduler';
 import type { WorkflowScheduleConfig, SchedulerConfig, Scheduler } from '../workflows/scheduler';
 import { computeNextFire, toEpochMs } from '../workflows/scheduler/cron';
-import type { WorkflowRunStatus } from '../workflows/types';
+import type { WorkflowRunState, WorkflowRunStatus } from '../workflows/types';
 import type { AnyWorkspace, RegisteredWorkspace, Workspace } from '../workspace';
 import {
   declaredSchedulesOf,
@@ -928,6 +928,26 @@ const RECOVERY_OWNERSHIP_BATCH_SIZE = 100;
 const RECOVERY_LISTING_CONCURRENCY = 5;
 // The statuses of the runs a recovery pass looks at.
 const ACTIVE_RUN_STATUSES: readonly WorkflowRunStatus[] = ['running', 'waiting'];
+
+/**
+ * Whether a `pending` run's stored snapshot is a top-level start that was written: an evented start stores the run
+ * `pending`, marked `startRequested`, until a worker takes it, while a run that was only created carries no mark. The
+ * input can't tell them apart, as a start without input stores none. A nested run is left to its parent.
+ */
+function isStartedTopLevelRun(snapshot: unknown): boolean {
+  const parsed =
+    typeof snapshot === 'string' ? safeParseSnapshot(snapshot) : (snapshot as WorkflowRunState | undefined);
+  return parsed?.startRequested === true && !parsed.parentWorkflow;
+}
+
+/** `snapshot` parsed, or undefined when it isn't JSON. */
+function safeParseSnapshot(snapshot: string): WorkflowRunState | undefined {
+  try {
+    return JSON.parse(snapshot) as WorkflowRunState;
+  } catch {
+    return undefined;
+  }
+}
 const DEFAULT_WORKFLOW_SCAN_INTERVAL_MS = 60_000;
 // A run the last pass found in its grace period moves the next pass up, but never closer than this,
 // so runs that keep coming due at once can't turn the loop into a busy one.
@@ -1153,6 +1173,12 @@ export class Mastra<
     Array<{ processor: Processor; agentId: string; type: 'input' | 'output'; source?: DefinitionSource }>
   > = new Map();
   #memory?: TMemory;
+  // Every memory an agent resolved or the registry holds, so shutdown can wait for its background
+  // writes. Weak, so per-request memories from dynamic factories are not kept alive; a memory with
+  // background work still running stays reachable through that work.
+  #memoriesInUse = new Set<WeakRef<MastraMemory>>();
+  #memoriesInUseSeen = new WeakSet<MastraMemory>();
+  #memoriesInUsePruneAt = 64;
   #knowledge: TKnowledge;
   #workspace?: Workspace;
   #workspaces: Record<string, RegisteredWorkspace> = {};
@@ -4402,8 +4428,9 @@ export class Mastra<
     // A worker stopping for shutdown({ drain: 'step' }) still reports running while its deliveries drain, but it
     // has already unsubscribed: an event kept local now would reach nobody.
     if (this.#workflowIntakeStopped) return false;
+    // A worker still starting has not subscribed yet: a local-only event would reach nobody.
     const orchestration = this.#workers.find(w => w.name === 'orchestration');
-    return !!orchestration?.isRunning;
+    return !!orchestration?.isStarted;
   }
 
   /**
@@ -4968,6 +4995,17 @@ export class Mastra<
               if (!runs.has(run.runId) && !this.#brokerOwnsRun(workflow, run.runId)) {
                 runs.set(run.runId, run);
               }
+            }
+          }
+          // An evented start is stored `pending` with its input until a worker takes it. Here no broker redelivers
+          // it, so a start whose process stopped before a worker took it is restarted like a run that stopped while
+          // running. Read in full: a summary has no input to tell it from a run that was only created.
+          if (workflow.engineType === 'evented' && !redelivers) {
+            const { runs: pendingRuns } = await this.#recoveryListings.run(() =>
+              workflowsStore.listWorkflowRuns({ workflowName: workflow.id, status: 'pending', perPage: false }),
+            );
+            for (const run of pendingRuns) {
+              if (!runs.has(run.runId) && isStartedTopLevelRun(run.snapshot)) runs.set(run.runId, run);
             }
           }
 
@@ -6413,6 +6451,54 @@ export class Mastra<
     }
 
     memoryRegistry[memoryKey] = memory;
+  }
+
+  /**
+   * Internal method called when a memory registers with this Mastra instance, whether through the
+   * registry or an agent resolving it, so `shutdown()` can wait for its background work.
+   * @internal
+   */
+  __trackMemoryInUse(memory: MastraMemory): void {
+    if (this.#memoriesInUseSeen.has(memory)) return;
+    this.#memoriesInUseSeen.add(memory);
+    this.#memoriesInUse.add(new WeakRef(memory));
+    if (this.#memoriesInUse.size >= this.#memoriesInUsePruneAt) {
+      for (const ref of this.#memoriesInUse) {
+        if (!ref.deref()) this.#memoriesInUse.delete(ref);
+      }
+      this.#memoriesInUsePruneAt = Math.max(64, this.#memoriesInUse.size * 2);
+    }
+  }
+
+  /**
+   * Wait, until `deadline`, for the background work of every memory this instance has seen. Memories
+   * first used while waiting are joined too. A rejection is logged and does not stop the others.
+   */
+  async #settleMemories(deadline: number): Promise<void> {
+    const joined = new WeakSet<MastraMemory>();
+    for (;;) {
+      const pending: MastraMemory[] = [];
+      for (const ref of this.#memoriesInUse) {
+        const memory = ref.deref();
+        if (memory && !joined.has(memory)) pending.push(memory);
+      }
+      if (pending.length === 0) return;
+      pending.forEach(memory => joined.add(memory));
+      const settled = await this.#awaitBounded(
+        Promise.all(
+          pending.map(memory =>
+            Promise.resolve()
+              .then(() => memory.settled())
+              .catch(error => {
+                this.#logger?.error('Memory background work failed during shutdown', { memoryId: memory.id, error });
+              }),
+          ),
+        ),
+        Math.max(0, deadline - Date.now()),
+        `background work of ${pending.length} memory instance(s)`,
+      );
+      if (!settled) return;
+    }
   }
 
   /**
@@ -8329,8 +8415,12 @@ export class Mastra<
       // that is already running: `SchedulerWorker.init()` replaces its
       // scheduler with a fresh, never-started instance, so `stopWorkers()`
       // would stop the replacement and orphan the original tick loop (#31010).
-      // Guard before `init()`, matching the lazy startup path.
-      if (worker.isRunning) continue;
+      // Guard before `init()`, matching the lazy startup path. A start still in
+      // flight is awaited so this call doesn't report success before it lands.
+      if (worker.isRunning) {
+        await worker.whenStarted();
+        continue;
+      }
       // shutdown() began while this start was still loading.
       if (this.#shuttingDown) return;
       await worker.init(deps);
@@ -8538,7 +8628,10 @@ export class Mastra<
     for (const worker of this.#workers) {
       if (worker.name !== 'orchestration' && worker.name !== 'backgroundTasks') continue;
       if (this.#workerFilter && !this.#workerFilter.has(worker.name)) continue;
-      if (worker.isRunning) continue;
+      if (worker.isRunning) {
+        await worker.whenStarted();
+        continue;
+      }
       if (this.#shuttingDown) return;
       await worker.init(deps);
       await worker.start();
@@ -9172,6 +9265,11 @@ export class Mastra<
         });
       }
     });
+
+    // Runs, workers and harnesses can no longer start memory work, but work they started may still be
+    // writing in the background (for example a buffered observation). Join it while storage is open.
+    // Past the deadline the rest of teardown runs anyway, and unfinished memory writes may fail.
+    await this.#settleMemories(deadline);
 
     // Workers and runs are stopped, so nothing publishes anymore. Close transports
     // that hold connections (e.g. Redis) so they don't keep the process alive.

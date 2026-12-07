@@ -25,6 +25,7 @@ export type {
   KnowledgePageLinksResponse,
   KnowledgePageResponse,
   KnowledgeSearchResponse,
+  KnowledgeSequenceResponse,
   KnowledgeTreeResponse,
 } from './resources/knowledge';
 export { agentControllerMessageText, isKnownAgentControllerEvent } from './resources/agent-controller';
@@ -208,6 +209,8 @@ export type {
   IntakeTestResponse,
   IntakeRouteResponse,
   IntakeDecisionInfo,
+  FactoryFeedEvent,
+  FactoryMoveAnswer,
 } from './resources/factory';
 export { FactoryRequestError } from './resources/factory';
 export type {

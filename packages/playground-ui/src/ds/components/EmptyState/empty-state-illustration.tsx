@@ -60,7 +60,7 @@ export function EmptyStateIllustration({ name }: { name: EmptyStateIllustrationN
   const Art = artByName[name];
 
   return (
-    <div className="mb-5 w-30 max-w-full text-foreground group-data-[tone=error]/empty-state:text-destructive-indicator">
+    <div className="mb-4 w-30 max-w-full text-foreground group-data-[tone=error]/empty-state:text-destructive-indicator">
       <svg
         viewBox="0 0 120 120"
         fill="none"

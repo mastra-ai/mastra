@@ -39,7 +39,6 @@ import type { ProjectBoardSource } from '../../boards/project-boards.js';
 import {
   cardUpdateDecision,
   deploymentOwnsEvent,
-  hasExplicitRuleOverride,
   routeEventDecision,
   selectEventRule,
   withoutRouteEvent,
@@ -1066,14 +1065,12 @@ export class GitLabRules {
     );
     const rule =
       input.mergeRequestOpenedScope === 'board'
-        ? hasExplicitRuleOverride(this.options.gitlab.rules, input.event)
-          ? undefined
-          : boardRules?.mergeRequestOpened
+        ? boardRules?.mergeRequestOpened
         : selectEventRule(this.options.gitlab.rules, boardRules, input.event);
     // Without a board handler the authoring card has nothing to answer; skip
     // recording an empty evaluation for it.
     if (input.mergeRequestOpenedScope === 'board' && !rule) return { status: 'ignored' };
-    const ownedByDeployment = deploymentOwnsEvent(this.options.gitlab.rules, boardRules, input.event);
+    const ownedByDeployment = deploymentOwnsEvent(boardRules, input.event);
     let decision: FactoryRuleDecision | void = undefined;
     let decisions: Record<string, unknown>[] = [];
     let outcome: { status: 'accepted' | 'rejected'; code?: string; reason?: string } = { status: 'accepted' };

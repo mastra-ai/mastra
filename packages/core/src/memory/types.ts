@@ -718,6 +718,18 @@ export interface ObservationalMemoryObservationConfig {
    * @default ['image/*', 'application/pdf']
    */
   observeAttachments?: 'auto' | boolean | string[];
+  /**
+   * Whether assistant reasoning parts are sent to the Observer LLM.
+   * Reasoning appears as a `Reasoning:` line in the history the Observer reads, so the Observer
+   * can record the assistant's own thinking as something the user said. Set to `false` to leave
+   * reasoning out of the Observer's input and out of context from other threads of the resource.
+   *
+   * In v2 this option will be removed and reasoning will always be left out of the Observer's
+   * input, as if it were set to `false`.
+   *
+   * @default true
+   */
+  observeReasoning?: boolean;
 }
 
 /**
@@ -1560,6 +1572,8 @@ export type SerializedObservationalMemoryObservationConfig = {
   threadTitle?: boolean;
   /** Whether image/file attachment parts are forwarded to the Observer LLM */
   observeAttachments?: 'auto' | boolean | string[];
+  /** Whether assistant reasoning parts are sent to the Observer LLM. Removed in v2, where reasoning is always left out. */
+  observeReasoning?: boolean;
 };
 
 /** Serializable subset of ObservationalMemoryReflectionConfig */

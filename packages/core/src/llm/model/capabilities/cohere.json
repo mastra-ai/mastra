@@ -33,7 +33,7 @@
     "command-r7b-arabic-02-2025"
   ],
   "reasoning": {
-    "command-a-reasoning-08-2025": [
+    "command-a-plus-05-2026": [
       {
         "type": "toggle"
       },
@@ -42,7 +42,7 @@
         "min": 1
       }
     ],
-    "command-a-plus-05-2026": [
+    "command-a-reasoning-08-2025": [
       {
         "type": "toggle"
       },

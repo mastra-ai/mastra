@@ -100,6 +100,16 @@
     "z-ai/glm-5"
   ],
   "reasoning": {
+    "qwen3-235b-a22b": [
+      {
+        "type": "toggle"
+      }
+    ],
+    "qwen3-32b": [
+      {
+        "type": "toggle"
+      }
+    ],
     "doubao-seed-2.0-lite": [
       {
         "type": "toggle"
@@ -110,12 +120,22 @@
         "type": "toggle"
       }
     ],
-    "doubao-seed-2.0-mini": [
+    "doubao-seed-2.0-code": [
       {
         "type": "toggle"
       }
     ],
-    "qwen3-235b-a22b": [
+    "qwen3-30b-a3b": [
+      {
+        "type": "toggle"
+      }
+    ],
+    "doubao-seed-2.0-pro": [
+      {
+        "type": "toggle"
+      }
+    ],
+    "qwen3.5-397b-a17b": [
       {
         "type": "toggle"
       }
@@ -130,22 +150,7 @@
         "type": "toggle"
       }
     ],
-    "qwen3.5-397b-a17b": [
-      {
-        "type": "toggle"
-      }
-    ],
-    "doubao-seed-2.0-pro": [
-      {
-        "type": "toggle"
-      }
-    ],
-    "qwen3-30b-a3b": [
-      {
-        "type": "toggle"
-      }
-    ],
-    "qwen3-32b": [
+    "doubao-seed-2.0-mini": [
       {
         "type": "toggle"
       }
@@ -155,22 +160,17 @@
         "type": "toggle"
       }
     ],
-    "doubao-seed-2.0-code": [
-      {
-        "type": "toggle"
-      }
-    ],
     "z-ai/glm-4.7": [
       {
         "type": "toggle"
       }
     ],
-    "z-ai/glm-5": [
+    "z-ai/glm-4.6": [
       {
         "type": "toggle"
       }
     ],
-    "z-ai/glm-4.6": [
+    "z-ai/glm-5": [
       {
         "type": "toggle"
       }

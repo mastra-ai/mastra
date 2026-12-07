@@ -165,10 +165,17 @@ function refKeysOf(page: KnowledgePage, parents: KnowledgePage[]): string[] {
   return keys;
 }
 
-/** The page and its live ordinary descendants, at most {@link MAX_KNOWLEDGE_MOVE_PAGES} + 1. */
-export async function knowledgeSubtree(storage: KnowledgeStorage, root: KnowledgePage): Promise<KnowledgePage[]> {
+/**
+ * The page and its live ordinary descendants, breadth first, at most `max` + 1: reading stops once
+ * the tree passes `max`, so a caller refusing a tree that large never reads the rest of it.
+ */
+export async function knowledgeSubtree(
+  storage: KnowledgeStorage,
+  root: KnowledgePage,
+  max = MAX_KNOWLEDGE_MOVE_PAGES,
+): Promise<KnowledgePage[]> {
   const pages = [root];
-  for (let index = 0; index < pages.length && pages.length <= MAX_KNOWLEDGE_MOVE_PAGES; index++) {
+  for (let index = 0; index < pages.length && pages.length <= max; index++) {
     let cursor: string | undefined;
     do {
       const result = await storage.listChildPages({
@@ -179,9 +186,9 @@ export async function knowledgeSubtree(storage: KnowledgeStorage, root: Knowledg
       });
       pages.push(...result.pages);
       cursor = result.nextCursor;
-    } while (cursor);
+    } while (cursor && pages.length <= max);
   }
-  return pages;
+  return pages.slice(0, max + 1);
 }
 
 /**
@@ -190,6 +197,14 @@ export async function knowledgeSubtree(storage: KnowledgeStorage, root: Knowledg
  * next written or `knowledge.reindexLinks()` runs; the write reports how many it left.
  */
 export const MAX_KNOWLEDGE_LINK_REFRESH_SOURCES = 100;
+
+/**
+ * Most linking pages a page-tree delete or a move re-resolves, in chunks of
+ * {@link MAX_KNOWLEDGE_LINK_REFRESH_SOURCES}, each chunk with its own
+ * {@link MAX_KNOWLEDGE_PAGE_BODY_LINKS} lookups. A tree changes many paths at once, so it gets a
+ * larger budget than a one-page write.
+ */
+export const MAX_KNOWLEDGE_TREE_LINK_REFRESH_SOURCES = 5_000;
 
 /**
  * Most same-named pages a write checks for links its page made ambiguous or took over: one under the
@@ -278,21 +293,24 @@ async function linkSources(
 
 /**
  * Re-resolves the pages whose body links one of `pages` or names a ref one of them answers to now,
- * after they were created, renamed, moved, merged or deleted, in page id order up to
- * {@link MAX_KNOWLEDGE_LINK_REFRESH_SOURCES}. With `withDescendants`, the pages' subtrees count too
- * (their paths changed with them). Throws after the update when it left linking pages out, so the
- * caller's {@link updateKnowledgeLinks} reports it.
+ * after they were created, renamed, moved, merged or deleted, in page id order up to `maxSources`
+ * (default {@link MAX_KNOWLEDGE_LINK_REFRESH_SOURCES}), in chunks of that many. With
+ * `withDescendants`, the pages' subtrees count too (their paths changed with them). Throws after the
+ * update when it left linking pages out, so the caller's {@link updateKnowledgeLinks} reports it.
  */
 export async function refreshKnowledgeLinksTo(
   storage: KnowledgeStorage,
   pages: KnowledgePage[],
-  options: { withDescendants?: boolean } = {},
+  options: { withDescendants?: boolean; maxSources?: number; formerNames?: string[] } = {},
 ): Promise<void> {
+  const maxSources = options.maxSources ?? MAX_KNOWLEDGE_LINK_REFRESH_SOURCES;
   const affected = options.withDescendants
     ? (await Promise.all(pages.map(page => knowledgeSubtree(storage, page)))).flat()
     : pages;
   const refs = new Set<string>();
   const names = new Set<string>();
+  // A renamed page frees its former name: a link by it left unresolved by the tie may now resolve.
+  for (const name of options.formerNames ?? []) refs.add(knowledgeLinkRefKey(name));
   for (const page of affected) {
     // A removed page still frees its name: a link left unresolved by the tie may now resolve.
     for (const key of await pageRefKeys(storage, page)) refs.add(key);
@@ -311,7 +329,7 @@ export async function refreshKnowledgeLinksTo(
     if (found.length > MAX_KNOWLEDGE_LINK_REFRESH_NAMESAKES) crowded.push(`"${name}"`);
     for (const namesake of found.slice(0, MAX_KNOWLEDGE_LINK_REFRESH_NAMESAKES)) namesakes.add(namesake.id);
   }
-  const found = await linkSources(storage, { refs, affected, names, namesakes }, MAX_KNOWLEDGE_LINK_REFRESH_SOURCES);
+  const found = await linkSources(storage, { refs, affected, names, namesakes }, maxSources);
   const sources = found.ids.sort();
   const crowdedError = () =>
     new KnowledgeLinkRefreshIncompleteError(
@@ -321,24 +339,27 @@ export async function refreshKnowledgeLinksTo(
     if (crowded.length) throw crowdedError();
     return;
   }
-  const batch = sources.slice(0, MAX_KNOWLEDGE_LINK_REFRESH_SOURCES);
-  const toRead = batch.filter(id => !found.read.has(id));
-  const live = new Map(
-    toRead.length ? (await storage.getPages({ ids: toRead, read: 'all' })).map(page => [page.id, page]) : [],
-  );
-  for (const id of batch) {
-    const page = found.read.get(id);
-    if (page) live.set(id, page);
-  }
-  const resolver = new BodyLinkResolver(storage);
   let done = 0;
-  for (const id of batch) {
-    if (resolver.looked >= MAX_KNOWLEDGE_PAGE_BODY_LINKS) break;
-    const source = live.get(id);
-    // A source that is gone keeps no links.
-    if (source) await syncKnowledgePageBodyLinks(storage, source, resolver);
-    else await storage.replacePageBodyLinks({ pageId: id, links: [] });
-    done++;
+  for (let start = 0; start < Math.min(sources.length, maxSources); start += MAX_KNOWLEDGE_LINK_REFRESH_SOURCES) {
+    const batch = sources.slice(start, Math.min(start + MAX_KNOWLEDGE_LINK_REFRESH_SOURCES, maxSources));
+    const toRead = batch.filter(id => !found.read.has(id));
+    const live = new Map(
+      toRead.length ? (await storage.getPages({ ids: toRead, read: 'all' })).map(page => [page.id, page]) : [],
+    );
+    for (const id of batch) {
+      const page = found.read.get(id);
+      if (page) live.set(id, page);
+    }
+    const resolver = new BodyLinkResolver(storage);
+    for (const id of batch) {
+      // The rest of this chunk keeps its links; the next chunk gets its own lookups.
+      if (resolver.looked >= MAX_KNOWLEDGE_PAGE_BODY_LINKS) break;
+      const source = live.get(id);
+      // A source that is gone keeps no links.
+      if (source) await syncKnowledgePageBodyLinks(storage, source, resolver);
+      else await storage.replacePageBodyLinks({ pageId: id, links: [] });
+      done++;
+    }
   }
   const left = sources.length - done;
   if (left > 0) {

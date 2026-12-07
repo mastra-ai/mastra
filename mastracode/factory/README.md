@@ -554,13 +554,7 @@ const deliveryBoard = defineBoard({
 
 A board handler runs only for events bound to a card on that board. Events without a card yet — issue intake and filing a pull request's own card — always use the integration's handlers.
 
-For each event, Factory picks the handler in this order:
-
-1. A handler the deployment set explicitly in the integration's `rules` (for example `new PlatformGithubIntegration({ rules })`). Existing integration-level handlers keep working unchanged.
-2. The card's board handler. `null` switches the event off for cards on that board only; cards on other boards are unaffected.
-3. The integration default.
-
-A board handler that returns a decision replaces the default for that card. One that returns nothing lets the default run, so card-independent defaults such as dismissing stale Factory reviews still apply. The stock Work behavior stays in the integration defaults and never acts on cards on other boards, so a custom board needs no board guards and no delegation to stock handlers.
+Integrations take no `rules` option, so the card's board decides. A board handler that returns a decision decides the event for that card. `null` switches the built-in handler off for cards on that board only; cards on other boards are unaffected. When the board has no handler for the event, or its handler returns nothing, the integration's built-in handler for that event runs as the fallback, if there is one (GitHub's `issueEdited`, for example, has none, so nothing happens), so card-independent defaults such as dismissing stale Factory reviews still apply. The stock Work behavior stays in the integration defaults and never acts on cards on other boards, so a custom board needs no board guards and no delegation to stock handlers.
 
 Every integration rule context bound to a card carries `phase`: `{ id, kind, context?, nextPhases }`, describing what the card's current phase means on its board. `context` is the session context of a working phase (`role` carries the same value and is deprecated), `nextPhases` lists the phases the card may move to. `phase` is absent when the card sits in more than one stage or its board does not declare the phase.
 
@@ -1191,7 +1185,7 @@ Routes are evaluated in `position` order (0 first). Rules can test the [card fac
 
 A card a route placed records the route's id in its `intakeRouteId` metadata and stays on that board afterwards: a GitHub label change, a reconcile that replays a known issue, and rebinding the card's source all leave it there (its labels still update). An edited route moves no existing card. If filing a card stopped partway (it entered the board's first phase but the move to the route's phase failed), the retry keeps the card on that board: it moves to the phase the route names now, or stays in the first phase when the route was deleted, disabled or pointed at another board. An explicit placement wins over routes, for example:
 
-- a custom rule with `skipRules`;
+- a code board's event handler returning a decision with `skipRules`;
 - a child card a board's own rule files;
 - a board named when the card is created. The board's **New card** button always names its board, so routes never place cards made there.
 
@@ -1276,7 +1270,7 @@ Pull request events (GitHub and GitLab) work the same way, with these difference
 
 Only routes on the card's own board apply; a route naming another board is skipped. A route on the card's board with `moveToBoardKey` sends the card to that board's phase, keeping the same card: the old phase's session sandbox stops, the target phase's runner starts, and the old board's `nextPhases` don't matter. The target board must take the card (its phase exists and its lanes take the card), otherwise the route is skipped and the next one is tried; the skip is kept in the project's intake decision log as a `rule_skipped` entry naming the route, the target board and why. A move to another board fires no further routes, so two boards whose rules send cards to each other move a card once per event. For issue status events (`work_item.closed` and `work_item.reopened`), a route on the card's board that names the event owns it even when it is disabled or its `when` doesn't match: the card stays put. Pull request events differ, as above: when no enabled route takes the card, a merge or close still makes the rule's own move, and any other pull request event leaves the card where it is. Only on a board where no route names the event does the board's `sourceClosed` mapping apply, so custom boards keep closing as before. To stop closes from moving Work cards, disable both close routes: deleting them hands closes back to Work's `sourceClosed` mapping, which moves the card to Done or Canceled.
 
-A deployment that answers an event itself keeps routes out of it: a handler or `null` set explicitly on the integration's `rules` for `issueClosed`, `issueReopened`, `issueCommentCreated` and so on, or `null` on the card's board handlers. An override that moves nothing really moves nothing. A board handler that wraps or returns the stock close move is different: that move still goes to the routes, as the stock handler's own would.
+A board that switches an event off keeps routes out of it: `null` on the card's board handler for `issueClosed`, `issueReopened`, `issueCommentCreated` and so on means the event moves nothing for that card. A board handler that returns no decision leaves the built-in handler, if the event has one, as the fallback, and its move goes to the routes as usual. A board handler that wraps or returns the stock close move is the same: that move still goes to the routes, as the stock handler's own would.
 
 #### Label and assignee changes move existing cards
 
@@ -1362,108 +1356,15 @@ curl -X PATCH "$FACTORY_URL/web/factory/projects/$PROJECT/intake-routes/$DEFAULT
 
 ### GitHub event rules
 
-Both `GithubIntegration` and `PlatformGithubIntegration` own their GitHub event handlers. Existing installations retain the defaults without additional configuration.
+GitHub, GitLab, Linear, Jira and incident.io integrations take no `rules` option, and neither does `platform.github` on `MastraFactory`: passing one throws at construction, so a deployment that filtered intake in code never boots and quietly starts filing everything. Which items become cards, and where they go, is decided by the project's [intake routes](#intake-routes). To file only issues labelled `factory`, give the board a route with the condition `item.labels contains factory`. Replacing a filter with intake routes only keeps unmatched items out under the intake order evaluator. A project from before it still uses `route-list`, which files every item no route takes on the default board's first phase. Before dropping the old filter, check the project with `GET .../intake-order` (the evaluator in use and how the two evaluators compare), switch it with `PUT .../intake-order` and `{ "evaluator": "intake-order" }`, and confirm the evaluator in use is `intake-order`. The default `Everything else goes to Work › Intake` route also takes every item the routes above it don't, so narrow or disable it too. An item no route takes is then Not routed and gets no card.
 
-```typescript
-import { PlatformGithubIntegration } from '@mastra/factory/integrations/platform/github/integration';
+A board can still change how its own cards react to an event with `events` in its definition; see [Board event rules](#board-event-rules).
 
-const github = new PlatformGithubIntegration({
-  rules: {
-    issueOpened: context => ({
-      type: 'reject',
-      code: 'manual_intake',
-      reason: 'This deployment manages issue intake manually.',
-    }),
-    issueCommentCreated: null,
-  },
-});
-```
+Triage runs once per card: the built-in handlers ignore issue edits and comments (`issueEdited`, `issueCommentCreated`, `issueCommentEdited`, `issueCommentDeleted`, and GitLab's `issueUpdated` and `issueCommented`), so a person moves the card into Triage or starts the run to triage again.
 
-Pass the integration in `MastraFactory`'s `integrations` array. The direct `GithubIntegration` accepts the same `rules` option alongside its GitHub App credentials. A function replaces one default handler without composing with it. `null` disables that event's handler, not authentication, webhook ingestion, or reconciliation bookkeeping. Omitted events and `undefined` retain their defaults. Triage runs once per card: the default `issueEdited`, `issueCommentCreated`, `issueCommentEdited` and `issueCommentDeleted` handlers are `null` (as are GitLab's `issueUpdated` and `issueCommented`), so a person moves the card into Triage or starts the run to triage again. Supply a function for one of those events to re-run Triage on it. Each instance copies and freezes its resolved handler map; unknown event names and invalid handler values are rejected during construction.
+`platform.github` applies only to the integration the factory installs itself. An explicit `github` entry in `integrations` takes precedence and makes the key a no-op; the factory warns rather than ignoring it silently, and warns the same way when no Platform credentials and no explicit GitHub integration are present.
 
-When Platform credentials are present, `MastraFactory` installs a `PlatformGithubIntegration` itself, so a deploy can change its handlers without constructing one. Pass the same options under `platform.github` and they are forwarded to that integration's constructor:
-
-```typescript
-import { MastraFactory } from '@mastra/factory';
-
-new MastraFactory({
-  storage,
-  platform: {
-    github: {
-      rules: {
-        // File only issues labelled `factory`; leave the rest on GitHub.
-        issueOpened: context =>
-          context.issue?.labels.includes('factory')
-            ? {
-                type: 'upsertLinkedWorkItem',
-                idempotencyKey: `${context.ingress.id}:issue-intake`,
-                board: context.intake!.board,
-                source: 'github-issue',
-                sourceKey: `github-issue:${context.issue.number}`,
-                title: context.issue.title,
-                url: context.issue.url,
-                stage: context.intake!.initialPhase,
-              }
-            : { type: 'reject', code: 'not_for_factory', reason: 'Only issues labelled factory are filed.' },
-      },
-      // Optional. Overrides the sibling `githubAppSlug` for recognizing Factory's own writes.
-      slug: 'factory-app',
-    },
-  },
-});
-```
-
-A rule decides whether and what to file, not where: the project's [intake routes](#intake-routes) place every new card, whatever board and stage the decision names, so send labelled issues to another board with a route on `item.labels`. Only `skipRules: true` (see below) files a card exactly where the decision says.
-
-`platform.github` applies only to the integration the factory installs itself. An explicit `github` entry in `integrations` takes precedence and makes the key a no-op; the factory warns rather than ignoring it silently, and warns the same way when no Platform credentials and no explicit GitHub integration are present. `GithubRuleOverrides` (the `rules` option type) is exported from `@mastra/factory`.
-
-**Migration:** Move each global `rules.github[event].onEvent` value to the integration constructor's `rules[event]` option:
-
-```typescript
-// Before: global Factory rule overrides
-const overrides = { github: { issueCommentCreated: { onEvent: null } } };
-
-// After: GitHub integration constructor options
-const github = new PlatformGithubIntegration({ rules: { issueCommentCreated: null } });
-```
-
-Board definitions own lifecycle, topology, phase-semantics, and tool-result rules; nothing is configured globally. `MastraFactory({ configVersion })` supplies the deployment-owned label recorded on transition audit events and passed to GitHub rule handlers; it is not a hash of custom handler code, not ingress identity, and does not change delivery replay semantics. Update `configVersion` when changing handler behavior.
-
-Handlers receive the existing typed GitHub context and return one decision or `undefined`. External titles, bodies, and comments remain untrusted data after webhook authentication. Custom handlers must preserve any required actor-permission checks explicitly.
-
-**Placement, not transition.** An `upsertLinkedWorkItem` decision normally names a destination: the card is materialized on the board's initial phase, the arrival rule runs, and a governed transition moves it to `stage` where that phase's entry rule runs. Set `skipRules: true` to file it on `stage` directly instead, as its first entry, with none of the board's phase rules run for it — no arrival, no destination entry, no transition row. The card is filed and left parked for a person:
-
-```typescript
-import { PlatformGithubIntegration } from '@mastra/factory/integrations/platform/github/integration';
-import { defaultGithubRules } from '@mastra/factory/integrations/github/default-rules';
-
-new PlatformGithubIntegration({
-  rules: {
-    // An issue whose triage is already recorded skips the triage phase
-    // entirely and waits on Planning.
-    issueOpened: context => {
-      const decision = defaultGithubRules.issueOpened(context);
-      if (!decision || !context.issue) return decision;
-      const labels = context.issue.labels ?? [];
-      if (labels.some(label => label.toLowerCase() === 'status: auto-triaged')) {
-        return { ...decision, stage: 'planning', skipRules: true };
-      }
-      // A reconcile replay carries the existing card: a card that has already
-      // left the landing phase is re-placed, not landed again.
-      const moved = context.item !== undefined && !context.item.stages.includes(decision.stage);
-      return moved ? { ...decision, stage: 'triage', skipRules: true } : decision;
-    },
-  },
-});
-```
-
-Label-driven placement is a relocation, not a transition: `stage` must be a phase of `board`, and the card is written there in one step. An existing card the same decision reaches — a reconcile pass reacting to a label change, or a retry after a lost acknowledgement — is placed the same way, so the decision means the same thing whether the card is being created or already exists. The relocation guards apply: a terminal card, a card with a session attached to its current phase's role, and a card that changed under the dispatcher (revision conflict) all stay put. A retry whose materialization key already matches its card is a no-op, so a card that has since moved on is not dragged back to the stage this decision filed it at.
-
-A decision _without_ the flag that reaches a card which already exists keeps the governed path, so once a card has left the board's initial phase the decision cannot move it: a destination transition starts at the initial phase, and the initial phase is deliberately never re-entered. A handler that answers for an existing card — the reconcile replay below — therefore sets `skipRules` itself when the labels, not an arrival, are what decides where the card belongs.
-
-`AUTO_TRIAGED_LABEL` is exported from `@mastra/factory/rules/types` for the label the triage skill applies.
-
-Reconciliation re-applies label-derived placement. The issue sweep replays an open issue through the rules ingress whenever the issue's live labels differ from the card's stored ones — the `labeled`/`unlabeled` webhook may never have arrived (Factory was down, or the label was applied by something else). The deployment rule decides placement, exactly as at arrival, and the context carries the existing card on `item`, so one handler answers for both: a card still resting on the board's initial phase is landed the normal way, and a card that has already left it is re-placed with `skipRules` and no phase rule run. Cards parked by hand are untouched while an issue's labels are unchanged.
+`MastraFactory({ configVersion })` supplies the deployment-owned label recorded on transition audit events and passed to rule handlers; it is not ingress identity and does not change delivery replay semantics.
 
 A delivery that concerns two cards is evaluated once per card, each under its own ingress identity: every decision is committed against one card, at that card's revision. A merged pull request is the standard case — its own card closes, and the built-in `pullRequestMerged` rule moves the Work item that wrote the code to Done. If that Work item has another pull request open, it stays where it is and its session is told which pull request is still out. An opening pull request is evaluated the same way. The arrival is evaluated with `pullRequestIntake` set and, when a home card exists, `pullRequestHome` naming it; the built-in `pullRequestOpened` then attaches the pull request to that card (`upsertLinkedWorkItem` with `attachTo`) or files its own card. The authoring item is then answered in a second evaluation of its own (`pullRequestIntake` unset), which is where a handler places the item that is now out for review. On the authoring item's evaluation it moves that Work item from Building to Review when the pull request is open and comes from a trusted author or from Factory; otherwise it returns nothing.
 
@@ -1549,38 +1450,7 @@ Work Intake keeps disconnected workspaces' saved sources and routing. Their issu
 
 ### Linear event rules
 
-Both `LinearIntegration` and `PlatformLinearIntegration` automatically install the built-in `issueObserved` and `issueClosed` handlers. No default-rule imports or configuration are needed, including for `new PlatformLinearIntegration()` or direct construction with credentials only.
-
-```typescript
-import { PlatformLinearIntegration } from '@mastra/factory/integrations/platform/linear/integration';
-
-const linear = new PlatformLinearIntegration({
-  rules: {
-    issueObserved: context => ({
-      type: 'reject',
-      code: 'manual_intake',
-      reason: 'This deployment manages issue intake manually.',
-    }),
-    issueClosed: null,
-  },
-});
-```
-
-Install `linear` in `MastraFactory`'s `integrations` array. The direct `LinearIntegration` accepts the same `rules` option alongside `clientId` and `clientSecret`. A function replaces one default handler without composition; `null` disables that handler, not issue ingestion or reconciliation bookkeeping. Omitted events and `undefined` retain defaults. Both constructors validate event names and handler values, then copy and freeze an isolated resolved map.
-
-**Migration:** Move global `rules.linear[event].onEvent` values into the owning integration constructor's `rules[event]` option:
-
-```typescript
-// Before: global Factory rule overrides
-const overrides = { linear: { issueClosed: { onEvent: null } } };
-
-// After: Linear integration constructor options
-const linear = new PlatformLinearIntegration({ rules: { issueClosed: null } });
-```
-
-Linear event handlers are configured exclusively on the integration. Fetched issues, Linear events, and issue reconciliation use that instance's handlers. Defaults create intake items for observed open issues and close linked non-terminal Work items as Done or Canceled; closed unlinked issues do not create new items. Custom handlers receive the existing typed Linear context and return one decision or `undefined`. Treat issue titles, descriptions, and other external content as untrusted data.
-
-`MastraFactory({ configVersion })` is the deployment-owned label recorded on transition audit events and passed to Linear rule handlers. Update it when handler behavior changes; it is neither ingress identity nor replay state.
+Both `LinearIntegration` and `PlatformLinearIntegration` run the built-in `issueObserved` and `issueClosed` handlers. They create intake items for observed open issues and close linked non-terminal Work items as Done or Canceled; closed unlinked issues do not create new items. Fetched issues, Linear events, and issue reconciliation all use those handlers. Treat issue titles, descriptions, and other external content as untrusted data.
 
 ### GitHub review commands
 

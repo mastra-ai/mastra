@@ -1,5 +1,5 @@
 {
-  "attachment": ["deepseek-v4.1-flash", "deepseek-v4.1-flash-1017", "kimi-k3", "kimi-k3.1-pro"],
+  "attachment": ["deepseek-v4.1-flash", "deepseek-v4.1-flash-1017", "kimi-k3", "kimi-k3.1-pro", "qwen4-35b-a3b"],
   "temperature": [
     "deepseek-v4-flash-0731",
     "deepseek-v4.1-flash",
@@ -9,7 +9,8 @@
     "glm-5.3-flash",
     "kimi-k3",
     "qwen3.6-35b-a3b",
-    "qwen3.8-27b"
+    "qwen3.8-27b",
+    "qwen4-35b-a3b"
   ],
   "structuredOutput": [
     "deepseek-v4-flash-0731",
@@ -22,12 +23,17 @@
     "kimi-k3",
     "kimi-k3.1-pro",
     "qwen3.6-35b-a3b",
-    "qwen3.8-27b"
+    "qwen3.8-27b",
+    "qwen4-35b-a3b"
   ],
   "reasoning": {
-    "kimi-k3": [
+    "deepseek-v4.1-flash-1017": [
       {
         "type": "toggle"
+      },
+      {
+        "type": "effort",
+        "values": ["low", "high", "max"]
       }
     ],
     "deepseek-v4-flash-0731": [
@@ -39,13 +45,28 @@
         "values": ["low", "high", "max"]
       }
     ],
-    "deepseek-v4.1-flash-1017": [
+    "qwen4-35b-a3b": [
       {
         "type": "toggle"
       },
       {
         "type": "effort",
-        "values": ["low", "high", "max"]
+        "values": ["low", "high", "xhigh"]
+      }
+    ],
+    "kimi-k3.1-pro": [
+      {
+        "type": "toggle"
+      }
+    ],
+    "kimi-k3": [
+      {
+        "type": "toggle"
+      }
+    ],
+    "qwen3.6-35b-a3b": [
+      {
+        "type": "toggle"
       }
     ],
     "glm-5.3-flash": [
@@ -54,23 +75,10 @@
         "values": ["low", "high", "max"]
       }
     ],
-    "deepseek-v4.1-flash": [
-      {
-        "type": "toggle"
-      },
+    "glm-5.3": [
       {
         "type": "effort",
         "values": ["low", "high", "max"]
-      }
-    ],
-    "kimi-k3.1-pro": [
-      {
-        "type": "toggle"
-      }
-    ],
-    "qwen3.6-35b-a3b": [
-      {
-        "type": "toggle"
       }
     ],
     "glm-5.2": [
@@ -82,12 +90,10 @@
         "values": ["high", "max"]
       }
     ],
-    "ergo-1.0": [
+    "deepseek-v4.1-flash": [
       {
         "type": "toggle"
-      }
-    ],
-    "glm-5.3": [
+      },
       {
         "type": "effort",
         "values": ["low", "high", "max"]
@@ -100,6 +106,11 @@
       {
         "type": "effort",
         "values": ["low", "medium", "xhigh"]
+      }
+    ],
+    "ergo-1.0": [
+      {
+        "type": "toggle"
       }
     ]
   }

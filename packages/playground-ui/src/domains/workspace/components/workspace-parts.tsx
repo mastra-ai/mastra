@@ -99,8 +99,10 @@ export function WorkspaceTree() {
   const { isSearching } = useWorkspaceContext();
   if (!isSearching) return <TreeBody />;
   return (
-    <ScrollArea className="min-h-0 flex-1 px-2 py-1">
-      <WorkspaceSearchResults />
+    <ScrollArea className="min-h-0 flex-1">
+      <div className="px-2 py-1">
+        <WorkspaceSearchResults />
+      </div>
     </ScrollArea>
   );
 }

@@ -449,7 +449,9 @@ jobs:
   stable:
     needs: stable_build
     runs-on: ubuntu-latest
-    timeout-minutes: 45
+    # Publishing, plus up to 40 minutes waiting for npm to serve the versions
+    # before latest moves.
+    timeout-minutes: 75
     env:
       RELEASE_BRANCH: ${{ startsWith(github.ref, 'refs/heads/release/') }}
     permissions:
@@ -544,7 +546,8 @@ jobs:
           PUSH_BRANCH: ${{ env.RELEASE_BRANCH == 'true' && github.ref_name || 'main' }}
 
       # On a release branch, publish under pre-latest so users see nothing while
-      # this runs or if it fails, then move latest once every version is on npm.
+      # this runs or if it fails, then move latest once npm serves every version
+      # to installs (1-25 minutes after the upload; up to 40 are waited out).
       # A re-run skips what is already published or moved.
       - name: Publish packages
         if: ${{ !inputs.dry_run }}
@@ -617,11 +620,27 @@ jobs:
             node .github/scripts/publish-packages.mjs --dry-run
           fi
 
+      # App tokens expire after an hour, and waiting for npm can take this job
+      # past that. A fresh token (also written to .netrc) for the tag push and
+      # the issue notifications.
+      - name: Dane App Auth (refresh)
+        id: app-auth-refresh
+        if: ${{ !inputs.dry_run }}
+        uses: ./.github/actions/app-auth
+        with:
+          client-id: ${{ vars.DANE_CLIENT_ID }}
+          private-key: ${{ secrets.DANE_APP_PRIVATE_KEY }}
+          repositories: ${{ github.event.repository.name }}
+          permission-contents: write
+          permission-issues: write
+
       - name: Add tags
         if: ${{ !inputs.dry_run }}
         run: |
           pnpm changeset-cli tag
-          git push origin --tags
+          # The empty value drops the header the re-checkout saved with the
+          # first token, so git authenticates through .netrc's fresh one.
+          git -c http.https://github.com/.extraheader= push origin --tags
 
       - name: Notify linked issues (stable released)
         if: ${{ !inputs.dry_run }}
@@ -632,7 +651,7 @@ jobs:
         working-directory: scripts/release-issue-notification
         env:
           MODE: stable-released
-          GITHUB_TOKEN: ${{ steps.app-auth.outputs.token }}
+          GITHUB_TOKEN: ${{ steps.app-auth-refresh.outputs.token }}
           OWNER: ${{ github.repository_owner }}
           REPO: ${{ github.event.repository.name }}
 

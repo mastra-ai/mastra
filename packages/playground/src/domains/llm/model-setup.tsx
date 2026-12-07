@@ -1,4 +1,5 @@
 import type { Provider } from '@mastra/client-js';
+import { InlineCode } from '@mastra/playground-ui/components/InlineCode';
 import type { ModelPickerNotice, ModelPickerProvider } from '@mastra/playground-ui/domains/llm';
 import { useSyncExternalStore } from 'react';
 import { ModelSetupLink } from './components/model-setup-link';
@@ -84,7 +85,7 @@ export function providerNotice(
         'Turn on the deploy key to use the Gateway'
       ) : (
         <>
-          Set <code>{GATEWAY_ENV}</code> to use the Gateway
+          Set <InlineCode>{GATEWAY_ENV}</InlineCode> to use the Gateway
         </>
       ),
       action: <ModelSetupLink guide={{ kind: 'gateway' }} />,
@@ -96,7 +97,7 @@ export function providerNotice(
   return {
     message: (
       <>
-        Set <code>{envVar}</code> to use {provider.name}
+        Set <InlineCode>{envVar}</InlineCode> to use {provider.name}
       </>
     ),
     action: (
