@@ -495,6 +495,7 @@ export const GET_KNOWLEDGE_SEQUENCE_ROUTE = createRoute({
     type,
     untyped,
     includeDeleted,
+    itemId,
     q,
     cursor,
     limit,
@@ -506,6 +507,11 @@ export const GET_KNOWLEDGE_SEQUENCE_ROUTE = createRoute({
       const page = await store.getPage({ id: pageId, read });
       const sequence = page ? await sequences.getSequence({ pageId: page.id }) : null;
       if (!page || !sequence) throw new HTTPException(404, { message: 'Knowledge sequence not found' });
+      if (itemId) {
+        const item = await sequences.getItem({ sequenceId: page.id, id: itemId, read });
+        if (!item || item.deletedAt) throw new HTTPException(404, { message: 'Knowledge item not found' });
+        return { items: await readableStamps(store, [item], read), nextCursor: null };
+      }
       if (sequence.orderBy === 'position' && (since || until)) {
         throw new HTTPException(400, { message: 'A position sequence has no date range; leave out since and until.' });
       }

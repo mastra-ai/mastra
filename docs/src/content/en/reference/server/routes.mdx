@@ -475,6 +475,7 @@ These routes aren't registered by default. Add them with `KNOWLEDGE_ROUTES` from
 | `pages/:pageId` | `noteCursor`, `noteLimit` (1 to 100) |
 | `link-counts` | `pageId`, repeated once per page, 1 to 200 |
 | `pages/:pageId/links` | `direction`: `in`, `out` or `both` (default) |
+| `pages/:pageId/sequence` | `itemId` reads one live item by ID, without other query parameters. Missing, removed, wrong-sequence or unreadable items return `404` |
 | `pages/:pageId/item-links` | `itemId`, repeated once per item, 1 to 20; `limit` (1 to 100, default 100) links per direction, split between the items with at least 1 each, so 20 items with `limit=1` can return 20 links per direction |
 | `graph` | `rootId` (omit to walk every root scope), `maxPages` (1 to 500) |
 | `search` | `q` (1 to 200 characters), `scopeId` (repeat for up to 20 scopes), `limit` (1 to 100) |

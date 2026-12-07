@@ -162,6 +162,7 @@ export class Knowledge extends BaseResource {
   sequence(
     pageId: string,
     params: {
+      itemId?: string;
       since?: string;
       until?: string;
       order?: 'desc' | 'asc';
