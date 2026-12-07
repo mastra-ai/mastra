@@ -39,7 +39,8 @@
 // Before it moves anything, --move-latest waits until npm serves every
 // version it is about to point latest at: the install metadata (the
 // abbreviated packument npm and pnpm read) lists the version and its tarball
-// downloads. npm takes 1-25 minutes after an accepted upload before that is
+// downloads in full and matches dist.integrity, before the wait runs out.
+// npm takes 1-25 minutes after an accepted upload before that is
 // true, and a version npm staged instead of publishing never gets there.
 // Moving latest earlier sends `npm install <pkg>` to a version that can't be
 // installed yet. If a version isn't installable within
@@ -59,6 +60,7 @@
 // apply exactly as they do for `pnpm publish -r`.
 
 import { execFile, execFileSync, spawn } from 'node:child_process';
+import { createHash } from 'node:crypto';
 import { readFileSync } from 'node:fs';
 import path from 'node:path';
 import { promisify } from 'node:util';
@@ -138,11 +140,15 @@ const isSigningFailure = output => /TLOG_|tlog entry|transparency log|sigstore|f
 const isTransient = status => status === 408 || status === 429 || status >= 500;
 
 // The response for a 200, undefined for a 404. Retries transient failures.
-async function registryGet(url, what, headers = {}) {
+// `deadline` (a Date.now() value) caps every attempt, including reading the
+// body of the response returned.
+async function registryGet(url, what, headers = {}, deadline = Infinity) {
   for (let attempt = 1; ; attempt++) {
     let status;
     try {
-      const response = await fetch(url, { headers, signal: AbortSignal.timeout(FETCH_TIMEOUT_MS) });
+      const timeout = Math.min(FETCH_TIMEOUT_MS, deadline - Date.now());
+      if (timeout <= 0) throw new Error('reached the deadline');
+      const response = await fetch(url, { headers, signal: AbortSignal.timeout(timeout) });
       status = response.status;
       if (status === 200) return response;
       await response.body?.cancel();
@@ -173,23 +179,31 @@ async function latestVersion(registry, name) {
 
 // Whether an install can resolve and download the version right now, from
 // what installs see (npm's CDN caches the metadata for up to 5 minutes).
-async function isInstallable(registry, { name, version }) {
-  const response = await registryGet(`${registry}/${encodeName(name)}`, `install metadata of ${name}`, {
-    accept: 'application/vnd.npm.install-v1+json',
-  });
-  const tarball = response && (await response.json()).versions?.[version]?.dist?.tarball;
-  if (!tarball) return false;
-  const download = await registryGet(tarball, `tarball of ${name}@${version}`);
-  await download?.body?.cancel();
-  return download !== undefined;
+// Whether the install metadata lists the version and its tarball downloads in
+// full, matching dist.integrity, before `deadline`.
+async function isInstallable(registry, { name, version }, deadline) {
+  const response = await registryGet(
+    `${registry}/${encodeName(name)}`,
+    `install metadata of ${name}`,
+    { accept: 'application/vnd.npm.install-v1+json' },
+    deadline,
+  );
+  const dist = response && (await response.json()).versions?.[version]?.dist;
+  if (!dist?.tarball) return false;
+  const download = await registryGet(dist.tarball, `tarball of ${name}@${version}`, {}, deadline);
+  if (!download) return false;
+  const bytes = Buffer.from(await download.arrayBuffer());
+  if (!dist.integrity) return true;
+  return `sha512-${createHash('sha512').update(bytes).digest('base64')}` === dist.integrity;
 }
 
 async function waitUntilInstallable(packages, options, registry) {
   const start = Date.now();
+  const deadline = start + INSTALLABLE_TIMEOUT_MS;
   let waiting = packages;
   for (;;) {
     const ready = await mapConcurrent(waiting, options.concurrency, pkg =>
-      isInstallable(registry, pkg).catch(() => false),
+      isInstallable(registry, pkg, deadline).catch(() => false),
     );
     waiting = waiting.filter((_, i) => !ready[i]);
     const elapsed = Math.round((Date.now() - start) / 1000);
