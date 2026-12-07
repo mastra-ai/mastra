@@ -72,8 +72,9 @@ export const KNOWLEDGE_SEQUENCE_DDL = [
   )`,
   `CREATE INDEX IF NOT EXISTS idx_kseq_items_order ON "${T.items}" (sequenceId, occurredAt, id)`,
   `CREATE INDEX IF NOT EXISTS idx_kseq_items_position ON "${T.items}" (sequenceId, position, id) WHERE position IS NOT NULL`,
-  // Summaries subtract the live items of types a reader can't see (scope `itemScopes`) by type.
-  `CREATE INDEX IF NOT EXISTS idx_kseq_items_type ON "${T.items}" (sequenceId, type) WHERE deletedAt IS NULL`,
+  // Summaries subtract the live unstamped items of types a reader can't see (scope `itemScopes`)
+  // from the stored count by type.
+  `CREATE INDEX IF NOT EXISTS idx_kseq_items_type ON "${T.items}" (sequenceId, type) WHERE deletedAt IS NULL AND stampScopeIds IS NULL`,
 ];
 
 /** Adds the columns an item table from before page items, placement identity and stamps lacks. */
@@ -168,14 +169,19 @@ function itemReadable(alias: string, read: KnowledgeReadScope): { sql: string; a
 }
 
 /**
- * True when item `alias`'s type is hidden in its sequence's home scope by the read's
- * `hiddenItemTypes`, or null when the read hides no type. Untyped items are never hidden. Same
- * matching as `knowledgeItemTypeHidden`: exact and case-sensitive, prefixes by leading substring.
+ * True when item `alias`'s type is hidden in the home scope of sequence `sequence` (a SQL
+ * expression, default the item's own) by the read's `hiddenItemTypes`, or null when the read hides
+ * no type. Untyped items are never hidden. Same matching as `knowledgeItemTypeHidden`: exact and
+ * case-sensitive, prefixes by leading substring. The hidden types depend only on the home scope.
  */
-function typeHidden(alias: string, read: KnowledgeReadScope): { sql: string; args: InValue[] } | null {
+function typeHidden(
+  alias: string,
+  read: KnowledgeReadScope,
+  sequence = `${alias}.sequenceId`,
+): { sql: string; args: InValue[] } | null {
   if (read === 'all' || !read.hiddenItemTypes?.length) return null;
   return {
-    sql: `(${alias}.type IS NOT NULL AND EXISTS (SELECT 1 FROM "${PAGES}" hp JOIN "${PAGES}" hs ON hs.id = hp.scopeId JOIN json_each(?) h WHERE hp.id = ${alias}.sequenceId AND json_extract(h.value, '$.declaration') = hs.declaration AND ${alias}.type IN (SELECT value FROM json_each(h.value, '$.types')) AND (json_type(h.value, '$.only') IS NULL OR hs.address IN (SELECT value FROM json_each(h.value, '$.only'))) AND NOT (COALESCE(hs.address IN (SELECT value FROM json_each(h.value, '$.except.addresses')), 0) OR EXISTS (SELECT 1 FROM json_each(h.value, '$.except.prefixes') x WHERE substr(hs.address, 1, length(x.value)) = x.value) OR COALESCE(hs.parentId IN (SELECT value FROM json_each(h.value, '$.except.parentIds')), 0))))`,
+    sql: `(${alias}.type IS NOT NULL AND ${alias}.type IN (SELECT tv.value FROM "${PAGES}" hp JOIN "${PAGES}" hs ON hs.id = hp.scopeId JOIN json_each(?) h JOIN json_each(h.value, '$.types') tv WHERE hp.id = ${sequence} AND json_extract(h.value, '$.declaration') = hs.declaration AND (json_type(h.value, '$.only') IS NULL OR hs.address IN (SELECT value FROM json_each(h.value, '$.only'))) AND NOT (COALESCE(hs.address IN (SELECT value FROM json_each(h.value, '$.except.addresses')), 0) OR EXISTS (SELECT 1 FROM json_each(h.value, '$.except.prefixes') x WHERE substr(hs.address, 1, length(x.value)) = x.value) OR COALESCE(hs.parentId IN (SELECT value FROM json_each(h.value, '$.except.parentIds')), 0))))`,
     args: [JSON.stringify(read.hiddenItemTypes)],
   };
 }
@@ -578,7 +584,7 @@ export class LibSQLKnowledgeSequences implements KnowledgeSequencesStorage {
     const stamped = itemReadable('i', read);
     const readable = read === 'all' ? { sql: '', args: [] } : readableSequence('s', read);
     // Hidden unstamped items are in the stored count; take them back out through the type index.
-    const hidden = typeHidden('u', read);
+    const hidden = typeHidden('u', read, 's.pageId');
     const unstamped = hidden
       ? `s.unstampedItemCount - (SELECT COUNT(*) FROM "${T.items}" u WHERE u.sequenceId = s.pageId AND u.deletedAt IS NULL AND u.type IS NOT NULL AND u.stampScopeIds IS NULL AND ${hidden.sql})`
       : 's.unstampedItemCount';

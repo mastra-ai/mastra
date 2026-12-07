@@ -1,5 +1,6 @@
 import { knowledgeSearchWords } from '@internal/core/knowledge-compat';
 import type {
+  KnowledgeHiddenItemTypes,
   KnowledgeProvenance,
   KnowledgeReadScope,
   KnowledgeSequenceItemsPage,
@@ -87,8 +88,9 @@ export function pgKnowledgeSequencesDDL(schemaName?: string): string[] {
     `CREATE INDEX IF NOT EXISTS mastra_knowledge_sequence_items_position ON ${t.items} ("sequenceId", "position", "id") WHERE "position" IS NOT NULL`,
     // Summaries add the stamped items a reader can see to the stored count; this keeps that read small.
     `CREATE INDEX IF NOT EXISTS mastra_knowledge_sequence_items_stamped ON ${t.items} ("sequenceId") WHERE "stampScopeIds" IS NOT NULL AND "deletedAt" IS NULL`,
-    // Summaries subtract the live items of types a reader can't see (scope `itemScopes`) by type.
-    `CREATE INDEX IF NOT EXISTS mastra_knowledge_sequence_items_type ON ${t.items} ("sequenceId", "type") WHERE "deletedAt" IS NULL`,
+    // Summaries subtract the live unstamped items of types a reader can't see (scope `itemScopes`)
+    // from the stored count by type, index-only.
+    `CREATE INDEX IF NOT EXISTS mastra_knowledge_sequence_items_type ON ${t.items} ("sequenceId", "type") WHERE "deletedAt" IS NULL AND "stampScopeIds" IS NULL`,
     ...itemCountDDL(t, schemaName),
   ];
 }
@@ -902,18 +904,20 @@ export class PgKnowledgeSequences implements KnowledgeSequencesStorage {
   }
 
   /**
-   * Item `alias` is unstamped, or a stamp is a scope page readable under `read`, matched by the
-   * same scope rules as pages.
-   */
-  /**
    * True when item `alias`'s type is hidden in its home scope `scope` by the read's `hiddenItemTypes`,
    * or '' when the read hides no type. Untyped items are never hidden. Same matching as
-   * `knowledgeItemTypeHidden`: exact, case-sensitive, prefixes by `starts_with`.
+   * `knowledgeItemTypeHidden`: exact, case-sensitive, prefixes by `starts_with`. The hidden types
+   * depend only on the home scope, so they are one array per scope, not a check per item.
    */
   #typeHidden(alias: string, scope: string, read: KnowledgeReadScope, params: Params): string {
     if (read === 'all' || !read.hiddenItemTypes?.length) return '';
-    const entries = params.add(JSON.stringify(read.hiddenItemTypes));
-    return `(${alias}."type" IS NOT NULL AND EXISTS (SELECT 1 FROM jsonb_array_elements(${entries}::jsonb) h WHERE h->>'declaration' = ${scope}."declaration" AND (h->'types') ? ${alias}."type" AND (NOT (h ? 'only') OR COALESCE((h->'only') ? ${scope}."address", FALSE)) AND NOT (COALESCE((h->'except'->'addresses') ? ${scope}."address", FALSE) OR EXISTS (SELECT 1 FROM jsonb_array_elements_text(COALESCE(h->'except'->'prefixes', '[]'::jsonb)) x("prefix") WHERE starts_with(${scope}."address", x."prefix")) OR COALESCE((h->'except'->'parentIds') ? ${scope}."parentId", FALSE))))`;
+    return `(${alias}."type" IS NOT NULL AND ${alias}."type" = ANY(${this.#hiddenTypes(scope, read.hiddenItemTypes, params)}))`;
+  }
+
+  /** The item types `hiddenItemTypes` hides in the scope page `scope`, as a SQL array. */
+  #hiddenTypes(scope: string, hidden: KnowledgeHiddenItemTypes[], params: Params): string {
+    const entries = params.add(JSON.stringify(hidden));
+    return `ARRAY(SELECT jsonb_array_elements_text(h->'types') COLLATE "C" FROM jsonb_array_elements(${entries}::jsonb) h WHERE h->>'declaration' = ${scope}."declaration" AND (NOT (h ? 'only') OR COALESCE((h->'only') ? ${scope}."address", FALSE)) AND NOT (COALESCE((h->'except'->'addresses') ? ${scope}."address", FALSE) OR EXISTS (SELECT 1 FROM jsonb_array_elements_text(COALESCE(h->'except'->'prefixes', '[]'::jsonb)) x("prefix") WHERE starts_with(${scope}."address", x."prefix")) OR COALESCE((h->'except'->'parentIds') ? ${scope}."parentId", FALSE)))`;
   }
 
   /** Item `alias` passes the read's stamps and hidden types; `scope` is its sequence's home scope alias. */
@@ -922,6 +926,10 @@ export class PgKnowledgeSequences implements KnowledgeSequencesStorage {
     return hidden ? `${this.#stampReadable(alias, filter)} AND NOT ${hidden}` : this.#stampReadable(alias, filter);
   }
 
+  /**
+   * Item `alias` is unstamped, or a stamp is a scope page readable under `read`, matched by the
+   * same scope rules as pages.
+   */
   #stampReadable(alias: string, filter: ReadFilter): string {
     const readable = filter.readable('sp');
     if (readable === 'TRUE') return 'TRUE';
