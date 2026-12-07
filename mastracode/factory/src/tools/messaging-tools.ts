@@ -36,6 +36,30 @@ export const SIGNAL_RATE_LIMIT = 10;
 export const SIGNAL_RATE_WINDOW_MS = 10 * 60 * 1000;
 /** How many recent `factory-session` notifications on a thread the rate and duplicate checks read. */
 const RECENT_SCAN = 100;
+/**
+ * Notification metadata key for the moment a message holds in its sender's
+ * rate window, as an ISO string: when it was sent, or when it is due if it
+ * waits for a free slot.
+ */
+const RATE_SLOT_METADATA_KEY = 'factoryRateSlot';
+
+/** The moment a record holds in the rate window: its stored slot, else when it was created. */
+function rateSlot(record: NotificationRecord): number {
+  const stored = record.metadata?.[RATE_SLOT_METADATA_KEY];
+  const at = typeof stored === 'string' ? Date.parse(stored) : Number.NaN;
+  return Number.isNaN(at) ? record.createdAt.getTime() : at;
+}
+
+/** `notification` with the rate slot it takes, so the next rate check can count it from the store alone. */
+function withRateSlot(
+  notification: Omit<SendNotificationSignalInput, 'source'>,
+  at: number,
+): Omit<SendNotificationSignalInput, 'source'> {
+  return {
+    ...notification,
+    metadata: { ...notification.metadata, [RATE_SLOT_METADATA_KEY]: new Date(at).toISOString() },
+  };
+}
 /** How often a waiting queue is reconsidered. Delivery still waits for a free slot in the window. */
 const QUEUE_FLUSH_MS = 1000;
 
@@ -146,7 +170,12 @@ export function createFactoryMessagingTools(
     return null;
   };
   const overRateLimit = (records: NotificationRecord[]) => countedInWindow(records).length >= SIGNAL_RATE_LIMIT;
-  /** This session's delivered messages on the thread that still sit inside the window, oldest first. */
+  /**
+   * This session's messages on the thread whose slot is inside the window or
+   * later, earliest slot first. Every status counts: the recipient's inbox
+   * moves records out of `pending`, and a message still waiting for its slot
+   * already holds it.
+   */
   const countedInWindow = (records: NotificationRecord[]): NotificationRecord[] => {
     const since = Date.now() - SIGNAL_RATE_WINDOW_MS;
     return records
@@ -156,17 +185,18 @@ export function createFactoryMessagingTools(
           record.kind !== 'progress' &&
           record.kind !== 'stage' &&
           record.attributes?.['from-session'] === scope.sessionId &&
-          record.createdAt.getTime() >= since,
+          rateSlot(record) >= since,
       )
-      .sort((a, b) => a.createdAt.getTime() - b.createdAt.getTime());
+      .sort((a, b) => rateSlot(a) - rateSlot(b));
   };
   /**
-   * When the next message can be delivered: one window after the oldest message
-   * that has to age out to free a slot, given how many are already waiting.
+   * When the next message can be delivered: one window after the slot of the
+   * message that has to leave the window to free one, given how many are
+   * already waiting.
    */
   const nextDeliveryAt = (counted: NotificationRecord[], waiting: number): number => {
     const blocking = counted[counted.length + waiting - SIGNAL_RATE_LIMIT];
-    return (blocking ? blocking.createdAt.getTime() : Date.now()) + SIGNAL_RATE_WINDOW_MS;
+    return (blocking ? rateSlot(blocking) : Date.now()) + SIGNAL_RATE_WINDOW_MS;
   };
   const queuedResult = (deliverAt: number) => ({
     delivered: 'queued' as const,
@@ -199,7 +229,7 @@ export function createFactoryMessagingTools(
         sessions: deps.sessions,
         runs: deps.workItems,
         target,
-        notification,
+        notification: withRateSlot(notification, Date.now()),
       });
       if (result.delivered === 'skipped') throw unavailable(result);
       await audit({
@@ -531,7 +561,7 @@ export function createFactoryMessagingTools(
         sessions: deps.sessions,
         runs: deps.workItems,
         target: recipient,
-        notification,
+        notification: withRateSlot(notification, Date.now()),
       });
       results.push({ sessionId: recipient.sessionId, delivered: result.delivered });
       if (result.delivered === 'skipped') continue;
