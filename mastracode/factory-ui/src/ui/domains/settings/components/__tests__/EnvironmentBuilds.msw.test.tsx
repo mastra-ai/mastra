@@ -67,7 +67,7 @@ function recordPatches(holder: { environment: FactoryEnvironmentPayload }) {
 }
 
 function renderEnvironmentSettings() {
-  renderWithProviders(
+  return renderWithProviders(
     <MemoryRouter initialEntries={[`/factories/${FACTORY_ID}/settings/factory`]}>
       <Routes>
         <Route path="/factories/:factoryId/settings/factory" element={<FactoryManagementSection />} />
@@ -80,6 +80,7 @@ function renderEnvironmentSettings() {
 describe('Environment builds', () => {
   afterEach(() => {
     vi.unstubAllGlobals();
+    localStorage.clear();
   });
 
   it('shows no build blocks for a sandbox without the builds capability', async () => {
@@ -568,6 +569,42 @@ describe('Environment builds', () => {
     await user.click(await screen.findByRole('menuitem', { name: 'Copy log' }));
     expect(writeText).toHaveBeenCalledWith(expect.stringContaining('RUN pnpm install'));
     expect(writeText.mock.calls[0]?.[0].split('\n')).toHaveLength(3);
+  });
+
+  it('remembers the chosen minimum level the next time a build log opens', async () => {
+    const holder = {
+      environment: environmentPayload({ build: { buildId: 'bld-1', attemptedAt: '2026-10-08T10:00:00Z' } }),
+    };
+    useFactory();
+    useEnvironment(holder);
+    const log = [
+      '[2026-10-08T10:00:00.000Z] [info] [builder 1/2] RUN pnpm install',
+      '[2026-10-08T10:00:04.300Z] [debug] Uploading layer: c4d0e9eb',
+    ];
+    server.use(
+      http.get(`${ENVIRONMENT_URL}/builds/:buildId`, ({ params, request }) => {
+        const offset = new URL(request.url).searchParams.get('logsOffset');
+        const logs = offset === null ? undefined : log.slice(Number(offset));
+        return HttpResponse.json({ build: { buildId: params.buildId, status: 'ready', ...(logs ? { logs } : {}) } });
+      }),
+    );
+    const user = userEvent.setup({ pointerEventsCheck: 0 });
+
+    const first = renderEnvironmentSettings();
+    await user.click(await screen.findByRole('button', { name: 'Build bld-1' }));
+    await user.click(await screen.findByRole('button', { name: 'Min level: DEBUG' }));
+    await user.click(await screen.findByRole('menuitemradio', { name: 'INFO' }));
+    await waitFor(() =>
+      expect(screen.getByRole('log', { name: 'Build log' })).not.toHaveTextContent('Uploading layer'),
+    );
+    first.unmount();
+
+    renderEnvironmentSettings();
+    await user.click(await screen.findByRole('button', { name: 'Build bld-1' }));
+    const view = await screen.findByRole('log', { name: 'Build log' });
+    await waitFor(() => expect(view).toHaveTextContent('RUN pnpm install'));
+    expect(view).not.toHaveTextContent('Uploading layer');
+    expect(screen.getByRole('button', { name: 'Min level: INFO' })).toBeInTheDocument();
   });
 
   it('says a build is already running when Build now lands while one starts', async () => {

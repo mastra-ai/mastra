@@ -1,5 +1,6 @@
 import { ArrowDown, ArrowUp, Check, EllipsisVertical, ListFilter, X } from 'lucide-react';
 import { useEffect, useMemo, useRef, useState } from 'react';
+import { z } from 'zod/v4';
 import { pairRepoResults, parseBuildLogLine } from './build-log-line';
 import type { BuildLogLine } from './build-log-line';
 import { formatTimeAgo, formatUtcTime } from './environment-build';
@@ -14,6 +15,7 @@ import { Spinner } from '@/ds/components/Spinner';
 import { Tooltip, TooltipContent, TooltipTrigger } from '@/ds/components/Tooltip/tooltip';
 import { Txt } from '@/ds/components/Txt';
 import { useCopyToClipboard } from '@/hooks/use-copy-to-clipboard';
+import { useLocalStorageState } from '@/hooks/use-local-storage-state';
 import { cn } from '@/lib/utils';
 
 /** Within this many pixels of the bottom, new lines keep the log scrolled to the end. */
@@ -21,6 +23,8 @@ const STICK_TO_END_PX = 24;
 
 const LEVELS = ['debug', 'info', 'warn', 'error'] as const;
 type Level = (typeof LEVELS)[number];
+/** The reader's chosen minimum level, kept across builds and visits. */
+const MIN_LEVEL_STORAGE_KEY = 'mastra:environment-build-log:min-level';
 const LEVEL_TEXT: Record<Level, string> = {
   debug: 'text-muted-foreground',
   info: 'text-badge-blue-foreground',
@@ -68,7 +72,11 @@ export function EnvironmentBuildLog({
   const stickToEnd = useRef(true);
   const [atEnd, setAtEnd] = useState(true);
   const canLoadMore = !live && !caughtUp && lines !== undefined;
-  const [minLevel, setMinLevel] = useState<Level>('debug');
+  const [minLevel, setMinLevel] = useLocalStorageState<Level>({
+    initialKey: MIN_LEVEL_STORAGE_KEY,
+    defaultValue: 'debug',
+    schema: z.enum(LEVELS),
+  });
   const [newestFirst, setNewestFirst] = useState(false);
   const { handleCopy: copyLog } = useCopyToClipboard({
     text: lines?.join('\n') ?? '',
