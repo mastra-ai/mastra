@@ -18,6 +18,7 @@ import { requireExec } from './materialization.js';
 import {
   clearFailedSetupCommands,
   clearFailedSetupMarkers,
+  dropFailedSetupMarkersOnNextStart,
   evictSessionSandbox,
   forgetSessionSandboxVmId,
   peekSessionSandbox,
@@ -357,8 +358,8 @@ export class SessionRetirementCoordinator {
   }
 
   /**
-   * Destroy the session's VM and its stored id, the failure markers of a
-   * sandbox this process can reach, and the session's replaced-VM note.
+   * Destroy the session's VM and its stored id, its failure markers (on the
+   * next start when the sandbox is not running) and its replaced-VM note.
    */
   async #recreateSessionSandbox(input: RecreateSessionSandboxInput): Promise<'recreated' | 'not-found'> {
     const session = await input.sourceControl.sessions.getBySessionId(input.sessionId);
@@ -371,7 +372,7 @@ export class SessionRetirementCoordinator {
     evictSessionSandbox(session.id);
     // A local sandbox keeps its disk across a destroy, and a failure marker
     // left there would skip that setup command on the new sandbox for good.
-    await this.#settledWithin(clearFailedSetupMarkers(entry));
+    await this.#removeFailedSetupMarkers(session, entry);
 
     await this.#destroyForRecreate(session, entry?.sandbox);
     await input.sourceControl.sessions.setSandbox({ id: session.id, sandboxId: null, sandboxWorkdir: '' });
@@ -387,8 +388,9 @@ export class SessionRetirementCoordinator {
 
   /**
    * Replace this process's VM for the session. Removes the failure markers of
-   * a running local sandbox first, then forgets the failed setup commands,
-   * the VM id recorded against the old VM and the replaced-VM note.
+   * a local sandbox first, or on its next start when it is not running, then
+   * forgets the failed setup commands, the VM id recorded against the old VM
+   * and the replaced-VM note.
    */
   async #resetSessionSandbox(input: RecreateSessionSandboxInput): Promise<'reset' | 'not-found' | 'not-here'> {
     const session = await input.sourceControl.sessions.getBySessionId(input.sessionId);
@@ -403,7 +405,7 @@ export class SessionRetirementCoordinator {
     // local, would read its markers back on the next start. A remote VM loses
     // them with the destroy, and Reset is the way out of a hung one, which
     // still reads `running` and would hold an `rm` until the bound.
-    if (sandbox.provider === 'local') await this.#settledWithin(clearFailedSetupMarkers(entry));
+    if (sandbox.provider === 'local') await this.#removeFailedSetupMarkers(session, entry);
     await resettable._reset({ timeoutMs: this.#destroyTimeoutMs });
     // The new VM runs setup from scratch, including commands that failed on the old one.
     clearFailedSetupCommands(session.id);
@@ -472,6 +474,23 @@ export class SessionRetirementCoordinator {
     } catch (error) {
       if (!isSandboxGoneError(error)) throw error;
     }
+  }
+
+  /**
+   * Remove the session's failure markers now when its sandbox is running,
+   * else on its next start. The old sandbox is never started for this.
+   */
+  async #removeFailedSetupMarkers(
+    session: SourceControlSession,
+    entry: ReturnType<typeof peekSessionSandbox>,
+  ): Promise<void> {
+    let removed = false;
+    await this.#settledWithin(
+      clearFailedSetupMarkers(entry).then(done => {
+        removed = done;
+      }),
+    );
+    if (!removed) dropFailedSetupMarkersOnNextStart(session.id);
   }
 
   /** True when the destroy finished in time; false on timeout. Gone-VM errors count as finished. */

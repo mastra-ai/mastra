@@ -154,6 +154,7 @@ import { MaterializeError, SetupCommandError } from './integrations/github/sandb
 import { createGithubSubscriptionTools } from './integrations/github/session-subscriptions.js';
 import { requireGithubTokenInjector } from './integrations/github/token-refresh.js';
 import { CallbackFactorySandbox } from './sandbox/callback-factory-sandbox.js';
+import { SessionRetirementCoordinator } from './sandbox/session-retirement.js';
 import {
   __clearSessionSandboxesForTests,
   evictSessionSandbox,
@@ -1590,6 +1591,29 @@ describe('GitHub session workspace preparation', () => {
     await startOnLocalSandbox(root);
 
     expect(mocks.runSetupCommand).toHaveBeenCalledTimes(1);
+  });
+
+  it('runs a failed setup command again after a Reset of a local sandbox whose start failed', async () => {
+    const root = await fs.mkdtemp(path.join(os.tmpdir(), 'factory-reset-local-'));
+    tempDirs.push(root);
+    addProject({ setupCommand: 'pnpm i' });
+    addSession({ id: 'session-a' });
+    mocks.runSetupCommand.mockRejectedValueOnce(new SetupCommandError('Setup command failed (exit 1)', 'setup-failed'));
+    await expect(startOnLocalSandbox(root)).rejects.toThrow(/Setup command failed/);
+    // The failed start left the sandbox in `error`, so Reset cannot run a command in it.
+    const { sandbox } = peekSessionSandbox('session-a')!;
+    expect(sandbox.status).toBe('error');
+
+    await expect(
+      new SessionRetirementCoordinator().resetSessionSandbox({
+        sourceControl: fakeGithubIntegration().sourceControlStorage as any,
+        orgId: 'org-1',
+        sessionId: 'session-a',
+      }),
+    ).resolves.toBe('reset');
+    await sandbox.start!();
+
+    expect(mocks.runSetupCommand).toHaveBeenCalledTimes(2);
   });
 
   it('runs a failed setup command again after a Recreate from another process on a local sandbox', async () => {

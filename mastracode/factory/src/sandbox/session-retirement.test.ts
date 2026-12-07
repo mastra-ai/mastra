@@ -23,6 +23,7 @@ import {
   recordFailedSetupCommand,
   seedSessionSandboxVmId,
   swapSessionSandboxVmId,
+  takeFailedSetupMarkerDrop,
 } from './session-sandbox.js';
 
 afterEach(() => {
@@ -633,6 +634,8 @@ describe('SessionRetirementCoordinator.recreateSessionSandbox', () => {
 
       expect(executeCommand).not.toHaveBeenCalled();
       await expect(fs.stat(markers)).resolves.toBeDefined();
+      // The next start drops them instead.
+      expect(takeFailedSetupMarkerDrop(session.id)).toBe(true);
     });
   });
 

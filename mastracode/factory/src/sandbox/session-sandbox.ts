@@ -348,6 +348,7 @@ export function __clearSessionSandboxesForTests(): void {
   sessionSandboxes.clear();
   failedSetupCommands.clear();
   sandboxVmIds.clear();
+  pendingMarkerDrops.clear();
 }
 
 /**
@@ -411,12 +412,31 @@ function restoreFailedSetupCommands(sessionId: string, keys: string[], names: Se
 /**
  * Remove the session's failure markers, so a recreated sandbox that keeps its
  * disk (local) runs every setup command again. Only for a running sandbox:
- * a command would start a stopped one. Best-effort.
+ * a command would start a stopped one. Best-effort; resolves `true` when the
+ * markers are gone.
  */
-export async function clearFailedSetupMarkers(entry: SessionSandboxEntry | undefined): Promise<void> {
-  if (!entry?.workdir || entry.sandbox.status !== 'running' || !entry.sandbox.executeCommand) return;
+export async function clearFailedSetupMarkers(entry: SessionSandboxEntry | undefined): Promise<boolean> {
+  if (!entry?.workdir || entry.sandbox.status !== 'running' || !entry.sandbox.executeCommand) return false;
   const root = path.posix.dirname(entry.workdir);
-  await entry.sandbox.executeCommand(`rm -rf ${shellQuote(`${root}/${SESSION_FAILED_MARKER_DIR}`)}`).catch(() => {});
+  const result = await entry.sandbox
+    .executeCommand(`rm -rf ${shellQuote(`${root}/${SESSION_FAILED_MARKER_DIR}`)}`)
+    .catch(() => undefined);
+  return result?.exitCode === 0;
+}
+
+// Sessions whose failure markers a Reset or Recreate could not remove, because
+// the sandbox was not running. Kept across eviction: Recreate evicts the
+// instance, and the next instance drops them on its first start.
+const pendingMarkerDrops = new Set<string>();
+
+/** Have the session's next start drop its failure markers before setup reads them. */
+export function dropFailedSetupMarkersOnNextStart(sessionId: string): void {
+  pendingMarkerDrops.add(sessionId);
+}
+
+/** Whether a Reset or Recreate left the markers for this start to drop; consumes the request. */
+export function takeFailedSetupMarkerDrop(sessionId: string): boolean {
+  return pendingMarkerDrops.delete(sessionId);
 }
 
 export function recordFailedSetupCommand(sessionId: string, command: string): void {

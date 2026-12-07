@@ -68,6 +68,7 @@ import {
   resolveSessionWorkdir,
   seedSessionSandboxVmId,
   swapSessionSandboxVmId,
+  takeFailedSetupMarkerDrop,
 } from './sandbox/session-sandbox.js';
 import type { FactorySandboxContext, SessionEnvironmentGate, SessionSetupGate } from './sandbox/session-sandbox.js';
 import { repositoryDirectoryName } from './sandbox/workdir.js';
@@ -1218,6 +1219,9 @@ export function createWorkspaceFactory(options: CreateWorkspaceFactoryOptions = 
           // Recreate stores an empty workdir. A local sandbox keeps its disk,
           // so the first start after it drops the old failure markers. Only
           // that start: later ones must keep the markers this instance wrote.
+          // A Reset or Recreate in this process asks for the same through
+          // `takeFailedSetupMarkerDrop`, but a Recreate run by another process
+          // leaves only the empty workdir behind, so both are needed.
           let dropFailureMarkers = !session.sandboxWorkdir;
           // Attached inside the construction closure, so exactly once per
           // instance: `constructSessionEntry` runs on every open and would
@@ -1228,7 +1232,7 @@ export function createWorkspaceFactory(options: CreateWorkspaceFactoryOptions = 
             // A retired instance, such as one built from a row read before a
             // Recreate or one whose start settles after the Recreate gave up
             // waiting, changes nothing the current workspace relies on: not
-            // the last VM id, not the note and not the failed commands.
+            // the last VM id, the note, the failed commands or their markers.
             if (workspaceRegistry.generation(session.sessionId) === workspaceGeneration) {
               // A created start on a different VM from the last one means the
               // old VM's files may be gone; a reconnect or a first start is not news.
@@ -1254,10 +1258,10 @@ export function createWorkspaceFactory(options: CreateWorkspaceFactoryOptions = 
               // Failures recorded against an earlier VM say nothing about a
               // created one. The setup hook reloads those its markers still record.
               if (args.outcome === 'created') clearFailedSetupCommands(session.id);
-            }
-            if (dropFailureMarkers) {
+              // Before the setup hook reads the markers back.
+              const dropMarkers = takeFailedSetupMarkerDrop(session.id) || dropFailureMarkers;
               dropFailureMarkers = false;
-              await clearFailedSetupMarkers(sessionEntry);
+              if (dropMarkers) await clearFailedSetupMarkers(sessionEntry);
             }
             if (args.outcome === 'created' && builtHeads && sessionEnvironment) {
               options.onSandboxCreated?.(sessionEnvironment.project);
