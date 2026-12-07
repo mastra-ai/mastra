@@ -310,6 +310,32 @@ export default {
 
 If setup fails, the entry clears `app` so the next request tries again. In local profiling, this cut startup time by about 20%. Measure your own Worker with `npx wrangler check startup`.
 
+## Channels
+
+If your Worker uses [`channels()`](/reference/connect/channels) from `@mastra/connect`, `npx cf dev` works but `npx cf build` fails with:
+
+```text
+Rolldown failed to resolve import "zlib-sync" from ".../node_modules/@discordjs/ws/dist/index.js".
+```
+
+`@discordjs/ws` imports `zlib-sync` as an optional dependency and falls back when it's missing. Mark it as external in `vite.config.ts` so the build leaves the import in place:
+
+```typescript title="vite.config.ts"
+import { cloudflare } from '@cloudflare/vite-plugin'
+import { defineConfig } from 'vite-plus'
+
+export default defineConfig({
+  plugins: [cloudflare()],
+  build: {
+    minify: true,
+    // highlight-next-line
+    rolldownOptions: { external: ['zlib-sync'] },
+  },
+})
+```
+
+The same setting fixes `npx vite build` when you [use Vite without `cf`](#use-vite-without-cf).
+
 ## Use Vite without `cf`
 
 The Worker entry and Mastra instance don't depend on `cf`. To use Vite and Wrangler directly, install them with the Cloudflare Vite plugin:
