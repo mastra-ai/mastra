@@ -469,6 +469,7 @@ export class LambdaMicrovmSandbox extends MastraSandbox {
 
   async #start(options?: SandboxStartOptions): Promise<SandboxStartResult> {
     const signal = options?.abortSignal;
+    // One that still can't be ended stays for the next try: it doesn't hold up this start.
     await this.#endUnrecorded();
     const record = await this.lookup();
     let outcome: SandboxStartOutcome;
@@ -884,8 +885,11 @@ export class LambdaMicrovmSandbox extends MastraSandbox {
     await this.registry.delete(this.id, microvmId).catch(() => {});
   }
 
-  /** End the VMs a start could neither record nor end; one that still can't be ended is kept for the next try. */
-  async #endUnrecorded(): Promise<void> {
+  /**
+   * End the VMs a start could neither record nor end; one that still can't be ended is kept for the next try, and
+   * returned.
+   */
+  async #endUnrecorded(): Promise<string[]> {
     for (const vm of [...this.#unrecorded]) {
       try {
         await this.terminate(vm);
@@ -894,6 +898,7 @@ export class LambdaMicrovmSandbox extends MastraSandbox {
         this.logger.warn(`Sandbox ${this.id}: still could not end unrecorded MicroVM ${vm}`, err);
       }
     }
+    return [...this.#unrecorded];
   }
 
   /** This start's VM lost the registry to another process's: end it and connect to the one recorded. */
@@ -1045,16 +1050,26 @@ export class LambdaMicrovmSandbox extends MastraSandbox {
 
   /** End the VM and forget it. Process handles on it end (137). */
   override async destroy(): Promise<void> {
-    await this.#endUnrecorded();
+    const left = await this.#endUnrecorded();
     const record = this._endpoint?.target ?? (await this.registry.get(this.id));
     this._endpoint = undefined;
-    if (!record) return;
-    await this.terminate(record.microvmId);
-    this.processes.vmEnded(record.microvmId, 'the sandbox was destroyed');
-    await this.registry.delete(this.id, record.microvmId);
-    // The mounts stay configured: a sandbox reset (`_reset()`) and started again mounts them in its new VM.
-    this.mountsToPending();
-    this.#volumes?.reset();
+    if (record) {
+      await this.terminate(record.microvmId);
+      this.processes.vmEnded(record.microvmId, 'the sandbox was destroyed');
+      await this.registry.delete(this.id, record.microvmId);
+      // The mounts stay configured: a sandbox reset (`_reset()`) and started again mounts them in its new VM.
+      this.mountsToPending();
+      this.#volumes?.reset();
+    }
+    // Not destroyed while one is still running: no registry names it, so only this instance's next destroy (or start)
+    // can end it.
+    if (left.length) {
+      throw new SandboxError(
+        `Sandbox ${this.id}: could not end MicroVM ${left.join(', ')}, which no registry record names. Destroy again, or end it with TerminateMicrovm.`,
+        'MICROVM_UNRECORDED',
+        { microvmIds: left },
+      );
+    }
   }
 
   /** Destroy, then release the AWS client when the sandbox built it (a given client stays the caller's). */

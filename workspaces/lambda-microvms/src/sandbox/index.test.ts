@@ -880,6 +880,29 @@ describe('LambdaMicrovmSandbox when the VM ends', () => {
     expect(sandbox.microvmId).not.toBe('mvm-1');
   });
 
+  it('fails a destroy that could not end a VM no record names, and ends it at the next destroy', async () => {
+    const failing: MicrovmRegistry = {
+      get: id => registry.get(id),
+      put: async () => {
+        throw new Error('database unavailable');
+      },
+      delete: (id, vm) => registry.delete(id, vm),
+    };
+    const sandbox = make({ registry: failing });
+    aws.failNext('TerminateMicrovm', awsError('ServiceException'));
+    await expect(sandbox.start()).rejects.toMatchObject({ code: 'MICROVM_UNRECORDED' });
+    aws.failNext('TerminateMicrovm', awsError('ServiceException'));
+    await expect(sandbox._destroy()).rejects.toMatchObject({
+      code: 'MICROVM_UNRECORDED',
+      details: { microvmIds: ['mvm-1'] },
+    });
+    expect(sandbox.status).not.toBe('destroyed');
+    expect(aws.vm('mvm-1').state).toBe('RUNNING');
+    await sandbox._destroy();
+    expect(sandbox.status).toBe('destroyed');
+    expect(aws.vm('mvm-1').state).toBe('TERMINATED');
+  });
+
   it('carries on with a VM whose suspend failed, its handles still reading', async () => {
     const sandbox = make();
     const h = await sandbox.processes.spawn('sleep 0.3; echo done');
