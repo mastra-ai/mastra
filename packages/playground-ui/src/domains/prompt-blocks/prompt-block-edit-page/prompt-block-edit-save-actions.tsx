@@ -10,6 +10,13 @@ import { IconFloppyDisk1 } from '@/ds/icons/central/IconFloppyDisk1';
 import { usePendingAction } from '@/hooks/use-pending-action';
 import { toast } from '@/utils/toast';
 
+/**
+ * Makes what was sent the form's new baseline and works out afresh what differs from it. It overrides the form's own
+ * `resetOptions`, which keep the dirty state for a refetch: kept here, the saved fields would still count as changed,
+ * and a later refetch would leave them as the person typed them.
+ */
+const SAVED = { keepValues: true, keepDirty: false, keepDirtyValues: false } as const;
+
 export interface PromptBlockEditSaveActionsProps {
   /**
    * The block has a version newer than its published one, so Publish is offered without new edits: the block's own
@@ -40,7 +47,7 @@ export function PromptBlockEditSaveActions({
       const submitted = form.getValues();
       await onSaveDraft(promptBlockParams(submitted));
       // Only what was sent counts as saved: what was typed while the save was on its way stays dirty.
-      form.reset(submitted, { keepValues: true });
+      form.reset(submitted, SAVED);
       toast.success('Draft saved');
     },
     { onError: error => toast.error(`Failed to save draft: ${errorMessage(error)}`) },
@@ -52,7 +59,7 @@ export function PromptBlockEditSaveActions({
       const submitted = form.getValues();
       await onPublish(promptBlockParams(submitted));
       // Published edits are saved ones, for a host that stays on the page; what was typed meanwhile stays dirty.
-      form.reset(submitted, { keepValues: true });
+      form.reset(submitted, SAVED);
       toast.success('Prompt block published');
     },
     { onError: error => toast.error(`Failed to publish: ${errorMessage(error)}`) },

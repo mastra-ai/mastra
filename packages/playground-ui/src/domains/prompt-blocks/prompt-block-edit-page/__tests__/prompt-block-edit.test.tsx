@@ -177,6 +177,41 @@ describe('PromptBlockEdit', () => {
       expect(saveButton().disabled).toBe(true);
     });
 
+    it('saves only the newer variables when the person then edits them', async () => {
+      const onSaveDraft = saveDraftSpy();
+      const { refetched } = renderEditPage({ onSaveDraft });
+
+      refetched(withRegion);
+      fireEvent.change(screen.getByRole('textbox', { name: 'Field name' }), { target: { value: 'country' } });
+
+      const { requestContextSchema } = await savedDraft(onSaveDraft);
+      expect(requestContextSchema).toEqual({ type: 'object', properties: { country: { type: 'string' } } });
+    });
+
+    it('takes a newer name after the person saved theirs', async () => {
+      const { refetched } = renderEditPage();
+      fireEvent.change(nameField(), { target: { value: 'Voice' } });
+      fireEvent.click(saveButton());
+      await settled(saveButton);
+
+      refetched({ ...tone, name: 'Brand voice' });
+
+      expect(nameField().value).toBe('Brand voice');
+      expect(saveButton().disabled).toBe(true);
+    });
+
+    it('takes a newer name after the person published theirs', async () => {
+      const { refetched } = renderEditPage();
+      fireEvent.change(nameField(), { target: { value: 'Voice' } });
+      fireEvent.click(publishButton());
+      await settled(publishButton);
+
+      refetched({ ...tone, name: 'Brand voice' });
+
+      expect(nameField().value).toBe('Brand voice');
+      expect(saveButton().disabled).toBe(true);
+    });
+
     it('keeps the variables the person changed, whole', async () => {
       const onSaveDraft = saveDraftSpy();
       const { refetched } = renderEditPage({ onSaveDraft });
