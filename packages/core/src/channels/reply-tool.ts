@@ -284,8 +284,11 @@ const EMPTY_MESSAGE = '<empty_message>';
 /** The channel tool a model falls back to for posting when `reply_in_thread` fails. */
 const POST_TOOL_NAME: ChannelToolName = 'postMessage';
 
-/** Ways a run ends without an answer to post. A suspended run posts when it finishes. */
-const NOT_ANSWERED = new Set(['error', 'aborted', 'tripwire', 'suspended']);
+/**
+ * Ways a run ends without an answer to post. A suspended run posts when it finishes. A cancelled run ends with
+ * `abort` on the durable engines and `aborted` on the plain agent.
+ */
+const NOT_ANSWERED = new Set(['error', 'abort', 'aborted', 'tripwire', 'suspended']);
 
 /**
  * The text a run ended its turn with, whether `reply_in_thread` posted, and what

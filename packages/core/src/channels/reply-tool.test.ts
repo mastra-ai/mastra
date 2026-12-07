@@ -536,13 +536,17 @@ describe('a run that answers without reply_in_thread', () => {
     expect(post).not.toHaveBeenCalled();
   });
 
-  it.each(['error', 'aborted', 'tripwire', 'suspended'])('posts nothing for a run that ends with %s', async reason => {
-    const { requestContext, post } = channelRun({ streaming: false });
+  // The durable engines end a cancelled run with `abort`, the plain agent with `aborted`.
+  it.each(['error', 'abort', 'aborted', 'tripwire', 'suspended'])(
+    'posts nothing for a run that ends with %s',
+    async reason => {
+      const { requestContext, post } = channelRun({ streaming: false });
 
-    await finishRun(processor, requestContext, [[said('Working on it')]], reason);
+      await finishRun(processor, requestContext, [[said('Working on it')]], reason);
 
-    expect(post).not.toHaveBeenCalled();
-  });
+      expect(post).not.toHaveBeenCalled();
+    },
+  );
 
   it('posts nothing for a run whose last step called a tool', async () => {
     const { requestContext, post } = channelRun({ streaming: false });

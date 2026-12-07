@@ -11,6 +11,7 @@ import type { LanguageModelV2, LanguageModelV2StreamPart } from '@ai-sdk/provide
 import { MockLanguageModelV2, convertArrayToReadableStream } from '@internal/ai-sdk-v5/test';
 import { afterEach, describe, expect, it } from 'vitest';
 import { z } from 'zod';
+import { InMemoryServerCache } from '../../../cache';
 import type { AgentChannels } from '../../../channels/agent-channels';
 import type { ChatChannelRenderContext } from '../../../channels/output-processor';
 import { ChannelReplyModeProcessor } from '../../../channels/reply-mode';
@@ -39,15 +40,43 @@ const OWN_THREAD = 'slack:C1:1';
 /**
  * One model step: a plain tool call (like `task_write`), a `reply_in_thread` call (`rejected` adds
  * a key the tool's schema refuses, as models do), a `postMessage` call into a chat thread (the run's
- * own by default), or the final text.
+ * own by default), the final text, or text the model is still writing when the run is cancelled.
  */
-type Step = { note: true } | { reply: string; rejected?: true } | { post: string; to?: string } | { text: string };
+type Step =
+  | { note: true }
+  | { reply: string; rejected?: true }
+  | { post: string; to?: string }
+  | { text: string }
+  | { partial: string };
+
+/** Streams the text, then holds the response open until the run is cancelled. */
+function unfinished(text: string, abortSignal?: AbortSignal) {
+  return new ReadableStream<LanguageModelV2StreamPart>({
+    start(controller) {
+      controller.enqueue({ type: 'stream-start', warnings: [] });
+      controller.enqueue({ type: 'text-start', id: 't' });
+      controller.enqueue({ type: 'text-delta', id: 't', delta: text });
+      abortSignal?.addEventListener(
+        'abort',
+        () => {
+          const err = new Error('Aborted');
+          err.name = 'AbortError';
+          controller.error(err);
+        },
+        { once: true },
+      );
+    },
+  });
+}
 
 function model(steps: Step[]) {
   let call = 0;
   return new MockLanguageModelV2({
-    doStream: async () => {
+    doStream: async ({ abortSignal }) => {
       const step = steps[call++]!;
+      if ('partial' in step) {
+        return { stream: unfinished(step.partial, abortSignal), rawCall: { rawPrompt: null, rawSettings: {} } };
+      }
       const note = (id: string): LanguageModelV2StreamPart => ({
         type: 'tool-call',
         toolCallId: id,
@@ -121,6 +150,8 @@ describe('a channel run that answers in plain text', () => {
   ) {
     const storage = new InMemoryStore();
     const pubsub = new SerializingPubSub();
+    // Shared like Redis in production: the processes read one run log.
+    const cache = new InMemoryServerCache();
     const posted: string[] = [];
     const llm = model(steps);
     const instance = (runsSteps: boolean) => {
@@ -190,6 +221,7 @@ describe('a channel run that answers in plain text', () => {
         agents: { 'answer-agent': agent },
         storage,
         pubsub,
+        cache,
         logger: false,
         ...(runsSteps ? {} : { workers: false as const }),
       });
@@ -200,11 +232,14 @@ describe('a channel run that answers in plain text', () => {
     if (readerRunsSteps) await reader.startWorkers();
     for (const _host of workers) await instance(true).startWorkers();
 
-    const output = await reader.getAgent('answer-agent').stream('Make a task list, then write it up.', {
+    // The person cancels the run once its unfinished answer starts to arrive.
+    const cancels = steps.some(step => 'partial' in step);
+    const agent = reader.getAgent('answer-agent');
+    const output = await agent.stream('Make a task list, then write it up.', {
       memory: { thread: 'slack-thread', resource: 'team' },
     });
-    for await (const _chunk of output.fullStream) {
-      // drain
+    for await (const chunk of output.fullStream) {
+      if (cancels && chunk.type === 'text-delta') agent.abortRunStream(output.runId!);
     }
     // The fallback post may land just after the stream ends.
     await new Promise(resolve => setTimeout(resolve, 50));
@@ -233,6 +268,14 @@ describe('a channel run that answers in plain text', () => {
   it.each(topologies)('posts a single-step answer once, on %s', async (_name, engine, workers, reads) => {
     expect(await run(engine, workers, reads, [{ text: ANSWER }])).toEqual([ANSWER]);
   });
+
+  // Technical: the durable engines end a cancelled run with `abort`, the plain agent with `aborted`.
+  it.each(topologies)(
+    'posts nothing for a run cancelled while it writes its answer, on %s',
+    async (_name, engine, workers, reads) => {
+      expect(await run(engine, workers, reads, [{ note: true }, { partial: 'All three tasks are' }])).toEqual([]);
+    },
+  );
 
   it.each(replyTopologies)(
     'posts no closing remark after the run replied with its answer, on %s',
