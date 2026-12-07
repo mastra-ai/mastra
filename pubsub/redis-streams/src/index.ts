@@ -65,15 +65,26 @@ const EXTEND_IF_OWNED_SCRIPT = `
 `;
 
 /**
- * Lua helper: delete entry `id` from stream `key` unless a consumer group
+ * Lua helpers. Stream id parts can exceed 2^53, so they are compared as digit
+ * strings (Redis never writes leading zeros): shorter is smaller, else
+ * lexicographic.
+ *
+ * `delete_if_unneeded(key, id)` deletes entry `id` unless a consumer group
  * still needs it, i.e. has not been delivered past it yet or holds it in its
  * pending list. Run right after the settling group's XACK. This is Redis 8.2's
  * `XACKDEL ... ACKED` built from commands Redis 7 and every Valkey have.
  *
- * Stream id parts can exceed 2^53, so they are compared as digit strings
- * (Redis never writes leading zeros): shorter is smaller, else lexicographic.
+ * `oldest_needed(key, named_only)` is the oldest entry a group holds pending or
+ * has yet to read, nil when no group counts. With `named_only`, fan-out groups
+ * don't count: a crashed process leaves its group behind for good.
+ *
+ * `append(...)` XADDs an event and refreshes the idle TTL. With `keep_needed`
+ * (topics in `deleteAcknowledgedTopics`) the trim never removes an entry a
+ * named group still needs: once the stream is over `maxlen`, only entries
+ * below the oldest of those go. Returns the stream length when it stays over
+ * `maxlen` because of them, else 0.
  */
-const DELETE_IF_UNNEEDED_LUA = `
+const STREAM_LUA = `
   local function cmp_part(a, b)
     if #a ~= #b then return #a < #b and -1 or 1 end
     if a == b then return 0 end
@@ -99,15 +110,58 @@ const DELETE_IF_UNNEEDED_LUA = `
     end
     return redis.call("XDEL", key, id)
   end
+  local function oldest_needed(key, named_only)
+    local oldest
+    for _, info in ipairs(redis.call("XINFO", "GROUPS", key)) do
+      local name, last
+      for i = 1, #info, 2 do
+        if info[i] == "name" then name = info[i + 1]
+        elseif info[i] == "last-delivered-id" then last = info[i + 1] end
+      end
+      if not named_only or string.sub(name, 1, 9) ~= "__fanout-" then
+        local needed = redis.call("XPENDING", key, name)[2]
+        if not needed then
+          -- The entry after the last one delivered. A sequence too large to add to exactly keeps that entry.
+          local ms, seq = string.match(last, "^(%d+)-(%d+)$")
+          needed = #seq <= 15 and (ms .. "-" .. string.format("%.0f", tonumber(seq) + 1)) or last
+        end
+        if not oldest or id_before(needed, oldest) then oldest = needed end
+      end
+    end
+    return oldest
+  end
+  local function append(key, payload, ttl, maxlen, keep_needed)
+    local over = 0
+    if tonumber(maxlen) > 0 and not keep_needed then
+      redis.call("XADD", key, "MAXLEN", "~", maxlen, "*", "event", payload)
+    else
+      redis.call("XADD", key, "*", "event", payload)
+      -- Only a stream over the cap pays for the scan of its groups.
+      if tonumber(maxlen) > 0 and redis.call("XLEN", key) > tonumber(maxlen) then
+        local oldest = oldest_needed(key, true)
+        if oldest then
+          redis.call("XTRIM", key, "MINID", oldest)
+          over = redis.call("XLEN", key)
+          if over <= tonumber(maxlen) then over = 0 end
+        else
+          redis.call("XTRIM", key, "MAXLEN", "~", maxlen)
+        end
+      end
+    end
+    if tonumber(ttl) > 0 then
+      redis.call("PEXPIRE", key, ttl)
+    end
+    return over
+  end
 `;
 
 /**
- * XACK an entry for one group, then delete it if no group still needs it.
- * KEYS[1] stream, ARGV[1] group, ARGV[2] entry id
+ * Publish to a topic in `deleteAcknowledgedTopics`, trimming as `append` does.
+ * KEYS[1] stream, ARGV[1] payload, ARGV[2] idle TTL in ms (0 = none),
+ * ARGV[3] MAXLEN (0 = no trim)
  */
-const ACK_AND_DELETE_SCRIPT = `${DELETE_IF_UNNEEDED_LUA}
-  redis.call("XACK", KEYS[1], ARGV[1], ARGV[2])
-  return delete_if_unneeded(KEYS[1], ARGV[2])
+const APPEND_SCRIPT = `${STREAM_LUA}
+  return append(KEYS[1], ARGV[1], ARGV[2], ARGV[3], true)
 `;
 
 /**
@@ -118,60 +172,44 @@ const ACK_AND_DELETE_SCRIPT = `${DELETE_IF_UNNEEDED_LUA}
  * trimmed: a group created later may still read from the earliest entry.
  * KEYS[1] stream, ARGV[1] group
  */
-const DESTROY_GROUP_AND_TRIM_SCRIPT = `${DELETE_IF_UNNEEDED_LUA}
+const DESTROY_GROUP_AND_TRIM_SCRIPT = `${STREAM_LUA}
   if redis.call("EXISTS", KEYS[1]) == 0 then return 0 end
   redis.call("XGROUP", "DESTROY", KEYS[1], ARGV[1])
-  local oldest
-  for _, info in ipairs(redis.call("XINFO", "GROUPS", KEYS[1])) do
-    local name, last
-    for i = 1, #info, 2 do
-      if info[i] == "name" then name = info[i + 1]
-      elseif info[i] == "last-delivered-id" then last = info[i + 1] end
-    end
-    local needed = redis.call("XPENDING", KEYS[1], name)[2]
-    if not needed then
-      -- The entry after the last one delivered. A sequence too large to add to exactly keeps that entry.
-      local ms, seq = string.match(last, "^(%d+)-(%d+)$")
-      needed = #seq <= 15 and (ms .. "-" .. string.format("%.0f", tonumber(seq) + 1)) or last
-    end
-    if not oldest or id_before(needed, oldest) then oldest = needed end
-  end
+  local oldest = oldest_needed(KEYS[1], false)
   if not oldest then return 0 end
   return redis.call("XTRIM", KEYS[1], "MINID", oldest)
 `;
 
 /**
- * Atomically nack a pending entry only if it is still owned by the given
- * consumer. Returns 1 if this consumer owned it and it was settled, 0 if the
- * entry was not pending for this consumer (acked, or claimed by a sibling).
+ * Settle a pending entry only if the given consumer still holds it: republish
+ * the payload (if any), XACK, and on a listed topic delete the entry once no
+ * group needs it. A consumer that lost the entry to a sibling's reclaim must
+ * not take it away from the sibling, so its late ack or nack does nothing.
+ * Returns {1, length} when settled (length as `append` returns it), {0, 0}
+ * when the consumer does not hold the entry (acked, claimed by a sibling, or
+ * its stream or group is gone).
  *
  * KEYS[1] stream key
  * ARGV[1] group, ARGV[2] consumer, ARGV[3] stream entry id,
- * ARGV[4] republish payload ('' = drop without republish),
+ * ARGV[4] republish payload ('' = settle without republish),
  * ARGV[5] stream idle TTL in ms (0 = none),
  * ARGV[6] approximate MAXLEN for the republish (0 = no trim),
- * ARGV[7] "1" to delete the settled entry once no group needs it
+ * ARGV[7] "1" on a topic in deleteAcknowledgedTopics
  */
-const NACK_IF_OWNED_SCRIPT = `${DELETE_IF_UNNEEDED_LUA}
-  local pending = redis.call("XPENDING", KEYS[1], ARGV[1], ARGV[3], ARGV[3], 1)
-  if #pending == 0 or pending[1][2] ~= ARGV[2] then
-    return 0
+const SETTLE_IF_HELD_SCRIPT = `${STREAM_LUA}
+  local pending = redis.pcall("XPENDING", KEYS[1], ARGV[1], ARGV[3], ARGV[3], 1)
+  if pending.err or #pending == 0 or pending[1][2] ~= ARGV[2] then
+    return {0, 0}
   end
+  local over = 0
   if ARGV[4] ~= "" then
-    if tonumber(ARGV[6]) > 0 then
-      redis.call("XADD", KEYS[1], "MAXLEN", "~", ARGV[6], "*", "event", ARGV[4])
-    else
-      redis.call("XADD", KEYS[1], "*", "event", ARGV[4])
-    end
-    if tonumber(ARGV[5]) > 0 then
-      redis.call("PEXPIRE", KEYS[1], ARGV[5])
-    end
+    over = append(KEYS[1], ARGV[4], ARGV[5], ARGV[6], ARGV[7] == "1")
   end
   redis.call("XACK", KEYS[1], ARGV[1], ARGV[3])
   if ARGV[7] == "1" then
     delete_if_unneeded(KEYS[1], ARGV[3])
   end
-  return 1
+  return {1, over}
 `;
 
 /**
@@ -341,6 +379,11 @@ export interface RedisStreamsPubSubConfig {
    * Approximate maximum number of entries kept per stream. On every publish we
    * issue MAXLEN ~ N which lets Redis trim opportunistically. Defaults to
    * 10_000 — set to 0 to disable trimming.
+   *
+   * On the topics in `deleteAcknowledgedTopics` the trim never removes an
+   * entry a named consumer group still holds or has not read yet, so such a
+   * stream can grow past this value (a warning is logged). Fan-out
+   * subscriptions (no `group`) do not keep entries from being trimmed.
    */
   maxStreamLength?: number;
   /**
@@ -430,6 +473,12 @@ export interface RedisStreamsPubSubConfig {
    * single-consumer group therefore holds a hung message until the process
    * restarts. Defaults to 0 (disabled). When set, it should be comfortably
    * larger than the slowest legitimate handler.
+   *
+   * @deprecated It nacks an event on a timer while its handler may still be
+   * running, so a slow handler and the event's redelivery run at the same
+   * time. Leave it at 0: renew long-running handlers with `extend`, and the
+   * reclaim loop (`reclaimIdleMs`) redelivers the events of a worker that
+   * stopped renewing them.
    */
   inFlightTimeoutMs?: number;
   /**
@@ -528,6 +577,7 @@ export class RedisStreamsPubSub extends PubSub implements LeaseProvider {
   /** Set once close() has drained publishes and is about to release the writer. */
   #writerReleased = false;
   #evictionPolicyChecked = false;
+  #untrimmedWarnedAt = new Map<string, number>();
 
   constructor(options: RedisStreamsPubSubConfig = {}) {
     super();
@@ -565,6 +615,11 @@ export class RedisStreamsPubSub extends PubSub implements LeaseProvider {
     if (!Number.isFinite(inFlightTimeout) || inFlightTimeout < 0) {
       throw new Error(
         `redis-streams: inFlightTimeoutMs must be a non-negative number (milliseconds), got ${inFlightTimeout}`,
+      );
+    }
+    if (inFlightTimeout > 0) {
+      options.logger?.warn?.(
+        'redis-streams: inFlightTimeoutMs is deprecated. It redelivers an event while its handler may still be running; renew long handlers with extend() and rely on reclaim (reclaimIdleMs) for workers that stop.',
       );
     }
     this.#inFlightTimeoutMs = inFlightTimeout;
@@ -721,19 +776,53 @@ export class RedisStreamsPubSub extends PubSub implements LeaseProvider {
   }
 
   /**
-   * Acknowledge an entry for the subscription's group. On a topic listed in
-   * `deleteAcknowledgedTopics` the entry is also deleted once no group needs
-   * it; elsewhere it stays for late subscribers, bounded by MAXLEN.
+   * Acknowledge an entry for the subscription's group, after republishing
+   * `payload` when given. On a topic listed in `deleteAcknowledgedTopics` the
+   * entry is also deleted once no group needs it; elsewhere it stays for late
+   * subscribers, bounded by MAXLEN. Returns false, having changed nothing,
+   * when this consumer no longer holds the entry.
    */
-  async #settle(sub: Subscription, streamId: string): Promise<void> {
-    if (!this.#deleteAcknowledgedTopics.has(sub.topic)) {
+  async #settle(sub: Subscription, streamId: string, payload = ''): Promise<boolean> {
+    const listed = this.#deleteAcknowledgedTopics.has(sub.topic);
+    // Nothing claims from a fan-out group's only consumer, so it always holds
+    // its entries; spare high-rate topics such as agent streams the script.
+    if (!sub.isGrouped && !payload && !listed) {
       await this.#writeClient.xAck(sub.streamKey, sub.group, streamId);
-      return;
+      return true;
     }
-    await this.#writeClient.eval(ACK_AND_DELETE_SCRIPT, {
+    const [held, length] = (await this.#writeClient.eval(SETTLE_IF_HELD_SCRIPT, {
       keys: [sub.streamKey],
-      arguments: [sub.group, streamId],
-    });
+      arguments: [
+        sub.group,
+        sub.consumer,
+        streamId,
+        payload,
+        String(this.#idleTtlFor(sub.topic)),
+        String(this.#maxStreamLength > 0 ? this.#maxStreamLength : 0),
+        listed ? '1' : '0',
+      ],
+    })) as [number, number];
+    this.#warnUntrimmed(sub.topic, length);
+    if (held !== 1) {
+      this.#logger?.debug?.('redis-streams: entry not held by this consumer (reclaimed or already settled); ignored', {
+        topic: sub.topic,
+        group: sub.group,
+        streamId,
+      });
+    }
+    return held === 1;
+  }
+
+  /** At most once a minute per topic: the stream keeps growing until the groups catch up. */
+  #warnUntrimmed(topic: string, length: number): void {
+    if (!length) return;
+    const now = Date.now();
+    if (now - (this.#untrimmedWarnedAt.get(topic) ?? 0) < 60_000) return;
+    this.#untrimmedWarnedAt.set(topic, now);
+    this.#logger?.warn?.(
+      `redis-streams: stream holds ${length} entries, over maxStreamLength (${this.#maxStreamLength}); entries a consumer group still needs are not trimmed`,
+      { topic },
+    );
   }
 
   /**
@@ -814,7 +903,6 @@ export class RedisStreamsPubSub extends PubSub implements LeaseProvider {
       createdAt,
       deliveryAttempt: event.deliveryAttempt ?? 1,
     };
-    const xaddOptions = this.#xaddTrimOptions();
     const streamKey = this.#streamKey(topic);
     const idleTtlMs = this.#idleTtlFor(topic);
     // A retry after a lost reply can append the event twice with the same event
@@ -836,7 +924,10 @@ export class RedisStreamsPubSub extends PubSub implements LeaseProvider {
         );
       });
       try {
-        return await Promise.race([this.#xaddEvent(streamKey, payload, xaddOptions, idleTtlMs), budgetExhausted]);
+        return await Promise.race([
+          this.#xaddEvent(topic, streamKey, JSON.stringify(payload), idleTtlMs),
+          budgetExhausted,
+        ]);
       } catch (error) {
         if (!isTransientPublishError(error) || this.#closed || Date.now() >= deadline) throw error;
         lastError = error;
@@ -847,7 +938,16 @@ export class RedisStreamsPubSub extends PubSub implements LeaseProvider {
     }
   }
 
-  async #xaddEvent(streamKey: string, payload: Event, xaddOptions: XaddTrimOptions, idleTtlMs: number): Promise<void> {
+  async #xaddEvent(topic: string, streamKey: string, event: string, idleTtlMs: number): Promise<void> {
+    if (this.#deleteAcknowledgedTopics.has(topic)) {
+      const length = await this.#writeClient.eval(APPEND_SCRIPT, {
+        keys: [streamKey],
+        arguments: [event, String(idleTtlMs), String(this.#maxStreamLength > 0 ? this.#maxStreamLength : 0)],
+      });
+      this.#warnUntrimmed(topic, Number(length));
+      return;
+    }
+    const xaddOptions = this.#xaddTrimOptions();
     // When a TTL is configured the write and its PEXPIRE run in one MULTI
     // transaction. A detached PEXPIRE could fail or be skipped (process exit)
     // after a successful XADD — and on the *last* write before a topic is
@@ -857,7 +957,7 @@ export class RedisStreamsPubSub extends PubSub implements LeaseProvider {
       idleTtlMs > 0
         ? this.#writeClient
             .multi()
-            .xAdd(streamKey, '*', { event: JSON.stringify(payload) }, xaddOptions)
+            .xAdd(streamKey, '*', { event }, xaddOptions)
             .pExpire(streamKey, idleTtlMs)
             .exec()
             .then(replies => {
@@ -871,7 +971,7 @@ export class RedisStreamsPubSub extends PubSub implements LeaseProvider {
                 });
               }
             })
-        : this.#writeClient.xAdd(streamKey, '*', { event: JSON.stringify(payload) }, xaddOptions);
+        : this.#writeClient.xAdd(streamKey, '*', { event }, xaddOptions);
     await promise;
   }
 
@@ -1698,15 +1798,16 @@ export class RedisStreamsPubSub extends PubSub implements LeaseProvider {
       // is hit we drop the event (xAck without republish) and warn so an
       // operator can find it in logs.
       if (attempt >= this.#maxDeliveryAttempts && !sub.uncappedEventTypes?.includes(event.type)) {
-        this.#logger?.warn?.('redis-streams: dropping event after max delivery attempts', {
-          topic: sub.topic,
-          eventType: event.type,
-          eventId: event.id,
-          attempt,
-          max: this.#maxDeliveryAttempts,
-        });
         try {
-          await this.#settle(sub, streamId);
+          if (await this.#settle(sub, streamId)) {
+            this.#logger?.warn?.('redis-streams: dropping event after max delivery attempts', {
+              topic: sub.topic,
+              eventType: event.type,
+              eventId: event.id,
+              attempt,
+              max: this.#maxDeliveryAttempts,
+            });
+          }
         } catch (err) {
           this.#logger?.debug?.('redis-streams: ack on dropped poison message failed', {
             topic: sub.topic,
@@ -1723,31 +1824,17 @@ export class RedisStreamsPubSub extends PubSub implements LeaseProvider {
         const delay = Math.min(1_000, 50 * 2 ** Math.min(attempt - 1, 5));
         await new Promise<void>(resolve => setTimeout(resolve, delay * (0.75 + Math.random() * 0.25)));
       }
-      // Republish with incremented deliveryAttempt FIRST, then ack the
-      // original entry. If the republish fails we deliberately leave the
-      // original message pending so the reclaim loop (or another consumer) can
-      // pick it up on a future tick — acking first would silently drop it.
+      // One script republishes with the incremented deliveryAttempt, refreshes
+      // the TTL and acks the original, and only while this consumer holds it:
+      // after a sibling's reclaim a late nack must neither add a second copy
+      // nor ack the sibling's entry. If it fails, the original stays pending
+      // so the reclaim loop (or another consumer) picks it up on a future tick.
       const next: Event = {
         ...event,
         deliveryAttempt: attempt + 1,
       };
-      const republishTtlMs = this.#idleTtlFor(sub.topic);
       try {
-        if (republishTtlMs > 0) {
-          // A nack republish is a write that keeps this stream in use, so it
-          // must refresh the TTL too — otherwise a retry near the end of the
-          // original window inherits the old expiry and the stream can be
-          // deleted while the retry is still being processed. Same MULTI as
-          // the write for the same reason as publish(): the republish may be
-          // the stream's final write.
-          await this.#writeClient
-            .multi()
-            .xAdd(sub.streamKey, '*', { event: JSON.stringify(next) }, this.#xaddTrimOptions())
-            .pExpire(sub.streamKey, republishTtlMs)
-            .exec();
-        } else {
-          await this.#writeClient.xAdd(sub.streamKey, '*', { event: JSON.stringify(next) }, this.#xaddTrimOptions());
-        }
+        await this.#settle(sub, streamId, JSON.stringify(next));
       } catch (err) {
         this.#logger?.warn?.('redis-streams: nack republish failed; leaving original pending for reclaim', {
           topic: sub.topic,
@@ -1762,23 +1849,13 @@ export class RedisStreamsPubSub extends PubSub implements LeaseProvider {
         sub.inFlight.delete(streamId);
         return;
       }
-      try {
-        await this.#settle(sub, streamId);
-      } catch (err) {
-        this.#logger?.debug?.('redis-streams: xAck after nack failed', {
-          topic: sub.topic,
-          err: err instanceof Error ? err.message : err,
-        });
-      } finally {
-        // Cleared only after settlement — see ack() for the reclaim-window
-        // rationale.
-        sub.inFlight.delete(streamId);
-      }
+      // Cleared only after settlement — see ack() for the reclaim-window
+      // rationale.
+      sub.inFlight.delete(streamId);
     };
 
-    // Timeout-driven nack, used by #expireInFlight. Unlike `nack` above this
-    // can run while a sibling may have reclaimed the entry, so the ownership
-    // check and the republish+xAck must be one atomic Redis step: a
+    // Timeout-driven nack, used by #expireInFlight. Like `nack` above, the
+    // ownership check and the republish+xAck are one atomic Redis step: a
     // read-then-nack would let a sibling XCLAIM land in between, and we'd
     // republish a duplicate and xAck the sibling's entry out from under it.
     // Either way the local marker is settled afterwards so a late ack/nack
@@ -1790,20 +1867,9 @@ export class RedisStreamsPubSub extends PubSub implements LeaseProvider {
       const attempt = event.deliveryAttempt ?? 1;
       const drop = attempt >= this.#maxDeliveryAttempts && !sub.uncappedEventTypes?.includes(event.type);
       const payload = drop ? '' : JSON.stringify({ ...event, deliveryAttempt: attempt + 1 } satisfies Event);
-      let owned: unknown;
+      let owned: boolean;
       try {
-        owned = await this.#writeClient.eval(NACK_IF_OWNED_SCRIPT, {
-          keys: [sub.streamKey],
-          arguments: [
-            sub.group,
-            sub.consumer,
-            streamId,
-            payload,
-            String(this.#idleTtlFor(sub.topic)),
-            String(this.#maxStreamLength > 0 ? this.#maxStreamLength : 0),
-            this.#deleteAcknowledgedTopics.has(sub.topic) ? '1' : '0',
-          ],
-        });
+        owned = await this.#settle(sub, streamId, payload);
       } catch (err) {
         this.#logger?.warn?.('redis-streams: timeout nack failed; leaving original pending for reclaim', {
           topic: sub.topic,
@@ -1821,7 +1887,7 @@ export class RedisStreamsPubSub extends PubSub implements LeaseProvider {
         return;
       }
       sub.inFlight.delete(streamId);
-      if (owned !== 1) {
+      if (!owned) {
         this.#logger?.warn?.(
           'redis-streams: handler exceeded inFlightTimeoutMs but entry is no longer owned; disowning',
           { topic: sub.topic, group: sub.group, streamId },
@@ -1967,18 +2033,9 @@ export class RedisStreamsPubSub extends PubSub implements LeaseProvider {
         });
         return;
       }
-      const payload = { event: JSON.stringify({ ...event, deliveryAttempt: attempt + 1 } satisfies Event) };
-      const replayTtlMs = this.#idleTtlFor(sub.topic);
+      const payload = JSON.stringify({ ...event, deliveryAttempt: attempt + 1 } satisfies Event);
       try {
-        if (replayTtlMs > 0) {
-          await this.#writeClient
-            .multi()
-            .xAdd(sub.streamKey, '*', payload, this.#xaddTrimOptions())
-            .pExpire(sub.streamKey, replayTtlMs)
-            .exec();
-        } else {
-          await this.#writeClient.xAdd(sub.streamKey, '*', payload, this.#xaddTrimOptions());
-        }
+        await this.#xaddEvent(sub.topic, sub.streamKey, payload, this.#idleTtlFor(sub.topic));
       } catch (err) {
         this.#logger?.warn?.('redis-streams: nack republish failed for replayed event', {
           topic: sub.topic,

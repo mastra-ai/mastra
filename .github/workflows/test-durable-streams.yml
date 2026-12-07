@@ -118,9 +118,9 @@ jobs:
           NODE_OPTIONS: '--max_old_space_size=8192'
           MASTRA_AGENT_THREAD_LEASE_TTL_MS: '3000'
 
-      # What the broker keeps after an acknowledgement is only visible in a real Redis.
-      - name: Verify acknowledged entries are deleted
-        run: pnpm exec vitest run src/delete-acknowledged.test.ts
+      # What the broker keeps, trims and lets a consumer acknowledge is only visible in a real Redis.
+      - name: Verify what the broker keeps and who can acknowledge it
+        run: pnpm exec vitest run src/delete-acknowledged.test.ts src/reclaim.test.ts src/redelivery-trim.test.ts
         working-directory: pubsub/redis-streams
 
       - name: Verify native evented request context
