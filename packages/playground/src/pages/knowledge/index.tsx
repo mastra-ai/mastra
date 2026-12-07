@@ -24,6 +24,7 @@ import { KnowledgeSequenceView } from './sequence';
 import { PageBreadcrumbs } from '@/components/ui/page-breadcrumbs';
 import { StudioSessionExpired } from '@/domains/auth/components/studio-session-expired';
 import {
+  knowledgePollInterval,
   useKnowledgeActivity,
   useKnowledgeLinkCounts,
   useKnowledgePageLinks,
@@ -92,7 +93,7 @@ function Explorer({
     states: new Map(previewIds.map((id, index) => [id, previewResults[index]])),
     onIdsChange: setPreviewIds,
   };
-  const timelineCard = useTimelineCard(knowledgeKey);
+  const timelineCard = useTimelineCard(knowledgeKey, live);
   // Chat cards link pages by the reference a tool named them with (`site:mastra#pricing`); the server reads
   // the page by it, and the URL then switches to the page's id so the tree and graph can mark it.
   const selectedPageById = useKnowledgePage(knowledgeKey, live, selectedPageId).data?.page.id;
@@ -143,17 +144,23 @@ function Explorer({
 const TIMELINE_CARD_ITEMS = 5;
 
 /** Reads the page of the selected timeline the explorer asks for, then the links of exactly those items. */
-function useTimelineCard(knowledgeKey: string) {
+function useTimelineCard(knowledgeKey: string, live: boolean) {
   const [request, setRequest] = useState<KnowledgeExplorerTimelineRequest | null>(null);
   const [items] = useKnowledgeSequence({
     knowledgeKey,
     pageId: request?.pageId ?? '',
+    refetchInterval: knowledgePollInterval(live),
     requests: request
       ? [{ limit: TIMELINE_CARD_ITEMS, includeDeleted: false, ...(request.cursor ? { cursor: request.cursor } : {}) }]
       : [],
   });
   const itemIds = useMemo(() => items?.data?.items.map(item => item.id) ?? [], [items?.data]);
-  const links = useKnowledgeItemLinks({ knowledgeKey, pageId: request?.pageId, itemIds });
+  const links = useKnowledgeItemLinks({
+    knowledgeKey,
+    pageId: request?.pageId,
+    itemIds,
+    refetchInterval: knowledgePollInterval(live),
+  });
   const data = useMemo<KnowledgeExplorerTimelinePage | undefined>(() => {
     if (!request || !items?.data) return undefined;
     const titles = new Map(links.data?.endItems.map(end => [`${end.pageId}@${end.itemId}`, end.title]));

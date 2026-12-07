@@ -190,6 +190,14 @@ describe('KnowledgePageGraph timeline card rows and their lines', () => {
     expect(row('i2').dataset.active).toBeUndefined();
   });
 
+  it.each(['Enter', ' '])('leaves %s on card controls to their own handlers', key => {
+    renderGraph();
+    for (const control of [row('i1'), screen.getByRole('button', { name: 'Older' })]) {
+      control.focus();
+      expect(fireEvent.keyDown(control, { key, code: key === 'Enter' ? 'Enter' : 'Space' })).toBe(true);
+    }
+  });
+
   it('a tap on a row keeps its lines bright after the finger lifts, until a tap on empty canvas', () => {
     const opened: string[] = [];
     renderGraph((_pageId, itemId) => opened.push(itemId));

@@ -80,11 +80,15 @@ describe('importer settle re-resolves timeline item links', () => {
     expect(await linksTo(page!.id)).toEqual([timeline.id]);
     expect(await pending()).toBe('');
 
-    // Renamed: "Rota" no longer names it, so the item's link stops resolving.
+    // An ambiguous old name must resolve to the remaining page after the importer renames its page.
+    const other = (await knowledge.upsertPage({ scope: 'docs:acme', path: 'other', name: 'Rota' })).page;
+    expect(await linksTo(page!.id)).toEqual([]);
+    expect(await linksTo(other.id)).toEqual([]);
     const renamed = await flush([rota('Roster')]);
     expect(renamed).toMatchObject({ updated: 1, refused: [], pending: false });
     expect(renamed).not.toHaveProperty('fallback');
     expect(await linksTo(page!.id)).toEqual([]);
+    expect(await linksTo(other.id)).toEqual([timeline.id]);
     expect(await pending()).toBe('');
   });
 

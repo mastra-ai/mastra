@@ -2021,12 +2021,20 @@ function KnowledgePageGraphInner({
         (width - covered.left - covered.right - NUDGE_PADDING * 2) / (union.right - union.left),
         (height - top - bottom - NUDGE_PADDING * 2) / (union.bottom - union.top),
       );
-      if (fitZoom >= view.zoom) box = union;
-      else if (fitZoom >= CARD_MIN_ZOOM) {
+      if (fitZoom >= CARD_MIN_ZOOM) box = union;
+    }
+    if (anchor.type === 'timeline') {
+      const fitZoom = Math.max(
+        CARD_MIN_ZOOM,
+        Math.min(
+          (width - covered.left - covered.right - NUDGE_PADDING * 2) / (box.right - box.left),
+          (height - top - bottom - NUDGE_PADDING * 2) / (box.bottom - box.top),
+        ),
+      );
+      if (fitZoom < view.zoom) {
         // Zoom out just enough, centring the card and its ends in the uncovered pane.
-        const x =
-          covered.left + (width - covered.left - covered.right) / 2 - ((union.left + union.right) / 2) * fitZoom;
-        const y = top + (height - top - bottom) / 2 - ((union.top + union.bottom) / 2) * fitZoom;
+        const x = covered.left + (width - covered.left - covered.right) / 2 - ((box.left + box.right) / 2) * fitZoom;
+        const y = top + (height - top - bottom) / 2 - ((box.top + box.bottom) / 2) * fitZoom;
         void flow.setViewport({ zoom: fitZoom, x, y }, duration ? { duration } : undefined);
         return;
       }
@@ -2114,18 +2122,23 @@ function KnowledgePageGraphInner({
   // and again once its item links arrive (read after the items), to bring in the pages they reach.
   // Paging Newer or Older keeps the same card, so the view stays put while its lines go and come back.
   const cardShown = !!openTimeline && !!timeline;
+  const cardPopulated = cardShown && (timeline?.items.length ?? 0) > 0;
   const cardHasLines = itemView.lines.length > 0;
-  const linesFittedFor = useRef<string | null>(null);
+  const cardFitted = useRef<{ pageId: string | null; populated: boolean; lines: boolean } | null>(null);
   useEffect(() => {
     if (!cardShown) {
-      linesFittedFor.current = null;
+      cardFitted.current = null;
       return;
     }
-    if (linesFittedFor.current === openTimelineId) return;
-    // The first view of the graph already fits a card shown with its lines.
-    if (cardHasLines) linesFittedFor.current = openTimelineId;
-    if (initialized.current) nudgeToSelection(fitDuration(prefersMotion()));
-  }, [cardShown, cardHasLines, openTimelineId, nudgeToSelection]);
+    const prior = cardFitted.current?.pageId === openTimelineId ? cardFitted.current : null;
+    const changed = !prior || (cardPopulated && !prior.populated) || (cardHasLines && !prior.lines);
+    cardFitted.current = {
+      pageId: openTimelineId,
+      populated: cardPopulated || !!prior?.populated,
+      lines: cardHasLines || !!prior?.lines,
+    };
+    if (changed && initialized.current) nudgeToSelection(fitDuration(prefersMotion()));
+  }, [cardShown, cardPopulated, cardHasLines, openTimelineId, nudgeToSelection]);
 
   // First click selects; a click on the page that is already selected opens it. A double-click is the two.
   const activate = (page: KnowledgePagePayload) => {
@@ -2142,6 +2155,7 @@ function KnowledgePageGraphInner({
   const onKeyDown = (event: React.KeyboardEvent) => {
     if (event.key !== 'Enter' && event.key !== ' ') return;
     const flowNode = (event.target as HTMLElement).closest<HTMLElement>('.react-flow__node');
+    if (event.target !== flowNode) return;
     // An item tag opens the item it names, as a click on it does.
     const tag = flowNode?.querySelector<HTMLElement>('[data-testid="knowledge-item-tag"]');
     if (tag?.dataset.pageId && tag.dataset.itemId) {

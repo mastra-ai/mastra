@@ -344,6 +344,48 @@ describe('Knowledge page', () => {
     });
   });
 
+  describe('when an older timeline item is opened by its link', () => {
+    it('loads the selected item directly without replacing the normal list', async () => {
+      withInstance(knowledgeGraphWithTimeline);
+      let directReads = 0;
+      server.use(
+        http.get(`${api}/main/pages/page-runbook`, () =>
+          HttpResponse.json({
+            ...paymentsPageView,
+            page: runbookPage,
+            notes: [],
+            sequence: { orderBy: 'timeline', itemSchema: null },
+          }),
+        ),
+        http.get(`${api}/main/pages/page-runbook/links`, () =>
+          HttpResponse.json({ pages: [], edges: [], truncated: false } satisfies KnowledgePageLinksResponse),
+        ),
+        http.get(`${api}/main/pages/page-runbook/sequence`, ({ request }) => {
+          if (new URL(request.url).searchParams.get('itemId') === 'old') {
+            directReads++;
+            return HttpResponse.json({
+              ...runbookTimelineItems,
+              items: runbookTimelineItems.items
+                .slice(0, 1)
+                .map(item => ({
+                  ...item,
+                  id: 'old',
+                  title: 'First rollout months ago',
+                  body: 'First rollout months ago',
+                })),
+              nextCursor: null,
+            });
+          }
+          return HttpResponse.json(runbookTimelineItems);
+        }),
+      );
+      renderPage('/knowledge?view=page&page=page-runbook&item=old');
+      expect(await screen.findByText('First rollout months ago')).toBeTruthy();
+      expect(await screen.findByText('Paused rollout')).toBeTruthy();
+      expect(directReads).toBe(1);
+    });
+  });
+
   describe('when a timeline is selected in the graph', () => {
     beforeAll(() => {
       // React Flow re-measures a node whose type changes (circle to card) and reads the pane zoom from this.
@@ -378,6 +420,29 @@ describe('Knowledge page', () => {
     };
     // The card node is drawn again as its data arrives, so each check reads the one on screen now.
     const cardText = () => screen.getByTestId('knowledge-timeline-card').textContent ?? '';
+
+    it('polls the card items and links when the server cannot stream changes', async () => {
+      let itemReads = 0;
+      let linkReads = 0;
+      openCard(
+        () => {
+          itemReads++;
+          return HttpResponse.json(runbookTimelineItems);
+        },
+        () => {
+          linkReads++;
+          return HttpResponse.json({ items: [], pages: [], endItems: [] } satisfies KnowledgeItemLinksResponse);
+        },
+      );
+      await waitFor(() => expect(linkReads).toBe(1));
+      await waitFor(
+        () => {
+          expect(itemReads).toBeGreaterThan(1);
+          expect(linkReads).toBeGreaterThan(1);
+        },
+        { timeout: 7_000 },
+      );
+    }, 10_000);
 
     it('says the items could not load when the timeline read fails, not that it has none', async () => {
       openCard(

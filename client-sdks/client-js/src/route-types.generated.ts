@@ -14231,6 +14231,8 @@ export interface GetKnowledgeKnowledgeKeyActivity_RouteContract {
 export type GetKnowledgeKnowledgeKeyPagesPageIdSequence_PathParams = GetKnowledgeKnowledgeKeyPagesPageId_PathParams;
 
 export type GetKnowledgeKnowledgeKeyPagesPageIdSequence_QueryParams = {
+  /** Read this live item by ID instead of listing; use without other query parameters */
+  itemId?: string | undefined;
   /** Items that happened at or after this ISO 8601 date-time; timeline sequences only */
   since?: string | undefined;
   /** Items that happened before this ISO 8601 date-time; timeline sequences only */

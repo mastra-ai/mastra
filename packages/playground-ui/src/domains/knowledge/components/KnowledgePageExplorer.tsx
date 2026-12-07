@@ -1287,7 +1287,11 @@ export function KnowledgePageExplorer({
   const focusedSequenceId = focusedSequence?.sequence && !focusedSequence.isScope ? focusedSequence.id : undefined;
   // The open timeline card's pages, newest first: the cursors read so far, the last one shown. Selecting
   // another timeline starts it again from its newest items.
-  const timelineCardId = timelineCard && focusedSequenceId ? focusedSequenceId : null;
+  const graphTimeline = focusedSequenceId ? pagesById.get(focusedSequenceId) : undefined;
+  const timelineCardId =
+    timelineCard && graphTimeline && !graphTimeline.isScope && graphTimeline.sequence?.orderBy === 'timeline'
+      ? graphTimeline.id
+      : null;
   const [timelineCursors, setTimelineCursors] = useState<{ pageId: string | null; cursors: Array<string | null> }>({
     pageId: null,
     cursors: [null],

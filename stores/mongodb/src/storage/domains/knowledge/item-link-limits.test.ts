@@ -1,15 +1,11 @@
 import { describe, expect, it } from 'vitest';
 
-import { resolveMongoDBConfig } from '../../db';
-import { MongoKnowledgePages } from './pages';
+import { KnowledgeMongoDB } from './index';
 
-// No sequences here, so these reads find nothing and never connect, but they refuse a limit every other store refuses.
-const store = new MongoKnowledgePages({
-  connector: resolveMongoDBConfig({ uri: 'mongodb://localhost:1/?serverSelectionTimeoutMS=1', dbName: 'unused' }),
-  bounds: async () => ({
-    assertKnowledgePageDescriptionWithinBound: () => {},
-    assertKnowledgeNoteTextWithinBound: () => {},
-  }),
+// The public domain must return empty reads without connecting: this adapter has no sequences.
+const store = new KnowledgeMongoDB({
+  uri: 'mongodb://localhost:1/?serverSelectionTimeoutMS=1',
+  dbName: 'unused',
 });
 
 describe('MongoDB item link reads', () => {

@@ -12,6 +12,7 @@ const pool = new Pool({ connectionString: process.env.KNOWLEDGE_PG_URL ?? defaul
 const schemaName = `knowledge_sequence_link_sources_plan_${process.pid}`;
 afterAll(async () => {
   await pool.query(`DROP SCHEMA IF EXISTS "${schemaName}" CASCADE`);
+  await pool.query(`DROP SCHEMA IF EXISTS "${schemaName}_lock" CASCADE`);
   await pool.end();
 });
 
@@ -59,7 +60,50 @@ it('finds the items linking a page through the ref and target indexes', async ()
     await client.query('ROLLBACK');
     expect(plan).toContain('mastra_knowledge_sequence_item_links_by_ref_c');
     expect(plan).toContain('mastra_knowledge_sequence_item_links_to');
+    expect(plan).toMatch(/Index Cond:.*ref.*>=.*ref.*</);
   } finally {
     client.release();
+  }
+});
+
+it('serializes link replacement without a version against the sequence lock', async () => {
+  const schema = `${schemaName}_lock`;
+  await pool.query(`CREATE SCHEMA "${schema}"`);
+  const store = new KnowledgePG({ pool, schemaName: schema });
+  await store.init();
+  const { scope } = await store.materializeScope({
+    address: 'org:locks',
+    declaration: 'org:$orgId',
+    name: 'Locks',
+    provenance: host,
+  });
+  const page = await store.createPage({ parentId: scope.id, name: 'Log', provenance: host });
+  const sequences = store.sequences as KnowledgeSequencesStorage;
+  await sequences.markSequence({ pageId: page.id });
+  const blocker = await pool.connect();
+  let settled = false;
+  let replacement: Promise<void> | undefined;
+  try {
+    await blocker.query('BEGIN');
+    await blocker.query(`SELECT "pageId" FROM "${schema}".mastra_knowledge_sequences WHERE "pageId" = $1 FOR UPDATE`, [
+      page.id,
+    ]);
+    replacement = sequences
+      .replaceItemLinks({ sequenceId: page.id, itemId: 'a', bodyLinks: [{ ref: 'runbook', toPageId: null, count: 1 }] })
+      .then(() => {
+        settled = true;
+      });
+    await vi.waitFor(async () => {
+      const waiting = await pool.query(
+        `SELECT 1 FROM pg_stat_activity WHERE wait_event_type = 'Lock' AND query LIKE $1`,
+        [`%${schema}%FOR UPDATE%`],
+      );
+      expect(settled || waiting.rowCount! > 0).toBe(true);
+    });
+    expect(settled).toBe(false);
+  } finally {
+    await blocker.query('ROLLBACK');
+    blocker.release();
+    await replacement;
   }
 });

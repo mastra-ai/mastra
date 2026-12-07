@@ -79,10 +79,16 @@ function renderGraph() {
 type Box = { left: number; top: number; right: number; bottom: number };
 
 function nodeBox(node: Element | null | undefined): Box {
-  const element = node as HTMLElement | null;
-  const [, x = '0', y = '0'] = /translate\((-?[\d.]+)px, ?(-?[\d.]+)px\)/.exec(element?.style.transform ?? '') ?? [];
-  const width = Number.parseFloat(element?.style.width ?? '0');
-  const height = Number.parseFloat(element?.style.height ?? '0');
+  expect(node).toBeInstanceOf(HTMLElement);
+  const element = node as HTMLElement;
+  const position = /translate\((-?[\d.]+)px, ?(-?[\d.]+)px\)/.exec(element.style.transform);
+  expect(position).not.toBeNull();
+  if (!position) throw new Error('Missing graph node position');
+  const [, x, y] = position;
+  const width = Number.parseFloat(element.style.width);
+  const height = Number.parseFloat(element.style.height);
+  expect(width).toBeGreaterThan(0);
+  expect(height).toBeGreaterThan(0);
   return { left: Number(x), top: Number(y), right: Number(x) + width, bottom: Number(y) + height };
 }
 

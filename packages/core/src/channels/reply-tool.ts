@@ -4,8 +4,11 @@ import { z } from 'zod';
 import { parseMemoryRequestContext } from '../memory/types';
 import type { OutputResult, Processor, ProcessOutputResultArgs, ProcessOutputStreamArgs } from '../processors';
 import type { RequestContext } from '../request-context';
+import type { MemoryStorage } from '../storage/domains/memory/base';
+import { RunFenceConflictError } from '../storage/run-fencing';
 import type { ChunkType } from '../stream';
 import { createTool } from '../tools';
+import type { ToolExecutionContext } from '../tools/types';
 import type { ChannelToolName } from './chat-tools';
 import type { ChatChannelRenderContext } from './output-processor';
 import { DEFAULT_LINK_LABEL, NEW_CHANNEL_THREAD_KEY } from './thread-link-processor';
@@ -33,8 +36,6 @@ type RenderResolver = (requestContext: RequestContext) => Promise<ChatChannelRen
  * The only way a channel run speaks in reply mode, where the adapter hides reply
  * text. Posting becomes a choice the agent makes, so it stops narrating each
  * step into the thread and can say nothing on purpose.
- *
- * @internal
  */
 export interface ChannelReplyOptions {
   /** Finds the chat thread to post to: the run's own, or the one its thread is linked to. */
@@ -43,7 +44,12 @@ export interface ChannelReplyOptions {
   link?: ChannelThreadLinkProcessorOptions;
 }
 
-/** @internal */
+/**
+ * The `reply_in_thread` tool. Reply mode adds it to a model step by itself; register
+ * it on the agent too when tool steps can run on another process (evented runs on
+ * several servers), so that process can rebuild it. Reply mode then uses the agent's.
+ * With reply text shown, reply mode leaves it out of the step, since the text already posts.
+ */
 export function createChannelReplyTool(requestContext: RequestContext, options: ChannelReplyOptions) {
   const { resolveRender } = options;
   return {
@@ -53,14 +59,29 @@ export function createChannelReplyTool(requestContext: RequestContext, options: 
         'Post a message in this chat thread. Use it for anything the people there should see: a short note that you are starting a longer job, a question you need answered, and the outcome when you finish. Post when you have something new; do not repeat yourself or post that nothing changed. If a turn on this thread ends with plain text and no post, that text is posted for you. To stay quiet, do not call it and end your turn with an empty message.',
       inputSchema: replyInput,
       execute: async (input, context) => {
-        const link = claimFirstReplyLink(requestContext, options.link);
-        const suffix = link ? `\n\n[${options.link?.label ?? DEFAULT_LINK_LABEL}](${link})` : '';
-        // ChannelReplyStreamProcessor may already be streaming this call's text
-        // into the thread; finish that post rather than posting it again.
+        // A tool step can run again after its post went out: its worker died, or the
+        // step was retried, before the result was saved. Claim the call first so the
+        // retry, here or on another process, doesn't post the reply a second time.
+        const claim = await claimReply(context);
         const toolCallId = context?.agent?.toolCallId;
         const streamed = toolCallId ? replyStreams(requestContext).get(toolCallId) : undefined;
         if (toolCallId) replyStreams(requestContext).delete(toolCallId);
+        if (claim === 'taken') {
+          context?.mastra
+            ?.getLogger()
+            ?.warn('[channels] skipped a reply_in_thread call that an earlier attempt already claimed', {
+              runId: context.agent?.runId,
+              toolCallId,
+            });
+          await streamed?.discard();
+          return { posted: true };
+        }
+        let link: string | undefined;
         try {
+          link = claimFirstReplyLink(requestContext, options.link);
+          const suffix = link ? `\n\n[${options.link?.label ?? DEFAULT_LINK_LABEL}](${link})` : '';
+          // ChannelReplyStreamProcessor may already be streaming this call's text
+          // into the thread; finish that post rather than posting it again.
           if (!streamed || !(await streamed.finish(input.text, suffix))) {
             const render = await resolveRender(requestContext);
             if (!render) throw new Error('This session is no longer linked to a chat thread.');
@@ -68,12 +89,110 @@ export function createChannelReplyTool(requestContext: RequestContext, options: 
           }
         } catch (error) {
           if (link) requestContext.set(LINKED_KEY, undefined satisfies LinkState);
+          await claim?.release();
           throw error;
         }
         if (link) requestContext.set(LINKED_KEY, 'posted' satisfies LinkState);
         return { posted: true };
       },
     }),
+  };
+}
+
+/** Thread metadata: the `reply_in_thread` calls that already posted (or started to), newest last. */
+const REPLIES_KEY = 'mastra__channelReplies';
+const KEPT_REPLIES = 100;
+const RELEASE_ATTEMPTS = 3;
+
+/**
+ * Drops a finished run's claims so they don't pile up in thread metadata. Its tool
+ * steps can't run again once the run is over. Claims are keyed by run, but the run
+ * id isn't available here, so this matches the run's call ids.
+ */
+async function releaseRunReplies(
+  memoryStore: MemoryStorage,
+  requestContext: RequestContext,
+  steps: OutputResult['steps'],
+): Promise<void> {
+  const memory = parseMemoryRequestContext(requestContext);
+  const threadId = memory?.thread?.id;
+  if (!threadId) return;
+  const ids = new Set<string>();
+  for (const step of steps) {
+    for (const part of step.content ?? []) {
+      if (part.type === 'tool-call' && part.toolName === REPLY_TOOL_NAME) ids.add(part.toolCallId);
+    }
+  }
+  if (!ids.size) return;
+  const ours = (key: string) => ids.has(key.slice(key.indexOf(':') + 1));
+  await memoryStore.updateThreadMetadata({
+    id: threadId,
+    resourceId: memory?.resourceId,
+    update: latest => {
+      const keys = Array.isArray(latest.metadata?.[REPLIES_KEY]) ? (latest.metadata[REPLIES_KEY] as string[]) : [];
+      return keys.some(ours) ? { [REPLIES_KEY]: keys.filter(key => !ours(key)) } : undefined;
+    },
+  });
+}
+
+/**
+ * Records this call on the run's memory thread, atomically where the store is
+ * transactional. Resolves `taken` when an earlier attempt of the same call got
+ * there first; that attempt posted, or died while posting, so this one skips:
+ * a lost reply is rarer here than a duplicate. Without a memory thread there is
+ * nothing to record in and the call always posts.
+ */
+async function claimReply(
+  context: ToolExecutionContext | undefined,
+): Promise<'taken' | { release(): Promise<void> } | undefined> {
+  const { toolCallId, threadId, resourceId, runId } = context?.agent ?? {};
+  const memoryStore = threadId && toolCallId ? await context?.mastra?.getStorage()?.getStore('memory') : undefined;
+  if (!memoryStore || !threadId) return undefined;
+  const key = `${runId ?? ''}:${toolCallId}`;
+  const claimed = (metadata: Record<string, unknown> | undefined) =>
+    Array.isArray(metadata?.[REPLIES_KEY]) ? (metadata[REPLIES_KEY] as string[]) : [];
+  let taken = false;
+  try {
+    const thread = await memoryStore.updateThreadMetadata({
+      id: threadId,
+      resourceId,
+      update: latest => {
+        const keys = claimed(latest.metadata);
+        taken = keys.includes(key);
+        return taken ? undefined : { [REPLIES_KEY]: [...keys, key].slice(-KEPT_REPLIES) };
+      },
+    });
+    if (!thread) return undefined;
+  } catch (error) {
+    // A fenced-out worker no longer owns the run; another one does and will post.
+    if (error instanceof RunFenceConflictError) throw error;
+    context?.mastra?.getLogger()?.warn('[channels] could not record a reply; posting it unrecorded', { error });
+    return undefined;
+  }
+  if (taken) return 'taken';
+  return {
+    // The post failed, so a retry should post. A claim left behind would skip that retry.
+    release: async () => {
+      for (let attempt = 1; ; attempt++) {
+        try {
+          await memoryStore.updateThreadMetadata({
+            id: threadId,
+            resourceId,
+            update: latest => ({ [REPLIES_KEY]: claimed(latest.metadata).filter(k => k !== key) }),
+          });
+          return;
+        } catch (error) {
+          if (attempt < RELEASE_ATTEMPTS) continue;
+          context?.mastra
+            ?.getLogger()
+            ?.error('[channels] could not release a failed reply; a retry of this call will skip it', {
+              key,
+              error,
+            });
+          return;
+        }
+      }
+    },
   };
 }
 
@@ -193,17 +312,21 @@ export class ChannelReplyStreamProcessor implements Processor {
   readonly id = 'channel-reply-stream';
   readonly #resolveRender: RenderResolver;
   readonly #postsUnsentAnswer: (requestContext: RequestContext) => boolean;
+  readonly #memoryStore: () => Promise<MemoryStorage | undefined>;
 
   /**
    * @param postsUnsentAnswer Whether a run that ends without replying gets its
    * final text posted: only runs that came in on a channel whose adapter uses `replyMode`.
+   * @param memoryStore Where `reply_in_thread` records its calls, cleared when the run ends.
    */
   constructor(
     resolveRender: RenderResolver,
     postsUnsentAnswer: (requestContext: RequestContext) => boolean = () => false,
+    memoryStore: () => Promise<MemoryStorage | undefined> = async () => undefined,
   ) {
     this.#resolveRender = resolveRender;
     this.#postsUnsentAnswer = postsUnsentAnswer;
+    this.#memoryStore = memoryStore;
   }
 
   async processOutputStream({ part, state, requestContext }: ProcessOutputStreamArgs): Promise<ChunkType> {
@@ -264,7 +387,18 @@ export class ChannelReplyStreamProcessor implements Processor {
    * run's finish reach different processes (COR-1694).
    */
   async processOutputResult({ messageList, result, requestContext }: ProcessOutputResultArgs) {
-    if (!requestContext || NOT_ANSWERED.has(result.finishReason)) return messageList;
+    if (!requestContext) return messageList;
+    if (result.finishReason !== 'suspended') {
+      try {
+        const memoryStore = await this.#memoryStore();
+        if (memoryStore) await releaseRunReplies(memoryStore, requestContext, result.steps);
+      } catch (error) {
+        (await this.#resolveRender(requestContext))?.logger?.warn('[channels] could not clear recorded replies', {
+          error,
+        });
+      }
+    }
+    if (NOT_ANSWERED.has(result.finishReason)) return messageList;
     const { text, replied, posts } = runEnding(result.steps);
     if (!text || replied || !this.#postsUnsentAnswer(requestContext)) return messageList;
     const render = await this.#resolveRender(requestContext);

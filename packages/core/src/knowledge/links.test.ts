@@ -369,7 +369,13 @@ describe('timeline item body links', () => {
       provenance,
     });
     if (mode === 'immediate') await refreshKnowledgeLinksTo(storage, [renamed]);
-    else await repairKnowledgeItemLinks(storage, { refs: ['future'], toPageIds: [target.id] }, { limit: 100 });
+    else {
+      const repaired = await repairKnowledgeLinks(storage, {
+        synced: [renamed],
+        refreshed: [{ page: renamed, withDescendants: false }],
+      });
+      await repairKnowledgeItemLinks(storage, repaired.items, { limit: 100 });
+    }
     expect(await edges(target.id)).toEqual([[timeline.id, 'body', 1]]);
   });
 

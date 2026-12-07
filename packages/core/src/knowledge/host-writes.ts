@@ -451,11 +451,10 @@ async function relinkMovedSubtree(storage: KnowledgeStorage, moved: KnowledgePag
   // Every carried page may now sit in another scope, where its links by name resolve differently.
   const carried = await knowledgeSubtree(storage, moved);
   for (const page of carried) await syncKnowledgePageBodyLinks(storage, page);
-  let itemsLeft: KnowledgeLinkRefreshIncompleteError | undefined;
+  let itemsLeft: unknown;
   try {
     await relinkMovedKnowledgeItems(storage, carried);
   } catch (error) {
-    if (!(error instanceof KnowledgeLinkRefreshIncompleteError)) throw error;
     itemsLeft = error;
   }
   try {
@@ -464,9 +463,13 @@ async function relinkMovedSubtree(storage: KnowledgeStorage, moved: KnowledgePag
       maxSources: MAX_KNOWLEDGE_TREE_LINK_REFRESH_SOURCES,
     });
   } catch (error) {
-    if (itemsLeft && error instanceof KnowledgeLinkRefreshIncompleteError) {
+    if (
+      itemsLeft instanceof KnowledgeLinkRefreshIncompleteError &&
+      error instanceof KnowledgeLinkRefreshIncompleteError
+    ) {
       throw new KnowledgeLinkRefreshIncompleteError(`${itemsLeft.message}. ${error.message}`);
     }
+    if (itemsLeft) throw new AggregateError([itemsLeft, error], `${String(itemsLeft)}. ${String(error)}`);
     throw error;
   }
   if (itemsLeft) throw itemsLeft;

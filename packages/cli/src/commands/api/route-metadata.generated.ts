@@ -3429,6 +3429,7 @@ export const API_ROUTE_METADATA = {
     "queryParams": [
       "cursor",
       "includeDeleted",
+      "itemId",
       "limit",
       "order",
       "q",

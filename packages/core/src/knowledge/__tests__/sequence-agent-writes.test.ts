@@ -132,6 +132,7 @@ describe('knowledge_sequence: agents write their own items', () => {
             body: 'see [[Runbook]]',
           });
     expect(written.item).toMatchObject({ body: 'see [[Runbook]]' });
+    expect(written.warning).toContain('knowledge.reindexLinks()');
     expect(warnings.some(message => message.includes('knowledge.reindexLinks()'))).toBe(true);
   });
 
