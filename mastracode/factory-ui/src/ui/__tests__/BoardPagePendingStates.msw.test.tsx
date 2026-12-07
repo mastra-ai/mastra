@@ -7,6 +7,7 @@ import { createMemoryRouter, matchRoutes, RouterProvider } from 'react-router';
 import { describe, expect, it } from 'vitest';
 
 import { queryKeys } from '../../api/keys';
+import { workBoardInfo } from '../../../e2e/ui/board-catalog';
 import { listedRepository } from '../../../e2e/ui/factory-projects';
 import { pushableFeedStream } from '../../../e2e/ui/feed-stream';
 import { server } from '../../../e2e/ui/msw-server';
@@ -495,15 +496,32 @@ describe('Board card pending states', () => {
     expect(within(moved).queryByText('Agent run ended in error')).not.toBeInTheDocument();
   });
 
-  it('reenters the current phase of a multi-stage card when the board host loads an interrupted run', async () => {
+  it('reenters a later held phase on a board without a pull request loop', async () => {
     stubBoardEndpoints();
     const requests: unknown[] = [];
     const ineligibleReads: string[] = [];
+    const { flow: _flow, ...boardWithoutLoop } = workBoardInfo;
     server.use(
+      http.get(`${TEST_BASE_URL}/web/factory/projects/${FACTORY_ID}/boards`, () =>
+        HttpResponse.json({
+          boards: [
+            {
+              ...boardWithoutLoop,
+              phases: boardWithoutLoop.phases
+                .toSorted((a, b) => Number(b.id === 'triage') - Number(a.id === 'triage'))
+                .map(phase =>
+                  phase.id === 'triage'
+                    ? { ...phase, transitions: [], nextPhases: [], title: 'No-loop Triage' }
+                    : phase,
+                ),
+            },
+          ],
+        }),
+      ),
       http.get(`${TEST_BASE_URL}/web/factory/projects/${FACTORY_ID}/work-items`, () =>
         HttpResponse.json({
           workItems: [
-            { ...workItem, stages: ['triage', 'review'] },
+            { ...workItem, stages: ['triage', 'execute'] },
             { ...workItem, id: 'done-item', sourceKey: 'github-issue:2', title: 'Done item', stages: ['done'] },
             { ...workItem, id: 'resting-item', sourceKey: 'github-issue:3', title: 'Resting item', stages: ['intake'] },
           ],
@@ -511,7 +529,7 @@ describe('Board card pending states', () => {
       ),
       http.get(`${TEST_BASE_URL}/web/factory/projects/${FACTORY_ID}/work-items/${ITEM_ID}/run-state`, () =>
         HttpResponse.json({
-          runState: { state: 'needs_attention', phase: 'triage', attempts: 1, probes: 0 },
+          runState: { state: 'needs_attention', phase: 'execute', attempts: 1, probes: 0 },
         }),
       ),
       http.get(`${TEST_BASE_URL}/web/factory/projects/${FACTORY_ID}/work-items/:itemId/run-state`, ({ params }) => {
@@ -528,7 +546,7 @@ describe('Board card pending states', () => {
               transitionId: 'retry',
               itemId: ITEM_ID,
               revision: 2,
-              stage: 'triage',
+              stage: 'execute',
               decisions: [],
             },
           });
@@ -537,10 +555,10 @@ describe('Board card pending states', () => {
     );
     const user = userEvent.setup();
     const { client } = renderWorkBoard();
-    const card = await screen.findByRole('article', { name: 'Fix login bug' });
-    expect(await within(card).findByText('Agent run interrupted')).toBeVisible();
-    await user.click(within(card).getByRole('button', { name: 'Retry interrupted run' }));
-    await waitFor(() => expect(requests).toEqual([expect.objectContaining({ stage: 'triage', reenter: true })]));
+    expect(await screen.findByText('No-loop Triage')).toBeVisible();
+    const retry = await screen.findByRole('button', { name: 'Retry interrupted run' });
+    await user.click(retry);
+    await waitFor(() => expect(requests).toEqual([expect.objectContaining({ stage: 'execute', reenter: true })]));
     await waitForMutationsIdle(client);
     expect(screen.getByRole('article', { name: 'Done item' })).toBeVisible();
     expect(screen.getByRole('article', { name: 'Resting item' })).toBeVisible();

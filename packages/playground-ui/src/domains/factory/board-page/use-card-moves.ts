@@ -84,7 +84,8 @@ export function useCardMoves({
     const definition = boardOf(boards, item);
     if (!pullRequestMayEnter(definition, item, toStage)) return;
     // Only a board without a pull request loop is held to its declared moves here; the server judges the rest.
-    if (boardLoop(definition) === undefined) {
+    const reentersHeldPhase = options.reenter === true && item.stages.includes(toStage);
+    if (!reentersHeldPhase && boardLoop(definition) === undefined) {
       const phase = definition?.phases.find(candidate => item.stages.includes(candidate.id));
       if (!phase || (phase.id !== toStage && !phase.transitions.some(target => target.to === toStage))) return;
     }
