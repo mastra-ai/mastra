@@ -1239,6 +1239,10 @@ export const GET_OBSERVATIONAL_MEMORY_ROUTE = createRoute({
       }
 
       if (processorServesRecords) {
+        // Thread-scoped records are keyed by thread: without one there is no record to read.
+        if (!effectiveThreadId && omConfig.scope !== 'resource') {
+          return { record: null, history: undefined };
+        }
         const record = await (omProcessor as any).getRecord(effectiveThreadId ?? '', effectiveResourceId);
         const history = await (omProcessor as any).getHistory(
           effectiveThreadId ?? '',
