@@ -1,3 +1,4 @@
+import { NOTIFICATION_NOT_BEFORE_METADATA_KEY } from '@mastra/code-sdk';
 import { InMemoryNotificationsStorage } from '@mastra/core/notifications';
 import type { SendNotificationSignalInput } from '@mastra/core/notifications';
 import { describe, expect, it, vi } from 'vitest';
@@ -81,7 +82,7 @@ function setup({
       async (input: SendNotificationSignalInput, target: { resourceId: string; threadId: string }) => {
         sent.push({ input, target });
         // Defers to the sender's not-before time, as the code agent's delivery policy does.
-        const notBefore = input.metadata?.mastracodeNotBefore;
+        const notBefore = input.metadata?.[NOTIFICATION_NOT_BEFORE_METADATA_KEY];
         const deliverAt =
           typeof notBefore === 'string' && Date.parse(notBefore) > Date.now() ? new Date(notBefore) : undefined;
         const record = await notifications.createNotification({

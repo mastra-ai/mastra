@@ -10,7 +10,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { resolveAuthenticatedCredentialTenant, setCredentialStoreProvider } from '../agents/credential-resolver.js';
 import type { CredentialTenant } from '../agents/credential-resolver.js';
 import type { CredentialStore } from '../auth/types.js';
-import { createMastraCode } from '../index.js';
+import { NOTIFICATION_NOT_BEFORE_METADATA_KEY, createMastraCode } from '../index.js';
 
 vi.setConfig({ testTimeout: 60_000 });
 
@@ -130,6 +130,8 @@ async function start({
         }),
   });
   controller = code.controller;
+  // Stops run in reverse: the store closes after the controller, so its file can be removed.
+  stops.push(() => storage.close());
   stops.push(() => code.controller.shutdown?.());
   return { code, storage, ownerContext };
 }
@@ -259,10 +261,10 @@ describe('waking a Factory-style session that is not live in this process', () =
 });
 
 /**
- * A message held back by a rate limit: pending on the evicted session A's
- * thread with a `deliverAt` a little in the future, as a deferred send leaves
- * it. The first dispatch pass runs after it is due, the way the shared core
- * dispatch schedule would after a restart.
+ * A message held back by a rate limit, sent to the evicted session A's thread
+ * with a not-before time a little in the future, as Factory sends one. The
+ * first dispatch pass runs after it is due, the way the shared core dispatch
+ * schedule would after a restart.
  */
 async function deferToEvictedSession(options: Parameters<typeof start>[0]) {
   const started = await start(options);
@@ -275,17 +277,21 @@ async function deferToEvictedSession(options: Parameters<typeof start>[0]) {
   });
   const threadId = session.thread.getId()!;
   await code.controller.deleteSession({ sessionId: SESSION_ID });
+  const notBefore = new Date(Date.now() + 1_000);
+  const sent = await code.codeAgent.sendNotificationSignal(
+    {
+      source: 'factory-session',
+      kind: 'message',
+      summary: 'session-b: over the cap, sent later',
+      priority: 'medium',
+      metadata: { [NOTIFICATION_NOT_BEFORE_METADATA_KEY]: notBefore.toISOString() },
+    },
+    { resourceId: SESSION_ID, threadId },
+  );
+  // The policy defers it to that time without bringing the owner's session back for it.
+  expect(sent.record).toMatchObject({ status: 'pending', deliverAt: notBefore });
+  expect(await code.controller.getSession(SESSION_ID)).toBeUndefined();
   const notifications = (await storage.getStore('notifications'))!;
-  await notifications.createNotification({
-    agentId: code.codeAgent.id,
-    resourceId: SESSION_ID,
-    threadId,
-    source: 'factory-session',
-    kind: 'message',
-    summary: 'session-b: over the cap, sent later',
-    priority: 'medium',
-    deliverAt: new Date(Date.now() + 1_000),
-  });
   const corePass = () =>
     dispatchDueNotifications({
       mastra: code.controller.getMastra()!,
@@ -299,10 +305,8 @@ async function deferToEvictedSession(options: Parameters<typeof start>[0]) {
 
 describe('a deferred session message to a session that is not live in this process', () => {
   it('is delivered by the resource dispatcher after the core pass brings the session back, without a pubsub', async () => {
+    // The controller runs its own dispatcher from boot, so the core pass only resumes and holds.
     const { code, corePass, record } = await deferToEvictedSession({ resume: 'owner', pubsub: false });
-    // A mounted controller runs its own dispatcher; the core pass then only resumes and holds.
-    code.startNotificationDispatch();
-    stops.push(() => code.stopNotificationDispatch());
 
     const pass = await corePass();
 

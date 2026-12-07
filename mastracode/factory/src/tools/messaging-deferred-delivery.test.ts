@@ -121,12 +121,15 @@ async function startInstance(sessions: Awaited<ReturnType<typeof seedSessions>>[
     if (!row?.factoryProjectId) throw new Error(`no row for ${sessionId}`);
     return row;
   };
+  const storage = new LibSQLStore({ id: 'deferred-messages', url: `file:${path.join(directory, 'mastra.db')}` });
+  // Stops run in reverse, and callers add the instance's shutdown after this: the store closes last.
+  stops.push(() => storage.close());
   const code = await createMastraCode({
     cwd: directory,
     homeDir: directory,
     configDir: '.mastracode-test',
     settingsPath,
-    storage: new LibSQLStore({ id: 'deferred-messages', url: `file:${path.join(directory, 'mastra.db')}` }),
+    storage,
     storageBackend: 'libsql',
     pubsub: new EventEmitterPubSub(),
     disableMcp: true,
@@ -253,6 +256,11 @@ describe('session messages past the rate cap', () => {
       { timeout: 30_000 },
     );
     expect((await pass()).delivered).toEqual([]);
+    // The latest request carries the whole conversation: each message once, in the order sent.
+    const latest = JSON.stringify(mock.getRequests().at(-1)!.body);
+    const occurrences = (text: string) => latest.split(text).length - 1;
+    expect([occurrences('first past the cap'), occurrences('second past the cap')]).toEqual([1, 1]);
+    expect(latest.indexOf('first past the cap')).toBeLessThan(latest.indexOf('second past the cap'));
   });
 
   it('keep a low-priority message from waking an idle session when it is delivered late', async () => {
