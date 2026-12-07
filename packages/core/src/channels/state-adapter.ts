@@ -3,6 +3,7 @@ import type { Lock, QueueEntry, StateAdapter } from 'chat';
 import type { MastraServerCache } from '../cache/base';
 import type { LeaseProvider } from '../events/pubsub';
 import type { IMastraLogger } from '../logger/logger';
+import type { StorageThreadType } from '../memory/types';
 import type { MemoryStorage } from '../storage/domains/memory/base';
 
 /** Chat SDK value keys a different worker may need to read back. */
@@ -96,26 +97,22 @@ export class MastraStateAdapter implements StateAdapter {
       );
       return;
     }
-    await this.memoryStore.patchThread({
-      id: thread.id,
-      metadata: {
-        ...thread.metadata,
-        channel_subscribed: 'true',
-        ...this.ownerStamp(thread.metadata),
-      },
-    });
+    await this.setSubscribed(thread, 'true');
   }
 
   async unsubscribe(threadId: string): Promise<void> {
     const thread = await this.findThreadByExternalId(threadId);
     if (!thread) return;
-    await this.memoryStore.patchThread({
+    await this.setSubscribed(thread, 'false');
+  }
+
+  // Updates from the latest metadata: other writers (such as the reply tool's
+  // call records) share these thread metadata keys.
+  private async setSubscribed(thread: StorageThreadType, subscribed: 'true' | 'false') {
+    await this.memoryStore.updateThreadMetadata({
       id: thread.id,
-      metadata: {
-        ...(thread.metadata ?? {}),
-        channel_subscribed: 'false',
-        ...this.ownerStamp(thread.metadata),
-      },
+      resourceId: thread.resourceId,
+      update: latest => ({ channel_subscribed: subscribed, ...this.ownerStamp(latest.metadata) }),
     });
   }
 

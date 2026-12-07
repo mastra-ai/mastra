@@ -78,6 +78,35 @@ describe('MastraStateAdapter', () => {
       expect(await adapter.isSubscribed(externalThreadId)).toBe(false);
     });
 
+    it.each(['subscribe', 'unsubscribe'] as const)(
+      '%s keeps metadata another writer added after the thread was looked up',
+      async method => {
+        // The reply tool records its calls on the same thread metadata. A write that
+        // lands between the lookup and the subscription update must survive it.
+        await memoryStore.updateThreadMetadata({
+          id: 'mastra-thread-1',
+          update: () => ({ mastra__channelReplies: ['run-0:call-0'] }),
+        });
+        const listThreads = memoryStore.listThreads.bind(memoryStore);
+        vi.spyOn(memoryStore, 'listThreads').mockImplementationOnce(async args => {
+          const stale = await listThreads(args);
+          await memoryStore.updateThreadMetadata({
+            id: 'mastra-thread-1',
+            update: () => ({ mastra__channelReplies: ['run-0:call-0', 'run-1:call-1'] }),
+          });
+          return stale;
+        });
+
+        await adapter[method](externalThreadId);
+
+        const thread = await memoryStore.getThreadById({ threadId: 'mastra-thread-1' });
+        expect(thread?.metadata).toMatchObject({
+          mastra__channelReplies: ['run-0:call-0', 'run-1:call-1'],
+          channel_subscribed: method === 'subscribe' ? 'true' : 'false',
+        });
+      },
+    );
+
     it('returns false for unknown thread IDs', async () => {
       expect(await adapter.isSubscribed('unknown:thread')).toBe(false);
     });
