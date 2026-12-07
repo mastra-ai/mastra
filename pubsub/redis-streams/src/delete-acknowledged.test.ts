@@ -201,14 +201,18 @@ describe('acknowledged entries on the workflow queue topics', () => {
       let release!: () => void;
       const gate = new Promise<void>(r => (release = r));
       let retried = false;
-      const cb: EventCallback = async (ev, ack, nack) => {
+      const cb: EventCallback = async (ev, ack, nack, extend) => {
         if ((ev.deliveryAttempt ?? 1) === 1) {
           // Timeout mode: never settle, so the reclaim loop nacks on the handler's behalf.
           if (mode === 'nack') await nack?.();
           return;
         }
         retried = true;
+        // Keep the retry alive while gated so the timeout does not redeliver it as attempt 3.
+        const renew = setInterval(() => void extend?.(), 50);
+        cleanups.push(async () => clearInterval(renew));
         await gate;
+        clearInterval(renew);
         await ack?.();
       };
       await pubsub.subscribe('workflows', cb, { group: 'g' });
