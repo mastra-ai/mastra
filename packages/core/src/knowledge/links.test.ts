@@ -493,6 +493,19 @@ describe('timeline item body links', () => {
     expect(await storage.listItemLinkWindow({ pageId: timeline.id, itemIds: [item.id], read: 'all' })).toEqual([]);
   });
 
+  it('links an item only when nothing pads the @, as a rename finds item refs by `<page key>@`', async () => {
+    const { storage, timeline, write } = await setup();
+    const item = await write('decision', 'a decision');
+    const [links] = await knowledgeItemBodyLinks(storage, timeline, [
+      `[[#general @${item.id}]] [[#general@ ${item.id}]] [[#general@${item.id}]]`,
+    ]);
+    expect(links?.map(link => [link.ref, link.toPageId, link.toItemId])).toEqual([
+      [`#general @${item.id}`, null, null],
+      [`#general@ ${item.id}`, null, null],
+      [`#general@${item.id}`, timeline.id, item.id],
+    ]);
+  });
+
   it.each([2, 200])('uses two page lookup passes for an unresolved ref with %i @ characters', async count => {
     const { storage, timeline } = await setup();
     const getPages = vi.spyOn(storage, 'getPages');

@@ -137,8 +137,11 @@ class BodyLinkResolver {
       if (this.#answers.get(keyOf(ref)) !== null || this.#ambiguous.has(keyOf(ref))) continue;
       const at = ref.lastIndexOf('@');
       if (at <= 0 || at === ref.length - 1) continue;
-      const [pageId] = (await this.#resolvePages([ref.slice(0, at)], homeScopeId)).values();
+      // Nothing may pad the `@`: a rename finds item refs by `<page key>@`, so a padded one would never be re-resolved.
+      const pageRef = ref.slice(0, at);
       const itemId = ref.slice(at + 1);
+      if (pageRef !== pageRef.trimEnd() || itemId !== itemId.trimStart()) continue;
+      const [pageId] = (await this.#resolvePages([pageRef], homeScopeId)).values();
       if (pageId && (await this.#isKnownItem(pageId, itemId))) {
         answer(ref, pageId);
         this.#items.set(keyOf(ref), itemId);
