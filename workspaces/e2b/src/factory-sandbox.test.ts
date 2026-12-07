@@ -213,7 +213,10 @@ describe('E2BFactorySandbox', () => {
     // Factory's read-only attach relies on this: without it a gone VM would be replaced.
     const reattachOf = (sandbox: E2BFactorySandbox, ctx: FactorySandboxContext) =>
       (sandbox.create(ctx, {}) as any)._constructorOptions.reattach;
-    expect(reattachOf(new E2BFactorySandbox({}), { ...context(), reattach: 'required' })).toBe('required');
+    // A host default of 'best-effort' must not let a read-only attach replace a gone VM.
+    expect(reattachOf(new E2BFactorySandbox({ reattach: 'best-effort' }), { ...context(), reattach: 'required' })).toBe(
+      'required',
+    );
     expect(reattachOf(new E2BFactorySandbox({ reattach: 'required' }), context())).toBe('required');
     expect(reattachOf(new E2BFactorySandbox({}), context())).toBeUndefined();
   });

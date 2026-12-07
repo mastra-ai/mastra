@@ -940,6 +940,8 @@ describe('PlatformSandbox', () => {
         environmentId: 'env_123',
         fetch: fetchMock,
         e2bExecRunner: runner,
+        // The context's 'required' must win over a host default that allows a replacement.
+        reattach: 'best-effort',
       }).create(
         { sessionId: 'session-1', sandboxId: 'sbx_gone', reattach: 'required', getRepositoryAccess: undefined },
         {},
