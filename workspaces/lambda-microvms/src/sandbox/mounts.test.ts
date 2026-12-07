@@ -353,6 +353,34 @@ describe('S3 Files volumes', () => {
   });
 
   it.skipIf(!root)(
+    'a call made while a resume applies the volumes waits for the bucket mount too, and writes to the bucket',
+    async () => {
+      installTools();
+      fs.mkdirSync(path.join(remote, 'b-1'));
+      const at = path.join(tmp, 'data');
+      const volume = { fileSystemId: 'fs-0abc', mountPath: path.join(tmp, 'workspace') };
+      // The volume list is read slowly at the resume, as a host's lookup can be: a second call comes meanwhile.
+      let hold: Promise<void> | undefined;
+      let reading: () => void = () => {};
+      const sandbox = make({ volumes: async () => (reading(), await hold, [volume]) });
+      sandbox.mounts.add({ [at]: fakeFs({ type: 's3', bucket: 'b-1', region: 'eu-west-1' }) });
+      await sandbox.start();
+      await sh(sandbox, `umount ${at}`);
+      await aws.suspendFromOutside(sandbox.microvmId!);
+      let release!: () => void;
+      hold = new Promise(resolve => (release = resolve));
+      const read = new Promise<void>(resolve => (reading = resolve));
+      const first = sh(sandbox, 'true');
+      await read;
+      const second = sh(sandbox, `echo shared > ${at}/written.txt`);
+      await new Promise(resolve => setTimeout(resolve, 50));
+      release();
+      await Promise.all([first, second]);
+      expect(fs.readFileSync(path.join(remote, 'b-1', 'written.txt'), 'utf8')).toBe('shared\n');
+    },
+  );
+
+  it.skipIf(!root)(
     'with replaceVmOnVolumeRemoval, a resume that finds a volume no longer listed ends the VM',
     async () => {
       installTools();

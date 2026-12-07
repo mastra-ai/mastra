@@ -327,6 +327,8 @@ export class LambdaMicrovmSandbox extends MastraSandbox {
   readonly #mountOp = new AsyncLocalStorage<true>();
   /** That check, shared by every call that resumed the VM at once. */
   #mountsCheck?: Promise<void>;
+  /** A resume's checks, the volumes then the mounts, from the resume until both are done: calls wait for them. */
+  #resumeCheck?: Promise<void>;
   /**
    * Mount paths that were mounted, then could not be mounted again after a resume. Calls fail while any is here (each
    * tries the mount again first), so none reaches the VM's own directory where the bucket should be. A start, which
@@ -415,7 +417,11 @@ export class LambdaMicrovmSandbox extends MastraSandbox {
       if (!endpoint) throw new SandboxNotReadyError(this.id);
       // A mount lost at a resume: tried again before the call, which fails while it stays lost. A call that comes while
       // the check after a resume is still running waits for it too, rather than use a path that isn't mounted yet.
-      if (!this.#mountOp.getStore() && (this.#lost.size || this.#mountsCheck)) {
+      // A volume operation's own commands don't wait on a resume's checks, which wait on the volumes.
+      const resumeCheck = this.#volumeOp.getStore() ? undefined : this.#resumeCheck;
+      if (!this.#mountOp.getStore() && (this.#lost.size || this.#mountsCheck || resumeCheck)) {
+        // Its failure is the resuming call's to report: this call tries the mounts again below and fails on its own.
+        await resumeCheck?.catch(() => {});
         await this.#checkMounts();
         // A stop or a start while it waited: resolve the VM in use now, as after the volume check below.
         if (this._endpoint !== endpoint) continue;
@@ -597,11 +603,21 @@ export class LambdaMicrovmSandbox extends MastraSandbox {
    * caused is only counted: the next call checks.
    */
   async #afterResume(endpoint: Endpoint): Promise<void> {
-    if (this.#volumes) {
-      this.#resumes++;
-      if (!this.#volumeOp.getStore()) await this.#checkVolumes(endpoint);
+    if (this.#volumes) this.#resumes++;
+    if (!this.#volumes || this.#volumeOp.getStore()) return this.#checkMounts();
+    // Calls are held for the mount check from the resume on, not only once the volumes are checked: one that came
+    // meanwhile would otherwise find the volume check done and the mount check not yet started, and go on to a path
+    // that may not be mounted.
+    const check = (async () => {
+      await this.#checkVolumes(endpoint);
+      await this.#checkMounts();
+    })();
+    this.#resumeCheck = check;
+    try {
+      await check;
+    } finally {
+      if (this.#resumeCheck === check) this.#resumeCheck = undefined;
     }
-    await this.#checkMounts();
   }
 
   /**
