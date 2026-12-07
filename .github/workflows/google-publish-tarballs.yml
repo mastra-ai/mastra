@@ -73,7 +73,12 @@ jobs:
             console.log(`::error::${message}`);
             process.exit(1);
           };
-          if (!/^[a-zA-Z][a-zA-Z0-9-]*$/.test(TAG) || /^(latest|next|alpha|beta|rc|stable)$/.test(TAG)) {
+          // npm refuses tags that are semver ranges, such as v1 or x.
+          if (
+            !/^[a-zA-Z][a-zA-Z0-9-]*$/.test(TAG) ||
+            /^(latest|next|alpha|beta|rc|stable)$/.test(TAG) ||
+            /^v*(?:[xX]|0|[1-9][0-9]*)$/.test(TAG)
+          ) {
             fail(`"${TAG}" is not a snapshot tag.`);
           }
           const unscoped = new Set(['mastra', 'create-mastra', 'mastracode', 'create-factory']);
@@ -148,14 +153,20 @@ jobs:
               execFileSync('tar', ['-xzOf', tarball, 'package/package.json'], { encoding: 'utf8' }),
             );
             const url = `${GAR_NPM_REGISTRY}${name.replace('/', '%2f')}/${version}`;
+            const isPublished = async () =>
+              (await fetch(url, { headers: { authorization: `Bearer ${PUBLISH_REGISTRY_TOKEN}` } })).ok;
             // A re-run skips what an earlier attempt uploaded.
-            const existing = await fetch(url, { headers: { authorization: `Bearer ${PUBLISH_REGISTRY_TOKEN}` } });
-            if (existing.ok) {
+            if (await isPublished()) {
               console.log(`${name}@${version} is already published`);
               return true;
             }
             for (let attempt = 1; attempt <= 3; attempt++) {
               if (await npmPublish(tarball)) return true;
+              // The upload may have landed even though npm reported a failure.
+              if (DRY_RUN !== 'true' && (await isPublished())) {
+                console.log(`${name}@${version} was published despite the error`);
+                return true;
+              }
               await new Promise(resolve => setTimeout(resolve, attempt * 5000));
             }
             console.log(`::error::Could not publish ${name}@${version}`);
