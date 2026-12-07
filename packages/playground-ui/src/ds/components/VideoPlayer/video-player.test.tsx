@@ -437,6 +437,32 @@ describe('VideoPlayer', () => {
       expect(getVideo().currentTime).toBe(12.2);
     });
 
+    it('visits markers 5 ms apart one at a time with Shift and the arrows', async () => {
+      const { user } = renderPlayer({
+        children: (
+          <>
+            <VideoPlayer.Marker time={12}>Clicked Deploy</VideoPlayer.Marker>
+            <VideoPlayer.Marker time={12.005}>Request sent</VideoPlayer.Marker>
+            <VideoPlayer.Marker time={12.005}>Same moment</VideoPlayer.Marker>
+            <VideoPlayer.Marker time={12.01}>Console error</VideoPlayer.Marker>
+          </>
+        ),
+      });
+      loadVideo(60);
+      getPlayer().focus();
+
+      await user.keyboard('{Shift>}{ArrowRight}{/Shift}');
+      expect(getVideo().currentTime).toBe(12);
+      await user.keyboard('{Shift>}{ArrowRight}{/Shift}');
+      expect(getVideo().currentTime).toBe(12.005);
+      await user.keyboard('{Shift>}{ArrowRight}{/Shift}');
+      expect(getVideo().currentTime).toBe(12.01);
+      await user.keyboard('{Shift>}{ArrowLeft}{/Shift}');
+      expect(getVideo().currentTime).toBe(12.005);
+      await user.keyboard('{Shift>}{ArrowLeft}{/Shift}');
+      expect(getVideo().currentTime).toBe(12);
+    });
+
     it('stays put when there is no marker in that direction', async () => {
       const { user } = renderWithMarkers();
       getPlayer().focus();
