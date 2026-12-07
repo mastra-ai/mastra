@@ -412,7 +412,8 @@ const sessionAttachments = new Map<string, SessionSandboxAttachmentEntry>();
  * `reattach: 'required'`. Never runs clone, checkout or setup, and never
  * calls `stop()`, which on E2B would pause the VM under a live session.
  * Concurrent callers share one attach. Any attach or command failure drops
- * the attachment, so the next read attaches again.
+ * the attachment, so the next read attaches again; a failure other than a
+ * lost VM is logged at warn.
  */
 export async function attachSessionSandbox(
   session: SourceControlSession,
@@ -455,7 +456,14 @@ export async function attachSessionSandbox(
     return { attachment };
   } catch (error) {
     if (sessionAttachments.get(session.id) === current) dropSessionSandboxAttachment(session.id);
-    return { reason: isReattachFailure(error) ? 'gone' : 'attach-failed' };
+    if (isReattachFailure(error)) return { reason: 'gone' };
+    // Every read retries the attach, and the reason alone can't tell a
+    // missing proxy URL from a storage or provider error.
+    console.warn('[Mastra Factory] Read-only session sandbox attach failed', {
+      sessionId: session.sessionId,
+      error: boundedError(error),
+    });
+    return { reason: 'attach-failed' };
   }
 }
 
