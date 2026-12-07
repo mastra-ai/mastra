@@ -59,7 +59,7 @@ When using `import { env } from 'cloudflare:workers'`, `D1Store` must be initial
 
 ### Using in a Cloudflare Worker without HTTP routes
 
-If you want to call Mastra directly in a Worker (for example, to run an agent or trigger a workflow) without serving HTTP routes, you don't need `CloudflareDeployer`. Access the D1 binding from the worker's `env` parameter and call Mastra programmatically.
+If you want to call Mastra directly in a Worker (for example, to run an agent or trigger a workflow) without serving HTTP routes, you don't need `CloudflareDeployer`. Access the D1 binding from the worker's `env` parameter and call Mastra programmatically. To serve Mastra's HTTP routes from a Worker you write yourself, see [Deploy to Cloudflare](/integrations/deploy/cloudflare).
 
 ```typescript
 import { D1Store } from '@mastra/cloudflare-d1'

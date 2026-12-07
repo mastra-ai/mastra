@@ -38,7 +38,6 @@ const mastra = new Mastra({
 
 ## Documentation
 
-- [Deploy to Cloudflare](https://mastra.ai/integrations/deploy/cloudflare)
 - [CloudflareDeployer reference](https://mastra.ai/reference/deployer/cloudflare)
 
 ## Changelog
