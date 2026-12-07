@@ -15,8 +15,10 @@ import type {
   FactorySandboxContext as CoreFactorySandboxContext,
   MastraSandbox,
   SandboxStartHook,
+  WorkspaceFilesystem,
   WorkspaceSandbox,
 } from '@mastra/core/workspace';
+import { FilesystemError } from '@mastra/core/workspace';
 import { resolveProjectEnvironment } from '../environment/session-environment.js';
 import type { FactoryProjectsStorage } from '../storage/domains/projects/base.js';
 import type { SourceControlSession, SourceControlStorageHandle } from '../storage/domains/source-control/base.js';
@@ -483,6 +485,41 @@ export class SessionSandboxGoneError extends Error {
   }
 }
 
+/**
+ * The filesystem with every method's failure passed through `readFailure`,
+ * except a filesystem error such as `FileNotFoundError` or an `ENOENT`: those
+ * describe a path, and `SandboxFilesystem` decides what to do from them.
+ */
+function withReadFailures(
+  filesystem: WorkspaceFilesystem,
+  readFailure: (error: unknown) => Error,
+): WorkspaceFilesystem {
+  return new Proxy(filesystem, {
+    get(target, key, receiver) {
+      const value = Reflect.get(target, key, receiver);
+      if (typeof value !== 'function') return value;
+      const mapped = (error: unknown): unknown =>
+        error instanceof FilesystemError || (error as { code?: unknown } | null)?.code === 'ENOENT'
+          ? error
+          : readFailure(error);
+      // Synchronous methods stay synchronous; only a rejected promise is mapped asynchronously.
+      return (...args: unknown[]) => {
+        let result: unknown;
+        try {
+          result = value.apply(target, args);
+        } catch (error) {
+          throw mapped(error);
+        }
+        return result instanceof Promise
+          ? result.catch((error: unknown) => {
+              throw mapped(error);
+            })
+          : result;
+      };
+    },
+  });
+}
+
 /** True for a provider's lost-VM error under `reattach: 'required'`, or one already turned into {@link SessionSandboxGoneError}. */
 function isReattachFailure(error: unknown): boolean {
   return (
@@ -563,20 +600,33 @@ async function openSessionSandboxAttachment(
   const executeCommand = sandbox.executeCommand?.bind(sandbox);
   if (!executeCommand) throw new Error(`Sandbox '${sandbox.id}' cannot run commands`);
   // Route errors reach the browser by message, and a provider's message names
-  // the VM and its internals, so a failed command is rethrown with a fixed one.
+  // the VM and its internals, so a failed read is rethrown with a fixed one.
+  const readFailure = (error: unknown): Error => {
+    onCommandError();
+    if (isReattachFailure(error)) return new SessionSandboxGoneError();
+    console.warn('[Mastra Factory] Read on a read-only session sandbox failed', {
+      sessionId: session.sessionId,
+      error: boundedError(error),
+    });
+    return new Error('Session workspace could not be read', { cause: error });
+  };
   sandbox.executeCommand = async (...args) => {
     try {
       return await executeCommand(...args);
     } catch (error) {
-      onCommandError();
-      if (isReattachFailure(error)) throw new SessionSandboxGoneError();
-      console.warn('[Mastra Factory] Command on a read-only session sandbox failed', {
-        sessionId: session.sessionId,
-        error: boundedError(error),
-      });
-      throw new Error('Session workspace could not be read', { cause: error });
+      throw readFailure(error);
     }
   };
+  // `SandboxFilesystem` reads through the provider's native files API when it
+  // has one, so those calls get the same mapping. The provider exposes it as a
+  // getter, hence an own property that shadows it.
+  const native = (sandbox as WorkspaceSandbox).filesystem;
+  if (native) {
+    Object.defineProperty(sandbox, 'filesystem', {
+      configurable: true,
+      value: withReadFailures(native, readFailure),
+    });
+  }
 
   // Probed in the VM; the stored `sandboxWorkdir` is never trusted.
   const workdir = await resolveSessionWorkdir(session.id, sandbox, repository.slug);

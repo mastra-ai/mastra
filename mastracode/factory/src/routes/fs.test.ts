@@ -1754,7 +1754,10 @@ describe('session reads from a process that never opened the workspace', () => {
    * `dieAfterProbe`, the proxy reports the VM destroyed (410) once the attach
    * has probed its home, as when the VM goes away while being read.
    */
-  function platformSessionFs({ dieAfterProbe = false } = {}) {
+  function platformSessionFs({
+    dieAfterProbe = false,
+    dieWhen,
+  }: { dieAfterProbe?: boolean; dieWhen?: (command: string) => boolean } = {}) {
     vi.stubEnv('MASTRA_WORKSPACE_PROXY_URL', 'https://proxy.test');
     const requests: string[] = [];
     let gone = false;
@@ -1783,7 +1786,7 @@ describe('session reads from a process that never opened the workspace', () => {
       return new Response('{}', { status: 500 });
     });
     const e2bExecRunner: PlatformFactorySandboxOptions['e2bExecRunner'] = async (_lease, { command }) => {
-      if (command === 'pwd' && dieAfterProbe) gone = true;
+      if ((command === 'pwd' && dieAfterProbe) || dieWhen?.(command)) gone = true;
       const stdout =
         command === 'pwd'
           ? '/home/user\n'
@@ -1793,8 +1796,13 @@ describe('session reads from a process that never opened the workspace', () => {
               ? ' M src/edited.ts\0'
               : command.includes('mastracode-numstat')
                 ? '3\t1\tsrc/edited.ts\0'
-                : '';
-      const exitCode = command.includes('--name-status') ? 1 : 0;
+                : // The file route's symlink check, then `SandboxFilesystem`'s before a native call.
+                  command.includes('readlink -f --')
+                  ? '/home/user/repo\0/home/user/repo/README.md\0'
+                  : command.includes('realpath "$p"')
+                    ? '/home/user/repo\n/home/user/repo'
+                    : '';
+      const exitCode = command.includes('--name-status') || command.includes('check-ignore') ? 1 : 0;
       return { exitCode, stdout, stderr: '', truncated: false, timedOut: false };
     };
     const session = makeSession();
@@ -1864,5 +1872,33 @@ describe('session reads from a process that never opened the workspace', () => {
     for (const sent of [requests, reread.requests]) {
       expect(sent.some(request => request.startsWith('POST /') && !request.includes('/sbx-1/'))).toBe(false);
     }
+  });
+
+  // The tree and file routes read through the provider's native files API
+  // after a symlink check that runs as a command; the VM can go in between.
+  it('reads a VM that goes away before a native file call as gone, without its id or the provider message', async () => {
+    const beforeNativeCall = (command: string) => command.includes('realpath "$p"');
+
+    const listing = platformSessionFs({ dieWhen: beforeNativeCall });
+    const tree = await (
+      await requestSessionRoute('/web/workspace/tree', listing.deps)
+    )(`?workspacePath=${listing.session.sessionId}`);
+    expect(tree.status).toBe(200);
+    expect(await tree.json()).toEqual({
+      workspacePath: listing.session.sessionId,
+      path: '',
+      available: false,
+      reason: 'gone',
+      entries: [],
+    });
+
+    const reading = platformSessionFs({ dieWhen: beforeNativeCall });
+    const file = await (
+      await requestSessionRoute('/web/workspace/file', reading.deps)
+    )(`?workspacePath=${reading.session.sessionId}&path=README.md`);
+    expect(file.status).toBe(403);
+    expect(await file.json()).toEqual({ error: 'Session workspace is not available: its sandbox no longer exists' });
+    // The native call was reached: the lease it asked for is what found the VM gone.
+    expect(reading.requests.filter(request => request === 'POST /sbx-1/exec-lease').length).toBeGreaterThan(0);
   });
 });
