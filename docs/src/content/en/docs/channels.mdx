@@ -284,7 +284,7 @@ export const yourAgent = new Agent({
 })
 ```
 
-A retried reply call usually posts once: when the run has a memory thread, the tool records each call on it before posting, so a call that already ran is skipped. The thread keeps the last 100 calls. Without a memory thread, or if recording the call fails, the tool posts without that protection. If a server stops after recording a call but before Slack accepts the post, that reply is lost rather than sent twice. Duplicate protection across servers needs a storage adapter that updates thread metadata atomically, such as PostgreSQL or LibSQL.
+A retried reply call usually posts once: when the run has a memory thread, the tool records each call on it before posting, so a call that already ran is skipped. The records are cleared when the run ends. Without a memory thread, or if recording the call fails, the tool posts without that protection. If a server stops after recording a call but before Slack accepts the post, that reply is lost rather than sent twice. Duplicate protection across servers needs a storage adapter that updates thread metadata atomically, such as PostgreSQL or LibSQL.
 
 Runs that didn't start from a message, such as a schedule or a web chat on a thread that started in a channel, find the thread from their memory thread and post there too.
 

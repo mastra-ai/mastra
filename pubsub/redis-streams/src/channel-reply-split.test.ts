@@ -44,7 +44,12 @@ describe('Slack reply tool across processes', () => {
   };
 
   /** Runs the agent from `api`. With `workers`, api hands the tool steps to them mid model step. */
-  async function run({ workers = [] as Record<string, string>[], shared = {} as Record<string, string> } = {}) {
+  async function run({
+    workers = [] as Record<string, string>[],
+    shared = {} as Record<string, string>,
+    // A worker started once the first one dies, to pick up its unsaved tool step.
+    replace = false,
+  } = {}) {
     storage = await makeStorageDir('mastra-reply-split-');
     env = { REDIS_URL, KEY_PREFIX: `reply-split-${randomUUID()}`, STORAGE_URL: storage.storageUrl, ...shared };
     const handOff = workers.length > 0;
@@ -56,6 +61,10 @@ describe('Slack reply tool across processes', () => {
           const procs = workers.map((extra, i) => spawn('worker', `worker-${i}`, extra));
           for (const proc of procs) await waitForLine(proc, 'worker-ready');
           await redis.set(`${env.KEY_PREFIX}:go`, '1');
+          if (replace) {
+            await waitForLine(procs[0]!, 'crashing-after-post', 60_000);
+            procs.push(spawn('worker', 'replacement'));
+          }
           return procs;
         })()
       : [];
@@ -118,11 +127,17 @@ describe('Slack reply tool across processes', () => {
     expect(visible).toEqual([]);
   });
 
+  // One reply: a crash also kills the worker's other replies mid-send, and those
+  // are lost by design (claimed before posting), which isn't what this checks.
   it('posts a reply once when its worker dies after posting, before the result is saved', async () => {
-    const { visible, workers, results } = await run({ workers: [{ CRASH_AFTER_POST: '1' }, {}] });
+    const { visible, workers, results } = await run({
+      workers: [{ CRASH_AFTER_POST: '1' }],
+      shared: { CALLS: '1' },
+      replace: true,
+    });
 
     expect(workers[0]!.stdout).toContain('crashing-after-post');
-    expect(results.map(r => r.result)).toEqual(texts.map(() => ({ posted: true })));
-    expect(sorted(visible)).toEqual(texts);
+    expect(results.map(r => r.result)).toEqual([{ posted: true }]);
+    expect(visible.map(m => m.text)).toEqual(['reply 0']);
   });
 });

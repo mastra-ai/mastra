@@ -4,6 +4,7 @@ import { z } from 'zod';
 import { parseMemoryRequestContext } from '../memory/types';
 import type { OutputResult, Processor, ProcessOutputResultArgs, ProcessOutputStreamArgs } from '../processors';
 import type { RequestContext } from '../request-context';
+import type { MemoryStorage } from '../storage/domains/memory/base';
 import { RunFenceConflictError } from '../storage/run-fencing';
 import type { ChunkType } from '../stream';
 import { createTool } from '../tools';
@@ -102,6 +103,37 @@ export function createChannelReplyTool(requestContext: RequestContext, options: 
 const REPLIES_KEY = 'mastra__channelReplies';
 const KEPT_REPLIES = 100;
 const RELEASE_ATTEMPTS = 3;
+
+/**
+ * Drops a finished run's claims so they don't pile up in thread metadata. Its tool
+ * steps can't run again once the run is over. Claims are keyed by run, but the run
+ * id isn't available here, so this matches the run's call ids.
+ */
+async function releaseRunReplies(
+  memoryStore: MemoryStorage,
+  requestContext: RequestContext,
+  steps: OutputResult['steps'],
+): Promise<void> {
+  const memory = parseMemoryRequestContext(requestContext);
+  const threadId = memory?.thread?.id;
+  if (!threadId) return;
+  const ids = new Set<string>();
+  for (const step of steps) {
+    for (const part of step.content ?? []) {
+      if (part.type === 'tool-call' && part.toolName === REPLY_TOOL_NAME) ids.add(part.toolCallId);
+    }
+  }
+  if (!ids.size) return;
+  const ours = (key: string) => ids.has(key.slice(key.indexOf(':') + 1));
+  await memoryStore.updateThreadMetadata({
+    id: threadId,
+    resourceId: memory?.resourceId,
+    update: latest => {
+      const keys = Array.isArray(latest.metadata?.[REPLIES_KEY]) ? (latest.metadata[REPLIES_KEY] as string[]) : [];
+      return keys.some(ours) ? { [REPLIES_KEY]: keys.filter(key => !ours(key)) } : undefined;
+    },
+  });
+}
 
 /**
  * Records this call on the run's memory thread, atomically where the store is
@@ -280,17 +312,21 @@ export class ChannelReplyStreamProcessor implements Processor {
   readonly id = 'channel-reply-stream';
   readonly #resolveRender: RenderResolver;
   readonly #postsUnsentAnswer: (requestContext: RequestContext) => boolean;
+  readonly #memoryStore: () => Promise<MemoryStorage | undefined>;
 
   /**
    * @param postsUnsentAnswer Whether a run that ends without replying gets its
    * final text posted: only runs that came in on a channel whose adapter uses `replyMode`.
+   * @param memoryStore Where `reply_in_thread` records its calls, cleared when the run ends.
    */
   constructor(
     resolveRender: RenderResolver,
     postsUnsentAnswer: (requestContext: RequestContext) => boolean = () => false,
+    memoryStore: () => Promise<MemoryStorage | undefined> = async () => undefined,
   ) {
     this.#resolveRender = resolveRender;
     this.#postsUnsentAnswer = postsUnsentAnswer;
+    this.#memoryStore = memoryStore;
   }
 
   async processOutputStream({ part, state, requestContext }: ProcessOutputStreamArgs): Promise<ChunkType> {
@@ -351,7 +387,18 @@ export class ChannelReplyStreamProcessor implements Processor {
    * run's finish reach different processes (COR-1694).
    */
   async processOutputResult({ messageList, result, requestContext }: ProcessOutputResultArgs) {
-    if (!requestContext || NOT_ANSWERED.has(result.finishReason)) return messageList;
+    if (!requestContext) return messageList;
+    if (result.finishReason !== 'suspended') {
+      try {
+        const memoryStore = await this.#memoryStore();
+        if (memoryStore) await releaseRunReplies(memoryStore, requestContext, result.steps);
+      } catch (error) {
+        (await this.#resolveRender(requestContext))?.logger?.warn('[channels] could not clear recorded replies', {
+          error,
+        });
+      }
+    }
+    if (NOT_ANSWERED.has(result.finishReason)) return messageList;
     const { text, replied, posts } = runEnding(result.steps);
     if (!text || replied || !this.#postsUnsentAnswer(requestContext)) return messageList;
     const render = await this.#resolveRender(requestContext);

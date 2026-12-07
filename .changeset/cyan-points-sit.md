@@ -17,4 +17,4 @@ const agent = new Agent({
 });
 ```
 
-Fixed a chat reply being posted twice when its tool step is retried after the post went through, for example when a server dies before saving the result. The reply tool now records each call on the memory thread before posting and skips calls it has already posted.
+Fixed a chat reply being posted twice when its tool step is retried after the post went through, for example when a server dies before saving the result. The reply tool now records each call on the memory thread before posting and skips calls it has already posted. The records are cleared when the run ends.

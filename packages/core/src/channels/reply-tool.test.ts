@@ -312,6 +312,30 @@ describe('reply_in_thread run again for the same call', () => {
     expect(error).toHaveBeenCalledWith(expect.stringContaining('could not release'), expect.anything());
   });
 
+  it("clears a finished run's claims, and keeps them while it is suspended", async () => {
+    const { call, memory } = await sharedThread();
+    const { requestContext } = channelRun({ streaming: false });
+    requestContext.set('MastraMemory', { thread: { id: 'thread-1' }, resourceId: 'resource-1' });
+    const tool = await replyTool(requestContext);
+    await tool.execute({ text: 'On it.' }, call('call-1'));
+    await tool.execute({ text: 'Other run.' }, call('call-9', 'run-2'));
+    const processor = new ChannelReplyStreamProcessor(
+      stashed,
+      () => false,
+      async () => memory,
+    );
+    const steps = [
+      [called('call-1', REPLY_TOOL_NAME, { text: 'On it.' }), returned('call-1', REPLY_TOOL_NAME, { posted: true })],
+    ];
+    const claims = async () => (await memory.getThreadById({ threadId: 'thread-1' }))?.metadata?.mastra__channelReplies;
+
+    await finishRun(processor, requestContext, steps, 'suspended');
+    expect(await claims()).toEqual(['run-1:call-1', 'run-2:call-9']);
+
+    await finishRun(processor, requestContext, steps);
+    expect(await claims()).toEqual(['run-2:call-9']);
+  });
+
   it("doesn't post from a worker that no longer owns the run", async () => {
     const { call, memory } = await sharedThread();
     const conflict = new RunFenceConflictError(
