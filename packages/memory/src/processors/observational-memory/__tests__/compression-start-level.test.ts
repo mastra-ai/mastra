@@ -49,12 +49,24 @@ describe('getCompressionStartLevel', () => {
     expect(level).toBe(expected);
   });
 
-  it('returns level 2 when auto selects the Gemini default from the Google API key', async () => {
+  it('returns level 1 when auto selects the Gemini default from the Google API key', async () => {
     vi.stubEnv('GOOGLE_GENERATIVE_AI_API_KEY', 'test-key');
     const om = new ObservationalMemory({
       storage: createInMemoryStorage(),
       scope: 'thread',
       model: 'auto',
+    });
+
+    expect(await (om as any).getCompressionStartLevel()).toBe(1);
+  });
+
+  it('returns level 2 when auto selects gemini-2.5-flash through an override', async () => {
+    vi.stubEnv('GOOGLE_GENERATIVE_AI_API_KEY', 'test-key');
+    const om = new ObservationalMemory({
+      storage: createInMemoryStorage(),
+      scope: 'thread',
+      model: 'auto',
+      autoModels: { google: 'google/gemini-2.5-flash' },
     });
 
     expect(await (om as any).getCompressionStartLevel()).toBe(2);
