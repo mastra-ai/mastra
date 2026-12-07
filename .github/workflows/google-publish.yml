@@ -1,5 +1,5 @@
 name: Publish to Google Artifact Registry
-run-name: GAR publish ${{ inputs.publish_type }} on ${{ github.ref_name }}
+run-name: GAR publish ${{ inputs.publish_type }} on ${{ inputs.ref || github.ref_name }}
 
 # Publishes branch snapshots and Playground UI snapshots to Google Artifact
 # Registry. Alphas and stable releases stay on npm (npm-publish.yml): users
@@ -33,8 +33,12 @@ on:
           - snapshot
           - playground-snapshot
         default: snapshot
+      ref:
+        description: 'Branch, tag, or commit SHA to publish (default: dispatched branch; required when running from main)'
+        required: false
+        type: string
       tag:
-        description: 'Dist-tag for snapshots (default: the branch name)'
+        description: 'Dist-tag for snapshots (default: the target branch name)'
         required: false
         type: string
       dry_run:
@@ -43,11 +47,16 @@ on:
         type: boolean
         default: false
 
-concurrency: ${{ github.workflow }}-${{ github.ref }}
+concurrency: ${{ github.workflow }}-${{ inputs.ref || github.ref_name }}
 
 jobs:
   build:
-    if: github.repository == 'mastra-ai/mastra' && github.ref != 'refs/heads/main'
+    if: >-
+      github.repository == 'mastra-ai/mastra' &&
+      (
+        (inputs.ref != '' && inputs.ref != 'main' && inputs.ref != 'refs/heads/main') ||
+        (inputs.ref == '' && github.ref != 'refs/heads/main')
+      )
     runs-on: starsling-ubuntu-26.04
     timeout-minutes: 45
     permissions:
@@ -63,10 +72,41 @@ jobs:
       # build time.
       DOCUSAURUS_SSG_WORKER_THREAD_COUNT: '4'
     steps:
+      - name: Resolve target ref
+        id: target
+        env:
+          INPUT_REF: ${{ inputs.ref }}
+          DEFAULT_REF: ${{ github.ref }}
+          DEFAULT_REF_NAME: ${{ github.ref_name }}
+        run: |
+          REF="${INPUT_REF#"${INPUT_REF%%[![:space:]]*}"}"
+          REF="${REF%"${REF##*[![:space:]]}"}"
+          if [[ "$REF" =~ [[:space:]] ]] || [[ "$REF" == -* ]]; then
+            echo "::error::Invalid ref: ref must not contain whitespace or start with '-'."
+            exit 1
+          fi
+          if [[ -z "$REF" ]]; then
+            CHECKOUT_REF="$DEFAULT_REF"
+            REF_NAME="$DEFAULT_REF_NAME"
+          else
+            CHECKOUT_REF="$REF"
+            REF_NAME="${REF#refs/heads/}"
+            REF_NAME="${REF_NAME#refs/tags/}"
+            REF_NAME="${REF_NAME#refs/remotes/origin/}"
+            REF_NAME="${REF_NAME#origin/}"
+          fi
+          if [[ "$CHECKOUT_REF" == "main" || "$CHECKOUT_REF" == "refs/heads/main" || "$CHECKOUT_REF" == "HEAD" || "$REF_NAME" == "main" ]]; then
+            echo "::error::Refusing to publish a snapshot from main. Specify a branch in 'ref' or dispatch from a non-main branch."
+            exit 1
+          fi
+          echo "ref=$CHECKOUT_REF" >> "$GITHUB_OUTPUT"
+          echo "name=$REF_NAME" >> "$GITHUB_OUTPUT"
+
       - name: Checkout repo
         uses: actions/checkout@e8d4307400f9427dba7cb98e488d6ab85f1cec5f
         timeout-minutes: 20
         with:
+          ref: ${{ steps.target.outputs.ref }}
           # Changesets looks up the commit that added each changeset to write
           # changelog links. Partial clone: full history without every
           # historical file version.
@@ -90,8 +130,9 @@ jobs:
         id: tag
         env:
           REQUESTED_TAG: ${{ inputs.tag }}
+          TARGET_REF_NAME: ${{ steps.target.outputs.name }}
         run: |
-          SLUG=$(echo "$GITHUB_REF_NAME" | iconv -t ascii//TRANSLIT | sed -r 's/[^a-zA-Z0-9]+/-/g' | sed -r 's/^-+|-+$//g' | tr 'A-Z' 'a-z')
+          SLUG=$(echo "$TARGET_REF_NAME" | iconv -t ascii//TRANSLIT | sed -r 's/[^a-zA-Z0-9]+/-/g' | sed -r 's/^-+|-+$//g' | tr 'A-Z' 'a-z')
           TAG="${REQUESTED_TAG:-$SLUG}"
           # npm refuses tags that are semver ranges; with only letters, digits
           # and hyphens, that's v*<number>, v*x and v*X (e.g. v1, x).
@@ -115,16 +156,6 @@ jobs:
       # ===========================================
       # SNAPSHOT versioning (same as npm-publish.yml's snapshot job)
       # ===========================================
-      - name: Dane App Auth
-        if: env.PUBLISH_TYPE == 'snapshot'
-        id: app-auth
-        uses: ./.github/actions/app-auth
-        with:
-          client-id: ${{ vars.DANE_CLIENT_ID }}
-          private-key: ${{ secrets.DANE_APP_PRIVATE_KEY }}
-          repositories: ${{ github.event.repository.name }}
-          permission-contents: read
-
       - name: Pin workspace dependencies for the snapshot
         if: env.PUBLISH_TYPE == 'snapshot'
         run: |
@@ -174,8 +205,6 @@ jobs:
           Include observability, auth studio, core, and the create-mastra CLI in snapshot publishes.
           EOF
           pnpm changeset-cli version --snapshot "$TAG"
-        env:
-          GITHUB_TOKEN: ${{ steps.app-auth.outputs.token }}
 
       # Only the playground packages and their dependencies, all on one
       # snapshot version (same as npm-publish.yml's playground-snapshot job).
