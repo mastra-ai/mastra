@@ -413,7 +413,9 @@ describe('StudioAgentCMSBlocks', () => {
   describe('when the agent is read-only', () => {
     it('offers nothing that changes the blocks', async () => {
       stubLookups();
-      stubBlock(promptBlock({ id: 'shared-default', status: 'published' }));
+      stubBlock(
+        promptBlock({ id: 'shared-default', name: 'Shared Default', status: 'published', activeVersionId: 'v1' }),
+      );
       renderBlocks([createInstructionBlock('Answer questions about orders.'), refBlock('shared-default')], {
         readOnly: true,
       });
@@ -421,6 +423,9 @@ describe('StudioAgentCMSBlocks', () => {
       expect(await screen.findByRole('textbox', { name: 'Block 1' })).not.toBeNull();
       expect(screen.queryByRole('button', { name: 'Add block' })).toBeNull();
       expect(screen.queryByRole('button', { name: 'Actions for Block 1' })).toBeNull();
+      const sharedPrompt = await screen.findByRole('textbox', { name: 'Shared Default' });
+      expect(sharedPrompt.getAttribute('contenteditable')).toBe('false');
+      expect(screen.queryByRole('button', { name: 'Actions for Block 2' })).toBeNull();
     });
   });
 

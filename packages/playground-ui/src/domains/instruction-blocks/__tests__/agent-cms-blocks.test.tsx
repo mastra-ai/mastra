@@ -259,6 +259,21 @@ describe('AgentCMSBlocks', () => {
 
         expect(onChange).not.toHaveBeenCalled();
       });
+
+      it('leaves the list as it is once the blocks became read-only', async () => {
+        const onChange = vi.fn<OnChange>();
+        const { onCreatePromptBlock, finish } = pendingCreate();
+        const { rerenderBlocks } = renderBlocks([orders, refunds], { onChange, onCreatePromptBlock });
+        await saveAs('Orders');
+        await waitFor(() => expect(onCreatePromptBlock).toHaveBeenCalled());
+
+        rerenderBlocks([orders, refunds], { onChange, onCreatePromptBlock, readOnly: true });
+        finish({ id: 'orders' });
+        // Lets the create's continuation run before checking that it changed nothing.
+        await new Promise(resolve => setTimeout(resolve, 0));
+
+        expect(onChange).not.toHaveBeenCalled();
+      });
     });
   });
 

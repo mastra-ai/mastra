@@ -22,9 +22,9 @@ export interface AgentCMSBlocksProps {
 export function AgentCMSBlocksRoot({ items, onChange, schema, readOnly = false, children }: AgentCMSBlocksProps) {
   const [addedId, setAddedId] = useState<string>();
   // The list as the host has it now, for changes that land after an await: theirs is the list they started from.
-  const latest = useRef({ items, onChange });
+  const latest = useRef({ items, onChange, readOnly });
   useIsomorphicLayoutEffect(() => {
-    latest.current = { items, onChange };
+    latest.current = { items, onChange, readOnly };
   });
 
   const addText = () => {
@@ -35,7 +35,8 @@ export function AgentCMSBlocksRoot({ items, onChange, schema, readOnly = false, 
 
   const replaceLatest = (blockId: string, next: InstructionBlock) => {
     const current = latest.current;
-    if (blockIndex(current.items, blockId) === -1) return;
+    // Blocks that became read-only meanwhile, or a block the host removed, are left as they are.
+    if (current.readOnly || blockIndex(current.items, blockId) === -1) return;
     current.onChange(replaceBlock(current.items, blockId, next));
   };
 

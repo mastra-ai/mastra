@@ -91,7 +91,8 @@ describe('Prompt Blocks page', () => {
   });
 
   describe('when reloading the blocks fails', () => {
-    it('keeps showing the blocks it has', async () => {
+    /** Loads the blocks, then answers the reload that coming back to the tab starts with `status`. */
+    const reloadFailingWith = async (status: number) => {
       let requests = 0;
       server.use(
         http.get(`${TEST_BASE_URL}/api/stored/prompt-blocks`, () => {
@@ -99,20 +100,42 @@ describe('Prompt Blocks page', () => {
           // A 4xx surfaces at once: the client only retries server errors.
           return requests === 1
             ? HttpResponse.json(fewPromptBlocks)
-            : HttpResponse.json({ error: 'Bad request' }, { status: 400 });
+            : HttpResponse.json({ error: 'Reload failed' }, { status });
         }),
         http.get(`${TEST_BASE_URL}/api/system/packages`, () => HttpResponse.json(systemPackages)),
       );
-      renderPage();
+      const { queryClient } = renderPage();
       expect(await screen.findByText('Prompt Block 1')).not.toBeNull();
 
-      // Coming back to the tab reloads the list.
       fireEvent(window, new Event('visibilitychange'));
-      await waitFor(() => expect(requests).toBe(2));
-      await new Promise(resolve => setTimeout(resolve, 50));
+
+      // The reload has failed once the list's query holds the error; nothing else on the page fails.
+      await waitFor(() =>
+        expect(
+          queryClient.getQueryCache().findAll({ predicate: query => query.state.status === 'error' }),
+        ).toHaveLength(1),
+      );
+    };
+
+    it('keeps showing the blocks it has', async () => {
+      await reloadFailingWith(400);
 
       expect(screen.queryByRole('heading', { name: 'Failed to load prompt blocks' })).toBeNull();
       expect(screen.getByText('Prompt Block 1')).not.toBeNull();
+    });
+
+    it('asks to log in again when the session ended', async () => {
+      await reloadFailingWith(401);
+
+      expect(await screen.findByRole('heading', { name: 'Session Expired' })).not.toBeNull();
+      expect(screen.queryByText('Prompt Block 1')).toBeNull();
+    });
+
+    it('says the blocks are off limits when access was taken away', async () => {
+      await reloadFailingWith(403);
+
+      expect(await screen.findByRole('heading', { name: 'Permission Denied' })).not.toBeNull();
+      expect(screen.queryByText('Prompt Block 1')).toBeNull();
     });
   });
 

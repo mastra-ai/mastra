@@ -3,6 +3,7 @@ import { ActionRow } from '@mastra/playground-ui/components/ActionRow';
 import { SearchInput, listSearchProps } from '@mastra/playground-ui/components/SearchInput';
 import type { ListSort } from '@mastra/playground-ui/sort/sort-by';
 import { useUrlSort } from '@mastra/playground-ui/sort/use-url-sort';
+import { is401UnauthorizedError, is403ForbiddenError } from '@mastra/playground-ui/utils/errors';
 import { useState } from 'react';
 import { useSearchParams } from 'react-router';
 import { useIsCmsAvailable } from '@/domains/cms/hooks/use-is-cms-available';
@@ -18,6 +19,9 @@ const toOrderBy = (
   sort: ListSort<(typeof PROMPT_BLOCKS_SORT_KEYS)[number]> | undefined,
 ): ListStoredPromptBlocksParams['orderBy'] =>
   sort && { field: sort.key, direction: sort.direction === 'asc' ? 'ASC' : 'DESC' };
+
+/** An ended session or a revoked permission hides even the blocks already loaded: the person must act on it. */
+const hidesLoadedBlocks = (error: Error) => is401UnauthorizedError(error) || is403ForbiddenError(error);
 
 /** The prompts page: it loads a page of prompt blocks and picks what the layout shows for each state. */
 export default function PromptBlocks() {
@@ -58,8 +62,8 @@ export default function PromptBlocks() {
       </PromptBlocksPageLayout>
     );
   }
-  // A failed refetch keeps the blocks it already has.
-  if (error && !data) {
+  // Any other failed refetch keeps the blocks it already has.
+  if (error && (!data || hidesLoadedBlocks(error))) {
     return (
       <PromptBlocksPageLayout>
         <PromptBlocksLoadError error={error} />
