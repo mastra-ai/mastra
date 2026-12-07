@@ -121,17 +121,19 @@ export class ChannelReplyModeProcessor implements Processor {
     const { requestContext, state } = args;
     const render = await this.#deps.resolveRender(requestContext, state);
     const adapter = render && this.#deps.adapter(render.platform);
-    if (!requestContext || !render || !adapter?.replyMode) return undefined;
+    // An agent may register the reply tool so other processes can rebuild it. Runs that
+    // can't post through it (no chat thread, or no reply mode) don't get it offered.
+    if (!requestContext || !render || !adapter?.replyMode) return withoutReplyTool(args);
     const config = adapter.replyMode === 'tool' ? {} : adapter.replyMode;
     // With reply text shown the reply already posts, so the tool would double every message.
     // The agent still gets the guidance on how to write for the thread.
     if (render.textDisplay !== 'hidden') {
-      new ChannelReplyGuidanceProcessor({ instructions: config.instructions }).processInputStep(args);
-      if (!args.tools?.[REPLY_TOOL_NAME]) return { messageList: args.messageList };
-      // An agent that registers the reply tool for hidden text doesn't get it offered here.
-      const { [REPLY_TOOL_NAME]: _reply, ...tools } = args.tools;
-      const activeTools = args.activeTools?.filter(name => name !== REPLY_TOOL_NAME);
-      return { tools, messageList: args.messageList, ...(activeTools ? { activeTools } : {}) };
+      const stripped = withoutReplyTool(args);
+      new ChannelReplyGuidanceProcessor({ instructions: config.instructions }).processInputStep({
+        ...args,
+        ...stripped,
+      });
+      return { ...stripped, messageList: args.messageList };
     }
     // An agent that registers its own reply tool keeps it: its tools are rebuilt on whichever
     // process runs a tool step, while one added here exists only on the process that ran this step.
@@ -156,4 +158,12 @@ export class ChannelReplyModeProcessor implements Processor {
         : undefined;
     return { tools, messageList: args.messageList, ...(activeTools ? { activeTools } : {}) };
   }
+}
+
+/** The step's tools and active tools without an agent-registered `reply_in_thread`, or undefined when it has none. */
+function withoutReplyTool(args: ProcessInputStepArgs) {
+  if (!args.tools?.[REPLY_TOOL_NAME]) return undefined;
+  const { [REPLY_TOOL_NAME]: _reply, ...tools } = args.tools;
+  const activeTools = args.activeTools?.filter(name => name !== REPLY_TOOL_NAME);
+  return { tools, ...(activeTools ? { activeTools } : {}) };
 }

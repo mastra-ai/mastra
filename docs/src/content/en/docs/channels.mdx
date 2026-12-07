@@ -268,7 +268,7 @@ export const yourAgent = new Agent({
 
 `instructions` adds your own lines to the reply prompt. Pass a function, `({ canReply }) => string[]`, to vary them by whether the run can post. If you set `textDisplay: 'show'`, the agent's text posts directly and gets the same prompt, but no `reply_in_thread` tool. Settings you set on the adapter yourself, such as `toolDisplay`, win over the reply mode defaults.
 
-With a [durable agent](/docs/harness/durable-agents) whose steps can run on more than one server, register `reply_in_thread` on the agent as well. Mastra adds its own copy of the tool to each model step, and a different server that runs the tool call can't rebuild that copy. A tool you register on the agent is rebuilt wherever the call runs, and reply mode uses it in place of its own:
+With a [durable agent](/docs/harness/durable-agents) whose steps can run on more than one server, register `reply_in_thread` on the agent as well. Mastra adds its own copy of the tool to each model step, and a different server that runs the tool call can't rebuild that copy. A tool you register on the agent is rebuilt wherever the call runs, and reply mode uses it in place of its own. Reply mode leaves the registered tool out of runs that can't post through it: runs with no chat thread, runs on an adapter without `replyMode`, and runs with `textDisplay: 'show'`:
 
 ```typescript title="src/mastra/agents/your-agent.ts"
 import { createChannelReplyTool, resolveChannelRenderContext } from '@mastra/core/channels'

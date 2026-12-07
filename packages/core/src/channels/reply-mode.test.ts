@@ -120,6 +120,21 @@ describe('ChannelReplyModeProcessor', () => {
     });
     expect(Object.keys(result!.tools!)).toEqual(['other']);
     expect(result!.activeTools).toEqual(['other']);
+    // The guidance is for shown text, not for posting through a tool the step no longer has.
     expect(guidance).toHaveLength(1);
+    expect(String(guidance[0]!.content)).not.toContain(REPLY_TOOL_NAME);
+  });
+
+  it("drops the agent's own reply_in_thread on runs that can't post through it", async () => {
+    const tools = { other: {}, [REPLY_TOOL_NAME]: { id: REPLY_TOOL_NAME } };
+    const active = ['other', REPLY_TOOL_NAME];
+    for (const { result, guidance } of [
+      await step({}, render, active, tools), // the run's adapter has no reply mode
+      await step({ replyMode: 'tool' }, null, active, tools), // the run has no chat thread
+    ]) {
+      expect(Object.keys(result!.tools!)).toEqual(['other']);
+      expect(result!.activeTools).toEqual(['other']);
+      expect(guidance).toHaveLength(0);
+    }
   });
 });
