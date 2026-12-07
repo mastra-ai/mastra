@@ -277,6 +277,7 @@ const TRANSITION_WAIT_MS = 60_000;
 const POLL_MS = 500;
 
 const errorName = (e: unknown): string | undefined => (e as { name?: string } | undefined)?.name;
+const errorMessage = (e: unknown): string => (e instanceof Error ? e.message : String(e));
 
 /**
  * Suspends and terminates in flight, by VM, in this process: a second `stop()` or `destroy()` of the same VM (from
@@ -327,6 +328,8 @@ export class LambdaMicrovmSandbox extends MastraSandbox {
   readonly #mountOp = new AsyncLocalStorage<true>();
   /** That check, shared by every call that resumed the VM at once. */
   #mountsCheck?: Promise<void>;
+  /** VMs a start launched and could neither record nor end: each later start and destroy() tries to end them. */
+  readonly #unrecorded = new Set<string>();
   /** A resume's checks, the volumes then the mounts, from the resume until both are done: calls wait for them. */
   #resumeCheck?: Promise<void>;
   /**
@@ -466,6 +469,7 @@ export class LambdaMicrovmSandbox extends MastraSandbox {
 
   async #start(options?: SandboxStartOptions): Promise<SandboxStartResult> {
     const signal = options?.abortSignal;
+    await this.#endUnrecorded();
     const record = await this.lookup();
     let outcome: SandboxStartOutcome;
     // A registered VM whose sandboxd is older than this package's is ended in adopt, and a new one is launched.
@@ -828,7 +832,23 @@ export class LambdaMicrovmSandbox extends MastraSandbox {
       recordedOurs = await this.registry.put(this.id, record);
     } catch (e) {
       // Not known to be recorded: end the VM, so it can't run on unseen, and forget it only if it was recorded.
-      await this.#endAndForget(r.microvmId);
+      try {
+        await this.terminate(r.microvmId);
+      } catch (err) {
+        // Neither recorded nor ended: no later start would find it in the registry. This instance keeps its id and
+        // tries to end it again at each start and destroy(), and the error names it for the caller.
+        this.#unrecorded.add(r.microvmId);
+        this.logger.error(
+          `Sandbox ${this.id}: could not record MicroVM ${r.microvmId}, nor end it; it runs until ended (at most maximumDurationInSeconds). The next start or destroy() tries to end it again.`,
+          err,
+        );
+        throw new SandboxError(
+          `Sandbox ${this.id}: could not record MicroVM ${r.microvmId} in the registry (${errorMessage(e)}), nor end it (${errorMessage(err)}). End it with TerminateMicrovm if it is still running.`,
+          'MICROVM_UNRECORDED',
+          { microvmId: r.microvmId },
+        );
+      }
+      await this.registry.delete(this.id, r.microvmId).catch(() => {});
       throw e;
     }
     if (!recordedOurs) return this.yieldTo(r.microvmId, signal);
@@ -862,6 +882,18 @@ export class LambdaMicrovmSandbox extends MastraSandbox {
       return;
     }
     await this.registry.delete(this.id, microvmId).catch(() => {});
+  }
+
+  /** End the VMs a start could neither record nor end; one that still can't be ended is kept for the next try. */
+  async #endUnrecorded(): Promise<void> {
+    for (const vm of [...this.#unrecorded]) {
+      try {
+        await this.terminate(vm);
+        this.#unrecorded.delete(vm);
+      } catch (err) {
+        this.logger.warn(`Sandbox ${this.id}: still could not end unrecorded MicroVM ${vm}`, err);
+      }
+    }
   }
 
   /** This start's VM lost the registry to another process's: end it and connect to the one recorded. */
@@ -1013,6 +1045,7 @@ export class LambdaMicrovmSandbox extends MastraSandbox {
 
   /** End the VM and forget it. Process handles on it end (137). */
   override async destroy(): Promise<void> {
+    await this.#endUnrecorded();
     const record = this._endpoint?.target ?? (await this.registry.get(this.id));
     this._endpoint = undefined;
     if (!record) return;
