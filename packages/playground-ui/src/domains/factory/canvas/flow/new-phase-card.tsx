@@ -67,7 +67,7 @@ export function NewPhaseCard({
       }}
       className={cn(
         raisedSurfaceStyle,
-        'relative flex w-75 flex-col gap-1.75 rounded-2xl px-3.25 pt-2.75 pb-3 max-sm:w-full',
+        'relative flex w-75 flex-col gap-1.5 rounded-2xl p-3 max-sm:w-full',
         'has-focus-visible:[--surface-rim:var(--border-focus)]',
       )}
     >

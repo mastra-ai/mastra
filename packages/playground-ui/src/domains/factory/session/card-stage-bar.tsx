@@ -57,7 +57,7 @@ export function CardStageBar({
         value={phase.id}
         closeOnClick
         aria-label={own ? `${phase.name}, current stage` : `Move to ${phase.name}`}
-        className="items-start"
+        multiline
         disabled={!own && phase.blockedReason !== undefined}
       >
         {icon(phase)}
@@ -82,9 +82,10 @@ export function CardStageBar({
           size="sm"
           aria-label={`Change stage from ${current.name}`}
           disabled={moving}
+          className="min-w-0"
         >
           {icon(current)}
-          <span>{current.name}</span>
+          <span className="truncate">{current.name}</span>
           {elapsed ? (
             <Txt as="span" variant="meta" tone="muted" font="mono">
               {elapsed}
@@ -133,6 +134,7 @@ function NeighbourButton({
       tooltip={reason ?? action}
       disabled={disabled || reason !== undefined}
       onClick={() => onMove(phase.id)}
+      className="shrink-0"
     >
       <span className="hidden @2xl:inline">{phase.name}</span>
     </Button>
@@ -145,11 +147,11 @@ export function CardStageSummary({ phase, note }: { phase: CardStagePhase; note?
     <div role="group" aria-label="Card stage" className={headerCapsuleClass}>
       <span className="flex min-w-0 items-center gap-1.5 px-2 py-1">
         <BoardStageIcon stage={phase.id} kind={phase.kind} decorative />
-        <Txt as="span" variant="label" className="truncate">
+        <Txt as="span" variant="label" truncate>
           {phase.name}
         </Txt>
         {note ? (
-          <Txt as="span" variant="meta" tone="muted" className="truncate">
+          <Txt as="span" variant="meta" tone="muted" truncate>
             {note}
           </Txt>
         ) : null}

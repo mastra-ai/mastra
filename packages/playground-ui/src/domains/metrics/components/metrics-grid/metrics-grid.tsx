@@ -46,7 +46,7 @@ export type MetricsGridItemProps = {
  * fills the cell's height, so cards in a row end together.
  */
 function MetricsGridItem({ children, span = 1, className }: MetricsGridItemProps) {
-  return <div className={cn('min-w-0 *:size-full *:min-w-0!', spanClasses[span], className)}>{children}</div>;
+  return <div className={cn('min-w-0 *:size-full *:min-w-0', spanClasses[span], className)}>{children}</div>;
 }
 
 MetricsGrid.Item = MetricsGridItem;

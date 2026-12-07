@@ -552,13 +552,20 @@ For Daytona-specific desktop APIs (regions, compressed screenshots, screen recor
   {
     name: 'status',
     type: 'ProviderStatus',
-    description: "'pending' | 'initializing' | 'ready' | 'stopped' | 'destroyed' | 'error'",
+    description:
+      "'pending' | 'initializing' | 'ready' | 'starting' | 'running' | 'stopping' | 'stopped' | 'destroying' | 'destroyed' | 'error'",
+  },
+  {
+    name: 'daytona',
+    type: 'Sandbox',
+    description:
+      'The underlying Daytona Sandbox instance. Throws SandboxNotReadyError if the sandbox has not been started.',
   },
   {
     name: 'instance',
     type: 'Sandbox',
     description:
-      'The underlying Daytona Sandbox instance. Throws SandboxNotReadyError if the sandbox has not been started.',
+      '**Deprecated:** Use `daytona` instead. The underlying Daytona Sandbox instance. Throws SandboxNotReadyError if the sandbox has not been started.',
   },
   {
     name: 'processes',

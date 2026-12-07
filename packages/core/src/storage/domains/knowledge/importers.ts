@@ -37,10 +37,20 @@ export interface KnowledgeImporterNodeRecord {
    */
   links: KnowledgeImporterNodeLink[];
   /**
-   * The links section the sink appended to the page body, exactly as written, or null when it wrote
-   * none. Everything in the body before it is the source's own text, kept byte for byte.
+   * What the sink wrote at the end of the page body and checks before it rewrites it, exactly as
+   * written, or null when it wrote none: the links section, so everything in the body before it is
+   * the source's own text, kept byte for byte; or, for a body with link markers (`template`), the
+   * whole body.
    */
   linkSection: string | null;
+  /**
+   * The body as the item sent it, link markers in place, when it had any, else null; the sink
+   * renders it again when targets move. A store must keep it: without it, a body with link markers
+   * is never written again.
+   */
+  template: string | null;
+  /** The item's last `fingerprint`, read back by `ctx.items.fingerprints`. */
+  fingerprint?: string | null;
   /** The page was kept as a stub after the source removed it, because pages are nested under it. */
   stub: boolean;
   /**

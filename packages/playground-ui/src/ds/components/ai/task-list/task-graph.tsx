@@ -1,12 +1,12 @@
 import type { TaskItem } from '@mastra/core/signals';
 import { useId } from 'react';
-import { TASK_ROW_HEIGHT, taskGraphMotion } from './task-graph-node';
+import { TASK_LANE_SHIFT, TASK_ROW_HEIGHT, taskGraphMotion } from './task-graph-node';
 import { cn } from '@/lib/utils';
 
 type TaskStatus = TaskItem['status'];
 
 const TRUNK_X = 8;
-const LANE_X = 24;
+const LANE_X = TRUNK_X + TASK_LANE_SHIFT;
 
 const laneX = (status: TaskStatus, singleLane: boolean) => (status === 'in_progress' && !singleLane ? LANE_X : TRUNK_X);
 const rowCenter = (index: number) => index * TASK_ROW_HEIGHT + TASK_ROW_HEIGHT / 2;

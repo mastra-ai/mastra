@@ -8,7 +8,7 @@ export interface DataPanelLoadingDataProps {
 export function DataPanelLoadingData({ children }: DataPanelLoadingDataProps) {
   return (
     <div className="flex min-h-32 items-center justify-center gap-2 px-3 py-4 text-caption text-subtle-foreground">
-      <Spinner size="sm" variant="pulse" className="text-subtle-foreground" /> {children ?? 'Loading...'}
+      <Spinner size="sm" variant="pulse" tone="faint" /> {children ?? 'Loading...'}
     </div>
   );
 }

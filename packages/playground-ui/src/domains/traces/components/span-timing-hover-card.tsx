@@ -13,7 +13,7 @@ type SpanTimingHoverCardProps = {
 
 export function SpanTimingHoverCard({ span, startShiftMs }: SpanTimingHoverCardProps) {
   return (
-    <HoverCardContent className="pr-6">
+    <HoverCardContent>
       <div className={cn('mt-1 mb-2 flex items-center gap-2')}>
         <Txt as="span" variant="caption" className="block">
           Span Timing

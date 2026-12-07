@@ -1,6 +1,6 @@
 {
   "name": "@mastra/code-sdk",
-  "version": "1.22.0-alpha.20",
+  "version": "1.23.0-alpha.4",
   "description": "Mastra Code SDK: the agent core behind Mastra Code (everything except the TUI) — build your own UIs and surfaces on top of it",
   "type": "module",
   "publishConfig": {
@@ -76,6 +76,7 @@
     "@mastra/observability": "workspace:*",
     "@mastra/parallel": "workspace:*",
     "@mastra/pg": "workspace:*",
+    "@mastra/psychoscript": "workspace:*",
     "@mastra/schema-compat": "workspace:*",
     "@mastra/stagehand": "workspace:*",
     "@mastra/tavily": "workspace:*",
@@ -109,7 +110,7 @@
     "vitest": "catalog:"
   },
   "peerDependencies": {
-    "@mastra/core": ">=1.87.0-alpha.19 <2.0.0-0"
+    "@mastra/core": ">=1.87.1 <2.0.0-0"
   },
   "engines": {
     "node": ">=22.19.0"

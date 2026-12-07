@@ -1,3 +1,4 @@
+import { existsSync } from 'node:fs';
 /**
  * `MastraFactory` — the single entry point to the whole Mastra Software Factory.
  *
@@ -19,9 +20,8 @@
  * and the storage domains those capabilities require.
  */
 
-import { existsSync } from 'node:fs';
-
 import { MastraAuthStudio } from '@mastra/auth-studio';
+
 import { MastraAuthWorkos } from '@mastra/auth-workos';
 import { prepareAgentControllerMount } from '@mastra/code-sdk';
 import type { MastraCodeConfig } from '@mastra/code-sdk';
@@ -79,6 +79,8 @@ import {
 } from './boards/index.js';
 import type { BoardRegistry, InstalledBoard } from './boards/index.js';
 import { intakeEvaluatorFrom } from './boards/intake-routing.js';
+import { createIntegrationBoardSetup } from './boards/integration-board-setup.js';
+import type { IntegrationBoardSetup } from './boards/integration-board-setup.js';
 import { occupiedPhasesOf, ownReviewBoard, ProjectBoardCache, toBoardSource } from './boards/project-boards.js';
 import type { ProjectBoardSource } from './boards/project-boards.js';
 import { publishDispatchWake, subscribeDispatchWakes } from './dispatch-wake.js';
@@ -87,7 +89,6 @@ import { ENVIRONMENT_BUILD_WORKFLOW_ID } from './environment/build-workflow.js';
 import { announceMove, touchFeed } from './feed-events.js';
 import type { FactoryIntegration, IntegrationPostToolContext, IntegrationTools } from './integrations/base.js';
 import { reconcileGithubAcceptanceLabels } from './integrations/github/acceptance-labels.js';
-import type { GithubRuleOverrides } from './integrations/github/default-rules.js';
 import type { GithubIntegration } from './integrations/github/integration.js';
 import {
   SEED_GITHUB_ISSUE_SOURCES_MIGRATION,
@@ -126,6 +127,7 @@ import {
 } from './integrations/platform/foundation/connect-event-poller.js';
 import { isPlatformConnectEventSource } from './integrations/platform/foundation/connect-events.js';
 import { createPlatformConnectClient } from './integrations/platform/platform-connect.js';
+import { runIntegrationHook } from './integrations/run-hook.js';
 import { observeSessionMemoryFailurePosts } from './integrations/slack/memory-failure-post.js';
 import { logIntegrationSummary } from './integrations/startup-summary.js';
 import { createSessionAsRowOwner, prepareSessionRunContext } from './integrations/subscription-session.js';
@@ -173,6 +175,7 @@ import {
   restorePromptCheckoutTrust,
 } from './rules/binding-context.js';
 import { FactoryDecisionDispatcher } from './rules/dispatcher.js';
+import { assertNoRuleOverrides } from './rules/event-rules.js';
 import type { FactoryRuleActor } from './rules/index.js';
 import { createPhaseGoalEnder } from './rules/phase-goal.js';
 import { observeSessionPhaseOutcome } from './rules/phase-outcome-move.js';
@@ -198,7 +201,6 @@ import { createPlaintextFactorySecretEncryption } from './secret-encryption.js';
 import type { FactorySecretEncryption } from './secret-encryption.js';
 import { handleServerError } from './server-error.js';
 import { resolveFactoryCredentialTenant, resolveFactoryModelPolicy } from './session/credential-policy.js';
-import { hydrateSessionDefaultModel } from './session/default-model-hydration.js';
 import { environmentSlugs, resolveSessionRepositories } from './session/environment-repositories.js';
 import { FactoryEnvironmentStateProcessor } from './session/environment-state-processor.js';
 import { createSourceControlSessionLookup } from './session/factory-session.js';
@@ -206,13 +208,13 @@ import { observeSessionFirstExec } from './session/first-exec-capture.js';
 import { observeSessionFirstMessage } from './session/first-message-capture.js';
 import { liveSessionsTouchingTheFeed } from './session/live-sessions.js';
 import type { LiveSessions } from './session/live-sessions.js';
-import { hydrateSessionMemorySettings } from './session/memory-settings-hydration.js';
 import { hasResolvedOrg } from './session/org-seed.js';
 import { FactoryReplyCredentialProcessor } from './session/reply-credential-processor.js';
 import { migrateSessionResources, privatizeOwnerResourceSessions } from './session/resource-migration.js';
 import { resolveRoutedModelDefaults, resolveSessionModelRoute } from './session/routed-model-defaults.js';
 import { observeSessionRunEnd, waitForSessionRunAudit } from './session/run-audit.js';
 import { recordRunRepositoryChoice, selfReviewApprovedHead } from './session/self-review-gate.js';
+import { registerSessionHydration } from './session/session-hydration.js';
 import { sessionMemoryResourceId, sessionStampCounts } from './session/session-threads.js';
 import { createSessionActivityMiddleware, SessionUnloader } from './session/session-unloader.js';
 import type { IdleSessionUnloadOptions } from './session/session-unloader.js';
@@ -270,7 +272,7 @@ import {
   createStageChangeNotifier,
   createWorkItemRunEndReporter,
 } from './tools/reports.js';
-import type { FactoryReporting } from './tools/reports.js';
+import type { FactoryReporting, FactoryRunEndInput } from './tools/reports.js';
 import { observeSessionRunReports, reportsTellingOfWaits } from './tools/run-watch.js';
 import { createFactorySandboxTools } from './tools/sandbox-tools.js';
 import { FactorySessionsStateProcessor } from './tools/sessions-state-processor.js';
@@ -330,6 +332,12 @@ export interface MastraFactoryConfig {
    * Omitted → `{ name: 'mastra-platform[bot]' }`.
    */
   coAuthor?: MastraCodeConfig['coAuthor'];
+  /**
+   * Experimental. Give the mounted code agent Code Mode: an `execute` tool that runs a program
+   * calling the session's tools, each nested call gated by the session's approval rules.
+   * Default: false.
+   */
+  experimentalCodeMode?: boolean;
   /**
    * Vector store instance for recall search — `PgVector` (`@mastra/pg`) on
    * the same database as `storage`. Omitted → the SDK mount's default vector
@@ -545,8 +553,6 @@ export interface MastraFactoryConfig {
      * be used together.
      */
     github?: {
-      /** Replace an event handler, or disable it with null; omitted events keep defaults. */
-      rules?: GithubRuleOverrides;
       /**
        * GitHub App slug used to recognize Factory's own webhook writes. Falls
        * back to `githubAppSlug` when omitted.
@@ -728,6 +734,7 @@ export class MastraFactory {
   #boardStore:
     | { writes: BoardWrites; boards: ProjectBoardCache; projects: FactoryProjectsStorage; audit: AuditDomain }
     | undefined;
+  #boardSetup: IntegrationBoardSetup | undefined;
   readonly #skills: readonly InlineSkill[];
   readonly #configVersion: string;
   /** Recall embedder, built once from `config.embedder`. Undefined → the SDK's local fastembed. */
@@ -792,6 +799,7 @@ export class MastraFactory {
           'rules on the owning board (`tools`).',
       );
     }
+    if (config.platform?.github) assertNoRuleOverrides('MastraFactory platform.github', config.platform.github);
     if ('intake' in config) {
       throw new Error(
         "MastraFactory: 'intake' was removed. New projects use the intake order; to force an evaluator on every " +
@@ -1028,12 +1036,10 @@ export class MastraFactory {
       if (!explicitGithub) {
         // Forward `platform.github` to the integration the factory installs
         // itself. `slug` falls back to the sibling `githubAppSlug` so existing
-        // deploys keep working; the constructor validates and freezes `rules`,
-        // so invalid ones fail boot.
+        // deploys keep working.
         const { PlatformGithubIntegration } = await import('./integrations/platform/github/integration.js');
         integrations.push(
           new PlatformGithubIntegration({
-            rules: this.#config.platform?.github?.rules,
             slug: this.#config.platform?.github?.slug ?? this.#config.platform?.githubAppSlug,
           }),
         );
@@ -1058,6 +1064,10 @@ export class MastraFactory {
       if (!integrations.some(integration => integration.id === 'vanta')) {
         const { PlatformVantaIntegration } = await import('./integrations/platform/vanta/integration.js');
         integrations.push(new PlatformVantaIntegration());
+      }
+      if (!integrations.some(integration => integration.id === 'mastra-alerts')) {
+        const { PlatformAlertsIntegration } = await import('./integrations/platform/alerts/integration.js');
+        integrations.push(new PlatformAlertsIntegration());
       }
     }
     // Never let the key be a silent no-op: it only applies to the integration
@@ -1277,6 +1287,25 @@ export class MastraFactory {
         projects: factoryProjectsStorage,
         audit: auditDomain,
       };
+      this.#boardSetup = createIntegrationBoardSetup({
+        writes: this.#boardStore.writes,
+        boards: projectBoards,
+        storage: storedBoardsStorage,
+        audit: async (scope, entry) => {
+          await auditDomain.record({ orgId: scope.orgId, actorId: 'factory', actorType: 'system', ...entry });
+        },
+        // Factory's own setup writes are few per project, so the newest page holds any it made.
+        audited: async (scope, action, targetId) => {
+          const { events } = await auditDomain.list({
+            orgId: scope.orgId,
+            factoryProjectId: scope.factoryProjectId,
+            actions: [action],
+            actorId: 'factory',
+            limit: 100,
+          });
+          return events.some(event => event.targets.some(target => target.id === targetId));
+        },
+      });
       await timedPhase('prepare.boards.preload', () =>
         projectBoards
           .preload()
@@ -1552,10 +1581,20 @@ export class MastraFactory {
           }),
       };
     };
+    const integrationsRunEnd = async (input: FactoryRunEndInput) => {
+      await Promise.all(
+        integrations.map(integration =>
+          integration.afterWorkItemRun
+            ? runIntegrationHook(integration.id, 'run-end', () => integration.afterWorkItemRun!(input))
+            : undefined,
+        ),
+      );
+    };
     const sessionReports = {
       sessions: sourceControlSessions,
       workItems: workItemsStorage,
       reporting: factoryReporting,
+      onRunEnd: integrationsRunEnd,
     };
     const reportSessionRunEnd = createSessionRunEndReporter(sessionReports);
     // Repeated attempts of one delivery send one report: identical failures to
@@ -2232,6 +2271,8 @@ export class MastraFactory {
         // rather than following the host's Mastra Code settings toggle.
         knowledge: this.#config.knowledge ?? false,
         scopes: this.#config.scopes,
+        // Like Knowledge, the host's Mastra Code setting must not turn this on for hosted sessions.
+        experimentalCodeMode: this.#config.experimentalCodeMode ?? false,
         // The environment signal tells the agent which repositories its
         // sandbox holds and where; the phase and work-item signals, when work
         // items are on, come after it.
@@ -2304,6 +2345,8 @@ export class MastraFactory {
                 requestContext,
                 providers: sourceControlToolProviders,
                 audit: auditDomain,
+                workItems: workItemsStorage,
+                intake: intakeStorage,
                 ...(workItemsStorage
                   ? {
                       workItem: {
@@ -2647,6 +2690,14 @@ export class MastraFactory {
                 reconcileToolResults: () => factoryProcessor?.reconcileBoundThreads() ?? Promise.resolve(),
                 reconcileRunBinding: binding => factoryProcessor?.reconcileBinding(binding) ?? Promise.resolve(),
                 prepareBinding,
+                beforeSkillRun: async ({ item, binding, session }) => {
+                  for (const integration of integrations) {
+                    if (!integration.beforeWorkItemRun) continue;
+                    await runIntegrationHook(integration.id, 'run-start', () =>
+                      integration.beforeWorkItemRun!({ item, binding, thread: session.thread }),
+                    );
+                  }
+                },
                 ...(githubIntegration
                   ? {
                       dismissStaleReviews: async decision => {
@@ -2675,6 +2726,7 @@ export class MastraFactory {
                 reportRunEnd: createWorkItemRunEndReporter({
                   workItems: storage.getDomain<WorkItemsStorage>('work-items'),
                   reporting: factoryReporting,
+                  onRunEnd: integrationsRunEnd,
                 }),
                 resolveLinkedWorkItemParentId: async ({ orgId, factoryProjectId, decision }) => {
                   if (decision.source !== 'github-pr') return null;
@@ -2884,28 +2936,14 @@ export class MastraFactory {
       instrumentSessionFirstOutput(session);
     });
 
-    // Blocking: `createSession` awaits the organization seed so per-invocation
-    // memory settings and knowledge capture use the correct tenant immediately.
-    prepared.base.controller.onSessionCreated(
-      session =>
-        hydrateSessionMemorySettings(session, {
-          sourceControl: { sessions: sourceControlSessions },
-        }),
-      { blocking: true },
-    );
-
-    // Personal default models seed interactive user sessions only. Active Factory
-    // run bindings are excluded and continue to use the project default model.
-    prepared.base.controller.onSessionCreated(
-      session =>
-        hydrateSessionDefaultModel(session, {
-          sourceControl: sourceControlSessions,
-          projects: factoryProjectsStorage,
-          workItems: workItemsStorage,
-          modelDefaults: modelDefaultsStorage,
-        }),
-      { blocking: true },
-    );
+    // Blocking: `createSession` awaits the organization seed, the personal
+    // default model and the Factory project restore, in that order.
+    registerSessionHydration(prepared.base.controller, {
+      sourceControlSessions,
+      projects: factoryProjectsStorage,
+      workItems: workItemsStorage,
+      modelDefaults: modelDefaultsStorage,
+    });
 
     // Factory tools fall in the SDK's `mcp` category (default `ask`); allow the
     // no-approval ones per session before the session's first turn.
@@ -3003,6 +3041,7 @@ export class MastraFactory {
             ...(this.#keptCards ? { keptCards: this.#keptCards } : {}),
             // Only with the boards domain ready, as intake routes are.
             ...(this.#projectBoards ? { notRouted: storedBoardsStorage } : {}),
+            ...(this.#boardSetup ? { boardSetup: this.#boardSetup } : {}),
             factoryReady,
             domains,
             // The Platform GitHub lane only receives pushes through its polling worker.

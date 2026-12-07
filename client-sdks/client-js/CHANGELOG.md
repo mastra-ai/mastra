@@ -1,5 +1,249 @@
 # @mastra/client-js
 
+## 1.64.0-alpha.4
+
+### Patch Changes
+
+- Updated dependencies [[`5f831b4`](https://github.com/mastra-ai/mastra/commit/5f831b4b1aebe87d27ac0d50ff64ede41bbde523), [`cdf256f`](https://github.com/mastra-ai/mastra/commit/cdf256f1aa326f354dfe8f958cc191d262bc62f1), [`80d49e3`](https://github.com/mastra-ai/mastra/commit/80d49e35ba424e0fcda8b2299c93f1e271422b4d), [`5d27003`](https://github.com/mastra-ai/mastra/commit/5d27003b443b90cc65aae20aa0421fb22575a26e), [`30121c0`](https://github.com/mastra-ai/mastra/commit/30121c09186530b8def105a90d97fa3db5acd2e5), [`6f9e7e8`](https://github.com/mastra-ai/mastra/commit/6f9e7e82408e6c466cae9cc2727f7d7b8a6a3ee8), [`bd11476`](https://github.com/mastra-ai/mastra/commit/bd11476b59b460559b3f200ff65c4a6b22c366ad)]:
+  - @mastra/core@1.88.0-alpha.4
+
+## 1.64.0-alpha.3
+
+### Minor Changes
+
+- Added an `agent-controller` experiment target. Each dataset item runs as a message in a new session of a registered agent controller. Agents that read the live controller context, such as Mastra Code's `code-agent`, can now run in experiments. Before, they failed with `getState is not a function`. ([#32387](https://github.com/mastra-ai/mastra/pull/32387))
+
+  ```ts
+  await dataset.startExperiment({
+    targetType: 'agent-controller',
+    targetId: 'code',
+    agentModel: 'anthropic/claude-sonnet-5-5',
+    scorers: [scorer],
+  });
+  ```
+
+  `POST /datasets/:datasetId/experiments/:experimentId/items/:itemId/run` now accepts `agentModel`. With RBAC on, `agent-controller` targets need the `agent-controller:execute` permission.
+
+- Added composite Factory session hooks to `@mastra/react/hooks/factory`, so any app hosting a Factory session can read the same values without copying Factory's code: ([#32443](https://github.com/mastra-ai/mastra/pull/32443))
+
+  - `useChatModelCatalogRead(chat, project)` reads the model catalog a chat offers, along with its scope and catalog target. `newChatCatalogTarget` names the catalog a new chat reads.
+  - `useSessionVoice(factoryProjectId)` returns the composer's voice input once the project's voice settings are read.
+  - `usePlanFileReader(workspacePath)` reads a `submit_plan` call's plan file. `useSubmittedPlanFile` reads it for a card that shows it.
+  - `useWorkspaceRefresh()` marks a workspace's changes and files stale after a run or a file-changing tool call. `refreshWorkspaceAfterRun` and `refreshWorkspaceFiles` do the same with a given `QueryClient`.
+  - `useSessionSubscriptions(sessionId, threadId, session)` returns the open session's repository and the pull requests its thread follows, for the host to pass to the card panel. `useThreadSubscriptions` reads one thread's, and `FactoryWeb.pullRequestSubscriptions` in `@mastra/client-js` is the read behind them.
+  - `pullRequestSubscriptionsQueryOptions`, `planFileQueryOptions` and `voiceSettingsQueryOptions` let a route loader start these reads.
+
+  ```tsx
+  import { usePlanFileReader, useSessionVoice, useWorkspaceRefresh } from '@mastra/react/hooks/factory';
+
+  const voice = useSessionVoice(factoryProjectId);
+  const readPlanFile = usePlanFileReader(workspacePath);
+  const { onWorkspaceRunCompleted, onWorkspaceFilesChanged } = useWorkspaceRefresh();
+  ```
+
+### Patch Changes
+
+- Updated dependencies [[`5cbf370`](https://github.com/mastra-ai/mastra/commit/5cbf3700480bd1198880f6fbccf34338c0a40dfd), [`b8e38b9`](https://github.com/mastra-ai/mastra/commit/b8e38b9de090542c1d2719228fdf805dc3a68581), [`ecf73cb`](https://github.com/mastra-ai/mastra/commit/ecf73cb64bc6eb1299c85dc8e4b7d7b353800e97), [`8ce9eb2`](https://github.com/mastra-ai/mastra/commit/8ce9eb2426c3e784f58be0d4c6f4cd7add6bc2bc), [`bc3b457`](https://github.com/mastra-ai/mastra/commit/bc3b457cdffe078952c45e144fa1e39ecd15677f), [`cb07f65`](https://github.com/mastra-ai/mastra/commit/cb07f65ae58695d3328d7b601a642a871e305223)]:
+  - @mastra/core@1.88.0-alpha.3
+
+## 1.64.0-alpha.2
+
+### Patch Changes
+
+- Updated dependencies [[`6d12cb4`](https://github.com/mastra-ai/mastra/commit/6d12cb444bfab97a9f45378e784e0a5f2e594154)]:
+  - @mastra/core@1.88.0-alpha.2
+
+## 1.64.0-alpha.1
+
+### Patch Changes
+
+- Trace structures (`getStructure`) and lightweight trace lists (`listTracesLight`) now include each span's `outcome`, `stopReason` and `stopReasonContext`. A run that a guardrail blocked or that stopped on a limit ends without an error, so these fields are what lets a trace view tell it apart from a success. ([#32397](https://github.com/mastra-ai/mastra/pull/32397))
+
+- Updated dependencies [[`0c5e4c3`](https://github.com/mastra-ai/mastra/commit/0c5e4c3b4e12aae32e51ccdd6f03245df690bd22), [`0c5e4c3`](https://github.com/mastra-ai/mastra/commit/0c5e4c3b4e12aae32e51ccdd6f03245df690bd22), [`60d149f`](https://github.com/mastra-ai/mastra/commit/60d149f9f4ecba8a545041d8a61f768344d8377a), [`de3c4ee`](https://github.com/mastra-ai/mastra/commit/de3c4ee67525e2058db7fd3b1276f3412ef758c9), [`12d05ca`](https://github.com/mastra-ai/mastra/commit/12d05caaa7446beb1ae2ae39dfae24762b4797bc), [`12d05ca`](https://github.com/mastra-ai/mastra/commit/12d05caaa7446beb1ae2ae39dfae24762b4797bc), [`5753939`](https://github.com/mastra-ai/mastra/commit/5753939fa2911a80a35534c6c0d9ed6603517d01)]:
+  - @mastra/core@1.88.0-alpha.1
+
+## 1.64.0-alpha.0
+
+### Minor Changes
+
+- Added calls for several subscriptions of one provider to `client.getFactoryWeb()`. `startProviderOAuth` takes `addAccount: true` to sign in one more subscription, or `accountId` to sign in again to one that is already connected. `removeProviderAccount` signs out a single subscription and keeps the others. `renameProviderAccount` names one. Each provider returned by `providers()` lists its subscriptions in `accounts`, typed as the exported `ProviderAccountInfo`. ([#32257](https://github.com/mastra-ai/mastra/pull/32257))
+
+  ```ts
+  const web = client.getFactoryWeb();
+
+  await web.startProviderOAuth('anthropic', { addAccount: true });
+
+  const { providers } = await web.providers();
+  const accounts = providers.find(info => info.provider === 'anthropic')?.accounts ?? [];
+  // Removing an org subscription needs an org admin, so this picks a personal one.
+  const expired = accounts.find(account => account.expired && account.scope === 'user');
+  if (expired) await web.removeProviderAccount('anthropic', expired.id, 'user');
+  ```
+
+### Patch Changes
+
+- `completeProviderOAuth` now resolves to the exported `OAuthCompleteResponse`. When the account was already connected it carries `alreadySignedIn: { label? }`, and each account in `providers()` can carry its `owner`. ([#32257](https://github.com/mastra-ai/mastra/pull/32257))
+
+- Updated dependencies [[`f713d34`](https://github.com/mastra-ai/mastra/commit/f713d34d466545f48a02ccd58a06f1b72370cefc), [`171274b`](https://github.com/mastra-ai/mastra/commit/171274b4e2386f7d867c2da0a92b96d8097eb2e9), [`0fff81a`](https://github.com/mastra-ai/mastra/commit/0fff81aed7e3f1cd0e3f47f15ceadb96228e73c6), [`603a3b0`](https://github.com/mastra-ai/mastra/commit/603a3b00d8caa41608af68e49c29a7d4d875a6cf), [`a620062`](https://github.com/mastra-ai/mastra/commit/a6200624911d83e0e22ead2bfadc2626aed98db3), [`bc8d1a8`](https://github.com/mastra-ai/mastra/commit/bc8d1a810d6054eb719b38ef4d349be3173b9c63), [`68e7991`](https://github.com/mastra-ai/mastra/commit/68e7991988f47f09f7ae2b8c9a21da3db457edc4), [`166a7ce`](https://github.com/mastra-ai/mastra/commit/166a7ce3e9e16e8291ea90cd99631809ab6f5dd2), [`0295dbf`](https://github.com/mastra-ai/mastra/commit/0295dbf00411623317a20eebdac3299d00238846), [`28664c2`](https://github.com/mastra-ai/mastra/commit/28664c2afb7258994a7019a1932abf3c687d708b), [`3355457`](https://github.com/mastra-ai/mastra/commit/335545787a5047201ed1875328b6e7319f78a0e0), [`0692d63`](https://github.com/mastra-ai/mastra/commit/0692d63d818effaa08df8e81d29e1b7541f75e40), [`933841a`](https://github.com/mastra-ai/mastra/commit/933841a9f54ef944090a812d9dd092fc160e2d9a), [`28f90fb`](https://github.com/mastra-ai/mastra/commit/28f90fb52911722620359550e8774fa60b6a6d41), [`933841a`](https://github.com/mastra-ai/mastra/commit/933841a9f54ef944090a812d9dd092fc160e2d9a), [`96ea99e`](https://github.com/mastra-ai/mastra/commit/96ea99eb9004c61f2d4e594bc63c63c80fa3d33a)]:
+  - @mastra/core@1.88.0-alpha.0
+  - @mastra/schema-compat@1.4.3-alpha.0
+
+## 1.63.0
+
+### Minor Changes
+
+- Added `factory.runState(workItemId)` to read what a card's board run records it doing: its phase, state (`running`, `needs_attention`, …), probes, failed attempts, last outcome and why it needs attention. Boards on the default engine answer `{}`. ([#31739](https://github.com/mastra-ai/mastra/pull/31739))
+
+  ```ts
+  const { runState } = await client.getFactory('fp-1').runState(card.id);
+  if (runState?.state === 'needs_attention') console.log(runState.reason);
+  ```
+
+- Added `client.getFactory(projectId, { basePath })` for reading and moving cards on a Factory board: board phases, card lists, filter options, starters, activity, card create/move/update/delete, decisions and the run queue. `basePath` lets hosts that serve Factory's routes elsewhere point the client at them. ([#31789](https://github.com/mastra-ai/mastra/pull/31789))
+
+  ```ts
+  const factory = client.getFactory('fp-1');
+  const view = await factory.boardPhases(
+    { board: 'work', sort: 'recent', q: '', filters: {}, windows: {} },
+    { cards: true },
+  );
+  const card = view.workItems![0];
+  await factory.transitionWorkItem(card.id, {
+    board: 'work',
+    stage: 'build',
+    expectedRevision: card.revision,
+    requestId: crypto.randomUUID(),
+    cause: 'drag',
+  });
+  ```
+
+- Added `options.contextWindowOnly` to the clone-thread endpoint. Send `contextWindowOnly: true` to copy only the observations and the messages still in the context window of a thread with observational memory; without it the clone copies every message, as before. A body that combines `contextWindowOnly: true` with `messageFilter` or `messageLimit` gets a 400 `Invalid request body` response on `options.contextWindowOnly`, and nothing is cloned. ([#31794](https://github.com/mastra-ai/mastra/pull/31794))
+
+  ```ts
+  await client.getMemoryThread({ threadId: 'thread-123', agentId: 'my-agent' }).clone({
+    options: { contextWindowOnly: true },
+  });
+  ```
+
+- Added Factory activity reads. In `@mastra/client-js`, `Factory.auditEvents()` pages a project's audit events and refuses a page with a malformed shape, and `Factory.sessionActivity()` reads which sessions are running or parked. In `@mastra/react`, `useRecentAuditEvents`, `useSessionActivityQuery` and `useCardSessions` wrap them. ([#31814](https://github.com/mastra-ai/mastra/pull/31814))
+
+  `@mastra/factory/model-packs` and `@mastra/factory/session/session-row-query` resolve again, and `@mastra/factory/rules/validation` exports `IDENTIFIER_RE`, `BOARD_IDENTIFIER_RE` and `MAX_BOARD_IDENTIFIER_LENGTH` again.
+
+- Factory's client and React hooks now cover card sessions, audit events, board definitions and intake routes. ([#31815](https://github.com/mastra-ai/mastra/pull/31815))
+
+  - `factory.sessionActivity()`, `factory.auditEvents()`, `factory.boardCatalog()`, `factory.board(key)`, `factory.replaceBoard(key, body)` and `factory.intakeRoutes()`
+  - Refused requests throw `FactoryRequestError`, which carries the server's refusal `code` (for example `revision_mismatch`) and its `reasons`
+  - Hooks: `useCardSessions`, `useRecentAuditEvents`, `useBoardCatalog`, `useBoardQuery`, `useSaveBoardMutation`, `useIntakeRoutesQuery`, `useCanEditBoards`
+
+- Factory boards can be created, reset and deleted, and their intake rules, intake order, Not routed items, dry runs and tests read and written through `client.getFactory(id)` and new `@mastra/react` hooks (`useCreateBoardMutation`, `useIntakeRouteWrites`, `useIntakeOrderQuery`, `useNotRoutedQuery`, `useIntakeDryRunQuery`, `useIntakeTestQuery`, and others). ([#31834](https://github.com/mastra-ai/mastra/pull/31834))
+
+- Exported the Factory card and audit types that `@mastra/playground-ui`'s Factory components take: `AuditAction`, `AuditActorType`, `AuditTarget`, `BoardPhaseKind`, `CardChangeRequest`, `ProviderPerson`, `PullRequestFacts`, `PullRequestStatus`, `SessionRowStatus`, `SourceFilters`, `WireAuditActor` and `WireAuditEvent`. ([#31815](https://github.com/mastra-ai/mastra/pull/31815))
+
+- Add `client.getFactoryWeb()` for the routes a Factory session reads outside Factory's own prefix: model config, provider credentials, voice and the session workspace. Hosts serve them under their own `webBasePath` (default `/web`). Request bodies that are a `Blob` are now sent as-is instead of JSON-encoded. ([#31836](https://github.com/mastra-ai/mastra/pull/31836))
+
+- Added `idleTimeoutMs` to `processDataStream` on thread subscriptions. A connection left on a lost network, for example by a phone switching networks, can stay open without failing while nothing more arrives on it. With `idleTimeoutMs`, processing gives the stream up once it sends nothing, heartbeats included, for that long: it rejects, or subscribes again with `reconnect`. A Mastra server writes a heartbeat every 25 seconds on a quiet thread stream, so about 60 seconds tells a dead connection from a quiet thread. ([#31874](https://github.com/mastra-ai/mastra/pull/31874))
+
+  ```ts
+  const subscription = await agent.subscribeToThread({ threadId, withRunStatus: true });
+  await subscription.processDataStream({
+    onChunk,
+    idleTimeoutMs: 60_000,
+    reconnect: true,
+  });
+  ```
+
+  Without `idleTimeoutMs`, processing waits on the stream however long it stays silent, as before.
+
+- The integration connections list now shows admins each connection owner's name and avatar instead of a raw user ID. When the configured auth provider can look users up, `GET /tool-providers/:providerId/connections` adds an optional `author` object (`id`, `name`, `email`, `avatarUrl`) to each connection. Connections whose owner can't be resolved keep only `authorId`. ([#31948](https://github.com/mastra-ai/mastra/pull/31948))
+
+- Added thread goal routes (`GET/PUT/PATCH/DELETE /agents/:agentId/threads/:threadId/objective`), matching client methods (`agent.getObjective`, `setObjective`, `updateObjective`, `clearObjective`) and the `useAgentObjective` / `useAgentObjectiveActions` hooks. Managed-agent sessions in the Factory session view can now set, pause, resume and clear a goal, and show each goal evaluation. ([#31844](https://github.com/mastra-ai/mastra/pull/31844))
+
+### Patch Changes
+
+- Stopped `cancelRun()` from retrying an abort for 10 seconds when the run has already finished. The cancellation loop that backs streaming runs (`cancelExecution`) and `useChat().cancelRun()` now treat the server's terminal `reason: 'finished'` marker as the end of the retry loop, so a Stop on a finished run settles after a single abort request instead of sending roughly 100 requests over 10 seconds and rejecting with `Agent run cancellation was not acknowledged`. ([#32091](https://github.com/mastra-ai/mastra/pull/32091))
+
+  This only applies when the server can read and confirm the finished run. When no confirming record is available, the existing bounded registration retry is unchanged, and older servers that never send `reason` behave exactly as before.
+
+  Fixes #31985.
+
+- Fixed A2A streams dropping task updates when servers send keep-alive or empty event frames. ([#31818](https://github.com/mastra-ai/mastra/pull/31818))
+
+- Fixed `@mastra/client-js` requests that fail to parse a successful response with an empty body (for example a `200`, `204` or `205` with no content). These responses now resolve to `undefined` instead of throwing a JSON parse error, while other success, error and streaming behavior is unchanged. ([#31605](https://github.com/mastra-ai/mastra/pull/31605))
+
+- Fix A2A cancelTask to reject HTTP-200 JSON-RPC error envelopes while preserving successful legacy response envelopes. ([#31653](https://github.com/mastra-ai/mastra/pull/31653))
+
+- Fixed `useChat` showing a cut-off reply as complete when the model failed partway through. `sendMessage()` now rejects with the error, `isRunning` goes back to `false`, and the partial text stays in `messages`, so you can show the failure to the user. `declineToolCall()` now does the same when its stream fails, instead of staying stuck in the running state. ([#31475](https://github.com/mastra-ai/mastra/pull/31475))
+
+- Skills created in the Factory UI can now bundle files next to their `SKILL.md`. Add references, scripts, or templates on the skill's page under `references/`, `scripts/`, or `assets/`, and agents read them with the skill like the files of a skill folder. ([#31920](https://github.com/mastra-ai/mastra/pull/31920))
+
+  `factory.saveSkill(name, content, files)` in `@mastra/client-js` and `useFactorySkillEditMutation` in `@mastra/react` accept the files map, and the shared skill editor in `@mastra/playground-ui` takes host-owned fields as children with `dirty` and `problem` props.
+
+  ```ts
+  await factory.saveSkill('release-notes', skillMarkdown, {
+    'references/style.md': 'Use short sentences.',
+    'scripts/tag.sh': 'git tag "v$1"',
+  });
+  ```
+
+  Leave out `files` to keep the skill's current files, or pass `{}` to remove them.
+
+- Add Factory skills reads and writes to the Factory client and `@mastra/react/hooks/factory`, so any host serving Factory's routes can list, create, edit and revert a project's skills. ([#31844](https://github.com/mastra-ai/mastra/pull/31844))
+
+- Add Factory session hooks for model config, provider credentials, voice settings and workspace files (`useFactoryWeb`, `FactoryWebBasePathProvider`, `factoryWebKeys`). Export the `FactoryWeb` resource types from `@mastra/client-js`. ([#31836](https://github.com/mastra-ai/mastra/pull/31836))
+
+- Fixed agent streams hiding errors that happen partway through a reply. Before, `processDataStream()` resolved with the partial text and the error was only logged, so apps such as `useChat` from `@mastra/react` showed a cut-off answer as if it were complete. Now `processDataStream()` rejects with the error after the partial text has reached `onChunk`, and reading `response.body` directly ends with that error. Cancelling the stream yourself (for example `reader.cancel()`) still ends it quietly, and aborting the request with an `AbortSignal` still rejects with the abort reason, as before. ([#31475](https://github.com/mastra-ai/mastra/pull/31475))
+
+  ```ts
+  const response = await agent.stream('Write a long answer');
+  try {
+    await response.processDataStream({ onChunk: chunk => render(chunk) });
+  } catch (error) {
+    showError(error); // e.g. the provider was overloaded mid-reply
+  }
+  ```
+
+- `factory.boardCatalog()` now returns `agents`, the agents a board phase may name with the default agent first. It is absent from a server older than phase agents. ([#32034](https://github.com/mastra-ai/mastra/pull/32034))
+
+  ```ts
+  const { boards, agents } = await client.getFactory('fp-1').boardCatalog();
+  ```
+
+- `factory.boardCatalog()` now returns the model packs a board phase may pick, in `modelPacks` and `defaultModelPackId`, and each working phase's `model`. ([#32184](https://github.com/mastra-ai/mastra/pull/32184))
+
+- Experiment responses now include `scorerVersions`, the stored-scorer versions pinned for the experiment. ([#31550](https://github.com/mastra-ai/mastra/pull/31550))
+
+- Factory's phase setup now lives in `@mastra/playground-ui`: `BoardPhaseSetup`, `BoardPhaseSetupHoverCard`, `BoardPhaseSetupCard`, `AutoStartSwitch`, `RuleRow` and `usePhaseArrivals`, plus the rule helpers they read (board drafts, board flow, rule lanes, rule targets and condition fields). `@mastra/client-js` exports the rule types `RuleCondition`, `RuleGroup`, `RuleOperator` and `RuleValue`. ([#31815](https://github.com/mastra-ai/mastra/pull/31815))
+
+- Fixed streamed responses staying open after your `onChunk` handler throws. `processDataStream({ onChunk })` now closes the request when the handler fails, so the server stops sending a reply nobody will read. Your original error still reaches you. Fixes #30788. ([#31487](https://github.com/mastra-ai/mastra/pull/31487))
+
+- Fixed `ResponsesStream` dropping or merging events when a Responses API stream frames its server-sent events with CRLF (`\r\n\r\n`) line endings. The stream iterator only recognized `\n\n` as an event boundary, so CRLF-framed frames stayed buffered until the connection closed and were then parsed together, which raised a `SyntaxError` from `JSON.parse` and yielded no events. `ResponsesStream` now treats any two adjacent line endings (`\r\n`, `\n` or `\r`) as a blank-line boundary, so the `\r\n\r\n`, `\n\n`, `\r\r` and mixed `\n\r\n`, `\n\r` and `\r\n\r` forms all emit each event as it completes, including when the delimiter is split across chunks. ([#31604](https://github.com/mastra-ai/mastra/pull/31604))
+
+- Factory's custom OpenAI-compatible endpoint form, dialog and row moved into `@mastra/playground-ui/domains/factory`, with `ProviderListWithCustomEndpoints` pairing them with the provider list, so any Factory host can add, test and edit custom endpoints. ([#31844](https://github.com/mastra-ai/mastra/pull/31844))
+
+- Factory custom OpenAI-compatible endpoints are on the shared Factory client (`customProviders`, `saveCustomProvider`, `checkCustomProvider`, `removeCustomProvider`) with matching hooks in `@mastra/react/hooks/factory`, so hosts other than Factory can list and edit them. ([#31844](https://github.com/mastra-ai/mastra/pull/31844))
+
+- Factory's session panel Workspace section (repository, branch, pull request edge and changes card) now lives in playground-ui so other hosts can draw it. `@mastra/client-js` exports the `WorkspaceChange`, `PullRequestSubscription` and `LinkedRepositoryPayload` types it uses. ([#31844](https://github.com/mastra-ai/mastra/pull/31844))
+
+- Reject `subscribeToThread().processDataStream()` with the original error when a client-tool continuation fails, instead of logging it and resolving as if the run finished. Signal runtime options are still cleared on failure. ([#31606](https://github.com/mastra-ai/mastra/pull/31606))
+
+- Updated dependencies [[`d2ac0b7`](https://github.com/mastra-ai/mastra/commit/d2ac0b705c184143ae9af79ffad282fbdd90fc6f), [`dd7747f`](https://github.com/mastra-ai/mastra/commit/dd7747f8dc6ff8d832b09d9d36c8888a9de03b9a), [`5802c25`](https://github.com/mastra-ai/mastra/commit/5802c259bfc26cd299618f8643bc3e7583c0a1f9), [`0aec008`](https://github.com/mastra-ai/mastra/commit/0aec008954c873153e6037f1d11b26d1a3156d87), [`bd6e62f`](https://github.com/mastra-ai/mastra/commit/bd6e62fe098784b149d7d04948bc66ca68108d0b), [`b712b6a`](https://github.com/mastra-ai/mastra/commit/b712b6a7cc0d7018ffbfad70712554cadf1079fa), [`4a1c226`](https://github.com/mastra-ai/mastra/commit/4a1c226ac44fc30cba440b4a89d8b53be496723c), [`144991c`](https://github.com/mastra-ai/mastra/commit/144991c6ddf6789723787e638e12151ee26ede60), [`dc78e49`](https://github.com/mastra-ai/mastra/commit/dc78e49845d7e5bfc2aa826b24e9a104f9428c33), [`ca7ab94`](https://github.com/mastra-ai/mastra/commit/ca7ab94843bdb14086704dad149b54d275ed92ca), [`ad3d59f`](https://github.com/mastra-ai/mastra/commit/ad3d59f4a7c3557e3871b047ee48075a84731698), [`6af07e7`](https://github.com/mastra-ai/mastra/commit/6af07e76acda2c15c9b85675a428baab774d8606), [`bc0dd40`](https://github.com/mastra-ai/mastra/commit/bc0dd406fa41f26352eb1ffbcfb00af359d4a92d), [`08aa711`](https://github.com/mastra-ai/mastra/commit/08aa711441f2bf357760290bef15ba51d59c800e), [`9a6be2d`](https://github.com/mastra-ai/mastra/commit/9a6be2d940906b37b573bbf14fdd6ee7633e4c5e), [`ad3d59f`](https://github.com/mastra-ai/mastra/commit/ad3d59f4a7c3557e3871b047ee48075a84731698), [`ad3d59f`](https://github.com/mastra-ai/mastra/commit/ad3d59f4a7c3557e3871b047ee48075a84731698), [`ad3d59f`](https://github.com/mastra-ai/mastra/commit/ad3d59f4a7c3557e3871b047ee48075a84731698), [`ee2b8af`](https://github.com/mastra-ai/mastra/commit/ee2b8afe4148aef7e3d6ec5fe107d605ea308cc9), [`5b6b459`](https://github.com/mastra-ai/mastra/commit/5b6b459451adc0f5ec275facbd768fd64fb1db75), [`384327e`](https://github.com/mastra-ai/mastra/commit/384327ef510713716a5a4d55421a9bd74943336f), [`d2ed103`](https://github.com/mastra-ai/mastra/commit/d2ed10388e77221980b625c18ab6e545f38506a8), [`7e1eab0`](https://github.com/mastra-ai/mastra/commit/7e1eab088a61f88cd7875bf50118ff3223b5efd7), [`b301361`](https://github.com/mastra-ai/mastra/commit/b30136118c99e19364b284ddf428dfde0db44296), [`54193f0`](https://github.com/mastra-ai/mastra/commit/54193f01eb2ac29739d4efc96356a5da0884ac58), [`1fca5f5`](https://github.com/mastra-ai/mastra/commit/1fca5f5663ba9ebbfac5e404cb10cd8ee551102d), [`116f675`](https://github.com/mastra-ai/mastra/commit/116f6755907feea0c97d78c0b9d22fe0df436823), [`de5b856`](https://github.com/mastra-ai/mastra/commit/de5b85636a38a31ded30a2d39ee4db8fa30e5a42), [`95ac6b8`](https://github.com/mastra-ai/mastra/commit/95ac6b8544b9dc660911f6dae0612c98ffb2d549), [`cff31fd`](https://github.com/mastra-ai/mastra/commit/cff31fd0a5e5075310629facdabcd3e25f69a707), [`a3f4b70`](https://github.com/mastra-ai/mastra/commit/a3f4b7031cb915c4b68eb2c32825998df2cd34b4), [`44e6a17`](https://github.com/mastra-ai/mastra/commit/44e6a1769ed96ad489a5cd2cd9afb22d739be16e), [`e14647c`](https://github.com/mastra-ai/mastra/commit/e14647cc665d255da0800d310f2db1f1913b0385), [`5af764a`](https://github.com/mastra-ai/mastra/commit/5af764a61c49ccb7587ab45afc82e8c65830f419), [`f19b0cf`](https://github.com/mastra-ai/mastra/commit/f19b0cf20c347921358943bb70c14051493088de), [`883b624`](https://github.com/mastra-ai/mastra/commit/883b6242ef60ca94e1f261e5ac3e7843532b700b), [`c2b28d4`](https://github.com/mastra-ai/mastra/commit/c2b28d49a7ba6e0339b694e22607869f75b1dd04), [`a5b8a78`](https://github.com/mastra-ai/mastra/commit/a5b8a782708b1bbb1c5b132a2f8de8c0b0145415), [`4fb02e4`](https://github.com/mastra-ai/mastra/commit/4fb02e4f6205d7ee6f1335279ac09841d2482d13), [`f7bac35`](https://github.com/mastra-ai/mastra/commit/f7bac35ff57636ded41b43f7c73518f0c2672a82), [`06bb991`](https://github.com/mastra-ai/mastra/commit/06bb991846cd9b703ce25713e8f0d4c858b10326), [`d6f54c1`](https://github.com/mastra-ai/mastra/commit/d6f54c1a148edc2d605b3a4c9194d30a85929320), [`a5b8a78`](https://github.com/mastra-ai/mastra/commit/a5b8a782708b1bbb1c5b132a2f8de8c0b0145415), [`a0723ef`](https://github.com/mastra-ai/mastra/commit/a0723efab8c9d3c05b04863fb10e0727a0e9205f), [`a6860f9`](https://github.com/mastra-ai/mastra/commit/a6860f943de6c4d5557b7953a4be8db9785c4b3e), [`4ffffaf`](https://github.com/mastra-ai/mastra/commit/4ffffaf5cac84e06caeb94be4d7f1a545d39bcb2), [`082403c`](https://github.com/mastra-ai/mastra/commit/082403c9f342947e3dedb0e9627730c1e72d4886), [`42faaae`](https://github.com/mastra-ai/mastra/commit/42faaaecd840fc713abb3fbce82ec7162d6c11be), [`5802c25`](https://github.com/mastra-ai/mastra/commit/5802c259bfc26cd299618f8643bc3e7583c0a1f9), [`6208dca`](https://github.com/mastra-ai/mastra/commit/6208dca7b29881679c62c133bc21d9d19e951e43), [`b8ef62f`](https://github.com/mastra-ai/mastra/commit/b8ef62f268642d2a06db335bda92f76ba7d8ce01), [`a414673`](https://github.com/mastra-ai/mastra/commit/a414673fc9f725e40ec24cfc83eb84554ed514a2), [`3f626c1`](https://github.com/mastra-ai/mastra/commit/3f626c1a259a229b82231d8319e073c00ca3955b), [`18439ea`](https://github.com/mastra-ai/mastra/commit/18439ea68fd5b009119e80af05cabc5ce5004c2b), [`237add3`](https://github.com/mastra-ai/mastra/commit/237add377a4006b02336800155140ccfb9cd86d3), [`21aee63`](https://github.com/mastra-ai/mastra/commit/21aee631dbb59e843b265706438865928185d500), [`2fa9b3e`](https://github.com/mastra-ai/mastra/commit/2fa9b3e0396ccadc359eb562c32588d7dfad88b4), [`ee61210`](https://github.com/mastra-ai/mastra/commit/ee61210b481757626d6add9423a87bde1ec01019), [`ee61210`](https://github.com/mastra-ai/mastra/commit/ee61210b481757626d6add9423a87bde1ec01019), [`3f5abf5`](https://github.com/mastra-ai/mastra/commit/3f5abf5a32d7eb95af6fa0dfbd48061c746e572c), [`98bc9a1`](https://github.com/mastra-ai/mastra/commit/98bc9a1af6a4975a6d1f4242aa1a692560aa1373), [`375becd`](https://github.com/mastra-ai/mastra/commit/375becd9bb78b006b8e4fd3c3510cc1ae6f2d3ab), [`cfa1aea`](https://github.com/mastra-ai/mastra/commit/cfa1aea7e917c810c21705fa197af7c832d0b951), [`b15af8b`](https://github.com/mastra-ai/mastra/commit/b15af8be275465422d016ebba2882ee5252a69e2), [`fce943e`](https://github.com/mastra-ai/mastra/commit/fce943e09a6762617cd4fa4bd32b48ae62ac6bfe), [`1e5e2b7`](https://github.com/mastra-ai/mastra/commit/1e5e2b7a20649896aaae9d2ed646413018e28a94), [`73b6375`](https://github.com/mastra-ai/mastra/commit/73b6375020f0101aa8d34de03bbb92f693892105), [`67c1571`](https://github.com/mastra-ai/mastra/commit/67c15714862bbc881bb5191a079abc39ec62c45e), [`ab3f19d`](https://github.com/mastra-ai/mastra/commit/ab3f19dad1e65ad176c97e71ffacad5d5b5fd773), [`17cfd26`](https://github.com/mastra-ai/mastra/commit/17cfd2613995be04e9f3ab8a1b91d4d0a26ae800), [`a6dfa7b`](https://github.com/mastra-ai/mastra/commit/a6dfa7b8cde36c40fe54e34d01350c7eeae2d918), [`2c554a7`](https://github.com/mastra-ai/mastra/commit/2c554a705f5f6a08ee53baae6d580b72e130a5ae), [`3a013e6`](https://github.com/mastra-ai/mastra/commit/3a013e6a0945daf521de15a86f00d6377a8534bf), [`04b03dd`](https://github.com/mastra-ai/mastra/commit/04b03dd6a50a60cc900f255485f8993ade206a35), [`2d35c78`](https://github.com/mastra-ai/mastra/commit/2d35c78da97db7d3ce5570882cac441a51f4386a), [`c5a632e`](https://github.com/mastra-ai/mastra/commit/c5a632e892d70f330de4bc2bf5a9054b91186405), [`b7e3238`](https://github.com/mastra-ai/mastra/commit/b7e32387d76c5da7267ec3101b0f8ccf173f4dcf), [`d1344b1`](https://github.com/mastra-ai/mastra/commit/d1344b110806fe450aba5c415dbc9cc7e51b154b), [`ac61438`](https://github.com/mastra-ai/mastra/commit/ac614383ce0820e63cac4d4c8ab86ca61317c9dc), [`ac61438`](https://github.com/mastra-ai/mastra/commit/ac614383ce0820e63cac4d4c8ab86ca61317c9dc), [`4708010`](https://github.com/mastra-ai/mastra/commit/4708010a263c73d266be55791a7ca3ff691b295b), [`ee61210`](https://github.com/mastra-ai/mastra/commit/ee61210b481757626d6add9423a87bde1ec01019), [`b6df61e`](https://github.com/mastra-ai/mastra/commit/b6df61eec51f6352696c7eca45beadf00f794230), [`85caa02`](https://github.com/mastra-ai/mastra/commit/85caa02cf85c9af8cfa6e41ae9bf01d99c32f7c4), [`5efd2d3`](https://github.com/mastra-ai/mastra/commit/5efd2d32d1d1ebe88e6e29332830dbde1068d4eb), [`491d9fc`](https://github.com/mastra-ai/mastra/commit/491d9fc1397ea9b691eb293c7b05f0c47f51a051), [`8e6419a`](https://github.com/mastra-ai/mastra/commit/8e6419a973018b04109374a445c791b8e4feb7ec), [`c48d6c1`](https://github.com/mastra-ai/mastra/commit/c48d6c11aaf39db49716e95b3daa237e1af0a5d9), [`db856a5`](https://github.com/mastra-ai/mastra/commit/db856a5c18b6942c774e11f5c8337c5397e9eb1f), [`0e27198`](https://github.com/mastra-ai/mastra/commit/0e27198791549ae6a4d4e64e24ba8c2b56afde46), [`cff31fd`](https://github.com/mastra-ai/mastra/commit/cff31fd0a5e5075310629facdabcd3e25f69a707), [`c1540b7`](https://github.com/mastra-ai/mastra/commit/c1540b7d19313b109e5b11cac4a4bc1289e63b88), [`ad02b1c`](https://github.com/mastra-ai/mastra/commit/ad02b1c61743b71d32728947a2d7c0ab1700d1b5), [`127897c`](https://github.com/mastra-ai/mastra/commit/127897c8573c62cdedad921b4ad33138b25f181c), [`0a31d4d`](https://github.com/mastra-ai/mastra/commit/0a31d4d07d94ced97d5e06c6e8abc722d50f266a), [`afdf069`](https://github.com/mastra-ai/mastra/commit/afdf069f29d34a2d51b7e458b071c42d23e6b2c4), [`cff31fd`](https://github.com/mastra-ai/mastra/commit/cff31fd0a5e5075310629facdabcd3e25f69a707), [`d890f2d`](https://github.com/mastra-ai/mastra/commit/d890f2dacbb5f62fe809ed165e42278810eb66bd), [`acb4977`](https://github.com/mastra-ai/mastra/commit/acb497763a965d84e2c16304d8a71dd68de1616a), [`da66164`](https://github.com/mastra-ai/mastra/commit/da66164f2827ee6cee59d1691a2c78e58601cf2f), [`3a325bb`](https://github.com/mastra-ai/mastra/commit/3a325bb29be1bf6f64dd06b3c129a64a2b706069), [`9df8504`](https://github.com/mastra-ai/mastra/commit/9df85040c1cd4531ef9917dc27f14ece718b37a7), [`7390633`](https://github.com/mastra-ai/mastra/commit/7390633cdbc9069672715259ca3830faab54df89), [`f41e8cc`](https://github.com/mastra-ai/mastra/commit/f41e8cc42c94c9544b7f89da2d88834a6d91124f), [`c48d6c1`](https://github.com/mastra-ai/mastra/commit/c48d6c11aaf39db49716e95b3daa237e1af0a5d9), [`d340a72`](https://github.com/mastra-ai/mastra/commit/d340a724b6cbcdae259ac64227145e5a6184834a), [`5daedd3`](https://github.com/mastra-ai/mastra/commit/5daedd3a49ed075d6341e0f54fa7cabfd549b6e2), [`df86ee5`](https://github.com/mastra-ai/mastra/commit/df86ee5ed1c05315b3173b0d78a0ab6792fb1af9), [`4fd8124`](https://github.com/mastra-ai/mastra/commit/4fd81247acae09d46bdd1498b1d8d99cc8ecbdb1), [`a632bca`](https://github.com/mastra-ai/mastra/commit/a632bca5a5203ab0be8eb663f4ab392f24460224), [`f01e583`](https://github.com/mastra-ai/mastra/commit/f01e583f76a4e28d6fe617d34c5f044d436b6dd4), [`5793d03`](https://github.com/mastra-ai/mastra/commit/5793d03b44a6e59a8a63873ed2a0ddc1b9a20a4d), [`8e41742`](https://github.com/mastra-ai/mastra/commit/8e41742098628f8364ef149c0cc7250c04d0efd0), [`fafdbd6`](https://github.com/mastra-ai/mastra/commit/fafdbd69668cad426aa83895c0b0287d399ddc93), [`fa2b2c0`](https://github.com/mastra-ai/mastra/commit/fa2b2c0b894da7f9cb44a34ee19108362fa8c3c8), [`ee61210`](https://github.com/mastra-ai/mastra/commit/ee61210b481757626d6add9423a87bde1ec01019), [`d74bfef`](https://github.com/mastra-ai/mastra/commit/d74bfef892a6e3b5eb9f7c455e7f1deb36da6e44), [`178e12f`](https://github.com/mastra-ai/mastra/commit/178e12fbeabbe096418e63a9eab4a1153cc61d89), [`b8abc19`](https://github.com/mastra-ai/mastra/commit/b8abc194aa0929373666fe6e40f681149e493a2a), [`9de2483`](https://github.com/mastra-ai/mastra/commit/9de24839be8a44477b56c61a9878282781b12c84), [`99068bb`](https://github.com/mastra-ai/mastra/commit/99068bbc5102b78aeb1038f0cb0b1e63054d32e8), [`a76d63d`](https://github.com/mastra-ai/mastra/commit/a76d63d540e22376503f4a5339f22d1bef877fa0), [`cbcf337`](https://github.com/mastra-ai/mastra/commit/cbcf337aabfc0a0f8ea9387d5b06bd893021ff6f), [`9100eb8`](https://github.com/mastra-ai/mastra/commit/9100eb8a78c79046d0001541734fc769254f7119), [`6bc2168`](https://github.com/mastra-ai/mastra/commit/6bc2168c764005fc5bf45a850e29602acdae5d7a), [`9047217`](https://github.com/mastra-ai/mastra/commit/904721797d4576fdd0afaabee7da8fc7e5a72792), [`3f526af`](https://github.com/mastra-ai/mastra/commit/3f526aff4a2d59f1dc4bb778e7181cdedd954ec0), [`ac61438`](https://github.com/mastra-ai/mastra/commit/ac614383ce0820e63cac4d4c8ab86ca61317c9dc), [`cbcf337`](https://github.com/mastra-ai/mastra/commit/cbcf337aabfc0a0f8ea9387d5b06bd893021ff6f), [`b9ffc8f`](https://github.com/mastra-ai/mastra/commit/b9ffc8fc080a0295efa5c0f0769f7046c61a3a4c), [`b5a9b64`](https://github.com/mastra-ai/mastra/commit/b5a9b6439ac4fbdd42a9fa1e0689ea10f58ae5db), [`db856a5`](https://github.com/mastra-ai/mastra/commit/db856a5c18b6942c774e11f5c8337c5397e9eb1f), [`0d5613a`](https://github.com/mastra-ai/mastra/commit/0d5613a29c62d540370a72c485efff4059e151f8), [`ac3296e`](https://github.com/mastra-ai/mastra/commit/ac3296e1c9f5ad80574eb3518323243da29634d4), [`74968b7`](https://github.com/mastra-ai/mastra/commit/74968b7bd46eddfc04288f64bb93de4bc57617a6), [`b39268a`](https://github.com/mastra-ai/mastra/commit/b39268a638ed767afb1acd914b06beffb9debbaf), [`70daf9a`](https://github.com/mastra-ai/mastra/commit/70daf9acfb7e69ed3921eb7d8b0250cce318330f), [`4af262e`](https://github.com/mastra-ai/mastra/commit/4af262e9c0c47e414cfe0cbc9e0c61275a7441bc), [`b5755a5`](https://github.com/mastra-ai/mastra/commit/b5755a5e10386f424c3ec76663ea6a57543c648a), [`f62d4fe`](https://github.com/mastra-ai/mastra/commit/f62d4fea8a8e9e182248e007cf1d5023e2fd0481), [`d060e09`](https://github.com/mastra-ai/mastra/commit/d060e09cb1f457f4528dab752d6725adcf1a2c9a), [`d66b3f1`](https://github.com/mastra-ai/mastra/commit/d66b3f151be25128500d1d1acd1d9701b191b623), [`070f0ff`](https://github.com/mastra-ai/mastra/commit/070f0ff7582b84119f304db014ba3f3d6d937142)]:
+  - @mastra/core@1.87.0
+  - @mastra/schema-compat@1.4.2
+
+## 1.63.0-alpha.22
+
+### Patch Changes
+
+- Updated dependencies [[`8e6419a`](https://github.com/mastra-ai/mastra/commit/8e6419a973018b04109374a445c791b8e4feb7ec)]:
+  - @mastra/core@1.87.0-alpha.22
+
+## 1.63.0-alpha.21
+
+### Patch Changes
+
+- Updated dependencies:
+  - @mastra/core@1.87.0-alpha.21
+
 ## 1.63.0-alpha.20
 
 ### Patch Changes

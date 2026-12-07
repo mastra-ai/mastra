@@ -20,7 +20,7 @@ The `runEvals` pipeline uses two extraction strategies, depending on whether obs
 
 ### Trace-based extraction (preferred)
 
-When the target's `Mastra` instance has storage configured, the pipeline fetches the full execution trace from the observability store and calls `extractTrajectoryFromTrace()`. This produces a hierarchical trajectory with nested `children` that captures the complete execution tree. The tree includes nested agent runs and tool calls within workflow steps. It also includes model generations.
+When the target's `Mastra` instance has storage configured, the pipeline tries to fetch the full execution trace from the observability store. If storage has no observability store, the trace isn't found, or reading it fails, the pipeline uses [fallback extraction](#fallback-extraction) instead. Otherwise, it fetches the full execution trace from the observability store and calls `extractTrajectoryFromTrace()`. This produces a hierarchical trajectory with nested `children` that mirrors the execution tree. Internal spans are left out, and their children are promoted to the nearest kept parent. Skipped span types are scorer runs and steps, generic spans, legacy skill resolution spans, model steps, model inferences, model chunks, and workflow condition evaluations. For example, a model generation is attached directly to its agent run rather than under a model step. The tree includes nested agent runs and tool calls within workflow steps. It also includes model generations.
 
 For example, a workflow that calls an agent, which in turn calls tools, produces:
 
@@ -340,8 +340,8 @@ Only checks that each expected step is present. Order is ignored, and extra step
   runId: string,
   preprocessStepResult: {
     actualTrajectory: Trajectory,
-    expectedTrajectory: Trajectory,
-    comparison: {
+    expectedTrajectory?: Trajectory,
+    comparison?: {
       score: number,
       matchedSteps: number,
       totalExpectedSteps: number,
@@ -352,11 +352,14 @@ Only checks that each expected step is present. Order is ignored, and extra step
       repeatedSteps: string[]
     },
     actualStepNames: string[],
-    expectedStepNames: string[]
+    expectedStepNames: string[],
+    error?: string
   },
   score: number
 }
 ```
+
+When neither the constructor nor the dataset item provides an expected trajectory, the scorer sets `error`, omits `expectedTrajectory` and `comparison`, and returns a `score` of `0` without running a comparison.
 
 ## Code-based scorer examples
 

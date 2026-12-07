@@ -1,6 +1,6 @@
 {
   "name": "@mastra/cloudflare-d1",
-  "version": "1.5.3-alpha.1",
+  "version": "1.5.3",
   "description": "D1 provider for Mastra - includes db storage capabilities",
   "license": "Apache-2.0",
   "type": "module",
@@ -40,6 +40,7 @@
     "@internal/storage-test-utils": "workspace:*",
     "@internal/types-builder": "workspace:*",
     "@mastra/core": "workspace:*",
+    "@mastra/memory": "workspace:*",
     "@types/node": "22.19.15",
     "@vitest/coverage-v8": "catalog:",
     "@vitest/ui": "catalog:",

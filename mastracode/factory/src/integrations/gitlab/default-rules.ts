@@ -1,5 +1,10 @@
 import { CLOSES_WORK_ITEM_IDS_KEY } from '@internal/factory-contract';
-import type { FactoryGitLabEventName, FactoryGitLabRuleContext, FactoryRuleHandler, WorkItemSourceRow } from '@internal/factory-contract';
+import type {
+  FactoryGitLabEventName,
+  FactoryGitLabRuleContext,
+  FactoryRuleHandler,
+  WorkItemSourceRow,
+} from '@internal/factory-contract';
 import {
   isPullRequestCard,
   isOpenPullRequestSource,
@@ -14,14 +19,10 @@ import {
 import {
   closedByRoutes,
   pullRequestMoveByRoutes,
-  recordExplicitRuleOverrides,
   routedOnly,
   unreviewedPullRequestCard,
 } from '../../rules/event-rules.js';
 
-export type GitLabRuleOverrides = Partial<
-  Record<FactoryGitLabEventName, FactoryRuleHandler<FactoryGitLabRuleContext> | null | undefined>
->;
 export type GitLabEventRules = Readonly<
   Record<FactoryGitLabEventName, FactoryRuleHandler<FactoryGitLabRuleContext> | null>
 >;
@@ -202,10 +203,7 @@ function mergeRequestUpdated(context: FactoryGitLabRuleContext) {
     !(attachedMergeRequest(context) && reviewing && reviewsThisMergeRequest(context))
   )
     return;
-  // A resting card has not started a review pass yet.
-  if (context.phase?.kind === 'resting') return;
-  // An untrusted push must not start review passes on demand.
-  if (!trustedGitLabActor(context) && !context.mergeRequest.factoryAuthored) return;
+  // The project's routes decide which pushes re-review (by `card.phase` and `actor.trusted`).
   return pullRequestMoveByRoutes('pull_request.synchronized', {
     idempotencyKey: `${context.ingress.id}:re-review-updated`,
     board: context.board,
@@ -343,21 +341,3 @@ export const defaultGitLabRules = Object.freeze({
   mergeRequestMerged,
   mergeRequestClosed,
 } satisfies GitLabEventRules);
-
-export function resolveGitLabRules(overrides?: GitLabRuleOverrides): GitLabEventRules {
-  if (overrides !== undefined && (overrides === null || typeof overrides !== 'object' || Array.isArray(overrides))) {
-    throw new Error('GitLab rules must be an object.');
-  }
-  const rules: Record<string, FactoryRuleHandler<FactoryGitLabRuleContext> | null> = { ...defaultGitLabRules };
-  for (const key of Reflect.ownKeys(overrides ?? {})) {
-    if (typeof key !== 'string' || !Object.hasOwn(defaultGitLabRules, key)) {
-      throw new Error(`Unknown GitLab rule event: ${String(key)}.`);
-    }
-    const handler = overrides?.[key as FactoryGitLabEventName];
-    if (handler !== undefined && handler !== null && typeof handler !== 'function') {
-      throw new Error(`GitLab rule ${key} must be a function, null, or undefined.`);
-    }
-    if (handler !== undefined) rules[key] = handler;
-  }
-  return recordExplicitRuleOverrides(Object.freeze(rules) as GitLabEventRules, overrides);
-}

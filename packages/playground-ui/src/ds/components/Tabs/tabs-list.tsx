@@ -43,7 +43,14 @@ export type TabListProps = Omit<TabListVariantsProps, 'variant'> & {
    * "+N" menu after the last tab that fits, keeping the open one in the row. Contained tabs always fold.
    */
   overflow?: 'scroll' | 'menu';
+  /** The active pill jumps to the picked tab instead of sliding, for a panel that swaps at once under it. */
+  instant?: boolean;
+  /** Backs the pill track with the page's background, for tabs that float over a canvas or graph. */
+  floating?: boolean;
 };
+
+/** The overflow menu's close button size, which a closable row also reads to keep room for it. */
+const overflowCloseSize = '[--overflow-close:calc(var(--spacing)*6)]';
 
 /** The active pill sits inside the track's inset: 2px on the rung-sized track, 4px when contained. */
 function indicatorHeightClass(variant: TabListVariant, contained: boolean) {
@@ -59,6 +66,8 @@ export const TabList = ({
   sticky,
   style,
   overflow = 'scroll',
+  instant = false,
+  floating = false,
 }: TabListProps) => {
   const resolvedVariant = variant ?? 'pill';
   const tabs = useContext(TabsContext);
@@ -212,6 +221,11 @@ export const TabList = ({
               // A filled pill track is the control: its outer box takes the rung (like SegmentedControl),
               // and the tabs fill it inside the 2px inset.
               pillTrack && cn(controlHeight[size], 'items-stretch p-0.5'),
+              // An opaque base under the track's translucent fill, so what it floats over doesn't show through.
+              floating &&
+                (resolvedVariant === 'pill'
+                  ? 'bg-background bg-[linear-gradient(var(--fill-subtle),var(--fill-subtle))]'
+                  : 'bg-background'),
               className,
             )}
             style={style}
@@ -222,7 +236,9 @@ export const TabList = ({
                 'absolute top-1/2 left-0 z-0 rounded-full bg-[var(--tab-indicator-color,var(--fill-hover))]',
                 indicatorHeight,
                 'w-[var(--active-tab-width)]',
-                'transition-[width,transform] duration-200 ease-in-out motion-reduce:transition-none',
+                instant
+                  ? 'transition-none'
+                  : 'transition-[width,transform] duration-200 ease-in-out motion-reduce:transition-none',
               )}
               data-slot="tabs-indicator"
               style={{ transform: 'translateY(var(--tabs-indicator-y, -50%)) translateX(var(--active-tab-left))' }}
@@ -284,7 +300,12 @@ export const TabList = ({
                       <DropdownMenu.Item
                         data-slot="tabs-overflow-tab"
                         disabled={tab.disabled}
-                        className={tab.onClose ? 'pr-9' : undefined}
+                        // Room for the close button laid over the row's end: its size, plus its 4px margin and 8px of gap.
+                        className={
+                          tab.onClose
+                            ? cn(overflowCloseSize, 'pr-[calc(var(--overflow-close)+--spacing(3))]')
+                            : undefined
+                        }
                         style={{ gridArea: `${index + 1} / 1` }}
                         onClick={() => {
                           tabs?.select(tab.value);
@@ -299,7 +320,10 @@ export const TabList = ({
                             render={
                               <DropdownMenu.Item
                                 data-slot="tabs-overflow-close"
-                                className="pointer-events-none z-10 m-1 size-6 self-center justify-self-end p-0 opacity-0 hover:text-destructive-foreground data-[highlighted]:text-destructive-foreground"
+                                className={cn(
+                                  overflowCloseSize,
+                                  'pointer-events-none z-10 m-1 size-(--overflow-close) self-center justify-self-end p-0 opacity-0 hover:text-destructive-foreground data-[highlighted]:text-destructive-foreground',
+                                )}
                                 style={{ gridArea: `${index + 1} / 1` }}
                                 onClick={tab.onClose}
                               />

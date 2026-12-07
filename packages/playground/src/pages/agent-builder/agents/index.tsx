@@ -54,24 +54,12 @@ export default function AgentBuilderAgentsPage() {
 
     if (error) {
       if (is401UnauthorizedError(error)) {
-        return (
-          <div className="flex items-center justify-center pt-10">
-            <SessionExpired />
-          </div>
-        );
+        return <SessionExpired />;
       }
       if (is403ForbiddenError(error)) {
-        return (
-          <div className="flex items-center justify-center pt-10">
-            <PermissionDenied resource="agents" />
-          </div>
-        );
+        return <PermissionDenied resource="agents" />;
       }
-      return (
-        <div className="flex items-center justify-center pt-10">
-          <EmptyState tone="error" titleSlot="Failed to load agents" descriptionSlot={error.message} />
-        </div>
-      );
+      return <EmptyState tone="error" titleSlot="Failed to load agents" descriptionSlot={error.message} />;
     }
 
     if (agents.length === 0) {
@@ -104,7 +92,7 @@ export default function AgentBuilderAgentsPage() {
       variant="page"
       actionRow={
         <>
-          <ActionRow className="items-start">
+          <ActionRow align="start">
             <ActionRow.Start>
               <PageHeader>
                 <PageHeader.Title>

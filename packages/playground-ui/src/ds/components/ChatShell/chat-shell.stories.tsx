@@ -6,7 +6,7 @@ import { ChatShell } from './index';
 import { raisedSurfaceStyle } from '@/ds/primitives/raised-surface';
 
 const meta: Meta<typeof ChatShell> = {
-  title: 'Layout/ChatShell',
+  title: 'Design System/Layout/ChatShell',
   component: ChatShell,
   parameters: { layout: 'fullscreen' },
 };
@@ -30,7 +30,7 @@ const gitRemoteFailure =
   "Failed to prepare the workspace: Failed to set git remote: error: could not lock config file .git/config: File exists fatal: could not set 'remote.origin.url' to 'https://x-access-token:ghs_EXAMPLEtokenaGciOiJFUzI1NiIsInR5cCI6IkpXVCJ9eyJhdWQiOiJhdXRobiIsImRpZ2VzdCI6IlF2QzJWbmNsIjNkbFZtbFBNUXJleDhxdnl2d1RMZ0Z2N2FQbXVlTnJ1TGVn@github.com/mastra-ai/mastra.git'";
 
 const SessionBar = () => (
-  <header className="flex items-center gap-2 border-b border-border px-3 py-2 text-caption text-foreground md:px-5">
+  <header className="flex items-center gap-2 border-b border-border px-3 py-2 text-caption text-foreground md:px-4">
     Work / Issue #20383: Testing our webhooks
   </header>
 );
@@ -43,20 +43,20 @@ const Turn = ({ children }: { children: React.ReactNode }) => (
   <div className="py-3 text-body text-foreground">{children}</div>
 );
 
-const Shell = ({ children }: { children: React.ReactNode }) => (
+const Shell = ({ children, appear = false }: { children: React.ReactNode; appear?: boolean }) => (
   <div className="flex h-dvh flex-col bg-background">
-    <ChatShell className="flex-1 [--chat-column:44rem]" scroller={{ autoScroll: true }}>
+    <ChatShell appear={appear} className="flex-1 [--chat-column:44rem]" scroller={{ autoScroll: true }}>
       <ChatShell.Bar>
         <SessionBar />
       </ChatShell.Bar>
       <ChatShell.Stage>
         <ChatShell.Viewport>
-          <ChatShell.Content className="gap-0 pt-6">
+          <ChatShell.Content flush headroom>
             <ChatShell.Column className="flex-1">{children}</ChatShell.Column>
           </ChatShell.Content>
           <ChatShell.Dock>
             <ChatShell.ScrollButton />
-            <ChatShell.Column>
+            <ChatShell.Column composer>
               <Composer />
             </ChatShell.Column>
           </ChatShell.Dock>
@@ -90,6 +90,15 @@ export const LongThread: Story = {
           it, and the jump-to-latest button clears the dock.
         </Turn>
       ))}
+    </Shell>
+  ),
+};
+
+/** `appear` fades the whole shell in over 300ms as it mounts; reload the story to replay it. */
+export const Appear: Story = {
+  render: () => (
+    <Shell appear>
+      <Turn>The shell fades in once, as it mounts. Nothing inside it animates on its own.</Turn>
     </Shell>
   ),
 };

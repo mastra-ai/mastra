@@ -1,7 +1,9 @@
 // @vitest-environment jsdom
+import { useObservabilityCapabilities } from '@mastra/react/hooks/capabilities';
 import { fireEvent, screen } from '@testing-library/react';
 import { describe, expect, it, vi } from 'vitest';
 import { MetricsProvider } from '../../hooks/use-metrics';
+import { traceRetentionMinDate } from '../../lib/aggregate-gates';
 import { METRICS_FILTER_BAR_OPERATORS } from '../../metrics-filters';
 import { MetricsTimeRangeChip } from '../metrics-time-range-chip';
 import { olderServerCapabilities, traceAggregateCapabilities } from './fixtures/trace-aggregate';
@@ -14,6 +16,11 @@ import {
 import { renderWithProviders } from '@/test/render';
 
 const DAY = 24 * 60 * 60 * 1000;
+
+/** The chip as its host renders it: limited to the trace store's retention, once the capabilities load. */
+function HostedChip() {
+  return <MetricsTimeRangeChip minDate={traceRetentionMinDate(useObservabilityCapabilities().data)} />;
+}
 
 function renderChip(onCustomRangeChange = vi.fn()) {
   const from = new Date(Date.now() - 30 * DAY);
@@ -33,7 +40,7 @@ function renderChip(onCustomRangeChange = vi.fn()) {
         onValueChange={() => {}}
         aria-label="Metrics filters"
       >
-        <FilterBar.Chips renderChip={() => <MetricsTimeRangeChip />} />
+        <FilterBar.Chips renderChip={() => <HostedChip />} />
       </FilterBar>
     </MetricsProvider>,
   );

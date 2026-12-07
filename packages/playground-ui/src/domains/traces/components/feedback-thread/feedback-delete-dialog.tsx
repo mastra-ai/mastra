@@ -1,8 +1,8 @@
-import { usePendingAction } from './use-pending-action';
 import { AlertDialog } from '@/ds/components/AlertDialog';
 import { Button } from '@/ds/components/Button';
 import { Notice } from '@/ds/components/Notice';
 import { TrashIcon } from '@/ds/icons/TrashIcon';
+import { usePendingAction } from '@/hooks/use-pending-action';
 
 const DELETE_FAILED_MESSAGE = 'Could not delete feedback. Please try again.';
 

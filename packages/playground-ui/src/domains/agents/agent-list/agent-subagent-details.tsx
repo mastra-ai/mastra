@@ -56,7 +56,7 @@ export function AgentSubagentDetails({ agentName, agents }: AgentSubagentDetails
             tabIndex={0}
           >
             {agentEntries.map(([agentKey, agent]) => (
-              <li key={agentKey} className="overflow-wrap-anywhere text-foreground">
+              <li key={agentKey} className="wrap-anywhere text-foreground">
                 <Txt as="span" variant="column" className="block">
                   {agent.name || agent.id || agentKey}
                 </Txt>
