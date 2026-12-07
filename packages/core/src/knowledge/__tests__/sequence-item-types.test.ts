@@ -320,6 +320,12 @@ describe('itemTypes: access to sequence items by type', () => {
     await hostItem(log.page.id, 'imp/1', 'secret', 'the vault code');
     expect(bodies(await as('org', ORG)('knowledge_read', { page: log.page.ref }))).not.toContain('the vault code');
     expect(bodies(await as('adm', ADMIN)('knowledge_read', { page: log.page.ref }))).toContain('the vault code');
+    // Editing the scope doesn't reach the type for writes either; owning it does.
+    await expect(
+      as('org', ORG)('knowledge_sequence', { op: 'append', in: log.page.ref, type: 'secret', body: 'leak' }),
+    ).rejects.toThrow(/"secret" item/);
+    await as('adm', ADMIN)('knowledge_sequence', { op: 'append', in: log.page.ref, type: 'secret', body: 'rotated' });
+    expect(bodies(await as('adm', ADMIN)('knowledge_read', { page: log.page.ref }))).toContain('rotated');
     const base = declarations()['org:$orgId']!;
     knowledge = build(
       declarations({
