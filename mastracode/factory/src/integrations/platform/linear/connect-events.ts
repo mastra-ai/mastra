@@ -152,8 +152,11 @@ export async function handleLinearConnectEvent(
         sources: [{ integrationId: 'linear', type: 'issue', externalId: sourceKey }],
       });
       const items = await deps.workItems.listShared({ orgId: project.orgId, factoryProjectId: project.id });
-      const tracked = items.some(item => {
-        if (item.externalSource?.integrationId !== 'linear' || item.externalSource.type !== 'issue') return false;
+      const linearCards = items.filter(
+        item => item.externalSource?.integrationId === 'linear' && item.externalSource.type === 'issue',
+      );
+      const tracked = linearCards.some(item => {
+        if (!item.externalSource) return false;
         // Identifiers like ENG-42 repeat across workspaces: a card that knows its issue's id must match it.
         const issueId = item.workItem.metadata?.linearIssueId;
         if (typeof issueId === 'string' && issueId.length > 0) return issueId === issue.id;
@@ -172,12 +175,26 @@ export async function handleLinearConnectEvent(
           factoryProjectId: project.id,
           issues: [issue],
         });
-      } else if (ownedByConnection && filing?.projectIds.has(project.id)) {
+      } else if (
+        ownedByConnection &&
+        filing?.projectIds.has(project.id) &&
+        // A card already under ENG-42 that is not this issue's belongs to another workspace's ENG-42;
+        // ingest would reuse it, so leave this one to reconcile rather than write onto that card.
+        !linearCards.some(item => item.externalSource?.externalId === sourceKey)
+      ) {
         await deps.ingest({
           orgId: project.orgId,
           userId: 'linear-connect-events',
           factoryProjectId: project.id,
-          issues: [{ ...issue, sourceId: filing.sourceId, projectId: placement.projectId }],
+          // Discovery names the team by its key (ENG), which intake routes match as `source.repository`.
+          issues: [
+            {
+              ...issue,
+              team: placement.teamKey ?? issue.team,
+              sourceId: filing.sourceId,
+              projectId: placement.projectId,
+            },
+          ],
         });
       }
     } catch (error) {
@@ -312,6 +329,7 @@ function parseIssue(body: LinearWebhookBody): LinearIssueIngress | undefined {
  */
 function parsePlacement(body: LinearWebhookBody): {
   teamId: string | undefined;
+  teamKey: string | undefined;
   projectId: string | null;
   fileable: boolean;
 } {
@@ -328,7 +346,8 @@ function parsePlacement(body: LinearWebhookBody): {
     !raw.archivedAt &&
     raw.trashed !== true &&
     (ACTIVE_ISSUE_STATE_TYPES as readonly string[]).includes(stateType);
-  return { teamId, projectId, fileable };
+  const teamKey = typeof team?.key === 'string' ? team.key : undefined;
+  return { teamId, teamKey, projectId, fileable };
 }
 
 /** The workspace segment of a Linear issue URL (`https://linear.app/<workspace>/issue/ENG-42`). */

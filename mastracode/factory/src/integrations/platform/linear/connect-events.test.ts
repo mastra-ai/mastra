@@ -444,13 +444,53 @@ describe('handleLinearConnectEvent filing new issues', () => {
 
     expect(where(ingested)).toEqual(['org-a:project-a']);
     expect(ingested[0]!.issues).toEqual([
-      expect.objectContaining({ id: 'issue-1', identifier: 'ENG-42', sourceId: teamSource, projectId: null }),
+      expect.objectContaining({
+        id: 'issue-1',
+        identifier: 'ENG-42',
+        team: 'ENG',
+        sourceId: teamSource,
+        projectId: null,
+      }),
     ]);
     // A replayed delivery files nothing more.
     await expect(handleLinearConnectEvent(delivery(issueWebhook({}, { action: 'create' })), deps)).resolves.toBe(
       'duplicate',
     );
     expect(ingested).toHaveLength(1);
+  });
+
+  it("leaves an issue to reconcile when another workspace's card already holds its identifier", async () => {
+    const bound = {
+      selected: { 'org-a': [teamSource] },
+      bindings: { 'org-a': [{ sourceId: teamSource, factoryProjectId: 'project-a' }] },
+    };
+    // An identifier-only card filed from another workspace, and a card that knows another issue id.
+    for (const foreign of [
+      { url: 'https://linear.app/other-workspace/issue/ENG-42', metadata: {} },
+      { url: 'https://linear.app/acme/issue/ENG-42', metadata: { linearIssueId: 'issue-in-workspace-2' } },
+    ]) {
+      const { deps, ingested } = stubDeps({}, { intake: bound });
+      deps.workItems.listShared.mockImplementation(async ({ orgId }) =>
+        orgId === 'org-a'
+          ? [
+              {
+                id: 'card-foreign',
+                externalSource: {
+                  integrationId: 'linear',
+                  type: 'issue',
+                  externalId: 'linear:ENG-42',
+                  url: foreign.url,
+                },
+                workItem: { metadata: foreign.metadata },
+              },
+            ]
+          : [],
+      );
+
+      await expect(handleLinearConnectEvent(delivery(issueWebhook()), deps)).resolves.toBe('dispatched');
+
+      expect(ingested).toEqual([]);
+    }
   });
 
   it('reads the team and project from nested objects too', async () => {
@@ -475,7 +515,11 @@ describe('handleLinearConnectEvent filing new issues', () => {
       deps,
     );
 
-    expect(ingested[0]?.issues[0]).toMatchObject({ sourceId: linearProjectSource, projectId: 'linear-project-1' });
+    expect(ingested[0]?.issues[0]).toMatchObject({
+      team: 'ENG',
+      sourceId: linearProjectSource,
+      projectId: 'linear-project-1',
+    });
   });
 
   it('files nothing for an issue in a team no project selected or bound', async () => {
