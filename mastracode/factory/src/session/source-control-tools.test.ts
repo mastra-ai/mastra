@@ -235,6 +235,75 @@ describe('createSourceControlTools', () => {
     },
   );
 
+  describe('in a Factory-scoped stage session', () => {
+    const principal = 'factory-project:fp-1';
+
+    async function stageSession(moves: string[]) {
+      const seed = await createFactoryStorageForTests();
+      const project = await seed.projects.create({ orgId: 'org-1', userId: 'user-1', input: { name: 'Test' } });
+      const { item } = await seed.workItems.prepareRunStart({
+        orgId: 'org-1',
+        userId: 'github:intake',
+        factoryProjectId: project.id,
+        workItem: { input: { board: 'work', title: 'A card', stages: ['triage'], sessions: {}, metadata: {} } },
+        role: 'work',
+        session: { sessionId: 'session-1', branch: 'factory/issue-1', threadId: 'thread-1' },
+        resourceId: 'project-1',
+        kickoffKey: 'stage-test',
+        kickoffMessage: null,
+      });
+      for (const [index, mover] of moves.entries()) {
+        await seed.workItems.update({
+          orgId: 'org-1',
+          id: item.id,
+          userId: mover,
+          patch: { stages: [`stage-${index}`] },
+        });
+      }
+      const setup = await fixture('github');
+      const getPullRequestAssigneeLogins = vi.fn(async (ids: string[]) =>
+        ids.includes('user-lennart') ? ['LekoArts'] : [],
+      );
+      const versionControl = { ...setup.versionControl, getPullRequestAssigneeLogins };
+      const tools = await createSourceControlTools({
+        requestContext: requestContext({ userId: principal }),
+        providers: [{ id: 'github', storage: setup.storage, versionControl }],
+        audit: setup.audit,
+        workItems: seed.workItems,
+      });
+      return { setup, tools, getPullRequestAssigneeLogins };
+    }
+
+    it('credits and assigns the person who last moved the card', async () => {
+      const { setup, tools, getPullRequestAssigneeLogins } = await stageSession(['user-lennart', 'agent:binding-1']);
+      expect(getPullRequestAssigneeLogins).toHaveBeenCalledWith(['user-lennart']);
+      expect(tools.source_control_create_change_request!.description).toContain('--assignee LekoArts');
+
+      await (tools.source_control_create_change_request!.execute as any)({ title: 'Ship it' });
+      expect(setup.createPullRequest).toHaveBeenCalledWith(
+        expect.objectContaining({
+          actingUserId: 'user-lennart',
+          assigneeUserId: 'user-lennart',
+          additionalAssigneeUserIds: ['user-lennart'],
+        }),
+      );
+
+      await (tools.source_control_list_change_request_reviews!.execute as any)({ changeRequestId: 17 });
+      expect(setup.listReviews).toHaveBeenCalledWith(expect.objectContaining({ actingUserId: 'user-lennart' }));
+    });
+
+    it('keeps Factory attribution when no person touched the card', async () => {
+      const { setup, tools, getPullRequestAssigneeLogins } = await stageSession(['factory-rule-dispatcher']);
+      expect(getPullRequestAssigneeLogins).not.toHaveBeenCalled();
+      expect(tools.source_control_create_change_request!.description).not.toContain('--assignee');
+
+      await (tools.source_control_create_change_request!.execute as any)({ title: 'Ship it' });
+      const input = setup.createPullRequest.mock.calls[0]![0] as Record<string, unknown>;
+      expect(input).toMatchObject({ actingUserId: principal, assigneeUserId: principal });
+      expect(input).not.toHaveProperty('additionalAssigneeUserIds');
+    });
+  });
+
   it('creates a change request only for the active persisted session target', async () => {
     const setup = await fixture();
     const tools = await createSourceControlTools({

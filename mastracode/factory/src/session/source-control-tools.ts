@@ -30,6 +30,7 @@ import type { ExecutableSandbox } from '../sandbox/materialization.js';
 import { resolveSessionWorkdir } from '../sandbox/session-sandbox.js';
 import type { AuditAgentEmitter } from '../storage/domains/audit/domain.js';
 import type { IntakeStorage } from '../storage/domains/intake/base.js';
+import { isFactoryPrincipalId } from '../storage/domains/projects/base.js';
 import type {
   ProjectRepository,
   SourceControlRepository,
@@ -41,6 +42,7 @@ import { environmentSlugs, findEnvironmentRepository, resolveSessionRepositories
 import { updateSessionEnvironmentRepository } from './environment-state-processor.js';
 import { slackPullRequestRequester, pullRequestAssigneeUserId } from './pull-request-assignees.js';
 import type { ChangeTarget } from './self-review-gate.js';
+import { resolveWorkItemHumanUserId } from './work-item-human.js';
 import { resolveWorkItemRepository } from './work-item-repository.js';
 
 type RepositorySessionState = {
@@ -304,19 +306,26 @@ export async function createSourceControlTools({
   // execute re-resolves, so a failure here only drops the descriptions' detail.
   const sessionMatch = await resolveProviderSession(controller.sessionId, providers).catch(() => undefined);
   const repositoryArgument = repositoryArgumentDescription(await describeSessionRepositories(sessionMatch));
-  const creatorUserIds = async (): Promise<string[]> => {
-    if (!workItems) return [];
-    try {
-      const binding = await findSessionRunBinding(requestContext, workItems);
-      if (!binding) return [];
-      const item = await workItems.get({ orgId: binding.orgId, id: binding.workItemId });
-      return item?.factoryProjectId === binding.factoryProjectId ? [item.createdBy] : [];
-    } catch {
-      return [];
-    }
-  };
+  // The person behind this card run. A Factory-scoped stage session runs as the
+  // Factory principal, so its GitHub writes are credited to this person instead.
+  let workItemHuman: Promise<string | undefined> | undefined;
+  const workItemHumanUserId = (): Promise<string | undefined> =>
+    (workItemHuman ??= (async () => {
+      if (!workItems) return undefined;
+      try {
+        const binding = await findSessionRunBinding(requestContext, workItems);
+        if (!binding) return undefined;
+        const item = await workItems.get({ orgId: binding.orgId, id: binding.workItemId });
+        return item?.factoryProjectId === binding.factoryProjectId ? resolveWorkItemHumanUserId(item) : undefined;
+      } catch {
+        return undefined;
+      }
+    })());
+  const onBehalfOf = async <T extends string | undefined>(userId: T): Promise<string | T> =>
+    isFactoryPrincipalId(userId) ? ((await workItemHumanUserId()) ?? userId) : userId;
+  const human = await workItemHumanUserId();
   const requester = slackPullRequestRequester(requestContext);
-  const guidanceUsers = [...new Set([...(requester ? [requester.userId] : []), ...(await creatorUserIds())])];
+  const guidanceUsers = [...new Set([...(requester ? [requester.userId] : []), ...(human ? [human] : [])])];
   const logins =
     guidanceUsers.length && sessionMatch?.provider.versionControl.getPullRequestAssigneeLogins
       ? await sessionMatch.provider.versionControl.getPullRequestAssigneeLogins(guidanceUsers).catch(() => [])
@@ -339,7 +348,7 @@ export async function createSourceControlTools({
       orgId: target.orgId,
       repositoryId: target.repository.id,
     })),
-    actingUserId: target.userId,
+    actingUserId: await onBehalfOf(target.userId),
   });
 
   const resolveWorkItemPush = async (target: SessionTarget, workItemId: string) => {
@@ -541,11 +550,10 @@ export async function createSourceControlTools({
         const baseBranch = target.ownRepository
           ? target.session.baseBranch
           : (target.projectRepository.branch ?? target.repository.defaultBranch);
-        const additionalAssigneeUserIds = await creatorUserIds();
         const created = await target.provider.versionControl.createPullRequest({
           ...(await reference(target)),
-          assigneeUserId: pullRequestAssigneeUserId(requestContext),
-          ...(additionalAssigneeUserIds.length ? { additionalAssigneeUserIds } : {}),
+          assigneeUserId: await onBehalfOf(pullRequestAssigneeUserId(requestContext)),
+          ...(human ? { additionalAssigneeUserIds: [human] } : {}),
           title: input.title,
           ...(input.body !== undefined ? { body: input.body } : {}),
           baseBranch,
