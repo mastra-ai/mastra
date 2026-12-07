@@ -456,7 +456,9 @@ describe('WorkspaceViewerPanel', () => {
       renderWithProviders(<WorkspaceViewerPanel workspacePath={WORKSPACE} />);
       await openFiles(user);
 
-      expect(await screen.findByText("This server can't read the sandbox until it runs here.")).toBeInTheDocument();
+      expect(
+        await screen.findByText("This server can't read the sandbox until the workspace is opened here."),
+      ).toBeInTheDocument();
       expect(starts).toEqual([]);
 
       await user.click(screen.getByRole('button', { name: 'Wake sandbox' }));
@@ -751,7 +753,8 @@ describe('WorkspaceViewerPanel', () => {
     it.each([
       // A server that predates `reason` meant the sandbox wasn't running.
       [undefined, /The sandbox isn.t running/, true],
-      ['gone', /The sandbox no longer exists/, true],
+      ['gone', 'The sandbox no longer exists. Wake starts a new one.', true],
+      ['not-started', "This workspace hasn't been opened yet.", true],
       // The sandbox is up and git failed, so waking it can't help.
       ['unreadable', /Git couldn.t read this checkout/, false],
     ] as const)('says why changes are unavailable (%s)', async (reason, message, offersWake) => {
