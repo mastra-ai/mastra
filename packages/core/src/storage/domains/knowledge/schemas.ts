@@ -274,7 +274,8 @@ export function checkKnowledgeSchema(input: unknown, path = 'schema'): Knowledge
       if (!entry || typeof entry !== 'object' || Array.isArray(entry)) schemaInvalid(at, 'must be an object.');
       const declared = entry as Record<string, unknown>;
       checkKeys(declared, ['label', 'description', 'propertiesSchema', 'sensitive'], at);
-      if (declared.sensitive !== undefined && declared.sensitive !== true) schemaInvalid(`${at}.sensitive`, 'must be true.');
+      if (declared.sensitive !== undefined && declared.sensitive !== true)
+        schemaInvalid(`${at}.sensitive`, 'must be true.');
       if (
         declared.label !== undefined &&
         (typeof declared.label !== 'string' || declared.label.length > MAX_KNOWLEDGE_SEQUENCE_ITEM_TYPE_LABEL)

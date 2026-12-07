@@ -2780,7 +2780,8 @@ function sequenceTool(host: KnowledgePageToolHost, canRead: boolean) {
       if (item.deletedAt) throw new KnowledgeNotFoundError(itemRef);
       // A guarded type: an owner's moderation needs only the read the lookup above already passed.
       if (!moderating || own) await run.requireItemType(home, item.type, args.op === 'edit' ? 'Editing' : 'Removing');
-      if (args.op === 'edit' && (args.type ?? null) !== item.type) await run.requireItemType(home, args.type, 'Editing');
+      if (args.op === 'edit' && (args.type ?? null) !== item.type)
+        await run.requireItemType(home, args.type, 'Editing');
       // Ownership and type again on the locked record: the write must change the item the checks passed.
       const stillYours = async (tx: KnowledgeSequencesStorage) => {
         const now = await liveItem(tx, page.id, item.externalId);
