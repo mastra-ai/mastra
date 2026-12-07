@@ -1051,12 +1051,10 @@ export function createDurableToolCallStep() {
         (msg.content?.parts ?? []).some(
           part => part?.type === 'tool-invocation' && part.toolInvocation?.toolCallId === toolCallId,
         );
-      if (
-        workflowResumeData !== undefined &&
-        memory &&
-        state?.threadId &&
-        !messageList?.get.all.db().some(hasInvocation)
-      ) {
+      // This process's copy of the conversation is current only if it holds this call. The model step that made
+      // the call may have run on another worker, leaving here the copy of an earlier step or none.
+      const holdsCall = !!messageList?.get.all.db().some(hasInvocation);
+      if (workflowResumeData !== undefined && memory && state?.threadId && !holdsCall) {
         const { messages } = await memory.recall({
           threadId: state.threadId,
           resourceId: state.resourceId,
@@ -1074,7 +1072,7 @@ export function createDurableToolCallStep() {
         }
       }
       // Replayed step transcripts supply context only, not messages to persist.
-      let contextMessageList = messageList;
+      let contextMessageList = holdsCall ? messageList : undefined;
       if (!contextMessageList) {
         const llmOutput = await getStepResultAsync?.<DurableLLMStepOutput>(DurableStepIds.LLM_EXECUTION);
         const messageListState = await readMessageListState(params, llmOutput ?? {});
@@ -1843,7 +1841,8 @@ export function createDurableToolCallStep() {
           }
         : undefined;
 
-      let delegationMessages = registryEntry?.runScope?.get(STEP_MODEL_MESSAGES_KEY);
+      // The prompt is this process's only if it ran the model step that made the call.
+      let delegationMessages = holdsCall ? registryEntry?.runScope?.get(STEP_MODEL_MESSAGES_KEY) : undefined;
       if (isAgentTool && !delegationMessages && contextMessageList) {
         // Cold workers must exclude synthetic context by ID before model conversion drops IDs.
         const delegationList = createRunMessageList({ mastra });
@@ -1859,7 +1858,7 @@ export function createDurableToolCallStep() {
         // A tool resolved from the Mastra-wide registry skips the tool builder, so it reads its run here.
         runId,
         messages: isAgentTool ? (delegationMessages ?? []) : (contextMessageList?.get.input.aiV5.model() ?? []),
-        getMessages: messageList ? () => messageList.get.all.db() : undefined,
+        getMessages: contextMessageList ? () => contextMessageList.get.all.db() : undefined,
         workspace,
         requestContext,
         mcp: registryEntry?.mcp,
