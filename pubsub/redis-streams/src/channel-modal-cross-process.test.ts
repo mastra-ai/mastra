@@ -38,7 +38,6 @@ describe('Slack modal opened on one worker and submitted on another', () => {
       STORAGE_URL: storage.storageUrl,
       LEDGER: ledger,
       CONTEXT_ID: randomUUID(),
-      GO_AT: String(Date.now() + 8000),
       ...env,
     };
     workers = ['a', 'b'].map(role => spawnFixture({ entry: ENTRY, label: role, env: { ...shared, ROLE: role } }));

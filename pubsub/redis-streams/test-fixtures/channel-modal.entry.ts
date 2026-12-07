@@ -1,4 +1,4 @@
-import { appendFileSync } from 'node:fs';
+import { appendFileSync, existsSync, writeFileSync } from 'node:fs';
 import { Agent } from '@mastra/core/agent';
 import { AgentChannels } from '@mastra/core/channels';
 import { Mastra } from '@mastra/core/mastra';
@@ -70,12 +70,13 @@ await channels.initialize(mastra);
 const sdk = channels.sdk as any;
 
 console.log('ready');
-await new Promise(resolve => setTimeout(resolve, Math.max(0, Number(process.env.GO_AT) - Date.now())));
+// Worker `a` marks the context stored; the submit on `b` only arrives after that.
+const stored = `${ledger}.stored`;
 if (role === 'a') {
   await sdk.storeModalContext('slack', process.env.CONTEXT_ID, sdk.thread(THREAD_ID));
+  writeFileSync(stored, '');
 } else {
-  // The submit arrives after the modal was opened on the other worker.
-  await new Promise(resolve => setTimeout(resolve, 1000));
+  while (!existsSync(stored)) await new Promise(resolve => setTimeout(resolve, 50));
   sdk.onModalSubmit('feedback', async (event: any) => {
     appendFileSync(ledger, `submit:${event.relatedThread?.id ?? 'none'}\n`);
   });

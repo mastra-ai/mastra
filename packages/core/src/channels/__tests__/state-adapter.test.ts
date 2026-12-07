@@ -432,22 +432,33 @@ describe('MastraStateAdapter', () => {
       expect(await b.setIfNotExists('dedupe:slack:1', true, 50)).toBe(true);
     });
 
-    it('holds a thread lock across workers until it is released', async () => {
+    it('holds a button callback lock across workers until it is released', async () => {
       const [a, b] = workers();
-      const lock = await a.acquireLock('thread-1', 5000);
+      const lock = await a.acquireLock('chat:callback:tok', 5000);
       expect(lock).not.toBeNull();
-      expect(await b.acquireLock('thread-1', 5000)).toBeNull();
+      expect(await b.acquireLock('chat:callback:tok', 5000)).toBeNull();
       expect(await a.extendLock(lock!, 5000)).toBe(true);
 
       await a.releaseLock(lock!);
-      const next = await b.acquireLock('thread-1', 5000);
+      const next = await b.acquireLock('chat:callback:tok', 5000);
       expect(next).not.toBeNull();
 
       // Force-released and taken by another worker: the old holder cannot extend.
-      await a.forceReleaseLock('thread-1');
-      const stolen = await a.acquireLock('thread-1', 5000);
+      await a.forceReleaseLock('chat:callback:tok');
+      const stolen = await a.acquireLock('chat:callback:tok', 5000);
       expect(stolen).not.toBeNull();
       expect(await b.extendLock(next!, 5000)).toBe(false);
+    });
+
+    it('keeps thread locks per process, since only the local holder drains queued messages', async () => {
+      const [a, b] = workers();
+      const lock = await a.acquireLock('slack:C1:1', 5000);
+      expect(lock).not.toBeNull();
+      await a.enqueue('slack:C1:1', { message: 'queued on a' } as any, 10);
+
+      // b can't drain a's queue, so it must not be locked out of its own messages.
+      expect(await b.acquireLock('slack:C1:1', 5000)).not.toBeNull();
+      expect(await a.acquireLock('slack:C1:1', 5000)).toBeNull();
     });
 
     it('falls back to per-process state when the lease backend errors', async () => {
@@ -504,6 +515,57 @@ describe('MastraStateAdapter', () => {
         'Channel state cache failed; falling back to per-process state',
         expect.objectContaining({ key: 'thread-state:slack:C1:1' }),
       );
+    });
+
+    it('keeps a fallback write over the stale shared value once the cache recovers', async () => {
+      const cache = new InMemoryServerCache({ maxSize: 10_000, ttlMs: 0 });
+      const [a] = workers(cache, { warn: vi.fn() });
+      await a.set('thread-state:slack:C1:1', { step: 1 }, 60_000);
+
+      vi.spyOn(cache, 'set').mockRejectedValueOnce(new Error('cache down'));
+      await a.set('thread-state:slack:C1:1', { step: 2 }, 60_000);
+
+      expect(await a.get('thread-state:slack:C1:1')).toEqual({ step: 2 });
+    });
+
+    it("answers this worker's reads from its own write when a later cache read fails", async () => {
+      const cache = new InMemoryServerCache({ maxSize: 10_000, ttlMs: 0 });
+      const [a] = workers(cache, { warn: vi.fn() });
+      await a.set('modal-context:slack:ctx', { callbackUrl: 'https://cb' }, 60_000);
+
+      vi.spyOn(cache, 'get').mockRejectedValueOnce(new Error('cache down'));
+      expect(await a.get('modal-context:slack:ctx')).toEqual({ callbackUrl: 'https://cb' });
+    });
+
+    it('fails consuming a button callback token when the shared delete fails', async () => {
+      const cache = new InMemoryServerCache({ maxSize: 10_000, ttlMs: 0 });
+      const [a, b] = workers(cache, { warn: vi.fn() });
+      await a.set('chat:callback:tok', { url: 'https://cb' }, 60_000);
+
+      vi.spyOn(cache, 'delete').mockRejectedValueOnce(new Error('cache down'));
+      await expect(a.delete('chat:callback:tok')).rejects.toThrow('cache down');
+      // Other state still falls back quietly.
+      vi.spyOn(cache, 'delete').mockRejectedValueOnce(new Error('cache down'));
+      await expect(a.delete('modal-context:slack:ctx')).resolves.toBeUndefined();
+      expect(await b.get('chat:callback:tok')).toEqual({ url: 'https://cb' });
+    });
+  });
+
+  describe('per-process claims and locks without a lease backend', () => {
+    it('grants concurrent claims for one key to exactly one caller', async () => {
+      const claims = await Promise.all([
+        adapter.setIfNotExists('dedupe:slack:1', true, 5000),
+        adapter.setIfNotExists('dedupe:slack:1', true, 5000),
+      ]);
+      expect(claims.filter(Boolean)).toHaveLength(1);
+    });
+
+    it('grants concurrent locks for one thread to exactly one caller', async () => {
+      const locks = await Promise.all([
+        adapter.acquireLock('slack:C1:1', 5000),
+        adapter.acquireLock('slack:C1:1', 5000),
+      ]);
+      expect(locks.filter(Boolean)).toHaveLength(1);
     });
   });
 });
