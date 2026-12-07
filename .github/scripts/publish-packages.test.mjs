@@ -803,10 +803,11 @@ test('--time-limit kills what the publish started, not just the publish', { time
     PATH: `${bin}${path.delimiter}${process.env.PATH}`,
   });
 
-  assert.notEqual(status, 0, output);
-  assert.match(output, /Reached --time-limit; killed/);
+  // Before any assertion, so cleanup has the PID whichever one fails.
   pid = Number(readFileSync(pidFile, 'utf8'));
   assert.ok(pid > 0, `no pid in ${pidFile}`);
+  assert.notEqual(status, 0, output);
+  assert.match(output, /Reached --time-limit; killed/);
   await sleep(200);
   assert.throws(
     () => process.kill(pid, 0),
