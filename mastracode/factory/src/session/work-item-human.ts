@@ -1,16 +1,27 @@
+import { isHumanActorId } from '@internal/factory-contract';
 import type { BoardItemRow } from '../storage/domains/work-items/base.js';
 
 /**
- * Signed-in people carry their auth provider's user id (WorkOS `user_…`).
- * Every system writer of a phase move or `createdBy` stamps a kebab-case name
- * or a `namespace:` id instead (`factory-held-card-sweep`, `intake-route:…`,
- * `agent:…`, `factory-project:…`), so accepting only the person shape means a
- * new system actor can never be credited.
+ * Ids Factory's own writers stamp on a phase move or `createdBy`. Namespaced ids
+ * (`agent:…`, `intake-route:…`, `gitlab:…`, `factory:new-project`) are skipped by
+ * shape, so only bare system names are listed. Person ids are whatever the auth
+ * provider issues (WorkOS `user_…`, better-auth, custom providers), so they are
+ * recognised by not being a system actor rather than by their format.
  */
-const PERSON_ID = /^user_[A-Za-z0-9]+$/;
+const SYSTEM_ACTORS = new Set([
+  'local',
+  '__factory_poll__',
+  'factory-held-card-sweep',
+  'factory-intake-route',
+  'factory-intake-route-again',
+  'factory-external-orchestrator',
+  'factory-slack',
+  'factory-pr-provenance',
+  'linear-connect-events',
+]);
 
-function isPerson(actorId: string | undefined): actorId is string {
-  return actorId !== undefined && PERSON_ID.test(actorId);
+export function isPerson(actorId: string | undefined): actorId is string {
+  return isHumanActorId(actorId) && !actorId.includes(':') && !SYSTEM_ACTORS.has(actorId);
 }
 
 /**

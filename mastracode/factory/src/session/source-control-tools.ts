@@ -42,7 +42,7 @@ import { environmentSlugs, findEnvironmentRepository, resolveSessionRepositories
 import { updateSessionEnvironmentRepository } from './environment-state-processor.js';
 import { slackPullRequestRequester, pullRequestAssigneeUserId } from './pull-request-assignees.js';
 import type { ChangeTarget } from './self-review-gate.js';
-import { resolveWorkItemHumanUserId } from './work-item-human.js';
+import { isPerson, resolveWorkItemHumanUserId } from './work-item-human.js';
 import { resolveWorkItemRepository } from './work-item-repository.js';
 
 type RepositorySessionState = {
@@ -339,9 +339,13 @@ export async function createSourceControlTools({
   const human = factoryScoped && item ? resolveWorkItemHumanUserId(item) : undefined;
   const onBehalfOf = <T extends string | undefined>(userId: T): string | T =>
     isFactoryPrincipalId(userId) ? (human ?? userId) : userId;
-  // A personal or Slack session keeps assigning the card's creator; only a
-  // Factory-scoped stage session assigns the card's person in its place.
-  const cardAssigneeUserIds = factoryScoped ? (human ? [human] : []) : item ? [item.createdBy] : [];
+  // Every session assigns the card's creator; a Factory-scoped stage session
+  // also assigns the card's person, who it credits in place of the principal.
+  const cardAssigneeUserIds = factoryScoped
+    ? [...new Set([...(human ? [human] : []), ...(item && isPerson(item.createdBy) ? [item.createdBy] : [])])]
+    : item
+      ? [item.createdBy]
+      : [];
   const requester = slackPullRequestRequester(requestContext);
   const guidanceUsers = [...new Set([...(requester ? [requester.userId] : []), ...cardAssigneeUserIds])];
   const logins =

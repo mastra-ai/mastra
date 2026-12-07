@@ -66,6 +66,21 @@ describe('resolveWorkItemHumanUserId', () => {
     ).toBe('user_01CREATOR');
   });
 
+  it.each(['kq3VbX9pLmN2', 'auth0|64f1c2', 'alice@example.com', 'user-1', '42'])(
+    'credits a person id %s from any auth provider',
+    person => {
+      expect(
+        resolveWorkItemHumanUserId({
+          createdBy: 'github:intake',
+          stageHistory: [entry(person), entry('agent:binding-1')],
+        }),
+      ).toBe(person);
+      expect(resolveWorkItemHumanUserId({ createdBy: person, stageHistory: [entry('factory-intake-route')] })).toBe(
+        person,
+      );
+    },
+  );
+
   // Every actor id Factory's own writers stamp on a phase move or `createdBy`.
   it.each([
     HELD_CARD_SWEEP_ACTOR,

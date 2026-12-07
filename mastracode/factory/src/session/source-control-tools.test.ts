@@ -319,19 +319,32 @@ describe('createSourceControlTools', () => {
       expect(publishCommitCheck).toHaveBeenCalledWith(expect.objectContaining({ actingUserId: 'user_01LENNART' }));
     });
 
-    it('assigns the last mover rather than a different creator', async () => {
+    it('credits the last mover and assigns both them and a different creator', async () => {
       const { setup, tools, getPullRequestAssigneeLogins } = await stageSession(['user_01LENNART'], {
         creator: 'user_01ADA',
       });
-      expect(getPullRequestAssigneeLogins).toHaveBeenCalledWith(['user_01LENNART']);
-      expect(tools.source_control_create_change_request!.description).toContain('--assignee LekoArts;');
+      expect(getPullRequestAssigneeLogins).toHaveBeenCalledWith(['user_01LENNART', 'user_01ADA']);
+      expect(tools.source_control_create_change_request!.description).toContain('--assignee LekoArts,ada;');
 
       await (tools.source_control_create_change_request!.execute as any)({ title: 'Ship it' });
       expect(setup.createPullRequest).toHaveBeenCalledWith(
         expect.objectContaining({
           actingUserId: 'user_01LENNART',
           assigneeUserId: 'user_01LENNART',
-          additionalAssigneeUserIds: ['user_01LENNART'],
+          additionalAssigneeUserIds: ['user_01LENNART', 'user_01ADA'],
+        }),
+      );
+    });
+
+    it('credits and assigns people whose ids are not WorkOS-shaped', async () => {
+      // A better-auth mover and an Auth0-style creator.
+      const { setup, tools } = await stageSession(['kq3VbX9pLmN2', 'agent:binding-1'], { creator: 'auth0|ada' });
+      await (tools.source_control_create_change_request!.execute as any)({ title: 'Ship it' });
+      expect(setup.createPullRequest).toHaveBeenCalledWith(
+        expect.objectContaining({
+          actingUserId: 'kq3VbX9pLmN2',
+          assigneeUserId: 'kq3VbX9pLmN2',
+          additionalAssigneeUserIds: ['kq3VbX9pLmN2', 'auth0|ada'],
         }),
       );
     });
