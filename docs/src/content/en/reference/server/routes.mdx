@@ -480,7 +480,7 @@ These routes aren't registered by default. Add them with `KNOWLEDGE_ROUTES` from
 | `search` | `q` (1 to 200 characters), `scopeId` (repeat for up to 20 scopes), `limit` (1 to 100) |
 | `activity` | `scopeId`, `pageId`, `cursor`, `limit` (1 to 100) |
 
-The `item-links` response lists, for each item, `in` and `out` with `edges` and `more`. `more: true` means the item has links past its share of `limit`; this route has no cursor, so a repeated request returns the same window. `endItems` gives the title and type of at most 40 items at the other ends, and leaves out items on the requested page whose IDs were requested, since the response already holds them. An end without an `endItems` entry has no title to show.
+The `item-links` response lists, for each item, `in` and `out` with `edges` and `more`. `more: true` means the item has links past its share of `limit`. This route has no cursor. A repeated request returns the same window. `endItems` gives the title and type of at most 40 items at the other ends, and leaves out items on the requested page whose IDs were requested, since the response already holds them. An end without an `endItems` entry has no title to show.
 
 ### Knowledge access and errors
 
