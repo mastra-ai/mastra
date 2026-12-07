@@ -2142,6 +2142,7 @@ function KnowledgePageGraphInner({
   const onKeyDown = (event: React.KeyboardEvent) => {
     if (event.key !== 'Enter' && event.key !== ' ') return;
     const flowNode = (event.target as HTMLElement).closest<HTMLElement>('.react-flow__node');
+    if (event.target !== flowNode) return;
     // An item tag opens the item it names, as a click on it does.
     const tag = flowNode?.querySelector<HTMLElement>('[data-testid="knowledge-item-tag"]');
     if (tag?.dataset.pageId && tag.dataset.itemId) {
