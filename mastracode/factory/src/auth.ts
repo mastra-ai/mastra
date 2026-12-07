@@ -343,11 +343,12 @@ async function authenticateRequest(
   }
 }
 
-/** The providers `provider` delegates to: itself, or every provider a `CompositeAuth` wraps. */
 /**
  * Resolve a bearer token the Factory's other routes accept (a Platform API key,
  * a login token) to its user, for routes that authenticate outside the gate.
- * Refuses the same tokens the gate does, MCP access tokens included.
+ * Refuses the same tokens the gate does, MCP access tokens included. Only the
+ * token counts: the request's cookies are dropped, so a browser session can't
+ * stand in for a bad token.
  */
 export function authenticateFactoryBearer(
   provider: IMastraAuthProvider,
@@ -355,9 +356,12 @@ export function authenticateFactoryBearer(
   raw: Request,
   options: FactoryAuthOptions = {},
 ): Promise<FactoryAuthUser | null> {
-  return authenticateRequest(provider, token, raw, options);
+  const headers = new Headers(raw.headers);
+  headers.delete('Cookie');
+  return authenticateRequest(provider, token, new Request(raw.url, { method: raw.method, headers }), options);
 }
 
+/** The providers `provider` delegates to: itself, or every provider a `CompositeAuth` wraps. */
 export function authProviders(provider: IMastraAuthProvider | undefined): IMastraAuthProvider[] {
   if (!provider) return [];
   return provider instanceof CompositeAuth ? provider.getProviders().flatMap(authProviders) : [provider];

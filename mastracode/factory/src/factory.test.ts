@@ -2947,13 +2947,18 @@ describe('MastraFactory.prepare', () => {
 
   it('lets an MCP client set up with an API key header in through the real server stack', async () => {
     const provider = fakeProvider({
-      authenticateToken: vi.fn(async (token: string) =>
-        token === 'sk_live' ? { id: 'user_1', email: 'a@b.com', organizationId: 'org_1' } : null,
+      authenticateToken: vi.fn(async (token: string, request: Request) =>
+        // Like Platform auth, a browser session cookie wins over the bearer; like
+        // self-managed WorkOS, a JWT's audience isn't checked.
+        token === 'sk_live' || token.startsWith('eyJ') || request.headers.get('Cookie') === 'session=valid'
+          ? { id: 'user_1', email: 'a@b.com', organizationId: 'org_1' }
+          : null,
       ),
     });
     const config = await prepareFactory({
       storage: fakeStorage(),
       auth: provider,
+      publicUrl: 'https://factory.example.com',
       mcp: { authorizationServers: ['https://auth.example.com'] },
     });
     const server = (config.buildServerConfig as () => ServerConfig)();
@@ -2962,10 +2967,11 @@ describe('MastraFactory.prepare', () => {
       authStorage: {},
     });
     const app = await createHonoServer(new Mastra({ server: { ...server, apiRoutes } }), { tools: {} });
-    const call = (token: string) =>
+    const call = (token: string, headers: Record<string, string> = {}) =>
       app.request('http://localhost/api/mcp', {
         method: 'POST',
         headers: {
+          ...headers,
           Authorization: `Bearer ${token}`,
           'Content-Type': 'application/json',
           'Mcp-Protocol-Version': '2026-07-28',
@@ -2979,6 +2985,20 @@ describe('MastraFactory.prepare', () => {
     expect(await accepted.json()).toEqual({ error: 'not_found' });
     expect(provider.authenticateToken).toHaveBeenCalledWith('sk_live', expect.anything());
     expect((await call('sk_revoked')).status).toBe(401);
+    // A browser session cookie doesn't stand in for a bad key.
+    expect((await call('sk_revoked', { Cookie: 'session=valid' })).status).toBe(401);
+
+    // Tokens for this endpoint that sign-in refused (here: an untrusted issuer) aren't let in
+    // by the provider either, though it would accept them anywhere else.
+    const forMcp = (aud: string) =>
+      ['{"alg":"none"}', JSON.stringify({ sub: 'user_1', iss: 'https://attacker.example.com', aud }), 'sig']
+        .map(part => Buffer.from(part).toString('base64url'))
+        .join('.');
+    for (const aud of ['https://factory.example.com/api/mcp', 'https://factory.example.com/mcp']) {
+      const refused = await call(forMcp(aud));
+      expect(refused.status, aud).toBe(401);
+      expect(refused.headers.get('WWW-Authenticate'), aud).toContain('error="invalid_token"');
+    }
   });
 
   it('refuses tokens issued for the MCP endpoint on every other route', async () => {
