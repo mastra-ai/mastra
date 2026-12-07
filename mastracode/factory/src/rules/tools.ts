@@ -125,9 +125,11 @@ export async function createFactoryOutcomeTools(options: {
         }
         for (let attempt = 1; ; attempt++) {
           const binding = await options.storage.findActiveRunBinding(currentAddress);
-          // Authority is the work item this session is bound to, not the individual binding row:
-          // handing the next role its turn rotates the binding while this turn's tools stay live.
-          // Re-pointing a session at a different item is the hijack this guards against.
+          // For OSS sessions, authority is the work item this session is bound to, not the binding
+          // row: handing the next role its turn rotates the binding while this turn's tools stay
+          // live. Re-pointing a session at a different item is the hijack this guards against.
+          // Hosted runs are fixed to the binding and phase they were built for and checked below
+          // against both the build-time and the current resolution.
           if (!binding || binding.workItemId !== availableBinding.workItemId) {
             throw new Error('Factory agent binding is unavailable, revoked, or no longer matches this session.');
           }
