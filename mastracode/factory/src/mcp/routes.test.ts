@@ -25,6 +25,7 @@ import {
   buildFactoryMcpRoutes,
   connectorSessionId,
   factoryMcpResource,
+  factoryMcpResources,
   PLATFORM_MCP_AUTHORIZATION_SERVER,
   resolveMcpAuthorizationServers,
 } from './routes.js';
@@ -224,7 +225,7 @@ async function setup(
   const routes = buildFactoryMcpRoutes({
     verifyAccessToken: createMcpTokenVerifier({
       authorizationServers: [authServer.issuer],
-      resource: RESOURCE,
+      resources: factoryMcpResources(PUBLIC_ORIGIN),
       ...(options.resolveCaller ? { resolveCaller: options.resolveCaller } : {}),
       ...(options.timeoutMs ? { timeoutMs: options.timeoutMs } : {}),
       ...(options.metadataMaxAgeMs ? { metadataMaxAgeMs: options.metadataMaxAgeMs } : {}),
@@ -327,7 +328,7 @@ function client(url: string, token: string): MCPClient {
   return mcp;
 }
 
-const mcpUrl = (base: string) => `${base}/mcp`;
+const mcpUrl = (base: string) => `${base}/api/mcp`;
 
 const PROTOCOL_VERSION = '2026-07-28';
 
@@ -428,14 +429,14 @@ describe('Factory MCP server', () => {
     expect(response.status).toBe(401);
     const challenge = response.headers.get('WWW-Authenticate') ?? '';
     const metadataUrl = /resource_metadata="([^"]+)"/.exec(challenge)?.[1];
-    expect(metadataUrl).toBe(`${PUBLIC_ORIGIN}/.well-known/oauth-protected-resource/mcp`);
+    expect(metadataUrl).toBe(`${PUBLIC_ORIGIN}/.well-known/oauth-protected-resource/api/mcp`);
 
     // The connector follows the pointer; this server answers it under its local address.
     // `resource` is what the connector asks the authorization server to bind its token to.
     const metadata = await fetch(`${base}${new URL(metadataUrl!).pathname}`);
     expect(metadata.status).toBe(200);
     expect(await metadata.json()).toEqual({
-      resource: `${PUBLIC_ORIGIN}/mcp`,
+      resource: `${PUBLIC_ORIGIN}/api/mcp`,
       authorization_servers: [authServer.issuer],
       bearer_methods_supported: ['header'],
       resource_name: 'Mastra Factory',
@@ -475,6 +476,24 @@ describe('Factory MCP server', () => {
 
     const accepted = await claudeRequest(url, 'tools/list', {}, await authServer.sign(claims));
     expect(accepted.status).toBe(200);
+  });
+
+  it('a client still set up with the old /mcp URL is redirected and keeps its token', async () => {
+    const { base, authServer } = await setup();
+    // Signed in before the endpoint moved, so the token names the old URL.
+    const token = await authServer.sign({ sub: 'alice', org_id: 'org-1' }, { audience: `${PUBLIC_ORIGIN}/mcp` });
+
+    const redirect = await fetch(`${base}/mcp?toolsets=all`, { method: 'POST', redirect: 'manual' });
+    expect(redirect.status).toBe(308);
+    expect(redirect.headers.get('Location')).toBe('/api/mcp?toolsets=all');
+    const metadata = await fetch(`${base}/.well-known/oauth-protected-resource/mcp`, { redirect: 'manual' });
+    expect(metadata.status).toBe(308);
+    expect(metadata.headers.get('Location')).toBe('/.well-known/oauth-protected-resource/api/mcp');
+
+    // `fetch` follows the 308 with the method, body and Authorization header, as MCP clients do.
+    const response = await claudeRequest(`${base}/mcp`, 'tools/list', {}, token);
+    expect(response.status).toBe(200);
+    expect(response.body?.result.tools.length).toBeGreaterThan(0);
   });
 
   it("serves an organization's first project when it has created others since", async () => {

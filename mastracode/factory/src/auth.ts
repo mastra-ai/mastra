@@ -285,10 +285,10 @@ function toFactoryAuthUser(result: unknown): FactoryAuthUser | null {
 
 export interface FactoryAuthOptions {
   /**
-   * The Factory MCP endpoint's resource URL. Bearer tokens issued for it (their
-   * `aud` names it) are refused everywhere else.
+   * The Factory MCP endpoint's resource URLs. Bearer tokens issued for one of
+   * them (their `aud` names it) are refused everywhere else.
    */
-  mcpResource?: string;
+  mcpResources?: string[];
   /**
    * Whether bearer tokens authenticated by `provider` must carry no `aud`
    * claim. True for providers that verify bearers by signature and issuer only
@@ -323,8 +323,8 @@ async function authenticateRequest(
   options: FactoryAuthOptions,
 ): Promise<FactoryAuthUser | null> {
   const aud = bearerAudience(token);
-  const { mcpResource, refuseAudienceBoundTokens } = options;
-  if (mcpResource !== undefined && (aud === mcpResource || (Array.isArray(aud) && aud.includes(mcpResource)))) {
+  const { mcpResources, refuseAudienceBoundTokens } = options;
+  if (mcpResources?.some(resource => aud === resource || (Array.isArray(aud) && aud.includes(resource)))) {
     return null;
   }
   try {

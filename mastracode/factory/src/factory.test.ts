@@ -1507,8 +1507,11 @@ describe('MastraFactory.prepare', () => {
       mountApiRoutes(app as never, routes);
 
       const features = await (await app.request('/web/config/features')).json();
-      const mountsMcp = routes.some(route => route.path === '/mcp');
+      const mountsMcp = routes.some(route => route.path === '/api/mcp');
       expect({ features: features.mcp, mountsMcp }).toEqual({ features: serves, mountsMcp: serves });
+      // Factory's endpoint takes `/api/mcp` in place of the framework's built-in server.
+      const builtin = (config.buildServerConfig as () => ServerConfig)().mcp;
+      expect(builtin?.enabled === false).toBe(serves);
     }
   });
 
@@ -2900,7 +2903,7 @@ describe('MastraFactory.prepare', () => {
       authStorage: {},
     });
     const app = await createHonoServer(new Mastra({ server: { ...server, apiRoutes } }), { tools: {} });
-    const url = 'http://localhost/mcp';
+    const url = 'http://localhost/api/mcp';
     const origin = 'https://inspector.example.com';
 
     const preflight = await app.request(url, {
@@ -2927,14 +2930,19 @@ describe('MastraFactory.prepare', () => {
     const challenge = anonymous.headers
       .get('WWW-Authenticate')
       ?.match(/^Bearer resource_metadata="(https?:\/\/[^/"]+)(\/\.well-known\/oauth-protected-resource\/[^"]+)"$/);
-    expect(challenge?.[2]).toBe('/.well-known/oauth-protected-resource/mcp');
+    expect(challenge?.[2]).toBe('/.well-known/oauth-protected-resource/api/mcp');
 
     const metadata = await app.request(`http://localhost${challenge![2]}`, { headers: { Origin: origin } });
     expect(metadata.status).toBe(200);
     expect(await metadata.json()).toMatchObject({
-      resource: `${challenge![1]}/mcp`,
+      resource: `${challenge![1]}/api/mcp`,
       authorization_servers: ['https://auth.example.com'],
     });
+
+    // The endpoint's old URL redirects past the auth gate, keeping the method.
+    const legacy = await app.request('http://localhost/mcp', { method: 'POST', headers: { Origin: origin } });
+    expect(legacy.status).toBe(308);
+    expect(legacy.headers.get('Location')).toBe('/api/mcp');
   });
 
   it('refuses tokens issued for the MCP endpoint on every other route', async () => {
@@ -2964,6 +2972,8 @@ describe('MastraFactory.prepare', () => {
       (await app.request(`http://localhost${path}`, { headers: { Authorization: `Bearer ${token}` } })).status;
 
     const mcpTokens = [
+      jwt({ aud: 'https://factory.example.com/api/mcp' }),
+      // Issued before the endpoint moved from `/mcp`.
       jwt({ aud: 'https://factory.example.com/mcp' }),
       jwt({ aud: ['https://factory.example.com/mcp', 'https://other.example.com'] }),
     ];
