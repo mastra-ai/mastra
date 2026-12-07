@@ -31,7 +31,13 @@ export type PlatformStep =
   | { name: 'new-project'; error?: string }
   | { name: 'agents'; project: PlatformProject; agents: AgentSummary[] }
   | { name: 'new-agent'; project: PlatformProject; hasAgents: boolean; agentName?: string; error?: string }
-  | { name: 'threads'; conversation: Conversation; threads: ThreadSummary[] }
+  | {
+      name: 'threads';
+      conversation: Conversation;
+      threads: ThreadSummary[];
+      /** The chat `/threads` was opened from; esc returns to it. */
+      from: { threadId: string; resourceId: string };
+    }
   | { name: 'chat'; conversation: Conversation; session: AgentChatSession };
 
 const message = (e: unknown) => (e instanceof Error ? e.message : String(e));
@@ -75,7 +81,7 @@ export class PlatformFlow {
     const creds = this.requireCreds();
     this.set({ name: 'loading', task: 'create-project', label: name });
     try {
-      const created = await this.auth.platform(creds).projects.create({ name, agents: true });
+      const created = await this.auth.platform(creds).projects.create({ name });
       await this.showAgents(created);
     } catch (e) {
       this.set({ name: 'new-project', error: message(e) });
@@ -117,20 +123,25 @@ export class PlatformFlow {
     if (step.name !== 'chat') return;
     await this.guard(async () => {
       const conversation = step.conversation;
+      const from = { threadId: step.session.threadId, resourceId: step.session.resourceId };
       this.set({ name: 'loading', task: 'threads' });
       const threads = await listAgentThreads(conversation.agent, conversation.creds.user.id);
       if (threads.length === 0) return this.openThread(conversation);
-      this.set({ name: 'threads', conversation, threads });
+      this.set({ name: 'threads', conversation, threads, from });
     });
   }
 
-  /** Opens `threadId`, or a fresh thread when omitted. */
-  async openThread(conversation: Conversation, threadId: string = randomUUID()) {
+  /** Opens `threadId`, or a fresh thread when omitted. `resourceId` opens a teammate's shared thread. */
+  async openThread(
+    conversation: Conversation,
+    threadId: string = randomUUID(),
+    resourceId: string = conversation.creds.user.id,
+  ) {
     await this.guard(async () => {
       this.set({ name: 'loading', task: 'chat' });
       const session = new AgentChatSession({
         agent: conversation.agent,
-        resourceId: conversation.creds.user.id,
+        resourceId,
         threadId,
       });
       await session.start();
@@ -152,7 +163,7 @@ export class PlatformFlow {
           if (step.agentName !== undefined) return this.set({ ...step, agentName: undefined, error: undefined });
           return step.hasAgents ? this.showAgents(step.project) : this.showProjects(creds);
         case 'threads':
-          return this.showAgents(step.conversation.project);
+          return this.openThread(step.conversation, step.from.threadId, step.from.resourceId);
       }
     });
   }
@@ -182,7 +193,10 @@ export class PlatformFlow {
   private async showAgents(project: PlatformProject) {
     const creds = this.requireCreds();
     this.set({ name: 'loading', task: 'agents', label: project.name });
-    const agents = Object.entries(await this.api(creds).getProject(project.id).listAgents()).map(([id, a]) => ({
+    const platformProject = this.api(creds).getProject(project.id);
+    // Repairs projects missing what agents need to run code (e.g. a production environment).
+    await platformProject.setupAgents();
+    const agents = Object.entries(await platformProject.listAgents()).map(([id, a]) => ({
       id,
       name: a.name || id,
     }));
@@ -193,6 +207,28 @@ export class PlatformFlow {
 
   private api(creds: Credentials) {
     return this.auth.platform(creds);
+  }
+
+  /** Link to an organization settings page in the Platform web app. */
+  orgSettingsLink(page: string): string {
+    const creds = this.requireCreds();
+    const org = creds.currentOrgId ?? creds.organizationId;
+    const app = process.env.MASTRA_PROJECTS_URL || 'https://projects.mastra.ai';
+    return `${app}/orgs/${encodeURIComponent(org)}/settings/${encodeURIComponent(page)}`;
+  }
+
+  /** Link that opens a thread in the Platform web app. Set `MASTRA_PROJECTS_URL` for a non-production app. */
+  threadLink(projectId: string, agentId: string, threadId: string): string {
+    const creds = this.requireCreds();
+    const org = creds.currentOrgId ?? creds.organizationId;
+    const app = process.env.MASTRA_PROJECTS_URL || 'https://projects.mastra.ai';
+    const e = encodeURIComponent;
+    return `${app}/orgs/${e(org)}/projects/${e(projectId)}/agents/${e(agentId)}/chat?threadId=${e(threadId)}`;
+  }
+
+  /** Platform client for the signed-in user. */
+  platform(): MastraPlatform {
+    return this.api(this.requireCreds());
   }
 
   private requireCreds() {

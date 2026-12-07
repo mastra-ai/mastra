@@ -82,7 +82,7 @@ export function renderHeader(width: number, { version, appName, info }: HeaderOp
 /** Startup header component; re-lays out on resize. */
 export class HeaderComponent implements Component {
   constructor(
-    private options: HeaderOptions,
+    private options: HeaderOptions | (() => HeaderOptions),
     private paddingX = 1,
   ) {}
 
@@ -90,6 +90,9 @@ export class HeaderComponent implements Component {
 
   render(width: number): string[] {
     const pad = ' '.repeat(this.paddingX);
-    return renderHeader(width - this.paddingX * 2, this.options).map(l => pad + l);
+    return renderHeader(
+      width - this.paddingX * 2,
+      typeof this.options === 'function' ? this.options() : this.options,
+    ).map(l => pad + l);
   }
 }

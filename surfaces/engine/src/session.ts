@@ -1,8 +1,12 @@
 import type { Agent } from '@mastra/core/agent';
 
+import { listAgentThreads } from './threads';
+import type { ThreadListingAgent } from './threads';
+
 export type ChatItem =
   | { kind: 'user'; id: string; text: string }
   | { kind: 'assistant'; id: string; text: string }
+  | { kind: 'reasoning'; id: string; text: string }
   | {
       kind: 'tool';
       id: string;
@@ -25,13 +29,65 @@ export interface ChatState {
   /** Run active on the thread, from any client. */
   runId: string | null;
   pendingApproval: PendingApproval | null;
+  /** Tokens seen this session: `context` is the latest step's prompt size, `output` sums generated tokens. */
+  usage: { context: number; output: number };
+  /** The thread's stored title, once it has a meaningful one. */
+  title: string | null;
+  /** When the active run started, as seen by this client. */
+  runStartedAt: number | null;
+  /** When the current run last produced output, for stall warnings. */
+  lastChunkAt: number | null;
+  /** When the current run's text started streaming and how many characters have arrived, for tokens/sec. */
+  streaming: { startedAt: number; chars: number } | null;
+  /** How the last run on the thread ended. */
+  lastRun: { durationMs: number; outcome: 'success' | 'failed' | 'aborted' } | null;
+  /** Messages this client queued behind the active run. */
+  queued: number;
+  /** Observational Memory fill, refreshed after each run. `null` when unknown or OM is off. */
+  memory: MemoryUsage | null;
+  /** The thread's goal while it is active. */
+  goal: { objective: string; startedAt: number; activeDurationMs?: number } | null;
 }
 
 /** The thread methods the session uses. Both `Agent` and `PlatformAgent` provide them. */
+export interface ChatRunSettings {
+  temperature?: number;
+  maxSteps?: number;
+  /** Pause every tool call until the user approves or declines it. */
+  requireToolApproval?: boolean;
+}
+
+export interface ChatAttachment {
+  filename: string;
+  mediaType: string;
+  /** Base64 contents. */
+  data: string;
+}
+
 export type ThreadAgent = Pick<
   Agent,
-  'subscribeToThread' | 'sendMessage' | 'queueMessage' | 'abortThreadStream' | 'approveToolCall' | 'declineToolCall'
->;
+  | 'subscribeToThread'
+  | 'sendMessage'
+  | 'queueMessage'
+  | 'abortThreadStream'
+  | 'approveToolCall'
+  | 'declineToolCall'
+  | 'getObjective'
+  | 'setObjective'
+  | 'clearObjective'
+  | 'getMemory'
+> & {
+  /** Observational Memory fill for a thread, when the agent can report it (e.g. `PlatformAgent`). */
+  memoryUsage?: (ids: { threadId: string; resourceId: string }) => Promise<MemoryUsage | undefined>;
+};
+
+/** Observational Memory fill: unobserved message tokens and observation tokens, each against its threshold. */
+export interface MemoryUsage {
+  messageTokens: number;
+  messageThreshold: number;
+  observationTokens: number;
+  observationThreshold: number;
+}
 
 export interface AgentChatSessionOptions {
   /** A local `Agent` or a `PlatformAgent`; only its thread methods are used. */
@@ -53,13 +109,28 @@ export class AgentChatSession {
   readonly resourceId: string;
   readonly threadId: string;
   #historySize: number;
-  #state: ChatState = { items: [], runId: null, pendingApproval: null };
+  #state: ChatState = {
+    items: [],
+    runId: null,
+    pendingApproval: null,
+    usage: { context: 0, output: 0 },
+    title: null,
+    runStartedAt: null,
+    lastChunkAt: null,
+    streaming: null,
+    lastRun: null,
+    queued: 0,
+    goal: null,
+    memory: null,
+  };
   #listeners = new Set<Listener>();
   #unsubscribe?: () => void;
   #ready?: Promise<void>;
   #seenUserMessages = new Set<string>();
   /** Messages shown before the thread echoes them back, oldest first. */
   #optimistic: { id: string; text: string }[] = [];
+
+  #closed = false;
 
   constructor(options: AgentChatSessionOptions) {
     this.agent = options.agent;
@@ -77,6 +148,61 @@ export class AgentChatSession {
     return () => this.#listeners.delete(listener);
   }
 
+  get #ids() {
+    return { threadId: this.threadId, resourceId: this.resourceId };
+  }
+
+  /** The thread's goal: an objective the agent keeps working toward across turns. */
+  async getGoal() {
+    const goal = await this.agent.getObjective(this.#ids);
+    this.#set({
+      goal:
+        goal?.status === 'active'
+          ? { objective: goal.objective, startedAt: goal.startedAt, activeDurationMs: goal.activeDurationMs }
+          : null,
+    });
+    return goal;
+  }
+
+  async setGoal(objective: string) {
+    const goal = await this.agent.setObjective(objective, this.#ids);
+    this.#set({ goal: { objective, startedAt: goal?.startedAt ?? Date.now() } });
+    return goal;
+  }
+
+  async clearGoal() {
+    const result = await this.agent.clearObjective(this.#ids);
+    this.#set({ goal: null });
+    return result;
+  }
+
+  /** Reloads the thread's title, goal, and memory fill, which the server can change after a run. */
+  async refreshMeta(): Promise<void> {
+    await Promise.all([
+      (async () => {
+        const threads = await listAgentThreads(this.agent, this.resourceId);
+        const title = threads.find(t => t.id === this.threadId)?.title?.trim();
+        this.#set({ title: title && !isGenericTitle(title) ? title : null });
+      })(),
+      this.getGoal(),
+      (async () => {
+        // The server saves the run's message tokens shortly after the run ends, so poll until the fill moves.
+        const before = this.#state.memory;
+        for (const delay of [0, 1000, 2000, 4000, 8000]) {
+          if (delay) await new Promise(resolve => setTimeout(resolve, delay));
+          if (this.#closed) return;
+          const memory = (await this.agent.memoryUsage?.(this.#ids)) ?? null;
+          this.#set({ memory });
+          if (
+            memory?.messageTokens !== before?.messageTokens ||
+            memory?.observationTokens !== before?.observationTokens
+          )
+            return;
+        }
+      })(),
+    ]).catch(() => {});
+  }
+
   /** Subscribes to the thread. Resolves once stored history has loaded. */
   start(): Promise<void> {
     this.#ready ??= this.#start();
@@ -91,6 +217,7 @@ export class AgentChatSession {
       withRunStatus: true,
     });
     this.#unsubscribe = subscription.unsubscribe;
+    void this.refreshMeta();
     const iterator = subscription.stream[Symbol.asyncIterator]();
     const first = await iterator.next();
     if (!first.done) this.#apply(first.value as Chunk);
@@ -105,13 +232,44 @@ export class AgentChatSession {
     })();
   }
 
-  /** Sends a message. While a run is active it is queued to run next. */
-  async send(text: string): Promise<void> {
+  /** Settings applied to runs this session starts. */
+  runSettings: ChatRunSettings = {};
+
+  /** Sends a message, with any files attached. While a run is active it is queued to run next. */
+  async send(text: string, attachments: ChatAttachment[] = []): Promise<void> {
     const local = { id: `local:${crypto.randomUUID()}`, text };
     this.#optimistic.push(local);
-    this.#push({ kind: 'user', id: local.id, text });
-    const target = { resourceId: this.resourceId, threadId: this.threadId };
-    const result = this.#state.runId ? this.agent.queueMessage(text, target) : this.agent.sendMessage(text, target);
+    const shown = attachments.length ? `${text}\n\n${attachments.map(a => `📎 ${a.filename}`).join('\n')}` : text;
+    this.#push({ kind: 'user', id: local.id, text: shown });
+    const { temperature, maxSteps, requireToolApproval } = this.runSettings;
+    const streamOptions = {
+      ...(maxSteps !== undefined && { maxSteps }),
+      ...(requireToolApproval && { requireToolApproval }),
+      ...(temperature !== undefined && { modelSettings: { temperature } }),
+    };
+    const target = {
+      resourceId: this.resourceId,
+      threadId: this.threadId,
+      ...(Object.keys(streamOptions).length && { ifIdle: { streamOptions } }),
+    };
+    const message = attachments.length
+      ? [
+          { type: 'text' as const, text },
+          // Most models refuse text files as file parts, so their contents go inline.
+          ...attachments.map(a =>
+            a.mediaType.startsWith('text/') || a.mediaType === 'application/json'
+              ? {
+                  type: 'text' as const,
+                  text: `<file name="${a.filename}">\n${Buffer.from(a.data, 'base64').toString('utf8')}\n</file>`,
+                }
+              : { type: 'file' as const, data: a.data, mediaType: a.mediaType, filename: a.filename },
+          ),
+        ]
+      : text;
+    const queued = Boolean(this.#state.runId);
+    if (queued) this.#set({ queued: this.#state.queued + 1 });
+    else this.#set({ runStartedAt: Date.now(), lastChunkAt: Date.now(), streaming: null });
+    const result = queued ? this.agent.queueMessage(message, target) : this.agent.sendMessage(message, target);
     try {
       const accepted = await result.accepted;
       // A local wake hands us the run's output; drain it so the run isn't held back by backpressure.
@@ -142,7 +300,13 @@ export class AgentChatSession {
     };
     try {
       const output = approved ? await this.agent.approveToolCall(options) : await this.agent.declineToolCall(options);
-      void output.consumeStream().catch(() => {});
+      if (!approved) this.#updateTool(pending.toolCallId, { status: 'declined' });
+      // The thread subscription relays a resumed run's chunks except a further approval request,
+      // which only arrives on the resume stream.
+      void (async () => {
+        for await (const chunk of output.fullStream)
+          if (chunk.type === 'tool-call-approval') this.#apply(chunk as Chunk);
+      })().catch(() => {});
     } catch (error) {
       this.#set({ pendingApproval: pending });
       this.#push({ kind: 'error', id: crypto.randomUUID(), text: errorText(error) });
@@ -150,16 +314,20 @@ export class AgentChatSession {
   }
 
   close(): void {
+    this.#closed = true;
     this.#unsubscribe?.();
     this.#listeners.clear();
   }
 
   #apply(chunk: Chunk) {
+    if (this.#state.runId && chunk.type !== 'thread-run-status')
+      this.#state = { ...this.#state, lastChunkAt: Date.now() };
     switch (chunk.type) {
       case 'thread-history': {
         const items = chunk.payload.messages.flatMap(historyItems);
         for (const item of items) if (item.kind === 'user') this.#seenUserMessages.add(item.id);
-        this.#set({ items, runId: chunk.payload.activeRunId ?? null });
+        const runId = chunk.payload.activeRunId ?? null;
+        this.#set({ items, runId, runStartedAt: runId ? Date.now() : null });
         return;
       }
       case 'data-user-message': {
@@ -177,16 +345,44 @@ export class AgentChatSession {
         this.#set({ runId: chunk.runId || this.#state.runId });
         return;
       }
+      case 'step-finish': {
+        const usage = chunk.payload.output.usage;
+        this.#set({
+          streaming: null,
+          usage: {
+            context: usage.inputTokens ?? this.#state.usage.context,
+            output: this.#state.usage.output + (usage.outputTokens ?? 0),
+          },
+        });
+        return;
+      }
       case 'start':
-        if (chunk.runId) this.#set({ runId: chunk.runId });
+        if (chunk.runId) this.#set({ runId: chunk.runId, runStartedAt: this.#state.runStartedAt ?? Date.now() });
         return;
       case 'text-delta': {
+        const now = Date.now();
+        const streaming = this.#state.streaming ?? { startedAt: now, chars: 0 };
+        this.#state = {
+          ...this.#state,
+          lastChunkAt: now,
+          streaming: { ...streaming, chars: streaming.chars + chunk.payload.text.length },
+        };
         const id = `${chunk.runId}:${chunk.payload.id}`;
         const last = this.#state.items.at(-1);
         if (last?.kind === 'assistant' && last.id === id) {
           this.#replaceLast({ ...last, text: last.text + chunk.payload.text });
         } else {
           this.#push({ kind: 'assistant', id, text: chunk.payload.text });
+        }
+        return;
+      }
+      case 'reasoning-delta': {
+        const id = `${chunk.runId}:reasoning:${chunk.payload.id}`;
+        const last = this.#state.items.at(-1);
+        if (last?.kind === 'reasoning' && last.id === id) {
+          this.#replaceLast({ ...last, text: last.text + chunk.payload.text });
+        } else {
+          this.#push({ kind: 'reasoning', id, text: chunk.payload.text });
         }
         return;
       }
@@ -215,6 +411,11 @@ export class AgentChatSession {
         if (this.#state.pendingApproval?.toolCallId === chunk.payload.toolCallId) this.#set({ pendingApproval: null });
         return;
       case 'tool-result':
+        // A declined call still gets a tool-result telling the model it wasn't approved.
+        if (
+          this.#state.items.some(i => i.kind === 'tool' && i.id === chunk.payload.toolCallId && i.status === 'declined')
+        )
+          return;
         this.#updateTool(chunk.payload.toolCallId, {
           status: chunk.payload.isError ? 'error' : 'done',
           result: chunk.payload.result,
@@ -229,9 +430,23 @@ export class AgentChatSession {
       case 'error':
         this.#push({ kind: 'error', id: crypto.randomUUID(), text: errorText(chunk.payload.error) });
         return;
-      case 'thread-run-status':
-        if (chunk.payload.status !== 'suspended') this.#set({ runId: null, pendingApproval: null });
-        else this.#set({ runId: null });
+      case 'thread-run-status': {
+        const { status } = chunk.payload;
+        const started = this.#state.runStartedAt;
+        const outcome = status === 'success' ? 'success' : status === 'failed' ? 'failed' : 'aborted';
+        this.#set({
+          runId: null,
+          runStartedAt: null,
+          lastChunkAt: null,
+          streaming: null,
+          ...(status !== 'suspended' && { pendingApproval: null }),
+          ...(started && status !== 'suspended' && { lastRun: { durationMs: Date.now() - started, outcome } }),
+          // The next queued message runs once this run ends.
+          ...(status !== 'suspended' && { queued: Math.max(0, this.#state.queued - 1) }),
+        });
+        // The server titles threads and judges goals after runs.
+        if (status !== 'suspended') void this.refreshMeta();
+      }
     }
   }
 
@@ -292,10 +507,16 @@ type StoredPart =
     }
   | { type: string };
 
+const INLINED_FILE = /^<file name="([^"]*)">\n[\s\S]*\n<\/file>$/;
+
 function historyItems(message: StoredMessage): ChatItem[] {
   const parts = message.content.parts ?? [];
   if (message.role === 'user' || (message.role === 'signal' && message.type === 'user')) {
-    const text = parts.flatMap(p => (p.type === 'text' ? [(p as { text: string }).text] : [])).join('');
+    const texts = parts.flatMap(p => (p.type === 'text' ? [(p as { text: string }).text] : []));
+    // Inlined text attachments show as their file name, as they did when sent.
+    const files = texts.flatMap(t => INLINED_FILE.exec(t)?.slice(1) ?? []);
+    const prose = texts.filter(t => !INLINED_FILE.test(t)).join('');
+    const text = files.length ? `${prose}\n\n${files.map(f => `📎 ${f}`).join('\n')}` : prose;
     return [{ kind: 'user', id: message.id, text }];
   }
   if (message.role !== 'assistant') return [];
@@ -330,4 +551,10 @@ function errorText(error: unknown): string {
   if (error instanceof Error) return error.message;
   if (error && typeof error === 'object' && 'message' in error) return String(error.message);
   return String(error);
+}
+
+/** Placeholder titles that say nothing about the thread. */
+function isGenericTitle(title: string): boolean {
+  const lower = title.toLowerCase();
+  return lower === 'new thread' || lower === 'new conversation' || lower.startsWith('untitled');
 }

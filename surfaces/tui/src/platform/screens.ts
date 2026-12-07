@@ -1,7 +1,8 @@
-import { Container, SelectList, Spacer, visibleWidth } from '@earendil-works/pi-tui';
+import { Container, Spacer, visibleWidth } from '@earendil-works/pi-tui';
 import type { Component } from '@earendil-works/pi-tui';
 
-import { getSelectListTheme, theme } from '../theme';
+import { FilterList } from '../components/filter-list';
+import { theme } from '../theme';
 import { LOGO } from './logo';
 
 /** Lines centered in the available width. */
@@ -63,18 +64,23 @@ export interface PickerOption<T> {
   value: T;
 }
 
-/** A titled list; `list` takes focus and calls `onSelect` with the chosen option's value. */
+/** A titled list you can type to filter; `list` takes focus and calls `onSelect` with the chosen option's value. */
 export function picker<T>(title: string, options: PickerOption<T>[], onSelect: (value: T) => void, back = false) {
-  const list = new SelectList(
+  const list = new FilterList(
     options.map((o, i) => ({ value: String(i), label: o.label, description: o.description })),
-    Math.min(options.length, 10),
-    getSelectListTheme(),
   );
   list.onSelect = item => onSelect(options[Number(item.value)]!.value);
-  const frame = new Frame([
-    title,
-    list,
-    theme.fg('dim', `↑/↓ to browse · enter to choose${back ? ' · esc to go back' : ''} · ctrl+c to quit`),
-  ]);
+  const hint = theme.fg(
+    'dim',
+    `↑/↓ to browse · type to filter · enter to choose${back ? ' · esc to go back' : ''} · ctrl+c to quit`,
+  );
+  const search = new Center([]);
+  const frame = new Frame([title, list, hint]);
+  const render = frame.render.bind(frame);
+  frame.render = width => {
+    search.setLines(list.query ? [`${theme.fg('dim', '›')} ${list.query}`] : []);
+    return render(width);
+  };
+  frame.children.splice(frame.children.indexOf(list), 0, search);
   return { frame, list };
 }

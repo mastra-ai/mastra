@@ -123,13 +123,30 @@ export interface PlatformProject {
 export interface CreatePlatformProjectInput {
   name: string;
   /** Set the project up to run managed agents, and wait until it's ready. Off by default. */
-  agents?: boolean | WaitOptions;
+  agents?: boolean | ManagedAgentsSetupOptions;
+}
+
+export interface ManagedAgentsSetupOptions extends WaitOptions {
+  /** Region for the production environment agent sandboxes run in, when the project has none. Defaults to `pdx`. */
+  region?: string;
 }
 
 export type ManagedAgentsSetupStatus = 'none' | 'provisioning' | 'ready' | 'failed';
 
-/** Sets a project up to run managed agents, then waits until it's ready. Safe to repeat. */
-export async function setupManagedAgents(api: PlatformApi, projectId: string, options: WaitOptions = {}) {
+/**
+ * Sets a project up to run managed agents, then waits until it's ready. Safe to repeat. Agents only
+ * get a coding sandbox in a project with a production environment, so one is created if missing.
+ */
+export async function setupManagedAgents(
+  api: PlatformApi,
+  projectId: string,
+  { region = 'pdx', ...options }: ManagedAgentsSetupOptions = {},
+) {
+  const environments = `/v1/projects/${id(projectId)}/environments`;
+  const existing = await api.request<{ environments: PlatformEnvironment[] }>('GET', environments);
+  if (!existing.environments.some(env => env.type === 'production')) {
+    await api.request('POST', environments, { name: 'production', type: 'production', region });
+  }
   const path = `/v1/server/projects/${id(projectId)}/agents/setup`;
   const { ready } = await api.request<{ ready: boolean }>('POST', path);
   if (ready) return;
@@ -649,4 +666,122 @@ export class PlatformSandboxes {
 
 function quote(value: string) {
   return `'${value.replace(/'/g, `'\\''`)}'`;
+}
+
+export interface PlatformGitHubBot {
+  id: string;
+  name: string;
+  preset: string;
+  slug: string;
+  githubAppId: string;
+  githubOrgLogin: string | null;
+  disabledAt: string | null;
+  installationState: 'none' | 'installed' | 'suspended';
+  accountLogin: string | null;
+}
+
+export interface CreatePlatformGitHubBotInput {
+  name: string;
+  /** GitHub organization login that will own the app. */
+  githubOrg: string;
+  preset?: string;
+}
+
+/** What GitHub's app-manifest flow needs: POST `manifest` (as JSON) to `redirectUrl` from a browser. */
+export interface PlatformGitHubBotManifest {
+  redirectUrl: string;
+  manifest: Record<string, unknown>;
+}
+
+/**
+ * The organization's GitHub bots (GitHub Apps the Platform owns on your behalf). Agents use one by
+ * `githubBotAppId`. Creating and installing an app happen on github.com; see
+ * `createGitHubBotInBrowser` in `@mastra/platform/auth` for the browser handoff.
+ */
+export class PlatformGitHubBots {
+  constructor(
+    private readonly api: PlatformApi,
+    private readonly organizationId: string | undefined,
+  ) {}
+
+  get #path() {
+    if (!this.organizationId)
+      throw new Error('GitHub bots need an organization: pass organizationId to MastraPlatform');
+    return `/v1/orgs/${encodeURIComponent(this.organizationId)}/vault/bots`;
+  }
+
+  async list(): Promise<PlatformGitHubBot[]> {
+    return (await this.api.request<{ bots: PlatformGitHubBot[] }>('GET', this.#path)).bots;
+  }
+
+  /** Starts creating a bot; finish by submitting the manifest to GitHub in a browser. */
+  create(input: CreatePlatformGitHubBotInput): Promise<PlatformGitHubBotManifest> {
+    return this.api.request('POST', this.#path, input);
+  }
+
+  async remove(botId: string): Promise<void> {
+    await this.api.request('DELETE', `${this.#path}/${encodeURIComponent(botId)}`);
+  }
+
+  /** Where to install (or change repositories for) a bot on GitHub. */
+  installUrl(bot: Pick<PlatformGitHubBot, 'slug'>): string {
+    return `https://github.com/apps/${encodeURIComponent(bot.slug)}/installations/new`;
+  }
+}
+
+export interface PlatformGitHubInstallation {
+  installationId: number;
+  accountLogin: string;
+  accountType: string;
+  repositorySelection: string;
+  suspendedAt: string | null;
+  usable: boolean;
+}
+
+export interface PlatformGitHubRepository {
+  id: number;
+  owner: string;
+  name: string;
+  fullName: string;
+  private: boolean;
+  defaultBranch: string;
+  htmlUrl: string;
+}
+
+/** The GitHub repositories the Mastra GitHub App can reach for the signed-in user. */
+export class PlatformGitHubRepositories {
+  constructor(private readonly api: PlatformApi) {}
+
+  async installations(): Promise<PlatformGitHubInstallation[]> {
+    return (
+      await this.api.request<{ installations: PlatformGitHubInstallation[] }>(
+        'GET',
+        '/v1/server/github-app/installations',
+      )
+    ).installations;
+  }
+
+  /** Repositories of one installation, optionally filtered by `query`. */
+  async list(installationId: number, query?: string): Promise<PlatformGitHubRepository[]> {
+    const params = new URLSearchParams({ limit: '100', ...(query ? { q: query } : {}) });
+    return (
+      await this.api.request<{ repositories: PlatformGitHubRepository[] }>(
+        'GET',
+        `/v1/server/github-app/installations/${installationId}/repositories?${params}`,
+      )
+    ).repositories;
+  }
+
+  /**
+   * Where to connect the user's GitHub account. Organization installations only list repositories
+   * the connected account can see, so `list` fails with a 403 until this is done.
+   */
+  async connectUrl(): Promise<string> {
+    return (await this.api.request<{ url: string }>('GET', '/v1/server/github-app/authenticate')).url;
+  }
+
+  /** Where to install the Mastra GitHub App on more accounts or repositories. */
+  async installUrl(): Promise<string> {
+    return (await this.api.request<{ url: string }>('GET', '/v1/server/github-app/install-url')).url;
+  }
 }

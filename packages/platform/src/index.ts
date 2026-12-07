@@ -2,6 +2,7 @@ export { MastraPlatform, MastraProject } from './mastra-platform';
 export type {
   MastraPlatformOptions,
   MastraProjectOptions,
+  ManagedAgentsSetupOptions,
   ManagedAgentsSetupStatus,
   PlatformStorageOptions,
 } from './mastra-platform';
@@ -14,9 +15,14 @@ export {
   PlatformDatabases,
   PlatformFilesystems,
   PlatformSandboxes,
+  PlatformGitHubBots,
+  PlatformGitHubRepositories,
 } from './provisioning/index';
 export type {
   WaitOptions,
+  PlatformGitHubBot,
+  CreatePlatformGitHubBotInput,
+  PlatformGitHubBotManifest,
   ProvisioningStatus,
   PlatformProject,
   CreatePlatformProjectInput,
@@ -62,6 +68,17 @@ export type {
   CreatePlatformAgentInput,
   UpdatePlatformAgentInput,
   PlatformAgentRecord,
+  PlatformAgentEnvironment,
+  PlatformAgentEnvironmentPatch,
+  PlatformAgentEnvVar,
+  PlatformEnvironmentOptions,
+  PlatformMemoryUsage,
+  PlatformInstructionBlock,
+  PlatformAgentDeployPick,
+  PlatformBuiltinToolGroup,
+  PlatformProjectMcpServer,
+  PlatformProjectDeploy,
+  PlatformStoredSkill,
   PlatformAgentRunOptions,
   PlatformAgentConfig,
 } from './agents/platform-agent';

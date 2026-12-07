@@ -24,9 +24,11 @@ import {
   PlatformKnowledgeInstances,
   PlatformMemoryInstances,
   PlatformProjects,
+  PlatformGitHubBots,
+  PlatformGitHubRepositories,
   setupManagedAgents,
 } from './provisioning/index';
-import type { ManagedAgentsSetupStatus, WaitOptions } from './provisioning/index';
+import type { ManagedAgentsSetupOptions, ManagedAgentsSetupStatus, WaitOptions } from './provisioning/index';
 
 export interface PlatformStorageOptions {
   /** The storage's id in Mastra. Defaults to the database id. */
@@ -69,7 +71,7 @@ export interface MastraProjectOptions {
  */
 export type MastraPlatformOptions = MastraProjectOptions;
 
-export type { ManagedAgentsSetupStatus };
+export type { ManagedAgentsSetupOptions, ManagedAgentsSetupStatus };
 
 const DEFAULT_API_URL = 'https://platform.mastra.ai';
 
@@ -275,7 +277,7 @@ export class MastraProject {
    * Sets the project up to run managed agents (provisions its agents database), then waits until
    * it is ready. Safe to call on a project that is already set up.
    */
-  async setupAgents(options: WaitOptions = {}): Promise<void> {
+  async setupAgents(options: ManagedAgentsSetupOptions = {}): Promise<void> {
     await setupManagedAgents(this.#api, this.projectId, options);
   }
 
@@ -493,6 +495,9 @@ function gatewayModel(provider: string | undefined, modelId: string | undefined)
 export class MastraPlatform extends MastraProject {
   /** The organization's projects. */
   readonly projects: PlatformProjects;
+  /** The organization's GitHub bots, which agents act through on GitHub. */
+  readonly githubBots: PlatformGitHubBots;
+  readonly githubRepositories: PlatformGitHubRepositories;
   readonly #options: MastraPlatformOptions;
 
   constructor(options: MastraPlatformOptions = {}) {
@@ -501,6 +506,8 @@ export class MastraPlatform extends MastraProject {
     // Projects keep what this client resolved, even if the environment changes later.
     this.#options = { ...options, accessToken, apiUrl, organizationId };
     this.projects = new PlatformProjects(api);
+    this.githubBots = new PlatformGitHubBots(api, organizationId);
+    this.githubRepositories = new PlatformGitHubRepositories(api);
   }
 
   /**

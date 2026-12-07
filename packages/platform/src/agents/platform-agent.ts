@@ -1,10 +1,11 @@
 import type {
+  ChannelConnectResult,
   ListMemoryThreadMessagesResponse,
-  MastraClient,
   MastraDBMessage,
   SendAgentSignalParams,
   StreamParamsBaseWithoutMessages,
 } from '@mastra/client-js';
+import { MastraClient } from '@mastra/client-js';
 import { Agent, MessageList, createMessageSignal, createSignal } from '@mastra/core/agent';
 import type {
   AgentAbortThreadOptions,
@@ -77,9 +78,143 @@ export interface CreatePlatformAgentInput {
   builtinTools?: string[];
   /** Expose the agent's tools through code mode. On unless set to `false`. */
   codeMode?: boolean;
+  /** Per-connection tool allowlists and approval rules, keyed by connection id. */
+  connectionToolSettings?: Record<string, { allowTools?: string[]; requireApproval?: boolean | string[] }>;
+  /** Remote MCP servers whose tools the agent can use. `headers` are write-only. */
+  mcpServers?: {
+    serverId: string;
+    name: string;
+    url: string;
+    environmentId?: string;
+    headers?: Record<string, string>;
+  }[];
+  /** Expose the agent itself as an MCP server. */
+  deployMcp?: boolean;
+  /** Add the coding prompt to the agent's instructions. */
+  codingPrompt?: boolean;
+  /** Load `AGENTS.md`-style instructions from the agent's repositories. */
+  repositoryInstructions?: boolean;
+  avatarUrl?: string | null;
+  /** GitHub App the agent answers as; `null` detaches it. */
+  githubBotAppId?: string | null;
+  /** Defaults for thread goals: judge model as `provider/model`, run budget, and judge prompt. */
+  goal?: { enabled?: boolean; judgeModel?: string; maxRuns?: number; prompt?: string };
+  /** The agent's hosted browser. On unless set to `false`. */
+  browser?: boolean;
 }
 
-export type UpdatePlatformAgentInput = Partial<CreatePlatformAgentInput>;
+export type UpdatePlatformAgentInput = Partial<Omit<CreatePlatformAgentInput, 'instructions'>> & {
+  /** A plain string, or blocks: inline text, saved prompt blocks, or references to them. */
+  instructions?: string | PlatformInstructionBlock[];
+  /** Processors and scorers from the project's running Mastra servers (see `listDeploys`). */
+  deploys?: PlatformAgentDeployPick[];
+};
+
+export type PlatformInstructionBlock =
+  | { type: 'text'; content: string }
+  | { type: 'prompt_block'; content: string; rules?: unknown }
+  | { type: 'prompt_block_ref'; id: string; rules?: unknown };
+
+export interface PlatformAgentDeployPick {
+  environmentId: string;
+  processors?: { processorId: string; phases: ('input' | 'output')[] }[];
+  scorers?: { scorerId: string; sampleRate?: number }[];
+}
+
+export interface PlatformBuiltinToolGroup {
+  id: string;
+  name: string;
+  tools: { id: string; name: string; description: string }[];
+}
+
+export interface PlatformProjectMcpServer {
+  environmentId: string;
+  environmentName: string;
+  serverId: string;
+  name: string;
+  url: string;
+  isDefault?: boolean;
+}
+
+export interface PlatformProjectDeploy {
+  environmentId: string;
+  environmentName: string;
+  url: string;
+  processors?: { id: string; name?: string; phases: string[] }[] | null;
+  scorers?: { id: string; name?: string }[] | null;
+}
+
+export interface PlatformStoredSkill {
+  id: string;
+  name: string;
+  description?: string | null;
+  instructions?: string | null;
+}
+
+/**
+ * Which environment to read or write. Agents use the project's environment by default
+ * (`source: 'factory'`); writes through the agent are rejected while it inherits.
+ * `scope: 'project'` edits the project environment shared by the project and every inheriting agent;
+ * `scope: 'agent'` edits (and on first write, creates) an override private to this agent.
+ */
+export interface PlatformEnvironmentOptions {
+  scope?: 'project' | 'agent';
+}
+
+export interface PlatformAgentEnvironment {
+  /** `factory` when the agent uses the project environment, `agent` when it overrides it. */
+  source?: 'factory' | 'agent';
+  sandbox: { capabilities: { builds: { available: boolean; history: boolean } } };
+  build?: { buildId: string; attemptedAt: string | null; status?: string } | null;
+  settings: Record<string, unknown>;
+  sandboxWorkingDirectory: string | null;
+  workspaceSetupCommand: string | null;
+  repositories: {
+    projectRepositoryId: string;
+    slug: string | null;
+    position: number;
+    inEnvironment: boolean;
+    setupCommand: string | null;
+  }[];
+}
+
+export interface PlatformAgentEnvironmentPatch {
+  sandboxWorkingDirectory?: string | null;
+  workspaceSetupCommand?: string | null;
+  settings?: Record<string, unknown>;
+  repositories?: {
+    projectRepositoryId: string;
+    position?: number;
+    inEnvironment?: boolean;
+    setupCommand?: string | null;
+  }[];
+}
+
+/** A thread's Observational Memory fill, from {@link PlatformAgent.memoryUsage}. */
+export interface PlatformMemoryUsage {
+  /** Tokens of messages not yet observed. Observation runs when this reaches `messageThreshold`. */
+  messageTokens: number;
+  messageThreshold: number;
+  /** Tokens of stored observations. Reflection runs when this reaches `observationThreshold`. */
+  observationTokens: number;
+  observationThreshold: number;
+}
+
+type Threshold = number | { min: number; max: number };
+
+/** OM's defaults when the agent's config leaves a threshold unset. */
+const OM_DEFAULT_THRESHOLDS = { messageTokens: 30_000, observationTokens: 40_000 };
+
+function threshold(value: Threshold | undefined, fallback: number) {
+  if (value === undefined) return fallback;
+  return typeof value === 'number' ? value : value.max;
+}
+
+export interface PlatformAgentEnvVar {
+  name: string;
+  appliesTo: 'build' | 'runtime' | 'both';
+  updatedAt: string;
+}
 
 /** A stored managed agent as the Managed Agents API returns it. */
 export interface PlatformAgentRecord {
@@ -149,8 +284,15 @@ const FORWARDED_OPTIONS = [
 ] as const;
 
 export function toAgentBody(input: UpdatePlatformAgentInput): Record<string, unknown> {
-  const { model, ...rest } = input;
-  return model === undefined ? rest : { ...rest, model: { provider: 'mastra', name: model } };
+  const { model, goal, ...rest } = input;
+  const body: Record<string, unknown> = { ...rest };
+  if (model !== undefined) body.model = { provider: 'mastra', name: model };
+  if (goal !== undefined) {
+    const { judgeModel, ...goalRest } = goal;
+    body.goal =
+      judgeModel === undefined ? goalRest : { ...goalRest, judgeModel: { provider: 'mastra', name: judgeModel } };
+  }
+  return body;
 }
 
 /**
@@ -218,6 +360,8 @@ export class PlatformAgent extends Agent<string> {
   readonly #client: MastraClient;
   readonly #remote: ClientAgent;
   readonly #memory: PlatformAgentConfig['memory'];
+  // Platform serves a project's channel routes under its agents router.
+  readonly #channels: MastraClient['channels'];
   // Core's description is fixed at construction; `update()` can change the Platform's.
   #description: string | undefined;
   // Counts tool refreshes, so an older refresh that answers last can't install stale tools.
@@ -233,6 +377,10 @@ export class PlatformAgent extends Agent<string> {
     });
     this.#client = client;
     this.#remote = client.getAgent(config.id);
+    this.#channels = new MastraClient({
+      ...client.options,
+      apiPrefix: `${client.options.apiPrefix ?? ''}/agents`,
+    }).channels;
     this.#memory = config.memory;
     this.#description = config.description;
     this.__setTools(this.#tools(config.tools ?? {}));
@@ -276,6 +424,260 @@ export class PlatformAgent extends Agent<string> {
     return this.#remote.details();
   }
 
+  /** Channel platforms (Slack, Telegram, Teams, …) the project can connect agents to. */
+  listChannelPlatforms() {
+    return this.#channels.listPlatforms();
+  }
+
+  /** This agent's installation on each channel platform it's connected to. */
+  async listChannels() {
+    const platforms = await this.#channels.listPlatforms();
+    const installs = await Promise.all(
+      platforms.map(p => this.#channels.listInstallations(p.id, this.id).catch(() => [])),
+    );
+    return installs.flat();
+  }
+
+  /**
+   * Starts connecting the agent to a channel platform. An `oauth` or `deep_link` result carries
+   * the URL the user must open to finish; `immediate` is already connected.
+   */
+  connectChannel(platform: string, options?: Record<string, unknown>): Promise<ChannelConnectResult> {
+    return this.#channels.connect(platform, this.id, options);
+  }
+
+  async disconnectChannel(platform: string): Promise<void> {
+    await this.#channels.disconnect(platform, this.id);
+  }
+
+  #environment(path: string, { scope }: PlatformEnvironmentOptions) {
+    if (scope === 'project') return `/factory/environment${path}`;
+    return `${this.#path}/environment${path}${scope ? `?scope=${scope}` : ''}`;
+  }
+
+  /** The agent's coding environment: sandbox, repositories, setup command, and last build. */
+  async environment(options: PlatformEnvironmentOptions = {}): Promise<PlatformAgentEnvironment> {
+    return (await this.#client.request<{ environment: PlatformAgentEnvironment }>(this.#environment('', options)))
+      .environment;
+  }
+
+  /** Changes the coding environment. A `null` setting clears it back to the provider default. */
+  async updateEnvironment(
+    patch: PlatformAgentEnvironmentPatch,
+    options: PlatformEnvironmentOptions = {},
+  ): Promise<PlatformAgentEnvironment> {
+    return (
+      await this.#client.request<{ environment: PlatformAgentEnvironment }>(this.#environment('', options), {
+        method: 'PATCH',
+        body: patch,
+      })
+    ).environment;
+  }
+
+  /** Adds a GitHub repository to the coding environment; it's cloned into the sandbox on the next build. */
+  async linkRepository(
+    link: { installationId: number; repositoryId: number; fullName: string },
+    options: PlatformEnvironmentOptions = {},
+  ): Promise<void> {
+    await this.#client.request(this.#environment('/repositories', options), {
+      method: 'POST',
+      body: {
+        installationId: String(link.installationId),
+        repositoryId: String(link.repositoryId),
+        fullName: link.fullName,
+      },
+    });
+  }
+
+  /** Removes a repository from the coding environment. */
+  async unlinkRepository(projectRepositoryId: string, options: PlatformEnvironmentOptions = {}): Promise<void> {
+    await this.#client.request(this.#environment(`/repositories/${encodeURIComponent(projectRepositoryId)}`, options), {
+      method: 'DELETE',
+    });
+  }
+
+  /** Starts a sandbox image build from the current environment. */
+  async buildEnvironment(options: PlatformEnvironmentOptions = {}): Promise<void> {
+    await this.#client.request(this.#environment('/build', options), { method: 'POST' });
+  }
+
+  /** Names of the sandbox's environment variables; values are write-only. */
+  async listEnvVars(
+    options: PlatformEnvironmentOptions = {},
+  ): Promise<{ envs: PlatformAgentEnvVar[]; writable: boolean }> {
+    return this.#client.request(this.#environment('/envs', options));
+  }
+
+  async setEnvVar(
+    name: string,
+    value: string,
+    {
+      appliesTo = 'both',
+      ...options
+    }: PlatformEnvironmentOptions & { appliesTo?: PlatformAgentEnvVar['appliesTo'] } = {},
+  ): Promise<void> {
+    await this.#client.request(this.#environment(`/envs/${encodeURIComponent(name)}`, options), {
+      method: 'PUT',
+      body: { value, appliesTo },
+    });
+  }
+
+  async deleteEnvVar(name: string, options: PlatformEnvironmentOptions = {}): Promise<void> {
+    await this.#client.request(this.#environment(`/envs/${encodeURIComponent(name)}`, options), { method: 'DELETE' });
+  }
+
+  /** The agent's stored settings, as {@link update} last saved them. */
+  async record(): Promise<PlatformAgentRecord> {
+    const body = await this.#client.request<
+      PlatformAgentRecord & {
+        metadata?: Partial<PlatformAgentRecord> & { kind?: string };
+        storedInstructions?: PlatformAgentRecord['instructions'];
+      }
+    >(this.#path);
+    // The editable settings (built-in tools, code mode, goal, …) are stored in `metadata`, the
+    // coding prompt as the agent's `kind`, and the instruction blocks as `storedInstructions`
+    // (`instructions` is their resolved text).
+    const { storedInstructions, ...rest } = body;
+    return {
+      ...rest,
+      ...body.metadata,
+      instructions: storedInstructions ?? body.instructions,
+      codingPrompt: body.metadata?.kind === 'coding',
+    };
+  }
+
+  /** The chat models the agent's Mastra Gateway key can call, as `provider/model` ids. */
+  async listModels(): Promise<{ id: string; releaseDate?: string }[]> {
+    return (await this.#client.request<{ models: { id: string; releaseDate?: string }[] }>(`${this.#path}/models`))
+      .models;
+  }
+
+  /**
+   * Observational Memory usage for a thread: tokens of unobserved messages and of observations,
+   * each against the threshold that triggers observation or reflection. `undefined` when OM is off.
+   */
+  async memoryUsage({
+    threadId,
+    resourceId,
+  }: {
+    threadId: string;
+    resourceId: string;
+  }): Promise<PlatformMemoryUsage | undefined> {
+    const [config, memory] = await Promise.all([
+      this.#client.getMemoryConfig({ agentId: this.id }),
+      this.#client.getObservationalMemory({ agentId: this.id, threadId, resourceId }),
+    ]);
+    const om = (
+      config.config as
+        | { observationalMemory?: { enabled?: boolean; messageTokens?: Threshold; observationTokens?: Threshold } }
+        | undefined
+    )?.observationalMemory;
+    if (!om?.enabled) return undefined;
+    return {
+      messageTokens: memory.record?.pendingMessageTokens ?? 0,
+      messageThreshold: threshold(om.messageTokens, OM_DEFAULT_THRESHOLDS.messageTokens),
+      observationTokens: memory.record?.observationTokenCount ?? 0,
+      observationThreshold: threshold(om.observationTokens, OM_DEFAULT_THRESHOLDS.observationTokens),
+    };
+  }
+
+  /** Every built-in tool the Platform offers, grouped; pick ids for `builtinTools`. */
+  async listBuiltinTools(): Promise<PlatformBuiltinToolGroup[]> {
+    return (await this.#client.request<{ groups: PlatformBuiltinToolGroup[] }>('/agents/builtin-tools')).groups;
+  }
+
+  /** The tools a project connection offers; use names for `connectionToolSettings` limits. */
+  async listConnectionTools(connectionId: string): Promise<{ name: string; description: string }[]> {
+    return (
+      await this.#client.request<{ tools: { name: string; description: string }[] }>(
+        `/agents/connections/${encodeURIComponent(connectionId)}/tools`,
+      )
+    ).tools;
+  }
+
+  /** MCP servers the project's running Mastra servers serve; pick for `mcpServers`. */
+  async listMcpServers(): Promise<PlatformProjectMcpServer[]> {
+    return (await this.#client.request<{ servers: PlatformProjectMcpServer[] }>('/agents/mcp-servers')).servers;
+  }
+
+  /** The project's running Mastra servers with the processors and scorers each reports; pick for `deploys`. */
+  async listDeploys(): Promise<PlatformProjectDeploy[]> {
+    return (await this.#client.request<{ deploys: PlatformProjectDeploy[] }>('/agents/deploys')).deploys;
+  }
+
+  /** The project's stored skills; attach by id with `skillIds`. */
+  async listStoredSkills(): Promise<PlatformStoredSkill[]> {
+    const skills: PlatformStoredSkill[] = [];
+    for (let page = 0; ; page++) {
+      const result = await this.#client.request<{ skills: PlatformStoredSkill[]; hasMore: boolean }>(
+        `/agents/stored/skills?perPage=100&page=${page}`,
+      );
+      skills.push(...result.skills);
+      if (!result.hasMore || !result.skills.length) return skills;
+    }
+  }
+
+  /** Creates a stored skill, or updates it when `id` is given. */
+  saveStoredSkill({
+    id,
+    ...input
+  }: {
+    id?: string;
+    name: string;
+    description: string;
+    instructions: string;
+  }): Promise<PlatformStoredSkill> {
+    return this.#client.request(id ? `/agents/stored/skills/${encodeURIComponent(id)}` : '/agents/stored/skills', {
+      method: id ? 'PATCH' : 'POST',
+      body: input,
+    });
+  }
+
+  /** Deletes a stored skill; the Platform detaches it from agents first. */
+  async deleteStoredSkill(id: string): Promise<void> {
+    await this.#client.request(`/agents/stored/skills/${encodeURIComponent(id)}`, { method: 'DELETE' });
+  }
+
+  /** Shares a thread with the project (`'project'`) or makes it owner-only (`'private'`). */
+  async renameThread(threadId: string, title: string): Promise<void> {
+    await this.#client.request(
+      `/memory/threads/${encodeURIComponent(threadId)}?agentId=${encodeURIComponent(this.id)}`,
+      { method: 'PATCH', body: { title } },
+    );
+  }
+
+  async deleteThread(threadId: string): Promise<void> {
+    await this.#client.request(
+      `/memory/threads/${encodeURIComponent(threadId)}?agentId=${encodeURIComponent(this.id)}`,
+      { method: 'DELETE' },
+    );
+  }
+
+  async setThreadVisibility(threadId: string, visibility: 'project' | 'private'): Promise<void> {
+    await this.#client.request(
+      `/memory/threads/${encodeURIComponent(threadId)}?agentId=${encodeURIComponent(this.id)}`,
+      {
+        method: 'PATCH',
+        body: { metadata: { visibility } },
+      },
+    );
+  }
+
+  /** Teammates' threads with this agent that they shared with the project. */
+  async listSharedThreads(): Promise<{ id: string; title?: string | null; resourceId: string; updatedAt: string }[]> {
+    try {
+      return (
+        await this.#client.request<{
+          threads: { id: string; title?: string | null; resourceId: string; updatedAt: string }[];
+        }>(`/memory/threads/shared?agentId=${encodeURIComponent(this.id)}`)
+      ).threads;
+    } catch (error) {
+      // An agent without memory answers 404: nobody has threads with it to share.
+      if (error instanceof MastraPlatformError && error.status === 404) return [];
+      throw error;
+    }
+  }
+
   override getDescription(): string {
     return this.#description ?? '';
   }
@@ -294,10 +696,19 @@ export class PlatformAgent extends Agent<string> {
     });
     if (input.name !== undefined) this.name = input.name;
     if (input.description !== undefined) this.#description = input.description;
-    if (input.instructions !== undefined) this.__updateInstructions(input.instructions);
+    if (typeof input.instructions === 'string') this.__updateInstructions(input.instructions);
     if (input.model !== undefined) this.__updateModel({ model: platformModel(input.model) });
     // Connections, skills, and built-in tools change the agent's tools.
-    if (input.connectionIds || input.skillIds || input.builtinTools || input.codeMode !== undefined) {
+    if (
+      input.connectionIds ||
+      input.connectionToolSettings ||
+      input.skillIds ||
+      input.builtinTools ||
+      input.mcpServers ||
+      input.deploys ||
+      input.codeMode !== undefined ||
+      input.browser !== undefined
+    ) {
       try {
         await this.refreshTools();
       } catch (error) {

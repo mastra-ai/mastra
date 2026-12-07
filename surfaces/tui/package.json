@@ -32,6 +32,7 @@
     "build": "tsdown --silent --config tsdown.config.ts",
     "build:lib": "pnpm build",
     "test:unit": "vitest run",
+    "test:e2e": "vitest run --config e2e/vitest.config.ts",
     "test": "pnpm test:unit",
     "lint": "oxlint --type-aware .",
     "typecheck": "tsc --noEmit",
@@ -39,10 +40,10 @@
   },
   "license": "Apache-2.0",
   "dependencies": {
-    "@mastra/platform": "workspace:*",
     "@earendil-works/pi-tui": "0.80.6",
-    "chalk": "^5.6.2",
-    "@mastra/surface-engine": "workspace:*"
+    "@mastra/platform": "workspace:*",
+    "@mastra/surface-engine": "workspace:*",
+    "chalk": "^5.6.2"
   },
   "devDependencies": {
     "@internal/ai-sdk-v5": "workspace:*",
@@ -50,6 +51,7 @@
     "@internal/types-builder": "workspace:*",
     "@mastra/core": "workspace:*",
     "@types/node": "22.20.1",
+    "@xterm/headless": "6.0.0",
     "tsdown": "0.22.9",
     "typescript": "catalog:",
     "vitest": "catalog:",

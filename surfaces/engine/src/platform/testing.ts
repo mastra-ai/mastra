@@ -64,6 +64,10 @@ export function fakePlatformServer(): FakePlatformServer {
       projects.push(project);
       return json(project);
     }
+    const envPath = url.pathname.match(/^\/v1\/projects\/([^/]+)\/environments$/);
+    if (envPath && method === 'GET') {
+      return json({ environments: [{ id: `env-${envPath[1]}`, name: 'production', type: 'production' }] });
+    }
     const setupPath = url.pathname.match(/^\/v1\/server\/projects\/([^/]+)\/agents\/setup$/);
     if (setupPath && method === 'POST') {
       agentsSetUp.push(setupPath[1]!);

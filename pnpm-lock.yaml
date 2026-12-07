@@ -9007,6 +9007,9 @@ importers:
       '@types/node':
         specifier: 22.19.15
         version: 22.19.15
+      '@xterm/headless':
+        specifier: 6.0.0
+        version: 6.0.0
       tsdown:
         specifier: 0.22.9
         version: 0.22.9(oxc-resolver@11.21.2)(tsx@4.23.15)(typescript@7.0.2)

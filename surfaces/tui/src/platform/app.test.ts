@@ -141,14 +141,14 @@ describe('PlatformApp threads', () => {
 
   it('opening an agent resumes the most recent conversation', async () => {
     const { screen, auth } = await openBillingBot();
-    await screen('Thread: thread-new');
+    await screen('Thread: Refund question');
     expect(auth.server.subscribed.at(-1)).toBe('thread-new');
     expect(auth.server.threadQueries.at(-1)).toMatchObject({ agentId: 'agent-1', resourceId: creds.user.id });
   });
 
   it('/threads lists past conversations newest first and switches to one', async () => {
     const { t, screen, auth } = await openBillingBot();
-    await screen('Thread: thread-new');
+    await screen('Thread: Refund question');
     t.type('/threads');
     t.enter();
     const frame = await screen('Pick up where you left off with Billing Bot?');
@@ -159,13 +159,13 @@ describe('PlatformApp threads', () => {
     t.down();
     t.down();
     t.enter();
-    await screen('Thread: thread-old');
+    await screen('Thread: Invoice copy');
     expect(auth.server.subscribed.at(-1)).toBe('thread-old');
   });
 
   it('/new starts a fresh conversation, and esc on the list goes back to agents', async () => {
     const { t, tui, screen } = await openBillingBot();
-    await screen('Thread: thread-new');
+    await screen('Thread: Refund question');
     t.type('/new');
     t.enter();
     await vi.waitFor(() => {
