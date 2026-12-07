@@ -384,7 +384,7 @@ console.log(response.usedFallbackValue) // true when the fallback value was subs
 
 ## Schemas for durable and evented agents
 
-On a [durable agent](/docs/harness/durable-agents), a model step can run on a server other than the one that received the call. With the evented engine and several servers, any of them can run the step. With the default engine, this happens when another server recovers or takes over the run. That server doesn't have your schema object, only the JSON Schema saved with the run, and it validates the answer against that.
+On a [durable agent](/docs/harness/durable-agents), a model step can run on a server other than the one that received the call. With the evented engine and several servers, any of them can run the step. With the default engine, this happens when another server recovers or takes over the run. That server has only the JSON Schema saved with the run, not your schema object, and it validates the answer against that.
 
 JSON Schema describes shapes and types and runs no code. Schema features that convert a value before or while validating it, such as `z.coerce`, `z.preprocess` and `.catch()`, aren't part of it. An answer that only passes because of such a conversion can be rejected there: with `errorStrategy: 'strict'` the run fails, and with `'warn'` no object is returned.
 
