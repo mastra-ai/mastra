@@ -97,7 +97,10 @@ export interface SessionSetupGate {
    * the commit the build ran this repository's setup command on.
    */
   startCommit?: string;
-  /** Write the marker once the setup command succeeded. Best-effort. */
+  /**
+   * Write the marker once the setup command succeeded and drop the command's
+   * failure marker, so a later start does not skip it. Best-effort.
+   */
   markSetupDone: () => Promise<void>;
   /**
    * Record in the sandbox that the setup command failed this session, so a
@@ -383,6 +386,23 @@ async function writeFailedSetupMarker(sandbox: WorkspaceSandbox, root: string, k
   ).catch(() => {});
 }
 
+/**
+ * Forget a failure once its command succeeded. The marker can exist without
+ * the in-memory record, when a failed probe could not read it back, so it is
+ * removed unconditionally. Best-effort, like `writeMarker`.
+ */
+async function removeFailedSetupMarker(
+  sandbox: WorkspaceSandbox,
+  sessionId: string,
+  root: string,
+  key: string,
+): Promise<void> {
+  failedSetupCommands.get(sessionId)?.delete(key);
+  await sandbox.executeCommand!(
+    `rm -f ${shellQuote(`${root}/${SESSION_FAILED_MARKER_DIR}/${failedSetupMarkerName(key)}`)}`,
+  ).catch(() => {});
+}
+
 /** Record every key whose marker is among `names`, the files listed in the marker directory. */
 function restoreFailedSetupCommands(sessionId: string, keys: string[], names: Set<string>): void {
   for (const key of keys) if (names.has(failedSetupMarkerName(key))) recordFailedSetupCommand(sessionId, key);
@@ -490,7 +510,11 @@ export function createSessionSetupHook(
     }
     await run(sandbox, workdir, {
       setupDone,
-      markSetupDone: () => (marker ? writeMarker(sandbox, workdir, marker) : Promise.resolve()),
+      markSetupDone: async () => {
+        if (!marker) return;
+        await writeMarker(sandbox, workdir, marker);
+        await removeFailedSetupMarker(sandbox, sessionId, root, setupCommand!);
+      },
       markSetupFailed: () => (marker ? writeFailedSetupMarker(sandbox, root, setupCommand!) : Promise.resolve()),
     });
   };
@@ -721,7 +745,11 @@ export function createEnvironmentSetupHook(
           ...(failedInBuild ? { failedInBuild } : {}),
           ...(notBuilt ? { notBuilt } : {}),
           ...(startCommit ? { startCommit } : {}),
-          markSetupDone: () => (marker ? writeRepoMarker(sandbox, root, repoDir, marker) : Promise.resolve()),
+          markSetupDone: async () => {
+            if (!marker) return;
+            await writeRepoMarker(sandbox, root, repoDir, marker);
+            await removeFailedSetupMarker(sandbox, sessionId, root, failedSetupKey(repo));
+          },
           markSetupFailed: () =>
             marker ? writeFailedSetupMarker(sandbox, root, failedSetupKey(repo)) : Promise.resolve(),
         },
@@ -739,8 +767,11 @@ export function createEnvironmentSetupHook(
       workspace: {
         setupDone: workspaceDone,
         ...(!workspaceDone && options.setupOnlyInBuild ? { notBuilt: true } : {}),
-        markSetupDone: () =>
-          workspaceMarker ? writeWorkspaceMarker(sandbox, root, workspaceMarker) : Promise.resolve(),
+        markSetupDone: async () => {
+          if (!workspaceMarker) return;
+          await writeWorkspaceMarker(sandbox, root, workspaceMarker);
+          await removeFailedSetupMarker(sandbox, sessionId, root, `workspace:${workspaceCommand}`);
+        },
         markSetupFailed: () =>
           workspaceCommand ? writeFailedSetupMarker(sandbox, root, `workspace:${workspaceCommand}`) : Promise.resolve(),
       },

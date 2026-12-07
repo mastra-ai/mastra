@@ -385,6 +385,27 @@ describe('session setup hook', () => {
     expect(ran).toEqual([SETUP, 'pnpm ci']);
   });
 
+  it('forgets a failed setup command once it succeeds', async () => {
+    const boot = path.join(dir, 'failed-then-passed');
+    const failed = path.join(boot, '.mastra-sandbox/session-failed', createHash('sha256').update(SETUP).digest('hex'));
+    await fs.mkdir(path.dirname(failed), { recursive: true });
+    await fs.writeFile(failed, '');
+    // Setup runs and passes, as when an earlier probe could not read the marker.
+    const passing = async (sb: WorkspaceSandbox, _workdir: string, gate: SessionSetupGate) => {
+      await sb.executeCommand!('mkdir -p repo/.git');
+      await gate.markSetupDone();
+    };
+
+    await new LocalSandbox({
+      workingDirectory: boot,
+      onStart: createSessionSetupHook(passing, 'sess-hook', 'acme/repo', SETUP),
+    })._start();
+
+    await expect(fs.stat(failed)).rejects.toThrow();
+    expect(hasFailedSetupCommand('sess-hook', SETUP)).toBe(false);
+    await expect(fs.readFile(path.join(boot, '.mastra-sandbox/setup'), 'utf8')).resolves.toBe(digest());
+  });
+
   it('a failed setup fails start() loudly, writes no marker, and the next start self-heals', async () => {
     const boot = path.join(dir, 'fail');
     const failing = new LocalSandbox({
@@ -641,6 +662,23 @@ describe('environment setup hook', () => {
     await new LocalSandbox({ workingDirectory: boot, onStart })._start();
 
     expect(ran).toEqual(['acme/api', 'acme/docs', 'workspace']);
+  });
+
+  it('forgets the failed setup commands of an environment once they succeed', async () => {
+    const boot = path.join(dir, 'failed-then-passed');
+    const markers = path.join(boot, '.mastra-sandbox/session-failed');
+    const failed = [`acme/docs:${DOCS}`, `workspace:${WORKSPACE}`].map(key =>
+      path.join(markers, createHash('sha256').update(key).digest('hex')),
+    );
+    await fs.mkdir(markers, { recursive: true });
+    for (const file of failed) await fs.writeFile(file, '');
+    const log: string[] = [];
+
+    // `runWith` sets up whatever the gate leaves, as when an earlier probe could not read the markers.
+    await new LocalSandbox({ workingDirectory: boot, onStart: hook(log) })._start();
+
+    expect(log).toEqual(['acme/api', 'acme/docs', 'workspace']);
+    for (const file of failed) await expect(fs.stat(file)).rejects.toThrow();
   });
 
   it('a missing checkout reads as not done even when the marker matches', async () => {
