@@ -65,6 +65,10 @@ JS
 
 A `200` response contains `answer`, `agentId`, and `decisions`. The endpoint runs the selected agent and reports which `workflowVariant` the Studio workflow would use. Invalid or missing credentials return `401`. A protected action blocked after admission returns `409` with a structured `stop`.
 
-## Try the alpha route
+## Try AlphaAgent
 
-Send the same request to `POST /demo/alpha`. With the demo rules, Bob gets `agentId` set to `alpha-agent`, while Alice and Charlie get `403` before generation. Use this HTTP route to run AlphaAgent. Studio lists the agent for inspection.
+Enable the boolean `is-alpha-tester` flag in the PostHog project selected by `POSTHOG_PROJECT_API_KEY` and `POSTHOG_HOST` in `.env`. Use a 100% rollout for everyone to allow all three demo profiles, or filter by `distinct_id` to grant access to specific profiles. [Demo flag setup](posthog-setup.md).
+
+Run `npm run dev`, then sign in to local Studio as `operator@example.test` with the token for an eligible profile. For the example rules, use `DEMO_BOB_TOKEN` from `.env`. Open **Agents → AlphaAgent → Chat** and send a message. Studio checks the signed-in profile on each turn. The chat needs no Request Context preset.
+
+For HTTP, send the demo request to `POST /demo/alpha` with the same profile's bearer token. Eligible requests return `agentId` set to `alpha-agent`. A profile outside the rollout receives `403` before generation. PostHog rule changes take effect on new requests. Restart after changing the project's key or host in `.env`.

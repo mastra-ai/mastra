@@ -4,6 +4,7 @@ import { exampleProfiles } from '../../configs/profiles.ts';
 import { routeSupportInStudio } from '../../configs/support-routing.ts';
 import { agents } from '../agents/index.ts';
 import { agentMessageSchema, type AgentRouteHandler } from '../core/agent-router.ts';
+import { alphaRoute, loadAlphaRequestContext } from './alpha-route.ts';
 import { apiRoutes } from './api-routes.ts';
 import { agentRouterId } from '../agents/agent-router.ts';
 import { isMastraPlatform } from '../core/storage.ts';
@@ -16,6 +17,7 @@ const createRunPath = workflowPath + '/create-run';
 const streamPath = workflowPath + '/stream';
 const routerPath = `/api/agents/${agentRouterId}`;
 const routerStreamPath = routerPath + '/stream';
+const alphaStreamPath = `/api/agents/${alphaRoute.requiredAgent}/stream`;
 const studioReadPaths = new Set([
   '/api/agents',
   '/api/editor/builder/settings',
@@ -52,19 +54,6 @@ export function permitsLocalStudio(env: NodeJS.ProcessEnv, bindHost: string) {
   );
 }
 
-function permitsRoute(
-  method: string,
-  path: string,
-  localStudio: boolean,
-  agentPaths: ReadonlySet<string>,
-  routes: typeof apiRoutes,
-) {
-  if (routes.some(route => route.method === method && route.path === path)) return true;
-  if (!localStudio) return false;
-  if (method === 'POST') return path === createRunPath || path === streamPath || path === routerStreamPath;
-  return method === 'GET' && (studioReadPaths.has(path) || agentPaths.has(path) || studioRunPath.test(path));
-}
-
 const studioStreamSchema = z.strictObject({
   inputData: supportInputSchema,
   initialState: z.strictObject({}).optional(),
@@ -87,8 +76,9 @@ const studioAgentStreamSchema = z.object({
       content: z.union([z.string(), z.array(z.object({ type: z.literal('text'), text: z.string() })).min(1)]),
     }),
   ]),
-  requestContext: z.strictObject({ exampleProfile: z.string() }),
+  requestContext: z.unknown().optional(),
 });
+const studioProfileSchema = z.strictObject({ exampleProfile: z.string() });
 
 /**
  * Configures bearer authentication, registered API routes and local Studio access for the demo
@@ -111,6 +101,8 @@ export function createServer(
   const agentIds = Object.values(registeredAgents).map(agent => agent.id);
   const agentPaths = new Set(agentIds.map(id => `/api/agents/${id}`));
   const routes = apiRoutes.filter(route => !('requiredAgent' in route) || agentIds.includes(route.requiredAgent));
+  const studioExecutionPaths = new Set([createRunPath, streamPath, routerStreamPath]);
+  if (agentIds.includes(alphaRoute.requiredAgent)) studioExecutionPaths.add(alphaStreamPath);
   const tokens: Record<string, DemoUser> = Object.create(null);
   const profiles = new Map<string, DemoUser>();
   for (const [id, { tokenEnv, ...profile }] of Object.entries(exampleProfiles)) {
@@ -129,16 +121,22 @@ export function createServer(
     mapUserToResourceId: user => user.id,
     authorizeUser: (_user, request) => {
       const raw = request instanceof Request ? request : request.raw;
-      return Boolean(raw && permitsRoute(raw.method, new URL(raw.url).pathname, localStudio, agentPaths, routes));
+      if (!raw) return false;
+      const { pathname } = new URL(raw.url);
+      if (routes.some(route => route.method === raw.method && route.path === pathname)) return true;
+      if (!localStudio) return false;
+      if (raw.method === 'POST') return studioExecutionPaths.has(pathname);
+      return (
+        raw.method === 'GET' &&
+        (studioReadPaths.has(pathname) || agentPaths.has(pathname) || studioRunPath.test(pathname))
+      );
     },
   });
 
   const middleware: MiddlewareHandler = async (c, next) => {
     // This development helper is registered outside native route authentication.
     if (c.req.path === '/__restart-active-workflow-runs') return c.json({ error: 'Execution is not allowed.' }, 403);
-    const isRouterStream = c.req.path === routerStreamPath;
-    if (c.req.path !== createRunPath && c.req.path !== streamPath && !isRouterStream) return next();
-    if (c.req.method !== 'POST') return next();
+    if (c.req.method !== 'POST' || !studioExecutionPaths.has(c.req.path)) return next();
     if (!localStudio) return c.json({ error: 'Studio execution requires a local development launch.' }, 403);
 
     // User middleware precedes native per-route auth. Verify credentials before reading any run.
@@ -152,30 +150,38 @@ export function createServer(
       return c.json({ error: 'A JSON request body is required.' }, 400);
     }
 
-    if (isRouterStream) {
+    const isAlphaStream = c.req.path === alphaStreamPath;
+    if (isAlphaStream || c.req.path === routerStreamPath) {
       const parsed = studioAgentStreamSchema.safeParse(body);
       if (!parsed.success || new URL(c.req.url).search) {
-        return c.json({ error: 'Use one message and an example profile in the request body.' }, 400);
+        return c.json({ error: 'Send one text message in the request body.' }, 400);
       }
       const content = parsed.data.messages[0].content;
       const message = agentMessageSchema.safeParse(
         typeof content === 'string' ? content : content.map(part => part.text).join('\n'),
       );
-      const subject = profiles.get(parsed.data.requestContext.exampleProfile);
-      if (!subject || !message.success) {
-        return c.json({ error: 'Use a message and an example profile.' }, 400);
-      }
-      const mastra = c.get('mastra');
+      if (!message.success) return c.json({ error: 'Send one text message in the request body.' }, 400);
       const requestSignal = c.req.raw.signal;
-      bindAgentRouterRequest(c.get('requestContext'), (tracingContext, abortSignal) =>
-        routeStudioAgent(
-          mastra,
-          message.data,
-          subject,
-          tracingContext,
-          abortSignal ? AbortSignal.any([requestSignal, abortSignal]) : requestSignal,
-        ),
-      );
+      const requestContext = c.get('requestContext');
+      if (isAlphaStream) {
+        const flags = await loadAlphaRequestContext(user, requestSignal);
+        if (!flags) return c.json({ error: 'Alpha access is required.' }, 403);
+        requestContext.set('featureFlags', flags.get('featureFlags'));
+      } else {
+        const profile = studioProfileSchema.safeParse(parsed.data.requestContext);
+        const subject = profile.success ? profiles.get(profile.data.exampleProfile) : undefined;
+        if (!subject) return c.json({ error: 'Select an example profile.' }, 400);
+        const mastra = c.get('mastra');
+        bindAgentRouterRequest(requestContext, (tracingContext, abortSignal) =>
+          routeStudioAgent(
+            mastra,
+            message.data,
+            subject,
+            tracingContext,
+            abortSignal ? AbortSignal.any([requestSignal, abortSignal]) : requestSignal,
+          ),
+        );
+      }
       // Pass only server-owned execution options to the native agent route.
       const headers = new Headers(c.req.raw.headers);
       headers.delete('content-length');

@@ -56,6 +56,6 @@ Each check requests a fresh permit for its own key. A confirmed `false` returns 
 
 Declare the key and default in the [catalog](../src/configs/feature-flags.ts) and create the flag in PostHog. Use an ordinary boolean to choose between two alternatives, or use a variant to select from a model map.
 
-- [The AlphaAgent HTTP route](../src/mastra/server/alpha-route.ts) evaluates one flag with `loadFlagContext` before calling a registered agent. [Try it with Bob's token](support-demo.md#try-the-alpha-route).
+- [The AlphaAgent HTTP route](../src/mastra/server/alpha-route.ts) evaluates one flag with `loadFlagContext` before calling a registered agent. [Try it with Bob's token](support-demo.md#try-alphaagent).
 - [The support agent](../src/mastra/agents/support-agent.ts) uses `instructionByFlag`, `toolsByFlag`, and `modelByFlag` to read the same snapshot. Keep passing that request context to the selected agent.
 - [The support policy](../src/configs/support-routing.ts) uses `createAgentRouter` to select a registered agent and derive its generation settings. The workflow stores the support rollout decisions declared with `supportRollout(...)` in the catalog.

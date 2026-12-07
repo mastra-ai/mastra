@@ -718,6 +718,7 @@ const builderSettingsPath = '/api/editor/builder/settings';
 const routerMemoryStatusPath = '/api/memory/status?agentId=agent-router';
 const workflowPath = '/api/workflows/supportWorkflow';
 const routerPath = '/api/agents/agent-router/stream';
+const alphaStreamPath = '/api/agents/alpha-agent/stream';
 const supportMessage = 'Help me troubleshoot a failed sync.';
 
 type FixtureReady = { type: 'support-server-ready'; port: number; suspendedRunId?: string };
@@ -833,7 +834,8 @@ test('requires_unique_demo_credentials_and_a_loopback_development_launch', async
 });
 
 test('only alpha testers can invoke AlphaAgent independently of the support rollout', { timeout: 40_000 }, async t => {
-  const services = await supportServices(t, userId => ({ 'is-alpha-tester': userId === 'bob' }));
+  let enabled = true;
+  const services = await supportServices(t, userId => ({ 'is-alpha-tester': enabled && userId === 'bob' }));
   const { request, flushObservability } = await startSupportServer(t, services.env, 'studio');
   const body = { message: 'What should I try first?' };
   await requireStatus(await request('/demo/alpha', {}, body), 401);
@@ -853,12 +855,46 @@ test('only alpha testers can invoke AlphaAgent independently of the support roll
   assert.ok(cookie);
   const studioSession = { ...studioHeaders, Cookie: cookie };
   await requireStatus(await request('/api/agents/alpha-agent', studioSession), 200);
-  await requireStatus(await request('/api/agents/alpha-agent/stream', studioSession, studioAgentTurn('bob')), 403);
+  const alphaTurn = studioAgentTurn('bob', body.message);
+  await requireStatus(await request(alphaStreamPath, studioHeaders, alphaTurn), 401);
   assert.equal(services.requests.length, 0);
+
+  const chat = await requireStatus(
+    await request(alphaStreamPath, studioSession, {
+      messages: alphaTurn.messages,
+      model: 'openai/gpt-5-mini',
+    }),
+    200,
+  );
+  const chunks = studioStreamChunks(chat);
+  assert.ok(chunks.some(chunk => chunk.type === 'finish'));
+  assert.ok(chunks.some(chunk => chunk.type === 'text-delta' && chunk.payload?.text?.includes('sync queue')));
+  assert.equal(services.requests[0]?.model, 'gpt-5-nano');
+
+  const denied = await requireStatus(
+    await request(
+      alphaStreamPath,
+      {
+        ...studioHeaders,
+        ...bearer(demoTokens.DEMO_CHARLIE_TOKEN),
+      },
+      alphaTurn,
+    ),
+    403,
+  );
+  assert.match(denied, /Alpha access is required/);
+  assert.equal(services.requests.length, 1);
+
   const result = await request('/demo/alpha', bearer(demoTokens.DEMO_BOB_TOKEN), body);
   assert.equal(JSON.parse(await requireStatus(result, 200)).agentId, 'alpha-agent');
-  assert.equal(services.requests.length, 1);
-  assert.deepEqual(services.requestedFlags, [['is-alpha-tester'], ['is-alpha-tester']]);
+  enabled = false;
+  await requireStatus(await request(alphaStreamPath, studioSession, alphaTurn), 403);
+  assert.equal(services.requests.length, 2);
+  assert.deepEqual(services.evaluations, ['charlie', 'bob', 'charlie', 'bob', 'bob']);
+  assert.deepEqual(
+    services.requestedFlags,
+    services.evaluations.map(() => ['is-alpha-tester']),
+  );
   assert.equal(services.criticalEvaluations.length, 0);
   await flushObservability();
 });
@@ -1494,6 +1530,7 @@ test('denies_untrusted_identity_and_direct_or_cross_profile_execution', { timeou
   await requireStatus(await hosted.request('/demo/support', bob, { message: '   ' }), 400);
   await requireStatus(await hosted.request(builderSettingsPath, alice), 403);
   await requireStatus(await hosted.request(routerMemoryStatusPath, alice), 403);
+  await requireStatus(await hosted.request(alphaStreamPath, alice, studioAgentTurn('alice')), 403);
   await requireStatus(await hosted.request(workflowPath + '/create-run', alice, {}), 403);
   await requireStatus(
     await hosted.request(`${workflowPath}/stream?runId=${studio.suspendedRunId}`, alice, stream),
