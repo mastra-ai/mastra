@@ -602,6 +602,13 @@ describe('Knowledge read routes with app auth', () => {
     const everything = await read('all');
     expect(stampsOf(everything.notes, own.id)).toEqual(stampScopeIds);
     expect(stampsOf(everything.mentionedBy, mentioning.id)).toEqual(stampScopeIds);
+
+    const search = (principals: unknown) =>
+      call(SEARCH_KNOWLEDGE_ROUTE, { mastra, requestContext: asCaller(principals), knowledgeKey: 'main', q: '5pm' });
+    const searchStamps = (results: Array<{ type: string; note?: { id: string; stampScopeIds: string[] } }>) =>
+      results.find(hit => hit.type === 'note' && hit.note?.id === own.id)?.note?.stampScopeIds;
+    expect(searchStamps((await search(['team:acme:support'])).results)).toEqual([support.id]);
+    expect(searchStamps((await search('all')).results)).toEqual(stampScopeIds);
   });
 
   it('404s a page outside what the caller can read', async () => {

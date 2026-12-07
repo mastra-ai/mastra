@@ -261,19 +261,33 @@ export const GET_KNOWLEDGE_TREE_ROUTE = createRoute({
   },
 });
 
-/** A caller sees a note when it can read one of its stamp scopes; it is shown only those. */
+/**
+ * A caller sees a stamped note or item when it can read one of its stamp scopes, and is shown only
+ * those. Reads which of `stamped` the caller can read once, and returns the filter to apply.
+ */
+async function readableStampFilter(
+  store: KnowledgeStorage,
+  stamped: Array<string[] | null | undefined>,
+  read: KnowledgeReadScope,
+): Promise<(ids: string[]) => string[]> {
+  if (read === 'all') return ids => ids;
+  const ids = [...new Set(stamped.flatMap(list => list ?? []))];
+  const readable = new Set((await store.getPages({ ids, read })).map(page => page.id));
+  return ids => ids.filter(id => readable.has(id));
+}
+
 async function withReadableStamps<T extends { notes: KnowledgeNote[]; mentionedBy: KnowledgeNote[] }>(
   store: KnowledgeStorage,
   view: T,
   read: KnowledgeReadScope,
 ): Promise<T> {
-  if (read === 'all') return view;
-  const stamped = [...new Set([...view.notes, ...view.mentionedBy].flatMap(note => note.stampScopeIds))];
-  const readable = new Set((await store.getPages({ ids: stamped, read })).map(page => page.id));
-  const project = (note: KnowledgeNote) => ({
-    ...note,
-    stampScopeIds: note.stampScopeIds.filter(id => readable.has(id)),
-  });
+  const notes = [...view.notes, ...view.mentionedBy];
+  const keep = await readableStampFilter(
+    store,
+    notes.map(note => note.stampScopeIds),
+    read,
+  );
+  const project = (note: KnowledgeNote) => ({ ...note, stampScopeIds: keep(note.stampScopeIds) });
   return { ...view, notes: view.notes.map(project), mentionedBy: view.mentionedBy.map(project) };
 }
 
@@ -428,22 +442,32 @@ export const SEARCH_KNOWLEDGE_ROUTE = createRoute({
         ...(scopeId?.length ? { scopeIds: scopeId } : {}),
         limit,
       });
-      return { results: results.map(hit => ({ ...hit, page: withDisplayLabel(instance, hit.page) })) };
+      const notes = results.flatMap(hit => (hit.type === 'note' ? [hit.note] : []));
+      const keep = await readableStampFilter(
+        store,
+        notes.map(note => note.stampScopeIds),
+        read,
+      );
+      return {
+        results: results.map(hit => ({
+          ...hit,
+          ...(hit.type === 'note' ? { note: { ...hit.note, stampScopeIds: keep(hit.note.stampScopeIds) } } : {}),
+          page: withDisplayLabel(instance, hit.page),
+        })),
+      };
     } catch (error) {
       return handleError(error, 'Error searching Knowledge');
     }
   },
 });
 
-/** A caller sees an item when it can read one of its stamp scopes; it is shown only those. */
 async function readableStamps(store: KnowledgeStorage, items: KnowledgeSequenceItemRecord[], read: KnowledgeReadScope) {
-  if (read === 'all') return items.map(item => ({ ...item }));
-  const stamped = [...new Set(items.flatMap(item => item.stampScopeIds ?? []))];
-  const readable = new Set((await store.getPages({ ids: stamped, read })).map(page => page.id));
-  return items.map(item => ({
-    ...item,
-    stampScopeIds: item.stampScopeIds && item.stampScopeIds.filter(id => readable.has(id)),
-  }));
+  const keep = await readableStampFilter(
+    store,
+    items.map(item => item.stampScopeIds),
+    read,
+  );
+  return items.map(item => ({ ...item, stampScopeIds: item.stampScopeIds && keep(item.stampScopeIds) }));
 }
 
 export const GET_KNOWLEDGE_SEQUENCE_ROUTE = createRoute({
