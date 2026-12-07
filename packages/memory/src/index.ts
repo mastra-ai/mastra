@@ -5585,8 +5585,9 @@ Notes:
     return new ObservationalMemoryProcessor(
       engine,
       {
-        // The processor needs the stored snapshot to deduplicate state signals; public context reads use system sections.
-        getContext: opts => this.getContextInternal(opts, true),
+        // With stateSignals on, the processor needs the stored snapshot to deduplicate state signals. Otherwise the
+        // values are in system sections, so a snapshot stored while the option was on would be a stale second copy.
+        getContext: opts => this.getContextInternal(opts, engine.stateSignals),
         persistMessages: (messages, generatedMessageIds) => this.persistMessages(messages, generatedMessageIds),
         getPersistedMessages: (threadId, ids) => this.getPersistedMessages(threadId, ids),
       },

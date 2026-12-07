@@ -38,9 +38,14 @@ function createCapturingModel(prompts: PromptMessage[][]) {
   });
 }
 
-async function setup({ stateSignals }: { stateSignals?: boolean }) {
+async function setup({
+  stateSignals,
+  storage = new InMemoryStore(),
+}: {
+  stateSignals?: boolean;
+  storage?: InMemoryStore;
+}) {
   const prompts: PromptMessage[][] = [];
-  const storage = new InMemoryStore();
   const memory = new Memory({
     storage,
     options: {
@@ -192,6 +197,23 @@ describe('observationalMemory.stateSignals', () => {
       'user',
       'assistant',
     ]);
+  });
+
+  // Nothing removes stored snapshots when the option is turned off, so the next prompt must not carry them.
+  it('leaves stored state snapshots out once stateSignals is turned off', async () => {
+    const storage = new InMemoryStore();
+    const on = await setup({ stateSignals: true, storage });
+    expect(conversation(await on.run('first')).join('\n')).toContain('<observational-memory>');
+
+    const off = await setup({ stateSignals: false, storage });
+    await off.setHints({ currentTask: 'Fix the flaky test', suggestedResponse: 'Ask which test' });
+    const prompt = await off.run('second');
+
+    expect(system(prompt).join('\n')).toContain('<current-task>\nFix the flaky test\n</current-task>');
+    const turns = conversation(prompt).join('\n');
+    expect(turns).not.toContain('<observational-memory>');
+    expect(turns).not.toContain('Ship the report');
+    expect(turns).toContain('first');
   });
 
   it('sends an empty state once the values are cleared, so the old ones stop applying', async () => {
