@@ -1,6 +1,6 @@
 import fs from 'node:fs';
 import path from 'node:path';
-import { describe, expect, it } from 'vitest';
+import { describe, expect, it, onTestFinished, vi } from 'vitest';
 import { estimateModelCost } from '../index';
 import { estimateCosts } from './estimator';
 import { PricingRegistry } from './pricing-registry';
@@ -913,7 +913,32 @@ describe('estimateModelCost', () => {
       outputCost,
       totalCost: inputCost + outputCost,
       costUnit: 'USD',
+      partial: false,
     });
+  });
+
+  it('prices the usage of a model result the same as span usage', () => {
+    const provider = 'anthropic';
+    const model = 'claude-opus-5-5';
+    // `result.usage` of a call that wrote 10,500 tokens to the 1-hour cache.
+    const resultUsage = {
+      inputTokens: 10_509,
+      outputTokens: 5,
+      cachedInputTokens: 0,
+      cacheCreationInputTokens: 10_500,
+      cacheCreationInputTokens5m: 0,
+      cacheCreationInputTokens1h: 10_500,
+    };
+    const spanUsage = {
+      inputTokens: 10_509,
+      outputTokens: 5,
+      inputDetails: { text: 9, cacheRead: 0, cacheWrite: 10_500, cacheWrite5m: 0, cacheWrite1h: 10_500 },
+      outputDetails: { text: 5 },
+    };
+
+    expect(estimateModelCost({ provider, model, usage: resultUsage })).toEqual(
+      estimateModelCost({ provider, model, usage: spanUsage }),
+    );
   });
 
   it('prices the text tokens that the usage details leave out', () => {
@@ -943,6 +968,43 @@ describe('estimateModelCost', () => {
         },
       }),
     );
+    // A cache-write total lower than its 5m and 1h parts: the parts are priced, so they are not text.
+    expect(
+      estimateModelCost({
+        provider,
+        model,
+        usage: { inputTokens: 100, inputDetails: { cacheWrite: 0, cacheWrite5m: 100 } },
+      }),
+    ).toEqual(
+      estimateModelCost({
+        provider,
+        model,
+        usage: { inputTokens: 100, inputDetails: { text: 0, cacheWrite: 0, cacheWrite5m: 100 } },
+      }),
+    );
+  });
+
+  it('marks the estimate as partial when some tokens have no price', () => {
+    const spy = vi
+      .spyOn(PricingRegistry, 'getGlobal')
+      .mockReturnValue(
+        PricingRegistry.fromModelsDev({ acme: { models: { 'no-cache-price': { cost: { input: 1, output: 2 } } } } }),
+      );
+    onTestFinished(() => spy.mockRestore());
+
+    expect(
+      estimateModelCost({
+        provider: 'acme',
+        model: 'no-cache-price',
+        usage: { inputTokens: 1_000_000, outputTokens: 0, inputDetails: { text: 100_000, cacheRead: 900_000 } },
+      }),
+    ).toEqual({
+      inputCost: expect.closeTo(0.1),
+      outputCost: 0,
+      totalCost: expect.closeTo(0.1),
+      costUnit: 'USD',
+      partial: true,
+    });
   });
 
   it('returns undefined for a model with no price', () => {

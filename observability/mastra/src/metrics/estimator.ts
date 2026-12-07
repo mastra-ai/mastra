@@ -1,4 +1,6 @@
 import type { CostContext, UsageStats } from '@mastra/core/observability';
+import type { LanguageModelUsage } from '@mastra/core/stream';
+import { extractUsageMetrics } from '../usage';
 import type { PricingTier, PricingModel } from './pricing-model';
 import { PricingRegistry } from './pricing-registry';
 import { TokenMetrics, PricingMeter } from './types';
@@ -6,13 +8,15 @@ import { getTokenMetricSamples } from './usage-metrics';
 
 /** The estimated cost of one model call. */
 export interface ModelCostEstimate {
-  /** Cost of all input tokens, including cache reads and writes. */
+  /** Cost of the input tokens, including cache reads and writes. */
   inputCost: number;
-  /** Cost of all output tokens, including reasoning tokens. */
+  /** Cost of the output tokens, including reasoning tokens. */
   outputCost: number;
   totalCost: number;
   /** Currency of the costs, such as `USD`. */
   costUnit: string;
+  /** `true` when Mastra has no price for some of the tokens, such as cache reads. The costs leave those tokens out. */
+  partial: boolean;
 }
 
 /**
@@ -22,27 +26,35 @@ export interface ModelCostEstimate {
 export function estimateModelCost(args: {
   provider: string;
   model: string;
-  usage: UsageStats;
+  /** The usage of a model result, such as `result.usage`, or the `UsageStats` of a span. */
+  usage: Partial<LanguageModelUsage> | UsageStats;
 }): ModelCostEstimate | undefined {
-  const costs = estimateCosts({ ...args, usage: withTextTokens(args.usage) });
-  const input = costs.get(TokenMetrics.TOTAL_INPUT);
-  const output = costs.get(TokenMetrics.TOTAL_OUTPUT);
-  const costUnit = input?.costUnit ?? output?.costUnit;
+  const costs = estimateCosts({ ...args, usage: toUsageStats(args.usage) });
+  const totals = [costs.get(TokenMetrics.TOTAL_INPUT), costs.get(TokenMetrics.TOTAL_OUTPUT)];
+  const costUnit = totals.find(total => total?.costUnit)?.costUnit;
   if (!costUnit) {
     return undefined;
   }
 
-  const inputCost = input?.estimatedCost ?? 0;
-  const outputCost = output?.estimatedCost ?? 0;
-  return { inputCost, outputCost, totalCost: inputCost + outputCost, costUnit };
+  const [inputCost, outputCost] = totals.map(total => total?.estimatedCost ?? 0) as [number, number];
+  const partial = totals.some(total => total && (total.estimatedCost === undefined || total.costMetadata?.error));
+  return { inputCost, outputCost, totalCost: inputCost + outputCost, costUnit, partial };
 }
 
-// Usage on spans always counts text tokens. Without that count, only the listed details would be priced.
-function withTextTokens(usage: UsageStats): UsageStats {
+function toUsageStats(usage: Partial<LanguageModelUsage> | UsageStats): UsageStats {
+  if (!('inputDetails' in usage) && !('outputDetails' in usage)) {
+    return extractUsageMetrics(usage as LanguageModelUsage);
+  }
+
+  // Usage on spans always counts text tokens. Without that count, only the listed details would be priced.
   const { inputTokens, outputTokens, inputDetails, outputDetails } = usage;
   const result = { ...usage };
   if (inputDetails && inputDetails.text === undefined && inputTokens !== undefined) {
-    const cacheWrite = inputDetails.cacheWrite ?? (inputDetails.cacheWrite5m ?? 0) + (inputDetails.cacheWrite1h ?? 0);
+    // estimateCosts charges the larger of the two cache-write counts.
+    const cacheWrite = Math.max(
+      inputDetails.cacheWrite ?? 0,
+      (inputDetails.cacheWrite5m ?? 0) + (inputDetails.cacheWrite1h ?? 0),
+    );
     const otherTokens =
       (inputDetails.cacheRead ?? 0) + cacheWrite + (inputDetails.audio ?? 0) + (inputDetails.image ?? 0);
     result.inputDetails = { ...inputDetails, text: Math.max(0, inputTokens - otherTokens) };

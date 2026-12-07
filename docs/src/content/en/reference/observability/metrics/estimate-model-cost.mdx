@@ -7,7 +7,7 @@ packages:
 
 # `estimateModelCost()`
 
-`estimateModelCost()` returns the cost of a model call from its token usage. It uses the same prices, model ID matching, and pricing rules that Mastra uses to add cost to its [token metrics](/reference/observability/metrics/automatic-metrics#token-usage-metrics). For the same usage, `totalCost` equals the cost that `mastra_model_total_input_tokens` and `mastra_model_total_output_tokens` record together. Dashboards and [`TokenCostControl`](/reference/processors/token-cost-control) add up that cost.
+`estimateModelCost()` returns the cost of a model call from its token usage. It uses the same prices, model ID matching, and pricing rules that Mastra uses to add cost to its [token metrics](/reference/observability/metrics/automatic-metrics#token-usage-metrics). When Mastra prices a call from its price list, `totalCost` equals the cost that `mastra_model_total_input_tokens` and `mastra_model_total_output_tokens` record together. Dashboards and [`TokenCostControl`](/reference/processors/token-cost-control) add up that cost. When a gateway, such as Vercel AI Gateway or OpenRouter, reports its own charge for a call, the metrics record that charge instead. The charge can differ from the price list, for example when it includes a fee for each request.
 
 The function doesn't need a `Mastra` instance or a model call. Use it to price a model that hasn't run yet, for example to project the cost per request before you switch models. You can also price a call from its reported usage right away, for example to enforce your own spending limit.
 
@@ -22,8 +22,20 @@ const estimate = estimateModelCost({
   usage: { inputTokens: 1000, outputTokens: 500 },
 })
 
-// { inputCost: 0.004, outputCost: 0.01, totalCost: 0.014, costUnit: 'USD' }
+// { inputCost: 0.004, outputCost: 0.01, totalCost: 0.014, costUnit: 'USD', partial: false }
 console.log(estimate)
+```
+
+To price a call that already ran, pass its usage directly:
+
+```typescript
+const result = await agent.generate('Summarize this report.')
+
+const cost = estimateModelCost({
+  provider: 'anthropic',
+  model: 'claude-opus-5-5',
+  usage: result.usage,
+})
 ```
 
 The result depends on the prices Mastra has when you call the function. To learn where these prices come from and when Mastra refreshes them, see [Where prices come from](/reference/observability/metrics/automatic-metrics#where-prices-come-from).
@@ -45,9 +57,9 @@ The result depends on the prices Mastra has when you call the function. To learn
   },
   {
     name: 'usage',
-    type: 'UsageStats',
+    type: 'LanguageModelUsage | UsageStats',
     description:
-      'Token counts to price, in the [`UsageStats`](/reference/observability/tracing/interfaces#usagestats) shape. Mastra prices input only when `inputTokens` is set, and output only when `outputTokens` is set. Detail counts, such as `inputDetails.cacheRead` or `outputDetails.reasoning`, get their own rates, and the remaining tokens get the text rate. When your usage comes from a model result, pass `cachedInputTokens` as `inputDetails.cacheRead` and `reasoningTokens` as `outputDetails.reasoning`.',
+      "Token counts to price. Pass the usage of a model result directly, such as `result.usage` from `agent.generate()` or the usage that a scorer's judge call reports. You can also pass usage in the [`UsageStats`](/reference/observability/tracing/interfaces#usagestats) shape, such as the usage on a model span. Mastra prices input only when `inputTokens` is set, and output only when `outputTokens` is set. Cache reads, cache writes, and reasoning tokens get their own rates, and the remaining tokens get the text rate.",
   },
 ]}
 />
@@ -61,12 +73,13 @@ Returns a `ModelCostEstimate`, or `undefined` when Mastra has no price for the p
   {
     name: 'inputCost',
     type: 'number',
-    description: 'Cost of all input tokens, including cache reads and cache writes.',
+    description:
+      'Cost of the input tokens, including cache reads and cache writes. Tokens that have no price are left out, and `partial` is `true`.',
   },
   {
     name: 'outputCost',
     type: 'number',
-    description: 'Cost of all output tokens, including reasoning tokens.',
+    description: 'Cost of the output tokens, including reasoning tokens.',
   },
   {
     name: 'totalCost',
@@ -77,6 +90,12 @@ Returns a `ModelCostEstimate`, or `undefined` when Mastra has no price for the p
     name: 'costUnit',
     type: 'string',
     description: 'Currency of the costs, such as `USD`.',
+  },
+  {
+    name: 'partial',
+    type: 'boolean',
+    description:
+      '`true` when Mastra has no price for some of the tokens, such as cache reads on a model without a cache price. The costs leave out those tokens, so the real cost can be higher.',
   },
 ]}
 />
