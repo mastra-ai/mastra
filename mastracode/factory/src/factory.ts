@@ -1,3 +1,4 @@
+import { existsSync } from 'node:fs';
 /**
  * `MastraFactory` — the single entry point to the whole Mastra Software Factory.
  *
@@ -19,9 +20,8 @@
  * and the storage domains those capabilities require.
  */
 
-import { existsSync } from 'node:fs';
-
 import { MastraAuthStudio } from '@mastra/auth-studio';
+
 import { MastraAuthWorkos } from '@mastra/auth-workos';
 import { prepareAgentControllerMount } from '@mastra/code-sdk';
 import type { MastraCodeConfig } from '@mastra/code-sdk';
@@ -58,6 +58,7 @@ import {
   getFactoryAuthOrgId,
   getFactoryAuthUserFromContext,
   getFactoryAuthUserId,
+  authenticateFactoryBearer,
 } from './auth.js';
 import { publishBoardChange, subscribeBoardChanges } from './board-changes.js';
 import { adoptOpenCards } from './board-engine/adopt-open-cards.js';
@@ -89,7 +90,6 @@ import { ENVIRONMENT_BUILD_WORKFLOW_ID } from './environment/build-workflow.js';
 import { announceMove, touchFeed } from './feed-events.js';
 import type { FactoryIntegration, IntegrationPostToolContext, IntegrationTools } from './integrations/base.js';
 import { reconcileGithubAcceptanceLabels } from './integrations/github/acceptance-labels.js';
-import type { GithubRuleOverrides } from './integrations/github/default-rules.js';
 import type { GithubIntegration } from './integrations/github/integration.js';
 import {
   SEED_GITHUB_ISSUE_SOURCES_MIGRATION,
@@ -135,7 +135,7 @@ import { createSessionAsRowOwner, prepareSessionRunContext } from './integration
 import { SELECT_VANTA_VULNERABILITIES_MIGRATION, vantaOrgsSyncingWithoutSource } from './integrations/vanta/sync.js';
 import { shareLinkedRepositoryChanges } from './linked-repositories-changed.js';
 import { createWorkosMcpCallerResolver } from './mcp/caller.js';
-import { buildFactoryMcpRoutes, factoryMcpResource, resolveMcpAuthorizationServers } from './mcp/routes.js';
+import { buildFactoryMcpRoutes, factoryMcpResources, resolveMcpAuthorizationServers } from './mcp/routes.js';
 import type { FactoryMcpConfig } from './mcp/routes.js';
 import { createMcpTokenVerifier } from './mcp/token.js';
 import { resolveFactoryEmbedder } from './memory-embedder.js';
@@ -176,6 +176,7 @@ import {
   restorePromptCheckoutTrust,
 } from './rules/binding-context.js';
 import { FactoryDecisionDispatcher } from './rules/dispatcher.js';
+import { assertNoRuleOverrides } from './rules/event-rules.js';
 import type { FactoryRuleActor } from './rules/index.js';
 import { createPhaseGoalEnder } from './rules/phase-goal.js';
 import { observeSessionPhaseOutcome } from './rules/phase-outcome-move.js';
@@ -391,10 +392,11 @@ export interface MastraFactoryConfig {
    */
   publicUrl?: string;
   /**
-   * The Factory MCP server at `<publicUrl>/mcp`, which lets MCP clients such
+   * The Factory MCP server at `<publicUrl>/api/mcp`, which lets MCP clients such
    * as Claude and ChatGPT use the Factory tools as the signed-in user. It
    * serves the organization's only Factory project, and accepts only access
-   * tokens issued for this URL (RFC 8707 Resource Indicators).
+   * tokens issued for this URL (RFC 8707 Resource Indicators). It replaces the
+   * framework's built-in MCP server, and the old `<publicUrl>/mcp` redirects to it.
    * On by default with Mastra Platform auth; other providers need
    * `authorizationServers` set. Pass `false` to turn it off.
    */
@@ -553,8 +555,6 @@ export interface MastraFactoryConfig {
      * be used together.
      */
     github?: {
-      /** Replace an event handler, or disable it with null; omitted events keep defaults. */
-      rules?: GithubRuleOverrides;
       /**
        * GitHub App slug used to recognize Factory's own webhook writes. Falls
        * back to `githubAppSlug` when omitted.
@@ -801,6 +801,7 @@ export class MastraFactory {
           'rules on the owning board (`tools`).',
       );
     }
+    if (config.platform?.github) assertNoRuleOverrides('MastraFactory platform.github', config.platform.github);
     if ('intake' in config) {
       throw new Error(
         "MastraFactory: 'intake' was removed. New projects use the intake order; to force an evaluator on every " +
@@ -1008,7 +1009,7 @@ export class MastraFactory {
     // Tokens issued for the MCP endpoint are refused on every other route, and
     // so is any audience-bound token where the provider doesn't check `aud`.
     const authOptions = {
-      mcpResource: factoryMcpResource(publicOrigin),
+      mcpResources: factoryMcpResources(publicOrigin),
       refuseAudienceBoundTokens: (provider: IMastraAuthProvider) =>
         provider instanceof MastraAuthWorkos || provider instanceof MastraAuthStudio,
     };
@@ -1037,12 +1038,10 @@ export class MastraFactory {
       if (!explicitGithub) {
         // Forward `platform.github` to the integration the factory installs
         // itself. `slug` falls back to the sibling `githubAppSlug` so existing
-        // deploys keep working; the constructor validates and freezes `rules`,
-        // so invalid ones fail boot.
+        // deploys keep working.
         const { PlatformGithubIntegration } = await import('./integrations/platform/github/integration.js');
         integrations.push(
           new PlatformGithubIntegration({
-            rules: this.#config.platform?.github?.rules,
             slug: this.#config.platform?.github?.slug ?? this.#config.platform?.githubAppSlug,
           }),
         );
@@ -2553,11 +2552,23 @@ export class MastraFactory {
             ? buildFactoryMcpRoutes({
                 verifyAccessToken: createMcpTokenVerifier({
                   authorizationServers: mcpAuthorizationServers,
-                  resource: authOptions.mcpResource,
+                  resources: authOptions.mcpResources,
                   ...(workosAuth
                     ? { resolveCaller: createWorkosMcpCallerResolver(workosAuth.getWorkOS().userManagement) }
                     : {}),
                 }),
+                ...(auth
+                  ? {
+                      authenticateBearer: async (token: string, request: Request) => {
+                        const user = await authenticateFactoryBearer(auth, token, request, authOptions);
+                        const userId = getFactoryAuthUserId(user ?? undefined);
+                        if (!user || !userId) return null;
+                        const orgId = getFactoryAuthOrgId(user);
+                        const profile = { name: user.name, email: user.email, avatarUrl: user.avatarUrl };
+                        return { userId, ...(orgId ? { orgId } : {}), profile };
+                      },
+                    }
+                  : {}),
                 publicOrigin,
                 authorizationServers: mcpAuthorizationServers,
                 ...(pinnedOrganizationId ? { organizationId: pinnedOrganizationId } : {}),
@@ -2803,9 +2814,14 @@ export class MastraFactory {
               (await this.#prepared?.base.controller.getSession(sessionId))?.stream.isActive() ?? false,
           });
           const boardRunGuard = createBoardRunGuard(() => Object.keys(this.#boardEngineWorkflows ?? {}));
-          // The host's built-in MCP endpoint reads workflow runs without passing the guard, so
+          // The Factory's own MCP server takes `/api/mcp`, so the host's built-in one is off.
+          // Otherwise the built-in endpoint reads workflow runs without passing the guard, so
           // the board engine's workflows are left out of it as well.
-          const boardRunsOffMcp = { mcp: { exclude: { workflows: Object.keys(this.#boardEngineWorkflows ?? {}) } } };
+          const builtinMcp = {
+            mcp: mcpEnabled
+              ? { enabled: false }
+              : { exclude: { workflows: Object.keys(this.#boardEngineWorkflows ?? {}) } },
+          };
           if (!auth) {
             // Auth disabled: no gate. Still prime the sentinel-local custom
             // provider snapshot so model calls see DB rows, then SPA + CORS.
@@ -2821,7 +2837,7 @@ export class MastraFactory {
               ],
               ...cors,
               ...onError,
-              ...boardRunsOffMcp,
+              ...builtinMcp,
             };
           }
 
@@ -2867,7 +2883,7 @@ export class MastraFactory {
             ],
             ...cors,
             ...onError,
-            ...boardRunsOffMcp,
+            ...builtinMcp,
           };
         },
       }),

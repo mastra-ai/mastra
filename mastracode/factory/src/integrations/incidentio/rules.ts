@@ -190,9 +190,7 @@ export class IncidentioRules {
     const boardEvent = boardEventFor(context);
     if (boardEvent) context.boardEvent = boardEvent;
 
-    const ownedByDeployment = deploymentOwnsEvent(
-      this.options.incidentioRules,
-      boardEventHandlers(this.#boards(input), eventBoardId(context), 'incidentio'),
+    const ownedByDeployment = deploymentOwnsEvent(boardEventHandlers(this.#boards(input), eventBoardId(context), 'incidentio'),
       context.event,
     );
     const rule = selectEventRule(

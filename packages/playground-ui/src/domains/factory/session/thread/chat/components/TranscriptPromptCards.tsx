@@ -1,5 +1,5 @@
 import type { ComponentProps } from 'react';
-import { suspensionResumeSchema } from '../services/transcript';
+import { suspensionResumeSchema, suspensionToAnswer } from '../services/transcript';
 import type { SubagentEntry, SuspensionPrompt } from '../services/transcript';
 import { AskUserPromptAnswers } from './AskUserPromptAnswers';
 import { SubmitPlanCard } from './SubmitPlanCard';
@@ -79,7 +79,8 @@ function suspensionPayloadShape(payload: unknown): SuspendPayloadShape {
 /** The chat transcript's `Suspension` slot owns this contract, `isSubmitting` included. */
 type SuspensionCardProps = ComponentProps<NonNullable<TranscriptSlots['Suspension']>>;
 
-export function SuspensionCard({ prompt, isSubmitting, onRespond }: SuspensionCardProps) {
+export function SuspensionCard({ prompt: suspended, isSubmitting, onRespond }: SuspensionCardProps) {
+  const prompt = suspensionToAnswer(suspended);
   const payload = suspensionPayloadShape(prompt.suspendPayload);
   const SubmitPlan = useTranscriptSlots().SubmitPlan ?? SubmitPlanCard;
 
@@ -95,10 +96,12 @@ export function SuspensionCard({ prompt, isSubmitting, onRespond }: SuspensionCa
   }
 
   if (prompt.toolName === 'request_access') {
+    // Never offer to grant access to a path the reader can't see, as when Code Mode capped the payload.
+    const path = payload.requestedPath;
     return (
       <div className={promptCardSuspension} role="group" aria-label="Access request">
         <Txt as="p" variant="subheading" tone="ink" className={promptTitle}>
-          Grant access to {payload.requestedPath ?? 'a path'}?
+          {path ? `Grant access to ${path}?` : "Access requested to a path that can't be shown"}
         </Txt>
         {payload.reason && (
           <Txt as="p" variant="caption" tone="muted" className="mt-0.5">
@@ -106,19 +109,22 @@ export function SuspensionCard({ prompt, isSubmitting, onRespond }: SuspensionCa
           </Txt>
         )}
         <div className={promptActions}>
+          {path && (
+            <Button
+              variant="primary"
+              size="sm"
+              aria-label={`Allow access to ${path}`}
+              autoFocus
+              disabled={isSubmitting}
+              onClick={() => onRespond(prompt.toolCallId, 'Yes', prompt.id)}
+            >
+              Allow
+            </Button>
+          )}
           <Button
-            variant="primary"
             size="sm"
-            aria-label={`Allow access to ${payload.requestedPath ?? 'the requested path'}`}
-            autoFocus
-            disabled={isSubmitting}
-            onClick={() => onRespond(prompt.toolCallId, 'Yes', prompt.id)}
-          >
-            Allow
-          </Button>
-          <Button
-            size="sm"
-            aria-label={`Deny access to ${payload.requestedPath ?? 'the requested path'}`}
+            aria-label={`Deny access to ${path ?? 'the requested path'}`}
+            autoFocus={!path}
             disabled={isSubmitting}
             onClick={() => onRespond(prompt.toolCallId, 'No', prompt.id)}
           >
