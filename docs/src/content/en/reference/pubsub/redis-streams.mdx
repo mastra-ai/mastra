@@ -127,7 +127,7 @@ const pubsub = new RedisStreamsPubSub({
     name: 'maxStreamLength',
     type: 'number',
     description:
-      "Approximate maximum number of entries kept per stream. Set to 0 to disable trimming. On the topics in `deleteAcknowledgedTopics`, trimming never removes an entry that a consumer group still holds or hasn't read yet, so those streams can grow past this value. See [acknowledged entries](#acknowledged-entries).",
+      "Approximate maximum number of entries kept per stream. Set to 0 to disable trimming. On the topics in `deleteAcknowledgedTopics`, trimming never removes an entry that an existing consumer group passed as `group` still holds or hasn't read yet, so those streams can grow past this value. See [acknowledged entries](#acknowledged-entries).",
     isOptional: true,
     defaultValue: '10000',
   },
@@ -322,6 +322,8 @@ The default list holds `workflows` and `workflows-finish`. The evented workflow 
 A deleted entry is gone for every reader. A consumer group created later, or a subscriber that starts from `earliest`, doesn't receive it. All other topics, such as agent run streams, keep acknowledged entries so that late subscribers can replay them. Only add your own topic to the list when nothing needs to replay its handled events.
 
 `maxStreamLength` trims the listed topics too, but never removes an entry that a consumer group passed as `group` still holds or hasn't read yet. A step that runs for a long time under heavy traffic, or a backlog published while every worker is down, stays in the stream until it's handled. Such a stream can grow past `maxStreamLength`, and the pubsub logs a warning with its length at most once a minute per topic. Subscribers without a `group` don't keep entries from being trimmed, because a process that crashes leaves its group behind and nothing would ever read the entries it kept. Other topics trim to `maxStreamLength` regardless of consumer groups.
+
+The protection starts once the group exists, which is when a worker first subscribes with that `group`. Events published to a listed topic before any worker has subscribed are trimmed to `maxStreamLength`.
 
 A `group` that nothing reads anymore, for example one left by a deployment that used another group name, keeps every later entry on a listed topic. Remove it with `XGROUP DESTROY` when you see the warning and your workers are up.
 
