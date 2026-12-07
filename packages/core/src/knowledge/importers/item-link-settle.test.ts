@@ -248,4 +248,72 @@ describe('importer settle re-resolves timeline item links', () => {
     expect(states[1]).not.toBe('');
     expect(states[2]).toBe('');
   });
+
+  it('keeps the items past the first chunk waiting when a flush saves page by page', async () => {
+    const knowledge = new Knowledge({
+      storage: new InMemoryStore(),
+      scopes: { 'docs:$orgId': {} },
+      importers: [
+        new (class extends KnowledgeImporter({ id: 'notes', label: 'Notes' }) {
+          async import(_: KnowledgeImporterContext<Record<string, never>, never>) {}
+        })({ id: 'b1', target: 'docs:acme#notion' }),
+      ],
+    });
+    const storage = await knowledge.getStorage();
+    // Without batched page writes, each flush saves page by page.
+    storage.applyPageWrites = undefined;
+    const host = knowledge.importers!.host;
+    const started = await host.startRun('b1');
+    if (started.status !== 'started') throw new Error('not started');
+    let seq = started.lastSeq;
+    const flush = async (ops: KnowledgeImporterOp[]) =>
+      host.flush({
+        runId: started.runId,
+        generation: started.generation,
+        seq: ++seq,
+        digest: await knowledgeImporterFlushDigest({ ops }),
+        ops,
+      });
+    await flush([{ op: 'upsert', item: { sourceId: 'home', title: 'Home', body: 'home' } }]);
+    const [scope] = await storage.getScopesByAddress(['docs:acme']);
+    const timeline = await storage.createPage({
+      parentId: scope!.id,
+      key: 'general',
+      name: '#general',
+      provenance: { author: 'user:alex' },
+    });
+    await storage.sequences!.markSequence({ pageId: timeline.id });
+    await storage.sequences!.upsertItems({
+      sequenceId: timeline.id,
+      items: Array.from({ length: 150 }, (_, n) => ({
+        externalId: `m${n}`,
+        occurredAt: new Date(Date.UTC(2026, 0, 1, 0, n)),
+        body: 'ask [[Rota]]',
+        writtenBy: 'user:alex',
+        resolvedSchema: null,
+        bodyLinks: [{ ref: 'rota', toPageId: null, count: 1 }],
+      })),
+    });
+    const linking = async (pageId: string) => {
+      let count = 0;
+      let after;
+      for (;;) {
+        const page = await storage.listItemLinksTo({ pageId, read: 'all', ...(after ? { after } : {}) });
+        count += page.edges.length;
+        if (!page.more) return count;
+        after = page.edges.at(-1)!.from;
+      }
+    };
+    const pending = async () => (await storage.importers!.getState('b1'))[KNOWLEDGE_IMPORT_ITEM_LINKS_PENDING_KEY] ?? '';
+
+    await flush([{ op: 'upsert', item: { sourceId: 'rota', title: 'Rota', body: 'who is on call' } }]);
+    const page = await storage.getPageByPath({ scopeId: scope!.id, path: ['notion', 'rota'], read: 'all' });
+    // The page's own refresh resolves one chunk; the rest wait for a settle slice.
+    expect(await linking(page!.id)).toBe(100);
+    expect(await pending()).not.toBe('');
+
+    await flush([]);
+    expect(await linking(page!.id)).toBe(150);
+    expect(await pending()).toBe('');
+  });
 });

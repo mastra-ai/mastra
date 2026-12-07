@@ -304,7 +304,14 @@ export const MAX_KNOWLEDGE_LINK_REPAIR_SOURCES = 1_000;
  * next written or `knowledge.reindexLinks()` runs.
  */
 export class KnowledgeLinkRefreshIncompleteError extends Error {
-  constructor(message: string) {
+  /**
+   * @param items What to look up the timeline items it left by, for {@link repairKnowledgeItemLinks}
+   * to finish later. Absent when it left only pages.
+   */
+  constructor(
+    message: string,
+    readonly items?: KnowledgeItemLinkTargets,
+  ) {
     super(message);
     this.name = 'KnowledgeLinkRefreshIncompleteError';
   }
@@ -469,6 +476,9 @@ export async function refreshKnowledgeLinksTo(
     const names = pages.map(page => `"${page.name}"`).join(', ');
     throw new KnowledgeLinkRefreshIncompleteError(
       `At least ${left} more pages or timeline items link to ${names}; their links were left as they were`,
+      itemSources.length > now.length
+        ? { refs: [...refs].sort(), toPageIds: [...new Set(affected.map(page => page.id))].sort() }
+        : undefined,
     );
   }
   if (crowded.length) throw crowdedError();
