@@ -1028,12 +1028,12 @@ jobs:
               const deps = pkg[section];
               if (!deps) continue;
               for (const [name, range] of Object.entries(deps)) {
-                if (range === 'workspace:^') deps[name] = 'workspace:*';
+                if (section === 'peerDependencies' && !installed.has(name)) continue;
                 // Only @mastra/* deps that are actual workspace packages; some
                 // (e.g. @mastra/docusaurus-plugin-*) are published from other repos.
-                if (!name.startsWith('@mastra/') || !workspacePackages.has(name)) continue;
-                if (section === 'peerDependencies' && !installed.has(name)) continue;
-                deps[name] = 'workspace:*';
+                if (range === 'workspace:^' || (name.startsWith('@mastra/') && workspacePackages.has(name))) {
+                  deps[name] = 'workspace:*';
+                }
               }
             }
             const updated = JSON.stringify(pkg, null, 2) + '\n';
