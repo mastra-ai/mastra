@@ -104,6 +104,15 @@ export const knowledgePageLinksQuerySchema = z.object({
   direction: z.enum(['in', 'out', 'both']).optional().describe('Links into the page, out of it, or both (default)'),
 });
 
+export const knowledgeItemLinksQuerySchema = z.object({
+  itemId: z
+    .union([z.string(), z.array(z.string())])
+    .transform(value => (Array.isArray(value) ? value : [value]))
+    .pipe(z.array(pageId).min(1).max(20))
+    .describe('Items on the timeline whose links to read; repeat the param for each, at most 20'),
+  limit: limit.describe('Links per direction, shared equally between the items (default and most 100)'),
+});
+
 export const knowledgeActivityQuerySchema = z.object({
   scopeId: pageId.optional(),
   pageId: pageId.optional(),
@@ -132,6 +141,18 @@ export const knowledgePageLinksResponseSchema = z.object({
   truncated: z.boolean(),
 });
 export const knowledgeActivityResponseSchema = payload;
+const itemLinkEnd = z.object({ pageId: z.string(), itemId: z.string().nullable() });
+const itemLinkPage = z.object({
+  edges: z.array(z.object({ from: itemLinkEnd, to: itemLinkEnd, count: z.number() })),
+  more: z.boolean(),
+});
+export const knowledgeItemLinksResponseSchema = z.object({
+  items: z.array(z.object({ itemId: z.string(), in: itemLinkPage, out: itemLinkPage })),
+  pages: z.array(payload),
+  endItems: z.array(
+    z.object({ pageId: z.string(), itemId: z.string(), title: z.string().nullable(), type: z.string().nullable() }),
+  ),
+});
 export const knowledgeSequenceResponseSchema = z.object({
   items: z.array(payload),
   nextCursor: z.string().nullable(),
