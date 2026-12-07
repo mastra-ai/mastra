@@ -171,6 +171,14 @@ describe.each(['default', 'evented'] as const)('resume by another caller (%s)', 
       });
       expect(log.offered).toEqual([['alice_agent', 'alice_call', 'alice_default', 'approve']]);
 
+      if (path === 'same process') {
+        const entry = globalRunRegistry.get(stream.runId)!;
+        // Released Inngest adapters compare the tool objects by identity when refreshing a warm run.
+        expect(entry.requestTools?.approve).toBe(entry.tools.approve);
+        expect(entry.requestTools?.secret).toBeDefined();
+        expect(entry.tools.secret).toBeUndefined();
+      }
+
       let approver = starter;
       if (path === 'fresh process') {
         globalRunRegistry.clear();
@@ -554,49 +562,68 @@ describe('approving a call to a tool only the starting caller has', () => {
   });
 });
 
-describe.each(['default', 'evented'] as const)('a same-process resume whose tools cannot be built (%s)', engine => {
-  it("fails it, and a later resume without a request context runs as the run's caller", async () => {
-    globalRunRegistry.clear();
-    const log: Log = { offered: [], ran: [] };
-    const agent = new Agent({
-      id: 'matrix-agent',
-      name: 'matrix-agent',
-      instructions: 'Use your tools.',
-      model: createModel(log),
-      tools: ({ requestContext }) => {
-        const who = requestContext.get('who') as string;
-        if (who === 'unbuildable') throw new Error('tools unavailable');
-        return { approve: tool('approve', log, true, who) };
-      },
-    });
-    const durable = engine === 'evented' ? createEventedAgent({ agent }) : createDurableAgent({ agent });
-    const storage = new InMemoryStore();
-    new Mastra({ agents: { matrix: durable as any }, storage, logger: false });
-
-    const stream = await durable.stream('Go', { requestContext: caller('alice') });
-    let toolCallId: string | undefined;
-    for await (const chunk of stream.fullStream as AsyncIterable<any>) {
-      if (chunk.type === 'tool-call-approval') {
-        toolCallId = chunk.payload.toolCallId;
-        break;
-      }
-    }
-    const workflows = (await storage.getStore('workflows'))!;
-    await vi.waitFor(async () => {
-      const run = await workflows.getWorkflowRunById({
-        runId: stream.runId,
-        workflowName: DurableStepIds.AGENTIC_LOOP,
+describe.each(['default', 'evented'] as const)('a rejected same-process resume (%s)', engine => {
+  it.each(['tool build', 'resume setup'] as const)(
+    'preserves the parked call after a failure during %s',
+    async failure => {
+      globalRunRegistry.clear();
+      const log: Log = { offered: [], ran: [] };
+      const storage = new InMemoryStore();
+      const agent = new Agent({
+        id: 'matrix-agent',
+        name: 'matrix-agent',
+        instructions: 'Use your tools.',
+        model: createModel(log),
+        tools: ({ requestContext }) => {
+          const who = requestContext.get('who') as string;
+          if (who === 'unbuildable') throw new Error('tools unavailable');
+          if (who === 'no-tool') {
+            // Fail the next storage lookup after this caller's empty tool build.
+            vi.spyOn(storage, 'getStore').mockRejectedValueOnce(new Error('storage unavailable'));
+            return {};
+          }
+          return { approve: tool('approve', log, true, who) };
+        },
       });
-      expect((run?.snapshot as any)?.status).toBe('suspended');
-    });
+      const durable = engine === 'evented' ? createEventedAgent({ agent }) : createDurableAgent({ agent });
+      new Mastra({ agents: { matrix: durable as any }, storage, logger: false });
 
-    await expect(
-      durable.approveToolCall({ runId: stream.runId, toolCallId: toolCallId!, requestContext: caller('unbuildable') }),
-    ).rejects.toThrow('tools unavailable');
+      const stream = await durable.stream('Go', { requestContext: caller('alice') });
+      let toolCallId: string | undefined;
+      for await (const chunk of stream.fullStream as AsyncIterable<any>) {
+        if (chunk.type === 'tool-call-approval') {
+          toolCallId = chunk.payload.toolCallId;
+          break;
+        }
+      }
+      const workflows = (await storage.getStore('workflows'))!;
+      await vi.waitFor(async () => {
+        const run = await workflows.getWorkflowRunById({
+          runId: stream.runId,
+          workflowName: DurableStepIds.AGENTIC_LOOP,
+        });
+        expect((run?.snapshot as any)?.status).toBe('suspended');
+      });
 
-    expect(log.ran).toEqual([]);
+      const buildFailed = failure === 'tool build';
+      await expect(
+        durable.approveToolCall({
+          runId: stream.runId,
+          toolCallId: toolCallId!,
+          requestContext: caller(buildFailed ? 'unbuildable' : 'no-tool'),
+        }),
+      ).rejects.toThrow(buildFailed ? 'tools unavailable' : 'storage unavailable');
 
-    await drain(await durable.approveToolCall({ runId: stream.runId, toolCallId: toolCallId! }));
-    expect(log.ran).toEqual(['approve:alice']);
-  });
+      expect(log.ran).toEqual([]);
+
+      await drain(
+        await durable.approveToolCall({
+          runId: stream.runId,
+          toolCallId: toolCallId!,
+          requestContext: buildFailed ? undefined : caller('bob'),
+        }),
+      );
+      expect(log.ran).toEqual([buildFailed ? 'approve:alice' : 'approve:bob']);
+    },
+  );
 });

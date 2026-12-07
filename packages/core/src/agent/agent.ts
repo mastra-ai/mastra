@@ -16851,15 +16851,6 @@ export class Agent<
           throw error;
         }
       }
-      // The suspended call and later steps of a warm resume use the tools built for this call. Cold
-      // resumes already rebuilt everything in prepare() above.
-      for (const [reg, tools] of rebuiltTools) {
-        reg.tools = tools;
-        // Later steps start from this caller's build alone. Processors add or withhold tools
-        // again on every step, so nothing from the earlier build needs carrying over.
-        reg.baseTools = requestTools;
-        if (options?.delegation) reg.delegation = resolvedOptions.delegation;
-      }
       if (resumeRequestContext) await this.coverMemory(executionFence, resumeRequestContext);
       ({ toolCalls: initialToolCalls, resumedText } = await this.#loadSuspendedIteration(runId));
       // Skip events already broadcast by the original run (e.g. the SUSPENDED
@@ -16879,6 +16870,15 @@ export class Agent<
       await agentThreadStreamRuntime.reacquireParkedRunLease(runId, this.getPubSub(), executionFence.generation);
 
       await this.loadRecalledMessages(runId, coldSnapshot, resumeRequestContext);
+      // Publish a warm resume's tools only after setup succeeds, so a rejected attempt
+      // cannot change the paused step's tool map for the next caller.
+      for (const [reg, tools] of rebuiltTools) {
+        reg.tools = tools;
+        // Later steps start from this caller's build alone; processors run again on each step.
+        reg.baseTools = requestTools;
+        reg.requestTools = requestTools;
+        if (options?.delegation) reg.delegation = resolvedOptions.delegation;
+      }
       // A rejected resume must not replace the context of the active segment.
       entry.requestContext = resumeRequestContext;
       entry.requestContextRebuilt = false;

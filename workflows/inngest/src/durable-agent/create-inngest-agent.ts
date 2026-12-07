@@ -495,6 +495,10 @@ export interface InngestAgentResumeOptions<OUTPUT = undefined> {
   /** See `InngestAgentStreamOptions.closeOnSuspend`. Defaults to `false`. */
   closeOnSuspend?: boolean;
   requestContext?: AgentExecutionOptions<OUTPUT>['requestContext'];
+  /** Toolsets for this caller's warm resume. Call-time tool implementations are not persisted. */
+  toolsets?: AgentExecutionOptions<OUTPUT>['toolsets'];
+  /** Client tools for this caller's warm resume. */
+  clientTools?: AgentExecutionOptions<OUTPUT>['clientTools'];
   /**
    * Per-call actor signal forwarded to FGA checks and tool execution. Must be
    * re-supplied on every resume: it is never rehydrated from the workflow
@@ -2169,6 +2173,7 @@ export function createInngestAgent<TOutput = undefined>(options: CreateInngestAg
         }
         existingRegistryEntry.tools = nextTools;
         existingRegistryEntry.baseTools = callerTools;
+        existingRegistryEntry.requestTools = callerTools;
         existingRegistryEntry.toolsSegment = undefined;
         existingRegistryEntry.toolsRequestContext = undefined;
       }

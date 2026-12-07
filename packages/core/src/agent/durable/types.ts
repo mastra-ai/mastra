@@ -864,6 +864,10 @@ export interface RunRegistryEntry {
    */
   baseTools?: Record<string, CoreTool>;
   /**
+   * @deprecated Legacy request-built tool identity baseline for older adapters. New execution does not read it.
+   */
+  requestTools?: Record<string, CoreTool>;
+  /**
    * The run segment (one start or one resume) `baseTools` were built for. A step from another
    * segment rebuilds them for its own caller before the model sees them. Unset until a step
    * adopts the segment it runs in.

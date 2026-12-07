@@ -23,7 +23,7 @@ afterEach(() => {
 });
 
 describe('durable tool call in a newer run segment', () => {
-  it.each(['the step that rebuilt them', 'a later step in the same segment'] as const)(
+  it.each(['the step that rebuilt them', 'a later step in the same segment', 'a processor fallback'] as const)(
     'sees the delegation bail flag set by a tool rebuilt for the segment, in %s',
     async when => {
       const built: unknown[] = [];
@@ -90,15 +90,19 @@ describe('durable tool call in a newer run segment', () => {
           [PUBSUB_SYMBOL]: { publish: vi.fn(), subscribe: vi.fn(), unsubscribe: vi.fn(), flush: vi.fn() },
         });
 
-      if (when === 'a later step in the same segment') {
+      if (when !== 'the step that rebuilt them') {
         const first = await runStep('lookup', 'call-1');
         expect(first.error).toBeUndefined();
         expect(first.delegationBailed).toBeUndefined();
       }
+      if (when === 'a processor fallback') {
+        // The worker has the current tool but needs to restore its processor state.
+        globalRunRegistry.get(runId)!.processorStates = undefined;
+      }
       const result = await runStep('delegate', 'call-2');
 
       expect(staleExecute).not.toHaveBeenCalled();
-      expect(built).toEqual(['resumer']);
+      expect(built).toEqual(when === 'a processor fallback' ? ['resumer', 'resumer'] : ['resumer']);
       expect(result.error).toBeUndefined();
       expect(result.delegationBailed).toBe(true);
     },

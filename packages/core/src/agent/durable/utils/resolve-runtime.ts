@@ -176,6 +176,7 @@ export async function rebuildToolsForSegment(
   });
   entry.tools = refreshStepToolsForCaller(entry.tools ?? {}, callerTools, requestContext);
   entry.baseTools = callerTools;
+  entry.requestTools = callerTools;
   // The rebuilt tools close over this context and write to it (e.g. the delegation bail flag).
   entry.toolsRequestContext = requestContext;
   return entry.baseTools;
