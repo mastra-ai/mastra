@@ -829,7 +829,7 @@ export function createDurableToolCallStep() {
           agentVersionId: initData.agentVersionId,
           state: state as any,
           options: agentOptions,
-          requestContext: restoreRequestContext(initData.requestContextEntries, requestContext),
+          requestContext: restoreRequestContext(initData.requestContextEntries, requestContext, undefined, scopeGrant),
         });
         registryEntry.toolsSegment = stepSegment;
       }
