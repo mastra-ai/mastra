@@ -178,9 +178,11 @@ function parseArgs(argv) {
 // Whether `version`'s prerelease (after the first `-`, before any `+build`)
 // is `id` or starts with `id.` / `id-`.
 function hasPrerelease(version, id) {
-  const dash = version.indexOf('-');
+  // Build metadata may contain hyphens too, so drop it before looking for the prerelease.
+  const core = version.split('+')[0];
+  const dash = core.indexOf('-');
   if (dash === -1) return false;
-  const prerelease = version.slice(dash + 1).split('+')[0];
+  const prerelease = core.slice(dash + 1);
   return prerelease === id || prerelease.startsWith(`${id}.`) || prerelease.startsWith(`${id}-`);
 }
 

@@ -608,6 +608,7 @@ test('--only-prerelease publishes only the versions carrying that prerelease id'
     { name: '@fx/server', version: snapshot, peerDependencies: { '@fx/memory': 'workspace:*' } },
     { name: '@fx/voice', version: '0.0.0-my-branch2-20261204120000' },
     { name: '@fx/stable', version: '1.1.0-alpha.2' },
+    { name: '@fx/built', version: '1.2.0+build-my-branch' },
   ];
   const { url, state } = await startRegistry(t);
   const cwd = makeWorkspace(t, url, packages);
@@ -619,7 +620,7 @@ test('--only-prerelease publishes only the versions carrying that prerelease id'
     `@fx/memory@${snapshot}`,
     `@fx/server@${snapshot}`,
   ]);
-  assert.match(output, /Skipping 3 package\(s\) that are not my-branch prereleases/);
+  assert.match(output, /Skipping 4 package\(s\) that are not my-branch prereleases/);
 
   state.puts.length = 0;
   const alpha = await run(cwd, url, ['--tag', 'alpha', '--only-prerelease', 'alpha']);
