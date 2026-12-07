@@ -1,5 +1,7 @@
 # create-mastra
 
+## 1.42.0-alpha.6
+
 ## 1.42.0-alpha.5
 
 ## 1.42.0-alpha.4
