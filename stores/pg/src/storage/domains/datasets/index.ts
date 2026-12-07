@@ -59,9 +59,6 @@ function jsonDataArg(value: unknown): string | null {
 }
 
 const POSTGRES_MAX_BIND_PARAMETERS = 65535;
-// Keep in sync with the per-row values in _doBatchInsertItems; 6 more are shared by every row.
-const ITEM_INSERT_ROW_PARAMETERS = 11;
-const MAX_ITEMS_PER_INSERT = Math.floor((POSTGRES_MAX_BIND_PARAMETERS - 6) / ITEM_INSERT_ROW_PARAMETERS);
 
 // Read arbitrary JSON as text so pg cannot collapse JSON null into SQL NULL or
 // cause JSON-looking strings to be parsed a second time by the row transformers.
@@ -1079,35 +1076,33 @@ export class DatasetsPG extends DatasetsStorage {
           const nowIso = now.toISOString();
           await t.none(`UPDATE ${datasetsTable} SET "version" = $2 WHERE "id" = $1`, [input.datasetId, newVersion]);
           // Values shared by every row are bound once per statement as $1..$6.
-          for (let start = 0; start < plan.inserts.length; start += MAX_ITEMS_PER_INSERT) {
-            const params: unknown[] = [
-              input.datasetId,
-              newVersion,
-              dataset.organizationId ?? null,
-              dataset.projectId ?? null,
-              // createdAt/updatedAt and their Z twins have different column types, so each pair gets its own param.
-              nowIso,
-              nowIso,
-            ];
-            const rows = plan.inserts.slice(start, start + MAX_ITEMS_PER_INSERT).map(({ id, item }) => {
-              const first = params.length + 1;
-              params.push(
-                id,
-                item.externalId ?? null,
-                JSON.stringify(item.input),
-                jsonDataArg(item.groundTruth),
-                jsonDataArg(item.expectedTrajectory),
-                jsonbArg(item.toolMocks),
-                item.unmockedToolPolicy ?? null,
-                jsonbArg(item.scorerIds),
-                jsonbArg(item.requestContext),
-                jsonbArg(item.metadata),
-                jsonbArg(item.source),
-              );
-              const [rowId, externalId, ...data] = Array.from(
-                { length: ITEM_INSERT_ROW_PARAMETERS },
-                (_, i) => `$${first + i}`,
-              );
+          const sharedValues = [
+            input.datasetId,
+            newVersion,
+            dataset.organizationId ?? null,
+            dataset.projectId ?? null,
+            // createdAt/updatedAt and their Z twins have different column types, so each pair gets its own param.
+            nowIso,
+            nowIso,
+          ];
+          const rowValues = plan.inserts.map(({ id, item }) => [
+            id,
+            item.externalId ?? null,
+            JSON.stringify(item.input),
+            jsonDataArg(item.groundTruth),
+            jsonDataArg(item.expectedTrajectory),
+            jsonbArg(item.toolMocks),
+            item.unmockedToolPolicy ?? null,
+            jsonbArg(item.scorerIds),
+            jsonbArg(item.requestContext),
+            jsonbArg(item.metadata),
+            jsonbArg(item.source),
+          ]);
+          const rowsPerInsert = Math.floor((POSTGRES_MAX_BIND_PARAMETERS - sharedValues.length) / rowValues[0]!.length);
+          for (let start = 0; start < rowValues.length; start += rowsPerInsert) {
+            const params: unknown[] = [...sharedValues];
+            const rows = rowValues.slice(start, start + rowsPerInsert).map(values => {
+              const [rowId, externalId, ...data] = values.map(value => `$${params.push(value)}`);
               return `(${rowId},$1,$2,${externalId},$3,$4,NULL,false,${data.join(',')},$5,$6,$5,$6)`;
             });
             await t.none(

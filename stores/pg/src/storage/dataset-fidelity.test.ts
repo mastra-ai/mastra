@@ -1,7 +1,7 @@
 import { randomUUID } from 'node:crypto';
 import { createDatasetFidelityTests } from '@internal/storage-test-utils';
 import { createDatasetSnapshot, parseDatasetSnapshot } from '@mastra/core/datasets';
-import { Pool } from 'pg';
+import { Client, Pool } from 'pg';
 import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest';
 import { DatasetsPG } from './domains/datasets';
 import { connectionString } from './test-utils';
@@ -93,8 +93,20 @@ describe('PostgreSQL dataset field fidelity', () => {
       groundTruth: i % 2 ? `answer ${i}` : null,
       metadata: { i },
     }));
-    const inserted = await storage.batchInsertItems({ datasetId: dataset.id, items });
+    const querySpy = vi.spyOn(Client.prototype, 'query');
+    let inserted: Awaited<ReturnType<typeof storage.batchInsertItems>>;
+    let itemInserts: number;
+    try {
+      inserted = await storage.batchInsertItems({ datasetId: dataset.id, items });
+      itemInserts = querySpy.mock.calls.filter(([query]) => {
+        const sql = typeof query === 'string' ? query : (query as { text?: string })?.text;
+        return sql?.startsWith('INSERT INTO') && sql.includes('mastra_dataset_items');
+      }).length;
+    } finally {
+      querySpy.mockRestore();
+    }
 
+    expect(itemInserts).toBe(2);
     expect((await storage.getDatasetById({ id: dataset.id }))?.version).toBe(dataset.version + 1);
     const stored = await storage.listItems({ datasetId: dataset.id, pagination: { page: 0, perPage: false } });
     expect(stored.items).toHaveLength(items.length);
