@@ -66,7 +66,7 @@ function setup() {
     return counted;
   };
 
-  return { call, callAs, create, out, body, layout, countLookups };
+  return { storage, call, callAs, create, out, body, layout, countLookups };
 }
 
 describe('knowledge_page write: [[key]] links', () => {
@@ -320,6 +320,43 @@ describe('knowledge_page write: [[key]] links', () => {
     expect(await body(result.page.id)).toBe('Me: [[topic]].');
     expect(result.rewrittenLinks).toBeUndefined();
     expect(result.unresolvedLinks).toBeUndefined();
+  });
+
+  it('on an edit that renames a page, leaves a link by its new name for the page itself, not a nearby page with that key', async () => {
+    const { call, create, body, storage } = setup();
+    await create('Hub', 'hub');
+    await create('Existing topic', 'topic', 'org:acme#hub');
+    const page = await create('Draft', 'draft', 'org:acme#hub', 'First.');
+
+    const result = await call({ page: page.id, expectedVersion: page.version, name: 'topic', body: 'Me: [[topic]].' });
+
+    expect(await body(page.id)).toBe('Me: [[topic]].');
+    expect(result.rewrittenLinks).toBeUndefined();
+    expect(result.unresolvedLinks).toBeUndefined();
+    // The index row for [[topic]] points at the renamed page itself.
+    const store = (await storage.getStore('knowledge'))!;
+    expect(await store.listPageBodyLinkSourcesByRef!({ refs: ['topic'], toPageIds: [page.id] })).toEqual([page.id]);
+  });
+
+  it('reports a link by the new page\'s own name when the name holds "#", since the index reads it as a path', async () => {
+    const { call, out } = setup();
+
+    const result = await call({ scope: 'org:acme', key: 'api-v2', name: 'API#v2', body: 'Me: [[API#v2]].' });
+
+    expect(result.unresolvedLinks).toEqual([{ ref: 'API#v2', candidates: [] }]);
+    expect(await out(result.page.id)).toEqual([]);
+  });
+
+  it('leaves a key whose only match sits under a key with a backtick pair as written, listing the match', async () => {
+    const { call, create, body } = setup();
+    await create('Odd', 'folder`tail`');
+    await create('Odd topic', 'topic', 'org:acme#folder`tail`');
+
+    const result = await call({ scope: 'org:acme', key: 'w', name: 'W', body: 'See [[topic]].' });
+
+    expect(await body(result.page.id)).toBe('See [[topic]].');
+    expect(result.rewrittenLinks).toBeUndefined();
+    expect(result.unresolvedLinks).toEqual([{ ref: 'topic', candidates: ['org:acme#folder`tail`/topic'] }]);
   });
 
   it('leaves a key whose only match sits under a key with "]" as written, listing the match', async () => {
