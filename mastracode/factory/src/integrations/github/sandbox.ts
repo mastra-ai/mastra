@@ -642,6 +642,7 @@ export async function syncEnvironmentRepository(
       '-C',
       workdir,
       'config',
+      '--replace-all',
       'credential.helper',
       githubCredentialHelper(options.tokenEnvName),
     ]);
@@ -830,7 +831,14 @@ async function checkoutSessionBranchImpl(
   if (authUsername) {
     await execute(sandbox, 'git', ['-C', workdir, 'config', '--unset-all', credentialKey]);
   } else {
-    const configured = await execute(sandbox, 'git', ['-C', workdir, 'config', credentialKey, GH_CREDENTIAL_HELPER]);
+    const configured = await execute(sandbox, 'git', [
+      '-C',
+      workdir,
+      'config',
+      '--replace-all',
+      credentialKey,
+      GH_CREDENTIAL_HELPER,
+    ]);
     if (configured.exitCode !== 0) throw classifyGitFailure(configured, 'pull-failed');
   }
 
@@ -1125,6 +1133,63 @@ export async function pushBranch(
   }
   assertRepositoryLocator(repoFullName, undefined, 'push-failed');
   await pushAuthenticatedBranch(sandbox, workdir, branch, cleanUrl(repoFullName), token, 'x-access-token');
+}
+
+export async function pushExistingRepositoryHead(
+  sandbox: ExecutableSandbox,
+  workdir: string,
+  { branch, expectedHead, access }: { branch: string; expectedHead: string; access: RepositoryAccess },
+): Promise<{ commit: string; upToDate: boolean }> {
+  if (!isValidGitRef(branch) || !/^[0-9a-f]{40}$/.test(expectedHead)) {
+    throw new MaterializeError('Refusing to push: invalid pull request head.', 'push-failed');
+  }
+  const git = (args: string[], options?: CommandOptions) => execute(sandbox, 'git', ['-C', workdir, ...args], options);
+  const revision = await git(['rev-parse', '--verify', 'HEAD^{commit}']);
+  if (revision.exitCode !== 0) throw classifyGitFailure(revision, 'push-failed');
+  const commit = revision.stdout.trim();
+  if (!/^[0-9a-f]{40}$/.test(commit)) {
+    throw new MaterializeError('Refusing to push: invalid local HEAD.', 'push-failed');
+  }
+  const ancestor = await git(['--no-replace-objects', 'merge-base', '--is-ancestor', expectedHead, commit], {
+    env: { GIT_GRAFT_FILE: '/dev/null' },
+  });
+  if (ancestor.exitCode !== 0) {
+    throw new MaterializeError(
+      'Update your checkout so HEAD descends from the pull request head before pushing.',
+      'push-failed',
+    );
+  }
+  const auth = access.authorization;
+  if (!auth?.token) throw new MaterializeError('Repository access did not include push credentials.', 'push-failed');
+  const env = gitAuthenticationEnvironment(
+    access.cloneUrl,
+    auth.token,
+    auth.username ?? 'x-access-token',
+    'push-failed',
+  );
+  const ref = `refs/heads/${branch}`;
+  // The ancestry check forbids rewrites; the exact lease forbids updates against a changed or deleted ref.
+  const result = await git(
+    [
+      'push',
+      '--porcelain',
+      '--no-follow-tags',
+      '--no-recurse-submodules',
+      `--force-with-lease=${ref}:${expectedHead}`,
+      '--',
+      access.cloneUrl,
+      `${commit}:${ref}`,
+    ],
+    { env },
+  );
+  const status = result.stdout.split('\n').find(line => line.split('\t')[1]?.endsWith(`:${ref}`));
+  if (result.exitCode !== 0) {
+    if (status?.startsWith('!\t') && status.endsWith('(stale info)')) {
+      throw new MaterializeError('The pull request branch changed or was deleted (stale info).', 'push-failed');
+    }
+    throw classifyGitFailure(result, 'push-failed');
+  }
+  return { commit, upToDate: status?.startsWith('=\t') ?? false };
 }
 
 /**

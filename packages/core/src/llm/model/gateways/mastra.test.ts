@@ -1,6 +1,6 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
-import { MastraGateway } from './mastra.js';
+import { gatewayChatModelCatalogs, MastraGateway } from './mastra.js';
 
 vi.mock('../provider-registry.js', () => ({
   PROVIDER_REGISTRY: { openrouter: { models: ['openai/test-model'] } },
@@ -10,6 +10,7 @@ describe('MastraGateway', () => {
   beforeEach(() => {
     delete process.env.MASTRA_GATEWAY_API_KEY;
     delete process.env.MASTRA_GATEWAY_VERSION;
+    gatewayChatModelCatalogs.clear();
   });
 
   afterEach(() => {

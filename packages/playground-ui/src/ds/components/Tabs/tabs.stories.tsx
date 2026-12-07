@@ -11,7 +11,7 @@ import { IconElectrocardiogram } from '@/ds/icons/central/IconElectrocardiogram'
 import { IconSettingsGear5 } from '@/ds/icons/central/IconSettingsGear5';
 
 const meta: Meta<typeof Tabs> = {
-  title: 'Navigation/Tabs',
+  title: 'Design System/Navigation/Tabs',
   component: Tabs,
   parameters: {
     layout: 'centered',
@@ -312,7 +312,7 @@ export const OverflowMenu: Story = {
 /** `size="sm"`: the compact 24px tab with 12px labels, for card toolbars. */
 /**
  * Tabs take the shared control rung: a `pill` track and a `pill-ghost` tab are as tall as a
- * Button of the same size, so they line up in one toolbar row. See Foundations/Control sizes.
+ * Button of the same size, so they line up in one toolbar row. See Design System/Foundations/Control sizes.
  */
 export const Sizes: Story = {
   render: () => (

@@ -614,14 +614,22 @@ describe('Standalone thread page', () => {
   describe('when a saved draft is still being restored', () => {
     it('ignores files dragged over the page', async () => {
       installHandlers();
-      renderAt(`/agents/${AGENT_ID}/threads/new`);
-      await screen.findByText('Restoring draft…');
-      const event = new Event('dragenter', { bubbles: true, cancelable: true });
-      Object.defineProperty(event, 'dataTransfer', { value: { types: ['Files'], files: [] } });
-      act(() => {
-        fireEvent(window, event);
+      // An older open connection blocks the draft store's upgrade, so the restore can't finish before the drag.
+      const olderConnection = await openDB('mastra-composer-drafts', 1, {
+        upgrade: db => db.createObjectStore('drafts', { keyPath: 'key' }),
       });
-      expect(screen.queryByText('Drop to attach')).toBeNull();
+      try {
+        renderAt(`/agents/${AGENT_ID}/threads/new`);
+        await screen.findByText('Restoring draft…');
+        const event = new Event('dragenter', { bubbles: true, cancelable: true });
+        Object.defineProperty(event, 'dataTransfer', { value: { types: ['Files'], files: [] } });
+        act(() => {
+          fireEvent(window, event);
+        });
+        expect(screen.queryByText('Drop to attach')).toBeNull();
+      } finally {
+        olderConnection.close();
+      }
     });
   });
 

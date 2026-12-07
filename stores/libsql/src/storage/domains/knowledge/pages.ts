@@ -5,11 +5,14 @@ import {
   knowledgePageWriteActivity,
   knowledgePageWriteLastWriters,
   knowledgePageWriteVersions,
+  compareKnowledgeSearchHits,
   KNOWLEDGE_SEARCH_WEIGHTS,
+  knowledgeSearchTermWeights,
   knowledgeSearchWords,
   KnowledgeInvalidCursorError,
   TABLE_KNOWLEDGE_PAGES_STATE,
 } from '@internal/core/knowledge-compat';
+import type { KnowledgeSearchRank } from '@internal/core/knowledge-compat';
 import { coreFeatures } from '@mastra/core/features';
 import { createKnowledgeUlid, KnowledgeConflictError, KnowledgeNotFoundError } from '@mastra/core/storage';
 import type {
@@ -53,6 +56,14 @@ export interface PageExecutor {
 
 /** Runs `operation` in one write transaction. */
 export type PageTransaction = <T>(operation: (tx: PageExecutor) => Promise<T>) => Promise<T>;
+
+/** Called after a page write that can change its sequence item: `from` is the page's parent before it. */
+export type PagePlaced = (
+  tx: PageExecutor,
+  pageId: string,
+  from: string | null,
+  options?: { reposition?: boolean; actor?: string },
+) => Promise<void>;
 
 export const KNOWLEDGE_PAGE_TABLES = {
   pages: 'mastra_knowledge_pages',
@@ -349,8 +360,79 @@ function decodeCursor(cursor: string | undefined, length: number): string[] | un
   throw new KnowledgeInvalidCursorError(cursor);
 }
 
-function escapeLike(value: string): string {
+export function escapeLike(value: string): string {
   return value.replace(/[=%_]/g, match => `=${match}`);
+}
+
+let capitalsByLower: Map<string, string> | undefined;
+
+/**
+ * For each lowercase letter, the non-ASCII characters JavaScript lowercases to it (á ← Á,
+ * в ← В, k ← the Kelvin sign…). SQLite's `lower()` changes ASCII letters only. Cased scripts all
+ * sit below U+20000. İ lowercases to two characters and is handled in {@link knowledgeSearchGlobs}.
+ */
+function nonAsciiCapitalsByLower(): Map<string, string> {
+  if (!capitalsByLower) {
+    capitalsByLower = new Map();
+    for (let cp = 0x80; cp < 0x20000; cp++) {
+      const char = String.fromCodePoint(cp);
+      const lower = char.toLowerCase();
+      if (lower !== char && [...lower].length === 1)
+        capitalsByLower.set(lower, (capitalsByLower.get(lower) ?? '') + char);
+    }
+    // JavaScript lowercases Σ to ς at the end of a word, so a query's ς can match a stored Σ too.
+    capitalsByLower.set('ς', 'Σ');
+  }
+  return capitalsByLower;
+}
+
+const DOTTED_CAPITAL_I = '\u0130';
+const COMBINING_DOT = '\u0307';
+const MAX_DOTTED_I_VARIANTS = 8;
+
+function needsDottedIFold(word: string): boolean {
+  return (word.match(/i\u0307/g)?.length ?? 0) > 3;
+}
+
+/** One GLOB pattern piece matching `char`, or any stored character that lowercases to it. */
+function globChar(char: string, extra = ''): string {
+  const set = (nonAsciiCapitalsByLower().get(char) ?? '') + extra;
+  if (set) return `[${char}${set}]`;
+  return '*?['.includes(char) ? `[${char}]` : char;
+}
+
+/**
+ * GLOB patterns, to test against `lower(column)`, that together match where JavaScript's
+ * `column.toLowerCase().includes(word)` does (#31774), for a word already lowercased in JavaScript.
+ * `lower()` folds ASCII; each word letter that a non-ASCII capital lowercases to becomes a class
+ * such as `[áÁ]`. Patterns are bound as parameters, so the SQL stays the same size whatever the
+ * query's script. İ lowercases to i plus a combining dot, so a word holding that pair, starting
+ * with the dot or ending in i gets patterns where the stored İ stands for it. Above three pairs,
+ * match one pattern against a column with stored İ expanded to i + dot instead of dropping variants.
+ */
+export function knowledgeSearchGlobs(word: string): string[] {
+  const chars = [...word];
+  if (needsDottedIFold(word)) return [`*${chars.map(char => globChar(char)).join('')}*`];
+  const patterns: string[] = [];
+  const pending = [{ at: 0, prefix: '' }];
+  while (pending.length && patterns.length < MAX_DOTTED_I_VARIANTS) {
+    let { at, prefix } = pending.pop()!;
+    while (at < chars.length) {
+      const char = chars[at]!;
+      const last = at === chars.length - 1;
+      if (char === 'i' && chars[at + 1] === COMBINING_DOT) {
+        pending.push({ at: at + 1, prefix: prefix + globChar('i') });
+        prefix += DOTTED_CAPITAL_I;
+        at += 2;
+        continue;
+      }
+      const takesDottedI = (char === COMBINING_DOT && at === 0) || (char === 'i' && last);
+      prefix += globChar(char, takesDottedI ? DOTTED_CAPITAL_I : '');
+      at++;
+    }
+    patterns.push(`*${prefix}*`);
+  }
+  return patterns;
 }
 
 interface Fragment {
@@ -389,7 +471,7 @@ function prefixRange(column: string, prefix: string): Fragment {
  * lookup (address equality, address range for a prefix, `(declaration, parentId)` for children),
  * unioned, so the cost follows the caller's reach rather than the number of scopes in the store.
  */
-function readableScopes(read: KnowledgeReadScope): Fragment {
+export function readableScopes(read: KnowledgeReadScope): Fragment {
   if (read === 'all') return { sql: `SELECT id FROM "${T.pages}" WHERE isScope = 1`, args: [] };
   const parts: string[] = [];
   const args: InValue[] = [];
@@ -422,7 +504,7 @@ function readableScopes(read: KnowledgeReadScope): Fragment {
 }
 
 /** `alias.scopeId` is readable. */
-function pageReadable(alias: string, read: KnowledgeReadScope): Fragment {
+export function pageReadable(alias: string, read: KnowledgeReadScope): Fragment {
   const scopes = readableScopes(read);
   return { sql: `${alias}.scopeId IN (${scopes.sql})`, args: scopes.args };
 }
@@ -448,16 +530,30 @@ function jsonList(values: string[]): string {
 export class LibSQLKnowledgePages implements KnowledgePageStore {
   readonly #read: PageExecutor;
   readonly #transaction: PageTransaction;
+  /** Keeps sequence page items in step with a child page, in the page's write transaction. */
+  readonly #placed?: PagePlaced;
 
-  constructor(config: { read: PageExecutor; transaction: PageTransaction }) {
+  constructor(config: { read: PageExecutor; transaction: PageTransaction; placed?: PagePlaced }) {
     this.#read = config.read;
     this.#transaction = config.transaction;
+    this.#placed = config.placed;
   }
 
   /** Deletes every row from the page tables (scopes, pages, notes, pins, activity, links). */
-  async clearAll(): Promise<void> {
+  /** `alsoClear` empties in the same transaction, so either every table clears or none does. */
+  async clearAll(alsoClear: string[] = []): Promise<void> {
     await this.#transaction(async tx => {
-      for (const table of [T.links, T.activity, T.pinAudiences, T.pins, T.mentions, T.stamps, T.notes, T.pages]) {
+      for (const table of [
+        ...alsoClear,
+        T.links,
+        T.activity,
+        T.pinAudiences,
+        T.pins,
+        T.mentions,
+        T.stamps,
+        T.notes,
+        T.pages,
+      ]) {
         await tx.execute({ sql: `DELETE FROM ${table}`, args: [] });
       }
       // seq starts again at 1, so positions held from before must be refused, not resumed.
@@ -782,24 +878,36 @@ export class LibSQLKnowledgePages implements KnowledgePageStore {
     return chains;
   }
 
-  /** {@link getPageByPath} for many paths: one recursive walk down from the scope, path by path. */
+  /** {@link getPageByPath} for many paths under one scope: {@link getPagesAtPaths}. */
   async getPagesByPaths(input: {
     scopeId: string;
     paths: string[][];
     read: KnowledgeReadScope;
   }): Promise<(KnowledgePage | null)[]> {
-    const found: (KnowledgePage | null)[] = input.paths.map(() => null);
-    if (!input.paths.some(path => path.length)) return found;
+    return this.getPagesAtPaths({
+      lookups: input.paths.map(path => ({ scopeId: input.scopeId, path })),
+      read: input.read,
+    });
+  }
+
+  /** {@link getPageByPath} for many scopes and paths: one recursive walk down from each scope, path by path. */
+  async getPagesAtPaths(input: {
+    lookups: { scopeId: string; path: string[] }[];
+    read: KnowledgeReadScope;
+  }): Promise<(KnowledgePage | null)[]> {
+    const found: (KnowledgePage | null)[] = input.lookups.map(() => null);
+    if (!input.lookups.some(lookup => lookup.path.length)) return found;
     const readable = pageReadable('p', input.read);
     // The scope test can't fail (scope rows carry no key); kept to match getPageByPath.
     const live = `p.isScope = 0 AND p.deletedAt IS NULL AND ${readable.sql}`;
     const rows = await this.#query(
       this.#read,
       `WITH RECURSIVE input AS (
-         SELECT CAST(key AS INTEGER) AS __path, value AS path FROM json_each(?) WHERE json_array_length(value) > 0
+         SELECT CAST(key AS INTEGER) AS __path, json_extract(value, '$[0]') AS __scopeId, json_extract(value, '$[1]') AS path
+         FROM json_each(?) WHERE json_array_length(value, '$[1]') > 0
        ), walk AS (
          SELECT i.__path, 1 AS __depth, p.* FROM input i
-         JOIN "${T.pages}" p ON p.parentId = ? AND p.key = json_extract(i.path, '$[0]')
+         JOIN "${T.pages}" p ON p.parentId = i.__scopeId AND p.key = json_extract(i.path, '$[0]')
          WHERE ${live}
          UNION ALL
          SELECT w.__path, w.__depth + 1, p.* FROM walk w JOIN input i ON i.__path = w.__path
@@ -807,7 +915,7 @@ export class LibSQLKnowledgePages implements KnowledgePageStore {
          WHERE w.__depth < json_array_length(i.path) AND ${live}
        )
        SELECT w.* FROM walk w JOIN input i ON i.__path = w.__path WHERE w.__depth = json_array_length(i.path)`,
-      [JSON.stringify(input.paths), input.scopeId, ...readable.args, ...readable.args],
+      [JSON.stringify(input.lookups.map(lookup => [lookup.scopeId, lookup.path])), ...readable.args, ...readable.args],
     );
     for (const row of rows) found[Number(row.__path)] ??= toPage(row);
     return found;
@@ -1061,6 +1169,7 @@ export class LibSQLKnowledgePages implements KnowledgePageStore {
         now,
       ],
     });
+    await this.#placed?.(tx, id, null, { reposition: input.position === undefined });
     await this.#logActivity(tx, 'page-created', { scopeId, pageId: id, provenance: input.provenance }, now);
     return toPage((await this.#pageRow(tx, id))!);
   }
@@ -1092,6 +1201,7 @@ export class LibSQLKnowledgePages implements KnowledgePageStore {
           input.id,
         ],
       });
+      if (input.name !== undefined) await this.#placed?.(tx, input.id, String(row.parentId));
       await this.#logActivity(
         tx,
         'page-updated',
@@ -1110,7 +1220,7 @@ export class LibSQLKnowledgePages implements KnowledgePageStore {
     tx: PageExecutor,
     root: Row,
     parent: Row,
-    options: { position?: string; countLimitId: string; skipRootCount?: boolean },
+    options: { position?: string; countLimitId: string; skipRootCount?: boolean; key?: string },
   ): Promise<{ moved: number; scopeId: string }> {
     const core = await loadPagesCore();
     const isScopeParent = Number(parent.isScope) === 1;
@@ -1129,13 +1239,14 @@ export class LibSQLKnowledgePages implements KnowledgePageStore {
     const shift = newDepth - Number(root.depth);
     const deepest = Math.max(...live.map(row => Number(row.depth)));
     if (deepest + shift > core.MAX_KNOWLEDGE_PAGE_DEPTH) throw new core.KnowledgePageDepthError(String(root.id));
-    if (!root.deletedAt && root.key !== null) {
+    const key = options.key ?? (root.key === null ? null : String(root.key));
+    if (!root.deletedAt && key !== null) {
       const clash = await this.#query(
         tx,
         `SELECT id FROM "${T.pages}" WHERE parentId = ? AND isScope = 0 AND key = ? AND deletedAt IS NULL AND id <> ?`,
-        [String(parent.id), String(root.key), String(root.id)],
+        [String(parent.id), key, String(root.id)],
       );
-      if (clash.length > 0) throw new core.KnowledgePageKeyConflictError(String(root.key), String(parent.id));
+      if (clash.length > 0) throw new core.KnowledgePageKeyConflictError(key, String(parent.id));
     }
     const newPath = `${String(parent.path)}${String(root.id)}/`;
     const position =
@@ -1145,8 +1256,8 @@ export class LibSQLKnowledgePages implements KnowledgePageStore {
       args: [newPath, oldPath, shift, newScopeId, ...within.args],
     });
     await tx.execute({
-      sql: `UPDATE "${T.pages}" SET parentId = ?, position = ? WHERE id = ?`,
-      args: [String(parent.id), position, String(root.id)],
+      sql: `UPDATE "${T.pages}" SET parentId = ?, position = ?, key = ? WHERE id = ?`,
+      args: [String(parent.id), position, key, String(root.id)],
     });
     return { moved: live.length, scopeId: newScopeId };
   }
@@ -1156,6 +1267,10 @@ export class LibSQLKnowledgePages implements KnowledgePageStore {
       const row = await this.#livePage(tx, input.id);
       if (Number(row.isScope) === 1) throw new Error(`Cannot move ${input.id}: it is a scope page`);
       if (Number(row.version) !== input.expectedVersion) throw new KnowledgeConflictError(input.id);
+      if (input.key !== undefined) {
+        const problem = knowledgePageKeyProblem(input.key);
+        if (problem) throw new Error(problem);
+      }
       const parent = await this.#livePage(tx, input.parentId);
       const path = String(row.path);
       if (String(parent.id) === input.id || String(parent.path).startsWith(path)) {
@@ -1165,11 +1280,13 @@ export class LibSQLKnowledgePages implements KnowledgePageStore {
       const { scopeId } = await this.#rehome(tx, row, parent, {
         position: input.position,
         countLimitId: input.id,
+        key: input.key,
       });
       await tx.execute({
         sql: `UPDATE "${T.pages}" SET version = version + 1, updatedBy = ?, updatedAt = ? WHERE id = ?`,
         args: [JSON.stringify(input.provenance), now, input.id],
       });
+      await this.#placed?.(tx, input.id, String(row.parentId), { reposition: input.position === undefined });
       await this.#logActivity(tx, 'page-moved', { scopeId, pageId: input.id, provenance: input.provenance }, now);
       return toPage((await this.#pageRow(tx, input.id))!);
     });
@@ -1213,15 +1330,22 @@ export class LibSQLKnowledgePages implements KnowledgePageStore {
           input.sourceId,
         ],
       });
-      const children = await this.#query(tx, `SELECT * FROM "${T.pages}" WHERE parentId = ? AND isScope = 0`, [
-        input.sourceId,
-      ]);
+      const children = await this.#query(
+        tx,
+        `SELECT * FROM "${T.pages}" WHERE parentId = ? AND isScope = 0 ORDER BY position, id`,
+        [input.sourceId],
+      );
       for (const child of children) {
         await this.#rehome(tx, child, target, {
           position: String(child.position),
           countLimitId: input.sourceId,
         });
+        await this.#placed?.(tx, String(child.id), input.sourceId, {
+          reposition: true,
+          actor: input.provenance.author,
+        });
       }
+      await this.#placed?.(tx, input.sourceId, source.parentId === null ? null : String(source.parentId));
       await tx.execute({
         sql: `UPDATE "${T.notes}" SET pageId = ? WHERE pageId = ?`,
         args: [input.targetId, input.sourceId],
@@ -1281,6 +1405,7 @@ export class LibSQLKnowledgePages implements KnowledgePageStore {
         sql: `UPDATE "${T.pages}" SET deletedAt = ?, deletedBy = ?, version = version + 1, updatedBy = ?, updatedAt = ? WHERE id = ?`,
         args: [now, input.deletedBy, JSON.stringify({ author: input.deletedBy }), now, input.id],
       });
+      await this.#placed?.(tx, input.id, String(row.parentId));
       await tx.execute({
         sql: `DELETE FROM "${T.pinAudiences}" WHERE pinId IN (SELECT id FROM "${T.pins}" WHERE pageId = ?)`,
         args: [input.id],
@@ -1435,7 +1560,7 @@ export class LibSQLKnowledgePages implements KnowledgePageStore {
       if (write.op === 'create' || write.op === 'update')
         await assertKnowledgePageDescriptionWithinBound(write.description || undefined);
       if (write.op === 'add-note') await assertKnowledgeNoteTextWithinBound(write.text);
-      if (write.op === 'create' && write.key !== undefined) {
+      if ((write.op === 'create' || write.op === 'move') && write.key !== undefined) {
         const problem = knowledgePageKeyProblem(write.key);
         if (problem) throw new Error(problem);
       }
@@ -1570,9 +1695,17 @@ export class LibSQLKnowledgePages implements KnowledgePageStore {
         const moved = await conflictOnKey(write.id, () =>
           this.#query(
             tx,
-            `UPDATE "${T.pages}" SET parentId = ?, position = ?, version = version + 1, updatedBy = ?, updatedAt = ?
+            `UPDATE "${T.pages}" SET parentId = ?, position = ?, key = COALESCE(?, key), version = version + 1, updatedBy = ?, updatedAt = ?
              WHERE id = ? AND version = ? AND deletedAt IS NULL AND isScope = 0 RETURNING id`,
-            [write.parentId, write.position, json(write.provenance), now, write.id, required.get(write)!],
+            [
+              write.parentId,
+              write.position,
+              write.key ?? null,
+              json(write.provenance),
+              now,
+              write.id,
+              required.get(write)!,
+            ],
           ),
         );
         expectIds(moved, [write.id]);
@@ -1745,6 +1878,16 @@ export class LibSQLKnowledgePages implements KnowledgePageStore {
       this.#read,
       `SELECT DISTINCT fromPageId FROM "${T.links}" WHERE (toPageId IS NULL AND ref IN (SELECT value FROM json_each(?))) OR toPageId IN (SELECT value FROM json_each(?)) ORDER BY fromPageId`,
       [jsonList(refs), jsonList(targets)],
+    );
+    return rows.map(row => String(row.fromPageId));
+  }
+
+  async listPageBodyLinkSourcesByRef(input: { refs: string[]; toPageIds: string[] }): Promise<string[]> {
+    if (!input.refs.length || !input.toPageIds.length) return [];
+    const rows = await this.#query(
+      this.#read,
+      `SELECT DISTINCT fromPageId FROM "${T.links}" WHERE toPageId IN (SELECT value FROM json_each(?)) AND ref IN (SELECT value FROM json_each(?)) ORDER BY fromPageId`,
+      [jsonList(input.toPageIds), jsonList(input.refs)],
     );
     return rows.map(row => String(row.fromPageId));
   }
@@ -2025,42 +2168,106 @@ export class LibSQLKnowledgePages implements KnowledgePageStore {
     if (!words.length) return [];
     const phrase = input.query.trim().toLowerCase().replace(/\s+/g, ' ');
     const limit = Math.max(1, input.limit ?? 20);
-    const likes = words.map(word => `%${escapeLike(word)}%`);
+    const globs = words.map(knowledgeSearchGlobs);
     const readable = pageReadable('p', input.read);
+    const noteVisible = noteReadable('n', input.read);
     const scopeFilter = input.scopeIds ? ` AND p.scopeId IN (SELECT value FROM json_each(?))` : '';
     const scopeArgs: InValue[] = input.scopeIds ? [jsonList(input.scopeIds)] : [];
-    const field = (column: string) => `lower(COALESCE(${column}, '')) LIKE ? ESCAPE '='`;
-    const pageMatch = words
-      .map(() => `(${field('p.name')} OR ${field('p.description')} OR ${field('p.body')})`)
-      .join(' OR ');
-    const pageScore = words
-      .map(
-        () =>
-          `(CASE WHEN ${field('p.name')} THEN ${KNOWLEDGE_SEARCH_WEIGHTS.name} WHEN ${field('p.description')} THEN ${KNOWLEDGE_SEARCH_WEIGHTS.description} WHEN ${field('p.body')} THEN ${KNOWLEDGE_SEARCH_WEIGHTS.body} ELSE 0 END)`,
-      )
-      .join(' + ');
-    const pageCount = words
-      .map(() => `(CASE WHEN ${field('p.name')} OR ${field('p.description')} OR ${field('p.body')} THEN 1 ELSE 0 END)`)
-      .join(' + ');
-    const triple = likes.flatMap(like => [like, like, like]);
+    const field = (column: string, word: number) => {
+      const lower = `lower(COALESCE(${column}, ''))`;
+      const folded = needsDottedIFold(words[word]!) ? `replace(${lower}, 'İ', 'i̇')` : lower;
+      return `(${globs[word]!.map(() => `${folded} GLOB ?`).join(' OR ')})`;
+    };
+    const pageHas = (i: number) => `(${field('p.name', i)} OR ${field('p.description', i)} OR ${field('p.body', i)})`;
+    const noteHas = (i: number) => field('n.text', i);
+    const triple = globs.flatMap(patterns => [...patterns, ...patterns, ...patterns]);
+    const pagesFrom = `FROM "${T.pages}" p WHERE p.deletedAt IS NULL AND p.isScope = 0 AND ${readable.sql}${scopeFilter}`;
+    const notesFrom = `FROM "${T.notes}" n JOIN "${T.pages}" p ON p.id = n.pageId WHERE n.deletedAt IS NULL AND p.deletedAt IS NULL${scopeFilter} AND ${noteVisible.sql}`;
+
+    // How many searchable documents (pages and notes) there are, and how many contain each word.
+    const count = (has: (i: number) => string) =>
+      ['COUNT(*) AS total', ...words.map((_, i) => `SUM(CASE WHEN ${has(i)} THEN 1 ELSE 0 END) AS df${i}`)].join(', ');
+    const [pageStats] = await this.#query(this.#read, `SELECT ${count(pageHas)} ${pagesFrom}`, [
+      ...triple,
+      ...readable.args,
+      ...scopeArgs,
+    ]);
+    const [noteStats] = await this.#query(this.#read, `SELECT ${count(noteHas)} ${notesFrom}`, [
+      ...globs.flat(),
+      ...scopeArgs,
+      ...noteVisible.args,
+    ]);
+    const stat = (row: Row | undefined, key: string) => Number(row?.[key] ?? 0);
+    const weights = knowledgeSearchTermWeights(
+      words.map((_, i) => stat(pageStats, `df${i}`) + stat(noteStats, `df${i}`)),
+      stat(pageStats, 'total') + stat(noteStats, 'total'),
+    );
+
+    const sum = (term: (i: number) => string) => words.map((_, i) => term(i)).join(' + ');
+    const pageScore = sum(i => `(CASE WHEN ${pageHas(i)} THEN ? ELSE 0 END)`);
+    const pageScoreArgs = globs.flatMap((patterns, i) => [...patterns, ...patterns, ...patterns, weights[i]!]);
+    const pageMatched = sum(i => `(CASE WHEN ${pageHas(i)} THEN 1 ELSE 0 END)`);
+    const pagePoints = sum(
+      i =>
+        `(CASE WHEN ${field('p.name', i)} THEN ${KNOWLEDGE_SEARCH_WEIGHTS.name} WHEN ${field('p.description', i)} THEN ${KNOWLEDGE_SEARCH_WEIGHTS.description} WHEN ${field('p.body', i)} THEN ${KNOWLEDGE_SEARCH_WEIGHTS.body} ELSE 0 END)`,
+    );
     const pageRows = await this.#query(
       this.#read,
-      `SELECT p.* FROM "${T.pages}" p WHERE p.deletedAt IS NULL AND p.isScope = 0 AND ${readable.sql}${scopeFilter} AND (${pageMatch}) ORDER BY CASE WHEN instr(p.canonicalName, ?) > 0 THEN 0 ELSE 1 END, (${pageCount}) DESC, (${pageScore}) DESC, p.updatedAt DESC, p.id ASC LIMIT ?`,
-      [...readable.args, ...scopeArgs, ...triple, phrase, ...triple, ...triple, limit],
+      `SELECT * FROM (SELECT p.*, CASE WHEN instr(p.canonicalName, ?) > 0 THEN 0 ELSE 1 END AS searchTier, (${pageScore}) AS searchScore, (${pageMatched}) AS searchMatched, (${pagePoints}) AS searchPoints ${pagesFrom}) WHERE searchMatched > 0 ORDER BY searchTier, searchScore DESC, searchMatched DESC, searchPoints DESC, updatedAt DESC, id ASC LIMIT ?`,
+      [phrase, ...pageScoreArgs, ...triple, ...triple, ...readable.args, ...scopeArgs, limit],
     );
-    const hits: KnowledgePageSearchHit[] = pageRows.map(row => ({ type: 'page', page: toPage(row) }));
-    if (hits.length >= limit) return hits;
-    const noteVisible = noteReadable('n', input.read);
-    const noteHas = words.map(() => `lower(n.text) LIKE ? ESCAPE '='`);
+    const noteScore = sum(i => `(CASE WHEN ${noteHas(i)} THEN ? ELSE 0 END)`);
+    const noteScoreArgs = globs.flatMap((patterns, i) => [...patterns, weights[i]!]);
+    const noteMatched = sum(i => `(CASE WHEN ${noteHas(i)} THEN 1 ELSE 0 END)`);
     const noteRows = await this.#query(
       this.#read,
-      `SELECT n.* FROM "${T.notes}" n JOIN "${T.pages}" p ON p.id = n.pageId WHERE n.deletedAt IS NULL AND p.deletedAt IS NULL${scopeFilter} AND (${noteHas.join(' OR ')}) AND ${noteVisible.sql} ORDER BY (${noteHas.map(has => `(CASE WHEN ${has} THEN 1 ELSE 0 END)`).join(' + ')}) DESC, n.updatedAt DESC, n.id DESC LIMIT ?`,
-      [...scopeArgs, ...likes, ...noteVisible.args, ...likes, limit - hits.length],
+      `SELECT * FROM (SELECT n.*, (${noteScore}) AS searchScore, (${noteMatched}) AS searchMatched ${notesFrom}) WHERE searchMatched > 0 ORDER BY searchScore DESC, searchMatched DESC, updatedAt DESC, id ASC LIMIT ?`,
+      [...noteScoreArgs, ...globs.flat(), ...scopeArgs, ...noteVisible.args, limit],
+    );
+
+    const ranked: (KnowledgeSearchRank & { hit: () => Promise<KnowledgePageSearchHit | null> })[] = pageRows.map(
+      row => {
+        const page = toPage(row);
+        return {
+          tier: Number(row.searchTier),
+          score: Number(row.searchScore),
+          matched: Number(row.searchMatched),
+          points: Number(row.searchPoints),
+          updatedAt: page.updatedAt,
+          type: 'page',
+          id: page.id,
+          hit: async () => ({ type: 'page', page }),
+        };
+      },
     );
     const notes = await this.#hydrateNotes(this.#read, noteRows);
-    for (const note of notes) {
-      const page = await this.#pageRow(this.#read, note.pageId);
-      if (page) hits.push({ type: 'note', note, page: toPage(page) });
+    notes.forEach((note, i) => {
+      const row = noteRows[i]!;
+      const matched = Number(row.searchMatched);
+      ranked.push({
+        tier: 1,
+        score: Number(row.searchScore),
+        matched,
+        points: matched * KNOWLEDGE_SEARCH_WEIGHTS.body,
+        updatedAt: note.updatedAt,
+        type: 'note',
+        id: note.id,
+        // The parent is read again, so check it again: a page moved out of the reader's scopes since the
+        // note query must not come back with the note.
+        hit: async () => {
+          const [page] = await this.#query(
+            this.#read,
+            `SELECT p.* FROM "${T.pages}" p WHERE p.id = ? AND p.deletedAt IS NULL AND ${readable.sql}${scopeFilter}`,
+            [note.pageId, ...readable.args, ...scopeArgs],
+          );
+          return page ? { type: 'note', note, page: toPage(page) } : null;
+        },
+      });
+    });
+    const hits: KnowledgePageSearchHit[] = [];
+    for (const rank of ranked.sort(compareKnowledgeSearchHits).slice(0, limit)) {
+      const hit = await rank.hit();
+      if (hit) hits.push(hit);
     }
     return hits;
   }
@@ -2266,20 +2473,15 @@ export class LibSQLKnowledgePages implements KnowledgePageStore {
     });
   }
 
-  async listPins(input: {
+  /** The rows {@link listPins} lists pins from, before its cursor, and their arguments. */
+  #pinsFrom(input: {
     audience: string[] | 'all';
     read: KnowledgeReadScope;
     kind?: KnowledgePinKind;
     pageIds?: string[];
     excludePageIds?: string[];
     withBody?: boolean;
-    count?: boolean;
-    cursor?: string;
-    limit?: number;
-  }): Promise<{ pins: KnowledgeListedPin[]; nextCursor?: string; total?: number }> {
-    const core = await loadPagesCore();
-    const limit = limitOf(input.limit, core.MAX_KNOWLEDGE_PAGE_LIST_LIMIT);
-    const cursor = decodeCursor(input.cursor, 2);
+  }): { from: string; args: InValue[] } {
     const readable = pageReadable('p', input.read);
     const args: InValue[] = [...readable.args];
     let filters = '';
@@ -2302,7 +2504,55 @@ export class LibSQLKnowledgePages implements KnowledgePageStore {
     if (input.withBody) {
       filters += ` AND (pin.kind <> 'page' OR (p.body IS NOT NULL AND trim(p.body, char(32, 9, 10, 11, 12, 13)) <> ''))`;
     }
-    const from = `FROM "${T.pins}" pin JOIN "${T.pages}" p ON p.id = pin.pageId WHERE p.deletedAt IS NULL AND ${readable.sql}${filters}`;
+    return {
+      from: `FROM "${T.pins}" pin JOIN "${T.pages}" p ON p.id = pin.pageId WHERE p.deletedAt IS NULL AND ${readable.sql}${filters}`,
+      args,
+    };
+  }
+
+  /** {@link listPins} tier by tier in one query; with `count`, the window count gives the total. */
+  async listPinsByTier(input: {
+    tiers: string[][];
+    read: KnowledgeReadScope;
+    excludePageIds?: string[];
+    withBody?: boolean;
+    count?: boolean;
+    limit?: number;
+  }): Promise<{ pins: KnowledgeListedPin[]; total?: number }> {
+    if (input.tiers.length === 0) return { pins: [], ...(input.count ? { total: 0 } : {}) };
+    const core = await loadPagesCore();
+    const limit = limitOf(input.limit, core.MAX_KNOWLEDGE_PAGE_LIST_LIMIT);
+    const { from, args } = this.#pinsFrom({ ...input, audience: input.tiers.flat() });
+    // A pin ranks by the first tier one of its audience entries is in.
+    const rank = `(SELECT MIN(CAST(t.key AS INTEGER)) FROM json_each(?) t, json_each(t.value) a
+      JOIN "${T.pinAudiences}" pa ON pa.audience = a.value WHERE pa.pinId = pin.id)`;
+    const rows = await this.#query(
+      this.#read,
+      `SELECT pin.*, p.name AS pageName${input.count ? ', COUNT(*) OVER () AS __total' : ''} ${from}
+       ORDER BY ${rank}, pin.createdAt DESC, pin.id DESC LIMIT ?`,
+      [...args, JSON.stringify(input.tiers), limit],
+    );
+    return {
+      pins: rows.map(toListedPin),
+      ...(input.count ? { total: Number(rows[0]?.__total ?? 0) } : {}),
+    };
+  }
+
+  async listPins(input: {
+    audience: string[] | 'all';
+    read: KnowledgeReadScope;
+    kind?: KnowledgePinKind;
+    pageIds?: string[];
+    excludePageIds?: string[];
+    withBody?: boolean;
+    count?: boolean;
+    cursor?: string;
+    limit?: number;
+  }): Promise<{ pins: KnowledgeListedPin[]; nextCursor?: string; total?: number }> {
+    const core = await loadPagesCore();
+    const limit = limitOf(input.limit, core.MAX_KNOWLEDGE_PAGE_LIST_LIMIT);
+    const cursor = decodeCursor(input.cursor, 2);
+    const { from, args } = this.#pinsFrom(input);
     let total: number | undefined;
     if (input.count) {
       total = Number((await this.#query(this.#read, `SELECT COUNT(*) AS n ${from}`, args))[0]!.n);

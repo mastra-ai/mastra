@@ -6,7 +6,8 @@ import type { Mastra } from '../../mastra';
 import type { ObservabilityContext } from '../../observability';
 import type { RequestContext } from '../../request-context';
 import type { MemoryStorage, WorkflowsStorage } from '../../storage';
-import { warnUnsupportedEventedSetup } from '../../workflows/evented/setup-warning';
+import { isUndispatched } from '../../workflows/evented/helpers';
+import { warnProcessLocalServerCache, warnUnsupportedEventedSetup } from '../../workflows/evented/setup-warning';
 import type { ShouldPersistSnapshotFn, WorkflowRunState, WorkflowRunStatus } from '../../workflows/types';
 import { agentThreadStreamRuntime } from '../thread-stream-runtime';
 import {
@@ -35,6 +36,7 @@ import {
 } from './execution-fence';
 import { withExecutionStreamProducer } from './execution-stream-publisher';
 import { openStepsOfCrashedSegment } from './segment-spans';
+import { closeStoredSignalRun } from './stored-signal-drain';
 import { createSupersededEventFilter, emitAbortEvent, newestLogIndex } from './stream-adapter';
 import type {
   DurableAgentActiveRun,
@@ -55,7 +57,24 @@ import { latestMessageListState } from './workflows/shared/message-list-state';
 export type DurableWorkflow = ReturnType<typeof createDurableAgenticWorkflow>;
 type DurableRun = Awaited<ReturnType<DurableWorkflow['createRun']>>;
 export type ExecutionCompletion = { result: Awaited<ReturnType<DurableRun['start']>> } | { error: unknown };
-export type ExecutionOutcome = { owner: 'agent'; status?: string; error?: Error } | { owner: 'workers'; error?: Error };
+export type ExecutionOutcome =
+  | {
+      owner: 'agent';
+      status?: string;
+      error?: Error;
+      /** The run's workflow state when it ended. */
+      state?: unknown;
+    }
+  | { owner: 'workers'; error?: Error };
+
+/**
+ * Runs a terminal run-stream publish that happens outside the run's steps, given the event it publishes. The agent
+ * passes one so a produced thread stream gets the event's parts before it and the stream's end after it.
+ */
+export type TerminalPublishWrapper = (
+  publish: () => Promise<void>,
+  event: { type: string; runId: string; data: unknown },
+) => Promise<void>;
 
 /** Recoveries in progress in this process, keyed by agent and run. */
 const localRecoveryClaims = new Map<string, string>();
@@ -64,6 +83,14 @@ const unfencedStoresWarned = new WeakSet<WorkflowsStorage | MemoryStorage>();
 
 // Bound hydrated snapshots independently of the caller's filtered result page (#21501).
 const ACTIVE_RUNS_STORAGE_BATCH_SIZE = 100;
+
+/**
+ * Whether a run's snapshot counts as active for recovery: `running`, or `pending` and marked `startRequested`. A start
+ * writes its run `pending` with that mark until a worker takes it; a run created and never started has none.
+ */
+function isActiveSnapshot(snapshot: WorkflowRunState | null | undefined): boolean {
+  return snapshot?.status === 'running' || (snapshot?.status === 'pending' && snapshot.startRequested === true);
+}
 
 export interface DurableWorkflowOptions {
   maxSteps?: number;
@@ -324,37 +351,44 @@ export class DefaultAgentExecutionEngine {
     return { runs, total };
   }
 
+  /**
+   * The persisted snapshots of active runs: `running` ones, and `pending` ones whose start was written. An evented
+   * start is stored `pending` with the run's input until a worker takes it, so a start whose caller stopped before
+   * any worker took it or settled it stays `pending`; recovery restarts it like a run that stopped while running.
+   */
   async *listRunningSnapshots(
     workflowsStore: WorkflowsStorage,
     options: { resourceId?: string; fromDate?: Date; toDate?: Date },
   ) {
-    for (let storagePage = 0; ; storagePage++) {
-      const { runs, total } = await workflowsStore.listWorkflowRuns({
-        workflowName: DurableStepIds.AGENTIC_LOOP,
-        status: 'running',
-        ...options,
-        perPage: ACTIVE_RUNS_STORAGE_BATCH_SIZE,
-        page: storagePage,
-      });
-      for (const run of runs) {
-        let snapshot = run.snapshot;
-        if (typeof snapshot === 'string') {
-          try {
-            snapshot = JSON.parse(snapshot) as WorkflowRunState;
-          } catch {
-            continue;
+    for (const status of ['running', 'pending'] as const) {
+      for (let storagePage = 0; ; storagePage++) {
+        const { runs, total } = await workflowsStore.listWorkflowRuns({
+          workflowName: DurableStepIds.AGENTIC_LOOP,
+          status,
+          ...options,
+          perPage: ACTIVE_RUNS_STORAGE_BATCH_SIZE,
+          page: storagePage,
+        });
+        for (const run of runs) {
+          let snapshot = run.snapshot;
+          if (typeof snapshot === 'string') {
+            try {
+              snapshot = JSON.parse(snapshot) as WorkflowRunState;
+            } catch {
+              continue;
+            }
           }
+          if (isActiveSnapshot(snapshot)) yield { run, snapshot };
         }
-        if (snapshot?.status === 'running') yield { run, snapshot };
+        // Stop also when an adapter ignores pagination and returns everything.
+        if (runs.length !== ACTIVE_RUNS_STORAGE_BATCH_SIZE) break;
+        if ((storagePage + 1) * ACTIVE_RUNS_STORAGE_BATCH_SIZE >= total) break;
       }
-      // Stop also when an adapter ignores pagination and returns everything.
-      if (runs.length !== ACTIVE_RUNS_STORAGE_BATCH_SIZE) break;
-      if ((storagePage + 1) * ACTIVE_RUNS_STORAGE_BATCH_SIZE >= total) break;
     }
   }
 
   /**
-   * Whether the run's persisted snapshot is still `running`. Without storage,
+   * Whether the run's persisted snapshot is still active (see {@link listRunningSnapshots}). Without storage,
    * or with an unreadable snapshot, answers true so `recover()` reports why.
    */
   async isRunningSnapshot(runId: string): Promise<boolean> {
@@ -362,9 +396,9 @@ export class DefaultAgentExecutionEngine {
     if (!workflowsStore) return true;
     const persisted = await workflowsStore.getWorkflowRunById({ runId, workflowName: DurableStepIds.AGENTIC_LOOP });
     if (!persisted) return false;
-    if (typeof persisted.snapshot !== 'string') return persisted.snapshot?.status === 'running';
+    if (typeof persisted.snapshot !== 'string') return isActiveSnapshot(persisted.snapshot);
     try {
-      return (JSON.parse(persisted.snapshot) as WorkflowRunState)?.status === 'running';
+      return isActiveSnapshot(JSON.parse(persisted.snapshot) as WorkflowRunState);
     } catch {
       return true;
     }
@@ -431,15 +465,27 @@ export class DefaultAgentExecutionEngine {
   }
 
   /**
+   * Close the stored signals of a parked run that was aborted. Call it before
+   * the snapshot is deleted and before the abort terminal is published.
+   * Returns nothing to wait for when this engine's runs never store signals.
+   * Resolves `false` when the run was left open: its committed state could not
+   * be determined yet, or the close did not commit.
+   */
+  closeParkedRunSignals(_runId: string): Promise<boolean> | undefined {
+    return undefined;
+  }
+
+  /**
    * Publish the abort terminal for a parked run this call just canceled. The bus is
    * shared, so observers on every server close now, whichever server later refuses
    * the approval. Only the call that won the cancel publishes. A failed publish does
    * not undo the abort: the cancel is already stored, and a refused resume on this
    * server retries the publish.
+   * @param aroundPublish - Runs the publish, so a produced thread stream gets the abort before it and its end after it
    */
-  async announceCanceledRun(runId: string, pubsub: PubSub): Promise<void> {
+  async announceCanceledRun(runId: string, pubsub: PubSub, aroundPublish?: TerminalPublishWrapper): Promise<void> {
     try {
-      await this.publishCanceledRunTerminal(runId, pubsub);
+      await this.publishCanceledRunTerminal(runId, pubsub, aroundPublish);
     } catch (error) {
       this.mastra?.getLogger?.()?.warn?.(`Failed to publish the abort of canceled run ${runId}`, { runId, error });
     }
@@ -449,15 +495,22 @@ export class DefaultAgentExecutionEngine {
    * Publish the abort terminal of a canceled run once per process. Reserved before the
    * publish, so concurrent callers publish once; released if the publish fails, so the
    * next caller retries it.
+   * @param aroundPublish - Runs the publish, so a produced thread stream gets the abort before it and its end after it
    */
-  async publishCanceledRunTerminal(runId: string, pubsub: PubSub): Promise<void> {
+  async publishCanceledRunTerminal(
+    runId: string,
+    pubsub: PubSub,
+    aroundPublish?: TerminalPublishWrapper,
+  ): Promise<void> {
     if (this.#canceledRunTerminals.has(runId)) return;
     this.#canceledRunTerminals.add(runId);
     if (this.#canceledRunTerminals.size > 1000) {
       this.#canceledRunTerminals.delete(this.#canceledRunTerminals.values().next().value!);
     }
     try {
-      await emitAbortEvent(pubsub, runId, { steps: [], text: '' });
+      const data = { steps: [], text: '' };
+      const publish = () => emitAbortEvent(pubsub, runId, data);
+      await (aroundPublish ? aroundPublish(publish, { type: AgentStreamEventTypes.ABORT, runId, data }) : publish());
     } catch (error) {
       this.#canceledRunTerminals.delete(runId);
       throw error;
@@ -639,6 +692,7 @@ export class DefaultAgentExecutionEngine {
         // events local would strand runs started in a process without workers.
         if (this.resolveWorkflowEngine(options.workflowEngine, options.logger) === 'evented') {
           this.mastra.__registerInternalWorkflow(this.#workflow, undefined, { distributed: true });
+          warnProcessLocalServerCache(this.mastra);
         }
       }
     }
@@ -1010,6 +1064,7 @@ export class DefaultAgentExecutionEngine {
     return {
       owner: 'agent',
       status: completion.result?.status,
+      state: completion.result?.state,
       error:
         completion.result?.status === 'failed'
           ? this.workflowFailureError(completion.result.error, 'Workflow execution failed')
@@ -1027,6 +1082,8 @@ export class DefaultAgentExecutionEngine {
       inputData: workflowInput,
       requestContext,
       actor: workflowInput.options?.actor,
+      // A run that keeps its signals in storage and fails here is closed with the consumed set its state ended with.
+      ...(workflowInput.signalsStored ? { outputOptions: { includeState: true } } : {}),
       ...observabilityContext,
     });
   }
@@ -1059,6 +1116,64 @@ export class EventedAgentExecutionEngine extends DefaultAgentExecutionEngine {
   // Evented execution can return before the suspended snapshot lands.
   override get suspendPersistedOnReturn(): boolean {
     return false;
+  }
+
+  override closeParkedRunSignals(runId: string): Promise<boolean> | undefined {
+    return this.#closeParkedRunSignals(runId);
+  }
+
+  /**
+   * Closes the run with what it consumed, read from its latest committed
+   * state. When that state can't be determined the run is left open: closing
+   * it with a guessed set would delete a taken signal it never delivered, or
+   * give one it delivered to the next run again. Its taken rows then go to the
+   * thread's next signal run, with the thread's pending rows.
+   */
+  async #closeParkedRunSignals(runId: string): Promise<boolean> {
+    const workflowsStore = await this.mastra?.getStorage()?.getStore('workflows');
+    const snapshot = await workflowsStore
+      ?.loadWorkflowSnapshot({ workflowName: DurableStepIds.AGENTIC_LOOP, runId })
+      .catch(() => null);
+    if (!snapshot) return false;
+    const context = snapshot.context as Record<string, any> | undefined;
+    if (!context?.input?.signalsStored) return true;
+    const committed = await this.#parkedRunState(workflowsStore!, snapshot);
+    if (!committed) return false;
+    // `undefined`: the run's deadline closes it, or its store can't be named; either way it is still open.
+    return (
+      (await closeStoredSignalRun({
+        mastra: this.mastra,
+        runId,
+        input: context.input,
+        state: committed.state,
+      })) ?? false
+    );
+  }
+
+  /**
+   * The latest committed workflow state of a parked run, or `undefined` when
+   * it can't be determined. Until the loop's snapshot is saved as suspended
+   * (or canceled from there), the suspended iteration's state may not have
+   * reached it. While the run parks inside an iteration, the state is that
+   * iteration's own run: the same run a resume continues.
+   */
+  async #parkedRunState(
+    workflowsStore: WorkflowsStorage,
+    snapshot: WorkflowRunState,
+  ): Promise<{ state: unknown } | undefined> {
+    if (snapshot.status !== 'suspended' && snapshot.status !== 'canceled') return undefined;
+    const context = snapshot.context as Record<string, any>;
+    const suspended = Object.entries(context).find(
+      ([, result]) => result?.status === 'suspended' && result.suspendPayload?.__workflow_meta?.runId,
+    );
+    if (!suspended) return { state: context.__state ?? snapshot.value };
+    const [workflowName, result] = suspended;
+    const nested = await workflowsStore
+      .loadWorkflowSnapshot({ workflowName, runId: result.suspendPayload.__workflow_meta.runId })
+      .catch(() => null);
+    if (!nested) return undefined;
+    const nestedContext = nested.context as Record<string, any> | undefined;
+    return { state: nestedContext?.__state ?? nested.value };
   }
 
   // Workers elsewhere run the steps when this instance runs none (e.g. `MASTRA_WORKERS=false`).
@@ -1103,6 +1218,11 @@ export class EventedAgentExecutionEngine extends DefaultAgentExecutionEngine {
     completion: ExecutionCompletion,
   ): ExecutionOutcome {
     if (!sharedExecution) return super.finishExecution(runId, executionFence, sharedExecution, completion);
+    // A start refused before its dispatch reached no worker, so no worker will settle the run or end its streams:
+    // this process does, as it does for an execution that is not shared.
+    if ('error' in completion && isUndispatched(completion.error)) {
+      return super.finishExecution(runId, executionFence, sharedExecution, completion);
+    }
     executionFence?.detach();
     if ('error' in completion) {
       // With no successor, only the disconnected observer can close its stream.

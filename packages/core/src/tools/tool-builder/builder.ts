@@ -853,6 +853,7 @@ export class CoreToolBuilder extends MastraBase {
                 suspendPayload,
                 threadId,
                 resourceId,
+                runId: options.runId,
                 outputWriter: execOptions.outputWriter || options.outputWriter,
                 flushMessages: execOptions.flushMessages,
                 ...(execOptions.isBackgroundTask ? { isBackgroundTask: true } : {}),
@@ -1360,6 +1361,7 @@ export class CoreToolBuilder extends MastraBase {
         return validation;
       },
       hasSuspendSchema: !!this.getSuspendSchema(),
+      resumeSchema: this.getResumeSchema() ?? undefined,
       execute: this.originalTool.execute
         ? this.createExecute(
             this.originalTool,

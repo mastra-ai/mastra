@@ -56,6 +56,7 @@ export function GithubIntakeCard({
       icon={<SettingsIntegrationIcon provider="github" />}
       account={status?.installations.map(installation => installation.accountLogin).join(', ')}
       listed={listed}
+      attention={Boolean(reposError)}
       connection={listed ? connected && manageButton : status?.enabled === true && connectButton}
       description={githubDescription(status, unavailable)}
       action={

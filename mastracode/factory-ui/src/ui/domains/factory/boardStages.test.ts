@@ -4,14 +4,13 @@ import type { WorkItemSourceRow, WorkItem, WorkItemBoardSource as WorkItemSource
 import { describe, expect, it } from 'vitest';
 
 import {
-  boardLoadingStages,
   currentItemStageLabel,
   itemAppearsInStage,
   itemStageOptions,
   pullRequestMayEnter,
-} from './boardStages';
+  BOARD_STAGES,
+} from '@mastra/playground-ui/domains/factory';
 import { selfReviewWorkBoardInfo, shipBoard, workBoardInfo as work } from '../../../../e2e/ui/board-catalog';
-import { BOARD_STAGES } from './stages';
 
 function workItem(source: WorkItemSource, stages: string[]): WorkItem {
   return {
@@ -170,17 +169,5 @@ describe('pull request cards on a board with its own phase names', () => {
     expect(pullRequestMayEnter(shipBoard, issue, 'pr')).toBe(false);
     expect(pullRequestMayEnter(shipBoard, issue, 'make')).toBe(true);
     expect(currentItemStageLabel({ ...issue, stages: ['think', 'make'] }, shipBoard)).toBe('Make');
-  });
-});
-
-describe('boardLoadingStages', () => {
-  it("shows the intake setup loading in the board's own initial column only", () => {
-    const loading = boardLoadingStages({
-      board: shipBoard,
-      stages: shipBoard.phases.map(phase => ({ id: phase.id, label: phase.title })),
-      itemsPending: false,
-      intakePending: true,
-    });
-    expect([...loading]).toEqual(['inbox']);
   });
 });

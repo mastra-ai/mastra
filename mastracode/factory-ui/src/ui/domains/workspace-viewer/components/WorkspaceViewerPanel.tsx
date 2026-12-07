@@ -4,13 +4,13 @@ import { memo, useState } from 'react';
 import type { ReactNode } from 'react';
 import type { UseQueryResult } from '@tanstack/react-query';
 
-import type { WorkspaceChanges, WorkspaceChangesScope } from '../../../../api/types';
-import { useWorkspaceChanges, useWorkspaceFile } from '../../../../hooks/use-fs';
+import type { WorkspaceChanges, WorkspaceChangesScope } from '@internal/factory-contract';
+import { useWorkspaceChanges, useWorkspaceFile } from '@mastra/react/hooks/factory';
 import { useFactoryQuery } from '../../../../hooks/useFactories';
 import { useUserSessionQuery } from '../../../../hooks/useWorkspaces';
 import type { WorkspacePanelPage, WorkspaceSectionSlots } from '../context/WorkspacePanelContext';
-import { overviewClass } from '../layout';
-import type { WorkspacePanelSize } from '../layout';
+import { overviewClass } from '@mastra/playground-ui/domains/factory/session/thread/workspace-viewer/layout';
+import type { WorkspacePanelSize } from '@mastra/playground-ui/domains/factory/session/thread/workspace-viewer/layout';
 import type { RepositoryProviders } from './changes/tree/change-tree';
 import { PanelFrame } from './PanelFrame';
 import { PanelSubject } from './PanelSubject';
@@ -18,7 +18,7 @@ import { RecreateSandboxAction } from './RecreateSandboxAction';
 import { WorkspaceChangesPanel } from './WorkspaceChangesPanel';
 import { WorkspaceFileBrowser } from './WorkspaceFileBrowser';
 import { WorkspaceFileViewer } from './WorkspaceFileViewer';
-import { WorkspaceSection } from './WorkspaceSection';
+import { WorkspaceBranchSkeleton, WorkspaceSection } from './WorkspaceSection';
 import type { WorkspaceChangesSummary } from './WorkspaceChangesCard';
 import { selectWorkspaceFilePreview } from './workspace-file-preview';
 import { unreadableRepositories } from './changes/unreadable-repositories';
@@ -123,7 +123,7 @@ export const WorkspaceViewerPanel = memo(function WorkspaceViewerPanel({
   ) : undefined;
   const workspace = ({ changeRequest, repository }: WorkspaceSectionSlots = {}) => (
     <WorkspaceSection
-      loading={session.isLoading}
+      branchPlaceholder={session.isLoading ? <WorkspaceBranchSkeleton /> : undefined}
       workspace={
         session.data
           ? {

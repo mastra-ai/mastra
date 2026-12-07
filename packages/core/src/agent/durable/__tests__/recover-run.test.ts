@@ -19,6 +19,7 @@ import { EventEmitterPubSub } from '../../../events/event-emitter';
 import type { PubSub } from '../../../events/pubsub';
 import { noopLogger } from '../../../logger/noop-logger';
 import { Mastra } from '../../../mastra';
+import { MockMemory } from '../../../memory/mock';
 import type { ObservabilityEntrypoint, ObservabilityInstance } from '../../../observability';
 import { InMemoryStore } from '../../../storage';
 import { createTool } from '../../../tools';
@@ -27,6 +28,7 @@ import { Agent } from '../../agent';
 import { agentThreadStreamRuntime } from '../../thread-stream-runtime';
 import { AGENT_STREAM_TOPIC, AgentStreamEventTypes, DurableStepIds } from '../constants';
 import { createDurableAgent } from '../create-durable-agent';
+import { createEventedAgent } from '../create-evented-agent';
 import type { DurableAgent } from '../durable-agent';
 import { DefaultAgentExecutionEngine } from '../execution-engine';
 import {
@@ -89,14 +91,25 @@ function makeMockModel(modelId?: string): LanguageModelV2 {
   }) as unknown as LanguageModelV2;
 }
 
-function createDurableWithStore(agentId: string, store = new InMemoryStore(), pubsub?: PubSub) {
+function createDurableWithStore(
+  agentId: string,
+  store = new InMemoryStore(),
+  pubsub?: PubSub,
+  /** Auto-cleanup grace period; tests that drain the timer pass a short one. */
+  cleanupTimeoutMs?: number,
+) {
   const baseAgent = new Agent({
     id: agentId,
     name: agentId,
     instructions: 'x',
     model: makeMockModel(),
   });
-  const agent = createDurableAgent({ agent: baseAgent, pubsub, ...(pubsub ? { cache: false } : {}) });
+  const agent = createDurableAgent({
+    agent: baseAgent,
+    pubsub,
+    ...(pubsub ? { cache: false } : {}),
+    ...(cleanupTimeoutMs === undefined ? {} : { cleanupTimeoutMs }),
+  });
   void new Mastra({
     agents: { [agentId]: agent as any },
     storage: store,
@@ -355,6 +368,41 @@ describe('DurableAgent.recover(runId)', () => {
     expect(drainPendingSignals?.('pending')).toEqual([
       expect.objectContaining({ type: 'user', contents: 'after restart' }),
     ]);
+
+    await globalRunRegistry.get(runId)?.workflowExecution;
+    recovered.cleanup();
+  });
+
+  // A run started where its signals stay in memory, recovered by a process whose evented agent would store them.
+  it('keeps signals of a recovered run where the run started keeping them', async () => {
+    const eventedStore = new InMemoryStore();
+    const evented = createEventedAgent({
+      agent: new Agent({
+        id: 'agent-E',
+        name: 'agent-E',
+        instructions: 'x',
+        model: makeMockModel(),
+        memory: new MockMemory({ storage: eventedStore }),
+      }),
+      pubsub: new EventEmitterPubSub(),
+    });
+    void new Mastra({ agents: { 'agent-E': evented as any }, storage: eventedStore, logger: false });
+    const runId = 'run-recovered-map-signal';
+    // The seeded run input carries no `signalsStored`, as a run that keeps its signals in memory.
+    await seed(eventedStore, runId, 'running', 'agent-E');
+    stubWorkflow(evented as unknown as DurableAgent, 'success');
+
+    const recovered = await evented.recover(runId);
+    const signalResult = evented.sendSignal(
+      { type: 'user-message', contents: 'after restart' },
+      { runId, resourceId: 'r', threadId: 't' },
+    );
+
+    await expect(signalResult.accepted).resolves.toEqual({ action: 'deliver', runId });
+    expect(globalRunRegistry.get(runId)?.drainPendingSignals?.('pending')).toEqual([
+      expect.objectContaining({ type: 'user', contents: 'after restart' }),
+    ]);
+    expect(await eventedStore.stores.memory!.listPendingSignals({ threadId: 't' })).toEqual([]);
 
     await globalRunRegistry.get(runId)?.workflowExecution;
     recovered.cleanup();
@@ -1249,6 +1297,7 @@ describe('DurableAgent.recover(runId)', () => {
       deleteWorkflowRunById: vi.fn(async () => {}),
     } as any);
 
+    const closeContinuation = vi.spyOn(agentThreadStreamRuntime, 'closeRunContinuation');
     const recovered = await failedAgent.recover(runId);
     await expect(globalRunRegistry.get(runId)?.workflowExecution).rejects.toThrow('terminal failure');
 
@@ -1258,6 +1307,11 @@ describe('DurableAgent.recover(runId)', () => {
     expect(errorEvents).toHaveLength(1);
     expect((errorEvents[0]?.[1] as any).data.error.message).toBe('terminal failure');
     recovered.cleanup();
+
+    // Cleanup after a successful setup still revokes the recovered output's
+    // continuation (the setup-failure guard above must not skip it).
+    expect(closeContinuation).toHaveBeenCalledTimes(1);
+    expect(closeContinuation.mock.calls[0]![0]).toBe(recovered.output);
   });
 
   it('rolls back thread registration when terminal error publication fails', async () => {
@@ -1310,6 +1364,46 @@ describe('DurableAgent.recover(runId)', () => {
     );
     expect(errorEvents).toHaveLength(1);
     expect((errorEvents[0]?.[1] as any).data.error.message).toBe('pubsub subscription failed');
+    expect(workflow.createRun).not.toHaveBeenCalled();
+    expect(globalRunRegistry.get(runId)).toBeUndefined();
+    expect(failingAgent.runRegistry.get(runId)).toBeUndefined();
+  });
+
+  it('drains the recover auto-cleanup timer when the subscription fails before setup returns', async () => {
+    // The failed subscription notifies onError, and recover's onError wrapper
+    // arms the auto-cleanup timer. Setup never returns in that case, so the
+    // release closure must not touch the recovered stream output it would have
+    // produced: with a short grace period an unguarded closure throws a
+    // ReferenceError once the timer fires, which Vitest reports as an uncaught
+    // error of this file (the regression oracle — no uncaughtException trap).
+    const runId = 'run-ready-fail-cleanup';
+    const subscribeError = new Error('pubsub subscription failed');
+    const failingStore = new InMemoryStore();
+    const failingPubsub = new EventEmitterPubSub();
+    const actualSubscribe = failingPubsub.subscribe.bind(failingPubsub);
+    vi.spyOn(failingPubsub, 'subscribe').mockImplementation((topic, callback, options) => {
+      if (topic === AGENT_STREAM_TOPIC(runId)) {
+        return Promise.reject(subscribeError);
+      }
+      return actualSubscribe(topic, callback, options);
+    });
+    const { agent: failingAgent } = createDurableWithStore('agent-ready-fail-cleanup', failingStore, failingPubsub, 1);
+    await seed(failingStore, runId, 'running', 'agent-ready-fail-cleanup');
+    const workflow = stubWorkflow(failingAgent, 'success');
+    const onError = vi.fn();
+    const onFinish = vi.fn();
+    const onAbort = vi.fn();
+
+    await expect(failingAgent.recover(runId, { onError, onFinish, onAbort })).rejects.toThrow(
+      'pubsub subscription failed',
+    );
+    // Let the armed auto-cleanup timer fire before asserting.
+    await new Promise(resolve => setTimeout(resolve, 25));
+
+    expect(onError).toHaveBeenCalledTimes(1);
+    expect((onError.mock.calls[0]![0] as { error: Error }).error).toBe(subscribeError);
+    expect(onFinish).not.toHaveBeenCalled();
+    expect(onAbort).not.toHaveBeenCalled();
     expect(workflow.createRun).not.toHaveBeenCalled();
     expect(globalRunRegistry.get(runId)).toBeUndefined();
     expect(failingAgent.runRegistry.get(runId)).toBeUndefined();

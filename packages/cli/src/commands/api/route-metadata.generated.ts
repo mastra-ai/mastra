@@ -276,6 +276,82 @@ export const API_ROUTE_METADATA = {
       "kind": "single"
     }
   },
+  "GET /agents/:agentId/threads/:threadId/objective": {
+    "method": "GET",
+    "path": "/agents/:agentId/threads/:threadId/objective",
+    "pathParams": [
+      "agentId",
+      "threadId"
+    ],
+    "queryParams": [
+      "resourceId"
+    ],
+    "bodyParams": [],
+    "hasQuery": true,
+    "hasBody": false,
+    "responseShape": {
+      "kind": "single"
+    }
+  },
+  "PUT /agents/:agentId/threads/:threadId/objective": {
+    "method": "PUT",
+    "path": "/agents/:agentId/threads/:threadId/objective",
+    "pathParams": [
+      "agentId",
+      "threadId"
+    ],
+    "queryParams": [
+      "resourceId"
+    ],
+    "bodyParams": [
+      "judgeModelId",
+      "maxRuns",
+      "objective"
+    ],
+    "hasQuery": true,
+    "hasBody": true,
+    "responseShape": {
+      "kind": "single"
+    }
+  },
+  "PATCH /agents/:agentId/threads/:threadId/objective": {
+    "method": "PATCH",
+    "path": "/agents/:agentId/threads/:threadId/objective",
+    "pathParams": [
+      "agentId",
+      "threadId"
+    ],
+    "queryParams": [
+      "resourceId"
+    ],
+    "bodyParams": [
+      "judgeModelId",
+      "maxRuns",
+      "status"
+    ],
+    "hasQuery": true,
+    "hasBody": true,
+    "responseShape": {
+      "kind": "single"
+    }
+  },
+  "DELETE /agents/:agentId/threads/:threadId/objective": {
+    "method": "DELETE",
+    "path": "/agents/:agentId/threads/:threadId/objective",
+    "pathParams": [
+      "agentId",
+      "threadId"
+    ],
+    "queryParams": [
+      "resourceId"
+    ],
+    "bodyParams": [],
+    "hasQuery": true,
+    "hasBody": false,
+    "responseShape": {
+      "kind": "single"
+    }
+  },
   "POST /agents/:agentId/threads/signals/cancel": {
     "method": "POST",
     "path": "/agents/:agentId/threads/signals/cancel",
@@ -1467,6 +1543,79 @@ export const API_ROUTE_METADATA = {
     "responseShape": {
       "kind": "object-property",
       "listProperty": "clonedMessages"
+    }
+  },
+  "POST /memory/threads/:threadId/branch": {
+    "method": "POST",
+    "path": "/memory/threads/:threadId/branch",
+    "pathParams": [
+      "threadId"
+    ],
+    "queryParams": [
+      "agentId"
+    ],
+    "bodyParams": [
+      "branchPointMessageId",
+      "metadata",
+      "title"
+    ],
+    "hasQuery": true,
+    "hasBody": true,
+    "responseShape": {
+      "kind": "single"
+    }
+  },
+  "GET /memory/threads/:threadId/parent": {
+    "method": "GET",
+    "path": "/memory/threads/:threadId/parent",
+    "pathParams": [
+      "threadId"
+    ],
+    "queryParams": [
+      "agentId"
+    ],
+    "bodyParams": [],
+    "hasQuery": true,
+    "hasBody": false,
+    "responseShape": {
+      "kind": "single"
+    }
+  },
+  "GET /memory/threads/:threadId/branches": {
+    "method": "GET",
+    "path": "/memory/threads/:threadId/branches",
+    "pathParams": [
+      "threadId"
+    ],
+    "queryParams": [
+      "agentId",
+      "page",
+      "perPage"
+    ],
+    "bodyParams": [],
+    "hasQuery": true,
+    "hasBody": false,
+    "responseShape": {
+      "kind": "object-property",
+      "listProperty": "branches",
+      "paginationProperty": "page"
+    }
+  },
+  "GET /memory/threads/:threadId/branch-history": {
+    "method": "GET",
+    "path": "/memory/threads/:threadId/branch-history",
+    "pathParams": [
+      "threadId"
+    ],
+    "queryParams": [
+      "agentId"
+    ],
+    "bodyParams": [],
+    "hasQuery": true,
+    "hasBody": false,
+    "responseShape": {
+      "kind": "object-property",
+      "listProperty": "history"
     }
   },
   "POST /memory/threads/:threadId/transfer": {
@@ -3250,6 +3399,32 @@ export const API_ROUTE_METADATA = {
     "hasBody": false,
     "responseShape": {
       "kind": "record"
+    }
+  },
+  "GET /knowledge/:knowledgeKey/pages/:pageId/sequence": {
+    "method": "GET",
+    "path": "/knowledge/:knowledgeKey/pages/:pageId/sequence",
+    "pathParams": [
+      "knowledgeKey",
+      "pageId"
+    ],
+    "queryParams": [
+      "cursor",
+      "includeDeleted",
+      "limit",
+      "order",
+      "q",
+      "since",
+      "type",
+      "until",
+      "untyped"
+    ],
+    "bodyParams": [],
+    "hasQuery": true,
+    "hasBody": false,
+    "responseShape": {
+      "kind": "object-property",
+      "listProperty": "items"
     }
   },
   "GET /workspaces": {
@@ -5948,6 +6123,7 @@ export const API_ROUTE_METADATA = {
     ],
     "queryParams": [],
     "bodyParams": [
+      "agentModel",
       "attempt",
       "requestContext"
     ],

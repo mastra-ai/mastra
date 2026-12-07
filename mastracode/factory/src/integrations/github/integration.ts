@@ -866,10 +866,13 @@ export class GithubIntegration implements FactoryIntegration {
   }
 
   #repositoryClient(connection: IntegrationConnection, sourceId: string) {
-    const installationId = getGithubInstallationId(connection);
     const parts = splitRepoFullName(sourceId);
     if (!parts) throw new Error('GitHub pull requests require an owner/repository source.');
-    return { octokit: this.getInstallationOctokit(installationId), parts };
+    // A user OAuth token — a reviewer's PAT — authors the write as that user,
+    // while an installation token authors it as the App, which cannot approve
+    // the App's own pull request.
+    if (connection.type === 'oauth') return { octokit: this.getUserOctokit(connection.accessToken), parts };
+    return { octokit: this.getInstallationOctokit(getGithubInstallationId(connection)), parts };
   }
 
   async #listPullRequests(input: InputOf<'listPullRequests'>) {
@@ -1622,7 +1625,7 @@ interface GithubPullRequestData {
   merged_at?: string | null;
   mergeable?: boolean | null;
   base: { ref: string };
-  head: { ref: string; sha: string };
+  head: { ref: string; sha: string; repo?: { id: number } | null };
   created_at: string;
   updated_at: string;
 }
@@ -1671,6 +1674,7 @@ function parsePullRequest(pr: GithubPullRequestData): PullRequest {
     baseBranch: pr.base.ref,
     headBranch: pr.head.ref,
     headSha: pr.head.sha,
+    ...(pr.head.repo?.id != null ? { headRepositoryExternalId: String(pr.head.repo.id) } : {}),
     createdAt: pr.created_at,
     updatedAt: pr.updated_at,
   };

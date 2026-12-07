@@ -333,6 +333,24 @@ export interface ObservationConfig {
    * @default ['image/*', 'application/pdf']
    */
   observeAttachments?: 'auto' | boolean | string[];
+
+  /**
+   * Whether assistant reasoning parts are sent to the Observer.
+   *
+   * Reasoning is shown to the Observer as a `Reasoning:` line inside the
+   * conversation history, so the Observer can record the assistant's own
+   * thinking as something the user said. Reasoning can also make up most of
+   * the Observer's input on long tool-calling runs.
+   *
+   * Set to `false` to leave reasoning out of the Observer's input and out of
+   * the context other threads of the same resource show to the agent.
+   *
+   * In v2 this option will be removed and reasoning will always be left out
+   * of the Observer's input, as if it were set to `false`.
+   *
+   * @default true
+   */
+  observeReasoning?: boolean;
 }
 
 /**
@@ -1025,6 +1043,12 @@ export interface ObservationalMemoryConfig {
   memory?: Memory;
 
   /**
+   * Append live relative-date cues after observations. Set false to omit the cues.
+   * @default true
+   */
+  liveDateHints?: boolean;
+
+  /**
    * Enable retrieval-mode observation group metadata.
    * When true, observation groups are treated as durable pointers to raw
    * message history and a `recall` tool is registered so the actor can
@@ -1266,6 +1290,8 @@ export interface ResolvedObservationConfig {
   threadTitle?: boolean;
   /** Filter for attachment parts forwarded to the Observer model */
   observeAttachments: 'auto' | boolean | string[];
+  /** Whether assistant reasoning parts are sent to the Observer */
+  observeReasoning: boolean;
   /** Resolved observer extractors, including enabled built-ins and user extractors */
   extractors: Extractor<any>[];
 }

@@ -619,6 +619,9 @@ export class MessageList {
       ...(lastStepBoundary ? { lastStepBoundary } : {}),
       ...(prunedResponseMessageIds.length > 0 ? { prunedResponseMessageIds } : {}),
       ...(this.#embeddedMessages.size > 0 ? { embeddedMessages: Object.fromEntries(this.#embeddedMessages) } : {}),
+      ...(this.responseMessageSplits.size > 0
+        ? { responseMessageSplits: Object.fromEntries(this.responseMessageSplits) }
+        : {}),
     };
   }
 
@@ -670,7 +673,7 @@ export class MessageList {
     this.taggedSystemMessages = data.taggedSystemMessages;
     this.memoryInfo = data.memoryInfo;
     this._agentNetworkAppend = data.agentNetworkAppend;
-    this.responseMessageSplits.clear();
+    this.responseMessageSplits = new Map(Object.entries(state.responseMessageSplits ?? {}));
     for (const message of this.messages) {
       this.updateLastCreatedAt(message);
     }
@@ -1763,20 +1766,29 @@ export class MessageList {
 
   /**
    * Same as {@link drainUnsavedMessages}, plus `restore`, which marks the drained
-   * messages unsaved again so a later save writes them after this one failed.
+   * messages unsaved again so a later save writes them after this one failed, and
+   * `generatedMessageIds`, the IDs of the response messages this run generated.
    */
-  public drainUnsavedMessagesForSave(): { messages: MastraDBMessage[]; restore: () => void } {
+  public drainUnsavedMessagesForSave(): {
+    messages: MastraDBMessage[];
+    generatedMessageIds: string[];
+    restore: () => void;
+  } {
     const userMessages = [...this.newUserMessages];
     const responseMessages = [...this.newResponseMessages];
     const resaveIds = [...this.#messagesToResave];
     const messages = this.messages.filter(
       m => this.newUserMessages.has(m) || this.newResponseMessages.has(m) || this.#messagesToResave.has(m.id),
     );
+    const generatedMessageIds = messages
+      .filter(message => this.newResponseMessages.has(message))
+      .map(message => message.id);
     this.newUserMessages.clear();
     this.newResponseMessages.clear();
     this.#messagesToResave.clear();
     return {
       messages: messages.map(message => this.transformMessageForTranscript(message)),
+      generatedMessageIds,
       restore: () => {
         for (const message of userMessages) {
           if (this.messages.includes(message)) this.newUserMessages.add(message);

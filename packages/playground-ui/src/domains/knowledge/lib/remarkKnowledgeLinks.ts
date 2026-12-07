@@ -69,3 +69,29 @@ function splitText(node: Text, pattern: RegExp): PhrasingContent[] | null {
   if (last < value.length) parts.push({ type: 'text', value: value.slice(last) });
   return parts;
 }
+
+/**
+ * A remark plugin that keeps the single line breaks of chat-like text: each line break inside a text node
+ * becomes a `break`. It runs on the parsed tree, so code blocks, inline code and headings stay as written.
+ */
+export function remarkKeepLineBreaks() {
+  return (tree: Root) => {
+    keepBreaks(tree);
+  };
+}
+
+function keepBreaks(node: Parent) {
+  const children: Parent['children'] = [];
+  for (const child of node.children) {
+    if (child.type === 'text' && child.value.includes('\n')) {
+      child.value.split('\n').forEach((value, index) => {
+        if (index > 0) children.push({ type: 'break' });
+        if (value) children.push({ type: 'text', value });
+      });
+      continue;
+    }
+    if ('children' in child) keepBreaks(child);
+    children.push(child);
+  }
+  node.children = children;
+}

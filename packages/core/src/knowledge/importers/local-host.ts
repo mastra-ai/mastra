@@ -10,6 +10,7 @@ import { unwrapKnowledgeStorage } from '../changes';
 import type { KnowledgeHostWriter } from '../host-writes';
 import { KnowledgeImporterHostError } from './define';
 import {
+  MAX_KNOWLEDGE_IMPORT_FINGERPRINT_READ,
   KnowledgeImporterHostConflictError,
   canonicalJson,
   knowledgeImporterFlushDigest,
@@ -17,24 +18,32 @@ import {
   parseKnowledgeImporterFlushBody,
 } from './host';
 import type {
+  KnowledgeImporterCapabilities,
   KnowledgeImporterHost,
   KnowledgeImporterRunBinding,
   KnowledgeImporterRunStart,
   KnowledgeImporterStartRunOptions,
   NormalizedKnowledgeImporterFinish,
 } from './host';
+import { applyKnowledgeImportSequenceOps } from './sequence-sink';
+import type { KnowledgeImportItemEmbedJob } from './sequence-sink';
 import {
   applyKnowledgeImportFlush,
+  coalesceKnowledgeImportOps,
   KNOWLEDGE_IMPORT_SETTLE_RESTART_KEY,
   KNOWLEDGE_IMPORT_SETTLE_SEEN_KEY,
   parseKnowledgeImportTarget,
 } from './sink';
 import type { KnowledgeImportEmbedJob } from './sink';
+import { isKnowledgeImporterSequenceOp } from './types';
 import type {
   KnowledgeImportCounts,
   KnowledgeImporterFinishRequest,
   KnowledgeImporterFlush,
   KnowledgeImporterFlushReceipt,
+  KnowledgeImporterPageOp,
+  KnowledgeImporterSequenceOp,
+  KnowledgeImportItemCounts,
   KnowledgeImporterRunReceipt,
 } from './types';
 
@@ -63,7 +72,8 @@ export interface LocalKnowledgeImporterHostOptions {
   /**
    * Wall-clock budget for one flush's settle slice; it stops before the next node once this has
    * passed. Default 10 seconds, well inside `flushBudgetMs`. Settle work is also capped at 200
-   * nodes examined and 50 moves per flush.
+   * nodes examined and 50 moves per flush. At 0 or less nothing settles, and a run doesn't chain
+   * for linking pages a flush left to re-resolve.
    */
   settleBudgetMs?: number;
   /**
@@ -216,6 +226,12 @@ class AdmitRefusal extends Error {
   }
 }
 
+/** What this host takes: sequence ops only over a store that has sequence storage. */
+const localCapabilities = (storage: KnowledgeStorage): KnowledgeImporterCapabilities => ({
+  contract: 2,
+  sequences: !!storage.sequences,
+});
+
 const conflict = (code: KnowledgeImporterHostConflictError['code'], message: string) =>
   new KnowledgeImporterHostConflictError(code, message);
 
@@ -259,6 +275,11 @@ const storedReceipt = (receipt: unknown): KnowledgeImporterFlushReceipt => {
   return { ...stored, merged: stored.merged ?? 0 };
 };
 
+/** Sequence item counts are stored flat beside the page counts, as `items.<count>`. */
+const ITEM_COUNTS = ['created', 'updated', 'unchanged', 'removed', 'refused'] as const;
+const flatItemCounts = (items: KnowledgeImportItemCounts) =>
+  Object.fromEntries(ITEM_COUNTS.map(key => [`items.${key}`, items[key]]));
+
 const receiptCounts = (counts: Record<string, number>): KnowledgeImportCounts => ({
   created: counts.created ?? 0,
   updated: counts.updated ?? 0,
@@ -268,6 +289,17 @@ const receiptCounts = (counts: Record<string, number>): KnowledgeImportCounts =>
   stubbed: counts.stubbed ?? 0,
   merged: counts.merged ?? 0,
   refused: counts.refused ?? 0,
+  ...(ITEM_COUNTS.some(key => `items.${key}` in counts)
+    ? {
+        items: {
+          created: counts['items.created'] ?? 0,
+          updated: counts['items.updated'] ?? 0,
+          unchanged: counts['items.unchanged'] ?? 0,
+          removed: counts['items.removed'] ?? 0,
+          refused: counts['items.refused'] ?? 0,
+        },
+      }
+    : {}),
 });
 
 /**
@@ -322,6 +354,7 @@ export function createLocalKnowledgeImporterHost(
 ): KnowledgeImporterServiceHost {
   const author = options.author ?? (binding => `importer:${binding.id}`);
   const leaseMs = options.leaseMs;
+  const settleBudgetMs = options.settleBudgetMs ?? DEFAULT_SETTLE_BUDGET_MS;
   /** The clock leases are judged by: the store's under `leaseMs`, else this process's. */
   const clock = async (importers: KnowledgeImportersStorage) => (leaseMs !== undefined ? importers.now() : new Date());
   /** Why a running run is no longer live at `now`, or null while it is. */
@@ -344,6 +377,9 @@ export function createLocalKnowledgeImporterHost(
     );
   const listBindings = async () =>
     typeof options.bindings === 'function' ? await options.bindings() : options.bindings;
+
+  // Runs already told their store can't place items by path; cleared when the run ends.
+  const pathWarned = new Set<string>();
 
   const storageAndImporters = async (): Promise<{
     storage: KnowledgeStorage;
@@ -388,6 +424,67 @@ export function createLocalKnowledgeImporterHost(
     }
   };
 
+  // Batch each sequence's items, then recheck after publishing. Repairs stay bounded and best effort.
+  const runItemEmbeds = async (storage: KnowledgeStorage, jobs: KnowledgeImportItemEmbedJob[]) => {
+    const semantic = writer.semantic;
+    const sequences = storage.sequences;
+    if (!semantic || !sequences) return;
+    for (const job of jobs) {
+      try {
+        let items = await sequences.getItemsByExternalId({
+          sequenceId: job.sequenceId,
+          externalIds: job.externalIds,
+        });
+        for (let repairs = 0; items.size; repairs++) {
+          const batch = [...items.values()];
+          await semantic.indexItems(job.sequenceId, batch).catch(error => {
+            const stored = (error as { knowledgeStoredItems?: number }).knowledgeStoredItems;
+            if (stored === undefined) throw error;
+            writer.warn(
+              `Knowledge importer: indexing items of sequence ${job.sequenceId} failed after commit: ${String(error)}`,
+            );
+            // A later batch can fail after earlier vectors publish; reconcile that prefix anyway.
+            items = new Map([...items].slice(0, stored));
+          });
+          const latest = await sequences.getItemsByExternalId({
+            sequenceId: job.sequenceId,
+            externalIds: [...items.keys()],
+          });
+          const removed = [...items].filter(([id]) => !latest.get(id) || latest.get(id)?.deletedAt);
+          // A store that can't delete vectors (Astra) must not stop the repair of live items below.
+          await semantic
+            .removeItems(
+              job.sequenceId,
+              removed.map(([, item]) => item.id),
+            )
+            .catch(error =>
+              writer.warn(
+                `Knowledge importer: removing vectors of ${removed.length} removed items of sequence ${job.sequenceId} failed after commit: ${String(error)}`,
+              ),
+            );
+          const changed = new Map(
+            [...items].flatMap(([id, indexed]) => {
+              const item = latest.get(id);
+              return item && !item.deletedAt && item.version > indexed.version ? [[id, item] as const] : [];
+            }),
+          );
+          if (!changed.size) break;
+          if (repairs === MAX_REINDEX_ROUNDS) {
+            writer.warn(
+              `Knowledge importer: sequence ${job.sequenceId} items ${[...changed.keys()].join(', ')} changed during indexing; stopped after ${MAX_REINDEX_ROUNDS} repairs.`,
+            );
+            break;
+          }
+          items = changed;
+        }
+      } catch (error) {
+        writer.warn(
+          `Knowledge importer: indexing ${job.externalIds.length} items of sequence ${job.sequenceId} failed after commit: ${String(error)}`,
+        );
+      }
+    }
+  };
+
   /**
    * Ends the binding's running run when its runner is gone (O3 §D): past its deadline, or no
    * heartbeat within `staleRunAfterMs`. Called under the writer guard and registration lock; the run row is
@@ -395,7 +492,10 @@ export function createLocalKnowledgeImporterHost(
    * flushes and finish are refused as `run_not_active`; exact replays still return receipts.
    */
   const staleAfter = leaseMs ?? options.staleRunAfterMs ?? DEFAULT_STALE_RUN_AFTER_MS;
-  /** Ends `run` if it isn't live; the caller holds the guard and the run's lock. */
+  /**
+   * Ends `run` if it isn't live; the caller holds the guard and the run's lock. The caller clears the
+   * run's path-warning marker once its transaction commits: a rollback brings the run back.
+   */
   const expireLocked = async (importers: KnowledgeImportersStorage, run: KnowledgeImporterRunRecord) => {
     const why = lapsed(run, await clock(importers), staleAfter);
     if (!why) return false;
@@ -408,13 +508,16 @@ export function createLocalKnowledgeImporterHost(
     });
     return true;
   };
+  /** Ends the binding's runs that aren't live, returning the ones it ended. */
   const reclaimStaleRuns = async (importers: KnowledgeImportersStorage, bindingId: string) => {
+    const ended: string[] = [];
     for (const candidate of await importers.listRuns(bindingId)) {
       if (candidate.status !== 'running') continue;
       const run = await importers.lockRun(candidate.id);
       if (!run || run.status !== 'running') continue;
-      await expireLocked(importers, run);
+      if (await expireLocked(importers, run)) ended.push(run.id);
     }
+    return ended;
   };
 
   /**
@@ -486,7 +589,7 @@ export function createLocalKnowledgeImporterHost(
               throw conflict('stale_generation', 'The claim belongs to another writer generation or write path.');
             }
             await importers.registerBinding({ id: binding.id, importer: binding.importer, target: binding.target });
-            await reclaimStaleRuns(importers, binding.id);
+            const ended = await reclaimStaleRuns(importers, binding.id);
             // r352 S4: the claim, the scope and the run row commit together or not at all.
             if (start?.admit) {
               try {
@@ -513,7 +616,7 @@ export function createLocalKnowledgeImporterHost(
             const state: Record<string, string> = Object.fromEntries(
               Object.entries(saved).filter(([key]) => !key.startsWith(RESERVED_STATE_PREFIX)),
             );
-            return { run, state };
+            return { run, state, ended };
           });
         let result: Awaited<ReturnType<typeof attempt>>;
         try {
@@ -525,6 +628,7 @@ export function createLocalKnowledgeImporterHost(
           exclusive = true;
           result = await attempt();
         }
+        for (const runId of result.ended) pathWarned.delete(runId);
         if (result.run.status !== 'started') return { status: 'skipped', runId: result.run.run.id };
         return {
           status: 'started',
@@ -533,6 +637,7 @@ export function createLocalKnowledgeImporterHost(
           state: result.state,
           lastSeq: result.run.run.lastSeq,
           binding,
+          capabilities: localCapabilities(storage),
         };
       } catch (error) {
         if (error instanceof SkippedClaim) return { status: 'skipped', runId: error.runId };
@@ -578,6 +683,18 @@ export function createLocalKnowledgeImporterHost(
         if (replayed.digest !== digest) throw conflict('digest_mismatch', 'This seq was committed with other content.');
         return storedReceipt(replayed.receipt);
       }
+      const pageOps: KnowledgeImporterPageOp[] = [];
+      const sequenceOps: KnowledgeImporterSequenceOp[] = [];
+      for (const op of body.ops) {
+        if (isKnowledgeImporterSequenceOp(op)) sequenceOps.push(op);
+        else pageOps.push(op);
+      }
+      // A store without sequence storage takes no sequence items or declarations: the whole flush is
+      // refused before anything applies.
+      const declaresSequence = pageOps.some(op => op.op !== 'remove' && op.item.sequence);
+      if ((sequenceOps.length > 0 || declaresSequence) && !localCapabilities(storage).sequences) {
+        throw conflict('unsupported', 'This host takes no sequences; nothing in the flush was applied.');
+      }
       const [peek, peekRun] = await Promise.all([
         rootImporters.readWriterGuard(),
         rootImporters.getRun(flush.runId),
@@ -609,15 +726,18 @@ export function createLocalKnowledgeImporterHost(
         if (cutoff > Date.now()) deadlineAt = Math.min(deadlineAt, cutoff);
       }
       let embeds: KnowledgeImportEmbedJob[] = [];
+      let itemEmbeds: KnowledgeImportItemEmbedJob[] = [];
       // Only a timeout after the settle slice started counts against settling (O3 §C″).
       let settling = false;
       // Logged once the flush commits: a rollback after the op-by-op save applies nothing.
       let fallbackWarning: string | undefined;
+      let pathsUnsupported = false;
       try {
         const write = (deadlineAt: number) =>
           storage.transaction(
             async tx => {
               fallbackWarning = undefined;
+              pathsUnsupported = false;
               const importers = tx.importers!;
               // Guard before run (O2 lock order); exclusive only until the first write is marked.
               const guard = await importers.lockWriterGuard(peek.firstWriteAt ? 'share' : 'update');
@@ -660,7 +780,7 @@ export function createLocalKnowledgeImporterHost(
                 binding,
                 scope,
                 runId: run.id,
-                ops: body.ops,
+                ops: pageOps,
                 provenance: { author: resolvedAuthor.author },
                 // After a settle slice timed out, the next uses half as many nodes; after three in a
                 // row the run stops settling (O3 §C″).
@@ -671,10 +791,11 @@ export function createLocalKnowledgeImporterHost(
                         after: restarting ? null : hostState[SETTLE_CURSOR_KEY] || null,
                         candidates: Math.max(1, SETTLE_CANDIDATES >> timeouts),
                         moves: SETTLE_MOVES,
-                        until: Math.min(Date.now() + (options.settleBudgetMs ?? DEFAULT_SETTLE_BUDGET_MS), deadlineAt),
+                        until: Math.min(Date.now() + settleBudgetMs, deadlineAt),
                         onStart: () => {
                           settling = true;
                         },
+                        state: hostState,
                       },
                     }
                   : {}),
@@ -682,6 +803,27 @@ export function createLocalKnowledgeImporterHost(
               if (applied.fallback) {
                 fallbackWarning = `Knowledge importer: flush ${flush.seq} of run ${run.id} saved op by op instead of batched (${applied.fallback})`;
               }
+              pathsUnsupported = !!applied.pathsUnsupported;
+              // Sequence declarations and items land after the pages they name, in the same transaction.
+              const refusedPages = new Set(applied.refused.map(refusal => refusal.sourceId));
+              // A sequence write that runs out of time is not the settle pass's timeout; a deadline at
+              // commit still is, as the settle work it rolls back may be what ran long.
+              const wasSettling = settling;
+              settling = false;
+              const sequenced = await applyKnowledgeImportSequenceOps({
+                storage: tx,
+                importers,
+                bindingId: binding.id,
+                // From the op that wins for each page, as the page sink applies them.
+                declarations: coalesceKnowledgeImportOps(pageOps).flatMap(op =>
+                  op.op !== 'remove' && op.item.sequence && !refusedPages.has(op.item.sourceId) ? [op.item] : [],
+                ),
+                ops: sequenceOps,
+                writtenBy: resolvedAuthor.author,
+                schema: name => writer.schema(name),
+              });
+              settling = wasSettling;
+              const refused = [...applied.refused, ...sequenced.refused];
               const settled = applied.settle;
               const hostUpdates: Record<string, string> = {};
               if (settled && (settled.cursor ?? '') !== (hostState[SETTLE_CURSOR_KEY] ?? '')) {
@@ -699,8 +841,10 @@ export function createLocalKnowledgeImporterHost(
               const receipt: KnowledgeImporterFlushReceipt = {
                 seq: flush.seq,
                 ...applied.counts,
-                refused: applied.refused,
+                ...(sequenceOps.length > 0 ? { items: sequenced.items } : {}),
+                refused,
                 pending: settled?.pending ?? false,
+                ...(settled?.linksPending ? { linksPending: settled.linksPending } : {}),
                 ...(applied.fallback ? { fallback: applied.fallback } : {}),
               };
               await importers.recordFlush({
@@ -711,13 +855,16 @@ export function createLocalKnowledgeImporterHost(
                 receipt,
                 counts: {
                   ...applied.counts,
-                  refused: applied.refused.length,
+                  ...(sequenceOps.length > 0 ? flatItemCounts(sequenced.items) : {}),
+                  refused: refused.length,
                   settled: settled?.settled ?? 0,
+                  ...(applied.linksRepaired ? { linksRepaired: applied.linksRepaired } : {}),
                   ...(applied.fallback ? { fallbacks: 1 } : {}),
                 },
               });
-              if (applied.applied && !guard.firstWriteAt) await importers.markFirstWrite();
+              if ((applied.applied || sequenced.applied) && !guard.firstWriteAt) await importers.markFirstWrite();
               embeds = applied.embeds;
+              itemEmbeds = sequenced.embeds;
               return receipt;
             },
             { deadlineAt },
@@ -735,7 +882,14 @@ export function createLocalKnowledgeImporterHost(
           }
         }
         if (fallbackWarning) writer.warn(fallbackWarning);
+        if (pathsUnsupported && !pathWarned.has(flush.runId)) {
+          pathWarned.add(flush.runId);
+          writer.warn(
+            `Knowledge importer: run ${flush.runId} refused items placed by path or key: placing them needs a store that supports page re-key; ${Object.getPrototypeOf(storage).constructor.name} does not`,
+          );
+        }
         await runEmbeds(storage, embeds);
+        await runItemEmbeds(storage, itemEmbeds);
         return receipt;
       } catch (error) {
         if (settling && timedOut(error)) await countSettleTimeout(flush.runId, flush.generation);
@@ -766,6 +920,48 @@ export function createLocalKnowledgeImporterHost(
           await locked.heartbeat(runId);
           return { cancel: false };
         });
+      } catch (error) {
+        throw hostError(error);
+      }
+    },
+
+    async readFingerprints({ runId, generation, sourceIds }) {
+      if (sourceIds.length > MAX_KNOWLEDGE_IMPORT_FINGERPRINT_READ) {
+        throw new KnowledgeImporterHostError(
+          `Read at most ${MAX_KNOWLEDGE_IMPORT_FINGERPRINT_READ} fingerprints at a time.`,
+          400,
+        );
+      }
+      try {
+        const { storage, importers } = await storageAndImporters();
+        const run = await importers.getRun(runId);
+        if (!run || run.status !== 'running') throw conflict('run_not_active', 'The run is not running.');
+        if (run.generation !== generation) {
+          throw conflict('stale_generation', 'The run belongs to an older writer generation.');
+        }
+        const unique = [...new Set(sourceIds)];
+        const nodes = (
+          importers.getNodes
+            ? await importers.getNodes(run.bindingId, unique)
+            : (await Promise.all(unique.map(id => importers.getNode(run.bindingId, id)))).filter(n => !!n)
+        ).filter(node => typeof node.fingerprint === 'string' && !node.stub);
+        if (!nodes.length) return {};
+        // Only items whose page is still live in the target scope (as the sink's stateOf): a page a
+        // person deleted, merged away or moved out reads as no fingerprint, so the importer sends the
+        // item again and the sink recreates it.
+        const binding = await importers.getBinding(run.bindingId);
+        if (!binding) throw conflict('run_not_active', 'The run has no binding.');
+        const [scope] = await storage.getScopesByAddress([parseKnowledgeImportTarget(binding.target).scope]);
+        if (!scope) return {};
+        const pageIds = nodes.map(node => node.pageId);
+        const pages = await storage.getPages({ ids: pageIds, read: 'all' });
+        const live = new Set(
+          pages.filter(page => !page.deletedAt && !page.mergedInto && page.scopeId === scope.id).map(page => page.id),
+        );
+        // No prototype, so a sourceId such as `__proto__` is a key like any other.
+        const out: Record<string, string> = Object.create(null);
+        for (const node of nodes) if (live.has(node.pageId)) out[node.sourceId] = node.fingerprint!;
+        return out;
       } catch (error) {
         throw hostError(error);
       }
@@ -817,7 +1013,10 @@ export function createLocalKnowledgeImporterHost(
             const run = await importers.lockRun(runId);
             return !!run && run.status === 'running' && (await expireLocked(importers, run));
           });
-          if (ended) expired.push(runId);
+          if (ended) {
+            expired.push(runId);
+            pathWarned.delete(runId);
+          }
         }
         return { expired };
       } catch (error) {
@@ -841,7 +1040,7 @@ export function createLocalKnowledgeImporterHost(
       }
       const { storage } = await storageAndImporters();
       try {
-        return await storage.transaction(async tx => {
+        const receipt = await storage.transaction(async tx => {
           const importers = tx.importers!;
           const guard = await importers.lockWriterGuard('share');
           const run = await importers.lockRun(request.runId);
@@ -882,15 +1081,23 @@ export function createLocalKnowledgeImporterHost(
             return runReceipt(canceled);
           }
           // Chain on settle work left only when this run's settling made progress and didn't give up,
-          // so a parent that never arrives can't chain runs forever (O3 §C′).
+          // so a parent that never arrives can't chain runs forever (O3 §C′). Linking pages left to
+          // re-resolve chain too when the run re-resolved some (each run re-resolves up to 1,000), and
+          // only while settling has time: a run that re-resolved none doesn't chain for them.
           const last = run.lastSeq > 0 ? await importers.getFlush(run.id, run.generation, run.lastSeq) : null;
-          const pending = (last?.receipt as KnowledgeImporterFlushReceipt | undefined)?.pending === true;
+          const lastReceipt = last?.receipt as KnowledgeImporterFlushReceipt | undefined;
+          const pending = lastReceipt?.pending === true;
+          const linksPending = (lastReceipt?.linksPending ?? 0) > 0;
           const binding = await importers.getBinding(run.bindingId);
           const gaveUp =
             !!binding && settleTimeouts(await importers.getState(binding.id), run.id) >= SETTLE_MAX_TIMEOUTS;
+          const linksRepaired = (run.counts.linksRepaired ?? 0) > 0;
           const chain =
             normalized.backlog ||
-            (normalized.outcome === 'succeeded' && pending && !gaveUp && (run.counts.settled ?? 0) > 0);
+            (normalized.outcome === 'succeeded' &&
+              pending &&
+              !gaveUp &&
+              ((run.counts.settled ?? 0) > 0 || (linksPending && linksRepaired && settleBudgetMs > 0)));
           const finished = await importers.finishRun({
             runId: run.id,
             generation: request.generation,
@@ -900,6 +1107,8 @@ export function createLocalKnowledgeImporterHost(
           });
           return runReceipt(finished);
         });
+        pathWarned.delete(request.runId);
+        return receipt;
       } catch (error) {
         throw hostError(error);
       }

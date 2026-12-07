@@ -1,9 +1,13 @@
+import { acceptCompletion, autocompletion } from '@codemirror/autocomplete';
 import { Prec } from '@codemirror/state';
 import type { Extension } from '@codemirror/state';
-import { EditorView } from '@codemirror/view';
+import { EditorView, keymap } from '@codemirror/view';
 import { useMemo } from 'react';
 import type { AriaAttributes } from 'react';
+import { completionPopover } from './completion-popover';
 import { useFieldControlAria } from '@/ds/components/Field/field-control-aria';
+import { menuItemClass } from '@/ds/primitives/menu-item';
+import { cn } from '@/lib/utils';
 
 export type CodemirrorFont = 'body' | 'mono';
 
@@ -43,36 +47,44 @@ function buildChromeTheme(font: CodemirrorFont): Extension {
       {
         background: 'var(--info-edge) !important',
       },
-    '.cm-tooltip-autocomplete': {
-      backgroundColor: 'var(--background)',
-      border: '1px solid var(--border)',
-      borderRadius: '6px',
-      boxShadow: 'var(--elevation-overlay)',
+    // `completionPopover` lifts CodeMirror's popup into a Popover, which places it and draws the menu's surface, so
+    // the popup itself becomes a plain box in the flow: CodeMirror's fixed position, offsets and squeezed height are
+    // set inline, hence `!important`. Until it's lifted, a frame at most, it stays out of sight. CodeMirror's list
+    // styles (`> ul`) no longer match once the list is in a ScrollArea; `revert-layer` steps its row colours aside so
+    // the DropdownMenu classes from `completionMenu` apply, since CodeMirror's unlayered CSS outranks every layer.
+    '&.cm-editor .cm-tooltip.cm-tooltip-autocomplete': {
+      position: 'relative !important',
+      inset: 'auto !important',
+      height: 'auto !important',
+      border: 'none',
+      backgroundColor: 'transparent',
     },
-    '.cm-tooltip.cm-tooltip-autocomplete > ul': {
-      fontFamily: 'var(--font-mono)',
+    '&.cm-editor > .cm-tooltip.cm-tooltip-autocomplete': {
+      visibility: 'hidden',
+    },
+    '&.cm-editor .cm-tooltip-autocomplete ul li[aria-selected]': {
+      background: 'revert-layer',
+      color: 'revert-layer',
     },
     '.cm-completionLabel': {
-      color: 'var(--foreground)',
+      minWidth: '0',
     },
     '.cm-completionDetail': {
       color: 'var(--muted-foreground)',
       fontSize: 'var(--text-caption)',
+      fontStyle: 'normal',
       marginLeft: 'auto',
-      paddingLeft: '12px',
+      paddingLeft: 'calc(var(--spacing) * 4)',
+    },
+    // DS menus don't mark matched letters, so neither does this one.
+    '.cm-completionMatchedText': {
+      textDecoration: 'none',
     },
     '.cm-completionInfo': {
       backgroundColor: 'var(--background)',
       border: '1px solid var(--border)',
       color: 'var(--muted-foreground)',
       padding: '8px 12px',
-    },
-    '.cm-completionIcon': {
-      display: 'none',
-    },
-    '.cm-tooltip.cm-tooltip-autocomplete ul li[aria-selected]': {
-      backgroundColor: 'var(--fill-hover)',
-      color: 'var(--foreground)',
     },
     '.cm-line .cm-variable-highlight': {
       color: 'var(--warning-foreground) !important',
@@ -81,9 +93,26 @@ function buildChromeTheme(font: CodemirrorFont): Extension {
   });
 }
 
+/** CodeMirror's suggestion popup drawn as a DropdownMenu: the same surface, rows, scrolling and keyboard highlight. */
+const completionMenu = autocompletion({
+  icons: false,
+  // The surface is the Popover's; this box passes its height cap and corners on to the list inside it.
+  tooltipClass: () => 'flex max-h-[inherit] min-h-0 flex-col rounded-[inherit]',
+  // CodeMirror marks the highlighted row with `aria-selected`, where Base UI menus use `data-highlighted`. Only the
+  // keyboard moves it, so it is the one sign of what Enter or Tab will pick and takes the strong fill rung.
+  optionClass: () =>
+    cn(
+      menuItemClass,
+      'aria-selected:bg-fill-strong aria-selected:text-foreground aria-selected:[--control-icon:var(--control-icon-hover)]',
+    ),
+});
+
+// Tab takes the highlighted suggestion, as in VS Code and a shell. With no menu open it still indents.
+const tabAccepts = Prec.highest(keymap.of([{ key: 'Tab', run: acceptCompletion }]));
+
 const chromeThemes: Record<CodemirrorFont, Extension> = {
-  body: buildChromeTheme('body'),
-  mono: buildChromeTheme('mono'),
+  body: [buildChromeTheme('body'), completionMenu, completionPopover, tabAccepts],
+  mono: [buildChromeTheme('mono'), completionMenu, completionPopover, tabAccepts],
 };
 
 export const codemirrorChrome = (font: CodemirrorFont) => chromeThemes[font];

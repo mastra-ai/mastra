@@ -39,6 +39,8 @@ Observer input is multimodal-aware. OM keeps text placeholders like `[Image #1: 
 
 OM performs thresholding with fast local token estimation. Text uses `tokenx`, and image-like inputs use provider-aware heuristics plus deterministic fallbacks when metadata is incomplete.
 
+By default, live date hints follow the observation block rather than changing its absolute-date prefix. The complete hint suffix is limited to 8,000 characters and 64 date cues, including its tags, current-day explanation, and any omission notice. Set `observationalMemory: { liveDateHints: false }` to omit the suffix. Unchanged observations then produce the same OM context across days. Other context sections or messages can still change.
+
 <PropertiesTable
   content={[
   {
@@ -46,6 +48,14 @@ OM performs thresholding with fast local token estimation. Text uses `tokenx`, a
     type: 'boolean',
     description:
       'Enable or disable Observational Memory. When omitted from a config object, defaults to `true`. Only `enabled: false` explicitly disables it.',
+    isOptional: true,
+    defaultValue: 'true',
+  },
+  {
+    name: 'liveDateHints',
+    type: 'boolean',
+    description:
+      'Append current-day and relative-date cues after the observations, using their recorded time zone. Set to `false` to keep date hints out of the Actor context. Absolute dates and static date gaps remain unchanged.',
     isOptional: true,
     defaultValue: 'true',
   },
@@ -201,6 +211,14 @@ OM performs thresholding with fast local token estimation. Text uses `tokenx`, a
               "Controls which image/file attachments are forwarded to the Observer model alongside their placeholder text lines. The default allowlist is `['image/*', 'application/pdf']`. `true` forwards all attachments. `false` drops all attachments while keeping placeholders visible. `'auto'` uses the provider capabilities registry to decide: attachments are forwarded when the Observer model supports multimodal input, dropped otherwise, and forwarded when no capability data is available for the model. An array is a case-insensitive mimeType allowlist supporting exact matches (`'application/pdf'`), wildcard subtypes (`'image/*'`), and bare `'*'` for everything. Useful when the Observer model is text-only (e.g. some DeepSeek endpoints) while the main agent uses a multimodal model, or when you only want specific file types forwarded. Tool-result attachments are filtered using the same rule.",
             isOptional: true,
             defaultValue: "['image/*', 'application/pdf']",
+          },
+          {
+            name: 'observeReasoning',
+            type: 'boolean',
+            description:
+              "Whether assistant reasoning parts are sent to the Observer model. Reasoning appears as a `Reasoning:` line in the conversation history the Observer reads, so the Observer can record the assistant's own thinking as something the user said. On long tool-calling runs, reasoning can also be most of the Observer's input. Set to `false` to leave reasoning out of the Observer's input and out of the context other threads of the same resource show to the agent. In v2 this option will be removed and reasoning will always be left out of the Observer's input.",
+            isOptional: true,
+            defaultValue: 'true',
           },
           {
             name: 'maxRetries',

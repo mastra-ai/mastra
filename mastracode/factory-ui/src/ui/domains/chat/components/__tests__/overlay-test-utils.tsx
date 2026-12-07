@@ -2,12 +2,13 @@ import { SidebarProvider } from '@mastra/playground-ui/components/Sidebar';
 import { http, HttpResponse } from 'msw';
 import type { ReactNode } from 'react';
 import { MemoryRouter, Route, Routes, useLocation } from 'react-router';
+import { RouterSessionHost } from '../../context/RouterSessionHost';
 
 import { ChatSessionTestProvider as ChatSessionProvider } from '../../context/ChatSessionTestProvider';
 import { listedRepository } from '../../../../../../e2e/ui/factory-projects';
 import { server } from '../../../../../../e2e/ui/msw-server';
 import { TEST_BASE_URL } from '../../../../../../e2e/ui/render';
-import { OverlaysProvider } from '../../../../lib/overlays';
+import { OverlaysProvider } from '@mastra/playground-ui/domains/factory/session/thread/chat/overlays';
 
 if (typeof globalThis.ResizeObserver === 'undefined') {
   class ResizeObserverPolyfill implements ResizeObserver {
@@ -149,19 +150,21 @@ export function OverlayTestProviders({
 }) {
   return (
     <MemoryRouter initialEntries={[initialEntry]}>
-      <Routes>
-        <Route
-          path="/factories/:factoryId/workspaces/:sessionId/threads/:threadId"
-          element={
-            <SidebarProvider storageKey="overlay-test">
-              <ChatSessionProvider threadId="thread-test">
-                <OverlaysProvider>{children}</OverlaysProvider>
-              </ChatSessionProvider>
-            </SidebarProvider>
-          }
-        />
-        <Route path="*" element={<NavigatedPath />} />
-      </Routes>
+      <RouterSessionHost>
+        <Routes>
+          <Route
+            path="/factories/:factoryId/workspaces/:sessionId/threads/:threadId"
+            element={
+              <SidebarProvider storageKey="overlay-test">
+                <ChatSessionProvider threadId="thread-test">
+                  <OverlaysProvider globalSearch>{children}</OverlaysProvider>
+                </ChatSessionProvider>
+              </SidebarProvider>
+            }
+          />
+          <Route path="*" element={<NavigatedPath />} />
+        </Routes>
+      </RouterSessionHost>
     </MemoryRouter>
   );
 }

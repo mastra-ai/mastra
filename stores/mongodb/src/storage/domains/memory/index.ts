@@ -103,6 +103,8 @@ interface PendingSuccessor {
   /** Clear the old document's buffered reflection fields during cleanup (buffered reflection swap). */
   clearBufferedReflection: boolean;
   createdAt: Date;
+  /** The caller's staged metadata (the durable observation cursor), overlaid on the stored copy. */
+  snapshotMetadata?: Record<string, unknown> | null;
 }
 
 /**
@@ -146,7 +148,9 @@ function buildSuccessorDocument(old: any, pending: PendingSuccessor): Record<str
     lastBufferedAtTokens: old.lastBufferedAtTokens ?? 0,
     lastBufferedAtTime: old.lastBufferedAtTime ?? null,
     observedTimezone: old.observedTimezone ?? null,
-    metadata: old.metadata ?? null,
+    metadata: pending.snapshotMetadata
+      ? { ...(old.metadata ?? {}), ...pending.snapshotMetadata }
+      : (old.metadata ?? null),
     supersededBy: null,
     createdAt: pending.createdAt,
     updatedAt: pending.createdAt,
@@ -1445,18 +1449,51 @@ export class MemoryStorageMongoDB extends MemoryStorage {
     fence?: RunFence;
   }): Promise<StorageThreadType> {
     const check = this.#runFenceCheck(fence, 'updateThread');
-    const thread = await this.getThreadById({ threadId: id });
-    if (!thread) {
-      throw new MastraError({
+    const notFound = () =>
+      new MastraError({
         id: createStorageErrorId('MONGODB', 'UPDATE_THREAD', 'NOT_FOUND'),
         domain: ErrorDomain.STORAGE,
         category: ErrorCategory.THIRD_PARTY,
         details: { threadId: id, status: 404 },
         text: `Thread ${id} not found`,
       });
-    }
 
     const now = new Date();
+    if (metadata === undefined) {
+      // Leave metadata alone: rewriting it from an earlier read would drop a
+      // metadata write that landed in between.
+      let updated: any;
+      try {
+        const collection = await this.getCollection(TABLE_THREADS);
+        updated = await withRunFence(this.#connector, check, session =>
+          collection.findOneAndUpdate(
+            { id },
+            { $set: { ...(title != null ? { title } : {}), updatedAt: now } },
+            { returnDocument: 'after', session },
+          ),
+        );
+      } catch (error) {
+        if (isRunFenceConflictError(error)) throw error;
+        throw new MastraError(
+          {
+            id: createStorageErrorId('MONGODB', 'UPDATE_THREAD', 'FAILED'),
+            domain: ErrorDomain.STORAGE,
+            category: ErrorCategory.THIRD_PARTY,
+            details: { threadId: id },
+          },
+          error,
+        );
+      }
+      if (!updated) throw notFound();
+      return {
+        ...updated,
+        metadata: typeof updated.metadata === 'string' ? safelyParseJSON(updated.metadata) : updated.metadata,
+      };
+    }
+
+    const thread = await this.getThreadById({ threadId: id });
+    if (!thread) throw notFound();
+
     const updatedThread = {
       ...thread,
       title: title ?? thread.title,
@@ -2093,6 +2130,7 @@ export class MemoryStorageMongoDB extends MemoryStorage {
           snapObservationTokenCount: currentRecord.observationTokenCount ?? 0,
           clearBufferedReflection: false,
           createdAt: new Date(),
+          snapshotMetadata: currentRecord.metadata ?? null,
         };
       });
     } catch (error) {

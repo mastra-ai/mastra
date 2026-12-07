@@ -8,7 +8,7 @@ import { IconFloppyDisk1 } from '@/ds/icons/central/IconFloppyDisk1';
 import { cn } from '@/lib/utils';
 
 const meta: Meta<typeof Tooltip> = {
-  title: 'Elements/Tooltip',
+  title: 'Design System/Elements/Tooltip',
   component: Tooltip,
   decorators: [
     Story => (

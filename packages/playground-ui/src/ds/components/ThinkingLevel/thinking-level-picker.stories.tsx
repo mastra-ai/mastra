@@ -18,7 +18,7 @@ import type { ThinkingLevelOption } from './use-thinking-level-stop';
 import { IconChevronDownMedium } from '@/ds/icons/central/IconChevronDownMedium';
 
 const meta: Meta<typeof ThinkingLevelPicker> = {
-  title: 'Elements/ThinkingLevel/Picker',
+  title: 'Design System/Elements/ThinkingLevel/Picker',
   component: ThinkingLevelPicker,
   parameters: {
     layout: 'centered',

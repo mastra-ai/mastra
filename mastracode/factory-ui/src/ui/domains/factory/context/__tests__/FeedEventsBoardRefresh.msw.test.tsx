@@ -24,10 +24,11 @@ import {
   useTransitionWorkItemMutation,
   workItemActivityQueryOptions,
   workItemStartersQueryOptions,
+  useSessionActivityQuery,
+  FeedEventsProvider,
 } from '@mastra/react/hooks/factory';
-import { useSessionActivityQuery, useSessionRowsQuery } from '../../../../../hooks/useSessionRows';
+import { useSessionRowsQuery } from '../../../../../hooks/useSessionRows';
 import { createQueryClient } from '../../../../../query-client';
-import { FeedEventsProvider } from '../FeedEventsProvider';
 
 const PROJECT_ID = 'project-1';
 const BOARD_URL = `${TEST_BASE_URL}/web/factory/projects/${PROJECT_ID}/work-items`;

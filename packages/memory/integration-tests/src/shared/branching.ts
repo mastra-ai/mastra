@@ -1,0 +1,211 @@
+import type { MastraDBMessage } from '@mastra/core/agent';
+import { MASTRA_THREAD_BRANCH_METADATA_KEY, MASTRA_THREAD_BRANCH_STATE_METADATA_KEY } from '@mastra/core/memory';
+import type { MemoryStorage } from '@mastra/core/storage';
+import type { Memory } from '@mastra/memory';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+
+interface BranchingTestContext {
+  memory: Memory;
+  cleanup?: () => Promise<void>;
+}
+
+const baseTime = new Date('2026-03-01T00:00:00.000Z');
+
+function message(id: string, threadId: string, resourceId: string, offset = 0): MastraDBMessage {
+  return {
+    id,
+    threadId,
+    resourceId,
+    role: 'user',
+    content: { format: 2, parts: [{ type: 'text', text: id }] },
+    createdAt: new Date(baseTime.getTime() + offset),
+  };
+}
+
+export function getBranchingTests(name: string, createContext: () => Promise<BranchingTestContext>): void {
+  describe(`shared-history branching contract (${name})`, () => {
+    let context: BranchingTestContext;
+
+    beforeEach(async () => {
+      context = await createContext();
+    });
+
+    afterEach(async () => {
+      await context.memory.settled();
+      await context.cleanup?.();
+    });
+
+    it('resolves an oversized equal-timestamp cohort without parent or sibling leakage', async () => {
+      const resourceId = `branch-contract-${name}`;
+      const tied = Array.from({ length: 150 }, (_, index) =>
+        message(`root-${String(index).padStart(3, '0')}`, 'root', resourceId),
+      );
+      await context.memory.createThread({ threadId: 'root', resourceId });
+      await context.memory.saveMessages({ messages: tied });
+
+      const branch = await context.memory.branchThread({
+        threadId: 'root',
+        branchPointMessageId: 'root-120',
+      });
+      const sibling = await context.memory.branchThread({
+        threadId: 'root',
+        branchPointMessageId: 'root-030',
+      });
+      await context.memory.saveMessages({
+        messages: [
+          message('parent-post-fork-sentinel', 'root', resourceId, 1),
+          message('branch-tail', branch.thread.id, resourceId, 2),
+          message('sibling-tail-sentinel', sibling.thread.id, resourceId, 3),
+        ],
+      });
+
+      const recalled = await context.memory.recall({
+        threadId: branch.thread.id,
+        resourceId,
+        perPage: 10,
+        orderBy: { field: 'createdAt', direction: 'DESC' },
+      });
+      const ids = recalled.messages.map(item => item.id);
+
+      expect(ids).toEqual([
+        'root-120',
+        'root-119',
+        'root-118',
+        'root-117',
+        'root-116',
+        'root-115',
+        'root-114',
+        'root-113',
+        'root-112',
+        'branch-tail',
+      ]);
+      expect(ids).not.toContain('parent-post-fork-sentinel');
+      expect(ids).not.toContain('sibling-tail-sentinel');
+    });
+
+    it('finds and paginates more than one adapter page of direct branches sharing a tied fork', async () => {
+      const resourceId = `branch-scan-${name}`;
+      await context.memory.createThread({ threadId: 'root', resourceId });
+      await context.memory.saveMessages({ messages: [message('fork', 'root', resourceId)] });
+
+      for (let index = 0; index < 105; index += 1) {
+        await context.memory.branchThread({ threadId: 'root', branchPointMessageId: 'fork' });
+      }
+
+      const firstPage = await context.memory.listBranches({ threadId: 'root', page: 0, perPage: 100 });
+      const secondPage = await context.memory.listBranches({ threadId: 'root', page: 1, perPage: 100 });
+      const allBranches = await context.memory.listBranches({ threadId: 'root', perPage: false });
+
+      expect(firstPage).toMatchObject({ total: 105, hasMore: true });
+      expect(firstPage.branches).toHaveLength(100);
+      expect(secondPage).toMatchObject({ total: 105, hasMore: false });
+      expect(secondPage.branches).toHaveLength(5);
+      expect(allBranches.branches).toHaveLength(105);
+      expect(new Set(allBranches.branches.map(branch => branch.thread.id))).toHaveLength(105);
+      expect(allBranches.branches.every(branch => branch.branch.branchPointMessageId === 'fork')).toBe(true);
+    });
+
+    describe('thread lists with a pending branch', () => {
+      let store: MemoryStorage;
+      let rowsPerRead: number[];
+      let afterPendingRead: (() => Promise<void>) | undefined;
+
+      async function setBranchState(threadId: string, state: 'pending' | 'ready') {
+        const raw = (await store.getThreadById({ threadId }))!;
+        const metadata = raw.metadata!;
+        await store.updateThread({
+          id: threadId,
+          title: raw.title ?? '',
+          metadata: {
+            ...metadata,
+            [MASTRA_THREAD_BRANCH_METADATA_KEY]: {
+              ...(metadata[MASTRA_THREAD_BRANCH_METADATA_KEY] as object),
+              state,
+            },
+            [MASTRA_THREAD_BRANCH_STATE_METADATA_KEY]: state,
+          },
+        });
+      }
+
+      async function savePlainThread(id: string, resourceId: string, createdAt: Date) {
+        await store.saveThread({
+          thread: { id, resourceId, title: id, createdAt, updatedAt: createdAt, metadata: {} },
+        });
+      }
+
+      beforeEach(async () => {
+        store = (await context.memory.storage.getStore('memory'))!;
+        rowsPerRead = [];
+        afterPendingRead = undefined;
+        const listThreads = store.listThreads.bind(store);
+        vi.spyOn(store, 'listThreads').mockImplementation(async input => {
+          const result = await listThreads(input);
+          rowsPerRead.push(result.threads.length);
+          const hook = afterPendingRead;
+          if (hook && input.filter?.metadata?.[MASTRA_THREAD_BRANCH_STATE_METADATA_KEY] === 'pending') {
+            afterPendingRead = undefined;
+            await hook();
+          }
+          return result;
+        });
+      });
+
+      afterEach(() => {
+        vi.restoreAllMocks();
+      });
+
+      it('reads a deep page with a bounded number of store rows', async () => {
+        const resourceId = `pending-deep-${name}`;
+        await context.memory.createThread({ threadId: 'root', resourceId });
+        await context.memory.saveMessages({ messages: [message('fork', 'root', resourceId)] });
+        for (let index = 0; index < 60; index += 1) {
+          await savePlainThread(`plain-${index}`, resourceId, new Date(baseTime.getTime() + index));
+        }
+        const pending = [];
+        for (let index = 0; index < 2; index += 1) {
+          pending.push(await context.memory.branchThread({ threadId: 'root', branchPointMessageId: 'fork' }));
+        }
+        for (const branch of pending) await setBranchState(branch.thread.id, 'pending');
+        const visible = (await context.memory.listThreads({ filter: { resourceId }, perPage: false })).threads;
+        expect(visible).toHaveLength(61);
+        rowsPerRead.length = 0;
+
+        const page = await context.memory.listThreads({ filter: { resourceId }, page: 10, perPage: 5 });
+
+        expect(page.threads.map(thread => thread.id)).toEqual(visible.slice(50, 55).map(thread => thread.id));
+        expect(page).toMatchObject({ total: 61, hasMore: true });
+        // Page 10 starts at row 50; the store reads stay near one page plus the two hidden rows.
+        expect(Math.max(...rowsPerRead)).toBeLessThanOrEqual(2 * (5 + 2));
+      });
+
+      it('keeps hasMore while a pending branch turns ready during the listing', async () => {
+        const resourceId = `pending-ready-${name}`;
+        const orderBy = { field: 'createdAt', direction: 'ASC' } as const;
+        for (let index = 0; index < 6; index += 1) {
+          await savePlainThread(`early-${index}`, resourceId, new Date(baseTime.getTime() + index));
+        }
+        await context.memory.createThread({ threadId: 'root', resourceId });
+        await context.memory.saveMessages({ messages: [message('fork', 'root', resourceId)] });
+        const branch = await context.memory.branchThread({ threadId: 'root', branchPointMessageId: 'fork' });
+        for (let index = 0; index < 3; index += 1) {
+          await savePlainThread(`late-${index}`, resourceId, new Date(Date.now() + 60_000 + index));
+        }
+        await setBranchState(branch.thread.id, 'pending');
+
+        const first = await context.memory.listThreads({ filter: { resourceId }, orderBy, page: 0, perPage: 5 });
+        afterPendingRead = () => setBranchState(branch.thread.id, 'ready');
+        const second = await context.memory.listThreads({ filter: { resourceId }, orderBy, page: 1, perPage: 5 });
+        expect(afterPendingRead).toBeUndefined();
+        const third = await context.memory.listThreads({ filter: { resourceId }, orderBy, page: 2, perPage: 5 });
+
+        const all = (await context.memory.listThreads({ filter: { resourceId }, orderBy, perPage: false })).threads;
+        expect(all).toHaveLength(11);
+        expect([first, second, third].flatMap(page => page.threads.map(thread => thread.id))).toEqual(
+          all.map(thread => thread.id),
+        );
+        expect(second).toMatchObject({ total: 11, hasMore: true });
+        expect(third).toMatchObject({ total: 11, hasMore: false });
+      });
+    });
+  });
+}

@@ -1,4 +1,4 @@
-import type { ModelPack } from '@mastra/factory/model-packs';
+import type { ModelPack } from '@internal/factory-contract';
 import { screen } from '@testing-library/react';
 import { http, HttpResponse } from 'msw';
 import { describe, expect, it } from 'vitest';
@@ -7,11 +7,11 @@ import type { ReactNode } from 'react';
 import { server } from '../../../../../../e2e/ui/msw-server';
 import { TEST_BASE_URL, renderWithProviders, waitForMutationsIdle } from '../../../../../../e2e/ui/render';
 import { AGENT_CONTROLLER_ID } from '../../services/constants';
-import { ChatConnectionContext } from '../ChatConnectionContext';
+import { ChatConnectionContext } from '@mastra/playground-ui/domains/factory/session/thread/chat/context/ChatConnectionContext';
 import { ChatModelsProvider } from '../ChatModelsProvider';
-import { ChatSessionContext } from '../ChatSessionContext';
-import type { ChatSessionContextApi } from '../ChatSessionContext';
-import { useChatModels } from '../useChatModels';
+import { ChatSessionContext } from '@mastra/playground-ui/domains/factory/session/thread/chat/context/ChatSessionContext';
+import type { ChatSessionContextApi } from '@mastra/playground-ui/domains/factory/session/thread/chat/context/ChatSessionContext';
+import { useChatModels } from '@mastra/playground-ui/domains/factory/session/thread/chat/context/useChatModels';
 
 const draftSession: ChatSessionContextApi = {
   sessionId: 'draft-1',
@@ -122,6 +122,58 @@ describe('ChatModelsProvider', () => {
 
     expect(await screen.findByText('Opus')).toBeVisible();
     expect(screen.getByText('openai/gpt-5')).toBeVisible();
+  });
+
+  it("shows the single model the session's board phase runs on, not the session's own", async () => {
+    server.use(
+      http.get(`${TEST_BASE_URL}/web/factory/projects/factory-1`, () =>
+        HttpResponse.json({ project: { id: 'factory-1', modelScope: 'factory', modelPacks: [] } }),
+      ),
+      http.get(`${TEST_BASE_URL}/web/config/default-model`, () =>
+        HttpResponse.json({ modelId: null, thinkingLevel: null, modelPacks: [], defaultModelPackId: null }),
+      ),
+      http.get(`${TEST_BASE_URL}/web/config/models`, () =>
+        HttpResponse.json({
+          models: [],
+          modelScope: 'factory',
+          modelPacks: [packOf('Opus', 'anthropic/claude-opus-4-1')],
+          defaultModelPackId: 'Opus',
+          modelSelection: { kind: 'model', modelId: 'openai/gpt-5-mini', thinkingLevel: 'low' },
+        }),
+      ),
+    );
+
+    renderWithProviders(
+      <ChatSessionContext.Provider
+        value={{
+          ...draftSession,
+          resourceId: 'session-1',
+          sessionThreadId: 'thread-1',
+          resourceReady: true,
+          kind: 'factory',
+          draftSessionId: undefined,
+        }}
+      >
+        <ChatConnectionContext.Provider
+          value={{
+            status: 'ready',
+            state: {
+              controllerId: AGENT_CONTROLLER_ID,
+              sessionId: 'session-1',
+              resourceId: 'session-1',
+              modeId: 'build',
+              modelId: 'openai/gpt-5',
+            },
+          }}
+        >
+          <ChatModelsProvider>
+            <ActiveModelProbe />
+          </ChatModelsProvider>
+        </ChatConnectionContext.Provider>
+      </ChatSessionContext.Provider>,
+    );
+
+    expect(await screen.findByText('openai/gpt-5-mini')).toBeVisible();
   });
 
   it("starts a new chat on the personal default pack's first model ahead of the Factory's", async () => {

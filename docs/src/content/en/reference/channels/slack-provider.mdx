@@ -11,7 +11,7 @@ packages:
 
 ## Usage example
 
-Register the provider on the `Mastra` constructor. The refresh token is single-use and rotates on startup. The resulting access tokens are persisted to `Mastra.storage`.
+Register the provider on the `Mastra` constructor. The refresh token is single-use and rotates before each Manifest API call. The resulting access tokens are persisted to `Mastra.storage`.
 
 ```typescript title="src/mastra/index.ts"
 import { Mastra } from '@mastra/core/mastra'
@@ -71,13 +71,6 @@ await slack.configure({
     isOptional: true,
     description:
       'Encryption key for sensitive stored data (client secret, signing secret, bot token). Use a 32+ character random string. Can be set via the `MASTRA_ENCRYPTION_KEY` env var. If omitted, secrets are stored in plaintext (not recommended for production).',
-  },
-  {
-    name: 'storage',
-    type: 'ChannelsStorage',
-    isOptional: true,
-    description:
-      "Custom storage for installations. Defaults to Mastra's `ChannelsStorage` from the global storage. Throws if no persistent storage is available.",
   },
   {
     name: 'redirectPath',
@@ -292,6 +285,16 @@ await slack.disconnect('example-agent')
 
 Returns: `Promise<void>`
 
+#### `setIcon(agentId, iconUrl)`
+
+Sets the icon of the agent's Slack app, for example after the agent's avatar changes. `iconUrl` must be an inline `data:image/png` or `data:image/jpeg` base64 URL. `setIcon` doesn't download images from other addresses. Slack accepts square images from 512x512 to 2000x2000 pixels. Throws when the agent has no Slack app or Slack rejects the image.
+
+```typescript
+await slack.setIcon('example-agent', 'data:image/png;base64,iVBORw0KGgo...')
+```
+
+Returns: `Promise<void>`
+
 #### `getInstallation(agentId)`
 
 Returns the Slack installation for an agent, or `null` if none exists.
@@ -409,7 +412,7 @@ A call made outside a Slack conversation fails with an error. `findChannel` and 
 
 ## Storage requirement
 
-`SlackProvider` requires persistent storage on `Mastra` to encrypt and persist installations and rotating configuration tokens. The constructor throws if no persistent storage is available and no custom `storage` is passed.
+`SlackProvider` requires persistent storage on `Mastra` to encrypt and persist installations and rotating configuration tokens. It throws when it needs storage and the `Mastra` instance has no persistent storage configured.
 
 ## Related
 
