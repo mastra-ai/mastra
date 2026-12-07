@@ -1561,6 +1561,32 @@ describe('GitHub session workspace preparation', () => {
     expect(mocks.runSetupCommand).toHaveBeenCalledTimes(2);
   });
 
+  it('runs a failed setup command again after a Recreate from another process on a local sandbox', async () => {
+    const root = await fs.mkdtemp(path.join(os.tmpdir(), 'factory-recreate-local-'));
+    tempDirs.push(root);
+    const open = () =>
+      createWorkspaceFactory({
+        sandbox: new CallbackFactorySandbox(
+          ctx => new LocalSandbox({ workingDirectory: path.join(root, ctx.sessionId) }),
+        ),
+        github: fakeGithubIntegration() as any,
+      })({ requestContext: createGithubRequestContext('project-1', 'session-a') });
+    addProject({ setupCommand: 'pnpm i' });
+    const session = addSession({ id: 'session-a' });
+    mocks.runSetupCommand.mockRejectedValueOnce(new SetupCommandError('Setup command failed (exit 1)', 'setup-failed'));
+    await open();
+    await expect(peekSessionSandbox('session-a')!.sandbox.start!()).rejects.toThrow(/Setup command failed/);
+
+    // Recreate in a process without the instance clears the stored sandbox;
+    // the local directory, markers included, stays.
+    __clearSessionSandboxesForTests();
+    Object.assign(session, { sandboxId: null, sandboxWorkdir: '' });
+    await open();
+    await peekSessionSandbox('session-a')!.sandbox.start!();
+
+    expect(mocks.runSetupCommand).toHaveBeenCalledTimes(2);
+  });
+
   it('does not register GitHub refresh after an infrastructure setup failure', async () => {
     const { workspace } = await createLocalFactory();
     addProject({ setupCommand: 'pnpm i' });

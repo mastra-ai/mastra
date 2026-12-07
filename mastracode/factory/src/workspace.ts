@@ -57,6 +57,7 @@ import {
 } from './sandbox/sandbox-env.js';
 import {
   clearFailedSetupCommands,
+  clearFailedSetupMarkers,
   createEnvironmentSetupHook,
   createSessionSetupHook,
   evictSessionSandbox,
@@ -1214,6 +1215,10 @@ export function createWorkspaceFactory(options: CreateWorkspaceFactoryOptions = 
             };
           }
           seedSessionSandboxVmId(session.id, session.sandboxId ?? null);
+          // Recreate stores an empty workdir. A local sandbox keeps its disk,
+          // so the first start after it drops the old failure markers. Only
+          // that start: later ones must keep the markers this instance wrote.
+          let dropFailureMarkers = !session.sandboxWorkdir;
           // Attached inside the construction closure, so exactly once per
           // instance: `constructSessionEntry` runs on every open and would
           // stack a wrapper per call. Factory's setup runs first: a hook the
@@ -1242,6 +1247,10 @@ export function createWorkspaceFactory(options: CreateWorkspaceFactoryOptions = 
             // Failures recorded against an earlier VM say nothing about a
             // created one. The setup hook reloads those its markers still record.
             if (args.outcome === 'created') clearFailedSetupCommands(session.id);
+            if (dropFailureMarkers) {
+              dropFailureMarkers = false;
+              await clearFailedSetupMarkers(sessionEntry);
+            }
             if (args.outcome === 'created' && builtHeads && sessionEnvironment) {
               options.onSandboxCreated?.(sessionEnvironment.project);
             }
