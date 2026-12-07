@@ -128,7 +128,8 @@ export async function deliverFactorySessionNotification({
   // Read before sending: the send itself starts a run on an idle target. Delivery is per thread,
   // so a run on another thread of the same session leaves the target thread idle.
   const busy = session ? session.stream.isActive() && session.thread.getId() === target.threadId : false;
-  const sender = session ? controller.getCurrentAgent(session) : waitingAgent!;
+  const sender = session ? controller.getCurrentAgent(session) : waitingAgent;
+  if (!sender) throw new Error(`No session or code agent can send to session ${target.sessionId}.`);
   const result = await sender.sendNotificationSignal(
     {
       ...notification,
