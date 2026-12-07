@@ -1,5 +1,6 @@
 import { AsyncLocalStorage } from 'node:async_hooks';
 import { PostHog } from 'posthog-node';
+import { createFlagRequestContext } from './request-context.ts';
 import { resolveFlags } from './resolver.ts';
 import type { FlagEvaluation, FlagKey, FlagProvider, FlagSubject } from './resolver.ts';
 import { featureFlags } from '../../../configs/feature-flags.ts';
@@ -296,6 +297,14 @@ const provider = projectApiKey
 
 export function resolvePostHogFlags(subject: FlagSubject, keys?: readonly FlagKey[]) {
   return resolveFlags(provider, subject, keys);
+}
+
+export async function loadFlagContext(subject: FlagSubject, ...flags: readonly { readonly key: FlagKey }[]) {
+  const { snapshot } = await resolvePostHogFlags(
+    subject,
+    flags.map(flag => flag.key),
+  );
+  return createFlagRequestContext(snapshot);
 }
 
 export function getPostHogCriticalProvider() {

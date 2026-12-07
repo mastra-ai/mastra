@@ -4,6 +4,7 @@ Create these flags in the PostHog project configured for the demo. Enable server
 
 | Flag key                     | Type         | Alice (`alice`, `acme`) | Bob (`bob`, `globex`) | Charlie (`charlie`, `contoso`) |
 | ---------------------------- | ------------ | ----------------------- | --------------------- | ------------------------------ |
+| `is-alpha-tester`            | Boolean      | `false`                 | `true`                | `false`                        |
 | `advanced-document-analysis` | Boolean      | `true`                  | `true`                | `false`                        |
 | `beta-support-agent`         | Boolean      | `true`                  | `false`               | `false`                        |
 | `experimental-model`         | Multivariate | `beta`                  | `stable`              | `stable`                       |
@@ -42,3 +43,14 @@ try {
 }
 JS
 ```
+
+## What reaches PostHog
+
+| When                                               | Data                                                                                                                                                                                                                                                                                                                                                    |
+| -------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| The server evaluates flags                         | The request contains the profile's distinct ID, requested flag keys and organization group when supplied. Custom subjects may also supply the person's `plan` and the organization's `tier` for targeting. The demo presets supply IDs only. Support sends another evaluation at each required live permit check.                                       |
+| The selected support model completes a step        | For an accepted experimental model assignment, the SDK can enqueue `$feature_flag_called` and, for a matching experiment configuration, `$experiment_exposure`. Events carry the distinct ID, flag key, variant and evaluation or experiment metadata. SDK deduplication applies. Reading an ordinary flag from the context uses the existing snapshot. |
+| Mastra exports spans with a PostHog key configured | The exporter sends filtered AI trace, span and generation events under the service ID `agent-feature-flags`. Fields can include timing, trace IDs, release decisions, model and token counts. Message content, tool inputs and outputs, and bearer tokens are excluded.                                                                                 |
+| You run the optional profile script above          | The script captures `support_demo_profile_ready` for each example ID and sets the person's display name using `$set.name`. Flag targeting attributes are supplied to evaluation separately from this profile update.                                                                                                                                    |
+
+The installed Mastra CLI also has its own analytics project. Starting the CLI can send a session event with an installation ID, session ID, hostname, OS, architecture, Node and CLI versions, and package manager. Set `MASTRA_TELEMETRY_DISABLED=1` to disable CLI analytics. The template uses `POSTHOG_PROJECT_API_KEY` for the application data in the table.

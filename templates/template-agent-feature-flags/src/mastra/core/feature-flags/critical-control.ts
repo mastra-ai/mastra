@@ -1,13 +1,7 @@
+import { supportFlagKeys } from '../../../configs/support.ts';
 import { z } from 'zod';
 import { featureFlags } from '../../../configs/feature-flags.ts';
-import {
-  flagCatalog,
-  rolloutFlagKeys,
-  type FlagExecution,
-  type FlagKey,
-  type FlagSnapshot,
-  type FlagSubject,
-} from './resolver.ts';
+import { flagCatalog, type FlagExecution, type FlagKey, type FlagSnapshot, type FlagSubject } from './resolver.ts';
 
 // Critical controls are deliberately excluded from ordinary execution snapshots and exposure.
 export const criticalReasons = [
@@ -186,7 +180,7 @@ export async function admitSupportExecution(
   signal?: AbortSignal,
 ): Promise<SupportFlagExecution> {
   const observedSnapshot = execution.snapshot;
-  const betaKeys = rolloutFlagKeys.filter(key => {
+  const betaKeys = supportFlagKeys.filter(key => {
     const value = observedSnapshot.decisions[key]?.value;
     return key === featureFlags.experimentalModel.key ? value === 'beta' : value === true;
   });

@@ -44,6 +44,25 @@ The remote request deadline defaults to 1,000 ms (`BETA_CRITICAL_REQUEST_TIMEOUT
 
 ## Reuse the flag routing
 
-1. Add one entry to `featureFlags`, such as `shippingRollout: booleanFlag('shipping-rollout', false)`. Create `shipping-rollout` in PostHog and read the decision through `featureFlags.shippingRollout.key`. [Flag catalog](../src/configs/feature-flags.ts).
-2. Register your agents with Mastra. Configure the router's `evaluate` callback to resolve flags for a trusted user or organization and its `select` callback to return the matching `agentId`. [Shared router](../src/mastra/core/agent-router.ts), [support routing example](../src/configs/support-routing.ts).
-3. Read those decisions from `RequestContext` to select a model, instructions, or tools. In a resumable workflow, save the implementation and flag assignment in workflow state. Recheck the live permit before any action that must remain stoppable. [Agent configuration](../src/mastra/agents/support-behavior.ts), [workflow implementation](../src/mastra/workflows/support-workflow.ts).
+Declare a flag in the [catalog](../src/configs/feature-flags.ts) and create its key in PostHog. The independent [AlphaAgent route](../src/mastra/server/alpha-route.ts) uses one boolean flag:
+
+```ts
+const { isAlphaTester } = featureFlags;
+const flags = await loadFlagContext(user, isAlphaTester);
+if (!isAlphaTester.read(flags)) throw new HTTPException(403);
+const agent = mastra.getAgentById(alphaAgent.id);
+```
+
+Register the agent in Mastra. Its own definition supplies the ID. To try it, enable `is-alpha-tester` for Bob, then send the [authenticated demo request](support-demo.md#call-the-http-endpoint) to `POST /demo/alpha` with Bob's token. Bob receives `agentId: "alpha-agent"`. A profile outside the rollout gets HTTP 403 before generation.
+
+Pass the loaded context as `requestContext` when invoking an agent or starting a workflow. Each consumer reads the same evaluated value. Use a boolean to choose two alternatives and a variant to index a model map.
+
+| Component    | Example expression                                                                |
+| ------------ | --------------------------------------------------------------------------------- |
+| Agent        | `isAlphaTester.read(flags) ? alphaAgent : standardAgent`                          |
+| Workflow     | `workflowV2.read(flags) ? workflowV2Implementation : stableWorkflow`              |
+| Tools        | `advancedDocumentAnalysis.read(requestContext) ? { analyzeDocument } : {}`        |
+| Instructions | `isAlphaTester.read(requestContext) ? previewInstructions : standardInstructions` |
+| Model        | `models[experimentalModel.read(requestContext)]`                                  |
+
+The support demo explicitly selects its four rollout flags and saves them in its workflow checkpoint. Its protected actions use the additional live permit described above.

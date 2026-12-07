@@ -1,3 +1,5 @@
+import { flagValue, type FlagSource } from './request-context.ts';
+
 export interface FlagDefinition {
   readonly key: string;
   readonly kind: 'boolean' | 'variant';
@@ -11,6 +13,10 @@ export function booleanFlag<const Key extends string>(key: Key, defaultValue: bo
   return {
     key,
     kind: 'boolean',
+    read(source: FlagSource): boolean {
+      const value = flagValue(source, key);
+      return typeof value === 'boolean' ? value : defaultValue;
+    },
     defaultValue,
     isValue: (value: unknown): value is boolean => typeof value === 'boolean',
   } as const;
@@ -29,6 +35,10 @@ export function variantFlag<const Key extends string, const Variant extends stri
   return {
     key,
     kind: 'variant',
+    read(source: FlagSource): Variant {
+      const value = flagValue(source, key);
+      return variants.find(variant => variant === value) ?? defaultValue;
+    },
     variants,
     defaultValue,
     experiment,

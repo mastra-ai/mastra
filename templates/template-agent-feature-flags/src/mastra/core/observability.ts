@@ -13,7 +13,7 @@ import {
 } from '@mastra/core/observability';
 import { MastraPlatformExporter, MastraStorageExporter, Observability } from '@mastra/observability';
 import { PosthogExporter } from '@mastra/posthog';
-import { supportAgentIds, supportSettings } from '../../configs/support.ts';
+import { supportAgentIds, supportFlagKeys, supportSettings } from '../../configs/support.ts';
 import { fallbackReasons, rolloutFlagEntries, type FlagSnapshot } from './feature-flags/resolver.ts';
 import { criticalAdmissionFor, criticalReasons, type CriticalAdmission } from './feature-flags/critical-control.ts';
 import type { ProtectedAction } from './feature-flags/protected-actions.ts';
@@ -29,10 +29,12 @@ const supportSpanNames = new Set([
   "tool: 'document-analysis'",
   'support-protected-action',
 ]);
-const flagFields = rolloutFlagEntries.map(([name, flag]) => ({
-  flag,
-  prefix: `release_${name}`,
-}));
+const flagFields = rolloutFlagEntries
+  .filter(([, flag]) => supportFlagKeys.some(key => key === flag.key))
+  .map(([name, flag]) => ({
+    flag,
+    prefix: `release_${name}`,
+  }));
 const dimensions: Record<string, readonly string[]> = {
   release_agent: Object.values(supportAgentIds),
   release_outcome: ['success', 'error', 'blocked', 'suspended'],

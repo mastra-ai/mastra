@@ -3,8 +3,10 @@ import { createRoute, HTTPException } from '@mastra/server/server-adapter';
 import { z } from 'zod';
 import { exampleProfiles } from '../../configs/profiles.ts';
 import { routeSupportInStudio, supportResultSchema, supportRouter } from '../../configs/support-routing.ts';
-import { supportAgentIds } from '../../configs/support.ts';
+import { agents } from '../agents/index.ts';
 import { agentMessageSchema, type AgentRouteHandler } from '../core/agent-router.ts';
+import { alphaRoute } from './alpha-route.ts';
+import { alphaAgent } from '../agents/alpha-agent.ts';
 import { agentRouterId } from '../agents/agent-router.ts';
 import { isMastraPlatform } from '../core/storage.ts';
 import { bindAgentRouterRequest } from '../tools/route-agent-request.ts';
@@ -18,8 +20,6 @@ const routerPath = `/api/agents/${agentRouterId}`;
 const routerStreamPath = routerPath + '/stream';
 const studioReadPaths = new Set([
   '/api/agents',
-  ...Object.values(supportAgentIds).map(id => `/api/agents/${id}`),
-  routerPath,
   '/api/workflows',
   '/api/workflows/run-counts',
   '/api/system/packages',
@@ -52,11 +52,11 @@ export function permitsLocalStudio(env: NodeJS.ProcessEnv, bindHost: string) {
   );
 }
 
-function permitsRoute(method: string, path: string, localStudio: boolean) {
-  if (method === 'POST' && path === '/demo/support') return true;
+function permitsRoute(method: string, path: string, localStudio: boolean, agentPaths: ReadonlySet<string>) {
+  if (method === 'POST' && (path === '/demo/support' || path === '/demo/alpha')) return true;
   if (!localStudio) return false;
   if (method === 'POST') return path === createRunPath || path === streamPath || path === routerStreamPath;
-  return method === 'GET' && (studioReadPaths.has(path) || studioRunPath.test(path));
+  return method === 'GET' && (studioReadPaths.has(path) || agentPaths.has(path) || studioRunPath.test(path));
 }
 
 const studioStreamSchema = z.strictObject({
@@ -108,6 +108,7 @@ const supportRoute = createRoute({
 export function createDemoAccess(
   env: NodeJS.ProcessEnv = process.env,
   routeStudioAgent: AgentRouteHandler = routeSupportInStudio,
+  registeredAgents: Record<string, { readonly id: string }> = agents,
 ) {
   // The same host config is consumed by both the dev and built native server.
   const configuredHost = env.MASTRA_HOST || env.HOST;
@@ -118,6 +119,7 @@ export function createDemoAccess(
         : configuredHost || '127.0.0.1'
       : configuredHost;
   const localStudio = permitsLocalStudio(env, host ?? '0.0.0.0');
+  const agentPaths = new Set(Object.values(registeredAgents).map(agent => `/api/agents/${agent.id}`));
   const tokens: Record<string, DemoUser> = Object.create(null);
   const profiles = new Map<string, DemoUser>();
   for (const [id, { tokenEnv, ...profile }] of Object.entries(exampleProfiles)) {
@@ -136,7 +138,7 @@ export function createDemoAccess(
     mapUserToResourceId: user => user.id,
     authorizeUser: (_user, request) => {
       const raw = request instanceof Request ? request : request.raw;
-      return Boolean(raw && permitsRoute(raw.method, new URL(raw.url).pathname, localStudio));
+      return Boolean(raw && permitsRoute(raw.method, new URL(raw.url).pathname, localStudio, agentPaths));
     },
   });
 
@@ -224,7 +226,13 @@ export function createDemoAccess(
   };
 
   return {
-    server: { host, auth, mcp: { enabled: false as const }, middleware, apiRoutes: [supportRoute] },
+    server: {
+      host,
+      auth,
+      mcp: { enabled: false as const },
+      middleware,
+      apiRoutes: agentPaths.has(`/api/agents/${alphaAgent.id}`) ? [supportRoute, alphaRoute] : [supportRoute],
+    },
     studio: { auth },
   };
 }

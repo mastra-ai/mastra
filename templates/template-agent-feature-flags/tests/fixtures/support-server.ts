@@ -225,10 +225,11 @@ function createShippingDemo() {
       return { agentId: variant === 'beta' ? express.id : standard.id, variant };
     },
   });
+  const agents = { standard, express, agentRouter: createAgentRouterAgent('openai/gpt-5-nano') };
   const mastra = new Mastra({
-    agents: { standard, express, agentRouter: createAgentRouterAgent('openai/gpt-5-nano') },
+    agents,
     storage: createDatabaseStorage(),
-    ...createDemoAccess(process.env, shippingRouter.route),
+    ...createDemoAccess(process.env, shippingRouter.route, agents),
   });
   express.model = 'openai/gpt-5-mini';
   if (process.env.SUPPORT_TEST_SEAL_EXPRESS === 'true') Object.seal(express);

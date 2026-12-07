@@ -6,6 +6,7 @@ import {
 } from '../mastra/core/feature-flags/flag-definitions.ts';
 
 export const featureFlags = {
+  isAlphaTester: booleanFlag('is-alpha-tester', false),
   advancedDocumentAnalysis: booleanFlag('advanced-document-analysis', false),
   betaSupportAgent: booleanFlag('beta-support-agent', false),
   experimentalModel: variantFlag('experimental-model', {

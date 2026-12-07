@@ -12,7 +12,8 @@ import { gunzipSync } from 'node:zlib';
 import { ProcessorRunner, ProcessorState } from '@mastra/core/processors';
 import { RequestContext } from '@mastra/core/request-context';
 import { featureFlags } from '../src/configs/feature-flags.ts';
-import { rolloutFlagKeys, type FlagKey } from '../src/mastra/core/feature-flags/resolver.ts';
+import { supportFlagKeys } from '../src/configs/support.ts';
+import { type FlagKey } from '../src/mastra/core/feature-flags/resolver.ts';
 import { observeRoutedTools } from '../src/mastra/core/routed-tool-outcomes.ts';
 import { releasePolicyScorer } from '../src/mastra/scorers/support-policy-scorer.ts';
 
@@ -27,13 +28,13 @@ const stableFlags = {
   [betaSupportAgent]: false,
   [experimentalModel]: 'stable',
   [workflowV2]: false,
-} as const satisfies Record<FlagKey, boolean | string>;
+} as const satisfies Record<(typeof supportFlagKeys)[number], boolean | string>;
 const betaFlags = {
   [advancedDocumentAnalysis]: true,
   [betaSupportAgent]: true,
   [experimentalModel]: 'beta',
   [workflowV2]: true,
-} as const satisfies Record<FlagKey, boolean | string>;
+} as const satisfies Record<(typeof supportFlagKeys)[number], boolean | string>;
 
 type ModelRequest = {
   model: string;
@@ -809,6 +810,27 @@ test('requires_unique_demo_credentials_and_a_loopback_development_launch', async
   assert.equal(permitsLocalStudio({}, '127.0.0.1'), false);
 });
 
+test('only alpha testers can invoke AlphaAgent independently of the support rollout', { timeout: 40_000 }, async t => {
+  const services = await supportServices(t, userId => ({ 'is-alpha-tester': userId === 'bob' }));
+  const { request, flushObservability } = await startSupportServer(t, services.env, 'studio');
+  const body = { message: 'What should I try first?' };
+  await requireStatus(await request('/demo/alpha', {}, body), 401);
+  await requireStatus(await request('/demo/alpha', bearer(demoTokens.DEMO_CHARLIE_TOKEN), body), 403);
+  await requireStatus(
+    await request('/api/agents/alpha-agent/generate', bearer(demoTokens.DEMO_CHARLIE_TOKEN), {
+      messages: body.message,
+    }),
+    403,
+  );
+  assert.equal(services.requests.length, 0);
+  const result = await request('/demo/alpha', bearer(demoTokens.DEMO_BOB_TOKEN), body);
+  assert.equal(JSON.parse(await requireStatus(result, 200)).agentId, 'alpha-agent');
+  assert.equal(services.requests.length, 1);
+  assert.deepEqual(services.requestedFlags, [['is-alpha-tester'], ['is-alpha-tester']]);
+  assert.equal(services.criticalEvaluations.length, 0);
+  await flushObservability();
+});
+
 test('shares_router_across_studio_and_verified_http_identity', { timeout: 40_000 }, async t => {
   const { targeting, requests, env } = await supportServices(t, userId => (userId === 'bob' ? betaFlags : stableFlags));
   const { request, flushObservability } = await startSupportServer(t, env, 'studio');
@@ -925,7 +947,7 @@ test('routes_authenticated_studio_agent_requests_through_the_shared_tool_once', 
     Object.values(agents)
       .map(agent => (agent as { id: string }).id)
       .sort(),
-    ['agent-router', 'support-agent', 'support-agent-v2'],
+    ['agent-router', 'alpha-agent', 'support-agent', 'support-agent-v2'],
   );
   const router = JSON.parse(await requireStatus(await request('/api/agents/agent-router', studioSession), 200));
   assert.ok(Object.values(router.tools).some(tool => (tool as { id: string }).id === 'route-agent-request'));
@@ -2421,7 +2443,7 @@ test('revalidates_beta_admission_across_new_support_executions', { timeout: 45_0
     }
   }
   // Every beta surface independently needs the remote permit, even with the other three switches stable.
-  for (const key of rolloutFlagKeys) {
+  for (const key of supportFlagKeys) {
     ordinary = { ...stableFlags, [key]: betaFlags[key] };
     const expected = {
       ...stableDecision,

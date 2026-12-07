@@ -1,3 +1,4 @@
+import { supportFlagKeys } from '../../configs/support.ts';
 import { RequestContext } from '@mastra/core/request-context';
 import { createStep, createWorkflow } from '@mastra/core/workflows';
 import { z } from 'zod';
@@ -20,7 +21,6 @@ import {
 import {
   fallbackReasons,
   flagCatalog,
-  rolloutFlagKeys,
   type FlagExecution,
   type FlagSnapshot,
   type FlagSubject,
@@ -103,8 +103,8 @@ function requireAuthority(context: RequestContext) {
   return authority;
 }
 function isSupportSnapshotShape(snapshot: z.infer<typeof snapshotShape>): boolean {
-  if (Object.keys(snapshot.decisions).length !== rolloutFlagKeys.length) return false;
-  return rolloutFlagKeys.every(key => {
+  if (Object.keys(snapshot.decisions).length !== supportFlagKeys.length) return false;
+  return supportFlagKeys.every(key => {
     const flag: FlagDefinition = flagCatalog[key];
     const decision = snapshot.decisions[key];
     if (!decision || !flag.isValue(decision.value)) return false;

@@ -8,10 +8,9 @@ import {
   protectedStopSchema,
   protectedWorkflowFor,
 } from '../mastra/core/feature-flags/protected-actions.ts';
-import { rolloutFlagKeys } from '../mastra/core/feature-flags/resolver.ts';
 import { startReleaseTelemetry } from '../mastra/core/observability.ts';
 import { featureFlags } from './feature-flags.ts';
-import { supportAgentIds, supportSettings } from './support.ts';
+import { supportAgentIds, supportFlagKeys, supportSettings } from './support.ts';
 
 const { advancedDocumentAnalysis, betaSupportAgent, experimentalModel, workflowV2 } = featureFlags;
 
@@ -37,19 +36,19 @@ export const supportRouter = createAgentRouter<z.infer<typeof supportRouteSchema
   getStop: protectedStopFor,
   evaluate: async (subject, abortSignal) =>
     admitSupportExecution(
-      await resolvePostHogFlags(subject, rolloutFlagKeys),
+      await resolvePostHogFlags(subject, supportFlagKeys),
       getPostHogCriticalProvider(),
       subject,
       undefined,
       abortSignal,
     ),
-  select({ decisions }) {
+  select(snapshot) {
     return {
-      agentId: decisions[betaSupportAgent.key]?.value === true ? supportAgentIds.beta : supportAgentIds.stable,
+      agentId: betaSupportAgent.read(snapshot) ? supportAgentIds.beta : supportAgentIds.stable,
       decisions: {
-        documentAnalysis: decisions[advancedDocumentAnalysis.key]?.value === true,
-        modelVariant: decisions[experimentalModel.key]?.value ?? experimentalModel.defaultValue,
-        workflowVariant: decisions[workflowV2.key]?.value === true ? 'beta' : 'stable',
+        documentAnalysis: advancedDocumentAnalysis.read(snapshot),
+        modelVariant: experimentalModel.read(snapshot),
+        workflowVariant: workflowV2.read(snapshot) ? 'beta' : 'stable',
       },
     };
   },

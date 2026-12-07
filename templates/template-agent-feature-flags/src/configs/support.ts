@@ -1,3 +1,12 @@
+import { featureFlags } from './feature-flags.ts';
+
+export const supportFlagKeys = [
+  featureFlags.advancedDocumentAnalysis.key,
+  featureFlags.betaSupportAgent.key,
+  featureFlags.experimentalModel.key,
+  featureFlags.workflowV2.key,
+] as const;
+
 export const supportAgentIds = {
   stable: 'support-agent',
   beta: 'support-agent-v2',
