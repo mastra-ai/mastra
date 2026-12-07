@@ -103,10 +103,12 @@ const DELETE_IF_UNNEEDED_LUA = `
 
 /**
  * XACK an entry for one group, then delete it if no group still needs it.
+ * An ack that settles nothing deletes nothing: its group may be gone, and
+ * with no group left the entry is kept for one created later.
  * KEYS[1] stream, ARGV[1] group, ARGV[2] entry id
  */
 const ACK_AND_DELETE_SCRIPT = `${DELETE_IF_UNNEEDED_LUA}
-  redis.call("XACK", KEYS[1], ARGV[1], ARGV[2])
+  if redis.call("XACK", KEYS[1], ARGV[1], ARGV[2]) == 0 then return 0 end
   return delete_if_unneeded(KEYS[1], ARGV[2])
 `;
 

@@ -199,6 +199,23 @@ describe('acknowledged entries on the workflow queue topics', () => {
     expect((await liveEvents(key)).map(ev => ev.data.i)).toEqual([1]);
   });
 
+  // With no group left an entry is kept for a group created later, so an ack that arrives after
+  // its own group is gone must not delete it.
+  it('keeps an entry whose last subscriber acknowledges it only after unsubscribing', async () => {
+    const prefix = `del-ack-${randomUUID()}`;
+    const key = `${prefix}:workflows-finish`;
+    const pubsub = makePubSub(prefix);
+    let lateAck: (() => Promise<void>) | undefined;
+    const holds: EventCallback = async (_ev, ack) => void (lateAck = ack);
+    await pubsub.subscribe('workflows-finish', holds);
+    await pubsub.publish('workflows-finish', event());
+    await waitFor(async () => lateAck !== undefined);
+
+    await pubsub.unsubscribe('workflows-finish', holds);
+    await lateAck!();
+    expect(await length(key)).toBe(1);
+  });
+
   it('compares stream ids by number, not as text, when deciding whether a group has read an entry', async () => {
     const prefix = `del-ack-${randomUUID()}`;
     const key = `${prefix}:workflows`;
