@@ -829,7 +829,7 @@ export function createKnowledgeSequenceTests(createStore: () => Promise<Knowledg
           return found;
         };
         proto.upsertItems = async function (this: KnowledgeSequencesStorage, input) {
-          const written = await upsert.call(this, input);
+          const written = await Reflect.apply(upsert, this, [input]);
           agentWrite(input.items);
           return written;
         };
@@ -2413,8 +2413,8 @@ export function createKnowledgeSequenceTests(createStore: () => Promise<Knowledg
         expect(await edge(engReader)).toEqual([1]);
       });
 
-      it('lists the links that target one item when both ends and the item are readable', async () => {
-        const { store, sequences, page, item, scope, other, target } = await linked();
+      it('lists links in and out of each item in a fair bounded window, both ends live and readable', async () => {
+        const { store, sequences, page, item, scope, other, target, rota } = await linked();
         const { scope: eng } = await store.materializeScope({
           address: 'team:eng',
           declaration: 'team:$teamId',
@@ -2439,56 +2439,141 @@ export function createKnowledgeSequenceTests(createStore: () => Promise<Knowledg
         const reply = (await item('reply', 3, { bodyLinks: [toItem(decision.id)] })).item;
         const engReply = (await item('eng-reply', 4, { stampScopeIds: [eng.id], bodyLinks: [toItem(decision.id)] }))
           .item;
+        // The decision links out: to a page, to the reply, to the stamped item and to a missing page.
+        await item('decision', 1, {
+          body: 'decision with links',
+          bodyLinks: [link(rota.id, 'rota'), toItem(reply.id), toItem(secret.id), link(null, 'missing')],
+        });
         // A page another scope holds links the decision; readers of acme alone never see it.
         const outside = await store.createPage({ parentId: other.id, name: 'Outside', provenance: host });
         await store.replacePageBodyLinks({ pageId: outside.id, links: [toItem(decision.id)] });
 
-        const links = async (read: typeof acme | 'all', limit?: number) =>
-          (await store.listItemLinks({ pageId: page.id, read, ...(limit ? { limit } : {}) })).map(found => [
-            found.toItemId,
-            found.fromPageId,
-            found.fromItemId,
-            found.count,
-          ]);
-        const sorted = (rows: unknown[][]) => rows.sort((a, b) => JSON.stringify(a).localeCompare(JSON.stringify(b)));
-        expect(sorted(await links(acme))).toEqual(
-          sorted([
-            [decision.id, target.id, null, 2],
-            [decision.id, page.id, reply.id, 1],
+        type Read = typeof acme | 'all';
+        type After = Parameters<typeof store.listItemLinkWindow>[0]['after'];
+        const window = (read: Read, itemIds: string[], limit?: number, after?: After) =>
+          store.listItemLinkWindow({
+            pageId: page.id,
+            itemIds,
+            read,
+            ...(limit ? { limit } : {}),
+            ...(after ? { after } : {}),
+          });
+        const ends = (
+          edges: {
+            from: { pageId: string; itemId: string | null };
+            to: { pageId: string; itemId: string | null };
+            count: number;
+          }[],
+          side: 'from' | 'to',
+        ) => edges.map(edge => [edge[side].pageId, edge[side].itemId, edge.count]);
+        const byEnd = (rows: unknown[][]) =>
+          [...rows].sort((a, b) =>
+            String(a[0]) < String(b[0])
+              ? -1
+              : String(a[0]) > String(b[0])
+                ? 1
+                : a[1] === null
+                  ? -1
+                  : b[1] === null
+                    ? 1
+                    : String(a[1]) < String(b[1])
+                      ? -1
+                      : 1,
+          );
+
+        // Acme can't read the stamped items: they are left out as items and as ends.
+        const [own, ...rest] = await window(acme, [decision.id, secret.id, 'unknown']);
+        expect(rest).toEqual([]);
+        expect(own!.itemId).toBe(decision.id);
+        expect(ends(own!.in.edges, 'from')).toEqual(
+          byEnd([
+            [target.id, null, 2],
+            [page.id, reply.id, 1],
           ]),
         );
-        expect(sorted(await links(engReader))).toEqual(
-          sorted([
-            [decision.id, target.id, null, 2],
-            [decision.id, page.id, reply.id, 1],
-            [decision.id, page.id, engReply.id, 1],
-            [secret.id, target.id, null, 1],
+        expect(own!.in.edges.every(edge => edge.to.pageId === page.id && edge.to.itemId === decision.id)).toBe(true);
+        expect(ends(own!.out.edges, 'to')).toEqual(
+          byEnd([
+            [rota.id, null, 1],
+            [page.id, reply.id, 1],
           ]),
         );
-        expect(await links(engReader, 1)).toEqual([(await links(engReader))[0]]);
-        expect((await links('all')).map(row => row[1])).toContain(outside.id);
+        expect(own!.in.more || own!.out.more).toBe(false);
 
-        // Page-level edges count only links whose target item this reader can see: not the stamped one.
-        const pageEdges = async (read: typeof acme) =>
-          (await store.listPageLinks({ pageIds: [page.id], read, direction: 'in' })).map(found => [
-            found.fromPageId,
-            found.count,
-          ]);
-        expect(await pageEdges(acme)).toEqual([[target.id, 3]]);
-        expect(await pageEdges(engReader)).toEqual([[target.id, 4]]);
+        // Eng sees the stamped ends too; 'all' sees the outside page.
+        const [engOwn, engSecret] = await window(engReader, [decision.id, secret.id]);
+        expect(ends(engOwn!.in.edges, 'from')).toEqual(
+          byEnd([
+            [target.id, null, 2],
+            [page.id, reply.id, 1],
+            [page.id, engReply.id, 1],
+          ]),
+        );
+        expect(ends(engOwn!.out.edges, 'to')).toEqual(
+          byEnd([
+            [rota.id, null, 1],
+            [page.id, reply.id, 1],
+            [page.id, secret.id, 1],
+          ]),
+        );
+        expect(ends(engSecret!.in.edges, 'from')).toEqual(
+          byEnd([
+            [target.id, null, 1],
+            [page.id, decision.id, 1],
+          ]),
+        );
+        expect(ends((await window('all', [decision.id]))[0]!.in.edges, 'from').map(row => row[0])).toContain(
+          outside.id,
+        );
 
-        // A removed target item and a removed linking item drop out; the page body link stays.
+        // Each item gets its own share: the busy decision can't push the reply's link out.
+        const [busy, quiet] = await window(engReader, [decision.id, reply.id], 2);
+        expect(busy!.in.edges).toHaveLength(1);
+        expect(busy!.in.more).toBe(true);
+        expect(ends(quiet!.in.edges, 'from')).toEqual([[page.id, decision.id, 1]]);
+        expect(quiet!.in.more).toBe(false);
+
+        // Walking one edge at a time from each last end reads every edge once, in order.
+        const walked: unknown[][] = [];
+        let after: After;
+        for (let step = 0; step < 10; step++) {
+          const [found] = await window(engReader, [decision.id], 1, after);
+          walked.push(...ends(found!.in.edges, 'from'));
+          if (!found!.in.more) break;
+          after = { [decision.id]: { in: found!.in.edges.at(-1)!.from } };
+        }
+        expect(walked).toEqual(ends(engOwn!.in.edges, 'from'));
+
+        // Removed items drop out at both ends; links to them never fall back to their page.
         await sequences.removeItems({
           sequenceId: page.id,
-          items: ['decision', 'eng-reply'].map(externalId => ({ externalId, writtenBy: importer })),
+          items: ['reply', 'eng-reply'].map(externalId => ({ externalId, writtenBy: importer })),
         });
-        expect(await links(engReader)).toEqual([[secret.id, target.id, null, 1]]);
-        expect(await store.listItemLinks({ pageId: scope.id, read: 'all' })).toEqual([]);
+        const [after1] = await window(engReader, [decision.id, reply.id]);
+        expect(after1!.itemId).toBe(decision.id);
+        expect(ends(after1!.in.edges, 'from')).toEqual([[target.id, null, 2]]);
+        expect(ends(after1!.out.edges, 'to')).toEqual(
+          byEnd([
+            [rota.id, null, 1],
+            [page.id, secret.id, 1],
+          ]),
+        );
 
-        // A deleted linking page drops out.
+        // A deleted linking page drops out; a page that isn't a timeline has no items.
         const live = await store.getPage({ id: target.id, read: 'all' });
         await store.deletePage({ id: target.id, expectedVersion: live!.version, deletedBy: 'host' });
-        expect(await links(engReader)).toEqual([]);
+        expect((await window(engReader, [decision.id]))[0]!.in.edges).toEqual([]);
+        expect(await store.listItemLinkWindow({ pageId: scope.id, itemIds: [decision.id], read: 'all' })).toEqual([]);
+
+        // Out-of-range reads are refused.
+        await expect(window('all', [])).rejects.toThrow(RangeError);
+        await expect(
+          window(
+            'all',
+            Array.from({ length: 21 }, (_, i) => `i${i}`),
+          ),
+        ).rejects.toThrow(RangeError);
+        await expect(window('all', [decision.id], 101)).rejects.toThrow(RangeError);
       });
 
       it('counts a link to an item in page edges and totals only while the item is live and readable', async () => {

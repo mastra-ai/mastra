@@ -401,7 +401,7 @@ describe('KnowledgeLibSQL before sequence tables', () => {
       expect(await knowledge.countPageLinks({ pageIds: [page.id], read: 'all' })).toEqual({
         [page.id]: { in: 1, out: 0 },
       });
-      expect(await knowledge.listItemLinks({ pageId: page.id, read: 'all' })).toEqual([]);
+      expect(await knowledge.listItemLinkWindow({ pageId: page.id, itemIds: ['missing'], read: 'all' })).toEqual([]);
     } finally {
       await storage.close?.();
       rmSync(dir, { recursive: true, force: true });
@@ -492,7 +492,9 @@ describe('KnowledgeLibSQL stamp scope lifecycle', () => {
       const read = { addresses: ['org:summary', 'team:summary'], prefixes: [], children: [] };
       const count = async () => (await sequences.listSequenceSummaries({ pageIds: [page.id], read }))[0]!.itemCount;
       const linkers = async () =>
-        (await knowledge.listItemLinks({ pageId: page.id, read })).map(link => link.fromItemId);
+        (await knowledge.listItemLinkWindow({ pageId: page.id, itemIds: [target.item.id], read }))[0]!.in.edges.map(
+          link => link.from.itemId,
+        );
       expect(await count()).toBe(2);
       expect(await linkers()).toHaveLength(1);
       // Model a tombstoned scope retained by the host.

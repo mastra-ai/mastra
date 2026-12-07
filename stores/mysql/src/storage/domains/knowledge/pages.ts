@@ -1355,7 +1355,7 @@ export class MySQLKnowledgePages implements KnowledgePageStore {
   }
 
   // This store keeps no sequences, so no link can name a timeline item.
-  async listItemLinks(_input: { pageId: string; read: KnowledgeReadScope; limit?: number }): Promise<never[]> {
+  async listItemLinkWindow(_input: { pageId: string; itemIds: string[]; read: KnowledgeReadScope }): Promise<never[]> {
     return [];
   }
 

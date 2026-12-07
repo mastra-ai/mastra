@@ -106,6 +106,8 @@ export function pgKnowledgeSequencesDDL(schemaName?: string): string[] {
     // Every row by ref, resolved or not: a page claiming a name finds the item links resolved to a namesake.
     `CREATE INDEX IF NOT EXISTS mastra_knowledge_sequence_item_links_by_ref ON ${t.itemLinks} ("ref")`,
     `CREATE INDEX IF NOT EXISTS mastra_knowledge_sequence_item_links_to ON ${t.itemLinks} ("toPageId")`,
+    // A link window reads one item's incoming links; its outgoing ones come by the primary key.
+    `CREATE INDEX IF NOT EXISTS mastra_knowledge_sequence_item_links_to_item ON ${t.itemLinks} ("toPageId", "toItemId") WHERE "toItemId" IS NOT NULL`,
     ...itemCountDDL(t, schemaName),
   ];
 }

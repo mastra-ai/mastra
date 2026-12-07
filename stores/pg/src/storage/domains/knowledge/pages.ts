@@ -5,6 +5,8 @@ import {
   knowledgePageWriteLastWriters,
   knowledgePageWriteVersions,
   knowledgePageKeyProblem,
+  compareKnowledgeItemLinkEnds,
+  knowledgeItemLinkWindowShare,
   compareKnowledgeSearchHits,
   KNOWLEDGE_SEARCH_WEIGHTS,
   knowledgeSearchTermWeights,
@@ -26,6 +28,7 @@ import type {
   KnowledgePageBodyLink,
   KnowledgePageLinkCounts,
   KnowledgeItemLinkEdge,
+  KnowledgeItemLinkWindowItem,
   KnowledgePageLinkEdge,
   KnowledgePageLinkKind,
   KnowledgePageListOutput,
@@ -194,6 +197,7 @@ export function pgKnowledgePagesDDL(schemaName?: string): string[] {
     // Item targets arrived after body links: additive, idempotent; older rows name only their page.
     `ALTER TABLE ${q(t.links)} ADD COLUMN IF NOT EXISTS "toItemId" text COLLATE "C"`,
     index('mastra_knowledge_page_links_to_idx', t.links, '"toPageId"', '"toPageId" IS NOT NULL'),
+    index('mastra_knowledge_page_links_to_item_idx', t.links, '"toPageId","toItemId"', '"toItemId" IS NOT NULL'),
     index('mastra_knowledge_page_links_ref_idx', t.links, '"ref"', '"toPageId" IS NULL'),
     index('mastra_knowledge_activity_page_idx', t.activity, '"pageId","createdAt","id"'),
     index('mastra_knowledge_activity_created_idx', t.activity, '"createdAt","id"'),
@@ -2208,54 +2212,84 @@ export class PgKnowledgePages implements KnowledgePageStore {
     }));
   }
 
-  async listItemLinks(input: {
-    pageId: string;
-    read: KnowledgeReadScope;
-    limit?: number;
-  }): Promise<KnowledgeItemLinkEdge[]> {
-    const limit = input.limit ?? 1_000;
-    if (!Number.isInteger(limit) || limit < 1) throw new RangeError('Knowledge link limit must be a positive integer');
+  async listItemLinkWindow(
+    input: Parameters<KnowledgePageStore['listItemLinkWindow']>[0],
+  ): Promise<KnowledgeItemLinkWindowItem[]> {
+    const { itemIds, share } = knowledgeItemLinkWindowShare(input);
     if (!this.#itemLinks || !(await this.#hasItemLinkTables())) return [];
-    const core = await loadPagesCore();
     const params = new Params();
     const filter = new ReadFilter(input.read, params, this.#pages);
     const page = `${params.add(input.pageId)}::text`;
     const links = this.#q(this.#itemLinks.links);
     const items = this.#q(this.#itemLinks.items);
     const sequences = this.#q(this.#itemLinks.sequences);
-    // Page-body rows and item-body rows to items of this timeline, each end live and readable.
+    const after = (dir: 'in' | 'out', end: 'pageId' | 'itemId') =>
+      `${params.add(itemIds.map(id => input.after?.[id]?.[dir]?.[end] ?? null))}::text[]`;
+    // The other end sorts by page, then item with the page itself first; a cursor continues after it.
+    const past = (pageCol: string, itemCol: string, dir: 'in' | 'out') =>
+      `(w."${dir}Page" IS NULL OR ${pageCol} COLLATE "C" > w."${dir}Page" COLLATE "C" OR (${pageCol} = w."${dir}Page" AND ${itemCol} IS NOT NULL AND (w."${dir}Item" IS NULL OR ${itemCol} COLLATE "C" > w."${dir}Item" COLLATE "C")))`;
+    const order = (pageCol: string, itemCol: string) =>
+      `${pageCol} COLLATE "C", ${itemCol} IS NOT NULL, ${itemCol} COLLATE "C"`;
+    const livePage = (alias: string, id: string) =>
+      `EXISTS (SELECT 1 FROM ${this.#pages} ${alias} JOIN ${this.#pages} ${alias}s ON ${alias}s."id" = ${alias}."scopeId" WHERE ${alias}."id" = ${id} AND ${alias}."deletedAt" IS NULL AND ${filter.readable(`${alias}s`)})`;
+    const liveItem = (alias: string, pageCol: string, itemCol: string) =>
+      `EXISTS (SELECT 1 FROM ${items} ${alias} JOIN ${sequences} ${alias}q ON ${alias}q."pageId" = ${alias}."sequenceId" WHERE ${alias}."sequenceId" = ${pageCol} AND ${alias}."id" = ${itemCol} AND ${alias}."deletedAt" IS NULL AND ${this.#itemStampReadable(alias, filter)})`;
+    // Each wanted item that is live and readable on a live, readable timeline, with its cursors.
+    const wanted = `SELECT w.* FROM unnest(${params.add(itemIds)}::text[], ${after('in', 'pageId')}, ${after('in', 'itemId')}, ${after('out', 'pageId')}, ${after('out', 'itemId')}) WITH ORDINALITY w("id", "inPage", "inItem", "outPage", "outItem", "ord")
+        WHERE ${livePage('tp', page)} AND ${liveItem('ti', page, 'w."id"')}`;
+    const limit = share + 1;
     const rows = await this.#rows(
       this.#client,
-      `SELECT e."fromPageId", e."fromItemId", e."toItemId", sum(e."count")::int AS "count"
-        FROM (
-          SELECT l."fromPageId", NULL::text AS "fromItemId", l."toItemId", l."count"
-            FROM ${this.#links} l WHERE l."toPageId" = ${page} AND l."toItemId" IS NOT NULL
-          UNION ALL
-          SELECT il."sequenceId", il."itemId", il."toItemId", il."count"
-            FROM ${links} il
-            JOIN ${items} si ON si."sequenceId" = il."sequenceId" AND si."id" = il."itemId" AND si."deletedAt" IS NULL
-            JOIN ${sequences} ss ON ss."pageId" = il."sequenceId"
-            WHERE il."toPageId" = ${page} AND il."toItemId" IS NOT NULL AND ${this.#itemStampReadable('si', filter)}
-        ) e
-        JOIN ${this.#pages} tp ON tp."id" = ${page} AND tp."deletedAt" IS NULL
-        JOIN ${this.#pages} ts ON ts."id" = tp."scopeId"
-        JOIN ${sequences} tq ON tq."pageId" = tp."id"
-        JOIN ${items} ti ON ti."sequenceId" = tp."id" AND ti."id" = e."toItemId" AND ti."deletedAt" IS NULL
-        JOIN ${this.#pages} fp ON fp."id" = e."fromPageId" AND fp."deletedAt" IS NULL
-        JOIN ${this.#pages} fs ON fs."id" = fp."scopeId"
-        WHERE ${filter.readable('ts')} AND ${filter.readable('fs')} AND ${this.#itemStampReadable('ti', filter)}
-        GROUP BY e."toItemId", e."fromPageId", e."fromItemId"
-        ORDER BY e."toItemId" COLLATE "C", e."fromPageId" COLLATE "C", e."fromItemId" IS NOT NULL, e."fromItemId" COLLATE "C"
-        LIMIT ${Math.min(limit, core.MAX_KNOWLEDGE_PAGE_LINKS)}`,
+      `WITH w AS (${wanted})
+       SELECT w."id", w."ord", 'item' AS "dir", NULL::text AS "pageId", NULL::text AS "itemId", NULL::int AS "count" FROM w
+       UNION ALL
+       SELECT w."id", w."ord", 'in', e."pageId", e."itemId", e."count" FROM w
+       CROSS JOIN LATERAL (
+         SELECT s."pageId", s."itemId", sum(s."count")::int AS "count" FROM (
+           SELECT l."fromPageId" AS "pageId", NULL::text AS "itemId", l."count"
+             FROM ${this.#links} l WHERE l."toPageId" = ${page} AND l."toItemId" = w."id"
+           UNION ALL
+           SELECT il."sequenceId", il."itemId", il."count"
+             FROM ${links} il WHERE il."toPageId" = ${page} AND il."toItemId" = w."id" AND ${liveItem('si', 'il."sequenceId"', 'il."itemId"')}
+         ) s
+         WHERE ${past('s."pageId"', 's."itemId"', 'in')} AND ${livePage('fp', 's."pageId"')}
+         GROUP BY s."pageId", s."itemId"
+         ORDER BY ${order('s."pageId"', 's."itemId"')} LIMIT ${limit}
+       ) e
+       UNION ALL
+       SELECT w."id", w."ord", 'out', e."pageId", e."itemId", e."count" FROM w
+       CROSS JOIN LATERAL (
+         SELECT il."toPageId" AS "pageId", il."toItemId" AS "itemId", sum(il."count")::int AS "count"
+           FROM ${links} il
+           WHERE il."sequenceId" = ${page} AND il."itemId" = w."id" AND il."toPageId" IS NOT NULL
+             AND ${past('il."toPageId"', 'il."toItemId"', 'out')} AND ${livePage('op', 'il."toPageId"')}
+             AND (il."toItemId" IS NULL OR ${liveItem('oi', 'il."toPageId"', 'il."toItemId"')})
+           GROUP BY il."toPageId", il."toItemId"
+           ORDER BY ${order('il."toPageId"', 'il."toItemId"')} LIMIT ${limit}
+       ) e`,
       params.values,
     );
-    return rows.map(row => ({
-      fromPageId: String(row.fromPageId),
-      fromItemId: row.fromItemId === null ? null : String(row.fromItemId),
-      toPageId: input.pageId,
-      toItemId: String(row.toItemId),
-      count: Number(row.count),
-    }));
+    const found = new Map<string, { ord: number; in: KnowledgeItemLinkEdge[]; out: KnowledgeItemLinkEdge[] }>();
+    const self = (itemId: string) => ({ pageId: input.pageId, itemId });
+    // An 'item' row marks each live, readable item, so items with no links still come back.
+    for (const row of rows) {
+      if (row.dir === 'item') found.set(String(row.id), { ord: Number(row.ord), in: [], out: [] });
+    }
+    for (const row of rows) {
+      const entry = found.get(String(row.id));
+      if (!entry || row.dir === 'item') continue;
+      const other = { pageId: String(row.pageId), itemId: row.itemId === null ? null : String(row.itemId) };
+      const count = Number(row.count);
+      if (row.dir === 'in') entry.in.push({ from: other, to: self(String(row.id)), count });
+      else entry.out.push({ from: self(String(row.id)), to: other, count });
+    }
+    const pageOf = (edges: KnowledgeItemLinkEdge[], side: 'from' | 'to') => {
+      edges.sort((a, b) => compareKnowledgeItemLinkEnds(a[side], b[side]));
+      return { edges: edges.slice(0, share), more: edges.length > share };
+    };
+    return [...found]
+      .sort((a, b) => a[1].ord - b[1].ord)
+      .map(([itemId, entry]) => ({ itemId, in: pageOf(entry.in, 'from'), out: pageOf(entry.out, 'to') }));
   }
 
   async countNotes(input: { pageIds: string[]; read: KnowledgeReadScope }): Promise<Record<string, number>> {

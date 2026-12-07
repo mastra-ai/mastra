@@ -3,7 +3,7 @@ import type {
   KnowledgePage,
   KnowledgePageActivityEvent,
   KnowledgePageLinkCounts,
-  KnowledgeItemLinkEdge,
+  KnowledgeItemLinkWindowItem,
   KnowledgePageLinkEdge,
   KnowledgePageSearchHit,
   KnowledgePageStore,
@@ -678,43 +678,45 @@ export async function readKnowledgePageLinks(
   return { edges, pages, truncated };
 }
 
-/** One timeline's item links, with the pages at their other ends so a UI can name and place them. */
+/** Links in and out of some items on one timeline, with the pages at their other ends so a UI can name and place them. */
 export interface KnowledgeItemLinks {
-  edges: KnowledgeItemLinkEdge[];
-  /** The source pages of `edges`, other than the timeline itself, that `read` can reach. */
+  items: KnowledgeItemLinkWindowItem[];
+  /** The pages at the other ends of the items' links, other than the timeline itself, that `read` can reach. */
   pages: KnowledgePage[];
-  /** True when the timeline has more item links than {@link MAX_KNOWLEDGE_EXPLORER_PAGE_LINKS}. */
-  truncated: boolean;
 }
 
 /**
- * The links into items on one readable timeline, by `[[page@item]]` in page or item bodies, for each
- * item the pages and items that link to it. A link counts only when `read` can reach both ends and the
- * item; an item a reader can't see shows no links. Returns `null` when the store has no link index.
+ * The links in and out of up to 20 items on one readable timeline, by `[[page@item]]` in page or item
+ * bodies, each item's share bounded as {@link KnowledgePageStore.listItemLinkWindow} describes. A link
+ * counts only while `read` can reach both ends; an item a reader can't see is left out. Pass an item's
+ * last ends as `after` to read on. Returns `null` when the store has no link index.
  */
 export async function readKnowledgeItemLinks(
   store: KnowledgePageStore,
-  input: { pageId: string; read: KnowledgeReadScope },
+  input: Parameters<KnowledgePageStore['listItemLinkWindow']>[0],
 ): Promise<KnowledgeItemLinks | null> {
-  let listed: KnowledgeItemLinkEdge[];
+  let items: KnowledgeItemLinkWindowItem[];
   try {
-    listed = await store.listItemLinks({
-      pageId: input.pageId,
-      read: input.read,
-      limit: MAX_KNOWLEDGE_EXPLORER_PAGE_LINKS + 1,
-    });
+    items = await store.listItemLinkWindow(input);
   } catch (error) {
     if (error instanceof KnowledgeUnsupportedCapabilityError) return null;
     throw error;
   }
-  const truncated = listed.length > MAX_KNOWLEDGE_EXPLORER_PAGE_LINKS;
-  const edges = listed.slice(0, MAX_KNOWLEDGE_EXPLORER_PAGE_LINKS);
-  const others = [...new Set(edges.map(edge => edge.fromPageId).filter(id => id !== input.pageId))];
+  const others = [
+    ...new Set(
+      items
+        .flatMap(item => [
+          ...item.in.edges.map(edge => edge.from.pageId),
+          ...item.out.edges.map(edge => edge.to.pageId),
+        ])
+        .filter(id => id !== input.pageId),
+    ),
+  ];
   const pages: KnowledgePage[] = [];
   for (let start = 0; start < others.length; start += MAX_KNOWLEDGE_PAGE_LIST_LIMIT) {
     pages.push(
       ...(await store.getPages({ ids: others.slice(start, start + MAX_KNOWLEDGE_PAGE_LIST_LIMIT), read: input.read })),
     );
   }
-  return { edges, pages, truncated };
+  return { items, pages };
 }

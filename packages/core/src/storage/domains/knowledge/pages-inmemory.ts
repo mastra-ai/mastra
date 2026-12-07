@@ -24,9 +24,12 @@ import {
   MAX_KNOWLEDGE_PAGE_DEPTH,
   MAX_KNOWLEDGE_PAGE_LINKS,
   MAX_KNOWLEDGE_PAGE_LIST_LIMIT,
+  compareKnowledgeItemLinkEnds,
+  knowledgeItemLinkWindowShare,
 } from './pages';
 import type {
   KnowledgeItemLinkEdge,
+  KnowledgeItemLinkEnd,
   KnowledgeListedPin,
   KnowledgeNote,
   KnowledgePage,
@@ -119,8 +122,6 @@ export interface InMemoryKnowledgePagePlacement {
   targetVisible(read: KnowledgeReadScope): (link: KnowledgePageBodyLink) => boolean;
   /** Live sequence items `read` may see that have body links, with those links; ends unchecked. */
   itemLinks(read: KnowledgeReadScope): Array<{ sequenceId: string; itemId: string; links: KnowledgePageBodyLink[] }>;
-  /** Live item ids on a live sequence whose stamps let `read` see them, in one scan. */
-  visibleItemIds(sequenceId: string, read: KnowledgeReadScope): Set<string>;
 }
 
 export class InMemoryKnowledgePageStore implements KnowledgePageStore {
@@ -720,46 +721,54 @@ export class InMemoryKnowledgePageStore implements KnowledgePageStore {
       .slice(0, Math.min(limit, MAX_KNOWLEDGE_PAGE_LINKS));
   }
 
-  async listItemLinks(input: Parameters<Store['listItemLinks']>[0]) {
-    const limit = input.limit ?? 1_000;
-    if (!Number.isInteger(limit) || limit < 1) throw new RangeError('Knowledge link limit must be a positive integer');
+  async listItemLinkWindow(input: Parameters<Store['listItemLinkWindow']>[0]) {
+    const { itemIds, share } = knowledgeItemLinkWindowShare(input);
     const live = (id: string) => {
       const page = this.#pages.get(id);
       return !!page && !page.deletedAt && this.#pageReadable(page, input.read);
     };
     const placement = this.placement;
     if (!placement || !live(input.pageId)) return [];
-    const visible = placement.visibleItemIds(input.pageId, input.read);
-    const targetVisible = (itemId: string) => visible.has(itemId);
-    const edges = new Map<string, KnowledgeItemLinkEdge>();
-    const add = (fromPageId: string, fromItemId: string | null, links: KnowledgePageBodyLink[]) => {
-      if (!live(fromPageId)) return;
+    const targetVisible = placement.targetVisible(input.read);
+    const wanted = itemIds.filter(itemId =>
+      targetVisible({ ref: '', toPageId: input.pageId, toItemId: itemId, count: 1 }),
+    );
+    const edges = { in: new Map<string, KnowledgeItemLinkEdge[]>(), out: new Map<string, KnowledgeItemLinkEdge[]>() };
+    for (const id of wanted) {
+      edges.in.set(id, []);
+      edges.out.set(id, []);
+    }
+    const add = (from: KnowledgeItemLinkEnd, links: KnowledgePageBodyLink[]) => {
+      if (!live(from.pageId)) return;
+      const outOf = from.pageId === input.pageId && from.itemId !== null ? edges.out.get(from.itemId) : undefined;
       for (const link of links) {
-        if (link.toPageId !== input.pageId || !link.toItemId || !targetVisible(link.toItemId)) continue;
-        const key = JSON.stringify([link.toItemId, fromPageId, fromItemId]);
-        const edge = edges.get(key);
-        if (edge) edge.count += link.count;
-        else
-          edges.set(key, {
-            fromPageId,
-            fromItemId,
-            toPageId: input.pageId,
-            toItemId: link.toItemId,
-            count: link.count,
-          });
+        if (link.toPageId === null || !live(link.toPageId) || !targetVisible(link)) continue;
+        const to = { pageId: link.toPageId, itemId: link.toItemId ?? null };
+        const into = to.pageId === input.pageId && to.itemId !== null ? edges.in.get(to.itemId) : undefined;
+        for (const list of [outOf, into]) {
+          if (!list) continue;
+          const same = list.find(
+            edge => !compareKnowledgeItemLinkEnds(edge.from, from) && !compareKnowledgeItemLinkEnds(edge.to, to),
+          );
+          if (same) same.count += link.count;
+          else list.push({ from: { ...from }, to: { ...to }, count: link.count });
+        }
       }
     };
-    for (const [pageId, links] of this.#bodyLinks) add(pageId, null, links);
-    for (const { sequenceId, itemId, links } of placement.itemLinks(input.read)) add(sequenceId, itemId, links);
-    return [...edges.values()]
-      .sort(
-        (a, b) =>
-          compareCodeUnits(a.toItemId, b.toItemId) ||
-          compareCodeUnits(a.fromPageId, b.fromPageId) ||
-          (a.fromItemId === null ? -1 : 0) - (b.fromItemId === null ? -1 : 0) ||
-          compareCodeUnits(a.fromItemId ?? '', b.fromItemId ?? ''),
-      )
-      .slice(0, Math.min(limit, MAX_KNOWLEDGE_PAGE_LINKS));
+    for (const [pageId, links] of this.#bodyLinks) add({ pageId, itemId: null }, links);
+    for (const { sequenceId, itemId, links } of placement.itemLinks(input.read))
+      add({ pageId: sequenceId, itemId }, links);
+    const page = (list: KnowledgeItemLinkEdge[], side: 'from' | 'to', after: KnowledgeItemLinkEnd | undefined) => {
+      const sorted = list
+        .filter(edge => !after || compareKnowledgeItemLinkEnds(edge[side], after) > 0)
+        .sort((a, b) => compareKnowledgeItemLinkEnds(a[side], b[side]));
+      return { edges: sorted.slice(0, share), more: sorted.length > share };
+    };
+    return wanted.map(itemId => ({
+      itemId,
+      in: page(edges.in.get(itemId)!, 'from', input.after?.[itemId]?.in),
+      out: page(edges.out.get(itemId)!, 'to', input.after?.[itemId]?.out),
+    }));
   }
 
   async listPages(input: Parameters<Store['listPages']>[0]) {

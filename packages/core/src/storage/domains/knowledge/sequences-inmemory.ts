@@ -606,15 +606,6 @@ export class InMemoryKnowledgeSequencesStorage extends KnowledgeSequencesStorage
     return this.#linkingItems(read).map(({ item, links }) => ({ sequenceId: item.sequenceId, itemId: item.id, links }));
   }
 
-  visibleItemIds(sequenceId: string, read: KnowledgeReadScope): Set<string> {
-    const visible = new Set<string>();
-    if (!this.#s.sequences.has(sequenceId)) return visible;
-    for (const item of this.#s.items.values()) {
-      if (item.sequenceId === sequenceId && !item.deletedAt && this.#stampVisible(item, read)) visible.add(item.id);
-    }
-    return visible;
-  }
-
   /** Whether a link's target is still there for `read`: a link to an item needs the item live and readable. */
   targetVisible(read: KnowledgeReadScope): (link: KnowledgePageBodyLink) => boolean {
     const visible = new Set<string>();
