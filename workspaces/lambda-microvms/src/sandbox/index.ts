@@ -1050,11 +1050,13 @@ export class LambdaMicrovmSandbox extends MastraSandbox {
 
   /** End the VM and forget it. Process handles on it end (137). */
   override async destroy(): Promise<void> {
-    const left = await this.#endUnrecorded();
+    await this.#endUnrecorded();
     const record = this._endpoint?.target ?? (await this.registry.get(this.id));
     this._endpoint = undefined;
     if (record) {
       await this.terminate(record.microvmId);
+      // A registry write that failed may have been made after all: then the unrecorded VM is this one, now ended.
+      this.#unrecorded.delete(record.microvmId);
       this.processes.vmEnded(record.microvmId, 'the sandbox was destroyed');
       await this.registry.delete(this.id, record.microvmId);
       // The mounts stay configured: a sandbox reset (`_reset()`) and started again mounts them in its new VM.
@@ -1063,6 +1065,7 @@ export class LambdaMicrovmSandbox extends MastraSandbox {
     }
     // Not destroyed while one is still running: no registry names it, so only this instance's next destroy (or start)
     // can end it.
+    const left = [...this.#unrecorded];
     if (left.length) {
       throw new SandboxError(
         `Sandbox ${this.id}: could not end MicroVM ${left.join(', ')}, which no registry record names. Destroy again, or end it with TerminateMicrovm.`,

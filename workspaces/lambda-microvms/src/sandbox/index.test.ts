@@ -903,6 +903,26 @@ describe('LambdaMicrovmSandbox when the VM ends', () => {
     expect(aws.vm('mvm-1').state).toBe('TERMINATED');
   });
 
+  it('destroys a VM whose registry write failed yet was made, once the registered VM it is has ended', async () => {
+    // The write reached the registry, but the call failed (a timeout, say): the VM is both recorded and kept as unrecorded.
+    const lagging: MicrovmRegistry = {
+      get: id => registry.get(id),
+      put: async (id, record) => {
+        await registry.put(id, record);
+        throw new Error('database timed out');
+      },
+      delete: (id, vm) => registry.delete(id, vm),
+    };
+    const sandbox = make({ registry: lagging });
+    aws.failNext('TerminateMicrovm', awsError('ServiceException'));
+    await expect(sandbox.start()).rejects.toMatchObject({ code: 'MICROVM_UNRECORDED' });
+    aws.failNext('TerminateMicrovm', awsError('ServiceException'));
+    await sandbox._destroy();
+    expect(sandbox.status).toBe('destroyed');
+    expect(aws.vm('mvm-1').state).toBe('TERMINATED');
+    expect(await registry.get('sandbox-1')).toBeUndefined();
+  });
+
   it('carries on with a VM whose suspend failed, its handles still reading', async () => {
     const sandbox = make();
     const h = await sandbox.processes.spawn('sleep 0.3; echo done');
