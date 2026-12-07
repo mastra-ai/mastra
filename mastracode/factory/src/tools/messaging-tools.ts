@@ -45,16 +45,19 @@ const RATE_SLOT_METADATA_KEY = 'factoryRateSlot';
 /**
  * How far after its creation a stored slot may lie. The scan reads
  * `RECENT_SCAN` records and the window holds `SIGNAL_RATE_LIMIT` of them, so
- * no slot these tools assign is more than that many windows ahead.
+ * while a sender has fewer messages waiting on a thread than the scan reads,
+ * no slot these tools assign lies further ahead. A slot past it counts from
+ * `createdAt` instead.
  */
 const MAX_RATE_SLOT_AHEAD_MS = (RECENT_SCAN / SIGNAL_RATE_LIMIT) * SIGNAL_RATE_WINDOW_MS;
 
 /**
  * The moment a record holds in the rate window: its stored slot, else when it
  * was created. Records can be written outside these tools with any metadata,
- * so a slot that doesn't parse or lies further ahead than any honest one falls
- * back to `createdAt`, which the store sets: a forged record then holds a slot
- * for one window at most, and an out-of-range date can't break the next send.
+ * so a slot that doesn't parse or lies past `MAX_RATE_SLOT_AHEAD_MS` falls
+ * back to `createdAt`, which the store sets: a forged record holds a slot no
+ * further ahead than that bound, and an out-of-range date can't break the
+ * next send.
  */
 function rateSlot(record: NotificationRecord): number {
   const created = record.createdAt.getTime();
