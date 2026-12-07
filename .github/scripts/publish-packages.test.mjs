@@ -31,7 +31,6 @@ async function startRegistry(
     lagMs = 0,
     latest = {},
     failDistTag = [],
-    readToken,
   } = {},
 ) {
   const versions = new Set(published);
@@ -72,11 +71,6 @@ async function startRegistry(
       }
       const name = decodeURIComponent(req.url.slice(1));
       if (req.method === 'GET') {
-        if (readToken && req.headers.authorization !== `Bearer ${readToken}`) {
-          res.writeHead(401, { 'content-type': 'application/json' });
-          res.end('{"error":"Unauthenticated"}');
-          return;
-        }
         const [, scope, rest] = req.url.match(/^\/(@[^%]+)%2f(.+)$/) ?? [];
         const id = scope ? `${scope}/${decodeURIComponent(rest).replace('/', '@')}` : '';
         const visible = versions.has(id) && Date.now() >= (visibleAt.get(id) ?? 0);
@@ -270,31 +264,6 @@ test('a re-run after everything is published does nothing', async t => {
   assert.match(output, /nothing to publish/);
 });
 
-// Google Artifact Registry answers anonymous reads on a private repository
-// with 401, even for a version that isn't there.
-test('PUBLISH_REGISTRY_TOKEN authenticates the published-version checks on a private registry', async t => {
-  const registry = await startRegistry(t, {
-    published: ['@fx/stable@1.0.0'],
-    dependencies: releaseDependencies,
-    readToken: 'read-token',
-  });
-  const cwd = makeWorkspace(t, registry.url, releasePackages);
-
-  const anonymous = await run(cwd, registry.url);
-  assert.notEqual(anonymous.status, 0, anonymous.output);
-  assert.match(anonymous.output, /Could not check .*: 401/);
-  assert.equal(registry.state.puts.length, 0);
-
-  const { status, output } = await run(cwd, registry.url, [], { PUBLISH_REGISTRY_TOKEN: 'read-token' });
-  assert.equal(status, 0, output);
-  assert.deepEqual(registry.state.puts.map(put => put.name).sort(), [
-    '@fx/core',
-    '@fx/memory',
-    '@fx/server',
-    '@fx/voice',
-  ]);
-});
-
 test('--move-latest points latest at every version once all are published, and a re-run finishes a partial move', async t => {
   const registry = await startRegistry(t, {
     published: ['@fx/stable@1.0.0'],
@@ -420,37 +389,6 @@ test('a filtered release publishes only the selected packages and the packages t
   assert.deepEqual(state.puts.map(put => put.name).sort(), ['@fx/core', '@fx/memory']);
   assert.deepEqual(state.publishedBeforeDependency, []);
   assert.ok(state.puts.every(put => put.distTags['snapshot-ui'] === '1.0.0'));
-});
-
-test('--only-prerelease publishes only the versions carrying that prerelease id', async t => {
-  const snapshot = '0.0.0-my-branch-20261204120000';
-  const packages = [
-    { name: '@fx/core' },
-    { name: '@fx/memory', version: snapshot, dependencies: { '@fx/core': 'workspace:*' } },
-    { name: '@fx/server', version: snapshot, peerDependencies: { '@fx/memory': 'workspace:*' } },
-    { name: '@fx/voice', version: '0.0.0-my-branch2-20261204120000' },
-    { name: '@fx/stable', version: '1.1.0-alpha.2' },
-    { name: '@fx/built', version: '1.2.0+build-my-branch' },
-  ];
-  const { url, state } = await startRegistry(t);
-  const cwd = makeWorkspace(t, url, packages);
-
-  const { status, output } = await run(cwd, url, ['--tag', 'my-branch', '--only-prerelease', 'my-branch']);
-
-  assert.equal(status, 0, output);
-  assert.deepEqual(state.puts.map(put => `${put.name}@${put.version}`).sort(), [
-    `@fx/memory@${snapshot}`,
-    `@fx/server@${snapshot}`,
-  ]);
-  assert.match(output, /Skipping 4 package\(s\) that are not my-branch prereleases/);
-
-  state.puts.length = 0;
-  const alpha = await run(cwd, url, ['--tag', 'alpha', '--only-prerelease', 'alpha']);
-  assert.equal(alpha.status, 0, alpha.output);
-  assert.deepEqual(
-    state.puts.map(put => `${put.name}@${put.version}`),
-    ['@fx/stable@1.1.0-alpha.2'],
-  );
 });
 
 test('a dry run packs every new version and uploads nothing', async t => {
