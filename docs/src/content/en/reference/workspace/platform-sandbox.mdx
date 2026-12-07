@@ -182,7 +182,7 @@ const result = await template.build(connection)
 
 `template.build()` and `Template.getBuildStatus()` don't read the `PlatformSandbox` constructor's options. Pass the same connection options to each call, or set `MASTRA_ENVIRONMENT_ID`, `MASTRA_PROJECT_ID`, and `MASTRA_PLATFORM_ACCESS_TOKEN`, which they use for any option you leave out.
 
-Read a build's status without starting one with `Template.getBuildStatus({ templateId }, options)`. It resolves to `undefined` when the environment has no build for that template ID. A failed build includes `error` and, when the provider reports it, `failedStep`, the build step that failed. Pass `logsOffset` to also receive the build's log as `logEntries`, each with a `timestamp`, `level`, and `message`. Each read returns up to 100 entries. Without `logsOffset`, only the status, error, and failed step come back. To read only newer lines, pass `logsOffset` plus the number of entries returned:
+Read a build's status without starting one with `Template.getBuildStatus({ templateId }, options)`. Like E2B's, it throws when the environment has no build for that template ID: a `PlatformApiError` with `status` 404. A failed build includes `error` and, when the provider reports it, `failedStep`, the build step that failed. Pass `logsOffset` to also receive the build's log as `logEntries`, each with a `timestamp`, `level`, and `message`. Each read returns up to 100 entries. Without `logsOffset`, only the status, error, and failed step come back. To read only newer lines, pass `logsOffset` plus the number of entries returned:
 
 ```typescript
 let logsOffset = 0
@@ -190,8 +190,8 @@ const status = await Template.getBuildStatus(
   { templateId: result.templateId },
   { ...connection, logsOffset },
 )
-for (const entry of status?.logEntries ?? []) console.log(entry.message)
-logsOffset += status?.logEntries?.length ?? 0
+for (const entry of status.logEntries ?? []) console.log(entry.message)
+logsOffset += status.logEntries?.length ?? 0
 ```
 
 `cpuCount()` and `memoryMB()` set the template build resources inherited by sandboxes created from the exact template or a resource-matched stale template. Both methods accept a positive safe integer. They default to 2 CPUs and 1,024 MB. Resource setters use last-value-wins semantics, and their effective values are part of the content identity. Omitting both setters is equivalent to explicitly selecting the defaults. If a pending build falls back to the provider base, that sandbox may use the provider's default resources. Check `templatePending` to detect this case.

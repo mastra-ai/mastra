@@ -8,6 +8,7 @@ import type {
   FactorySandboxContext,
 } from '@mastra/core/workspace';
 
+import { PlatformApiError } from './client.js';
 import { createRepoTemplate } from './repo-template.js';
 import type { PlatformRepoTemplateResolver } from './repo-template.js';
 import { PlatformSandbox } from './sandbox.js';
@@ -221,11 +222,18 @@ export class PlatformFactorySandbox extends FactorySandbox<PlatformFactorySandbo
    */
   async #getBuild(buildId: string, logsOffset?: number): Promise<FactorySandboxBuild> {
     const options = this.#buildOptions();
-    const found = await Template.getBuildStatus(
-      { templateId: buildId },
-      logsOffset === undefined ? options : { ...options, logsOffset },
-    );
-    if (!found) return { buildId, status: 'unknown', error: `Build ${buildId} was not found.` };
+    let found: Awaited<ReturnType<typeof Template.getBuildStatus>>;
+    try {
+      found = await Template.getBuildStatus(
+        { templateId: buildId },
+        logsOffset === undefined ? options : { ...options, logsOffset },
+      );
+    } catch (error) {
+      if (error instanceof PlatformApiError && error.status === 404) {
+        return { buildId, status: 'unknown', error: `Build ${buildId} was not found.` };
+      }
+      throw error;
+    }
     const logs = found.logEntries?.map(entry => `[${entry.level}] ${entry.message}`) ?? [];
     return {
       buildId,

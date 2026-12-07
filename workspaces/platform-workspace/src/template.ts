@@ -319,27 +319,22 @@ export interface GetSandboxTemplateBuildStatusOptions extends SandboxTemplateBui
 /**
  * Reads one template build's status by id, in the environment it was started
  * in, like E2B's `Template.getBuildStatus`. Takes no definition, so a status
- * check never starts or retries a build. `undefined` when the environment has
- * no such build.
+ * check never starts or retries a build. Throws `PlatformApiError` (status 404)
+ * when the environment has no such build.
  */
 async function getBuildStatus(
   build: { templateId: string },
   options: GetSandboxTemplateBuildStatusOptions = {},
-): Promise<SandboxTemplateBuildStatus | undefined> {
+): Promise<SandboxTemplateBuildStatus> {
   const environmentId = options.environmentId ?? process.env.MASTRA_ENVIRONMENT_ID;
   if (!environmentId) {
     throw new Error('environmentId is required. Pass it or set MASTRA_ENVIRONMENT_ID.');
   }
   const client = new PlatformClient(options);
-  try {
-    const response = await client.request(`/sandbox/templates/builds/${encodeURIComponent(build.templateId)}`, {
-      query: { environmentId, logsOffset: options.logsOffset },
-    });
-    return (await response.json()) as SandboxTemplateBuildStatus;
-  } catch (error) {
-    if (error instanceof PlatformApiError && error.status === 404) return undefined;
-    throw error;
-  }
+  const response = await client.request(`/sandbox/templates/builds/${encodeURIComponent(build.templateId)}`, {
+    query: { environmentId, logsOffset: options.logsOffset },
+  });
+  return (await response.json()) as SandboxTemplateBuildStatus;
 }
 
 function validateResourceValue(value: unknown, name: string): number {

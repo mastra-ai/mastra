@@ -216,7 +216,10 @@ describe('Template', () => {
     await Template.getBuildStatus({ templateId: 'tpl 1' }, options);
     expect(new URL(String(fetchMock.mock.calls[1]![0])).searchParams.has('logsOffset')).toBe(false);
 
-    await expect(Template.getBuildStatus({ templateId: 'tpl_gone' }, options)).resolves.toBeUndefined();
+    await expect(Template.getBuildStatus({ templateId: 'tpl_gone' }, options)).rejects.toMatchObject({
+      name: 'PlatformApiError',
+      status: 404,
+    });
   });
 
   it('exposes only fluent template methods on the public builder type', () => {
