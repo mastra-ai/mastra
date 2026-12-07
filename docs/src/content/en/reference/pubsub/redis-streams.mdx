@@ -318,7 +318,7 @@ On the topics in `deleteAcknowledgedTopics`, an entry is deleted as soon as it's
 
 The default list holds `workflows` and `workflows-finish`. The evented workflow engine publishes large events to these topics, and each event is read once. Without deletion, a busy deployment keeps up to `maxStreamLength` events it has already handled, which can reach gigabytes.
 
-A deleted entry is gone for every reader. A consumer group created later, or a subscriber that starts from `earliest`, doesn't receive it. All other topics, such as agent run streams, keep acknowledged entries so that late subscribers can replay them. If you add your own topic to the list, make sure nothing needs to replay its handled events. `maxStreamLength` still trims every topic, including the listed ones.
+A deleted entry is gone for every reader. A consumer group created later, or a subscriber that starts from `earliest`, doesn't receive it. All other topics, such as agent run streams, keep acknowledged entries so that late subscribers can replay them. Only add your own topic to the list when nothing needs to replay its handled events. `maxStreamLength` still trims every topic, including the listed ones.
 
 ## Redelivery and reclaim
 
