@@ -112,6 +112,24 @@ describe('Knowledge Memory thread and resource scopes are created by their first
     expect(await store.getScopesByAddress(['org:acme', 'team:eng', 'resource:u-1', 'thread:t-1'])).toEqual([]);
   });
 
+  it('searching the thread scope before it exists finds no sequence item from another scope, and creates nothing', async () => {
+    const { page } = await call('knowledge_page', {
+      op: 'write',
+      scope: 'org:acme',
+      name: 'Support log',
+      sequence: { orderBy: 'timeline' },
+    });
+    await call('knowledge_sequence', { op: 'append', in: page.ref, body: 'Reimbursement approved for parcel' });
+    const items = (result: Record<string, any>) => result.results.filter((hit: any) => hit.type === 'item');
+    expect(items(await call('knowledge_search', { query: 'reimbursement parcel' }))).toHaveLength(1);
+
+    const scoped = await call('knowledge_search', { query: 'reimbursement parcel', scope: ['thread:t-1'] });
+
+    expect(scoped.results).toEqual([]);
+    expect(await thread()).toBeUndefined();
+    expect(await resource()).toBeUndefined();
+  });
+
   it('a thread or resource declaration with a field off the allow-list is created at write start, as before', async () => {
     const runtime = new KnowledgeScopeRuntime(
       {
