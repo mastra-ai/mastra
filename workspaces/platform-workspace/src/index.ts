@@ -19,7 +19,6 @@ export {
   type SandboxTemplateBuildStatus,
   type SandboxTemplateBuildLogEntry,
   type GetSandboxTemplateBuildStatusOptions,
-  type SandboxTemplateStartBuildOptions,
   type SandboxTemplateBuilder,
   type SandboxTemplateMethod,
   type SetEnvsOptions,
