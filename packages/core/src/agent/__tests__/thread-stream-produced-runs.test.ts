@@ -1876,6 +1876,55 @@ describe('stopping a produced run while its suspension is being saved', () => {
   }, 60_000);
 });
 
+describe('stopping a produced run while its suspension is being saved, when its stored signals cannot be closed', () => {
+  // The stop's close of the run's stored signals fails, while the worker still saves the suspension under the run's
+  // claim. The thread's stored input still starts a follow-up only once the worker let go of the run.
+  it('the stored input starts a follow-up only after the worker released its claim', async () => {
+    const c = await cluster({ toolCalls: 1, approval: true });
+    const saved = Promise.withResolvers<void>();
+    const watch = { runId: '', claimReads: 0 };
+    const api = await c.boot('api', {
+      workers: false,
+      holdWorkflowsCalls: (method, args) => {
+        if (method === 'getRunOwnership' && (args[0] as { runId?: string })?.runId === watch.runId) {
+          if (new Error().stack?.includes('readRunClaim')) watch.claimReads++;
+        }
+        return undefined;
+      },
+    });
+    await c.boot('worker', { workers: true, holdSuspension: saved.promise });
+    const session = await c.boot('session', { workers: false });
+    const follower = await follow(session.agent, c.threadId);
+    c.openTools();
+    const closes = vi
+      .spyOn((api.agent as any).executionEngine, 'closeParkedRunSignals')
+      .mockRejectedValue(new Error('the store is unavailable'));
+
+    const { runId } = await startRun(api.agent, c.threadId);
+    watch.runId = runId;
+    await waitFor(() => expect(follower.types()).toContain('tool-call-approval'));
+    await session.agent.queueMessage('second message', { resourceId: RESOURCE, threadId: c.threadId }).accepted;
+    // The check of the thread after the stop reads the thread's stored input in this process.
+    const memory = (await api.mastra.getStorage()!.getStore('memory')) as any;
+    const leftoverReads = vi.spyOn(memory, 'listPendingSignals');
+    expect(api.agent.abortRunStream(runId)).toBe(true);
+    await waitFor(() => expect(closes).toHaveBeenCalled());
+    await (closes.mock.results[0]!.value as Promise<unknown>).catch(() => {});
+    // The close failed and the claim was read since: a check that didn't wait for the claim would have run.
+    const readsAtClose = watch.claimReads;
+    await waitFor(() => expect(watch.claimReads).toBeGreaterThan(readsAtClose + 1));
+    const followUpRegistered = () =>
+      c.threadEvents().some(event => event.type === 'run-registered' && event.data.runId !== runId);
+    expect(followUpRegistered()).toBe(false);
+    expect(leftoverReads).not.toHaveBeenCalled();
+    saved.resolve();
+
+    await waitFor(() => expect(followUpRegistered()).toBe(true));
+    expect(leftoverReads).toHaveBeenCalled();
+    expect(c.runsStarted.filter(text => text === 'second message')).toHaveLength(1);
+  }, 60_000);
+});
+
 describe('stopping a produced run from a subscription in its process', () => {
   // A session in the holder's process aborts through its own subscription; the holder's agent stops the parked run.
   it("a subscription's abort of a parked run cancels it and gives followers one aborted end", async () => {

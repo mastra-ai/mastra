@@ -4956,18 +4956,17 @@ export class AgentThreadStreamRuntime {
       // As at the end of any storage-backed run, the lease is released unless queued work here takes it, and the
       // check of the store acquires it fresh. A produced run counts as parked once its approval part is read, which
       // can be before its worker saved the suspension under the run's claim: the check waits until that claim is no
-      // longer live, so a follow-up doesn't take the lease from the worker.
+      // longer live, so a follow-up doesn't take the lease from the worker. A failed close still waits for the claim.
       const queued = this.#hasPendingThreadWork(state, key);
       if (!queued) this.#releaseEndedStoredRun(state, pubsub, key, record);
       const check = () => void this.#drainPendingSignals(state, pubsub, key, record, { freshLease: !queued });
       const claimReleased = record.produced
         ? this.#waitForRunClaimRelease(record, this.#claimWaitWanted(pubsub, state, key, record))
         : undefined;
-      const settled = Promise.all([closing, claimReleased]);
       if (closing || record.produced) {
-        void settled.then(([, go]) => {
-          if (go !== false) check();
-        }, check);
+        void Promise.allSettled([closing, claimReleased]).then(([, wait]) => {
+          if (wait.status !== 'fulfilled' || wait.value !== false) check();
+        });
       } else check();
       return true;
     }
