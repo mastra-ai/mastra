@@ -45,6 +45,7 @@ export interface ChannelReplyOptions {
  * The `reply_in_thread` tool. Reply mode adds it to a model step by itself; register
  * it on the agent too when tool steps can run on another process (evented runs on
  * several servers), so that process can rebuild it. Reply mode then uses the agent's.
+ * With reply text shown, reply mode leaves it out of the step, since the text already posts.
  */
 export function createChannelReplyTool(requestContext: RequestContext, options: ChannelReplyOptions) {
   const { resolveRender } = options;

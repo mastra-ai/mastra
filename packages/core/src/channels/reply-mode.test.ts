@@ -111,4 +111,15 @@ describe('ChannelReplyModeProcessor', () => {
     expect(result!.activeTools).toEqual(['other', REPLY_TOOL_NAME]);
     expect(guidance).toHaveLength(1);
   });
+
+  it("drops the agent's own reply_in_thread when reply text is shown, so replies don't post twice", async () => {
+    const shown = { platform: 'slack', textDisplay: 'show', chatThread: {} };
+    const { result, guidance } = await step({ replyMode: 'tool' }, shown, ['other', REPLY_TOOL_NAME], {
+      other: {},
+      [REPLY_TOOL_NAME]: { id: REPLY_TOOL_NAME },
+    });
+    expect(Object.keys(result!.tools!)).toEqual(['other']);
+    expect(result!.activeTools).toEqual(['other']);
+    expect(guidance).toHaveLength(1);
+  });
 });
