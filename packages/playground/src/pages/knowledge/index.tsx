@@ -186,6 +186,11 @@ function useTimelineCard(knowledgeKey: string) {
           count: edge.count,
         })),
       ]),
+      // Each item lists at most 20 links a way; past that its row count is a lower bound.
+      moreLinks: (links.data?.items ?? []).flatMap(item => [
+        ...(item.in.more ? [{ itemId: item.itemId, direction: 'in' as const }] : []),
+        ...(item.out.more ? [{ itemId: item.itemId, direction: 'out' as const }] : []),
+      ]),
     };
   }, [request, items?.data, links.data]);
   return {

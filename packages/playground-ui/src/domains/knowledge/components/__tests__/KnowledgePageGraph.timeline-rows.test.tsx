@@ -78,19 +78,33 @@ beforeAll(() => {
   } as unknown as typeof DOMMatrixReadOnly;
 });
 
-function renderGraph(onOpenItem?: (pageId: string, itemId: string) => void) {
-  return renderWithProviders(
+type GraphOptions = {
+  pages?: KnowledgePagePayload[];
+  edges?: KnowledgePageEdge[];
+  timeline?: KnowledgeTimelineCardData;
+};
+
+function graphOf(onOpenItem: ((pageId: string, itemId: string) => void) | undefined, options: GraphOptions) {
+  return (
     <div style={{ width: 800, height: 600 }}>
       <KnowledgePageGraph
-        pages={pages}
-        edges={edges}
+        pages={options.pages ?? pages}
+        edges={options.edges ?? edges}
         onSelect={() => {}}
         selectedPageId="log"
-        timeline={card}
+        timeline={options.timeline ?? card}
         onOpenItem={onOpenItem}
       />
-    </div>,
+    </div>
   );
+}
+
+function renderGraph(onOpenItem?: (pageId: string, itemId: string) => void, options: GraphOptions = {}) {
+  const rendered = renderWithProviders(graphOf(onOpenItem, options));
+  return {
+    ...rendered,
+    update: (next: GraphOptions) => rendered.rerender(graphOf(onOpenItem, { ...options, ...next })),
+  };
 }
 
 function found<T>(value: T | null | undefined, what: string): T {
@@ -224,6 +238,14 @@ describe('KnowledgePageGraph timeline card rows and their lines', () => {
     expect(row('i2').contains(ins)).toBe(true);
   });
 
+  it('marks a row count as a lower bound when the read cut its links short', () => {
+    renderGraph(undefined, { timeline: { ...card, moreLinks: [{ itemId: 'i2', direction: 'in' }] } });
+    const ins = screen.getByLabelText('1 or more incoming links');
+    expect(ins.textContent).toBe('→1+');
+    expect(row('i2').contains(ins)).toBe(true);
+    expect(screen.getByLabelText('2 outgoing links').textContent).toBe('2→');
+  });
+
   it('puts the row dot fully outside the card border, with a ring in the canvas colour', () => {
     renderGraph();
     const box = node('log');
@@ -308,5 +330,43 @@ describe('KnowledgePageGraph timeline card rows and their lines', () => {
       centres.set(key, at);
     }
     expect(centres.get('runbook:out')).toBeDefined();
+  });
+
+  // CodeRabbit on #32592: an item line stands in only for a page link the same way, never for a note mention.
+  it('keeps a note mention and a page link the other way beside the item lines', () => {
+    renderGraph(undefined, {
+      edges: [
+        ...edges,
+        { source: 'runbook', target: 'log', kind: 'mention', count: 1 },
+        { source: 'log', target: 'postmortem', kind: 'link' },
+      ],
+    });
+    const drawn = (id: string) => document.querySelector(`.react-flow__edge[data-id="${CSS.escape(id)}"]`);
+    expect(drawn('mention:runbook->log')).not.toBeNull();
+    expect(drawn('link:log->postmortem')).not.toBeNull();
+    // i1 and i3 link out to Runbook and i2 in from Postmortem: those page links are the item lines.
+    expect(drawn('link:log->runbook')).toBeNull();
+    expect(drawn('link:postmortem->log')).toBeNull();
+  });
+
+  it('opens the item an item tag names on Enter, as a click does', () => {
+    const opened: Array<[string, string]> = [];
+    renderGraph((pageId, itemId) => opened.push([pageId, itemId]), {
+      pages: [
+        ...pages,
+        page('rollout', 'sre', { name: 'Rollout plan', sequence: { orderBy: 'timeline', itemCount: 2 } }),
+      ],
+      edges: [...edges, { source: 'log', target: 'rollout', kind: 'link' }],
+      timeline: {
+        ...card,
+        links: [
+          ...card.links,
+          { itemId: 'i1', direction: 'out', pageId: 'rollout', endItemId: 'r1', endTitle: 'Enable for 10%', count: 1 },
+        ],
+      },
+    });
+    const tag = found(screen.getByTestId('knowledge-item-tag').closest<HTMLElement>('.react-flow__node'), 'tag node');
+    fireEvent.keyDown(tag, { key: 'Enter' });
+    expect(opened).toEqual([['rollout', 'r1']]);
   });
 });

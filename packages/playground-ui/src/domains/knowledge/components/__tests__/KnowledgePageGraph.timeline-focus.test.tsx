@@ -156,6 +156,30 @@ describe('KnowledgePageGraph when the selected timeline opens as a card', () => 
     expect(setViewport).not.toHaveBeenCalled();
   });
 
+  it('does not move the view when the lines of an Older page arrive after its items', async () => {
+    paneHeight = 450;
+    const { rerender } = renderWithProviders(
+      <KnowledgePageGraph pages={pages} edges={[]} selectedPageId="log" onSelect={() => {}} timeline={card} />,
+    );
+    await screen.findAllByTestId('knowledge-timeline-row');
+    const centre = circleCentre('log');
+    currentPan = { x: WIDTH / 2 - centre.x * ZOOM, y: paneHeight / 2 - centre.y * ZOOM };
+    pastFirstView();
+    setViewport.mockClear();
+
+    // Older swaps the items first; their link read lands a moment later.
+    const items = card.items.map(item => ({ ...item, id: `o${item.id}` }));
+    const older = { ...card, hasNewer: true, items, links: [] };
+    rerender(<KnowledgePageGraph pages={pages} edges={[]} selectedPageId="log" onSelect={() => {}} timeline={older} />);
+    const linked = { ...older, links: card.links.map(link => ({ ...link, itemId: `o${link.itemId}` })) };
+    rerender(
+      <KnowledgePageGraph pages={pages} edges={[]} selectedPageId="log" onSelect={() => {}} timeline={linked} />,
+    );
+    await screen.findAllByTestId('knowledge-timeline-row');
+
+    expect(setViewport).not.toHaveBeenCalled();
+  });
+
   it('on a phone-sized pane, zooms out to show the card with the pages its rows link to', async () => {
     // A phone pane under Studio's toolbar: the card and the page above it don't both fit at this zoom.
     paneWidth = 402;

@@ -168,6 +168,8 @@ export interface KnowledgeExplorerTimelinePage {
   /** Reads the next, older page; null on the oldest. */
   nextCursor: string | null;
   links: KnowledgeTimelineCardLink[];
+  /** Items whose links one way the read cut short. */
+  moreLinks?: KnowledgeTimelineCardData['moreLinks'];
 }
 
 /** Which page of which timeline the graph's card shows: `cursor` null is the newest. */
@@ -1290,6 +1292,8 @@ export function KnowledgePageExplorer({
     pageId: null,
     cursors: [null],
   });
+  // Another timeline (or none) drops the paged history, so coming back starts at the newest items.
+  if (timelineCursors.pageId !== timelineCardId) setTimelineCursors({ pageId: timelineCardId, cursors: [null] });
   const cardCursors = timelineCursors.pageId === timelineCardId ? timelineCursors.cursors : [null];
   const cardCursor = cardCursors[cardCursors.length - 1] ?? null;
   const onTimelineRequest = timelineCard?.onRequestChange;
@@ -1303,6 +1307,7 @@ export function KnowledgePageExplorer({
           pageId: timelineCardId,
           items: cardPage?.pageId === timelineCardId ? cardPage.items : [],
           links: cardPage?.pageId === timelineCardId ? cardPage.links : [],
+          moreLinks: cardPage?.pageId === timelineCardId ? cardPage.moreLinks : undefined,
           total: focusedSequence.sequence?.itemCount ?? null,
           hasNewer: cardCursors.length > 1,
           hasOlder: cardPage?.pageId === timelineCardId && !!cardPage.nextCursor,

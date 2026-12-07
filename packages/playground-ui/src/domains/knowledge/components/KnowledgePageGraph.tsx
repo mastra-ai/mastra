@@ -64,6 +64,7 @@ import type {
   KnowledgeTimelineCardData,
   KnowledgeTimelineCardPort,
   KnowledgeTimelineCardPorts,
+  KnowledgeTimelineRowLinks,
 } from './KnowledgeTimelineCard';
 import { KnowledgeTooltip } from './KnowledgeTooltip';
 
@@ -740,7 +741,7 @@ const edgeTypes = { rim: memo(RimEdgeComponent), item: memo(ItemEdgeComponent) }
 type TimelineNodeData = PageNodeData & {
   card: KnowledgeTimelineCardData;
   hiddenItemLinks: ReadonlyMap<string, number>;
-  itemLinkCounts: ReadonlyMap<string, { in: number; out: number }>;
+  itemLinkCounts: ReadonlyMap<string, KnowledgeTimelineRowLinks>;
   onNewer?: () => void;
   onOlder?: () => void;
   onOpenItem?: (itemId: string) => void;
@@ -1490,7 +1491,7 @@ function KnowledgePageGraphInner({
   // on their row instead. Links between two items of the open timeline itself draw nothing.
   const itemView = useMemo(() => {
     const hidden = new Map<string, number>();
-    const counts = new Map<string, { in: number; out: number }>();
+    const counts = new Map<string, KnowledgeTimelineRowLinks>();
     const tags = new Map<string, ItemTagData & { slot: number }>();
     const lines: Array<{
       id: string;
@@ -1504,6 +1505,12 @@ function KnowledgePageGraphInner({
     if (!openTimeline || !timeline) return { hidden, counts, tags, lines };
     const rows = new Map(timeline.items.map((item, index) => [item.id, index]));
     const tagsPerPage = new Map<string, number>();
+    for (const { itemId, direction } of timeline.moreLinks ?? []) {
+      if (!rows.has(itemId)) continue;
+      const count = counts.get(itemId) ?? { in: 0, out: 0 };
+      count[direction === 'in' ? 'inMore' : 'outMore'] = true;
+      counts.set(itemId, count);
+    }
     for (const link of timeline.links) {
       const row = rows.get(link.itemId);
       if (row === undefined) continue;
@@ -1787,12 +1794,13 @@ function KnowledgePageGraphInner({
       if (card && id === cardShownId) return { ...center, r: 0, box: card };
       return { ...center, r: (sizes.get(id) ?? 0) / 2 };
     };
-    // A page the open card's item lines already reach needs no page line of its own beside them.
-    const throughItems = new Set(cardShownId ? itemView.lines.map(line => line.pageId) : []);
+    // A page link the open card's item lines already draw the same way needs no line of its own beside
+    // them. A note mention is another relation: it keeps its line, which opens the mentioning notes.
+    const throughItems = new Set(cardShownId ? itemView.lines.map(line => `${line.direction}:${line.pageId}`) : []);
     const coveredByItems = (edge: { source: string; target: string; data?: { kind?: string } }) =>
-      (edge.data?.kind === 'link' || edge.data?.kind === 'mention') &&
-      ((edge.source === cardShownId && throughItems.has(edge.target)) ||
-        (edge.target === cardShownId && throughItems.has(edge.source)));
+      edge.data?.kind === 'link' &&
+      ((edge.source === cardShownId && throughItems.has(`out:${edge.target}`)) ||
+        (edge.target === cardShownId && throughItems.has(`in:${edge.source}`)));
     const flowEdges = [...laidOut.edges, ...hoverExtra]
       .filter(edge => !coveredByItems(edge))
       .map((edge): Edge<RimEdgeData> => {
@@ -2104,11 +2112,19 @@ function KnowledgePageGraphInner({
   }, [selectedPageId, selectedIsLoaded, nudgeToSelection]);
   // A timeline card is far bigger than its circle, so when it opens the view moves just enough to show it,
   // and again once its item links arrive (read after the items), to bring in the pages they reach.
-  // Paging Newer or Older keeps the same card and its lines, so the view stays put.
+  // Paging Newer or Older keeps the same card, so the view stays put while its lines go and come back.
   const cardShown = !!openTimeline && !!timeline;
   const cardHasLines = itemView.lines.length > 0;
+  const linesFittedFor = useRef<string | null>(null);
   useEffect(() => {
-    if (initialized.current && cardShown) nudgeToSelection(fitDuration(prefersMotion()));
+    if (!cardShown) {
+      linesFittedFor.current = null;
+      return;
+    }
+    if (linesFittedFor.current === openTimelineId) return;
+    // The first view of the graph already fits a card shown with its lines.
+    if (cardHasLines) linesFittedFor.current = openTimelineId;
+    if (initialized.current) nudgeToSelection(fitDuration(prefersMotion()));
   }, [cardShown, cardHasLines, openTimelineId, nudgeToSelection]);
 
   // First click selects; a click on the page that is already selected opens it. A double-click is the two.
@@ -2125,7 +2141,15 @@ function KnowledgePageGraphInner({
   // React Flow focuses nodes but only toggles its own selection on Enter or Space; route them like a click.
   const onKeyDown = (event: React.KeyboardEvent) => {
     if (event.key !== 'Enter' && event.key !== ' ') return;
-    const id = (event.target as HTMLElement).closest<HTMLElement>('.react-flow__node')?.dataset.id;
+    const flowNode = (event.target as HTMLElement).closest<HTMLElement>('.react-flow__node');
+    // An item tag opens the item it names, as a click on it does.
+    const tag = flowNode?.querySelector<HTMLElement>('[data-testid="knowledge-item-tag"]');
+    if (tag?.dataset.pageId && tag.dataset.itemId) {
+      event.preventDefault();
+      onOpenItem?.(tag.dataset.pageId, tag.dataset.itemId);
+      return;
+    }
+    const id = flowNode?.dataset.id;
     const page = id ? pagesById.get(id) : undefined;
     if (!page) return;
     event.preventDefault();

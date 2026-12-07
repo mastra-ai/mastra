@@ -44,6 +44,8 @@ export interface KnowledgeTimelineCardData {
   pageId: string;
   items: KnowledgeTimelineCardItem[];
   links: KnowledgeTimelineCardLink[];
+  /** Rows whose links one way were cut short by the read: `links` lists only some, so their count is a lower bound. */
+  moreLinks?: ReadonlyArray<{ itemId: string; direction: 'in' | 'out' }>;
   /** Every item on the timeline, when the store counts them. */
   total: number | null;
   hasNewer: boolean;
@@ -51,6 +53,14 @@ export interface KnowledgeTimelineCardData {
   pending?: boolean;
   /** The items failed to load: the card says so instead of claiming the timeline is empty. */
   failed?: boolean;
+}
+
+/** A row's link counts; `inMore`/`outMore` mark a count the read cut short. */
+export interface KnowledgeTimelineRowLinks {
+  in: number;
+  out: number;
+  inMore?: boolean;
+  outMore?: boolean;
 }
 
 /** Which way the lines at one side of a row run: out of the item, into it, or both. */
@@ -127,7 +137,7 @@ export interface KnowledgeTimelineCardProps {
   /** Per item, how many of its links end on pages the graph doesn't draw. */
   hiddenLinks?: ReadonlyMap<string, number>;
   /** Per item, how many links go out of it and into it, drawn or not. */
-  itemLinks?: ReadonlyMap<string, { in: number; out: number }>;
+  itemLinks?: ReadonlyMap<string, KnowledgeTimelineRowLinks>;
   selected?: boolean;
   onNewer?: () => void;
   onOlder?: () => void;
@@ -149,20 +159,24 @@ function linkGlyphs(links: { in: number; out: number }) {
   return [links.in > 0 ? `→${links.in}` : '', links.out > 0 ? `${links.out}→` : ''].filter(Boolean).join(' ');
 }
 
-const linkWord = (n: number) => (n === 1 ? 'link' : 'links');
+const linkWord = (n: number, more?: boolean) => (n === 1 && !more ? 'link' : 'links');
+const countWords = (n: number, more: boolean | undefined, way: string) =>
+  `${n}${more ? ' or more' : ''} ${way} ${linkWord(n, more)}`;
 
 /** A row's link counts in the colours of its lines: orange `→in`, then green `out→`. */
-function RowLinkCounts({ links }: { links: { in: number; out: number } }) {
+function RowLinkCounts({ links }: { links: KnowledgeTimelineRowLinks }) {
   return (
     <span className="flex shrink-0 gap-1 text-caption tabular-nums">
       {links.in > 0 ? (
-        <span aria-label={`${links.in} incoming ${linkWord(links.in)}`} style={{ color: PORT_COLOR.in }}>
+        <span aria-label={countWords(links.in, links.inMore, 'incoming')} style={{ color: PORT_COLOR.in }}>
           →{links.in}
+          {links.inMore ? '+' : null}
         </span>
       ) : null}
       {links.out > 0 ? (
-        <span aria-label={`${links.out} outgoing ${linkWord(links.out)}`} style={{ color: PORT_COLOR.out }}>
-          {links.out}→
+        <span aria-label={countWords(links.out, links.outMore, 'outgoing')} style={{ color: PORT_COLOR.out }}>
+          {links.out}
+          {links.outMore ? '+' : null}→
         </span>
       ) : null}
     </span>
