@@ -9078,6 +9078,11 @@ export class AgentThreadStreamRuntime {
     let cancelledByAbort = false;
     /** Runs whose suspension or approval prompt this subscriber yielded. */
     const parkedPromptRunIds = new Set<string>();
+    /**
+     * Streams that carried a run past an answered prompt (`continuation: 'across-suspension'`). A later stream for
+     * the same run doesn't make their next prompt a replay: it's a new one.
+     */
+    const continuedStreamIds = new Set<string>();
     /** Parked runs aborted after their stream ended here, awaiting a synthetic abort. */
     const parkedAbortRunIds: string[] = [];
     // Queued streams of a run aborted before this subscriber read them.
@@ -10060,7 +10065,11 @@ export class AgentThreadStreamRuntime {
               statuses.splice(i, 1);
               const failureYielded = failureYieldedStreamIds.delete(status.streamId);
               if (supersededStreamIds.has(status.streamId)) continue;
-              if (status.chunk.payload.status === 'suspended' && isAnsweredHalf(status.chunk.runId, status.streamId))
+              if (
+                status.chunk.payload.status === 'suspended' &&
+                !continuedStreamIds.has(status.streamId) &&
+                isAnsweredHalf(status.chunk.runId, status.streamId)
+              )
                 continue;
               if (status.failure && !failureYielded) yield status.failure as ChunkType<OUTPUT>;
               yield status.chunk;
@@ -10142,6 +10151,7 @@ export class AgentThreadStreamRuntime {
                   break;
                 }
                 const typedPart = part as any;
+                if (typedPart?.type === 'tool-call-resumed') continuedStreamIds.add(run.streamId);
                 const partWithRunId =
                   typedPart && typeof typedPart === 'object' && !('runId' in typedPart)
                     ? { ...typedPart, runId: run.runId }
@@ -10151,6 +10161,7 @@ export class AgentThreadStreamRuntime {
                   !storedStreamIds.has(run.streamId) &&
                   !(
                     (typedPart?.type === 'tool-call-approval' || typedPart?.type === 'tool-call-suspended') &&
+                    !continuedStreamIds.has(run.streamId) &&
                     isAnsweredHalf(run.runId, run.streamId)
                   ) &&
                   (!historyFilter || historyFilter(typedPart, run.runId))
