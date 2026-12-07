@@ -1,6 +1,7 @@
 import fs from 'node:fs';
 import path from 'node:path';
 import { describe, expect, it } from 'vitest';
+import { estimateModelCost } from '../index';
 import { estimateCosts } from './estimator';
 import { PricingRegistry } from './pricing-registry';
 import { TokenMetrics } from './types';
@@ -887,5 +888,66 @@ describe('estimateCosts', () => {
       costMetadata: { pricing_id: pricingId },
     });
     expect(costs.get(TokenMetrics.TOTAL_INPUT)?.estimatedCost).toBeCloseTo(estimatedCost);
+  });
+});
+
+describe('estimateModelCost', () => {
+  it('prices usage the same as the total token metrics', () => {
+    const args = {
+      provider: 'anthropic',
+      model: 'claude-opus-5-5',
+      usage: {
+        inputTokens: 3_000,
+        outputTokens: 1_000,
+        inputDetails: { text: 1_000, cacheRead: 1_000, cacheWrite: 1_000 },
+        outputDetails: { text: 500, reasoning: 500 },
+      },
+    };
+    const costs = estimateCosts(args);
+    const inputCost = costs.get(TokenMetrics.TOTAL_INPUT)!.estimatedCost!;
+    const outputCost = costs.get(TokenMetrics.TOTAL_OUTPUT)!.estimatedCost!;
+
+    expect(inputCost).toBeGreaterThan(0);
+    expect(estimateModelCost(args)).toEqual({
+      inputCost,
+      outputCost,
+      totalCost: inputCost + outputCost,
+      costUnit: 'USD',
+    });
+  });
+
+  it('prices the text tokens that the usage details leave out', () => {
+    const provider = 'anthropic';
+    const model = 'claude-opus-5-5';
+
+    expect(
+      estimateModelCost({
+        provider,
+        model,
+        usage: {
+          inputTokens: 1_000,
+          outputTokens: 1_000,
+          inputDetails: { cacheRead: 800 },
+          outputDetails: { reasoning: 600 },
+        },
+      }),
+    ).toEqual(
+      estimateModelCost({
+        provider,
+        model,
+        usage: {
+          inputTokens: 1_000,
+          outputTokens: 1_000,
+          inputDetails: { text: 200, cacheRead: 800 },
+          outputDetails: { text: 400, reasoning: 600 },
+        },
+      }),
+    );
+  });
+
+  it('returns undefined for a model with no price', () => {
+    expect(
+      estimateModelCost({ provider: 'acme', model: 'no-such-model', usage: { inputTokens: 10, outputTokens: 10 } }),
+    ).toBeUndefined();
   });
 });

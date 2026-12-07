@@ -4,6 +4,56 @@ import { PricingRegistry } from './pricing-registry';
 import { TokenMetrics, PricingMeter } from './types';
 import { getTokenMetricSamples } from './usage-metrics';
 
+/** The estimated cost of one model call. */
+export interface ModelCostEstimate {
+  /** Cost of all input tokens, including cache reads and writes. */
+  inputCost: number;
+  /** Cost of all output tokens, including reasoning tokens. */
+  outputCost: number;
+  totalCost: number;
+  /** Currency of the costs, such as `USD`. */
+  costUnit: string;
+}
+
+/**
+ * Estimates the cost of a model call from its token usage, with the same prices and rules Mastra
+ * uses for the cost of its token metrics. Returns `undefined` when Mastra has no price for the model.
+ */
+export function estimateModelCost(args: {
+  provider: string;
+  model: string;
+  usage: UsageStats;
+}): ModelCostEstimate | undefined {
+  const costs = estimateCosts({ ...args, usage: withTextTokens(args.usage) });
+  const input = costs.get(TokenMetrics.TOTAL_INPUT);
+  const output = costs.get(TokenMetrics.TOTAL_OUTPUT);
+  const costUnit = input?.costUnit ?? output?.costUnit;
+  if (!costUnit) {
+    return undefined;
+  }
+
+  const inputCost = input?.estimatedCost ?? 0;
+  const outputCost = output?.estimatedCost ?? 0;
+  return { inputCost, outputCost, totalCost: inputCost + outputCost, costUnit };
+}
+
+// Usage on spans always counts text tokens. Without that count, only the listed details would be priced.
+function withTextTokens(usage: UsageStats): UsageStats {
+  const { inputTokens, outputTokens, inputDetails, outputDetails } = usage;
+  const result = { ...usage };
+  if (inputDetails && inputDetails.text === undefined && inputTokens !== undefined) {
+    const cacheWrite = inputDetails.cacheWrite ?? (inputDetails.cacheWrite5m ?? 0) + (inputDetails.cacheWrite1h ?? 0);
+    const otherTokens =
+      (inputDetails.cacheRead ?? 0) + cacheWrite + (inputDetails.audio ?? 0) + (inputDetails.image ?? 0);
+    result.inputDetails = { ...inputDetails, text: Math.max(0, inputTokens - otherTokens) };
+  }
+  if (outputDetails && outputDetails.text === undefined && outputTokens !== undefined) {
+    const otherTokens = (outputDetails.reasoning ?? 0) + (outputDetails.audio ?? 0) + (outputDetails.image ?? 0);
+    result.outputDetails = { ...outputDetails, text: Math.max(0, outputTokens - otherTokens) };
+  }
+  return result;
+}
+
 export function estimateCosts(
   args: {
     provider: string;

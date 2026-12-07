@@ -1,0 +1,88 @@
+---
+title: "Reference: estimateModelCost() | Observability"
+description: "API reference for estimateModelCost(), which prices the token usage of a model call with the same prices and rules as Mastra's token metrics."
+packages:
+  - "@mastra/observability"
+---
+
+# `estimateModelCost()`
+
+`estimateModelCost()` returns the cost of a model call from its token usage. It uses the same prices, model ID matching, and pricing rules that Mastra uses to add cost to its [token metrics](/reference/observability/metrics/automatic-metrics#token-usage-metrics). For the same usage, `totalCost` equals the cost that `mastra_model_total_input_tokens` and `mastra_model_total_output_tokens` record together. Dashboards and [`TokenCostControl`](/reference/processors/token-cost-control) add up that cost.
+
+The function doesn't need a `Mastra` instance or a model call. Use it to price a model that hasn't run yet, for example to project the cost per request before you switch models. You can also price a call from its reported usage right away, for example to enforce your own spending limit.
+
+## Usage example
+
+```typescript
+import { estimateModelCost } from '@mastra/observability'
+
+const estimate = estimateModelCost({
+  provider: 'anthropic',
+  model: 'claude-opus-5-5',
+  usage: { inputTokens: 1000, outputTokens: 500 },
+})
+
+// { inputCost: 0.004, outputCost: 0.01, totalCost: 0.014, costUnit: 'USD' }
+console.log(estimate)
+```
+
+The result depends on the prices Mastra has when you call the function. To learn where these prices come from and when Mastra refreshes them, see [Where prices come from](/reference/observability/metrics/automatic-metrics#where-prices-come-from).
+
+## Parameters
+
+<PropertiesTable
+  content={[
+  {
+    name: 'provider',
+    type: 'string',
+    description: 'Provider ID, such as `anthropic` or `openai`.',
+  },
+  {
+    name: 'model',
+    type: 'string',
+    description:
+      'Model ID, such as `claude-opus-5-5`. Mastra matches it the same way it does for token metrics, including dated model IDs and IDs with a provider prefix, such as `anthropic/claude-opus-5-5`.',
+  },
+  {
+    name: 'usage',
+    type: 'UsageStats',
+    description:
+      'Token counts to price, in the [`UsageStats`](/reference/observability/tracing/interfaces#usagestats) shape. Mastra prices input only when `inputTokens` is set, and output only when `outputTokens` is set. Detail counts, such as `inputDetails.cacheRead` or `outputDetails.reasoning`, get their own rates, and the remaining tokens get the text rate. When your usage comes from a model result, pass `cachedInputTokens` as `inputDetails.cacheRead` and `reasoningTokens` as `outputDetails.reasoning`.',
+  },
+]}
+/>
+
+## Returns
+
+Returns a `ModelCostEstimate`, or `undefined` when Mastra has no price for the provider and model. It also returns `undefined` when `usage` sets neither `inputTokens` nor `outputTokens`. You can import the `ModelCostEstimate` type from `@mastra/observability`.
+
+<PropertiesTable
+  content={[
+  {
+    name: 'inputCost',
+    type: 'number',
+    description: 'Cost of all input tokens, including cache reads and cache writes.',
+  },
+  {
+    name: 'outputCost',
+    type: 'number',
+    description: 'Cost of all output tokens, including reasoning tokens.',
+  },
+  {
+    name: 'totalCost',
+    type: 'number',
+    description: 'The sum of `inputCost` and `outputCost`.',
+  },
+  {
+    name: 'costUnit',
+    type: 'string',
+    description: 'Currency of the costs, such as `USD`.',
+  },
+]}
+/>
+
+## Related
+
+- [Automatic metrics](/reference/observability/metrics/automatic-metrics)
+- [`TokenCostControl`](/reference/processors/token-cost-control)
+- [Metrics overview](/docs/observability/metrics/overview)
