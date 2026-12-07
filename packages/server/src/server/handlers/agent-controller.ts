@@ -247,11 +247,14 @@ async function authorizeControllerThreadAccess({
   allowCreate?: boolean;
 }): Promise<MastraMemory | undefined> {
   const memoryResolvers = controller as AgentController<any> & {
-    resolveSessionMemory?: (session: Session<any>) => Promise<MastraMemory | undefined>;
+    resolveSessionMemory?: (
+      session: Session<any>,
+      requestContext?: RequestContext,
+    ) => Promise<MastraMemory | undefined>;
     resolveMemoryForRequestContext?: (requestContext: RequestContext) => Promise<MastraMemory | undefined>;
   };
   const memory = session
-    ? await memoryResolvers.resolveSessionMemory?.call(controller, session)
+    ? await memoryResolvers.resolveSessionMemory?.call(controller, session, requestContext)
     : await memoryResolvers.resolveMemoryForRequestContext?.call(controller, requestContext);
   if (!memory) {
     const storageController = controller as AgentController<any> & {

@@ -489,7 +489,7 @@ export class ResourceScopedObservationStrategy extends ObservationStrategy {
     const observedMessages = this.observationResults.flatMap(r => r.threadMessages);
     const lastObservedAt = this.getMaxMessageTimestamp(observedMessages);
     const newMessageIds = observedMessages.map(m => m.id);
-    const existingIds = baseRecord.observedMessageIds ?? [];
+    const existingIds = Array.isArray(baseRecord.observedMessageIds) ? baseRecord.observedMessageIds : [];
     const observedMessageIds = [...new Set([...existingIds, ...newMessageIds])];
     const observationTokens = this.tokenCounter.countObservations(currentObservations);
 
