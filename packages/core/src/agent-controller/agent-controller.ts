@@ -3181,12 +3181,8 @@ export class AgentController<TState = {}> {
     runId: string | undefined,
   ): Promise<RequestContext> {
     const { sessionId, resourceId, threadId, ownerId, modeId } = binding;
-    // Read on every restore, even when the session below is reused: a run whose thread was deleted
-    // mid-run stops here when the stop sent by the delete did not end it, and would otherwise
-    // call the model again and re-create the thread on its next save.
-    const thread = await this.queryThreadById({ threadId });
     const mode = this.config.modes.find(candidate => candidate.id === modeId);
-    if (!thread || thread.resourceId !== resourceId || !mode || this.getAgentForMode(mode).id !== binding.agentId) {
+    if (!mode || this.getAgentForMode(mode).id !== binding.agentId) {
       throw new Error('Cannot restore controller context for this durable run');
     }
     const previous = runId ? this.getMastra()?.__getRunScope(runId)?.get(this.#executionViewKey) : undefined;
@@ -3194,6 +3190,17 @@ export class AgentController<TState = {}> {
       previous?.session.identity.getId() === sessionId &&
       previous.view.resourceId === resourceId &&
       previous.view.threadId === threadId;
+    // The thread is read only when this process first builds the view. A reused view was built for
+    // the same thread and resource after this check, or by the live path after its own, so reading
+    // on every restore repeated a check that had passed. Deleting the session's current thread stops
+    // the run with an abort, which does not depend on this read. A thread row removed without that
+    // stop, for example by calling memory directly, no longer ends the run at its next step.
+    if (!reused) {
+      const thread = await this.queryThreadById({ threadId });
+      if (!thread || thread.resourceId !== resourceId) {
+        throw new Error('Cannot restore controller context for this durable run');
+      }
+    }
     const session = reused
       ? previous.session
       : this.#wireSession(
