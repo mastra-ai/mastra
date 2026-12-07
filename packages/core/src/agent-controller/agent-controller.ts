@@ -321,6 +321,7 @@ export class AgentController<TState = {}> {
   readonly #sessionCreatedListeners: Array<{
     listener: AgentControllerSessionCreatedListener<TState>;
     blocking: boolean;
+    workerRestore: boolean;
   }> = [];
   readonly #sessionDeletedListeners: AgentControllerSessionDeletedListener<TState>[] = [];
   /**
@@ -429,12 +430,19 @@ export class AgentController<TState = {}> {
    * listener setup. A blocking listener must not call `createSession()` for
    * the same session id it is initializing: that lookup awaits the
    * in-flight creation that is awaiting the listener, which deadlocks.
+   *
+   * Pass `workerRestore: true` to also run the listener when a durable step
+   * rebuilds the session from the run binding. That session starts from
+   * `initialState` and is not live: use the option only for listeners that
+   * restore state from storage, never for ones that track or observe sessions.
+   * The listener's second argument is `{ restored: true }` for a rebuilt
+   * session and `{ restored: false }` for one `createSession()` built.
    */
   onSessionCreated(
     listener: AgentControllerSessionCreatedListener<TState>,
     options?: AgentControllerSessionCreatedOptions,
   ): () => void {
-    const entry = { listener, blocking: options?.blocking === true };
+    const entry = { listener, blocking: options?.blocking === true, workerRestore: options?.workerRestore === true };
     this.#sessionCreatedListeners.push(entry);
     return () => {
       const index = this.#sessionCreatedListeners.indexOf(entry);
@@ -444,14 +452,16 @@ export class AgentController<TState = {}> {
     };
   }
 
+  /** Runs every session-created listener for a live session `createSession()` built. */
   async #notifySessionCreated(session: Session<TState>): Promise<void> {
     const entries = [...this.#sessionCreatedListeners];
+    const info = { restored: false };
     // Blocking listeners complete sequentially, in registration order, before
     // fire-and-forget listeners can observe the session.
     for (const { listener, blocking } of entries) {
       if (!blocking) continue;
       try {
-        await listener(session);
+        await listener(session, info);
       } catch (error) {
         console.error('Error in session-created listener:', error);
       }
@@ -459,10 +469,30 @@ export class AgentController<TState = {}> {
     for (const { listener, blocking } of entries) {
       if (blocking) continue;
       try {
-        const result = listener(session);
+        const result = listener(session, info);
         if (result && typeof result === 'object' && 'catch' in result) {
           (result as Promise<void>).catch(error => console.error('Error in session-created listener:', error));
         }
+      } catch (error) {
+        console.error('Error in session-created listener:', error);
+      }
+    }
+  }
+
+  /**
+   * Runs the `workerRestore` listeners for a session a durable step rebuilt.
+   * Other listeners stay create-only: they register live sessions or observe
+   * them, and a rebuilt session is never torn down through
+   * {@link onSessionDeleted}. Every listener is awaited in registration order,
+   * regardless of `blocking`, so the step reads the hydrated state, and
+   * receives `{ restored: true }` so it can skip work meant for live sessions.
+   */
+  async #notifyWorkerRestore(session: Session<TState>): Promise<void> {
+    const info = { restored: true };
+    for (const { listener, workerRestore } of [...this.#sessionCreatedListeners]) {
+      if (!workerRestore) continue;
+      try {
+        await listener(session, info);
       } catch (error) {
         console.error('Error in session-created listener:', error);
       }
@@ -3157,19 +3187,24 @@ export class AgentController<TState = {}> {
       throw new Error('Cannot restore controller context for this durable run');
     }
     const previous = runId ? this.getMastra()?.__getRunScope(runId)?.get(this.#executionViewKey) : undefined;
-    const session =
+    const reused =
       previous?.session.identity.getId() === sessionId &&
       previous.view.resourceId === resourceId &&
-      previous.view.threadId === threadId
-        ? previous.session
-        : this.#wireSession(
-            new Session({
-              id: sessionId,
-              resourceId,
-              ownerId,
-              state: { initialState: this.config.initialState, stateSchema: this.config.stateSchema },
-            }),
-          );
+      previous.view.threadId === threadId;
+    const session = reused
+      ? previous.session
+      : this.#wireSession(
+          new Session({
+            id: sessionId,
+            resourceId,
+            ownerId,
+            state: { initialState: this.config.initialState, stateSchema: this.config.stateSchema },
+          }),
+        );
+    // A reused session was already hydrated when this process first rebuilt it, or is the live
+    // session itself. Hydration runs before buildRequestContext because the controller entry
+    // snapshots state when it is built.
+    if (!reused) await this.#notifyWorkerRestore(session);
     const restored = await this.buildRequestContext(session, requestContext, {
       resourceId,
       threadId,
