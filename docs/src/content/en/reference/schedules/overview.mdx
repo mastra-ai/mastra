@@ -436,7 +436,7 @@ await mastra.schedules.delete('pinger')
     name: 'lastRunId',
     type: 'string',
     description:
-      "The run ID of the last automatically claimed occurrence, such as `sched_<scheduleId>_<fireAt>`. For workflow schedules, the workflow run uses this ID. Manual fires from `run()` don't update it. Absent until the first automatic fire.",
+      "The run ID of the last automatically claimed occurrence, such as `sched_<scheduleId>_<fireAt>`. For workflow schedules, the workflow run uses this ID. For agent schedules, it's the scheduler's claim ID, not the agent run ID, so you can't use it to look up the agent run. Manual fires from `run()` don't update it. Absent until the first automatic fire.",
     isOptional: true,
   },
   {
@@ -465,7 +465,7 @@ if (schedule?.workflowId && schedule.lastRunId) {
 }
 ```
 
-`getWorkflowRunById()` can return no run even when `lastRunId` is set. The claim records the ID before the start event is published, so a failed publication, a publisher crash, or a run that hasn't written its first snapshot yet leaves no run to find. Check the schedule's trigger history, shown on its detail page in Studio, for the recorded publication outcome. See [Delivery guarantees](#delivery-guarantees).
+`getWorkflowRunById()` can return no run even when `lastRunId` is set. The in-process scheduler records the ID when it claims the occurrence, before it publishes the start event, so a failed publication, a publisher crash, or a run that hasn't written its first snapshot yet leaves no run to find. For tenant schedules driven by `runScheduleTick()`, the host dispatches first and the ID is recorded after, but a run that hasn't written its first snapshot still returns nothing. Check the schedule's trigger history, shown on its detail page in Studio, for the recorded publication outcome. See [Delivery guarantees](#delivery-guarantees).
 
 ## Schedule behavior
 

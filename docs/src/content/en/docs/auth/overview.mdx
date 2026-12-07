@@ -39,8 +39,8 @@ Some built-in routes skip authentication on every server. Adding them to `server
 
 - Auth routes Studio needs before a user signs in: `GET /api/auth/capabilities`, `GET /api/auth/me`, `/api/auth/sso/login`, `/api/auth/sso/callback`, `/api/auth/logout`, `/api/auth/refresh`, `/api/auth/credentials/sign-in`, and `/api/auth/credentials/sign-up`.
 - Channel webhooks at `POST /api/agents/<agentId>/channels/<platform>/webhook`, when the agent has [channels](/docs/channels) configured.
-- The MCP server card at `/api/mcp/server-card`, served with the built-in MCP server.
-- When MCP OAuth discovery is turned on, the OAuth metadata at both `/.well-known/oauth-protected-resource` and its path-suffixed form for the MCP endpoint, `/.well-known/oauth-protected-resource/api/mcp` by default. These are mounted at the server root, outside the API prefix.
+- The MCP server card at `/api/mcp/server-card`, served with the built-in MCP server. With a custom `server.mcp.path`, such as `/rpc`, it moves to `/api/rpc/server-card`.
+- When MCP OAuth discovery is turned on, the OAuth metadata at both `/.well-known/oauth-protected-resource` and its path-suffixed form for the MCP endpoint, `/.well-known/oauth-protected-resource/api/mcp` by default, or `/.well-known/oauth-protected-resource/api/rpc` with `server.mcp.path` set to `/rpc`. These are mounted at the server root, outside the API prefix.
 
 The standard Mastra server (`mastra dev`, `mastra build`) also registers these routes before its auth middleware runs, so neither `server.auth` nor `server.middleware` can gate them:
 
