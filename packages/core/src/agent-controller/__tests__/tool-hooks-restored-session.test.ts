@@ -128,5 +128,7 @@ it('tool hooks see session state the app restores for a rebuilt session', async 
   // Listeners without the option keep their create-only behavior, such as tracking live sessions.
   expect(plainListenerSessions).toEqual([[session, false]]);
   // Once for `createSession`, then once for the run: the held run scope keeps the rebuilt session.
+  // Exact because the run has one tool call. Parallel tool calls could restore at the same time,
+  // before either stores its session, and run the listener more than once.
   expect(restoreListenerCalls).toEqual([false, true]);
 }, 30_000);
