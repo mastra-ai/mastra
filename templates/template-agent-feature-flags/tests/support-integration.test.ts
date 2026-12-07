@@ -11,8 +11,7 @@ import { promisify } from 'node:util';
 import { gunzipSync } from 'node:zlib';
 import { ProcessorRunner, ProcessorState } from '@mastra/core/processors';
 import { RequestContext } from '@mastra/core/request-context';
-import { featureFlags } from '../src/configs/feature-flags.ts';
-import { supportFlagKeys } from '../src/configs/support.ts';
+import { featureFlags, isSupportRollout, type SupportRollout } from '../src/configs/feature-flags.ts';
 import { type FlagKey } from '../src/mastra/core/feature-flags/resolver.ts';
 import { observeRoutedTools } from '../src/mastra/core/routed-tool-outcomes.ts';
 import { releasePolicyScorer } from '../src/mastra/scorers/support-policy-scorer.ts';
@@ -28,13 +27,13 @@ const stableFlags = {
   [betaSupportAgent]: false,
   [experimentalModel]: 'stable',
   [workflowV2]: false,
-} as const satisfies Record<(typeof supportFlagKeys)[number], boolean | string>;
+} as const satisfies Record<SupportRollout['key'], boolean | string>;
 const betaFlags = {
   [advancedDocumentAnalysis]: true,
   [betaSupportAgent]: true,
   [experimentalModel]: 'beta',
   [workflowV2]: true,
-} as const satisfies Record<(typeof supportFlagKeys)[number], boolean | string>;
+} as const satisfies Record<SupportRollout['key'], boolean | string>;
 
 type ModelRequest = {
   model: string;
@@ -2453,7 +2452,7 @@ test('revalidates_beta_admission_across_new_support_executions', { timeout: 45_0
     }
   }
   // Every beta surface independently needs the remote permit, even with the other three switches stable.
-  for (const key of supportFlagKeys) {
+  for (const { key } of Object.values(featureFlags).filter(isSupportRollout)) {
     ordinary = { ...stableFlags, [key]: betaFlags[key] };
     const expected = {
       ...stableDecision,

@@ -5,7 +5,7 @@ import { loadEnvFile } from 'node:process';
 import { fileURLToPath } from 'node:url';
 import { z } from 'zod';
 import { exampleProfiles } from '../src/configs/profiles.ts';
-import { supportAgentIds } from '../src/configs/support.ts';
+import { supportAgentIds } from '../src/configs/support-settings.ts';
 
 const root = resolve(dirname(fileURLToPath(import.meta.url)), '..');
 const owner = 'support-checkpoint-demo:alice';

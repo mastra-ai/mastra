@@ -67,4 +67,4 @@ Pass the loaded context as `requestContext` when invoking an agent or starting a
 | Instructions | `instructionByFlag(isAlphaTester, { enabled: previewInstructions, disabled: standardInstructions })` |
 | Model        | `modelByFlag(experimentalModel, models)`                                                             |
 
-The support demo explicitly selects its four rollout flags and saves them in its workflow checkpoint. Its protected actions use the additional live permit described above.
+The [flag catalog](../src/configs/feature-flags.ts) marks the four support assignments with `supportRollout(...)`. The support workflow saves those decisions in its checkpoint. The [support settings](../src/configs/support-settings.ts) define agent IDs, prompts, models and the default step budget. Its protected actions use the additional live permit described above.

@@ -1,17 +1,10 @@
-import { featureFlags } from './feature-flags.ts';
-
-export const supportFlagKeys = [
-  featureFlags.advancedDocumentAnalysis.key,
-  featureFlags.betaSupportAgent.key,
-  featureFlags.experimentalModel.key,
-  featureFlags.workflowV2.key,
-] as const;
-
+/** Registered Mastra IDs selected by the support routing policy. */
 export const supportAgentIds = {
   stable: 'support-agent',
   beta: 'support-agent-v2',
 } as const;
 
+/** Models, prompt text and default generation budget used by the two support agents. */
 export const supportSettings = {
   models: {
     stable: 'openai/gpt-5-nano',

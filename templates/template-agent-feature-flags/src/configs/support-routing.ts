@@ -9,8 +9,8 @@ import {
   protectedWorkflowFor,
 } from '../mastra/core/feature-flags/protected-actions.ts';
 import { startReleaseTelemetry } from '../mastra/core/observability.ts';
-import { featureFlags } from './feature-flags.ts';
-import { supportAgentIds, supportFlagKeys, supportSettings } from './support.ts';
+import { featureFlags, isSupportRollout } from './feature-flags.ts';
+import { supportAgentIds, supportSettings } from './support-settings.ts';
 
 const { advancedDocumentAnalysis, betaSupportAgent, experimentalModel, workflowV2 } = featureFlags;
 
@@ -31,12 +31,21 @@ export const supportRequestResultSchema = z.union([
   supportRouteSchema.extend({ stop: protectedStopSchema }),
 ]);
 
+/**
+ * Evaluates the support rollout for a trusted subject and dispatches the effective assignment to its
+ * registered agent.
+ */
 export const supportRouter = createAgentRouter<z.infer<typeof supportRouteSchema>>({
   createRequestContext: createProtectedActionContext,
   getStop: protectedStopFor,
   evaluate: async (subject, abortSignal) =>
     admitSupportExecution(
-      await resolvePostHogFlags(subject, supportFlagKeys),
+      await resolvePostHogFlags(
+        subject,
+        Object.values(featureFlags)
+          .filter(isSupportRollout)
+          .map(flag => flag.key),
+      ),
       getPostHogCriticalProvider(),
       subject,
       undefined,
@@ -63,6 +72,7 @@ export const supportRouter = createAgentRouter<z.infer<typeof supportRouteSchema
     startReleaseTelemetry(mastra, snapshot, agentId, tracingContext, protectedWorkflowFor(requestContext)),
 });
 
+/** Returns the verified answer or protected stop in the format consumed by the Studio routing tool. */
 export const routeSupportInStudio: AgentRouteHandler = async (
   mastra,
   message,

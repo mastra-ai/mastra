@@ -1,6 +1,5 @@
-import { supportFlagKeys } from '../../../configs/support.ts';
 import { z } from 'zod';
-import { featureFlags } from '../../../configs/feature-flags.ts';
+import { featureFlags, isSupportRollout } from '../../../configs/feature-flags.ts';
 import { flagCatalog, type FlagExecution, type FlagKey, type FlagSnapshot, type FlagSubject } from './resolver.ts';
 
 // Critical controls are deliberately excluded from ordinary execution snapshots and exposure.
@@ -36,6 +35,7 @@ const criticalFailures: readonly CriticalFailure[] = [
   'cancelled',
 ];
 
+/** Remote permit evidence and the monotonic timestamps used to assess its freshness. */
 export interface CriticalObservation {
   readonly mode: 'remote' | 'unsupported';
   // Application monotonic timestamps, never the provider's wall-clock evaluation time.
@@ -54,6 +54,7 @@ export interface CriticalPolicy {
   readonly maxAgeMs: number;
 }
 
+/** Records whether a protected execution may proceed, the reason and the boundary checked. */
 export interface CriticalAdmission {
   readonly outcome: 'allowed' | 'stopped' | 'uncertain' | 'skipped';
   readonly reason: CriticalReason;
@@ -67,6 +68,7 @@ function positiveMilliseconds(value: string | undefined, fallback: number): numb
   return Number.isFinite(parsed) && parsed > 0 && parsed <= 60_000 ? parsed : fallback;
 }
 
+/** Reads the request timeout and maximum acceptable observation age, in milliseconds. */
 export function criticalPolicyFromEnvironment(env: NodeJS.ProcessEnv = process.env): CriticalPolicy {
   return Object.freeze({
     requestTimeoutMs: positiveMilliseconds(env.BETA_CRITICAL_REQUEST_TIMEOUT_MS, 1_000),
@@ -74,6 +76,10 @@ export function criticalPolicyFromEnvironment(env: NodeJS.ProcessEnv = process.e
   });
 }
 
+/**
+ * Requires a fresh remote true within the configured deadline. A denial or uncertain observation
+ * blocks beta admission.
+ */
 export async function checkCriticalAdmission(
   provider: CriticalFlagProvider | undefined,
   subject: FlagSubject,
@@ -163,6 +169,7 @@ export async function checkCriticalAdmission(
 }
 
 const admissions = new WeakMap<FlagSnapshot, CriticalAdmission>();
+/** Looks up the process-local entry decision associated with an effective snapshot. */
 export function criticalAdmissionFor(snapshot: FlagSnapshot): CriticalAdmission | undefined {
   return admissions.get(snapshot);
 }
@@ -172,6 +179,10 @@ export interface SupportFlagExecution extends FlagExecution {
   readonly critical: CriticalAdmission;
 }
 
+/**
+ * Checks the live permit when the rollout selects a protected capability. Suppressed decisions use
+ * their defaults and skip experiment exposure.
+ */
 export async function admitSupportExecution(
   execution: FlagExecution,
   provider: CriticalFlagProvider | undefined,
@@ -180,10 +191,10 @@ export async function admitSupportExecution(
   signal?: AbortSignal,
 ): Promise<SupportFlagExecution> {
   const observedSnapshot = execution.snapshot;
-  const betaKeys = supportFlagKeys.filter(key => {
-    const value = observedSnapshot.decisions[key]?.value;
-    return key === featureFlags.experimentalModel.key ? value === 'beta' : value === true;
-  });
+  const betaKeys = Object.values(featureFlags)
+    .filter(isSupportRollout)
+    .filter(flag => flag.read(observedSnapshot) !== flag.defaultValue)
+    .map(flag => flag.key);
   const critical: CriticalAdmission = betaKeys.length
     ? await checkCriticalAdmission(provider, subject, policy, undefined, signal)
     : Object.freeze({ outcome: 'skipped', reason: 'not-required', mode: 'skipped', boundary: 'entry', durationMs: 0 });

@@ -104,6 +104,10 @@ function installObservation() {
   return { users: 0, observed, restore };
 }
 
+/**
+ * Tracks terminal native tool outcomes per stream. Release the observer after generation or on
+ * cancellation.
+ */
 export function observeRoutedTools(abortSignal?: AbortSignal) {
   active ??= installObservation();
   const install = active;

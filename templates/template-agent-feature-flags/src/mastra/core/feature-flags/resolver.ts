@@ -16,12 +16,12 @@ export const rolloutFlagEntries = Object.freeze(
 );
 export const rolloutFlagKeys: readonly FlagKey[] = Object.freeze(rolloutFlagEntries.map(([, flag]) => flag.key));
 
-// Each entry uses its own distinct key, so the lookup preserves its definition and type.
+/** Maps PostHog keys to typed ordinary rollout definitions for validation and fallback. */
 export const flagCatalog = Object.freeze(
   Object.fromEntries(rolloutFlagEntries.map(([, flag]) => [flag.key, flag])),
 ) as Catalog;
 
-// The execution entry point supplies IDs and targeting attributes from a trusted profile.
+/** Server-supplied user and optional organization attributes used for flag targeting. */
 export interface FlagSubject {
   readonly userId: string;
   readonly organizationId?: string;
@@ -50,20 +50,24 @@ export interface FlagEvaluation {
   readonly expose?: (key: FlagKey) => void;
 }
 
+/** Evaluates the requested keys together for one subject and optionally records experiment exposure. */
 export interface FlagProvider {
   evaluate(subject: FlagSubject, keys: readonly FlagKey[]): Promise<FlagEvaluation>;
 }
 
+/** An accepted provider value or a catalog default with its fallback reason. */
 export type FlagDecision<Key extends FlagKey> = Readonly<
   | { value: FlagValue<Catalog[Key]>; source: 'provider'; payload?: FlagPayload<Catalog[Key]> }
   | { value: FlagValue<Catalog[Key]>; source: 'default'; reason: FallbackReason }
 >;
 
+/** Serializable rollout decisions and their evaluation timestamp, retained across workflow suspension. */
 export interface FlagSnapshot {
   readonly evaluatedAt: string;
   readonly decisions: Readonly<{ [Key in FlagKey]?: FlagDecision<Key> }>;
 }
 
+/** Pairs a serializable snapshot with a process-local hook for recording exposure on consumption. */
 export interface FlagExecution {
   readonly snapshot: FlagSnapshot;
   consume<Key extends FlagKey>(key: Key): FlagDecision<Key> | undefined;
@@ -115,6 +119,10 @@ async function evaluateWithinDeadline(
   }
 }
 
+/**
+ * Evaluates distinct keys in one bounded provider call and applies defaults per key. Calling consume
+ * records an accepted experiment at most once per execution.
+ */
 export async function resolveFlags(
   provider: FlagProvider | undefined,
   subject: FlagSubject,

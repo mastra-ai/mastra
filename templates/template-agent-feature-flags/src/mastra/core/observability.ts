@@ -13,8 +13,9 @@ import {
 } from '@mastra/core/observability';
 import { MastraPlatformExporter, MastraStorageExporter, Observability } from '@mastra/observability';
 import { PosthogExporter } from '@mastra/posthog';
-import { supportAgentIds, supportFlagKeys, supportSettings } from '../../configs/support.ts';
-import { fallbackReasons, rolloutFlagEntries, type FlagSnapshot } from './feature-flags/resolver.ts';
+import { supportAgentIds, supportSettings } from '../../configs/support-settings.ts';
+import { featureFlags, isSupportRollout } from '../../configs/feature-flags.ts';
+import { fallbackReasons, type FlagSnapshot } from './feature-flags/resolver.ts';
 import { criticalAdmissionFor, criticalReasons, type CriticalAdmission } from './feature-flags/critical-control.ts';
 import type { ProtectedAction } from './feature-flags/protected-actions.ts';
 
@@ -29,12 +30,9 @@ const supportSpanNames = new Set([
   "tool: 'document-analysis'",
   'support-protected-action',
 ]);
-const flagFields = rolloutFlagEntries
-  .filter(([, flag]) => supportFlagKeys.some(key => key === flag.key))
-  .map(([name, flag]) => ({
-    flag,
-    prefix: `release_${name}`,
-  }));
+const flagFields = Object.entries(featureFlags).flatMap(([name, flag]) =>
+  isSupportRollout(flag) ? [{ flag, prefix: `release_${name}` }] : [],
+);
 const dimensions: Record<string, readonly string[]> = {
   release_agent: Object.values(supportAgentIds),
   release_outcome: ['success', 'error', 'blocked', 'suspended'],
@@ -226,6 +224,7 @@ function optionalExporter(name: string, create: () => ObservabilityExporter): Ob
   }
 }
 
+/** Configures filtered trace exporters and the Mastra Platform metric exporter for the template. */
 export function createReleaseObservability() {
   const postHogKey = process.env.POSTHOG_PROJECT_API_KEY?.trim();
   return new Observability({
@@ -258,6 +257,7 @@ export function createReleaseObservability() {
   });
 }
 
+/** Starts a release span for the effective assignment. Call finish with the final generation outcome. */
 export function startReleaseTelemetry(
   mastra: Mastra,
   snapshot: FlagSnapshot,
@@ -323,6 +323,7 @@ export function startReleaseTelemetry(
   };
 }
 
+/** Records the critical decision and action boundary in release telemetry. */
 export function recordProtectedAction(
   mastra: Pick<Mastra, 'observability'> | undefined,
   admission: CriticalAdmission,

@@ -1,5 +1,6 @@
 import { flagValue, type FlagSource } from './request-context.ts';
 
+/** Provider-independent validation rules used to normalize an ordinary rollout decision. */
 export interface FlagDefinition {
   readonly key: string;
   readonly kind: 'boolean' | 'variant';
@@ -9,6 +10,10 @@ export interface FlagDefinition {
   readonly parsePayload?: (input: unknown) => unknown;
 }
 
+/**
+ * Declares a boolean rollout. Its reader returns the default when the execution has no valid
+ * assignment.
+ */
 export function booleanFlag<const Key extends string>(key: Key, defaultValue: boolean) {
   return {
     key,
@@ -22,6 +27,7 @@ export function booleanFlag<const Key extends string>(key: Key, defaultValue: bo
   } as const;
 }
 
+/** Declares the accepted string variants, fallback and optional payload parser for a rollout. */
 export function variantFlag<const Key extends string, const Variant extends string, Payload = never>(
   key: Key,
   definition: {
@@ -47,6 +53,7 @@ export function variantFlag<const Key extends string, const Variant extends stri
   } as const;
 }
 
+/** Declares a remote permit checked at execution boundaries outside the ordinary rollout snapshot. */
 export function criticalFlag<const Key extends string>(key: Key) {
   return { key, kind: 'critical' } as const;
 }
@@ -59,6 +66,10 @@ export type FlagPayload<Definition> = Definition extends { parsePayload: infer P
   ? Exclude<ReturnType<Extract<Parser, (input: unknown) => unknown>>, undefined>
   : never;
 
+/**
+ * Accepts a model step budget from 1 to 10. Invalid payloads cause the resolver to use the flag
+ * default.
+ */
 export function parseModelPayload(input: unknown): Readonly<{ maxSteps: number }> | undefined {
   if (typeof input !== 'object' || input === null || Array.isArray(input)) return undefined;
   if (Object.keys(input).length !== 1 || !Object.hasOwn(input, 'maxSteps')) return undefined;

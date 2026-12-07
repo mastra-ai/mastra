@@ -29,6 +29,7 @@ export const agentRouteResultSchema = z.union([
   agentRouteSuccessSchema.omit({ answer: true }).extend({ stop: protectedStopSchema }),
 ]);
 
+/** Routes a message for the authenticated or server-selected subject and returns the verified result. */
 export type AgentRouteHandler = (
   mastra: Mastra,
   message: string,
@@ -58,6 +59,7 @@ function durableStepHasPendingTools(finish: FinishPayload | undefined) {
   );
 }
 
+/** Application policy for evaluating flags, selecting a registered agent and configuring its run. */
 interface AgentRouterOptions<Route> {
   evaluate: (subject: FlagSubject, abortSignal?: AbortSignal) => Promise<FlagExecution>;
   select: (snapshot: FlagSnapshot) => Route;
@@ -98,6 +100,10 @@ interface AgentRouter<Route, Result = RouteResult<Route>> {
   ): Promise<Result>;
 }
 
+/**
+ * Builds a router from evaluation and selection policies. New requests resolve once; resumed workflows
+ * can generate from a saved assignment.
+ */
 export function createAgentRouter<Route extends { agentId: string }>(
   options: AgentRouterOptions<Route> & { getStop?: undefined },
 ): AgentRouter<Route, RouteAnswer<Route>>;

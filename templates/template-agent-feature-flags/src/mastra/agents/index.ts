@@ -1,4 +1,4 @@
-import { supportSettings } from '../../configs/support.ts';
+import { supportSettings } from '../../configs/support-settings.ts';
 import { createAgentRouterAgent } from './agent-router.ts';
 import { alphaAgent } from './alpha-agent.ts';
 import { supportAgent } from './support-agent.ts';

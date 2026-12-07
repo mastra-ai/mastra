@@ -1,4 +1,4 @@
-import { supportFlagKeys } from '../../configs/support.ts';
+import { featureFlags, isSupportRollout } from '../../configs/feature-flags.ts';
 import { RequestContext } from '@mastra/core/request-context';
 import { createStep, createWorkflow } from '@mastra/core/workflows';
 import { z } from 'zod';
@@ -20,7 +20,6 @@ import {
 } from '../core/feature-flags/protected-actions.ts';
 import {
   fallbackReasons,
-  flagCatalog,
   type FlagExecution,
   type FlagSnapshot,
   type FlagSubject,
@@ -82,6 +81,7 @@ const supportWorkflowOptions = { autoRestartActiveRuns: false };
 
 // A serialized context cannot supply a subject or mint an implementation dispatch.
 const subjects = new WeakMap<object, { subject: FlagSubject; dispatch?: Checkpoint; execution?: FlagExecution }>();
+/** Binds the server-selected subject to a workflow invocation using a process-local reference. */
 export function createSupportWorkflowContext(subject: FlagSubject, context = new RequestContext<unknown>()) {
   const reference = {};
   subjects.set(reference, {
@@ -103,10 +103,10 @@ function requireAuthority(context: RequestContext) {
   return authority;
 }
 function isSupportSnapshotShape(snapshot: z.infer<typeof snapshotShape>): boolean {
-  if (Object.keys(snapshot.decisions).length !== supportFlagKeys.length) return false;
-  return supportFlagKeys.every(key => {
-    const flag: FlagDefinition = flagCatalog[key];
-    const decision = snapshot.decisions[key];
+  const definitions = Object.values(featureFlags).filter(isSupportRollout);
+  if (Object.keys(snapshot.decisions).length !== definitions.length) return false;
+  return definitions.every((flag: FlagDefinition) => {
+    const decision = snapshot.decisions[flag.key];
     if (!decision || !flag.isValue(decision.value)) return false;
     if (decision.source === 'default') return decision.value === flag.defaultValue;
     return !Object.hasOwn(decision, 'payload') || flag.parsePayload?.(decision.payload) !== undefined;
@@ -134,6 +134,10 @@ function validateCheckpointRoute(
 function selectedWorkflow(snapshot: FlagSnapshot) {
   return supportWorkflowIds[supportRouter.select(snapshot).decisions.workflowVariant];
 }
+/**
+ * Validates the saved assignment and its owner, upgrading legacy checkpoints with the derived workflow
+ * ID.
+ */
 function restoreAssignment(state: unknown, subject: FlagSubject): Checkpoint {
   const checkpoint = stateSchema.safeParse(state).data?.checkpoint;
   if (!checkpoint || checkpoint.userId !== subject.userId || checkpoint.organizationId !== subject.organizationId)
@@ -331,7 +335,10 @@ const retainOutcome = createStep({
   },
 });
 
-// Keep state validation on steps so Studio only asks for the public workflow input.
+/**
+ * Persists the initial assignment, dispatches the selected workflow and retains its audited outcome.
+ * Steps validate persisted state so Studio only asks for the public workflow input.
+ */
 export const supportWorkflow = createWorkflow({
   id: 'support-workflow',
   inputSchema: supportInputSchema,

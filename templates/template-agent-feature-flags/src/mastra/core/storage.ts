@@ -10,10 +10,15 @@ const STORAGE_ID = 'mastra-storage';
 const TURSO_PROTOCOLS = ['libsql:', 'https:', 'http:', 'wss:', 'ws:'];
 const POSTGRES_PROTOCOLS = ['postgres:', 'postgresql:'];
 
+/** Detects a managed Mastra environment from its deployment indicators. */
 export function isMastraPlatform(env: NodeJS.ProcessEnv = process.env): boolean {
   return Boolean(env.MASTRA_ENVIRONMENT_ID || env.MASTRA_ENVIRONMENT_NAME || env.MASTRA_PLATFORM_REGION);
 }
 
+/**
+ * Selects and validates the configured LibSQL or PostgreSQL backend. Local development can use a file
+ * database.
+ */
 export function createDatabaseStorage(env: NodeJS.ProcessEnv = process.env): LibSQLStore | PostgresStore {
   const explicit = env.DATABASE_PROVIDER?.trim();
   if (explicit && !['local', 'turso', 'neon', 'postgres'].includes(explicit)) {

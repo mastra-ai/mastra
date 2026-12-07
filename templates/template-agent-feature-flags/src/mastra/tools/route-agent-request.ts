@@ -9,12 +9,14 @@ type PendingRoute = (tracingContext?: TracingContext, abortSignal?: AbortSignal)
 const contextKey = 'studioAgentRoute';
 const pendingRoutes = new WeakMap<object, PendingRoute>();
 
+/** Binds a single-use server callback to the Studio request context. */
 export function bindAgentRouterRequest(requestContext: RequestContext, route: PendingRoute) {
   const reference = {};
   pendingRoutes.set(reference, route);
   requestContext.set(contextKey, reference);
 }
 
+/** Consumes the callback bound to this Studio request and returns the selected agent's result. */
 export const routeAgentRequest = createTool({
   id: 'route-agent-request',
   description: 'Route the current Studio request using the configured feature flag policy.',

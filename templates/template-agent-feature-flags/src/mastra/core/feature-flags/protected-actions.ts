@@ -19,6 +19,7 @@ export type ProtectedAction = 'document-analysis' | 'workflow-response';
 export const supportWorkflowIds = { stable: 'support-workflow-stable', beta: 'support-workflow-beta' } as const;
 export const supportWorkflowIdSchema = z.enum([supportWorkflowIds.stable, supportWorkflowIds.beta]);
 
+/** Converts a denied or uncertain permit into the public stop result. */
 export function stoppedBy(admission: CriticalAdmission): ProtectedStop {
   return protectedStopSchema.parse({
     status: 'stopped',
@@ -38,6 +39,7 @@ const authorities = new WeakMap<
     workflowId?: z.infer<typeof supportWorkflowIdSchema>;
   }
 >();
+/** Binds a trusted snapshot and, when supplied, server-owned subject authority to a generation. */
 export function createProtectedActionContext(
   snapshot: FlagSnapshot,
   subject?: FlagSubject,
@@ -61,6 +63,7 @@ export function createProtectedActionContext(
   return context;
 }
 
+/** Rechecks the live permit immediately before a protected operation. */
 export async function checkProtectedAction(subject: FlagSubject, signal?: AbortSignal): Promise<CriticalAdmission> {
   const result = await checkCriticalAdmission(getPostHogCriticalProvider(), subject, undefined, undefined, signal);
   return Object.freeze({ ...result, boundary: 'checkpoint' });
@@ -71,6 +74,7 @@ function getAuthority(context: Pick<RequestContext, 'getRaw'>) {
   return typeof reference === 'object' && reference !== null ? authorities.get(reference) : undefined;
 }
 
+/** Reads the stop latched by a protected tool during this generation. */
 export function protectedStopFor(context: Pick<RequestContext, 'getRaw'>): ProtectedStop | undefined {
   return getAuthority(context)?.stopped;
 }
@@ -97,6 +101,10 @@ function linesOutsideCodeBlocks(document: string): string[] {
   return markdown.split(/\r\n?|\n/).filter((_, index) => !codeLines.has(index + 1));
 }
 
+/**
+ * Serializes document actions within a generation and checks the live permit before extracting
+ * headings, tasks and word count.
+ */
 export async function runDocumentAnalysis(
   context: Pick<RequestContext, 'getRaw'>,
   document: string,

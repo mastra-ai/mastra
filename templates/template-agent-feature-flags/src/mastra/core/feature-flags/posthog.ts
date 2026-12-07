@@ -157,6 +157,10 @@ function targeting(subject: FlagSubject) {
   };
 }
 
+/**
+ * Adapts PostHog snapshots into ordinary decisions and uses a separate remote request for each
+ * critical observation.
+ */
 export function createPostHogFlagProvider(
   config: PostHogConfig,
 ): FlagProvider & CriticalFlagProvider & { shutdown(): Promise<void> } {
@@ -295,10 +299,18 @@ const provider = projectApiKey
   ? createPostHogFlagProvider({ projectApiKey, host: process.env.POSTHOG_HOST?.trim() || undefined })
   : undefined;
 
+/**
+ * Resolves ordinary keys for a trusted subject using the configured PostHog provider and catalog
+ * defaults.
+ */
 export function resolvePostHogFlags(subject: FlagSubject, keys?: readonly FlagKey[]) {
   return resolveFlags(provider, subject, keys);
 }
 
+/**
+ * Evaluates only the supplied definitions and returns a new Mastra request context containing their
+ * snapshot.
+ */
 export async function loadFlagContext(subject: FlagSubject, ...flags: readonly { readonly key: FlagKey }[]) {
   const { snapshot } = await resolvePostHogFlags(
     subject,
@@ -307,6 +319,7 @@ export async function loadFlagContext(subject: FlagSubject, ...flags: readonly {
   return createFlagRequestContext(snapshot);
 }
 
+/** Returns the configured remote permit provider, or undefined when credentials are absent. */
 export function getPostHogCriticalProvider() {
   return provider;
 }
