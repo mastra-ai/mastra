@@ -8,7 +8,9 @@ import type {
   KnowledgeSequenceItemRemoveInput,
   KnowledgeSequenceItemRemoveResult,
   KnowledgeSequenceItemBatchResult,
+  KnowledgeSequenceItemLinkSource,
   KnowledgeSequenceItemUpsertResult,
+  KnowledgePageBodyLink,
   KnowledgeSequenceOrderBy,
   KnowledgeSequencePurgeResult,
   KnowledgeSequenceRecord,
@@ -28,6 +30,7 @@ type Queryable = Pick<TxClient, 'none' | 'one' | 'oneOrNone' | 'any' | 'query'>;
 export const PG_KNOWLEDGE_SEQUENCE_TABLES = {
   sequences: 'mastra_knowledge_sequences',
   items: 'mastra_knowledge_sequence_items',
+  itemLinks: 'mastra_knowledge_sequence_item_links',
 } as const;
 
 const qualify = (schemaName: string | undefined, table: string) =>
@@ -37,6 +40,7 @@ function tables(schemaName?: string) {
   return {
     sequences: qualify(schemaName, PG_KNOWLEDGE_SEQUENCE_TABLES.sequences),
     items: qualify(schemaName, PG_KNOWLEDGE_SEQUENCE_TABLES.items),
+    itemLinks: qualify(schemaName, PG_KNOWLEDGE_SEQUENCE_TABLES.itemLinks),
     pages: qualify(schemaName, PG_KNOWLEDGE_PAGES_TABLES.pages),
     activity: qualify(schemaName, PG_KNOWLEDGE_PAGES_TABLES.activity),
   };
@@ -91,6 +95,21 @@ export function pgKnowledgeSequencesDDL(schemaName?: string): string[] {
     // Summaries subtract the live unstamped items of types a reader can't see (scope `itemScopes`)
     // from the stored count by type, index-only.
     `CREATE INDEX IF NOT EXISTS mastra_knowledge_sequence_items_type ON ${t.items} ("sequenceId", "type") WHERE "deletedAt" IS NULL AND "stampScopeIds" IS NULL`,
+    // Item body links: one row per (item, ref key), as page body links are per (page, ref key).
+    `CREATE TABLE IF NOT EXISTS ${t.itemLinks} (
+      "sequenceId" text COLLATE "C" NOT NULL,
+      "itemId" text COLLATE "C" NOT NULL,
+      "ref" text NOT NULL,
+      "toPageId" text,
+      "toItemId" text COLLATE "C",
+      "count" integer NOT NULL,
+      PRIMARY KEY ("sequenceId", "itemId", "ref")
+    )`,
+    // Item targets arrived after item links: additive, idempotent; older rows name only their page.
+    `ALTER TABLE ${t.itemLinks} ADD COLUMN IF NOT EXISTS "toItemId" text COLLATE "C"`,
+    // Every row by ref, resolved or not: a page claiming a name finds the item links resolved to a namesake.
+    `CREATE INDEX IF NOT EXISTS mastra_knowledge_sequence_item_links_by_ref ON ${t.itemLinks} ("ref")`,
+    `CREATE INDEX IF NOT EXISTS mastra_knowledge_sequence_item_links_to ON ${t.itemLinks} ("toPageId")`,
     ...itemCountDDL(t, schemaName),
   ];
 }
@@ -324,12 +343,51 @@ export class PgKnowledgeSequences implements KnowledgeSequencesStorage {
 
   /** For the store's reset: drop the sequence tables, if they were ever created. */
   async dropOnReset(): Promise<void> {
-    await this.#client.query(`DROP TABLE IF EXISTS ${this.#t.items}, ${this.#t.sequences}`);
+    await this.#client.query(`DROP TABLE IF EXISTS ${this.#t.itemLinks}, ${this.#t.items}, ${this.#t.sequences}`);
   }
 
   /** Qualified table names a clear-all truncates together with the page tables. */
   get clearTables(): string[] {
-    return [this.#t.items, this.#t.sequences];
+    return [this.#t.itemLinks, this.#t.items, this.#t.sequences];
+  }
+
+  /** Replaces the body-link rows of each item in `entries`: one delete and at most one insert. */
+  async #writeItemLinks(
+    tx: Queryable,
+    sequenceId: string,
+    entries: Array<{ itemId: string; bodyLinks: KnowledgePageBodyLink[]; stored?: boolean }>,
+  ): Promise<void> {
+    // An item stored for the first time by this call has no rows to delete.
+    const replaced = entries.filter(entry => entry.stored !== false).map(entry => entry.itemId);
+    if (replaced.length > 0) {
+      await tx.none(`DELETE FROM ${this.#t.itemLinks} WHERE "sequenceId" = $1 AND "itemId" = ANY($2::text[])`, [
+        sequenceId,
+        replaced,
+      ]);
+    }
+    const rows = entries.flatMap(({ itemId, bodyLinks }) => bodyLinks.map(link => ({ itemId, ...link })));
+    if (rows.length === 0) return;
+    await tx.none(
+      `INSERT INTO ${this.#t.itemLinks} ("sequenceId","itemId","ref","toPageId","toItemId","count") SELECT $1, i, r, t, ti, c FROM unnest($2::text[], $3::text[], $4::text[], $5::text[], $6::int[]) AS x(i, r, t, ti, c)`,
+      [
+        sequenceId,
+        rows.map(row => row.itemId),
+        rows.map(row => row.ref),
+        rows.map(row => row.toPageId),
+        rows.map(row => row.toItemId ?? null),
+        rows.map(row => row.count),
+      ],
+    );
+  }
+
+  /** The body links of each planned write that carries them, keyed by the stored item's ID. */
+  #linkEntries(
+    writes: Array<{ item: KnowledgeSequenceItemRecord; bodyLinks?: KnowledgePageBodyLink[]; stored?: boolean }>,
+    stored: Map<string, KnowledgeSequenceItemRecord>,
+  ) {
+    return writes.flatMap(({ item, bodyLinks, stored: before }) =>
+      bodyLinks ? [{ itemId: stored.get(item.externalId)?.id ?? item.id, bodyLinks, stored: before }] : [],
+    );
   }
 
   /** Locks the sequence row, refusing when it isn't a live sequence; returns what it was marked with. */
@@ -818,6 +876,7 @@ export class PgKnowledgeSequences implements KnowledgeSequencesStorage {
           tx,
           planned.writes.map(write => write.item),
         );
+        await this.#writeItemLinks(tx, sequenceId, this.#linkEntries(planned.writes, stored));
         const results = storedResults(planned.results, stored);
         await this.#logActivity(tx, sequenceId, input.activity, results);
         let index = 0;
@@ -829,6 +888,7 @@ export class PgKnowledgeSequences implements KnowledgeSequencesStorage {
         tx,
         writes.map(write => write.item),
       );
+      await this.#writeItemLinks(tx, sequenceId, this.#linkEntries(writes, stored));
       await this.#logActivity(tx, sequenceId, input.activity, results);
       return storedResults(results, stored);
     });
@@ -1043,11 +1103,65 @@ export class PgKnowledgeSequences implements KnowledgeSequencesStorage {
         input.limit + 1,
       ]);
       const purgedIds = rows.slice(0, input.limit).map(row => String(row.id));
-      if (purgedIds.length > 0) await tx.none(`DELETE FROM ${this.#t.items} WHERE "id" = ANY($1::text[])`, [purgedIds]);
+      if (purgedIds.length > 0) {
+        await tx.none(`DELETE FROM ${this.#t.itemLinks} WHERE "sequenceId" = $1 AND "itemId" = ANY($2::text[])`, [
+          input.sequenceId,
+          purgedIds,
+        ]);
+        await tx.none(`DELETE FROM ${this.#t.items} WHERE "id" = ANY($1::text[])`, [purgedIds]);
+      }
       const done = rows.length <= input.limit;
       if (done) await tx.none(`DELETE FROM ${this.#t.sequences} WHERE "pageId" = $1`, [input.sequenceId]);
       return { purgedIds, done };
     });
+  }
+
+  async replaceItemLinks(input: {
+    sequenceId: string;
+    itemId: string;
+    expectedVersion?: number;
+    bodyLinks: KnowledgePageBodyLink[];
+  }) {
+    await this.#client.tx(async tx => {
+      if (input.expectedVersion !== undefined) {
+        await tx.oneOrNone(`SELECT "pageId" FROM ${this.#t.sequences} WHERE "pageId" = $1 FOR UPDATE`, [
+          input.sequenceId,
+        ]);
+        const item = await tx.oneOrNone(
+          `SELECT "version" FROM ${this.#t.items} WHERE "sequenceId" = $1 AND "id" = $2`,
+          [input.sequenceId, input.itemId],
+        );
+        if (!item || Number(item.version) !== input.expectedVersion) return;
+      }
+      await this.#writeItemLinks(tx, input.sequenceId, [{ itemId: input.itemId, bodyLinks: input.bodyLinks }]);
+    });
+  }
+
+  async listItemLinkSources(input: {
+    refs?: string[];
+    toPageIds?: string[];
+    after?: KnowledgeSequenceItemLinkSource;
+    limit?: number;
+  }): Promise<KnowledgeSequenceItemLinkSource[]> {
+    const refs = [...new Set(input.refs ?? [])];
+    const targets = [...new Set(input.toPageIds ?? [])];
+    if (!refs.length && !targets.length) return [];
+    const params: unknown[] = [refs, targets];
+    let after = '';
+    if (input.after) {
+      params.push(input.after.sequenceId, input.after.itemId);
+      after = ` AND ("sequenceId", "itemId") > ($3, $4)`;
+    }
+    let limit = '';
+    if (input.limit !== undefined) {
+      params.push(input.limit);
+      limit = ` LIMIT $${params.length}`;
+    }
+    const rows = await this.#client.any(
+      `SELECT DISTINCT "sequenceId", "itemId" FROM ${this.#t.itemLinks} WHERE (EXISTS (SELECT 1 FROM unnest($1::text[]) r WHERE "ref" = r OR starts_with("ref", r || '@')) OR "toPageId" = ANY($2::text[]))${after} ORDER BY "sequenceId", "itemId"${limit}`,
+      params,
+    );
+    return rows.map(row => ({ sequenceId: String(row.sequenceId), itemId: String(row.itemId) }));
   }
 }
 

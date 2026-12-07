@@ -79,7 +79,7 @@ describe('KnowledgePG storage isolation', () => {
       await pool.query(KnowledgePG.getExportDDL(schemaName).join('\n'));
       // The previous export had no sequence tables.
       await pool.query(
-        `DROP TABLE "${schemaName}".mastra_knowledge_sequence_items, "${schemaName}".mastra_knowledge_sequences`,
+        `DROP TABLE "${schemaName}".mastra_knowledge_sequence_item_links, "${schemaName}".mastra_knowledge_sequence_items, "${schemaName}".mastra_knowledge_sequences`,
       );
       const store = new PostgresStore({ id: 'pre-sequence-export', pool, schemaName, disableInit: true });
       const knowledge = (await store.getStore('knowledge'))!;
@@ -101,6 +101,17 @@ describe('KnowledgePG storage isolation', () => {
       });
       await knowledge.deletePage({ id: moved.id, expectedVersion: moved.version, deletedBy: 'host' });
       expect((await knowledge.listChildPages({ parentId: other.id, read: 'all', limit: 10 })).pages).toEqual([]);
+      await knowledge.replacePageBodyLinks({
+        pageId: parent.id,
+        links: [{ ref: 'Other', toPageId: other.id, count: 1 }],
+      });
+      expect(await knowledge.listPageLinks({ pageIds: [other.id], read: 'all' })).toEqual([
+        { fromPageId: parent.id, toPageId: other.id, kind: 'body', count: 1 },
+      ]);
+      expect(await knowledge.countPageLinks({ pageIds: [other.id], read: 'all' })).toEqual({
+        [other.id]: { in: 1, out: 0 },
+      });
+      expect(await knowledge.listItemLinks({ pageId: other.id, read: 'all' })).toEqual([]);
       // Page, tree and graph reads ask for sequence metadata; without the tables every page is a plain page.
       expect(await knowledge.sequences!.getSequence({ pageId: parent.id })).toBeNull();
       expect(await knowledge.sequences!.listSequenceSummaries({ read: 'all', pageIds: [parent.id, other.id] })).toEqual(
@@ -534,7 +545,7 @@ createKnowledgeImporterExportDDLTests(async () => {
 });
 
 describe('KnowledgePG stamp scope lifecycle', () => {
-  it('counts only items stamped to live scopes', async () => {
+  it('counts and links only items stamped to live scopes', async () => {
     const schemaName = 'knowledge_summary_stamp_test';
     await pool.query(`DROP SCHEMA IF EXISTS "${schemaName}" CASCADE`);
     try {
@@ -556,23 +567,37 @@ describe('KnowledgePG stamp scope lifecycle', () => {
       const page = await knowledge.createPage({ parentId: scope.id, name: 'Timeline', provenance });
       const sequences = knowledge.sequences!;
       await sequences.markSequence({ pageId: page.id });
+      const target = await sequences.upsertItem({
+        sequenceId: page.id,
+        externalId: 'target',
+        title: 'Linked item',
+        occurredAt: new Date(0),
+        stampScopeIds: [scope.id],
+        resolvedSchema: null,
+        writtenBy: 'importer:test',
+      });
       await sequences.upsertItem({
         sequenceId: page.id,
         externalId: 'one',
         title: 'Stamped item',
         occurredAt: new Date(0),
         stampScopeIds: [stamp.id],
+        bodyLinks: [{ ref: `#timeline@${target.item.id}`, toPageId: page.id, toItemId: target.item.id, count: 1 }],
         resolvedSchema: null,
         writtenBy: 'importer:test',
       });
       const read = { addresses: ['org:summary', 'team:summary'], prefixes: [], children: [] };
       const count = async () => (await sequences.listSequenceSummaries({ pageIds: [page.id], read }))[0]!.itemCount;
-      expect(await count()).toBe(1);
+      const linkers = async () =>
+        (await knowledge.listItemLinks({ pageId: page.id, read })).map(link => link.fromItemId);
+      expect(await count()).toBe(2);
+      expect(await linkers()).toHaveLength(1);
       // Model a tombstoned scope retained by the host.
       await pool.query(`UPDATE "${schemaName}".mastra_knowledge_pages SET "deletedAt" = NOW() WHERE id = $1`, [
         stamp.id,
       ]);
-      expect(await count()).toBe(0);
+      expect(await count()).toBe(1);
+      expect(await linkers()).toEqual([]);
     } finally {
       await pool.query(`DROP SCHEMA IF EXISTS "${schemaName}" CASCADE`);
     }

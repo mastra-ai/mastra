@@ -378,9 +378,15 @@ describe('KnowledgeLibSQL before sequence tables', () => {
       provenance: host,
     });
     const page = await seedKnowledge.createPage({ parentId: scope.id, name: 'Plain', provenance: host });
+    const source = await seedKnowledge.createPage({ parentId: scope.id, name: 'Source', provenance: host });
+    await seedKnowledge.replacePageBodyLinks({
+      pageId: source.id,
+      links: [{ ref: 'Plain', toPageId: page.id, count: 1 }],
+    });
     await seeded.close?.();
     // A database from before sequences has no sequence tables.
     const client = createClient({ url });
+    await client.execute('DROP TABLE IF EXISTS "mastra_knowledge_sequence_item_links"');
     await client.execute('DROP TABLE IF EXISTS "mastra_knowledge_sequence_items"');
     await client.execute('DROP TABLE IF EXISTS "mastra_knowledge_sequences"');
     client.close();
@@ -389,6 +395,13 @@ describe('KnowledgeLibSQL before sequence tables', () => {
       const knowledge = (await storage.getStore('knowledge'))!;
       expect(await knowledge.sequences!.getSequence({ pageId: page.id })).toBeNull();
       expect(await knowledge.sequences!.listSequenceSummaries({ read: 'all', pageIds: [page.id] })).toEqual([]);
+      expect(await knowledge.listPageLinks({ pageIds: [page.id], read: 'all' })).toEqual([
+        { fromPageId: source.id, toPageId: page.id, kind: 'body', count: 1 },
+      ]);
+      expect(await knowledge.countPageLinks({ pageIds: [page.id], read: 'all' })).toEqual({
+        [page.id]: { in: 1, out: 0 },
+      });
+      expect(await knowledge.listItemLinks({ pageId: page.id, read: 'all' })).toEqual([]);
     } finally {
       await storage.close?.();
       rmSync(dir, { recursive: true, force: true });
@@ -436,7 +449,7 @@ describe('KnowledgeLibSQL clear-all', () => {
 });
 
 describe('KnowledgeLibSQL stamp scope lifecycle', () => {
-  it('counts only items stamped to live scopes', async () => {
+  it('counts and links only items stamped to live scopes', async () => {
     const client = createClient({ url: 'file::memory:' });
     try {
       const knowledge = new KnowledgeLibSQL({ client });
@@ -457,24 +470,38 @@ describe('KnowledgeLibSQL stamp scope lifecycle', () => {
       const page = await knowledge.createPage({ parentId: scope.id, name: 'Timeline', provenance });
       const sequences = knowledge.sequences!;
       await sequences.markSequence({ pageId: page.id });
+      const target = await sequences.upsertItem({
+        sequenceId: page.id,
+        externalId: 'target',
+        title: 'Linked item',
+        occurredAt: new Date(0),
+        stampScopeIds: [scope.id],
+        resolvedSchema: null,
+        writtenBy: 'importer:test',
+      });
       await sequences.upsertItem({
         sequenceId: page.id,
         externalId: 'one',
         title: 'Stamped item',
         occurredAt: new Date(0),
         stampScopeIds: [stamp.id],
+        bodyLinks: [{ ref: `#timeline@${target.item.id}`, toPageId: page.id, toItemId: target.item.id, count: 1 }],
         resolvedSchema: null,
         writtenBy: 'importer:test',
       });
       const read = { addresses: ['org:summary', 'team:summary'], prefixes: [], children: [] };
       const count = async () => (await sequences.listSequenceSummaries({ pageIds: [page.id], read }))[0]!.itemCount;
-      expect(await count()).toBe(1);
+      const linkers = async () =>
+        (await knowledge.listItemLinks({ pageId: page.id, read })).map(link => link.fromItemId);
+      expect(await count()).toBe(2);
+      expect(await linkers()).toHaveLength(1);
       // Model a tombstoned scope retained by the host.
       await client.execute({
         sql: 'UPDATE mastra_knowledge_pages SET deletedAt = ? WHERE id = ?',
         args: [new Date().toISOString(), stamp.id],
       });
-      expect(await count()).toBe(0);
+      expect(await count()).toBe(1);
+      expect(await linkers()).toEqual([]);
     } finally {
       client.close();
     }

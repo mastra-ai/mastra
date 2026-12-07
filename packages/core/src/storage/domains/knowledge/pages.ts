@@ -237,6 +237,11 @@ export interface KnowledgePageBodyLink {
   ref: string;
   /** The page the ref resolved to, or `null` while it names no page. */
   toPageId: string | null;
+  /**
+   * The timeline item a `<page>@<item>` ref resolved to, on the timeline `toPageId`; `null` or left
+   * out for every other ref. The id is kept as written: `ref` is a match key and may be lower-cased.
+   */
+  toItemId?: string | null;
   /** How many times the body links this ref (at least 1). */
   count: number;
 }
@@ -258,6 +263,23 @@ export interface KnowledgePageLinkEdge {
   fromPageId: string;
   toPageId: string;
   kind: KnowledgePageLinkKind;
+  count: number;
+}
+
+/**
+ * One resolved link to an item on a timeline: from the body of page `fromPageId`, or from item
+ * `fromItemId` on the timeline `fromPageId`.
+ *
+ * @experimental
+ */
+export interface KnowledgeItemLinkEdge {
+  fromPageId: string;
+  /** The linking item, or `null` when the link is in `fromPageId`'s own body. */
+  fromItemId: string | null;
+  /** The timeline page. */
+  toPageId: string;
+  toItemId: string;
+  /** How many times the source body links the item (at least 1). */
   count: number;
 }
 
@@ -963,6 +985,17 @@ export interface KnowledgePageStore {
     kinds?: KnowledgePageLinkKind[];
     limit?: number;
   }): Promise<KnowledgePageLinkEdge[]>;
+  /**
+   * The resolved links to items on the timeline `pageId`, from page bodies and from item bodies. A
+   * link is listed only when the timeline, the source page and the target item are live and readable
+   * under `read`, and a source item is live and readable too; item stamps narrow both items as on item
+   * reads. Each listed link also counts as a body link to the timeline page in {@link listPageLinks},
+   * except links within the same page: item detail includes these, but page edges exclude self-links.
+   * Ordered by `toItemId`, `fromPageId`, then `fromItemId`
+   * (page bodies first); at most `limit`, a positive integer (default 1,000, capped at
+   * {@link MAX_KNOWLEDGE_PAGE_LINKS}).
+   */
+  listItemLinks(input: { pageId: string; read: KnowledgeReadScope; limit?: number }): Promise<KnowledgeItemLinkEdge[]>;
   /** Readable live ordinary pages, optionally in one scope and by name prefix, by name then id. */
   listPages(input: {
     read: KnowledgeReadScope;
