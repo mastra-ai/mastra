@@ -281,6 +281,14 @@ export class PlatformApp {
             chat.notice(`Copied: ${url}`);
           },
         },
+        observability: {
+          description: "Open this project's traces in the Platform web app",
+          run: async (_args, chat) => {
+            const url = this.flow.projectLink(conversation.project.id, 'traces');
+            await openBrowser(url);
+            chat.notice(`Opened ${url}`);
+          },
+        },
         github: {
           description: 'Let this agent act on GitHub through one of your GitHub bots',
           run: async (_args, chat) => {

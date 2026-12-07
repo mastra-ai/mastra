@@ -239,6 +239,14 @@ export class PlatformFlow {
     return `${app}/orgs/${encodeURIComponent(org)}/settings/${encodeURIComponent(page)}`;
   }
 
+  /** Link to a project page in the Platform web app, e.g. `traces`. */
+  projectLink(projectId: string, page: string): string {
+    const creds = this.requireCreds();
+    const org = creds.currentOrgId ?? creds.organizationId;
+    const app = process.env.MASTRA_PROJECTS_URL || 'https://projects.mastra.ai';
+    return `${app}/orgs/${encodeURIComponent(org)}/projects/${encodeURIComponent(projectId)}/${page}`;
+  }
+
   /** Link that opens a thread in the Platform web app. Set `MASTRA_PROJECTS_URL` for a non-production app. */
   threadLink(projectId: string, agentId: string, threadId: string): string {
     const creds = this.requireCreds();

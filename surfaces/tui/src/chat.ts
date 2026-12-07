@@ -13,6 +13,7 @@ import {
 import type { Component, TUI } from '@earendil-works/pi-tui';
 
 import type { AgentChatSession, ChatAttachment, ChatItem, ChatState } from '@mastra/surface-engine';
+import { readClipboardImage } from './clipboard';
 import { AssistantMessageComponent } from './components/assistant-message';
 import { HeaderComponent } from './components/banner';
 import { getSpacingBetweenComponents } from './components/chat-spacing';
@@ -149,6 +150,29 @@ export class ChatView extends Container {
       return { consume: true };
     }
     if (this.picking) return undefined;
+    if (matchesKey(data, 'ctrl+d')) {
+      if (!this.editor.getText()) this.options.onExit();
+      return { consume: true };
+    }
+    if (matchesKey(data, 'ctrl+t')) {
+      this.hideReasoning = !this.hideReasoning;
+      this.notice(this.hideReasoning ? 'Reasoning hidden' : 'Reasoning shown');
+      this.sync();
+      return { consume: true };
+    }
+    if (matchesKey(data, 'ctrl+f')) {
+      const text = this.editor.getText();
+      this.editor.setText('');
+      this.submit(text, { followUp: true });
+      return { consume: true };
+    }
+    if (matchesKey(data, 'ctrl+v') || matchesKey(data, 'alt+v')) {
+      const image = readClipboardImage();
+      if (!image) return undefined;
+      this.attachments.push(image);
+      this.notice(`Attached to your next message: ${this.attachments.map(a => a.filename).join(', ')}`);
+      return { consume: true };
+    }
     if (matchesKey(data, 'ctrl+e')) {
       this.toolsExpanded = !this.toolsExpanded;
       for (const { component } of this.rendered.values())
@@ -168,7 +192,9 @@ export class ChatView extends Container {
     return undefined;
   }
 
-  private submit(text: string) {
+  private hideReasoning = false;
+
+  private submit(text: string, options: { followUp?: boolean } = {}) {
     const message = text.trim();
     if (!message) return;
     this.fail(null);
@@ -185,7 +211,7 @@ export class ChatView extends Container {
     const attachments = this.attachments;
     this.attachments = [];
     this.notice(null);
-    this.options.session.send(message, attachments).catch(e => this.fail(e));
+    this.options.session.send(message, attachments, options).catch(e => this.fail(e));
   }
 
   private attachments: ChatAttachment[] = [];
@@ -203,7 +229,11 @@ export class ChatView extends Container {
       run: (_args, chat) => {
         const commands = { ...this.options.commands, ...this.builtins };
         const keys: [string, string][] = [
-          ['Enter', 'send (queues while the agent is working)'],
+          ['Enter', 'send (steers the run while the agent is working)'],
+          ['Ctrl+F', 'queue a follow-up to run after the current run'],
+          ['Ctrl+T', 'show / hide reasoning'],
+          ['Ctrl+V', 'attach an image from the clipboard'],
+          ['Ctrl+D', 'exit (when the prompt is empty)'],
           ['Shift+Enter', 'new line'],
           ['↑ / ↓', 'previous / next prompt'],
           ['@', 'mention a file'],
@@ -480,6 +510,7 @@ export class ChatView extends Container {
     this.tasks.tasks = this.state.tasks;
     this.transcript.clear();
     for (const item of items) {
+      if (item.kind === 'reasoning' && this.hideReasoning) continue;
       let entry = this.rendered.get(item.id);
       if (!entry) {
         entry = this.create(item);

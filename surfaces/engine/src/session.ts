@@ -299,8 +299,11 @@ export class AgentChatSession {
   /** Settings applied to runs this session starts. */
   runSettings: ChatRunSettings = {};
 
-  /** Sends a message, with any files attached. While a run is active it is queued to run next. */
-  async send(text: string, attachments: ChatAttachment[] = []): Promise<void> {
+  /**
+   * Sends a message, with any files attached. While a run is active the message steers that run,
+   * unless `followUp` is set, in which case it is queued to run after it.
+   */
+  async send(text: string, attachments: ChatAttachment[] = [], options: { followUp?: boolean } = {}): Promise<void> {
     const local = { id: `local:${crypto.randomUUID()}`, text };
     this.#optimistic.push(local);
     const shown = attachments.length ? `${text}\n\n${attachments.map(a => `📎 ${a.filename}`).join('\n')}` : text;
@@ -331,9 +334,10 @@ export class AgentChatSession {
           ),
         ]
       : text;
-    const queued = Boolean(this.#state.runId);
+    const running = Boolean(this.#state.runId);
+    const queued = running && Boolean(options.followUp);
     if (queued) this.#set({ queued: this.#state.queued + 1 });
-    else this.#set({ runStartedAt: Date.now(), lastChunkAt: Date.now(), streaming: null });
+    else if (!running) this.#set({ runStartedAt: Date.now(), lastChunkAt: Date.now(), streaming: null });
     const result = queued ? this.agent.queueMessage(message, target) : this.agent.sendMessage(message, target);
     try {
       const accepted = await result.accepted;
