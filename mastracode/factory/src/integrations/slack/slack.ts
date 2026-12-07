@@ -1060,8 +1060,7 @@ function createNewSessionChatHandler(
       // A mention on a not-yet-subscribed thread is a NEW session. The default
       // handler auto-subscribes, so once subscribed this is a follow-up — the
       // thread already carries its link. Factory posts nothing of its own:
-      // The session-link processor emits the `Open session ↗` link right
-      // after the agent's first reply.
+      // core posts the `Open session →` button as the run starts.
       if (!(await thread.isSubscribed())) markNewChannelThread(ctx.requestContext);
       acknowledgeReceipt(thread, deps);
       if (!(await transcribeBatch(thread, message, deps, ctx, gate))) return;

@@ -1,6 +1,6 @@
 import { factorySettingsUrl, factoryUiOrigin } from '../../links.js';
 
-export const SESSION_LINK_LABEL = 'Open session ↗';
+export const SESSION_LINK_LABEL = 'Open session →';
 
 /**
  * Factory's lines on top of core's channel reply guidance: pull request links are posted for the
