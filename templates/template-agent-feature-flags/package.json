@@ -10,7 +10,7 @@
   "scripts": {
     "setup": "node scripts/setup.mjs",
     "predev": "node scripts/prepare-studio-presets.mjs",
-    "dev": "mastra dev --request-context-presets ./.mastra/request-context-presets.json",
+    "dev": "node scripts/dev.mjs",
     "build": "mastra build",
     "start": "mastra start",
     "test": "node --experimental-strip-types --test tests/*.test.ts",

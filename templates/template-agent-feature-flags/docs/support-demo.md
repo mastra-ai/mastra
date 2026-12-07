@@ -1,6 +1,6 @@
 # Try the support demo
 
-Sign in to local Mastra Studio using the [README quickstart](../README.md). The signed-in user owns each workflow run. The request context preset selects the example user PostHog evaluates. Start a fresh chat for each Agent Router request.
+Sign in to local Mastra Studio using the [README quickstart](../README.md). In **Agents**, open **Agent Router** and start a fresh chat for each request. Studio lists the two support agents for inspection. The signed-in user owns each workflow run, and the request context preset selects the example user PostHog evaluates.
 
 ## Run the workflow in Studio
 
