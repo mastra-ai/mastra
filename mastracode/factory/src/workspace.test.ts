@@ -2495,6 +2495,32 @@ describe('GitHub session workspace preparation', () => {
     expect(mocks.materializeRepo).toHaveBeenCalledTimes(1);
   });
 
+  it('does not let a retired workspace announce the VM it starts on as a replacement', async () => {
+    const registry = new FactoryWorkspaceRegistry();
+    const { workspace, resolver } = await createLocalFactory('mastracode-web-local-retired-note-', registry);
+    addProject();
+    addSession({ id: 'session-a' });
+    const requestContext = createGithubRequestContext('project-1', 'session-a');
+    const held = await workspace({ requestContext });
+    const first = await mocks.createSandbox.mock.results[0]!.value;
+    await registry.invalidateSession('session-a');
+    // The current workspace knows the stored VM; the held one wakes on another.
+    await resolver({ requestContext });
+    first.status = 'stopped';
+    first.sandboxId = 'vm-other';
+
+    await expect((held as any).sandbox.executeCommand('echo', ['hi'])).rejects.toThrow(
+      'retired during workspace materialization',
+    );
+
+    await expect(
+      new FactoryEnvironmentStateProcessor().computeStateSignal({
+        requestContext,
+        contextWindow: { hasSnapshot: false },
+      } as never),
+    ).resolves.toBeUndefined();
+  });
+
   it('keeps the replaced-VM note through an idle unload until the agent has been sent it', async () => {
     const registry = new FactoryWorkspaceRegistry();
     const { workspace } = await createLocalFactory('mastracode-web-local-unsent-note-', registry);
