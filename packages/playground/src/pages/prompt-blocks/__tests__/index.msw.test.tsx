@@ -73,6 +73,49 @@ describe('Prompt Blocks page', () => {
     });
   });
 
+  describe('when the blocks fail to load', () => {
+    it('says why', async () => {
+      server.use(
+        http.get(`${TEST_BASE_URL}/api/stored/prompt-blocks`, () =>
+          HttpResponse.json({ error: 'boom' }, { status: 500 }),
+        ),
+        http.get(`${TEST_BASE_URL}/api/system/packages`, () => HttpResponse.json(systemPackages)),
+      );
+      renderPage();
+
+      // The client retries a failed read with backoff before it surfaces.
+      expect(
+        await screen.findByRole('heading', { name: 'Failed to load prompt blocks' }, { timeout: 5000 }),
+      ).not.toBeNull();
+    });
+  });
+
+  describe('when reloading the blocks fails', () => {
+    it('keeps showing the blocks it has', async () => {
+      let requests = 0;
+      server.use(
+        http.get(`${TEST_BASE_URL}/api/stored/prompt-blocks`, () => {
+          requests += 1;
+          // A 4xx surfaces at once: the client only retries server errors.
+          return requests === 1
+            ? HttpResponse.json(fewPromptBlocks)
+            : HttpResponse.json({ error: 'Bad request' }, { status: 400 });
+        }),
+        http.get(`${TEST_BASE_URL}/api/system/packages`, () => HttpResponse.json(systemPackages)),
+      );
+      renderPage();
+      expect(await screen.findByText('Prompt Block 1')).not.toBeNull();
+
+      // Coming back to the tab reloads the list.
+      fireEvent(window, new Event('visibilitychange'));
+      await waitFor(() => expect(requests).toBe(2));
+      await new Promise(resolve => setTimeout(resolve, 50));
+
+      expect(screen.queryByRole('heading', { name: 'Failed to load prompt blocks' })).toBeNull();
+      expect(screen.getByText('Prompt Block 1')).not.toBeNull();
+    });
+  });
+
   describe('when there are more blocks than one page', () => {
     it('requests 50 blocks per page', async () => {
       usePagedPromptBlocks();

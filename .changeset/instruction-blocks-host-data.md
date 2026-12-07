@@ -6,10 +6,10 @@
 
 **Why:** each shared prompt loads on its own, any app can host the blocks, and nothing is passed down through several components.
 
-- `AgentCMSBlocks` takes `items`, `onChange`, `schema` and `readOnly`, and its parts read them.
+- `AgentCMSBlocks` takes `items`, `onChange`, `schema` and `readOnly`, and its parts read them. Read-only blocks offer nothing that changes them, so compose the same parts either way.
 - `AgentCMSBlocks.List` holds the blocks and reorders them by dragging. Draw a text block with `AgentCMSBlocks.Text`. Pass `onCreatePromptBlock` to offer **Save as prompt block**; the dialog stays open with the error when creating fails.
 - Draw a shared prompt with `AgentCMSBlocks.Ref` once it has loaded, or with `RefSkeleton`, `RefError` or `RefMissing` while it loads, fails or isn't found. A shared prompt that no longer exists can now be removed from the instructions.
-- `AgentCMSBlocks.AddMenu` adds a block at the end. Pass your picker as `picker` to offer **Shared prompt**: render `AgentCMSBlocks.Picker`, `PickerSkeleton` or `PickerError` in it. The picker opens on the first page with no search every time, even after a page failed to load.
+- `AgentCMSBlocks.AddMenu` adds a block at the end, and shows nothing when the blocks are read-only. Pass your picker as `picker` to offer **Shared prompt**: render `AgentCMSBlocks.Picker`, `PickerSkeleton` or `PickerError` in it. The picker opens on the first page with no search every time, even after a page failed to load.
 - `AgentCMSRefBlock` and `PromptBlockPickerDialog` are now `AgentCMSBlocks.Ref` and `AgentCMSBlocks.Picker`. Removed `AgentCMSBlock` and `canSaveAsPromptBlock`.
 
 ```tsx

@@ -70,7 +70,7 @@ function BlocksHost({
               )}
             </AgentCMSBlocks.List>
           }
-          addMenu={!readOnly && <AgentCMSBlocks.AddMenu picker={picker} />}
+          addMenu={<AgentCMSBlocks.AddMenu picker={picker} />}
         />
       </AgentCMSBlocks>
     </TestLinkProvider>

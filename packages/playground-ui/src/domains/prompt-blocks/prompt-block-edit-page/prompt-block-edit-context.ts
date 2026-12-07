@@ -3,7 +3,7 @@ import type { UseFormReturn } from 'react-hook-form';
 import type { PromptBlockFormValues } from './utils/form-validation';
 
 export interface PromptBlockEditContextValue {
-  /** The form the parts edit, filled once from the block or the version the host opened. */
+  /** The form the parts edit, filled from the block or the version the host opened, and refreshed when it refetches it. */
   form: UseFormReturn<PromptBlockFormValues>;
 }
 

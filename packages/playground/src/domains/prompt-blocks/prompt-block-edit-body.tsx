@@ -1,7 +1,7 @@
-import { BrandLoader } from '@mastra/playground-ui/components/BrandLoader';
 import { EmptyState } from '@mastra/playground-ui/components/EmptyState';
 import { useStoredPromptBlock } from '@mastra/react/hooks/prompt-blocks';
 import { is404NotFoundError } from '@mastra/react/hooks/query';
+import { PromptBlockEditSkeleton } from './prompt-block-edit-skeleton';
 import { PromptBlockEditor } from './prompt-block-editor';
 import { PromptBlockVersionEditor } from './prompt-block-version-editor';
 import { usePromptBlockVersionParam } from './use-prompt-block-version-param';
@@ -11,7 +11,7 @@ export function PromptBlockEditBody({ blockId }: { blockId: string }) {
   const { data: block, isPending, error } = useStoredPromptBlock({ blockId, status: 'draft' });
   const { versionId } = usePromptBlockVersionParam();
 
-  if (isPending) return <BrandLoader fill />;
+  if (isPending) return <PromptBlockEditSkeleton blockId={blockId} />;
   // A failed refetch keeps the block it already has; the server answers a missing block with a 404.
   if (!block && error && !is404NotFoundError(error)) {
     return (

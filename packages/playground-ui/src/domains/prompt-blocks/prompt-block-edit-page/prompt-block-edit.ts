@@ -6,6 +6,7 @@ import { PromptBlockEditDetailsSkeleton } from './prompt-block-edit-details-skel
 import { PromptBlockEditPreviousVersionNotice } from './prompt-block-edit-previous-version-notice';
 import { PromptBlockEditRoot } from './prompt-block-edit-root';
 import { PromptBlockEditSaveActions } from './prompt-block-edit-save-actions';
+import { PromptBlockEditSaveActionsSkeleton } from './prompt-block-edit-save-actions-skeleton';
 import { PromptBlockEditUsedBy } from './prompt-block-edit-used-by';
 import { PromptBlockEditUsedByError } from './prompt-block-edit-used-by-error';
 import { PromptBlockEditUsedBySkeleton } from './prompt-block-edit-used-by-skeleton';
@@ -19,14 +20,20 @@ import { PromptBlockEditVersionError } from './prompt-block-edit-version-error';
  * and passes the callbacks that save. While the source loads, it renders the layout with the skeletons and no root.
  *
  * @example
- * if (version.isPending) {
- *   return <PromptBlockEditLayout sidebar={<PromptBlockEdit.DetailsSkeleton />} content={<PromptBlockEdit.ContentSkeleton />} />;
+ * if (block.isPending) {
+ *   return (
+ *     <PromptBlockEditLayout
+ *       sidebar={<><PromptBlockEdit.DetailsSkeleton /><PromptBlockEdit.VariablesSkeleton /></>}
+ *       actions={<PromptBlockEdit.SaveActionsSkeleton />}
+ *       content={<PromptBlockEdit.ContentSkeleton />}
+ *     />
+ *   );
  * }
  *
  * <PromptBlockEdit key={`${block.id}:${version?.id ?? 'latest'}`} source={version ?? block}>
  *   <PromptBlockEditLayout
  *     sidebar={<><PromptBlockEdit.Details /><PromptBlockEdit.Variables /><HostUsedBy blockId={block.id} /></>}
- *     actions={<PromptBlockEdit.SaveActions hasDraft={hasDraft} onSaveDraft={save} onPublish={publish} />}
+ *     actions={<PromptBlockEdit.SaveActions hasDraft={block.hasDraft} onSaveDraft={save} onPublish={publish} />}
  *     content={<PromptBlockEdit.Content />}
  *   />
  * </PromptBlockEdit>
@@ -42,6 +49,7 @@ export const PromptBlockEdit = Object.assign(PromptBlockEditRoot, {
   Content: PromptBlockEditContent,
   ContentSkeleton: PromptBlockEditContentSkeleton,
   SaveActions: PromptBlockEditSaveActions,
+  SaveActionsSkeleton: PromptBlockEditSaveActionsSkeleton,
   CreateAction: PromptBlockEditCreateAction,
   PreviousVersionNotice: PromptBlockEditPreviousVersionNotice,
   VersionError: PromptBlockEditVersionError,

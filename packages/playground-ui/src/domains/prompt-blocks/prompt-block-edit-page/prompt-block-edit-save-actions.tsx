@@ -11,8 +11,11 @@ import { usePendingAction } from '@/hooks/use-pending-action';
 import { toast } from '@/utils/toast';
 
 export interface PromptBlockEditSaveActionsProps {
-  /** The block has a version newer than its published one, so Publish is offered without new edits. */
-  hasDraft: boolean;
+  /**
+   * The block has a version newer than its published one, so Publish is offered without new edits: the block's own
+   * `hasDraft`, as the server sends it.
+   */
+  hasDraft?: boolean;
   /** Holds both actions off, e.g. while the host is writing the block from elsewhere on the page. */
   disabled?: boolean;
   /** Saves the edits as a draft, which makes a new version. A rejection keeps the edits and says why. */
@@ -23,7 +26,7 @@ export interface PromptBlockEditSaveActionsProps {
 
 /** Save and Publish for an existing block. One runs at a time, each busy until the host's callback settles. */
 export function PromptBlockEditSaveActions({
-  hasDraft,
+  hasDraft = false,
   disabled = false,
   onSaveDraft,
   onPublish,

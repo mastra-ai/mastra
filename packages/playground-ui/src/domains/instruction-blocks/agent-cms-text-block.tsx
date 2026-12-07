@@ -17,7 +17,8 @@ export interface AgentCMSTextBlockProps {
   placeholder?: string;
   /**
    * Creates a prompt block and resolves with it: offers Save as prompt block, which puts a reference to the new
-   * prompt in the block's place. Leave it out where a shared prompt would be premature, like a first draft.
+   * prompt in the block's place. Leave it out where a shared prompt would be premature, like a first draft. Read-only
+   * blocks don't offer it.
    */
   onCreatePromptBlock?: (params: CreateStoredPromptBlockParams) => Promise<{ id: string }>;
 }

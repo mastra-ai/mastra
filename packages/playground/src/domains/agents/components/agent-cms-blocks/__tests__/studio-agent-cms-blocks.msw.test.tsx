@@ -33,12 +33,15 @@ const onChange = vi.fn<(items: InstructionBlock[]) => void>();
 
 const renderBlocks = (
   items: InstructionBlock[],
-  schema?: { type: 'object'; properties: Record<string, { type: 'string' }> },
+  {
+    schema,
+    readOnly,
+  }: { schema?: { type: 'object'; properties: Record<string, { type: 'string' }> }; readOnly?: boolean } = {},
 ) =>
   renderWithProviders(
     <TestLinkProvider>
       <TooltipProvider>
-        <StudioAgentCMSBlocks items={items} onChange={onChange} schema={schema} />
+        <StudioAgentCMSBlocks items={items} onChange={onChange} schema={schema} readOnly={readOnly} />
       </TooltipProvider>
     </TestLinkProvider>,
   );
@@ -195,7 +198,7 @@ describe('StudioAgentCMSBlocks', () => {
         stubLookups();
         stubBlock(promptBlock({ id: 'shared-default', name: 'Shared Default', activeVersionId: 'v1' }));
 
-        renderBlocks([refBlock('shared-default')], schema);
+        renderBlocks([refBlock('shared-default')], { schema });
 
         fireEvent.click(await screen.findByRole('button', { name: 'Display Conditions' }));
         fireEvent.click(await screen.findByRole('button', { name: 'Add rule' }));
@@ -404,6 +407,20 @@ describe('StudioAgentCMSBlocks', () => {
 
       expect(await within(reopened).findByText('Billing tone')).not.toBeNull();
       expect(within(reopened).queryByText("Couldn't load prompt blocks")).toBeNull();
+    });
+  });
+
+  describe('when the agent is read-only', () => {
+    it('offers nothing that changes the blocks', async () => {
+      stubLookups();
+      stubBlock(promptBlock({ id: 'shared-default', status: 'published' }));
+      renderBlocks([createInstructionBlock('Answer questions about orders.'), refBlock('shared-default')], {
+        readOnly: true,
+      });
+
+      expect(await screen.findByRole('textbox', { name: 'Block 1' })).not.toBeNull();
+      expect(screen.queryByRole('button', { name: 'Add block' })).toBeNull();
+      expect(screen.queryByRole('button', { name: 'Actions for Block 1' })).toBeNull();
     });
   });
 

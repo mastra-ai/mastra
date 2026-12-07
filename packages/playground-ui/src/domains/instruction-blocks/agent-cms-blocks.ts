@@ -13,7 +13,8 @@ import { PromptBlockPickerDialogSkeleton } from './prompt-block-picker-dialog-sk
 /**
  * An agent's instruction blocks as a compound component that never fetches. The host places the parts in an
  * `AgentCMSBlocksLayout`, draws each block, and loads what a reference or the picker needs in components of its own
- * that branch between a part and its skeleton, error or missing state.
+ * that branch between a part and its skeleton, error or missing state. `readOnly` is the root's alone: each part reads
+ * it and drops what would change the blocks, so the host composes the same parts either way.
  *
  * @example
  * <AgentCMSBlocks items={items} onChange={onChange} schema={schema} readOnly={readOnly}>
@@ -29,7 +30,7 @@ import { PromptBlockPickerDialogSkeleton } from './prompt-block-picker-dialog-sk
  *         )}
  *       </AgentCMSBlocks.List>
  *     }
- *     addMenu={!readOnly && <AgentCMSBlocks.AddMenu picker={<HostPromptBlockPicker />} />}
+ *     addMenu={<AgentCMSBlocks.AddMenu picker={<HostPromptBlockPicker />} />}
  *   />
  * </AgentCMSBlocks>
  */

@@ -46,7 +46,10 @@ export function AgentCMSRefBlock({ block, promptBlock, usedBy = [], onSaveConten
   const [content, setContent] = useState(promptBlock.content);
   const save = useDebouncedCallback(onSaveContent, SAVE_DELAY_MS);
 
-  // Flush a pending save on unmount so the last edit isn't lost.
+  // An exception to firing writes from events only (`rerender-no-actions-in-effects`): the person already typed the
+  // edit, and the debounce only holds it back. Leaving the page or removing the block has no event of its own to send
+  // it from, so the cleanup sends what is still held, or the last keystrokes are lost. With nothing held it does
+  // nothing, so StrictMode's extra unmount sends nothing.
   useEffect(() => () => save.flush(), [save]);
 
   const handleContentChange = (next: string) => {

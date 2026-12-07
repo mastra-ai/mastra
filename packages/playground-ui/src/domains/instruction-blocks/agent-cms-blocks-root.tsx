@@ -12,7 +12,7 @@ export interface AgentCMSBlocksProps {
   onChange: (items: Array<InstructionBlock>) => void;
   /** The agent's request context variables: the text highlights them and display conditions test them. */
   schema?: JsonSchema;
-  /** Shows the blocks without letting anything change them. Leave the add menu out too. */
+  /** Shows the blocks without letting anything change them: every part reads it, so the host composes them as usual. */
   readOnly?: boolean;
   /** The parts: usually an `AgentCMSBlocksLayout` holding the list and the add menu. */
   children: ReactNode;

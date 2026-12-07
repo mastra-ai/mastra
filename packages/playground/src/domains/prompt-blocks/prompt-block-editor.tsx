@@ -1,9 +1,5 @@
 import type { PromptBlockVersionResponse, StoredPromptBlockResponse } from '@mastra/client-js';
-import {
-  PromptBlockEdit,
-  PromptBlockEditLayout,
-  promptBlockHasDraft,
-} from '@mastra/playground-ui/domains/prompt-blocks';
+import { PromptBlockEdit, PromptBlockEditLayout } from '@mastra/playground-ui/domains/prompt-blocks';
 import { useLinkComponent } from '@mastra/playground-ui/lib/framework';
 import {
   useActivatePromptBlockVersion,
@@ -47,7 +43,7 @@ export function PromptBlockEditor({ block, version }: PromptBlockEditorProps) {
         }
         actions={
           <PromptBlockEdit.SaveActions
-            hasDraft={promptBlockHasDraft(block.activeVersionId, latestVersionId)}
+            hasDraft={block.hasDraft}
             disabled={writing}
             onSaveDraft={async params => {
               await updateStoredPromptBlock.mutateAsync(params);

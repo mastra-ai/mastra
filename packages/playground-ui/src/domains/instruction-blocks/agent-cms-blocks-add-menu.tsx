@@ -17,11 +17,16 @@ export interface AgentCMSBlocksAddMenuProps {
   picker?: ReactNode;
 }
 
-/** Adds a block at the end. Blocks move by dragging, so one place to add them is enough. */
+/**
+ * Adds a block at the end, and renders nothing when the blocks are read-only. Blocks move by dragging, so one place
+ * to add them is enough.
+ */
 export function AgentCMSBlocksAddMenu({ picker }: AgentCMSBlocksAddMenuProps) {
-  const { items, onChange, addText } = useAgentCMSBlocksContext();
+  const { items, onChange, addText, readOnly } = useAgentCMSBlocksContext();
   const [pickerOpen, setPickerOpen] = useState(false);
   const [opening, setOpening] = useState(0);
+
+  if (readOnly) return null;
 
   const openPicker = () => {
     setOpening(count => count + 1);

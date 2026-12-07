@@ -1,16 +1,16 @@
 // @vitest-environment jsdom
 import type { CreateStoredPromptBlockParams, UpdateStoredPromptBlockParams } from '@mastra/client-js';
 import { fireEvent, render, screen, waitFor } from '@testing-library/react';
-import type { ReactNode } from 'react';
-import { beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
+import type { ReactElement, ReactNode } from 'react';
+import { afterEach, beforeAll, describe, expect, it, vi } from 'vitest';
+import type { Mock } from 'vitest';
 
 import { PromptBlockEdit, PromptBlockEditLayout } from '..';
 import type { PromptBlockEditSource } from '..';
 import { TooltipProvider } from '@/ds/components/Tooltip';
-import { toast } from '@/utils/toast';
+import { Toaster, toast } from '@/lib/toast';
 
 vi.mock('@uiw/react-codemirror', () => import('@/test/mock-code-editor'));
-vi.mock('@/utils/toast', () => ({ toast: { success: vi.fn(), error: vi.fn() } }));
 
 // Base UI's Dialog synthesizes PointerEvents, which jsdom does not implement.
 beforeAll(() => {
@@ -19,9 +19,8 @@ beforeAll(() => {
   }
 });
 
-beforeEach(() => {
-  vi.mocked(toast.success).mockReset();
-  vi.mocked(toast.error).mockReset();
+afterEach(() => {
+  toast.dismiss();
 });
 
 const tone: PromptBlockEditSource = {
@@ -44,7 +43,17 @@ const deferred = () => {
   return { promise, resolve, reject };
 };
 
-const renderEditor = (ui: ReactNode) => render(<TooltipProvider>{ui}</TooltipProvider>);
+/** What a host puts around the editor: tooltips, and the toasts its actions report through. */
+function EditorProviders({ children }: { children: ReactNode }) {
+  return (
+    <TooltipProvider>
+      {children}
+      <Toaster />
+    </TooltipProvider>
+  );
+}
+
+const renderEditor = (ui: ReactElement) => render(ui, { wrapper: EditorProviders });
 
 interface EditPageProps {
   source?: PromptBlockEditSource;
@@ -88,20 +97,26 @@ const renderEditPage = ({
 }: Partial<Omit<EditPageProps, 'source'>> = {}) => {
   const props = { onSaveDraft, onPublish, hasDraft, disabled };
   const { rerender } = renderEditor(<EditPage {...props} />);
-  const refetched = (source: PromptBlockEditSource) =>
-    rerender(
-      <TooltipProvider>
-        <EditPage {...props} source={source} />
-      </TooltipProvider>,
-    );
+  const refetched = (source: PromptBlockEditSource) => rerender(<EditPage {...props} source={source} />);
   return { onSaveDraft, onPublish, refetched };
 };
 
 const nameField = () => screen.getByRole<HTMLInputElement>('textbox', { name: /^Name/ });
 const descriptionField = () => screen.getByRole<HTMLTextAreaElement>('textbox', { name: 'Description' });
 const contentField = () => screen.getByRole<HTMLTextAreaElement>('textbox', { name: 'Code editor' });
+const variableNames = () =>
+  screen.queryAllByRole<HTMLInputElement>('textbox', { name: 'Field name' }).map(field => field.value);
 const saveButton = () => screen.getByRole<HTMLButtonElement>('button', { name: 'Save' });
 const publishButton = () => screen.getByRole<HTMLButtonElement>('button', { name: 'Publish' });
+const saveDraftSpy = () => vi.fn<(params: UpdateStoredPromptBlockParams) => Promise<void>>(async () => {});
+/** Saves the draft and gives back what the host received. */
+const savedDraft = async (onSaveDraft: Mock<(params: UpdateStoredPromptBlockParams) => Promise<void>>) => {
+  fireEvent.click(saveButton());
+  await waitFor(() => expect(onSaveDraft).toHaveBeenCalledTimes(1));
+  const [params] = onSaveDraft.mock.calls[0] ?? [];
+  if (!params) throw new Error('The draft was saved with nothing');
+  return params;
+};
 /** Waits until the button's action has settled: a busy button is never `disabled`. */
 const settled = (button: () => HTMLButtonElement) =>
   waitFor(() => expect(button().getAttribute('aria-busy')).toBeNull());
@@ -147,6 +162,66 @@ describe('PromptBlockEdit', () => {
       expect(contentField().value).toBe('Be brief with {{plan}} customers.');
       expect(saveButton().disabled).toBe(false);
     });
+
+    const withRegion: PromptBlockEditSource = {
+      ...newerDraft,
+      requestContextSchema: { type: 'object', properties: { region: { type: 'string' } } },
+    };
+
+    it('shows the newer variables, with nothing to save', () => {
+      const { refetched } = renderEditPage();
+
+      refetched(withRegion);
+
+      expect(variableNames()).toEqual(['region']);
+      expect(saveButton().disabled).toBe(true);
+    });
+
+    it('keeps the variables the person changed, whole', async () => {
+      const onSaveDraft = saveDraftSpy();
+      const { refetched } = renderEditPage({ onSaveDraft });
+      fireEvent.change(screen.getByRole('textbox', { name: 'Field name' }), { target: { value: 'tier' } });
+
+      refetched(withRegion);
+
+      expect(variableNames()).toEqual(['tier']);
+      const { requestContextSchema } = await savedDraft(onSaveDraft);
+      expect(requestContextSchema).toEqual({ type: 'object', properties: { tier: { type: 'string' } } });
+    });
+
+    it('keeps the display conditions the person changed, whole', async () => {
+      const onSaveDraft = saveDraftSpy();
+      const { refetched } = renderEditPage({ onSaveDraft });
+      fireEvent.click(screen.getByRole('button', { name: /^\d+ rules?$/ }));
+      const addRule = screen.getAllByRole('button', { name: 'Add rule' }).at(-1);
+      if (!addRule) throw new Error('No Add rule button');
+      fireEvent.click(addRule);
+      fireEvent.keyDown(document.activeElement ?? document.body, { key: 'Escape' });
+
+      refetched({
+        ...newerDraft,
+        rules: { operator: 'AND', conditions: [{ field: 'plan', operator: 'equals', value: 'team' }] },
+      });
+
+      const { rules } = await savedDraft(onSaveDraft);
+      expect(rules?.conditions).toHaveLength(2);
+      expect(rules?.conditions[0]).toEqual({ field: 'plan', operator: 'equals', value: 'pro' });
+    });
+
+    it('keeps the variables the person changed after publishing', async () => {
+      const onSaveDraft = saveDraftSpy();
+      const { refetched } = renderEditPage({ onSaveDraft });
+      fireEvent.change(nameField(), { target: { value: 'Voice' } });
+      fireEvent.click(publishButton());
+      await settled(publishButton);
+      fireEvent.change(screen.getByRole('textbox', { name: 'Field name' }), { target: { value: 'tier' } });
+
+      refetched(withRegion);
+
+      expect(variableNames()).toEqual(['tier']);
+      const { requestContextSchema } = await savedDraft(onSaveDraft);
+      expect(requestContextSchema).toEqual({ type: 'object', properties: { tier: { type: 'string' } } });
+    });
   });
 
   describe('saving a draft', () => {
@@ -165,7 +240,7 @@ describe('PromptBlockEdit', () => {
       fireEvent.change(nameField(), { target: { value: 'Voice' } });
       fireEvent.click(saveButton());
 
-      await waitFor(() => expect(toast.success).toHaveBeenCalledWith('Draft saved'));
+      expect(await screen.findByText('Draft saved')).not.toBeNull();
       await settled(saveButton);
       expect(onSaveDraft).toHaveBeenCalledWith({
         name: 'Voice',
@@ -187,7 +262,7 @@ describe('PromptBlockEdit', () => {
       fireEvent.change(descriptionField(), { target: { value: 'How we sound now' } });
       save.resolve();
 
-      await waitFor(() => expect(toast.success).toHaveBeenCalledWith('Draft saved'));
+      expect(await screen.findByText('Draft saved')).not.toBeNull();
       await settled(saveButton);
       expect(descriptionField().value).toBe('How we sound now');
       expect(saveButton().disabled).toBe(false);
@@ -199,7 +274,7 @@ describe('PromptBlockEdit', () => {
       fireEvent.change(nameField(), { target: { value: 'Voice' } });
       fireEvent.click(saveButton());
 
-      await waitFor(() => expect(toast.error).toHaveBeenCalledWith('Failed to save draft: Storage is full'));
+      expect(await screen.findByText('Failed to save draft: Storage is full')).not.toBeNull();
       await settled(saveButton);
       expect(nameField().value).toBe('Voice');
       expect(saveButton().disabled).toBe(false);
@@ -211,7 +286,7 @@ describe('PromptBlockEdit', () => {
       fireEvent.change(nameField(), { target: { value: '' } });
       fireEvent.click(saveButton());
 
-      await waitFor(() => expect(toast.error).toHaveBeenCalledWith('Please fill in all required fields'));
+      expect(await screen.findByText('Please fill in all required fields')).not.toBeNull();
       expect(await screen.findByText('Name is required')).not.toBeNull();
       expect(onSaveDraft).not.toHaveBeenCalled();
     });
@@ -230,7 +305,7 @@ describe('PromptBlockEdit', () => {
       fireEvent.change(nameField(), { target: { value: 'Voice' } });
       fireEvent.click(publishButton());
 
-      await waitFor(() => expect(toast.success).toHaveBeenCalledWith('Prompt block published'));
+      expect(await screen.findByText('Prompt block published')).not.toBeNull();
       expect(onPublish).toHaveBeenCalledWith(expect.objectContaining({ name: 'Voice' }));
     });
 
@@ -240,7 +315,7 @@ describe('PromptBlockEdit', () => {
       fireEvent.change(nameField(), { target: { value: 'Voice' } });
       fireEvent.click(publishButton());
 
-      await waitFor(() => expect(toast.success).toHaveBeenCalledWith('Prompt block published'));
+      expect(await screen.findByText('Prompt block published')).not.toBeNull();
       await settled(publishButton);
       expect(saveButton().disabled).toBe(true);
       expect(publishButton().disabled).toBe(true);
@@ -256,7 +331,7 @@ describe('PromptBlockEdit', () => {
       fireEvent.change(descriptionField(), { target: { value: 'How we sound now' } });
       publish.resolve();
 
-      await waitFor(() => expect(toast.success).toHaveBeenCalledWith('Prompt block published'));
+      expect(await screen.findByText('Prompt block published')).not.toBeNull();
       await settled(publishButton);
       expect(descriptionField().value).toBe('How we sound now');
       expect(saveButton().disabled).toBe(false);
@@ -268,7 +343,7 @@ describe('PromptBlockEdit', () => {
       fireEvent.change(nameField(), { target: { value: 'Voice' } });
       fireEvent.click(publishButton());
 
-      await waitFor(() => expect(toast.error).toHaveBeenCalledWith('Failed to publish: No version found to publish'));
+      expect(await screen.findByText('Failed to publish: No version found to publish')).not.toBeNull();
       await settled(publishButton);
       expect(publishButton().disabled).toBe(false);
     });
@@ -282,7 +357,7 @@ describe('PromptBlockEdit', () => {
 
       await waitFor(() => expect(saveButton().disabled).toBe(true));
       publish.resolve();
-      await waitFor(() => expect(toast.success).toHaveBeenCalledWith('Prompt block published'));
+      expect(await screen.findByText('Prompt block published')).not.toBeNull();
     });
   });
 
@@ -347,7 +422,7 @@ describe('PromptBlockEdit', () => {
       fireEvent.change(screen.getByRole('textbox', { name: 'Code editor' }), { target: { value: 'Say hello.' } });
       fireEvent.click(screen.getByRole('button', { name: 'Create prompt block' }));
 
-      await waitFor(() => expect(toast.success).toHaveBeenCalledWith('Prompt block created successfully'));
+      expect(await screen.findByText('Prompt block created successfully')).not.toBeNull();
       expect(onCreate).toHaveBeenCalledWith(expect.objectContaining({ name: 'Greeting', content: 'Say hello.' }));
     });
 
@@ -358,7 +433,7 @@ describe('PromptBlockEdit', () => {
       fireEvent.change(screen.getByRole('textbox', { name: 'Code editor' }), { target: { value: 'Say hello.' } });
       fireEvent.click(screen.getByRole('button', { name: 'Create prompt block' }));
 
-      await waitFor(() => expect(toast.error).toHaveBeenCalledWith('Failed to create prompt block: Name taken'));
+      expect(await screen.findByText('Failed to create prompt block: Name taken')).not.toBeNull();
       expect(nameField().value).toBe('Greeting');
     });
   });
@@ -376,7 +451,7 @@ describe('PromptBlockEdit.PreviousVersionNotice', () => {
     published?: boolean;
     disabled?: boolean;
   } = {}) => {
-    render(
+    renderEditor(
       <PromptBlockEdit.PreviousVersionNotice
         published={published}
         disabled={disabled}
@@ -407,7 +482,7 @@ describe('PromptBlockEdit.PreviousVersionNotice', () => {
 
     fireEvent.click(publishVersion());
 
-    await waitFor(() => expect(toast.success).toHaveBeenCalledWith('Version published'));
+    expect(await screen.findByText('Version published')).not.toBeNull();
     expect(onPublish).toHaveBeenCalledOnce();
   });
 
@@ -416,7 +491,7 @@ describe('PromptBlockEdit.PreviousVersionNotice', () => {
 
     fireEvent.click(publishVersion());
 
-    await waitFor(() => expect(toast.error).toHaveBeenCalledWith('Failed to publish version: boom'));
+    expect(await screen.findByText('Failed to publish version: boom')).not.toBeNull();
   });
 
   it('does not offer to publish the published version', () => {

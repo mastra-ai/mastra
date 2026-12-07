@@ -86,6 +86,13 @@ const renderPage = (initialEntry = '/cms/prompt-blocks/tone') =>
 
 const descriptionField = () => screen.findByRole<HTMLTextAreaElement>('textbox', { name: 'Description' });
 const nameField = () => screen.findByRole<HTMLInputElement>('textbox', { name: /^Name/ });
+/** The version menu once the versions have loaded: it shows disabled while they or the block load. */
+const versionMenu = () =>
+  waitFor(() => {
+    const menu = screen.getByRole('combobox', { name: 'Version' });
+    expect(menu.hasAttribute('disabled')).toBe(false);
+    return menu;
+  });
 
 beforeEach(() => {
   navigate.mockClear();
@@ -102,7 +109,7 @@ describe('CMS prompt block edit page', () => {
       stubTonePage();
       renderPage();
 
-      fireEvent.click(await screen.findByRole('combobox', { name: 'Version' }));
+      fireEvent.click(await versionMenu());
 
       const options = await screen.findAllByRole('option');
       expect(options.map(option => option.textContent)).toEqual([
@@ -182,7 +189,7 @@ describe('CMS prompt block edit page', () => {
       versions.open();
 
       // The version menu shows once the versions arrive: tone-v2 is the newest, so it never was a previous one.
-      expect(await screen.findByRole('combobox', { name: 'Version' })).not.toBeNull();
+      await versionMenu();
       expect(screen.queryByText('This is a previous version')).toBeNull();
     });
 
@@ -389,7 +396,7 @@ describe('CMS prompt block edit page', () => {
 
       fireEvent.change(await nameField(), { target: { value: 'Voice' } });
       fireEvent.click(screen.getByRole('button', { name: 'Save' }));
-      fireEvent.click(await screen.findByRole('combobox', { name: 'Version' }));
+      fireEvent.click(await versionMenu());
       fireEvent.click(await screen.findByRole('option', { name: /^v1/ }));
 
       const publishVersion = () => screen.getByRole<HTMLButtonElement>('button', { name: 'Publish this version' });
@@ -402,6 +409,42 @@ describe('CMS prompt block edit page', () => {
 
       await waitFor(() => expect(publishVersion().disabled).toBe(false));
       expect(patchBodies).toEqual([expect.objectContaining({ name: 'Voice' })]);
+    });
+  });
+
+  describe('while the block loads', () => {
+    it('shows the editor and its header in their loading shape until the block arrives', async () => {
+      const block = gate();
+      stubTonePage();
+      server.use(
+        http.get(BLOCK_URL, async () => {
+          await block.opened;
+          return HttpResponse.json(toneBlock);
+        }),
+      );
+      renderPage();
+
+      expect(await screen.findByRole('status', { name: 'Loading details' })).not.toBeNull();
+      expect(screen.getByRole('status', { name: 'Loading variables' })).not.toBeNull();
+      expect(screen.getByRole('status', { name: 'Loading content' })).not.toBeNull();
+      expect(screen.getByRole('status', { name: 'Loading actions' })).not.toBeNull();
+      expect(screen.getByRole('combobox', { name: 'Version' }).hasAttribute('disabled')).toBe(true);
+
+      block.open();
+
+      expect((await nameField()).value).toBe('Tone');
+      expect(screen.queryByRole('status', { name: 'Loading details' })).toBeNull();
+    });
+  });
+
+  describe('when the versions fail to load', () => {
+    it('still offers to publish the draft', async () => {
+      stubTonePage();
+      server.use(http.get(`${BLOCK_URL}/versions`, () => HttpResponse.json({ error: 'boom' }, { status: 500 })));
+      renderPage();
+
+      expect(await screen.findByText('Versions unavailable', {}, AFTER_RETRIES)).not.toBeNull();
+      expect(screen.getByRole<HTMLButtonElement>('button', { name: 'Publish' }).disabled).toBe(false);
     });
   });
 

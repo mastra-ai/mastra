@@ -1,28 +1,24 @@
-import { useState } from 'react';
+import { useController, useFormState } from 'react-hook-form';
 import { usePromptBlockEditContext } from './prompt-block-edit-context';
 import { PromptBlockEditVariablesSection } from './prompt-block-edit-variables-section';
-import { PromptBlockVariableList } from './prompt-block-variable-list';
-import { JSONSchemaForm, jsonSchemaToFields } from '@/ds/components/JSONSchemaForm';
-import type { JsonSchema } from '@/utils/json-schema';
+import { PromptBlockVariablesEditor } from './prompt-block-variables-editor';
 
 /** Edits the variables a prompt block's `{{name}}` placeholders read, as a JSON schema. */
 export function PromptBlockEditVariables() {
   const { form } = usePromptBlockEditContext();
-  // The editor keeps its own fields once mounted; the form only seeds them.
-  const [fields] = useState(() => jsonSchemaToFields(form.getValues('variables')));
+  // A field of its own, so a refetch keeps the person's variables or replaces them whole, never key by key.
+  const { field } = useController({ control: form.control, name: 'variables' });
+  const { defaultValues } = useFormState({ control: form.control });
 
   return (
     <PromptBlockEditVariablesSection>
-      <JSONSchemaForm.Root
-        onChange={(schema: JsonSchema) => form.setValue('variables', schema, { shouldDirty: true })}
-        defaultValue={fields}
-        maxDepth={5}
-      >
-        <div className="flex flex-col gap-3">
-          <PromptBlockVariableList />
-          <JSONSchemaForm.AddField className="self-start">Add variable</JSONSchemaForm.AddField>
-        </div>
-      </JSONSchemaForm.Root>
+      {/* The form takes new variables when the host refetches the block or the person publishes it: the editor
+          starts afresh from them, so it always shows what a save sends. */}
+      <PromptBlockVariablesEditor
+        key={JSON.stringify(defaultValues?.variables)}
+        value={field.value}
+        onChange={field.onChange}
+      />
     </PromptBlockEditVariablesSection>
   );
 }

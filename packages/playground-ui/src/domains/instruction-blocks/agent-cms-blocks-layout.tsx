@@ -3,7 +3,7 @@ import type { ReactNode } from 'react';
 export interface AgentCMSBlocksLayoutProps {
   /** The blocks: usually `AgentCMSBlocks.List`. */
   list: ReactNode;
-  /** Under the blocks: usually `AgentCMSBlocks.AddMenu`. Leave it out when the blocks are read-only. */
+  /** Under the blocks: usually `AgentCMSBlocks.AddMenu`, which shows nothing when the blocks are read-only. */
   addMenu?: ReactNode;
 }
 

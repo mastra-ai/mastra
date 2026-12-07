@@ -6,16 +6,16 @@ The prompt block editor in `@mastra/playground-ui/domains/prompt-blocks` is now 
 
 **Why:** the editor can now run in any app, each slot loads on its own, and nothing is passed down through several components.
 
-- `PromptBlockEdit` holds the form, filled from `source`: the prompt block or the version to edit. A refetch of the same one refreshes the fields nobody changed and keeps what was typed. Leave `source` out to create a prompt block.
+- `PromptBlockEdit` holds the form, filled from `source`: the prompt block or the version to edit. A refetch of the same one refreshes the fields nobody changed and keeps what was typed. The variables and the display conditions are kept or refreshed whole, never merged with the refetched ones. Leave `source` out to create a prompt block.
 - `Details`, `Variables` and `Content` edit the form. `UsedBy` lists the agents that use the prompt block.
-- `SaveActions` (`onSaveDraft`, `onPublish`), `CreateAction` (`onCreate`) and `PreviousVersionNotice` (`onViewLatest`, `onPublish`) send it.
-- `DetailsSkeleton`, `VariablesSkeleton`, `ContentSkeleton`, `UsedBySkeleton`, `UsedByError` and `VersionError` cover loading and failures.
+- `SaveActions` (`onSaveDraft`, `onPublish`), `CreateAction` (`onCreate`) and `PreviousVersionNotice` (`onViewLatest`, `onPublish`) send it. Pass the prompt block's own `hasDraft` to `SaveActions`, so Publish is offered with nothing changed.
+- `DetailsSkeleton`, `VariablesSkeleton`, `ContentSkeleton`, `SaveActionsSkeleton`, `UsedBySkeleton`, `UsedByError` and `VersionError` cover loading and failures.
 - Removed `PromptBlockEditContent` (and `PromptBlockEditContentProps`), `PromptBlockCreateContent`, `PromptBlockEditSidebar`, `PromptBlockEditMain`, `PromptBlockVariablesEditor` and `usePromptBlockEditForm`: compose `PromptBlockEdit` instead.
 - `DeletePromptBlockAction` takes `onDelete` instead of `blockId`.
 - `PromptBlockVersionCombobox` takes the loaded `versions` instead of `blockId`. Render `PromptBlockVersionComboboxSkeleton` or `PromptBlockVersionComboboxError` while they load or if they fail.
 - `PromptsList` drops `isLoading`: render `PromptsListSkeleton` while the list loads.
 
-`agentsUsingPromptBlock` and `promptBlockHasDraft` work out who uses a prompt block and whether it has unpublished edits.
+`agentsUsingPromptBlock` works out which agents use a prompt block.
 
 To edit a prompt block:
 
@@ -32,11 +32,7 @@ To edit a prompt block:
 />;
 
 // After
-import {
-  PromptBlockEdit,
-  PromptBlockEditLayout,
-  promptBlockHasDraft,
-} from '@mastra/playground-ui/domains/prompt-blocks';
+import { PromptBlockEdit, PromptBlockEditLayout } from '@mastra/playground-ui/domains/prompt-blocks';
 import { usePublishPromptBlock, useStoredPromptBlockMutations } from '@mastra/react/hooks/prompt-blocks';
 
 const { updateStoredPromptBlock } = useStoredPromptBlockMutations({ blockId });
@@ -52,7 +48,7 @@ const publish = usePublishPromptBlock({ blockId });
     }
     actions={
       <PromptBlockEdit.SaveActions
-        hasDraft={promptBlockHasDraft(block.activeVersionId, latestVersionId)}
+        hasDraft={block.hasDraft}
         onSaveDraft={async params => {
           await updateStoredPromptBlock.mutateAsync(params);
         }}

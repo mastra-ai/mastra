@@ -7,7 +7,8 @@ import { usePromptBlockEditForm } from './use-prompt-block-edit-form';
 export interface PromptBlockEditProps {
   /**
    * The block or the version to edit, as the host loaded it. A refetch of the same one refreshes the fields the
-   * person hasn't changed and keeps what they typed: key the root by block and version so another one starts afresh.
+   * person hasn't changed and keeps the ones they did, the variables and the display conditions whole: key the root by
+   * block and version so another one starts afresh.
    * Leave it out to create a block.
    */
   source?: PromptBlockEditSource;

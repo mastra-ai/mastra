@@ -4,7 +4,6 @@ export * from './prompt-block-version-combobox';
 export * from './prompt-block-version-combobox-skeleton';
 export * from './prompt-block-version-combobox-error';
 export * from './prompt-block-version-trigger-props';
-export * from './prompt-block-has-draft';
 export * from './agents-using-prompt-block';
 export * from './prompts-list/no-prompt-blocks-info';
 export * from './prompts-list/prompts-list';

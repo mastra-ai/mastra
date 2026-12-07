@@ -7,7 +7,7 @@ import { PromptBlockRef } from './prompt-block-ref';
 export type StudioAgentCMSBlocksProps = Omit<AgentCMSBlocksProps, 'children'>;
 
 /** An agent's instruction blocks, with shared prompts loaded, picked and saved through the stored prompt block API. */
-export function StudioAgentCMSBlocks({ items, onChange, schema, readOnly = false }: StudioAgentCMSBlocksProps) {
+export function StudioAgentCMSBlocks({ items, onChange, schema, readOnly }: StudioAgentCMSBlocksProps) {
   const { createStoredPromptBlock } = useStoredPromptBlockMutations();
 
   return (
@@ -29,7 +29,7 @@ export function StudioAgentCMSBlocks({ items, onChange, schema, readOnly = false
             )}
           </AgentCMSBlocks.List>
         }
-        addMenu={!readOnly && <AgentCMSBlocks.AddMenu picker={<PromptBlockPicker />} />}
+        addMenu={<AgentCMSBlocks.AddMenu picker={<PromptBlockPicker />} />}
       />
     </AgentCMSBlocks>
   );
