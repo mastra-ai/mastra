@@ -181,7 +181,7 @@ export class ResourceScopedObservationStrategy extends ObservationStrategy {
       }
 
       const kept = !record.lastObservedAt
-        ? trimToNewestWindow(threadMessages.sort(compareMessageTuples), historyWindow)
+        ? await trimToNewestWindow(threadMessages.sort(compareMessageTuples), historyWindow)
         : threadMessages;
       for (const msg of kept) {
         const msgThreadId = threadOf.get(msg)!;

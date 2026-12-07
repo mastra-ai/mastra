@@ -258,4 +258,23 @@ describe.each(stores)('Observational Memory on a long thread that has never been
     expect(new Set(promptFacts).size).toBe(promptFacts.length);
     expect(promptFacts).toHaveLength(observedIds.length);
   });
+
+  it('keeps reading older pages when a stored system message shortens the newest page', async () => {
+    const observerPrompts: string[] = [];
+    const memory = createMemory(observerPrompts);
+    const threadId = 'system-row-thread';
+    const resourceId = 'system-row-resource';
+    await memory.createThread({ threadId, resourceId, title: 'System row thread' });
+    const rows = historyRows(threadId, resourceId, 300, 'Paged');
+    for (let index = 280; index < 290; index++) rows[index] = { ...rows[index]!, role: 'system' };
+    await seed(rows);
+
+    const result = await (await memory.omEngine)!.observe({ threadId, resourceId });
+
+    // The newest window needs more than one 50-row page; a short normalized page is not the end.
+    expect(result.observed).toBe(true);
+    expect(observerPrompts[0]).toContain('Paged fact 299.');
+    expect(observerPrompts[0]).toContain('Paged fact 245.');
+    expect(observerPrompts[0]).not.toContain('Paged fact 285.');
+  });
 });

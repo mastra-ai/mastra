@@ -2413,16 +2413,15 @@ export class ObservationalMemory {
         (await resourceHasBranch(this.storage, resourceId, 'pending'));
       if (!hasBranch) {
         messages = historyWindow
-          ? await readNewestWindow(historyWindow, async (page, perPage) => {
-              const result = await this.storage.listMessagesByResourceId({
+          ? await readNewestWindow(historyWindow, (page, perPage) =>
+              this.storage.listMessagesByResourceId({
                 resourceId,
                 page,
                 perPage,
                 includeTotal: false,
                 orderBy: { field: 'createdAt', direction: 'DESC' },
-              });
-              return result.messages;
-            })
+              }),
+            )
           : (
               await this.storage.listMessagesByResourceId({
                 resourceId,
@@ -2459,7 +2458,7 @@ export class ObservationalMemory {
         messages = results.flat().sort(compareMessageTuples);
         // Each thread's window fits the budget on its own; keep only the newest messages
         // across all of them.
-        if (historyWindow) messages = trimToNewestWindow(messages, historyWindow);
+        if (historyWindow) messages = await trimToNewestWindow(messages, historyWindow);
       }
     } else if (historyWindow) {
       messages = await readThreadWindow(this.storage, threadId, undefined, historyWindow);
