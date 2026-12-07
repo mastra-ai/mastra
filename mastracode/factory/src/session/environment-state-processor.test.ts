@@ -348,6 +348,38 @@ describe('FactoryEnvironmentStateProcessor', () => {
     await expect(processor.computeStateSignal(stateArgs(requestContext()))).resolves.toBeUndefined();
   });
 
+  it('withdraws a note-only snapshot once the note clears, so a later replacement is announced again', async () => {
+    const processor = new FactoryEnvironmentStateProcessor();
+    const note = 'Your sandbox now runs on a new VM.';
+    const signal = (cacheKey?: string) =>
+      processor.computeStateSignal(
+        stateArgs(
+          requestContext(),
+          cacheKey
+            ? {
+                contextWindow: { hasSnapshot: true },
+                lastSnapshot: { metadata: { state: { cacheKey } } },
+                tracking: { currentCacheKey: cacheKey },
+              }
+            : {},
+        ),
+      ) as Promise<{ cacheKey: string; contents: string } | undefined>;
+    // A session that never had a note gets nothing, whatever the window holds.
+    await expect(signal()).resolves.toBeUndefined();
+    await expect(signal('environment:0123456789abcdef')).resolves.toBeUndefined();
+
+    setSessionSandboxNote('sess-1', note);
+    const noted = (await signal())!;
+    setSessionSandboxNote('sess-1', null);
+    const neutral = (await signal(noted.cacheKey))!;
+    expect(neutral.cacheKey).not.toBe(noted.cacheKey);
+    expect(neutral.contents).not.toContain('new VM');
+    await expect(signal(neutral.cacheKey)).resolves.toBeUndefined();
+
+    setSessionSandboxNote('sess-1', note);
+    expect((await signal(neutral.cacheKey))?.contents).toBe(note);
+  });
+
   it('never renders a token or a clone URL: the state only carries slugs, paths, branches and statuses', async () => {
     recordSessionEnvironment('sess-1', environment);
     const processor = new FactoryEnvironmentStateProcessor();

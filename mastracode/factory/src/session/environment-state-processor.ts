@@ -161,6 +161,10 @@ function isUntrustedCheckout(requestContext: RequestContext | undefined): boolea
   return controller?.getState?.().untrustedCheckout === true;
 }
 
+// Cache keys of the snapshots a session without an environment gets.
+const SANDBOX_NOTE_KEY_PREFIX = 'sandbox:';
+const NO_SANDBOX_NOTE_KEY = `${SANDBOX_NOTE_KEY_PREFIX}none`;
+
 function environmentCacheKey(state: SessionEnvironmentState): string {
   return `environment:${createHash('sha256').update(JSON.stringify(state)).digest('hex').slice(0, 16)}`;
 }
@@ -170,8 +174,9 @@ function environmentCacheKey(state: SessionEnvironmentState): string {
  * workspace root is the session's working directory and every environment
  * repository is a directory beneath it. Snapshot mode only; a new snapshot
  * is emitted when the booted set changes (a start after an environment edit).
- * A session without an environment gets a snapshot only while its sandbox
- * note is set, holding just that note.
+ * A session without an environment gets a snapshot holding just its sandbox
+ * note while the note is set, and a neutral one that replaces it once the
+ * note clears.
  */
 export class FactoryEnvironmentStateProcessor implements Processor<'factory-environment'> {
   readonly id = STATE_ID;
@@ -183,19 +188,28 @@ export class FactoryEnvironmentStateProcessor implements Processor<'factory-envi
     if (!sessionId) return;
     const state = environments.get(sessionId)?.state;
     const sandboxNote = sandboxNotes.get(sessionId);
-    if (!state && !sandboxNote) return;
     const hasBase = Boolean(args.lastSnapshot) && args.contextWindow.hasSnapshot;
-    const inWindow = (cacheKey: string) =>
-      hasBase && (args.tracking?.currentCacheKey ?? args.lastSnapshot?.metadata?.state?.cacheKey) === cacheKey;
+    const windowKey = hasBase
+      ? (args.tracking?.currentCacheKey ?? args.lastSnapshot?.metadata?.state?.cacheKey)
+      : undefined;
+    const inWindow = (cacheKey: string) => windowKey === cacheKey;
     if (!state) {
-      const cacheKey = `sandbox:${createHash('sha256').update(sandboxNote!).digest('hex').slice(0, 16)}`;
+      // A note-only snapshot stays in the window after its note clears, and
+      // a later note with the same text would match it and never be sent. A
+      // neutral snapshot with its own key replaces it. A session that never
+      // had a note has no such snapshot and gets nothing.
+      const noteOnlyInWindow = windowKey?.startsWith(SANDBOX_NOTE_KEY_PREFIX) && windowKey !== NO_SANDBOX_NOTE_KEY;
+      if (!sandboxNote && !noteOnlyInWindow) return;
+      const cacheKey = sandboxNote
+        ? `${SANDBOX_NOTE_KEY_PREFIX}${createHash('sha256').update(sandboxNote).digest('hex').slice(0, 16)}`
+        : NO_SANDBOX_NOTE_KEY;
       if (inWindow(cacheKey)) return;
       return {
         id: STATE_ID,
         cacheKey,
         mode: 'snapshot',
         tagName: 'factory-environment',
-        contents: escapeText(sandboxNote!),
+        contents: sandboxNote ? escapeText(sandboxNote) : 'No sandbox replacement to report.',
       };
     }
     const untrusted = isUntrustedCheckout(args.requestContext);
