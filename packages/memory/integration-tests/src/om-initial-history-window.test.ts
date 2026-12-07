@@ -81,7 +81,11 @@ const stores = [
     name: 'Postgres',
     async open() {
       const schemaName = `om_window_${Date.now()}_${Math.random().toString(36).slice(2, 8)}`;
-      const store = new PostgresStore({ id: 'om-initial-history-pg', connectionString: pgConnectionString, schemaName });
+      const store = new PostgresStore({
+        id: 'om-initial-history-pg',
+        connectionString: pgConnectionString,
+        schemaName,
+      });
       await store.init();
       return {
         store,
