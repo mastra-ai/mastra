@@ -410,8 +410,9 @@ describe('whoamiAction', () => {
     spy.mockRestore();
   });
 
-  it('shows env-based auth when MASTRA_API_TOKEN is set', async () => {
+  it('shows env-based auth when MASTRA_API_TOKEN is verified', async () => {
     process.env.MASTRA_API_TOKEN = 'env-token';
+    mockVerifyToken.mockResolvedValueOnce(true);
 
     const spy = vi.spyOn(console, 'info').mockImplementation(() => {});
     const { whoamiAction } = await import('./whoami.js');
