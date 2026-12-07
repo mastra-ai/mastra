@@ -264,9 +264,11 @@ export interface AgentControllerSessionCreatedOptions {
    * listener that restores state from storage makes that state visible to tool
    * hooks and tools for the step. The listener receives `{ restored: true }`
    * for a rebuilt session. Restore listeners are awaited in registration order
-   * regardless of `blocking`, and failures are logged, never thrown. A restore
-   * listener runs on every rebuilt step and the step waits for it, so keep its
-   * work bounded. Defaults to `false`.
+   * regardless of `blocking`, and failures are logged, never thrown. With a
+   * pubsub that delivers across processes and a store that fences runs, the
+   * session is rebuilt once per run on each server; otherwise it can be rebuilt
+   * on every step. The step waits for restore listeners, so keep their work
+   * bounded. Defaults to `false`.
    */
   workerRestore?: boolean;
 }

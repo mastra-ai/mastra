@@ -22,6 +22,15 @@ const getMock = useLoopScenarioAimock();
 
 /** Sends every event as JSON, like Redis Streams, so the step's `controller` entry loses its methods. */
 class SerializingPubSub extends EventEmitterPubSub {
+  /**
+   * Reports cross-process delivery, as Redis Streams does. The event processor
+   * then holds the run's scope for the whole run, so the rebuilt session is
+   * reused across its steps as in production.
+   */
+  override get deliversAcrossProcesses(): boolean {
+    return true;
+  }
+
   /** Publishes a JSON copy of the event. */
   async publish(topic: string, event: Parameters<EventEmitterPubSub['publish']>[1]) {
     return super.publish(topic, JSON.parse(JSON.stringify(event)));
@@ -34,11 +43,11 @@ const markerSeenBy = (context: unknown) => {
   return (requestContext.get('controller') as AgentControllerRequestContext<State>).getState().marker;
 };
 
-// COR-1718: on the evented engine with a pubsub that JSON-copies events, every tool step runs under
+// COR-1718: on the evented engine with a pubsub that JSON-copies events, a tool step runs under
 // the nested workflow's run id, which the run registry does not know. The step executor then
 // rebuilds the controller entry with `__restoreWorkerRequestContext`, which creates a new Session
-// from `initialState`. Agent-level tool hooks receive that session, so state the app set after
-// `createSession` is missing unless a `workerRestore` listener puts it back.
+// from `initialState` the first time in each process. Agent-level tool hooks receive that session,
+// so state the app set after `createSession` is missing unless a `workerRestore` listener puts it back.
 it('tool hooks see session state the app restores for a rebuilt session', async () => {
   const llm = getMock();
   llm.on({ endpoint: 'chat', predicate: anyToolResult }, { content: 'Done.' });
@@ -82,8 +91,10 @@ it('tool hooks see session state the app restores for a rebuilt session', async 
 
   // Stands in for the session row an app would read the marker back from.
   const rows = new Map<string, string>();
+  const restoreListenerCalls: boolean[] = [];
   controller.onSessionCreated(
     async (session, { restored }) => {
+      restoreListenerCalls.push(restored);
       const marker = rows.get(session.identity.getId());
       // The hooks only see the marker if the rebuilt session is reported as restored.
       if (marker && restored) await session.state.set({ marker });
@@ -116,4 +127,6 @@ it('tool hooks see session state the app restores for a rebuilt session', async 
   ]);
   // Listeners without the option keep their create-only behavior, such as tracking live sessions.
   expect(plainListenerSessions).toEqual([[session, false]]);
+  // Once for `createSession`, then once for the run: the held run scope keeps the rebuilt session.
+  expect(restoreListenerCalls).toEqual([false, true]);
 }, 30_000);
