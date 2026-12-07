@@ -1597,6 +1597,8 @@ describe('ProjectRoutes', () => {
         withHistory = false;
         /** Extra provider output, as a user's setup command might print it. */
         printed = '';
+        /** Log pages the fake serves, one per read, from offset 0. */
+        logPages: string[][] = [];
         readonly builds: FactorySandboxBuilds<Settings> = {
           start: async (ctx, settings) => {
             this.starts.push({ sessionId: ctx.sessionId, settings });
@@ -1607,13 +1609,18 @@ describe('ProjectRoutes', () => {
               buildId,
               heads: { api: await ctx.resolveHead!('https://github.com/acme/api.git') },
             });
+            if (this.logPages.length && options?.logsOffset !== undefined) {
+              let start = 0;
+              const page = this.logPages.find(lines => (start += lines.length) > options.logsOffset!) ?? [];
+              return { buildId, status: 'failed', error: 'setup failed', logs: page };
+            }
             return this.printed
               ? {
                   buildId,
                   status: 'failed',
                   error: `setup failed: ${this.printed}`,
                   // Like real providers, the log only comes back when asked for.
-                  ...(options?.logsOffset !== undefined ? { logs: [this.printed] } : {}),
+                  ...(options?.logsOffset === 0 ? { logs: [this.printed] } : {}),
                 }
               : { buildId, status: 'ready', templateId: 'tpl-1' };
           },
@@ -1790,6 +1797,18 @@ describe('ProjectRoutes', () => {
         });
         // The route decoded the composite id and resolved heads from the pinned template, not GitHub.
         expect(sandbox.reads.at(-1)).toEqual({ buildId: 'tpl-1:build-1', heads: { api: SHA } });
+
+        // Providers return one log page per read; the route reads pages until one is empty.
+        sandbox.logPages = [['line 1', 'line 2'], ['line 3']];
+        const paged = await app.request(
+          `/web/factory/projects/${project.id}/environment/builds/${encodeURIComponent('tpl-1:build-1')}`,
+        );
+        expect(((await paged.json()) as { build: { logs: string[] } }).build.logs).toEqual([
+          'line 1',
+          'line 2',
+          'line 3',
+        ]);
+        sandbox.logPages = [];
 
         sandbox.withHistory = true;
         const history = await app.request(`/web/factory/projects/${project.id}/environment/builds`);

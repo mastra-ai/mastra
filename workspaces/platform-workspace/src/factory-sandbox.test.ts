@@ -444,7 +444,7 @@ describe('PlatformFactorySandbox', () => {
       });
     });
 
-    it("reads a failed build's log from the offset, page by page, until a page is empty", async () => {
+    it("reads one page of a failed build's log from the offset", async () => {
       const entry = (message: string) => ({ timestamp: '2026-11-30T00:00:00.000Z', level: 'error', message });
       const pages: Record<string, unknown[]> = {
         '4': [entry('step 1'), entry('step 2')],
@@ -478,9 +478,9 @@ describe('PlatformFactorySandbox', () => {
         status: 'failed',
         error: 'Template build failed',
         failedStep: '8',
-        logs: ['[error] step 1', '[error] step 2', '[error] boom'],
+        logs: ['[error] step 1', '[error] step 2'],
       });
-      expect(urls.map(url => url.searchParams.get('logsOffset'))).toEqual(['4', '6', '7']);
+      expect(urls.map(url => url.searchParams.get('logsOffset'))).toEqual(['4']);
 
       urls.length = 0;
       await sandbox.builds!.get(listContext(), {}, 'tpl_1');

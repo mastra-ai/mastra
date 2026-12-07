@@ -32,6 +32,8 @@ const UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/
 const MAX_NAME_LENGTH = 200;
 const MAX_REPOSITORY_COMMAND_LENGTH = 2_000;
 const MAX_BRANCH_LENGTH = 255;
+/** Caps one build detail read at a few thousand log lines. */
+const MAX_BUILD_LOG_PAGES = 50;
 const CONTROL_CHAR_RE = /[\0-\x08\x0b\x0c\x0e-\x1f\x7f]/;
 
 async function readJson(context: Context): Promise<unknown | undefined> {
@@ -326,8 +328,18 @@ export class ProjectRoutes extends Route<ProjectRoutesDeps> {
               return context.json({ error: 'Build not found' }, 404);
             }
           }
+          // Providers return one page of the log per read, like E2B; read
+          // pages until one comes back empty, capped at a few thousand lines.
           const build = await capability.builds.get(read.ctx, read.settings, buildId, { logsOffset: 0 });
-          return context.json({ build: redactBuild(build, read.ctx.buildEnv) });
+          const logs = [...(build.logs ?? [])];
+          let page = build.logs ?? [];
+          for (let pages = 1; page.length > 0 && pages < MAX_BUILD_LOG_PAGES; pages++) {
+            page =
+              (await capability.builds.get(read.ctx, read.settings, buildId, { logsOffset: logs.length })).logs ?? [];
+            logs.push(...page);
+          }
+          const full = logs.length ? { ...build, logs } : build;
+          return context.json({ build: redactBuild(full, read.ctx.buildEnv) });
         },
       }),
     ];

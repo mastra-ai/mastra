@@ -116,9 +116,6 @@ export interface E2BFactorySandboxOptions extends Omit<E2BSandboxOptions, 'id' |
   defaults?: Partial<E2BFactorySandboxSettings>;
 }
 
-/** Log entries E2B returns per build-status call. */
-const BUILD_LOG_PAGE = 100;
-
 /** The id of a build that needed no build: the sha-tagged template already existed. */
 const EXISTING_BUILD = 'existing';
 
@@ -212,7 +209,7 @@ export class E2BFactorySandbox extends FactorySandbox<E2BFactorySandboxSettings>
     if (buildId === EXISTING_BUILD) {
       return { buildId: compositeId, templateId, status: 'ready' };
     }
-    let response = await Template.getBuildStatus(
+    const response = await Template.getBuildStatus(
       { templateId, buildId },
       logsOffset === undefined ? this.#connection : { ...this.#connection, logsOffset },
     );
@@ -223,19 +220,10 @@ export class E2BFactorySandbox extends FactorySandbox<E2BFactorySandboxSettings>
       ...(response.reason?.message ? { error: response.reason.message } : {}),
       ...(response.reason?.step ? { failedStep: response.reason.step } : {}),
     };
-    // Logs only when asked for, so a status poll stays one call.
+    // Logs only when asked for: one page from the offset, like E2B's own read.
     if (logsOffset === undefined) return reply;
-    // E2B returns at most BUILD_LOG_PAGE entries per status call; drain them by offset.
-    const entries = [...(response.logEntries ?? [])];
-    while (response.logEntries && response.logEntries.length >= BUILD_LOG_PAGE) {
-      response = await Template.getBuildStatus(
-        { templateId, buildId },
-        { ...this.#connection, logsOffset: logsOffset + entries.length },
-      );
-      entries.push(...(response.logEntries ?? []));
-    }
-    const logs = entries.length
-      ? entries.map(entry => entry.toString())
+    const logs = response.logEntries?.length
+      ? response.logEntries.map(entry => entry.toString())
       : response.logs?.length
         ? response.logs
         : undefined;

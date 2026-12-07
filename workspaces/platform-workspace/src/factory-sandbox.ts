@@ -216,8 +216,8 @@ export class PlatformFactorySandbox extends FactorySandbox<PlatformFactorySandbo
 
   /**
    * Reads the build by id; never submits a definition, so a read cannot start
-   * a build. Reads the log only when given an offset, so a status poll stays
-   * one call.
+   * a build. With an offset, returns one page of the log from there; the
+   * caller reads further pages.
    */
   async #getBuild(buildId: string, logsOffset?: number): Promise<FactorySandboxBuild> {
     const options = this.#buildOptions();
@@ -226,17 +226,7 @@ export class PlatformFactorySandbox extends FactorySandbox<PlatformFactorySandbo
       logsOffset === undefined ? options : { ...options, logsOffset },
     );
     if (!found) return { buildId, status: 'unknown', error: `Build ${buildId} was not found.` };
-    const logs: string[] = [];
-    let page = found.logEntries ?? [];
-    // Each read returns one page of the log; keep reading until a page is empty.
-    for (let pages = 0; page.length > 0 && pages < MAX_LOG_PAGES; pages++) {
-      logs.push(...page.map(entry => `[${entry.level}] ${entry.message}`));
-      const next = await Template.getBuildStatus(
-        { templateId: buildId },
-        { ...options, logsOffset: logsOffset! + logs.length },
-      );
-      page = next?.logEntries ?? [];
-    }
+    const logs = found.logEntries?.map(entry => `[${entry.level}] ${entry.message}`) ?? [];
     return {
       buildId,
       templateId: found.templateId,
@@ -261,9 +251,6 @@ export class PlatformFactorySandbox extends FactorySandbox<PlatformFactorySandbo
     return options;
   }
 }
-
-/** Caps one log read at a few thousand lines. */
-const MAX_LOG_PAGES = 50;
 
 function mapStatus(status: SandboxTemplateBuildResult['status']): FactorySandboxBuildStatus {
   return status;

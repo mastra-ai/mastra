@@ -125,13 +125,17 @@ export interface FactorySandboxBuild {
   error?: string;
   /** The build step that failed, when the provider reports one. */
   failedStep?: string;
-  /** Log lines from the read's `logsOffset` on; absent when no offset was asked for. */
+  /**
+   * One page of log lines from the read's `logsOffset` on; absent when no
+   * offset was asked for. Read the next page at `logsOffset + logs.length`;
+   * an empty page means the log is caught up.
+   */
   logs?: string[];
 }
 
 /** How to read one build, like E2B's `getBuildStatus` options. */
 export interface FactorySandboxBuildReadOptions {
-  /** Also return the build's log from this line on. Without it, only status and error are read. */
+  /** Also return one page of the build's log from this line on. Without it, only status and error are read. */
   logsOffset?: number;
 }
 

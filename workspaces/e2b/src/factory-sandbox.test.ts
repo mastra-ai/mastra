@@ -332,30 +332,23 @@ describe('E2BFactorySandbox', () => {
       );
     });
 
-    it('get drains a long log page by page from the offset', async () => {
-      const page = (count: number) => Array.from({ length: count }, (_, i) => logEntry('info', `line ${i}`));
-      sdk.getBuildStatus
-        .mockResolvedValueOnce({
-          buildID: 'b',
-          templateID: 'tpl_1',
-          status: 'building',
-          logEntries: page(100),
-          logs: [],
-        })
-        .mockResolvedValueOnce({
-          buildID: 'b',
-          templateID: 'tpl_1',
-          status: 'building',
-          logEntries: page(3),
-          logs: [],
-        });
+    it('get returns one page of the log per read, like E2B', async () => {
+      const page = Array.from({ length: 100 }, (_, i) => logEntry('info', `line ${i}`));
+      sdk.getBuildStatus.mockResolvedValueOnce({
+        buildID: 'b',
+        templateID: 'tpl_1',
+        status: 'building',
+        logEntries: page,
+        logs: [],
+      });
 
       const build = await sandbox.builds.get(context(), {}, 'tpl_1:b', { logsOffset: 10 });
 
-      expect(build.logs).toHaveLength(103);
-      expect(sdk.getBuildStatus).toHaveBeenLastCalledWith(
+      expect(build.logs).toHaveLength(100);
+      expect(sdk.getBuildStatus).toHaveBeenCalledTimes(1);
+      expect(sdk.getBuildStatus).toHaveBeenCalledWith(
         { templateId: 'tpl_1', buildId: 'b' },
-        { apiKey: 'e2b_test', logsOffset: 110 },
+        { apiKey: 'e2b_test', logsOffset: 10 },
       );
     });
 
