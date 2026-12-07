@@ -16,6 +16,9 @@ import type {
   SandboxStartHook,
   WorkspaceSandbox,
 } from '@mastra/core/workspace';
+import { resolveProjectEnvironment } from '../environment/session-environment.js';
+import type { FactoryProjectsStorage } from '../storage/domains/projects/base.js';
+import type { SourceControlSession, SourceControlStorageHandle } from '../storage/domains/source-control/base.js';
 import { timedPhase } from '../timing.js';
 import { deriveLocalWorkdir, deriveRemoteRepoDir, repoDirUnder, repositoryDirectoryName } from './workdir.js';
 
@@ -216,6 +219,8 @@ export function sessionLayout(entry: SessionSandboxEntry | undefined): SessionLa
  * first access. Construction is cheap and side-effect-free by contract; VMs
  * are provisioned on `start()` only. Local sandboxes get their workdir here;
  * remote workdirs are a runtime fact of the VM, resolved on first start.
+ * Constructing the real instance drops the session's read-only attachment,
+ * so file reads move to the instance the session runs on.
  */
 export function getSessionSandbox(
   sessionId: string,
@@ -229,6 +234,7 @@ export function getSessionSandbox(
     if (repos) existing.repos = repos;
     return existing;
   }
+  dropSessionSandboxAttachment(sessionId);
   const sandbox = construct();
   const local = deriveLocalWorkdir(sandbox, repoFullName);
   const entry: SessionSandboxEntry = {
@@ -303,12 +309,14 @@ export function peekSessionSandbox(sessionId: string): SessionSandboxEntry | und
 
 /**
  * Drop the memoized instance (on stop/destroy/retirement or construction
- * failure) with its failed setup commands and last known VM id.
+ * failure) with its failed setup commands, last known VM id and any
+ * read-only attachment.
  */
 export function evictSessionSandbox(sessionId: string): void {
   sessionSandboxes.delete(sessionId);
   failedSetupCommands.delete(sessionId);
   sandboxVmIds.delete(sessionId);
+  dropSessionSandboxAttachment(sessionId);
 }
 
 // The provider VM id each session's sandbox last ran on, so a start on a
@@ -349,6 +357,197 @@ export function __clearSessionSandboxesForTests(): void {
   failedSetupCommands.clear();
   sandboxVmIds.clear();
   pendingMarkerDrops.clear();
+  for (const sessionId of [...sessionAttachments.keys()]) dropSessionSandboxAttachment(sessionId);
+}
+
+/** Why a session's files cannot be read from this process. */
+export type SessionSandboxUnavailableReason = 'not-started' | 'gone' | 'unsupported' | 'attach-failed';
+
+/** A session sandbox attached for reading only, with what the file readers need. */
+export interface SessionSandboxAttachment {
+  sandbox: WorkspaceSandbox;
+  layout: SessionLayout;
+  /** The branch each layout repository is compared against, by slug. */
+  baseBranches: Map<string, string>;
+}
+
+/** Where the attach path reads the session's repository and environment from. */
+export interface SessionSandboxAttachDeps {
+  sandbox?: FactorySandbox;
+  storage: Pick<SourceControlStorageHandle, 'projectRepositories' | 'repositories'>;
+  projects?: Pick<FactoryProjectsStorage, 'get'>;
+}
+
+/**
+ * Providers whose `reattach: 'required'` refuses to provision. Docker, local
+ * and callback sandboxes provision or run host hooks whatever the option says.
+ */
+const ATTACHABLE_PROVIDERS = new Set(['platform', 'e2b']);
+
+/**
+ * How long an attachment stays after its last use. The idle unloader only
+ * tracks sessions that run, so a session that is only viewed needs its own
+ * expiry. Expiring only drops the instance; the VM keeps its own idle policy.
+ */
+const ATTACHMENT_IDLE_MS = 10 * 60_000;
+
+interface SessionSandboxAttachmentEntry {
+  /** The stored VM id this attachment was built for. */
+  sandboxId: string;
+  inFlight: Promise<SessionSandboxAttachment>;
+  idleTimer?: ReturnType<typeof setTimeout>;
+}
+
+/**
+ * Read-only attachments, kept apart from `sessionSandboxes` so that nothing
+ * that runs or stops a session ever finds them.
+ */
+const sessionAttachments = new Map<string, SessionSandboxAttachmentEntry>();
+
+/**
+ * Attach to the session's stored VM so its files can be read from a process
+ * that never opened the workspace. Never provisions: only Platform and E2B
+ * are tried, only with a stored `sandboxId`, and always with
+ * `reattach: 'required'`. Never runs clone, checkout or setup, and never
+ * calls `stop()`, which on E2B would pause the VM under a live session.
+ * Concurrent callers share one attach. Any attach or command failure drops
+ * the attachment, so the next read attaches again.
+ */
+export async function attachSessionSandbox(
+  session: SourceControlSession,
+  deps: SessionSandboxAttachDeps,
+): Promise<{ attachment: SessionSandboxAttachment } | { reason: SessionSandboxUnavailableReason }> {
+  const factorySandbox = deps.sandbox;
+  if (!factorySandbox || !ATTACHABLE_PROVIDERS.has(factorySandbox.provider)) return { reason: 'unsupported' };
+  // E2B with 'required' and no id creates a VM, so no id means no attach.
+  const sandboxId = session.sandboxId;
+  if (!sandboxId) return { reason: 'not-started' };
+
+  let entry = sessionAttachments.get(session.id);
+  if (entry && entry.sandboxId !== sandboxId) {
+    // The session moved to another VM since this attachment was built.
+    dropSessionSandboxAttachment(session.id);
+    entry = undefined;
+  }
+  if (!entry) {
+    // Stored before the first await so concurrent callers join this attach.
+    const created: SessionSandboxAttachmentEntry = {
+      sandboxId,
+      inFlight: openSessionSandboxAttachment(session, sandboxId, factorySandbox, deps, () => {
+        if (sessionAttachments.get(session.id) === created) dropSessionSandboxAttachment(session.id);
+      }),
+    };
+    sessionAttachments.set(session.id, created);
+    entry = created;
+  }
+
+  const current = entry;
+  try {
+    const attachment = await current.inFlight;
+    if (sessionAttachments.get(session.id) === current) {
+      clearTimeout(current.idleTimer);
+      current.idleTimer = setTimeout(() => {
+        if (sessionAttachments.get(session.id) === current) dropSessionSandboxAttachment(session.id);
+      }, ATTACHMENT_IDLE_MS);
+      current.idleTimer.unref?.();
+    }
+    return { attachment };
+  } catch (error) {
+    if (sessionAttachments.get(session.id) === current) dropSessionSandboxAttachment(session.id);
+    const code = (error as { code?: unknown } | null)?.code;
+    return { reason: code === 'SANDBOX_REATTACH_FAILED' ? 'gone' : 'attach-failed' };
+  }
+}
+
+/**
+ * Forget a session's read-only attachment. The instance is dropped, never
+ * stopped: it shares its VM with whatever runs the session.
+ */
+export function dropSessionSandboxAttachment(sessionId: string): void {
+  const entry = sessionAttachments.get(sessionId);
+  if (!entry) return;
+  clearTimeout(entry.idleTimer);
+  sessionAttachments.delete(sessionId);
+}
+
+/**
+ * Build and start the attach instance. The context carries what the boot
+ * would pass for the same session (ids, working directory, the project's
+ * settings so E2B keeps the configured timeout) but no repository access, so
+ * the instance has no template to build and no token to mint.
+ */
+async function openSessionSandboxAttachment(
+  session: SourceControlSession,
+  sandboxId: string,
+  factorySandbox: FactorySandbox,
+  deps: SessionSandboxAttachDeps,
+  onCommandError: () => void,
+): Promise<SessionSandboxAttachment> {
+  const projectRepository = session.projectRepositoryId
+    ? await deps.storage.projectRepositories.get({ orgId: session.orgId, id: session.projectRepositoryId })
+    : null;
+  const repository = projectRepository
+    ? await deps.storage.repositories.get({ orgId: session.orgId, id: projectRepository.repositoryId })
+    : null;
+  if (!projectRepository || !repository)
+    throw new Error(`Repository link ${session.projectRepositoryId} was not found`);
+  const project =
+    deps.projects && session.factoryProjectId
+      ? await deps.projects.get({ orgId: session.orgId, id: session.factoryProjectId })
+      : null;
+  const resolved = project ? await resolveProjectEnvironment(deps.storage, project) : undefined;
+  // As in the boot: the environment applies only while it holds the session's own link.
+  const environment = resolved?.repos.some(repo => repo.projectRepositoryId === projectRepository.id)
+    ? resolved
+    : undefined;
+
+  const sandbox = factorySandbox.create(
+    {
+      sessionId: session.id,
+      ...(session.factoryProjectId ? { factoryId: session.factoryProjectId } : {}),
+      ...(resolved ? { factoryName: resolved.factoryName } : {}),
+      sandboxId,
+      repoFullName: repository.slug,
+      getRepositoryAccess: undefined,
+      ...(environment?.workingDirectory ? { workingDirectory: environment.workingDirectory } : {}),
+      reattach: 'required',
+    },
+    resolved?.settings ?? {},
+  );
+  const result = await sandbox._start();
+  if (result?.outcome === 'created') {
+    // 'required' must never provision; a provider that did is a bug, and its VM is left to its idle timeout.
+    throw new Error(`Sandbox provider '${factorySandbox.provider}' created a VM for a read-only attach`);
+  }
+
+  const executeCommand = sandbox.executeCommand?.bind(sandbox);
+  if (!executeCommand) throw new Error(`Sandbox '${sandbox.id}' cannot run commands`);
+  sandbox.executeCommand = async (...args) => {
+    try {
+      return await executeCommand(...args);
+    } catch (error) {
+      onCommandError();
+      throw error;
+    }
+  };
+
+  // Probed in the VM; the stored `sandboxWorkdir` is never trusted.
+  const workdir = await resolveSessionWorkdir(session.id, sandbox, repository.slug);
+  const repos = environment?.repos ?? [];
+  const layout = sessionLayout({
+    sandbox,
+    workdir,
+    ownRepo: repository.slug,
+    repos: repos.map(repo => repo.slug),
+  })!;
+  const baseBranches = new Map<string, string>();
+  for (const repo of layout.repos) {
+    const own = layout.repos.length === 1 || repo.slug.toLowerCase() === repository.slug.toLowerCase();
+    const environmentRepo = repos.find(candidate => candidate.slug.toLowerCase() === repo.slug.toLowerCase());
+    // A secondary checkout without a known branch compares against its own `origin/HEAD`, as the routes do.
+    baseBranches.set(repo.slug, own ? session.baseBranch : (environmentRepo?.defaultBranch ?? 'HEAD'));
+  }
+  return { sandbox, layout, baseBranches };
 }
 
 /**

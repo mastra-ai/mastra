@@ -221,7 +221,9 @@ export class SessionRetirementCoordinator {
 
   /**
    * Resolves `true` when the session had a sandbox and releasing it
-   * succeeded. Drops the session's replaced-VM note either way.
+   * succeeded. Either way, drops the session's replaced-VM note and evicts
+   * its instances in this process, including a read-only attachment the
+   * detached release path would otherwise leave.
    */
   async #retireSession(input: RetireSessionInput): Promise<boolean> {
     const session = await input.sourceControl.sessions.getBySessionId(input.sessionId);
@@ -231,6 +233,7 @@ export class SessionRetirementCoordinator {
     try {
       released = await this.#teardownSessionSandbox(input, session);
     } finally {
+      evictSessionSandbox(session.id);
       await this.#invalidate(session);
       await this.#unload(session);
       // The idle unload keeps the note; a retired session has no use for it.

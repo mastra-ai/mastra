@@ -6,9 +6,13 @@ import * as path from 'node:path';
 import { guardedRepoSteps, repoSetupMarkerPath, setupMarkerCommand, setupMarkerContent } from '@internal/workspace';
 import type { WorkspaceSandbox } from '@mastra/core/workspace';
 import { LocalSandbox } from '@mastra/core/workspace';
+import { PlatformFactorySandbox, PlatformSandbox } from '@mastra/platform-workspace';
+import type { PlatformFactorySandboxOptions } from '@mastra/platform-workspace';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import type { SourceControlSession } from '../storage/domains/source-control/base.js';
 import {
   __clearSessionSandboxesForTests,
+  attachSessionSandbox,
   createEnvironmentSetupHook,
   createSessionSetupHook,
   evictSessionSandbox,
@@ -19,7 +23,7 @@ import {
   resolveSessionWorkdir,
   sessionLayout,
 } from './session-sandbox.js';
-import type { SessionEnvironmentGate, SessionSetupGate } from './session-sandbox.js';
+import type { SessionEnvironmentGate, SessionSandboxAttachDeps, SessionSetupGate } from './session-sandbox.js';
 import { repositoryDirectoryName } from './workdir.js';
 
 afterEach(() => {
@@ -825,5 +829,181 @@ describe('failure marker probes that fail', () => {
     await hook({ sandbox: sandboxWith(probe), outcome: 'connected' });
 
     expect(skipped).toBe(false);
+  });
+});
+
+describe('read-only session sandbox attach', () => {
+  const PROXY = 'https://proxy.test/v1/e2b/projects/proj_1/sandbox';
+  const json = (body: unknown, status = 200) =>
+    new Response(JSON.stringify(body), { status, headers: { 'content-type': 'application/json' } });
+
+  /**
+   * A real Platform provider over a scripted workspace proxy. `vm` is what the
+   * proxy says about `sbx-1`; every request is recorded so a test can prove
+   * no `POST /sandbox` (a provision) was ever sent.
+   */
+  function platform(vm: { gone: boolean }) {
+    const requests: string[] = [];
+    const fetch = vi.fn(async (input: string | URL | Request, init?: RequestInit) => {
+      const url = String(input);
+      requests.push(`${init?.method ?? 'GET'} ${url.slice(PROXY.length) || '/'}`);
+      if (vm.gone && url.startsWith(`${PROXY}/sbx-1`)) {
+        return json({ error: { message: 'Sandbox has been destroyed', type: 'sandbox_destroyed' } }, 410);
+      }
+      if (url === `${PROXY}/sbx-1`)
+        return json({ id: 'sbx-1', createdAt: '2026-12-01T00:00:00.000Z', destroyedAt: null });
+      if (url === `${PROXY}/sbx-1/exec-lease`) {
+        return json({
+          provider: 'e2b',
+          sandboxId: 'sbx-1',
+          providerResourceId: 'e2b_sbx_1',
+          jwt: 'jwt',
+          wsEndpoint: 'https://49983-e2b-sbx-1.e2b.app',
+          subprotocol: 'e2b-access-token',
+          // No expiry: every command mints a lease, so a VM destroyed later is seen on the next command.
+          expiresAt: null,
+        });
+      }
+      return json({ error: { message: 'unexpected', type: 'unexpected' } }, 500);
+    });
+    const e2bExecRunner: PlatformFactorySandboxOptions['e2bExecRunner'] = async (_lease, options) => ({
+      exitCode: 0,
+      stdout: options.command === 'pwd' ? '/home/user\n' : '',
+      stderr: '',
+      truncated: false,
+      timedOut: false,
+    });
+    const sandbox = new PlatformFactorySandbox({
+      accessToken: 'sk_test',
+      projectId: 'proj_1',
+      environmentId: 'env_1',
+      fetch: fetch as never,
+      e2bExecRunner,
+    });
+    return { sandbox, requests };
+  }
+
+  function session(overrides: Partial<SourceControlSession> = {}): SourceControlSession {
+    return {
+      id: 'row-1',
+      sessionId: 'session-1',
+      projectRepositoryId: 'link-api',
+      factoryProjectId: 'factory-1',
+      orgId: 'org-1',
+      userId: 'user-1',
+      visibility: 'org',
+      branch: 'feature',
+      title: null,
+      baseBranch: 'develop',
+      sandboxId: 'sbx-1',
+      sandboxWorkdir: '/stale/workdir',
+      materializedAt: new Date(),
+      createdAt: new Date(),
+      updatedAt: new Date(),
+      ...overrides,
+    } as SourceControlSession;
+  }
+
+  /** Storage for a factory whose environment holds `acme/api` (the session's) and `acme/docs`. */
+  function storage(sandbox: SessionSandboxAttachDeps['sandbox']): SessionSandboxAttachDeps {
+    const links = [
+      { id: 'link-api', repositoryId: 'repo-api', inEnvironment: true, position: 0, branch: null },
+      { id: 'link-docs', repositoryId: 'repo-docs', inEnvironment: true, position: 1, branch: null },
+    ].map(link => ({ ...link, createdAt: new Date(0), setupCommand: null, teardownCommand: null }));
+    const repositories = [
+      { id: 'repo-api', slug: 'acme/api', defaultBranch: 'main' },
+      { id: 'repo-docs', slug: 'acme/docs', defaultBranch: 'trunk' },
+    ];
+    return {
+      sandbox,
+      storage: {
+        projectRepositories: {
+          get: async ({ id }: { id: string }) => links.find(link => link.id === id) ?? null,
+          listByProject: async () => links,
+        },
+        repositories: { get: async ({ id }: { id: string }) => repositories.find(repo => repo.id === id) ?? null },
+      } as never,
+      projects: {
+        get: async () => ({ id: 'factory-1', orgId: 'org-1', name: 'Factory', sandboxSettings: {} }) as never,
+      },
+    };
+  }
+
+  beforeEach(() => {
+    vi.stubEnv('MASTRA_WORKSPACE_PROXY_URL', 'https://proxy.test');
+  });
+  afterEach(() => {
+    vi.unstubAllEnvs();
+    vi.restoreAllMocks();
+  });
+
+  it('reads a running VM from a cold process with one attach for concurrent readers, and never provisions', async () => {
+    const { sandbox, requests } = platform({ gone: false });
+    const stop = vi.spyOn(PlatformSandbox.prototype, 'stop');
+
+    const [first, second] = await Promise.all([
+      attachSessionSandbox(session(), storage(sandbox)),
+      attachSessionSandbox(session(), storage(sandbox)),
+    ]);
+
+    expect(first).toEqual(second);
+    if (!('attachment' in first)) throw new Error(`expected an attachment, got ${first.reason}`);
+    // The checkout is probed in the VM; the stored workdir is not trusted.
+    expect(first.attachment.layout).toEqual({
+      root: '/home/user',
+      repos: [
+        { slug: 'acme/api', dir: '/home/user/api', prefix: 'api/' },
+        { slug: 'acme/docs', dir: '/home/user/docs', prefix: 'docs/' },
+      ],
+    });
+    // The session's own repository against its base branch, the others against their environment branch.
+    expect(Object.fromEntries(first.attachment.baseBranches)).toEqual({ 'acme/api': 'develop', 'acme/docs': 'trunk' });
+    expect(requests.filter(request => request === 'GET /sbx-1')).toHaveLength(1);
+    expect(requests.some(request => request.startsWith('POST /') && !request.includes('/sbx-1/'))).toBe(false);
+    // The session itself never opened here.
+    expect(peekSessionSandbox('row-1')).toBeUndefined();
+
+    // Eviction and the real workspace opening each drop it, so the next read attaches again, and the VM is never stopped.
+    evictSessionSandbox('row-1');
+    await attachSessionSandbox(session(), storage(sandbox));
+    getSessionSandbox('row-1', 'acme/api', () => ({ id: 'real', provider: 'platform' }) as never);
+    await attachSessionSandbox(session(), storage(sandbox));
+    expect(requests.filter(request => request === 'GET /sbx-1')).toHaveLength(3);
+    expect(stop).not.toHaveBeenCalled();
+  });
+
+  it("answers 'gone' for a destroyed VM without provisioning, also when it vanishes after the attach", async () => {
+    const vm = { gone: false };
+    const { sandbox, requests } = platform(vm);
+    const attached = await attachSessionSandbox(session(), storage(sandbox));
+    if (!('attachment' in attached)) throw new Error(`expected an attachment, got ${attached.reason}`);
+
+    vm.gone = true;
+    // The 410 on the next read drops the attachment, so the following read re-checks the id.
+    await expect(attached.attachment.sandbox.executeCommand!('git', ['status'])).rejects.toMatchObject({
+      code: 'SANDBOX_REATTACH_FAILED',
+    });
+    await expect(attachSessionSandbox(session(), storage(sandbox))).resolves.toEqual({ reason: 'gone' });
+    await expect(attachSessionSandbox(session(), storage(sandbox))).resolves.toEqual({ reason: 'gone' });
+
+    expect(requests.filter(request => request === 'GET /sbx-1')).toHaveLength(3);
+    expect(requests.some(request => request.startsWith('POST /') && !request.includes('/sbx-1/'))).toBe(false);
+  });
+
+  it('refuses without a stored VM id or on a provider that would provision', async () => {
+    const { sandbox, requests } = platform({ gone: false });
+    await expect(attachSessionSandbox(session({ sandboxId: null }), storage(sandbox))).resolves.toEqual({
+      reason: 'not-started',
+    });
+
+    for (const provider of ['docker', 'local', 'custom']) {
+      const create = vi.fn();
+      const other = { provider, create } as unknown as SessionSandboxAttachDeps['sandbox'];
+      await expect(attachSessionSandbox(session(), storage(other)), provider).resolves.toEqual({
+        reason: 'unsupported',
+      });
+      expect(create, provider).not.toHaveBeenCalled();
+    }
+    expect(requests).toEqual([]);
   });
 });
