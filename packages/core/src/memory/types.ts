@@ -544,7 +544,7 @@ export interface ObservationalMemoryObservationConfig {
    * @example
    * ```ts
    * providerOptions: {
-   *   google: { thinkingConfig: { thinkingBudget: 215 } }
+   *   google: { thinkingConfig: { thinkingLevel: 'minimal' } }
    * }
    * ```
    *
@@ -778,7 +778,7 @@ export interface ObservationalMemoryReflectionConfig {
    * @example
    * ```ts
    * providerOptions: {
-   *   google: { thinkingConfig: { thinkingBudget: 1024 } }
+   *   google: { thinkingConfig: { thinkingLevel: 'medium' } }
    * }
    * ```
    *
