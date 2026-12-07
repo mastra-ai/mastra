@@ -18,8 +18,11 @@ import net from 'node:net';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import type { LambdaMicrovmsClient } from '@aws-sdk/client-lambda-microvms';
+import { sessionMembers as sandboxdSessionMembers } from '../../server/sandboxd.mjs';
 
 export const SANDBOXD = fileURLToPath(new URL('../../server/sandboxd.mjs', import.meta.url));
+/** The members of a session, read from /proc (none where there is no /proc). */
+const sessionMembers = sandboxdSessionMembers as (sid: number) => number[];
 const HOOKS = '/aws/lambda-microvms/runtime/v1/';
 export const FAKE_IMAGE_ARN = 'arn:aws:lambda:us-east-1:111122223333:microvm-image:img';
 
@@ -84,9 +87,11 @@ export async function launchSandboxd(
 /**
  * Stop a sandboxd and, first, everything it started: its commands are detached (each in a session of its own), so
  * killing sandboxd alone would leave them running on this host. sandboxd is asked to kill its running commands, then
- * on Linux every process that carries this sandboxd's token in its environment (each command inherits it) is killed
- * from /proc. That finds what a command left behind (`cmd >/dev/null &`) after its shell exited and its record was
- * released or evicted, and never a process of another sandboxd or one that reuses a pid. Resolves once sandboxd has
+ * on Linux every member of each listed command's session, and every process that carries this sandboxd's token in its
+ * environment (each command inherits it), is killed from /proc. The token finds what a command left behind
+ * (`cmd >/dev/null &`) after its shell exited and its record was released or evicted; the session finds one that
+ * cleared its environment while its record is listed. Neither reaches another sandboxd's processes or one that reuses a
+ * pid. Only a job that both cleared its environment and outlived its record goes unseen. Resolves once sandboxd has
  * exited, or after 2 s. Throws when its processes could not be found either way, rather than report a teardown that may
  * have left them running.
  */
@@ -109,6 +114,7 @@ async function stop(d: LocalSandboxd, signal: NodeJS.Signals): Promise<void> {
   try {
     const list = (await (await fetch(base, { signal: AbortSignal.timeout(2_000) })).json()) as {
       id: string;
+      pid: string;
       running: boolean;
     }[];
     await Promise.all(
@@ -123,6 +129,22 @@ async function stop(d: LocalSandboxd, signal: NodeJS.Signals): Promise<void> {
           }).catch(() => {}),
         ),
     );
+    // Each listed command's session too, finished ones included: a job in it that cleared its environment (`env -i`)
+    // carries no token. Skipped when the pid now belongs to a live process that isn't sandboxd's child: Linux reuses a
+    // pid only once no process has it as its session id, so a session whose leader is gone (or is still sandboxd's
+    // child) is the command's own.
+    for (const p of list) {
+      const sid = Number(p.pid);
+      const parent = parentOf(sid);
+      if (parent !== undefined && parent !== d.child.pid) continue;
+      for (const member of sessionMembers(sid)) {
+        try {
+          process.kill(member, 'SIGKILL');
+        } catch {
+          // Already gone.
+        }
+      }
+    }
     listed = true;
   } catch {
     // sandboxd already gone, or not answering: its processes are those found in /proc.
@@ -151,6 +173,16 @@ async function stop(d: LocalSandboxd, signal: NodeJS.Signals): Promise<void> {
     throw new Error(`sandboxd (pid ${d.child.pid}) did not exit after SIGKILL`);
   }
   unseen();
+}
+
+/** A process's parent pid, from /proc; `undefined` when it is gone (or there is no /proc). */
+function parentOf(pid: number, procDir = '/proc'): number | undefined {
+  try {
+    const stat = fs.readFileSync(path.join(procDir, String(pid), 'stat'), 'utf8');
+    return Number(stat.slice(stat.lastIndexOf(')') + 2).split(' ')[1]);
+  } catch {
+    return undefined;
+  }
 }
 
 /**

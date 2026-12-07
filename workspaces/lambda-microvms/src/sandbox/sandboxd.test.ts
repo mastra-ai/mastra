@@ -681,6 +681,35 @@ describe('the fake control plane stopping sandboxd', () => {
     },
   );
 
+  it.skipIf(!procfs)('ends a job that cleared its environment, through its command session', async () => {
+    const r = await fetch(`http://127.0.0.1:${d.api}/v1/processes`, {
+      method: 'POST',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({ command: 'env -i sleep 60 </dev/null >/dev/null 2>&1 & echo $! > job.pid', cwd: tmp }),
+    });
+    session = Number(((await r.json()) as { pid: string }).pid);
+    // The job is the shell's fork until `env -i` has run `sleep` in it.
+    const pidFile = path.join(tmp, 'job.pid');
+    const isSleep = (pid: number) => {
+      try {
+        return fs.readFileSync(`/proc/${pid}/cmdline`, 'utf8').startsWith('sleep\0');
+      } catch {
+        return false;
+      }
+    };
+    let job = 0;
+    for (let i = 0; i < 100 && !(job && isSleep(job)); i++) {
+      await new Promise(res => setTimeout(res, 20));
+      job = fs.existsSync(pidFile) ? Number(fs.readFileSync(pidFile, 'utf8')) : 0;
+    }
+    expect(isSleep(job)).toBe(true);
+    // It carries no token: only its session ties it to the command.
+    expect(fs.readFileSync(`/proc/${job}/environ`, 'utf8')).not.toContain(d.token);
+    await stopSandboxd(d);
+    for (let i = 0; i < 40 && alive(job); i++) await new Promise(res => setTimeout(res, 50));
+    expect(alive(job)).toBe(false);
+  });
+
   it.skipIf(procfs)(
     'fails the teardown when the sessions of a sandboxd that does not answer cannot be listed',
     async () => {
