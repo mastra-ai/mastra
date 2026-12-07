@@ -200,7 +200,7 @@ const disabledReorder: DataListReorderContextValue = { reorderable: false, order
 export function DataListRoot({ footer, ...props }: DataListRootProps) {
   if (!footer) return <DataListRows {...props} />;
   return (
-    <div className="flex max-h-full min-h-0 min-w-0 flex-col gap-4 *:min-h-0 *:last:shrink-0">
+    <div className="flex max-h-full min-h-0 min-w-0 flex-col gap-4 *:min-h-0 *:not-first:shrink-0">
       <DataListRows {...props} />
       {footer}
     </div>
