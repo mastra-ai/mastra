@@ -496,8 +496,9 @@ async function pollServerLogs(
         // Refresh once per interval, never in a tight loop: a headless token
         // that stays invalid would otherwise hammer the endpoint until the
         // deploy finishes. After a few failures leave it to status polling.
+        // A rejected MASTRA_API_TOKEN won't recover; leave it to status polling.
         authFailures += 1;
-        if (authFailures >= MAX_LOG_AUTH_FAILURES) break;
+        if (isEnvApiToken(currentToken) || authFailures >= MAX_LOG_AUTH_FAILURES) break;
         currentToken = await getToken();
         client = createApiClient(currentToken, orgId);
         if (!finalFetchDone) await abortableDelay(SERVER_LOG_POLL_INTERVAL_MS, signal);
