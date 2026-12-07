@@ -2268,10 +2268,12 @@ function readStringField<Field extends string>(
 async function readGatewayCredits(mastra: Context['mastra']): Promise<ProviderListItem['credits']> {
   // Duck-typed: an older `@mastra/core` gateway has no `fetchCredits`.
   const gateway = Object.values(mastra?.listGateways() ?? {}).find(candidate => candidate.id === 'mastra') as
-    | { fetchCredits?: () => Promise<{ outOfCredits: boolean } | undefined> }
+    | { fetchCredits?: () => Promise<{ outOfCredits: boolean; topUpUrl?: string } | undefined> }
     | undefined;
-  // Only whether credits block requests: the balance stays between the server and the gateway.
-  const credits = gateway?.fetchCredits?.().then(answer => answer && { outOfCredits: answer.outOfCredits });
+  // Only whether credits block requests, and where to add them: the balance stays between the server and the gateway.
+  const credits = gateway
+    ?.fetchCredits?.()
+    .then(answer => answer && { outOfCredits: answer.outOfCredits, topUpUrl: answer.topUpUrl });
   if (!credits) return undefined;
   // Best effort: the provider list never waits on the gateway longer than this.
   let timer: ReturnType<typeof setTimeout> | undefined;

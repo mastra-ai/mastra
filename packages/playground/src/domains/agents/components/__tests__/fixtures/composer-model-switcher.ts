@@ -64,7 +64,7 @@ export const severalKeysProviders = {
   ],
 } satisfies ListAgentsModelProvidersResponse;
 
-const gatewayWithCredits = (credits: { outOfCredits: boolean }) =>
+const gatewayWithCredits = (credits: { outOfCredits: boolean; topUpUrl?: string }) =>
   ({
     providers: [
       {
@@ -78,8 +78,11 @@ const gatewayWithCredits = (credits: { outOfCredits: boolean }) =>
     ],
   }) satisfies ListAgentsModelProvidersResponse;
 
-/** The Gateway's key works, but the gateway has no credits left for it. */
-export const gatewayOutOfCreditsProviders = gatewayWithCredits({ outOfCredits: true });
+/** The Gateway's key works, but the gateway has no credits left for it, and links its organization's add-credits page. */
+export const gatewayOutOfCreditsProviders = gatewayWithCredits({
+  outOfCredits: true,
+  topUpUrl: 'https://projects.mastra.ai/add-credits/org_1',
+});
 
 /** At $0, but the key runs on the organization's own provider keys, so the gateway still serves it. */
 export const gatewayByokAtZeroProviders = gatewayWithCredits({ outOfCredits: false });

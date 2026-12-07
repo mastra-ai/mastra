@@ -62,7 +62,7 @@ export const ComposerModelWarning = () => {
   const selection = usePlaygroundModelOptional();
   const { data: dataProviders, isLoading: providersLoading } = useLLMProviders();
   const policy = useBuilderModelPolicy();
-  const platform = useOnMastraPlatform();
+  const { onPlatform } = useOnMastraPlatform();
   const {
     models: allowedModels,
     isLoading: allowedModelsLoading,
@@ -85,7 +85,7 @@ export const ComposerModelWarning = () => {
     !allowedModelsError &&
     !allowedModels.some(m => cleanProviderId(m.provider) === currentModelProvider && m.model === selectedModel);
 
-  const notice = currentProvider ? providerNotice(currentProvider, providers, platform) : undefined;
+  const notice = currentProvider ? providerNotice(currentProvider, providers, onPlatform) : undefined;
 
   if (!modelWarning && !stale && !notice) return null;
 

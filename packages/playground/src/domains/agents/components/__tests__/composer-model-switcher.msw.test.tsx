@@ -271,9 +271,7 @@ describe('ComposerModelSwitcher', () => {
       return screen.findByRole('dialog');
     };
 
-    it("warns in the picker that the Gateway has no credits left, linking to the organization's add-credits page", async () => {
-      window.MASTRA_CLOUD_API_ENDPOINT = 'https://cloud.mastra.ai';
-      window.MASTRA_ORGANIZATION_ID = 'org_1';
+    it("warns in the picker that the Gateway has no credits left, linking to the gateway's add-credits page for the key's organization", async () => {
       mockProviderRequests(Promise.resolve(), gatewayOutOfCreditsProviders);
 
       const picker = await openPicker();

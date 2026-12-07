@@ -141,9 +141,9 @@ function remainingCredits(balance: z.infer<typeof CustomerBalance> | null | unde
 }
 
 /**
- * The gateway decides whether `apiKey`'s requests are out of credits (`GET /v1/credits`, which knows its BYOK links).
- * The balance comes from Mastra's billing, read like the platform dashboard's `useCreditBalance`, and is the fallback
- * for a v1 key, which the gateway can't answer for.
+ * The gateway answers for `apiKey` (`GET /v1/credits`): balance, whether its requests are out of credits (it knows the
+ * key's BYOK links), and the add-credits page for the key's organization. Mastra's billing, read like the platform
+ * dashboard's `useCreditBalance`, answers only for a v1 key, which the gateway can't.
  */
 export async function getGatewayCredits(
   auth: RouteAuth,
@@ -151,11 +151,21 @@ export async function getGatewayCredits(
   orgId: string,
   apiKey: string | undefined,
 ): Promise<MastraGatewayCredits> {
-  const member = await platformMember(auth, c, orgId);
-  const [customer, gateway] = await Promise.all([
-    billingCustomer(auth, c, 'Could not read Mastra Gateway credits. Try again.'),
+  const [member, gateway] = await Promise.all([
+    platformMember(auth, c, orgId),
     apiKey ? new MastraGateway({ apiKey }).fetchCredits() : undefined,
   ]);
+  const canAddCredits = member.isAdmin;
+  if (gateway) {
+    return {
+      remaining: gateway.remainingUsd ?? undefined,
+      unlimited: false,
+      outOfCredits: gateway.outOfCredits,
+      canAddCredits,
+      addCreditsUrl: gateway.topUpUrl ?? addCreditsUrl(orgId),
+    };
+  }
+  const customer = await billingCustomer(auth, c, 'Could not read Mastra Gateway credits. Try again.');
   const featureId = customer?.creditPool?.featureId ?? STARTER_CREDIT_POOL;
   const balances = customer?.balances;
   const balance = balances
@@ -166,8 +176,8 @@ export async function getGatewayCredits(
   return {
     remaining,
     unlimited,
-    outOfCredits: gateway ? gateway.outOfCredits : !unlimited && remaining === 0,
-    canAddCredits: member.isAdmin,
+    outOfCredits: !unlimited && remaining === 0,
+    canAddCredits,
     addCreditsUrl: addCreditsUrl(orgId),
   };
 }

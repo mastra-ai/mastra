@@ -32,8 +32,6 @@ export function platformUrls(orgId?: string, projectId?: string) {
   const project = org && projectId ? `${org}/projects/${projectId}` : undefined;
   return {
     gatewayKeys: org ? `${org}/gateway/api-keys` : MASTRA_URL,
-    // Mastra opens it on the organization's add-credits page; without one, the dashboard picks the organization.
-    addCredits: orgId ? `${MASTRA_URL}/add-credits/${encodeURIComponent(orgId)}` : MASTRA_URL,
     project: project
       ? { settings: `${project}/settings`, envVars: `${project}/settings/environment-variables` }
       : undefined,
@@ -50,15 +48,14 @@ export function useOnMastraPlatform() {
   return { onPlatform: isMastraPlatform && Boolean(links.project), links };
 }
 
-export type MastraPlatformSetup = ReturnType<typeof useOnMastraPlatform>;
-
 /**
- * The Mastra Gateway's credits as this Studio's server read them from the gateway, with where to add more. Undefined
- * until the server reports them, e.g. without a Gateway key.
+ * The Mastra Gateway's credits as this Studio's server read them from the gateway, with the gateway's link to add more
+ * for the key's organization. Undefined until the server reports them, e.g. without a Gateway key.
  */
-export function gatewayCredits(registry: Provider[], addCreditsUrl: string): GatewayCredits | undefined {
+export function gatewayCredits(registry: Provider[]): GatewayCredits | undefined {
   const credits = registry.find(entry => entry.id === GATEWAY_PROVIDER_ID)?.credits;
-  return credits && { ...credits, addCreditsUrl };
+  if (!credits) return undefined;
+  return { outOfCredits: credits.outOfCredits, addCreditsUrl: credits.topUpUrl };
 }
 
 export type ModelSetupGuide =
@@ -90,14 +87,11 @@ const envVarOf = (provider?: Pick<Provider, 'envVar'>) =>
 export function providerNotice(
   provider: Pick<ModelPickerProvider, 'id' | 'name' | 'connected'>,
   registry: Provider[],
-  platform: MastraPlatformSetup,
+  onPlatform: boolean,
 ): ModelPickerNotice | undefined {
   if (provider.connected !== false) {
-    return provider.id === GATEWAY_PROVIDER_ID
-      ? gatewayCreditsPickerNotice(gatewayCredits(registry, platform.links.addCredits))
-      : undefined;
+    return provider.id === GATEWAY_PROVIDER_ID ? gatewayCreditsPickerNotice(gatewayCredits(registry)) : undefined;
   }
-  const { onPlatform } = platform;
   if (provider.id === GATEWAY_PROVIDER_ID) {
     return {
       message: onPlatform ? (
@@ -137,10 +131,10 @@ export function providerNotice(
 export function withModelSetup(
   providers: ModelPickerProvider[],
   registry: Provider[],
-  platform: MastraPlatformSetup,
+  onPlatform: boolean,
 ): ModelPickerProvider[] {
   const withNotices = providers.map(provider => {
-    const notice = providerNotice(provider, registry, platform);
+    const notice = providerNotice(provider, registry, onPlatform);
     if (provider.id !== GATEWAY_PROVIDER_ID) return notice ? { ...provider, notice } : provider;
     return { ...provider, name: 'Mastra Gateway', recommended: true, notice };
   });

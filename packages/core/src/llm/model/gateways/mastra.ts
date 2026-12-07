@@ -91,6 +91,7 @@ const creditsResponseSchema = z.object({
   out_of_credits: z.boolean(),
   remaining_usd: z.number().nullish(),
   byok: z.boolean().optional(),
+  top_up_url: z.url().optional(),
 });
 
 /** Whether the gateway's credits block this key's requests, as the gateway reports at `GET /v1/credits`. */
@@ -101,6 +102,8 @@ export interface MastraGatewayCredits {
   remainingUsd: number | null;
   /** Some of the key's requests run on the organization's own provider keys, which skip the credit check. */
   byok: boolean;
+  /** The dashboard's add-credits page for the key's organization; undefined from a gateway that doesn't send it. */
+  topUpUrl?: string;
 }
 
 export class MastraGateway extends MastraModelGateway {
@@ -233,8 +236,13 @@ export class MastraGateway extends MastraModelGateway {
       if (!response.ok) return undefined;
       const parsed = creditsResponseSchema.safeParse(await response.json());
       if (!parsed.success) return undefined;
-      const { out_of_credits, remaining_usd, byok } = parsed.data;
-      return { outOfCredits: out_of_credits, remainingUsd: remaining_usd ?? null, byok: byok ?? false };
+      const { out_of_credits, remaining_usd, byok, top_up_url } = parsed.data;
+      return {
+        outOfCredits: out_of_credits,
+        remainingUsd: remaining_usd ?? null,
+        byok: byok ?? false,
+        topUpUrl: top_up_url,
+      };
     } catch {
       return undefined;
     }

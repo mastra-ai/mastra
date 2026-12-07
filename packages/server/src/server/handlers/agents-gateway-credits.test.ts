@@ -3,8 +3,13 @@ import { afterEach, describe, expect, it, vi } from 'vitest';
 import { GET_PROVIDERS_ROUTE } from './agents';
 
 describe('providers: Mastra Gateway credits', () => {
-  it("adds the gateway's credits to the Mastra Gateway provider only", async () => {
-    const credits = { outOfCredits: true, remainingUsd: 0, byok: false };
+  it("adds the gateway's credits and add-credits page to the Mastra Gateway provider only, without the balance", async () => {
+    const credits = {
+      outOfCredits: true,
+      remainingUsd: 0,
+      byok: false,
+      topUpUrl: 'https://projects.mastra.ai/add-credits/org_1',
+    };
     const gateway = {
       id: 'mastra',
       fetchProviders: async () => ({
@@ -21,7 +26,10 @@ describe('providers: Mastra Gateway credits', () => {
 
     const result = await GET_PROVIDERS_ROUTE.handler({ mastra } as never);
 
-    expect(result.providers.find(provider => provider.id === 'mastra')?.credits).toEqual({ outOfCredits: true });
+    expect(result.providers.find(provider => provider.id === 'mastra')?.credits).toEqual({
+      outOfCredits: true,
+      topUpUrl: 'https://projects.mastra.ai/add-credits/org_1',
+    });
     expect(result.providers.filter(provider => provider.credits)).toHaveLength(1);
   });
 

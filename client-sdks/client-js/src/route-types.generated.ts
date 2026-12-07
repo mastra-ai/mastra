@@ -2457,6 +2457,7 @@ type Shared_Type_8 = {
   credits?:
     | {
         outOfCredits: boolean;
+        topUpUrl?: string | undefined;
       }
     | undefined;
 };

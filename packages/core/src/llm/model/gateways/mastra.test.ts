@@ -250,11 +250,24 @@ describe('MastraGateway.fetchCredits', () => {
     return fetch;
   }
 
-  it("reads the key's credits from the gateway", async () => {
-    const fetch = answering(Response.json({ object: 'credits', remaining_usd: 0, byok: false, out_of_credits: true }));
+  it("reads the key's credits and its organization's add-credits page from the gateway", async () => {
+    const fetch = answering(
+      Response.json({
+        object: 'credits',
+        remaining_usd: 0,
+        byok: false,
+        out_of_credits: true,
+        top_up_url: 'https://projects.mastra.ai/add-credits/org_1',
+      }),
+    );
     const gateway = new MastraGateway({ apiKey: 'msk-gateway-test', baseUrl: 'https://gateway.test/v1' });
 
-    await expect(gateway.fetchCredits()).resolves.toEqual({ outOfCredits: true, remainingUsd: 0, byok: false });
+    await expect(gateway.fetchCredits()).resolves.toEqual({
+      outOfCredits: true,
+      remainingUsd: 0,
+      byok: false,
+      topUpUrl: 'https://projects.mastra.ai/add-credits/org_1',
+    });
     expect(fetch.mock.calls[0]?.[0]).toBe('https://gateway.test/v1/credits');
     expect(fetch.mock.calls[0]?.[1]?.headers).toEqual({ Authorization: 'Bearer msk-gateway-test' });
   });

@@ -1080,7 +1080,7 @@ describe('Mastra Gateway routes with a tenant', () => {
     expect(await seed.credentials.getCredential({ orgId: 'org1' }, 'mastra-gateway')).toBeUndefined();
   });
 
-  it('reports the remaining gateway credits and where to add more', async () => {
+  it('reads the balance from Mastra billing when the gateway cannot answer for the key (v1)', async () => {
     const platform = fakePlatform({
       'GET /billing/customer': () =>
         Response.json({
@@ -1102,7 +1102,7 @@ describe('Mastra Gateway routes with a tenant', () => {
     });
   });
 
-  describe('with a v2 gateway key, the gateway decides whether credits block it', () => {
+  describe('with a v2 gateway key, the gateway answers for it', () => {
     const emptyBalance = {
       'GET /billing/customer': () =>
         Response.json({
@@ -1124,11 +1124,25 @@ describe('Mastra Gateway routes with a tenant', () => {
         type: 'api_key',
         key: 'msk-gateway-factory',
       });
-      const fetch = gatewayAnswers({ object: 'credits', remaining_usd: 0, byok: true, out_of_credits: false });
+      const fetch = gatewayAnswers({
+        object: 'credits',
+        remaining_usd: 0,
+        byok: true,
+        out_of_credits: false,
+        top_up_url: 'https://projects.mastra.ai/add-credits/org_gateway',
+      });
+      const platform = fakePlatform(emptyBalance);
 
-      const res = await buildApp(fakePlatform(emptyBalance)).request('/web/config/providers/mastra/credits');
+      const res = await buildApp(platform).request('/web/config/providers/mastra/credits');
 
-      expect(await res.json()).toMatchObject({ remaining: 0, outOfCredits: false });
+      expect(await res.json()).toEqual({
+        remaining: 0,
+        unlimited: false,
+        outOfCredits: false,
+        canAddCredits: true,
+        addCreditsUrl: 'https://projects.mastra.ai/add-credits/org_gateway',
+      });
+      expect(platform.requests.map(request => request.path)).not.toContain('/billing/customer');
       expect(fetch.mock.calls[0]?.[0]).toMatch(/\/v1\/credits$/);
       expect(fetch.mock.calls[0]?.[1]?.headers).toEqual({ Authorization: 'Bearer msk-gateway-factory' });
     });

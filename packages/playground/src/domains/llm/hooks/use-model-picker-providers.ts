@@ -18,7 +18,7 @@ export function useModelPickerProviders() {
   const registry: Provider[] = data?.providers ?? [];
   const sorted = useFilteredProviders(useBuilderFilteredProviders(registry, policy), '', false);
   const allowedModels = useBuilderFilteredModels(useAllModels(registry), policy);
-  const platform = useOnMastraPlatform();
+  const { onPlatform } = useOnMastraPlatform();
   const listed: ModelPickerProvider[] = sorted.map(provider => ({
     id: provider.id,
     name: provider.name,
@@ -29,7 +29,7 @@ export function useModelPickerProviders() {
   }));
 
   return {
-    providers: withModelSetup(listed, registry, platform),
+    providers: withModelSetup(listed, registry, onPlatform),
     registry,
     isLoading,
     /** The registry's id for a saved provider: `custom` is `acme/custom` when a gateway serves it. */
