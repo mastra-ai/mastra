@@ -413,6 +413,44 @@ describe('StatelessWidget on its own', () => {
       ]);
     });
 
+    it('keeps them once the rows load through the real client and React Query', async () => {
+      const recorder = recordRequests();
+      const { container } = renderInMetrics(
+        <DashboardRenderer
+          renderWidget={widget => (
+            <DashboardHostWidget
+              {...widget}
+              columnActions={id => <button type="button" aria-label={`${id} settings`} />}
+            />
+          )}
+          definition={{ schemaVersion: 1, rows: [{ widgets: [metricsWidget('breakdown')] }] }}
+          scope="org"
+        />,
+        { scope: SCOPES.org },
+      );
+      await settle(recorder);
+      recorder.stop();
+      const card = within(find(container, '[data-widget-id="breakdown"]'));
+
+      // Breakdown by project, loaded: real rows, not skeletons.
+      expect(card.getByText('Project p1')).toBeDefined();
+      expect(
+        card.getAllByRole('columnheader').map(header =>
+          within(header)
+            .queryByRole('button', { name: / settings$/ })
+            ?.getAttribute('aria-label'),
+        ),
+      ).toEqual([
+        'name settings',
+        'errorRate settings',
+        'p95 settings',
+        'tokens settings',
+        'cost settings',
+        'count settings',
+        'change settings',
+      ]);
+    });
+
     it('shows nothing extra without them', () => {
       const headers = renderAgents();
       expect(headers).toHaveLength(8);
