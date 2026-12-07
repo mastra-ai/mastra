@@ -158,7 +158,7 @@ The entry file reuses this Mastra instance for the life of the isolate. When you
 
 Mastra creates its tables once per isolate, on first use. If you point `DB` at a different database, isolates that are already running won't create the tables there. Copy the schema and data to the new database before you switch the binding. Stop writes to the Worker first, and resume them only after the binding points at the new database, so no messages are lost between the export and the switch:
 
-```bash
+```bash npm2yarn
 npx wrangler d1 export <old-database> --remote --output=mastra.sql
 npx wrangler d1 execute <new-database> --remote --file=mastra.sql
 ```
@@ -203,7 +203,7 @@ export default {
 
 Requests that arrive while setup is running wait for the same setup. If setup fails, the entry clears `app` so the next request tries again.
 
-Pass `ctx` to `app.hono.fetch()`. Mastra uses it to keep work running after the response is sent, such as generating a thread title. Without `ctx`, the Worker stops that work when the response ends and the thread stays untitled.
+Pass `ctx` to `hono.fetch()`. Mastra uses it to keep work running after the response is sent, such as generating a thread title. Without `ctx`, the Worker stops that work when the response ends and the thread stays untitled.
 
 ### Send traces
 
