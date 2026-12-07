@@ -30,18 +30,28 @@ function deriveStudioUrl(): string {
 export const MASTRA_STUDIO_URL = deriveStudioUrl();
 
 export const SESSION_EXPIRED_MESSAGE = 'Session expired. Run: mastra auth login';
-
 export const API_TOKEN_REJECTED_MESSAGE =
   "MASTRA_API_TOKEN was rejected (401). Check that the token is valid and not revoked, or create a new one with `mastra auth tokens create <NAME>` where you're signed in, or in the dashboard.";
 
+/** Whether `token` is the credential supplied through MASTRA_API_TOKEN. */
+export function isEnvApiToken(token: string | null | undefined): boolean {
+  const envToken = process.env.MASTRA_API_TOKEN;
+  return !!envToken && token === envToken;
+}
+
+/** The message for a 401 returned for a request sent with `token`. */
+export function unauthorizedMessage(token: string | null | undefined): string {
+  return isEnvApiToken(token) ? API_TOKEN_REJECTED_MESSAGE : SESSION_EXPIRED_MESSAGE;
+}
+
 /**
  * Throw a standardized error for API failures.
- * - 401: names MASTRA_API_TOKEN when it is set (it takes precedence over a stored session), otherwise "Session expired"
+ * - 401: rejected MASTRA_API_TOKEN, or an expired login session
  * - Other: Show the server's error detail or fall back to status code
  */
-export function throwApiError(message: string, status: number, detail?: string): never {
+export function throwApiError(message: string, status: number, token: string, detail?: string): never {
   if (status === 401) {
-    throw new Error(process.env.MASTRA_API_TOKEN ? API_TOKEN_REJECTED_MESSAGE : SESSION_EXPIRED_MESSAGE);
+    throw new Error(unauthorizedMessage(token));
   }
   if (detail) {
     throw new Error(detail);
@@ -110,25 +120,24 @@ async function authenticatedFetch(input: string | URL | Request, init?: RequestI
   // will already be consumed. Clone it up front so the retry can use the clone.
   const clonedRequest = input instanceof Request ? input.clone() : null;
 
+  // `init.headers` replaces the Request's headers, as fetch() does.
+  const authHeader = init?.headers
+    ? new Headers(init.headers).get('Authorization')
+    : input instanceof Request
+      ? input.headers.get('Authorization')
+      : null;
+  const requestToken = authHeader?.startsWith('Bearer ') ? authHeader.slice(7) : null;
+
   // Prime _currentToken from the request headers so the 401-retry path works
   // even when callers use platformFetch() directly instead of createApiClient().
-  if (!_currentToken) {
-    const authHeader =
-      (input instanceof Request ? input.headers.get('Authorization') : null) ??
-      (init?.headers instanceof Headers
-        ? init.headers.get('Authorization')
-        : typeof init?.headers === 'object' && init.headers && !Array.isArray(init.headers)
-          ? (init.headers as Record<string, string>)['Authorization']
-          : null);
-    if (authHeader?.startsWith('Bearer ')) {
-      _currentToken = authHeader.slice(7);
-    }
+  if (!_currentToken && requestToken) {
+    _currentToken = requestToken;
   }
 
   const response = await fetch(input, init);
 
-  // An env token has no refresh token, and falling back to a stored session would switch identity.
-  if (response.status !== 401 || !_currentToken || process.env.MASTRA_API_TOKEN) {
+  // A rejected MASTRA_API_TOKEN has no login session to refresh.
+  if (response.status !== 401 || !_currentToken || isEnvApiToken(requestToken)) {
     return response;
   }
 

@@ -33,7 +33,12 @@ import { abortableDelay, isRetryablePollingError, withPollingRetries } from '../
 import { runBuild } from '../../utils/run-build.js';
 import { checkBuildStaleness } from '../../utils/source-hash.js';
 import { fetchOrgs } from '../auth/api.js';
-import { MASTRA_PLATFORM_API_URL, MASTRA_STUDIO_URL } from '../auth/client.js';
+import {
+  API_TOKEN_REJECTED_MESSAGE,
+  isEnvApiToken,
+  MASTRA_PLATFORM_API_URL,
+  MASTRA_STUDIO_URL,
+} from '../auth/client.js';
 import { getToken, getCurrentOrgId, loadCredentials } from '../auth/credentials.js';
 import { fetchDatabases } from '../db/platform-api.js';
 import type { ProjectDatabase } from '../db/platform-api.js';
@@ -1177,6 +1182,7 @@ export async function uploadToEnvironment(
     });
 
     if (!workersResp.ok) {
+      if (workersResp.status === 401 && isEnvApiToken(token)) throw new Error(API_TOKEN_REJECTED_MESSAGE);
       const err = await workersResp.json().catch(() => ({}));
       throw new Error(
         `Failed to enable dedicated workers: ${(err as { detail?: string }).detail || workersResp.statusText}`,
@@ -1215,6 +1221,7 @@ export async function uploadToEnvironment(
   });
 
   if (!createResp.ok) {
+    if (createResp.status === 401 && isEnvApiToken(token)) throw new Error(API_TOKEN_REJECTED_MESSAGE);
     const err = await createResp.json().catch(() => ({}));
     const detail = (err as { detail?: string }).detail;
     // 413 = bundle over the platform limit; its detail already names the size and the fix.
@@ -1240,6 +1247,7 @@ export async function uploadToEnvironment(
   );
 
   if (!completeResp.ok) {
+    if (completeResp.status === 401 && isEnvApiToken(token)) throw new Error(API_TOKEN_REJECTED_MESSAGE);
     const err = await completeResp.json().catch(() => ({}));
     throw new Error(`Failed to complete upload: ${(err as { detail?: string }).detail || completeResp.statusText}`);
   }
@@ -1399,6 +1407,7 @@ export async function pollEnvironmentDeploy(
             clearTimeout(requestTimeout);
           }
 
+          if (resp.status === 401 && isEnvApiToken(currentToken)) throw new Error(API_TOKEN_REJECTED_MESSAGE);
           if (!resp.ok && resp.status !== 401) {
             let detail: string | undefined;
             try {

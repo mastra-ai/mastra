@@ -18,10 +18,10 @@ vi.mock('./client.js', () => ({
     return h;
   }),
   platformFetch: (...args: unknown[]) => mockPlatformFetch(...args),
-  throwApiError: (message: string, status: number, detail?: string) => {
+  throwApiError: (message: string, status: number, token: string, detail?: string) => {
     if (status === 401) {
       throw new Error(
-        process.env.MASTRA_API_TOKEN
+        process.env.MASTRA_API_TOKEN && token === process.env.MASTRA_API_TOKEN
           ? 'MASTRA_API_TOKEN was rejected (401). Check that the token is valid and not revoked.'
           : 'Session expired. Run: mastra auth login',
       );
