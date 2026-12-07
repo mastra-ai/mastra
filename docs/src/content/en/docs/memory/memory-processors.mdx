@@ -202,7 +202,7 @@ const agent = new Agent({
   instructions: 'You are a helpful assistant',
   model: '__GATEWAY_OPENAI_MODEL__',
   memory: new Memory({
-    storage: new LibSQLStore({ id: 'memory-store', url: 'file:memory.db' }),
+    storage,
     options: {
       lastMessages: 10, // This would normally add MessageHistory(10)
     },
