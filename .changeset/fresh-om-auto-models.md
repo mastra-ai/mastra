@@ -22,3 +22,5 @@ new Memory({
   },
 });
 ```
+
+The default Observer and Reflector provider options now send `thinkingLevel: 'low'` to Gemini, because Gemini 3 models deprecate `thinkingBudget`. When the Observer or Reflector runs on a Gemini 2.x model, the previous budgets (215 and 1024) are still sent. Provider options you set yourself are passed through unchanged.

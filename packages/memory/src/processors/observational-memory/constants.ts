@@ -12,7 +12,7 @@ export const OBSERVATIONAL_MEMORY_DEFAULTS = {
     providerOptions: {
       google: {
         thinkingConfig: {
-          thinkingBudget: 215,
+          thinkingLevel: 'low',
         },
       },
     },
@@ -32,7 +32,7 @@ export const OBSERVATIONAL_MEMORY_DEFAULTS = {
     providerOptions: {
       google: {
         thinkingConfig: {
-          thinkingBudget: 1024,
+          thinkingLevel: 'low',
         },
       },
     },

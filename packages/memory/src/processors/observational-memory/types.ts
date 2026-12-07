@@ -43,6 +43,7 @@ export type ModelSettings = ObservationalMemoryModelSettings;
 export interface GoogleProviderOptions {
   thinkingConfig?: {
     thinkingBudget?: number;
+    thinkingLevel?: 'minimal' | 'low' | 'medium' | 'high';
     includeThoughts?: boolean;
   };
   [key: string]: any;
@@ -154,7 +155,7 @@ export interface ObservationConfig {
 
   /**
    * Provider-specific options.
-   * @default { google: { thinkingConfig: { thinkingBudget: 215 } } }
+   * @default { google: { thinkingConfig: { thinkingLevel: 'low' } } } (Gemini 2.x models get `thinkingBudget: 215` instead)
    */
   providerOptions?: ProviderOptions;
 
@@ -400,7 +401,7 @@ export interface ReflectionConfig {
 
   /**
    * Provider-specific options.
-   * @default { google: { thinkingConfig: { thinkingBudget: 1024 } } }
+   * @default { google: { thinkingConfig: { thinkingLevel: 'low' } } } (Gemini 2.x models get `thinkingBudget: 1024` instead)
    */
   providerOptions?: ProviderOptions;
 

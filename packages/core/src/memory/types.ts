@@ -548,7 +548,7 @@ export interface ObservationalMemoryObservationConfig {
    * }
    * ```
    *
-   * @default { google: { thinkingConfig: { thinkingBudget: 215 } } }
+   * @default { google: { thinkingConfig: { thinkingLevel: 'low' } } } (Gemini 2.x models get `thinkingBudget: 215` instead)
    */
   providerOptions?: Record<string, Record<string, unknown> | undefined>;
 
@@ -782,7 +782,7 @@ export interface ObservationalMemoryReflectionConfig {
    * }
    * ```
    *
-   * @default { google: { thinkingConfig: { thinkingBudget: 1024 } } }
+   * @default { google: { thinkingConfig: { thinkingLevel: 'low' } } } (Gemini 2.x models get `thinkingBudget: 1024` instead)
    */
   providerOptions?: Record<string, Record<string, unknown> | undefined>;
 

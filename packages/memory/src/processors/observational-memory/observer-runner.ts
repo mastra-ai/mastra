@@ -16,6 +16,7 @@ import { getBuiltInExtractedValues, mergeExtractedValues, mergeExtractionFailure
 import { extractStructuredValues } from './extraction-runner';
 import type { Extractor } from './extractor';
 import { resolveExtractors, withoutRequiredSections } from './extractor';
+import { resolveDefaultGeminiThinking } from './gemini-thinking-defaults';
 import { withOmInternalThreadId } from './internal-request-context';
 import type { ModelByInputTokens } from './model-by-input-tokens';
 import type { ObserverAttachmentFilter } from './observer-agent';
@@ -407,7 +408,12 @@ export class ObserverRunner {
                     // assertCompleteModelResponse would only see the final step's "stop".
                     maxSteps: 1,
                     modelSettings: { ...this.observationConfig.modelSettings },
-                    providerOptions: this.observationConfig.providerOptions as any,
+                    providerOptions: resolveDefaultGeminiThinking(
+                      this.observationConfig.providerOptions,
+                      'observation',
+                      resolvedModel.model,
+                      internalRequestContext,
+                    ) as any,
                     ...(attemptMemory ? { memory: attemptMemory } : {}),
                     abortSignal: attemptSignal,
                     onChunk: onActivity,
@@ -767,7 +773,12 @@ export class ObserverRunner {
                     // assertCompleteModelResponse would only see the final step's "stop".
                     maxSteps: 1,
                     modelSettings: { ...this.observationConfig.modelSettings },
-                    providerOptions: this.observationConfig.providerOptions as any,
+                    providerOptions: resolveDefaultGeminiThinking(
+                      this.observationConfig.providerOptions,
+                      'observation',
+                      resolvedModel.model,
+                      internalRequestContext,
+                    ) as any,
                     abortSignal: attemptSignal,
                     onChunk: onActivity,
                     ...(internalRequestContext ? { requestContext: internalRequestContext } : {}),
