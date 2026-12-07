@@ -1318,6 +1318,18 @@ describe('workspace changes', () => {
     }
   });
 
+  it('says git could not read the checkout, so the UI does not blame the sandbox', async () => {
+    seedSessionSandbox(() => ({ exitCode: 128, stdout: '', stderr: 'fatal: not a git repository' }));
+
+    const session = makeSession();
+    await expect(listSessionWorkspaceChanges(session)).resolves.toEqual({
+      workspacePath: session.sessionId,
+      available: false,
+      reason: 'unreadable',
+      changes: [],
+    });
+  });
+
   it('keeps committed session-branch changes visible after the worktree is clean', async () => {
     const { executeCommand } = seedSessionSandbox(
       (_script, command) =>
@@ -1687,6 +1699,7 @@ describe('workspace changes across environment repositories', () => {
     await expect(listSessionWorkspaceChanges(session)).resolves.toEqual({
       workspacePath: session.sessionId,
       available: false,
+      reason: 'unreadable',
       changes: [],
       repositories: [
         { slug: 'acme/repo', prefix: 'repo/', available: false, changes: [] },

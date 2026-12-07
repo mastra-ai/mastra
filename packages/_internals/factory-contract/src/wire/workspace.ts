@@ -73,13 +73,16 @@ export interface WorkspaceTreeEntry {
 }
 
 /**
- * Why the server could not reach a session's sandbox to read it:
+ * Why a session's workspace could not be read. Every `available: false`
+ * response carries one; a response without it comes from a server that
+ * predates this field.
  * - `not-started`: the session has no VM yet, or its sandbox is still starting.
  * - `gone`: the session's VM no longer exists.
  * - `unsupported`: this server can't attach to the VM without starting it (local, Docker and custom sandboxes).
  * - `attach-failed`: attaching to the VM failed; a retry may work.
+ * - `unreadable`: the sandbox was reached, but git could not read the checkout.
  */
-export type WorkspaceUnavailableReason = 'not-started' | 'gone' | 'unsupported' | 'attach-failed';
+export type WorkspaceUnavailableReason = 'not-started' | 'gone' | 'unsupported' | 'attach-failed' | 'unreadable';
 
 /** One directory of a session's checkouts, read live from its sandbox. */
 export interface WorkspaceTreeListing {
@@ -138,10 +141,7 @@ export interface WorkspaceChanges {
   workspacePath: string;
   /** False when the sandbox could not be reached, or git could not inspect any checkout. */
   available: boolean;
-  /**
-   * Why the sandbox could not be reached. Absent when it was reached and git
-   * failed, so `available: false` without a reason is a checkout problem.
-   */
+  /** Why nothing could be read, `unreadable` when git failed on every checkout. Set only with `available: false`. */
   reason?: WorkspaceUnavailableReason;
   /** Every repository's changes, paths prefixed by the repository directory in a multi-repository session. */
   changes: WorkspaceChange[];

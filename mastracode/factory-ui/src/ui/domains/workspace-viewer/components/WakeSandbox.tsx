@@ -10,29 +10,32 @@ const MESSAGES: Record<WorkspaceUnavailableReason, string> = {
   gone: 'The sandbox no longer exists. Waking it starts a new one.',
   unsupported: "This server can't read the sandbox until it runs here.",
   'attach-failed': "Couldn't connect to the sandbox.",
+  unreadable: "Git couldn't read this checkout.",
 };
 
 /**
- * Shown when the server couldn't reach the session's sandbox: says why, and
- * starts the sandbox on request. A server that predates `reason` sends none,
- * and there it always meant the sandbox wasn't running in that process.
+ * A server that predates `reason` sends none. There `available: false` meant
+ * the sandbox wasn't running in that process.
  */
-export function WakeSandbox({
-  workspacePath,
-  reason = 'not-started',
-}: {
-  workspacePath: string;
-  reason?: WorkspaceUnavailableReason;
-}) {
+const NO_REASON_MESSAGE = "The sandbox isn't running.";
+
+/**
+ * Shown when a session's workspace couldn't be read: says why, and offers to
+ * start the sandbox when starting it can help. A checkout git couldn't read
+ * gets no button, since its sandbox is already running.
+ */
+export function WakeSandbox({ workspacePath, reason }: { workspacePath: string; reason?: WorkspaceUnavailableReason }) {
   const start = useStartSessionSandbox(workspacePath);
   return (
     <div className="flex flex-col items-center gap-2">
       <Txt as="span" variant="caption" tone="muted">
-        {MESSAGES[reason]}
+        {reason ? MESSAGES[reason] : NO_REASON_MESSAGE}
       </Txt>
-      <Button size="sm" onClick={() => start.mutate()} icon={<Power />} loading={start.isPending}>
-        Wake sandbox
-      </Button>
+      {reason === 'unreadable' ? null : (
+        <Button size="sm" onClick={() => start.mutate()} icon={<Power />} loading={start.isPending}>
+          Wake sandbox
+        </Button>
+      )}
       {start.error ? (
         <Txt as="span" variant="caption" className="text-destructive-foreground">
           {start.error.message}

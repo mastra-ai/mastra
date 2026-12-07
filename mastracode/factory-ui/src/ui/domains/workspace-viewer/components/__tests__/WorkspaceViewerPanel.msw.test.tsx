@@ -747,15 +747,18 @@ describe('WorkspaceViewerPanel', () => {
     });
   });
 
-  describe('when the session sandbox is not running', () => {
+  describe('when the session workspace cannot be read', () => {
     it.each([
-      [undefined, /The sandbox isn.t running/],
-      ['gone', /The sandbox no longer exists/],
-    ] as const)('says why changes are unavailable (%s) and offers to wake the sandbox', async (reason, message) => {
+      // A server that predates `reason` meant the sandbox wasn't running.
+      [undefined, /The sandbox isn.t running/, true],
+      ['gone', /The sandbox no longer exists/, true],
+      // The sandbox is up and git failed, so waking it can't help.
+      ['unreadable', /Git couldn.t read this checkout/, false],
+    ] as const)('says why changes are unavailable (%s)', async (reason, message, offersWake) => {
       installHandlers();
       // Changes are the live-VM-backed surface: the server reports
-      // `available: false` when it can't reach the session's sandbox without
-      // starting one (nothing is ever provisioned by browsing).
+      // `available: false` when it can't read the session's checkout without
+      // starting its sandbox (nothing is ever provisioned by browsing).
       const unavailable = { workspacePath: WORKSPACE, available: false, ...(reason ? { reason } : {}), changes: [] };
       server.use(
         http.get(CHANGES_URL, () => HttpResponse.json(unavailable satisfies WorkspaceChanges)),
@@ -775,7 +778,7 @@ describe('WorkspaceViewerPanel', () => {
       await user.click(await screen.findByRole('button', { name: 'Changes, unavailable' }));
 
       expect(await screen.findByText(message)).toBeInTheDocument();
-      expect(screen.getByRole('button', { name: 'Wake sandbox' })).toBeInTheDocument();
+      expect(screen.queryByRole('button', { name: 'Wake sandbox' }) !== null).toBe(offersWake);
     });
   });
 });

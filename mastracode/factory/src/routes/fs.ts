@@ -20,6 +20,7 @@ import type {
   WorkspaceRenderedListing,
   WorkspaceTreeEntry,
   WorkspaceTreeListing,
+  WorkspaceUnavailableReason,
 } from '@internal/factory-contract';
 import { SETUP_MARKER_DIR } from '@internal/workspace';
 import { SandboxFilesystem } from '@mastra/code-sdk/agents/sandbox-filesystem';
@@ -1069,12 +1070,9 @@ export function parseWorkspaceChangeStats(output: string) {
   return stats;
 }
 
-/** Changes that could not be read; `reason` only when the sandbox itself could not be reached. */
-function unavailableWorkspaceChanges(
-  workspacePath: string,
-  reason?: SessionSandboxUnavailableReason,
-): WorkspaceChanges {
-  return { workspacePath, available: false, ...(reason ? { reason } : {}), changes: [] };
+/** Changes that could not be read, and why. */
+function unavailableWorkspaceChanges(workspacePath: string, reason: WorkspaceUnavailableReason): WorkspaceChanges {
+  return { workspacePath, available: false, reason, changes: [] };
 }
 
 function isWorkspaceChangesScope(value: string): value is WorkspaceChangesScope {
@@ -1163,7 +1161,7 @@ function assembleWorkspaceChanges(workspacePath: string, inspected: InspectedRep
   // One repository: the response is exactly what it was before layouts.
   if (inspected.length === 1) {
     const { changes } = inspected[0]!;
-    if (!changes.available) return unavailableWorkspaceChanges(workspacePath);
+    if (!changes.available) return unavailableWorkspaceChanges(workspacePath, 'unreadable');
     return { workspacePath, ...changes };
   }
 
@@ -1187,6 +1185,7 @@ function assembleWorkspaceChanges(workspacePath: string, inspected: InspectedRep
   return {
     workspacePath,
     available: available.length > 0,
+    ...(available.length === 0 ? { reason: 'unreadable' as const } : {}),
     changes,
     ...totals,
     repositories: groups,
@@ -1277,11 +1276,11 @@ function prefixedEntries<T>(prefix: string, entries: Map<string, T>): [string, T
   return Array.from(entries, ([path, value]): [string, T] => [`${prefix}${path}`, value]);
 }
 
-/** Patches that could not be read; `reason` only when the sandbox itself could not be reached. */
+/** Patches that could not be read, and why. */
 function unavailableWorkspacePatches(
   workspacePath: string,
   scope: WorkspaceChangesScope,
-  reason?: SessionSandboxUnavailableReason,
+  reason: WorkspaceUnavailableReason,
 ): WorkspaceChangePatches {
   return { ...unavailableWorkspaceChanges(workspacePath, reason), scope, patches: {}, omittedPatches: {} };
 }
@@ -1475,7 +1474,8 @@ export function buildFsRoutes(options: { root?: string; sessionFs?: SessionFsDep
         if (!workspacePath) return c.json({ error: 'Missing required query param: workspacePath' }, 400);
         try {
           const session = await resolveAuthorizedSession(loose(c), sessionFs, workspacePath);
-          if (!session || !sessionFs) return c.json(unavailableWorkspaceChanges(workspacePath));
+          // A path that names no Factory session has no sandbox to read changes from.
+          if (!session || !sessionFs) return c.json(unavailableWorkspaceChanges(workspacePath, 'unsupported'));
           return c.json(await listSessionWorkspaceChanges(session, sessionFs));
         } catch (error) {
           const message = error instanceof Error ? error.message : String(error);
@@ -1493,7 +1493,7 @@ export function buildFsRoutes(options: { root?: string; sessionFs?: SessionFsDep
         if (!isWorkspaceChangesScope(scope)) return c.json({ error: 'scope must be branch or uncommitted' }, 400);
         try {
           const session = await resolveAuthorizedSession(loose(c), sessionFs, workspacePath);
-          if (!session || !sessionFs) return c.json(unavailableWorkspacePatches(workspacePath, scope));
+          if (!session || !sessionFs) return c.json(unavailableWorkspacePatches(workspacePath, scope, 'unsupported'));
           return c.json(await listSessionWorkspacePatches(session, scope, sessionFs));
         } catch (error) {
           const message = error instanceof Error ? error.message : String(error);
