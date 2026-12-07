@@ -753,7 +753,7 @@ describe('WorkspaceViewerPanel', () => {
     it.each([
       // A server that predates `reason` meant the sandbox wasn't running.
       [undefined, /The sandbox isn.t running/, true],
-      ['gone', 'The sandbox no longer exists. Wake starts a new one.', true],
+      ['gone', 'The sandbox no longer exists.', true],
       ['not-started', "This workspace isn't open right now.", true],
       // The sandbox is up and git failed, so waking it can't help.
       ['unreadable', /Git couldn.t read this checkout/, false],

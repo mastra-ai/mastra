@@ -9,7 +9,8 @@ const MESSAGES: Record<WorkspaceUnavailableReason, string> = {
   // Also sent for a session that ran before but has no stored VM id, or a
   // sandbox this server holds but hasn't started, so it claims no history.
   'not-started': "This workspace isn't open right now.",
-  gone: 'The sandbox no longer exists. Wake starts a new one.',
+  // Wake's result depends on the host: a sandbox configured with reattach 'required' retries the stored id.
+  gone: 'The sandbox no longer exists.',
   unsupported: "This server can't read the sandbox until the workspace is opened here.",
   'attach-failed': "Couldn't connect to the sandbox.",
   unreadable: "Git couldn't read this checkout.",
