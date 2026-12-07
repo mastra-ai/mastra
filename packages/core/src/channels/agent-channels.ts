@@ -1458,6 +1458,7 @@ export class AgentChannels {
             const platform = (requestContext.get('channel') as ChannelContext | undefined)?.platform;
             return !!platform && !!this.adapterConfigs[platform]?.replyMode;
           },
+          async () => this.getMastra()?.getStorage()?.getStore('memory'),
         ),
       );
     }
