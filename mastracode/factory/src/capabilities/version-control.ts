@@ -83,12 +83,8 @@ export interface CreatePullRequestInput {
   baseBranch: string;
   headBranch: string;
   draft?: boolean;
-  /** End user the write should be attributed to, when the provider supports acting on a user's behalf. */
+  /** End user the write should be attributed to, when the provider supports acting on a user's behalf; GitHub also assigns them. */
   actingUserId?: string;
-  /** Linked Factory user to assign, independently of the repository credential owner. */
-  assigneeUserId?: string;
-  /** Additional linked Factory participants, such as the bound card's creator. */
-  additionalAssigneeUserIds?: string[];
 }
 
 export interface UpdatePullRequestInput extends PullRequestRef {

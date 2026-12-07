@@ -1565,9 +1565,7 @@ export class PlatformGithubIntegration implements FactoryIntegration {
     const assignees = await this.#assignPullRequest(
       input,
       result.number,
-      [input.assigneeUserId ?? input.actingUserId, ...(input.additionalAssigneeUserIds ?? [])].filter(
-        (id): id is string => Boolean(id),
-      ),
+      input.actingUserId ? [input.actingUserId] : [],
       created.url,
     );
     if (assignees) created.assignees = assignees;
