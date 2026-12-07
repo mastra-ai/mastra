@@ -69,7 +69,10 @@ class MeasuringPubSub extends EventEmitterPubSub {
 function scriptedModel(modelSteps: number, toolCallsPerStep: number, recalled: number[]) {
   return new MockLanguageModelV2({
     doStream: async ({ prompt }: any) => {
-      recalled.push(prompt.filter((message: any) => JSON.stringify(message.content).includes('"history ')).length);
+      const historyText = prompt
+        .flatMap((message: any) => (Array.isArray(message.content) ? message.content : []))
+        .filter((part: any) => typeof part.text === 'string' && part.text.startsWith('history '));
+      recalled.push(historyText.reduce((sum: number, part: any) => sum + part.text.length, 0));
       const lastUser = prompt.map((message: any) => message.role).lastIndexOf('user');
       const step = prompt.slice(lastUser).filter((message: any) => message.role === 'assistant').length;
       const parts =
@@ -186,8 +189,8 @@ async function runTurn(turn: {
         ),
       ).toBe(true),
     );
-    // Every message of the thread reached the model, so the events were measured with it in the prompt.
-    expect(recalled).toEqual(Array(turn.modelSteps).fill(turn.historyBytes / 10_000));
+    // The whole thread reached the model on every step, so the events were measured with it in the prompt.
+    expect(recalled).toEqual(Array(turn.modelSteps).fill(turn.historyBytes));
     return { pubsub, runId };
   } finally {
     await mastra.shutdown();
