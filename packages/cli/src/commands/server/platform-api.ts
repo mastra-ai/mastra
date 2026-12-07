@@ -209,6 +209,7 @@ export async function uploadServerDeploy(
     postUploadComplete: c => c.POST('/v1/server/deploys/{id}/upload-complete', { params: { path: { id } } }),
     cancelDeploy: cancel,
     client,
+    token,
     orgId,
   });
 
