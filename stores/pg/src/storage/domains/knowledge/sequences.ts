@@ -1116,17 +1116,19 @@ export class PgKnowledgeSequences implements KnowledgeSequencesStorage {
   async listItemLinkSources(input: {
     refs?: string[];
     toPageIds?: string[];
+    sequenceIds?: string[];
     after?: KnowledgeSequenceItemLinkSource;
     limit?: number;
   }): Promise<KnowledgeSequenceItemLinkSource[]> {
     const refs = [...new Set(input.refs ?? [])];
     const targets = [...new Set(input.toPageIds ?? [])];
-    if (!refs.length && !targets.length) return [];
-    const params: unknown[] = [refs, targets];
+    const sequenceIds = [...new Set(input.sequenceIds ?? [])];
+    if (!refs.length && !targets.length && !sequenceIds.length) return [];
+    const params: unknown[] = [refs, targets, sequenceIds];
     let after = '';
     if (input.after) {
       params.push(input.after.sequenceId, input.after.itemId);
-      after = ` AND ("sequenceId", "itemId") > ($3, $4)`;
+      after = ` AND ("sequenceId", "itemId") > ($4, $5)`;
     }
     let limit = '';
     if (input.limit !== undefined) {
@@ -1134,7 +1136,7 @@ export class PgKnowledgeSequences implements KnowledgeSequencesStorage {
       limit = ` LIMIT $${params.length}`;
     }
     const rows = await this.#client.any(
-      `SELECT DISTINCT "sequenceId", "itemId" FROM ${this.#t.itemLinks} WHERE (EXISTS (SELECT 1 FROM unnest($1::text[]) r WHERE "ref" = r OR starts_with("ref", r || '@')) OR "toPageId" = ANY($2::text[]))${after} ORDER BY "sequenceId", "itemId"${limit}`,
+      `SELECT DISTINCT "sequenceId", "itemId" FROM ${this.#t.itemLinks} WHERE (EXISTS (SELECT 1 FROM unnest($1::text[]) r WHERE "ref" = r OR starts_with("ref", r || '@')) OR "toPageId" = ANY($2::text[]) OR "sequenceId" = ANY($3::text[]))${after} ORDER BY "sequenceId", "itemId"${limit}`,
       params,
     );
     return rows.map(row => ({ sequenceId: String(row.sequenceId), itemId: String(row.itemId) }));

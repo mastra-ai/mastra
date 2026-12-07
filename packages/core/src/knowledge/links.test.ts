@@ -306,6 +306,27 @@ describe('timeline item body links', () => {
     expect(await edges(newBook.id)).toEqual([[timeline.id, 'body', 1]]);
   });
 
+  it('re-resolves only linking items, at most one chunk, when a timeline moves', async () => {
+    const { storage, scope, timeline, write, edges } = await setup();
+    const book = await storage.createPage({ parentId: scope.id, key: 'runbook', name: 'Runbook', provenance });
+    const folder = await storage.createPage({ parentId: scope.id, key: 'folder', name: 'Folder', provenance });
+    for (let i = 0; i < 300; i++) await write(`plain${i}`, 'no links here');
+    const linkers = MAX_KNOWLEDGE_LINK_REFRESH_SOURCES + 20;
+    for (let i = 0; i < linkers; i++) await write(`m${i}`, 'see [[Runbook]]');
+    const replaced = vi.spyOn(storage.sequences, 'replaceItemLinks');
+    const warnings: string[] = [];
+    await moveKnowledgePageAndRelink(storage, message => warnings.push(message), {
+      id: timeline.id,
+      expectedVersion: (await storage.getPage({ id: timeline.id, read: 'all' }))!.version,
+      parentId: folder.id,
+      provenance,
+    });
+    expect(replaced.mock.calls.length).toBeLessThanOrEqual(MAX_KNOWLEDGE_LINK_REFRESH_SOURCES);
+    expect(replaced.mock.calls.every(([input]) => input.bodyLinks.length > 0)).toBe(true);
+    expect(warnings).toEqual([expect.stringContaining('timeline items on "#general"')]);
+    expect(await edges(book.id)).toEqual([[timeline.id, 'body', linkers]]);
+  });
+
   it('re-resolves at most one chunk of linking items when a page they link moves', async () => {
     const { storage, scope, timeline, write, edges } = await setup();
     const book = await storage.createPage({ parentId: scope.id, key: 'runbook', name: 'Runbook', provenance });

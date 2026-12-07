@@ -2172,8 +2172,10 @@ export function createKnowledgeSequenceTests(createStore: () => Promise<Knowledg
 
     describe('item body links', () => {
       const link = (toPageId: string | null, ref: string, count = 1) => ({ ref, toPageId, count });
-      const sources = async (sequences: KnowledgeSequencesStorage, input: { refs?: string[]; toPageIds?: string[] }) =>
-        (await sequences.listItemLinkSources(input)).map(source => [source.sequenceId, source.itemId]).sort();
+      const sources = async (
+        sequences: KnowledgeSequencesStorage,
+        input: { refs?: string[]; toPageIds?: string[]; sequenceIds?: string[] },
+      ) => (await sequences.listItemLinkSources(input)).map(source => [source.sequenceId, source.itemId]).sort();
 
       async function linked() {
         const base = await setup();
@@ -2229,6 +2231,20 @@ export function createKnowledgeSequenceTests(createStore: () => Promise<Knowledg
         const last = await sequences.listItemLinkSources({ toPageIds: [target.id], after: second[1]!, limit: 2 });
         expect(last).toEqual(all.slice(4));
         expect(await sequences.listItemLinkSources({ toPageIds: [target.id], after: all[4]! })).toEqual([]);
+      });
+
+      it('lists the items of a sequence that hold body links, skipping items without any, with bounded continuation', async () => {
+        const { sequences, page, item, target, rota } = await linked();
+        const first = await item('a', 1, { body: '[[Runbook]]', bodyLinks: [link(target.id, 'runbook')] });
+        await item('plain', 2, { body: 'no links' });
+        const second = await item('b', 3, { body: '[[Missing]]', bodyLinks: [link(null, 'missing')] });
+        const expected = [first.item.id, second.item.id].sort();
+        const one = await sequences.listItemLinkSources({ sequenceIds: [page.id], limit: 1 });
+        expect(one).toEqual([{ sequenceId: page.id, itemId: expected[0] }]);
+        const two = await sequences.listItemLinkSources({ sequenceIds: [page.id], after: one[0]!, limit: 1 });
+        expect(two).toEqual([{ sequenceId: page.id, itemId: expected[1] }]);
+        expect(await sequences.listItemLinkSources({ sequenceIds: [page.id], after: two[0]! })).toEqual([]);
+        expect(await sequences.listItemLinkSources({ sequenceIds: [rota.id] })).toEqual([]);
       });
 
       it('discovers unresolved composite refs by literal page prefix with bounded continuation', async () => {

@@ -559,15 +559,18 @@ export class InMemoryKnowledgeSequencesStorage extends KnowledgeSequencesStorage
   async listItemLinkSources(input: {
     refs?: string[];
     toPageIds?: string[];
+    sequenceIds?: string[];
     after?: KnowledgeSequenceItemLinkSource;
     limit?: number;
   }): Promise<KnowledgeSequenceItemLinkSource[]> {
     const refs = new Set(input.refs ?? []);
     const targets = new Set(input.toPageIds ?? []);
+    const sequenceIds = new Set(input.sequenceIds ?? []);
     const after = input.after;
     const sources: KnowledgeSequenceItemLinkSource[] = [];
     for (const [key, links] of this.#s.itemLinks) {
       if (
+        (links.length > 0 && sequenceIds.has((JSON.parse(key) as [string, string])[0])) ||
         links.some(
           link =>
             [...refs].some(ref => link.ref === ref || link.ref.startsWith(`${ref}@`)) ||

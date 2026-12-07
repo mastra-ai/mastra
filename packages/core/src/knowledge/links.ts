@@ -500,6 +500,34 @@ export async function updateKnowledgeLinks(
   }
 }
 
+/**
+ * Re-resolves the timeline items on `pages` that hold body links, for a move that may have carried them
+ * into another scope. Items without links resolve the same anywhere, so they cost nothing. At most
+ * {@link MAX_KNOWLEDGE_LINK_REFRESH_SOURCES} items; past that it throws {@link KnowledgeLinkRefreshIncompleteError}.
+ */
+export async function relinkMovedKnowledgeItems(storage: KnowledgeStorage, pages: KnowledgePage[]): Promise<void> {
+  const sequences = storage.sequences;
+  if (!sequences || !pages.length) return;
+  const timelines = (await sequences.listSequenceSummaries({ pageIds: pages.map(page => page.id), read: 'all' })).map(
+    sequence => sequence.pageId,
+  );
+  if (!timelines.length) return;
+  const sources = await sequences.listItemLinkSources({
+    sequenceIds: timelines,
+    limit: MAX_KNOWLEDGE_LINK_REFRESH_SOURCES + 1,
+  });
+  await refreshKnowledgeItemLinks(storage, sources.slice(0, MAX_KNOWLEDGE_LINK_REFRESH_SOURCES));
+  if (sources.length > MAX_KNOWLEDGE_LINK_REFRESH_SOURCES) {
+    const names = pages
+      .filter(page => timelines.includes(page.id))
+      .map(page => `"${page.name}"`)
+      .join(', ');
+    throw new KnowledgeLinkRefreshIncompleteError(
+      `More than ${MAX_KNOWLEDGE_LINK_REFRESH_SOURCES} timeline items on ${names} link pages; the rest kept the links they had before the move`,
+    );
+  }
+}
+
 /** Rebuilds the body links of every live item on the timeline `page` from its text. */
 export async function reindexKnowledgeItemLinks(storage: KnowledgeStorage, page: KnowledgePage): Promise<void> {
   const sequences = storage.sequences;
