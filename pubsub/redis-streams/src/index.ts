@@ -736,6 +736,18 @@ export class RedisStreamsPubSub extends PubSub implements LeaseProvider {
     });
   }
 
+  /**
+   * Destroy a fan-out subscription's private group. On a topic listed in
+   * `deleteAcknowledgedTopics` this also trims the entries only that group
+   * was keeping.
+   */
+  #destroyFanoutGroup(topic: string, streamKey: string, group: string): Promise<unknown> {
+    if (!this.#deleteAcknowledgedTopics.has(topic)) {
+      return this.#writeClient.xGroupDestroy(streamKey, group);
+    }
+    return this.#writeClient.eval(DESTROY_GROUP_AND_TRIM_SCRIPT, { keys: [streamKey], arguments: [group] });
+  }
+
   /** The Redis key of `topic`'s stream, for read-only inspection (e.g. `XINFO GROUPS`). */
   streamKey(topic: string): string {
     return this.#streamKey(topic);
@@ -1064,7 +1076,7 @@ export class RedisStreamsPubSub extends PubSub implements LeaseProvider {
       // Not awaited: if Redis froze, this command stalls too, and the caller
       // must still get the timeout instead of hanging.
       if (!isGrouped) {
-        void this.#writeClient.xGroupDestroy(streamKey, group).catch(destroyErr => {
+        void this.#destroyFanoutGroup(topic, streamKey, group).catch(destroyErr => {
           this.#logger?.debug?.('redis-streams: xGroupDestroy failed', { topic, group, error: errorText(destroyErr) });
         });
       }
@@ -1280,14 +1292,7 @@ export class RedisStreamsPubSub extends PubSub implements LeaseProvider {
     // For fan-out, drop the private group entirely so the stream can be reclaimed.
     if (!sub.isGrouped) {
       try {
-        if (this.#deleteAcknowledgedTopics.has(sub.topic)) {
-          await this.#writeClient.eval(DESTROY_GROUP_AND_TRIM_SCRIPT, {
-            keys: [sub.streamKey],
-            arguments: [sub.group],
-          });
-        } else {
-          await this.#writeClient.xGroupDestroy(sub.streamKey, sub.group);
-        }
+        await this.#destroyFanoutGroup(sub.topic, sub.streamKey, sub.group);
       } catch (err) {
         this.#logger?.debug?.('redis-streams: xGroupDestroy failed', {
           topic: sub.topic,
