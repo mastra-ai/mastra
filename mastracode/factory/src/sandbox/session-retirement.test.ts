@@ -1125,6 +1125,26 @@ describe('SessionRetirementCoordinator.resetSessionSandbox', () => {
     expect(setups).toEqual(['vm-old', 'vm-new-1']);
   });
 
+  it('drops a read-only attachment to the VM it replaces', async () => {
+    const storage = new SourceControlStorageInMemory();
+    const session = await seedStartedSession(storage);
+    const entry = getSessionSandbox(session.id, 'acme/mastra', () => new VmSandbox({ vmId: 'vm-old' }));
+    entry.workdir = '/workspace/mastra';
+    const calls: string[] = [];
+    const attachable = attachableFactorySandbox(calls);
+    // Built after the instance, so constructing it did not drop the attachment.
+    // The row as read before the reset, still naming the old VM, as a read in flight holds it.
+    const before = { ...session };
+    const attach = () => attachSessionSandbox(before, { sandbox: attachable, sourceControl: async () => storage });
+    await expect(attach()).resolves.toHaveProperty('attachment');
+
+    await expect(reset(new SessionRetirementCoordinator(), storage, session.sessionId)).resolves.toBe('reset');
+    // A kept attachment would answer from the old VM without a new start.
+    await expect(attach()).resolves.toHaveProperty('attachment');
+
+    expect(calls).toEqual(['start:vm-old:required', 'start:vm-old:required']);
+  });
+
   it('does not report the VM the user asked for as a replacement', async () => {
     const storage = new SourceControlStorageInMemory();
     const session = await seedStartedSession(storage);

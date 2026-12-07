@@ -390,8 +390,8 @@ export class SessionRetirementCoordinator {
   /**
    * Replace this process's VM for the session. Removes the failure markers of
    * a local sandbox first, and has its next start drop them again, then
-   * forgets the failed setup commands, the VM id recorded against the old VM
-   * and the replaced-VM note.
+   * forgets the failed setup commands, the VM id recorded against the old VM,
+   * the replaced-VM note and any read-only attachment to the old VM.
    */
   async #resetSessionSandbox(input: RecreateSessionSandboxInput): Promise<'reset' | 'not-found' | 'not-here'> {
     const session = await input.sourceControl.sessions.getBySessionId(input.sessionId);
@@ -417,6 +417,10 @@ export class SessionRetirementCoordinator {
     // The user asked for the new VM, so its first start is not news to the agent.
     forgetSessionSandboxVmId(session.id);
     clearSessionSandboxNote(session.sessionId);
+    // A read-only attachment would still point at the destroyed VM.
+    // Constructing the session's instance dropped any earlier one; this
+    // covers one made since.
+    dropSessionSandboxAttachment(session.id);
     // Re-read: a start that settled while this reset waited may have stored a newer workdir.
     const latest = await input.sourceControl.sessions.getBySessionId(input.sessionId);
     await input.sourceControl.sessions.setSandbox({
