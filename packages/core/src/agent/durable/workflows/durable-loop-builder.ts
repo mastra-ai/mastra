@@ -663,6 +663,8 @@ export class DurableAgenticLoopBuilder extends BaseAgenticLoopBuilder {
           // CachingPubSub follows that bus (Phase 2 Item 5). Toggling it to
           // `false` changes nothing there.
           sharePubsub: true,
+          // Nothing waits on this nested run by its own id; the agent starts and resumes the outer loop.
+          publishNestedFinish: false,
           // Generic boot-time restart must not re-drive agent loops — recovery
           // is owned by the dedicated opt-in path (`recovery.durableAgents:
           // 'auto'`) with leasing/fencing (issue #22598).
@@ -686,7 +688,6 @@ export class DurableAgenticLoopBuilder extends BaseAgenticLoopBuilder {
               ...(state.signalsStored ? { signalsStored: true } : {}),
               messageListState: state.messageListState,
               initialUntaggedSystemMessages: state.initialUntaggedSystemMessages,
-              toolsMetadata: state.toolsMetadata,
               modelConfig: state.modelConfig,
               modelList: state.modelList,
               options: state.options,
@@ -710,7 +711,8 @@ export class DurableAgenticLoopBuilder extends BaseAgenticLoopBuilder {
         )
         // Step 1: Execute LLM
         .then(llmExecutionStep)
-        // Step 2: Extract tool calls as array for foreach (forward model_step span for nesting)
+        // Step 2: Extract tool calls as array for foreach. A foreach sends every item on each item's
+        // event, so the items carry the model_step span's id and each tool step looks the span up.
         .map(
           async ({ inputData, getInitData }) => {
             const llmOutput = inputData as DurableLLMStepOutput;
@@ -723,7 +725,7 @@ export class DurableAgenticLoopBuilder extends BaseAgenticLoopBuilder {
             return (llmOutput.toolCalls ?? []).map(toolCall => ({
               ...toolCall,
               scopeGrant: llmOutput.state?.scopeGrant,
-              stepSpanData: llmOutput.stepSpanData,
+              stepSpanId: (llmOutput.stepSpanData as { id?: string } | undefined)?.id,
               completionStartTime: llmOutput.completionStartTime,
               timeToFirstTokenMs: llmOutput.timeToFirstTokenMs,
               // A suspended step never emits step-finish, so its usage rides on the suspension chunk.

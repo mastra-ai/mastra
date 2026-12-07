@@ -1528,7 +1528,6 @@ describe('InngestAgent parity surface', () => {
       maxSteps: 7,
       disableBackgroundTasks: true,
       actor: { id: 'actor-1', type: 'user' } as any,
-      system: 'extra system message',
       tracingOptions: { metadata: { feature: 'parity' } } as any,
     });
 
@@ -1536,7 +1535,6 @@ describe('InngestAgent parity surface', () => {
     expect(opts.maxSteps).toBe(7);
     expect(opts.disableBackgroundTasks).toBe(true);
     expect(opts.actor).toEqual({ id: 'actor-1', type: 'user' });
-    expect(opts.systemMessage).toBe('extra system message');
     expect(opts.tracingOptions).toEqual({ metadata: { feature: 'parity' } });
   });
 

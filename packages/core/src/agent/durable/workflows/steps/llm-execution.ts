@@ -160,7 +160,6 @@ const durableLLMInputSchema = z.object({
   signalsStored: z.boolean().optional(),
   messageListState: z.any(), // SerializedMessageListState
   initialUntaggedSystemMessages: z.array(z.any()).optional(),
-  toolsMetadata: z.array(z.any()),
   modelConfig: z.object({
     provider: z.string(),
     modelId: z.string(),
@@ -489,7 +488,7 @@ export function createDurableLLMExecutionStep(_options?: DurableLLMExecutionStep
 
       // The previous iteration's step has ended, maybe on another worker.
       const runEntry = getRunRegistryEntry(runId, mastra as Mastra | undefined);
-      if (runEntry) runEntry.openStepSpan = undefined;
+      if (runEntry) runEntry.openStepSpan = runEntry.openStepSpanData = undefined;
 
       let request: any = {};
 
@@ -3603,7 +3602,10 @@ export function createDurableLLMExecutionStep(_options?: DurableLLMExecutionStep
             // Don't end the spans yet - they will be ended after tool execution
             const stepSpanData =
               hasToolCalls && !processOutputStepTripwire ? modelSpanTracker?.exportCurrentStep() : undefined;
-            if (registryEntry && stepSpanData) registryEntry.openStepSpan = observability?.rebuildSpan(stepSpanData);
+            if (registryEntry && stepSpanData) {
+              registryEntry.openStepSpan = observability?.rebuildSpan(stepSpanData);
+              registryEntry.openStepSpanData = stepSpanData;
+            }
             const stepFinishPayload =
               hasToolCalls && !processOutputStepTripwire ? modelSpanTracker?.getPendingStepFinishPayload() : undefined;
 
