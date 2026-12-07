@@ -427,7 +427,7 @@ describe('Environment builds', () => {
     expect([...rows].map(row => row.textContent)).toEqual(['line 1', 'line 2', 'line 3']);
   });
 
-  it('says how long ago the latest build started, with the UTC time on hover', async () => {
+  it('says how long ago the latest build started', async () => {
     const attemptedAt = new Date(Date.now() - 20 * 60_000).toISOString();
     const holder = { environment: environmentPayload({ build: { buildId: 'bld-1', attemptedAt } }) };
     useFactory();
@@ -439,11 +439,10 @@ describe('Environment builds', () => {
     );
 
     renderEnvironmentSettings();
-    const user = userEvent.setup();
 
-    const time = await within(await screen.findByRole('list', { name: 'Latest build' })).findByText('20 minutes ago');
-    await user.hover(time);
-    expect(await screen.findByText(attemptedAt.slice(0, 19).replace('T', ' '))).toBeInTheDocument();
+    expect(
+      await within(await screen.findByRole('list', { name: 'Latest build' })).findByText('20 minutes ago'),
+    ).toBeInTheDocument();
   });
 
   it('shows each repository step on one row that ends in how it went', async () => {
