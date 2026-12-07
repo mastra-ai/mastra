@@ -961,6 +961,33 @@ describe('PlatformSandbox', () => {
       expect(urls.some(url => url.endsWith('/projects/proj_123/sandbox'))).toBe(false);
       expect(urls.every(url => url.includes('/sandbox/sbx_gone'))).toBe(true);
     });
+
+    it('never provisions after a file operation finds the reattached sandbox gone (410)', async () => {
+      // File operations mint their lease on their own path, apart from exec.
+      vi.stubEnv('MASTRA_WORKSPACE_PROXY_URL', 'https://proxy.test');
+      const fetchMock = vi
+        .fn()
+        .mockResolvedValueOnce(json({ id: 'sbx_gone', createdAt: '2026-06-26T00:00:00.000Z', destroyedAt: null }))
+        .mockImplementation(async () =>
+          json({ error: { message: 'Sandbox has been destroyed', type: 'sandbox_destroyed' } }, { status: 410 }),
+        );
+      const sandbox = strictSandbox(fetchMock);
+
+      await expect(sandbox._start()).resolves.toEqual({ outcome: 'connected' });
+      await expect(sandbox.filesystem.readFile('/a.txt')).rejects.toMatchObject({
+        code: 'SANDBOX_REATTACH_FAILED',
+        details: { sandboxId: 'sbx_gone', reason: '410' },
+      });
+      expect(String(fetchMock.mock.calls[1]![0])).toBe(
+        'https://proxy.test/v1/e2b/projects/proj_123/sandbox/sbx_gone/exec-lease',
+      );
+      // The next call starts again against the same id and fails there.
+      await expect(sandbox.filesystem.readFile('/a.txt')).rejects.toMatchObject({ code: 'SANDBOX_REATTACH_FAILED' });
+
+      const urls = fetchMock.mock.calls.map(call => String(call[0]));
+      expect(urls.some(url => url.endsWith('/projects/proj_123/sandbox'))).toBe(false);
+      expect(urls.every(url => url.includes('/sandbox/sbx_gone'))).toBe(true);
+    });
   });
 
   it('exposes the platform-assigned sandbox id via getInfo metadata for reattach persistence', async () => {
