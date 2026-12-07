@@ -2296,12 +2296,16 @@ function threadLeaseLoss(engine: EngineVariant) {
     }
     const pubsub = new StalledHandoverPubSub(shared);
     let ticks = 0;
+    // The third tick waits until renewals stall, so the lease always lapses while the run still has ticks to run. On
+    // a starved CI worker the run could otherwise finish before the stall began, and no retake would ever start.
+    let stallArmed!: () => void;
+    const stallStarted = new Promise<void>(resolve => (stallArmed = resolve));
     const tick = createTool({
       id: 'tick',
       description: 'Tick once',
       inputSchema: z.object({}),
       execute: async () => {
-        ticks++;
+        if (++ticks === 3) await stallStarted;
         await new Promise(resolve => setTimeout(resolve, 100));
         return 'ticked';
       },
@@ -2316,7 +2320,17 @@ function threadLeaseLoss(engine: EngineVariant) {
 
     let resume!: () => void;
     pubsub.stalled = new Promise<void>(resolve => (resume = resolve));
-    await handover;
+    stallArmed();
+    let handoverTimer: ReturnType<typeof setTimeout> | undefined;
+    await Promise.race([
+      handover,
+      new Promise<never>((_, reject) => {
+        handoverTimer = setTimeout(
+          () => reject(new Error('the run never took back its lapsed lease, so the retake handover never started')),
+          5_000,
+        );
+      }),
+    ]).finally(() => clearTimeout(handoverTimer));
     expect(isRetakeLeaseOwner(shared.owner(key))).toBe(true);
 
     // The fence must wait for that handover instead of stopping the run. Once it has read the token as owner it
