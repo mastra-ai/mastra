@@ -440,16 +440,17 @@ function RepoStepText({
         failed && 'text-destructive-indicator',
       )}
     >
-      <span className="inline-flex w-4 justify-center">
-        {running ? (
-          <Spinner size="sm" aria-label="Running" />
-        ) : (
-          <>
-            {ok && <Check aria-hidden className="size-icon-sm text-badge-green-foreground" strokeWidth={3} />}
-            {failed && <X aria-hidden className="size-icon-sm text-destructive-indicator" strokeWidth={3} />}
-          </>
-        )}
-      </span>
+      {(running || ok || failed) && (
+        <span className="inline-flex w-4 justify-center">
+          {running ? (
+            <Spinner size="sm" aria-label="Running" />
+          ) : ok ? (
+            <Check aria-hidden className="size-icon-sm text-badge-green-foreground" strokeWidth={3} />
+          ) : (
+            <X aria-hidden className="size-icon-sm text-destructive-indicator" strokeWidth={3} />
+          )}
+        </span>
+      )}
       <span>
         {failed ? text.failed : ok ? text.ok : running ? text.running : text.ok.replace(/ into .*$/, '')}
         {command && <span className="font-normal">: {command}</span>}
