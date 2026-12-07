@@ -9,6 +9,7 @@ import { createSignal } from '../agent/signals';
 import type { AgentSignalContents, AgentSignalInput } from '../agent/signals';
 import { MastraError } from '../error';
 import { getErrorFromUnknown } from '../error/utils';
+import { NoopLeaseProvider, resolveLeaseProvider } from '../events/pubsub';
 import { RegisteredLogger } from '../logger/constants';
 import type { IMastraLogger } from '../logger/logger';
 import type { Mastra } from '../mastra';
@@ -617,7 +618,19 @@ export class AgentChannels {
             'Channels require storage to be configured on the Mastra instance. Configure a storage provider like LibSQLStore.',
           );
         }
-        this.stateAdapter = new MastraStateAdapter(memoryStore, () => this.getOwnerId(), this.logger);
+        const leaseProvider = resolveLeaseProvider(mastra.pubsub);
+        if (leaseProvider === NoopLeaseProvider) {
+          this.log(
+            'warn',
+            'The configured pubsub cannot lease, so message dedup is per process: workers behind a load balancer may reply to the same message twice. Use a pubsub that supports leasing (e.g. @mastra/redis-streams) to share it.',
+          );
+        }
+        this.stateAdapter = new MastraStateAdapter(
+          memoryStore,
+          () => this.getOwnerId(),
+          this.logger,
+          leaseProvider === NoopLeaseProvider ? undefined : leaseProvider,
+        );
         this.log('info', 'Using MastraStateAdapter (subscriptions persist across restarts)');
       }
 

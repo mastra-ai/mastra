@@ -1,5 +1,6 @@
 import type { Lock, QueueEntry, StateAdapter } from 'chat';
 
+import type { LeaseProvider } from '../events/pubsub';
 import type { IMastraLogger } from '../logger/logger';
 import type { MemoryStorage } from '../storage/domains/memory/base';
 
@@ -14,13 +15,16 @@ interface CachedValue<T = unknown> {
  * Thread subscriptions are persisted to the Mastra `MemoryStorage` domain
  * using thread metadata (`channel_subscribed`), so they survive restarts.
  *
- * Cache, locks, and dedup keys remain in-memory — they are inherently
- * short-lived (seconds to minutes) and don't need persistence.
+ * One-shot claims (`setIfNotExists` with a TTL, e.g. message dedup) and locks
+ * go through the pubsub's {@link LeaseProvider} when one is given, so workers
+ * sharing a lease backend (Redis, Valkey) agree on who handles a message.
+ * Cached values, lists, and queues stay in-memory per process.
  */
 export class MastraStateAdapter implements StateAdapter {
   private memoryStore: MemoryStorage;
   private getOwnerId?: () => string | null;
   private logger?: IMastraLogger;
+  private leaseProvider?: LeaseProvider;
   private connected = false;
   private connectPromise: Promise<void> | null = null;
 
@@ -30,10 +34,16 @@ export class MastraStateAdapter implements StateAdapter {
   private readonly lists = new Map<string, { values: unknown[]; expiresAt: number | null }>();
   private readonly queues = new Map<string, QueueEntry[]>();
 
-  constructor(memoryStore: MemoryStorage, getOwnerId?: () => string | null, logger?: IMastraLogger) {
+  constructor(
+    memoryStore: MemoryStorage,
+    getOwnerId?: () => string | null,
+    logger?: IMastraLogger,
+    leaseProvider?: LeaseProvider,
+  ) {
     this.memoryStore = memoryStore;
     this.getOwnerId = getOwnerId;
     this.logger = logger;
+    this.leaseProvider = leaseProvider;
   }
 
   async connect(): Promise<void> {
@@ -127,6 +137,12 @@ export class MastraStateAdapter implements StateAdapter {
         return false;
       }
     }
+    // A fresh owner per claim: acquiring with the same owner again succeeds,
+    // so reusing one would let a retried delivery win twice. Claims are never
+    // released; they expire with their TTL.
+    if (ttlMs && !(await this.acquireSharedLease(this.leaseKey('claim', key), crypto.randomUUID(), ttlMs))) {
+      return false;
+    }
     this.cache.set(key, {
       value,
       expiresAt: ttlMs ? Date.now() + ttlMs : null,
@@ -182,6 +198,7 @@ export class MastraStateAdapter implements StateAdapter {
       token: crypto.randomUUID(),
       expiresAt: Date.now() + ttlMs,
     };
+    if (!(await this.acquireSharedLease(this.leaseKey('lock', threadId), lock.token, ttlMs))) return null;
     this.locks.set(threadId, lock);
     return lock;
   }
@@ -191,6 +208,7 @@ export class MastraStateAdapter implements StateAdapter {
     if (existing && existing.token === lock.token) {
       this.locks.delete(lock.threadId);
     }
+    await this.withSharedLease(leases => leases.releaseLease(this.leaseKey('lock', lock.threadId), lock.token));
   }
 
   async extendLock(lock: Lock, ttlMs: number): Promise<boolean> {
@@ -200,12 +218,24 @@ export class MastraStateAdapter implements StateAdapter {
       this.locks.delete(lock.threadId);
       return false;
     }
+    const renewed = await this.withSharedLease(leases =>
+      leases.renewLease(this.leaseKey('lock', lock.threadId), lock.token, ttlMs),
+    );
+    if (renewed === false) {
+      this.locks.delete(lock.threadId);
+      return false;
+    }
     existing.expiresAt = Date.now() + ttlMs;
     return true;
   }
 
   async forceReleaseLock(threadId: string): Promise<void> {
     this.locks.delete(threadId);
+    const key = this.leaseKey('lock', threadId);
+    await this.withSharedLease(async leases => {
+      const owner = await leases.getLeaseOwner(key);
+      if (owner) await leases.releaseLease(key, owner);
+    });
   }
 
   // ---------------------------------------------------------------------------
@@ -244,6 +274,31 @@ export class MastraStateAdapter implements StateAdapter {
     for (const [id, lock] of this.locks) {
       if (lock.expiresAt <= now) this.locks.delete(id);
     }
+  }
+
+  /** Scoped per agent: two agents on one workspace each handle the same message. */
+  private leaseKey(kind: 'claim' | 'lock', key: string): string {
+    return `mastra:channels:v1:${kind}:${JSON.stringify([this.getOwnerId?.() ?? null, key])}`;
+  }
+
+  /**
+   * Run `fn` against the shared lease backend. Returns `undefined` without a
+   * backend or when it fails: a lease outage falls back to per-process state
+   * (a possible duplicate) rather than dropping the user's message.
+   */
+  private async withSharedLease<T>(fn: (leases: LeaseProvider) => Promise<T>): Promise<T | undefined> {
+    if (!this.leaseProvider) return undefined;
+    try {
+      return await fn(this.leaseProvider);
+    } catch (error) {
+      this.logger?.warn('Channel lease backend failed; falling back to per-process state', { error });
+      return undefined;
+    }
+  }
+
+  private async acquireSharedLease(key: string, owner: string, ttlMs: number): Promise<boolean> {
+    const result = await this.withSharedLease(leases => leases.acquireLease(key, owner, ttlMs));
+    return result?.acquired !== false;
   }
 
   /**

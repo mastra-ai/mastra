@@ -507,6 +507,8 @@ The default in-memory pub/sub can't cross instance boundaries, so on serverless 
 
 Without a shared pub/sub, that instance can't reach the active run and starts its own, leaving the original run untouched and the thread processed twice.
 
+The same applies to duplicate deliveries. Slack sends both `app_mention` and `message.channels` for one mention, and a load balancer can route them to different instances. A pub/sub that supports leases, such as Redis Streams, lets instances agree that only one of them handles each message. With a pub/sub that can't lease, Mastra logs a warning at startup and each instance deduplicates on its own.
+
 Configure a shared pub/sub backed by Redis Streams on the `Mastra` instance so leases and signals coordinate across instances, and a server cache on the same Redis so every instance reads the same agent run streams:
 
 ```typescript title="src/mastra/index.ts"

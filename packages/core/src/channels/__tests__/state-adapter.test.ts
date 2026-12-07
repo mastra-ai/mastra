@@ -1,5 +1,7 @@
 import { describe, it, expect, beforeEach, vi } from 'vitest';
 
+import { EventEmitterPubSub } from '../../events/event-emitter';
+import type { LeaseProvider } from '../../events/pubsub';
 import { InMemoryDB } from '../../storage/domains/inmemory-db';
 import { InMemoryMemory } from '../../storage/domains/memory/inmemory';
 import { MastraStateAdapter } from '../state-adapter';
@@ -374,6 +376,59 @@ describe('MastraStateAdapter', () => {
       await unboundAdapter.connect();
 
       expect(await unboundAdapter.isSubscribed(externalThreadId)).toBe(true);
+    });
+  });
+
+  describe('shared leases across workers', () => {
+    function workers(leases: LeaseProvider = new EventEmitterPubSub()) {
+      return [
+        new MastraStateAdapter(memoryStore, () => 'bot', undefined, leases),
+        new MastraStateAdapter(memoryStore, () => 'bot', undefined, leases),
+      ] as const;
+    }
+
+    it('grants a one-shot claim to exactly one worker until it expires', async () => {
+      const [a, b] = workers();
+      const claims = await Promise.all([
+        a.setIfNotExists('dedupe:slack:1', true, 50),
+        b.setIfNotExists('dedupe:slack:1', true, 50),
+      ]);
+      expect(claims.filter(Boolean)).toHaveLength(1);
+      // The winner retrying is still a duplicate.
+      expect(await a.setIfNotExists('dedupe:slack:1', true, 50)).toBe(false);
+      expect(await b.setIfNotExists('dedupe:slack:1', true, 50)).toBe(false);
+
+      await new Promise(resolve => setTimeout(resolve, 80));
+      expect(await b.setIfNotExists('dedupe:slack:1', true, 50)).toBe(true);
+    });
+
+    it('holds a thread lock across workers until it is released', async () => {
+      const [a, b] = workers();
+      const lock = await a.acquireLock('thread-1', 5000);
+      expect(lock).not.toBeNull();
+      expect(await b.acquireLock('thread-1', 5000)).toBeNull();
+      expect(await a.extendLock(lock!, 5000)).toBe(true);
+
+      await a.releaseLock(lock!);
+      const next = await b.acquireLock('thread-1', 5000);
+      expect(next).not.toBeNull();
+
+      // Force-released and taken by another worker: the old holder cannot extend.
+      await a.forceReleaseLock('thread-1');
+      const stolen = await a.acquireLock('thread-1', 5000);
+      expect(stolen).not.toBeNull();
+      expect(await b.extendLock(next!, 5000)).toBe(false);
+    });
+
+    it('falls back to per-process state when the lease backend errors', async () => {
+      const failing = new EventEmitterPubSub();
+      vi.spyOn(failing, 'acquireLease').mockRejectedValue(new Error('redis down'));
+      const warn = vi.fn();
+      const worker = new MastraStateAdapter(memoryStore, () => 'bot', { warn } as any, failing);
+
+      expect(await worker.setIfNotExists('dedupe:slack:1', true, 5000)).toBe(true);
+      expect(await worker.setIfNotExists('dedupe:slack:1', true, 5000)).toBe(false);
+      expect(warn).toHaveBeenCalledTimes(1);
     });
   });
 });
