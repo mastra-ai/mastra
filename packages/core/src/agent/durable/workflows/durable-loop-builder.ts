@@ -91,6 +91,7 @@ import {
   buildDeferredStepFinishChunk,
   durableStopConditionSteps,
   loadAccumulatedSteps,
+  loadRunConstants,
   storeAccumulatedSteps,
   expandDurableSteps,
   carriedSpanClocks,
@@ -714,12 +715,12 @@ export class DurableAgenticLoopBuilder extends BaseAgenticLoopBuilder {
         // Step 2: Extract tool calls as array for foreach. A foreach sends every item on each item's
         // event, so the items carry the model_step span's id and each tool step looks the span up.
         .map(
-          async ({ inputData, getInitData }) => {
-            const llmOutput = inputData as DurableLLMStepOutput;
-            const state = getInitData() as IterationState | undefined;
+          async params => {
+            const llmOutput = params.inputData as DurableLLMStepOutput;
+            const state = params.getInitData() as IterationState | undefined;
             const sideBySide = toolCallsRunSideBySide({
               options: state?.options,
-              toolsMetadata: state?.toolsMetadata,
+              toolsMetadata: (await loadRunConstants(params, state)).toolsMetadata,
               toolCalls: llmOutput.toolCalls,
             });
             return (llmOutput.toolCalls ?? []).map(toolCall => ({
@@ -745,10 +746,16 @@ export class DurableAgenticLoopBuilder extends BaseAgenticLoopBuilder {
         .foreach(toolCallStep, {
           concurrency: ({ inputData, getInitData }) => {
             const state = getInitData() as IterationState | undefined;
+            const toolCalls = inputData as DurableToolCallInput[];
+            // A resolver can't read workflow state. When the run keeps toolsMetadata there,
+            // extract-tool-calls already checked the calls against it and marked calls that run side by side.
+            if (!state?.toolsMetadata && toolCalls?.length > 1 && !toolCalls.some(toolCall => toolCall.sideBySide)) {
+              return 1;
+            }
             return resolveDurableToolCallConcurrency({
               options: state?.options,
               toolsMetadata: state?.toolsMetadata,
-              toolCalls: inputData as DurableToolCallInput[],
+              toolCalls,
             });
           },
         })
@@ -1200,8 +1207,12 @@ export class DurableAgenticLoopBuilder extends BaseAgenticLoopBuilder {
         // Initialize iteration state from input
         .map(
           async params => {
-            const { messageListState: inputMessageListState, ...input } =
-              params.inputData as DurableAgenticWorkflowInput;
+            const {
+              messageListState: inputMessageListState,
+              toolsMetadata,
+              agentSpanData,
+              ...input
+            } = params.inputData as DurableAgenticWorkflowInput;
             // A restart reads the input back from a snapshot, which keeps saved messages as refs.
             const messageListState = await hydrateMessageListState(params, inputMessageListState);
             const initialMessageList = createRunMessageList({
@@ -1211,10 +1222,14 @@ export class DurableAgenticLoopBuilder extends BaseAgenticLoopBuilder {
             // here on: each persisted snapshot then holds one copy (in `value`)
             // rather than one per step payload. Steps read and update them
             // there. One write: on storage v1 the default engine keeps only a
-            // step's last setState.
+            // step's last setState. The run's constants are stored there too
+            // (see loadRunConstants).
             await params.setState({
               accumulatedSteps: [],
               messageListState: await dehydrateMessageListState(params, messageListState),
+              initialUntaggedSystemMessages: initialMessageList.getSystemMessages(),
+              toolsMetadata,
+              ...(agentSpanData ? { agentSpanData } : {}),
               // A follow-up turn starts with its first signal as input. When memory didn't save that
               // signal's row before the start, the run's first request claims it with the rest, so
               // listing it here keeps it from being added twice and lets the run's close settle it.
@@ -1222,7 +1237,6 @@ export class DurableAgenticLoopBuilder extends BaseAgenticLoopBuilder {
             });
             const iterationState: IterationState = {
               ...input,
-              initialUntaggedSystemMessages: initialMessageList.getSystemMessages(),
               iterationCount: 0,
               accumulatedUsage: {
                 inputTokens: 0,
