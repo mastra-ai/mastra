@@ -624,14 +624,33 @@ export function knowledgeItemLinkWindowShare(input: { itemIds: string[]; limit?:
   return { itemIds, share: Math.max(1, Math.floor(limit / itemIds.length)) };
 }
 
+/**
+ * Orders strings by code point, as SQLite BINARY and Postgres COLLATE "C" do. Plain `<` compares UTF-16
+ * units, which puts a surrogate pair (U+10000 and up) before U+E000–U+FFFF.
+ */
+function byCodePoint(x: string, y: string): number {
+  const length = Math.min(x.length, y.length);
+  for (let i = 0; i < length; i++) {
+    let a = x.charCodeAt(i);
+    let b = y.charCodeAt(i);
+    if (a === b) continue;
+    if (a >= 0xd800 && b >= 0xd800) {
+      // Lift surrogates above U+E000–U+FFFF and lower that range under them.
+      a = a >= 0xe000 ? a - 0x800 : a + 0x2000;
+      b = b >= 0xe000 ? b - 0x800 : b + 0x2000;
+    }
+    return a - b;
+  }
+  return x.length - y.length;
+}
+
 /** Orders link ends as a Knowledge item link window does: by page id, then item id, page first. */
 export function compareKnowledgeItemLinkEnds(
   a: { pageId: string; itemId: string | null },
   b: { pageId: string; itemId: string | null },
 ): number {
-  const byUnits = (x: string, y: string) => (x < y ? -1 : x > y ? 1 : 0);
   return (
-    byUnits(a.pageId, b.pageId) ||
-    (a.itemId === null ? (b.itemId === null ? 0 : -1) : b.itemId === null ? 1 : byUnits(a.itemId, b.itemId))
+    byCodePoint(a.pageId, b.pageId) ||
+    (a.itemId === null ? (b.itemId === null ? 0 : -1) : b.itemId === null ? 1 : byCodePoint(a.itemId, b.itemId))
   );
 }
