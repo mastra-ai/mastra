@@ -67,9 +67,6 @@ export type {
 export type { FactoryTransitionRequest } from './rules/transition-service.js';
 export type { FactoryMetricsOptions, MetricGroup } from './metrics/index.js';
 export { LocalFactorySandbox, type LocalFactorySandboxOptions } from './sandbox/local-factory-sandbox.js';
-// The option type for `MastraFactoryConfig.github.rules`, so callers can
-// annotate a custom handler without importing the deep integration subpath.
-export type { GithubRuleOverrides } from './integrations/github/default-rules.js';
 export type { FactorySandboxContext, SessionSetupGate, SessionSetupRun } from './sandbox/session-sandbox.js';
 export { ChannelIdentityStorage } from './storage/domains/channel-identity/base.js';
 export type {

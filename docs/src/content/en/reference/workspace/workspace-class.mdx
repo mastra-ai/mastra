@@ -729,6 +729,37 @@ workspace.clearSandboxCache()
 
 **Returns:** `void`
 
+## Use workspace tools without an agent
+
+Call `await createWorkspaceTools(workspace)` to get the tools that the workspace configuration enables. The returned object uses workspace tool IDs as keys by default. A configured `name` becomes the key for that tool.
+
+For tools whose configuration depends on the request, pass `createWorkspaceTools(workspace, { workspace, requestContext })`. If a filesystem or sandbox resolver needs that context, also pass it to `execute(input, { requestContext })`.
+
+The agent runtime enforces `requireApproval`. When you invoke `execute()` directly, enforce any required approvals in your application before calling the tool.
+
+This example runs `node -p "process.cwd()"` in a local sandbox and prints the sandbox's working directory. The command works on macOS, Linux, and Windows.
+
+```typescript
+import {
+  createWorkspaceTools,
+  LocalSandbox,
+  Workspace,
+  WORKSPACE_TOOLS,
+} from '@mastra/core/workspace'
+
+const workspace = new Workspace({
+  sandbox: new LocalSandbox({ workingDirectory: './workspace' }),
+})
+
+const tools = await createWorkspaceTools(workspace)
+const result = await tools[WORKSPACE_TOOLS.SANDBOX.EXECUTE_COMMAND].execute({
+  command: 'node -p "process.cwd()"',
+})
+console.log(result)
+
+await workspace.destroy()
+```
+
 ## Agent tools
 
 A workspace provides tools to agents based on what's configured.

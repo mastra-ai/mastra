@@ -1,12 +1,12 @@
 import { EmptyState } from '@mastra/playground-ui/components/EmptyState';
 import { Txt } from '@mastra/playground-ui/components/Txt';
 import { PermissionDenied } from '@mastra/playground-ui/domains/auth/components/permission-denied';
-import { SessionExpired } from '@mastra/playground-ui/domains/auth/components/session-expired';
 import { is401UnauthorizedError, is403ForbiddenError, is404NotFoundError } from '@mastra/playground-ui/utils/errors';
 import { useDatasetExperimentsQueries } from '@mastra/react/hooks/datasets';
 import { useMemo } from 'react';
 import { useSearchParams } from 'react-router';
 import { ExperimentIdLink } from './experiment-id-link';
+import { StudioSessionExpired } from '@/domains/auth/components/studio-session-expired';
 import { StudioExperimentsComparison } from '@/domains/experiments/components/comparison/studio-experiments-comparison';
 
 function ExperimentIdLinks({ experimentIds }: { experimentIds: string[] }) {
@@ -50,7 +50,7 @@ export function CompareExperimentsContent({
         <Txt as="h1" variant="heading" className="sr-only">
           Compare
         </Txt>
-        <SessionExpired variant="fill" />
+        <StudioSessionExpired variant="fill" />
       </>
     );
   }

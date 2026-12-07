@@ -99,8 +99,12 @@ class EmulatedTerminal implements Terminal {
   /** Text written to the clipboard through OSC 52, oldest first. */
   readonly clipboardWrites: string[] = [];
 
+  /** How many times the app cleared the terminal's scrollback (`ESC[3J`, pi-tui's full redraw). */
+  scrollbackClears = 0;
+
   write(data: string): void {
     this.writeToXterm(data);
+    this.scrollbackClears += data.split('\x1b[3J').length - 1;
     for (const match of data.matchAll(/\x1b\]52;c;([^\x07]*)\x07/g)) {
       this.clipboardWrites.push(Buffer.from(match[1]!, 'base64').toString('utf8'));
     }
@@ -125,6 +129,11 @@ class EmulatedTerminal implements Terminal {
         })
         .catch(() => undefined);
     }
+  }
+
+  /** Scrolls the terminal's own view, like the wheel in a terminal that doesn't pass it to the app. */
+  scrollViewport(lines: number): void {
+    this.xterm.scrollLines(lines);
   }
 
   mouseTracking(): string {
@@ -292,6 +301,12 @@ function createScenarioTerminal(terminal: EmulatedTerminal): McE2eTerminal {
       terminal.sendInput(`\x1b[<32;${col + toOffset};${row}M`);
       terminal.sendInput(`\x1b[<0;${col + toOffset};${row}m`);
       return terminal.flushInput();
+    },
+    scrollbackClears() {
+      return terminal.scrollbackClears;
+    },
+    scrollViewport(lines: number) {
+      terminal.scrollViewport(lines);
     },
     clipboardWrites() {
       return [...terminal.clipboardWrites];
