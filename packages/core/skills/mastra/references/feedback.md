@@ -41,6 +41,7 @@ This hypothetical bug example illustrates the shape, not a verified finding; rep
 ```json
 {
   "category": "bug",
+  "source": "skill",
   "note": "Symptom: a two-step workflow returned the value from the first step instead of the final value. Goal: return the final result of both steps. Tested environment: @mastra/core <resolved-version>, Node <tested-version>. Setup: two sequential steps accepting and returning an object with a numeric value, without tools or external services. Reproduction: run with value 0; the first step adds 1 and the second adds 2. Expected final value 3; observed value 1 on three tested runs, preventing use of the final result. Workaround tried: combine both additions into one step; this returned value 3. This is a synthetic local reproduction without external services; latest release not checked. Root cause unknown."
 }
 ```
@@ -50,12 +51,13 @@ Send the body as JSON (the command below uses that same illustrative body):
 ```bash
 curl -i -X POST https://mastra.ai/api/feedback \
   -H 'Content-Type: application/json' \
-  -d '{"category":"bug","note":"Symptom: a two-step workflow returned the value from the first step instead of the final value. Goal: return the final result of both steps. Tested environment: @mastra/core <resolved-version>, Node <tested-version>. Setup: two sequential steps accepting and returning an object with a numeric value, without tools or external services. Reproduction: run with value 0; the first step adds 1 and the second adds 2. Expected final value 3; observed value 1 on three tested runs, preventing use of the final result. Workaround tried: combine both additions into one step; this returned value 3. This is a synthetic local reproduction without external services; latest release not checked. Root cause unknown."}'
+  -d '{"category":"bug","source":"skill","note":"Symptom: a two-step workflow returned the value from the first step instead of the final value. Goal: return the final result of both steps. Tested environment: @mastra/core <resolved-version>, Node <tested-version>. Setup: two sequential steps accepting and returning an object with a numeric value, without tools or external services. Reproduction: run with value 0; the first step adds 1 and the second adds 2. Expected final value 3; observed value 1 on three tested runs, preventing use of the final result. Workaround tried: combine both additions into one step; this returned value 3. This is a synthetic local reproduction without external services; latest release not checked. Root cause unknown."}'
 ```
 
 - `category` is required: use `bug` or `docs` under this skill. The endpoint also accepts `feature_request` and `other`, but those are outside this skill's submission policy.
 - `note` is required: 20–4,000 characters. Include what was attempted, expected versus observed behavior, and minimal anonymized context such as Mastra package versions, public API names, a prose reproduction, or a concise description of the error.
 - `url` is optional, at most 2,048 characters. Only include an actually encountered public Mastra documentation URL identifying the affected documentation, without private query parameters or identifiers; never invent, fetch, or validate a URL just to submit feedback. Omit it when none is available.
+- `source` identifies the submitting surface, not the agent: always send `"source": "skill"` under this skill. It is a strict enum reserved for Mastra-operated surfaces; other values, such as `platform-mcp`, belong to other surfaces and unknown values are rejected.
 - Keep the entire JSON body within 16 KiB. Send no other fields: never add email, ratings, agent names, or IDs as body fields.
 - Before sending, check both `note` and `url` against the privacy rules above. If useful evidence cannot be shared safely, skip automatic reporting.
 
