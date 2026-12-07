@@ -334,7 +334,7 @@ Knowledge itemScopes "refund" on "org:$orgId" points at the scope itself, which 
 
 ### Sensitive item types
 
-A type in a [property schema](/reference/knowledge/knowledge-class) can set `sensitive: true`, for example from an importer that knows the data is private. A sensitive type that no `itemScopes` maps is visible only to owners of the page's scope, and only owners can write it. Map it to a guard scope to open it to that scope's readers. `sensitive` only hides: it never grants access.
+A type in a [property schema](/reference/knowledge/knowledge-class#constructor-options) can set `sensitive: true`, for example from an importer that knows the data is private. A sensitive type that no `itemScopes` maps is visible only to owners of the page's scope, and only owners can write it. Map it to a guard scope to open it to that scope's readers. `sensitive` only hides: it never grants access.
 
 ## Run scopes
 
