@@ -15,14 +15,15 @@ const NO_LOADING_PROPS_MESSAGE =
 
 // Modules whose hooks read from the server.
 const SERVER_HOOK_MODULES = ['^@mastra\\/react(\\/|$)', '^@tanstack\\/react-query$'];
-// Value imports of hooks that read from the server, or that only a host calls. Pure UI hooks (useState,
-// useTracePanel…) pass.
-const FETCHING_HOOK_MODULES = [
-  ...SERVER_HOOK_MODULES,
-  // `use-workflow-data` reads a step's input or output from the run already in context.
-  '(^|\\/)use-(?!workflow-data$)[a-z-]+-(query|list-source|data)$',
+// A domain's own data hooks. `use-workflow-data` reads a step's input or output from the run already in context.
+const DATA_HOOK_MODULES = ['(^|\\/)use-(?!workflow-data$)[a-z-]+-(query|list-source|data)$'];
+// Hooks only a host calls. They may build on each other.
+const HOST_HOOK_MODULES = [
   '(^|\\/)use-(thread-trace-spans|hosted-saved-views|observability-saved-views|columns-menu-support|live-tool-calls|download-trace-json|list-head-poll|target-filter-fields|target-agent-tools)$',
 ];
+// Value imports of hooks that read from the server, or that only a host calls. Pure UI hooks (useState,
+// useTracePanel…) pass.
+const FETCHING_HOOK_MODULES = [...SERVER_HOOK_MODULES, ...DATA_HOOK_MODULES, ...HOST_HOOK_MODULES];
 const LOADING_PROP_NAMES =
   '^(is(Loading|Fetching|Pending|Error|Updating|Refetching|Submitting|Deleting|Downloading|Saving|PlaceholderData|Flagging|Tagging|Requesting|Importing|Creating|Duplicating|Renaming)\\w*|is[A-Z]\\w*Loading|loading)$';
 
@@ -285,13 +286,17 @@ export default defineConfig({
     },
     {
       // A domain's own hooks hold UI state (picks, columns, saved views) and may return loading flags,
-      // but they don't fetch either. `useMetricsQueryFilters` only turns the page's picks into a window.
+      // but they don't fetch either. `useMetricsQueryFilters` only turns the page's picks into a window, and a hook
+      // only a host calls may build on another.
       files: ['src/domains/**/hooks/**', 'src/domains/**/use-*.{ts,tsx}'],
       rules: {
         'mastra/restricted-syntax': [
           'error',
           {
-            selector: fetchingHookImports('^use(?!MetricsQueryFilters$)[A-Z]', SERVER_HOOK_MODULES),
+            selector: fetchingHookImports('^use(?!MetricsQueryFilters$)[A-Z]', [
+              ...SERVER_HOOK_MODULES,
+              ...DATA_HOOK_MODULES,
+            ]),
             message: NEVER_FETCH_MESSAGE,
           },
           ...neverRequestSelectors,

@@ -92,3 +92,49 @@ tester.run('never-fetch', mastraPlugin.rules['restricted-syntax'], {
     },
   ],
 });
+
+const hookRule = config.overrides?.find(override => override.files.includes('src/domains/**/hooks/**'))?.rules?.[
+  'mastra/restricted-syntax'
+];
+if (!Array.isArray(hookRule)) throw new Error('src/domains/**/hooks/** has no mastra/restricted-syntax rule');
+const [, ...hookSelectors] = hookRule;
+
+tester.run('never-fetch in a domain hook', mastraPlugin.rules['restricted-syntax'], {
+  valid: [
+    {
+      name: 'allows a UI hook from the domain',
+      code: "import { useTracePanel } from './use-trace-panel';",
+      options: hookSelectors,
+    },
+    {
+      name: 'allows a hook only a host calls to build on another',
+      code: "import { useHostedSavedViews } from './use-hosted-saved-views';",
+      options: hookSelectors,
+    },
+    {
+      name: "allows the metrics page's picks",
+      code: "import { useMetricsQueryFilters } from '@mastra/react/hooks/metrics';",
+      options: hookSelectors,
+    },
+  ],
+  invalid: [
+    {
+      name: 'flags a data hook',
+      code: "import { useAgents } from '@mastra/react/hooks/agents';",
+      options: hookSelectors,
+      errors: [neverFetch],
+    },
+    {
+      name: "flags the domain's own data hook",
+      code: "import { useDirectoryQuery } from './use-directory-query';",
+      options: hookSelectors,
+      errors: [neverFetch],
+    },
+    {
+      name: 'flags fetch',
+      code: "export const load = () => fetch('/api/audit');",
+      options: hookSelectors,
+      errors: [neverFetch],
+    },
+  ],
+});

@@ -9,8 +9,7 @@ gets `filters`, even if fetched from the backend) and exposes callbacks (`onCrea
 actions. Data hooks live in `@mastra/react` (`@mastra/react/hooks/<domain>`): never add or re-export
 one here (existing re-exports are legacy). Hosts (Studio, Platform, MCP apps) call them and compose the
 parts they need. See the `react-best-practices` rule `structure-domain-components-no-fetch`.
-Lint enforces it on every domain. Files written before the rule are listed in `oxlint.config.ts`
-(`LEGACY_FETCHING_FILES`, `LEGACY_LOADING_PROP_FILES`): take a file off once its hosts own its data; never add one.
+Lint enforces it; the `LEGACY_*` file lists in `oxlint.config.ts` only shrink.
 
 PRIMARY tests: Vitest + MSW + typed @mastra/client-js fixtures (`playground-msw-tests` skill), ABOVE
 Playwright. Drive the real client + React Query stack; only mock the network; never `vi.mock` our
