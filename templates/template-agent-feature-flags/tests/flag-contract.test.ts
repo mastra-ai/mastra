@@ -2,6 +2,7 @@ import assert from 'node:assert/strict';
 import { createServer, type ServerResponse } from 'node:http';
 import { test, type TestContext } from 'node:test';
 import { gunzipSync } from 'node:zlib';
+import { criticalFlag } from '../src/mastra/core/feature-flags/flag-definitions.ts';
 import { featureFlags } from '../src/configs/feature-flags.ts';
 import {
   checkCriticalAdmission,
@@ -407,8 +408,34 @@ test('preserves_valid_flags_and_exposes_only_consumed_assignments', async t => {
   });
 });
 
+test('checks independent critical flags for the same subject and reads changes before the next action', async t => {
+  const publish = criticalFlag('publish-enabled');
+  const beta = featureFlags.betaRuntimeEnabled;
+  let available: Record<string, { value: boolean }> = {
+    [publish.key]: { value: true },
+    [beta.key]: { value: false },
+  };
+  const server = await postHogServer(t, (_request, response) => sendFlags(response, available));
+  const subject = { userId: 'editor' };
+  const read = (flag: ReturnType<typeof criticalFlag>) => checkCriticalAdmission(flag, server.provider, subject);
+
+  const [publishing, support] = await Promise.all([read(publish), read(beta)]);
+  assert.equal(publishing.outcome, 'allowed');
+  assert.equal(support.outcome, 'stopped');
+  available = { [beta.key]: { value: true } };
+  assert.equal((await read(publish)).reason, 'missing');
+  assert.deepEqual(server.evaluations.map(request => request.flag_keys_to_evaluate).sort(), [
+    [beta.key],
+    [publish.key],
+    [publish.key],
+  ]);
+  await server.shutdownProvider();
+  assert.deepEqual(server.events, []);
+});
+
 test('rejects_critical_permits_without_fresh_remote_evidence', async t => {
-  const key = featureFlags.betaRuntimeEnabled.key;
+  const flag = featureFlags.betaRuntimeEnabled;
+  const key = flag.key;
   const response = (flag: unknown, extra: Record<string, unknown> = {}) => ({
     flags: { [key]: flag },
     errorsWhileComputingFlags: false,
@@ -443,7 +470,7 @@ test('rejects_critical_permits_without_fresh_remote_evidence', async t => {
   const { provider } = server;
   for (const [name, , reason] of cases) {
     await t.test(name, async () => {
-      const admission = await checkCriticalAdmission(provider, { userId: name, organizationId: 'acme' });
+      const admission = await checkCriticalAdmission(flag, provider, { userId: name, organizationId: 'acme' });
       assert.equal(admission.reason, reason);
       assert.equal(
         admission.outcome,
@@ -464,7 +491,8 @@ test('rejects_critical_permits_without_fresh_remote_evidence', async t => {
 
   await t.test('uses configured monotonic age and deadline and rejects unsupported evidence', async () => {
     const policy = criticalPolicyFromEnvironment({
-      BETA_CRITICAL_REQUEST_TIMEOUT_MS: '40',
+      CRITICAL_REQUEST_TIMEOUT_MS: '40',
+      BETA_CRITICAL_REQUEST_TIMEOUT_MS: '200',
       BETA_CRITICAL_MAX_AGE_MS: '10',
     });
     assert.deepEqual(policy, { requestTimeoutMs: 40, maxAgeMs: 10 });
@@ -472,9 +500,10 @@ test('rejects_critical_permits_without_fresh_remote_evidence', async t => {
     const observation = { mode: 'remote', startedAtMs: 100, completedAtMs: 105, value: true } as const;
     async function check(value: CriticalObservation, end: number, expected: string) {
       let reads = 0;
-      const result = await checkCriticalAdmission({ evaluateCritical: async () => value }, subject, policy, () =>
-        reads++ === 0 ? 100 : end,
-      );
+      const result = await checkCriticalAdmission(flag, { evaluateCritical: async () => value }, subject, {
+        policy,
+        nowMs: () => (reads++ === 0 ? 100 : end),
+      });
       assert.equal(result.reason, expected);
       assert.equal(result.durationMs, end - 100);
     }
@@ -487,24 +516,29 @@ test('rejects_critical_permits_without_fresh_remote_evidence', async t => {
     await check({ ...observation, mode: 'unsupported' }, 105, 'unsupported');
     await check({ ...observation, value: 'true' as unknown as boolean }, 105, 'invalid-value');
     await check({ ...observation, failure: 'provider-error' }, 105, 'provider-error');
-    assert.equal((await checkCriticalAdmission(undefined, subject, policy)).reason, 'provider-unavailable');
-    assert.equal((await checkCriticalAdmission({} as CriticalFlagProvider, subject, policy)).reason, 'unsupported');
+    assert.equal((await checkCriticalAdmission(flag, undefined, subject, { policy })).reason, 'provider-unavailable');
+    assert.equal(
+      (await checkCriticalAdmission(flag, {} as CriticalFlagProvider, subject, { policy })).reason,
+      'unsupported',
+    );
     assert.equal(
       (
         await checkCriticalAdmission(
+          flag,
           {
             evaluateCritical: async () => {
               throw new Error('provider rejected');
             },
           },
           subject,
-          policy,
+          { policy },
         )
       ).reason,
       'provider-error',
     );
     let pendingSignal: AbortSignal | undefined;
     const pending = await checkCriticalAdmission(
+      flag,
       {
         evaluateCritical: (_subject, { signal }) => {
           pendingSignal = signal;
@@ -512,7 +546,7 @@ test('rejects_critical_permits_without_fresh_remote_evidence', async t => {
         },
       },
       subject,
-      { requestTimeoutMs: 10, maxAgeMs: 10 },
+      { policy: { requestTimeoutMs: 10, maxAgeMs: 10 } },
     );
     assert.equal(pending.reason, 'timeout');
     assert.equal(pendingSignal?.aborted, true, 'The deadline cancels the remote transport');
@@ -524,6 +558,7 @@ test('rejects_critical_permits_without_fresh_remote_evidence', async t => {
       let now = 100;
       let deliver!: () => void;
       const result = checkCriticalAdmission(
+        flag,
         {
           evaluateCritical: () => {
             const startedAtMs = now;
@@ -533,8 +568,7 @@ test('rejects_critical_permits_without_fresh_remote_evidence', async t => {
           },
         },
         { userId: 'clock-subject' },
-        policy,
-        () => now,
+        { policy, nowMs: () => now },
       );
       return {
         result,

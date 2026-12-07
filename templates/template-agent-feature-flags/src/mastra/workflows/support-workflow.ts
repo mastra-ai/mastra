@@ -10,9 +10,9 @@ import {
 } from '../../configs/support-routing.ts';
 import { agentMessageSchema } from '../core/agent-router.ts';
 import type { FlagDefinition } from '../core/feature-flags/flag-definitions.ts';
+import { checkCriticalFlag } from '../core/feature-flags/posthog.ts';
 import { criticalReasons, type CriticalAdmission } from '../core/feature-flags/critical-control.ts';
 import {
-  checkProtectedAction,
   createProtectedActionContext,
   stoppedBy,
   supportWorkflowIds,
@@ -234,7 +234,9 @@ function implementation(variant: 'stable' | 'beta') {
       };
       let admission: CriticalAdmission | undefined;
       if (variant === 'beta') {
-        admission = await checkProtectedAction(authority.subject, abortSignal);
+        admission = await checkCriticalFlag(featureFlags.betaRuntimeEnabled, authority.subject, {
+          signal: abortSignal,
+        });
         if (admission.outcome !== 'allowed') {
           recordProtectedAction(mastra, admission, 'workflow-response', id, tracingContext);
           startReleaseTelemetry(mastra, snapshot, route.agentId, tracingContext, id).finish('blocked');

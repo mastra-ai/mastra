@@ -35,12 +35,33 @@ An uncertain permit at a checkpoint returns `kill-switch-unavailable`. The check
 
 ## Measure kill switch propagation
 
-The remote request deadline defaults to 1,000 ms (`BETA_CRITICAL_REQUEST_TIMEOUT_MS`). The maximum permit age defaults to 1,500 ms (`BETA_CRITICAL_MAX_AGE_MS`), measured from the start of the remote request. Both accept positive millisecond values up to 60,000.
+The remote request deadline defaults to 1,000 ms (`CRITICAL_REQUEST_TIMEOUT_MS`). The maximum permit age defaults to 1,500 ms (`CRITICAL_MAX_AGE_MS`), measured from the start of the remote request. Both settings apply to every critical flag and accept positive millisecond values up to 60,000. Existing deployments can keep using `BETA_CRITICAL_REQUEST_TIMEOUT_MS` and `BETA_CRITICAL_MAX_AGE_MS` until the new names are set.
 
 1. Restore Alice's flags and confirm a beta run. Record the permit settings for the instances you can observe.
 2. Send authenticated requests as Alice at a fixed cadence. Record UTC request times, latency, HTTP status, effective route, known instance IDs, and the entry permit trace.
 3. Apply the same [0% permit rule](#stop-beta-behavior-on-new-runs). Record when you save the change and identify the last permitted entry and first confirmed `kill-switch-active` denial.
 4. Report the elapsed time from saving the change to that first denial, together with the cadence and instance coverage. Track provider errors and timeouts separately. `support_release_critical_duration_ms` measures the evaluation request itself.
+
+## Protect an operation with an independent critical flag
+
+Both `booleanFlag` and `criticalFlag` use a **boolean release toggle** in PostHog. An ordinary boolean reads the current execution's snapshot and falls back to its declared default. A critical flag makes a fresh remote request for its own key and the trusted user each time you check it. Only an explicit, timely `true` permits the operation.
+
+1. Create a boolean flag such as `publish-enabled` in PostHog and set its targeting rules.
+2. Add `publishEnabled: criticalFlag('publish-enabled')` to `featureFlags` in [the catalog](../src/configs/feature-flags.ts).
+3. Check the flag before invoking the agent, inside the tool's `execute` before its side effect, or in the workflow step immediately before the protected work. For a suspended workflow, perform the check after resume.
+
+```ts
+import { featureFlags } from './src/configs/feature-flags.ts';
+import { checkCriticalFlag } from './src/mastra/core/feature-flags/posthog.ts';
+
+const decision = await checkCriticalFlag(featureFlags.publishEnabled, subject, { signal: abortSignal });
+if (decision.outcome !== 'allowed') {
+  throw new Error(`Publishing blocked: ${decision.reason}`);
+}
+await publish();
+```
+
+Supply the subject from the authenticated execution. A confirmed `false` returns `stopped`. A missing flag, timeout or invalid response returns `uncertain`. Both paths skip the protected operation. The call site decides how to report the stop or offer a fallback. Each check governs the next operation and leaves completed work intact.
 
 ## Reuse the flag routing
 

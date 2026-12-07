@@ -4,13 +4,9 @@ import type { RequestContext } from '@mastra/core/request-context';
 import { parse, postprocess, preprocess } from 'micromark';
 import { z } from 'zod';
 import { recordProtectedAction } from '../observability.ts';
-import {
-  checkCriticalAdmission,
-  protectedStopSchema,
-  type CriticalAdmission,
-  type ProtectedStop,
-} from './critical-control.ts';
-import { getPostHogCriticalProvider } from './posthog.ts';
+import { protectedStopSchema, type CriticalAdmission, type ProtectedStop } from './critical-control.ts';
+import { featureFlags } from '../../../configs/feature-flags.ts';
+import { checkCriticalFlag } from './posthog.ts';
 import { createFlagRequestContext } from './request-context.ts';
 import type { FlagSnapshot, FlagSubject } from './resolver.ts';
 
@@ -61,12 +57,6 @@ export function createProtectedActionContext(
     context.set('protectedActionAuthority', reference);
   }
   return context;
-}
-
-/** Rechecks the live permit immediately before a protected operation. */
-export async function checkProtectedAction(subject: FlagSubject, signal?: AbortSignal): Promise<CriticalAdmission> {
-  const result = await checkCriticalAdmission(getPostHogCriticalProvider(), subject, undefined, undefined, signal);
-  return Object.freeze({ ...result, boundary: 'checkpoint' });
 }
 
 function getAuthority(context: Pick<RequestContext, 'getRaw'>) {
@@ -122,7 +112,7 @@ export async function runDocumentAnalysis(
   await previous;
   try {
     if (authority.stopped) return authority.stopped;
-    let admission = await checkProtectedAction(authority.subject, signal);
+    let admission = await checkCriticalFlag(featureFlags.betaRuntimeEnabled, authority.subject, { signal });
     if (signal?.aborted && admission.outcome === 'allowed') {
       admission = { ...admission, outcome: 'uncertain', reason: 'cancelled' };
     }

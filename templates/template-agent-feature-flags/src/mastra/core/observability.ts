@@ -16,7 +16,8 @@ import { PosthogExporter } from '@mastra/posthog';
 import { supportAgentIds, supportSettings } from '../../configs/support-settings.ts';
 import { featureFlags, isSupportRollout } from '../../configs/feature-flags.ts';
 import { fallbackReasons, type FlagSnapshot } from './feature-flags/resolver.ts';
-import { criticalAdmissionFor, criticalReasons, type CriticalAdmission } from './feature-flags/critical-control.ts';
+import { criticalAdmissionFor } from '../../configs/support-admission.ts';
+import { criticalReasons, type CriticalAdmission } from './feature-flags/critical-control.ts';
 import type { ProtectedAction } from './feature-flags/protected-actions.ts';
 
 const serviceName = 'agent-feature-flags';

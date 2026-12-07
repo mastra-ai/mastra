@@ -3,9 +3,11 @@ import { PostHog } from 'posthog-node';
 import { createFlagRequestContext } from './request-context.ts';
 import { resolveFlags } from './resolver.ts';
 import type { FlagEvaluation, FlagKey, FlagProvider, FlagSubject } from './resolver.ts';
-import { featureFlags } from '../../../configs/feature-flags.ts';
+import type { CriticalFlag } from './flag-definitions.ts';
 import {
+  checkCriticalAdmission,
   criticalPolicyFromEnvironment,
+  type CriticalCheckOptions,
   type CriticalFlagProvider,
   type CriticalObservation,
 } from './critical-control.ts';
@@ -25,7 +27,7 @@ type WireFlag = { value: boolean | string; payloadAbsent?: true } | { reason: Fl
 type RequestStatus = {
   failure?: 'provider-error' | 'timeout';
   flags: Map<string, WireFlag>;
-  critical?: { signal: AbortSignal; requests: number; wire?: WireFlag };
+  critical?: { key: string; signal: AbortSignal; requests: number; wire?: WireFlag };
 };
 
 function isRecord(value: unknown): value is Record<string, unknown> {
@@ -89,7 +91,7 @@ function readFlagStatus(data: unknown, status: RequestStatus): void {
 }
 
 // Inspect critical evidence before the SDK can normalize malformed data into a boolean.
-function readCriticalWire(data: unknown): WireFlag {
+function readCriticalWire(data: unknown, key: string): WireFlag {
   if (!isRecord(data)) return { reason: 'provider-error' };
   if (data.errorsWhileComputingFlags !== false) {
     return { reason: 'provider-error' };
@@ -101,7 +103,6 @@ function readCriticalWire(data: unknown): WireFlag {
       data.quotaLimited.includes('feature_flags'))
   )
     return { reason: 'provider-error' };
-  const key = featureFlags.betaRuntimeEnabled.key;
   if (Object.hasOwn(data, 'flags')) {
     if (!isRecord(data.flags)) return { reason: 'invalid-value' };
     if (!Object.hasOwn(data.flags, key)) return { reason: 'missing' };
@@ -200,7 +201,7 @@ export function createPostHogFlagProvider(
             async json() {
               try {
                 const data = await response.json();
-                if (critical) critical.wire = readCriticalWire(data);
+                if (critical) critical.wire = readCriticalWire(data, critical.key);
                 readFlagStatus(data, evaluation);
                 return data;
               } catch (error) {
@@ -247,11 +248,10 @@ export function createPostHogFlagProvider(
         },
       };
     },
-    async evaluateCritical(subject, { signal }): Promise<CriticalObservation> {
+    async evaluateCritical(subject, { key, signal }): Promise<CriticalObservation> {
       const startedAtMs = performance.now();
-      const critical: NonNullable<RequestStatus['critical']> = { signal, requests: 0 };
+      const critical: NonNullable<RequestStatus['critical']> = { key, signal, requests: 0 };
       const status: RequestStatus = { flags: new Map(), critical };
-      const key = featureFlags.betaRuntimeEnabled.key;
       try {
         const snapshot = await evaluations.run(status, () =>
           criticalClient.evaluateFlags(subject.userId, {
@@ -317,6 +317,14 @@ export async function loadFlagContext(subject: FlagSubject, ...flags: readonly {
     flags.map(flag => flag.key),
   );
   return createFlagRequestContext(snapshot);
+}
+
+/**
+ * Checks this flag for a trusted subject immediately before a protected action.
+ * Only an allowed outcome permits the action to run.
+ */
+export function checkCriticalFlag(flag: CriticalFlag, subject: FlagSubject, options?: CriticalCheckOptions) {
+  return checkCriticalAdmission(flag, provider, subject, options);
 }
 
 /** Returns the configured remote permit provider, or undefined when credentials are absent. */

@@ -58,6 +58,8 @@ export function criticalFlag<const Key extends string>(key: Key) {
   return { key, kind: 'critical' } as const;
 }
 
+export type CriticalFlag = ReturnType<typeof criticalFlag>;
+
 export type FlagValue<Definition> = Definition extends { isValue: (value: unknown) => value is infer Value }
   ? Value
   : never;

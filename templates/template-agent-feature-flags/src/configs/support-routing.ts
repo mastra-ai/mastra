@@ -1,7 +1,7 @@
 import { z } from 'zod';
 import { agentAnswerSchema, createAgentRouter, type AgentRouteHandler } from '../mastra/core/agent-router.ts';
-import { getPostHogCriticalProvider, resolvePostHogFlags } from '../mastra/core/feature-flags/posthog.ts';
-import { admitSupportExecution } from '../mastra/core/feature-flags/critical-control.ts';
+import { resolvePostHogFlags } from '../mastra/core/feature-flags/posthog.ts';
+import { admitSupportExecution } from './support-admission.ts';
 import {
   createProtectedActionContext,
   protectedStopFor,
@@ -46,9 +46,7 @@ export const supportRouter = createAgentRouter<z.infer<typeof supportRouteSchema
           .filter(isSupportRollout)
           .map(flag => flag.key),
       ),
-      getPostHogCriticalProvider(),
       subject,
-      undefined,
       abortSignal,
     ),
   select(snapshot) {
