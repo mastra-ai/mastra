@@ -1,8 +1,18 @@
 import type { Lock, QueueEntry, StateAdapter } from 'chat';
 
+import type { MastraServerCache } from '../cache/base';
 import type { LeaseProvider } from '../events/pubsub';
 import type { IMastraLogger } from '../logger/logger';
 import type { MemoryStorage } from '../storage/domains/memory/base';
+
+/** Chat SDK value keys a different worker may need to read back. */
+const SHARED_VALUE_PREFIXES = [
+  'modal-context:',
+  'thread-state:',
+  'channel-state:',
+  'chat:callback:',
+  'chat:callback-receipt:',
+];
 
 interface CachedValue<T = unknown> {
   value: T;
@@ -18,13 +28,19 @@ interface CachedValue<T = unknown> {
  * One-shot claims (`setIfNotExists` with a TTL, e.g. message dedup) and locks
  * go through the pubsub's {@link LeaseProvider} when one is given, so workers
  * sharing a lease backend (Redis, Valkey) agree on who handles a message.
- * Cached values, lists, and queues stay in-memory per process.
+ *
+ * Values another worker may need to read back — modal context, thread and
+ * channel state, and button callback tokens and receipts — go through a shared
+ * server cache when one is given. Turn tracking (`active-turn:`/`abort-turn:`)
+ * is polled every 250 ms while a run streams, so it stays per process, as do
+ * lists and queues.
  */
 export class MastraStateAdapter implements StateAdapter {
   private memoryStore: MemoryStorage;
   private getOwnerId?: () => string | null;
   private logger?: IMastraLogger;
   private leaseProvider?: LeaseProvider;
+  private sharedCache?: MastraServerCache;
   private connected = false;
   private connectPromise: Promise<void> | null = null;
 
@@ -39,11 +55,13 @@ export class MastraStateAdapter implements StateAdapter {
     getOwnerId?: () => string | null,
     logger?: IMastraLogger,
     leaseProvider?: LeaseProvider,
+    sharedCache?: MastraServerCache,
   ) {
     this.memoryStore = memoryStore;
     this.getOwnerId = getOwnerId;
     this.logger = logger;
     this.leaseProvider = leaseProvider;
+    this.sharedCache = sharedCache;
   }
 
   async connect(): Promise<void> {
@@ -112,6 +130,8 @@ export class MastraStateAdapter implements StateAdapter {
   // ---------------------------------------------------------------------------
 
   async get<T = unknown>(key: string): Promise<T | null> {
+    const shared = await this.withSharedCache(key, async cache => ((await cache.get(this.cacheKey(key))) ?? null) as T);
+    if (shared !== undefined && shared !== null) return shared;
     const cached = this.cache.get(key);
     if (!cached) return null;
     if (cached.expiresAt !== null && cached.expiresAt <= Date.now()) {
@@ -122,6 +142,11 @@ export class MastraStateAdapter implements StateAdapter {
   }
 
   async set<T = unknown>(key: string, value: T, ttlMs?: number): Promise<void> {
+    const stored = await this.withSharedCache(key, async cache => {
+      await cache.set(this.cacheKey(key), value, ttlMs);
+      return true;
+    });
+    if (stored) return;
     this.cache.set(key, {
       value,
       expiresAt: ttlMs ? Date.now() + ttlMs : null,
@@ -152,6 +177,7 @@ export class MastraStateAdapter implements StateAdapter {
 
   async delete(key: string): Promise<void> {
     this.cache.delete(key);
+    await this.withSharedCache(key, cache => cache.delete(this.cacheKey(key)));
   }
 
   // ---------------------------------------------------------------------------
@@ -277,6 +303,26 @@ export class MastraStateAdapter implements StateAdapter {
   }
 
   /** Scoped per agent: two agents on one workspace each handle the same message. */
+  private cacheKey(key: string): string {
+    return `mastra:channels:v1:state:${JSON.stringify([this.getOwnerId?.() ?? null, key])}`;
+  }
+
+  /**
+   * Run `fn` against the shared server cache for keys other workers may read.
+   * Returns `undefined` for per-process keys, without a cache, or when it
+   * fails: a cache outage falls back to per-process state rather than failing
+   * the user's interaction.
+   */
+  private async withSharedCache<T>(key: string, fn: (cache: MastraServerCache) => Promise<T>): Promise<T | undefined> {
+    if (!this.sharedCache || !SHARED_VALUE_PREFIXES.some(prefix => key.startsWith(prefix))) return undefined;
+    try {
+      return await fn(this.sharedCache);
+    } catch (error) {
+      this.logger?.warn('Channel state cache failed; falling back to per-process state', { key, error });
+      return undefined;
+    }
+  }
+
   private leaseKey(kind: 'claim' | 'lock', key: string): string {
     return `mastra:channels:v1:${kind}:${JSON.stringify([this.getOwnerId?.() ?? null, key])}`;
   }

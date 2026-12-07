@@ -3,6 +3,8 @@ import type { Author, Message } from 'chat';
 import { describe, expect, it, vi } from 'vitest';
 
 import { Agent } from '../../agent';
+import { MastraServerCache } from '../../cache/base';
+import { InMemoryServerCache } from '../../cache/inmemory';
 import { EventEmitterPubSub } from '../../events/event-emitter';
 import { PubSub } from '../../events/pubsub';
 import type { Event } from '../../events/types';
@@ -63,7 +65,13 @@ class NonLeasingPubSub extends PubSub {
   async flush() {}
 }
 
-function createWorker(options: { storage: InMemoryStore; pubsub: PubSub; agentId?: string; logger?: any }) {
+function createWorker(options: {
+  storage: InMemoryStore;
+  pubsub: PubSub;
+  cache?: MastraServerCache;
+  agentId?: string;
+  logger?: any;
+}) {
   const modelCalls: unknown[] = [];
   const model = new MockLanguageModelV2({
     doStream: async ({ prompt }) => {
@@ -96,6 +104,7 @@ function createWorker(options: { storage: InMemoryStore; pubsub: PubSub; agentId
   const mastra = new Mastra({
     storage: options.storage,
     pubsub: options.pubsub,
+    ...(options.cache ? { cache: options.cache } : {}),
     agents: { [agentId]: agent },
     logger: options.logger ?? false,
   });
@@ -189,5 +198,95 @@ describe('channel message dedup across workers', () => {
 
     const leaseWarnings = warn.mock.calls.filter(([message]) => String(message).includes('cannot lease'));
     expect(leaseWarnings).toHaveLength(1);
+  });
+});
+
+/**
+ * A server cache several workers share, like `RedisServerCache`. Values round-trip
+ * through JSON as they would over the wire.
+ */
+class SharedServerCache extends MastraServerCache {
+  readonly #store = new InMemoryServerCache({ maxSize: 10_000, ttlMs: 0 });
+  constructor() {
+    super({ name: 'SharedServerCache' });
+  }
+  async get(key: string) {
+    const raw = await this.#store.get(key);
+    return raw === undefined ? null : JSON.parse(raw as string);
+  }
+  async set(key: string, value: unknown, ttlMs?: number) {
+    await this.#store.set(key, JSON.stringify(value), ttlMs);
+  }
+  async delete(key: string) {
+    await this.#store.delete(key);
+  }
+  async clear() {
+    await this.#store.clear();
+  }
+  listLength(key: string) {
+    return this.#store.listLength(key);
+  }
+  listPush(key: string, value: unknown) {
+    return this.#store.listPush(key, value);
+  }
+  listFromTo(key: string, from: number, to?: number) {
+    return this.#store.listFromTo(key, from, to);
+  }
+  increment(key: string) {
+    return this.#store.increment(key);
+  }
+}
+
+describe('channel state across workers', () => {
+  function twoWorkers() {
+    const storage = new InMemoryStore();
+    const pubsub = new EventEmitterPubSub();
+    const cache = new SharedServerCache();
+    return [createWorker({ storage, pubsub, cache }), createWorker({ storage, pubsub, cache })] as const;
+  }
+
+  it('hands a modal submitted on another worker the thread it was opened from', async () => {
+    const [a, b] = twoWorkers();
+    await a.channels.initialize(a.mastra);
+    await b.channels.initialize(b.mastra);
+    const sdkA = a.channels.sdk as any;
+    const sdkB = b.channels.sdk as any;
+
+    await sdkA.storeModalContext('slack', 'ctx-1', sdkA.thread(`slack:${THREAD_ID}`));
+
+    const seen: Array<string | undefined> = [];
+    sdkB.onModalSubmit('feedback', async (event: any) => {
+      seen.push(event.relatedThread?.id);
+    });
+    await sdkB.processModalSubmit(
+      { adapter: b.adapter, callbackId: 'feedback', viewId: 'V1', values: {}, user: alice, raw: {} },
+      'ctx-1',
+    );
+
+    expect(seen).toEqual([`slack:${THREAD_ID}`]);
+  });
+
+  it('shares thread state between workers', async () => {
+    const [a, b] = twoWorkers();
+    await a.channels.initialize(a.mastra);
+    await b.channels.initialize(b.mastra);
+
+    await (a.channels.sdk as any).thread(`slack:${THREAD_ID}`).setState({ step: 'confirm' });
+
+    expect(await (b.channels.sdk as any).thread(`slack:${THREAD_ID}`).state).toEqual({ step: 'confirm' });
+  });
+
+  it('keeps state per agent so two agents on one workspace do not collide', async () => {
+    const storage = new InMemoryStore();
+    const pubsub = new EventEmitterPubSub();
+    const cache = new SharedServerCache();
+    const a = createWorker({ storage, pubsub, cache, agentId: 'bot-a' });
+    const b = createWorker({ storage, pubsub, cache, agentId: 'bot-b' });
+    await a.channels.initialize(a.mastra);
+    await b.channels.initialize(b.mastra);
+
+    await (a.channels.sdk as any).thread(`slack:${THREAD_ID}`).setState({ owner: 'a' });
+
+    expect(await (b.channels.sdk as any).thread(`slack:${THREAD_ID}`).state).toBeNull();
   });
 });

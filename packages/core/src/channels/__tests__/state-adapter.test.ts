@@ -1,5 +1,6 @@
 import { describe, it, expect, beforeEach, vi } from 'vitest';
 
+import { InMemoryServerCache } from '../../cache/inmemory';
 import { EventEmitterPubSub } from '../../events/event-emitter';
 import type { LeaseProvider } from '../../events/pubsub';
 import { InMemoryDB } from '../../storage/domains/inmemory-db';
@@ -429,6 +430,51 @@ describe('MastraStateAdapter', () => {
       expect(await worker.setIfNotExists('dedupe:slack:1', true, 5000)).toBe(true);
       expect(await worker.setIfNotExists('dedupe:slack:1', true, 5000)).toBe(false);
       expect(warn).toHaveBeenCalledTimes(1);
+    });
+  });
+
+  describe('shared values across workers', () => {
+    function workers(cache = new InMemoryServerCache({ maxSize: 10_000, ttlMs: 0 }), logger?: any) {
+      return [
+        new MastraStateAdapter(memoryStore, () => 'bot', logger, undefined, cache),
+        new MastraStateAdapter(memoryStore, () => 'bot', logger, undefined, cache),
+      ] as const;
+    }
+
+    it('reads modal context another worker wrote, and forgets it once deleted there', async () => {
+      const [a, b] = workers();
+      await a.set('modal-context:slack:ctx', { callbackUrl: 'https://cb' }, 60_000);
+      expect(await b.get('modal-context:slack:ctx')).toEqual({ callbackUrl: 'https://cb' });
+
+      await b.delete('modal-context:slack:ctx');
+      expect(await a.get('modal-context:slack:ctx')).toBeNull();
+    });
+
+    it('keeps turn tracking per process, since it is polled while a run streams', async () => {
+      const cache = new InMemoryServerCache({ maxSize: 10_000, ttlMs: 0 });
+      const get = vi.spyOn(cache, 'get');
+      const [a, b] = workers(cache);
+      await a.set('active-turn:slack:C1:1', 'turn-1', 60_000);
+
+      expect(await a.get('active-turn:slack:C1:1')).toBe('turn-1');
+      expect(await b.get('active-turn:slack:C1:1')).toBeNull();
+      expect(get).not.toHaveBeenCalled();
+    });
+
+    it('falls back to per-process values and warns when the cache fails', async () => {
+      const cache = new InMemoryServerCache();
+      vi.spyOn(cache, 'set').mockRejectedValue(new Error('cache down'));
+      vi.spyOn(cache, 'get').mockRejectedValue(new Error('cache down'));
+      const warn = vi.fn();
+      const [a] = workers(cache, { warn });
+
+      await a.set('thread-state:slack:C1:1', { step: 2 }, 60_000);
+
+      expect(await a.get('thread-state:slack:C1:1')).toEqual({ step: 2 });
+      expect(warn).toHaveBeenCalledWith(
+        'Channel state cache failed; falling back to per-process state',
+        expect.objectContaining({ key: 'thread-state:slack:C1:1' }),
+      );
     });
   });
 });

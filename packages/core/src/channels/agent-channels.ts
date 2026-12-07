@@ -7,6 +7,7 @@ import type { MastraDBMessage } from '../agent/message-list';
 import type { MastraProviderMetadata } from '../agent/message-list/state/types';
 import { createSignal } from '../agent/signals';
 import type { AgentSignalContents, AgentSignalInput } from '../agent/signals';
+import { InMemoryServerCache } from '../cache/inmemory';
 import { MastraError } from '../error';
 import { getErrorFromUnknown } from '../error/utils';
 import { NoopLeaseProvider, resolveLeaseProvider } from '../events/pubsub';
@@ -625,11 +626,15 @@ export class AgentChannels {
             'The configured pubsub cannot lease, so message dedup is per process: workers behind a load balancer may reply to the same message twice. Use a pubsub that supports leasing (e.g. @mastra/redis-streams) to share it.',
           );
         }
+        // The default InMemoryServerCache is per process and capped, so the
+        // adapter's own maps hold state better than it would.
+        const serverCache = mastra.serverCache;
         this.stateAdapter = new MastraStateAdapter(
           memoryStore,
           () => this.getOwnerId(),
           this.logger,
           leaseProvider === NoopLeaseProvider ? undefined : leaseProvider,
+          serverCache instanceof InMemoryServerCache ? undefined : serverCache,
         );
         this.log('info', 'Using MastraStateAdapter (subscriptions persist across restarts)');
       }
