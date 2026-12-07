@@ -72,9 +72,6 @@ export const KNOWLEDGE_SEQUENCE_DDL = [
   )`,
   `CREATE INDEX IF NOT EXISTS idx_kseq_items_order ON "${T.items}" (sequenceId, occurredAt, id)`,
   `CREATE INDEX IF NOT EXISTS idx_kseq_items_position ON "${T.items}" (sequenceId, position, id) WHERE position IS NOT NULL`,
-  // Summaries subtract the live unstamped items of types a reader can't see (scope `itemScopes`)
-  // from the stored count by type.
-  `CREATE INDEX IF NOT EXISTS idx_kseq_items_type ON "${T.items}" (sequenceId, type) WHERE deletedAt IS NULL AND stampScopeIds IS NULL`,
 ];
 
 /** Adds the columns an item table from before page items, placement identity and stamps lacks. */
@@ -103,6 +100,11 @@ export async function upgradeKnowledgeSequenceItemCount(tx: Executor): Promise<v
   // Built here, after the item columns upgrade, since tables from earlier builds lack stampScopeIds.
   await tx.execute(
     `CREATE INDEX IF NOT EXISTS idx_kseq_items_stamped ON "${T.items}" (sequenceId) WHERE stampScopeIds IS NOT NULL AND deletedAt IS NULL`,
+  );
+  // Summaries subtract the live unstamped items of types a reader can't see (scope `itemScopes`)
+  // from the stored count by type.
+  await tx.execute(
+    `CREATE INDEX IF NOT EXISTS idx_kseq_items_type ON "${T.items}" (sequenceId, type) WHERE deletedAt IS NULL AND stampScopeIds IS NULL`,
   );
   const columns = await tx.execute(`SELECT name FROM pragma_table_info('${T.sequences}')`);
   if (!columns.rows.some(row => String(row.name) === 'unstampedItemCount')) {
