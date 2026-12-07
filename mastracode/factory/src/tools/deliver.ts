@@ -62,7 +62,8 @@ export type FactoryDeliveryResult =
  *
  * With a future `notBefore` and an `agent`, a target that isn't live is not
  * created: the notification is stored for later, and the dispatcher that
- * delivers it brings the session online when it is due.
+ * delivers it brings the session online when it is due. The target still
+ * needs its session row, as it would to be created now.
  */
 export async function deliverFactorySessionNotification({
   controller,
@@ -104,20 +105,24 @@ export async function deliverFactorySessionNotification({
   // and this is a server-side lookup on the target's behalf, not the sender's.
   let session = await controller.getSession(target.sessionId);
   const waitingAgent = notBefore && notBefore.getTime() > Date.now() ? agent : undefined;
-  if (!session && !waitingAgent) {
+  if (!session) {
     if (onlyIfLive) return { delivered: 'skipped', reason: 'offline' };
+    // Checked even when the message waits: the dispatcher could never bring a
+    // session without a row online, and would spend every attempt on it.
     const row = await loadRow();
     if (!row?.factoryProjectId) return { delivered: 'skipped', reason: 'session-not-found' };
-    session = await createSessionAsRowOwner(controller, {
-      sessionId: target.sessionId,
-      ownerResourceId,
-      row,
-      tags: {
-        factoryProjectId: row.factoryProjectId,
-        ...(row.projectRepositoryId ? { projectRepositoryId: row.projectRepositoryId } : {}),
-      },
-      threadId: target.threadId,
-    });
+    if (!waitingAgent) {
+      session = await createSessionAsRowOwner(controller, {
+        sessionId: target.sessionId,
+        ownerResourceId,
+        row,
+        tags: {
+          factoryProjectId: row.factoryProjectId,
+          ...(row.projectRepositoryId ? { projectRepositoryId: row.projectRepositoryId } : {}),
+        },
+        threadId: target.threadId,
+      });
+    }
   }
 
   // Read before sending: the send itself starts a run on an idle target. Delivery is per thread,
