@@ -412,9 +412,9 @@ async function assertNoOutputProcessorsLost(
     outputProcessors = await agent.listOutputProcessors(
       restoreRequestContext(input.requestContextEntries, requestContext),
     );
-  } catch {
-    // The same lookup the rebuild needs failed again, so the processors are unknown: fail closed.
-    throw new DurableProcessorRebuildError(agentId, cause, 'outputProcessors');
+  } catch (lookupError) {
+    // The processors are unknown, so fail closed with the lookup's own error.
+    throw new DurableProcessorRebuildError(agentId, lookupError, 'outputProcessors');
   }
   if (outputProcessors?.length) throw new DurableProcessorRebuildError(agentId, cause);
 }

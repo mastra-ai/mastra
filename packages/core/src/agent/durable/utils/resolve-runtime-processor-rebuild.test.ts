@@ -2,9 +2,10 @@ import { MockLanguageModelV2 } from '@internal/ai-sdk-v5/test';
 import { afterEach, describe, expect, it } from 'vitest';
 import { Mastra } from '../../../mastra';
 import { Agent } from '../../agent';
+import { MessageList } from '../../message-list';
 import { globalRunRegistry } from '../run-registry';
 import type { RunRegistryEntry } from '../types';
-import { DurableProcessorRebuildError, rebuildRunToolsFromMastra } from './resolve-runtime';
+import { DurableProcessorRebuildError, rebuildRunToolsFromMastra, resolveRuntimeDependencies } from './resolve-runtime';
 
 type Field = Extract<keyof RunRegistryEntry, 'inputProcessors' | 'outputProcessors' | 'errorProcessors'>;
 
@@ -70,5 +71,52 @@ describe('rebuilding a run’s processors on another process', () => {
     expect(failure.field).toBeUndefined();
     expect(failure.mode).toBeUndefined();
     expect(failure.details).not.toHaveProperty('field');
+  });
+});
+
+/**
+ * When the LLM step's rebuild fails for another reason (here memory), it looks up the output
+ * processors once more before running without them. If that lookup fails too, the error names
+ * `outputProcessors` and carries the lookup's own error, not the earlier one.
+ */
+describe('rebuilding a run’s LLM step on another process', () => {
+  it('reports the output-processor lookup error when it fails after another rebuild failure', async () => {
+    const memoryDown = new Error('MEMORY_STORE_DOWN');
+    const lookupDown = new Error('PROCESSOR_STORE_DOWN');
+    let down = false;
+    const agent = new Agent({
+      id: 'rebuild-agent',
+      name: 'rebuild-agent',
+      instructions: 'Answer.',
+      model: new MockLanguageModelV2(),
+      memory: (() => {
+        if (down) throw memoryDown;
+        return undefined;
+      }) as any,
+      outputProcessors: () => {
+        if (down) throw lookupDown;
+        return [];
+      },
+    });
+    const mastra = new Mastra({ agents: { rebuildAgent: agent }, logger: false });
+    down = true;
+
+    const failure = await resolveRuntimeDependencies({
+      mastra,
+      runId,
+      agentId: 'rebuild-agent',
+      input: {
+        messageListState: new MessageList().serialize(),
+        state: { threadId: undefined, resourceId: undefined },
+        modelConfig: { provider: 'mock', modelId: 'mock' },
+      } as any,
+    }).then(
+      () => undefined,
+      error => error,
+    );
+
+    expect(failure).toBeInstanceOf(DurableProcessorRebuildError);
+    expect(failure.cause).toBe(lookupDown);
+    expect(failure).toMatchObject({ field: 'outputProcessors', mode: 'R' });
   });
 });
