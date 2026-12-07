@@ -10,7 +10,11 @@ async function setup() {
   const orgId = 'org-1';
   const project = await seed.projects.create({ orgId, userId: 'owner', input: { name: 'Mastra' } });
   const other = await seed.projects.create({ orgId, userId: 'owner', input: { name: 'Other' } });
-  const installation = await sourceControl.installations.upsert({ orgId, connectedByUserId: 'owner', externalId: '41' });
+  const installation = await sourceControl.installations.upsert({
+    orgId,
+    connectedByUserId: 'owner',
+    externalId: '41',
+  });
   const link = async (projectId: string, externalId: string, slug: string) => {
     const repository = await sourceControl.repositories.upsert({
       orgId,
@@ -47,6 +51,7 @@ async function setup() {
         labels: ['bug'],
         assignees: ['ana'],
         author: 'outsider',
+        body: 'It crashes.',
       },
     ],
   ]);
@@ -94,11 +99,21 @@ describe('githubIntakeLookup', () => {
     'source.kind': 'issue',
     'source.repository': 'mastra-ai/mastra',
   };
-  const prFacts = { 'source.kind': 'pull_request', 'item.trusted': true, 'pullRequest.trusted': true, 'item.labels': ['docs'] };
+  const prFacts = {
+    'source.kind': 'pull_request',
+    'item.trusted': true,
+    'pullRequest.trusted': true,
+    'item.labels': ['docs'],
+  };
   it.each([
     {
       url: 'https://github.com/Mastra-AI/Mastra/issues/12',
-      result: { status: 'found', title: 'Crash on start', url: 'https://github.com/mastra-ai/mastra/issues/12', facts: issueFacts },
+      result: {
+        status: 'found',
+        title: 'Crash on start',
+        url: 'https://github.com/mastra-ai/mastra/issues/12',
+        facts: issueFacts,
+      },
       reads: ['issue 41 mastra-ai/mastra#12', 'permission 41 mastra-ai/mastra outsider'],
     },
     { url: 'https://github.com/mastra-ai/mastra/pull/34/files', result: { status: 'found', facts: prFacts } },
@@ -116,5 +131,29 @@ describe('githubIntakeLookup', () => {
     if (result) expect(found).toMatchObject(result);
     else expect(found).toBeUndefined();
     if (reads) expect(seeded.reads).toEqual(reads);
+  });
+
+  it('returns the card GitHub intake would file, under every key an earlier card may hold', async () => {
+    const seeded = await setup();
+    const found = await seeded.lookup.lookup(seeded.scope, 'https://github.com/mastra-ai/mastra/issues/12');
+    expect(found).toMatchObject({
+      status: 'found',
+      kind: 'issue',
+      filing: {
+        description: 'It crashes.',
+        externalSource: {
+          integrationId: 'github',
+          type: 'issue',
+          externalId: 'github:7:issue:12',
+          url: 'https://github.com/mastra-ai/mastra/issues/12',
+        },
+        metadata: { githubRepositoryId: 7, githubIssueNumber: 12, state: 'open', labels: ['bug'] },
+      },
+    });
+    if (found?.status !== 'found') return;
+    expect(found.filing.candidateSources?.map(source => source.externalId)).toEqual([
+      'github-issue:12',
+      'github:7:issue:12',
+    ]);
   });
 });

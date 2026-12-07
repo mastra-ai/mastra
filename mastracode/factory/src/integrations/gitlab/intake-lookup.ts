@@ -96,15 +96,18 @@ export function gitlabIntakeLookup(deps: GitLabIntakeLookupDeps): IntakeItemLook
       const sourceKey = mergeRequest
         ? mergeRequestSourceKey(host, Number(projectId), iid)
         : encodeIssueReference({ host, projectId, issueIid: iid });
+      const externalSource = externalSourceForWorkItem(
+        mergeRequest ? 'gitlab-pr' : 'gitlab-issue',
+        sourceKey,
+        item.web_url,
+      );
       return {
         status: 'found',
         title: item.title,
         url: item.web_url,
-        facts: cardRuleFacts({
-          title: item.title,
-          metadata,
-          externalSource: externalSourceForWorkItem(mergeRequest ? 'gitlab-pr' : 'gitlab-issue', sourceKey, item.web_url),
-        }),
+        facts: cardRuleFacts({ title: item.title, metadata, externalSource }),
+        kind: mergeRequest ? 'pull-request' : 'issue',
+        filing: { description: item.description ?? null, externalSource, metadata },
       };
     },
   };

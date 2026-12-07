@@ -400,6 +400,7 @@ export class IntakeCheck {
         "That item belongs to a repository or team this project isn't linked to.",
       );
     }
+    if (found.status === 'refused') throw new IntakeCheckRefusal(422, 'intake_item_ambiguous', found.message);
     if (found.status === 'not_found') {
       throw new IntakeCheckRefusal(
         404,
@@ -410,7 +411,7 @@ export class IntakeCheck {
     throw new IntakeCheckRefusal(
       422,
       'intake_url_unsupported',
-      'Paste a GitHub or GitLab issue or pull request URL, or pick a recent item.',
+      'Paste a GitHub, GitLab or Linear issue or pull request URL, or pick a recent item.',
     );
   }
 

@@ -3,7 +3,7 @@ import { cardRuleFacts } from '../../boards/card-facts.js';
 import type { IntakeItemLookup } from '../../boards/intake-lookup.js';
 import type { SourceControlStorageHandle } from '../../storage/domains/source-control/base.js';
 import type { GithubIssueFetcher, GithubPullRequestFetcher, GithubRulesIntegration } from './rules.js';
-import { trustedCollaborator } from './rules.js';
+import { githubItemSources, trustedCollaborator } from './rules.js';
 
 const GITHUB_ITEM_URL = /^https?:\/\/(?:www\.)?github\.com\/([^/]+)\/([^/]+)\/(issues|pull)\/(\d+)(?:[/?#].*)?$/i;
 
@@ -71,15 +71,24 @@ export function githubIntakeLookup(deps: GithubIntakeLookupDeps): IntakeItemLook
           : {}),
       };
       const sourceKey = `github:${linked.repository.externalId}:${asPullRequest ? 'pull-request' : 'issue'}:${number}`;
+      const externalSource = externalSourceForWorkItem(kind, sourceKey, item.url);
       return {
         status: 'found',
         title: item.title,
         url: item.url,
-        facts: cardRuleFacts({
-          title: item.title,
+        facts: cardRuleFacts({ title: item.title, metadata, externalSource }),
+        kind: asPullRequest ? 'pull-request' : 'issue',
+        filing: {
+          description: issue?.body ?? null,
+          externalSource,
           metadata,
-          externalSource: externalSourceForWorkItem(kind, sourceKey, item.url),
-        }),
+          // Cards filed before keys named the repository hold the canonical `github-issue:N` key.
+          candidateSources: githubItemSources(
+            Number(linked.repository.externalId),
+            asPullRequest ? 'pull-request' : 'issue',
+            number,
+          ).map(source => ({ ...source, url: item.url })),
+        },
       };
     },
   };
