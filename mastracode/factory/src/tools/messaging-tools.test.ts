@@ -348,6 +348,43 @@ describe('factory_signal_session', () => {
     }
   });
 
+  it('keeps counting its waiting messages when newer records from other senders bury them', async () => {
+    const started = new Date('2026-10-14T10:00:00Z');
+    vi.useFakeTimers({ toFake: ['Date'], now: started });
+    const { run, notifications } = setup();
+    try {
+      for (let i = 0; i < SIGNAL_RATE_LIMIT * 2; i += 1) {
+        await run(USER, 'factory_signal_session', { sessionId: 'session-b', message: `ping ${i}` });
+      }
+      // The first ten arrived; the last ten wait for 10:10.
+      for (const record of await notifications.listNotifications({ threadId: 'thread-session-b' })) {
+        if (!record.deliverAt) {
+          await notifications.updateNotification({ id: record.id, threadId: record.threadId, status: 'delivered' });
+        }
+      }
+      vi.setSystemTime(started.getTime() + 1_000);
+      for (let i = 0; i <= 100; i += 1) {
+        const other = await notifications.createNotification({
+          threadId: 'thread-session-b',
+          resourceId: 'session-b',
+          source: 'factory-session',
+          kind: 'message',
+          priority: 'medium',
+          summary: `other ${i}`,
+          sourceId: 'session-other',
+          attributes: { 'from-session': 'session-other' },
+        });
+        await notifications.updateNotification({ id: other.id, threadId: other.threadId, status: 'delivered' });
+      }
+
+      await expect(
+        run(USER, 'factory_signal_session', { sessionId: 'session-b', message: 'one more' }),
+      ).resolves.toMatchObject({ delivered: 'queued', deliverAt: '2026-10-14T10:20:00.000Z' });
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
   it('counts only messages from the last 10 minutes', async () => {
     const { run } = setup();
     vi.useFakeTimers({ toFake: ['Date'], now: new Date('2026-10-14T10:00:00Z') });

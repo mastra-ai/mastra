@@ -180,6 +180,24 @@ export function createFactoryMessagingTools(
   });
   const recent = (notifications: FactoryMessaging['notifications'], threadId: string) =>
     notifications.listNotifications({ threadId, source: FACTORY_SESSION_NOTIFICATION_SOURCE, limit: RECENT_SCAN });
+  /**
+   * The records the rate check counts. A read returns the most recently
+   * updated records first, so on a busy thread this sender's messages still
+   * waiting for their slot can fall past the first read; a second read of the
+   * pending ones keeps them counted, so the next message can't skip the cap.
+   */
+  const rateRecords = async (notifications: FactoryMessaging['notifications'], threadId: string) => {
+    const [latest, pending] = await Promise.all([
+      recent(notifications, threadId),
+      notifications.listNotifications({
+        threadId,
+        source: FACTORY_SESSION_NOTIFICATION_SOURCE,
+        status: 'pending',
+        limit: RECENT_SCAN,
+      }),
+    ]);
+    return [...new Map([...latest, ...pending].map(record => [record.id, record])).values()];
+  };
 
   /**
    * Deliver now when the window has a free slot, else store the message as a
@@ -195,7 +213,7 @@ export function createFactoryMessagingTools(
     notification: Omit<SendNotificationSignalInput, 'source'>,
     { counts = true }: { counts?: boolean } = {},
   ): Promise<FactoryDeliveryResult> => {
-    const counted = counts ? countedInWindow(await recent(messaging.notifications, target.threadId)) : [];
+    const counted = counts ? countedInWindow(await rateRecords(messaging.notifications, target.threadId)) : [];
     const notBefore = counted.length < SIGNAL_RATE_LIMIT ? undefined : new Date(nextDeliveryAt(counted));
     const result = await deliverFactorySessionNotification({
       controller: messaging.controller,
