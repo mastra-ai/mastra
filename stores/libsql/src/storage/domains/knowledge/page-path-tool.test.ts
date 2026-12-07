@@ -6,6 +6,7 @@ import { Knowledge, knowledgeMemoryScopes } from '@mastra/core/knowledge';
 import { afterAll, describe, expect, it, vi } from 'vitest';
 
 import { LibSQLStore } from '../../index';
+import { LibSQLKnowledgeSequences } from './sequences';
 import { KnowledgeLibSQL } from './index';
 
 const dir = mkdtempSync(join(tmpdir(), 'knowledge-page-path-'));
@@ -40,5 +41,37 @@ describe('knowledge_page create with a path in name, on a LibSQL file', () => {
 
     const made = await create('p/r/leaf');
     expect(made.page.ref).toBe('org:acme#p/r/leaf');
+  });
+
+  it('marks the leaf of a new path a sequence, the parents plain, and a refused mark writes nothing', async () => {
+    const knowledge = new Knowledge({
+      storage: new LibSQLStore({ id: 'page-path-seq', url: `file:${join(dir, 'page-path-seq.db')}` }),
+      tools: true,
+      scopes: knowledgeMemoryScopes(),
+    });
+    const tools = knowledge.createTools({ principals: ['org:acme'] });
+    const create = (name: string) =>
+      tools.knowledge_page!.execute!(
+        { op: 'write', scope: 'org:acme', name, sequence: { orderBy: 'position' } } as never,
+        {} as never,
+      ) as Promise<any>;
+    const store = await knowledge.getStorage();
+
+    const spy = vi
+      .spyOn(LibSQLKnowledgeSequences.prototype, 'markSequence')
+      .mockRejectedValueOnce(new Error('store refused the mark'));
+    await expect(create('a/b/c')).rejects.toThrow('store refused the mark');
+    spy.mockRestore();
+    const [scope] = await store.getScopesByAddress(['org:acme']);
+    expect((await store.listChildPages({ parentId: scope!.id, read: 'all' })).pages).toEqual([]);
+
+    const made = await create('a/b/c');
+    expect(made.page.ref).toBe('org:acme#a/b/c');
+    expect(await store.sequences!.getSequence({ pageId: made.page.id })).toMatchObject({ orderBy: 'position' });
+    for (const path of [['a'], ['a', 'b']]) {
+      const parent = await store.getPageByPath({ scopeId: scope!.id, path, read: 'all' });
+      expect(parent).toBeTruthy();
+      expect(await store.sequences!.getSequence({ pageId: parent!.id })).toBeNull();
+    }
   });
 });
