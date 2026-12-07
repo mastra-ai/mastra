@@ -1,17 +1,40 @@
 import { describeSpanInput, describeSpanOutput } from '@mastra/core/observability';
 import type { Meta, StoryObj } from '@storybook/react-vite';
 import type { ReactNode } from 'react';
-import { SpanDataPanelView } from '../span-data-panel-view';
+import { SpanDataPanel } from '../span-data-panel';
 import { ALL_SPAN_FIXTURES } from './__tests__/fixtures/span-payloads';
 import type { SpanRecord } from './__tests__/fixtures/span-payloads';
 import { SpanErrorDetails } from './span-error-renderer';
 import { SpanInputRenderer } from './span-input-renderers';
 import { SpanOutputRenderer } from './span-output-renderers';
 import { asCoreSpan } from './span-payload-registry';
+import { RecordedToolCard } from '@/domains/chat/tools/recorded-tool-card';
 import { cn } from '@/lib/utils';
 
 type FixtureName = keyof typeof ALL_SPAN_FIXTURES;
 const FIXTURE_NAMES = Object.keys(ALL_SPAN_FIXTURES) as FixtureName[];
+
+/** The span with its header and its Details, Input and Output tabs. */
+function StorySpanPanel({ span }: { span: SpanRecord }) {
+  return (
+    <SpanDataPanel
+      traceId={span.traceId}
+      spanId={span.spanId}
+      span={span}
+      header={<SpanDataPanel.Header identity={<SpanDataPanel.Identity />} />}
+    >
+      <SpanDataPanel.Tab value="details">
+        <SpanDataPanel.Details />
+      </SpanDataPanel.Tab>
+      <SpanDataPanel.Tab value="input">
+        <SpanDataPanel.Input />
+      </SpanDataPanel.Tab>
+      <SpanDataPanel.Tab value="output">
+        <SpanDataPanel.Output renderToolCall={call => <RecordedToolCard {...call} />} />
+      </SpanDataPanel.Tab>
+    </SpanDataPanel>
+  );
+}
 
 const meta: Meta = {
   title: 'Domains/Traces/SpanPayload',
@@ -138,7 +161,7 @@ export const FullSpanPanel: StoryObj<FixtureArgs> = {
     const span = ALL_SPAN_FIXTURES[fixture];
     return (
       <div className="h-[80vh] max-w-3xl">
-        <SpanDataPanelView traceId={span.traceId} spanId={span.spanId} span={span} />
+        <StorySpanPanel span={span} />
       </div>
     );
   },
@@ -174,7 +197,7 @@ export const ProcessorSpanAtPanelWidths: StoryObj<FixtureArgs> = {
         {PANEL_WIDTHS.map(width => (
           <div key={width.label} className={cn('flex h-[80vh] flex-col gap-2', width.className)}>
             <div className="text-meta tracking-widest text-placeholder uppercase">{width.label}</div>
-            <SpanDataPanelView traceId={span.traceId} spanId={span.spanId} span={span} />
+            <StorySpanPanel span={span} />
           </div>
         ))}
       </div>

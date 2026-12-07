@@ -8,7 +8,7 @@ export function RetestBox({ retest }: { retest: RuleRetestInfo | undefined }) {
 
   return (
     <div role="status" className="flex flex-col gap-0.5 rounded-[10px] bg-fill-subtle px-3 py-2">
-      <Txt as="p" variant="body-sm" className="truncate">
+      <Txt as="p" variant="body-sm" truncate>
         {title} now goes to {after}
       </Txt>
       {before !== undefined && before !== after && (

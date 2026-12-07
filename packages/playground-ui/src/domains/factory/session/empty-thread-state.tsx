@@ -14,14 +14,14 @@ export function EmptyThreadState({ details }: { /** Host facts drawn under the s
   return (
     <section className={emptyThreadClass} aria-labelledby="empty-thread-title">
       <Logo size="md" aria-label="Mastra Code" />
-      <Txt as="h2" variant="display" tone="ink" id="empty-thread-title" className="mt-7 text-balance">
+      <Txt as="h2" variant="display" tone="ink" id="empty-thread-title" wrap="balance" className="mt-6">
         What can I help you build?
       </Txt>
-      <Txt variant="body-sm" tone="muted" className="mt-2 max-w-lg text-pretty">
+      <Txt variant="body-sm" tone="muted" wrap="pretty" className="mt-2 max-w-lg">
         Ask about this codebase, plan a change, or describe something that isn&apos;t working.
       </Txt>
 
-      <div className="mt-7 flex w-full max-w-2xl flex-wrap justify-center gap-2" aria-label="Suggested prompts">
+      <div className="mt-6 flex w-full max-w-2xl flex-wrap justify-center gap-2" aria-label="Suggested prompts">
         <Button
           type="button"
           size="md"

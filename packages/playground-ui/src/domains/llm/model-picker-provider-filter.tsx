@@ -33,7 +33,9 @@ export function ModelPickerProviderFilter({
   renderProviderIcon,
   sheet,
 }: ModelPickerProviderFilterProps) {
-  const pillClassName = cn('shrink-0 aria-pressed:bg-fill aria-pressed:text-foreground', sheet && 'h-11 px-4');
+  // A sheet is touch-first: 44px targets, with the pill's side inset as its knob.
+  const pillClassName = cn('shrink-0', sheet && 'h-11 [--control-px:1rem]');
+  const allPressed = !value && !browsingMore;
   return (
     <div
       role="group"
@@ -42,10 +44,10 @@ export function ModelPickerProviderFilter({
     >
       <Button
         type="button"
-        variant="ghost"
+        variant={allPressed ? 'subtle' : 'ghost'}
         size="sm"
         className={pillClassName}
-        aria-pressed={!value && !browsingMore}
+        aria-pressed={allPressed}
         onClick={() => onChange(undefined)}
       >
         All
@@ -56,9 +58,9 @@ export function ModelPickerProviderFilter({
           <Button
             key={provider.id}
             type="button"
-            variant="ghost"
+            variant={value === provider.id ? 'subtle' : 'ghost'}
             size="icon-sm"
-            className={cn('relative shrink-0 aria-pressed:bg-fill', sheet && 'size-11')}
+            className={cn('relative shrink-0', sheet && 'size-11')}
             aria-pressed={value === provider.id}
             aria-label={status ? `${provider.name}, ${status}` : provider.name}
             tooltip={status ? `${provider.name} (${status})` : provider.name}
@@ -80,7 +82,7 @@ export function ModelPickerProviderFilter({
       {moreCount > 0 ? (
         <Button
           type="button"
-          variant="ghost"
+          variant={browsingMore ? 'subtle' : 'ghost'}
           size="sm"
           className={pillClassName}
           aria-pressed={browsingMore}

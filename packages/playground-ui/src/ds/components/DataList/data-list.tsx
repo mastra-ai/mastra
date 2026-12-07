@@ -35,6 +35,8 @@ import {
 import { DataListTopCells } from './data-list-top-cells';
 
 export type { DataListRootProps, DataListVariant } from './data-list-root';
+export type { DataListAlign, DataListRowTracks } from './shared';
+export { dataListOwnTracksRowStyles } from './shared';
 export type { DataListSortableTopCellProps, DataListSort } from './data-list-sortable-top-cell';
 
 export const DataList = Object.assign(DataListRoot, {

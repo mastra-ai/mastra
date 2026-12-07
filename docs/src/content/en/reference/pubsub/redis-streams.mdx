@@ -19,23 +19,32 @@ Each topic maps to a Redis stream key. Subscriptions with a group use a Redis co
 ## Installation
 
 ```bash npm2yarn
-npm install @mastra/redis-streams
+npm install @mastra/redis-streams @mastra/redis ioredis
 ```
+
+`@mastra/redis` and `ioredis` provide the shared server cache in the usage example.
 
 Requires Redis 7.0 or later. The reclaim loop relies on `XCLAIM` removing trimmed entries from the pending list, which earlier versions don't do.
 
 ## Usage example
 
-Provide a Redis connection URL.
+Set a server cache that every process shares together with the pubsub: agent runs keep their numbered stream events and ownership record in it, so observing and resuming a run from an offset work through any process. Replicas of one deployment use the same `keyPrefix` values, and another deployment on the same Redis needs its own on both the pubsub and the cache.
 
 ```typescript title="src/mastra/index.ts"
 import { Mastra } from '@mastra/core'
+import { RedisServerCache } from '@mastra/redis'
 import { RedisStreamsPubSub } from '@mastra/redis-streams'
+import { Redis } from 'ioredis'
+
+// One URL for the pubsub and the cache, so both reach the same Redis.
+const redisUrl = process.env.REDIS_URL ?? 'redis://localhost:6379'
 
 export const mastra = new Mastra({
-  pubsub: new RedisStreamsPubSub({
-    url: 'redis://localhost:6379',
-  }),
+  pubsub: new RedisStreamsPubSub({ url: redisUrl, keyPrefix: 'mastra:my-app' }),
+  cache: new RedisServerCache(
+    { client: new Redis(redisUrl) },
+    { keyPrefix: 'mastra:my-app:cache:' },
+  ),
 })
 ```
 
@@ -303,7 +312,7 @@ A subscription never reclaims an event its own handler is still processing, so a
 
 ### Evented agent worker takeover
 
-With Postgres or libSQL storage, distributed evented agents publish worker orchestration events through Redis. If a worker exits before acknowledging an event, another worker can reclaim it and finish the run while the original API process stays alive. Configure the API process with `MASTRA_WORKERS=false` and worker processes with `MASTRA_WORKERS=orchestration`. All processes must share the same database, Redis connection settings, and `keyPrefix`. With libSQL, use a libSQL server such as sqld or Turso when processes run on more than one machine. A database file only works when every process runs on the same machine, because the step guards depend on SQLite file locking, which isn't reliable on network filesystems. An in-memory (`:memory:`) database isn't shared between processes.
+With Postgres or libSQL storage, distributed evented agents publish worker orchestration events through Redis. If a worker exits before acknowledging an event, another worker can reclaim it and finish the run while the original API process stays alive. Configure the API process with `MASTRA_WORKERS=false` and worker processes with `MASTRA_WORKERS=orchestration`. All processes must share the same database, Redis connection settings, `keyPrefix`, and server cache. With libSQL, use a libSQL server such as sqld or Turso when processes run on more than one machine. A database file only works when every process runs on the same machine, because the step guards depend on SQLite file locking, which isn't reliable on network filesystems. An in-memory (`:memory:`) database isn't shared between processes.
 
 Runs started on older versions can finish after upgrading, but don't have guaranteed crash recovery. An evented workflow run, including a nested workflow run, that was already running with `shouldPersistSnapshot` returning `false` has no stored record, so it fails at its next step after the upgrade. Let those runs finish before upgrading. Saved steps without occurrence identifiers keep their existing unguarded behavior. Other storage adapters keep distributed internal orchestration on the worker process. Worker takeover isn't verified with libSQL embedded replicas (`syncUrl`) shared by several workers.
 

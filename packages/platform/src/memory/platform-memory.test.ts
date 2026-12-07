@@ -21,6 +21,8 @@ function fakeMemoryApi() {
   let observations: string | null = null;
   // Observation generations per thread, newest first; the first is the current record.
   const observationRecords = new Map<string, Record<string, unknown>[]>();
+  // A title another client sets right after the next read of a thread, as a rename racing an update.
+  const renamesAfterRead = new Map<string, string>();
 
   const fetchImpl: typeof fetch = async (input, init) => {
     const url = new URL(String(input));
@@ -124,8 +126,21 @@ function fakeMemoryApi() {
         hasMore: (page + 1) * perPage < all.length,
       });
     }
+    if ((m = path.match(/^\/threads\/([^/]+)$/)) && method === 'PATCH') {
+      const stored = threads.get(decodeURIComponent(m[1]!));
+      if (!stored) return json({ title: 'Not found' }, 404);
+      if (body.title !== undefined) stored.title = body.title;
+      if (body.metadata !== undefined) stored.metadata = body.metadata;
+      return json(thread(stored.id));
+    }
     if ((m = path.match(/^\/threads\/([^/]+)$/))) {
-      const t = thread(decodeURIComponent(m[1]!));
+      const id = decodeURIComponent(m[1]!);
+      const t = thread(id);
+      const rename = renamesAfterRead.get(id);
+      if (t && rename !== undefined) {
+        renamesAfterRead.delete(id);
+        threads.get(id)!.title = rename;
+      }
       return t ? json(t) : json({ title: 'Not found' }, 404);
     }
     if (path === '/threads' && method === 'GET') {
@@ -160,6 +175,12 @@ function fakeMemoryApi() {
     },
     setObservationRecords(threadId: string, records: Record<string, unknown>[]) {
       observationRecords.set(threadId, records);
+    },
+    deleteThread(threadId: string) {
+      threads.delete(threadId);
+    },
+    renameAfterNextRead(threadId: string, title: string) {
+      renamesAfterRead.set(threadId, title);
     },
   };
 }
@@ -453,6 +474,56 @@ describe('PlatformMemory', () => {
     await agent.generate('Hi.', { memory: { thread: 'thread_no_wm', resource: 'user_1' } });
     expect(JSON.stringify(prompts[0])).not.toContain('WORKING_MEMORY_SYSTEM_INSTRUCTION');
     expect(api.requests.some(request => request.path === '/working-memory')).toBe(false);
+  });
+
+  describe('updateThreadMetadata', () => {
+    it('keeps a title someone sets after the metadata update read the thread', async () => {
+      const { memory } = agentWith([]);
+      await memory.client.createThread({ id: 'thread_1', resourceId: 'user', title: 'Original', metadata: { a: 1 } });
+      api.renameAfterNextRead('thread_1', 'Renamed');
+
+      const updated = await memory.updateThreadMetadata({ threadId: 'thread_1', update: () => ({ b: 2 }) });
+
+      expect(updated?.title).toBe('Renamed');
+      expect(updated?.metadata).toEqual({ a: 1, b: 2 });
+      const patch = api.requests.find(r => r.method === 'PATCH' && r.path === '/threads/thread_1');
+      expect(patch?.body).toEqual({ metadata: { a: 1, b: 2 } });
+      expect((await memory.getThreadById({ threadId: 'thread_1' }))?.title).toBe('Renamed');
+    });
+
+    it('writes nothing for a thread that does not exist or that update skips', async () => {
+      const { memory } = agentWith([]);
+      await memory.client.createThread({ id: 'thread_1', resourceId: 'user', metadata: { a: 1 } });
+
+      expect(await memory.updateThreadMetadata({ threadId: 'missing', update: () => ({ b: 2 }) })).toBeNull();
+      expect(
+        await memory.updateThreadMetadata({
+          threadId: 'thread_1',
+          resourceId: 'someone-else',
+          update: () => ({ b: 2 }),
+        }),
+      ).toBeNull();
+      expect((await memory.updateThreadMetadata({ threadId: 'thread_1', update: () => undefined }))?.metadata).toEqual({
+        a: 1,
+      });
+      expect(api.requests.filter(r => r.method === 'PATCH')).toEqual([]);
+    });
+
+    it('returns null for a thread deleted after the read', async () => {
+      const { memory } = agentWith([]);
+      await memory.client.createThread({ id: 'thread_1', resourceId: 'user', metadata: {} });
+
+      const updated = await memory.updateThreadMetadata({
+        threadId: 'thread_1',
+        update: () => {
+          api.deleteThread('thread_1');
+          return { b: 2 };
+        },
+      });
+
+      expect(updated).toBeNull();
+      expect(await memory.getThreadById({ threadId: 'thread_1' })).toBeNull();
+    });
   });
 
   describe('Observational Memory reads', () => {

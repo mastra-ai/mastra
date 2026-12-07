@@ -56,8 +56,8 @@ export function PromptsList({
       <DataList.Top>
         <DataList.TopCell>Name</DataList.TopCell>
         <DataList.TopCell>Description</DataList.TopCell>
-        <DataList.TopCell className="text-center">Has Draft</DataList.TopCell>
-        <DataList.TopCell className="text-center">Is Published</DataList.TopCell>
+        <DataList.TopCell align="center">Has Draft</DataList.TopCell>
+        <DataList.TopCell align="center">Is Published</DataList.TopCell>
         {onSortChange ? (
           <DataList.SortableTopCell sortKey="updatedAt" sort={updatedSort} onSortChange={onSortChange}>
             Updated
@@ -82,10 +82,10 @@ export function PromptsList({
           >
             <DataList.NameCell>{name}</DataList.NameCell>
             <DataList.DescriptionCell>{description}</DataList.DescriptionCell>
-            <DataList.TextCell className="text-center">
+            <DataList.TextCell align="center">
               {(block.hasDraft || !block.activeVersionId) && <IconCheckmark2Medium className="mx-auto size-icon-md" />}
             </DataList.TextCell>
-            <DataList.TextCell className="text-center">
+            <DataList.TextCell align="center">
               {block.activeVersionId && <IconCheckmark2Medium className="mx-auto size-icon-md" />}
             </DataList.TextCell>
             <DataList.DateCell timestamp={block.updatedAt} />

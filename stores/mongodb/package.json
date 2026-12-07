@@ -1,6 +1,6 @@
 {
   "name": "@mastra/mongodb",
-  "version": "1.28.1-alpha.2",
+  "version": "1.28.2-alpha.0",
   "description": "MongoDB provider for Mastra - includes vector store capabilities",
   "license": "Apache-2.0",
   "type": "module",
@@ -36,7 +36,6 @@
     "lint:fix": "oxlint --type-aware --fix ."
   },
   "dependencies": {
-    "@lukeed/uuid": "^2.0.1",
     "mongodb": "^7.9.0"
   },
   "devDependencies": {

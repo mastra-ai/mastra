@@ -7,7 +7,7 @@ description: "Browse ai& model IDs, capabilities, context windows, and pricing. 
 
 # <img src="https://models.dev/logos/aiand.svg" alt="ai& logo" className="inline w-8 h-8 mr-2 align-middle dark:invert dark:brightness-0 dark:contrast-200" />ai&
 
-Access 11 ai& models through Mastra's model router. Authentication is handled automatically using the `AIAND_API_KEY` environment variable.
+Access 12 ai& models through Mastra's model router. Authentication is handled automatically using the `AIAND_API_KEY` environment variable.
 
 Learn more in the [ai& documentation](https://docs.aiand.com/).
 
@@ -22,7 +22,7 @@ const agent = new Agent({
   id: "my-agent",
   name: "My Agent",
   instructions: "You are a helpful assistant",
-  model: "aiand/deepseek-ai/deepseek-v4-pro-0813"
+  model: "aiand/amazon-fmr/ergo"
 });
 
 // Generate a response
@@ -30,7 +30,7 @@ const response = await agent.generate("Hello!");
 
 // Stream a response
 const stream = await agent.stream("Tell me a story");
-for await (const chunk of stream) {
+for await (const chunk of stream.textStream) {
   console.log(chunk);
 }
 ```
@@ -45,6 +45,18 @@ Mastra uses the OpenAI-compatible `/chat/completions` endpoint. Some provider-sp
 
 <ProviderModelsTable
   models={[
+  {
+    "model": "aiand/amazon-fmr/ergo",
+    "imageInput": false,
+    "audioInput": false,
+    "videoInput": false,
+    "toolUsage": true,
+    "reasoning": true,
+    "contextWindow": 1048576,
+    "maxOutput": 131072,
+    "inputCost": 1,
+    "outputCost": 3
+  },
   {
     "model": "aiand/deepseek-ai/deepseek-v4-pro-0813",
     "imageInput": false,
@@ -192,9 +204,10 @@ import { Agent } from "@mastra/core/agent";
 const agent = new Agent({
   id: "custom-agent",
   name: "custom-agent",
+  instructions: "You are a helpful assistant",
   model: {
     url: "https://api.aiand.com/v1",
-    id: "aiand/deepseek-ai/deepseek-v4-pro-0813",
+    id: "aiand/amazon-fmr/ergo",
     apiKey: process.env.AIAND_API_KEY,
     headers: {
       "X-Custom-Header": "value"
@@ -211,11 +224,12 @@ import { Agent } from "@mastra/core/agent";
 const agent = new Agent({
   id: "dynamic-agent",
   name: "Dynamic Agent",
+  instructions: "You are a helpful assistant",
   model: ({ requestContext }) => {
-    const useAdvanced = requestContext.task === "complex";
+    const useAdvanced = requestContext.get("task") === "complex";
     return useAdvanced
       ? "aiand/zai-org/glm-5.3-flash"
-      : "aiand/deepseek-ai/deepseek-v4-pro-0813";
+      : "aiand/amazon-fmr/ergo";
   }
 });
 ```

@@ -6,7 +6,7 @@ import { Popover, PopoverContent, PopoverTrigger } from './popover';
 import { IconSettingsGear5 } from '@/ds/icons/central/IconSettingsGear5';
 
 const meta: Meta<typeof Popover> = {
-  title: 'Feedback/Popover',
+  title: 'Design System/Feedback/Popover',
   component: Popover,
   parameters: {
     layout: 'centered',
@@ -27,13 +27,13 @@ export const Default: Story = {
             <p className="text-body text-muted-foreground">Set the dimensions for the layer.</p>
           </div>
           <div className="grid gap-2">
-            <Field className="grid-cols-3 items-center gap-4">
-              <FieldLabel>Width</FieldLabel>
-              <Input defaultValue="100%" className="col-span-2 h-8" />
+            <Field orientation="horizontal">
+              <FieldLabel className="w-1/3">Width</FieldLabel>
+              <Input defaultValue="100%" className="h-8" />
             </Field>
-            <Field className="grid-cols-3 items-center gap-4">
-              <FieldLabel>Height</FieldLabel>
-              <Input defaultValue="25px" className="col-span-2 h-8" />
+            <Field orientation="horizontal">
+              <FieldLabel className="w-1/3">Height</FieldLabel>
+              <Input defaultValue="25px" className="h-8" />
             </Field>
           </div>
         </div>

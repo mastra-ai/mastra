@@ -42,6 +42,14 @@ const FAILURE_METADATA = {
     autoRetry: false,
     label: 'Add an organization model key to run this automatically',
   },
+  // The provider account is out of allowance, so replaying the whole run only burns attempts: the
+  // request reaches the provider the same way every time. Stop after one attempt and let a person
+  // retry once the limit resets or after they shrink the request.
+  run_provider_limited: {
+    canRetry: true,
+    autoRetry: false,
+    label: 'Provider rate limit or quota reached',
+  },
   run_failed: { canRetry: true, label: 'Agent run ended in error' },
   unknown: { canRetry: true, label: 'Factory automation failed' },
   // Retired: no path writes these any more, stored rows still read through here.

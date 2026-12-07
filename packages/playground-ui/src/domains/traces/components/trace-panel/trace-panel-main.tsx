@@ -1,22 +1,24 @@
-import { useEffect, useMemo, useState } from 'react';
+import { useMemo } from 'react';
 import type { ReactNode } from 'react';
 import { Panel } from 'react-resizable-panels';
 
-import { getAllSpanIds } from '../../hooks/get-all-span-ids';
 import { useTraceSearchResult } from '../../hooks/use-trace-search';
 import type { TraceSearchResult } from '../../hooks/use-trace-search';
 import type { TraceSpanRecord } from '../../types';
 import { getSignalLabel, getSpanSignal } from '../../utils/span-signal';
 import { formatHierarchicalSpans } from '../format-hierarchical-spans';
-import { TraceSpanTimeline } from '../trace-span-timeline';
 import type { TraceStreamingTimings } from '../trace-span-timeline';
-import { TraceSpanTree } from '../trace-span-tree';
 import type { TraceSpanTreeProps } from '../trace-span-tree';
+import { TraceSpanTreeSkeleton } from '../trace-span-tree-skeleton';
+import { TracesErrorContent } from '../traces-error-content';
 import { useTracePanel } from './trace-panel-context';
 import type { TracePanelSpan } from './trace-panel-context';
+import { TracePanelSpanRows } from './trace-panel-span-rows';
 import { Button } from '@/ds/components/Button';
+import { getStopReasonFacts, getStoppedOutcome } from '@/ds/components/DataList/TracesDataList/trace-outcome';
 import { DataPanel } from '@/ds/components/DataPanel';
 import { Notice } from '@/ds/components/Notice';
+import { Txt } from '@/ds/components/Txt';
 import { IconCodeTree } from '@/ds/icons/central/IconCodeTree';
 import { IconCrossMedium } from '@/ds/icons/central/IconCrossMedium';
 import { IconGanttChart } from '@/ds/icons/central/IconGanttChart';
@@ -82,7 +84,7 @@ export interface TracePanelSpansToolbarProps {
  */
 export function TracePanelSpansToolbar({ search, actions }: TracePanelSpansToolbarProps) {
   return (
-    <DataPanel.Header className="gap-1 border-b border-surface-rim has-[input:focus-visible]:[--surface-rim:var(--field-rim-focus)]">
+    <DataPanel.Header divided className="has-[input:focus-visible]:[--surface-rim:var(--field-rim-focus)]">
       {search}
       {actions && <div className="ml-auto flex shrink-0 items-center gap-0.5">{actions}</div>}
     </DataPanel.Header>
@@ -94,7 +96,7 @@ export function TracePanelSearch() {
   const { query, setQuery } = useTracePanel();
   return (
     <>
-      <IconMagnifyingGlass aria-hidden className="ml-1 size-icon-md shrink-0 text-muted-foreground" />
+      <IconMagnifyingGlass aria-hidden tone="muted" className="ml-1 size-icon-md shrink-0" />
       <input
         type="search"
         aria-label="Search spans"
@@ -104,13 +106,7 @@ export function TracePanelSearch() {
         className="h-full min-w-0 flex-1 bg-transparent px-1.5 text-label text-foreground outline-hidden placeholder:text-muted-foreground [&::-webkit-search-cancel-button]:appearance-none"
       />
       {query && (
-        <Button
-          size="icon-sm"
-          variant="ghost"
-          aria-label="Clear search"
-          className="rounded-md"
-          onClick={() => setQuery('')}
-        >
+        <Button size="icon-sm" variant="ghost" aria-label="Clear search" onClick={() => setQuery('')}>
           <IconCrossMedium />
         </Button>
       )}
@@ -123,7 +119,7 @@ const SPAN_VIEWS = [
   { view: 'timeline', label: 'Timeline', icon: <IconGanttChart /> },
 ] as const;
 
-/** Switches the spans between the tree and the timeline, as flat square icons. */
+/** Switches the spans between the tree and the timeline, as round icon toggles. */
 export function TracePanelSpanViewSwitch() {
   const { spanView, setSpanView } = useTracePanel();
   return (
@@ -136,7 +132,6 @@ export function TracePanelSpanViewSwitch() {
           aria-label={label}
           aria-pressed={spanView === view}
           tooltip={label}
-          className="rounded-md"
           onClick={() => setSpanView(view)}
         >
           {icon}
@@ -174,10 +169,10 @@ export function TracePanelSpans({
   leading,
   renderRowTrailing,
 }: TracePanelSpansProps) {
-  const { spans, isLoading, anchorSpanId, rootSpan, selectedSpanId, selectSpan, query, spanView } = useTracePanel();
+  const { spans, anchorSpanId, rootSpan, query } = useTracePanel();
 
   const labels = useMemo(() => getSignalLabels(traceSpans), [traceSpans]);
-  // Kept stable: the rows re-expand whenever the spans change identity.
+  // Kept stable: the search and the tree are rebuilt whenever the spans change identity.
   const labelledSpans = useMemo(() => {
     if (labels.size === 0) return spans ?? NO_SPANS;
     return (spans ?? NO_SPANS).map(span => {
@@ -199,52 +194,91 @@ export function TracePanelSpans({
     [matches, payloadOnlyMatchIds, anchorSpanId],
   );
 
-  const [expandedSpanIds, setExpandedSpanIds] = useState<string[]>([]);
-  useEffect(() => {
-    if (hierarchicalSpans.length > 0) setExpandedSpanIds(getAllSpanIds(hierarchicalSpans));
-  }, [hierarchicalSpans]);
-
-  const viewProps = {
-    hierarchicalSpans,
-    onSpanClick: (id: string) => selectSpan(selectedSpanId === id ? undefined : id),
-    selectedSpanId,
-    expandedSpanIds,
-    setExpandedSpanIds,
-    featuredSpanIds,
-    revealSpanId: featuredSpanIds?.at(-1),
-    isLoading,
-    leadingSlot: leading,
-  };
-  if (!isLoading && !spans?.length) return <DataPanel.NoData>No spans found for this trace.</DataPanel.NoData>;
+  if (!spans?.length) return <DataPanel.NoData>No spans found for this trace.</DataPanel.NoData>;
 
   const rootTimings =
     streamingTimings && rootSpan && !anchorSpanId ? { ...streamingTimings, startedAt: rootSpan.startedAt } : undefined;
 
   return (
     <>
-      {spanView === 'timeline' ? (
-        <TraceSpanTimeline {...viewProps} streamingTimings={rootTimings} />
-      ) : (
-        <TraceSpanTree {...viewProps} renderTrailing={renderRowTrailing} />
-      )}
-      {!isLoading && hierarchicalSpans.length === 0 && <DataPanel.NoData>No spans match your search.</DataPanel.NoData>}
+      {/* A new query starts from every row expanded, so the reader's collapses never hide a match. */}
+      <TracePanelSpanRows
+        key={query}
+        hierarchicalSpans={hierarchicalSpans}
+        featuredSpanIds={featuredSpanIds}
+        streamingTimings={rootTimings}
+        leading={leading}
+        renderRowTrailing={renderRowTrailing}
+      />
+      {hierarchicalSpans.length === 0 && <DataPanel.NoData>No spans match your search.</DataPanel.NoData>}
     </>
   );
 }
 
-/** Why the trace failed, from its root span, with a way to open that span. Renders nothing for a trace that succeeded. */
+/** The spans while the host loads the trace: render it in the main column's `spans` slot. */
+export function TracePanelSpansSkeleton() {
+  return <TraceSpanTreeSkeleton />;
+}
+
+export interface TracePanelSpansErrorProps {
+  /** The error the host's request for the trace's spans failed with. */
+  error: unknown;
+  /** Shown when the session expired (a 401), with the host's way to log in again, e.g. `SessionExpired`. */
+  sessionExpired?: ReactNode;
+}
+
+/** The span tree's place when the host's request for the trace's spans failed. */
+export function TracePanelSpansError({ error, sessionExpired }: TracePanelSpansErrorProps) {
+  return (
+    <div className="flex min-h-32 items-center justify-center p-4">
+      <TracesErrorContent
+        error={error}
+        resource="trace"
+        errorTitle="Failed to load trace"
+        sessionExpired={sessionExpired}
+      />
+    </div>
+  );
+}
+
+/**
+ * Why the trace failed or was stopped, from its root span, with a way to open that span. A stopped run
+ * (blocked by a guardrail, cut at a limit…) ends without an error, so its recorded outcome and stop reason
+ * say why. Renders nothing for a trace that ended normally.
+ */
 export function TracePanelRootError() {
   const { rootSpan, selectSpan } = useTracePanel();
-  const rootError = getSpanError(rootSpan?.error);
-  if (!rootSpan || !rootError) return null;
+  if (!rootSpan) return null;
+  const action = <Notice.Button onClick={() => selectSpan(rootSpan.spanId)}>View details</Notice.Button>;
+
+  const rootError = getSpanError(rootSpan.error);
+  if (rootError) {
+    return (
+      <Notice variant="destructive" title={rootError.name ?? 'Error'} action={action} className="mb-4">
+        <Notice.Message lines={3}>{rootError.message}</Notice.Message>
+      </Notice>
+    );
+  }
+
+  const stopped = getStoppedOutcome(rootSpan.outcome);
+  if (!stopped) return null;
+  const facts = getStopReasonFacts(rootSpan.stopReasonContext);
   return (
-    <Notice
-      variant="destructive"
-      title={rootError.name ?? 'Error'}
-      action={<Notice.Button onClick={() => selectSpan(rootSpan.spanId)}>View details</Notice.Button>}
-      className="mb-4"
-    >
-      <Notice.Message className="line-clamp-3">{rootError.message}</Notice.Message>
+    <Notice variant="warning" title={`The run ${stopped}`} action={action} className="mb-4">
+      {rootSpan.stopReason && (
+        <Notice.Message>
+          <div className="flex flex-wrap gap-x-2">
+            <Txt as="span" variant="body-sm" font="mono">
+              {rootSpan.stopReason}
+            </Txt>
+            {facts.map(fact => (
+              <Txt key={fact} as="span" variant="body-sm" tone="muted">
+                {fact}
+              </Txt>
+            ))}
+          </div>
+        </Notice.Message>
+      )}
     </Notice>
   );
 }

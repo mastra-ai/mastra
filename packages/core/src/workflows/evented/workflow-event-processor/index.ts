@@ -3,6 +3,7 @@ import {
   carryEndedSegment,
   endFailedIteration,
   participateInDurableExecution,
+  publishProducedRunEnd,
   retrySettledDurableExecution,
   stopAbandonedDurableExecution,
   settleEventedDurableExecution,
@@ -760,6 +761,47 @@ export class WorkflowEventProcessor extends EventProcessor {
   }
 
   /**
+   * Whether this worker runs a fresh top-level start. The caller wrote the run `pending` and settles a start whose
+   * dispatch publish rejected by moving it from `pending` to `failed` with a compare-and-set; this moves it from
+   * `pending` to `running` the same way, recording the start event, so a start is either run here or settled failed
+   * by its caller, never both. A broker can store a start and still reject its publish, or deliver it twice.
+   *
+   * A delivery of the start that took the run (an unacked redelivery, or a second copy of the event) runs it again
+   * only while no step has a result: then the first delivery got no further than writing the run. A run that went
+   * past its start, ended, or was taken by another start event is dropped. A run that isn't stored has nothing to
+   * race on and runs. On a store whose header updates are not atomic (`supportsConcurrentUpdates()` is false) there
+   * is no compare-and-set: only a run already ended or canceled is dropped.
+   * @param eventId - The delivered `workflow.start` event's id
+   */
+  async #admitStart(workflowId: string, runId: string, eventId: string): Promise<boolean> {
+    const store = await this.mastra.getStorage()?.getStore('workflows');
+    if (!store) return true;
+    const runStorage = this.#runStorage(workflowId, runId);
+    const atomic = store.supportsConcurrentUpdates();
+    if (
+      atomic &&
+      (await runStorage.updateHeader({ status: 'running', expectedStatus: 'pending', startEventId: eventId }))
+    ) {
+      return true;
+    }
+    const header = await runStorage.loadHeader();
+    if (!header) return true;
+    if (!atomic) return header.status === 'pending' || header.status === 'running';
+    if (header.status === 'running' && header.startEventId === eventId) {
+      const stored = await runStorage.loadForResume({ wait: false });
+      const started = Object.keys(stored?.context ?? {}).some(id => id !== 'input' && id !== '__state');
+      if (!started) return true;
+    }
+    this.mastra.getLogger()?.debug('Dropping a workflow start: the run was settled, ended or already started', {
+      workflowId,
+      runId,
+      eventId,
+      storedStatus: header.status,
+    });
+    return false;
+  }
+
+  /**
    * Applies the workflow's `pruneSnapshot` option to an already-persisted snapshot.
    *
    * The evented engine persists suspensions via merge operations
@@ -1112,6 +1154,26 @@ export class WorkflowEventProcessor extends EventProcessor {
     }
   }
 
+  /**
+   * A sleep's completion event could not be published after retries. Fail the run so callers
+   * waiting on it hear back instead of hanging on a sleep that will never wake.
+   */
+  #failSleepCompletion(args: Omit<ProcessorArgs, 'workflow'>, error: unknown) {
+    const logger = this.mastra.getLogger();
+    logger?.error('Failed to publish workflow sleep completion; failing the run', {
+      workflowId: args.workflowId,
+      runId: args.runId,
+      error,
+    });
+    void this.errorWorkflow(args, getErrorFromUnknown(error)).catch(failError =>
+      logger?.error('Failed to publish workflow.fail after sleep completion failure', {
+        workflowId: args.workflowId,
+        runId: args.runId,
+        error: failError,
+      }),
+    );
+  }
+
   private async errorWorkflow(
     {
       parentWorkflow,
@@ -1410,6 +1472,11 @@ export class WorkflowEventProcessor extends EventProcessor {
               appliedTriggerTargetStartedBy: (timeTravel?.stepResults ?? stepResults)?.[targetId!]?.metadata?.startedBy,
             }
           : header?.appliedTriggerEventIds && { appliedTriggerEventIds: header.appliedTriggerEventIds }),
+        // Kept, or recorded for a start whose run wasn't stored before it (a scheduled fire), so a repeated delivery
+        // of this start is recognized (see `#admitStart`).
+        ...(header?.startEventId
+          ? { startEventId: header.startEventId }
+          : !parentWorkflow && !restart && !timeTravel && !resumeSteps?.length && eventId && { startEventId: eventId }),
         value: initialState,
         // A cancel sent before the first step result reads its execution claim from here.
         requestContext: withoutAuthToken(requestContext),
@@ -2328,7 +2395,14 @@ export class WorkflowEventProcessor extends EventProcessor {
           ([, result]) => result?.status === 'success' && result.metadata?.startedBy === previousEventId,
         );
       const workflowsStore = await this.mastra.getStorage()?.getStore('workflows');
-      if (previous && this.#guardsSteps(workflowsStore)) {
+      if (previous && this.#guardsSteps(workflowsStore) && currentStorageVersion() === 2) {
+        // Without a result, the store marks its own stored one, which may be held here as a stub.
+        await this.#runStorage(workflowId, runId).writeStepResult({
+          stepId: previous[0],
+          requestContext: {},
+          completionGuard: { eventId: previousEventId, pruneOnly: true },
+        });
+      } else if (previous && this.#guardsSteps(workflowsStore)) {
         await this.#runStorage(workflowId, runId).writeStepResult({
           stepId: previous[0],
           result: this.pruneStepResultForPersist({
@@ -2437,6 +2511,23 @@ export class WorkflowEventProcessor extends EventProcessor {
           stepExecutor: this.stepExecutor,
           runStorage: this.#runStorage(workflowId, runId),
           step,
+          onPublishError: error =>
+            this.#failSleepCompletion(
+              {
+                workflowId,
+                runId,
+                executionPath,
+                stepResults,
+                activeStepsPath,
+                resumeSteps,
+                prevResult,
+                resumeData,
+                parentWorkflow,
+                requestContext,
+                actor,
+              },
+              error,
+            ),
         },
       );
     } else if (step?.type === 'sleepUntil') {
@@ -2466,6 +2557,23 @@ export class WorkflowEventProcessor extends EventProcessor {
           stepExecutor: this.stepExecutor,
           runStorage: this.#runStorage(workflowId, runId),
           step,
+          onPublishError: error =>
+            this.#failSleepCompletion(
+              {
+                workflowId,
+                runId,
+                executionPath,
+                stepResults,
+                activeStepsPath,
+                resumeSteps,
+                prevResult,
+                resumeData,
+                parentWorkflow,
+                requestContext,
+                actor,
+              },
+              error,
+            ),
         },
       );
     } else if (step?.type === 'foreach') {
@@ -3240,6 +3348,10 @@ export class WorkflowEventProcessor extends EventProcessor {
                 metadata: { ...(runningRecord.metadata as Record<string, unknown> | undefined), nestedRunId },
               }
             : runningRecord;
+        // On storage v2 the store marks the predecessor from its own stored result, so a stub of it
+        // here isn't loaded first.
+        const continuedStep = currentStorageVersion() === 2 ? previousStep : undefined;
+        const retiredStep = continuedStep ? undefined : previousStep;
         try {
           const written = await runStorage.writeStepResult({
             stepId: leafId,
@@ -3248,19 +3360,20 @@ export class WorkflowEventProcessor extends EventProcessor {
             headerPatch: runningClaim,
             ...(guardStart
               ? {
+                  ...(continuedStep && { continued: { stepId: continuedStep[0], eventId: previousEventId } }),
                   startGuard: {
                     eventId: args.eventId!,
                     expectedStartedBy: stepResults[leafId]?.metadata?.startedBy,
-                    ...(previousStep && {
+                    ...(retiredStep && {
                       previousStep: {
-                        stepId: previousStep[0],
+                        stepId: retiredStep[0],
                         eventId: previousEventId,
                         result: this.pruneStepResultForPersist({
                           ...args,
                           state: currentState,
                           stepResults: { ...snapshot?.context, [leafId]: runningResult },
-                          stepId: previousStep[0],
-                          storedResult: previousStep[1],
+                          stepId: retiredStep[0],
+                          storedResult: retiredStep[1],
                         }),
                       },
                     }),
@@ -4560,6 +4673,7 @@ export class WorkflowEventProcessor extends EventProcessor {
     requestContext,
     actor,
     perStep,
+    resumeData,
     state,
     outputOptions,
     guardedOnlySnapshotId,
@@ -4649,6 +4763,36 @@ export class WorkflowEventProcessor extends EventProcessor {
     }
 
     const runStorage = this.#runStorage(workflow.id, runId);
+
+    const isSleep = step.type === 'sleep' || step.type === 'sleepUntil';
+    const sleepSnapshot = isSleep ? await runStorage.loadStep(stepId) : undefined;
+    const savedSleep = sleepSnapshot?.context[stepId];
+    if (savedSleep && savedSleep.startedAt !== prevResult.startedAt) {
+      // A newer attempt of this sleep (restart/time travel) replaced the one whose timer fired.
+      this.mastra.getLogger()?.debug('Ignoring completion of a superseded sleep', {
+        workflowId: workflow.id,
+        runId,
+        stepId,
+        firedStartedAt: prevResult.startedAt,
+        currentStartedAt: savedSleep.startedAt,
+      });
+      return;
+    }
+    const completedSleep = savedSleep?.status === 'success' ? savedSleep : undefined;
+    if (sleepSnapshot && sleepSnapshot.status !== 'running') {
+      // The final sleep may have stored success before publishing workflow.end.
+      if (!completedSleep || !isRunEndingEvent('workflow.step.end', executionPath, sleepSnapshot, workflow.stepGraph)) {
+        // The run was cancelled, failed, or suspended while the timer was pending.
+        this.mastra.getLogger()?.debug('Ignoring sleep completion for a run that is no longer running', {
+          workflowId: workflow.id,
+          runId,
+          stepId,
+          runStatus: sleepSnapshot.status,
+        });
+        return;
+      }
+    }
+    if (completedSleep) prevResult = completedSleep;
 
     if (step.type === 'foreach') {
       const snapshot = await runStorage.loadStep(getEntryId(step.step));
@@ -5083,7 +5227,10 @@ export class WorkflowEventProcessor extends EventProcessor {
         );
         return;
       }
-    } else if (isExecutableStep(step)) {
+    } else if (completedSleep) {
+      stepResults = { ...stepResults, [stepId]: completedSleep };
+      delete activeStepsPath[stepId];
+    } else if (isExecutableStep(step) || isSleep) {
       // clear from activeStepsPath
       delete activeStepsPath[stepId];
 
@@ -5116,7 +5263,7 @@ export class WorkflowEventProcessor extends EventProcessor {
         startedBy && this.#guardsSteps(await this.mastra.getStorage()?.getStore('workflows')) && !restart;
       // Top-level continuations retain their full input until a guarded successor
       // starts, a control entry receives its durable event, or workflow.end runs.
-      const retainContinuation = guardCompletion && executionPath.length === 1;
+      const retainContinuation = executionPath.length === 1 && (guardCompletion || isSleep);
       const persistedResult =
         isParallelBranch || retainContinuation
           ? storedResult
@@ -5335,7 +5482,7 @@ export class WorkflowEventProcessor extends EventProcessor {
       return;
     }
 
-    if (step && isSingleStepEntry(step) && workflow.options.emitStepEvents !== false) {
+    if ((isSingleStepEntry(step) || isSleep) && workflow.options.emitStepEvents !== false) {
       await this.#pubsub.publish(`workflow.events.v2.${runId}`, {
         type: 'watch',
         runId,
@@ -5371,7 +5518,7 @@ export class WorkflowEventProcessor extends EventProcessor {
     // (parallel/conditional aggregation, foreach re-run, or advancing the index).
     const rawNextStep = workflow.stepGraph[executionPath[0]!];
     step = rawNextStep;
-    if (perStep) {
+    if (perStep && !isSleep) {
       if (parentWorkflow && executionPath[0]! < workflow.stepGraph.length - 1) {
         const { endedAt, output, status, ...nestedPrevResult } = prevResult as StepSuccess<any, any, any, any>;
         await this.endWorkflow({
@@ -5488,6 +5635,7 @@ export class WorkflowEventProcessor extends EventProcessor {
           state: currentState,
           outputOptions,
           guardedOnlySnapshotId,
+          ...(isSleep ? { perStep, resumeData } : {}),
         },
       });
     }
@@ -5526,7 +5674,15 @@ export class WorkflowEventProcessor extends EventProcessor {
     if (!isStorageFencedExecution(context, event.runId, event.data?.parentWorkflow)) {
       await carryEndedSegment(this.mastra, event);
       const result = await this.#handle(event);
-      if (result.ok) endFailedIteration(this.mastra, event);
+      if (result.ok) {
+        endFailedIteration(this.mastra, event);
+        // No settle runs for a claim without run fencing, and the starting process that settles it may be gone, so a
+        // produced stream ends here, with the failure part nothing else in this process writes. The thread lease stays
+        // with the starting process, which releases it, or lets it expire. A failure the dispatch dropped because the
+        // run was already canceled ends nothing: the cancellation is the stream's end. Only a produced run's stored
+        // status is read for that, within the end's bound, so other workflows never wait on storage here.
+        await publishProducedRunEnd(this.mastra, event, { writeFailure: true, unlessCanceled: true });
+      }
       return result;
     }
     try {
@@ -6023,6 +6179,18 @@ export class WorkflowEventProcessor extends EventProcessor {
       scheduleTrigger
     ) {
       await this.#runScheduledDefaultWorkflow(workflow, workflowData, scheduleTrigger, currentState);
+      return;
+    }
+
+    // Before anything of the start is seen: a start the caller already settled as failed is dropped whole.
+    if (
+      type === 'workflow.start' &&
+      workflow &&
+      !workflowData.parentWorkflow &&
+      !workflowData.restart &&
+      !workflowData.timeTravel &&
+      !(await this.#admitStart(workflowData.workflowId, workflowData.runId, event.id))
+    ) {
       return;
     }
 
