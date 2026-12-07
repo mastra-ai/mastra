@@ -242,8 +242,11 @@ async function cluster(script: ModelScript = {}, { fencing = true } = {}) {
       holdSuspension?: Promise<void>;
       /** This process's writes that save a run as running wait for `until`; `onHeld` is called as each is held. */
       holdRunning?: { until: Promise<void>; onHeld?: () => void };
-      /** This process's store fails the write that settles a start as never dispatched, as during an outage. */
-      refuseUndispatchedSettle?: boolean;
+      /**
+       * This process's store fails the write that settles a start as never dispatched, as during an outage: always, or
+       * its first `times` attempts. With `commitFirst` a failed attempt still writes, as when only the reply is lost.
+       */
+      refuseUndispatchedSettle?: boolean | { times: number; commitFirst?: boolean };
       /** The agent gets a pubsub of its own, a second connection to the same broker. */
       ownPubSub?: boolean;
     },
@@ -315,7 +318,10 @@ async function cluster(script: ModelScript = {}, { fencing = true } = {}) {
         : holdRunning
           ? holdingStatusWrites(process.storage, holdRunning.until, 'running', holdRunning.onHeld)
           : refuseUndispatchedSettle
-            ? refusingUndispatchedSettle(process.storage)
+            ? refusingUndispatchedSettle(
+                process.storage,
+                refuseUndispatchedSettle === true ? { times: Infinity } : refuseUndispatchedSettle,
+              )
             : process.storage,
       pubsub: process.pubsub,
       cache: process.cache,
@@ -415,10 +421,15 @@ function holdingStatusWrites<T extends object>(
 }
 
 /**
- * The store with its workflows write that settles a start as never dispatched (`pending` to `failed`) failing, as a
- * store that is down when a dispatch publish rejected: whether a worker took the start can't be told.
+ * The store with its workflows write that settles a start as never dispatched (`pending` to `failed`) failing its
+ * first `times` attempts, as a store that is down when a dispatch publish rejected. With `commitFirst` a failed attempt
+ * still writes, as when only the store's reply is lost.
  */
-function refusingUndispatchedSettle<T extends object>(storage: T): T {
+function refusingUndispatchedSettle<T extends object>(
+  storage: T,
+  { times, commitFirst = false }: { times: number; commitFirst?: boolean },
+): T {
+  let attempts = 0;
   return new Proxy(storage, {
     get(target, prop) {
       if (prop === 'getStore') {
@@ -431,8 +442,9 @@ function refusingUndispatchedSettle<T extends object>(storage: T): T {
               if (typeof value !== 'function') return value;
               return (...args: unknown[]) => {
                 const opts = (args[0] as { opts?: { status?: string; expectedStatus?: unknown } } | undefined)?.opts;
-                if (opts?.status === 'failed' && opts.expectedStatus === 'pending') {
-                  return Promise.reject(new Error('the store is unavailable'));
+                if (opts?.status === 'failed' && opts.expectedStatus === 'pending' && ++attempts <= times) {
+                  const written = commitFirst ? Promise.resolve(value.apply(object, args)) : Promise.resolve();
+                  return written.then(() => Promise.reject(new Error('the store is unavailable')));
                 }
                 return value.apply(object, args);
               };
@@ -2070,6 +2082,36 @@ describe('a stop while the start publish still retries', () => {
     const workflows = await api.mastra.getStorage()!.getStore('workflows');
     expect(await workflows!.loadWorkflowRunStatus({ workflowName: 'durable-agentic-loop', runId })).toBe('failed');
   }, 60_000);
+});
+
+describe('a dispatch the broker refused while its store was down', () => {
+  // No worker got the start. The starting process retries settling it until storage answers, then ends it failed: the
+  // caller and followers each get one end, and the run is stored as failed.
+  it.each([
+    { store: 'refuses the settle a while', refuse: { times: 2 } },
+    { store: 'loses the reply to the settle', refuse: { times: 1, commitFirst: true } },
+  ])(
+    'when the store $store, the run ends failed once',
+    async ({ refuse }) => {
+      const c = await cluster({ toolCalls: 1 });
+      const api = await c.boot('api', { workers: false, refuseUndispatchedSettle: refuse });
+      await c.boot('worker', { workers: true });
+      const session = await c.boot('session', { workers: false });
+      const follower = await follow(session.agent, c.threadId);
+      api.connection.failPublish = (topic, event) => topic === 'workflows' && event.type === 'workflow.start';
+
+      const { runId, reader } = await startRun(api.agent, c.threadId);
+      await reader.done;
+      expect(reader.parts.filter(part => part.type === 'error')).toHaveLength(1);
+      await expectEnds(c, [['api', 'failed']]);
+      await waitFor(() => expect(follower.statuses()).toEqual(['failed']));
+      expect(follower.parts.filter(part => part.type === 'error')).toHaveLength(1);
+      expect(c.executions).toEqual([]);
+      const workflows = await api.mastra.getStorage()!.getStore('workflows');
+      expect(await workflows!.loadWorkflowRunStatus({ workflowName: 'durable-agentic-loop', runId })).toBe('failed');
+    },
+    60_000,
+  );
 });
 
 describe('a dispatch whose publish rejected while its store was down', () => {
