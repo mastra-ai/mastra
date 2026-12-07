@@ -120,7 +120,7 @@ export function PromptBlockPickerDialog({ open, onOpenChange, onSelect }: Prompt
 
           <TablePagination
             aria-label="Prompt block pages"
-            className="pt-3"
+            className="mt-3"
             page={page}
             pageCount={pageCount}
             onPageChange={handlePageChange}
