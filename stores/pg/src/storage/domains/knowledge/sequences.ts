@@ -106,8 +106,12 @@ export function pgKnowledgeSequencesDDL(schemaName?: string): string[] {
     // Every row by ref, resolved or not: a page claiming a name finds the item links resolved to a namesake.
     `CREATE INDEX IF NOT EXISTS mastra_knowledge_sequence_item_links_by_ref ON ${t.itemLinks} ("ref")`,
     `CREATE INDEX IF NOT EXISTS mastra_knowledge_sequence_item_links_to ON ${t.itemLinks} ("toPageId")`,
-    // A link window reads one item's incoming links; its outgoing ones come by the primary key.
-    `CREATE INDEX IF NOT EXISTS mastra_knowledge_sequence_item_links_to_item ON ${t.itemLinks} ("toPageId", "toItemId") WHERE "toItemId" IS NOT NULL`,
+    // A link window reads one item's incoming links in linking-item order and stops at its share;
+    // its outgoing ones come by the primary key.
+    `CREATE INDEX IF NOT EXISTS mastra_knowledge_sequence_item_links_to_item ON ${t.itemLinks} ("toPageId", "toItemId", "sequenceId", "itemId") WHERE "toItemId" IS NOT NULL`,
+    // Page link totals walk the distinct timeline/page pairs, one index probe each, both ways.
+    `CREATE INDEX IF NOT EXISTS mastra_knowledge_sequence_item_links_from_to ON ${t.itemLinks} ("sequenceId", "toPageId")`,
+    `CREATE INDEX IF NOT EXISTS mastra_knowledge_sequence_item_links_to_from ON ${t.itemLinks} ("toPageId", "sequenceId")`,
     // The items linking one page itself, in the order a page read lists them.
     `CREATE INDEX IF NOT EXISTS mastra_knowledge_sequence_item_links_to_page ON ${t.itemLinks} ("toPageId", "sequenceId", "itemId") WHERE "toItemId" IS NULL`,
     ...itemCountDDL(t, schemaName),

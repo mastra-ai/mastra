@@ -2108,6 +2108,7 @@ export class PgKnowledgePages implements KnowledgePageStore {
     direction: 'in' | 'out' | 'both',
     kinds: KnowledgePageLinkKind[] | undefined,
     includeItemLinks: boolean,
+    itemRows: 'each' | 'pairs' = 'each',
   ): string {
     const wanted = new Set(kinds ?? ['body', 'note']);
     const idsParam = `${params.add(ids)}::text[]`;
@@ -2125,12 +2126,33 @@ export class PgKnowledgePages implements KnowledgePageStore {
         itemTables
           ? `(${alias}."toItemId" IS NULL OR EXISTS (SELECT 1 FROM ${this.#q(itemTables.items)} ti WHERE ti."sequenceId" = ${alias}."toPageId" AND ti."id" = ${alias}."toItemId" AND ti."deletedAt" IS NULL AND ${this.#itemStampReadable('ti', filter)}))`
           : `${alias}."toItemId" IS NULL`;
-      // One link per live item and target page, whatever its ref count, summed with the page body's.
-      const itemRows = itemTables
-        ? ` UNION ALL SELECT il."sequenceId", il."toPageId", 1 FROM (SELECT DISTINCT x."sequenceId", x."itemId", x."toPageId" FROM ${this.#q(itemTables.links)} x WHERE x."toPageId" IS NOT NULL AND ${touch('x."sequenceId"', 'x."toPageId"')} AND ${targetLive('x')}) il JOIN ${this.#q(itemTables.items)} i ON i."sequenceId" = il."sequenceId" AND i."id" = il."itemId" AND i."deletedAt" IS NULL WHERE ${this.#itemStampReadable('i', filter)}`
-        : '';
+      const itemLinks = itemTables ? this.#q(itemTables.links) : '';
+      const itemRowsSql = !itemTables
+        ? ''
+        : itemRows === 'each'
+          ? // One link per live item and target page, whatever its ref count, summed with the page body's.
+            ` UNION ALL SELECT il."sequenceId", il."toPageId", 1 FROM (SELECT DISTINCT x."sequenceId", x."itemId", x."toPageId" FROM ${itemLinks} x WHERE x."toPageId" IS NOT NULL AND ${touch('x."sequenceId"', 'x."toPageId"')} AND ${targetLive('x')}) il JOIN ${this.#q(itemTables.items)} i ON i."sequenceId" = il."sequenceId" AND i."id" = il."itemId" AND i."deletedAt" IS NULL WHERE ${this.#itemStampReadable('i', filter)}`
+          : // Totals only need to know which timeline/page pairs have one live, readable item link.
+            // Skip-scan the distinct pairs touching the ids (one index probe per pair, both ways), then
+            // stop at the first live linking item of each: a timeline with 100k links to one page
+            // costs a few probes, not 100k visibility checks. A per-row LIMIT 1 subplan keeps the
+            // planner from hashing the whole items table.
+            ` UNION ALL SELECT pr."s", pr."t", 1 FROM (
+                WITH RECURSIVE o("s", "t") AS (
+                  SELECT q."s", (SELECT min(x."toPageId") FROM ${itemLinks} x WHERE x."sequenceId" = q."s" AND x."toPageId" IS NOT NULL) FROM unnest(${idsParam}) q("s")
+                  UNION ALL
+                  SELECT o."s", (SELECT min(x."toPageId") FROM ${itemLinks} x WHERE x."sequenceId" = o."s" AND x."toPageId" > o."t") FROM o WHERE o."t" IS NOT NULL
+                ), i("t", "s") AS (
+                  SELECT q."t", (SELECT min(x."sequenceId") FROM ${itemLinks} x WHERE x."toPageId" = q."t") FROM unnest(${idsParam}) q("t")
+                  UNION ALL
+                  SELECT i."t", (SELECT min(x."sequenceId") FROM ${itemLinks} x WHERE x."toPageId" = i."t" AND x."sequenceId" > i."s") FROM i WHERE i."s" IS NOT NULL
+                )
+                SELECT DISTINCT "s"::text AS "s", "t"::text AS "t" FROM (SELECT "s", "t" FROM o WHERE "t" IS NOT NULL UNION ALL SELECT "s", "t" FROM i WHERE "s" IS NOT NULL) q
+              ) pr
+              WHERE (SELECT TRUE FROM ${itemLinks} x JOIN ${this.#q(itemTables.items)} i ON i."sequenceId" = x."sequenceId" AND i."id" = x."itemId" AND i."deletedAt" IS NULL
+                WHERE x."sequenceId" = pr."s" AND x."toPageId" = pr."t" AND ${targetLive('x')} AND ${this.#itemStampReadable('i', filter)} LIMIT 1)`;
       branches.push(`SELECT l."fromPageId" AS "fromPageId", l."toPageId" AS "toPageId", 'body'::text AS "kind", sum(l."count")::int AS "count"
-        FROM (SELECT pl."fromPageId", pl."toPageId", pl."count" FROM ${this.#links} pl WHERE pl."toPageId" IS NOT NULL AND ${touch('pl."fromPageId"', 'pl."toPageId"')} AND ${targetLive('pl')}${itemRows}) l
+        FROM (SELECT pl."fromPageId", pl."toPageId", pl."count" FROM ${this.#links} pl WHERE pl."toPageId" IS NOT NULL AND ${touch('pl."fromPageId"', 'pl."toPageId"')} AND ${targetLive('pl')}${itemRowsSql}) l
         JOIN ${this.#pages} fp ON fp."id" = l."fromPageId" AND fp."deletedAt" IS NULL
         JOIN ${this.#pages} fs ON fs."id" = fp."scopeId"
         JOIN ${this.#pages} tp ON tp."id" = l."toPageId" AND tp."deletedAt" IS NULL
@@ -2165,7 +2187,15 @@ export class PgKnowledgePages implements KnowledgePageStore {
     if (!ids.length) return counts;
     const params = new Params();
     const filter = new ReadFilter(input.read, params, this.#pages);
-    const edges = this.#visibleLinkEdges(filter, params, ids, 'both', input.kinds, await this.#hasItemLinkTables());
+    const edges = this.#visibleLinkEdges(
+      filter,
+      params,
+      ids,
+      'both',
+      input.kinds,
+      await this.#hasItemLinkTables(),
+      'pairs',
+    );
     const rows = await this.#rows(
       this.#client,
       `WITH e AS (${edges}), r AS (
@@ -2247,15 +2277,26 @@ export class PgKnowledgePages implements KnowledgePageStore {
        UNION ALL
        SELECT w."id", w."ord", 'in', e."pageId", e."itemId", e."count" FROM w
        CROSS JOIN LATERAL (
-         SELECT s."pageId", s."itemId", sum(s."count")::int AS "count" FROM (
-           SELECT l."fromPageId" AS "pageId", NULL::text AS "itemId", l."count"
-             FROM ${this.#links} l WHERE l."toPageId" = ${page} AND l."toItemId" = w."id"
+         SELECT s.* FROM (
+           (SELECT l."fromPageId" AS "pageId", NULL::text AS "itemId", sum(l."count")::int AS "count"
+             FROM ${this.#links} l WHERE l."toPageId" = ${page} AND l."toItemId" = w."id" COLLATE "C"
+               AND ${past('l."fromPageId"', 'NULL::text', 'in')} AND ${livePage('fp', 'l."fromPageId"')}
+             GROUP BY l."fromPageId" ORDER BY l."fromPageId" COLLATE "C" LIMIT ${limit})
            UNION ALL
-           SELECT il."sequenceId", il."itemId", il."count"
-             FROM ${links} il WHERE il."toPageId" = ${page} AND il."toItemId" = w."id" AND ${liveItem('si', 'il."sequenceId"', 'il."itemId"')}
+           -- Walks the (toPageId, toItemId, sequenceId, itemId) index in order and stops after the
+           -- window's share, so a hot item linked by 100k items costs no more than any other. Each
+           -- check is a per-row subplan (LIMIT 1), never a hash over the whole items table.
+           (SELECT g."sequenceId", g."itemId", g."count" FROM (
+               SELECT il."sequenceId", il."itemId", sum(il."count")::int AS "count"
+                 FROM ${links} il
+                 WHERE il."toPageId" = ${page} AND il."toItemId" = w."id" COLLATE "C"
+                   AND (il."sequenceId", il."itemId") > (coalesce(w."inPage", '') COLLATE "C", coalesce(w."inItem", '') COLLATE "C")
+                 GROUP BY il."sequenceId", il."itemId" ORDER BY il."sequenceId", il."itemId"
+             ) g
+             WHERE (SELECT TRUE FROM ${items} si WHERE si."sequenceId" = g."sequenceId" AND si."id" = g."itemId" AND si."deletedAt" IS NULL AND ${this.#itemStampReadable('si', filter)} LIMIT 1)
+               AND (SELECT TRUE FROM ${this.#pages} fp JOIN ${this.#pages} fps ON fps."id" = fp."scopeId" WHERE fp."id" = g."sequenceId" AND fp."deletedAt" IS NULL AND ${filter.readable('fps')} LIMIT 1)
+             ORDER BY g."sequenceId", g."itemId" LIMIT ${limit})
          ) s
-         WHERE ${past('s."pageId"', 's."itemId"', 'in')} AND ${livePage('fp', 's."pageId"')}
-         GROUP BY s."pageId", s."itemId"
          ORDER BY ${order('s."pageId"', 's."itemId"')} LIMIT ${limit}
        ) e
        UNION ALL
