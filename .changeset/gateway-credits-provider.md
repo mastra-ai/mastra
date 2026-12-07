@@ -16,7 +16,7 @@ const host = { ...route, data, slots: { gatewayCreditsAction: <AddGatewayCredits
 import { GatewayCreditsProvider } from '@mastra/playground-ui/domains/llm';
 
 <SessionHostContext.Provider value={host}>
-  <GatewayCreditsProvider credits={{ ...credits, onAddCredits: openAddCreditsDialog }}>
+  <GatewayCreditsProvider credits={credits && { ...credits, onAddCredits: openAddCreditsDialog }}>
     {children}
   </GatewayCreditsProvider>
 </SessionHostContext.Provider>;
