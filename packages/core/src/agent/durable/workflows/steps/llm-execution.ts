@@ -78,7 +78,7 @@ import type { DefaultEngineType } from '../../../../workflows/types';
 import { createStep } from '../../../../workflows/workflow';
 import { isDownloadAssetsError } from '../../../message-list/prompt/download-assets';
 import { startRunStep } from '../../../run-lease-fence';
-import { restoreSavedRunAgentScopes } from '../../../scopes';
+import { narrowDurableRunScopeGrant, restoreRunAgentScopes } from '../../../scopes';
 import { createSignal } from '../../../signals';
 import type { AgentSignalInput } from '../../../signals';
 import type { ChunkEventStructuredOutputMarks } from '../../../streams/events';
@@ -103,7 +103,12 @@ import {
   publishStepStartChunk,
 } from '../../stream-adapter';
 import { toLiveStructuredOutputSchema } from '../../structured-output-null-transform';
-import type { DurableAgenticWorkflowInput, DurableLLMStepOutput, DurableToolCallInput } from '../../types';
+import type {
+  DurableAgenticWorkflowInput,
+  DurableLLMStepOutput,
+  DurableToolCallInput,
+  SerializableDurableState,
+} from '../../types';
 import { leavesOutputProcessorsToCaller } from '../../utils/call-output-processors';
 import { resolveRuntimeDependencies, resolveModelFromListEntry } from '../../utils/resolve-runtime';
 import { createRunMessageList } from '../../utils/run-message-list';
@@ -283,14 +288,23 @@ type LLMExecutionParams = ExecuteFunctionParams<
   DefaultEngineType
 >;
 
-type StepLifetime = { closed: boolean; onClose?: () => void };
+type StepLifetime = {
+  closed: boolean;
+  onClose?: () => void;
+  scopeGrant?: () => SerializableDurableState['scopeGrant'];
+};
 
 /** Close on failure too, so retained callbacks never write to an abandoned step. */
-function withStepLifetime<Params, Result>(execute: (params: Params, lifetime: StepLifetime) => Promise<Result>) {
+function withStepLifetime<Params, Result extends { state?: SerializableDurableState }>(
+  execute: (params: Params, lifetime: StepLifetime) => Promise<Result>,
+) {
   return async (params: Params): Promise<Result> => {
     const lifetime: StepLifetime = { closed: false };
     try {
-      return await execute(params, lifetime);
+      const result = await execute(params, lifetime);
+      return lifetime.scopeGrant && result.state
+        ? { ...result, state: { ...result.state, scopeGrant: lifetime.scopeGrant() } }
+        : result;
     } finally {
       lifetime.closed = true;
       lifetime.onClose?.();
@@ -333,9 +347,9 @@ export function createDurableLLMExecutionStep(_options?: DurableLLMExecutionStep
         params.requestContext,
       );
       const requestContext = liveRequestContext ?? params.requestContext;
-      // Without this process's live run context, the step's context came from the event, as JSON:
-      // re-mark the run's scopes so Knowledge reads them on a worker as it does in-process.
-      if (!liveRequestContext) restoreSavedRunAgentScopes(requestContext, typedInput.requestContextEntries);
+      const scopeGrant = typedInput.state?.scopeGrant;
+      restoreRunAgentScopes(requestContext, scopeGrant, Boolean(liveRequestContext));
+      stepLifetime.scopeGrant = () => narrowDurableRunScopeGrant(scopeGrant, requestContext);
       const logger = mastra?.getLogger?.();
       if (pubsub) await emitIterationStartEvent(pubsub, runId, inputData.stepIndex ?? 0);
 

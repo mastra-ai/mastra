@@ -367,7 +367,7 @@ import { buildResumeSpanInput } from './resume-span-input';
 import { whenRunStepsSettle } from './run-lease-fence';
 import { AGENT_LEASE_RENEW_INTERVAL_MS, AGENT_LEASE_TTL_MS } from './run-ownership';
 import { SaveQueueManager } from './save-queue';
-import type { AgentScopesConfig, AgentScopesSnapshot, ResolvedAgentScopes } from './scopes';
+import type { AgentScopesConfig, AgentScopesSnapshot, DurableRunScopeGrant, ResolvedAgentScopes } from './scopes';
 import {
   applyAgentScopesConfig,
   applyResolvedAgentScopes,
@@ -377,6 +377,8 @@ import {
   setRunAgentScopes,
   withoutIdentityAgentScopes,
   restoreRunAgentScopes,
+  getRunAgentScopes,
+  readDurableRunScopeGrant,
 } from './scopes';
 import type { PendingSignalListener, AgentSignalInput, CreatedAgentSignal } from './signals';
 import { signalSpanAttributes } from './signals';
@@ -14036,6 +14038,7 @@ export class Agent<
     originalSpansEnded,
     openStepsOf,
     latestMessageListState,
+    checkpointScopeGrant,
   }: {
     runId: string;
     workflowInput: DurableAgenticWorkflowInput;
@@ -14048,11 +14051,12 @@ export class Agent<
     openStepsOf?: string[];
     /** The transcript as of the crash; `workflowInput` only has the one the run started with. */
     latestMessageListState?: unknown;
+    checkpointScopeGrant: DurableRunScopeGrant;
   }): Promise<RehydratedRecoveryState> {
     const requestContext: RequestContext = workflowInput.requestContextEntries
       ? new RequestContext(Object.entries(workflowInput.requestContextEntries) as Iterable<readonly [string, unknown]>)
       : new RequestContext();
-    restoreRunAgentScopes(requestContext);
+    restoreRunAgentScopes(requestContext, checkpointScopeGrant);
 
     const messageListMemoryInfo = (
       workflowInput.messageListState as { memoryInfo?: { threadId?: string; resourceId?: string } } | undefined
@@ -14371,6 +14375,7 @@ export class Agent<
     // The recovered run's deadline saves the turn as of the crash, until its first step snapshots it.
     this.#runInputs.set(executionFence, {
       ...workflowInput,
+      state: { ...workflowInput.state, scopeGrant: checkpointScopeGrant },
       messageListState:
         (latestMessageListState as DurableAgenticWorkflowInput['messageListState'] | undefined) ??
         workflowInput.messageListState,
@@ -14883,6 +14888,7 @@ export class Agent<
         originalSpansEnded: loaded.originalSpansEnded,
         openStepsOf: loaded.openStepsOf,
         latestMessageListState: await this.loadLatestMessageListState(workflowsStore, runId, loaded.snapshot),
+        checkpointScopeGrant: await this.executionEngine.loadCheckpointScopeGrant(workflowsStore, loaded.snapshot),
       });
       // Memory is resolved from the rehydrated context; rehydration does not write to it.
       await this.coverMemory(executionFence, recoveryState.requestContext, true);
@@ -16537,27 +16543,9 @@ export class Agent<
       const snapshotRequestContext = workflowInput.requestContextEntries
         ? new RequestContext<unknown>(Object.entries(withoutLiveRequestKeys(workflowInput.requestContextEntries)))
         : undefined;
-      if (snapshotRequestContext) restoreRunAgentScopes(snapshotRequestContext);
-      const persistedScopes = workflowInput.requestContextEntries?.[MASTRA_SCOPES_KEY];
-      if (
-        persistedScopes !== undefined &&
-        (!Array.isArray(persistedScopes) || persistedScopes.some(scope => typeof scope !== 'string'))
-      ) {
-        // A malformed persisted set must not be coerced to "no scopes": that would both
-        // drop the run's scopes and falsely reject re-supplied ones as additions.
-        throw new MastraError({
-          id: 'AGENT_SCOPES_INVALID',
-          domain: ErrorDomain.AGENT,
-          category: ErrorCategory.SYSTEM,
-          // Corrupted persisted state is a system fault, not a caller error: no
-          // `details.status`, so server handlers surface it as HTTP 500.
-          text: `DurableAgent "${this.name}" resume(${runId}): persisted run scopes are malformed; expected an array of strings.`,
-          details: { agentName: this.name, runId },
-        });
-      }
-      // Absent (vs recorded []) marks a run suspended before the scopes upgrade; the resume
-      // adopts the supplied scopes with the same trust posture as a fresh run.
-      rehydratedScopes = persistedScopes;
+      const checkpointScopeGrant = await this.executionEngine.loadCheckpointScopeGrant(workflowsStore, snapshot);
+      if (snapshotRequestContext) restoreRunAgentScopes(snapshotRequestContext, checkpointScopeGrant);
+      rehydratedScopes = readDurableRunScopeGrant(checkpointScopeGrant);
       // A resume can override the value the run started with, so the one persisted with its latest suspension comes first.
       coldRunAutoResume = findLatestSuspendedAutoResume(snapshot) ?? workflowInput.options?.autoResumeSuspendedTools;
       const memory = threadId
@@ -16603,12 +16591,8 @@ export class Agent<
     // The suspended run's non-identity scopes live on its persisted request context;
     // its identity is the registered memory. A resume keeps that set (rule: re-supplied
     // scopes may only be a subset of it).
-    // A recorded set — [] included — is authoritative: a resume may not add scopes.
-    // Cold resumes read the persisted entries, which preparation stamps unconditionally,
-    // so an absent value there marks a pre-upgrade snapshot whose resume adopts the
-    // supplied scopes. Warm registry entries only exist for runs this (post-upgrade)
-    // process started, so an absent live value simply means the run held no scopes.
-    const snapshotScopes = coldSnapshot ? rehydratedScopes : (entry.requestContext?.get(MASTRA_SCOPES_KEY) ?? []);
+    // Missing durable provenance and unverified live entries both confer no scopes.
+    const snapshotScopes = coldSnapshot ? (rehydratedScopes ?? []) : getRunAgentScopes(entry.requestContext);
     const resumeScopesSnapshot: AgentScopesSnapshot = {
       resourceId: memoryInfo?.resourceId,
       threadId: memoryInfo?.threadId,
