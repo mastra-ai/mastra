@@ -10,6 +10,8 @@ Updated observational memory's default and `'auto'` models to current low-cost m
 | Anthropic (`'auto'`)          | `anthropic/claude-haiku-4-5` | `anthropic/claude-haiku-5-5` |
 | DeepSeek (`'auto'`)           | `deepseek/deepseek-v4-flash` | `deepseek/deepseek-flash`    |
 
+The new Google default starts Reflector compression at level 1 instead of level 2. Pin `google/gemini-2.5-flash` to keep level 2.
+
 OpenAI stays on `openai/gpt-6-luna`. Explicitly configured models are unchanged. To keep a previous model everywhere, set it explicitly as `model`. To keep `'auto'` but swap the low-cost pick it makes, use `autoModels`:
 
 ```ts

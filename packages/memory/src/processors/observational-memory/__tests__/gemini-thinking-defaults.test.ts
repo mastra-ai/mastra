@@ -86,6 +86,14 @@ describe('Gemini thinking defaults', () => {
     expect(sentThinking(model)).toEqual({ thinkingBudget: 512 });
   });
 
+  it('keeps a budget set on a Gemini 2.x fallback entry', async () => {
+    const model = createModel('gemini-2.5-flash');
+    await run('observation', [
+      { model, maxRetries: 0, providerOptions: { google: { thinkingConfig: { thinkingBudget: 2048 } } } },
+    ]);
+    expect(sentThinking(model)).toEqual({ thinkingBudget: 2048 });
+  });
+
   it('sends provider options the user set unchanged', async () => {
     const providerOptions = { google: { thinkingConfig: { thinkingLevel: 'high' as const } } };
     expect(geminiThinkingDefaultsProcessors(providerOptions, 'observation')).toEqual([]);
