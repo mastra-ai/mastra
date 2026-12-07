@@ -5,23 +5,17 @@ import {
 } from '@mastra/playground-ui/domains/prompt-blocks';
 import { usePromptBlockVersions } from '@mastra/react/hooks/prompt-blocks';
 import { PROMPT_BLOCK_VERSIONS_PARAMS } from './prompt-block-versions-params';
+import { usePromptBlockVersionParam } from './use-prompt-block-version-param';
 
 export interface PromptBlockVersionMenuProps {
   blockId: string;
-  /** The picked version's id; empty for the latest. */
-  value: string;
-  onValueChange: (versionId: string) => void;
   activeVersionId?: string;
 }
 
-/** The edit page's version menu, loading the block's versions. */
-export function PromptBlockVersionMenu({
-  blockId,
-  value,
-  onValueChange,
-  activeVersionId,
-}: PromptBlockVersionMenuProps) {
+/** The edit page's version menu, loading the block's versions and picking one in the URL. */
+export function PromptBlockVersionMenu({ blockId, activeVersionId }: PromptBlockVersionMenuProps) {
   const { data, isPending } = usePromptBlockVersions({ blockId, params: PROMPT_BLOCK_VERSIONS_PARAMS });
+  const { versionId, pickVersion } = usePromptBlockVersionParam();
 
   if (isPending) return <PromptBlockVersionComboboxSkeleton variant="ghost" />;
   // A failed refetch keeps the versions it already has.
@@ -30,8 +24,8 @@ export function PromptBlockVersionMenu({
   return (
     <PromptBlockVersionCombobox
       versions={data.versions}
-      value={value}
-      onValueChange={onValueChange}
+      value={versionId ?? ''}
+      onValueChange={pickVersion}
       variant="ghost"
       activeVersionId={activeVersionId}
     />

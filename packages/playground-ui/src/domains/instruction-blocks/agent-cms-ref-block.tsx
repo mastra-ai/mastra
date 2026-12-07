@@ -1,9 +1,12 @@
 import type { StoredAgentResponse, StoredPromptBlockResponse } from '@mastra/client-js';
 import { useEffect, useState } from 'react';
 import { useDebouncedCallback } from 'use-debounce';
-import { useAgentCMSRefBlockContext } from './agent-cms-ref-block-context';
+import { useAgentCMSBlocksContext } from './agent-cms-blocks-context';
 import { DisplayConditionsDialog } from './display-conditions-dialog';
+import { blockIndex, blockLabel, removeBlock, replaceBlock } from './instruction-block-list';
 import { RefBlockFrame } from './ref-block-frame';
+import type { RefInstructionBlock } from './types';
+import { createInstructionBlock } from './types';
 import { Badge } from '@/ds/components/Badge';
 import { DropdownMenu } from '@/ds/components/DropdownMenu';
 import { MarkdownEditor } from '@/ds/components/MarkdownEditor';
@@ -18,6 +21,7 @@ import { useLinkComponent } from '@/lib/framework';
 import type { JsonSchema } from '@/utils/json-schema';
 
 export interface AgentCMSRefBlockProps {
+  block: RefInstructionBlock;
   /** The shared prompt the block references, loaded by the host. Its text seeds the editor. */
   promptBlock: StoredPromptBlockResponse;
   /** The agents whose instructions reference the prompt; see `agentsUsingPromptBlock`. */
@@ -32,11 +36,11 @@ const ANY_VARIABLES: JsonSchema = { type: 'object', properties: {} };
 const SAVE_DELAY_MS = 500;
 
 /**
- * A reference to a shared prompt: its text, edited in place for every agent that uses it. Render it in the
- * `refBlockSlot` of `AgentCMSBlocks`, which says which reference it is and what may be done to it.
+ * A reference to a shared prompt: its text, edited in place for every agent that uses it. Its display conditions
+ * belong to this reference alone.
  */
-export function AgentCMSRefBlock({ promptBlock, usedBy = [], onSaveContent }: AgentCMSRefBlockProps) {
-  const { index, block, onBlockChange, onDelete, onDereference, schema, readOnly } = useAgentCMSRefBlockContext();
+export function AgentCMSRefBlock({ block, promptBlock, usedBy = [], onSaveContent }: AgentCMSRefBlockProps) {
+  const { items, onChange, schema, readOnly } = useAgentCMSBlocksContext();
   const { navigate, paths } = useLinkComponent();
   // The editor keeps its own text, so a refetch of the prompt doesn't undo what the person is typing.
   const [content, setContent] = useState(promptBlock.content);
@@ -50,21 +54,26 @@ export function AgentCMSRefBlock({ promptBlock, usedBy = [], onSaveContent }: Ag
     save(next);
   };
 
-  const label = `Block ${index + 1}`;
+  // Copying the text in keeps this reference's display conditions on the text block that replaces it.
+  const copyIntoInstructions = () => {
+    save.flush();
+    onChange(replaceBlock(items, block.id, createInstructionBlock(content, block.rules)));
+  };
+
+  const label = blockLabel(blockIndex(items, block.id));
   const canEdit = !readOnly;
   // Runtime skips a prompt until it is published, and uses its published version until newer edits are.
   const isDraft = !promptBlock.activeVersionId;
   const hasUnpublishedEdits = !isDraft && Boolean(promptBlock.hasDraft);
-  const onRulesChange = canEdit && onBlockChange ? onBlockChange : undefined;
 
   const actions = (
     <>
-      {onRulesChange && (
+      {canEdit && (
         <DisplayConditionsDialog
           entityName={label}
           schema={schema}
           rules={block.rules}
-          onRulesChange={rules => onRulesChange({ ...block, rules })}
+          onRulesChange={rules => onChange(replaceBlock(items, block.id, { ...block, rules }))}
         />
       )}
       <DropdownMenu>
@@ -87,19 +96,14 @@ export function AgentCMSRefBlock({ promptBlock, usedBy = [], onSaveContent }: Ag
             <IconSquareArrowTopRight />
             Open prompt
           </DropdownMenu.Item>
-          {canEdit && onDereference && (
-            <DropdownMenu.Item
-              onSelect={() => {
-                save.flush();
-                onDereference(index, content);
-              }}
-            >
+          {canEdit && (
+            <DropdownMenu.Item onSelect={copyIntoInstructions}>
               <IconSquareBehindSquare1 />
               Copy text into instructions
             </DropdownMenu.Item>
           )}
-          {canEdit && onDelete && (
-            <DropdownMenu.Item variant="destructive" onSelect={() => onDelete(index)}>
+          {canEdit && (
+            <DropdownMenu.Item variant="destructive" onSelect={() => onChange(removeBlock(items, block.id))}>
               <IconCrossMedium />
               Remove from instructions
             </DropdownMenu.Item>
@@ -116,7 +120,7 @@ export function AgentCMSRefBlock({ promptBlock, usedBy = [], onSaveContent }: Ag
   );
 
   return (
-    <RefBlockFrame actions={actions}>
+    <RefBlockFrame block={block} actions={actions}>
       <div className="flex items-center gap-1.5 pb-1 text-muted-foreground">
         <IconFileText className="size-icon-sm shrink-0" aria-label="Shared prompt" />
         <Txt as="span" variant="meta" tone="muted" truncate>

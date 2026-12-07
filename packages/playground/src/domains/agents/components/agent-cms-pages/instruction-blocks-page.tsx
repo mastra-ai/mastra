@@ -31,7 +31,6 @@ export function InstructionBlocksPage() {
           <StudioAgentCMSBlocks
             items={field.value ?? []}
             onChange={field.onChange}
-            placeholder="Enter content"
             schema={schema}
             readOnly={isReadOnly}
           />

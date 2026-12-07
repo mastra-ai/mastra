@@ -1,14 +1,13 @@
-import {
-  PromptBlockPickerDialog,
-  PromptBlockPickerDialogError,
-  PromptBlockPickerDialogSkeleton,
-} from '@mastra/playground-ui/domains/instruction-blocks';
+import { AgentCMSBlocks } from '@mastra/playground-ui/domains/instruction-blocks';
 import { useStoredPromptBlocks } from '@mastra/react/hooks/prompt-blocks';
 import { useState } from 'react';
 
 const PROMPT_BLOCKS_PER_PAGE = 50;
 
-/** Picks a published prompt block to reference, a page at a time. Loads them while closed, so it opens ready. */
+/**
+ * Picks a published prompt block to reference, a page at a time. Loads them while closed, so it opens ready. The add
+ * menu mounts it afresh with each opening, so it starts on the first page.
+ */
 export function PromptBlockPicker() {
   const [page, setPage] = useState(0);
   const { data, isPending, isPlaceholderData, refetch } = useStoredPromptBlocks({
@@ -22,11 +21,11 @@ export function PromptBlockPicker() {
     if (next === 0 || !isPlaceholderData) setPage(next);
   };
 
-  if (isPending) return <PromptBlockPickerDialogSkeleton />;
+  if (isPending) return <AgentCMSBlocks.PickerSkeleton />;
   // A failed refetch keeps the page it already has.
-  if (!data) return <PromptBlockPickerDialogError onRetry={() => void refetch()} />;
+  if (!data) return <AgentCMSBlocks.PickerError onRetry={() => void refetch()} />;
 
   return (
-    <PromptBlockPickerDialog blocks={data.promptBlocks} page={page} hasMore={data.hasMore} onPageChange={changePage} />
+    <AgentCMSBlocks.Picker blocks={data.promptBlocks} page={page} hasMore={data.hasMore} onPageChange={changePage} />
   );
 }

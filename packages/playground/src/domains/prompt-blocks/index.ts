@@ -1,15 +1,10 @@
 // Components
 export {
-  PromptBlockCreateContent,
+  PromptBlockEdit,
+  PromptBlockEditLayout,
   PromptBlockVersionCombobox,
   type PromptBlockVersionComboboxProps,
-  PromptBlockEditSidebar,
-  PromptBlockEditMain,
-  PromptBlockEditContent,
-  type PromptBlockEditContentProps,
   DeletePromptBlockAction,
-  usePromptBlockEditForm,
-  type UsePromptBlockEditFormOptions,
   promptBlockFormSchema,
   type PromptBlockFormValues,
   PromptsList,

@@ -1,19 +1,29 @@
 import type { DraggableProvidedDragHandleProps } from '@hello-pangea/dnd';
 import type { ReactNode } from 'react';
-import { useAgentCMSRefBlockContext } from './agent-cms-ref-block-context';
+import { useAgentCMSBlocksContext } from './agent-cms-blocks-context';
 import { BlockShell } from './block-shell';
+import { blockIndex, blockLabel } from './instruction-block-list';
+import type { RefInstructionBlock } from './types';
 import { ContentBlock } from '@/ds/components/ContentBlocks';
-import { cn } from '@/utils/cn';
 
 /** A reference's draggable surface, shared by the reference and its loading, error and missing states. */
-export function RefBlockFrame({ actions, children }: { actions?: ReactNode; children: ReactNode }) {
-  const { index, block, className, readOnly } = useAgentCMSRefBlockContext();
+export function RefBlockFrame({
+  block,
+  actions,
+  children,
+}: {
+  block: RefInstructionBlock;
+  actions?: ReactNode;
+  children: ReactNode;
+}) {
+  const { items, readOnly } = useAgentCMSBlocksContext();
+  const index = blockIndex(items, block.id);
 
   return (
-    <ContentBlock index={index} draggableId={block.id} className={cn('group/block mb-2', className)}>
+    <ContentBlock index={index} draggableId={block.id} className="group/block mb-2">
       {(dragHandleProps: DraggableProvidedDragHandleProps | null) => (
         <BlockShell
-          label={`Block ${index + 1}`}
+          label={blockLabel(index)}
           dragHandleProps={dragHandleProps}
           inset
           readOnly={readOnly}

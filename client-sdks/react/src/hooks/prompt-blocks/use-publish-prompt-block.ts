@@ -2,6 +2,7 @@ import type { ActivatePromptBlockVersionResponse, UpdateStoredPromptBlockParams 
 import { useMutation, useQueryClient } from '@tanstack/react-query';
 import { useMastraClient } from '../../mastra-client-context';
 import type { MastraMutationOptions } from '../shared/query-options';
+import { promptBlockWriteKey } from './use-prompt-block-write-pending';
 
 /**
  * Hook to save a stored prompt block's edits and publish them: the save makes a new version, which
@@ -20,6 +21,7 @@ export const usePublishPromptBlock = ({
   const queryClient = useQueryClient();
 
   return useMutation<ActivatePromptBlockVersionResponse, Error, UpdateStoredPromptBlockParams>({
+    mutationKey: promptBlockWriteKey(blockId),
     mutationFn: async params => {
       const block = client.getStoredPromptBlock(blockId);
       await block.update(params, requestContext);

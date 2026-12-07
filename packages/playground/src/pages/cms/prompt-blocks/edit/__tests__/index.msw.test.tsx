@@ -28,6 +28,8 @@ let patchBodies: unknown[] = [];
 let versionListUrls: URL[] = [];
 let activatedVersions: string[] = [];
 let deletes = 0;
+// The server makes a new version once a save lands.
+let saved = false;
 
 const gate = () => {
   let open: () => void = () => {};
@@ -43,6 +45,7 @@ const stubTonePage = () => {
     http.get(BLOCK_URL, () => HttpResponse.json(toneBlock)),
     http.patch(BLOCK_URL, async ({ request }) => {
       patchBodies.push(await request.json());
+      saved = true;
       return HttpResponse.json(toneBlock);
     }),
     http.delete(BLOCK_URL, () => {
@@ -50,10 +53,8 @@ const stubTonePage = () => {
       return HttpResponse.json(deleted);
     }),
     http.get(`${BLOCK_URL}/versions`, ({ request }) => {
-      const url = new URL(request.url);
-      versionListUrls.push(url);
-      // Publishing asks for the newest version only, once the edits are saved.
-      return HttpResponse.json(url.searchParams.get('perPage') === '1' ? toneVersionsAfterSave : toneVersions);
+      versionListUrls.push(new URL(request.url));
+      return HttpResponse.json(saved ? toneVersionsAfterSave : toneVersions);
     }),
     http.get(`${BLOCK_URL}/versions/:versionId`, ({ params }) =>
       HttpResponse.json(params.versionId === toneV1.id ? toneV1 : toneV2),
@@ -92,6 +93,7 @@ beforeEach(() => {
   versionListUrls = [];
   activatedVersions = [];
   deletes = 0;
+  saved = false;
 });
 
 describe('CMS prompt block edit page', () => {
@@ -140,13 +142,13 @@ describe('CMS prompt block edit page', () => {
       );
       renderPage('/cms/prompt-blocks/tone?versionId=tone-v1');
 
-      expect(await screen.findByRole('status', { name: 'Loading version' })).not.toBeNull();
+      expect(await screen.findByRole('status', { name: 'Loading content' })).not.toBeNull();
       expect(screen.queryByRole('textbox', { name: 'Description' })).toBeNull();
 
       version.open();
 
       expect((await descriptionField()).value).toBe('How we used to sound');
-      expect(screen.queryByRole('status', { name: 'Loading version' })).toBeNull();
+      expect(screen.queryByRole('status', { name: 'Loading content' })).toBeNull();
     });
 
     it('says the version failed to load and offers the latest one', async () => {
@@ -161,6 +163,27 @@ describe('CMS prompt block edit page', () => {
 
       await waitFor(() => expect(screen.getByTestId('location').textContent).toBe('/cms/prompt-blocks/tone'));
       expect((await descriptionField()).value).toBe('How we sound');
+    });
+
+    it('waits for the newest version before calling the picked one previous', async () => {
+      const versions = gate();
+      stubTonePage();
+      server.use(
+        http.get(`${BLOCK_URL}/versions`, async () => {
+          await versions.opened;
+          return HttpResponse.json(toneVersions);
+        }),
+      );
+      renderPage('/cms/prompt-blocks/tone?versionId=tone-v2');
+
+      expect((await descriptionField()).value).toBe('How we sound');
+      expect(screen.queryByText('This is a previous version')).toBeNull();
+
+      versions.open();
+
+      // The version menu shows once the versions arrive: tone-v2 is the newest, so it never was a previous one.
+      expect(await screen.findByRole('combobox', { name: 'Version' })).not.toBeNull();
+      expect(screen.queryByText('This is a previous version')).toBeNull();
     });
 
     it('publishes that version and goes back to the list', async () => {
@@ -251,6 +274,87 @@ describe('CMS prompt block edit page', () => {
 
       await waitFor(() => expect(navigate).toHaveBeenCalledWith('/prompt-blocks'));
       expect(deletes).toBe(1);
+    });
+
+    it('keeps the dialog open and stays on the page when the server refuses', async () => {
+      let attempts = 0;
+      stubTonePage();
+      server.use(
+        http.delete(BLOCK_URL, () => {
+          attempts += 1;
+          return HttpResponse.json({ error: 'Prompt block is in use' }, { status: 409 });
+        }),
+      );
+      renderPage();
+
+      fireEvent.click(await screen.findByRole('button', { name: 'Delete' }));
+      const dialog = await screen.findByRole('alertdialog');
+      const confirm = within(dialog).getByRole('button', { name: 'Delete prompt block' });
+      fireEvent.click(confirm);
+
+      await waitFor(() => expect(attempts).toBe(1));
+      await waitFor(() => expect(confirm.getAttribute('aria-busy')).toBeNull());
+      expect(screen.getByRole('alertdialog')).not.toBeNull();
+      expect(navigate).not.toHaveBeenCalled();
+    });
+  });
+
+  describe('one write at a time', () => {
+    it('holds off publishing the edits while a version is being published', async () => {
+      const activation = gate();
+      stubTonePage();
+      server.use(
+        http.get(BLOCK_URL, () => HttpResponse.json(tonePublishedAtV2)),
+        http.post(`${BLOCK_URL}/versions/:versionId/activate`, async ({ params }) => {
+          await activation.opened;
+          activatedVersions.push(String(params.versionId));
+          return HttpResponse.json(activated(String(params.versionId)));
+        }),
+      );
+      renderPage('/cms/prompt-blocks/tone?versionId=tone-v1');
+
+      fireEvent.change(await nameField(), { target: { value: 'Voice' } });
+      const publish = screen.getByRole<HTMLButtonElement>('button', { name: 'Publish' });
+      expect(publish.disabled).toBe(false);
+      fireEvent.click(await screen.findByRole('button', { name: 'Publish this version' }));
+
+      await waitFor(() => expect(publish.disabled).toBe(true));
+      activation.open();
+
+      await waitFor(() => expect(navigate).toHaveBeenCalledWith('/prompt-blocks'));
+      expect(activatedVersions).toEqual(['tone-v1']);
+      expect(patchBodies).toEqual([]);
+    });
+
+    it('holds off a second write after switching versions during a save', async () => {
+      const save = gate();
+      stubTonePage();
+      server.use(
+        http.get(BLOCK_URL, () => HttpResponse.json(tonePublishedAtV2)),
+        http.patch(BLOCK_URL, async ({ request }) => {
+          await save.opened;
+          patchBodies.push(await request.json());
+          saved = true;
+          return HttpResponse.json(tonePublishedAtV2);
+        }),
+      );
+      renderPage();
+
+      fireEvent.change(await nameField(), { target: { value: 'Voice' } });
+      fireEvent.click(screen.getByRole('button', { name: 'Save' }));
+      fireEvent.click(await screen.findByRole('combobox', { name: 'Version' }));
+      fireEvent.click(await screen.findByRole('option', { name: /^v1/ }));
+
+      const publishVersion = () => screen.getByRole<HTMLButtonElement>('button', { name: 'Publish this version' });
+      expect((await descriptionField()).value).toBe('How we used to sound');
+      fireEvent.change(await nameField(), { target: { value: 'Voice again' } });
+      expect(publishVersion().disabled).toBe(true);
+      expect(screen.getByRole<HTMLButtonElement>('button', { name: 'Save' }).disabled).toBe(true);
+
+      save.open();
+
+      await waitFor(() => expect(publishVersion().disabled).toBe(false));
+      expect(patchBodies).toEqual([expect.objectContaining({ name: 'Voice' })]);
     });
   });
 

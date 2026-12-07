@@ -1,6 +1,6 @@
 import { createContext, useContext } from 'react';
 
-/** The prompt block picker's state, owned by `AgentCMSBlocks`. */
+/** The prompt block picker's state, owned by `AgentCMSBlocks.AddMenu`. */
 export interface PromptBlockPickerContextValue {
   open: boolean;
   onOpenChange: (open: boolean) => void;
@@ -10,11 +10,10 @@ export interface PromptBlockPickerContextValue {
 
 export const PromptBlockPickerContext = createContext<PromptBlockPickerContextValue | undefined>(undefined);
 
-/** The picker's state, for the parts the host renders in the `promptBlockPickerSlot` of `AgentCMSBlocks`. */
 export function usePromptBlockPickerContext(): PromptBlockPickerContextValue {
   const context = useContext(PromptBlockPickerContext);
   if (!context) {
-    throw new Error('PromptBlockPickerDialog parts must be rendered in the promptBlockPickerSlot of <AgentCMSBlocks>.');
+    throw new Error('AgentCMSBlocks picker parts must be rendered in the picker of <AgentCMSBlocks.AddMenu>.');
   }
   return context;
 }

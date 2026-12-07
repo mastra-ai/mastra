@@ -16,11 +16,14 @@ export interface PromptBlockPickerDialogProps {
   /** The page shown, from 0. */
   page: number;
   hasMore: boolean;
-  /** Asks the host for another page; a new search and closing the dialog go back to the first. */
+  /** Asks the host for another page; a new search goes back to the first. */
   onPageChange: (page: number) => void;
 }
 
-/** Picks a prompt block to reference. Render it in the `promptBlockPickerSlot` of `AgentCMSBlocks`, which opens it. */
+/**
+ * Picks a prompt block to reference. Render it as the `picker` of `AgentCMSBlocks.AddMenu`, which opens it and
+ * mounts it afresh each time, so every opening starts on the first page with no search.
+ */
 export function PromptBlockPickerDialog({ blocks, page, hasMore, onPageChange }: PromptBlockPickerDialogProps) {
   const { open, onOpenChange, onSelect } = usePromptBlockPickerContext();
   const [search, setSearch] = useState('');
@@ -32,20 +35,9 @@ export function PromptBlockPickerDialog({ blocks, page, hasMore, onPageChange }:
     block => (block.description ? [block.description] : []),
   );
 
-  const reset = () => {
-    setSearch('');
-    onPageChange(0);
-  };
-
   const handleSelect = (blockId: string) => {
     onSelect(blockId);
     onOpenChange(false);
-    reset();
-  };
-
-  const handleOpenChange = (nextOpen: boolean) => {
-    if (!nextOpen) reset();
-    onOpenChange(nextOpen);
   };
 
   const handleSearchChange = (value: string) => {
@@ -56,7 +48,7 @@ export function PromptBlockPickerDialog({ blocks, page, hasMore, onPageChange }:
   return (
     <PromptBlockPickerFrame
       open={open}
-      onOpenChange={handleOpenChange}
+      onOpenChange={onOpenChange}
       headerSlot={
         <SearchInput
           label="Search prompt blocks"

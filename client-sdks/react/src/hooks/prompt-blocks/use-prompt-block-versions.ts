@@ -10,6 +10,7 @@ import type { UseQueryResult } from '@tanstack/react-query';
 import { useQuery, useMutation, useQueryClient } from '@tanstack/react-query';
 import { useMastraClient } from '../../mastra-client-context';
 import type { MastraMutationOptions, MastraQueryOptions } from '../shared/query-options';
+import { promptBlockWriteKey } from './use-prompt-block-write-pending';
 
 export type { ListPromptBlockVersionsParams, CreatePromptBlockVersionParams };
 
@@ -105,6 +106,7 @@ export const useActivatePromptBlockVersion = ({
   const queryClient = useQueryClient();
 
   return useMutation<ActivatePromptBlockVersionResponse, Error, string>({
+    mutationKey: promptBlockWriteKey(blockId),
     mutationFn: (versionId: string) => client.getStoredPromptBlock(blockId).activateVersion(versionId, requestContext),
     onSuccess: () => {
       // The list shows which blocks are published.

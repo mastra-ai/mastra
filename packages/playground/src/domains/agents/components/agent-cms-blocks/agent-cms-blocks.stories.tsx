@@ -1,13 +1,12 @@
 import type { StoredPromptBlockResponse } from '@mastra/client-js';
 import { TooltipProvider } from '@mastra/playground-ui/components/Tooltip';
-import type { AgentCMSBlocksProps } from '@mastra/playground-ui/domains/instruction-blocks';
+import { AgentCMSBlocks, AgentCMSBlocksLayout } from '@mastra/playground-ui/domains/instruction-blocks';
 import type { JsonSchema } from '@mastra/playground-ui/utils/json-schema';
 import type { Meta, StoryObj } from '@storybook/react-vite';
 import { useState } from 'react';
 
 import { createInstructionBlock, createRefInstructionBlock } from '../agent-edit-page/utils/form-validation';
 import type { InstructionBlock } from '../agent-edit-page/utils/form-validation';
-import { AgentCMSBlocks, AgentCMSRefBlock, PromptBlockPickerDialog } from '.';
 
 const meta: Meta<typeof AgentCMSBlocks> = {
   title: 'Domain/Agents/AgentCMSBlocks',
@@ -75,14 +74,42 @@ const tonePromptBlock: StoredPromptBlockResponse = {
   content: 'Be warm and brief.',
 };
 
-// Stories stand in for the host: every reference shows the Tone prompt, and saves go nowhere.
-const sharedPrompts: Pick<AgentCMSBlocksProps, 'refBlockSlot' | 'promptBlockPickerSlot' | 'onCreatePromptBlock'> = {
-  refBlockSlot: <AgentCMSRefBlock promptBlock={tonePromptBlock} usedBy={[]} onSaveContent={() => {}} />,
-  promptBlockPickerSlot: (
-    <PromptBlockPickerDialog blocks={[tonePromptBlock]} page={0} hasMore={false} onPageChange={() => {}} />
-  ),
-  onCreatePromptBlock: async () => ({ id: tonePromptBlock.id }),
-};
+/** Stands in for the host: every reference shows the Tone prompt, the picker offers it, and saves go nowhere. */
+const StoryBlocks = ({
+  items,
+  onChange,
+  placeholder,
+}: {
+  items: Array<InstructionBlock>;
+  onChange: (items: Array<InstructionBlock>) => void;
+  placeholder: string;
+}) => (
+  <AgentCMSBlocks items={items} onChange={onChange} schema={complexSchema}>
+    <AgentCMSBlocksLayout
+      list={
+        <AgentCMSBlocks.List>
+          {items.map(block =>
+            block.type === 'prompt_block_ref' ? (
+              <AgentCMSBlocks.Ref key={block.id} block={block} promptBlock={tonePromptBlock} onSaveContent={() => {}} />
+            ) : (
+              <AgentCMSBlocks.Text
+                key={block.id}
+                block={block}
+                placeholder={placeholder}
+                onCreatePromptBlock={async () => ({ id: tonePromptBlock.id })}
+              />
+            ),
+          )}
+        </AgentCMSBlocks.List>
+      }
+      addMenu={
+        <AgentCMSBlocks.AddMenu
+          picker={<AgentCMSBlocks.Picker blocks={[tonePromptBlock]} page={0} hasMore={false} onPageChange={() => {}} />}
+        />
+      }
+    />
+  </AgentCMSBlocks>
+);
 
 const InteractiveExample = () => {
   const [items, setItems] = useState<Array<InstructionBlock>>([
@@ -94,13 +121,7 @@ const InteractiveExample = () => {
   return (
     <div className="w-[800px]">
       <TooltipProvider>
-        <AgentCMSBlocks
-          items={items}
-          onChange={setItems}
-          placeholder="Enter content"
-          schema={complexSchema}
-          {...sharedPrompts}
-        />
+        <StoryBlocks items={items} onChange={setItems} placeholder="Enter content" />
       </TooltipProvider>
 
       <div className="mt-4 rounded-lg bg-background p-3">
@@ -121,13 +142,7 @@ const EmptyExample = () => {
   return (
     <div className="w-[500px]">
       <TooltipProvider>
-        <AgentCMSBlocks
-          items={items}
-          onChange={setItems}
-          placeholder="Add your first content block"
-          schema={complexSchema}
-          {...sharedPrompts}
-        />
+        <StoryBlocks items={items} onChange={setItems} placeholder="Add your first content block" />
       </TooltipProvider>
     </div>
   );
@@ -145,13 +160,7 @@ const SingleBlockExample = () => {
   return (
     <div className="w-[500px]">
       <TooltipProvider>
-        <AgentCMSBlocks
-          items={items}
-          onChange={setItems}
-          placeholder="Enter content"
-          schema={complexSchema}
-          {...sharedPrompts}
-        />
+        <StoryBlocks items={items} onChange={setItems} placeholder="Enter content" />
       </TooltipProvider>
     </div>
   );

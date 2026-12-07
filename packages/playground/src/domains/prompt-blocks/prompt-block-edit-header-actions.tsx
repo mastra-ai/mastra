@@ -6,19 +6,8 @@ import { usePromptBlockLatestVersionId } from './use-prompt-block-latest-version
 import { CmsEditHeaderActions } from '@/domains/cms/components/cms-edit-header-actions';
 import { useIsCmsAvailable } from '@/domains/cms/hooks/use-is-cms-available';
 
-export interface PromptBlockEditHeaderActionsProps {
-  blockId: string;
-  /** The version picked in the version menu; leave it out for the latest. */
-  versionId?: string;
-  onVersionChange: (versionId: string) => void;
-}
-
 /** The edit page's header actions: the draft badge, the version menu and, with the CMS, delete. */
-export function PromptBlockEditHeaderActions({
-  blockId,
-  versionId,
-  onVersionChange,
-}: PromptBlockEditHeaderActionsProps) {
+export function PromptBlockEditHeaderActions({ blockId }: { blockId: string }) {
   const { data: block } = useStoredPromptBlock({ blockId, status: 'draft' });
   const latestVersionId = usePromptBlockLatestVersionId(blockId);
   const { isCmsAvailable } = useIsCmsAvailable();
@@ -28,12 +17,7 @@ export function PromptBlockEditHeaderActions({
 
   return (
     <CmsEditHeaderActions hasDraft={promptBlockHasDraft(block.activeVersionId, latestVersionId)}>
-      <PromptBlockVersionMenu
-        blockId={blockId}
-        value={versionId ?? ''}
-        onValueChange={onVersionChange}
-        activeVersionId={block.activeVersionId}
-      />
+      <PromptBlockVersionMenu blockId={blockId} activeVersionId={block.activeVersionId} />
       {isCmsAvailable && <StudioDeletePromptBlockAction blockId={blockId} blockName={block.name} />}
     </CmsEditHeaderActions>
   );

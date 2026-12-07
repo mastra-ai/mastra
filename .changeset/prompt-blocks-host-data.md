@@ -2,30 +2,48 @@
 '@mastra/playground-ui': minor
 ---
 
-The prompt block parts in `@mastra/playground-ui/domains/prompt-blocks` no longer load or save anything themselves. Your app loads the data with the hooks in `@mastra/react/hooks/prompt-blocks` and `@mastra/react/hooks/agents`, then passes it in with the callbacks that save it. Each button stays busy until your callback settles and shows its error if the callback fails.
+The prompt block editor in `@mastra/playground-ui/domains/prompt-blocks` is now a compound component, `PromptBlockEdit`, that never loads or saves anything itself. Your app loads the prompt block with the hooks in `@mastra/react/hooks/prompt-blocks`, places the parts in a `PromptBlockEditLayout`, and passes the callbacks that save. Each action stays busy until its callback settles, and shows a toast if it fails.
 
-- `PromptBlockEditContent` takes the loaded `block`, the picked `version` and `latestVersionId`, along with `onSaveDraft`, `onPublish` and `onPublishVersion`. It drops `blockId`, `selectedVersionId`, `hasDraft` and `activeVersionId`.
-- `PromptBlockEditSidebar` takes `onPublish` and `onSaveDraft` as functions that return a promise, instead of `isSubmitting` and `isSavingDraft`. Pass the "Used by" list as `usedBySlot` instead of `blockId`.
-- `PromptBlockCreateContent` takes `onCreate`, which creates the prompt block and resolves with it.
+**Why:** the editor can now run in any app, each slot loads on its own, and nothing is passed down through several components.
+
+- `PromptBlockEdit` holds the form, filled once from `source`: the prompt block or the version to edit. Leave `source` out to create a prompt block.
+- `Details`, `Variables` and `Content` edit the form. `UsedBy` lists the agents that use the prompt block.
+- `SaveActions` (`onSaveDraft`, `onPublish`), `CreateAction` (`onCreate`) and `PreviousVersionNotice` (`onViewLatest`, `onPublish`) send it.
+- `DetailsSkeleton`, `VariablesSkeleton`, `ContentSkeleton`, `UsedBySkeleton`, `UsedByError` and `VersionError` cover loading and failures.
+- Removed `PromptBlockCreateContent`, `PromptBlockEditSidebar`, `PromptBlockEditMain`, `PromptBlockVariablesEditor` and `usePromptBlockEditForm`: compose `PromptBlockEdit` instead.
 - `DeletePromptBlockAction` takes `onDelete` instead of `blockId`.
-- `PromptBlockVersionCombobox` takes the loaded `versions` instead of `blockId`.
+- `PromptBlockVersionCombobox` takes the loaded `versions` instead of `blockId`. Render `PromptBlockVersionComboboxSkeleton` or `PromptBlockVersionComboboxError` while they load or if they fail.
 - `PromptsList` drops `isLoading`: render `PromptsListSkeleton` while the list loads.
 
-New parts cover loading and failures: `PromptBlockEditContentSkeleton`, `PromptBlockEditContentError`, `PromptBlockVersionComboboxSkeleton`, `PromptBlockVersionComboboxError`, `PromptBlockUsedBy` with `PromptBlockUsedBySkeleton` and `PromptBlockUsedByError`, and `PromptsListSkeleton`. `agentsUsingPromptBlock` and `promptBlockHasDraft` work out who uses a prompt block and whether it has unpublished edits.
+`agentsUsingPromptBlock` and `promptBlockHasDraft` work out who uses a prompt block and whether it has unpublished edits.
 
 ```tsx
 // Before
-<DeletePromptBlockAction blockId={blockId} blockName={block.name} />;
+<PromptBlockCreateContent onSuccess={block => navigate(`/prompt-blocks/${block.id}`)} />;
 
 // After
+import { PromptBlockEdit, PromptBlockEditLayout } from '@mastra/playground-ui/domains/prompt-blocks';
 import { useStoredPromptBlockMutations } from '@mastra/react/hooks/prompt-blocks';
 
-const { deleteStoredPromptBlock } = useStoredPromptBlockMutations({ blockId });
+const { createStoredPromptBlock } = useStoredPromptBlockMutations();
 
-<DeletePromptBlockAction
-  blockName={block.name}
-  onDelete={async () => {
-    await deleteStoredPromptBlock.mutateAsync();
-  }}
-/>;
+<PromptBlockEdit>
+  <PromptBlockEditLayout
+    sidebar={
+      <>
+        <PromptBlockEdit.Details />
+        <PromptBlockEdit.Variables />
+      </>
+    }
+    actions={
+      <PromptBlockEdit.CreateAction
+        onCreate={async params => {
+          const block = await createStoredPromptBlock.mutateAsync(params);
+          navigate(`/prompt-blocks/${block.id}`);
+        }}
+      />
+    }
+    content={<PromptBlockEdit.Content />}
+  />
+</PromptBlockEdit>;
 ```

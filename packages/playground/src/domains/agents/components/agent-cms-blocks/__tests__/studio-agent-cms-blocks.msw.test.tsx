@@ -147,6 +147,19 @@ describe('StudioAgentCMSBlocks', () => {
       expect(await screen.findByText('Prompt block not found (ID: missing-block)', {}, AFTER_RETRIES)).not.toBeNull();
     });
 
+    it('can still be removed once its prompt no longer exists', async () => {
+      stubLookups();
+      server.use(
+        http.get(`${BLOCKS_URL}/missing-block`, () => HttpResponse.json({ error: 'Not found' }, { status: 404 })),
+      );
+      const kept = createInstructionBlock('Answer questions about orders.');
+
+      renderBlocks([kept, refBlock('missing-block')]);
+      fireEvent.click(await screen.findByRole('button', { name: 'Remove Block 2 from instructions' }, AFTER_RETRIES));
+
+      expect(onChange).toHaveBeenCalledWith([kept]);
+    });
+
     it('says the prompt failed to load', async () => {
       stubLookups();
       server.use(http.get(`${BLOCKS_URL}/broken-block`, () => HttpResponse.json({ error: 'boom' }, { status: 500 })));
@@ -346,6 +359,32 @@ describe('StudioAgentCMSBlocks', () => {
       fireEvent.click(screen.getByRole('button', { name: 'Try again' }));
 
       expect(await screen.findByText('Billing tone')).not.toBeNull();
+    });
+
+    it('starts again from the first page when reopened after a page failed to load', async () => {
+      server.use(
+        http.get(BLOCKS_URL, ({ request }) =>
+          new URL(request.url).searchParams.get('page') === '0'
+            ? HttpResponse.json({
+                ...storedPromptBlockList([
+                  promptBlock({ id: 'billing', name: 'Billing tone', status: 'published', activeVersionId: 'v1' }),
+                ]),
+                hasMore: true,
+              })
+            : HttpResponse.json({ error: 'boom' }, { status: 500 }),
+        ),
+      );
+      renderBlocks([]);
+      const dialog = await openLoadedPicker();
+      fireEvent.click(await within(dialog).findByRole('button', { name: 'Next' }));
+      expect(await screen.findByText("Couldn't load prompt blocks", {}, AFTER_RETRIES)).not.toBeNull();
+
+      fireEvent.keyDown(screen.getByRole('dialog', { name: 'Select a prompt block' }), { key: 'Escape' });
+      await waitFor(() => expect(screen.queryByRole('dialog', { name: 'Select a prompt block' })).toBeNull());
+      const reopened = await openLoadedPicker();
+
+      expect(await within(reopened).findByText('Billing tone')).not.toBeNull();
+      expect(within(reopened).queryByText("Couldn't load prompt blocks")).toBeNull();
     });
   });
 
