@@ -1,6 +1,7 @@
 // @vitest-environment jsdom
 import type { StoredSkillResponse } from '@mastra/client-js';
 import { cleanup, fireEvent, render, screen } from '@testing-library/react';
+import userEvent from '@testing-library/user-event';
 import { useState } from 'react';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { StoredSkillsPicker } from '../stored-skills-picker';
@@ -46,6 +47,19 @@ describe('StoredSkillsPicker', () => {
 
     expect(checkbox.getAttribute('aria-checked')).toBe('false');
     fireEvent.click(checkbox);
+    expect(checkbox.getAttribute('aria-checked')).toBe('true');
+  });
+
+  it('exposes the full skill description inline while supporting keyboard selection', async () => {
+    const user = userEvent.setup();
+    render(<ControlledPicker />);
+    const description = screen.getByText('Summarize a conversation');
+    const checkbox = screen.getByRole('checkbox', { name: /Summarize.*Summarize a conversation/ });
+
+    expect(description.closest('[title]')).toBeNull();
+    await user.tab();
+    expect(document.activeElement).toBe(checkbox);
+    await user.keyboard(' ');
     expect(checkbox.getAttribute('aria-checked')).toBe('true');
   });
 
