@@ -36,16 +36,14 @@ export function TurnFeedbackList({ traceId }: { traceId: string }) {
         onDelete={feedbackId => remove.mutateAsync({ feedbackId })}
         onMarkReviewed={feedbackId => updateReviewStatus.mutateAsync({ feedbackId, reviewStatus: 'reviewed' })}
       />
-      {(shownPage > 0 || shown.pagination?.hasMore) && (
-        <TablePagination
-          aria-label="Feedback pages"
-          numbers={false}
-          align="start"
-          page={shownPage}
-          hasMore={shown.pagination?.hasMore ?? false}
-          onPageChange={page => setPaging({ page, shownBefore: shownPage })}
-        />
-      )}
+      <TablePagination
+        aria-label="Feedback pages"
+        numbers={false}
+        align="start"
+        page={shownPage}
+        hasMore={shown.pagination?.hasMore ?? false}
+        onPageChange={page => setPaging({ page, shownBefore: shownPage })}
+      />
     </>
   );
 }

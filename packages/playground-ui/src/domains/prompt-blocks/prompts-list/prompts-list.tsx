@@ -52,14 +52,12 @@ export function PromptsList({
     return <DataListSkeleton columns={COLUMNS} />;
   }
 
-  const showPager = onPageChange && (pageCount > 1 || page > 0);
-
   return (
     <DataList
       columns={COLUMNS}
       scrollRef={containerRef}
       footer={
-        showPager && (
+        onPageChange && (
           <TablePagination aria-label="Prompt pages" page={page} pageCount={pageCount} onPageChange={onPageChange} />
         )
       }

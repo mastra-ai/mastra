@@ -21,7 +21,7 @@ export interface TableProps extends ComponentProps<'table'> {
   variant?: TableVariant;
   columnDividers?: boolean;
   style?: CSSProperties;
-  /** Under the rows, inside the table's frame, such as its `Table.Pagination`. */
+  /** The table's `Table.Pagination`, which always sits 16px under the table. */
   footer?: ReactNode;
 }
 
@@ -32,15 +32,7 @@ const rowSize = {
 
 type TableFrameProps = Omit<TableProps, 'variant'> & { variant: TableVariant };
 
-function TableFooter({ children }: { children: ReactNode }) {
-  return (
-    <div data-slot="table-footer" className="px-2 pt-2 pb-1">
-      {children}
-    </div>
-  );
-}
-
-function InsetTable({ className, columnDividers, footer, ...props }: Omit<TableProps, 'variant' | 'size'>) {
+function InsetTable({ className, columnDividers, ...props }: Omit<TableProps, 'variant' | 'size'>) {
   return (
     <div
       data-slot="table-container"
@@ -57,29 +49,27 @@ function InsetTable({ className, columnDividers, footer, ...props }: Omit<TableP
           />
         </div>
       </div>
-      {footer && <TableFooter>{footer}</TableFooter>}
     </div>
   );
 }
 
-function TableFrame({ variant, size = 'default', className, columnDividers, footer, ...props }: TableFrameProps) {
-  if (variant === 'inset') {
-    return <InsetTable className={className} columnDividers={columnDividers} footer={footer} {...props} />;
-  }
-  if (!footer) return <table className={cn('w-full', rowSize[size], className)} {...props} />;
-  return (
-    <>
-      <table className={cn('w-full', rowSize[size], className)} {...props} />
-      <TableFooter>{footer}</TableFooter>
-    </>
-  );
+function TableFrame({ variant, size = 'default', className, columnDividers, ...props }: TableFrameProps) {
+  if (variant === 'inset') return <InsetTable className={className} columnDividers={columnDividers} {...props} />;
+  return <table className={cn('w-full', rowSize[size], className)} {...props} />;
 }
 
-export function Table({ variant = 'default', ...props }: TableProps) {
-  return (
+export function Table({ variant = 'default', footer, ...props }: TableProps) {
+  const table = (
     <TableVariantContext value={variant}>
       <TableFrame variant={variant} {...props} />
     </TableVariantContext>
+  );
+  if (!footer) return table;
+  return (
+    <div className="flex flex-col gap-4">
+      {table}
+      {footer}
+    </div>
   );
 }
 

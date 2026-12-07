@@ -11,67 +11,56 @@ import {
 import { getPaginationRange } from '../Pagination/pagination-range';
 import { cn } from '@/lib/utils';
 
-/**
- * How far the pages go: `pageCount` when the total is known, or `hasMore` when it isn't (a cursor API). Without a
- * total, the numbers run to the page shown, plus the next one while `hasMore`.
- */
-type TablePaginationExtent = { pageCount: number; hasMore?: never } | { hasMore: boolean; pageCount?: never };
-
+// Without a total (`hasMore`), the pages run to the current one, plus the next while there are more.
 export type TablePaginationProps = Omit<ComponentProps<'nav'>, 'children'> &
-  TablePaginationExtent & {
+  ({ pageCount: number; hasMore?: never } | { hasMore: boolean; pageCount?: never }) & {
     page: number;
     onPageChange: (page: number) => void;
-    /** Page numbers between Prev and Next. Turn them off only for a short list in a panel or card. */
+    /** Off only for a short list in a panel, which shows Prev and Next. */
     numbers?: boolean;
-    /** `start` for a pager that sits under a short list in a panel; tables keep it centered. */
     align?: 'center' | 'start';
   };
 
-function knownPageCount(page: number, pageCount: number | undefined, hasMore: boolean | undefined) {
-  if (pageCount !== undefined) return pageCount;
-  return hasMore ? page + 2 : page + 1;
-}
-
 export function TablePagination({
   page,
-  pageCount,
+  pageCount: total,
   hasMore,
   onPageChange,
   numbers = true,
-  align = 'center',
+  align,
   className,
   ...props
 }: TablePaginationProps) {
-  const count = knownPageCount(page, pageCount, hasMore);
+  const pageCount = total ?? page + (hasMore ? 2 : 1);
+  if (pageCount <= 1 && page === 0) return null;
   return (
     <Pagination className={cn(align === 'start' && 'justify-start', className)} {...props}>
       <PaginationContent>
         <PaginationItem>
           <PaginationPrevious disabled={page <= 0} onClick={() => onPageChange(page - 1)} />
         </PaginationItem>
-        {numbers &&
-          getPaginationRange(page, count).map(item => {
-            if (item.kind === 'ellipsis') {
-              return (
-                <PaginationItem key={item.key}>
-                  <PaginationEllipsis />
-                </PaginationItem>
-              );
-            }
+        {(numbers ? getPaginationRange(page, pageCount) : []).map(item => {
+          if (item.kind === 'ellipsis') {
             return (
-              <PaginationItem key={item.page}>
-                <PaginationLink
-                  aria-label={`Page ${item.page + 1}`}
-                  isActive={item.page === page}
-                  onClick={() => onPageChange(item.page)}
-                >
-                  {item.page + 1}
-                </PaginationLink>
+              <PaginationItem key={item.key}>
+                <PaginationEllipsis />
               </PaginationItem>
             );
-          })}
+          }
+          return (
+            <PaginationItem key={item.page}>
+              <PaginationLink
+                aria-label={`Page ${item.page + 1}`}
+                isActive={item.page === page}
+                onClick={() => onPageChange(item.page)}
+              >
+                {item.page + 1}
+              </PaginationLink>
+            </PaginationItem>
+          );
+        })}
         <PaginationItem>
-          <PaginationNext disabled={page >= count - 1} onClick={() => onPageChange(page + 1)} />
+          <PaginationNext disabled={page >= pageCount - 1} onClick={() => onPageChange(page + 1)} />
         </PaginationItem>
       </PaginationContent>
     </Pagination>

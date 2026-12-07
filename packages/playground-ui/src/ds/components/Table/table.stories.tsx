@@ -648,7 +648,8 @@ function AgentBudget({ agent }: { agent: string }) {
       size="sm"
       value={budget}
       onChange={event => setBudget(event.target.value)}
-      className="ml-auto w-20 text-end"
+      align="end"
+      className="ml-auto w-20"
     />
   );
 }
@@ -689,8 +690,8 @@ export const InsetComposition: Story = {
           {AGENT_USAGE.map(usage => (
             <Table.Row key={usage.agent}>
               <Table.Cell>{usage.agent}</Table.Cell>
-              <Table.Cell>
-                <Txt as="p" variant="body-sm" className="min-w-64 whitespace-normal">
+              <Table.Cell wrap>
+                <Txt as="p" variant="body-sm" className="min-w-64">
                   {usage.note}
                 </Txt>
               </Table.Cell>
@@ -925,46 +926,13 @@ export const InsetPaginationManyPages: Story = {
   },
 };
 
-export const InsetPaginationWithoutTotal: Story = {
+export const PaginationWithoutTotal: Story = {
   parameters: {
-    layout: 'padded',
-    docs: {
-      description: {
-        story:
-          'Without a total, such as a cursor API, pass `hasMore` instead of `pageCount`: the pages are numbered up to the current one, plus the next while `hasMore`, and Next stops where it turns false.',
-      },
-    },
+    docs: { description: { story: 'A cursor list passes `hasMore`: pages run to the current one, plus the next.' } },
   },
   render: function WithoutTotal() {
     const [page, setPage] = useState(1);
-    return <Table.Pagination aria-label="Event pages" page={page} hasMore={page < 4} onPageChange={setPage} />;
-  },
-};
-
-export const PaginationInAPanel: Story = {
-  parameters: {
-    layout: 'padded',
-    docs: {
-      description: {
-        story:
-          'A short list in a panel or card can drop the numbers and sit at its start: `numbers={false}` and `align="start"`. Tables keep both.',
-      },
-    },
-  },
-  render: function InAPanel() {
-    const [page, setPage] = useState(1);
-    return (
-      <div className="w-80">
-        <Table.Pagination
-          aria-label="Feedback pages"
-          page={page}
-          hasMore={page < 4}
-          numbers={false}
-          align="start"
-          onPageChange={setPage}
-        />
-      </div>
-    );
+    return <Table.Pagination page={page} hasMore={page < 4} onPageChange={setPage} />;
   },
 };
 

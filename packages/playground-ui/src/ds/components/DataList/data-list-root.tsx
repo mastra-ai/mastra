@@ -43,7 +43,7 @@ export type DataListVariant = 'default' | 'light';
 export type DataListRootProps = Omit<ScrollAreaProps, 'children' | 'orientation' | 'mask'> & {
   children: ReactNode;
   columns: string;
-  /** Under the rows, inside the list's frame, such as its `TablePagination`. It stays in view while the rows scroll. */
+  /** The list's `TablePagination`, which always sits 16px under the list. */
   footer?: ReactNode;
   /** Grid width behavior; defaults to `content` (existing horizontal-scroll sizing). */
   fit?: DataListFit;
@@ -179,8 +179,8 @@ const dataListScrollbarStyles = [
 
 const dataListVariantClasses: Record<DataListVariant, string> = {
   default: raisedSurfaceStyle,
-  // No panel, so rows rest on the page and only show on hover.
-  light: '[--row:var(--background)]',
+  // No panel, so rows rest on the page and only show on hover. Nor its inset: the rows line up with the page.
+  light: '[--row:var(--background)] p-0',
 };
 
 // The sticky header reads this so it stays opaque while scrolling: the panel
@@ -197,7 +197,17 @@ const dataListFitClasses: Record<DataListFit, string> = {
 
 const disabledReorder: DataListReorderContextValue = { reorderable: false, order: [], move: () => {} };
 
-export function DataListRoot({ reorderable, id, columns, columnKeys, ...props }: DataListRootProps) {
+export function DataListRoot({ footer, ...props }: DataListRootProps) {
+  if (!footer) return <DataListRows {...props} />;
+  return (
+    <div className="flex max-h-full min-h-0 min-w-0 flex-col gap-4 *:min-h-0 *:last:shrink-0">
+      <DataListRows {...props} />
+      {footer}
+    </div>
+  );
+}
+
+function DataListRows({ reorderable, id, columns, columnKeys, ...props }: Omit<DataListRootProps, 'footer'>) {
   const tracks = reorderable && id ? splitGridTracks(columns) : null;
   if (id && tracks && columnKeys && columnKeys.length === tracks.length) {
     return (
@@ -290,7 +300,6 @@ function DataListBase({
   autoScroll,
   scrollButtons,
   revealScrollbarOnHover,
-  footer,
   ...props
 }: DataListBaseProps) {
   const scopeId = useId();
@@ -336,7 +345,6 @@ function DataListBase({
         className={cn('w-full rounded-xl p-1', dataListVariantClasses[variant], className)}
       >
         <DataListReorderContext.Provider value={reorder}>{grid}</DataListReorderContext.Provider>
-        {footer && <DataListFooter>{footer}</DataListFooter>}
       </ScrollAreaPrimitive.Root>
     );
   }
@@ -377,15 +385,6 @@ function DataListBase({
       >
         <DataListReorderContext.Provider value={reorder}>{grid}</DataListReorderContext.Provider>
       </ScrollAreaViewport>
-      {footer && <DataListFooter>{footer}</DataListFooter>}
     </ScrollArea>
-  );
-}
-
-function DataListFooter({ children }: { children: ReactNode }) {
-  return (
-    <div data-slot="data-list-footer" className="relative shrink-0 px-2 pt-2 pb-1">
-      {children}
-    </div>
   );
 }

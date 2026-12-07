@@ -13,7 +13,6 @@ export function ExamplesPager({
   onOffsetChange: (offset: number) => void;
 }) {
   const pageCount = Math.ceil(traceCount / EXAMPLES_PAGE_SIZE);
-  if (pageCount <= 1 && offset === 0) return null;
 
   return (
     <TablePagination
