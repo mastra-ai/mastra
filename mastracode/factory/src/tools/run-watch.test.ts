@@ -1,18 +1,38 @@
-import type { AgentControllerEvent } from '@mastra/core/agent-controller';
+import type { AgentControllerEvent, SessionBeforeAgentEndListener } from '@mastra/core/agent-controller';
+import type { MastraDBMessage } from '@mastra/core/memory';
 import { InMemoryNotificationsStorage } from '@mastra/core/notifications';
 import { describe, expect, it, vi } from 'vitest';
 
 import { createProviderWorkItemForTests } from '../storage/test-utils.js';
 import { createSessionApprovalNotifier, createSessionRunEndReporter } from './reports.js';
 import { observeSessionRunReports, reportsTellingOfWaits } from './run-watch.js';
+import type { EndedRun } from './run-watch.js';
 
-function fakeSession() {
+/** A session whose runs are numbered as core numbers them: a new id after each end, the same across a resume. */
+function fakeSession(stored: MastraDBMessage[] = []) {
   const listeners = new Set<(event: AgentControllerEvent) => void>();
+  const beforeEnd = new Set<SessionBeforeAgentEndListener>();
+  let run = 1;
   return {
-    emit: (event: AgentControllerEvent) => listeners.forEach(listener => listener(event)),
+    run: { getRunId: () => `run-${run}` },
+    thread: { listActiveMessages: async () => stored },
+    /** Starts the next run, as a caller waiting on this run's end may do before `agent_end` goes out. */
+    advance: () => void run++,
+    emit: (event: AgentControllerEvent) => {
+      if (event.type === 'agent_end') {
+        const runId = `run-${run}`;
+        beforeEnd.forEach(listener => void listener(event, { runId }));
+        if (event.reason !== 'suspended' && runId === `run-${run}`) run++;
+      }
+      listeners.forEach(listener => listener(event));
+    },
     subscribe: (listener: (event: AgentControllerEvent) => void) => {
       listeners.add(listener);
       return () => void listeners.delete(listener);
+    },
+    onBeforeAgentEnd: (listener: SessionBeforeAgentEndListener) => {
+      beforeEnd.add(listener);
+      return () => void beforeEnd.delete(listener);
     },
   };
 }
@@ -50,7 +70,7 @@ describe('observeSessionRunReports', () => {
 
     expect(report).toHaveBeenCalledWith(
       { status: 'blocked', toolName: 'factory_transition_work_item', toolCallId: 'call-1', approval: true },
-      expect.any(Date),
+      { id: 'run-1', startedAt: expect.any(Date) },
     );
   });
 
@@ -74,26 +94,80 @@ describe('observeSessionRunReports', () => {
     ]);
   });
 
-  it('says nothing for an aborted run, and the next run’s window starts where the aborted one did', () => {
-    vi.useFakeTimers({ now: new Date('2026-10-15T12:00:00Z') });
+  it('says nothing for an aborted run, and names each reported run by its own id', () => {
+    const session = fakeSession();
+    const report = vi.fn(async (_outcome: unknown, _run: EndedRun) => {});
+    observeSessionRunReports(session, report);
+
+    session.emit(end('complete'));
+    session.emit(end('aborted'));
+    expect(report).toHaveBeenCalledTimes(1);
+    session.emit(end('complete'));
+
+    expect(report.mock.calls.map(([, run]) => run.id)).toEqual(['run-1', 'run-3']);
+  });
+
+  it('names the run that ended even when the session moves on to the next run before its end goes out', async () => {
+    const session = fakeSession();
+    // Something told of the end first starts the next run, as a caller awaiting it may.
+    session.onBeforeAgentEnd(() => session.advance());
+    const report = vi.fn(async (_outcome: unknown, _run: EndedRun) => {});
+    observeSessionRunReports(session, report);
+
+    session.emit({ type: 'agent_start' } as AgentControllerEvent);
+    session.emit(end('complete'));
+
+    expect(session.run.getRunId()).toBe('run-2');
+    await vi.waitFor(() => expect(report.mock.calls.map(([, run]) => run.id)).toEqual(['run-1']));
+  });
+
+  it('keeps one run, and when it started, across a parked run and its resume', async () => {
+    vi.useFakeTimers({ now: new Date('2026-10-15T12:00:00Z'), toFake: ['Date'] });
     try {
       const session = fakeSession();
-      const report = vi.fn(async () => {});
+      const report = vi.fn(async (_outcome: unknown, _run: EndedRun) => {});
       observeSessionRunReports(session, report);
 
-      vi.setSystemTime(new Date('2026-10-15T12:01:00Z'));
-      session.emit(end('complete'));
-      vi.setSystemTime(new Date('2026-10-15T12:02:00Z'));
-      session.emit(end('aborted'));
-      expect(report).toHaveBeenCalledTimes(1);
-      vi.setSystemTime(new Date('2026-10-15T12:03:00Z'));
+      session.emit({ type: 'agent_start' } as AgentControllerEvent);
+      session.emit(end('suspended'));
+      vi.setSystemTime(new Date('2026-10-15T12:05:00Z'));
+      session.emit({ type: 'agent_start' } as AgentControllerEvent);
       session.emit(end('complete'));
 
-      expect(report.mock.calls.map(([, since]) => (since as Date).toISOString())).toEqual([
-        '2026-10-15T12:00:00.000Z',
-        // From the first run's end, so what the agent said during the aborted run still counts.
-        '2026-10-15T12:01:00.001Z',
+      await vi.waitFor(() =>
+        expect(report.mock.calls.map(([, run]) => run)).toEqual([
+          { id: 'run-1', startedAt: new Date('2026-10-15T12:00:00Z'), signalIds: [] },
+          { id: 'run-1', startedAt: new Date('2026-10-15T12:00:00Z'), signalIds: [] },
+        ]),
+      );
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it('names the signals a run on another worker stored, not those of the run before it', async () => {
+    vi.useFakeTimers({ now: new Date('2026-10-15T12:00:10Z'), toFake: ['Date'] });
+    try {
+      const at = (second: number) => new Date(`2026-10-15T12:00:${String(second).padStart(2, '0')}Z`);
+      const message = (id: string, role: MastraDBMessage['role'], second: number) =>
+        ({ id, role, createdAt: at(second), content: { format: 2, parts: [] } }) as unknown as MastraDBMessage;
+      // The run starting at 12:00:10 is woken by kick-2 and takes in wake-2 while it runs; this
+      // process saw none of it, only the run's start and end.
+      const session = fakeSession([
+        message('kick-1', 'signal', 1),
+        message('answer-1', 'assistant', 2),
+        message('kick-2', 'signal', 9),
+        message('answer-2', 'assistant', 11),
+        message('wake-2', 'signal', 12),
+        message('answer-3', 'assistant', 13),
       ]);
+      const report = vi.fn(async (_outcome: unknown, _run: EndedRun) => {});
+      observeSessionRunReports(session, report);
+
+      session.emit({ type: 'agent_start' } as AgentControllerEvent);
+      session.emit(end('complete'));
+
+      await vi.waitFor(() => expect(report.mock.calls.map(([, run]) => run.signalIds)).toEqual([['kick-2', 'wake-2']]));
     } finally {
       vi.useRealTimers();
     }
@@ -187,7 +261,7 @@ describe('observeSessionRunReports', () => {
   it('keeps listening when a report fails', async () => {
     const session = fakeSession();
     const warn = vi.spyOn(console, 'warn').mockImplementation(() => {});
-    const report = vi.fn<(outcome: unknown, since: Date) => Promise<void>>().mockRejectedValueOnce(new Error('down'));
+    const report = vi.fn<(outcome: unknown, run: EndedRun) => Promise<void>>().mockRejectedValueOnce(new Error('down'));
     report.mockResolvedValue(undefined);
     observeSessionRunReports(session, report);
 
@@ -225,7 +299,12 @@ describe('createSessionRunEndReporter', () => {
       reporting,
     });
 
-    await reporter({ sessionId: 'mine', threadId: 'thread', outcome: { status: 'done' }, since: new Date() });
+    await reporter({
+      sessionId: 'mine',
+      threadId: 'thread',
+      outcome: { status: 'done' },
+      run: { id: 'run-1', startedAt: new Date() },
+    });
 
     expect(reporting).not.toHaveBeenCalled();
   });
@@ -268,7 +347,12 @@ describe('createSessionRunEndReporter', () => {
       reporting: async () => ({ deliver: vi.fn(), notifications: new InMemoryNotificationsStorage() }),
     });
 
-    await reporter({ sessionId: 'run', threadId: 'run', outcome: { status: 'done' }, since });
+    await reporter({
+      sessionId: 'run',
+      threadId: 'run',
+      outcome: { status: 'done' },
+      run: { id: 'run-1', startedAt: since },
+    });
 
     expect(findRunBindingBySession).toHaveBeenCalledWith(expect.objectContaining({ resourceId: 'run' }));
     expect(listWorkItemSubscribers).toHaveBeenCalledWith(expect.objectContaining({ workItemId: 'item-1' }));
@@ -307,7 +391,7 @@ describe('createSessionRunEndReporter', () => {
       sessionId: 'side',
       threadId: 'side-thread',
       outcome: { status: 'failed', reason: 'usage limit' },
-      since: new Date(),
+      run: { id: 'run-1', startedAt: new Date() },
     });
     expect(deliver).toHaveBeenCalledWith({ sessionId: 'origin', threadId: 'origin-thread' }, expect.anything());
   });
@@ -315,7 +399,12 @@ describe('createSessionRunEndReporter', () => {
   it('sends no finished or failed run-end report once the origin has muted the side session', async () => {
     const { reporter, deliver } = sideReporter(new Date());
     for (const outcome of [{ status: 'failed', reason: 'usage limit' }, { status: 'done' }] as const) {
-      await reporter({ sessionId: 'side', threadId: 'side-thread', outcome, since: new Date() });
+      await reporter({
+        sessionId: 'side',
+        threadId: 'side-thread',
+        outcome,
+        run: { id: 'run-1', startedAt: new Date() },
+      });
     }
     expect(deliver).not.toHaveBeenCalled();
   });
@@ -326,7 +415,7 @@ describe('createSessionRunEndReporter', () => {
       sessionId: 'side',
       threadId: 'side-thread',
       outcome: { status: 'blocked', toolName: 'ask_user' },
-      since: new Date(),
+      run: { id: 'run-1', startedAt: new Date() },
     });
     expect(deliver).toHaveBeenCalledWith(
       { sessionId: 'origin', threadId: 'origin-thread' },
@@ -365,6 +454,7 @@ describe('createSessionRunEndReporter for the run that finishes its card', () =>
             revokedAt,
           }) as never,
         listWorkItemSubscribers: async () => [{ sessionId: 'follower', threadId: 'follower-thread' }] as never,
+        listDeferredDecisions: async () => [],
         getForProject: async () =>
           ({
             title: 'Fix it',
@@ -380,7 +470,12 @@ describe('createSessionRunEndReporter for the run that finishes its card', () =>
 
   it("still reports to the item's followers when the run's own move revoked its binding", async () => {
     const { report, deliver } = reporter(new Date('2026-10-15T12:05:00Z'));
-    await report({ sessionId: 'worker', threadId: 'worker', outcome: { status: 'done' }, since });
+    await report({
+      sessionId: 'worker',
+      threadId: 'worker',
+      outcome: { status: 'done' },
+      run: { id: 'run-1', startedAt: since },
+    });
     expect(deliver).toHaveBeenCalledWith(
       { sessionId: 'follower', threadId: 'follower-thread' },
       expect.objectContaining({ kind: 'done', summary: 'The triage session for "Fix it" finished.' }),
@@ -389,7 +484,12 @@ describe('createSessionRunEndReporter for the run that finishes its card', () =>
 
   it('reports nothing for a later run of a session whose binding ended before it', async () => {
     const { report, deliver } = reporter(new Date('2026-10-15T11:59:00Z'));
-    await report({ sessionId: 'worker', threadId: 'worker', outcome: { status: 'done' }, since });
+    await report({
+      sessionId: 'worker',
+      threadId: 'worker',
+      outcome: { status: 'done' },
+      run: { id: 'run-1', startedAt: since },
+    });
     expect(deliver).not.toHaveBeenCalled();
   });
 });
@@ -427,6 +527,7 @@ describe('createSessionApprovalNotifier', () => {
             { sessionId: 'follower', threadId: 'follower-thread' },
             { sessionId: 'worker', threadId: 'worker-thread' },
           ] as never,
+        listDeferredDecisions: async () => [],
         getForProject: async () =>
           ({
             title: 'Fix it',

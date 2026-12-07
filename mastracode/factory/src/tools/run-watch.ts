@@ -1,5 +1,6 @@
-import type { AgentControllerEvent } from '@mastra/core/agent-controller';
+import type { AgentControllerEvent, SessionBeforeAgentEndListener } from '@mastra/core/agent-controller';
 import { toPersistedErrorIdentity } from '@mastra/core/error';
+import type { MastraDBMessage } from '@mastra/core/memory';
 
 import type { FactoryRunOutcome } from './reports.js';
 
@@ -40,10 +41,41 @@ export interface ParkedTool {
 
 export interface RunReportSession {
   subscribe(listener: (event: AgentControllerEvent) => void): () => void;
+  /** Called before each run's `agent_end`, with the id of the run that is ending. */
+  onBeforeAgentEnd(listener: SessionBeforeAgentEndListener): () => void;
+  run: { getRunId(): string | null };
+  thread: { listActiveMessages(options?: { limit?: number }): Promise<MastraDBMessage[]> };
 }
 
-/** Reports one run's end; `since` is when the run's window opened. Should not throw. */
-export type SessionRunEndReport = (outcome: FactoryRunOutcome, since: Date) => Promise<void>;
+/** How far back a run end reads the thread for the signals that run took in. */
+const RUN_MESSAGES_SCAN = 100;
+
+/**
+ * The signals stored for the run that started at `startedAt`: those after the last other
+ * message from before it started. A run on another worker streams its end to this process,
+ * not the signals it took in, but it stores them in the thread.
+ */
+export async function storedRunSignalIds(session: RunReportSession, startedAt: Date): Promise<string[]> {
+  const messages = await session.thread.listActiveMessages({ limit: RUN_MESSAGES_SCAN });
+  const before = messages.findLastIndex(
+    message => message.role !== 'signal' && new Date(message.createdAt).getTime() < startedAt.getTime(),
+  );
+  return messages.slice(before + 1).flatMap(message => (message.role === 'signal' ? [message.id] : []));
+}
+
+/**
+ * The run that ended. `id` is the run's own id, the same on every process and across an
+ * approval resume or a recovered run. `startedAt` is when this process saw the run start.
+ */
+export interface EndedRun {
+  id?: string;
+  startedAt: Date;
+  /** The ids of the signals the run took in: the one that woke it and any delivered while it ran. */
+  signalIds?: string[];
+}
+
+/** Reports one run's end. Should not throw. */
+export type SessionRunEndReport = (outcome: FactoryRunOutcome, run: EndedRun) => Promise<void>;
 
 /** Told when the run holds a tool call for approval; the run stays open meanwhile. */
 export type SessionApprovalReport = (request: { toolName: string; toolCallId: string; args: unknown }) => Promise<void>;
@@ -58,8 +90,8 @@ const ERROR_MESSAGE_LENGTH = 400;
  * Report every run end of a session, however the run started: the board, a
  * typed message, a wake, or a run after a restart. Attached to each Factory
  * session when it is created, so it outlives any one start. A run someone
- * stopped or steered says nothing, and its window carries into the next run,
- * so reports the agent made in it still count.
+ * stopped or steered says nothing. Each end names its run by id, so whether
+ * that run was already reported is a lookup, not a guess from timing.
  */
 export function observeSessionRunReports(
   session: RunReportSession,
@@ -75,12 +107,23 @@ export function observeSessionRunReports(
 ): () => void {
   let parked: ParkedTool | undefined;
   let lastError: string | undefined;
-  let since = new Date();
+  /** The session's run, from its start to its end: a session runs one at a time. */
+  let current: { id: string; startedAt: Date; signalIds: Set<string> } | undefined;
   const settle = (work: Promise<void>) =>
     void work.catch(error => {
       console.warn('[Factory reports] Unable to report on a session run.', error);
     });
-  return session.subscribe(event => {
+  const unsubscribe = session.subscribe(event => {
+    if (event.type === 'agent_start') {
+      const runId = session.run.getRunId();
+      // A run resumed after an approval starts again under the same id and keeps what it had.
+      if (runId && current?.id !== runId) current = { id: runId, startedAt: new Date(), signalIds: new Set() };
+      return;
+    }
+    if (event.type === 'message_start' && event.message.role === 'signal') {
+      current?.signalIds.add(event.message.id);
+      return;
+    }
     if (event.type === 'tool_suspended' || event.type === 'tool_approval_required') {
       parked = {
         toolName: event.toolName,
@@ -100,21 +143,44 @@ export function observeSessionRunReports(
     }
     if (event.type === 'tool_suspension_cancelled' && parked?.toolCallId === event.toolCallId) {
       parked = undefined;
-      return;
     }
-    if (event.type !== 'agent_end') return;
+  });
+  // The end is read before `agent_end` goes out: core names the ending run there, while the
+  // session may already track the next run by the time `agent_end` is emitted.
+  const unhook = session.onBeforeAgentEnd((event, { runId }) => {
     const outcome = runOutcome(event.reason, parked, lastError, event.abortReason);
     parked = undefined;
     lastError = undefined;
+    const seen = runId && current?.id === runId ? current : undefined;
+    // A parked run carries on under the same id once it is answered.
+    if (seen && event.reason !== 'suspended') current = undefined;
     if (!outcome) return;
-    // Not an end: the Factory answers the call and the same run carries on in its window.
+    // Not an end: the Factory answers the call and the same run carries on.
     if (outcome.status === 'blocked' && outcome.toolCallId && answersItself?.(outcome.toolCallId)) return;
-    // Move the window now, so a run that starts before this report settles is judged on its own;
-    // reports made up to the end, including its last millisecond, belong to the run that ended.
-    const runSince = since;
-    since = new Date(Date.now() + 1);
-    settle(report(outcome, runSince));
+    // Reported anyway: nothing can tell whether this run was reported, and silence is the worse mistake.
+    if (!runId) console.warn('[Factory reports] A session run ended without a run id; reporting it unchecked.');
+    settle(
+      (async () => {
+        const signalIds = new Set(seen?.signalIds);
+        if (seen) {
+          const stored = await storedRunSignalIds(session, seen.startedAt).catch(error => {
+            console.warn("[Factory reports] Unable to read the run's signals; reporting with those seen here.", error);
+            return [];
+          });
+          for (const id of stored) signalIds.add(id);
+        }
+        await report(outcome, {
+          ...(runId ? { id: runId } : {}),
+          startedAt: seen?.startedAt ?? new Date(),
+          ...(seen ? { signalIds: [...signalIds] } : {}),
+        });
+      })(),
+    );
   });
+  return () => {
+    unsubscribe();
+    unhook();
+  };
 }
 
 /**
@@ -179,8 +245,8 @@ export function reportsTellingOfWaits({
       console.warn('[Factory] Unable to tell the board engine a session waits for approval.', error);
     });
   return {
-    report: async (outcome, since) => {
-      const reported = reportRunEnd(outcome, since);
+    report: async (outcome, run) => {
+      const reported = reportRunEnd(outcome, run);
       if (outcome.status === 'blocked' && (outcome.approval || outcome.decision)) paused();
       await reported;
     },

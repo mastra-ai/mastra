@@ -5,6 +5,7 @@
  * sends it, so each run produces exactly one final report per recipient.
  */
 
+import { isHumanActorId } from '@internal/factory-contract';
 import type {
   NotificationPriority,
   NotificationsStorage,
@@ -16,6 +17,7 @@ import type { WorkItemsStorage } from '../storage/domains/work-items/base.js';
 import { workItemNumber } from '../work-items/card-number.js';
 import { FACTORY_SESSION_NOTIFICATION_SOURCE } from './deliver.js';
 import type { FactoryDeliveryResult, FactoryDeliveryTarget } from './deliver.js';
+import type { EndedRun } from './run-watch.js';
 
 export type FactoryReportStatus = 'progress' | 'blocked' | 'done' | 'failed';
 
@@ -52,51 +54,26 @@ export interface FactoryReporting {
   notifications: Pick<NotificationsStorage, 'listNotifications'>;
 }
 
-/**
- * Whether `senderSessionId` already put a report of one of `kinds` on the
- * recipient thread since `since`. Reads the durable notifications store, so it
- * holds across restarts. `listNotifications` has no time filter: records come
- * newest-updated first, and the scan stops at the first one last updated
- * before `since` (nothing after it can have been created later).
- */
-export async function hasFinalReport(
+/** The reports `senderSessionId` put on the recipient thread during run `runId`, newest first. */
+export async function reportsOfRun(
   notifications: FactoryReporting['notifications'],
-  {
-    senderSessionId,
-    recipientThreadId,
-    since,
-    kinds,
-    agentOnly = false,
-  }: {
-    senderSessionId: string;
-    recipientThreadId: string;
-    since: Date;
-    kinds: readonly string[];
-    /** Ignore reports Factory sent on the session's behalf (the backstop). */
-    agentOnly?: boolean;
-  },
-): Promise<boolean> {
+  { senderSessionId, recipientThreadId, runId }: { senderSessionId: string; recipientThreadId: string; runId: string },
+) {
   const records = await notifications.listNotifications({
     threadId: recipientThreadId,
     source: FACTORY_SESSION_NOTIFICATION_SOURCE,
     limit: FINAL_REPORT_SCAN,
   });
-  for (const record of records) {
-    if (record.updatedAt < since) break;
-    if (
-      record.attributes?.['from-session'] === senderSessionId &&
-      !(agentOnly && record.attributes?.backstop === 'true') &&
-      // A reply carrying a final status counts like the report itself.
-      (kinds.includes(record.kind) ||
-        (record.kind === 'reply' &&
-          typeof record.attributes?.status === 'string' &&
-          kinds.includes(record.attributes.status))) &&
-      record.createdAt >= since
-    ) {
-      return true;
-    }
-  }
-  return false;
+  return records.filter(
+    record => record.attributes?.['from-session'] === senderSessionId && record.attributes?.run === runId,
+  );
+}
+
+/** A report's status: its kind, or for a reply, the status it carries. */
+function reportStatus(record: Awaited<ReturnType<typeof reportsOfRun>>[number]): string | undefined {
+  if (record.kind !== 'reply') return record.kind;
+  const status = record.attributes?.status;
+  return typeof status === 'string' ? status : undefined;
 }
 
 /** The newest report `senderSessionId` put on the recipient thread. */
@@ -130,7 +107,8 @@ function reportedAt(record: { createdAt: Date; updatedAt: Date; coalescedCount?:
  * Whether the newest report `senderSessionId` put on the recipient thread is
  * already this exact `failed` backstop. A session stuck failing the same way
  * (a run that dies before the model, restarted over and over) then reports
- * once, not once per attempt; any other report in between resets it.
+ * once, not once per attempt; any other report in between resets it, and
+ * so does a person starting the card's stage again (`kickoffId`).
  */
 export async function repeatsLastFailure(
   notifications: FactoryReporting['notifications'],
@@ -138,10 +116,17 @@ export async function repeatsLastFailure(
     senderSessionId,
     recipientThreadId,
     summary,
-  }: { senderSessionId: string; recipientThreadId: string; summary: string },
+    kickoffId,
+  }: { senderSessionId: string; recipientThreadId: string; summary: string; kickoffId?: string },
 ): Promise<boolean> {
   const last = await lastReport(notifications, { senderSessionId, recipientThreadId });
-  return last?.kind === 'failed' && last.attributes?.backstop === 'true' && last.summary === summary;
+  return (
+    last?.kind === 'failed' &&
+    last.attributes?.backstop === 'true' &&
+    last.summary === summary &&
+    // A person started the stage again: its failure is news to whoever asked, however it repeats.
+    (kickoffId === undefined || last.attributes?.kickoff === kickoffId)
+  );
 }
 
 /**
@@ -149,13 +134,16 @@ export async function repeatsLastFailure(
  * already says it is done. A session woken again after it finished (a PR it
  * subscribed to gets comments, reviews and CI results) ends each of those runs
  * with nothing new to say, so the follower hears "finished" once, not per wake.
+ * A run a person started (`kickoffId`) is what they are waiting to hear about,
+ * so only a "done" from that same start counts.
  */
 async function alreadyReportedDone(
   notifications: FactoryReporting['notifications'],
-  target: { senderSessionId: string; recipientThreadId: string },
+  { kickoffId, ...target }: { senderSessionId: string; recipientThreadId: string; kickoffId?: string },
 ): Promise<boolean> {
   const last = await lastReport(notifications, target);
-  return last?.kind === 'done' || (last?.kind === 'reply' && last.attributes?.status === 'done');
+  const done = last?.kind === 'done' || (last?.kind === 'reply' && last.attributes?.status === 'done');
+  return done && (kickoffId === undefined || last.attributes?.kickoff === kickoffId);
 }
 
 export function reportNotification({
@@ -246,33 +234,38 @@ export interface FactoryRunEndResult {
 }
 
 /**
- * The run-end backstop: send `outcome` to each recipient that hasn't had a
- * final report from this sender since the run started. An agent's own `done`
- * or `failed` report wins. A run that completes after the agent's own
- * `blocked` sends nothing: the agent ended its turn to wait for an answer, and
- * its `done` comes from a later run. A `failed` backstop still goes out after an
- * earlier `blocked`.
+ * The run-end backstop: send `outcome` to each recipient that hasn't heard how
+ * run `runId` ended. An agent's own `done` or `failed` report in that run wins.
+ * A run that completes after the agent's own `blocked` sends nothing: the agent
+ * ended its turn to wait for an answer, and its `done` comes from a later run.
+ * The same run reported twice (two processes watching it, or a recovered run)
+ * sends once. A run a person started (`kickoff`) is always news to its
+ * followers the first time it ends; a run something else woke is news only
+ * when it says something new.
  */
 export async function sendRunEndReport(
   reporting: FactoryReporting,
   {
     sender,
     recipients,
-    since,
+    runId,
     outcome,
     subject,
     attributes = {},
+    kickoff,
   }: {
     sender: FactoryReportSender;
     recipients: FactoryDeliveryTarget[];
-    since: Date;
+    /** The run that ended. Without it, nothing can tell whether the run was reported, so it is. */
+    runId?: string;
     outcome: FactoryRunOutcome;
     /** Who finished, e.g. "The work session for #12". */
     subject: string;
     attributes?: Record<string, string>;
+    /** The decision a person released to start this run, when one did. */
+    kickoff?: string;
   },
 ): Promise<FactoryRunEndResult> {
-  const kinds = outcome.status === 'blocked' ? ['blocked'] : ['done', 'failed'];
   const message =
     outcome.status === 'done'
       ? `${subject} finished.`
@@ -285,6 +278,7 @@ export async function sendRunEndReport(
                 ? ` Approve or decline it with factory_answer_approval (sessionId "${sender.sessionId}", toolCallId "${outcome.toolCallId}").`
                 : ''
             }`;
+  const toolCallId = outcome.status === 'blocked' ? outcome.toolCallId : undefined;
   const notification = reportNotification({
     sender,
     status: outcome.status,
@@ -292,29 +286,47 @@ export async function sendRunEndReport(
     attributes: {
       ...attributes,
       backstop: 'true',
+      ...(runId ? { run: runId } : {}),
       ...(outcome.status === 'failed' && outcome.failureCode ? { 'failure-code': outcome.failureCode } : {}),
+      ...(outcome.status !== 'blocked' && kickoff ? { kickoff } : {}),
       ...(outcome.status === 'blocked' && outcome.toolName ? { 'parked-tool': outcome.toolName } : {}),
-      ...(outcome.status === 'blocked' && outcome.toolCallId ? { 'tool-call-id': outcome.toolCallId } : {}),
+      ...(toolCallId ? { 'tool-call-id': toolCallId } : {}),
       ...(outcome.status === 'blocked' && (outcome.approval || outcome.decision) ? { 'waiting-for': 'approval' } : {}),
     },
   });
-  const report = (recipient: FactoryDeliveryTarget, reportKinds: string[], agentOnly = false) =>
-    hasFinalReport(reporting.notifications, {
-      senderSessionId: sender.sessionId,
-      recipientThreadId: recipient.threadId,
-      since,
-      kinds: reportKinds,
-      agentOnly,
-    });
+  // Collapses a second notice for the same run end while the first is still unread.
+  if (runId) {
+    notification.dedupeKey = `factory-run-end:${sender.sessionId}:${runId}:${outcome.status}${toolCallId ? `:${toolCallId}` : ''}`;
+  }
   let waiting = outcome.status === 'blocked';
   const deliveries: FactoryDeliveryResult[] = [];
   for (const recipient of recipients) {
-    // Only the agent's own reports count: an earlier run's backstop lands after this
-    // run's window opened. A reply already told that follower how a finished run went.
-    if (await report(recipient, outcome.status === 'done' ? [...kinds, 'reply'] : kinds, true)) continue;
+    const ofRun = runId
+      ? await reportsOfRun(reporting.notifications, {
+          senderSessionId: sender.sessionId,
+          recipientThreadId: recipient.threadId,
+          runId,
+        })
+      : [];
+    const agentSaid = (statuses: string[]) =>
+      ofRun.some(record => record.attributes?.backstop !== 'true' && statuses.includes(reportStatus(record) ?? ''));
+    // The agent already told this follower how the run went.
+    if (agentSaid(outcome.status === 'blocked' ? ['blocked'] : ['done', 'failed'])) continue;
     // Only the agent's own `blocked` means it ended its turn to wait; a backstop `blocked` from a parked run doesn't.
-    if (outcome.status === 'done' && (await report(recipient, ['blocked'], true))) {
+    if (outcome.status === 'done' && agentSaid(['blocked'])) {
       waiting = true;
+      continue;
+    }
+    // This run end was already reported, by another process watching the run or before a recovery.
+    // A run parked on two tool calls in turn is waiting on each, so each is its own end.
+    if (
+      ofRun.some(
+        record =>
+          record.attributes?.backstop === 'true' &&
+          record.kind === notification.kind &&
+          record.attributes?.['tool-call-id'] === toolCallId,
+      )
+    ) {
       continue;
     }
     if (
@@ -322,6 +334,7 @@ export async function sendRunEndReport(
       (await alreadyReportedDone(reporting.notifications, {
         senderSessionId: sender.sessionId,
         recipientThreadId: recipient.threadId,
+        ...(kickoff ? { kickoffId: kickoff } : {}),
       }))
     ) {
       continue;
@@ -332,6 +345,7 @@ export async function sendRunEndReport(
         senderSessionId: sender.sessionId,
         recipientThreadId: recipient.threadId,
         summary: message,
+        ...(kickoff ? { kickoffId: kickoff } : {}),
       }))
     ) {
       continue;
@@ -347,11 +361,48 @@ export interface FactoryRunEndInput {
   workItemId: string;
   role: string;
   sender: FactoryReportSender;
-  since: Date;
+  runId?: string;
+  /** The ids of the signals that reached the run; a person's kickoff among them makes its end news. */
+  signalIds?: string[];
   outcome: FactoryRunOutcome;
 }
 
 export type FactoryRunEndReporter = (input: FactoryRunEndInput) => Promise<FactoryRunEndResult>;
+
+/** A kickoff's signal id is its decision's id, with `:retry:<n>` or `:resume:<n>` for a later delivery of it. */
+const KICKOFF_SIGNAL_ID = /^([0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12})(?::(?:retry|resume):.*)?$/i;
+
+/**
+ * The decision a person released to start `role` on the card, when one of the run's signals
+ * delivered it. Retries keep the decision; starting the stage again makes a new one.
+ * Automatic starts (a rule re-entering the stage on a push) are not counted, so a card failing
+ * the same way on every push reports once.
+ */
+async function personKickoff(
+  workItems: Pick<WorkItemsStorage, 'getDeferredDecision'>,
+  {
+    orgId,
+    factoryProjectId,
+    workItemId,
+    role,
+    signalIds = [],
+  }: { orgId: string; factoryProjectId: string; workItemId: string; role: string; signalIds?: string[] },
+): Promise<string | undefined> {
+  const decisionIds = new Set(signalIds.flatMap(id => KICKOFF_SIGNAL_ID.exec(id)?.[1] ?? []));
+  for (const decisionId of decisionIds) {
+    const decision = await workItems.getDeferredDecision(orgId, factoryProjectId, decisionId);
+    if (
+      decision?.workItemId === workItemId &&
+      decision.decision.type === 'invokeSkill' &&
+      decision.decision.role === role &&
+      decision.approvedAt &&
+      isHumanActorId(decision.approvedBy ?? undefined)
+    ) {
+      return decision.id;
+    }
+  }
+  return undefined;
+}
 
 /** The backstop for a work-item run: reports to the item's subscribers. Failures are logged, never thrown. */
 export function createWorkItemRunEndReporter({
@@ -359,7 +410,7 @@ export function createWorkItemRunEndReporter({
   reporting,
   onRunEnd,
 }: {
-  workItems: Pick<WorkItemsStorage, 'listWorkItemSubscribers' | 'getForProject'>;
+  workItems: Pick<WorkItemsStorage, 'listWorkItemSubscribers' | 'getForProject' | 'getDeferredDecision'>;
   /** Resolved per report: the controller exists only once the mount is up. */
   reporting: () => Promise<FactoryReporting | null>;
   /** Told of every run end first, e.g. integrations' `afterWorkItemRun`; must not throw. */
@@ -377,13 +428,22 @@ export function createWorkItemRunEndReporter({
       });
       if (recipients.length === 0) return { waiting: false };
       const { label, attributes } = await workItemReportAttributes(workItems, input);
+      const kickoff =
+        input.outcome.status === 'blocked'
+          ? undefined
+          : // Without it the report still goes out, judged as if no one had started the stage again.
+            await personKickoff(workItems, input).catch(error => {
+              console.warn('[Factory reports] Unable to read what started this run; reporting without it.', error);
+              return undefined;
+            });
       return await sendRunEndReport(resolved, {
         sender: input.sender,
         recipients,
-        since: input.since,
+        ...(input.runId ? { runId: input.runId } : {}),
         outcome: input.outcome,
         subject: `The ${input.role} session for ${label}`,
         attributes,
+        ...(kickoff ? { kickoff } : {}),
       });
     } catch (error) {
       console.warn('[Factory reports] Unable to send the run-end report.', error);
@@ -510,7 +570,7 @@ export type FactorySessionRunEndReporter = (input: {
   sessionId: string;
   threadId: string | null;
   outcome: FactoryRunOutcome;
-  since: Date;
+  run: EndedRun;
 }) => Promise<void>;
 
 /** A tool call a session's run is holding until someone approves or declines it. */
@@ -528,7 +588,11 @@ interface SessionReportDependencies {
   sessions: Pick<SourceControlSessionLookup, 'getBySessionId'>;
   workItems: Pick<
     WorkItemsStorage,
-    'findActiveRunBindingForSession' | 'findRunBindingBySession' | 'listWorkItemSubscribers' | 'getForProject'
+    | 'findActiveRunBindingForSession'
+    | 'findRunBindingBySession'
+    | 'listWorkItemSubscribers'
+    | 'getForProject'
+    | 'getDeferredDecision'
   >;
   reporting: () => Promise<FactoryReporting | null>;
   onRunEnd?: (input: FactoryRunEndInput) => Promise<void>;
@@ -608,8 +672,8 @@ async function sessionAudience(
 /** Reports each run end of a work or side session to whoever follows it. */
 export function createSessionRunEndReporter(deps: SessionReportDependencies): FactorySessionRunEndReporter {
   const workItemRunEnd = createWorkItemRunEndReporter(deps);
-  return async ({ sessionId, threadId, outcome, since }) => {
-    const audience = await sessionAudience(deps, sessionId, threadId, since);
+  return async ({ sessionId, threadId, outcome, run }) => {
+    const audience = await sessionAudience(deps, sessionId, threadId, run.startedAt);
     if (!audience) return;
     if (audience.kind === 'work-item') {
       const { binding, sender } = audience;
@@ -619,7 +683,8 @@ export function createSessionRunEndReporter(deps: SessionReportDependencies): Fa
         workItemId: binding.workItemId,
         role: binding.role,
         sender,
-        since,
+        ...(run.id ? { runId: run.id } : {}),
+        ...(run.signalIds ? { signalIds: run.signalIds } : {}),
         outcome,
       });
       return;
@@ -631,7 +696,7 @@ export function createSessionRunEndReporter(deps: SessionReportDependencies): Fa
     await sendRunEndReport(resolved, {
       sender: audience.sender,
       recipients: [audience.recipient],
-      since,
+      ...(run.id ? { runId: run.id } : {}),
       outcome,
       subject: audience.subject,
     });

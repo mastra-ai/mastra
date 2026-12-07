@@ -8,7 +8,7 @@ import { runErrorCard } from './run-error-card.js';
 /** What of a session the post needs: its events, and where its run happened. */
 export interface MemoryFailureSession extends RunReportSession {
   identity: { getId(): string; getResourceId(): string };
-  thread: { getId(): string | null };
+  thread: RunReportSession['thread'] & { getId(): string | null };
   state: { get(): { factoryProjectId?: unknown } | undefined };
 }
 

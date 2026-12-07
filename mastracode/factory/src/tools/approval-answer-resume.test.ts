@@ -357,7 +357,7 @@ describe.each(['libsql', ...(postgresUrl ? ['postgres'] : [])])(
       stops.push(
         observeSessionRunReports(
           session,
-          (outcome, since) => reportRunEnd({ sessionId: phase.sessionId, threadId: phase.sessionId, outcome, since }),
+          (outcome, run) => reportRunEnd({ sessionId: phase.sessionId, threadId: phase.sessionId, outcome, run }),
           {
             onApprovalRequested: request =>
               notifyApproval({ sessionId: phase.sessionId, threadId: phase.sessionId, ...request }),

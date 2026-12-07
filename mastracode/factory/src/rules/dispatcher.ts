@@ -2154,8 +2154,8 @@ export class FactoryDecisionDispatcher {
                 {
                   binding,
                   startedBy,
-                  since,
                   attempts: record.attempts,
+                  kickoffSignalId: deliveryId,
                   // A role that handed the card on mid-turn: the failure is its successor's, not ours.
                   superseded: async () =>
                     (await run.supersededAtEnd()) ?? (await this.#roleSuperseded(record, decision.role)),
@@ -3692,14 +3692,15 @@ export class FactoryDecisionDispatcher {
     {
       binding,
       startedBy,
-      since,
       attempts,
+      kickoffSignalId,
       superseded,
     }: {
       binding: FactoryRunBindingRecord;
       startedBy: string;
-      since: Date;
       attempts: number;
+      /** The id the kickoff was delivered under, so the report can tell a person started the run. */
+      kickoffSignalId?: string;
       superseded?: () => Promise<boolean>;
     },
     settle: () => Promise<void>,
@@ -3722,7 +3723,7 @@ export class FactoryDecisionDispatcher {
             workItemId: binding.workItemId,
             role: binding.role,
             sender: { sessionId: binding.sessionId, threadId: binding.threadId, userId: startedBy },
-            since,
+            ...(kickoffSignalId ? { signalIds: [kickoffSignalId] } : {}),
             outcome: { status: 'failed', failureCode, reason: sanitizeDispatchError(error) },
           }).catch(reportError => {
             console.warn(`[factory] run-end report failed for binding ${binding.id}:`, reportError);
@@ -3816,7 +3817,6 @@ export class FactoryDecisionDispatcher {
           // into a run that is already terminating is consumed without
           // execution, and completing the pending start on the delivery ack
           // alone strands the card with a success ledger entry.
-          const since = new Date();
           const stopRequested = () => this.#runStopRequested(record.orgId, binding.id);
           const run = watchRun(session, {
             timeoutMs: this.#skillCompletionObservationTimeoutMs,
@@ -3876,7 +3876,7 @@ export class FactoryDecisionDispatcher {
               run.endReason,
               item?.title,
             );
-            await this.#reportingRunEnd({ binding, startedBy, since, attempts: record.attempts }, () => run.settle());
+            await this.#reportingRunEnd({ binding, startedBy, attempts: record.attempts }, () => run.settle());
           } finally {
             run.close();
           }
