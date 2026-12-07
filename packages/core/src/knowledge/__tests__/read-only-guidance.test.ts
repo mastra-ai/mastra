@@ -264,7 +264,7 @@ describe('Knowledge guidance for an agent without write tools', () => {
     );
     expect(
       sha(JSON.stringify(standardSchemaToJSONSchema(tools.knowledge_page!.inputSchema as never, { io: 'input' }))),
-    ).toBe('1469698c429dd696b2bec9289713796fb3112b89c2c8afdf832276d165d263a9');
+    ).toBe('ab0a0aaa9defbed865a43ffcb52647770caf59a3cf9b8c79a4892feb6b1c3c36');
     expect(sha(tools.knowledge_pin!.description!)).toBe(
       '42c38c1b671ed6aab2f2f3ba7671235a3c9c64865f7ef7f7fec4591d8c6ba881',
     );
@@ -279,7 +279,9 @@ describe('Knowledge guidance for an agent without write tools', () => {
     expect(instructions).toContain('Link a page with the `ref` a Knowledge result or pinned page shows for it');
     expect(instructions).toContain('never invent a scope address or write a bare [[a/b]] path');
     const tools = knowledge.createTools();
-    expect(tools.knowledge_note!.description).toContain('Link other pages with [[ref]]');
+    expect(tools.knowledge_note!.description).toContain(
+      'Link a page with the `ref` a Knowledge result or pinned page shows for it',
+    );
     expect(tools.knowledge_note!.description).not.toContain('[[Page Name]]');
     const schema = JSON.stringify(
       standardSchemaToJSONSchema(tools.knowledge_page!.inputSchema as never, { io: 'input' }),

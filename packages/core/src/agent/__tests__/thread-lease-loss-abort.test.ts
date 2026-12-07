@@ -221,7 +221,8 @@ function threadLeaseLoss(engine: EngineVariant) {
           { toolCalls: [{ id: `call_tick_${i}`, name: 'tick', arguments: {} }] },
         );
       }
-      llm.on({ userMessage: 'successor' }, { content: 'successor done' });
+      // The successor holds the thread long enough for the old replica to see it once it reconnects.
+      llm.on({ userMessage: 'successor' }, { content: 'successor done' }, { streamingProfile: { ttft: 800 } });
 
       const shared = new SharedLeases();
       const memory = new MockMemory();
@@ -237,7 +238,8 @@ function threadLeaseLoss(engine: EngineVariant) {
         },
       });
       const Bus = bus === 'shared' ? SharedReplicaPubSub : ReplicaPubSub;
-      const oldReplica = replica(shared, memory, { tick }, new Bus(shared));
+      const oldBus = new Bus(shared);
+      const oldReplica = replica(shared, memory, { tick }, oldBus);
       const newReplica = replica(shared, memory, {}, new Bus(shared));
 
       const { output: oldRun, drain } = await startStream(oldReplica, 'old run', {
@@ -250,11 +252,16 @@ function threadLeaseLoss(engine: EngineVariant) {
       const oldOwner = shared.owner(LEASE_KEY);
       expect(oldOwner).toBeDefined();
 
+      // The old replica can't reach the backend while its lease drops and the successor takes the thread; one that
+      // can would take the free lease back first.
+      oldBus.partition = 'reject';
       shared.drop(LEASE_KEY);
 
       const { output: successor, drain: drainSuccessor } = await startStream(newReplica, 'successor', {
         memory: { thread: THREAD, resource: RESOURCE },
       });
+      await vi.waitFor(() => expect(shared.owner(LEASE_KEY)).toBeDefined(), { timeout: 5_000 });
+      oldBus.partition = undefined;
       await drainSuccessor();
       expect(await successor.text).toBe('successor done');
 
@@ -639,11 +646,13 @@ function threadLeaseLoss(engine: EngineVariant) {
     await new Promise(resolve => setTimeout(resolve, 500));
     expect(shared.renewals - renewalsBefore).toBeGreaterThanOrEqual(3);
 
-    // Another run takes the thread. The held run neither keeps renewing nor takes it back while its command finishes.
+    // Another run takes the thread. The held run neither keeps renewing nor takes it back while its command finishes:
+    // one refused renewal, and one refused retake that finds the successor.
     shared.leases.set(key, { owner: 'successor-run', expiresAt: Date.now() + 60_000 });
     lost = true;
     await done;
-    expect(callsAfterLoss.length).toBeLessThanOrEqual(1);
+    expect(callsAfterLoss.filter(call => call.startsWith('renew')).length).toBeLessThanOrEqual(1);
+    expect(callsAfterLoss.filter(call => call.startsWith('acquire')).length).toBeLessThanOrEqual(1);
     expect(shared.owner(key)).toBe('successor-run');
     expect(await output.finishReason).toBe('aborted');
   }, 20_000);
@@ -1490,9 +1499,12 @@ function threadLeaseLoss(engine: EngineVariant) {
     // Take the thread right after a confirmed renewal, so the next one is a full interval away.
     const renewals = shared.renewals;
     await vi.waitFor(() => expect(shared.renewals).toBeGreaterThan(renewals), { timeout: 5_000 });
-    shared.drop(key);
+    // The successor's acquire lands the moment the old lease is gone; a gap would let the old run take it back.
+    const successorRunId = `fence-successor-${engine}`;
+    shared.leases.set(key, { owner: successorRunId, expiresAt: Date.now() + 60_000 });
 
     const { output: successor, drain: drainSuccessor } = await startStream(newReplica, 'fence handover', {
+      runId: successorRunId,
       maxSteps: 10,
       memory: { thread, resource: RESOURCE },
     });
@@ -1601,9 +1613,12 @@ function threadLeaseLoss(engine: EngineVariant) {
       expect(oldOwner).toBe(runId);
       const renewals = shared.renewals;
       await vi.waitFor(() => expect(shared.renewals).toBeGreaterThan(renewals), { timeout: 5_000 });
-      shared.drop(key);
+      // The successor's acquire lands the moment the old lease is gone; a gap would let the old run take it back.
+      const successorRunId = `shared-id-successor-${engine}`;
+      shared.leases.set(key, { owner: successorRunId, expiresAt: Date.now() + 60_000 });
 
       const { output: successor, drain: drainSuccessor } = await startStream(newReplica, 'shared id handover', {
+        runId: successorRunId,
         maxSteps: 10,
         memory: { thread, resource: RESOURCE },
       });
@@ -1795,6 +1810,9 @@ function threadLeaseLoss(engine: EngineVariant) {
     expect(ticks).toBe(2);
     expect(await second.output.finishReason).not.toBe('aborted');
     await vi.waitFor(() => expect(verifyRunLease(runId)).resolves.toBeUndefined());
+    // The refused renewal speaks for a run that gave its lease up, which must not read as a lease the backend lost.
+    await new Promise(resolve => setTimeout(resolve, 200));
+    expect(shared.owner(firstKey)).toBeUndefined();
   }, 20_000);
 
   it('runs tools on a pubsub that cannot lease', async () => {
@@ -3101,6 +3119,113 @@ function threadLeaseLoss(engine: EngineVariant) {
     expect(ticks).toBe(8);
     expect(await output.text).toBe('late renewal expired done');
     expect(await output.finishReason).not.toBe('aborted');
+  }, 20_000);
+
+  // Redis evicts keys with a TTL under memory pressure, a live thread lease included. Nobody else took the thread,
+  // so the run takes its lease back instead of stopping (COR-1716). No tool call starts while the tool runs, so
+  // only a renewal can notice.
+  it('finishes a run whose live lease the backend evicted while a tool ran, when nobody else took the thread', async () => {
+    const thread = 'evicted-during-tool-thread';
+    const key = [RESOURCE, thread].join('\u0000');
+    const runId = `evicted-during-tool-${engine}`;
+    const prompt = 'evicted during tool';
+    llm.on(
+      { userMessage: prompt, sequenceIndex: 0 },
+      { toolCalls: [{ id: 'call_evicted_during_tool', name: 'work', arguments: {} }] },
+    );
+    llm.on({ userMessage: prompt, sequenceIndex: 1 }, { content: 'evicted during tool done' });
+    const shared = new SharedLeases();
+    let working = false;
+    const work = createTool({
+      id: 'work',
+      description: 'Work for a while',
+      inputSchema: z.object({}),
+      execute: async () => {
+        working = true;
+        await new Promise(resolve => setTimeout(resolve, 1_200));
+        return 'worked';
+      },
+    });
+    const agent = replica(shared, new MockMemory(), { work });
+    const warn = vi.spyOn(agent.__getLogger(), 'warn');
+    const { output, drain } = await startStream(agent, prompt, {
+      runId,
+      maxSteps: 3,
+      memory: { thread, resource: RESOURCE },
+    });
+    const done = drain();
+    await vi.waitFor(() => expect(working).toBe(true), { timeout: 5_000 });
+    const renewals = shared.renewals;
+    await vi.waitFor(() => expect(shared.renewals).toBeGreaterThan(renewals), { timeout: 5_000 });
+    shared.drop(key);
+
+    await vi.waitFor(() => expect(shared.owner(key)).toBe(runId), { timeout: 1_000 });
+    // Past a TTL, so the run renews the lease it took back.
+    await new Promise(resolve => setTimeout(resolve, 400));
+    expect(shared.owner(key)).toBe(runId);
+    await done;
+
+    expect(await output.text).toBe('evicted during tool done');
+    expect(await output.finishReason).toBe('stop');
+    expect(warn).toHaveBeenCalledWith(
+      'Took back a thread lease the lease backend lost while it was live',
+      expect.objectContaining({ runId }),
+    );
+  }, 20_000);
+
+  // The same eviction, noticed by the check before a tool call instead of a renewal (COR-1716).
+  it('finishes a run whose live lease the backend evicted between tool calls, when nobody else took the thread', async () => {
+    const thread = 'evicted-between-tools-thread';
+    const key = [RESOURCE, thread].join('\u0000');
+    const runId = `evicted-between-tools-${engine}`;
+    const prompt = 'evicted between tools';
+    for (let i = 0; i < 20; i++) {
+      llm.on(
+        { userMessage: prompt, sequenceIndex: i },
+        { toolCalls: [{ id: `call_evicted_between_${i}`, name: 'tick', arguments: {} }] },
+      );
+    }
+    llm.on({ userMessage: prompt, sequenceIndex: 20 }, { content: 'evicted between tools done' });
+    const shared = new SharedLeases();
+    /** Renewals hang once cut, so only the check before a tool call can notice the eviction. */
+    class HeldRenewalsPubSub extends ReplicaPubSub {
+      cut = false;
+      override async renewLease(leaseKey: string, owner: string, ttlMs: number) {
+        if (this.cut && leaseKey === key) await new Promise(() => {});
+        return super.renewLease(leaseKey, owner, ttlMs);
+      }
+    }
+    const pubsub = new HeldRenewalsPubSub(shared);
+    let ticks = 0;
+    const tick = createTool({
+      id: 'tick',
+      description: 'Tick once',
+      inputSchema: z.object({}),
+      execute: async () => {
+        ticks++;
+        await new Promise(resolve => setTimeout(resolve, 20));
+        return 'ticked';
+      },
+    });
+    const { output, drain } = await startStream(replica(shared, new MockMemory(), { tick }, pubsub), prompt, {
+      runId,
+      maxSteps: 25,
+      memory: { thread, resource: RESOURCE },
+    });
+    const done = drain();
+    await vi.waitFor(() => expect(ticks).toBeGreaterThanOrEqual(2), { timeout: 5_000 });
+    // Right after a confirmed renewal, so the lease is still live by the run's clock when the check finds it gone.
+    const renewals = shared.renewals;
+    await vi.waitFor(() => expect(shared.renewals).toBeGreaterThan(renewals), { timeout: 5_000 });
+    pubsub.cut = true;
+    shared.drop(key);
+    await vi.waitFor(() => expect(shared.owner(key)).toBe(runId), { timeout: 1_000 });
+    pubsub.cut = false;
+    await done;
+
+    expect(ticks).toBe(20);
+    expect(await output.text).toBe('evicted between tools done');
+    expect(await output.finishReason).toBe('stop');
   }, 20_000);
 
   it('says the run stopped because another run holds its thread lease', async () => {
