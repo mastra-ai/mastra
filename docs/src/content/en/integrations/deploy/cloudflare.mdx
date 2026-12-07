@@ -156,6 +156,13 @@ export function createMastra() {
 
 The entry file reuses this Mastra instance for the life of the isolate. When you deploy a change to bindings only, Cloudflare can keep running isolates, so an instance that held on to the first `env.DB` would keep using the old database. Reading the binding on each query avoids that.
 
+Mastra creates its tables once per isolate, on first use. If you point `DB` at a different database, isolates that are already running won't create the tables there. Copy the schema and data to the new database before you switch the binding:
+
+```bash
+npx wrangler d1 export <old-database> --remote --output=mastra.sql
+npx wrangler d1 execute <new-database> --remote --file=mastra.sql
+```
+
 The `Env` type comes from the binding types `cf` generates. Run `npx cf workers types` after changing `cloudflare.config.ts` to update them.
 
 D1 stores threads, messages, and workflow state, but it can't store traces. To keep traces, route observability data to a [provider that supports it](/docs/observability/integrations/exporters/mastra-storage#storage-provider-support) with [composite storage](/reference/storage/composite#specialized-storage-for-observability).
