@@ -303,7 +303,7 @@ describe('factory_signal_session', () => {
       status: 'pending',
       deliverAt: new Date((queued as { deliverAt: string }).deliverAt),
     });
-    // Audited when accepted: no process is left to record it at delivery after a restart.
+    // Audited when accepted: a notification dispatcher delivers it later, with no sender to audit as.
     expect(auditRecorder.record).toHaveBeenLastCalledWith(
       expect.objectContaining({
         metadata: expect.objectContaining({ targetSessionId: 'session-b', delivery: 'queued' }),
