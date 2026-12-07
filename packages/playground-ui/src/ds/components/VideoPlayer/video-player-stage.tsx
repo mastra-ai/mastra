@@ -84,6 +84,9 @@ export function VideoPlayerStage({
   const [bufferedEnd, setBufferedEnd] = useState(0);
   const [muted, setMuted] = useState(false);
   const [rate, setRate] = useState(1);
+  // The exact time of the last seek. Browsers can report currentTime on a coarse clock (Firefox
+  // rounds it to a few ms), so marker jumps start from here instead, until playback moves on.
+  const pausedAtRef = useRef<number>(undefined);
   const fullscreenEnabled = useSyncExternalStore(subscribeToNothing, isFullscreenEnabled, () => false);
   const fullscreen = useSyncExternalStore(
     subscribeToFullscreen,
@@ -107,13 +110,15 @@ export function VideoPlayerStage({
     if (!video || duration === undefined) return;
     const next = Math.min(Math.max(0, to), duration);
     video.currentTime = next;
+    pausedAtRef.current = next;
     setTime(next);
   }
 
   function jumpToMarker(direction: MarkerDirection) {
     const stage = stageRef.current;
     if (!stage) return false;
-    const target = findAdjacentMarkerTime(readMarkerTimes(stage), time, direction);
+    const origin = playing ? time : (pausedAtRef.current ?? time);
+    const target = findAdjacentMarkerTime(readMarkerTimes(stage), origin, direction);
     if (target === undefined) return false;
     seek(target);
     return true;
@@ -188,7 +193,10 @@ export function VideoPlayerStage({
           playsInline
           className="size-full cursor-pointer object-contain"
           onClick={togglePlay}
-          onPlay={() => setPlaying(true)}
+          onPlay={() => {
+            pausedAtRef.current = undefined;
+            setPlaying(true);
+          }}
           onPause={() => setPlaying(false)}
           onEnded={() => setPlaying(false)}
           onTimeUpdate={event => setTime(event.currentTarget.currentTime)}

@@ -1,9 +1,9 @@
 export type MarkerDirection = 'previous' | 'next';
 
-// After a seek to a marker, the reported position can differ from the marker's time by float or
-// microsecond rounding (well under 1 µs). Distinct event timestamps are at least a millisecond apart.
-// A 0.1 ms slack absorbs the rounding, so the next jump leaves the current marker, without merging
-// any two distinct events. Exact duplicates collapse on their own, as they are one seek destination.
+// Distinct event timestamps are at least a millisecond apart, and exact duplicates collapse on their
+// own as one seek destination. A 0.1 ms slack absorbs float rounding in the position without
+// merging two distinct events. Coarser position clocks are handled by the caller, which starts
+// from the exact time it last sought to.
 const SAME_SPOT_SECONDS = 0.0001;
 
 export function findAdjacentMarkerTime(times: number[], current: number, direction: MarkerDirection) {

@@ -463,6 +463,47 @@ describe('VideoPlayer', () => {
       expect(getVideo().currentTime).toBe(12);
     });
 
+    it('moves on from a marker when the browser reports the position on a coarse clock', async () => {
+      // Firefox reports currentTime rounded down to a 2 ms clock, so 12.005 reads back as 12.004.
+      vi.spyOn(HTMLMediaElement.prototype, 'currentTime', 'get').mockImplementation(function (this: HTMLMediaElement) {
+        return Math.floor(engine(this).currentTime * 500) / 500;
+      });
+      const { user } = renderPlayer({
+        children: (
+          <>
+            <VideoPlayer.Marker time={12.005}>Request sent</VideoPlayer.Marker>
+            <VideoPlayer.Marker time={12.01}>Console error</VideoPlayer.Marker>
+          </>
+        ),
+      });
+      loadVideo(60);
+      getPlayer().focus();
+
+      await user.keyboard('{Shift>}{ArrowRight}{/Shift}');
+      fireEvent.timeUpdate(getVideo());
+      expect(engine(getVideo()).currentTime).toBe(12.005);
+      await user.keyboard('{Shift>}{ArrowRight}{/Shift}');
+      fireEvent.timeUpdate(getVideo());
+      expect(engine(getVideo()).currentTime).toBe(12.01);
+      await user.keyboard('{Shift>}{ArrowLeft}{/Shift}');
+      fireEvent.timeUpdate(getVideo());
+      expect(engine(getVideo()).currentTime).toBe(12.005);
+    });
+
+    it('jumps back to the marker it played on from after playing past it', async () => {
+      const { user } = renderWithMarkers();
+      getPlayer().focus();
+
+      await user.keyboard('{Shift>}{ArrowRight}{/Shift}');
+      await user.keyboard('k');
+      engine(getVideo()).currentTime = 20;
+      fireEvent.timeUpdate(getVideo());
+      await user.keyboard('k');
+      await user.keyboard('{Shift>}{ArrowLeft}{/Shift}');
+
+      expect(getVideo().currentTime).toBe(12);
+    });
+
     it('stays put when there is no marker in that direction', async () => {
       const { user } = renderWithMarkers();
       getPlayer().focus();
