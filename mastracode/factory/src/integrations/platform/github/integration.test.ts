@@ -2,10 +2,11 @@ import { RequestContext } from '@mastra/core/request-context';
 import { Hono } from 'hono';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { createBoardRegistry } from '../../../boards/index.js';
-
 import { groupedRepositoryAccess } from '../../../environment/repository-access.js';
+
 import type { SourceControlStorageHandle } from '../../../storage/domains/source-control/base.js';
 import type { IntegrationContext } from '../../base.js';
+import { defaultGithubRules } from '../../github/default-rules.js';
 
 import { registerGithubRefreshTarget } from '../../github/token-refresh.js';
 import { createPlatformStorageForTests, mountApiRoutes } from '../test-utils.js';
@@ -1605,20 +1606,12 @@ describe('PlatformGithubIntegration', () => {
     );
   });
 
-  it('isolates frozen constructor rules and rejects unknown events', () => {
-    const handler = vi.fn();
-    const rules = { issueOpened: handler, issueClosed: null };
-    const first = new PlatformGithubIntegration({ rules });
-    rules.issueOpened = vi.fn();
-    const second = new PlatformGithubIntegration();
-    expect(first.rules.issueOpened).toBe(handler);
-    expect(first.rules.issueClosed).toBeNull();
-    expect(second.rules.issueOpened).not.toBe(handler);
-    expect(second.rules.issueClosed).toBeTypeOf('function');
-    expect(Object.isFrozen(first.rules)).toBe(true);
-    expect(first.rules).not.toBe(second.rules);
-    // @ts-expect-error Verify JavaScript configuration validation.
-    expect(() => new PlatformGithubIntegration({ rules: { unknown: null } })).toThrow();
+  it('rejects the removed rules option', () => {
+    expect(() => new PlatformGithubIntegration({ rules: {} } as never)).toThrow("PlatformGithubIntegration: 'rules' was removed.");
+  });
+
+  it('runs the built-in rules', () => {
+    expect(new PlatformGithubIntegration().rules).toBe(defaultGithubRules);
   });
 
   it('imports a linked repository backlog through GitHub rules', async () => {
@@ -1634,8 +1627,10 @@ describe('PlatformGithubIntegration', () => {
     vi.stubGlobal('fetch', fetchImpl);
     const onIssue = vi.fn();
     const onPullRequest = vi.fn();
-    const integration = new PlatformGithubIntegration({
-      rules: { issueOpened: onIssue, pullRequestOpened: onPullRequest },
+    const integration = new PlatformGithubIntegration();
+    // Integrations always run their built-in handlers; swap two in to record what reaches them.
+    Object.defineProperty(integration, 'rules', {
+      value: Object.freeze({ ...defaultGithubRules, issueOpened: onIssue, pullRequestOpened: onPullRequest }),
     });
     const sourceControl = seed.sourceControl.forIntegration('github');
     const project = await seed.projects.create({

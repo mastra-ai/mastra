@@ -62,7 +62,7 @@ export function ThemeLifelines({
   }
 
   return (
-    <section aria-label="Theme lifelines" className="space-y-5">
+    <section aria-label="Theme lifelines" className="space-y-6">
       {/* Spacers mirror each row's label and count columns so the shared track aligns with the rows. */}
       <div className="flex items-center gap-3">
         <span aria-hidden="true" className="w-52 shrink-0" />

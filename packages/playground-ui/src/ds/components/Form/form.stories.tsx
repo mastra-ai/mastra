@@ -51,6 +51,22 @@ export const Default: Story = {
   ),
 };
 
+/** `variant="prompt"`: the form is the prompt box, and its border takes the focus colour while its textarea is
+ * focused. */
+export const Prompt: Story = {
+  render: () => (
+    <Form variant="prompt" onSubmit={event => event.preventDefault()}>
+      <Textarea
+        variant="prompt"
+        size="lg"
+        name="prompt"
+        aria-label="Describe your agent"
+        placeholder="Describe your agent"
+      />
+    </Form>
+  ),
+};
+
 export const RequiredField: Story = {
   render: () => (
     <Form onSubmit={event => event.preventDefault()}>

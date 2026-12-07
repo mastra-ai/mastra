@@ -34,7 +34,9 @@ export function knowledgePageRefIndex(
     if (page.isScope && page.address) scopesByAddress.set(page.address, page);
     if (!page.isScope && page.key && page.parentId) childByKey.set(`${page.parentId}\u0000${page.key}`, page);
     const name = canonicalName(page.name);
-    byName.set(name, byName.has(name) ? null : page);
+    // The same page can arrive twice (loaded by the explorer and fetched by ID); only a different page makes a name ambiguous.
+    const named = byName.get(name);
+    byName.set(name, named === undefined || named?.id === page.id ? page : null);
   }
 
   const byPath = (ref: string): KnowledgePagePayload | undefined => {
@@ -65,6 +67,21 @@ export function knowledgePageRefIndex(
       );
     },
   };
+}
+
+/**
+ * A `[[page@itemId]]` ref to one item of a timeline page, as core reads it: only when no page answers to
+ * the whole ref, split at the last `@`. The item id keeps its case.
+ */
+export function resolveKnowledgeItemRef(
+  index: KnowledgePageRefIndex,
+  raw: string,
+): { page: KnowledgePagePayload; itemId: string } | undefined {
+  const ref = raw.trim();
+  const at = ref.lastIndexOf('@');
+  if (at <= 0 || at === ref.length - 1 || index.resolve(ref)) return undefined;
+  const page = index.resolve(ref.slice(0, at));
+  return page ? { page, itemId: ref.slice(at + 1) } : undefined;
 }
 
 /**

@@ -36,12 +36,12 @@ export function TraceMessagesSkeleton({ className, delayed = true }: TraceMessag
       )}
     >
       <div className="mx-auto flex w-full max-w-3xl flex-col">
-        <Skeleton className="mb-3 ml-auto h-[38px] w-[60%] max-w-[70%] rounded-xl" />
+        <Skeleton shape="card" className="mb-3 ml-auto h-[38px] w-[60%] max-w-[70%]" />
         <BodyLine width="90%" />
         <BodyLine width="75%" />
         <BodyLine width="85%" />
         <BodyLine width="40%" />
-        <Skeleton className="my-2.5 h-7 w-[55%] rounded-md" />
+        <Skeleton className="my-3 h-6 w-[55%]" />
         <BodyLine width="80%" />
         <BodyLine width="50%" />
       </div>

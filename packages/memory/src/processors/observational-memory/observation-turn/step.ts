@@ -197,6 +197,7 @@ export class ObservationStep {
       // response messages synchronously. If sealing/rotation happens after that drain,
       // the sealed messages get re-added as memory (unsealed) and all new content keeps
       // appending to the same assistant message — producing the "mega-message" bug.
+      const generatedResponseIds = new Set(messageList.get.response.db().map(message => message.id));
       const candidates = om.getUnobservedMessages(unobservedMessages, statusSnapshot.record, {
         excludeBuffered: true,
       });
@@ -220,7 +221,10 @@ export class ObservationStep {
 
         this.turn.abortSignal?.throwIfAborted();
         if (this.turn.memory) {
-          await this.turn.memory.persistMessages(safeCandidates);
+          await this.turn.memory.persistMessages(
+            safeCandidates,
+            safeCandidates.filter(message => generatedResponseIds.has(message.id)).map(message => message.id),
+          );
         }
 
         // Once a buffered chunk has been sealed and persisted, it should no longer
@@ -306,7 +310,13 @@ export class ObservationStep {
         if (messagesToSave.length > 0) {
           messageList.add(messagesToSave, 'memory');
           try {
-            await om.persistMessages(messagesToSave, threadId, resourceId);
+            await om.persistMessages(
+              messagesToSave,
+              threadId,
+              resourceId,
+              undefined,
+              newOutput.map(message => message.id),
+            );
           } catch (error) {
             restoreDrainedMessages(messageList, newInput, 'input');
             restoreDrainedMessages(messageList, newOutput, 'response');
@@ -326,9 +336,16 @@ export class ObservationStep {
         // starve them. Persisting alone is enough for post-observation cleanup to operate
         // on stored state; persistMessages is an upsert, so the step > 0 drain re-saving
         // these messages later is harmless.
-        const pending = [...messageList.get.input.db(), ...messageList.get.response.db()];
+        const pendingOutput = messageList.get.response.db();
+        const pending = [...messageList.get.input.db(), ...pendingOutput];
         if (pending.length > 0) {
-          await om.persistMessages(pending, threadId, resourceId);
+          await om.persistMessages(
+            pending,
+            threadId,
+            resourceId,
+            undefined,
+            pendingOutput.map(message => message.id),
+          );
         }
         // The in-flight prompt was just observed, but the model still needs it to answer —
         // protect it (and everything else pending) from cleanup by identity rather than
@@ -371,21 +388,24 @@ export class ObservationStep {
           // resolves to 0 for sync-only, resource-scope, and explicit `bufferActivation: 1` configs,
           // so it cannot be relied on to keep them). Once the model has answered, the observed request
           // itself is not kept: the observations stand in for it, even mid-task.
-          const observedIds = obsResult.cleanupMessageIds;
+          // Messages an earlier cleanup kept for the floor are observed too: this cleanup decides
+          // again which of them stay, so the floor is re-applied over all of them.
+          const observedIds = [...new Set([...(this.turn.floorRetained?.ids ?? []), ...obsResult.cleanupMessageIds])];
           const minRemaining = resolveRetentionFloor(
             om.getObservationConfig().bufferActivation ?? 1,
             statusSnapshot.threshold,
           );
 
+          // Re-check right before removal: output merged in place while the Observer ran (e.g.
+          // a background task result) has not been read either.
+          const cleanupPreserveIds = [...(inFlightIds ?? []), ...this.changedSinceDrain(messageList)];
           await om.cleanupMessages({
             threadId,
             resourceId,
             messages: messageList,
             observedMessageIds: observedIds,
             retentionFloor: minRemaining,
-            // Re-check right before removal: output merged in place while the Observer ran (e.g.
-            // a background task result) has not been read either.
-            preserveMessageIds: [...(inFlightIds ?? []), ...this.changedSinceDrain(messageList)],
+            preserveMessageIds: cleanupPreserveIds,
           });
 
           if (statusSnapshot.asyncObservationEnabled) {
@@ -399,6 +419,14 @@ export class ObservationStep {
           }
 
           await this.turn.refreshRecord();
+          // Observed messages cleanup kept for the floor. Ids it kept only because they were in
+          // flight are left out: once the model has read them, the cursor may drop them.
+          const remainingIds = new Set(getObservableMessages(messageList).map(msg => msg.id));
+          const preservedIds = new Set(cleanupPreserveIds);
+          this.turn.floorRetained = {
+            ids: minRemaining > 0 ? observedIds.filter(id => remainingIds.has(id) && !preservedIds.has(id)) : [],
+            lastObservedAt: this.turn.record.lastObservedAt?.getTime(),
+          };
           if (this.turn.record.generationCount > preObsGeneration) {
             reflected = true;
           }
@@ -435,7 +463,7 @@ export class ObservationStep {
       const pendingMessageIds = new Set(
         [...messageList.get.input.db(), ...messageList.get.response.db()]
           .map(msg => msg.id)
-          .concat(inFlightIds ?? [], this.changedSinceDrain(messageList))
+          .concat(inFlightIds ?? [], this.changedSinceDrain(messageList), this.floorRetainedIds())
           .filter(Boolean),
       );
 
@@ -467,6 +495,13 @@ export class ObservationStep {
     };
     this._prepared = true;
     return this._context;
+  }
+
+  /** Ids cleanup kept for the retention floor, while nothing newer has been observed. */
+  private floorRetainedIds(): string[] {
+    const retained = this.turn.floorRetained;
+    if (!retained || retained.lastObservedAt !== this.turn.record.lastObservedAt?.getTime()) return [];
+    return retained.ids;
   }
 
   /** Ids of already-drained messages that now hold parts the model has not been sent. */
