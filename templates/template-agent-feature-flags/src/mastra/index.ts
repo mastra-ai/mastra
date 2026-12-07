@@ -1,4 +1,5 @@
 import { Mastra } from '@mastra/core';
+import { studioChats } from '../configs/studio-chats.ts';
 import { agents } from './agents/index.ts';
 import { createReleaseObservability } from './core/observability.ts';
 import { releasePolicyScorer } from './scorers/support-policy-scorer.ts';
@@ -12,5 +13,5 @@ export const mastra = new Mastra({
   storage: createDatabaseStorage(),
   observability: createReleaseObservability(),
   scorers: { releasePolicyScorer },
-  ...createServer(),
+  ...createServer({ registeredAgents: agents, studioChats }),
 });

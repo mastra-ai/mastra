@@ -1,23 +1,22 @@
 import { SimpleAuth, type MiddlewareHandler } from '@mastra/core/server';
 import { z } from 'zod';
 import { exampleProfiles } from '../../configs/profiles.ts';
-import { routeSupportInStudio } from '../../configs/support-routing.ts';
-import { agents } from '../agents/index.ts';
-import { agentMessageSchema, type AgentRouteHandler } from '../core/agent-router.ts';
-import { alphaRoute, loadAlphaRequestContext } from './alpha-route.ts';
+import { agentMessageSchema } from '../core/agent-router.ts';
 import { apiRoutes } from './api-routes.ts';
-import { agentRouterId } from '../agents/agent-router.ts';
+import type { StudioChatPolicies, StudioChatPolicy } from './studio-chat.ts';
 import { isMastraPlatform } from '../core/storage.ts';
-import { bindAgentRouterRequest } from '../tools/route-agent-request.ts';
 import { createSupportWorkflowContext, supportInputSchema } from '../workflows/support-workflow.ts';
 
 type DemoUser = { id: string; name: string; userId: string; organizationId: string };
+interface ServerOptions {
+  env?: NodeJS.ProcessEnv;
+  registeredAgents: Readonly<Record<string, { readonly id: string }>>;
+  studioChats?: StudioChatPolicies;
+}
+
 const workflowPath = '/api/workflows/supportWorkflow';
 const createRunPath = workflowPath + '/create-run';
 const streamPath = workflowPath + '/stream';
-const routerPath = `/api/agents/${agentRouterId}`;
-const routerStreamPath = routerPath + '/stream';
-const alphaStreamPath = `/api/agents/${alphaRoute.requiredAgent}/stream`;
 const studioReadPaths = new Set([
   '/api/agents',
   '/api/editor/builder/settings',
@@ -84,11 +83,7 @@ const studioProfileSchema = z.strictObject({ exampleProfile: z.string() });
  * Configures bearer authentication, registered API routes and local Studio access for the demo
  * profiles.
  */
-export function createServer(
-  env: NodeJS.ProcessEnv = process.env,
-  routeStudioAgent: AgentRouteHandler = routeSupportInStudio,
-  registeredAgents: Record<string, { readonly id: string }> = agents,
-) {
+export function createServer({ env = process.env, registeredAgents, studioChats = {} }: ServerOptions) {
   // The same host config is consumed by both the dev and built native server.
   const configuredHost = env.MASTRA_HOST || env.HOST;
   const host =
@@ -98,11 +93,15 @@ export function createServer(
         : configuredHost || '127.0.0.1'
       : configuredHost;
   const localStudio = permitsLocalStudio(env, host ?? '0.0.0.0');
-  const agentIds = Object.values(registeredAgents).map(agent => agent.id);
-  const agentPaths = new Set(agentIds.map(id => `/api/agents/${id}`));
-  const routes = apiRoutes.filter(route => !('requiredAgent' in route) || agentIds.includes(route.requiredAgent));
-  const studioExecutionPaths = new Set([createRunPath, streamPath, routerStreamPath]);
-  if (agentIds.includes(alphaRoute.requiredAgent)) studioExecutionPaths.add(alphaStreamPath);
+  const agentIds = new Set(Object.values(registeredAgents).map(agent => agent.id));
+  const agentPaths = new Set([...agentIds].map(id => `/api/agents/${id}`));
+  const routes = apiRoutes.filter(route => !('requiredAgent' in route) || agentIds.has(route.requiredAgent));
+  const chatsByPath = new Map<string, StudioChatPolicy>(
+    Object.entries(studioChats)
+      .filter(([id]) => agentIds.has(id))
+      .map(([id, policy]) => [`/api/agents/${id}/stream`, policy] as const),
+  );
+  const studioExecutionPaths = new Set([createRunPath, streamPath, ...chatsByPath.keys()]);
   const tokens: Record<string, DemoUser> = Object.create(null);
   const profiles = new Map<string, DemoUser>();
   for (const [id, { tokenEnv, ...profile }] of Object.entries(exampleProfiles)) {
@@ -150,8 +149,8 @@ export function createServer(
       return c.json({ error: 'A JSON request body is required.' }, 400);
     }
 
-    const isAlphaStream = c.req.path === alphaStreamPath;
-    if (isAlphaStream || c.req.path === routerStreamPath) {
+    const chatPolicy = chatsByPath.get(c.req.path);
+    if (chatPolicy) {
       const parsed = studioAgentStreamSchema.safeParse(body);
       if (!parsed.success || new URL(c.req.url).search) {
         return c.json({ error: 'Send one text message in the request body.' }, 400);
@@ -161,27 +160,16 @@ export function createServer(
         typeof content === 'string' ? content : content.map(part => part.text).join('\n'),
       );
       if (!message.success) return c.json({ error: 'Send one text message in the request body.' }, 400);
-      const requestSignal = c.req.raw.signal;
-      const requestContext = c.get('requestContext');
-      if (isAlphaStream) {
-        const flags = await loadAlphaRequestContext(user, requestSignal);
-        if (!flags) return c.json({ error: 'Alpha access is required.' }, 403);
-        requestContext.set('featureFlags', flags.get('featureFlags'));
-      } else {
-        const profile = studioProfileSchema.safeParse(parsed.data.requestContext);
-        const subject = profile.success ? profiles.get(profile.data.exampleProfile) : undefined;
-        if (!subject) return c.json({ error: 'Select an example profile.' }, 400);
-        const mastra = c.get('mastra');
-        bindAgentRouterRequest(requestContext, (tracingContext, abortSignal) =>
-          routeStudioAgent(
-            mastra,
-            message.data,
-            subject,
-            tracingContext,
-            abortSignal ? AbortSignal.any([requestSignal, abortSignal]) : requestSignal,
-          ),
-        );
-      }
+      const preset = studioProfileSchema.safeParse(parsed.data.requestContext);
+      const denial = await chatPolicy({
+        mastra: c.get('mastra'),
+        message: message.data,
+        user,
+        exampleProfile: preset.success ? profiles.get(preset.data.exampleProfile) : undefined,
+        requestContext: c.get('requestContext'),
+        signal: c.req.raw.signal,
+      });
+      if (denial) return c.json({ error: denial.error }, denial.status);
       // Pass only server-owned execution options to the native agent route.
       const headers = new Headers(c.req.raw.headers);
       headers.delete('content-length');

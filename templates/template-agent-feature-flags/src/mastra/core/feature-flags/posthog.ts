@@ -1,6 +1,6 @@
 import { AsyncLocalStorage } from 'node:async_hooks';
 import { PostHog } from 'posthog-node';
-import { createFlagRequestContext } from './request-context.ts';
+import { createFlagRequestContext, type FlagSource } from './request-context.ts';
 import { resolveFlags } from './resolver.ts';
 import type { FlagEvaluation, FlagKey, FlagProvider, FlagSubject } from './resolver.ts';
 import type { CriticalFlag } from './flag-definitions.ts';
@@ -312,6 +312,7 @@ export function resolvePostHogFlags(subject: FlagSubject, keys?: readonly FlagKe
 }
 
 type FlagReference = { readonly key: FlagKey };
+export type BooleanFlagReference = FlagReference & { read(source: FlagSource): boolean };
 type FlagContextOptions = { readonly signal: AbortSignal | undefined };
 
 /**
@@ -327,6 +328,12 @@ export async function loadFlagContext(
   const keys = flagsOrOptions.flatMap(flag => ('key' in flag ? [flag.key] : []));
   const { snapshot } = await resolvePostHogFlags(subject, keys, signal);
   return createFlagRequestContext(snapshot);
+}
+
+/** Loads a trusted context for a subject eligible for this boolean rollout. */
+export async function loadEnabledFlagContext(subject: FlagSubject, flag: BooleanFlagReference, signal?: AbortSignal) {
+  const context = await loadFlagContext(subject, { signal }, flag);
+  return flag.read(context) ? context : undefined;
 }
 
 /**

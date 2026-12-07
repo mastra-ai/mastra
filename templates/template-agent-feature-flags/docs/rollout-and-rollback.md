@@ -56,6 +56,18 @@ Each check requests a fresh permit for its own key. A confirmed `false` returns 
 
 Declare the key and default in the [catalog](../src/configs/feature-flags.ts) and create the flag in PostHog. Use an ordinary boolean to choose between two alternatives, or use a variant to select from a model map.
 
-- [The AlphaAgent HTTP route](../src/mastra/server/alpha-route.ts) evaluates one flag with `loadFlagContext` before calling a registered agent. [Try it with Bob's token](support-demo.md#try-alphaagent).
+- [The AlphaAgent HTTP route](../src/mastra/server/alpha-route.ts) evaluates one flag with `loadEnabledFlagContext` before calling a registered agent. [Try it with Bob's token](support-demo.md#try-alphaagent).
 - [The support agent](../src/mastra/agents/support-agent.ts) uses `instructionByFlag`, `toolsByFlag`, and `modelByFlag` to read the same snapshot. Keep passing that request context to the selected agent.
 - [The support policy](../src/configs/support-routing.ts) uses `createAgentRouter` to select a registered agent and derive its generation settings. The workflow stores the support rollout decisions declared with `supportRollout(...)` in the catalog.
+
+## Enable an agent chat in local Studio
+
+Register your agent in Mastra and add its ID to `studioChats`. For a direct chat, pass a boolean flag to `gatedStudioChat`. The server evaluates that flag for the signed-in profile on each turn. For an agent that delegates to a routing tool, use `routedStudioChat` with its routing policy. That policy receives the selected Studio preset. [Chat configuration](../src/configs/studio-chats.ts).
+
+For example, after declaring `shippingChatEnabled` in the flag catalog, add this entry for your registered `shippingAgent`.
+
+```ts
+[shippingAgent.id]: gatedStudioChat(featureFlags.shippingChatEnabled),
+```
+
+The server allows the native chat stream for each configured agent ID. The demo's support agents run through Agent Router so the shared rollout policy can choose the agent and check the beta permit.

@@ -3,16 +3,8 @@ import { z } from 'zod';
 import { featureFlags } from '../../configs/feature-flags.ts';
 import { alphaAgent } from '../agents/alpha-agent.ts';
 import { agentMessageSchema } from '../core/agent-router.ts';
-import { loadFlagContext } from '../core/feature-flags/posthog.ts';
-import type { FlagSubject } from '../core/feature-flags/resolver.ts';
+import { loadEnabledFlagContext } from '../core/feature-flags/posthog.ts';
 import { requireBearerSubject } from './bearer-subject.ts';
-
-const { isAlphaTester } = featureFlags;
-
-export async function loadAlphaRequestContext(subject: FlagSubject, signal?: AbortSignal) {
-  const flags = await loadFlagContext(subject, { signal }, isAlphaTester);
-  return isAlphaTester.read(flags) ? flags : undefined;
-}
 
 const route = createRoute({
   path: '/demo/alpha',
@@ -24,7 +16,7 @@ const route = createRoute({
   responseSchema: z.object({ agentId: z.string(), answer: z.string() }),
   handler: async ({ mastra, message, request, requestContext, abortSignal }) => {
     const user = requireBearerSubject(request, requestContext);
-    const flags = await loadAlphaRequestContext(user, abortSignal);
+    const flags = await loadEnabledFlagContext(user, featureFlags.isAlphaTester, abortSignal);
     if (!flags) throw new HTTPException(403, { message: 'Alpha access is required.' });
 
     const agent = mastra.getAgentById(alphaAgent.id);

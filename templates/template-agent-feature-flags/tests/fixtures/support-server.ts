@@ -20,6 +20,7 @@ import { createAgentRouterAgent } from '../../src/mastra/agents/agent-router.ts'
 import { resolvePostHogFlags } from '../../src/mastra/core/feature-flags/posthog.ts';
 import { flagRequestContextSchema } from '../../src/mastra/core/feature-flags/request-context.ts';
 import { createServer } from '../../src/mastra/server/server.ts';
+import { gatedStudioChat, routedStudioChat } from '../../src/mastra/server/studio-chat.ts';
 import { createDatabaseStorage } from '../../src/mastra/core/storage.ts';
 import { createSupportWorkflowContext } from '../../src/mastra/workflows/support-workflow.ts';
 
@@ -229,7 +230,13 @@ function createShippingDemo() {
   const mastra = new Mastra({
     agents,
     storage: createDatabaseStorage(),
-    ...createServer(process.env, shippingRouter.route, agents),
+    ...createServer({
+      registeredAgents: agents,
+      studioChats: {
+        [agents.agentRouter.id]: routedStudioChat(shippingRouter.route),
+        [standard.id]: gatedStudioChat(featureFlags.betaSupportAgent),
+      },
+    }),
   });
   express.model = 'openai/gpt-5-mini';
   if (process.env.SUPPORT_TEST_SEAL_EXPRESS === 'true') Object.seal(express);

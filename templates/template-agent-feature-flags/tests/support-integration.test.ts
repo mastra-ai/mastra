@@ -819,12 +819,13 @@ function studioStreamChunks(stream: string) {
 
 test('requires_unique_demo_credentials_and_a_loopback_development_launch', async () => {
   const { createServer, permitsLocalStudio } = await import('../src/mastra/server/server.ts');
-  assert.throws(() => createServer({ ...demoTokens, DEMO_BOB_TOKEN: '   ' }), /Configure DEMO_BOB_TOKEN/);
+  const createWithTokens = (env: NodeJS.ProcessEnv) => createServer({ env, registeredAgents: {} });
+  assert.throws(() => createWithTokens({ ...demoTokens, DEMO_BOB_TOKEN: '   ' }), /Configure DEMO_BOB_TOKEN/);
   for (const token of ['invalid credential', ' invalid\tcredential ', 'invalid\ncredential']) {
-    assert.throws(() => createServer({ ...demoTokens, DEMO_BOB_TOKEN: token }), /DEMO_BOB_TOKEN.*whitespace/);
+    assert.throws(() => createWithTokens({ ...demoTokens, DEMO_BOB_TOKEN: token }), /DEMO_BOB_TOKEN.*whitespace/);
   }
   assert.throws(
-    () => createServer({ ...demoTokens, DEMO_BOB_TOKEN: demoTokens.DEMO_ALICE_TOKEN }),
+    () => createWithTokens({ ...demoTokens, DEMO_BOB_TOKEN: demoTokens.DEMO_ALICE_TOKEN }),
     /tokens must be unique/,
   );
   assert.equal(permitsLocalStudio({ MASTRA_DEV: 'true' }, '127.0.0.1'), true);
@@ -1202,6 +1203,32 @@ test('reports an incomplete response when its only model step calls a tool', { t
       .map(metric => metric.labels.release_outcome)
       .sort(),
     ['error', 'error', 'success'],
+  );
+});
+
+test('enables a configured native agent chat independently of the router', { timeout: 20_000 }, async t => {
+  const { env, requests, targeting, requestedFlags } = await supportServices(t, userId => ({
+    [betaSupportAgent]: userId === 'bob',
+  }));
+  const { request } = await startSupportServer(t, env, 'custom-studio');
+  const alice = { ...studioHeaders, ...bearer(demoTokens.DEMO_ALICE_TOKEN) };
+  const bob = { ...studioHeaders, ...bearer(demoTokens.DEMO_BOB_TOKEN) };
+  const message = studioAgentTurn('alice', 'When will the shipment arrive?');
+  const standardChat = '/api/agents/shipping-standard/stream';
+
+  const answer = await requireStatus(await request(standardChat, bob, message), 200);
+  assert.ok(studioStreamChunks(answer).some(chunk => chunk.type === 'finish'));
+  assert.match(answer, /Check the tracking number/);
+  await requireStatus(await request(standardChat, alice, studioAgentTurn('bob')), 403);
+  await requireStatus(await request('/api/agents/shipping-express/stream', bob, message), 403);
+  assert.deepEqual(requestedFlags, [[betaSupportAgent], [betaSupportAgent]]);
+  assert.deepEqual(
+    targeting.map(({ userId }) => userId),
+    ['bob', 'alice'],
+  );
+  assert.deepEqual(
+    requests.map(({ model }) => model),
+    ['gpt-5-nano'],
   );
 });
 
