@@ -1,5 +1,38 @@
 # @mastra/playground-ui
 
+## 73.0.0-alpha.7
+
+### Minor Changes
+
+- Added a slot for your own controls next to each column header in dashboard tables, for example a column settings button in a widget editor's table preview. Nothing changes when you don't use it. ([#32712](https://github.com/mastra-ai/mastra/pull/32712))
+
+  **Table widgets:** pass `columnActions` to `StatelessWidget` (or a widget kind's component). It is called with each column's id; return `undefined` to leave a column without a control. Other widget kinds ignore it.
+
+  ```tsx
+  <StatelessWidget
+    {...widgetProps}
+    columnActions={columnId => (
+      <Button
+        variant="ghost"
+        size="icon-sm"
+        aria-label={`${labels[columnId]} settings`}
+        onClick={() => openSettings(columnId)}
+      >
+        <IconSettingsSliderHor />
+      </Button>
+    )}
+  />
+  ```
+
+  **MetricsTable:** each column takes `headerActions`. The control sits after the header label, or before it in an `end`-aligned column so the label stays lined up with the numbers below. Clicking it never sorts the column, and a small icon button keeps the header row's height. Give the control an accessible name that names its column.
+
+### Patch Changes
+
+- Updated dependencies [[`56ec86b`](https://github.com/mastra-ai/mastra/commit/56ec86b71613ccf3526df9522c60d3d67b626c9b), [`56ec86b`](https://github.com/mastra-ai/mastra/commit/56ec86b71613ccf3526df9522c60d3d67b626c9b), [`2b18d8c`](https://github.com/mastra-ai/mastra/commit/2b18d8c0de765d17daf07dd5094cd3e0936d47e7), [`36c23b4`](https://github.com/mastra-ai/mastra/commit/36c23b49132903f9f0f3f2086070313c56805ebf), [`ed03b62`](https://github.com/mastra-ai/mastra/commit/ed03b622c9ab2056a80f54c175732c576b8f964c)]:
+  - @mastra/core@1.88.0-alpha.7
+  - @mastra/client-js@1.64.0-alpha.7
+  - @mastra/react@1.18.0-alpha.7
+
 ## 73.0.0-alpha.6
 
 ### Minor Changes
