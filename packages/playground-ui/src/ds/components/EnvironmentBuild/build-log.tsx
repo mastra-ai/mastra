@@ -24,8 +24,8 @@ type Level = (typeof LEVELS)[number];
 const LEVEL_TEXT: Record<Level, string> = {
   debug: 'text-muted-foreground',
   info: 'text-badge-blue-foreground',
-  warn: 'text-warning',
-  error: 'text-destructive',
+  warn: 'text-warning-indicator',
+  error: 'text-destructive-indicator',
 };
 
 const LEVEL_BADGE: Record<Level, BadgeVariant> = {
@@ -133,7 +133,7 @@ export function EnvironmentBuildLog({
   return (
     <div className="flex flex-col gap-2">
       {failure && (
-        <Txt as="p" font="mono" variant="meta" className="text-destructive whitespace-pre-wrap">
+        <Txt as="p" font="mono" variant="meta" className="whitespace-pre-wrap text-destructive-indicator">
           {failure}
         </Txt>
       )}
@@ -296,9 +296,9 @@ function BuildLogRow({
         'flex items-center gap-3 px-3 py-1 whitespace-pre',
         header && !line.cached && 'font-semibold text-foreground',
         level === 'debug' && 'text-muted-foreground',
-        level === 'warn' && 'text-warning',
-        (line.kind === 'stderr' || level === 'error') && 'text-destructive',
-        failed && 'text-destructive bg-destructive-subtle',
+        level === 'warn' && 'text-warning-indicator',
+        (line.kind === 'stderr' || level === 'error') && 'text-destructive-indicator',
+        failed && 'bg-destructive-subtle text-destructive-indicator',
       )}
     >
       {columns.time && (
@@ -321,7 +321,7 @@ function BuildLogRow({
       )}
       {header && line.cached && <span className="shrink-0 font-semibold text-badge-green-foreground">CACHED</span>}
       {line.paired && line.result?.error ? (
-        <span className="text-destructive font-normal">{line.result.error}</span>
+        <span className="font-normal text-destructive-indicator">{line.result.error}</span>
       ) : line.result ? (
         <RepoResultText result={line.result} />
       ) : header && line.repoStep ? (
@@ -378,7 +378,7 @@ function RepoResultText({ result }: { result: NonNullable<BuildLogLine['result']
       ? `Cloned ${repoName(result.url)}${result.path ? ` into ${result.path}` : ''}`
       : `${result.repo} ${RESULT_STEP[result.step]?.[result.status] ?? `${result.step} ${ok ? 'finished' : 'failed'}`}`;
   return (
-    <span className={cn('font-semibold', ok ? 'text-badge-green-foreground' : 'text-destructive')}>
+    <span className={cn('font-semibold', ok ? 'text-badge-green-foreground' : 'text-destructive-indicator')}>
       {ok ? '✓' : '✗'} {words}
       {result.error && <span className="font-normal">: {result.error}</span>}
     </span>
@@ -425,14 +425,20 @@ function RepoStepText({
   }
   if (!text) return <span>{`${step.action} ${repo}`}</span>;
   return (
-    <span className={cn('flex items-center gap-2', ok && 'text-badge-green-foreground', failed && 'text-destructive')}>
+    <span
+      className={cn(
+        'flex items-center gap-2',
+        ok && 'text-badge-green-foreground',
+        failed && 'text-destructive-indicator',
+      )}
+    >
       <span className="inline-flex w-4 justify-center">
         {running ? (
           <Spinner size="sm" aria-label="Running" />
         ) : (
           <>
             {ok && <Check aria-hidden className="size-icon-sm text-badge-green-foreground" strokeWidth={3} />}
-            {failed && <X aria-hidden className="text-destructive size-icon-sm" strokeWidth={3} />}
+            {failed && <X aria-hidden className="size-icon-sm text-destructive-indicator" strokeWidth={3} />}
           </>
         )}
       </span>
