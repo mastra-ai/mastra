@@ -45,7 +45,7 @@ import { modelSpanAttributes } from '../model-span-attributes';
 import { snapshotRequestContextEntries } from '../request-context-snapshot';
 import { throwAgentRequestContextValidationError } from '../request-context-validation';
 import { SaveQueueManager } from '../save-queue';
-import { applyResolvedAgentScopes, incomingAgentScopes, resolveAgentScopes } from '../scopes';
+import { applyResolvedAgentScopes, getRunAgentScopes, incomingAgentScopes, resolveAgentScopes } from '../scopes';
 import type { PendingSignalListener, AgentSignalInput, CreatedAgentSignal } from '../signals';
 import { signalSpanAttributes } from '../signals';
 import { pendingSignalsStoreOf } from '../stored-signals';
@@ -728,14 +728,13 @@ async function prepareInScope<OUTPUT>(
     requestContext,
     options.onRequestContextEntryOmitted,
   );
-  // Persist the run's scope set unconditionally — [] included — so a cold resume can tell
-  // "held no scopes" (recorded [], re-supplied scopes are rejected) from a pre-upgrade
-  // snapshot (key absent, supplied scopes are adopted). The live run context deliberately
-  // omits the key when the run has no non-identity scopes, so only the persisted entries
-  // carry the empty marker.
-  if (!Array.isArray(requestContextEntriesSnapshot?.[MASTRA_SCOPES_KEY])) {
-    requestContextEntriesSnapshot = { ...requestContextEntriesSnapshot, [MASTRA_SCOPES_KEY]: [] };
-  }
+  // Keep only Core-verified scopes in the context snapshot, including an explicit empty
+  // copy. Restoration trusts only the separate Core grant, never this context entry.
+  const verifiedScopes = getRunAgentScopes(requestContext);
+  requestContextEntriesSnapshot = {
+    ...requestContextEntriesSnapshot,
+    [MASTRA_SCOPES_KEY]: verifiedScopes,
+  };
   if (requestVersions !== undefined) {
     const requestVersionsJson = boundedStringify(requestVersions);
     if (requestVersionsJson !== undefined) {
@@ -1037,6 +1036,7 @@ async function prepareInScope<OUTPUT>(
       savePerStep,
       observationalMemory,
       fixedMemory: typedAgent.__hasFixedMemory(),
+      scopeGrant: { version: 1, scopes: verifiedScopes },
     },
     messageId,
     agentSpanData: agentSpan?.snapshot?.() ?? agentSpan?.exportSpan(),
