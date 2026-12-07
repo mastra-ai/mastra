@@ -115,4 +115,40 @@ describe('call-only observational memory', () => {
         .toBe(TITLE);
     }
   });
+
+  // Depends on core resolving the merged config: while a call-only OM opt-in still reads as on,
+  // the durable finalize step rethrows output-processor errors because it assumes OM saved the turn.
+  async function durableCallOnlyTurn(outputProcessor: any) {
+    const storage = new LibSQLStore({ id: randomUUID(), url: ':memory:' });
+    const memory = new Memory({ storage, options: { lastMessages: 10, semanticRecall: false } as any });
+    const agent = new Agent({
+      id: `a-${randomUUID()}`,
+      name: 'a',
+      model: mockModel(REPLY),
+      memory,
+      instructions: 'hi',
+      outputProcessors: [outputProcessor],
+    });
+    const runner = createDurableAgent({ agent });
+    const mastra = new Mastra({ agents: { a: runner as any }, storage, logger: false });
+    const thread = randomUUID();
+    const resource = randomUUID();
+    const run = await streamTurn(runner, 'durable', 'Weather in Lisbon?', {
+      memory: { thread, resource, options: { observationalMemory: { enabled: true } } },
+    });
+    await (mastra as any).stopWorkers?.();
+    return { run, messages: await persistedMessages(memory, thread, resource) };
+  }
+
+  it('DurableAgent, OM on call only, keeps the turn when an output processor fails', async () => {
+    const { run, messages } = await durableCallOnlyTurn({
+      id: 'broken',
+      processOutputResult: () => {
+        throw new Error('processor failed');
+      },
+    });
+    expect(run.threw).toBeNull();
+    expect(run.errorPayloads).toEqual([]);
+    expect(messages.map(m => m.role)).toEqual(['user', 'assistant']);
+  });
 });
