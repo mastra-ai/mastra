@@ -1225,8 +1225,8 @@ export function createWorkspaceFactory(options: CreateWorkspaceFactoryOptions = 
           // callback installed itself expects a prepared workspace.
           sandbox.setOnStart(previous => async args => {
             recordSandboxAcquired(args.sandbox, args.outcome);
-            // A created start on another VM than the last one lost everything
-            // the old VM held; a reconnect or a first start is not news.
+            // A created start on a different VM from the last one means the
+            // old VM's files may be gone; a reconnect or a first start is not news.
             const previousVmId = swapSessionSandboxVmId(session.id, args.sandbox.sandboxId);
             const replaced =
               args.outcome === 'created' && previousVmId !== null && args.sandbox.sandboxId !== previousVmId;
@@ -1244,7 +1244,7 @@ export function createWorkspaceFactory(options: CreateWorkspaceFactoryOptions = 
               setSessionSandboxNote(
                 session.sessionId,
                 replaced
-                  ? 'Your sandbox now runs on a new VM: the previous one was lost. Changes that were not pushed, files outside the repository checkouts, and processes you started there may be gone.'
+                  ? 'Your sandbox now runs on a different VM from its last start, and files from the old VM may be gone. Before you continue, check your working tree with git status and confirm that your unpushed commits are still there. Processes you started earlier are no longer running.'
                   : null,
               );
             }

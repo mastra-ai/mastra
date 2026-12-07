@@ -180,8 +180,8 @@ export interface BackgroundProcessExitMeta extends BackgroundProcessMeta {
  * Used by execute_command when `background: true`.
  *
  * `onStdout`, `onStderr` and `onExit` run in the process that spawned the
- * command. If that process exits or restarts first, they never fire, even
- * when the command keeps running in a remote sandbox.
+ * command. If that process exits or restarts before the command ends, they
+ * never fire, even when the command keeps running in a remote sandbox.
  */
 export interface BackgroundProcessConfig {
   /** Callback for stdout chunks from the background process. */

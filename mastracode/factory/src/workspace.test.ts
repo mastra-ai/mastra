@@ -1536,7 +1536,7 @@ describe('GitHub session workspace preparation', () => {
     const create = mocks.createSandbox.getMockImplementation()!;
     mocks.createSandbox.mockImplementationOnce(ctx => create({ ...ctx, sandboxId: 'vm-replacement' }));
     await (await createLocalFactory()).workspace({ requestContext });
-    expect((await signal())?.contents).toContain('Your sandbox now runs on a new VM');
+    expect((await signal())?.contents).toContain('Your sandbox now runs on a different VM');
 
     // The next process reconnects to that VM: nothing new to tell.
     __clearSessionSandboxesForTests();

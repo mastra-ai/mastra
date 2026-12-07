@@ -104,7 +104,7 @@ export function setSessionEnvironmentBuildNote(sessionId: string, note: string |
   else buildNotes.delete(sessionId);
 }
 
-// What the agent is told when its sandbox now runs on another VM than before.
+// What the agent is told when its sandbox runs on a different VM from the last start.
 // Kept apart from the state so sessions without an environment get it too.
 const sandboxNotes = new Map<string, string>();
 
