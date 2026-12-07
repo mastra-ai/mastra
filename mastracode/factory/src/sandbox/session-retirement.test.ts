@@ -21,6 +21,8 @@ import {
   hasFailedSetupCommand,
   peekSessionSandbox,
   recordFailedSetupCommand,
+  seedSessionSandboxVmId,
+  swapSessionSandboxVmId,
 } from './session-sandbox.js';
 
 afterEach(() => {
@@ -600,6 +602,40 @@ describe('SessionRetirementCoordinator.recreateSessionSandbox', () => {
     return coordinator.recreateSessionSandbox({ sourceControl: storage, orgId: 'org-1', sessionId });
   }
 
+  describe('on a local sandbox, whose disk outlives the destroy', () => {
+    async function localSession(start: boolean) {
+      const storage = new SourceControlStorageInMemory();
+      const session = await seedStartedSession(storage);
+      const dir = await fs.mkdtemp(path.join(os.tmpdir(), 'factory-recreate-'));
+      onTestFinished(() => fs.rm(dir, { recursive: true, force: true }));
+      const sandbox = new LocalSandbox({ workingDirectory: dir });
+      getSessionSandbox(session.id, 'acme/mastra', () => sandbox);
+      if (start) await sandbox._start();
+      const markers = path.join(dir, '.mastra-sandbox/session-failed');
+      await fs.mkdir(markers, { recursive: true });
+      await fs.writeFile(path.join(markers, 'a'.repeat(64)), '');
+      return { storage, session, sandbox, markers };
+    }
+
+    it('removes the failure markers of a running sandbox', async () => {
+      const { storage, session, markers } = await localSession(true);
+
+      await expect(recreate(new SessionRetirementCoordinator(), storage, session.sessionId)).resolves.toBe('recreated');
+
+      await expect(fs.stat(markers)).rejects.toThrow();
+    });
+
+    it('runs no command in a sandbox that is not running', async () => {
+      const { storage, session, sandbox, markers } = await localSession(false);
+      const executeCommand = vi.spyOn(sandbox, 'executeCommand');
+
+      await expect(recreate(new SessionRetirementCoordinator(), storage, session.sessionId)).resolves.toBe('recreated');
+
+      expect(executeCommand).not.toHaveBeenCalled();
+      await expect(fs.stat(markers)).resolves.toBeDefined();
+    });
+  });
+
   it('destroys a never-started detached instance through its own destroy(), not the no-op lifecycle wrapper', async () => {
     const storage = new SourceControlStorageInMemory();
     const session = await seedStartedSession(storage);
@@ -1019,6 +1055,18 @@ describe('SessionRetirementCoordinator.resetSessionSandbox', () => {
 
     expect((await sandbox.executeCommand()).stdout).toBe('vm-new-1');
     expect(setups).toEqual(['vm-old', 'vm-new-1']);
+  });
+
+  it('does not report the VM the user asked for as a replacement', async () => {
+    const storage = new SourceControlStorageInMemory();
+    const session = await seedStartedSession(storage);
+    getSessionSandbox(session.id, 'acme/mastra', () => new VmSandbox({ vmId: 'vm-old' }));
+    seedSessionSandboxVmId(session.id, 'vm-old');
+
+    await expect(reset(new SessionRetirementCoordinator(), storage, session.sessionId)).resolves.toBe('reset');
+
+    // The start wrapper announces a replacement only when a previous VM id is known.
+    expect(swapSessionSandboxVmId(session.id, 'vm-new-1')).toBeNull();
   });
 
   it('removes the failure markers of a local sandbox, whose disk outlives the reset', async () => {

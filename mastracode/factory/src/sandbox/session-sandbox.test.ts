@@ -1,4 +1,5 @@
 import { execFileSync } from 'node:child_process';
+import { createHash } from 'node:crypto';
 import * as fs from 'node:fs/promises';
 import * as os from 'node:os';
 import * as path from 'node:path';
@@ -663,5 +664,65 @@ describe('environment setup hook', () => {
     expect(log).toEqual(['acme/docs']);
     await expect(fs.stat(path.join(boot, '.mastra-sandbox/repos/api'))).rejects.toThrow();
     await expect(fs.stat(path.join(boot, '.mastra-sandbox/workspace-setup'))).rejects.toThrow();
+  });
+});
+
+describe('failure marker probes that fail', () => {
+  const SETUP = 'pnpm install';
+  // Output that names the command's marker in both probe formats: a failed
+  // probe must not be read, however much of a listing it printed.
+  const digest = createHash('sha256').update(SETUP).digest('hex');
+  const listing = `${digest}\n/${digest}\n`;
+  const probes = [
+    ['exits non-zero', async () => ({ exitCode: 2, stdout: listing, stderr: 'ls: I/O error' })],
+    [
+      'throws',
+      async () => {
+        throw new Error('sandbox connection lost');
+      },
+    ],
+  ] as const;
+
+  /** A remote sandbox with no setup marker whose failure marker probe answers with `probe`. */
+  const sandboxWith = (probe: () => Promise<unknown>) =>
+    ({
+      id: 'sb',
+      provider: 'e2b',
+      workingDirectory: '/home/user',
+      executeCommand: vi.fn(async (command: string) =>
+        command.includes('session-failed') ? probe() : { exitCode: 1, stdout: '', stderr: '' },
+      ),
+    }) as unknown as WorkspaceSandbox;
+
+  it.each(probes)('skips no setup command of a session when the probe %s', async (_label, probe) => {
+    let skipped: boolean | undefined;
+    const hook = createSessionSetupHook(
+      async () => {
+        skipped = hasFailedSetupCommand('sess-probe', SETUP);
+      },
+      'sess-probe',
+      'acme/repo',
+      SETUP,
+    );
+
+    await hook({ sandbox: sandboxWith(probe), outcome: 'connected' });
+
+    expect(skipped).toBe(false);
+  });
+
+  it.each(probes)('skips no setup command of an environment when the probe %s', async (_label, probe) => {
+    let skipped: boolean | undefined;
+    const hook = createEnvironmentSetupHook(
+      async () => {
+        skipped = hasFailedSetupCommand('sess-probe', SETUP);
+      },
+      'sess-probe',
+      'acme/repo',
+      { repos: [{ slug: 'acme/repo', setupCommand: SETUP }] },
+    );
+
+    await hook({ sandbox: sandboxWith(probe), outcome: 'connected' });
+
+    expect(skipped).toBe(false);
   });
 });
