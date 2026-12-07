@@ -10,9 +10,13 @@ Updated observational memory's default and `'auto'` models to current low-cost m
 | Anthropic (`'auto'`)          | `anthropic/claude-haiku-4-5` | `anthropic/claude-haiku-5-5` |
 | DeepSeek (`'auto'`)           | `deepseek/deepseek-v4-flash` | `deepseek/deepseek-flash`    |
 
-OpenAI stays on `openai/gpt-6-luna`. Explicitly configured models are unchanged. To keep a previous model, set it explicitly or override it with `autoModels`:
+OpenAI stays on `openai/gpt-6-luna`. Explicitly configured models are unchanged. To keep a previous model everywhere, set it explicitly as `model`. To keep `'auto'` but swap the low-cost pick it makes, use `autoModels`:
 
 ```ts
+// Always use the previous Google default
+new Memory({ options: { observationalMemory: { model: 'google/gemini-2.5-flash' } } });
+
+// Keep 'auto', but pick the previous Google model when it chooses Gemini
 new Memory({
   options: {
     observationalMemory: {
