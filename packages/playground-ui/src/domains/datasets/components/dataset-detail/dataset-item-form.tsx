@@ -94,9 +94,10 @@ export function DatasetItemEditForm({ item, onSave, onDone }: DatasetItemEditFor
 
   return (
     <>
-      <div className="mb-4">
-        <Txt as="h3" variant="heading" className="flex items-center gap-2">
-          <IconPencil className="size-icon-lg" /> Edit Item
+      <div className="mb-4 flex items-center gap-1.5">
+        <IconPencil className="size-icon-lg" />
+        <Txt as="h3" variant="heading">
+          Edit Item
         </Txt>
       </div>
 

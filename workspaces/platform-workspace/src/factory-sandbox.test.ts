@@ -1,6 +1,6 @@
 import { describeFactorySandbox, isFactorySandbox, normalizeFactorySandboxSettings } from '@mastra/core/workspace';
 import type { FactorySandboxContext } from '@mastra/core/workspace';
-import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { afterEach, describe, expect, it, vi } from 'vitest';
 
 import { PlatformFactorySandbox } from './factory-sandbox.js';
 import { createRepoTemplate } from './repo-template.js';
@@ -54,9 +54,6 @@ async function identity(resolver: ReturnType<typeof createRepoTemplate>) {
 }
 
 describe('PlatformFactorySandbox', () => {
-  // The client reads SANDBOX_PROVIDER when the option is absent; the runner's
-  // environment must not decide whether a PlatformSandbox can be constructed.
-  beforeEach(() => vi.stubEnv('SANDBOX_PROVIDER', 'e2b'));
   afterEach(() => vi.unstubAllEnvs());
 
   it('is a branded FactorySandbox describing cpu, memory, docker, idle timeout and public ports', () => {

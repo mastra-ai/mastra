@@ -1,10 +1,10 @@
 import { PageLayout } from '@mastra/playground-ui/components/PageLayout';
 import { PermissionDenied } from '@mastra/playground-ui/domains/auth/components/permission-denied';
-import { SessionExpired } from '@mastra/playground-ui/domains/auth/components/session-expired';
 import { is401UnauthorizedError, is403ForbiddenError } from '@mastra/playground-ui/utils/errors';
 import { useSchedules } from '@mastra/react/hooks/schedules';
 import { useSearchParams } from 'react-router';
 import { PageBreadcrumbs } from '@/components/ui/page-breadcrumbs';
+import { StudioSessionExpired } from '@/domains/auth/components/studio-session-expired';
 import { navCrumb } from '@/domains/navigation/crumbs';
 import { SchedulesPage as SchedulesPageContent } from '@/domains/schedules/components/schedules-page';
 import { schedulesCrumb } from '@/domains/workflows/schedules-crumb';
@@ -20,7 +20,7 @@ export default function SchedulesPage() {
     return (
       <PageLayout variant="page" breadcrumbs={<PageBreadcrumbs crumbs={crumbs} />}>
         <h1 className="sr-only">Schedules</h1>
-        <SessionExpired variant="fill" />
+        <StudioSessionExpired variant="fill" />
       </PageLayout>
     );
   }

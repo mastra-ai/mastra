@@ -43,8 +43,8 @@ export { runKnowledgeImport } from './runner';
 export {
   MAX_KNOWLEDGE_IMPORT_FINGERPRINT_LENGTH,
   REMOVED_PARENT_BODY as KNOWLEDGE_IMPORT_REMOVED_PARENT_BODY,
-  knowledgeImportKey,
   knowledgeImportLinkMarker,
 } from './sink';
+export { knowledgeImportKey } from '../page-path';
 export type { KnowledgeImporterHostConformanceCase, KnowledgeImporterHostConformanceFixture } from './conformance';
 export { importerHostConformance } from './conformance';

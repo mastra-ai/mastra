@@ -86,8 +86,10 @@ export function PromptBlockEditSidebar({
             subtitle={
               <>
                 Define variables for this prompt block. Use{' '}
-                <InlineCode className="text-label text-foreground">{'{{variableName}}'}</InlineCode> syntax in your
-                content.
+                <InlineCode size="label" tone="ink">
+                  {'{{variableName}}'}
+                </InlineCode>{' '}
+                syntax in your content.
               </>
             }
           />
@@ -107,7 +109,7 @@ export function PromptBlockEditSidebar({
                     onClick={() => navigate(paths.agentLink(agent.id))}
                     className="flex items-center gap-2 rounded-md px-2 py-1.5 text-left hover:bg-fill-subtle"
                   >
-                    <Txt variant="caption" tone="ink" className="truncate">
+                    <Txt variant="caption" tone="ink" truncate>
                       {agent.name || agent.id}
                     </Txt>
                   </button>

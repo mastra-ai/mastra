@@ -194,9 +194,7 @@ export class LinearRules {
     const boardEvent = boardEventFor(context);
     if (boardEvent) context.boardEvent = boardEvent;
 
-    const ownedByDeployment = deploymentOwnsEvent(
-      this.options.linearRules,
-      boardEventHandlers(this.#boards(input), eventBoardId(context), 'linear'),
+    const ownedByDeployment = deploymentOwnsEvent(boardEventHandlers(this.#boards(input), eventBoardId(context), 'linear'),
       context.event,
     );
     const rule = selectEventRule(

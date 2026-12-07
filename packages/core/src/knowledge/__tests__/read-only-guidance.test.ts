@@ -5,6 +5,7 @@ import { Agent } from '../../agent';
 import { setRunAgentScopes } from '../../agent/scopes';
 import { MockMemory } from '../../memory/mock';
 import { RequestContext } from '../../request-context';
+import { standardSchemaToJSONSchema } from '../../schema';
 import { InMemoryStore } from '../../storage';
 import { knowledgeMemoryScopes } from '../declarations';
 import { Knowledge } from '../index';
@@ -246,9 +247,9 @@ describe('Knowledge guidance for an agent without write tools', () => {
 
   it('keeps write-enabled guidance byte-identical, with and without the write flag', () => {
     const knowledge = new Knowledge({ scopes: {}, tools: true, pinnedContext: true });
-    expect(sha(knowledge.getInstructions())).toBe('362be6d8c07098e2d5a0d9be0ddaccd101704b37755fd84268ad51eccd1f7a38');
+    expect(sha(knowledge.getInstructions())).toBe('8a3b0141728e7ef62d246f9893d8aa2f5607d16353d77734b4ce1f8e924dde72');
     expect(sha(knowledge.getInstructions({ pinnedContext: false }))).toBe(
-      '2acc14ae3e460e441be881b0d17314e15916ec65a97851cc633230abc0bd56b2',
+      'ce07e7d19cc83cd42a469dbb717c6e7927f4bb22fe51439890842e0270edee51',
     );
     const preamble = '916ebf0f1ebead5a7eda8a76cafae9f44afacf47cad0af8dadf012befb950326';
     expect(sha(pinnedGuidance(new PinnedStateProcessor(deps)))).toBe(preamble);
@@ -261,12 +262,31 @@ describe('Knowledge guidance for an agent without write tools', () => {
     expect(sha(tools.knowledge_page!.description!)).toBe(
       '3967b4fb4cce10cccbb67254ab53cdeee32d558095fb359e9265052879c66a9f',
     );
-    expect(sha(JSON.stringify((tools.knowledge_page as any).inputSchema))).toBe(
-      'c84acb585d2dd6fccc638eb9af4723e166ebae3530a2d6f35b2c8a0d6538dd0f',
-    );
+    expect(
+      sha(JSON.stringify(standardSchemaToJSONSchema(tools.knowledge_page!.inputSchema as never, { io: 'input' }))),
+    ).toBe('1469698c429dd696b2bec9289713796fb3112b89c2c8afdf832276d165d263a9');
     expect(sha(tools.knowledge_pin!.description!)).toBe(
       '42c38c1b671ed6aab2f2f3ba7671235a3c9c64865f7ef7f7fec4591d8c6ba881',
     );
+  });
+
+  it('tells writers to nest with a path in name, and to link by ref instead of page name', () => {
+    const knowledge = new Knowledge({ scopes: {}, tools: true, pinnedContext: true });
+    const instructions = knowledge.getInstructions();
+    expect(instructions).toContain(
+      'To nest a new page, put a path in `name` (`runbooks/deploy`): its parents are reused or created.',
+    );
+    expect(instructions).toContain('Link a page with the `ref` a Knowledge result or pinned page shows for it');
+    expect(instructions).toContain('never invent a scope address or write a bare [[a/b]] path');
+    const tools = knowledge.createTools();
+    expect(tools.knowledge_note!.description).toContain('Link other pages with [[ref]]');
+    expect(tools.knowledge_note!.description).not.toContain('[[Page Name]]');
+    const schema = JSON.stringify(
+      standardSchemaToJSONSchema(tools.knowledge_page!.inputSchema as never, { io: 'input' }),
+    );
+    expect(schema).toContain('On create, a path like \\"a/b/c\\" nests the page');
+    expect(schema).not.toContain("no '/'");
+    expect(schema).toContain('the parent page in that scope; pass its `ref` from a Knowledge result or pinned page.');
   });
 
   it('leaves the edit hint out of a long page read only when write tools are off', async () => {
