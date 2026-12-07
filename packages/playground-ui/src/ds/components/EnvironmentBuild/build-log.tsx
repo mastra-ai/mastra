@@ -163,7 +163,7 @@ export function EnvironmentBuildLog({
                       onClick={() => setNewestFirst(value => !value)}
                     >
                       Time
-                      {newestFirst ? <ArrowDown className="size-icon-xs" /> : <ArrowUp className="size-icon-xs" />}
+                      {newestFirst ? <ArrowUp className="size-icon-xs" /> : <ArrowDown className="size-icon-xs" />}
                     </button>
                   )}
                   {columns.level && (
