@@ -16,6 +16,7 @@ export interface IconProps extends HTMLAttributes<HTMLSpanElement> {
   tone?: IconTone;
 }
 
+// A block glyph centers with its wrapper; an inline one (Spinner is `inline-block`) sits low on the text baseline.
 export const Icon = ({ children, className, size = 'md', tone, ...props }: IconProps) => {
   return (
     <span
@@ -23,7 +24,9 @@ export const Icon = ({ children, className, size = 'md', tone, ...props }: IconP
       // A control (Button, menu row) inks the icons inside it; a toned icon keeps its own ink (`controlIconState`).
       data-tone={tone}
       className={cn(
-        size === 'fill' ? 'flex items-center justify-center [&>svg]:size-full' : cn('block', iconSizeClasses[size]),
+        size === 'fill'
+          ? 'flex items-center justify-center [&>svg]:size-full'
+          : cn('block [&>svg]:block', iconSizeClasses[size]),
         tone && iconTones[tone],
         className,
       )}

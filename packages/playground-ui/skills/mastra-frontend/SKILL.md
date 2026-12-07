@@ -18,6 +18,29 @@ Every Mastra application UI is assembled from the `@mastra/playground-ui` design
 
 - **Components**: browse `packages/playground-ui/src/ds/components/` (primitives) and `src/domains/` (feature components). Check the exports and existing usage before building anything new.
 - **Tokens**: read the `@theme` blocks under `packages/playground-ui/theme/` (`colors`, `status`, `data-viz`, `surfaces`, `typography`, `scale`, `motion`), all imported by `packages/playground-ui/theme.css`, which holds the semantic aliases. The namespace tells you the generated utility: `--color-x` → `bg-x`/`text-x`/`border-x`, `--spacing-x` → `p-x`/`gap-x`/`h-x`, `--text-x` → `text-x`, `--shadow-x` → `shadow-x`, `--radius-x` → `rounded-x`. Token names drift — confirm them in the file, never use them from memory.
+- **In an app that installs the package** (Platform, a template): the same files are under `node_modules/@mastra/playground-ui/`. Component types are in `dist/src/` (`grep -E 'export \* from' dist/src/index.d.ts` lists every group), tokens in `theme/` and `theme.css`. With pnpm, look in the `node_modules` of the app that depends on it, not the workspace root's, where a search silently finds nothing. A primitive that looks missing is almost always a search in the wrong place.
+
+## Raw elements → components
+
+| Raw                                                      | Use                                                                                                                  |
+| -------------------------------------------------------- | -------------------------------------------------------------------------------------------------------------------- |
+| `<button>`                                               | `Button` (see Buttons below)                                                                                         |
+| A text or select field                                   | `TextFieldBlock` / `SelectFieldBlock`                                                                                |
+| Any other field                                          | `FieldBlock` inside `FieldBlocksLayout`, holding `Input` / `Textarea`                                                |
+| `<label>`                                                | `Label`                                                                                                              |
+| Text (`<p>`, `<span>`, `<h1>`…)                          | `Txt` with `as` and `variant`                                                                                        |
+| A card                                                   | `Card` with `CardHeader` / `CardContent` / `CardFooter`                                                              |
+| "Loading…" text                                          | `Skeleton`                                                                                                           |
+| "No items" text                                          | `EmptyState`                                                                                                         |
+| Runtime state (deploy, server, sandbox, agent)           | `Status` or `StatusDot` from `@mastra/playground-ui/components/StatusIndicators`, never a `Badge` or a hand-made dot |
+| A setting's or record's value (Enabled, Active, Pending) | `Badge` with a `variant` and no `indicator`: the dot means runtime state                                             |
+
+Structural `<div>`, `<section>` and `<main>` for layout are fine.
+
+## Buttons
+
+- An icon beside the label goes in `icon` (before it) or `iconEnd` (after it), never in the children. A button holding only an icon uses an `icon-sm`, `icon-md` or `icon-lg` size.
+- A loading button uses `loading`, never a `Spinner` (or a spinning icon) as its `icon` or a child. The loader takes the icon's place, the label stays as it is (no "Saving…" swap), and clicks are ignored while it loads, so it needs no `disabled` for that.
 
 ## Choosing a class value
 
@@ -76,6 +99,7 @@ A dim line that ends on or runs along a brighter one is drawn before it, or gets
 - Look overrides on DS components: `bg-*`, text color or size, border color, `rounded-*`, `shadow-*`, or padding via `className`
 - An alpha on one shape of a drawing: see "Illustrations" above
 - A new component that duplicates an existing `ds/` or `domains/` component
+- A `Spinner` as a button's `icon` or child, or a label swapped to "Saving…" while busy: use `loading` (see "Buttons" above)
 - A hand-centered full-page loader, or a `Spinner` as one: a page that hasn't shown yet loads with `<BrandLoader fill />`, the window with `fill="screen"`. Dialogs, panels, cards and anything else inside a page that already shows keep `Spinner` or a skeleton
 - A `SettingsRow` per list entry or read-only value (versions, members, keys), or a `SettingsItem` wrapping a control that changes a setting: see "Settings pages" above
 - `bg-[#hex]`, `text-[15px]`, `p-[13px]` — a token or scale value exists
@@ -92,3 +116,7 @@ A dim line that ends on or runs along a brighter one is drawn before it, or gets
 - Code as plain or mono text, or a hand-styled `<code className="rounded bg-…">`: use `InlineCode` in a sentence and a highlighted `CodeBlock` (with `lang`) for anything longer
 - Title Case on a button, link button, menu item, tab, tooltip, or `aria-label` ("Add Persistent Server"): actions use sentence case ("Add persistent server", "Open in Studio"). Capitalize only the first word and proper nouns: brands and products (Mastra, Studio, GitHub, MCP) and plan names ("Upgrade to Team"). Feature names are lowercase ("Edit working memory"). Lint (`mastra/sentence-case-labels`) catches static text; labels built in variables, props, or default values need the same care
 - A trailing ellipsis or Title Case in a placeholder ("Search agents...", "Search Issues"): placeholders read like the system search field on macOS and iOS, sentence case with no ending punctuation ("Search agents", "Filter by name"). Only progress text shown in the field keeps its ellipsis ("Loading agents…"). Lint (`playground-ui/placeholder-text`) checks string `placeholder` and `*Placeholder` values
+
+## Lint
+
+`@mastra/playground-ui/oxlint` holds the design system's lint rules. An app's `oxlint.config.ts` extends its `recommended` config (`extends: [recommended]`), which turns every rule on, and lists only its opt-outs, each with a one-line reason. For a one-off exception, disable the rule on that line and say why: `// oxlint-disable-next-line playground-ui/<rule> -- <reason>`.

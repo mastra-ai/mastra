@@ -690,16 +690,21 @@ See DataDisplay/Meter in Storybook for the billing states. Feedback/Dialog’s R
 
 ### Lint rules
 
-The package ships its design-system lint rules as an [oxlint](https://oxc.rs/docs/guide/usage/linter) JS plugin that apps on the design system can enable. Load the plugin and spread the recommended rules into your `oxlint.config.ts`:
+The package ships its design-system lint rules as an [oxlint](https://oxc.rs/docs/guide/usage/linter) JS plugin. Extend its `recommended` config in your `oxlint.config.ts`. It turns every rule on, and off in tests, so your config lists only your opt-outs:
 
 ```ts
-import { copyRuleExclusions, recommended as playgroundUiRules } from '@mastra/playground-ui/oxlint';
+import { recommended } from '@mastra/playground-ui/oxlint';
 import { defineConfig } from 'oxlint';
 
 export default defineConfig({
-  jsPlugins: ['@mastra/playground-ui/oxlint'],
-  rules: { ...playgroundUiRules },
-  overrides: [copyRuleExclusions],
+  extends: [recommended],
+  overrides: [
+    {
+      // Hundreds of existing hits, separate cleanup.
+      files: ['src/**'],
+      rules: { 'playground-ui/text-role': 'off' },
+    },
+  ],
 });
 ```
 
@@ -708,18 +713,23 @@ export default defineConfig({
 | `playground-ui/icon-button-size`       | A `<Button>` holding only an icon without an `icon-*` size                                                                                                               |
 | `playground-ui/button-icon-prop`       | An icon beside a `<Button>` label as a child instead of `icon` / `iconEnd`                                                                                               |
 | `playground-ui/button-loading`         | A `Spinner` or spinning icon inside a `<Button>` instead of its `loading` prop                                                                                           |
+| `playground-ui/icon-size-from-parent`  | An icon with its own `size-*` / `h-*` / `w-*` class instead of its parent's size, an `<Icon size>` or `size-icon-*`                                                      |
 | `playground-ui/text-role`              | Tailwind text sizes (`text-sm`, `text-[13px]`) instead of a text role                                                                                                    |
 | `playground-ui/txt-tone`               | A `text-foreground` / `text-muted-foreground` / `text-placeholder` class on `<Txt>`                                                                                      |
 | `playground-ui/font-mono`              | `font-mono` on `<Txt>`; `{ anywhere: true, allowIn: ['Input'] }` checks every class string                                                                               |
 | `playground-ui/no-barrel-imports`      | Imports, re-exports and `vi.mock()` of the package root or a `components`/`hooks`/`utils` barrel                                                                         |
+| `playground-ui/placeholder-text`       | A placeholder in Title Case or with a trailing ellipsis                                                                                                                  |
 | `playground-ui/no-text-separators`     | Decorative pipes, middots, bullets, spaced or double hyphens, and em dashes in authored UI copy                                                                          |
 | `playground-ui/no-text-layout-spacing` | Repeated spaces, tabs, or nonbreaking spaces used to lay out UI copy                                                                                                     |
+| `playground-ui/no-page-width`          | A centred `max-w-*` column instead of a `PageLayout` variant                                                                                                             |
+| `playground-ui/page-layout-props`      | A `PageLayout` without a `variant`, or with props its variant doesn't take                                                                                               |
+| `playground-ui/no-page-spacing`        | Padding or spacing around a page's body that `PageLayout` already provides                                                                                               |
 | `playground-ui/date-locale`            | A pinned locale, a forced 12/24-hour clock or a date-fns display pattern on a date or time                                                                               |
 | `playground-ui/spacing-scale`          | A spacing utility off the scale: 0, px, 0.5, 1, 1.5, 2, 3, 4, 6, 8, 12, 16                                                                                               |
 | `playground-ui/no-ds-class-override`   | A class on a design system component that does more than place it, a parent restyling its children, or `!`                                                               |
 | `playground-ui/disclosure-chevron`     | A chevron rotated (`open && 'rotate-180'`, `group-aria-expanded:rotate-90`) or swapped (`open ? <Down /> : <Right />`) by an open state instead of `<DisclosureChevron>` |
 
-Turn rules off per glob in `overrides`, for example for tests and stories. For a one-off exception, disable the rule on that line and say why: `// oxlint-disable-next-line playground-ui/disclosure-chevron -- points at the sort direction`.
+Turn a rule off per glob in `overrides`, with a one-line reason. For a one-off exception, disable the rule on that line and say why: `// oxlint-disable-next-line playground-ui/disclosure-chevron -- points at the sort direction`.
 
 #### Placement-only classNames
 
