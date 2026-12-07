@@ -2,10 +2,10 @@ import { randomUUID } from 'node:crypto';
 
 import { UniqueViolationError } from '@mastra/core/storage';
 import { LibSQLFactoryStorage } from '@mastra/libsql';
-import { PgFactoryStorage } from '@mastra/pg';
 import { afterEach, beforeEach, describe, expect, it, onTestFinished } from 'vitest';
 
 import { IntegrationStorage } from '../../storage/domains/integrations/base.js';
+import { createIsolatedFactoryPostgresForTests } from '../../storage/test-utils.js';
 import {
   listMergeRequestSubscriptions,
   listMergeRequestSubscriptionsForThread,
@@ -173,11 +173,15 @@ describe('GitLab merge-request subscription store', () => {
 });
 
 describe.each(['libsql', ...(postgresUrl ? ['postgres'] : [])])('GitLab merge request subscribe on %s', backend => {
-  /** A GitLab subscription handle on real storage, closed when the test ends. */
+  /**
+   * A GitLab subscription handle on real storage, closed when the test ends. On Postgres each call
+   * gets its own schema, dropped when the test ends, so parallel test files never race to create
+   * the same table on a fresh database.
+   */
   async function openStorage(): Promise<GitLabSubscriptionStorage> {
     const factoryStorage =
       backend === 'postgres'
-        ? new PgFactoryStorage({ id: `gitlab-subscriptions-${randomUUID()}`, connectionString: postgresUrl! })
+        ? await createIsolatedFactoryPostgresForTests(postgresUrl!)
         : new LibSQLFactoryStorage({ id: 'gitlab-subscriptions-test', url: ':memory:' });
     const integrations = factoryStorage.registerDomain(new IntegrationStorage());
     await factoryStorage.init();
@@ -185,7 +189,7 @@ describe.each(['libsql', ...(postgresUrl ? ['postgres'] : [])])('GitLab merge re
     return integrations.forIntegration('gitlab');
   }
 
-  /** A subscribe input for a merge request and session no other test uses, since Postgres tables are shared. */
+  /** A subscribe input for a merge request and session no other test uses. */
   function freshInput(): SubscribeToMergeRequestInput {
     const sessionId = `session-${randomUUID()}`;
     return {
