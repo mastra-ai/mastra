@@ -1,5 +1,6 @@
 import { createHash } from 'node:crypto';
 import path from 'node:path';
+import type { WorkspaceUnavailableReason } from '@internal/factory-contract';
 import {
   CLONE_FAILED_MARKER_DIR,
   SETUP_FAILED_MARKER_PATH,
@@ -360,8 +361,12 @@ export function __clearSessionSandboxesForTests(): void {
   for (const sessionId of [...sessionAttachments.keys()]) dropSessionSandboxAttachment(sessionId);
 }
 
-/** Why a session's files cannot be read from this process. */
-export type SessionSandboxUnavailableReason = 'not-started' | 'gone' | 'unsupported' | 'attach-failed';
+/**
+ * Why a session's sandbox can't be reached from this process. `unreadable` is
+ * left out: it means the sandbox was reached and git failed, which only the
+ * file readers can tell.
+ */
+export type SessionSandboxUnavailableReason = Exclude<WorkspaceUnavailableReason, 'unreadable'>;
 
 /** A session sandbox attached for reading only, with what the file readers need. */
 export interface SessionSandboxAttachment {
