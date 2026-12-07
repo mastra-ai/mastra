@@ -279,7 +279,8 @@ export function KnowledgeTimelineCard({
                     event.stopPropagation();
                     const touched = pointer.current === 'touch' || pointer.current === 'pen';
                     pointer.current = null;
-                    if (touched && onTapItem && activeItemId !== item.id) onTapItem(item.id);
+                    // A first tap shows the lines of a row that draws any; a row without lines opens at once.
+                    if (touched && onTapItem && port && activeItemId !== item.id) onTapItem(item.id);
                     else onOpenItem?.(item.id);
                   }}
                 >

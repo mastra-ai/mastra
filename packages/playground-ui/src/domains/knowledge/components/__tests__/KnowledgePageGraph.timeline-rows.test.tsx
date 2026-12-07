@@ -54,6 +54,7 @@ const card: KnowledgeTimelineCardData = {
     { id: 'i1', title: 'Incident closed', type: 'status', occurredAt: at(3) },
     { id: 'i2', title: 'Raised pool size', type: 'decision', occurredAt: at(3) },
     { id: 'i3', title: 'Connection pool exhausted', type: 'incident', occurredAt: at(2) },
+    { id: 'i4', title: 'Pager check', type: null, occurredAt: at(1) },
   ],
   total: 35,
   hasNewer: false,
@@ -176,10 +177,12 @@ describe('KnowledgePageGraph timeline card rows and their lines', () => {
   });
 
   it('a tap on a row keeps its lines bright after the finger lifts, until a tap on empty canvas', () => {
-    renderGraph();
-    fireEvent.pointerEnter(row('i1'), { pointerType: 'touch' });
+    const opened: string[] = [];
+    renderGraph((_pageId, itemId) => opened.push(itemId));
+    fireEvent.pointerDown(row('i1'), { pointerType: 'touch' });
     fireEvent.click(row('i1'));
     fireEvent.pointerLeave(row('i1'), { pointerType: 'touch' });
+    expect(opened).toEqual([]);
     expect(row('i1').dataset.active).toBe('true');
     expect(near(line('item:out:i1:runbook:'))).toBe(true);
     expect(near(line('item:out:i3:runbook:'))).toBe(false);
@@ -203,6 +206,9 @@ describe('KnowledgePageGraph timeline card rows and their lines', () => {
     fireEvent.pointerDown(row('i1'), { pointerType: 'mouse' });
     fireEvent.click(row('i1'));
     expect(opened).toEqual(['i3', 'i1']);
+    // A row that draws no line has nothing to show first: one tap opens it.
+    tap('i4');
+    expect(opened).toEqual(['i3', 'i1', 'i4']);
   });
   // r437: Tyler's screenshots showed gray counts, a dot half on the card border, a thin dark line and arrowhead,
   // and lines that ended at a page with no marker.
