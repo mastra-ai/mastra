@@ -1,0 +1,70 @@
+import type { ReactNode } from 'react';
+import {
+  ASK_ADMIN_FOR_CREDITS,
+  canBuyCredits,
+  GATEWAY_CREDITS_RUN_ERROR,
+  GatewayCreditsContext,
+  useGatewayCredits,
+} from './gateway-credits-context';
+import type { GatewayCredits } from './gateway-credits-context';
+import { Button } from '@/ds/components/Button';
+import { Notice } from '@/ds/components/Notice';
+import { Txt } from '@/ds/components/Txt';
+
+/**
+ * Hands the gateway's credits to the chat below, whose run errors offer to add credits. Hosts that can't read them
+ * leave `credits` out.
+ */
+export function GatewayCreditsProvider({ credits, children }: { credits?: GatewayCredits; children: ReactNode }) {
+  return <GatewayCreditsContext.Provider value={credits}>{children}</GatewayCreditsContext.Provider>;
+}
+
+// An element, not a component: `render` merges the button's props and children into it.
+const addCreditsLink = (credits: GatewayCredits) => <a href={credits.addCreditsUrl} target="_blank" rel="noreferrer" />;
+
+/** Warns while the gateway has no credits, e.g. under a provider list; nothing otherwise. */
+export function GatewayCreditsNotice({ credits }: { credits: GatewayCredits }) {
+  if (!credits.outOfCredits) return null;
+  const buy = canBuyCredits(credits);
+  return (
+    <Notice
+      variant="warning"
+      title="No gateway credits left"
+      actionPlacement={buy ? 'end' : 'below'}
+      action={buy && <Notice.Button render={addCreditsLink(credits)}>Add credits</Notice.Button>}
+    >
+      {credits.canAddCredits === false && ASK_ADMIN_FOR_CREDITS}
+    </Notice>
+  );
+}
+
+/**
+ * Beside a run error the gateway's credits caused: "Add credits", or who to ask when the viewer can't. Reads the
+ * host's `GatewayCreditsProvider`, and shows nothing until it has credits.
+ */
+export function AddGatewayCreditsAction() {
+  const credits = useGatewayCredits();
+  if (!credits) return null;
+  if (credits.canAddCredits === false) {
+    return (
+      <Txt variant="body-sm" tone="muted">
+        {ASK_ADMIN_FOR_CREDITS}
+      </Txt>
+    );
+  }
+  if (!credits.addCreditsUrl) return null;
+  return (
+    <Button size="sm" variant="primary" render={addCreditsLink(credits)}>
+      Add credits
+    </Button>
+  );
+}
+
+/** A chat run that failed for lack of gateway credits, with the way to add them. */
+export function GatewayCreditsRunError() {
+  return (
+    <Notice variant="destructive" title={GATEWAY_CREDITS_RUN_ERROR.title} action={<AddGatewayCreditsAction />}>
+      <Notice.Message>{GATEWAY_CREDITS_RUN_ERROR.message}</Notice.Message>
+    </Notice>
+  );
+}

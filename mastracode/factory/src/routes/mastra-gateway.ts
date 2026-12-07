@@ -1,4 +1,5 @@
 import type { MastraGatewayCredits } from '@internal/factory-contract';
+import { MastraGateway } from '@mastra/core/llm';
 import type { Context } from 'hono';
 
 import { z } from 'zod';
@@ -139,18 +140,33 @@ function remainingCredits(balance: z.infer<typeof CustomerBalance> | null | unde
   return undefined;
 }
 
-/** Read like the platform dashboard's `useCreditBalance`. */
-export async function getGatewayCredits(auth: RouteAuth, c: Context, orgId: string): Promise<MastraGatewayCredits> {
+/**
+ * The gateway decides whether `apiKey`'s requests are out of credits (`GET /v1/credits`, which knows its BYOK links).
+ * The balance comes from Mastra's billing, read like the platform dashboard's `useCreditBalance`, and is the fallback
+ * for a v1 key, which the gateway can't answer for.
+ */
+export async function getGatewayCredits(
+  auth: RouteAuth,
+  c: Context,
+  orgId: string,
+  apiKey: string | undefined,
+): Promise<MastraGatewayCredits> {
   const member = await platformMember(auth, c, orgId);
-  const customer = await billingCustomer(auth, c, 'Could not read Mastra Gateway credits. Try again.');
+  const [customer, gateway] = await Promise.all([
+    billingCustomer(auth, c, 'Could not read Mastra Gateway credits. Try again.'),
+    apiKey ? new MastraGateway({ apiKey }).fetchCredits() : undefined,
+  ]);
   const featureId = customer?.creditPool?.featureId ?? STARTER_CREDIT_POOL;
   const balances = customer?.balances;
   const balance = balances
     ? (Object.values(balances).find(entry => entry?.featureId === featureId) ?? balances[featureId])
     : undefined;
+  const remaining = remainingCredits(balance);
+  const unlimited = balance?.unlimited === true;
   return {
-    remaining: remainingCredits(balance),
-    unlimited: balance?.unlimited === true,
+    remaining,
+    unlimited,
+    outOfCredits: gateway ? gateway.outOfCredits : !unlimited && remaining === 0,
     canAddCredits: member.isAdmin,
     addCreditsUrl: addCreditsUrl(orgId),
   };

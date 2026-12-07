@@ -112,6 +112,7 @@ import {
   tenantOrgId,
   WEB_OAUTH_PROVIDERS,
 } from './provider-credentials.js';
+import type { CredentialContext } from './provider-credentials.js';
 import { loose, Route } from './route.js';
 import type { RouteAuth, RouteDependencies } from './route.js';
 import { readRunningPackages } from './running-packages.js';
@@ -1359,7 +1360,8 @@ export class ProviderRoutes {
           if ('response' in ctx) return ctx.response;
           if (ctx.mode !== 'tenant') return c.json({ error: MASTRA_SIGN_IN_REQUIRED }, 400);
           try {
-            return c.json(await getGatewayCredits(auth, loose(c), ctx.orgId));
+            const apiKey = MastraCodeGateway.getMastraGatewayApiKey() ?? (await tenantGatewayKey(ctx));
+            return c.json(await getGatewayCredits(auth, loose(c), ctx.orgId, apiKey));
           } catch (error) {
             return gatewayFailure(loose(c), error);
           }
@@ -1367,6 +1369,15 @@ export class ProviderRoutes {
       }),
     ];
   }
+}
+
+/** The Mastra Gateway key Factory runs the caller's sessions with: their own, else their organization's. */
+async function tenantGatewayKey(ctx: Extract<CredentialContext, { mode: 'tenant' }>): Promise<string | undefined> {
+  for (const tenant of [{ orgId: ctx.orgId, userId: ctx.userId }, { orgId: ctx.orgId }]) {
+    const credential = await ctx.storage.getCredential(tenant, MASTRA_GATEWAY_PROVIDER);
+    if (credential?.type === 'api_key') return credential.key;
+  }
+  return undefined;
 }
 
 export class ConfigRoutes extends Route<ConfigRoutesDeps> {

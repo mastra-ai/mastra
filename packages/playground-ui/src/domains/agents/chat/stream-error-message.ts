@@ -1,5 +1,15 @@
+import { isMastraGatewayCreditsError } from '@internal/factory-contract';
 import type { MastraDBMessage } from '@mastra/core/agent/message-list';
 import type { ChunkType } from '@mastra/core/stream';
+import { GATEWAY_CREDITS_ERROR } from '@/domains/llm/gateway-credits-context';
+
+function isGatewayCreditsError(error: unknown, text: string): boolean {
+  // The error itself, not a copy: a thrown `Error` keeps the provider's reply in its non-enumerable `cause`.
+  if (error instanceof Error) return isMastraGatewayCreditsError(error);
+  return isMastraGatewayCreditsError(
+    error && typeof error === 'object' ? { name: 'Error', ...error, message: text } : { name: 'Error', message: text },
+  );
+}
 
 type StreamErrorChunk = {
   runId?: string;
@@ -67,7 +77,9 @@ export const buildStreamErrorMessage = (chunk: StreamErrorChunk): MastraDBMessag
     content: {
       format: 2,
       parts: [{ type: 'text', text }],
-      metadata: { status: 'error' },
+      metadata: isGatewayCreditsError(errorValue, text)
+        ? { status: 'error', errorKind: GATEWAY_CREDITS_ERROR }
+        : { status: 'error' },
     },
   };
 };

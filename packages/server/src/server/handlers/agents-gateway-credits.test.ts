@@ -1,0 +1,42 @@
+import type { Mastra } from '@mastra/core/mastra';
+import { describe, expect, it } from 'vitest';
+import { GET_PROVIDERS_ROUTE } from './agents';
+
+describe('providers: Mastra Gateway credits', () => {
+  it("adds the gateway's credits to the Mastra Gateway provider only", async () => {
+    const credits = { outOfCredits: true, remainingUsd: 0, byok: false };
+    const gateway = {
+      id: 'mastra',
+      fetchProviders: async () => ({
+        mastra: {
+          name: 'Gateway',
+          models: ['openai/gpt-5-mini'],
+          apiKeyEnvVar: 'MASTRA_GATEWAY_API_KEY',
+          gateway: 'mastra',
+        },
+      }),
+      fetchCredits: async () => credits,
+    };
+    const mastra = { listGateways: () => ({ mastra: gateway }) } as unknown as Mastra;
+
+    const result = await GET_PROVIDERS_ROUTE.handler({ mastra } as never);
+
+    expect(result.providers.find(provider => provider.id === 'mastra')?.credits).toEqual(credits);
+    expect(result.providers.filter(provider => provider.credits)).toHaveLength(1);
+  });
+
+  it("lists the Mastra Gateway without credits when the gateway can't say", async () => {
+    const gateway = {
+      id: 'mastra',
+      fetchProviders: async () => ({
+        mastra: { name: 'Gateway', models: [], apiKeyEnvVar: 'MASTRA_GATEWAY_API_KEY', gateway: 'mastra' },
+      }),
+      fetchCredits: async () => undefined,
+    };
+    const mastra = { listGateways: () => ({ mastra: gateway }) } as unknown as Mastra;
+
+    const result = await GET_PROVIDERS_ROUTE.handler({ mastra } as never);
+
+    expect(result.providers.find(provider => provider.id === 'mastra')).not.toHaveProperty('credits');
+  });
+});

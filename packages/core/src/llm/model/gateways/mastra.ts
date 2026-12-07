@@ -85,6 +85,16 @@ export const gatewayChatModelCatalogs = new RefreshingCache<string, string[]>({
   discardsValue: error => error instanceof GatewayCatalogError && (error.status === 401 || error.status === 403),
 });
 
+/** Whether the gateway's credits block this key's requests, as the gateway reports at `GET /v1/credits`. */
+export interface MastraGatewayCredits {
+  /** Requests fail until credits are added: none left, and no provider keys of the organization's own (BYOK) to route through. */
+  outOfCredits: boolean;
+  /** Dollars left after outstanding holds; null when unlimited or unknown. */
+  remainingUsd: number | null;
+  /** Some of the key's requests run on the organization's own provider keys, which skip the credit check. */
+  byok: boolean;
+}
+
 export class MastraGateway extends MastraModelGateway {
   readonly id = 'mastra';
   readonly name = 'Gateway';
@@ -198,6 +208,33 @@ export class MastraGateway extends MastraModelGateway {
           item.endpoints.includes('chat'),
       )
       .map(item => item.id);
+  }
+
+  /**
+   * The key's credits, read from the gateway, which decides when they block requests. Undefined without a v2 key,
+   * or when the gateway doesn't answer: callers then show no credits state rather than guess.
+   */
+  async fetchCredits(): Promise<MastraGatewayCredits | undefined> {
+    const apiKey = this.config?.apiKey ?? process.env['MASTRA_GATEWAY_API_KEY'];
+    if (!apiKey || !this.isV2()) return undefined;
+    try {
+      const response = await (this.config?.customFetch ?? fetch)(`${this.getBaseUrl()}/v1/credits`, {
+        headers: this.config?.customFetch ? withGatewayAuthHeader(apiKey) : { Authorization: `Bearer ${apiKey}` },
+        signal: AbortSignal.timeout(5_000),
+      });
+      if (!response.ok) return undefined;
+      const body: unknown = await response.json();
+      if (!body || typeof body !== 'object') return undefined;
+      const { out_of_credits, remaining_usd, byok } = body as Record<string, unknown>;
+      if (typeof out_of_credits !== 'boolean') return undefined;
+      return {
+        outOfCredits: out_of_credits,
+        remainingUsd: typeof remaining_usd === 'number' ? remaining_usd : null,
+        byok: byok === true,
+      };
+    } catch {
+      return undefined;
+    }
   }
 
   async buildUrl(_modelId: string): Promise<string> {

@@ -1095,8 +1095,57 @@ describe('Mastra Gateway routes with a tenant', () => {
     expect(await res.json()).toEqual({
       remaining: 0,
       unlimited: false,
+      outOfCredits: true,
       canAddCredits: true,
       addCreditsUrl: 'https://projects.mastra.ai/add-credits/org1',
+    });
+  });
+
+  describe('with a v2 gateway key, the gateway decides whether credits block it', () => {
+    const emptyBalance = {
+      'GET /billing/customer': () =>
+        Response.json({
+          customer: { balances: { gateway_credits: { featureId: 'gateway_credits', granted: 5, usage: 5 } } },
+        }),
+    };
+    function gatewayAnswers(body: unknown) {
+      const fetch = vi.fn(async (_url: string, _init?: RequestInit) => Response.json(body));
+      vi.stubGlobal('fetch', fetch);
+      return fetch;
+    }
+    afterEach(() => {
+      vi.unstubAllGlobals();
+    });
+
+    it("is not out of credits at $0 when the key routes through the organization's own provider keys", async () => {
+      await seed.credentials.setCredential({ orgId: 'org1' }, 'mastra-gateway', {
+        type: 'api_key',
+        key: 'msk-gateway-factory',
+      });
+      const fetch = gatewayAnswers({ object: 'credits', remaining_usd: 0, byok: true, out_of_credits: false });
+
+      const res = await buildApp(fakePlatform(emptyBalance)).request('/web/config/providers/mastra/credits');
+
+      expect(await res.json()).toMatchObject({ remaining: 0, outOfCredits: false });
+      expect(fetch.mock.calls[0]?.[0]).toMatch(/\/v1\/credits$/);
+      expect(fetch.mock.calls[0]?.[1]?.headers).toEqual({ Authorization: 'Bearer msk-gateway-factory' });
+    });
+
+    it("reads the caller's own key before the organization's", async () => {
+      await seed.credentials.setCredential({ orgId: 'org1' }, 'mastra-gateway', {
+        type: 'api_key',
+        key: 'msk-gateway-org',
+      });
+      await seed.credentials.setCredential({ orgId: 'org1', userId: 'user-a' }, 'mastra-gateway', {
+        type: 'api_key',
+        key: 'msk-gateway-mine',
+      });
+      const fetch = gatewayAnswers({ object: 'credits', remaining_usd: 0, byok: false, out_of_credits: true });
+
+      const res = await buildApp(fakePlatform(emptyBalance)).request('/web/config/providers/mastra/credits');
+
+      expect(await res.json()).toMatchObject({ outOfCredits: true });
+      expect(fetch.mock.calls[0]?.[1]?.headers).toEqual({ Authorization: 'Bearer msk-gateway-mine' });
     });
   });
 

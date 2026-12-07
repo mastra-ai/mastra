@@ -244,12 +244,12 @@ type InputShared_Auxiliary_821 = {
   children?: InputShared_Auxiliary_821[] | undefined;
 };
 
-type Shared_Auxiliary_809 = {
+type Shared_Auxiliary_812 = {
   id?: string | undefined;
   name: string;
   type: 'file' | 'folder';
   content?: string | undefined;
-  children?: Shared_Auxiliary_809[] | undefined;
+  children?: Shared_Auxiliary_812[] | undefined;
 };
 
 type InputShared_Type_0 = {
@@ -2454,6 +2454,13 @@ type Shared_Type_8 = {
         [key: string]: string;
       }
     | undefined;
+  credits?:
+    | {
+        outOfCredits: boolean;
+        remainingUsd: number | null;
+        byok: boolean;
+      }
+    | undefined;
 };
 
 type Shared_Type_9 =
@@ -4548,7 +4555,7 @@ type Shared_Type_89 = {
   /** List of asset file paths */
   assets?: string[] | undefined;
   /** Full file tree structure for the skill */
-  files?: Shared_Auxiliary_809[] | undefined;
+  files?: Shared_Auxiliary_812[] | undefined;
   /** Additional metadata for the skill */
   metadata?:
     | {

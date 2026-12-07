@@ -2261,6 +2261,18 @@ function readStringField<Field extends string>(
   return typeof value === 'string' ? value : undefined;
 }
 
+/**
+ * The Mastra Gateway's credits for this server's key, read from the gateway, which decides when they block requests
+ * (its own provider keys, BYOK, keep a $0 balance from blocking). Undefined when the gateway can't say.
+ */
+async function readGatewayCredits(mastra: Context['mastra']): Promise<ProviderListItem['credits']> {
+  // Duck-typed: an older `@mastra/core` gateway has no `fetchCredits`.
+  const gateway = Object.values(mastra?.listGateways() ?? {}).find(candidate => candidate.id === 'mastra') as
+    | { fetchCredits?: () => Promise<ProviderListItem['credits']> }
+    | undefined;
+  return gateway?.fetchCredits?.();
+}
+
 export const GET_PROVIDERS_ROUTE = createRoute({
   method: 'GET',
   path: '/agents/providers',
@@ -2273,8 +2285,9 @@ export const GET_PROVIDERS_ROUTE = createRoute({
   requiresPermission: ['agents:read'],
   handler: async ({ mastra }) => {
     try {
-      const providers = await buildProvidersList(mastra);
-      return { providers };
+      const [providers, credits] = await Promise.all([buildProvidersList(mastra), readGatewayCredits(mastra)]);
+      if (!credits) return { providers };
+      return { providers: providers.map(provider => (provider.id === 'mastra' ? { ...provider, credits } : provider)) };
     } catch (error) {
       return handleError(error, 'Error fetching providers');
     }

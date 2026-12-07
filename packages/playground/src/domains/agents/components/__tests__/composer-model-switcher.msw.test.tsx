@@ -11,6 +11,8 @@ import { afterEach, describe, expect, it } from 'vitest';
 import { PlaygroundModelProvider } from '../../context/playground-model-context';
 import { ComposerModelSwitcher, ComposerModelWarning } from '../composer-model-switcher';
 import {
+  gatewayByokAtZeroProviders,
+  gatewayOutOfCreditsProviders,
   gatewayProviders,
   missingKeyProviders,
   openAiProviders,
@@ -259,6 +261,36 @@ describe('ComposerModelSwitcher', () => {
       const guide = await screen.findByRole('dialog', { name: 'Use your Google key' });
       expect(within(guide).getByText('GOOGLE_API_KEY')).toBeTruthy();
       expect(within(guide).getByText('GOOGLE_GENERATIVE_AI_API_KEY')).toBeTruthy();
+    });
+  });
+
+  describe('Mastra Gateway credits', () => {
+    const openPicker = async () => {
+      renderSwitcher({ provider: 'mastra', model: 'openai/gpt-5-mini' });
+      fireEvent.click(await screen.findByRole('button', { name: /^Model:/ }));
+      return screen.findByRole('dialog');
+    };
+
+    it("warns in the picker that the Gateway has no credits left, linking to the organization's add-credits page", async () => {
+      window.MASTRA_CLOUD_API_ENDPOINT = 'https://cloud.mastra.ai';
+      window.MASTRA_ORGANIZATION_ID = 'org_1';
+      mockProviderRequests(Promise.resolve(), gatewayOutOfCreditsProviders);
+
+      const picker = await openPicker();
+
+      expect(await within(picker).findByText('No Gateway credits left')).toBeTruthy();
+      expect(within(picker).getByRole('link', { name: 'Add credits' }).getAttribute('href')).toBe(
+        'https://projects.mastra.ai/add-credits/org_1',
+      );
+    });
+
+    it("doesn't warn at $0 when the key runs on the organization's own provider keys", async () => {
+      mockProviderRequests(Promise.resolve(), gatewayByokAtZeroProviders);
+
+      const picker = await openPicker();
+
+      await within(picker).findByRole('listbox');
+      expect(within(picker).queryByText('No Gateway credits left')).toBeNull();
     });
   });
 });
