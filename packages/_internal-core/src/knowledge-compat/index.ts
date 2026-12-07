@@ -355,29 +355,61 @@ export class KnowledgeInvalidSearchError extends Error {
   }
 }
 
+/** Chinese, Japanese and Korean letters, written without spaces between words (#32361). */
+const CJK_LETTER = /[\p{Script=Han}\p{Script=Hiragana}\p{Script=Katakana}\p{Script=Hangul}\u30FC]/u;
+const CJK_RUNS = /([\p{Script=Han}\p{Script=Hiragana}\p{Script=Katakana}\p{Script=Hangul}\u30FC]+)/u;
+const LETTER_OR_DIGIT = /[\p{L}\p{N}]/u;
+
 /**
- * Keyword-search words: the query split on whitespace, lowercased, deduplicated, keeping the first
+ * The search words in one whitespace-separated piece of a query. A piece with no CJK letters is one
+ * word, as typed. In a piece with CJK letters, each run of them becomes its overlapping two-letter
+ * pairs (a one-letter run stays one word), since those scripts have no spaces to split words on;
+ * the text between runs, such as the `A` in `客户A`, is a word of its own when it holds a letter or
+ * digit, and punctuation such as `，` is dropped.
+ */
+function pieceWords(piece: string): string[] {
+  if (!CJK_LETTER.test(piece)) return [piece];
+  const words: string[] = [];
+  for (const part of piece.split(CJK_RUNS)) {
+    if (!part) continue;
+    if (!CJK_LETTER.test(part)) {
+      if (LETTER_OR_DIGIT.test(part)) words.push(part);
+      continue;
+    }
+    const letters = [...part];
+    if (letters.length === 1) words.push(part);
+    for (let i = 0; i + 1 < letters.length; i++) words.push(letters[i]! + letters[i + 1]!);
+  }
+  return words;
+}
+
+/**
+ * Keyword-search words: the query split on whitespace, runs of Chinese, Japanese or Korean letters
+ * split into overlapping two-letter pairs, lowercased, deduplicated, keeping the first
  * {@link KNOWLEDGE_SEARCH_MAX_WORDS}. A hit needs at least one of them (as a case-insensitive
  * substring); an empty list means the search returns nothing. Throws
- * {@link KnowledgeInvalidSearchError} for any word over {@link KNOWLEDGE_SEARCH_MAX_WORD_LENGTH}
- * characters rather than dropping or cutting it, which would match the wrong pages.
+ * {@link KnowledgeInvalidSearchError} for any whitespace-separated piece over
+ * {@link KNOWLEDGE_SEARCH_MAX_WORD_LENGTH} characters rather than dropping or cutting it, which would
+ * match the wrong pages.
  */
 export function knowledgeSearchWords(query: string): string[] {
   const words: string[] = [];
   for (const raw of query.split(/\s+/)) {
     if (!raw) continue;
-    // Every word is checked, even past the 16 a search uses, so an over-long word is always refused.
-    // Count it as typed: lowercasing can lengthen it (İ becomes two code points). UTF-16 length is
-    // never below the code-point count, so only long words pay for the count.
+    // Every piece is checked, even past the 16 words a search uses, so an over-long one is always
+    // refused. Count it as typed: lowercasing can lengthen it (İ becomes two code points). UTF-16
+    // length is never below the code-point count, so only long pieces pay for the count.
     const length = raw.length > KNOWLEDGE_SEARCH_MAX_WORD_LENGTH ? [...raw].length : raw.length;
     if (length > KNOWLEDGE_SEARCH_MAX_WORD_LENGTH) {
       throw new KnowledgeInvalidSearchError(
         `Knowledge search words can be at most ${KNOWLEDGE_SEARCH_MAX_WORD_LENGTH} characters; one word has ${length}`,
       );
     }
-    if (words.length === KNOWLEDGE_SEARCH_MAX_WORDS) continue;
-    const word = raw.toLowerCase();
-    if (!words.includes(word)) words.push(word);
+    for (const piece of pieceWords(raw)) {
+      if (words.length === KNOWLEDGE_SEARCH_MAX_WORDS) break;
+      const word = piece.toLowerCase();
+      if (!words.includes(word)) words.push(word);
+    }
   }
   return words;
 }

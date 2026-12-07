@@ -162,6 +162,28 @@ describe('search hit order', () => {
 });
 
 describe('search words', () => {
+  it('splits Chinese, Japanese and Korean runs into overlapping letter pairs (#32361)', () => {
+    expect(knowledgeSearchWords('帮我给客户A开张专票')).toEqual([
+      '帮我',
+      '我给',
+      '给客',
+      '客户',
+      'a',
+      '开张',
+      '张专',
+      '专票',
+    ]);
+    expect(knowledgeSearchWords('データを検索')).toEqual(['デー', 'ータ', 'タを', 'を検', '検索']);
+    expect(knowledgeSearchWords('환불 정책')).toEqual(['환불', '정책']);
+    // One letter stays one word; CJK punctuation is not a word.
+    expect(knowledgeSearchWords('税 发票，退单。')).toEqual(['税', '发票', '退单']);
+    expect(knowledgeSearchWords('API设计 v2')).toEqual(['api', '设计', 'v2']);
+    // Pieces without CJK letters split exactly as before, punctuation included.
+    expect(knowledgeSearchWords('Error: a_b 50%')).toEqual(['error:', 'a_b', '50%']);
+    // A long CJK sentence keeps the first 16 pairs.
+    expect(knowledgeSearchWords('一二三四五六七八九十甲乙丙丁戊己庚辛')).toHaveLength(16);
+  });
+
   it('counts word length in characters, not UTF-16 units', () => {
     const emoji = '\u{1F600}'.repeat(128);
     expect(knowledgeSearchWords(`a ${emoji}`)).toEqual(['a', emoji]);
