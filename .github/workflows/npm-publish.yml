@@ -209,8 +209,12 @@ jobs:
           name: prerelease-tarballs
           path: ${{ runner.temp }}/tarballs
 
+      # Only on main: this job runs the dispatched branch's code, and Google's
+      # Workload Identity pool only accepts npm-publish.yml at refs/heads/main.
+      # Alphas dispatched from other branches go to npm only.
       - name: Authenticate to Google Cloud
         id: gcp
+        if: github.ref == 'refs/heads/main'
         continue-on-error: true
         uses: google-github-actions/auth@7c6bc770dae815cd3e89ee6cdf493a5fab2cc093 # v3.0.0
         with:
