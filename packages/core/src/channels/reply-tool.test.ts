@@ -1,6 +1,7 @@
 import { describe, expect, it, vi } from 'vitest';
 import { RequestContext } from '../request-context';
 import { InMemoryStore } from '../storage';
+import { RunFenceConflictError } from '../storage/run-fencing';
 
 import { CHAT_CHANNEL_RENDER_CONTEXT_KEY } from './output-processor';
 import { ChannelReplyStreamProcessor, createChannelReplyTool, partialStringField, REPLY_TOOL_NAME } from './reply-tool';
@@ -249,6 +250,28 @@ describe('reply_in_thread run again for the same call', () => {
     await tool.execute({ text: 'On it.' }, call('call-1'));
 
     expect(post).toHaveBeenCalledTimes(2);
+  });
+
+  it("doesn't post from a worker that no longer owns the run", async () => {
+    const { call, memory } = await sharedThread();
+    const conflict = new RunFenceConflictError(
+      { runId: 'run-1', generation: 1, ownerId: 'worker-a' } as never,
+      'updateThreadMetadata',
+    );
+    vi.spyOn(memory, 'updateThreadMetadata').mockRejectedValueOnce(conflict);
+    const { requestContext, post } = channelRun({ streaming: false });
+
+    await expect((await replyTool(requestContext)).execute({ text: 'On it.' }, call('call-1'))).rejects.toBe(conflict);
+    expect(post).not.toHaveBeenCalled();
+  });
+
+  it('still posts when the call could not be recorded for another reason', async () => {
+    const { call, memory } = await sharedThread();
+    vi.spyOn(memory, 'updateThreadMetadata').mockRejectedValueOnce(new Error('connection reset'));
+    const { requestContext, post } = channelRun({ streaming: false });
+
+    await (await replyTool(requestContext)).execute({ text: 'On it.' }, call('call-1'));
+    expect(post).toHaveBeenCalledTimes(1);
   });
 
   it('posts every distinct call, including one from another run that reuses the call id', async () => {

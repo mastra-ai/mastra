@@ -4,6 +4,7 @@ import { z } from 'zod';
 import { parseMemoryRequestContext } from '../memory/types';
 import type { OutputResult, Processor, ProcessOutputResultArgs, ProcessOutputStreamArgs } from '../processors';
 import type { RequestContext } from '../request-context';
+import { RunFenceConflictError } from '../storage/run-fencing';
 import type { ChunkType } from '../stream';
 import { createTool } from '../tools';
 import type { ToolExecutionContext } from '../tools/types';
@@ -65,6 +66,12 @@ export function createChannelReplyTool(requestContext: RequestContext, options: 
         const streamed = toolCallId ? replyStreams(requestContext).get(toolCallId) : undefined;
         if (toolCallId) replyStreams(requestContext).delete(toolCallId);
         if (claim === 'taken') {
+          context?.mastra
+            ?.getLogger()
+            ?.warn('[channels] skipped a reply_in_thread call that an earlier attempt already claimed', {
+              runId: context.agent?.runId,
+              toolCallId,
+            });
           await streamed?.discard();
           return { posted: true };
         }
@@ -123,6 +130,8 @@ async function claimReply(
     });
     if (!thread) return undefined;
   } catch (error) {
+    // A fenced-out worker no longer owns the run; another one does and will post.
+    if (error instanceof RunFenceConflictError) throw error;
     context?.mastra?.getLogger()?.warn('[channels] could not record a reply; posting it unrecorded', { error });
     return undefined;
   }
