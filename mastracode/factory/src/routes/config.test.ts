@@ -919,6 +919,7 @@ describe('Mastra Gateway routes with a tenant', () => {
         controller,
         modelCredentials: seed.credentials,
         memorySettings: seed.memorySettings,
+        factoryProjects: seed.projects,
       }).routes(),
     );
     return app;
@@ -1150,7 +1151,7 @@ describe('Mastra Gateway routes with a tenant', () => {
     });
 
     it("reads the organization's key before the server's, as its runs use it", async () => {
-      vi.stubEnv('MASTRA_GATEWAY_API_KEY', 'msk-gateway-server');
+      serverGatewayKey.mockReturnValue('msk-gateway-server');
       await seed.credentials.setCredential({ orgId: 'org1' }, 'mastra-gateway', {
         type: 'api_key',
         key: 'msk-gateway-org',
@@ -1160,6 +1161,34 @@ describe('Mastra Gateway routes with a tenant', () => {
       await buildApp(fakePlatform(emptyBalance)).request('/web/config/providers/mastra/credits');
 
       expect(fetch.mock.calls[0]?.[1]?.headers).toEqual({ Authorization: 'Bearer msk-gateway-org' });
+    });
+
+    it.each([
+      ['factory', 'msk-gateway-org'],
+      ['hybrid', 'msk-gateway-org'],
+      ['user', 'msk-gateway-mine'],
+    ] as const)("reads the key a %s-scoped Factory's runs use", async (modelScope, key) => {
+      await seed.credentials.setCredential({ orgId: 'org1' }, 'mastra-gateway', {
+        type: 'api_key',
+        key: 'msk-gateway-org',
+      });
+      await seed.credentials.setCredential({ orgId: 'org1', userId: 'user-a' }, 'mastra-gateway', {
+        type: 'api_key',
+        key: 'msk-gateway-mine',
+      });
+      const project = await seed.projects.create({
+        orgId: 'org1',
+        userId: 'user-a',
+        input: { name: 'Factory', modelScope },
+      });
+      const fetch = gatewayAnswers({ object: 'credits', remaining_usd: 0, byok: false, out_of_credits: true });
+
+      const res = await buildApp(fakePlatform(emptyBalance)).request(
+        `/web/config/providers/mastra/credits?factoryId=${project.id}`,
+      );
+
+      expect(res.status).toBe(200);
+      expect(fetch.mock.calls[0]?.[1]?.headers).toEqual({ Authorization: `Bearer ${key}` });
     });
   });
 

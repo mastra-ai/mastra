@@ -324,9 +324,6 @@ export const providerSchema = z.object({
     .object({
       /** Requests fail until credits are added; false while the organization's own provider keys (BYOK) can serve them. */
       outOfCredits: z.boolean(),
-      /** Dollars left; null when unlimited or unknown. */
-      remainingUsd: z.number().nullable(),
-      byok: z.boolean(),
     })
     .optional(),
 });

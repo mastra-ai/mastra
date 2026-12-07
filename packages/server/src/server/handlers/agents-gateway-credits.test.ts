@@ -21,7 +21,7 @@ describe('providers: Mastra Gateway credits', () => {
 
     const result = await GET_PROVIDERS_ROUTE.handler({ mastra } as never);
 
-    expect(result.providers.find(provider => provider.id === 'mastra')?.credits).toEqual(credits);
+    expect(result.providers.find(provider => provider.id === 'mastra')?.credits).toEqual({ outOfCredits: true });
     expect(result.providers.filter(provider => provider.credits)).toHaveLength(1);
   });
 

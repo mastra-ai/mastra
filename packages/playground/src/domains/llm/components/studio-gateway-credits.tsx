@@ -8,7 +8,7 @@ import { gatewayCredits, useOnMastraPlatform } from '../model-setup';
  * a new tab, so they're read again when the viewer comes back.
  */
 export function StudioGatewayCredits({ children }: { children: ReactNode }) {
-  const { data } = useLLMProviders({ queryOptions: { refetchOnWindowFocus: 'always' } });
+  const { data } = useLLMProviders({ queryOptions: { refetchOnWindowFocus: true } });
   const addCreditsUrl = useOnMastraPlatform().links.addCredits;
   const credits = gatewayCredits(data?.providers ?? [], addCreditsUrl);
   return <GatewayCreditsProvider credits={credits}>{children}</GatewayCreditsProvider>;

@@ -2457,8 +2457,6 @@ type Shared_Type_8 = {
   credits?:
     | {
         outOfCredits: boolean;
-        remainingUsd: number | null;
-        byok: boolean;
       }
     | undefined;
 };

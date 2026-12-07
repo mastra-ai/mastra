@@ -252,7 +252,7 @@ export function RouterSessionHost({ children }: { children: ReactNode }) {
   ]);
 
   // Run errors the gateway's credits caused offer to add them.
-  const credits = useMastraGatewayCreditsQuery().data;
+  const credits = useMastraGatewayCreditsQuery(factoryProjectId).data;
   return (
     <SessionHostContext.Provider value={host}>
       <GatewayCreditsProvider credits={credits}>{children}</GatewayCreditsProvider>

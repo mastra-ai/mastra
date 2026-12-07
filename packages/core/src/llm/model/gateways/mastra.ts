@@ -86,7 +86,6 @@ export const gatewayChatModelCatalogs = new RefreshingCache<string, string[]>({
   discardsValue: error => error instanceof GatewayCatalogError && (error.status === 401 || error.status === 403),
 });
 
-/** Whether the gateway's credits block this key's requests, as the gateway reports at `GET /v1/credits`. */
 /** The gateway's `GET /v1/credits` answer. */
 const creditsResponseSchema = z.object({
   out_of_credits: z.boolean(),
@@ -94,6 +93,7 @@ const creditsResponseSchema = z.object({
   byok: z.boolean().optional(),
 });
 
+/** Whether the gateway's credits block this key's requests, as the gateway reports at `GET /v1/credits`. */
 export interface MastraGatewayCredits {
   /** Requests fail until credits are added: none left, and no provider keys of the organization's own (BYOK) to route through. */
   outOfCredits: boolean;
