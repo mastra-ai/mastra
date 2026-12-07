@@ -93,7 +93,7 @@ export const AgentCMSBlocks = ({
     <div className={cn('flex flex-col', className)}>
       {items.length > 0 && (
         <div className="pr-2 pl-8">
-          <ContentBlocks items={items} onChange={onChange} className="flex w-full flex-col">
+          <ContentBlocks items={items} onChange={onChange} className="w-full">
             {items.map((block, index) => (
               <div key={block.id}>
                 <AgentCMSBlock

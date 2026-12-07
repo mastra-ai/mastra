@@ -23,7 +23,7 @@ export function OrderBoardCard({
       aria-label={name}
       aria-current={current ? 'true' : undefined}
       className={cn(
-        'group/card flex flex-col gap-1.75 rounded-2xl px-3.25 pt-2.75 pb-3',
+        'group/card flex flex-col gap-1.5 rounded-2xl p-3',
         'transition-shadow duration-normal ease-out-custom motion-reduce:transition-none',
         dragging ? overlaySurfaceStyle : raisedSurfaceStyle,
         current && 'outline -outline-offset-1 outline-foreground',

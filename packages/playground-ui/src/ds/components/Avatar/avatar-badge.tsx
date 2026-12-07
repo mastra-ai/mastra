@@ -25,6 +25,7 @@ const badgeSizeClasses: Record<AvatarSize, string> = {
   sm: 'min-h-2 min-w-2 [&>svg]:hidden',
   md: 'min-h-2.5 min-w-2.5 [&>svg]:size-icon-xs',
   lg: 'min-h-3 min-w-3 [&>svg]:size-icon-xs',
+  xl: 'min-h-4 min-w-4 [&>svg]:size-icon-xs',
   control: 'min-h-2.5 min-w-2.5 [&>svg]:size-icon-xs',
 };
 

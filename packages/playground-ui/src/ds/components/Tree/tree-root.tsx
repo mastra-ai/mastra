@@ -6,9 +6,26 @@ import { cn } from '@/lib/utils';
 const TREE_FOCUSABLE_ITEM_SELECTOR = '[data-tree-item-kind="folder"], [data-tree-item-kind="file"]';
 const TREE_FOLDER_TRIGGER_SELECTOR = '[data-tree-folder-trigger="true"]';
 
+/**
+ * - `plain` (default): the rows sit straight on the surface around the tree.
+ * - `inset`: a well inside a card, on the nested fill, with 4px round the rows so a hovered or selected
+ *   row's wash keeps clear of its rounded edge.
+ */
+export type TreeVariant = 'plain' | 'inset';
+
+/** The `inset` well, for a placeholder that stands in for the tree while it loads. */
+export const treeInsetStyles = 'rounded-lg bg-nested p-1';
+
+const treeVariantStyles: Record<TreeVariant, string> = {
+  plain: '',
+  inset: treeInsetStyles,
+};
+
 export interface TreeRootProps {
   selectedId?: string;
   onSelect?: (id: string) => void;
+  /** `inset` draws the tree as a well inside a card; see `TreeVariant`. */
+  variant?: TreeVariant;
   className?: string;
   children: React.ReactNode;
 }
@@ -119,7 +136,7 @@ function activateTreeItem(item: HTMLElement) {
 }
 
 export const TreeRoot = React.forwardRef<HTMLUListElement, TreeRootProps>(
-  ({ selectedId, onSelect, className, children }, ref) => {
+  ({ selectedId, onSelect, variant = 'plain', className, children }, ref) => {
     const rootRef = React.useRef<HTMLUListElement | null>(null);
 
     const handleRootRef = React.useCallback(
@@ -236,7 +253,7 @@ export const TreeRoot = React.forwardRef<HTMLUListElement, TreeRootProps>(
           <ul
             ref={handleRootRef}
             role="tree"
-            className={cn('flex flex-col text-caption', className)}
+            className={cn('flex flex-col text-caption', treeVariantStyles[variant], className)}
             onKeyDown={handleKeyDown}
           >
             {children}

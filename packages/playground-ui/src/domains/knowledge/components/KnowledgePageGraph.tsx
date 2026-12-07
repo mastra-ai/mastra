@@ -325,15 +325,11 @@ function DotNode({ data }: { data: PageNodeData }) {
         }}
       >
         {data.showCount && !standIn && !group && links && links.in + links.out > 0 ? (
-          <Txt
-            as="span"
-            variant="meta"
-            data-testid="knowledge-dot-count"
-            className="flex size-full items-center justify-center"
-            style={{ color: 'var(--background)' }}
-          >
-            {links.in + links.out}
-          </Txt>
+          <span className="flex size-full items-center justify-center">
+            <Txt as="span" variant="meta" data-testid="knowledge-dot-count" style={{ color: 'var(--background)' }}>
+              {links.in + links.out}
+            </Txt>
+          </span>
         ) : null}
       </div>
       {hover ? (
@@ -374,8 +370,8 @@ function DotNode({ data }: { data: PageNodeData }) {
           )}
         </div>
       ) : null}
-      <Handle type="target" position={Position.Top} className="!invisible" />
-      <Handle type="source" position={Position.Bottom} className="!invisible" />
+      <Handle type="target" position={Position.Top} className="invisible" />
+      <Handle type="source" position={Position.Bottom} className="invisible" />
     </div>
   );
 }
@@ -437,7 +433,7 @@ function PageNodeComponent({ data }: NodeProps<PageFlowNode & { data: PageNodeDa
         : null}
       <KnowledgeTooltip label={tip}>
         <div
-          className={`knowledge-circle flex size-full flex-col items-center justify-center gap-0.5 overflow-hidden rounded-full border-2 text-center shadow-raised ${rest ? 'hover:border-foreground' : ''}`}
+          className={`knowledge-circle flex size-full flex-col items-center justify-center gap-0.5 overflow-hidden rounded-full border-2 text-center [overflow-wrap:normal] shadow-raised ${rest ? 'hover:border-foreground' : ''}`}
           data-selected={selected || undefined}
           data-far={data.far || undefined}
           style={{
@@ -454,21 +450,24 @@ function PageNodeComponent({ data }: NodeProps<PageFlowNode & { data: PageNodeDa
           {data.far ? null : (
             <Txt
               as="span"
-              variant="meta"
+              variant="eyebrow"
               tone={page.isScope ? undefined : 'muted'}
-              className="pointer-events-none inline-flex max-w-full items-center justify-center gap-1 whitespace-nowrap uppercase"
+              className="pointer-events-none max-w-full"
               style={page.isScope ? { color: 'var(--chart-blue)' } : undefined}
               data-testid={page.isScope ? 'knowledge-scope-caption' : 'knowledge-page-caption'}
             >
-              {data.level ? <LevelIcon level={data.level} /> : null}
-              <span className="truncate">{rest ? 'More' : data.isParent ? 'Parent' : kind}</span>
+              <span className="flex max-w-full items-center justify-center gap-1.5">
+                {data.level ? <LevelIcon level={data.level} /> : null}
+                <span className="truncate">{rest ? 'More' : data.isParent ? 'Parent' : kind}</span>
+              </span>
             </Txt>
           )}
           <Txt
             as="span"
             variant={compact ? 'meta' : 'label'}
             tone="ink"
-            className={`pointer-events-none max-w-full overflow-hidden [overflow-wrap:normal] ${compact ? 'line-clamp-2' : 'line-clamp-3'}`}
+            lines={compact ? 2 : 3}
+            className="pointer-events-none max-w-full"
             style={data.far ? { color: 'var(--background)' } : undefined}
             data-testid="knowledge-circle-name"
           >
@@ -479,7 +478,9 @@ function PageNodeComponent({ data }: NodeProps<PageFlowNode & { data: PageNodeDa
               as="span"
               variant="meta"
               tone="muted"
-              className="pointer-events-none whitespace-nowrap tabular-nums"
+              wrap="nowrap"
+              numeric
+              className="pointer-events-none"
               data-testid="knowledge-sequence-item-count"
             >
               {itemCount}
@@ -521,8 +522,8 @@ function PageNodeComponent({ data }: NodeProps<PageFlowNode & { data: PageNodeDa
           </span>
         </KnowledgeTooltip>
       ) : null}
-      <Handle type="target" position={Position.Top} className="!invisible" />
-      <Handle type="source" position={Position.Bottom} className="!invisible" />
+      <Handle type="target" position={Position.Top} className="invisible" />
+      <Handle type="source" position={Position.Bottom} className="invisible" />
     </div>
   );
 }
@@ -719,7 +720,7 @@ function GraphLegend({
         aria-label="Legend"
         hidden={collapsible && !open}
         className={cn(
-          'pointer-events-none flex flex-col gap-1 rounded-lg px-2.5 py-2',
+          'pointer-events-none flex flex-col gap-1 rounded-lg px-3 py-2',
           collapsible ? overlaySurfaceStyle : raisedSurfaceStyle,
         )}
       >
@@ -731,7 +732,7 @@ function GraphLegend({
         </li>
         {levels.includes('scope') ? (
           <li className="flex items-center gap-2" data-testid="knowledge-legend-level-scope">
-            <IconLayersTwo aria-hidden className="size-icon-xs shrink-0 text-muted-foreground" />
+            <IconLayersTwo aria-hidden tone="muted" className="size-icon-xs shrink-0" />
             <Txt as="span" variant="meta" tone="muted">
               Scope, above its pages
             </Txt>
@@ -739,7 +740,7 @@ function GraphLegend({
         ) : null}
         {levels.includes('ancestor') ? (
           <li className="flex items-center gap-2" data-testid="knowledge-legend-level-ancestor">
-            <IconArrowWallUp aria-hidden className="size-icon-xs shrink-0 text-muted-foreground" />
+            <IconArrowWallUp aria-hidden tone="muted" className="size-icon-xs shrink-0" />
             <Txt as="span" variant="meta" tone="muted">
               Page above the focus
             </Txt>
@@ -790,7 +791,7 @@ function GraphLegend({
               aria-hidden
             />
             <KnowledgeTooltip label={branch.name}>
-              <Txt as="span" variant="meta" tone="muted" className="pointer-events-auto max-w-40 truncate">
+              <Txt as="span" variant="meta" tone="muted" truncate className="pointer-events-auto max-w-40">
                 {branches.length > 1
                   ? `Under ${branch.name}`
                   : branch.scope
@@ -1673,7 +1674,6 @@ function KnowledgePageGraphInner({
         )}
       />
       <GraphCanvas
-        className="rounded-[inherit]"
         nodes={drawnNodes}
         edges={emphasisedEdges}
         nodeTypes={nodeTypes}

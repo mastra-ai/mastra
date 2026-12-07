@@ -61,7 +61,7 @@ export function SourcesColumn({
             key={lane.event}
             data-link-source
             aria-label={lane.label}
-            className={cn(raisedSurfaceStyle, 'flex h-17 flex-col gap-1.75 rounded-2xl px-3.25 pt-2.75 pb-3')}
+            className={cn(raisedSurfaceStyle, 'flex h-17 flex-col gap-1.5 rounded-2xl p-3')}
           >
             {/* The order cards' title row height, so a link between two titles at one height runs straight. */}
             <div className="flex min-h-5.5 items-center gap-2">
@@ -70,21 +70,21 @@ export function SourcesColumn({
                 {lane.label}
               </Txt>
               {lane.filed !== undefined && (
-                <Txt as="span" variant="caption" tone="muted" className="tabular-nums">
+                <Txt as="span" variant="caption" tone="muted" numeric>
                   {lane.filed}
                 </Txt>
               )}
             </div>
             <div className="flex items-center gap-3">
               {lane.sources.map(source => (
-                <span key={source.key} className="flex items-center gap-1.25">
+                <span key={source.key} className="flex items-center gap-1.5">
                   {source.icon}
                   <Txt as="span" variant="caption" tone="muted">
                     {source.name}
                   </Txt>
                 </span>
               ))}
-              {pending && <SkeletonText line="text-caption" className="h-3 w-24 motion-reduce:before:animate-none" />}
+              {pending && <SkeletonText line="caption" className="h-3 w-24" />}
               {!pending && !error && lane.sources.length === 0 && (
                 <Txt as="span" variant="caption" tone="muted">
                   No source connected
@@ -100,7 +100,7 @@ export function SourcesColumn({
 
       {/* With the old route list still in charge, the order's notice says so instead. */}
       {!routeList && (
-        <div className="flex flex-col gap-2.5 px-3.25 pt-2">
+        <div className="flex flex-col gap-2 px-3 pt-2">
           <Txt as="p" variant="caption" tone="muted">
             A new issue or pull request is offered to the boards in this order. The first rule that matches keeps it.
           </Txt>

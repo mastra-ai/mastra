@@ -6,7 +6,7 @@ import { Txt } from '@/ds/components/Txt';
 
 export function SectionLoadError({ children }: { children: string }) {
   return (
-    <Txt variant="caption" tone="muted" className="m-0 px-2">
+    <Txt variant="caption" tone="muted" className="mx-2">
       {children}
     </Txt>
   );

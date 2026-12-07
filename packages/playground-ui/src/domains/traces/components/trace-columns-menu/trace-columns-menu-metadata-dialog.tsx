@@ -64,7 +64,7 @@ export function TraceColumnsMenuMetadataDialog({ keys }: TraceColumnsMenuMetadat
   return (
     <Dialog open={isMetadataDialogOpen} onOpenChange={changeOpen}>
       <DialogContent>
-        <Form onSubmit={addColumn} className="gap-0">
+        <Form onSubmit={addColumn}>
           <DialogHeader>
             <DialogTitle>Add metadata column</DialogTitle>
             <DialogDescription>

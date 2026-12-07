@@ -10,7 +10,7 @@ import { cn } from '@/lib/utils';
  * and renders a design-system `<Button>` by default — no more
  * `render={<Button />}` / `asChild` boilerplate at every call site.
  */
-export type TriggerButtonProps = Pick<ButtonProps, 'variant' | 'size' | 'tooltip'> & {
+export type TriggerButtonProps = Pick<ButtonProps, 'variant' | 'size' | 'tooltip' | 'grip'> & {
   className?: string;
   /** @deprecated Use Base UI's native `render` prop instead for stronger composition typing. */
   asChild?: boolean;
@@ -18,7 +18,7 @@ export type TriggerButtonProps = Pick<ButtonProps, 'variant' | 'size' | 'tooltip
 
 /**
  * Decides what a Base UI trigger renders:
- * - `render` provided → the call site owns the look; `variant`/`size`/`tooltip` are ignored.
+ * - `render` provided → the call site owns the look; `variant`/`size`/`tooltip`/`grip` are ignored.
  * - `asChild` + element child → that child is rendered (legacy Radix-style shim).
  * - otherwise → a `<Button>` with the given look, plus the shared `data-[popup-open]`
  *   state for the form-style variants so it reads "active" like Select/Combobox.
@@ -30,6 +30,7 @@ export function resolveTriggerRender<Render>({
   variant = 'default',
   size,
   tooltip,
+  grip,
   className,
 }: {
   render?: Render;
@@ -54,6 +55,7 @@ export function resolveTriggerRender<Render>({
         variant={variant}
         size={size}
         tooltip={tooltip}
+        grip={grip}
         className={cn(controlTriggerOpenStateFor(variant), className)}
       >
         {children}

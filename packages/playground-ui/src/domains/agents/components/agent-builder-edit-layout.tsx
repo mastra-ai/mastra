@@ -43,13 +43,13 @@ export const AgentBuilderEditLayout = ({
       {topBar}
       <div
         className={cn(
-          'flex min-h-0 min-w-0 flex-1 flex-col py-4 md:pb-10',
+          'flex min-h-0 min-w-0 flex-1 flex-col py-4 md:pb-8',
           !isCentered && 'lg:grid lg:grid-cols-[1fr_2fr] lg:grid-rows-1',
         )}
       >
         <div
           className={cn(
-            'size-full min-w-0 overflow-hidden px-4 md:px-10',
+            'size-full min-w-0 overflow-hidden px-4 md:px-8',
             isCentered && 'lg:mx-auto lg:max-w-[80ch]',
             applyMobileChatHide && 'hidden lg:block',
           )}
@@ -70,8 +70,8 @@ export const AgentBuilderEditLayout = ({
           <div
             className={cn(
               'min-w-0 overflow-hidden',
-              'flex-1 px-4 md:px-10',
-              'lg:h-full lg:min-h-0 lg:flex-none lg:pr-10 lg:pl-0',
+              'flex-1 px-4 md:px-8',
+              'lg:h-full lg:min-h-0 lg:flex-none lg:pr-8 lg:pl-0',
             )}
             data-testid="agent-builder-panel-profile"
             style={{ viewTransitionName: 'agent-builder-profile-panel' }}
