@@ -90,12 +90,14 @@ export function CompareExperimentsContent({
           Compare
         </Txt>
         <div className="grid h-full min-w-min content-start items-start overflow-x-auto overflow-y-auto">
-          <div className="py-5 text-center text-muted-foreground">
+          <div className="py-6 text-center text-muted-foreground">
             <Txt as="p">Experiments must belong to the same dataset ({datasetId}) to be compared.</Txt>
-            <Txt className="mt-2 flex items-center justify-center gap-2">
-              One of
-              <ExperimentIdLinks experimentIds={experimentIds} />
-              was not found in it.
+            <Txt className="mt-2">
+              <span className="flex items-center justify-center gap-2">
+                One of
+                <ExperimentIdLinks experimentIds={experimentIds} />
+                was not found in it.
+              </span>
             </Txt>
           </div>
         </div>

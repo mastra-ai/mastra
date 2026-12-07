@@ -226,8 +226,8 @@ export function ModelPicker() {
   if (!activeModelId && (isLoading || status === 'connecting')) {
     return (
       <div role="status" aria-label="Loading model" className="flex items-center gap-1.5">
-        <Skeleton className="size-4 rounded-full motion-reduce:before:animate-none" />
-        <Skeleton data-composer-line-hidden className="h-3.5 w-20 motion-reduce:before:animate-none" />
+        <Skeleton shape="circle" tone="subtle" className="size-4" />
+        <Skeleton data-composer-line-hidden tone="subtle" className="h-3.5 w-20" />
       </div>
     );
   }
@@ -259,7 +259,7 @@ export function ModelPicker() {
       {fallbackNotice && (
         <Tooltip>
           <TooltipTrigger render={<span role="img" aria-label={fallbackNotice} className="flex shrink-0" />}>
-            <IconArrowsRepeatRightLeft aria-hidden className="size-icon-sm text-warning-foreground" />
+            <IconArrowsRepeatRightLeft aria-hidden tone="warning" className="size-icon-sm" />
           </TooltipTrigger>
           <TooltipContent>{fallbackNotice}</TooltipContent>
         </Tooltip>

@@ -63,19 +63,22 @@ const WorkflowContent = ({ workflowId, workflow, isLoading }: WorkflowContentPro
   return (
     <div className="relative h-full min-h-0">
       {graph}
-      <PanelGroup className="pointer-events-none absolute inset-0 z-30 min-h-0 w-full min-w-0 p-2">
-        <Panel id="workflow-graph" className="pointer-events-none min-w-0" />
-        {stepDetail && !isInspectingData && (
-          <>
-            <PanelSeparator className="pointer-events-auto" />
-            <Panel id="workflow-step-detail" minSize={300} maxSize="60%" defaultSize={420} className="min-w-0">
-              <div className="pointer-events-auto h-full min-h-0 overflow-hidden rounded-studio-panel border border-border bg-background">
-                <WorkflowStepDetailContent requestContext={requestContext} />
-              </div>
-            </Panel>
-          </>
-        )}
-      </PanelGroup>
+      {/* The panels sit 8px in from the canvas's edges, over the graph. */}
+      <div className="pointer-events-none absolute inset-0 z-30 p-2">
+        <PanelGroup className="pointer-events-none min-h-0 min-w-0">
+          <Panel id="workflow-graph" className="pointer-events-none min-w-0" />
+          {stepDetail && !isInspectingData && (
+            <>
+              <PanelSeparator className="pointer-events-auto" />
+              <Panel id="workflow-step-detail" minSize={300} maxSize="60%" defaultSize={420} className="min-w-0">
+                <div className="pointer-events-auto h-full min-h-0 overflow-hidden rounded-studio-panel border border-border bg-background">
+                  <WorkflowStepDetailContent requestContext={requestContext} />
+                </div>
+              </Panel>
+            </>
+          )}
+        </PanelGroup>
+      </div>
     </div>
   );
 };

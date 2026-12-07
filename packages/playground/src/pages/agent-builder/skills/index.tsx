@@ -58,24 +58,12 @@ export default function AgentBuilderSkillsPage() {
 
     if (error) {
       if (is401UnauthorizedError(error)) {
-        return (
-          <div className="flex items-center justify-center pt-10">
-            <StudioSessionExpired />
-          </div>
-        );
+        return <StudioSessionExpired />;
       }
       if (is403ForbiddenError(error)) {
-        return (
-          <div className="flex items-center justify-center pt-10">
-            <PermissionDenied resource="skills" />
-          </div>
-        );
+        return <PermissionDenied resource="skills" />;
       }
-      return (
-        <div className="flex items-center justify-center pt-10">
-          <EmptyState tone="error" titleSlot="Failed to load skills" descriptionSlot={error.message} />
-        </div>
-      );
+      return <EmptyState tone="error" titleSlot="Failed to load skills" descriptionSlot={error.message} />;
     }
 
     if (skills.length === 0) {
@@ -116,7 +104,7 @@ export default function AgentBuilderSkillsPage() {
         variant="page"
         actionRow={
           <>
-            <ActionRow className="items-start">
+            <ActionRow align="start">
               <ActionRow.Start>
                 <PageHeader>
                   <PageHeader.Title>

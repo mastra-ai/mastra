@@ -218,7 +218,7 @@ function RoutingLayout({
         </>
       }
     >
-      <div className="relative mx-auto flex w-max items-start gap-16 max-sm:w-full max-sm:flex-col max-sm:gap-10">
+      <div className="relative mx-auto flex w-max items-start gap-16 max-sm:w-full max-sm:flex-col max-sm:gap-8">
         <RoutingSourcesColumn filed={filed} routeList={routeList} />
 
         <section
@@ -226,7 +226,7 @@ function RoutingLayout({
           aria-label="Intake order"
           className="flex w-115 shrink-0 scroll-mt-4 flex-col gap-3 max-sm:w-full"
         >
-          <Txt as="h2" variant="column" tone="muted" className="flex h-5 items-center">
+          <Txt as="h2" variant="column" tone="muted" className="my-0.5">
             Intake order
           </Txt>
           {children}

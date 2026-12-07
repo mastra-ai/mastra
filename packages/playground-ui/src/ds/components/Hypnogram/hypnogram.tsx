@@ -6,6 +6,8 @@ import type { HypnogramGeometry, HypnogramRect } from './hypnogram-geometry';
 import type { HypnogramLane, HypnogramSegment, HypnogramTick } from './hypnogram-types';
 import { ChartTooltip } from '@/ds/components/ChartTooltip';
 import { Txt } from '@/ds/components/Txt';
+import { iconTones } from '@/ds/icons/icon-tones';
+import type { IconTone } from '@/ds/icons/icon-tones';
 import { cn } from '@/lib/utils';
 
 type HypnogramContextValue = {
@@ -362,18 +364,27 @@ export function HypnogramLegend({ className, children }: { className?: string; c
 /** One entry of the key: a swatch drawn the way the plot draws that fill, and what it means. */
 export function HypnogramLegendItem({
   fill = 'solid',
+  tone,
   className,
   children,
 }: {
   fill?: HypnogramSegment['fill'];
-  /** Sets the swatch color, like a segment's `className`. */
+  /** Ink of the swatch, for segments drawn in a text tone (e.g. `muted`). Omitted, it takes the text's color. */
+  tone?: IconTone;
+  /** Sets the swatch color, like a segment's `className`, for a hue the tones don't have. */
   className?: string;
   children: ReactNode;
 }) {
   const id = `hypnogram-key${useId().replace(/[^\w-]/g, '')}`;
   return (
     <span className="flex items-center gap-1.5">
-      <svg aria-hidden width={12} height={8} viewBox="0 0 12 8" className={cn('shrink-0', className)}>
+      <svg
+        aria-hidden
+        width={12}
+        height={8}
+        viewBox="0 0 12 8"
+        className={cn('shrink-0', tone && iconTones[tone], className)}
+      >
         {fill === 'hatched' ? (
           <>
             <pattern id={id} width={4} height={4} patternUnits="userSpaceOnUse" patternTransform="rotate(45)">

@@ -38,7 +38,7 @@ export function DatasetsListExperimentsSummary({ dataset, experiments }: Dataset
       render={<Link href={`/experiments?dataset=${dataset.id}`} />}
       variant="ghost"
       size="sm"
-      className="size-full rounded-lg p-0!"
+      className="size-full"
       onClick={stopPropagation}
     >
       {badge}

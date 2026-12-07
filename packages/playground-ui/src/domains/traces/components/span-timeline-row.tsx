@@ -10,6 +10,7 @@ import { DisclosureChevron } from '@/ds/components/DisclosureChevron';
 import { HoverCard, HoverCardTrigger } from '@/ds/components/HoverCard';
 import { SegmentedName } from '@/ds/components/SegmentedName';
 import { Txt } from '@/ds/components/Txt/Txt';
+import { controlIconOnly, controlIconState } from '@/ds/primitives/control-icon';
 import { focusRing, focusRingInset } from '@/ds/primitives/transitions';
 import { cn } from '@/lib/utils';
 import { formatDuration } from '@/utils/duration';
@@ -109,11 +110,12 @@ export function SpanTimelineRow({ ctx }: SpanTimelineRowProps) {
           >
             <Txt
               as="span"
-              variant="body-sm"
+              variant="label"
+              truncate
               data-highlight={span.matchedInPayloadOnly ? undefined : ''}
               data-highlight-indirect={span.matchedInPayloadOnly ? '' : undefined}
               title={span.matchedInPayloadOnly ? 'Matches your search in this span’s details' : undefined}
-              className="min-w-0 truncate font-[450]"
+              className="min-w-0"
             >
               {kind ? <SegmentedName parts={[kind, value]} /> : span.name}
             </Txt>
@@ -138,8 +140,10 @@ export function SpanTimelineRow({ ctx }: SpanTimelineRowProps) {
               aria-label={toggleLabel}
               aria-expanded={isExpanded}
               className={cn(
-                'flex size-5 cursor-pointer items-center justify-center rounded-md',
-                'hover:bg-fill [&:hover>svg]:opacity-100 [&>svg]:size-icon-md [&>svg]:opacity-50',
+                'flex size-5 cursor-pointer items-center justify-center rounded-md hover:bg-fill [&>svg]:size-icon-md',
+                // The chevron is the toggle's label: muted at rest, full ink on hover, as the design system's controls do.
+                controlIconState,
+                controlIconOnly,
                 focusRing,
               )}
             >
@@ -150,7 +154,10 @@ export function SpanTimelineRow({ ctx }: SpanTimelineRowProps) {
       </div>
 
       <HoverCard>
-        <HoverCardTrigger render={<div />} className={cn('flex min-w-0 cursor-help', TIMELINE_TRACK_PADDING)}>
+        <HoverCardTrigger
+          render={<div className={cn('flex cursor-help', TIMELINE_TRACK_PADDING)} />}
+          className="min-w-0"
+        >
           <div className="relative flex-1">
             <TimelineGridlines />
             <div
@@ -167,7 +174,9 @@ export function SpanTimelineRow({ ctx }: SpanTimelineRowProps) {
               as="span"
               variant="body-sm"
               tone="muted"
-              className="absolute top-1/2 ml-1.5 -translate-y-1/2 whitespace-nowrap tabular-nums"
+              wrap="nowrap"
+              numeric
+              className="absolute top-1/2 ml-1.5 -translate-y-1/2"
               style={{ left: `${leftPercent + widthPercent}%` }}
             >
               {formatDuration(span.latency)}

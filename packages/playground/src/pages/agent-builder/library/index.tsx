@@ -49,24 +49,12 @@ export default function AgentBuilderLibraryPage() {
 
   const renderError = (error: Error) => {
     if (is401UnauthorizedError(error)) {
-      return (
-        <div className="flex items-center justify-center pt-10">
-          <StudioSessionExpired />
-        </div>
-      );
+      return <StudioSessionExpired />;
     }
     if (is403ForbiddenError(error)) {
-      return (
-        <div className="flex items-center justify-center pt-10">
-          <PermissionDenied resource={tab} />
-        </div>
-      );
+      return <PermissionDenied resource={tab} />;
     }
-    return (
-      <div className="flex items-center justify-center pt-10">
-        <EmptyState tone="error" titleSlot="Failed to load the library" descriptionSlot={error.message} />
-      </div>
-    );
+    return <EmptyState tone="error" titleSlot="Failed to load the library" descriptionSlot={error.message} />;
   };
 
   const body = (() => {
@@ -122,7 +110,7 @@ export default function AgentBuilderLibraryPage() {
         variant="page"
         actionRow={
           <>
-            <ActionRow className="items-start">
+            <ActionRow align="start">
               <ActionRow.Start>
                 <PageHeader>
                   <PageHeader.Title>

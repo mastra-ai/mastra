@@ -25,7 +25,7 @@ import { schedulesCrumb } from '@/domains/workflows/schedules-crumb';
 function MetaItem({ label, children }: { label: string; children: React.ReactNode }) {
   return (
     <div className="flex flex-col gap-1">
-      <Txt variant="meta" tone="muted" className="uppercase">
+      <Txt variant="eyebrow" tone="muted">
         {label}
       </Txt>
       <div>

@@ -58,22 +58,32 @@ export function StoredSkillsPicker({
           {availableSkills.map(skill => (
             <li key={skill.id} className="flex items-start hover:bg-fill-subtle">
               <Field disabled={disabled} className="min-w-0 flex-1">
-                <FieldLabel className="flex shrink items-start gap-3 p-4">
-                  <span className="mt-0.5 flex">
-                    <Checkbox
-                      checked={selected.has(skill.id)}
-                      onCheckedChange={next => (next === true ? onAttach(skill.id) : onRemove(skill.id))}
-                    />
-                  </span>
-                  <span className="flex min-w-0 flex-col">
-                    <Txt as="span" variant="column" tone="ink">
-                      {skill.name}
-                    </Txt>
-                    {skill.description && (
-                      <Txt as="span" variant="meta" tone="muted" className="mt-0.5 truncate" title={skill.description}>
-                        {skill.description}
+                <FieldLabel className="shrink">
+                  {/* The whole padded row is the label, so a click anywhere on it toggles the skill. */}
+                  <span className="flex min-w-0 flex-1 items-start gap-3 p-4">
+                    <span className="mt-0.5 flex">
+                      <Checkbox
+                        checked={selected.has(skill.id)}
+                        onCheckedChange={next => (next === true ? onAttach(skill.id) : onRemove(skill.id))}
+                      />
+                    </span>
+                    <span className="flex min-w-0 flex-col">
+                      <Txt as="span" variant="column" tone="ink">
+                        {skill.name}
                       </Txt>
-                    )}
+                      {skill.description && (
+                        <Txt
+                          as="span"
+                          variant="meta"
+                          tone="muted"
+                          truncate
+                          className="mt-0.5"
+                          title={skill.description}
+                        >
+                          {skill.description}
+                        </Txt>
+                      )}
+                    </span>
                   </span>
                 </FieldLabel>
               </Field>
