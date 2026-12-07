@@ -529,7 +529,8 @@ const MAX_KNOWLEDGE_PAGE_KEY_LENGTH = 255;
  * moment is reused, not duplicated; a page another write creates at the same path is refused as
  * already existing. `parent` may instead be the address of a held scope left for its first write
  * ({@link KnowledgeRun.defersScopeToWrite}): the scope (and a held parent it belongs to) is created in the
- * same write, after every check above, so a refused path creates no scope.
+ * same write, after every check above, so a refused path creates no scope; on a store without transactions,
+ * a store error after it is made leaves it, as it leaves parents.
  */
 async function createKnowledgePageAtPath(
   run: KnowledgeRun,
