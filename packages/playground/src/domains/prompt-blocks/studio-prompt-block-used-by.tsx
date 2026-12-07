@@ -1,13 +1,13 @@
 import { agentsUsingPromptBlock, PromptBlockEdit } from '@mastra/playground-ui/domains/prompt-blocks';
-import { useStoredAgents } from '@mastra/react/hooks/agents';
+import { useAllStoredAgents } from '@mastra/react/hooks/agents';
 
-/** The editor's Used by section, loading the stored agents. */
+/** The editor's Used by section, loading every stored agent before saying which ones use the block. */
 export function StudioPromptBlockUsedBy({ blockId }: { blockId: string }) {
-  const { data, isPending } = useStoredAgents();
+  const { data: agents, isPending } = useAllStoredAgents();
 
   if (isPending) return <PromptBlockEdit.UsedBySkeleton />;
   // A failed refetch keeps the agents it already has.
-  if (!data) return <PromptBlockEdit.UsedByError />;
+  if (!agents) return <PromptBlockEdit.UsedByError />;
 
-  return <PromptBlockEdit.UsedBy agents={agentsUsingPromptBlock(data.agents, blockId)} />;
+  return <PromptBlockEdit.UsedBy agents={agentsUsingPromptBlock(agents, blockId)} />;
 }

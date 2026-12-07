@@ -5,6 +5,7 @@ import { http, HttpResponse } from 'msw';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 
 import {
+  agentsBeforeTone,
   agentsUsingTone,
   emptyStoredAgents,
   ordersPromptBlock,
@@ -225,6 +226,24 @@ describe('StudioAgentCMSBlocks', () => {
         expect(within(menu).getByRole('menuitem', { name: 'Open prompt' })).not.toBeNull();
         expect(within(menu).getByRole('menuitem', { name: 'Copy text into instructions' })).not.toBeNull();
         expect(within(menu).getByRole('menuitem', { name: 'Remove from instructions' })).not.toBeNull();
+      });
+
+      it('names the agents that use it past the first page', async () => {
+        stubLookups();
+        stubBlock(promptBlock({ id: 'tone', name: 'Tone', activeVersionId: 'v1' }));
+        server.use(
+          http.get(`${TEST_BASE_URL}/api/stored/agents`, ({ request }) =>
+            HttpResponse.json(
+              new URL(request.url).searchParams.get('page') === '1'
+                ? { ...agentsUsingTone, page: 1, total: 2 }
+                : agentsBeforeTone,
+            ),
+          ),
+        );
+        renderBlocks([refBlock('tone')]);
+        fireEvent.click(await screen.findByRole('button', { name: 'Open actions for Tone' }));
+
+        expect(await within(await screen.findByRole('menu')).findByText('Used by Triage bot')).not.toBeNull();
       });
 
       it('copies the prompt text into the instructions', async () => {

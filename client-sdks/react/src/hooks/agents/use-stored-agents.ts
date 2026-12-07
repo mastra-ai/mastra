@@ -29,6 +29,35 @@ export const useStoredAgents = <TData = ListStoredAgentsResponse>({
   });
 };
 
+const ALL_STORED_AGENTS_PER_PAGE = 100;
+
+/**
+ * Every stored agent matching the filters, read a page at a time. It stays pending until the last page arrives,
+ * and fails if any page does, so a check across all agents (like who uses a prompt block) never sees part of them.
+ */
+export const useAllStoredAgents = <TData = StoredAgentResponse[]>({
+  queryOptions,
+  ...filters
+}: Omit<ListStoredAgentsParams, 'page' | 'perPage'> & {
+  queryOptions?: MastraQueryOptions<StoredAgentResponse[], TData>;
+} = {}): UseQueryResult<TData, Error> => {
+  const client = useMastraClient();
+
+  return useQuery({
+    // Under `stored-agents`, so every write that refreshes the list refreshes this too.
+    queryKey: ['stored-agents', 'all', filters],
+    queryFn: async () => {
+      const agents: StoredAgentResponse[] = [];
+      for (let page = 0; ; page++) {
+        const response = await client.listStoredAgents({ ...filters, page, perPage: ALL_STORED_AGENTS_PER_PAGE });
+        agents.push(...response.agents);
+        if (!response.hasMore || response.agents.length === 0) return agents;
+      }
+    },
+    ...queryOptions,
+  });
+};
+
 /**
  * Does not guard on empty ids; pass `queryOptions: { enabled }` to skip the fetch.
  */

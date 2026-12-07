@@ -237,6 +237,28 @@ describe('CMS prompt block edit page', () => {
       expect(screen.queryByRole('button', { name: 'Billing bot' })).toBeNull();
     });
 
+    it('finds the agents past the first page, and shows them loading until the last page arrives', async () => {
+      stubTonePage();
+      const lastPage = gate();
+      const [triage, billing] = storedAgents.agents;
+      server.use(
+        http.get(`${TEST_BASE_URL}/api/stored/agents`, async ({ request }) => {
+          if (new URL(request.url).searchParams.get('page') !== '1') {
+            return HttpResponse.json({ ...storedAgents, agents: billing ? [billing] : [], hasMore: true });
+          }
+          await lastPage.opened;
+          return HttpResponse.json({ ...storedAgents, agents: triage ? [triage] : [], page: 1, hasMore: false });
+        }),
+      );
+      renderPage();
+
+      expect(await screen.findByRole('status', { name: 'Loading agents' })).not.toBeNull();
+      expect(screen.queryByText('Not referenced by any agents yet.')).toBeNull();
+      lastPage.open();
+
+      expect(await screen.findByRole('button', { name: 'Triage bot' })).not.toBeNull();
+    });
+
     it('says when no agent uses the block', async () => {
       stubTonePage();
       server.use(

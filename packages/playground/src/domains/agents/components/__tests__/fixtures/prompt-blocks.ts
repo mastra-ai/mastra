@@ -54,6 +54,14 @@ export const agentsUsingTone: ListStoredAgentsResponse = {
   total: 1,
 };
 
+/** A first page of agents that don't use the Tone prompt, with more to come: `agentsUsingTone` as page 1 follows it. */
+export const agentsBeforeTone: ListStoredAgentsResponse = {
+  ...emptyStoredAgents,
+  agents: [storedAgent({ id: 'billing', name: 'Billing bot', instructions: 'Answer billing questions.' })],
+  total: 2,
+  hasMore: true,
+};
+
 /** The prompt block the server makes from the "Answer questions about orders." text block. */
 export const ordersPromptBlock: StoredPromptBlockResponse = promptBlock({
   id: 'orders',
