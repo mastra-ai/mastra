@@ -2590,6 +2590,7 @@ export function createKnowledgeSequenceTests(createStore: () => Promise<Knowledg
         await item('stamped-note', 6, { type: 'note', stampScopeIds: [eng.id] });
         await sequences.removeItem({ sequenceId: page.id, externalId: 'salary', writtenBy: importer });
         const engReader = { addresses: ['org:acme', 'team:eng'], prefixes: [], children: [] };
+        const counts: number[] = [];
         for (const read of [
           acme,
           engReader,
@@ -2599,7 +2600,11 @@ export function createKnowledgeSequenceTests(createStore: () => Promise<Knowledg
           const [summary] = await sequences.listSequenceSummaries({ pageIds: [page.id], read: read as never });
           const all = await sequences.listItems({ sequenceId: page.id, read: read as never, limit: 100 });
           expect({ read, count: summary!.itemCount }).toEqual({ read, count: all.items.length });
+          counts.push(summary!.itemCount);
         }
+        // Hiding drops stamped and unstamped items from the count.
+        expect(counts[2]).toBeLessThan(counts[1]!);
+        expect(counts[3]).toBeLessThan(counts[0]!);
       });
     });
   });
