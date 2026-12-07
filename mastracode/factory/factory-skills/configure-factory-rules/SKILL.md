@@ -28,7 +28,7 @@ The project's intake routes alone decide where provider events place and move ca
 
 `authorTrusted` and `autoStartCandidate` remain available as metadata for custom rules. To triage arrivals automatically, file them into a working triage phase with an intake route and let that phase's `runner` start on its own through `autoStart: true`, optionally narrowed with `autoStartWhen` (for example `item.trusted equals true` to limit it to trusted authors). Do not use a phase `onEnter` handler; it is ignored.
 
-Integrations take no `rules` option: passing one to an integration constructor throws, and there is no integration-wide way to replace or disable a built-in handler. Decide which items become cards and where they go with intake routes. Change how cards react to an event on the board that holds them, with `events` in its `defineBoard()` definition:
+Integrations take no `rules` option: passing one to an integration constructor throws, and there is no integration-wide way to replace or disable a built-in handler. Decide which items become cards and where they go with intake routes. Replacing a filter with intake routes only keeps unmatched items out under the intake order evaluator. A project from before it still uses `route-list`, which files every item no route takes on the default board's first phase. Before dropping the old filter, check the project with `GET .../intake-order` (the evaluator in use and how the two evaluators compare), switch it with `PUT .../intake-order` and `{ "evaluator": "intake-order" }`, and confirm the evaluator in use is `intake-order`. The default `Everything else goes to Work › Intake` route also takes every item the routes above it don't, so narrow or disable it too. Ask the user before switching a project's evaluator. Change how cards react to an event on the board that holds them, with `events` in its `defineBoard()` definition:
 
 ```typescript
 defineBoard({
@@ -51,7 +51,7 @@ defineBoard({
 });
 ```
 
-A board handler runs only for events bound to a card on that board. A handler that returns a decision decides the event for that card, `null` switches the built-in handler off for cards on that board only, and a handler that returns `undefined` (or no handler) leaves the built-in handler as the fallback. Events without a card yet, such as issue intake and filing a pull request's own card, always use the built-in handlers. Disabling a handler on a board does not disable authentication, ingestion, or reconciliation bookkeeping.
+A board handler runs only for events bound to a card on that board. A handler that returns a decision decides the event for that card, `null` switches the built-in handler off for cards on that board only, and a handler that returns `undefined` (or no handler) leaves the built-in handler as the fallback, if the event has one; events with none, such as GitHub `issueEdited`, get no decision. Events without a card yet, such as issue intake and filing a pull request's own card, always use the built-in handlers. Disabling a handler on a board does not disable authentication, ingestion, or reconciliation bookkeeping.
 
 Do not create an `actions` config or execute authoritative policy in React. Each handler returns one typed `FactoryRuleDecision` or `undefined`.
 

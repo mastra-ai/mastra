@@ -412,7 +412,7 @@ Deprecated fields still parse, but they no longer change behavior: `title` (use 
 
 ### Board event overrides
 
-A board definition can answer an integration event for its own cards. A handler that returns a decision decides the event for that card, and `null` switches the built-in handler off for cards on this board only. When the board has no handler for the event, or its handler returns `undefined`, the integration's built-in handler runs as the fallback.
+A board definition can answer an integration event for its own cards. A handler that returns a decision decides the event for that card, and `null` switches the built-in handler off for cards on this board only. When the board has no handler for the event, or its handler returns `undefined`, the integration's built-in handler runs as the fallback. Events with no built-in handler, such as GitHub `issueEdited`, get no decision in that case.
 
 ```typescript oxfmt:false
 events: {
@@ -428,7 +428,7 @@ Keys are integration IDs: `github`, `gitlab`, `linear`, `jira`, and `incidentio`
 
 Rules decide where arriving work goes and how cards react to events. Boards configure them per lane in the UI, where Factory applies the first rule that matches. Code definitions add tool-result handlers on the board's `tools` and per-board event overrides on `events`.
 
-The former `defaultFactoryRules()` API, the `MastraFactory.rules` constructor option, and the integrations' `rules` option are no longer supported. Integrations always run their built-in event handlers.
+The former `defaultFactoryRules()` API, the `MastraFactory.rules` constructor option, and the integrations' `rules` option are no longer supported. A built-in event handler can only be changed for one board's cards, through that board's `events`.
 
 ### Rule handlers
 
