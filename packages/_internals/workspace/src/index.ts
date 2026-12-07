@@ -12,6 +12,7 @@ export {
   CLONE_FAILED_MARKER_DIR,
   repoCloneFailedPath,
   guardedRepoSteps,
+  type GuardedRepoSteps,
   type GuardedRepoStepsOptions,
   REPO_HELPER_PATH,
   repoHelperInstallCommand,

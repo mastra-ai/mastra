@@ -172,9 +172,28 @@ describe('guardedSetupCommand', () => {
   });
 });
 
+/** A repository's steps in the order a single-repository template runs them. */
+const allSteps = (options: Parameters<typeof guardedRepoSteps>[0]) => {
+  const { checkout, setup } = guardedRepoSteps(options);
+  return [...checkout, ...setup];
+};
+
 describe('guardedRepoSteps', () => {
+  it('puts the clone and checkout in one phase and the setup and marker in the other', () => {
+    const { checkout, setup } = guardedRepoSteps({
+      repoDir: 'x',
+      cloneUrl: 'https://github.com/acme/x',
+      sha: 'abc',
+      setupCommands: ['pnpm i'],
+      marker: { path: repoSetupMarkerPath('x'), content: 'sha256:x' },
+      continueOnFailure: true,
+    });
+    expect(checkout.map(step => step.split(' ')[2])).toEqual(['clone', 'checkout']);
+    expect(setup.map(step => step.split(' ')[2])).toEqual(['setup', 'done']);
+  });
+
   const steps = (continueOnFailure: boolean, overrides: Partial<Parameters<typeof guardedRepoSteps>[0]> = {}) =>
-    guardedRepoSteps({
+    allSteps({
       repoDir: 'x',
       cloneUrl: 'https://github.com/acme/x',
       sha: 'abc',
@@ -242,7 +261,7 @@ describe('guardedRepoSteps', () => {
           .flatMap(line => parseRepoResult(line) ?? []),
       );
     const repoSteps = (repoDir: string, url: string, sha: string | undefined = head) =>
-      guardedRepoSteps({
+      allSteps({
         repoDir,
         cloneUrl: url,
         ...(sha ? { sha } : {}),
@@ -345,7 +364,7 @@ describe('guardedRepoSteps', () => {
       );
       path = `${bin}:${path}`;
       runAll(
-        guardedRepoSteps({
+        allSteps({
           repoDir: 'widgets',
           cloneUrl: `file://${origin}`,
           tokenEnv: 'REPO_TOKEN',
@@ -363,7 +382,7 @@ describe('guardedRepoSteps', () => {
     it('records a failing setup command and carries on', () => {
       setup();
       const results = runAll(
-        guardedRepoSteps({
+        allSteps({
           repoDir: 'widgets',
           cloneUrl: `file://${origin}`,
           setupCommands: ['exit 3', 'touch second-ran'],

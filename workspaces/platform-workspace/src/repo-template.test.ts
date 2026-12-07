@@ -593,7 +593,7 @@ describe('createRepoTemplate with repos', () => {
   const gadgets = 'https://github.com/acme/gadgets';
   const headsOf = (heads: Record<string, string>) => vi.fn(async (url: string) => heads[url]);
 
-  it('clones every repository into the working directory with its own setup and marker, then the workspace steps', async () => {
+  it('clones and checks out every repository before any setup, then the workspace steps', async () => {
     const template = await createRepoTemplate({
       repos: [
         { getRepositoryAccess: accessFor(`${widgets}.git`), setupCommand: 'pnpm i' },
@@ -611,11 +611,11 @@ describe('createRepoTemplate with repos', () => {
       cloneStep(widgets, 'widgets'),
       { method: 'runCmd', args: [`git -C "widgets" fetch origin ${SHA_1}`] },
       { method: 'runCmd', args: [`git -C "widgets" checkout ${SHA_1}`] },
-      { method: 'runCmd', args: ['cd "widgets" && pnpm i'] },
-      markerStepAt(repoSetupMarkerPath('widgets'), 'pnpm i'),
       cloneStep(gadgets, 'gadgets'),
       { method: 'runCmd', args: [`git -C "gadgets" fetch origin ${SHA_2}`] },
       { method: 'runCmd', args: [`git -C "gadgets" checkout ${SHA_2}`] },
+      { method: 'runCmd', args: ['cd "widgets" && pnpm i'] },
+      markerStepAt(repoSetupMarkerPath('widgets'), 'pnpm i'),
       { method: 'runCmd', args: ['cd "gadgets" && npm ci'] },
       { method: 'runCmd', args: ['cd "gadgets" && npm run build'] },
       markerStepAt(repoSetupMarkerPath('gadgets'), 'npm ci', 'npm run build'),
@@ -744,14 +744,16 @@ describe('createRepoTemplate with repos', () => {
     // The helper is installed once, then each step of the repository calls it.
     const guardedSteps = [
       repoHelperInstallCommand(),
-      ...guardedRepoSteps({
-        repoDir: 'widgets',
-        cloneUrl: widgets,
-        sha: SHA_1,
-        setupCommands: ['exit 7'],
-        marker: { path: repoSetupMarkerPath('widgets'), content: setupMarkerContent('exit 7') },
-        continueOnFailure: true,
-      }),
+      ...Object.values(
+        guardedRepoSteps({
+          repoDir: 'widgets',
+          cloneUrl: widgets,
+          sha: SHA_1,
+          setupCommands: ['exit 7'],
+          marker: { path: repoSetupMarkerPath('widgets'), content: setupMarkerContent('exit 7') },
+          continueOnFailure: true,
+        }),
+      ).flat(),
     ];
     expect(commands(guarded).slice(0, guardedSteps.length)).toEqual(guardedSteps);
     // The workspace steps still fail the build.
@@ -774,11 +776,11 @@ describe('createRepoTemplate with repos', () => {
       const commands = serializeSandboxTemplate(template!).operations.map(op => String(op.args[0]));
       expect(commands).toEqual([
         `git clone --depth=1 --single-branch 'https://github.com/acme/no-head-list' 'no-head-list'`,
-        'cd "no-head-list" && make',
-        markerStepAt(repoSetupMarkerPath('no-head-list'), 'make').args[0],
         `git clone --depth=1 --single-branch '${gadgets}' 'gadgets'`,
         `git -C "gadgets" fetch origin ${SHA_2}`,
         `git -C "gadgets" checkout ${SHA_2}`,
+        'cd "no-head-list" && make',
+        markerStepAt(repoSetupMarkerPath('no-head-list'), 'make').args[0],
         markerStepAt(repoSetupMarkerPath('gadgets')).args[0],
         markerStepAt(WORKSPACE_SETUP_MARKER_PATH).args[0],
       ]);

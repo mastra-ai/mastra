@@ -22,14 +22,16 @@ function buildLog(build: string, repos: Array<{ dir: string; url: string; setup:
   const steps = [
     repoHelperInstallCommand(),
     ...repos.flatMap(({ dir, url, setup }) =>
-      guardedRepoSteps({
-        repoDir: dir,
-        cloneUrl: url,
-        setupCommands: [setup],
-        marker: { path: repoSetupMarkerPath(dir), content: 'sha256:x' },
-        continueOnFailure: true,
-        retryDelaySeconds: 0,
-      }),
+      Object.values(
+        guardedRepoSteps({
+          repoDir: dir,
+          cloneUrl: url,
+          setupCommands: [setup],
+          marker: { path: repoSetupMarkerPath(dir), content: 'sha256:x' },
+          continueOnFailure: true,
+          retryDelaySeconds: 0,
+        }),
+      ).flat(),
     ),
   ];
   const lines: string[] = [];

@@ -589,7 +589,7 @@ describe('createRepoTemplate with repos', () => {
     expect(createRepoTemplate({ repos: [] })).toBeUndefined();
   });
 
-  it('lays out public repositories before private ones, each after its own pin, then the workspace steps', async () => {
+  it('clones and checks out every repository, public before private, before any setup, then the workspace steps', async () => {
     const spec = await resolve(listOptions);
     const steps = runSteps(await serializedSteps(spec));
     const start = steps.indexOf('mkdir -p "/workspace"');
@@ -603,11 +603,15 @@ describe('createRepoTemplate with repos', () => {
         marker: { path: repoSetupMarkerPath(dir), content: setupMarkerContent(setup) },
         continueOnFailure: true,
       });
+    const hello = repo('hello', 'https://github.com/octocat/hello', SHA, ['pnpm i', 'pnpm build']);
+    const widgets = repo('widgets', 'https://github.com/acme/widgets', PRIVATE_SHA, ['npm ci'], 'GH_TOKEN_0');
     expect(steps.slice(start + 1)).toEqual([
       // The helper is installed once, then each repository's steps call it.
       repoHelperInstallCommand(),
-      ...repo('hello', 'https://github.com/octocat/hello', SHA, ['pnpm i', 'pnpm build']),
-      ...repo('widgets', 'https://github.com/acme/widgets', PRIVATE_SHA, ['npm ci'], 'GH_TOKEN_0'),
+      ...hello.checkout,
+      ...widgets.checkout,
+      ...hello.setup,
+      ...widgets.setup,
       'touch .ready',
       markerStep(WORKSPACE_SETUP_MARKER_PATH, 'touch .ready'),
     ]);

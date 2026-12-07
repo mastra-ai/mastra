@@ -360,6 +360,10 @@ export function createRepoTemplate(options: PlatformRepoTemplateOptions): Platfo
     const ordered = [...repos.filter(repo => !repo.token), ...repos.filter(repo => repo.token)];
     // The guarded steps call the build helper, installed once before them.
     if (continueOnFailure && ordered.length > 0) template = template.runCmd(repoHelperInstallCommand());
+    // Every repository is cloned and checked out before any setup runs: build steps
+    // cache in a chain, so a changed setup command then never reruns a clone.
+    const checkouts: string[] = [];
+    const setups: string[] = [];
     for (const repo of ordered) {
       const { repoDir, sha, tokenEnv, setupCommands } = repo;
       // Each operation gets its own cached provider build step. Same shallow
@@ -369,7 +373,7 @@ export function createRepoTemplate(options: PlatformRepoTemplateOptions): Platfo
       // the marker is last, so it only exists once every step above ran. With
       // the guard on, a repository that can't be cloned fails on its own.
       const content = setupMarkerContent(setupCommands);
-      for (const step of guardedRepoSteps({
+      const steps = guardedRepoSteps({
         repoDir,
         cloneUrl: repo.cloneUrl,
         ...(tokenEnv ? { tokenEnv } : {}),
@@ -377,10 +381,11 @@ export function createRepoTemplate(options: PlatformRepoTemplateOptions): Platfo
         setupCommands,
         marker: { path: isList ? repoSetupMarkerPath(repoDir) : SETUP_MARKER_PATH, content },
         continueOnFailure,
-      })) {
-        template = template.runCmd(step);
-      }
+      });
+      checkouts.push(...steps.checkout);
+      setups.push(...steps.setup);
     }
+    for (const step of [...checkouts, ...setups]) template = template.runCmd(step);
     if (isList) {
       const workspaceCommands = normalizeSetupCommands(options.workspaceSetupCommand);
       for (const command of workspaceCommands) template = template.runCmd(command);

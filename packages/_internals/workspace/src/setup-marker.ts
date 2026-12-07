@@ -245,6 +245,19 @@ export function repoHelperInstallCommand(): string {
 }
 
 /**
+ * One repository's build steps in two phases. A template runs every
+ * repository's `checkout` steps before any `setup` step: build steps cache in
+ * a chain, so editing one setup command then reruns only setup steps, never a
+ * clone, and every repository is on disk when the setups run.
+ */
+export interface GuardedRepoSteps {
+  /** Clone, then fetch and check out the commit. */
+  checkout: string[];
+  /** Each setup command, then the step that writes the setup marker. */
+  setup: string[];
+}
+
+/**
  * Every build step of one repository: clone, checkout of the
  * commit, setup, marker.
  *
@@ -264,28 +277,36 @@ export function guardedRepoSteps({
   marker,
   continueOnFailure,
   retryDelaySeconds = 5,
-}: GuardedRepoStepsOptions): string[] {
+}: GuardedRepoStepsOptions): GuardedRepoSteps {
   if (!REPO_DIR_PATTERN.test(repoDir)) {
     throw new TypeError(`Repository directory "${repoDir}" must match ${REPO_DIR_PATTERN}.`);
   }
   if (!continueOnFailure) {
     const auth = tokenEnv ? `${gitAuthFlag(tokenEnv)} ` : '';
-    return [
-      repoCloneCommand({ cloneUrl, destination: repoDir, ...(tokenEnv ? { tokenEnv } : {}) }),
-      ...(sha ? [`git -C "${repoDir}" ${auth}fetch origin ${sha}`, `git -C "${repoDir}" checkout ${sha}`] : []),
-      ...setupCommands.map(command => guardedSetupCommand({ repoDir, command, continueOnFailure })),
-      setupMarkerCommand(marker.content, marker.path),
-    ];
+    return {
+      checkout: [
+        repoCloneCommand({ cloneUrl, destination: repoDir, ...(tokenEnv ? { tokenEnv } : {}) }),
+        ...(sha ? [`git -C "${repoDir}" ${auth}fetch origin ${sha}`, `git -C "${repoDir}" checkout ${sha}`] : []),
+      ],
+      setup: [
+        ...setupCommands.map(command => guardedSetupCommand({ repoDir, command, continueOnFailure })),
+        setupMarkerCommand(marker.content, marker.path),
+      ],
+    };
   }
   const delay = retryDelaySeconds === 5 ? '' : `MASTRA_REPO_RETRY_DELAY=${retryDelaySeconds} `;
   const helper = (...args: string[]) => `${delay}sh ${REPO_HELPER_PATH} ${args.join(' ')}`;
   const token = tokenEnv ? [tokenEnv] : [];
-  return [
-    helper('clone', repoDir, shellQuote(cloneUrl), ...token),
-    ...(sha ? [helper('checkout', repoDir, shellQuote(cloneUrl), shellQuote(sha), ...token)] : []),
-    ...setupCommands.map(command => helper('setup', repoDir, shellQuote(command))),
-    helper('done', repoDir, `"${marker.path}"`, `'${marker.content}'`),
-  ];
+  return {
+    checkout: [
+      helper('clone', repoDir, shellQuote(cloneUrl), ...token),
+      ...(sha ? [helper('checkout', repoDir, shellQuote(cloneUrl), shellQuote(sha), ...token)] : []),
+    ],
+    setup: [
+      ...setupCommands.map(command => helper('setup', repoDir, shellQuote(command))),
+      helper('done', repoDir, `"${marker.path}"`, `'${marker.content}'`),
+    ],
+  };
 }
 
 /**

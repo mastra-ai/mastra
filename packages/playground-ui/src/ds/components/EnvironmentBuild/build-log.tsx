@@ -1,4 +1,4 @@
-import { ArrowDown, ArrowUp, EllipsisVertical, ListFilter } from 'lucide-react';
+import { ArrowDown, ArrowUp, Check, EllipsisVertical, ListFilter, X } from 'lucide-react';
 import { useEffect, useMemo, useRef, useState } from 'react';
 import { pairRepoResults, parseBuildLogLine } from './build-log-line';
 import type { BuildLogLine } from './build-log-line';
@@ -415,6 +415,10 @@ function RepoStepText({
   };
   const text = words[step.action];
   if (step.action === 'install') return <span>Install build helpers</span>;
+  if (step.action === 'workspace-done') {
+    // Records which workspace setup commands ran, so a session knows the build finished.
+    return <span className="font-normal text-muted-foreground">Finish workspace setup</span>;
+  }
   if (step.action === 'done') {
     // Records that every step of the repository ran, whatever their outcome; the steps above say how they went.
     return <span className="font-normal text-muted-foreground">Finish {repo}</span>;
@@ -426,7 +430,10 @@ function RepoStepText({
         {running ? (
           <Spinner size="sm" aria-label="Running" />
         ) : (
-          <span aria-hidden>{ok ? '✓' : failed ? '✗' : null}</span>
+          <>
+            {ok && <Check aria-hidden className="size-icon-sm text-badge-green-foreground" strokeWidth={3} />}
+            {failed && <X aria-hidden className="text-destructive size-icon-sm" strokeWidth={3} />}
+          </>
         )}
       </span>
       <span>

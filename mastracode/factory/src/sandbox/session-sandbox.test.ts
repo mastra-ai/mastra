@@ -542,14 +542,16 @@ describe('environment setup hook', () => {
     // The real build steps for a repository whose origin doesn't exist.
     for (const step of [
       repoHelperInstallCommand(),
-      ...guardedRepoSteps({
-        repoDir: 'docs',
-        cloneUrl: `file://${path.join(dir, 'missing')}`,
-        setupCommands: [DOCS],
-        marker: { path: repoSetupMarkerPath('docs'), content: setupMarkerContent(DOCS) },
-        continueOnFailure: true,
-        retryDelaySeconds: 0,
-      }),
+      ...Object.values(
+        guardedRepoSteps({
+          repoDir: 'docs',
+          cloneUrl: `file://${path.join(dir, 'missing')}`,
+          setupCommands: [DOCS],
+          marker: { path: repoSetupMarkerPath('docs'), content: setupMarkerContent(DOCS) },
+          continueOnFailure: true,
+          retryDelaySeconds: 0,
+        }),
+      ).flat(),
     ]) {
       execFileSync('sh', ['-c', step], { cwd: boot, stdio: 'pipe' });
     }

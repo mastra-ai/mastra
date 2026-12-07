@@ -118,6 +118,11 @@ describe('parseBuildLogLine', () => {
       action: 'install',
       args: [],
     });
+    expect(
+      parseBuildLogLine(
+        `[builder 14/14] RUN mkdir -p "$(dirname ".mastra-sandbox/workspace-setup")" && printf '%s' 'sha256:46a4' > ".mastra-sandbox/workspace-setup"`,
+      ).repoStep,
+    ).toEqual({ action: 'workspace-done', args: [] });
     expect(parseBuildLogLine('[builder 2/15] RUN pnpm install').repoStep).toBeUndefined();
   });
 

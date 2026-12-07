@@ -104,11 +104,13 @@ export function parseBuildLogLine(raw: string): BuildLogLine {
 }
 
 const HELPER_INSTALL = /^RUN : install the mastra-repo build helper\b/;
+const WORKSPACE_MARKER = /^RUN mkdir -p .*> "\.mastra-sandbox\/workspace-setup"$/;
 const HELPER_CALL = /^RUN (?:\w+=\S* )*sh \.mastra-sandbox\/mastra-repo (.*)$/;
 
 /** The build helper step a `RUN` line runs, with its arguments unquoted. */
 function parseRepoStep(text: string): BuildLogLine['repoStep'] {
   if (HELPER_INSTALL.test(text)) return { action: 'install', args: [] };
+  if (WORKSPACE_MARKER.test(text)) return { action: 'workspace-done', args: [] };
   const call = HELPER_CALL.exec(text);
   if (!call) return undefined;
   const [action, repo, ...args] = shellWords(call[1] ?? '');
