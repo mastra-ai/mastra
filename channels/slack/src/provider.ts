@@ -17,7 +17,7 @@ import { createSlackAdapter, type SlackAdapter } from '@chat-adapter/slack';
 
 import { SlackManifestClient, slackApiUrl } from './client';
 import { verifySlackRequest, parseSlackFormBody, encrypt, decrypt } from './crypto';
-import { buildManifest } from './manifest';
+import { applyManagedManifestFields, buildManifest } from './manifest';
 import {
   SlackInstallationDataSchema,
   SlackPendingDataSchema,
@@ -110,7 +110,7 @@ export function resolveSlackAdapterConfig(channelConfig: SlackProviderConfig): S
  * Uses the resolved app name (config.name ?? agentName) to detect renames.
  */
 export function hashConfig(
-  opts: { description?: string; slashCommands?: SlackConnectOptions['slashCommands'] },
+  opts: { description?: string; slashCommands?: SlackConnectOptions['slashCommands']; agentView?: boolean },
   baseUrl: string,
   resolvedAppName: string,
   resolvedDescription: string,
@@ -120,6 +120,7 @@ export function hashConfig(
     description: resolvedDescription,
     slashCommands: opts.slashCommands,
     baseUrl,
+    ...(opts.agentView ? { agentView: true } : {}),
   });
   return crypto.createHash('sha256').update(normalized).digest('hex').slice(0, 16);
 }
@@ -794,7 +795,7 @@ export class SlackProvider implements ChannelProvider {
     const resolvedAppName = installation.name ?? agent.name ?? installation.agentId;
     const resolvedDescription = installation.description || agent.getDescription() || 'AI assistant powered by Mastra';
     const currentHash = hashConfig(
-      { slashCommands: installation.slashCommands },
+      { slashCommands: installation.slashCommands, agentView: this.#channelConfig.agentView },
       baseUrl,
       resolvedAppName,
       resolvedDescription,
@@ -805,7 +806,8 @@ export class SlackProvider implements ChannelProvider {
     console.log(`[Slack] Config drift detected for "${installation.agentId}" — updating manifest...`);
 
     try {
-      const manifest = buildManifest({
+      const client = this.#requireManifestClient();
+      const generated = buildManifest({
         name: resolvedAppName,
         description: resolvedDescription,
         webhookUrl: `${baseUrl}/slack/events/${installation.webhookId}`,
@@ -816,9 +818,13 @@ export class SlackProvider implements ChannelProvider {
           description: cmd.description ?? `Run ${cmd.command}`,
           usageHint: cmd.usageHint,
         })),
+        agentView: this.#channelConfig.agentView,
       });
 
-      await this.#requireManifestClient().updateApp(installation.appId, manifest);
+      const current = await client.exportManifest(installation.appId);
+      const manifest = applyManagedManifestFields(current, generated);
+
+      await client.updateApp(installation.appId, manifest);
 
       // Persist the new hash (keep stored overrides unchanged)
       const updated: SlackInstallation = { ...installation, configHash: currentHash };
@@ -829,7 +835,7 @@ export class SlackProvider implements ChannelProvider {
       );
     } catch (err) {
       const errMsg = err instanceof Error ? err.message : String(err);
-      const isAppGone = errMsg.includes('app_not_found') || errMsg.includes('no_permission');
+      const isAppGone = errMsg.includes('app_not_found') || errMsg.includes('invalid_app_id');
 
       if (isAppGone) {
         console.warn(
@@ -851,8 +857,8 @@ export class SlackProvider implements ChannelProvider {
    * applied separately.
    */
   #forwardedAdapterOptions() {
-    const { logger } = this.#channelConfig;
-    return { logger };
+    const { logger, agentView } = this.#channelConfig;
+    return { logger, ...(agentView ? { agentView: true } : {}) };
   }
 
   /**
@@ -1174,11 +1180,22 @@ export class SlackProvider implements ChannelProvider {
         description: cmd.description ?? `Run ${cmd.command}`,
         usageHint: cmd.usageHint,
       })),
+      agentView: this.#channelConfig.agentView,
     });
 
     // Apply user's manifest transform if provided
     if (config.manifest) {
       manifest = config.manifest(manifest);
+      if (manifest.features?.agent_view && manifest.features?.assistant_view) {
+        const { agent_view, assistant_view, ...restFeatures } = manifest.features;
+        manifest = {
+          ...manifest,
+          features: {
+            ...restFeatures,
+            ...(this.#channelConfig.agentView ? { assistant_view } : { agent_view }),
+          },
+        };
+      }
     }
 
     // Create the app via Slack's manifest API
@@ -1212,7 +1229,10 @@ export class SlackProvider implements ChannelProvider {
     // Store pending installation (includes auth URL for UI to fetch later)
     // Hash the same normalized slash commands that are stored, so #checkConfigDrift compares like with like.
     const configHash = hashConfig(
-      { slashCommands: normalizedCommands.length ? normalizedCommands : undefined },
+      {
+        slashCommands: normalizedCommands.length ? normalizedCommands : undefined,
+        agentView: this.#channelConfig.agentView,
+      },
       baseUrl,
       appName,
       appDescription,

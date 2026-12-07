@@ -344,6 +344,29 @@ describe('SlackManifestClient', () => {
     });
   });
 
+  describe('exportManifest', () => {
+    it('rotates tokens then returns the exported manifest', async () => {
+      const exported = {
+        display_information: { name: 'Bot' },
+        features: { assistant_view: { assistant_description: 'Helps' } },
+      };
+      mockFetch
+        .mockResolvedValueOnce(jsonResponse({ ok: true, token: 'rt', refresh_token: 'rrt' }))
+        .mockResolvedValueOnce(jsonResponse({ ok: true, manifest: exported }));
+
+      await expect(client.exportManifest('A123')).resolves.toEqual(exported);
+      expect(mockFetch.mock.calls[1]?.[0]).toContain('apps.manifest.export');
+    });
+
+    it('throws when Slack returns an error', async () => {
+      mockFetch
+        .mockResolvedValueOnce(jsonResponse({ ok: true, token: 'rt', refresh_token: 'rrt' }))
+        .mockResolvedValueOnce(jsonResponse({ ok: false, error: 'no_permission' }));
+
+      await expect(client.exportManifest('A123')).rejects.toThrow('no_permission');
+    });
+  });
+
   describe('updateApp', () => {
     it('rotates tokens then updates the manifest', async () => {
       mockFetch
