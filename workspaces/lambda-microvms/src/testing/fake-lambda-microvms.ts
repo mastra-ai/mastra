@@ -11,17 +11,15 @@
  */
 import { spawn } from 'node:child_process';
 import type { ChildProcess } from 'node:child_process';
+import { randomUUID } from 'node:crypto';
 import fs from 'node:fs';
 import http from 'node:http';
 import net from 'node:net';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import type { LambdaMicrovmsClient } from '@aws-sdk/client-lambda-microvms';
-import { sessionMembers as sandboxdSessionMembers } from '../../server/sandboxd.mjs';
 
 export const SANDBOXD = fileURLToPath(new URL('../../server/sandboxd.mjs', import.meta.url));
-/** The members of a session, read from /proc (none where there is no /proc). */
-const sessionMembers = sandboxdSessionMembers as (sid: number) => number[];
 const HOOKS = '/aws/lambda-microvms/runtime/v1/';
 export const FAKE_IMAGE_ARN = 'arn:aws:lambda:us-east-1:111122223333:microvm-image:img';
 
@@ -37,7 +35,12 @@ export interface LocalSandboxd {
   child: ChildProcess;
   api: number;
   hooks: number;
+  /** In sandboxd's environment, so in every command's: the teardown finds what this sandboxd started by it. */
+  token: string;
 }
+
+/** The environment variable that carries a sandboxd's token (not SANDBOXD_*, which sandboxd keeps from commands). */
+const TOKEN_VAR = 'MASTRA_FAKE_VM_TOKEN';
 
 /** Start one sandboxd on free ports and wait for both its listeners. */
 export async function launchSandboxd(
@@ -46,8 +49,15 @@ export async function launchSandboxd(
 ): Promise<LocalSandboxd> {
   const api = await freePort();
   const hooks = await freePort();
+  const token = randomUUID();
   const child = spawn(process.execPath, [SANDBOXD], {
-    env: { ...process.env, ...env, SANDBOXD_API_PORT: String(api), SANDBOXD_HOOK_PORT: String(hooks) },
+    env: {
+      ...process.env,
+      ...env,
+      SANDBOXD_API_PORT: String(api),
+      SANDBOXD_HOOK_PORT: String(hooks),
+      [TOKEN_VAR]: token,
+    },
     stdio: ['ignore', logs, 'ignore'],
   });
   let exited: string | undefined;
@@ -61,7 +71,7 @@ export async function launchSandboxd(
     const up =
       (await answers(`http://127.0.0.1:${hooks}${HOOKS}ready`, { method: 'POST' })) &&
       (await answers(`http://127.0.0.1:${api}/v1/status`));
-    if (up) return { child, api, hooks };
+    if (up) return { child, api, hooks, token };
     await new Promise(r => setTimeout(r, 50));
   }
   // Never ready: fail here, with what is known, rather than at a test's first call.
@@ -72,13 +82,13 @@ export async function launchSandboxd(
 }
 
 /**
- * Stop a sandboxd and, first, every command session it started: those are detached (each in a session of its own), so
- * killing sandboxd alone would leave them running on this host. A command whose output has closed can still have left
- * work in its session (`cmd >file &`), which sandboxd no longer signals: on Linux every member of each command's
- * session is killed from here (sandboxd's own sessionMembers, over /proc). The sessions are those sandboxd lists, and on
- * Linux also its children that lead a session, so a sandboxd that doesn't answer still has its sessions found. Resolves
- * once sandboxd has exited, or after 2 s; throws when its sessions could not be listed either way, rather than report a
- * teardown that may have left them running.
+ * Stop a sandboxd and, first, everything it started: its commands are detached (each in a session of its own), so
+ * killing sandboxd alone would leave them running on this host. sandboxd is asked to kill its running commands, then
+ * on Linux every process that carries this sandboxd's token in its environment (each command inherits it) is killed
+ * from /proc. That finds what a command left behind (`cmd >/dev/null &`) after its shell exited and its record was
+ * released or evicted, and never a process of another sandboxd or one that reuses a pid. Resolves once sandboxd has
+ * exited, or after 2 s. Throws when its processes could not be found either way, rather than report a teardown that may
+ * have left them running.
  */
 export function stopSandboxd(d: LocalSandboxd, signal: NodeJS.Signals = 'SIGTERM'): Promise<void> {
   // Once per sandboxd: a later call (the test's close() after a TerminateMicrovm) gets the first one's outcome, rather
@@ -95,13 +105,10 @@ const stops = new WeakMap<LocalSandboxd, Promise<void>>();
 async function stop(d: LocalSandboxd, signal: NodeJS.Signals): Promise<void> {
   const base = `http://127.0.0.1:${d.api}/v1/processes`;
   const wasRunning = d.child.exitCode === null && d.child.signalCode === null;
-  // Read before sandboxd is stopped: once it exits, its sessions are no longer its children.
-  const leaders = d.child.pid === undefined ? undefined : sessionLeadersUnder(d.child.pid);
-  let listed: number[] | undefined;
+  let listed = false;
   try {
     const list = (await (await fetch(base, { signal: AbortSignal.timeout(2_000) })).json()) as {
       id: string;
-      pid: string;
       running: boolean;
     }[];
     await Promise.all(
@@ -116,43 +123,28 @@ async function stop(d: LocalSandboxd, signal: NodeJS.Signals): Promise<void> {
           }).catch(() => {}),
         ),
     );
-    // A finished command's session can still hold a job that redirected its output away (`cmd >/dev/null &`), so it is
-    // taken too, unless its pid now leads someone else's session: Linux reuses a pid only once no process has it as
-    // its session id, so a session whose leader is gone (or is still sandboxd's child) is the command's own.
-    listed = list
-      .filter(p => {
-        if (p.running) return true;
-        const parent = parentOf(Number(p.pid));
-        return parent === undefined || parent === d.child.pid;
-      })
-      .map(p => Number(p.pid));
+    listed = true;
   } catch {
-    // sandboxd already gone, or not answering: its sessions are those found in /proc.
+    // sandboxd already gone, or not answering: its processes are those found in /proc.
   }
-  for (const sid of new Set([...(listed ?? []), ...(leaders ?? [])])) {
-    for (const member of sessionMembers(sid)) {
-      try {
-        process.kill(member, 'SIGKILL');
-      } catch {
-        // Already gone.
-      }
-    }
-  }
-  const unlisted = wasRunning && listed === undefined && leaders === undefined;
-  const gone = () => d.child.exitCode !== null || d.child.signalCode !== null;
+  const found = killMarked(d);
   const unseen = () => {
-    if (unlisted) {
+    if (wasRunning && !listed && !found) {
       throw new Error(
-        `sandboxd (pid ${d.child.pid}) stopped, but its command sessions could not be listed: any it started may still be running on this host`,
+        `sandboxd (pid ${d.child.pid}) stopped, but what it started could not be found: any of it may still be running on this host`,
       );
     }
   };
+  const gone = () => d.child.exitCode !== null || d.child.signalCode !== null;
   if (gone()) return unseen();
   const exited = new Promise<boolean>(resolve => d.child.once('exit', () => resolve(true)));
   const within = (ms: number) =>
     Promise.race([exited, new Promise<boolean>(resolve => setTimeout(resolve, ms, false))]);
   d.child.kill(signal);
-  if (await within(2_000)) return unseen();
+  const stopped = await within(2_000);
+  // A command could have forked in between: once more, now nothing is left to start one.
+  killMarked(d);
+  if (stopped) return unseen();
   // Still there: SIGKILL, and fail the teardown if even that is not confirmed, rather than leave it running unseen.
   d.child.kill('SIGKILL');
   if (!(await within(2_000)) && !gone()) {
@@ -161,41 +153,40 @@ async function stop(d: LocalSandboxd, signal: NodeJS.Signals): Promise<void> {
   unseen();
 }
 
-/** A process's parent pid, from /proc; `undefined` when it is gone (or there is no /proc). */
-function parentOf(pid: number, procDir = '/proc'): number | undefined {
-  try {
-    const stat = fs.readFileSync(path.join(procDir, String(pid), 'stat'), 'utf8');
-    return Number(stat.slice(stat.lastIndexOf(')') + 2).split(' ')[1]);
-  } catch {
-    return undefined;
-  }
-}
-
 /**
- * The processes `parent` started that lead a session of their own (sandboxd's command sessions), read from /proc;
- * `undefined` where there is no /proc to read.
+ * SIGKILL every process but sandboxd itself whose environment carries its token, until none is left (a process can
+ * fork while its siblings are killed). False where there is no /proc to read.
  */
-function sessionLeadersUnder(parent: number, procDir = '/proc'): number[] | undefined {
-  let names: string[];
-  try {
-    names = fs.readdirSync(procDir);
-  } catch {
-    return undefined;
-  }
-  const out: number[] = [];
-  for (const name of names) {
-    if (!/^\d+$/.test(name)) continue;
-    let stat: string;
+function killMarked(d: LocalSandboxd, procDir = '/proc'): boolean {
+  const mark = Buffer.from(`\0${TOKEN_VAR}=${d.token}\0`);
+  for (let round = 0; round < 5; round++) {
+    let names: string[];
     try {
-      stat = fs.readFileSync(path.join(procDir, name, 'stat'), 'utf8');
+      names = fs.readdirSync(procDir);
     } catch {
-      continue; // ended meanwhile
+      return false;
     }
-    // "pid (comm) state ppid pgrp session ...": comm may hold spaces and parentheses, so the fields count from the last ')'.
-    const fields = stat.slice(stat.lastIndexOf(')') + 2).split(' ');
-    if (Number(fields[1]) === parent && Number(fields[3]) === Number(name)) out.push(Number(name));
+    let killed = 0;
+    for (const name of names) {
+      if (!/^\d+$/.test(name) || Number(name) === d.child.pid) continue;
+      let environ: Buffer;
+      try {
+        // NUL-separated; a leading NUL lets the first variable match the same way as the others.
+        environ = Buffer.concat([Buffer.from('\0'), fs.readFileSync(path.join(procDir, name, 'environ'))]);
+      } catch {
+        continue; // ended meanwhile, or not ours to read
+      }
+      if (!environ.includes(mark)) continue;
+      try {
+        process.kill(Number(name), 'SIGKILL');
+        killed++;
+      } catch {
+        // Already gone.
+      }
+    }
+    if (!killed) break;
   }
-  return out;
+  return true;
 }
 
 export const hookUrl = (port: number, hook: string) => `http://127.0.0.1:${port}${HOOKS}${hook}`;
