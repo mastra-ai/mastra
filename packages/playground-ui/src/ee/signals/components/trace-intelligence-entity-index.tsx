@@ -36,15 +36,19 @@ export interface TraceIntelligenceEntityIndexProps {
   onViewChange: (view: TraceIntelligenceEntityView) => void;
   getEntityHref: (entity: ThemeLearningEntity) => string;
   headerAction?: ReactNode;
+  /** Shown when the session expired, with the host's way to log in again, e.g. `SessionExpired`. */
+  sessionExpired?: ReactNode;
 }
 
-function EntityIndexError({ error }: { error: Error }) {
+function EntityIndexError({
+  error,
+  sessionExpired = <SessionExpired />,
+}: {
+  error: Error;
+  sessionExpired?: ReactNode;
+}) {
   if (is401UnauthorizedError(error)) {
-    return (
-      <div className="flex h-full items-center justify-center">
-        <SessionExpired />
-      </div>
-    );
+    return <div className="flex h-full items-center justify-center">{sessionExpired}</div>;
   }
   if (is403ForbiddenError(error)) {
     return (
@@ -134,12 +138,13 @@ export function TraceIntelligenceEntityIndex({
   onViewChange,
   getEntityHref,
   headerAction,
+  sessionExpired,
 }: TraceIntelligenceEntityIndexProps) {
   const entitiesQuery = useThemeEntities(entityType);
   const { LinkComponent, signalCatalog: contextSignalCatalog, signalManagement } = useTraceIntelligence();
   const [settingsOpen, setSettingsOpen] = useState(false);
 
-  if (entitiesQuery.error) return <EntityIndexError error={entitiesQuery.error} />;
+  if (entitiesQuery.error) return <EntityIndexError error={entitiesQuery.error} sessionExpired={sessionExpired} />;
 
   const sourceEntities = entitiesQuery.data?.entities ?? [];
   const signalCatalog =
