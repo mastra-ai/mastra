@@ -479,6 +479,13 @@ export class FactoryRunBindingSupersededError extends Error {
   }
 }
 
+/** Thrown when a write scoped to a run binding lands after that binding was revoked or replaced. */
+export class FactoryRunBindingRevokedError extends Error {
+  constructor() {
+    super('Factory run binding is no longer active.');
+  }
+}
+
 export interface PrepareFactoryRunStartInput {
   orgId: string;
   userId: string;
@@ -4272,7 +4279,7 @@ export class WorkItemsStorage extends FactoryStorageDomain {
         }
         const item = toWorkItem(current);
         if (activeBindingId && !(await this.#lockActiveBinding(ops, item, activeBindingId))) {
-          throw new Error('Factory run binding is no longer active.');
+          throw new FactoryRunBindingRevokedError();
         }
         check?.(item);
         if (patch.parentWorkItemId !== undefined) {
