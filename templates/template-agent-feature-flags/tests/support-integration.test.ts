@@ -795,7 +795,7 @@ function studioStreamChunks(stream: string) {
 }
 
 test('requires_unique_demo_credentials_and_a_loopback_development_launch', async () => {
-  const { createDemoServer, permitsLocalStudio } = await import('../src/mastra/server/demo-server.ts');
+  const { createDemoServer, permitsLocalStudio } = await import('../src/mastra/server/server.ts');
   assert.throws(() => createDemoServer({ ...demoTokens, DEMO_BOB_TOKEN: '   ' }), /Configure DEMO_BOB_TOKEN/);
   for (const token of ['invalid credential', ' invalid\tcredential ', 'invalid\ncredential']) {
     assert.throws(() => createDemoServer({ ...demoTokens, DEMO_BOB_TOKEN: token }), /DEMO_BOB_TOKEN.*whitespace/);
