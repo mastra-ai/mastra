@@ -308,8 +308,17 @@ describe('TraceIntelligenceEntityIndex', () => {
     });
   });
 
+  describe('when the session expired and the host passes no way back in', () => {
+    it('shows the generic error instead of asking to log in', async () => {
+      useEntityFixture({ message: 'request failed' }, 401);
+      renderIndex();
+
+      expect(await screen.findByText('Failed to load Trace Intelligence')).toBeTruthy();
+      expect(screen.queryByText(/your session has expired/i)).toBeNull();
+    });
+  });
+
   describe.each([
-    [401, 'Your session has expired'],
     [403, 'Permission denied'],
     [500, 'Failed to load Trace Intelligence'],
   ])('when the entity request returns %i', (status, expectedText) => {

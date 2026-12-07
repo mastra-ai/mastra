@@ -23,6 +23,12 @@ const neverFetch = {
     'Domain components never fetch. The host app calls the data hook from `@mastra/react/hooks/<domain>` ' +
     'and passes the records down as props.',
 };
+const noLoadingProps = {
+  message:
+    'Domain components never take loading or error flags. The host renders an exported `XxxSkeleton` ' +
+    'while loading and an `XxxError` on failure, and the component only once its data has arrived. ' +
+    'For an action, return a promise from the callback and let the component track it.',
+};
 
 tester.run('never-fetch', mastraPlugin.rules['restricted-syntax'], {
   valid: [
@@ -44,6 +50,11 @@ tester.run('never-fetch', mastraPlugin.rules['restricted-syntax'], {
     {
       name: 'allows a callback the host passes in',
       code: 'export function LogIn({ onLogIn }: { onLogIn: () => Promise<void> }) { return onLogIn(); }',
+      options: selectors,
+    },
+    {
+      name: 'allows an error part to take the error it draws',
+      code: 'interface ChartCardErrorProps { error: Error }',
       options: selectors,
     },
   ],
@@ -89,6 +100,18 @@ tester.run('never-fetch', mastraPlugin.rules['restricted-syntax'], {
       code: "export const load = () => window.fetch('/api/audit');",
       options: selectors,
       errors: [neverFetch],
+    },
+    {
+      name: 'flags a loading flag',
+      code: 'type AgentListProps = { isLoading: boolean };',
+      options: selectors,
+      errors: [noLoadingProps],
+    },
+    {
+      name: 'flags an error on a part that does not draw it',
+      code: 'interface AgentListProps { error?: Error }',
+      options: selectors,
+      errors: [noLoadingProps],
     },
   ],
 });
