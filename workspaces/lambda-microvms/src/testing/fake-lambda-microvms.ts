@@ -116,7 +116,9 @@ async function stop(d: LocalSandboxd, signal: NodeJS.Signals): Promise<void> {
           }).catch(() => {}),
         ),
     );
-    listed = list.map(p => Number(p.pid));
+    // Running ones only: a finished command's pid may since lead someone else's session. One whose leftovers still run
+    // is listed as running.
+    listed = list.filter(p => p.running).map(p => Number(p.pid));
   } catch {
     // sandboxd already gone, or not answering: its sessions are those found in /proc.
   }
