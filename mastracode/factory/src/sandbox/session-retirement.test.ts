@@ -1069,6 +1069,21 @@ describe('SessionRetirementCoordinator.resetSessionSandbox', () => {
     expect(swapSessionSandboxVmId(session.id, 'vm-new-1')).toBeNull();
   });
 
+  it('runs no command in a remote VM before resetting it, since a hung VM would hold the reset', async () => {
+    const storage = new SourceControlStorageInMemory();
+    const session = await seedStartedSession(storage);
+    const sandbox = new VmSandbox({ vmId: 'vm-old' });
+    const entry = getSessionSandbox(session.id, 'acme/mastra', () => sandbox);
+    entry.workdir = '/workspace/mastra';
+    await sandbox.executeCommand();
+    const executeCommand = vi.spyOn(sandbox, 'executeCommand');
+
+    await expect(reset(new SessionRetirementCoordinator(), storage, session.sessionId)).resolves.toBe('reset');
+
+    expect(sandbox.deleted).toEqual(['vm-old']);
+    expect(executeCommand).not.toHaveBeenCalled();
+  });
+
   it('removes the failure markers of a local sandbox, whose disk outlives the reset', async () => {
     const storage = new SourceControlStorageInMemory();
     const session = await seedStartedSession(storage);
