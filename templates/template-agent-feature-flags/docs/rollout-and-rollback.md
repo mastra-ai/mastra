@@ -55,14 +55,16 @@ const agent = mastra.getAgentById(alphaAgent.id);
 
 Register the agent in Mastra. Its own definition supplies the ID. To try it, enable `is-alpha-tester` for Bob, then send the [authenticated demo request](support-demo.md#call-the-http-endpoint) to `POST /demo/alpha` with Bob's token. Bob receives `agentId: "alpha-agent"`. A profile outside the rollout gets HTTP 403 before generation.
 
+Studio lists AlphaAgent for inspection. Its chat sends a native agent stream request, which the demo server rejects with HTTP 403 even for an alpha tester. Use the authenticated HTTP route above to run AlphaAgent. The Agent Router chat in Studio runs the support example.
+
 Pass the loaded context as `requestContext` when invoking an agent or starting a workflow. Each consumer reads the same evaluated value. Use a boolean to choose two alternatives and a variant to index a model map.
 
-| Component    | Example expression                                                                |
-| ------------ | --------------------------------------------------------------------------------- |
-| Agent        | `isAlphaTester.read(flags) ? alphaAgent : standardAgent`                          |
-| Workflow     | `workflowV2.read(flags) ? workflowV2Implementation : stableWorkflow`              |
-| Tools        | `advancedDocumentAnalysis.read(requestContext) ? { analyzeDocument } : {}`        |
-| Instructions | `isAlphaTester.read(requestContext) ? previewInstructions : standardInstructions` |
-| Model        | `models[experimentalModel.read(requestContext)]`                                  |
+| Component    | Example expression                                                                                   |
+| ------------ | ---------------------------------------------------------------------------------------------------- |
+| Agent        | `isAlphaTester.read(flags) ? alphaAgent : standardAgent`                                             |
+| Workflow     | `workflowV2.read(flags) ? workflowV2Implementation : stableWorkflow`                                 |
+| Tools        | `toolsByFlag(advancedDocumentAnalysis, { analyzeDocument })`                                         |
+| Instructions | `instructionByFlag(isAlphaTester, { enabled: previewInstructions, disabled: standardInstructions })` |
+| Model        | `modelByFlag(experimentalModel, models)`                                                             |
 
 The support demo explicitly selects its four rollout flags and saves them in its workflow checkpoint. Its protected actions use the additional live permit described above.

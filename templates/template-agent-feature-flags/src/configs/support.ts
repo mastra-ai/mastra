@@ -21,5 +21,9 @@ export const supportSettings = {
     stable: 'Answer as a customer support agent. Give a concise answer with one practical next step.',
     beta: 'Triage the support issue. Summarize the impact and give prioritized troubleshooting steps.',
   },
+  documentInstructions: {
+    enabled: 'When asked to analyze a supplied document, use the analyzeDocument tool.',
+    disabled: 'Use the details provided in the request and ask for any missing information.',
+  },
   defaultMaxSteps: 3,
 } as const;

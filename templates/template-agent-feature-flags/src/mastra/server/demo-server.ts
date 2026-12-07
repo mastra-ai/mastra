@@ -1,12 +1,10 @@
 import { SimpleAuth, type MiddlewareHandler } from '@mastra/core/server';
-import { createRoute, HTTPException } from '@mastra/server/server-adapter';
 import { z } from 'zod';
 import { exampleProfiles } from '../../configs/profiles.ts';
-import { routeSupportInStudio, supportResultSchema, supportRouter } from '../../configs/support-routing.ts';
+import { routeSupportInStudio } from '../../configs/support-routing.ts';
 import { agents } from '../agents/index.ts';
 import { agentMessageSchema, type AgentRouteHandler } from '../core/agent-router.ts';
-import { alphaRoute } from './alpha-route.ts';
-import { alphaAgent } from '../agents/alpha-agent.ts';
+import { apiRoutes } from './api-routes.ts';
 import { agentRouterId } from '../agents/agent-router.ts';
 import { isMastraPlatform } from '../core/storage.ts';
 import { bindAgentRouterRequest } from '../tools/route-agent-request.ts';
@@ -52,8 +50,14 @@ export function permitsLocalStudio(env: NodeJS.ProcessEnv, bindHost: string) {
   );
 }
 
-function permitsRoute(method: string, path: string, localStudio: boolean, agentPaths: ReadonlySet<string>) {
-  if (method === 'POST' && (path === '/demo/support' || path === '/demo/alpha')) return true;
+function permitsRoute(
+  method: string,
+  path: string,
+  localStudio: boolean,
+  agentPaths: ReadonlySet<string>,
+  routes: typeof apiRoutes,
+) {
+  if (routes.some(route => route.method === method && route.path === path)) return true;
   if (!localStudio) return false;
   if (method === 'POST') return path === createRunPath || path === streamPath || path === routerStreamPath;
   return method === 'GET' && (studioReadPaths.has(path) || agentPaths.has(path) || studioRunPath.test(path));
@@ -84,28 +88,7 @@ const studioAgentStreamSchema = z.object({
   requestContext: z.strictObject({ exampleProfile: z.string() }),
 });
 
-const supportRoute = createRoute({
-  path: '/demo/support',
-  method: 'POST',
-  responseType: 'json',
-  requiresAuth: true,
-  authTransport: 'bearer',
-  bodySchema: z.object({ message: agentMessageSchema }),
-  responseSchema: supportResultSchema,
-  handler: async ({ mastra, message, request, requestContext, abortSignal }) => {
-    const user = requestContext.get('user') as DemoUser | undefined;
-    if (!user || !/^Bearer [^\s]+$/i.test(request?.headers.get('Authorization') ?? '')) {
-      throw new HTTPException(401, { message: 'A valid bearer token is required.' });
-    }
-    const result = await supportRouter.route(mastra, message, user, undefined, abortSignal);
-    if ('stop' in result) {
-      throw new HTTPException(409, { res: Response.json(result, { status: 409 }) });
-    }
-    return result;
-  },
-});
-
-export function createDemoAccess(
+export function createDemoServer(
   env: NodeJS.ProcessEnv = process.env,
   routeStudioAgent: AgentRouteHandler = routeSupportInStudio,
   registeredAgents: Record<string, { readonly id: string }> = agents,
@@ -119,7 +102,9 @@ export function createDemoAccess(
         : configuredHost || '127.0.0.1'
       : configuredHost;
   const localStudio = permitsLocalStudio(env, host ?? '0.0.0.0');
-  const agentPaths = new Set(Object.values(registeredAgents).map(agent => `/api/agents/${agent.id}`));
+  const agentIds = Object.values(registeredAgents).map(agent => agent.id);
+  const agentPaths = new Set(agentIds.map(id => `/api/agents/${id}`));
+  const routes = apiRoutes.filter(route => !('requiredAgent' in route) || agentIds.includes(route.requiredAgent));
   const tokens: Record<string, DemoUser> = Object.create(null);
   const profiles = new Map<string, DemoUser>();
   for (const [id, { tokenEnv, ...profile }] of Object.entries(exampleProfiles)) {
@@ -138,7 +123,7 @@ export function createDemoAccess(
     mapUserToResourceId: user => user.id,
     authorizeUser: (_user, request) => {
       const raw = request instanceof Request ? request : request.raw;
-      return Boolean(raw && permitsRoute(raw.method, new URL(raw.url).pathname, localStudio, agentPaths));
+      return Boolean(raw && permitsRoute(raw.method, new URL(raw.url).pathname, localStudio, agentPaths, routes));
     },
   });
 
@@ -231,7 +216,7 @@ export function createDemoAccess(
       auth,
       mcp: { enabled: false as const },
       middleware,
-      apiRoutes: agentPaths.has(`/api/agents/${alphaAgent.id}`) ? [supportRoute, alphaRoute] : [supportRoute],
+      apiRoutes: routes,
     },
     studio: { auth },
   };

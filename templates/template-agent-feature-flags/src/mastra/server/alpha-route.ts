@@ -4,11 +4,11 @@ import { featureFlags } from '../../configs/feature-flags.ts';
 import { alphaAgent } from '../agents/alpha-agent.ts';
 import { agentMessageSchema } from '../core/agent-router.ts';
 import { loadFlagContext } from '../core/feature-flags/posthog.ts';
-import type { FlagSubject } from '../core/feature-flags/resolver.ts';
+import { requireBearerSubject } from './bearer-subject.ts';
 
 const { isAlphaTester } = featureFlags;
 
-export const alphaRoute = createRoute({
+const route = createRoute({
   path: '/demo/alpha',
   method: 'POST',
   requiresAuth: true,
@@ -17,10 +17,7 @@ export const alphaRoute = createRoute({
   bodySchema: z.strictObject({ message: agentMessageSchema }),
   responseSchema: z.object({ agentId: z.string(), answer: z.string() }),
   handler: async ({ mastra, message, request, requestContext, abortSignal }) => {
-    const user = requestContext.get('user') as FlagSubject | undefined;
-    if (!user || !/^Bearer [^\s]+$/i.test(request?.headers.get('Authorization') ?? '')) {
-      throw new HTTPException(401, { message: 'A valid bearer token is required.' });
-    }
+    const user = requireBearerSubject(request, requestContext);
     const flags = await loadFlagContext(user, isAlphaTester);
     if (!isAlphaTester.read(flags)) throw new HTTPException(403, { message: 'Alpha access is required.' });
 
@@ -29,3 +26,5 @@ export const alphaRoute = createRoute({
     return { agentId: agent.id, answer: result.text };
   },
 });
+
+export const alphaRoute = { ...route, requiredAgent: alphaAgent.id };

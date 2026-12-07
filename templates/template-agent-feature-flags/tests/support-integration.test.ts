@@ -795,13 +795,13 @@ function studioStreamChunks(stream: string) {
 }
 
 test('requires_unique_demo_credentials_and_a_loopback_development_launch', async () => {
-  const { createDemoAccess, permitsLocalStudio } = await import('../src/mastra/server/access.ts');
-  assert.throws(() => createDemoAccess({ ...demoTokens, DEMO_BOB_TOKEN: '   ' }), /Configure DEMO_BOB_TOKEN/);
+  const { createDemoServer, permitsLocalStudio } = await import('../src/mastra/server/demo-server.ts');
+  assert.throws(() => createDemoServer({ ...demoTokens, DEMO_BOB_TOKEN: '   ' }), /Configure DEMO_BOB_TOKEN/);
   for (const token of ['invalid credential', ' invalid\tcredential ', 'invalid\ncredential']) {
-    assert.throws(() => createDemoAccess({ ...demoTokens, DEMO_BOB_TOKEN: token }), /DEMO_BOB_TOKEN.*whitespace/);
+    assert.throws(() => createDemoServer({ ...demoTokens, DEMO_BOB_TOKEN: token }), /DEMO_BOB_TOKEN.*whitespace/);
   }
   assert.throws(
-    () => createDemoAccess({ ...demoTokens, DEMO_BOB_TOKEN: demoTokens.DEMO_ALICE_TOKEN }),
+    () => createDemoServer({ ...demoTokens, DEMO_BOB_TOKEN: demoTokens.DEMO_ALICE_TOKEN }),
     /tokens must be unique/,
   );
   assert.equal(permitsLocalStudio({ MASTRA_DEV: 'true' }, '127.0.0.1'), true);
@@ -822,6 +822,16 @@ test('only alpha testers can invoke AlphaAgent independently of the support roll
     }),
     403,
   );
+  const session = await request('/api/auth/credentials/sign-in', studioHeaders, {
+    email: 'operator@example.test',
+    password: demoTokens.DEMO_BOB_TOKEN,
+  });
+  await requireStatus(session, 200);
+  const cookie = session.headers.get('set-cookie')?.split(';', 1)[0];
+  assert.ok(cookie);
+  const studioSession = { ...studioHeaders, Cookie: cookie };
+  await requireStatus(await request('/api/agents/alpha-agent', studioSession), 200);
+  await requireStatus(await request('/api/agents/alpha-agent/stream', studioSession, studioAgentTurn('bob')), 403);
   assert.equal(services.requests.length, 0);
   const result = await request('/demo/alpha', bearer(demoTokens.DEMO_BOB_TOKEN), body);
   assert.equal(JSON.parse(await requireStatus(result, 200)).agentId, 'alpha-agent');
