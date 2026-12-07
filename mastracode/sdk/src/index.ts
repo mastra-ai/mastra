@@ -2551,6 +2551,7 @@ export const createMastraCode = bootLocalAgentController;
 export { builtinSubagents, resolveSubagentsSetting } from './agents/subagents/index.js';
 export * from './knowledge-inspector.js';
 export { LOCAL_KNOWLEDGE_ORG_ID } from './knowledge-scope.js';
+export { NOTIFICATION_NOT_BEFORE_METADATA_KEY } from './utils/notification-not-before.js';
 
 /**
  * Programmatic headless API. `runMC` runs an already-built controller/session

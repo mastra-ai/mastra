@@ -1,3 +1,4 @@
+import { NOTIFICATION_NOT_BEFORE_METADATA_KEY } from '@mastra/code-sdk';
 import type { MountedMastraCode } from '@mastra/code-sdk';
 import type { SendNotificationSignalInput } from '@mastra/core/notifications';
 
@@ -20,6 +21,9 @@ export type FactoryDeliveryController = Pick<
   | 'createSession'
   | 'getCurrentAgent'
 >;
+
+/** The code agent, which can send to a stored thread while no session for it is live. */
+export type FactoryDeliveryAgent = Pick<MountedMastraCode['codeAgent'], 'sendNotificationSignal'>;
 
 export interface FactoryDeliveryTarget {
   /** The target's source-control session id. */
@@ -53,6 +57,10 @@ export type FactoryDeliveryResult =
  * A target that isn't live is created first, as its row's owner and bound to
  * the stored thread: waking a resource no session owns starts a run with no
  * model. A live session's thread is never switched.
+ *
+ * With a future `notBefore` and an `agent`, a target that isn't live is not
+ * created: the notification is stored for later, and the dispatcher that
+ * delivers it brings the session online when it is due.
  */
 export async function deliverFactorySessionNotification({
   controller,
@@ -61,6 +69,8 @@ export async function deliverFactorySessionNotification({
   notification,
   onlyIfLive = false,
   runs,
+  notBefore,
+  agent,
 }: {
   controller: FactoryDeliveryController;
   sessions: Pick<SourceControlSessionLookup, 'getBySessionId'>;
@@ -70,6 +80,10 @@ export async function deliverFactorySessionNotification({
   notification: Omit<SendNotificationSignalInput, 'source'>;
   /** Skip, without creating anything, when no live session owns the target (stage notices). */
   onlyIfLive?: boolean;
+  /** Deliver no earlier than this; the code agent's delivery policy defers it until then. */
+  notBefore?: Date;
+  /** Sends a `notBefore` notification when the target isn't live, so the target is not created just to wait. */
+  agent?: FactoryDeliveryAgent;
 }): Promise<FactoryDeliveryResult> {
   const thread = await controller.queryThreadById({ threadId: target.threadId });
   if (!thread) return { delivered: 'skipped', reason: 'thread-not-found' };
@@ -87,7 +101,8 @@ export async function deliverFactorySessionNotification({
   // No request context: without a user the controller's access check is a no-op,
   // and this is a server-side lookup on the target's behalf, not the sender's.
   let session = await controller.getSession(target.sessionId);
-  if (!session) {
+  const waitingAgent = notBefore && notBefore.getTime() > Date.now() ? agent : undefined;
+  if (!session && !waitingAgent) {
     if (onlyIfLive) return { delivered: 'skipped', reason: 'offline' };
     const row = await loadRow();
     if (!row?.factoryProjectId) return { delivered: 'skipped', reason: 'session-not-found' };
@@ -105,13 +120,18 @@ export async function deliverFactorySessionNotification({
 
   // Read before sending: the send itself starts a run on an idle target. Delivery is per thread,
   // so a run on another thread of the same session leaves the target thread idle.
-  const busy = session.stream.isActive() && session.thread.getId() === target.threadId;
-  const result = await controller
-    .getCurrentAgent(session)
-    .sendNotificationSignal(
-      { ...notification, source: FACTORY_SESSION_NOTIFICATION_SOURCE },
-      { resourceId: ownerResourceId, threadId: target.threadId },
-    );
+  const busy = session ? session.stream.isActive() && session.thread.getId() === target.threadId : false;
+  const sender = session ? controller.getCurrentAgent(session) : waitingAgent!;
+  const result = await sender.sendNotificationSignal(
+    {
+      ...notification,
+      source: FACTORY_SESSION_NOTIFICATION_SOURCE,
+      ...(notBefore
+        ? { metadata: { ...notification.metadata, [NOTIFICATION_NOT_BEFORE_METADATA_KEY]: notBefore.toISOString() } }
+        : {}),
+    },
+    { resourceId: ownerResourceId, threadId: target.threadId },
+  );
   await Promise.all([result.persisted, result.accepted].filter(Boolean));
 
   const notificationId = result.record.id;
