@@ -48,6 +48,56 @@ export function gatewayServesObservationalMemory(apiKey: string | undefined): bo
   return apiKey.startsWith('msk_');
 }
 
+type GatewayCallOptions = Parameters<ReturnType<ReturnType<typeof createOpenRouter>['chat']>['doStream']>[0];
+type ReasoningEffort = 'low' | 'medium' | 'high';
+type GatewayReasoning = { effort: ReasoningEffort } | { max_tokens: number };
+
+const REASONING_EFFORTS = new Set<unknown>(['low', 'medium', 'high']);
+
+function asRecord(value: unknown): Record<string, unknown> | undefined {
+  return typeof value === 'object' && value !== null ? (value as Record<string, unknown>) : undefined;
+}
+
+/** Reads a reasoning setting from one provider's standard options, e.g. `openai.reasoningEffort`. */
+function reasoningFrom(provider: string, options: Record<string, unknown> | undefined): GatewayReasoning | undefined {
+  if (!options) return undefined;
+  if (provider === 'openai') {
+    const effort = options.reasoningEffort;
+    return REASONING_EFFORTS.has(effort) ? { effort: effort as ReasoningEffort } : undefined;
+  }
+  const budget =
+    provider === 'anthropic'
+      ? asRecord(options.thinking)?.budgetTokens
+      : provider === 'google'
+        ? asRecord(options.thinkingConfig)?.thinkingBudget
+        : undefined;
+  return typeof budget === 'number' && budget > 0 ? { max_tokens: budget } : undefined;
+}
+
+/**
+ * Gateway models are called through the OpenRouter client, which only reads `providerOptions.openrouter`.
+ * Carry a reasoning setting given in the standard `openai`/`anthropic`/`google` options over to it,
+ * preferring the model's own provider, so callers needn't know how the gateway is reached.
+ */
+function withGatewayReasoning(options: GatewayCallOptions, routerId: string): GatewayCallOptions {
+  const providerOptions = options.providerOptions;
+  if (!providerOptions || asRecord(providerOptions.openrouter)?.reasoning) return options;
+  const modelProvider = routerId.split('/')[1];
+  const order = [modelProvider, 'openai', 'anthropic', 'google'].filter(
+    (p, i, all): p is string => !!p && all.indexOf(p) === i,
+  );
+  let reasoning: GatewayReasoning | undefined;
+  for (const provider of order) {
+    reasoning = reasoningFrom(provider, asRecord(providerOptions[provider]));
+    if (reasoning) break;
+  }
+  if (!reasoning) return options;
+  return {
+    ...options,
+    providerOptions: { ...providerOptions, openrouter: { ...providerOptions.openrouter, reasoning } },
+  };
+}
+
 /**
  * Every request to the gateway's chat endpoint goes through a model built here, whichever gateway
  * or caller asked for it, so this is where its provider tools are made runnable.
@@ -58,8 +108,10 @@ function withGatewayProviderTools(
 ): GatewayLanguageModel {
   const doGenerate = model.doGenerate.bind(model);
   const doStream = model.doStream.bind(model);
-  model.doGenerate = async options => doGenerate(prepareToolsForMastraGateway(options, routerId));
-  model.doStream = async options => doStream(prepareToolsForMastraGateway(options, routerId));
+  const prepare = (options: GatewayCallOptions) =>
+    withGatewayReasoning(prepareToolsForMastraGateway(options, routerId), routerId);
+  model.doGenerate = async options => doGenerate(prepare(options));
+  model.doStream = async options => doStream(prepare(options));
   return markMastraGatewayChatModel(model) as unknown as GatewayLanguageModel;
 }
 

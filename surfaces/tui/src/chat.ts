@@ -226,6 +226,26 @@ export class ChatView extends Container {
         );
       },
     },
+    cost: {
+      description: 'Show token usage for this session',
+      run: (_args, chat) => {
+        const { usage } = this.state;
+        const rows: [string, number][] = [
+          ['Input', usage.input],
+          ['  cached', usage.cached],
+          ['Output', usage.output],
+          ['  reasoning', usage.reasoning],
+          ['Total', usage.input + usage.output],
+          ['Last prompt', usage.context],
+        ];
+        chat.notice(
+          [
+            `Token usage · ${usage.steps} step${usage.steps === 1 ? '' : 's'}`,
+            ...rows.map(([k, v]) => `  ${theme.fg('accent', k.padEnd(14))}${v.toLocaleString()}`),
+          ].join('\n'),
+        );
+      },
+    },
     attach: {
       description: 'Attach a file to your next message (/attach clear to drop them)',
       run: async (args, chat) => {
@@ -244,11 +264,37 @@ export class ChatView extends Container {
         chat.notice(`Attached to your next message: ${this.attachments.map(a => a.filename).join(', ')}`);
       },
     },
+    think: {
+      description: 'Set reasoning effort: /think low|medium|high|default',
+      run: async (args, chat) => {
+        const settings = this.options.session.runSettings;
+        let level = args.toLowerCase();
+        if (!level) {
+          const picked = await chat.pick(
+            'Reasoning effort',
+            [
+              { label: 'Agent default', description: "the agent's own setting", value: 'default' },
+              { label: 'Low', description: 'light reasoning', value: 'low' },
+              { label: 'Medium', description: 'balanced reasoning', value: 'medium' },
+              { label: 'High', description: 'deep reasoning', value: 'high' },
+            ] as const,
+            settings.thinking ?? 'default',
+          );
+          if (!picked) return;
+          level = picked;
+        }
+        if (level === 'default') delete settings.thinking;
+        else if (level === 'low' || level === 'medium' || level === 'high') settings.thinking = level;
+        else return chat.notice('Usage: /think low|medium|high|default');
+        chat.notice(`Thinking: ${settings.thinking ?? 'agent default'} — applies from your next message`);
+        this.sync();
+      },
+    },
     settings: {
-      description: 'Set tool approval, temperature, and max steps for your runs',
+      description: 'Set tool approval, thinking, temperature, and max steps for your runs',
       run: async (_args, chat) => {
         const settings = this.options.session.runSettings;
-        let last: 'temperature' | 'maxSteps' | 'approval' | undefined;
+        let last: 'temperature' | 'maxSteps' | 'approval' | 'thinking' | undefined;
         for (;;) {
           const choice = await chat.pick(
             'Run settings',
@@ -258,6 +304,7 @@ export class ChatView extends Container {
                 description: settings.requireToolApproval ? 'ask before every tool call' : 'agent default',
                 value: 'approval',
               },
+              { label: 'Thinking', description: settings.thinking ?? 'agent default', value: 'thinking' },
               {
                 label: 'Temperature',
                 description: settings.temperature?.toString() ?? 'model default',
@@ -271,6 +318,12 @@ export class ChatView extends Container {
           last = choice;
           if (choice === 'approval') {
             settings.requireToolApproval = !settings.requireToolApproval;
+            continue;
+          }
+          if (choice === 'thinking') {
+            const order = [undefined, 'low', 'medium', 'high'] as const;
+            settings.thinking = order[(order.indexOf(settings.thinking) + 1) % order.length];
+            if (!settings.thinking) delete settings.thinking;
             continue;
           }
           const value = await chat.ask(
@@ -510,6 +563,8 @@ export class ChatView extends Container {
         const tone = lastRun.outcome === 'failed' ? 'error' : lastRun.outcome === 'aborted' ? 'warning' : 'success';
         model += ' ' + theme.fg(tone, formatStatusDuration(lastRun.durationMs, { includeSeconds: true }) + icon);
       }
+      const { thinking } = this.options.session.runSettings;
+      if (thinking) model += theme.fg('muted', ` think:${thinking}`);
       parts.push(model);
     }
     if (goal) {

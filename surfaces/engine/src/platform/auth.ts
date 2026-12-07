@@ -1,15 +1,18 @@
 import { MastraPlatform } from '@mastra/platform';
 import {
+  clearCredentials,
+  listOrganizations,
   loadCredentials,
   platformApiUrl,
   refreshCredentials,
   refreshingFetch,
+  saveCredentials,
   startBrowserLogin,
   verifyToken,
 } from '@mastra/platform/auth';
-import type { BrowserLogin, Credentials } from '@mastra/platform/auth';
+import type { BrowserLogin, Credentials, PlatformOrganization } from '@mastra/platform/auth';
 
-export type { Credentials };
+export type { Credentials, PlatformOrganization };
 
 /** Credentials are shared with the `mastra` CLI, so logging in with either signs in both. */
 export class PlatformAuth {
@@ -36,5 +39,20 @@ export class PlatformAuth {
       organizationId: creds.currentOrgId ?? creds.organizationId,
       fetch: refreshingFetch(creds, { apiUrl: this.apiUrl }),
     });
+  }
+
+  /** Deletes the saved credentials (shared with the `mastra` CLI). */
+  logout(): Promise<void> {
+    return clearCredentials();
+  }
+
+  organizations(creds: Credentials): Promise<PlatformOrganization[]> {
+    return listOrganizations(creds.token, { apiUrl: this.apiUrl });
+  }
+
+  /** Makes `orgId` the current organization for `creds` and saves it, like `mastra auth orgs switch`. */
+  async switchOrganization(creds: Credentials, orgId: string): Promise<void> {
+    creds.currentOrgId = orgId;
+    await saveCredentials(creds);
   }
 }

@@ -149,6 +149,28 @@ export class PlatformFlow {
     });
   }
 
+  /** Signs out and returns home with no saved account. */
+  async logout() {
+    await this.guard(async () => {
+      await this.auth.logout();
+      this.creds = undefined;
+      this.set({ name: 'home', saved: null });
+    });
+  }
+
+  organizations() {
+    return this.auth.organizations(this.requireCreds());
+  }
+
+  /** Switches the current organization and shows its projects. */
+  async switchOrganization(orgId: string) {
+    const creds = this.requireCreds();
+    await this.guard(async () => {
+      await this.auth.switchOrganization(creds, orgId);
+      await this.showProjects(creds);
+    });
+  }
+
   /** Steps back one screen; no-op where there is nowhere to go. */
   async back() {
     const step = this.step;

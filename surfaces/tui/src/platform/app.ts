@@ -203,6 +203,29 @@ export class PlatformApp {
       commands: {
         threads: { description: 'Switch to another conversation', run: () => void this.flow.showThreads() },
         new: { description: 'Start a new conversation', run: () => void this.flow.openThread(conversation) },
+        logout: { description: 'Sign out of Mastra', run: () => void this.flow.logout() },
+        org: {
+          description: 'Switch organization',
+          run: async (_args, chat) => {
+            chat.notice('Loading organizations…');
+            const orgs = await this.flow.organizations();
+            chat.notice(null);
+            const current = conversation.creds.currentOrgId ?? conversation.creds.organizationId;
+            const index = orgs.findIndex(o => o.id === current);
+            const orgId = await chat.pick(
+              'Organizations',
+              orgs.map(o => ({
+                label: `${o.id === current ? '● ' : '○ '}${o.name}`,
+                description: o.role ?? undefined,
+                value: o.id,
+              })),
+              index >= 0 ? index : undefined,
+            );
+            if (!orgId) return;
+            if (orgId === current) return chat.notice('Already in this organization');
+            void this.flow.switchOrganization(orgId);
+          },
+        },
         rename: {
           description: 'Rename this conversation',
           run: async (args, chat) => {

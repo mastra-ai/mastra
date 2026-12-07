@@ -2,6 +2,7 @@ import type { Component } from '@earendil-works/pi-tui';
 import { wrapTextWithAnsi } from '@earendil-works/pi-tui';
 import type { ChatItem } from '@mastra/surface-engine';
 
+import { highlightCode } from '../syntax-highlight';
 import { theme } from '../theme';
 import { statusDot, toolBlock } from './surface';
 
@@ -38,6 +39,24 @@ function argSummary(args: unknown): string {
     .replace(/\s+/g, ' ');
 }
 
+const extension = (path: unknown) => (typeof path === 'string' ? /\.([\w]+)$/.exec(path)?.[1] : undefined);
+
+/** Edits show a -/+ diff of the replaced text; writes show the new file content. Other tools return null. */
+function fileChange(args: unknown): string[] | null {
+  if (!args || typeof args !== 'object') return null;
+  const a = args as Record<string, unknown>;
+  const lang = extension(a.path);
+  const code = (text: string) => highlightCode(text, lang).split('\n');
+  if (typeof a.old_string === 'string' && typeof a.new_string === 'string') {
+    return [
+      ...a.old_string.split('\n').map(l => theme.fg('error', `- ${l}`)),
+      ...code(a.new_string).map(l => `${theme.fg('success', '+ ')}${l}`),
+    ];
+  }
+  if (typeof a.path === 'string' && typeof a.content === 'string') return code(a.content.replace(/\n+$/, ''));
+  return null;
+}
+
 /** A tool call as a Mastra Code tool block: dot + name + args, with the result underneath. */
 export class ToolCallComponent implements Component {
   expanded = false;
@@ -62,7 +81,8 @@ export class ToolCallComponent implements Component {
             : status === 'awaiting-approval'
               ? theme.fg('warning', '●')
               : statusDot('running');
-    const summary = argSummary(args);
+    const change = fileChange(args);
+    const summary = change ? String((args as { path: string }).path) : argSummary(args);
     const room = Math.max(10, width - toolName.length - 6);
     const title = `${theme.bold(toolName)} ${theme.fg('muted', summary.length > room ? `${summary.slice(0, room - 1)}…` : summary)}`;
 
@@ -72,7 +92,12 @@ export class ToolCallComponent implements Component {
       output = stringify(result)
         .split('\n')
         .map(l => theme.fg('error', l));
-    else if (status === 'done' && result !== undefined) {
+    else if (change) {
+      const lines = change.flatMap(l => (l ? wrapTextWithAnsi(l, Math.max(10, width - 4)) : ['']));
+      output = this.expanded ? lines : lines.slice(0, MAX_OUTPUT_LINES * 2);
+      if (output.length < lines.length)
+        output.push(theme.fg('dim', `… ${lines.length - output.length} more lines (ctrl+e to expand)`));
+    } else if (status === 'done' && result !== undefined) {
       const lines = resultText(result)
         .split('\n')
         .flatMap(l => (l ? wrapTextWithAnsi(l, Math.max(10, width - 4)) : ['']));

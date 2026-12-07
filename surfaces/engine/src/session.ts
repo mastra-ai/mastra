@@ -48,7 +48,7 @@ export interface ChatState {
   /** A suspended tool waiting for the user's answer; send it with `resume()`. */
   pendingSuspension: PendingSuspension | null;
   /** Tokens seen this session: `context` is the latest step's prompt size, `output` sums generated tokens. */
-  usage: { context: number; output: number };
+  usage: { context: number; output: number; input: number; reasoning: number; cached: number; steps: number };
   /** The thread's stored title, once it has a meaningful one. */
   title: string | null;
   /** When the active run started, as seen by this client. */
@@ -75,6 +75,22 @@ export interface ChatRunSettings {
   maxSteps?: number;
   /** Pause every tool call until the user approves or declines it. */
   requireToolApproval?: boolean;
+  /** Reasoning effort; unset keeps the agent's default. */
+  thinking?: ThinkingLevel;
+}
+
+export type ThinkingLevel = 'low' | 'medium' | 'high';
+
+const THINKING_BUDGET: Record<ThinkingLevel, number> = { low: 2048, medium: 8192, high: 24576 };
+
+/** Reasoning options for each provider; a provider ignores the others' keys, so this works for any model. */
+export function thinkingProviderOptions(level: ThinkingLevel) {
+  const budget = THINKING_BUDGET[level];
+  return {
+    openai: { reasoningEffort: level, reasoningSummary: 'auto' as const },
+    anthropic: { thinking: { type: 'enabled' as const, budgetTokens: budget } },
+    google: { thinkingConfig: { thinkingBudget: budget, includeThoughts: true } },
+  };
 }
 
 export interface ChatAttachment {
@@ -137,7 +153,7 @@ export class AgentChatSession {
     pendingApproval: null,
     pendingSuspension: null,
     tasks: [],
-    usage: { context: 0, output: 0 },
+    usage: { context: 0, output: 0, input: 0, reasoning: 0, cached: 0, steps: 0 },
     title: null,
     runStartedAt: null,
     lastChunkAt: null,
@@ -289,8 +305,9 @@ export class AgentChatSession {
     this.#optimistic.push(local);
     const shown = attachments.length ? `${text}\n\n${attachments.map(a => `📎 ${a.filename}`).join('\n')}` : text;
     this.#push({ kind: 'user', id: local.id, text: shown });
-    const { temperature, maxSteps, requireToolApproval } = this.runSettings;
+    const { temperature, maxSteps, requireToolApproval, thinking } = this.runSettings;
     const streamOptions = {
+      ...(thinking && { providerOptions: thinkingProviderOptions(thinking) }),
       ...(maxSteps !== undefined && { maxSteps }),
       ...(requireToolApproval && { requireToolApproval }),
       ...(temperature !== undefined && { modelSettings: { temperature } }),
@@ -415,11 +432,16 @@ export class AgentChatSession {
       }
       case 'step-finish': {
         const usage = chunk.payload.output.usage;
+        const prev = this.#state.usage;
         this.#set({
           streaming: null,
           usage: {
-            context: usage.inputTokens ?? this.#state.usage.context,
-            output: this.#state.usage.output + (usage.outputTokens ?? 0),
+            context: usage.inputTokens ?? prev.context,
+            output: prev.output + (usage.outputTokens ?? 0),
+            input: prev.input + (usage.inputTokens ?? 0),
+            reasoning: prev.reasoning + (usage.reasoningTokens ?? 0),
+            cached: prev.cached + (usage.cachedInputTokens ?? 0),
+            steps: prev.steps + 1,
           },
         });
         return;

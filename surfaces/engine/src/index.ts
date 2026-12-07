@@ -1,4 +1,4 @@
-export { AgentChatSession } from './session';
+export { AgentChatSession, thinkingProviderOptions } from './session';
 export type {
   AgentChatSessionOptions,
   ThreadAgent,
@@ -8,6 +8,7 @@ export type {
   ChatState,
   PendingApproval,
   TaskItem,
+  ThinkingLevel,
 } from './session';
 export { listAgentThreads, timeAgo } from './threads';
 export type { ThreadListingAgent, ThreadSummary } from './threads';
