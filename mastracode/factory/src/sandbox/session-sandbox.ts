@@ -292,10 +292,39 @@ export function peekSessionSandbox(sessionId: string): SessionSandboxEntry | und
   return sessionSandboxes.get(sessionId);
 }
 
-/** Drop the memoized instance (on stop/destroy/retirement or construction failure). */
+/**
+ * Drop the memoized instance (on stop/destroy/retirement or construction
+ * failure) with its failed setup commands and last known VM id.
+ */
 export function evictSessionSandbox(sessionId: string): void {
   sessionSandboxes.delete(sessionId);
   failedSetupCommands.delete(sessionId);
+  sandboxVmIds.delete(sessionId);
+}
+
+// The provider VM id each session's sandbox last ran on, so a start on a
+// different VM can be told apart from a reconnect. Seeded from the stored id
+// when the instance is constructed, which covers a cold process.
+const sandboxVmIds = new Map<string, string | null>();
+
+/** Seed the VM id the session ran on before this process constructed its sandbox. */
+export function seedSessionSandboxVmId(sessionId: string, sandboxId: string | null): void {
+  sandboxVmIds.set(sessionId, sandboxId);
+}
+
+/**
+ * Record the VM id a start of the session's sandbox ran on and return the one
+ * known before it, `null` when none is known.
+ */
+export function swapSessionSandboxVmId(sessionId: string, sandboxId: string | undefined): string | null {
+  const previous = sandboxVmIds.get(sessionId) ?? null;
+  sandboxVmIds.set(sessionId, sandboxId ?? null);
+  return previous;
+}
+
+/** Forget the session's last VM id, so the next start is never reported as a replacement. */
+export function forgetSessionSandboxVmId(sessionId: string): void {
+  sandboxVmIds.delete(sessionId);
 }
 
 /** How many of this process's session sandboxes are running. */
@@ -309,6 +338,7 @@ export function countRunningSessionSandboxes(): number {
 export function __clearSessionSandboxesForTests(): void {
   sessionSandboxes.clear();
   failedSetupCommands.clear();
+  sandboxVmIds.clear();
 }
 
 /**

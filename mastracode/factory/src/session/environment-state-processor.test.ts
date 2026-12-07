@@ -9,6 +9,7 @@ import {
   recordSessionEnvironment,
   setSessionEnvironmentBuildNote,
   setSessionEnvironmentNote,
+  setSessionSandboxNote,
   updateSessionEnvironmentRepository,
 } from './environment-state-processor.js';
 import type { SessionEnvironmentState } from './environment-state-processor.js';
@@ -308,6 +309,43 @@ describe('FactoryEnvironmentStateProcessor', () => {
     };
     expect(cleared.cacheKey).toBe(first.cacheKey);
     expect(cleared.contents).not.toContain('previous build');
+  });
+
+  it('tells a session about its replaced sandbox with or without an environment, until the note is cleared', async () => {
+    const processor = new FactoryEnvironmentStateProcessor();
+    const note = 'Your sandbox now runs on a new VM.';
+    setSessionSandboxNote('sess-1', note);
+
+    const alone = (await processor.computeStateSignal(stateArgs(requestContext()))) as {
+      cacheKey: string;
+      contents: string;
+    };
+    expect(alone).toMatchObject({ id: 'factory-environment', mode: 'snapshot', contents: note });
+    const inWindow = {
+      contextWindow: { hasSnapshot: true },
+      lastSnapshot: { metadata: { state: { cacheKey: alone.cacheKey } } },
+      tracking: { currentCacheKey: alone.cacheKey },
+    };
+    await expect(processor.computeStateSignal(stateArgs(requestContext(), inWindow))).resolves.toBeUndefined();
+
+    recordSessionEnvironment('sess-1', { ...environment, note: 'Boot note.' });
+    const withEnvironment = (await processor.computeStateSignal(stateArgs(requestContext()))) as {
+      cacheKey: string;
+      contents: string;
+    };
+    expect(withEnvironment.contents.endsWith(`\n${note}\nBoot note.`)).toBe(true);
+
+    setSessionSandboxNote('sess-1', null);
+    const cleared = (await processor.computeStateSignal(stateArgs(requestContext()))) as {
+      cacheKey: string;
+      contents: string;
+    };
+    expect(cleared.cacheKey).not.toBe(withEnvironment.cacheKey);
+    expect(cleared.contents).not.toContain('new VM');
+
+    setSessionSandboxNote('sess-1', note);
+    clearSessionEnvironment('sess-1');
+    await expect(processor.computeStateSignal(stateArgs(requestContext()))).resolves.toBeUndefined();
   });
 
   it('never renders a token or a clone URL: the state only carries slugs, paths, branches and statuses', async () => {

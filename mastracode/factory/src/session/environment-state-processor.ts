@@ -104,9 +104,24 @@ export function setSessionEnvironmentBuildNote(sessionId: string, note: string |
   else buildNotes.delete(sessionId);
 }
 
+// What the agent is told when its sandbox now runs on another VM than before.
+// Kept apart from the state so sessions without an environment get it too.
+const sandboxNotes = new Map<string, string>();
+
+/**
+ * Set or clear what the agent is told about its sandbox being replaced. A
+ * session with no recorded environment still gets a snapshot with only this note.
+ */
+export function setSessionSandboxNote(sessionId: string, note: string | null): void {
+  if (note) sandboxNotes.set(sessionId, note);
+  else sandboxNotes.delete(sessionId);
+}
+
+/** Forget the session's environment state, its teardown commands and its notes. */
 export function clearSessionEnvironment(sessionId: string): void {
   environments.delete(sessionId);
   buildNotes.delete(sessionId);
+  sandboxNotes.delete(sessionId);
 }
 
 export function peekSessionEnvironment(sessionId: string): SessionEnvironmentState | undefined {
@@ -121,6 +136,7 @@ export function peekSessionEnvironmentTeardown(sessionId: string): SessionEnviro
 export function __clearSessionEnvironmentsForTests(): void {
   environments.clear();
   buildNotes.clear();
+  sandboxNotes.clear();
 }
 
 function escapeText(value: string): string {
@@ -154,25 +170,42 @@ function environmentCacheKey(state: SessionEnvironmentState): string {
  * workspace root is the session's working directory and every environment
  * repository is a directory beneath it. Snapshot mode only; a new snapshot
  * is emitted when the booted set changes (a start after an environment edit).
+ * A session without an environment gets a snapshot only while its sandbox
+ * note is set, holding just that note.
  */
 export class FactoryEnvironmentStateProcessor implements Processor<'factory-environment'> {
   readonly id = STATE_ID;
   readonly stateId = STATE_ID;
 
+  /** The snapshot for the session's environment and notes; nothing while the one in the window still matches. */
   async computeStateSignal(args: ComputeStateSignalArgs): Promise<ComputeStateSignalResult> {
     const sessionId = sessionIdFromContext(args.requestContext);
     if (!sessionId) return;
     const state = environments.get(sessionId)?.state;
-    if (!state) return;
+    const sandboxNote = sandboxNotes.get(sessionId);
+    if (!state && !sandboxNote) return;
+    const hasBase = Boolean(args.lastSnapshot) && args.contextWindow.hasSnapshot;
+    const inWindow = (cacheKey: string) =>
+      hasBase && (args.tracking?.currentCacheKey ?? args.lastSnapshot?.metadata?.state?.cacheKey) === cacheKey;
+    if (!state) {
+      const cacheKey = `sandbox:${createHash('sha256').update(sandboxNote!).digest('hex').slice(0, 16)}`;
+      if (inWindow(cacheKey)) return;
+      return {
+        id: STATE_ID,
+        cacheKey,
+        mode: 'snapshot',
+        tagName: 'factory-environment',
+        contents: escapeText(sandboxNote!),
+      };
+    }
     const untrusted = isUntrustedCheckout(args.requestContext);
     const buildNote = buildNotes.get(sessionId);
     const cacheKey =
       environmentCacheKey(state) +
       (buildNote ? `:${environmentCacheKey({ ...state, note: buildNote })}` : '') +
+      (sandboxNote ? `:${environmentCacheKey({ ...state, note: sandboxNote })}` : '') +
       (untrusted ? ':untrusted' : '');
-    const hasBase = Boolean(args.lastSnapshot) && args.contextWindow.hasSnapshot;
-    if (hasBase && (args.tracking?.currentCacheKey ?? args.lastSnapshot?.metadata?.state?.cacheKey) === cacheKey)
-      return;
+    if (inWindow(cacheKey)) return;
     const lines = state.repositories.map(
       (repo, index) =>
         `${index + 1}. ${escapeText(repo.slug)} at ${escapeText(repo.dir)} on ${escapeText(repo.branch ?? '(detached)')} (default ${escapeText(repo.defaultBranch)}, setup ${repo.setupStatus})` +
@@ -194,6 +227,7 @@ export class FactoryEnvironmentStateProcessor implements Processor<'factory-envi
         ? ''
         : "\nA directory's AGENTS.md loads after you open a file there with view or an edit tool, not through execute_command. Before your first change in a directory, read any AGENTS.md in it or its parent directories you have not seen yet.") +
       (buildNote ? `\n${escapeText(buildNote)}` : '') +
+      (sandboxNote ? `\n${escapeText(sandboxNote)}` : '') +
       (state.note ? `\n${escapeText(state.note)}` : '');
     return {
       id: STATE_ID,

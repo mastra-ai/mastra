@@ -1515,6 +1515,36 @@ describe('GitHub session workspace preparation', () => {
     }
   });
 
+  it('tells the agent its sandbox runs on a new VM after a restarted server lost the old one', async () => {
+    const { workspace } = await createLocalFactory();
+    addProject();
+    const session = addSession({ id: 'session-a' });
+    const requestContext = createGithubRequestContext('project-1', 'session-a');
+    const signal = () =>
+      new FactoryEnvironmentStateProcessor().computeStateSignal({
+        requestContext,
+        contextWindow: { hasSnapshot: false },
+      } as never) as Promise<{ contents: string } | undefined>;
+    await workspace({ requestContext });
+    expect(session.sandboxId).toBe('vm-session-a');
+    // The first VM a session gets is not a replacement.
+    await expect(signal()).resolves.toBeUndefined();
+
+    // A new process, and the provider no longer has the stored VM.
+    __clearSessionSandboxesForTests();
+    __clearSessionEnvironmentsForTests();
+    const create = mocks.createSandbox.getMockImplementation()!;
+    mocks.createSandbox.mockImplementationOnce(ctx => create({ ...ctx, sandboxId: 'vm-replacement' }));
+    await (await createLocalFactory()).workspace({ requestContext });
+    expect((await signal())?.contents).toContain('Your sandbox now runs on a new VM');
+
+    // The next process reconnects to that VM: nothing new to tell.
+    __clearSessionSandboxesForTests();
+    mocks.startOutcome = 'connected';
+    await (await createLocalFactory()).workspace({ requestContext });
+    await expect(signal()).resolves.toBeUndefined();
+  });
+
   it('does not register GitHub refresh after an infrastructure setup failure', async () => {
     const { workspace } = await createLocalFactory();
     addProject({ setupCommand: 'pnpm i' });

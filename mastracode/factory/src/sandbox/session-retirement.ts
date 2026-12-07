@@ -15,7 +15,12 @@ import type {
 } from '../storage/domains/source-control/base.js';
 import type { WorkItemsStorage } from '../storage/domains/work-items/base.js';
 import { requireExec } from './materialization.js';
-import { clearFailedSetupCommands, evictSessionSandbox, peekSessionSandbox } from './session-sandbox.js';
+import {
+  clearFailedSetupCommands,
+  evictSessionSandbox,
+  forgetSessionSandboxVmId,
+  peekSessionSandbox,
+} from './session-sandbox.js';
 
 type WarningLogger = (message: string, details: Record<string, unknown>) => void;
 
@@ -365,6 +370,7 @@ export class SessionRetirementCoordinator {
     return 'recreated';
   }
 
+  /** Replace this process's VM for the session and forget what the old VM taught this process. */
   async #resetSessionSandbox(input: RecreateSessionSandboxInput): Promise<'reset' | 'not-found' | 'not-here'> {
     const session = await input.sourceControl.sessions.getBySessionId(input.sessionId);
     if (!session || session.orgId !== input.orgId) return 'not-found';
@@ -376,6 +382,8 @@ export class SessionRetirementCoordinator {
     await resettable._reset({ timeoutMs: this.#destroyTimeoutMs });
     // The new VM runs setup from scratch, including commands that failed on the old one.
     clearFailedSetupCommands(session.id);
+    // The user asked for the new VM, so its first start is not news to the agent.
+    forgetSessionSandboxVmId(session.id);
     // Re-read: a start that settled while this reset waited may have stored a newer workdir.
     const latest = await input.sourceControl.sessions.getBySessionId(input.sessionId);
     await input.sourceControl.sessions.setSandbox({

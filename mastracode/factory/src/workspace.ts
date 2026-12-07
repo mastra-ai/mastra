@@ -64,6 +64,8 @@ import {
   readCheckoutHeads,
   recordFailedSetupCommand,
   resolveSessionWorkdir,
+  seedSessionSandboxVmId,
+  swapSessionSandboxVmId,
 } from './sandbox/session-sandbox.js';
 import type { FactorySandboxContext, SessionEnvironmentGate, SessionSetupGate } from './sandbox/session-sandbox.js';
 import { repositoryDirectoryName } from './sandbox/workdir.js';
@@ -72,6 +74,7 @@ import {
   recordSessionEnvironment,
   setSessionEnvironmentBuildNote,
   setSessionEnvironmentNote,
+  setSessionSandboxNote,
 } from './session/environment-state-processor.js';
 import type { SessionEnvironmentRepositoryState } from './session/environment-state-processor.js';
 import type { FactoryProject, FactoryProjectsStorage } from './storage/domains/projects/base.js';
@@ -1209,12 +1212,32 @@ export function createWorkspaceFactory(options: CreateWorkspaceFactoryOptions = 
               return spawn(...args);
             };
           }
+          seedSessionSandboxVmId(session.id, session.sandboxId ?? null);
           // Attached inside the construction closure, so exactly once per
           // instance: `constructSessionEntry` runs on every open and would
           // stack a wrapper per call. Factory's setup runs first: a hook the
           // callback installed itself expects a prepared workspace.
           sandbox.setOnStart(previous => async args => {
             recordSandboxAcquired(args.sandbox, args.outcome);
+            // A created start on another VM than the last one lost everything
+            // the old VM held; a reconnect or a first start is not news.
+            const previousVmId = swapSessionSandboxVmId(session.id, args.sandbox.sandboxId);
+            const replaced =
+              args.outcome === 'created' && previousVmId !== null && args.sandbox.sandboxId !== previousVmId;
+            if (replaced) {
+              console.warn('[Mastra Factory] Session sandbox was replaced by a new VM', {
+                orgId: session.orgId,
+                sessionId: session.sessionId,
+                previousSandboxId: previousVmId,
+                sandboxId: args.sandbox.sandboxId,
+              });
+            }
+            setSessionSandboxNote(
+              session.sessionId,
+              replaced
+                ? 'Your sandbox now runs on a new VM: the previous one was lost. Changes that were not pushed, files outside the repository checkouts, and processes you started there may be gone.'
+                : null,
+            );
             if (args.outcome === 'created' && builtHeads && sessionEnvironment) {
               options.onSandboxCreated?.(sessionEnvironment.project);
             }
