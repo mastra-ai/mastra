@@ -53,6 +53,7 @@ let hostWriterOf: (knowledge: Knowledge) => KnowledgeHostWriter;
 import { buildKnowledgeInstructions } from './instructions';
 import type { KnowledgeInstructionsOption } from './instructions';
 import { reindexKnowledgeLinks } from './links';
+import { knowledgeItemGuards } from './item-scopes';
 import { buildKnowledgePageTools, heldScopes } from './page-tools';
 import { DEFAULT_MAX_PINS, DEFAULT_PINNED_MAX_TOKENS, knowledgeDeliveredPins } from './pinned';
 import type { PinBudget, PinEntry } from './pinned';
@@ -183,15 +184,16 @@ export class Knowledge extends MastraBase {
     if (config.vector && config.embedder) {
       this.#semantic = new KnowledgeSemanticIndex(config.vector, config.embedder, config.embedderOptions);
     }
-    this.#runtime = new KnowledgeScopeRuntime(
-      config.scopes,
-      () => this.getStorage(),
-      message => this.logger.warn(message),
-    );
     this.#schemas = new KnowledgeSchemaRuntime(
       config.propertySchemas === undefined ? {} : checkKnowledgeSchemas(config.propertySchemas),
       () => this.getStorage(),
       message => this.logger.warn(message),
+    );
+    this.#runtime = new KnowledgeScopeRuntime(
+      config.scopes,
+      () => this.getStorage(),
+      message => this.logger.warn(message),
+      () => this.#schemas.sensitiveItemTypes(),
     );
     if (this.#pins) this.#warnOnPinOvercommit(this.#pins);
     this.hasOwnStorage = config.storage !== undefined;
@@ -559,7 +561,22 @@ export class Knowledge extends MastraBase {
   /** The scopes a run holds a role on this turn, with that role. @internal */
   async __heldScopes(context: KnowledgeRunContext): Promise<HeldScopeEntry[]> {
     const run = await KnowledgeRun.start(this.#runtime, await this.getStorage(), context);
-    return (await heldScopes(run)).flatMap(({ address, role }) => (role ? [{ address, role }] : []));
+    return Promise.all(
+      (await heldScopes(run)).flatMap(({ address, role, can }) => {
+        if (!role) return [];
+        return [
+          (async (): Promise<HeldScopeEntry> => {
+            const readOnly: string[] = [];
+            if (can === 'write') {
+              for (const type of knowledgeItemGuards(run.runtime.compiled, address).keys()) {
+                if ((await run.itemTypeAccess(address, type)).can === 'read') readOnly.push(type);
+              }
+            }
+            return { address, role, ...(readOnly.length ? { readOnlyItemTypes: readOnly } : {}) };
+          })(),
+        ];
+      }),
+    );
   }
 
   /** @internal */

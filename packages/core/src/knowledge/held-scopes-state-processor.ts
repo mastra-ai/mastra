@@ -30,6 +30,8 @@ export const HELD_SCOPES_DELTA_TAG = 'knowledge-scopes-update';
 export interface HeldScopeEntry {
   address: string;
   role: KnowledgeRole;
+  /** Item types the run can read in this scope but not write, because a guard scope limits them. */
+  readOnlyItemTypes?: string[];
 }
 
 export type HeldScopeDeltaOp =
@@ -42,7 +44,7 @@ function lp(value: string): string {
 }
 
 function fingerprint(scope: HeldScopeEntry): string {
-  return `${lp(scope.address)}${lp(scope.role)}`;
+  return `${lp(scope.address)}${lp(scope.role)}${lp((scope.readOnlyItemTypes ?? []).join(','))}`;
 }
 
 function cacheKey(scopes: HeldScopeEntry[]): string {
@@ -88,7 +90,10 @@ function diffScopes(prior: HeldScopeEntry[], current: HeldScopeEntry[]): HeldSco
 }
 
 function line(scope: HeldScopeEntry): string {
-  return `${scope.address} (${scope.role})`;
+  const types = scope.readOnlyItemTypes?.length
+    ? `; read only for ${scope.readOnlyItemTypes.map(type => `"${type}"`).join(', ')} items`
+    : '';
+  return `${scope.address} (${scope.role}${types})`;
 }
 
 function renderSnapshot(scopes: HeldScopeEntry[]): string {
@@ -99,7 +104,12 @@ function renderSnapshot(scopes: HeldScopeEntry[]): string {
 function renderDelta(ops: HeldScopeDeltaOp[]): string {
   const lines = ops.map(op => {
     if (op.op === 'remove') return `  - ${op.address} was removed from your scopes`;
-    if (op.op === 'change') return `  ~ ${op.scope.address} role changed to ${op.scope.role}`;
+    if (op.op === 'change') {
+      const types = op.scope.readOnlyItemTypes?.length
+        ? `; read only for ${op.scope.readOnlyItemTypes.map(type => `"${type}"`).join(', ')} items`
+        : '';
+      return `  ~ ${op.scope.address} role changed to ${op.scope.role}${types}`;
+    }
     return `  + ${line(op.scope)}`;
   });
   return `\n${lines.join('\n')}\n`;

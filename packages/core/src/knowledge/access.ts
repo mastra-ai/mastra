@@ -9,6 +9,7 @@ import type { KnowledgeReadScope } from '../storage/domains/knowledge/pages';
 import {
   bindKnowledgePattern,
   knowledgePatternPrefix,
+  knowledgeRoleAtLeast,
   matchKnowledgePattern,
   strongerKnowledgeRole,
 } from './declarations';
@@ -53,6 +54,7 @@ export async function knowledgeReadScopeFor(
   compiled: CompiledKnowledgeScopes,
   principals: readonly string[],
   lookupScopes: KnowledgeScopeLookup,
+  minRole: KnowledgeRole = 'viewer',
 ): Promise<Exclude<KnowledgeReadScope, 'all'>> {
   const addresses = new Set<string>();
   const prefixes = new Map<string, { declaration: string; prefix: string }>();
@@ -62,6 +64,7 @@ export async function knowledgeReadScopeFor(
     const held = compiled.match(principal);
     for (const { declaration, rules, address } of ruleSources(compiled)) {
       for (const rule of rules) {
+        if (!knowledgeRoleAtLeast(rule.role, minRole)) continue;
         if (rule.reach.kind === 'self') {
           if (held && held.compiled === declaration && (!address || address === principal)) addresses.add(principal);
           continue;

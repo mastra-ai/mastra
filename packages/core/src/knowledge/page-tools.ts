@@ -2579,7 +2579,9 @@ function sequenceTool(host: KnowledgePageToolHost, canRead: boolean) {
 
       if (args.op === 'append') {
         const { page, sequence } = await sequencePage(args.in!);
-        await run.require(await run.scopeOf(page), 'contributor', 'Appending an item');
+        const home = await run.scopeOf(page);
+        await run.require(home, 'contributor', 'Appending an item');
+        await run.requireItemType(home, args.type, 'Appending');
         const resolvedSchema = await itemWriteSchema(host, sequence);
         if (occurredAt) {
           const now = Date.now();
@@ -2622,10 +2624,14 @@ function sequenceTool(host: KnowledgePageToolHost, canRead: boolean) {
       if (!own && !moderating) throw new KnowledgeNotFoundError(itemRef);
       await run.require(home, 'contributor', args.op === 'edit' ? 'Editing an item' : 'Removing an item');
       if (item.deletedAt) throw new KnowledgeNotFoundError(itemRef);
-      // Ownership again on the locked record: the write must change the item the check passed.
+      // A guarded type: an owner's moderation needs only the read the lookup above already passed.
+      if (!moderating || own) await run.requireItemType(home, item.type, args.op === 'edit' ? 'Editing' : 'Removing');
+      if (args.op === 'edit' && (args.type ?? null) !== item.type) await run.requireItemType(home, args.type, 'Editing');
+      // Ownership and type again on the locked record: the write must change the item the checks passed.
       const stillYours = async (tx: KnowledgeSequencesStorage) => {
         const now = await liveItem(tx, page.id, item.externalId);
         if (!now || (now.writtenBy !== writer && !moderating)) throw new KnowledgeNotFoundError(itemRef);
+        if (now.type !== item.type) throw new KnowledgeNotFoundError(itemRef);
         return now;
       };
 

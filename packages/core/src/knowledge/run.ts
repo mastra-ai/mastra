@@ -15,6 +15,7 @@ import {
   knowledgeScopeAddress,
 } from './declarations';
 import type { KnowledgeRole } from './declarations';
+import { knowledgeItemGuard } from './item-scopes';
 import { knowledgePageRefs } from './page-refs';
 import type { KnowledgeScopeRuntime } from './scope-runtime';
 
@@ -107,6 +108,46 @@ export class KnowledgeRun {
     if (!knowledgeRoleAtLeast(role, min)) {
       throw new Error(`${action} needs ${min} on "${scope.address}"; this run has ${role ? role : 'no role'} there.`);
     }
+  }
+
+  /**
+   * Throws unless the run may write an item of `type` in a sequence whose home scope is `home`: with
+   * contributor on the type's guard scope when `itemScopes` maps it, or as an owner of `home` when the
+   * type is `sensitive` and unmapped. Never names a guard the run can't read. `verb` starts the
+   * refusal, e.g. "Appending".
+   */
+  async requireItemType(home: KnowledgePage, type: string | null | undefined, verb: string): Promise<void> {
+    if (!type || !home.address) return;
+    const access = await this.itemTypeAccess(home.address, type);
+    if (access.can === 'write') return;
+    if (access.can === 'read') {
+      throw new Error(`${verb} a "${type}" item needs contributor on "${access.guard}"; this run has ${access.role} there.`);
+    }
+    throw new Error(`${verb} a "${type}" item isn't allowed in "${home.address}" for this run.`);
+  }
+
+  /**
+   * What the run may do with item `type` in the scope at `address`, by that type's guard alone (the
+   * scope's own role still applies): `write` with contributor on the guard, `read` with less, `none`
+   * when it can't read the guard (or it isn't made yet), or for a `sensitive` unmapped type unless it
+   * owns the scope. The write gates and the held-scopes signal both read this.
+   */
+  async itemTypeAccess(
+    address: string,
+    type: string,
+  ): Promise<{ can: 'write' } | { can: 'read'; guard: string; role: KnowledgeRole } | { can: 'none' }> {
+    const guard = knowledgeItemGuard(this.runtime.compiled, address, type);
+    if (guard) {
+      const [scope] = await this.storage.getScopesByAddress([guard]);
+      if (!scope || scope.deletedAt || !knowledgeScopeReadable(scope, this.read)) return { can: 'none' };
+      const role = await this.roleOn(scope);
+      if (!role) return { can: 'none' };
+      return knowledgeRoleAtLeast(role, 'contributor') ? { can: 'write' } : { can: 'read', guard, role };
+    }
+    if (!(await this.runtime.sensitiveTypes()).includes(type)) return { can: 'write' };
+    const [home] = await this.storage.getScopesByAddress([address]);
+    const role = home ? await this.roleOn(home) : knowledgeRoleOn(this.runtime.compiled, this.principals, { address });
+    return knowledgeRoleAtLeast(role, 'owner') ? { can: 'write' } : { can: 'none' };
   }
 
   /**

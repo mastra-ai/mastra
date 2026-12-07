@@ -7,6 +7,7 @@ import type {
 import { parseKnowledgePageRef } from '../storage/domains/knowledge';
 import { knowledgeAccessGrants, knowledgeReadScopeFor, knowledgeRoleOn } from './access';
 import type { KnowledgeAccessGrant } from './access';
+import { knowledgeHiddenItemTypes } from './item-scopes';
 import {
   compileKnowledgeScopes,
   KnowledgeDeclarationError,
@@ -58,6 +59,8 @@ export class KnowledgeScopeRuntime {
     declarations: KnowledgeScopeDeclarations,
     private readonly getStorage: () => Promise<KnowledgeStorage>,
     private readonly warn: (message: string) => void,
+    /** Item types some property schema marks `sensitive`. */
+    readonly sensitiveTypes: () => Promise<string[]> = async () => [],
   ) {
     this.#config = structuredClone(declarations);
     this.#configCompiled = compileKnowledgeScopes(structuredClone(declarations));
@@ -278,13 +281,24 @@ export class KnowledgeScopeRuntime {
     const read = await knowledgeReadScopeFor(this.compiled, principals, async addresses =>
       (await storage.getScopesByAddress(addresses)).filter(scope => this.#isCurrent(scope)),
     );
-    if (read.addresses.length === 0) return read;
     const stale = new Set(
-      (await storage.getScopesByAddress(read.addresses))
-        .filter(scope => !this.#isCurrent(scope))
-        .map(scope => scope.address!),
+      read.addresses.length
+        ? (await storage.getScopesByAddress(read.addresses))
+            .filter(scope => !this.#isCurrent(scope))
+            .map(scope => scope.address!)
+        : [],
     );
-    return stale.size ? { ...read, addresses: read.addresses.filter(address => !stale.has(address)) } : read;
+    const current = stale.size ? { ...read, addresses: read.addresses.filter(address => !stale.has(address)) } : read;
+    const hiddenItemTypes = await knowledgeHiddenItemTypes(
+      this.compiled,
+      principals,
+      current,
+      await this.sensitiveTypes(),
+      async addresses =>
+        addresses.length ? (await storage.getScopesByAddress(addresses)).filter(scope => this.#isCurrent(scope)) : [],
+      scope => this.#isCurrent(scope),
+    );
+    return hiddenItemTypes.length ? { ...current, hiddenItemTypes } : current;
   }
 
   async roleOn(principals: readonly string[], scope: KnowledgePage): Promise<KnowledgeRole | null> {
