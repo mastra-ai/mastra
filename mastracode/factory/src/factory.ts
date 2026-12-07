@@ -109,6 +109,8 @@ import { isFactoryGithubLogin, trustedCollaborator } from './integrations/github
 import { dismissStaleFactoryReviews } from './integrations/github/stale-reviews.js';
 import type { GitLabIntegrationBase } from './integrations/gitlab/integration.js';
 import { KeptCards } from './integrations/kept-cards.js';
+import type { LinearIntegration } from './integrations/linear/integration.js';
+import { createLinearIssueLookup } from './integrations/linear/issue-card.js';
 import {
   buildConnectToolListRoute,
   buildConnectToolsRoute,
@@ -1784,6 +1786,14 @@ export class MastraFactory {
     // Set once the API routes mount with the live controller; tools and processors read parked runs through it.
     let liveSessions: LiveSessions | undefined;
     // One set of storage and services behind the Factory tools, shared by agent sessions and the MCP endpoint.
+    // Both the OAuth and the Platform Linear integrations read an issue through the org's connection.
+    const linearIntegration = integrations.find(
+      integration =>
+        integration.id === 'linear' &&
+        integration.intake !== undefined &&
+        typeof (integration as Partial<LinearIntegration>).loadConnection === 'function' &&
+        typeof (integration as Partial<LinearIntegration>).getFreshAccessToken === 'function',
+    ) as Pick<LinearIntegration, 'loadConnection' | 'getFreshAccessToken' | 'intake'> | undefined;
     const factoryToolDeps: FactoryToolDependencies = {
       workItems: workItemsStorage,
       audit: auditStorage,
@@ -1814,6 +1824,7 @@ export class MastraFactory {
       },
       messaging: factoryMessaging,
       liveSessions: () => liveSessions,
+      ...(linearIntegration ? { linearIssues: createLinearIssueLookup(linearIntegration) } : {}),
     };
     // Proactive environment builds exist only when the sandbox can build
     // templates on its own; the workflow is registered on the host's Mastra

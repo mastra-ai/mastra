@@ -9,6 +9,11 @@ import { boardRegistryOf } from '../boards/registry.js';
 import { compileStoredBoard } from '../boards/stored-board.js';
 import { workSeedWithTriage } from '../boards/work-seeds.js';
 import { workBoard } from '../boards/work.js';
+import type { IntakeIssueDetail } from '../capabilities/intake.js';
+import { defaultLinearRules } from '../integrations/linear/default-rules.js';
+import { issueToIngress } from '../integrations/linear/intake-discovery.js';
+import type { LinearIssueLookup } from '../integrations/linear/issue-card.js';
+import { LinearRules } from '../integrations/linear/rules.js';
 import { FactoryTransitionService } from '../rules/transition-service.js';
 import type { SourceControlStorageHandle } from '../storage/domains/source-control/base.js';
 import type { FactoryDeferredDecisionRecord } from '../storage/domains/work-items/base.js';
@@ -41,8 +46,10 @@ async function setup({
   interactive = true,
   withoutRules = false,
   boards = createBoardRegistry(),
+  linearIssues,
 }: {
   boards?: BoardRegistry;
+  linearIssues?: LinearIssueLookup;
   interactive?: boolean;
   /** Starts the project with no intake rules, not even the default ones. */
   withoutRules?: boolean;
@@ -94,6 +101,7 @@ async function setup({
       auditRecorder,
       sessions: { getSourceControlBySessionId: async () => sourceControl },
       intakeRoutes: seed.boards,
+      ...(linearIssues ? { linearIssues } : {}),
     },
   ) as Record<string, { requireApproval?: boolean; execute: (input: unknown, context: unknown) => Promise<unknown> }>;
   const run = <T>(name: string, input: unknown) => tools[name]!.execute(input, {}) as Promise<T>;
@@ -266,6 +274,173 @@ describe('factory_create_work_item', () => {
     expect(schema.safeParse({ title: 't', description: 'b' }).success).toBe(true);
     expect(schema.safeParse({ title: 't', description: 'b', stage: 'execute' }).success).toBe(false);
     expect(schema.safeParse({ title: 't', description: 'b', board: 'review' }).success).toBe(true);
+  });
+});
+
+const linearIssue: IntakeIssueDetail = {
+  id: 'issue-1',
+  identifier: 'ENG-42',
+  title: 'Fix intake sync',
+  url: 'https://linear.app/acme/issue/ENG-42/fix-intake-sync',
+  author: 'grace',
+  state: 'Todo',
+  stateType: 'unstarted',
+  priority: 'High',
+  assignee: 'ada',
+  source: 'ENG',
+  projectId: 'linear-project-1',
+  labels: ['bug'],
+  commentCount: 0,
+  createdAt: '2026-07-01T00:00:00Z',
+  updatedAt: '2026-07-02T00:00:00Z',
+  description: 'Reconcile files a second card.',
+  comments: [],
+};
+
+/** A Linear connection that knows ENG-42 by its key and its id. */
+function linearLookup(
+  issue: IntakeIssueDetail = linearIssue,
+): LinearIssueLookup & { getIssue: ReturnType<typeof vi.fn> } {
+  return {
+    getIssue: vi.fn(async (_orgId: string, ref: string) =>
+      ref === issue.identifier || ref === issue.id
+        ? { status: 'found' as const, issue }
+        : { status: 'not_found' as const },
+    ),
+  };
+}
+
+describe('linking a Linear issue', () => {
+  const linearCards = async (workItems: Awaited<ReturnType<typeof setup>>['workItems']) =>
+    (await workItems.list({ orgId: 'org-1', factoryProjectId: 'project-1' })).filter(
+      item => item.externalSource?.integrationId === 'linear',
+    );
+
+  it("files the issue's card, with the source and metadata Linear sync files it under", async () => {
+    const linearIssues = linearLookup();
+    const { run, workItems } = await setup({ linearIssues });
+
+    const created = await run<{ id: string; title: string; alreadyTracked?: boolean }>('factory_create_work_item', {
+      issue: 'ENG-42',
+    });
+
+    expect(linearIssues.getIssue).toHaveBeenCalledWith('org-1', 'ENG-42');
+    expect(created).toMatchObject({ title: 'ENG-42: Fix intake sync' });
+    expect(created.alreadyTracked).toBeUndefined();
+    const item = await workItems.getForProject('org-1', 'project-1', created.id);
+    expect(item).toMatchObject({
+      title: 'ENG-42: Fix intake sync',
+      description: 'Reconcile files a second card.',
+      externalSource: {
+        integrationId: 'linear',
+        type: 'issue',
+        externalId: 'linear:ENG-42',
+        url: 'https://linear.app/acme/issue/ENG-42/fix-intake-sync',
+      },
+      workItem: {
+        metadata: expect.objectContaining({ linearIssueId: 'issue-1', linearProjectId: 'linear-project-1' }),
+      },
+    });
+    // A card with an issue behind it takes no card number of its own.
+    expect(item!.metadata?.cardNumber).toBeUndefined();
+  });
+
+  it('is the card a later Linear sync of the issue updates, even after the issue was renamed', async () => {
+    const { run, workItems } = await setup({ linearIssues: linearLookup() });
+    const created = await run<{ id: string }>('factory_create_work_item', { issue: 'ENG-42' });
+
+    const rules = new LinearRules({
+      projects: { get: async () => ({ id: 'project-1', orgId: 'org-1' }) as never },
+      storage: workItems,
+      configVersion: 'factory-config-v1',
+      boards: createBoardRegistry(),
+      linearRules: defaultLinearRules,
+    });
+    const ingest = (issue: IntakeIssueDetail) =>
+      rules.ingest({
+        orgId: 'org-1',
+        userId: 'factory-rule-dispatcher',
+        factoryProjectId: 'project-1',
+        issues: [issueToIngress(issue)],
+      });
+
+    const evaluate = vi.spyOn(workItems, 'commitRuleEvaluation');
+    await ingest({ ...linearIssue, updatedAt: '2026-07-03T00:00:00Z' });
+    await ingest({ ...linearIssue, identifier: 'ENG-99', updatedAt: '2026-07-04T00:00:00Z' });
+
+    expect((await linearCards(workItems)).map(item => item.id)).toEqual([created.id]);
+    // Both sightings were evaluated against the filed card, and neither asked to file another.
+    expect(evaluate).toHaveBeenCalledTimes(2);
+    for (const [request] of evaluate.mock.calls) expect(request).toMatchObject({ workItemId: created.id });
+    expect(await workItems.listDeferredDecisions('org-1', 'project-1')).toEqual([]);
+  });
+
+  it('returns the card an issue already has, by its key or its link, instead of filing another', async () => {
+    const { run, workItems, auditRecorder } = await setup({ linearIssues: linearLookup() });
+    const created = await run<{ id: string }>('factory_create_work_item', { issue: 'ENG-42' });
+    auditRecorder.record.mockClear();
+
+    for (const issue of ['ENG-42', 'https://linear.app/acme/issue/ENG-42/fix-intake-sync']) {
+      await expect(run('factory_create_work_item', { issue, title: 'Another title' })).resolves.toMatchObject({
+        id: created.id,
+        title: 'ENG-42: Fix intake sync',
+        alreadyTracked: true,
+      });
+    }
+    expect(await linearCards(workItems)).toHaveLength(1);
+    expect(auditRecorder.record).not.toHaveBeenCalled();
+  });
+
+  it('takes the title, description and repository the person gives over the issue’s', async () => {
+    const { run, workItems } = await setup({ linearIssues: linearLookup() });
+    const created = await run<{ id: string }>('factory_create_work_item', {
+      issue: 'issue-1',
+      title: 'Stop duplicate Linear cards',
+      description: 'Match the card by issue id.',
+      repository: 'mastra-ai/platform',
+    });
+    const item = await workItems.getForProject('org-1', 'project-1', created.id);
+    expect(item).toMatchObject({
+      title: 'Stop duplicate Linear cards',
+      description: 'Match the card by issue id.',
+      metadata: expect.objectContaining({ repository: 'mastra-ai/platform' }),
+      externalSource: expect.objectContaining({ externalId: 'linear:ENG-42' }),
+    });
+  });
+
+  it('refuses an issue no Linear connection can read, and files nothing', async () => {
+    const notConnected: LinearIssueLookup = { getIssue: async () => ({ status: 'not_connected' }) };
+    const cases: Array<[LinearIssueLookup | undefined, string, RegExp]> = [
+      [linearLookup(), 'ENG-404', /Linear issue ENG-404 was not found/],
+      // The same key in another workspace is another issue.
+      [linearLookup(), 'https://linear.app/other/issue/ENG-42', /was not found/],
+      [notConnected, 'ENG-42', /No Linear connection for this Factory can read ENG-42. Connect Linear/],
+      [undefined, 'ENG-42', /Linear isn.t set up on this Factory/],
+      [linearLookup(), 'https://github.com/acme/app/issues/1', /Not a Linear issue link/],
+      [
+        { getIssue: async () => Promise.reject(new Error('token revoked')) },
+        'ENG-42',
+        /Couldn.t read Linear issue ENG-42: token revoked/,
+      ],
+    ];
+    for (const [linearIssues, issue, error] of cases) {
+      const { run, workItems } = await setup(linearIssues ? { linearIssues } : {});
+      await expect(run('factory_create_work_item', { issue })).rejects.toThrow(error);
+      expect(await workItems.list({ orgId: 'org-1', factoryProjectId: 'project-1' })).toEqual([]);
+    }
+  });
+
+  it('still needs a title and description without an issue', async () => {
+    const { run, tools } = await setup({ linearIssues: linearLookup() });
+    await expect(run('factory_create_work_item', { title: 'Only a title' })).resolves.toMatchObject({
+      error: true,
+      message: expect.stringMatching(/Give a title and description, or a Linear issue/),
+    });
+    const schema = (
+      tools.factory_create_work_item as unknown as { inputSchema: { safeParse(input: unknown): { success: boolean } } }
+    ).inputSchema;
+    expect(schema.safeParse({ description: 'x' }).success).toBe(false);
+    expect(schema.safeParse({ issue: 'ENG-42' }).success).toBe(true);
   });
 });
 
