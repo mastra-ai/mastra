@@ -174,13 +174,13 @@ describe('guardedSetupCommand', () => {
 
 /** A repository's steps in the order a single-repository template runs them. */
 const allSteps = (options: Parameters<typeof guardedRepoSteps>[0]) => {
-  const { checkout, setup } = guardedRepoSteps(options);
-  return [...checkout, ...setup];
+  const { clone, checkout, setup } = guardedRepoSteps(options);
+  return [...clone, ...checkout, ...setup];
 };
 
 describe('guardedRepoSteps', () => {
-  it('puts the clone and checkout in one phase and the setup and marker in the other', () => {
-    const { checkout, setup } = guardedRepoSteps({
+  it('puts the clone, the checkout, and the setup and marker in their own phases', () => {
+    const { clone, checkout, setup } = guardedRepoSteps({
       repoDir: 'x',
       cloneUrl: 'https://github.com/acme/x',
       sha: 'abc',
@@ -188,7 +188,8 @@ describe('guardedRepoSteps', () => {
       marker: { path: repoSetupMarkerPath('x'), content: 'sha256:x' },
       continueOnFailure: true,
     });
-    expect(checkout.map(step => step.split(' ')[2])).toEqual(['clone', 'checkout']);
+    expect(clone.map(step => step.split(' ')[2])).toEqual(['clone']);
+    expect(checkout.map(step => step.split(' ')[2])).toEqual(['checkout']);
     expect(setup.map(step => step.split(' ')[2])).toEqual(['setup', 'done']);
   });
 

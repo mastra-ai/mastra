@@ -244,7 +244,7 @@ const template = createRepoTemplate({
 })
 ```
 
-Every repository is cloned to `<workingDirectory>/<repo>`. Every repository is cloned and checked out before any setup command runs, so editing a setup command doesn't clone again, and a setup command can use the other repositories. Public repositories come before private ones, keeping the caller's order within each group. Private credentials are ephemeral build envs visible to every build step, so any repository's setup command can read every other repository's token: only list repositories whose setup commands you trust together.
+Every repository is cloned to `<workingDirectory>/<repo>`. The build clones every repository first, then checks out each pinned commit, then runs the setup commands. A push doesn't clone again, editing a setup command doesn't check out again, and a setup command can use the other repositories. Public repositories come before private ones, keeping the caller's order within each group. Private credentials are ephemeral build envs visible to every build step, so any repository's setup command can read every other repository's token: only list repositories whose setup commands you trust together.
 
 `workspaceSetupCommand` runs at the working directory after every repository is set up. `continueOnSetupFailure` (default `false`) lets a failing setup command record its repository in `.mastra-sandbox/setup-failed` and continue instead of failing the build.
 

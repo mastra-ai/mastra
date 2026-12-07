@@ -589,7 +589,7 @@ describe('createRepoTemplate with repos', () => {
     expect(createRepoTemplate({ repos: [] })).toBeUndefined();
   });
 
-  it('clones and checks out every repository, public before private, before any setup, then the workspace steps', async () => {
+  it('clones every repository, then checks each out, public before private, before any setup, then the workspace steps', async () => {
     const spec = await resolve(listOptions);
     const steps = runSteps(await serializedSteps(spec));
     const start = steps.indexOf('mkdir -p "/workspace"');
@@ -608,6 +608,8 @@ describe('createRepoTemplate with repos', () => {
     expect(steps.slice(start + 1)).toEqual([
       // The helper is installed once, then each repository's steps call it.
       repoHelperInstallCommand(),
+      ...hello.clone,
+      ...widgets.clone,
       ...hello.checkout,
       ...widgets.checkout,
       ...hello.setup,

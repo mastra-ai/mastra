@@ -245,13 +245,16 @@ export function repoHelperInstallCommand(): string {
 }
 
 /**
- * One repository's build steps in two phases. A template runs every
- * repository's `checkout` steps before any `setup` step: build steps cache in
- * a chain, so editing one setup command then reruns only setup steps, never a
- * clone, and every repository is on disk when the setups run.
+ * One repository's build steps in three phases. A template runs every
+ * repository's `clone` steps, then every `checkout` step, then every `setup`
+ * step: build steps cache in a chain, and a clone names no commit, so a push
+ * reruns only checkouts and setups, and an edited setup command reruns only
+ * setups. Every repository is on disk when the setups run.
  */
 export interface GuardedRepoSteps {
-  /** Clone, then fetch and check out the commit. */
+  /** Clone the default branch. */
+  clone: string[];
+  /** Fetch and check out the commit. Empty when no commit is pinned. */
   checkout: string[];
   /** Each setup command, then the step that writes the setup marker. */
   setup: string[];
@@ -284,8 +287,8 @@ export function guardedRepoSteps({
   if (!continueOnFailure) {
     const auth = tokenEnv ? `${gitAuthFlag(tokenEnv)} ` : '';
     return {
+      clone: [repoCloneCommand({ cloneUrl, destination: repoDir, ...(tokenEnv ? { tokenEnv } : {}) })],
       checkout: [
-        repoCloneCommand({ cloneUrl, destination: repoDir, ...(tokenEnv ? { tokenEnv } : {}) }),
         ...(sha ? [`git -C "${repoDir}" ${auth}fetch origin ${sha}`, `git -C "${repoDir}" checkout ${sha}`] : []),
       ],
       setup: [
@@ -298,10 +301,8 @@ export function guardedRepoSteps({
   const helper = (...args: string[]) => `${delay}sh ${REPO_HELPER_PATH} ${args.join(' ')}`;
   const token = tokenEnv ? [tokenEnv] : [];
   return {
-    checkout: [
-      helper('clone', repoDir, shellQuote(cloneUrl), ...token),
-      ...(sha ? [helper('checkout', repoDir, shellQuote(cloneUrl), shellQuote(sha), ...token)] : []),
-    ],
+    clone: [helper('clone', repoDir, shellQuote(cloneUrl), ...token)],
+    checkout: [...(sha ? [helper('checkout', repoDir, shellQuote(cloneUrl), shellQuote(sha), ...token)] : [])],
     setup: [
       ...setupCommands.map(command => helper('setup', repoDir, shellQuote(command))),
       helper('done', repoDir, `"${marker.path}"`, `'${marker.content}'`),

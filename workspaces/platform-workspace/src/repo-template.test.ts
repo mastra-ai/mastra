@@ -593,7 +593,7 @@ describe('createRepoTemplate with repos', () => {
   const gadgets = 'https://github.com/acme/gadgets';
   const headsOf = (heads: Record<string, string>) => vi.fn(async (url: string) => heads[url]);
 
-  it('clones and checks out every repository before any setup, then the workspace steps', async () => {
+  it('clones every repository, then checks each out, before any setup, then the workspace steps', async () => {
     const template = await createRepoTemplate({
       repos: [
         { getRepositoryAccess: accessFor(`${widgets}.git`), setupCommand: 'pnpm i' },
@@ -609,9 +609,9 @@ describe('createRepoTemplate with repos', () => {
       { method: 'runCmd', args: ['mkdir -p "/home/user/workspace"'] },
       { method: 'setWorkdir', args: ['/home/user/workspace'] },
       cloneStep(widgets, 'widgets'),
+      cloneStep(gadgets, 'gadgets'),
       { method: 'runCmd', args: [`git -C "widgets" fetch origin ${SHA_1}`] },
       { method: 'runCmd', args: [`git -C "widgets" checkout ${SHA_1}`] },
-      cloneStep(gadgets, 'gadgets'),
       { method: 'runCmd', args: [`git -C "gadgets" fetch origin ${SHA_2}`] },
       { method: 'runCmd', args: [`git -C "gadgets" checkout ${SHA_2}`] },
       { method: 'runCmd', args: ['cd "widgets" && pnpm i'] },

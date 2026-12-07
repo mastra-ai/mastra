@@ -3,4 +3,4 @@
 '@mastra/platform-workspace': patch
 ---
 
-Repository templates now clone and check out every repository before running any setup command. Editing one repository's setup command no longer clones the repositories after it again, and setup commands can use the other repositories. Templates rebuild once after upgrading.
+Repository templates now clone every repository, then check out each pinned commit, then run the setup commands. A push no longer clones the repositories after the changed one again, editing a setup command no longer checks anything out again, and setup commands can use the other repositories. Templates rebuild once after upgrading.
