@@ -1,6 +1,6 @@
 // @vitest-environment jsdom
-import { cleanup, render, screen } from '@testing-library/react';
-import { afterEach, describe, expect, it } from 'vitest';
+import { cleanup, fireEvent, render, screen } from '@testing-library/react';
+import { afterEach, describe, expect, it, vi } from 'vitest';
 
 import { GatewayCreditsNotice, GatewayCreditsProvider, GatewayCreditsRunError } from '../gateway-credits';
 import { ASK_ADMIN_FOR_CREDITS } from '../gateway-credits-context';
@@ -35,6 +35,15 @@ describe('gatewayCreditsPickerNotice', () => {
     expect(gatewayCreditsPickerNotice(undefined)).toBe(undefined);
   });
 
+  it("opens the host's own Add credits flow in place when it has one", () => {
+    const onAddCredits = vi.fn();
+    render(<>{gatewayCreditsPickerNotice({ outOfCredits: true, onAddCredits })?.action}</>);
+
+    fireEvent.click(screen.getByRole('button', { name: 'Add credits' }));
+
+    expect(onAddCredits).toHaveBeenCalledOnce();
+  });
+
   it('points a viewer who cannot buy credits to an admin', () => {
     const notice = gatewayCreditsPickerNotice({ ...empty, canAddCredits: false });
     expect(notice?.action).toBe(ASK_ADMIN_FOR_CREDITS);
@@ -63,6 +72,20 @@ describe('GatewayCreditsRunError', () => {
     );
     expect(screen.getByText('Out of Mastra Gateway credits')).toBeTruthy();
     expect(screen.getByRole('link', { name: 'Add credits' }).getAttribute('href')).toBe(ADD_CREDITS_URL);
+  });
+
+  it("opens the host's own Add credits flow in place when it has one, instead of linking away", () => {
+    const onAddCredits = vi.fn();
+    render(
+      <GatewayCreditsProvider credits={{ ...empty, onAddCredits }}>
+        <GatewayCreditsRunError />
+      </GatewayCreditsProvider>,
+    );
+
+    fireEvent.click(screen.getByRole('button', { name: 'Add credits' }));
+
+    expect(onAddCredits).toHaveBeenCalledOnce();
+    expect(screen.queryByRole('link', { name: 'Add credits' })).toBe(null);
   });
 
   it('explains the error without an action when the host has no credits to offer', () => {

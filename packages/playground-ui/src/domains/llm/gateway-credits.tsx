@@ -1,4 +1,5 @@
 import type { ReactNode } from 'react';
+import { addCreditsTarget } from './add-credits-target';
 import {
   ASK_ADMIN_FOR_CREDITS,
   canBuyCredits,
@@ -7,7 +8,7 @@ import {
   useGatewayCredits,
 } from './gateway-credits-context';
 import type { GatewayCredits } from './gateway-credits-context';
-import { Button } from '@/ds/components/Button';
+import { Button, buttonVariants } from '@/ds/components/Button';
 import { Notice } from '@/ds/components/Notice';
 import { Txt } from '@/ds/components/Txt';
 
@@ -28,13 +29,7 @@ export function GatewayCreditsNotice({ credits }: { credits: GatewayCredits }) {
       variant="warning"
       title="No gateway credits left"
       actionPlacement={buy ? 'end' : 'below'}
-      action={
-        buy && (
-          <Notice.Button render={<a href={credits.addCreditsUrl} target="_blank" rel="noreferrer" />}>
-            Add credits
-          </Notice.Button>
-        )
-      }
+      action={buy && <Notice.Button {...addCreditsTarget(credits)}>Add credits</Notice.Button>}
     >
       {credits.canAddCredits === false && ASK_ADMIN_FOR_CREDITS}
     </Notice>
@@ -55,9 +50,9 @@ export function AddGatewayCreditsAction() {
       </Txt>
     );
   }
-  if (!credits.addCreditsUrl) return null;
+  if (!canBuyCredits(credits)) return null;
   return (
-    <Button size="sm" variant="primary" render={<a href={credits.addCreditsUrl} target="_blank" rel="noreferrer" />}>
+    <Button size="sm" variant="primary" {...addCreditsTarget(credits)}>
       Add credits
     </Button>
   );
@@ -69,5 +64,21 @@ export function GatewayCreditsRunError() {
     <Notice variant="destructive" title={GATEWAY_CREDITS_RUN_ERROR.title} action={<AddGatewayCreditsAction />}>
       <Notice.Message>{GATEWAY_CREDITS_RUN_ERROR.message}</Notice.Message>
     </Notice>
+  );
+}
+
+/** Reads as a link inside the notice; a native button when the host buys credits in place, like the setup guide's. */
+export function AddGatewayCreditsLink({ credits }: { credits: GatewayCredits }) {
+  if (!credits.onAddCredits) {
+    return (
+      <Button variant="link" size="sm" render={<a href={credits.addCreditsUrl} target="_blank" rel="noreferrer" />}>
+        Add credits
+      </Button>
+    );
+  }
+  return (
+    <button type="button" onClick={credits.onAddCredits} className={buttonVariants({ variant: 'link', size: 'sm' })}>
+      Add credits
+    </button>
   );
 }

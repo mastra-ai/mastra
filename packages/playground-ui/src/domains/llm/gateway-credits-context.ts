@@ -13,8 +13,10 @@ export interface GatewayCredits {
   /** Dollars left (1 credit = $1); absent when unknown. */
   remaining?: number;
   unlimited?: boolean;
-  /** Where the organization buys credits. Without it the notices say what's wrong but link nowhere. */
+  /** Where the organization buys credits, opened in a new tab. For a host outside Mastra's dashboard. */
   addCreditsUrl?: string;
+  /** Opens the host's own way to buy credits in place, e.g. the dashboard's Add credits dialog. Wins over the URL. */
+  onAddCredits?: () => void;
   /** Only organization admins can buy credits. Absent when the host can't tell, which offers the link. */
   canAddCredits?: boolean;
 }
@@ -37,6 +39,6 @@ export function useGatewayCredits(): GatewayCredits | undefined {
   return useContext(GatewayCreditsContext);
 }
 
-/** Whether the viewer can follow a link to buy credits. */
+/** Whether the viewer can buy credits from here: the host gave a way to, and didn't say they can't. */
 export const canBuyCredits = (credits: GatewayCredits) =>
-  credits.canAddCredits !== false && Boolean(credits.addCreditsUrl);
+  credits.canAddCredits !== false && Boolean(credits.onAddCredits ?? credits.addCreditsUrl);
