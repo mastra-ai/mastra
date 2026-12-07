@@ -75,11 +75,12 @@ export function createChannelReplyTool(requestContext: RequestContext, options: 
           await streamed?.discard();
           return { posted: true };
         }
-        const link = claimFirstReplyLink(requestContext, options.link);
-        const suffix = link ? `\n\n[${options.link?.label ?? DEFAULT_LINK_LABEL}](${link})` : '';
-        // ChannelReplyStreamProcessor may already be streaming this call's text
-        // into the thread; finish that post rather than posting it again.
+        let link: string | undefined;
         try {
+          link = claimFirstReplyLink(requestContext, options.link);
+          const suffix = link ? `\n\n[${options.link?.label ?? DEFAULT_LINK_LABEL}](${link})` : '';
+          // ChannelReplyStreamProcessor may already be streaming this call's text
+          // into the thread; finish that post rather than posting it again.
           if (!streamed || !(await streamed.finish(input.text, suffix))) {
             const render = await resolveRender(requestContext);
             if (!render) throw new Error('This session is no longer linked to a chat thread.');
@@ -100,6 +101,7 @@ export function createChannelReplyTool(requestContext: RequestContext, options: 
 /** Thread metadata: the `reply_in_thread` calls that already posted (or started to), newest last. */
 const REPLIES_KEY = 'mastra__channelReplies';
 const KEPT_REPLIES = 100;
+const RELEASE_ATTEMPTS = 3;
 
 /**
  * Records this call on the run's memory thread, atomically where the store is
@@ -137,15 +139,27 @@ async function claimReply(
   }
   if (taken) return 'taken';
   return {
-    // The post failed, so a retry should post.
+    // The post failed, so a retry should post. A claim left behind would skip that retry.
     release: async () => {
-      await memoryStore
-        .updateThreadMetadata({
-          id: threadId,
-          resourceId,
-          update: latest => ({ [REPLIES_KEY]: claimed(latest.metadata).filter(k => k !== key) }),
-        })
-        .catch(() => {});
+      for (let attempt = 1; ; attempt++) {
+        try {
+          await memoryStore.updateThreadMetadata({
+            id: threadId,
+            resourceId,
+            update: latest => ({ [REPLIES_KEY]: claimed(latest.metadata).filter(k => k !== key) }),
+          });
+          return;
+        } catch (error) {
+          if (attempt < RELEASE_ATTEMPTS) continue;
+          context?.mastra
+            ?.getLogger()
+            ?.error('[channels] could not release a failed reply; a retry of this call will skip it', {
+              key,
+              error,
+            });
+          return;
+        }
+      }
     },
   };
 }
