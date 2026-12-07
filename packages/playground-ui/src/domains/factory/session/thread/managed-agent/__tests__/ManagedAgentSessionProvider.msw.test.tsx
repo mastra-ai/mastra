@@ -1281,6 +1281,58 @@ describe('ManagedAgentSessionProvider', () => {
       });
     });
 
+    it('answers a nested ask_user whose question was capped through its resume schema', async () => {
+      const user = userEvent.setup();
+      const thread = serveThread([
+        question,
+        parkedOn(
+          {
+            type: 'code-mode-suspended',
+            checkpoint: 'ckpt-1',
+            call: { key: 'k2', tool: 'ask_user' },
+            // Code Mode caps a large suspend payload to a truncated JSON string.
+            suspendPayload: '{"question":"Which team should own COR-1683?","options":[{"label":"Platform"},…',
+            toolCalls: [getIssue],
+          },
+          { type: 'string' },
+        ),
+      ]);
+      renderSession();
+      await thread.ready();
+
+      const form = await screen.findByRole('region', { name: 'Answer ask_user' });
+      await user.type(within(form).getByRole('textbox', { name: /input/i }), 'Platform');
+      await user.click(within(form).getByRole('button', { name: 'Resume' }));
+
+      await waitFor(() => expect(thread.requests.map(request => request.path)).toContain('send-tool-approval'));
+      expect(thread.requests.find(request => request.path === 'send-tool-approval')?.body).toMatchObject({
+        toolCallId: 'call-1',
+        approved: true,
+        resumeData: 'Platform',
+      });
+    });
+
+    it('draws the program row once when it is parked on a nested request_access', async () => {
+      const thread = serveThread([
+        question,
+        parkedOn(
+          {
+            type: 'code-mode-suspended',
+            checkpoint: 'ckpt-1',
+            call: { key: 'k2', tool: 'request_access' },
+            suspendPayload: { requestedPath: '/repo/secrets', reason: 'Read the deploy key' },
+            toolCalls: [getIssue],
+          },
+          { type: 'string' },
+        ),
+      ]);
+      renderSession();
+      await thread.ready();
+
+      await screen.findByRole('button', { name: /execute/i });
+      expect(screen.getAllByRole('button', { name: /execute/i })).toHaveLength(1);
+    });
+
     it("answers any other nested tool through its resume schema's form", async () => {
       const user = userEvent.setup();
       const thread = serveThread([

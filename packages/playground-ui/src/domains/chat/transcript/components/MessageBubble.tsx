@@ -261,7 +261,11 @@ export function MessageBubble({
             status={suspension ? 'running' : tool.status}
             isSubmitting={isSubmitting}
             onRespond={answeredHere ? response => onRespond(tool.toolCallId, response, answeredHere.id) : undefined}
-            fallback={() => <ToolCard tool={tool} suspendPayload={suspension?.suspendPayload} />}
+            // The parked program's row is already drawn above; a nested tool without its own branch here
+            // (`request_access`) is answered by the host's suspension card.
+            fallback={() =>
+              parkedProgram ? null : <ToolCard tool={tool} suspendPayload={suspension?.suspendPayload} />
+            }
           />
           {formHere && resumeSchema && (
             <SuspensionResumeForm

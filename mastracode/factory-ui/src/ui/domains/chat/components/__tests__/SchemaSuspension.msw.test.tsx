@@ -222,6 +222,83 @@ describe('a suspended tool with a resume schema', () => {
     },
   );
 
+  it('asks a Code Mode nested ask_user whose question was capped through its schema and resumes the program', async () => {
+    const captureToolResume = vi.fn();
+    server.use(
+      http.post(`${agentControllerBaseUrl}/sessions/:resourceId/tool-suspension`, async ({ request, params }) => {
+        captureToolResume(params.resourceId, await request.json());
+        return HttpResponse.json({ ok: true });
+      }),
+    );
+    const sessionFixture = stubPreparingSession({ materialized: true, autoAgentEnd: false });
+    const user = userEvent.setup();
+    const { client: queryClient } = renderThread();
+    await releaseSession(sessionFixture.finishWorkspace, queryClient);
+
+    await act(async () => {
+      await sessionFixture.emit({
+        ...codeModeSuspension,
+        suspendPayload: {
+          ...codeModeSuspension.suspendPayload,
+          call: { key: 'k1', tool: 'ask_user' },
+          // Code Mode caps a large suspend payload to a truncated JSON string.
+          suspendPayload: '{"question":"Which team should own COR-1683?","options":[{"label":"Platform"},…',
+          resumeSchema: { type: 'string' },
+        },
+      });
+    });
+
+    const form = await screen.findByRole('region', { name: 'Answer ask_user' });
+    await user.type(within(form).getByRole('textbox', { name: /input/i }), 'Platform');
+    await user.click(within(form).getByRole('button', { name: 'Resume' }));
+    await waitForMutationsIdle(queryClient);
+
+    await waitFor(() =>
+      expect(captureToolResume).toHaveBeenCalledExactlyOnceWith(SESSION_ID, {
+        toolCallId: codeModeSuspension.toolCallId,
+        resumeData: 'Platform',
+      }),
+    );
+  });
+
+  it('shows one program row and the access card for a Code Mode nested request_access', async () => {
+    const sessionFixture = stubPreparingSession({ materialized: true, autoAgentEnd: false });
+    const { client: queryClient } = renderThread();
+    await releaseSession(sessionFixture.finishWorkspace, queryClient);
+
+    const { toolCallId, args } = codeModeSuspension;
+    await act(async () => {
+      await sessionFixture.emit({
+        type: 'message_start',
+        message: {
+          id: 'message-exec',
+          role: 'assistant',
+          createdAt: new Date('2026-12-04T09:00:00Z'),
+          content: {
+            format: 2,
+            parts: [
+              { type: 'tool-invocation', toolInvocation: { state: 'call', toolCallId, toolName: 'execute', args } },
+            ],
+          },
+        },
+      });
+      await sessionFixture.emit({ type: 'tool_start', toolCallId, toolName: 'execute', args });
+      await sessionFixture.emit({
+        ...codeModeSuspension,
+        suspendPayload: {
+          ...codeModeSuspension.suspendPayload,
+          call: { key: 'k1', tool: 'request_access' },
+          suspendPayload: { requestedPath: '/repo/secrets', reason: 'Read the deploy key' },
+          resumeSchema: { type: 'string' },
+        },
+      });
+      await sessionFixture.emit({ type: 'message_end', id: 'message-exec' });
+    });
+
+    expect(await screen.findByRole('button', { name: 'Allow access to /repo/secrets' })).toBeInTheDocument();
+    expect(screen.getAllByRole('button', { name: /execute/i })).toHaveLength(1);
+  });
+
   it('keeps the question card for a tool without a schema', async () => {
     const sessionFixture = stubPreparingSession({ materialized: true, autoAgentEnd: false });
     const { client: queryClient } = renderThread();
