@@ -1,0 +1,143 @@
+import { randomUUID } from 'node:crypto';
+import { resolve } from 'node:path';
+import { createClient } from 'redis';
+import type { RedisClientType } from 'redis';
+import { afterAll, afterEach, beforeAll, describe, expect, it } from 'vitest';
+import {
+  killProcess,
+  makeStorageDir,
+  PACKAGE_DIR,
+  REDIS_URL,
+  spawnFixture,
+  waitForLine,
+} from '../test-fixtures/harness';
+import type { ManagedProcess } from '../test-fixtures/harness';
+
+const ENTRY = resolve(PACKAGE_DIR, 'test-fixtures/channel-reply-split.entry.ts');
+const texts = ['reply 0', 'reply 1', 'reply 2'];
+
+type Message = { role: string; pid: number; streamed: boolean; text: string; deleted: boolean };
+
+// COR-1720: in a Slack reply-mode run the model step and its `reply_in_thread`
+// tool steps can run on different processes, as during a deploy. Every
+// process posts to one Slack thread, kept in Redis.
+describe('Slack reply tool across processes', () => {
+  let redis: RedisClientType;
+  let processes: ManagedProcess[] = [];
+  let storage: Awaited<ReturnType<typeof makeStorageDir>>;
+  let env: Record<string, string>;
+
+  beforeAll(async () => {
+    redis = createClient({ url: REDIS_URL });
+    await redis.connect();
+  });
+  afterAll(() => redis.quit());
+  afterEach(async () => {
+    await Promise.all(processes.splice(0).map(p => killProcess(p)));
+    await storage?.cleanup();
+  });
+
+  const spawn = (role: string, label: string, extra: Record<string, string> = {}) => {
+    const proc = spawnFixture({ entry: ENTRY, label, env: { ...env, ...extra, ROLE: role } });
+    processes.push(proc);
+    return proc;
+  };
+
+  /** Runs the agent from `api`. With `workers`, api hands the tool steps to them mid model step. */
+  async function run({
+    workers = [] as Record<string, string>[],
+    shared = {} as Record<string, string>,
+    // A worker started once the first one dies, to pick up its unsaved tool step.
+    replace = false,
+  } = {}) {
+    storage = await makeStorageDir('mastra-reply-split-');
+    env = { REDIS_URL, KEY_PREFIX: `reply-split-${randomUUID()}`, STORAGE_URL: storage.storageUrl, ...shared };
+    const handOff = workers.length > 0;
+    const host = spawn('api', 'api', { HANDOFF: handOff ? '1' : '0' });
+    const started = handOff
+      ? await (async () => {
+          // Started after api's model step opened, so they can't take it.
+          await waitForLine(host, 'model-entered');
+          const procs = workers.map((extra, i) => spawn('worker', `worker-${i}`, extra));
+          for (const proc of procs) await waitForLine(proc, 'worker-ready');
+          await redis.set(`${env.KEY_PREFIX}:go`, '1');
+          if (replace) {
+            await waitForLine(procs[0]!, 'crashing-after-post', 60_000);
+            procs.push(spawn('worker', 'replacement'));
+          }
+          return procs;
+        })()
+      : [];
+    await waitForLine(host, 'results:', 60_000);
+
+    const key = `${env.KEY_PREFIX}:slack`;
+    const [list, bodies, deleted] = await Promise.all([
+      redis.lRange(key, 0, -1),
+      redis.hGetAll(`${key}:text`),
+      redis.sMembers(`${key}:deleted`),
+    ]);
+    const thread: Message[] = list.map(entry => {
+      const { id, ...rest } = JSON.parse(entry);
+      return { ...rest, text: bodies[id], deleted: deleted.includes(id) };
+    });
+    const modelPids = [...host.stdout.matchAll(/model-step:(.*)/g)].map(m => JSON.parse(m[1]!).pid);
+    // tsx runs the fixture in a child process; each fixture reports its own pid.
+    const pidOf = (proc: ManagedProcess) => Number(proc.stdout.match(/worker-ready:(\d+)/)![1]);
+    return {
+      thread,
+      workerPids: started.map(pidOf),
+      visible: thread.filter(m => !m.deleted),
+      modelPids,
+      api: host,
+      workers: started,
+      results: JSON.parse(host.stdout.match(/results:(.*)/)![1]!) as Array<{ type: string; result?: unknown }>,
+    };
+  }
+
+  const sorted = (messages: Message[]) => messages.map(m => m.text).sort();
+
+  it('finishes each streamed reply in place when one process runs every step', async () => {
+    const { thread, results } = await run();
+
+    expect(results.map(r => r.result)).toEqual(texts.map(() => ({ posted: true })));
+    expect(sorted(thread)).toEqual(texts);
+    expect(thread.every(m => m.role === 'api' && m.streamed && !m.deleted)).toBe(true);
+  });
+
+  for (const rep of [1, 2, 3]) {
+    it(`posts each reply once from the process that runs the tool step (rep ${rep})`, async () => {
+      const { thread, visible, modelPids, workerPids, results } = await run({ workers: [{}] });
+
+      expect(results.map(r => r.result)).toEqual(texts.map(() => ({ posted: true })));
+      const workerPid = workerPids[0];
+      expect(modelPids).toHaveLength(1);
+      expect(modelPids[0]).not.toBe(workerPid);
+      expect(sorted(visible)).toEqual(texts);
+      expect(visible.every(m => m.pid === workerPid)).toBe(true);
+      // The model step's previews are gone once the step ends.
+      expect(thread.filter(m => m.pid === modelPids[0]).every(m => m.deleted)).toBe(true);
+    });
+  }
+
+  // Without the agent-registered tool the worker can't rebuild the processor's (COR-1688).
+  it('fails every reply on the other process when only reply mode offers the tool', async () => {
+    const { visible, results } = await run({ workers: [{}], shared: { NO_AGENT_TOOL: '1' } });
+
+    expect(results.map(r => r.type)).toEqual(texts.map(() => 'tool-error'));
+    expect(visible).toEqual([]);
+  });
+
+  // One reply: a crash also kills the worker's other replies mid-send, and those
+  // are lost by design (claimed before posting), which isn't what this checks.
+  it('posts a reply once when its worker dies after posting, before the result is saved', async () => {
+    const { visible, workers, results } = await run({
+      workers: [{ CRASH_AFTER_POST: '1' }],
+      shared: { CALLS: '1' },
+      replace: true,
+    });
+
+    expect(workers[0]!.stdout).toContain('crashing-after-post');
+    expect(results.map(r => r.result)).toEqual([{ posted: true }]);
+    expect(visible.map(m => m.text)).toEqual(['reply 0']);
+  });
+});
