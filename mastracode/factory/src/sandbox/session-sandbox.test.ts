@@ -916,13 +916,14 @@ describe('read-only session sandbox attach', () => {
     ];
     return {
       sandbox,
-      storage: {
-        projectRepositories: {
-          get: async ({ id }: { id: string }) => links.find(link => link.id === id) ?? null,
-          listByProject: async () => links,
-        },
-        repositories: { get: async ({ id }: { id: string }) => repositories.find(repo => repo.id === id) ?? null },
-      } as never,
+      sourceControl: async () =>
+        ({
+          projectRepositories: {
+            get: async ({ id }: { id: string }) => links.find(link => link.id === id) ?? null,
+            listByProject: async () => links,
+          },
+          repositories: { get: async ({ id }: { id: string }) => repositories.find(repo => repo.id === id) ?? null },
+        }) as never,
       projects: {
         get: async () => ({ id: 'factory-1', orgId: 'org-1', name: 'Factory', sandboxSettings: {} }) as never,
       },

@@ -5,6 +5,8 @@ import { join } from 'node:path';
 import { promisify } from 'node:util';
 
 import { LocalFilesystem } from '@mastra/core/workspace';
+import { PlatformFactorySandbox } from '@mastra/platform-workspace';
+import type { PlatformFactorySandboxOptions } from '@mastra/platform-workspace';
 import { Hono } from 'hono';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 
@@ -336,7 +338,14 @@ function makeSessionFs({
   };
 }
 
-async function requestSessionRoute(path: string, sessionFs: ReturnType<typeof makeSessionFs>['deps']) {
+/** Session fs deps on a provider that provisions on start, so a session this process never opened stays unreadable. */
+function unattachableSessionFs() {
+  const create = vi.fn();
+  const deps: SessionFsDeps = { ...makeSessionFs().deps, sandbox: { provider: 'docker', create } as never };
+  return { create, deps };
+}
+
+async function requestSessionRoute(path: string, sessionFs: SessionFsDeps) {
   const route = buildFsRoutes({ sessionFs }).find(candidate => candidate.path === path);
   if (!route || !('handler' in route)) throw new Error(`Missing route: ${path}`);
 
@@ -942,22 +951,26 @@ describe('live session file tree', () => {
     await expect(listSessionWorkspaceFiles(makeSession())).rejects.toThrow('Unable to list files');
   });
 
-  it('indexes nothing for a session with no sandbox in this process', async () => {
-    await expect(listSessionWorkspaceFiles(makeSession())).resolves.toEqual({
+  it('indexes nothing for a session with no sandbox in this process on a provider it cannot attach to', async () => {
+    const { create, deps } = unattachableSessionFs();
+    await expect(listSessionWorkspaceFiles(makeSession(), deps)).resolves.toEqual({
       workspacePath: makeSession().sessionId,
       available: false,
       paths: [],
       truncated: false,
     });
+    expect(create).not.toHaveBeenCalled();
   });
 
   it('reports a session with no sandbox in this process as unavailable without starting one', async () => {
-    await expect(listSessionWorkspaceTree(makeSession(), 'src')).resolves.toEqual({
+    const { create, deps } = unattachableSessionFs();
+    await expect(listSessionWorkspaceTree(makeSession(), 'src', deps)).resolves.toEqual({
       workspacePath: makeSession().sessionId,
       path: 'src',
       available: false,
       entries: [],
     });
+    expect(create).not.toHaveBeenCalled();
   });
 
   it('fails closed when git cannot say what is ignored', async () => {
@@ -1084,12 +1097,13 @@ describe('listSessionRenderedPath', () => {
     expect(executeCommand.mock.calls[1]?.[2]?.maxRetainedBytes).toBe(Infinity);
   });
 
-  it('returns an empty listing when this process holds no sandbox for the session', async () => {
-    // Never seeded: the passive read path resolves through the memo only —
-    // it must not construct or provision anything.
-    const listing = await listSessionRenderedPath(makeSession(), '.artifacts');
+  it('returns an empty listing when this process holds no sandbox for the session and cannot attach', async () => {
+    // Never seeded, and the provider would provision on start: nothing may be constructed.
+    const { create, deps } = unattachableSessionFs();
+    const listing = await listSessionRenderedPath(makeSession(), '.artifacts', deps);
 
     expect(listing.entries).toEqual([]);
+    expect(create).not.toHaveBeenCalled();
   });
 
   it('returns an empty listing when the rendered root does not exist', async () => {
@@ -1221,11 +1235,13 @@ describe('readSessionWorkspaceFile', () => {
     });
   });
 
-  it('errors without provisioning when this process holds no sandbox for the session', async () => {
+  it('errors without provisioning when this process holds no sandbox for the session and cannot attach', async () => {
     // Never seeded: reads must fail cleanly rather than construct a sandbox.
-    await expect(readSessionWorkspaceFile(makeSession(), '.artifacts/a.md')).rejects.toThrow(
+    const { create, deps } = unattachableSessionFs();
+    await expect(readSessionWorkspaceFile(makeSession(), '.artifacts/a.md', deps)).rejects.toThrow(
       'Session workspace is not available',
     );
+    expect(create).not.toHaveBeenCalled();
   });
 });
 
@@ -1707,5 +1723,88 @@ describe('workspace changes across environment repositories', () => {
       path: 'docs/guide.md',
       content: '# Guide',
     });
+  });
+});
+
+describe('session reads from a process that never opened the workspace', () => {
+  const PROXY = 'https://proxy.test/v1/e2b/projects/proj_1/sandbox';
+
+  afterEach(() => {
+    vi.unstubAllEnvs();
+  });
+
+  // A restarted server, another replica or an idle unload holds no instance
+  // for the session; the Changes tab used to say the sandbox was not running.
+  it('lists the changes of a running VM by attaching to it, and never provisions', async () => {
+    vi.stubEnv('MASTRA_WORKSPACE_PROXY_URL', 'https://proxy.test');
+    const requests: string[] = [];
+    const json = (body: unknown) =>
+      new Response(JSON.stringify(body), { headers: { 'content-type': 'application/json' } });
+    const fetch = vi.fn(async (input: string | URL | Request, init?: RequestInit) => {
+      const url = String(input);
+      requests.push(`${init?.method ?? 'GET'} ${url.slice(PROXY.length) || '/'}`);
+      if (url === `${PROXY}/sbx-1`)
+        return json({ id: 'sbx-1', createdAt: '2026-12-01T00:00:00.000Z', destroyedAt: null });
+      if (url === `${PROXY}/sbx-1/exec-lease`) {
+        return json({
+          provider: 'e2b',
+          sandboxId: 'sbx-1',
+          providerResourceId: 'e2b_sbx_1',
+          jwt: 'jwt',
+          wsEndpoint: 'https://49983-e2b-sbx-1.e2b.app',
+          subprotocol: 'e2b-access-token',
+          expiresAt: '2030-01-01T00:00:00.000Z',
+        });
+      }
+      return new Response('{}', { status: 500 });
+    });
+    // The VM: home is /home/user, the checkout has one edited file.
+    const e2bExecRunner: PlatformFactorySandboxOptions['e2bExecRunner'] = async (_lease, { command }) => {
+      const stdout =
+        command === 'pwd'
+          ? '/home/user\n'
+          : command.includes('merge-base')
+            ? `${BASE_SHA}\n`
+            : command.includes('--porcelain=v1')
+              ? ' M src/edited.ts\0'
+              : command.includes('mastracode-numstat')
+                ? '3\t1\tsrc/edited.ts\0'
+                : '';
+      const exitCode = command.includes('--name-status') ? 1 : 0;
+      return { exitCode, stdout, stderr: '', truncated: false, timedOut: false };
+    };
+    const session = makeSession();
+    const deps: SessionFsDeps = {
+      ...makeSessionFs({ session }).deps,
+      sessions: {
+        getBySessionId: async () => session,
+        getSourceControlBySessionId: async () =>
+          ({
+            projectRepositories: { get: async () => ({ id: 'pr-1', repositoryId: 'repo-1' }) },
+            repositories: { get: async () => ({ id: 'repo-1', slug: 'acme/repo' }) },
+          }) as never,
+      },
+      sandbox: new PlatformFactorySandbox({
+        accessToken: 'sk_test',
+        projectId: 'proj_1',
+        environmentId: 'env_1',
+        fetch: fetch as never,
+        e2bExecRunner,
+      }),
+    };
+
+    const changes = await requestSessionRoute('/web/workspace/changes', deps);
+    const response = await changes(`?workspacePath=${session.sessionId}`);
+
+    expect(response.status).toBe(200);
+    expect(await response.json()).toEqual({
+      workspacePath: session.sessionId,
+      available: true,
+      additions: 3,
+      deletions: 1,
+      changes: [{ path: 'src/edited.ts', status: 'modified', additions: 3, deletions: 1 }],
+    });
+    expect(requests).toContain('GET /sbx-1');
+    expect(requests.every(request => request.includes('/sbx-1'))).toBe(true);
   });
 });

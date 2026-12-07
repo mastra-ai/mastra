@@ -374,7 +374,8 @@ export interface SessionSandboxAttachment {
 /** Where the attach path reads the session's repository and environment from. */
 export interface SessionSandboxAttachDeps {
   sandbox?: FactorySandbox;
-  storage: Pick<SourceControlStorageHandle, 'projectRepositories' | 'repositories'>;
+  /** The session's source-control storage; only resolved once an attach is actually tried. */
+  sourceControl: () => Promise<Pick<SourceControlStorageHandle, 'projectRepositories' | 'repositories'> | null>;
   projects?: Pick<FactoryProjectsStorage, 'get'>;
 }
 
@@ -417,11 +418,11 @@ export async function attachSessionSandbox(
   session: SourceControlSession,
   deps: SessionSandboxAttachDeps,
 ): Promise<{ attachment: SessionSandboxAttachment } | { reason: SessionSandboxUnavailableReason }> {
-  const factorySandbox = deps.sandbox;
-  if (!factorySandbox || !ATTACHABLE_PROVIDERS.has(factorySandbox.provider)) return { reason: 'unsupported' };
   // E2B with 'required' and no id creates a VM, so no id means no attach.
   const sandboxId = session.sandboxId;
   if (!sandboxId) return { reason: 'not-started' };
+  const factorySandbox = deps.sandbox;
+  if (!factorySandbox || !ATTACHABLE_PROVIDERS.has(factorySandbox.provider)) return { reason: 'unsupported' };
 
   let entry = sessionAttachments.get(session.id);
   if (entry && entry.sandboxId !== sandboxId) {
@@ -483,11 +484,13 @@ async function openSessionSandboxAttachment(
   deps: SessionSandboxAttachDeps,
   onCommandError: () => void,
 ): Promise<SessionSandboxAttachment> {
+  const storage = await deps.sourceControl();
+  if (!storage) throw new Error(`Session ${session.sessionId} has no source-control storage`);
   const projectRepository = session.projectRepositoryId
-    ? await deps.storage.projectRepositories.get({ orgId: session.orgId, id: session.projectRepositoryId })
+    ? await storage.projectRepositories.get({ orgId: session.orgId, id: session.projectRepositoryId })
     : null;
   const repository = projectRepository
-    ? await deps.storage.repositories.get({ orgId: session.orgId, id: projectRepository.repositoryId })
+    ? await storage.repositories.get({ orgId: session.orgId, id: projectRepository.repositoryId })
     : null;
   if (!projectRepository || !repository)
     throw new Error(`Repository link ${session.projectRepositoryId} was not found`);
@@ -495,7 +498,7 @@ async function openSessionSandboxAttachment(
     deps.projects && session.factoryProjectId
       ? await deps.projects.get({ orgId: session.orgId, id: session.factoryProjectId })
       : null;
-  const resolved = project ? await resolveProjectEnvironment(deps.storage, project) : undefined;
+  const resolved = project ? await resolveProjectEnvironment(storage, project) : undefined;
   // As in the boot: the environment applies only while it holds the session's own link.
   const environment = resolved?.repos.some(repo => repo.projectRepositoryId === projectRepository.id)
     ? resolved
