@@ -1779,13 +1779,16 @@ export function createWorkspaceFactory(options: CreateWorkspaceFactoryOptions = 
         }
       }
     };
-    // The environment boot: the session's own repository keeps today's path
-    // (materialize, session branch, gated setup); every other environment
-    // repository is materialized beneath the workspace root, synced by the
-    // conservative remote rule, and set up behind its own marker. A failure
-    // on a secondary repository is logged and the boot continues, so one
-    // broken link never wedges the whole environment. The workspace setup
-    // command runs last, once, and is fatal like the template build.
+    /**
+     * The environment boot: the session's own repository keeps today's path
+     * (materialize, session branch, gated setup); every other environment
+     * repository is materialized beneath the workspace root, synced by the
+     * conservative remote rule, and set up behind its own marker. A failure
+     * on a secondary repository is logged and the boot continues, so one
+     * broken link never wedges the whole environment. The workspace setup
+     * command runs last, once, and is fatal like the template build. The
+     * recorded state carries each repository's stored change request URL.
+     */
     const runSessionEnvironmentSetup = async (target: SessionSandbox, gate: SessionEnvironmentGate): Promise<void> => {
       const repos = environment!.repos;
       const primaryDir = `${gate.root}/${repositoryDirectoryName(repoFullName)}`;
@@ -2001,6 +2004,24 @@ export function createWorkspaceFactory(options: CreateWorkspaceFactoryOptions = 
           }
         }
       } finally {
+        // Every boot records the state afresh, so the change request the
+        // session opened, possibly in another process, comes back from its
+        // repository rows. Read last so a change request opened during this
+        // boot is included. A row for another branch is not this session's.
+        try {
+          const rows = await storage.sessionRepositories.listBySession({ sessionId: session.sessionId });
+          for (const state of states) {
+            const linkId = repos.find(repo => repo.slug === state.slug)?.projectRepositoryId;
+            const row = rows.find(candidate => candidate.projectRepositoryId === linkId);
+            if (row?.changeRequestUrl && row.branch === session.branch) state.changeRequestUrl = row.changeRequestUrl;
+          }
+        } catch (error) {
+          console.warn('[Mastra Factory] Could not read the session change requests; continuing the boot', {
+            orgId: session.orgId,
+            sessionId: session.sessionId,
+            error: error instanceof Error ? error.message : String(error),
+          });
+        }
         record();
         await recordSetupResults(repos, states, failures, inFlight, repeated, gate.repos);
       }

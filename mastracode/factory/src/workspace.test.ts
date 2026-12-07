@@ -19,6 +19,13 @@ const mocks = vi.hoisted(() => ({
   isMarkerProbe: (command: string) => command.includes('.mastra-sandbox/setup') && command.includes('test -f'),
   projects: [] as any[],
   sessions: [] as any[],
+  /** Stored `session_repositories` rows: what a session pushed and the change request it opened. */
+  sessionRepositories: [] as Array<{
+    sessionId: string;
+    projectRepositoryId: string;
+    branch: string;
+    changeRequestUrl: string | null;
+  }>,
   updates: [] as Array<{ set: Record<string, unknown>; where: unknown }>,
   /** When set, the stub models a local-provider callback rooted at <localRoot>/<sessionId>. */
   localRoot: null as string | null,
@@ -199,6 +206,7 @@ afterEach(async () => {
   await Promise.all(tempDirs.splice(0).map(tempDir => fs.rm(tempDir, { recursive: true, force: true })));
   mocks.projects.splice(0);
   mocks.sessions.splice(0);
+  mocks.sessionRepositories.splice(0);
   mocks.updates.splice(0);
   mocks.createSandbox.mockClear();
   mocks.localRoot = null;
@@ -387,6 +395,11 @@ function fakeGithubIntegration() {
         }),
       },
       installations: { get: vi.fn(async () => ({ id: 'installation-1', externalId: '123' })) },
+      sessionRepositories: {
+        listBySession: vi.fn(async ({ sessionId }: { sessionId: string }) =>
+          mocks.sessionRepositories.filter(row => row.sessionId === sessionId),
+        ),
+      },
     },
   };
 }
@@ -4939,6 +4952,42 @@ describe('factory environment sandbox context', () => {
           },
         ],
       });
+    });
+
+    it('still tells the agent about its pull request after the server restarts', async () => {
+      addProject({ setupCommand: 'pnpm i' });
+      addSession({ id: 'session-a', factoryProjectId: 'factory-1', branch: 'factory/issue-7' });
+      await boot(environmentFixture({ links: twoLinks }).resolver);
+      // The agent opens a pull request in its own repository; `docs` holds a
+      // row from a branch the session no longer works on.
+      mocks.sessionRepositories.push(
+        {
+          sessionId: 'session-a',
+          projectRepositoryId: 'project-1',
+          branch: 'factory/issue-7',
+          changeRequestUrl: 'https://github.com/octocat/hello/pull/12',
+        },
+        {
+          sessionId: 'session-a',
+          projectRepositoryId: 'link-2',
+          branch: 'factory/old',
+          changeRequestUrl: 'https://github.com/octocat/docs/pull/3',
+        },
+      );
+      // A new process: nothing of the first boot is left in memory.
+      __clearSessionSandboxesForTests();
+      __clearSessionEnvironmentsForTests();
+      mocks.createSandbox.mockClear();
+
+      await boot(environmentFixture({ links: twoLinks }).resolver);
+
+      const [hello, docs] = peekSessionEnvironment('session-a')!.repositories;
+      expect(hello).toMatchObject({
+        slug: 'octocat/hello',
+        changeRequestUrl: 'https://github.com/octocat/hello/pull/12',
+      });
+      expect(docs).toMatchObject({ slug: 'octocat/docs' });
+      expect(docs).not.toHaveProperty('changeRequestUrl');
     });
 
     it('numbers the environment signal from 1 even when stored link positions have gaps', async () => {
