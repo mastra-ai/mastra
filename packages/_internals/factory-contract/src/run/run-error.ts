@@ -137,7 +137,20 @@ const MASTRA_GATEWAY_HOST = /(?:^|\.)gateway(?:-api)?\.mastra\.ai$/;
 
 /** The Mastra Gateway refused the run because its credits ran out. */
 export function isMastraGatewayCreditsError(error: RunErrorIdentity): boolean {
-  return classifyProviderError(error) === 'quota' && isMastraGatewayError(error);
+  return classifyProviderError(error) === 'quota' && isMastraGatewayError(error) && !isGatewayLimitRefusal(error);
+}
+
+/** The gateway's 402s that adding credits doesn't lift: the organization's spend limit, and key or organization budgets. */
+const GATEWAY_LIMIT_CODE = /\b(?:spend_limit_(?:reached|exceeded)|key_budget_\w+|organization_budget_\w+)\b/;
+
+function isGatewayLimitRefusal(error: unknown, depth = 0): boolean {
+  if (depth > 4 || typeof error !== 'object' || error === null) return false;
+  const field = (key: string): unknown => Reflect.get(error, key);
+  const named = ['message', 'responseBody', 'type', 'code'].some(key => {
+    const value = field(key);
+    return typeof value === 'string' && GATEWAY_LIMIT_CODE.test(value);
+  });
+  return named || ['data', 'error', 'cause'].some(key => isGatewayLimitRefusal(field(key), depth + 1));
 }
 
 /**

@@ -35,6 +35,46 @@ describe('buildStreamErrorMessage', () => {
     expect(message.content.metadata).toEqual({ status: 'error', errorKind: 'gateway_credits' });
   });
 
+  it.each([
+    [
+      'v1 spend limit',
+      { error: { message: 'Your organization reached its Gateway spend limit.', type: 'spend_limit_reached' } },
+    ],
+    [
+      'v2 spend limit',
+      {
+        error: {
+          message: 'The organization has reached its Gateway spend limit.',
+          type: 'billing_error',
+          code: 'spend_limit_reached',
+        },
+      },
+    ],
+    [
+      'v2 key budget',
+      {
+        error: {
+          message: 'This API key has reached its spend limit.',
+          type: 'billing_error',
+          code: 'key_budget_exhausted',
+        },
+      },
+    ],
+  ])("leaves the gateway's %s as a plain error, since adding credits doesn't lift it", (_label, body) => {
+    const message = buildStreamErrorMessage({
+      runId: 'run',
+      payload: {
+        error: {
+          ...gatewayRefusal('https://gateway-api.mastra.ai/v1/chat/completions'),
+          message: body.error.message,
+          responseBody: JSON.stringify(body),
+          data: body,
+        },
+      },
+    });
+    expect(message.content.metadata).toEqual({ status: 'error' });
+  });
+
   it("leaves another provider's quota error as a plain error", () => {
     const message = buildStreamErrorMessage({
       runId: 'run',

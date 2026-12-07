@@ -1,5 +1,5 @@
 import type { Mastra } from '@mastra/core/mastra';
-import { describe, expect, it } from 'vitest';
+import { afterEach, describe, expect, it, vi } from 'vitest';
 import { GET_PROVIDERS_ROUTE } from './agents';
 
 describe('providers: Mastra Gateway credits', () => {
@@ -38,5 +38,29 @@ describe('providers: Mastra Gateway credits', () => {
     const result = await GET_PROVIDERS_ROUTE.handler({ mastra } as never);
 
     expect(result.providers.find(provider => provider.id === 'mastra')).not.toHaveProperty('credits');
+  });
+
+  describe('when the gateway is slow to answer', () => {
+    afterEach(() => {
+      vi.useRealTimers();
+    });
+
+    it('answers with the providers after a short wait, without credits', async () => {
+      vi.useFakeTimers();
+      const gateway = {
+        id: 'mastra',
+        fetchProviders: async () => ({
+          mastra: { name: 'Gateway', models: [], apiKeyEnvVar: 'MASTRA_GATEWAY_API_KEY', gateway: 'mastra' },
+        }),
+        fetchCredits: () => new Promise(() => {}),
+      };
+      const mastra = { listGateways: () => ({ mastra: gateway }) } as unknown as Mastra;
+
+      const pending = GET_PROVIDERS_ROUTE.handler({ mastra } as never);
+      await vi.advanceTimersByTimeAsync(1_500);
+      const result = await pending;
+
+      expect(result.providers.find(provider => provider.id === 'mastra')).not.toHaveProperty('credits');
+    });
   });
 });

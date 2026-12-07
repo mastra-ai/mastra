@@ -2270,8 +2270,22 @@ async function readGatewayCredits(mastra: Context['mastra']): Promise<ProviderLi
   const gateway = Object.values(mastra?.listGateways() ?? {}).find(candidate => candidate.id === 'mastra') as
     | { fetchCredits?: () => Promise<ProviderListItem['credits']> }
     | undefined;
-  return gateway?.fetchCredits?.();
+  const credits = gateway?.fetchCredits?.();
+  if (!credits) return undefined;
+  // Best effort: the provider list never waits on the gateway longer than this.
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  const deadline = new Promise<undefined>(resolve => {
+    timer = setTimeout(() => resolve(undefined), GATEWAY_CREDITS_DEADLINE_MS);
+  });
+  try {
+    return await Promise.race([credits, deadline]);
+  } finally {
+    clearTimeout(timer);
+  }
 }
+
+/** How long the provider list waits for the gateway's credits before it answers without them. */
+const GATEWAY_CREDITS_DEADLINE_MS = 1_500;
 
 export const GET_PROVIDERS_ROUTE = createRoute({
   method: 'GET',

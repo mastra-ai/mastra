@@ -1360,7 +1360,8 @@ export class ProviderRoutes {
           if ('response' in ctx) return ctx.response;
           if (ctx.mode !== 'tenant') return c.json({ error: MASTRA_SIGN_IN_REQUIRED }, 400);
           try {
-            const apiKey = MastraCodeGateway.getMastraGatewayApiKey() ?? (await tenantGatewayKey(ctx));
+            // The key the caller's runs use: the tenant's own wins over the server's, as in Mastra Code's model resolver.
+            const apiKey = (await tenantGatewayKey(ctx)) ?? MastraCodeGateway.getMastraGatewayApiKey();
             return c.json(await getGatewayCredits(auth, loose(c), ctx.orgId, apiKey));
           } catch (error) {
             return gatewayFailure(loose(c), error);
@@ -1375,7 +1376,8 @@ export class ProviderRoutes {
 async function tenantGatewayKey(ctx: Extract<CredentialContext, { mode: 'tenant' }>): Promise<string | undefined> {
   for (const tenant of [{ orgId: ctx.orgId, userId: ctx.userId }, { orgId: ctx.orgId }]) {
     const credential = await ctx.storage.getCredential(tenant, MASTRA_GATEWAY_PROVIDER);
-    if (credential?.type === 'api_key') return credential.key;
+    const key = credential?.type === 'api_key' ? credential.key.trim() : undefined;
+    if (key) return key;
   }
   return undefined;
 }

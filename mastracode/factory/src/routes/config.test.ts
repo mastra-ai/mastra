@@ -1115,6 +1115,7 @@ describe('Mastra Gateway routes with a tenant', () => {
     }
     afterEach(() => {
       vi.unstubAllGlobals();
+      vi.unstubAllEnvs();
     });
 
     it("is not out of credits at $0 when the key routes through the organization's own provider keys", async () => {
@@ -1146,6 +1147,19 @@ describe('Mastra Gateway routes with a tenant', () => {
 
       expect(await res.json()).toMatchObject({ outOfCredits: true });
       expect(fetch.mock.calls[0]?.[1]?.headers).toEqual({ Authorization: 'Bearer msk-gateway-mine' });
+    });
+
+    it("reads the organization's key before the server's, as its runs use it", async () => {
+      vi.stubEnv('MASTRA_GATEWAY_API_KEY', 'msk-gateway-server');
+      await seed.credentials.setCredential({ orgId: 'org1' }, 'mastra-gateway', {
+        type: 'api_key',
+        key: 'msk-gateway-org',
+      });
+      const fetch = gatewayAnswers({ object: 'credits', remaining_usd: 0, byok: false, out_of_credits: true });
+
+      await buildApp(fakePlatform(emptyBalance)).request('/web/config/providers/mastra/credits');
+
+      expect(fetch.mock.calls[0]?.[1]?.headers).toEqual({ Authorization: 'Bearer msk-gateway-org' });
     });
   });
 
