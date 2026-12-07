@@ -26,7 +26,7 @@ const usage = { inputTokens: 1, outputTokens: 1, totalTokens: 2 };
 const AGENT_ID = 'scoped-agent';
 
 /** First model call asks for the `step` tool, the second answers: two model steps. */
-function toolThenTextModel() {
+function toolThenTextModel(twoToolCalls: boolean) {
   let calls = 0;
   return new MockLanguageModelV2({
     doStream: async () => {
@@ -39,6 +39,9 @@ function toolThenTextModel() {
             ? [
                 { type: 'stream-start', warnings: [] },
                 { type: 'tool-call', toolCallId: 'call-1', toolName: 'step', input: '{}' },
+                ...(twoToolCalls
+                  ? [{ type: 'tool-call' as const, toolCallId: 'call-2', toolName: 'step', input: '{}' }]
+                  : []),
                 { type: 'finish', finishReason: 'tool-calls', usage },
               ]
             : [
@@ -63,10 +66,11 @@ type Scenario = {
   inStep?: Tamper;
   /** Changes the run context from the tool. */
   inTool?: Tamper;
+  twoToolCalls?: boolean;
 };
 
 /** The agent's parts, and the scopes each model step read. */
-function parts({ inPrepare, inStep, inTool }: Scenario) {
+function parts({ inPrepare, inStep, inTool, twoToolCalls = false }: Scenario) {
   const seen: string[][] = [];
   const toolSaw: string[][] = [];
   const recorder: InputProcessor = {
@@ -90,7 +94,7 @@ function parts({ inPrepare, inStep, inTool }: Scenario) {
       return 'ok';
     },
   });
-  const model = toolThenTextModel() as LanguageModelV2;
+  const model = toolThenTextModel(twoToolCalls) as LanguageModelV2;
   const agent = () =>
     new Agent({
       id: AGENT_ID,
@@ -124,11 +128,22 @@ async function consume(stream: { fullStream: AsyncIterable<unknown> }) {
   }
 }
 
-/** Runs the agent on the default engine, in this process. */
-async function runInProcess(scenario: Scenario) {
+/** Runs the agent and all its steps in the same replica. */
+async function runInProcess(scenario: Scenario, evented = false) {
   const { seen, toolSaw, agent } = parts(scenario);
-  const mastra = new Mastra({ agents: { [AGENT_ID]: agent() }, storage: new InMemoryStore(), logger: false });
-  await consume(await mastra.getAgent(AGENT_ID).stream('hello', { maxSteps: 3 }));
+  const pubsub = new SerializingPubSub(new EventEmitter());
+  const mastra = new Mastra({
+    agents: { [AGENT_ID]: evented ? createEventedAgent({ agent: agent(), pubsub }) : agent() },
+    storage: new InMemoryStore(),
+    pubsub,
+    logger: false,
+  });
+  closers.push(async () => {
+    await mastra.shutdown({ drainTimeout: 0 });
+    await pubsub.close();
+  });
+  if (evented) await mastra.startWorkers();
+  await consume(await mastra.getAgent(AGENT_ID).stream('hello', { maxSteps: 3, toolCallConcurrency: 1 }));
   return { seen, toolSaw };
 }
 
@@ -188,6 +203,17 @@ it('a grant cleared on the worker is not revived on return to the originating re
   const result = await runOnWorker({ inTool: context => context.set(MASTRA_SCOPES_KEY, ['org:a']) }, true);
   expect(result).toEqual({ seen: [['org:a'], []], toolSaw: [['org:a']] });
 }, 10_000);
+
+it.each([
+  ['default engine', false],
+  ['evented in-process', true],
+] as const)('a second sequential tool call sees the first call’s scope removal (%s)', async (_engine, evented) => {
+  const result = await runInProcess(
+    { twoToolCalls: true, inTool: context => context.delete(MASTRA_SCOPES_KEY) },
+    evented,
+  );
+  expect(result).toEqual({ seen: [['org:a'], []], toolSaw: [['org:a'], []] });
+});
 
 describe.each([
   ['default engine', runInProcess],

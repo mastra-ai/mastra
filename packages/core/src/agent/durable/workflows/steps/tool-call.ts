@@ -549,9 +549,34 @@ export function createDurableToolCallStep() {
       const scopeGrant = suspendData
         ? intersectDurableRunScopeGrants(typedInput.scopeGrant, (suspendData as { scopeGrant?: unknown }).scopeGrant)
         : typedInput.scopeGrant;
+      // Get context from init data (the parent workflow input)
+      const initData = getInitData<{
+        runId: string;
+        agentId: string;
+        agentVersionId?: string;
+        options: SerializableDurableOptions;
+        state: {
+          threadId?: string;
+          resourceId?: string;
+          memoryConfig?: MemoryConfig;
+          threadExists?: boolean;
+        };
+        requestContextEntries?: Record<string, unknown>;
+        agentSpanData?: unknown;
+        modelSpanData?: unknown;
+        completionStartTime?: Date | string;
+        timeToFirstTokenMs?: number;
+        accumulatedUsage: AccumulatedUsage;
+        generationReportedUsage?: AccumulatedUsage;
+        generationReportedSteps?: number;
+        reportedCosts?: BaseIterationState['reportedCosts'];
+        iterationCount?: number;
+      }>();
+
+      const { runId, options: agentOptions, state } = initData;
       const liveContext = getLiveRunRequestContext(
-        getRunRegistryEntry(params.runId, mastra as Mastra | undefined),
-        params.runId,
+        getRunRegistryEntry(runId, mastra as Mastra | undefined),
+        runId,
         stepRequestContext,
       );
       const requestContext = liveContext ?? stepRequestContext ?? new RequestContext();
@@ -593,31 +618,6 @@ export function createDurableToolCallStep() {
           ? (workflowResumeData as { approved: boolean; reason?: string })
           : undefined;
 
-      // Get context from init data (the parent workflow input)
-      const initData = getInitData<{
-        runId: string;
-        agentId: string;
-        agentVersionId?: string;
-        options: SerializableDurableOptions;
-        state: {
-          threadId?: string;
-          resourceId?: string;
-          memoryConfig?: MemoryConfig;
-          threadExists?: boolean;
-        };
-        requestContextEntries?: Record<string, unknown>;
-        agentSpanData?: unknown;
-        modelSpanData?: unknown;
-        completionStartTime?: Date | string;
-        timeToFirstTokenMs?: number;
-        accumulatedUsage: AccumulatedUsage;
-        generationReportedUsage?: AccumulatedUsage;
-        generationReportedSteps?: number;
-        reportedCosts?: BaseIterationState['reportedCosts'];
-        iterationCount?: number;
-      }>();
-
-      const { runId, options: agentOptions, state } = initData;
       const logger = (mastra as any)?.getLogger?.();
 
       // End the open MODEL_STEP + MODEL_GENERATION + AGENT_RUN as `suspended` before
