@@ -2,6 +2,7 @@ import { LibSQLStore } from '@mastra/libsql';
 import { Memory } from '@mastra/memory';
 import { createClient } from 'redis';
 // Core is imported from source: the reply-mode processors aren't public exports.
+// That's also why tsconfig.test.json leaves this file out, as it does the source-importing tests.
 import { Agent } from '../../../packages/core/src/agent/index.ts';
 import type { ChatChannelRenderContext } from '../../../packages/core/src/channels/output-processor.ts';
 import { ChannelReplyModeProcessor } from '../../../packages/core/src/channels/reply-mode.ts';
@@ -151,7 +152,6 @@ const pubsub = new RedisStreamsPubSub({
   // A step a dead worker held goes to a live one within a few seconds.
   reclaimIdleMs: 6_000,
   reclaimIntervalMs: 250,
-  leaseRenewIntervalMs: 500,
 });
 let unsubscribedWorkflows!: () => void;
 const workflowsUnsubscribed = new Promise<void>(r => (unsubscribedWorkflows = r));
