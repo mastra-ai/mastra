@@ -246,9 +246,9 @@ describe('Knowledge guidance for an agent without write tools', () => {
 
   it('keeps write-enabled guidance byte-identical, with and without the write flag', () => {
     const knowledge = new Knowledge({ scopes: {}, tools: true, pinnedContext: true });
-    expect(sha(knowledge.getInstructions())).toBe('362be6d8c07098e2d5a0d9be0ddaccd101704b37755fd84268ad51eccd1f7a38');
+    expect(sha(knowledge.getInstructions())).toBe('e04eacc97d922e76d99d28ee1a0a7c4c0a64fe41b158015b8c036d1e6f5679a6');
     expect(sha(knowledge.getInstructions({ pinnedContext: false }))).toBe(
-      '2acc14ae3e460e441be881b0d17314e15916ec65a97851cc633230abc0bd56b2',
+      '29c94ad22b181bda36695f311b0fe0153db6c5e158fefbaf601dd3eabda2663c',
     );
     const preamble = '916ebf0f1ebead5a7eda8a76cafae9f44afacf47cad0af8dadf012befb950326';
     expect(sha(pinnedGuidance(new PinnedStateProcessor(deps)))).toBe(preamble);

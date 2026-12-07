@@ -34,6 +34,7 @@ import { knowledgeRoleOn } from './access';
 import { knowledgeRoleAtLeast } from './declarations';
 import type { KnowledgeRole } from './declarations';
 import { moveKnowledgePageAndRelink } from './host-writes';
+import { KNOWLEDGE_LINK_INSTRUCTION } from './instructions';
 import {
   knowledgeSubtree,
   refreshKnowledgeLinksTo,
@@ -1677,7 +1678,8 @@ function pageTool(host: KnowledgePageToolHost, canRead: boolean) {
           type: 'string',
           description:
             'The curated long-form summary, in markdown, without line numbers. Replaces the whole body, or with `range` only those lines. ' +
-            'Link other pages with [[ref]], using the ref a read or search gave. A [[key]] that names one nearby page is rewritten to its full ref (`rewrittenLinks`); links that name no page come back in `unresolvedLinks`; when the nearby search stops at its budget, the entry carries `incomplete: true` and the page may still exist.',
+            `${KNOWLEDGE_LINK_INSTRUCTION} ` +
+            'A [[key]] that names one nearby page is rewritten to its full ref (`rewrittenLinks`); links that name no page come back in `unresolvedLinks`; when the nearby search stops at its budget, the entry carries `incomplete: true` and the page may still exist.',
         },
         range: {
           type: 'object',
@@ -1967,7 +1969,8 @@ function noteTool(host: KnowledgePageToolHost) {
     description:
       'Add a discrete, durable piece of knowledge to a page: something true or useful that someone else should be able to rely on later. Not for scratch work, to-dos, or comments about the page itself. ' +
       'Good, on "Refund Policy": "Refunds over $500 need a manager\'s approval (confirmed with finance, May 2026)." Bad: "Need to look into refunds later." ' +
-      'Link other pages with [[Page Name]]. `scope` lists the stamp scopes that may see the note (any of them); a note on a shared page stamped with a narrower scope stays private to that scope. ' +
+      `${KNOWLEDGE_LINK_INSTRUCTION} ` +
+      '`scope` lists the stamp scopes that may see the note (any of them); a note on a shared page stamped with a narrower scope stays private to that scope. ' +
       'op "add": adds `text` to `page`, stamped with the page\'s own scope unless `scope` is given. op "restamp": replaces a note\'s stamp scopes. op "remove": removes a note. Removing then re-adding creates a new note id and resets its history.',
     inputSchema: {
       type: 'object',
