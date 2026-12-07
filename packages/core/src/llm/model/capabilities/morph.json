@@ -34,16 +34,16 @@
     "morph-qwen4-35b-a3b"
   ],
   "reasoning": {
-    "morph-qwen4-35b-a3b": [
+    "morph-dsv41flash-1017": [
       {
         "type": "effort",
-        "values": ["none", "low", "high", "xhigh"]
+        "values": ["none", "low", "high", "xhigh", "max"]
       }
     ],
-    "morph-glm53-744b": [
+    "morph-kimik3-fast": [
       {
         "type": "effort",
-        "values": ["none", "low", "high", "max"]
+        "values": ["none", "low", "high"]
       }
     ],
     "morph-kimik3": [
@@ -52,13 +52,25 @@
         "values": ["none", "low", "high", "max"]
       }
     ],
-    "morph-dsv41flash": [
+    "morph-qwen4-35b-a3b": [
       {
         "type": "effort",
-        "values": ["none", "low", "high", "xhigh", "max"]
+        "values": ["none", "low", "high", "xhigh"]
       }
     ],
-    "morph-dsv41flash-1017": [
+    "morph-dsv4flash": [
+      {
+        "type": "effort",
+        "values": ["none", "low", "high", "max"]
+      }
+    ],
+    "morph-glm53-744b": [
+      {
+        "type": "effort",
+        "values": ["none", "low", "high", "max"]
+      }
+    ],
+    "morph-dsv41flash": [
       {
         "type": "effort",
         "values": ["none", "low", "high", "xhigh", "max"]
@@ -76,7 +88,7 @@
         "values": ["low", "high", "max"]
       }
     ],
-    "morph-dsv4flash": [
+    "morph-glm53flash": [
       {
         "type": "effort",
         "values": ["none", "low", "high", "max"]
@@ -86,18 +98,6 @@
       {
         "type": "effort",
         "values": ["none", "low", "medium", "high", "xhigh", "max"]
-      }
-    ],
-    "morph-glm53flash": [
-      {
-        "type": "effort",
-        "values": ["none", "low", "high", "max"]
-      }
-    ],
-    "morph-kimik3-fast": [
-      {
-        "type": "effort",
-        "values": ["none", "low", "high"]
       }
     ]
   }

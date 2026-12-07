@@ -10,6 +10,7 @@ import type {
   KnowledgePageWrite,
   KnowledgeReadScope,
 } from './pages';
+import type { KnowledgeSequencesStorage } from './sequences';
 
 /** @experimental Knowledge APIs are experimental and may change without notice. */
 export const KNOWLEDGE_STORAGE_CONTRACT_VERSION = 4 as const;
@@ -124,9 +125,14 @@ export class KnowledgeConflictError extends Error {
 }
 
 export class KnowledgeNotFoundError extends Error {
+  /** What was missing (`page`, `note`, ...) and the id or ref it was looked up by. */
+  readonly type: string;
+  readonly id: string;
   constructor(type: string, id: string) {
     super(`Knowledge ${type} not found: ${id}`);
     this.name = 'KnowledgeNotFoundError';
+    this.type = type;
+    this.id = id;
   }
 }
 
@@ -310,6 +316,16 @@ export abstract class KnowledgeStorage extends StorageDomain implements Knowledg
     return undefined;
   }
 
+  /**
+   * Sequence items on the same database and namespace as the pages, or undefined when the adapter
+   * has none. On a {@link transaction} view it belongs to that transaction.
+   *
+   * @experimental
+   */
+  get sequences(): KnowledgeSequencesStorage | undefined {
+    return undefined;
+  }
+
   async inspectSchema(): Promise<KnowledgeSchemaInspection> {
     return {
       status: 'unavailable',
@@ -331,6 +347,18 @@ export abstract class KnowledgeStorage extends StorageDomain implements Knowledg
    * @experimental
    */
   async getScopeDeclarations(): Promise<KnowledgeScopeDeclarations> {
+    return {};
+  }
+
+  /**
+   * Named property schemas the store supplies itself, such as the ones a hosted store keeps in its
+   * instance config. Knowledge checks each entry, skips an invalid one with a warning, and merges the
+   * rest under its config's `propertySchemas` (a name the config declares keeps the config's schema),
+   * reusing the answer for a short window. None by default.
+   *
+   * @experimental
+   */
+  async getSchemas(): Promise<Record<string, unknown>> {
     return {};
   }
 
