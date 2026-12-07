@@ -26,10 +26,9 @@ export interface SerializedSandboxTemplate {
   /**
    * Optional caller-supplied family key that groups successive builds of
    * the "same thing" — e.g. the same repository+workdir across commits,
-   * the same recipe across parameter tweaks. For E2B, Platform MAY boot
-   * from a prior member with matching effective CPU and memory while the
-   * exact template builds in the background. Railway doesn't use family
-   * fallback. The server strips this key from exact content identity, so
+   * the same recipe across parameter tweaks. Platform MAY boot from a
+   * prior member with matching effective CPU and memory while the exact
+   * template builds in the background. The server strips this key from exact content identity, so
    * definitions differing only by family share one cache slot; different
    * operations still produce distinct exact builds. Family drives stale
    * lookup separately. Set by builders like `createRepoTemplate`; clients
@@ -74,14 +73,11 @@ export interface SandboxTemplateBuildResult {
 
 export interface SandboxTemplateBuilder {
   /**
-   * Set the E2B template's CPU count. Defaults to 2. Railway ignores this
-   * setting because its sandbox template API doesn't expose resource limits.
+   * Set the E2B template's CPU count. Defaults to 2.
    */
   cpuCount(count: number): SandboxTemplateBuilder;
   /**
-   * Set the E2B template's memory in megabytes. Defaults to 1,024. Railway
-   * ignores this setting because its sandbox template API doesn't expose
-   * resource limits.
+   * Set the E2B template's memory in megabytes. Defaults to 1,024.
    */
   memoryMB(memoryMB: number): SandboxTemplateBuilder;
   /**
@@ -105,10 +101,9 @@ export interface SandboxTemplateBuilder {
   npmInstall(packages?: string | string[], options?: NpmInstallOptions): SandboxTemplateBuilder;
   /**
    * Attach a family key that groups successive builds of the same
-   * underlying thing (e.g. a repository+workdir across commits). For E2B,
-   * Platform can boot from a prior build with matching effective CPU and
-   * memory while the exact template builds. Railway doesn't use family
-   * fallback. Excluded from exact content identity — definitions differing
+   * underlying thing (e.g. a repository+workdir across commits). Platform
+   * can boot from a prior build with matching effective CPU and memory
+   * while the exact template builds. Excluded from exact content identity — definitions differing
    * only by family share one cache slot, while different operations remain
    * distinct exact builds. Family drives stale lookup separately.
    */
@@ -283,7 +278,7 @@ async function buildSandboxTemplate(
 
   const client = new PlatformClient(options);
   const templateBuildEnvs = getSandboxTemplateBuildEnvs(template);
-  const response = await client.requestProvider('/sandbox/templates/builds', {
+  const response = await client.request('/sandbox/templates/builds', {
     method: 'POST',
     headers: { 'content-type': 'application/json' },
     body: JSON.stringify({
@@ -317,7 +312,7 @@ export async function getSandboxTemplateBuild(
   }
   const client = new PlatformClient(options);
   try {
-    const response = await client.requestProvider(`/sandbox/templates/builds/${encodeURIComponent(templateId)}`, {
+    const response = await client.request(`/sandbox/templates/builds/${encodeURIComponent(templateId)}`, {
       query: { environmentId },
     });
     return (await response.json()) as SandboxTemplateBuildStatus;

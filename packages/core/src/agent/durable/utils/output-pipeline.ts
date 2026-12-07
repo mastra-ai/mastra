@@ -154,12 +154,6 @@ export async function resolveOutputPipeline(options: {
 const ENDED_RUN_STATUSES = new Set(['success', 'failed', 'canceled', 'tripwire', 'bailed']);
 
 /**
- * Whether the run's persisted status shows it ended. Only a terminal status counts: whether `running`
- * (or anything at all) is persisted between steps depends on the snapshot policy and the engine, so a
- * missing row or any other status says nothing about a live run.
- * @returns False without storage, without a row, or when the status cannot be read
- */
-/**
  * Whether the run's stored status says it is parked. A produced thread stream takes nothing of a parked run until it
  * resumes, so a background result that lands meanwhile stays off the thread. A missing status says nothing.
  */
@@ -172,6 +166,12 @@ export async function isRunParkedInStorage(mastra: Mastra | undefined, runId: st
   }
 }
 
+/**
+ * Whether the run's persisted status shows it ended. Only a terminal status counts: whether `running`
+ * (or anything at all) is persisted between steps depends on the snapshot policy and the engine, so a
+ * missing row or any other status says nothing about a live run.
+ * @returns False without storage, without a row, or when the status cannot be read
+ */
 export async function hasRunEndedInStorage(mastra: Mastra | undefined, runId: string): Promise<boolean> {
   try {
     const store = await mastra?.getStorage()?.getStore('workflows');

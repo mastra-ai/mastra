@@ -1507,8 +1507,11 @@ describe('MastraFactory.prepare', () => {
       mountApiRoutes(app as never, routes);
 
       const features = await (await app.request('/web/config/features')).json();
-      const mountsMcp = routes.some(route => route.path === '/mcp');
+      const mountsMcp = routes.some(route => route.path === '/api/mcp');
       expect({ features: features.mcp, mountsMcp }).toEqual({ features: serves, mountsMcp: serves });
+      // Factory's endpoint takes `/api/mcp` in place of the framework's built-in server.
+      const builtin = (config.buildServerConfig as () => ServerConfig)().mcp;
+      expect(builtin?.enabled === false).toBe(serves);
     }
   });
 
@@ -2886,7 +2889,7 @@ describe('MastraFactory.prepare', () => {
       authStorage: {},
     });
     const app = await createHonoServer(new Mastra({ server: { ...server, apiRoutes } }), { tools: {} });
-    const url = 'http://localhost/mcp';
+    const url = 'http://localhost/api/mcp';
     const origin = 'https://inspector.example.com';
 
     const preflight = await app.request(url, {
@@ -2913,14 +2916,75 @@ describe('MastraFactory.prepare', () => {
     const challenge = anonymous.headers
       .get('WWW-Authenticate')
       ?.match(/^Bearer resource_metadata="(https?:\/\/[^/"]+)(\/\.well-known\/oauth-protected-resource\/[^"]+)"$/);
-    expect(challenge?.[2]).toBe('/.well-known/oauth-protected-resource/mcp');
+    expect(challenge?.[2]).toBe('/.well-known/oauth-protected-resource/api/mcp');
 
     const metadata = await app.request(`http://localhost${challenge![2]}`, { headers: { Origin: origin } });
     expect(metadata.status).toBe(200);
     expect(await metadata.json()).toMatchObject({
-      resource: `${challenge![1]}/mcp`,
+      resource: `${challenge![1]}/api/mcp`,
       authorization_servers: ['https://auth.example.com'],
     });
+
+    // The endpoint's old URL redirects past the auth gate, keeping the method.
+    const legacy = await app.request('http://localhost/mcp', { method: 'POST', headers: { Origin: origin } });
+    expect(legacy.status).toBe(308);
+    expect(legacy.headers.get('Location')).toBe('/api/mcp');
+  });
+
+  it('lets an MCP client set up with an API key header in through the real server stack', async () => {
+    const provider = fakeProvider({
+      authenticateToken: vi.fn(async (token: string, request: Request) =>
+        // Like Platform auth, a browser session cookie wins over the bearer; like
+        // self-managed WorkOS, a JWT's audience isn't checked.
+        token === 'sk_live' || token.startsWith('eyJ') || request.headers.get('Cookie') === 'session=valid'
+          ? { id: 'user_1', email: 'a@b.com', organizationId: 'org_1' }
+          : null,
+      ),
+    });
+    const config = await prepareFactory({
+      storage: fakeStorage(),
+      auth: provider,
+      publicUrl: 'https://factory.example.com',
+      mcp: { authorizationServers: ['https://auth.example.com'] },
+    });
+    const server = (config.buildServerConfig as () => ServerConfig)();
+    const apiRoutes = (config.buildApiRoutes as (deps: object) => ApiRoute[])({
+      controller: sessionNotifierStub,
+      authStorage: {},
+    });
+    const app = await createHonoServer(new Mastra({ server: { ...server, apiRoutes } }), { tools: {} });
+    const call = (token: string, headers: Record<string, string> = {}) =>
+      app.request('http://localhost/api/mcp', {
+        method: 'POST',
+        headers: {
+          ...headers,
+          Authorization: `Bearer ${token}`,
+          'Content-Type': 'application/json',
+          'Mcp-Protocol-Version': '2026-07-28',
+        },
+        body: JSON.stringify({ jsonrpc: '2.0', id: 1, method: 'server/discover', params: {} }),
+      });
+
+    // Past auth to the project lookup: this organization has no Factory project.
+    const accepted = await call('sk_live');
+    expect(accepted.status).toBe(404);
+    expect(await accepted.json()).toEqual({ error: 'not_found' });
+    expect(provider.authenticateToken).toHaveBeenCalledWith('sk_live', expect.anything());
+    expect((await call('sk_revoked')).status).toBe(401);
+    // A browser session cookie doesn't stand in for a bad key.
+    expect((await call('sk_revoked', { Cookie: 'session=valid' })).status).toBe(401);
+
+    // Tokens for this endpoint that sign-in refused (here: an untrusted issuer) aren't let in
+    // by the provider either, though it would accept them anywhere else.
+    const forMcp = (aud: string) =>
+      ['{"alg":"none"}', JSON.stringify({ sub: 'user_1', iss: 'https://attacker.example.com', aud }), 'sig']
+        .map(part => Buffer.from(part).toString('base64url'))
+        .join('.');
+    for (const aud of ['https://factory.example.com/api/mcp', 'https://factory.example.com/mcp']) {
+      const refused = await call(forMcp(aud));
+      expect(refused.status, aud).toBe(401);
+      expect(refused.headers.get('WWW-Authenticate'), aud).toContain('error="invalid_token"');
+    }
   });
 
   it('refuses tokens issued for the MCP endpoint on every other route', async () => {
@@ -2950,6 +3014,8 @@ describe('MastraFactory.prepare', () => {
       (await app.request(`http://localhost${path}`, { headers: { Authorization: `Bearer ${token}` } })).status;
 
     const mcpTokens = [
+      jwt({ aud: 'https://factory.example.com/api/mcp' }),
+      // Issued before the endpoint moved from `/mcp`.
       jwt({ aud: 'https://factory.example.com/mcp' }),
       jwt({ aud: ['https://factory.example.com/mcp', 'https://other.example.com'] }),
     ];
