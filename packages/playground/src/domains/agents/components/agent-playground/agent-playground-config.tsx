@@ -138,13 +138,13 @@ function RefBlockCopyContent({ promptBlockId }: { promptBlockId: string }) {
   });
   const content = promptBlock?.content ?? '';
   if (!content) return null;
-  return <CopyButton content={content} tooltip="Copy prompt block text" />;
+  return <CopyButton content={content} label="prompt block text" />;
 }
 
 function BlockCopyButton({ block }: { block: Record<string, unknown> }) {
   const rawContent = getRawBlockContent(block);
   if (rawContent) {
-    return <CopyButton content={rawContent} tooltip="Copy prompt text" />;
+    return <CopyButton content={rawContent} label="prompt text" />;
   }
   if (block.type === 'prompt_block_ref' && (typeof block.promptBlockId === 'string' || typeof block.id === 'string')) {
     return <RefBlockCopyContent promptBlockId={(block.promptBlockId as string) ?? (block.id as string)} />;
@@ -317,7 +317,7 @@ function RefBlockPreview({ promptBlockId }: { promptBlockId: string }) {
     <div className="relative rounded-md bg-nested p-3">
       {content && (
         <div className="absolute top-2 right-2">
-          <CopyButton content={content} tooltip="Copy prompt block text" />
+          <CopyButton content={content} label="prompt block text" />
         </div>
       )}
       {promptBlock?.name && (
@@ -356,7 +356,7 @@ function ReadOnlyInstructions({ blocks }: { blocks: unknown }) {
           <div key={(block.id as string) ?? idx} className="relative rounded-md bg-nested p-3">
             {content && (
               <div className="absolute top-2 right-2">
-                <CopyButton content={content} tooltip="Copy prompt text" />
+                <CopyButton content={content} label="prompt text" />
               </div>
             )}
             <Txt variant="caption" tone="muted" font="mono" className="whitespace-pre-wrap">

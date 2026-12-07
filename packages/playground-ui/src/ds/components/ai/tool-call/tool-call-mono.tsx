@@ -4,10 +4,12 @@ import { cn } from '@/lib/utils';
 
 export interface ToolCallMonoProps extends ComponentProps<'pre'> {
   copyText: string;
+  /** What the copy button copies, e.g. "command". */
+  copyLabel?: string;
 }
 
 /** Monospace body block of an expanded call — arguments, command, output — with a hover copy. */
-export const ToolCallMono = ({ copyText, className, children, ...props }: ToolCallMonoProps) => (
+export const ToolCallMono = ({ copyText, copyLabel, className, children, ...props }: ToolCallMonoProps) => (
   <div className="group/block relative max-w-full min-w-0">
     <pre
       className={cn(
@@ -20,6 +22,7 @@ export const ToolCallMono = ({ copyText, className, children, ...props }: ToolCa
     </pre>
     <CopyButton
       content={copyText}
+      label={copyLabel}
       variant="ghost"
       className="absolute top-1 right-1 opacity-0 transition-opacity group-hover/block:opacity-100 focus-visible:opacity-100"
     />
@@ -28,7 +31,7 @@ export const ToolCallMono = ({ copyText, className, children, ...props }: ToolCa
 
 /** A shell command as the body shows it: `$` in the margin, the copy takes the command alone. */
 export const ToolCallCommand = ({ command }: { command: string }) => (
-  <ToolCallMono copyText={command} className="text-foreground">
+  <ToolCallMono copyText={command} copyLabel="command" className="text-foreground">
     <span className="text-muted-foreground select-none">$ </span>
     {command}
   </ToolCallMono>

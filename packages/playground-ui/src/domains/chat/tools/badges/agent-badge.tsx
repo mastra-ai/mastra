@@ -112,7 +112,7 @@ export const AgentBadge = ({
 
   let suspendPayloadSlot =
     typeof suspendPayload === 'string' ? (
-      <ToolCallMono copyText={suspendPayload} className="text-muted-foreground">
+      <ToolCallMono copyText={suspendPayload} copyLabel="suspend payload" className="text-muted-foreground">
         {suspendPayload}
       </ToolCallMono>
     ) : (
@@ -191,7 +191,12 @@ export const AgentBadge = ({
           })}
 
           {shownError && (
-            <ToolCallMono copyText={shownError} data-testid="agent-error" className="text-destructive-foreground">
+            <ToolCallMono
+              copyText={shownError}
+              copyLabel="error"
+              data-testid="agent-error"
+              className="text-destructive-foreground"
+            >
               {shownError}
             </ToolCallMono>
           )}

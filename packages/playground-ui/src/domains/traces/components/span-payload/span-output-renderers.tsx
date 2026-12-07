@@ -43,7 +43,7 @@ function SpanInterruptedRenderer({ value }: { value: InterruptedSpanOutput }) {
           {value.toolCallId !== undefined && (
             <>
               <DataKeysAndValues.Key>Tool call id</DataKeysAndValues.Key>
-              <DataKeysAndValues.ValueWithCopyBtn copyValue={value.toolCallId}>
+              <DataKeysAndValues.ValueWithCopyBtn copyValue={value.toolCallId} copyLabel="tool call ID">
                 {value.toolCallId}
               </DataKeysAndValues.ValueWithCopyBtn>
             </>

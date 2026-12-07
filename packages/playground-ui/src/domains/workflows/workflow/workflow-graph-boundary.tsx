@@ -47,7 +47,7 @@ export function WorkflowGraphBoundary({
                     View workflow definition
                   </Txt>
                 </summary>
-                <CopyButton content={definition} tooltip="Copy workflow definition" />
+                <CopyButton content={definition} label="workflow definition" />
                 <Code
                   className="mt-2 max-h-64 overflow-auto text-meta break-words whitespace-pre-wrap"
                   code={definition}

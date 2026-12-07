@@ -16,7 +16,7 @@ export function TraceErrorSummary({ name, message, notice }: TraceErrorSummaryPr
         <Txt as="span" variant="column" className="truncate text-destructive-foreground">
           {name}
         </Txt>
-        <CopyButton content={message} tooltip="Copy error" />
+        <CopyButton content={message} label="error" />
       </div>
       <Txt
         as="p"
