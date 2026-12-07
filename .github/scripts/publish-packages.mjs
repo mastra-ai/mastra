@@ -36,6 +36,17 @@
 // needs npm 11.21.0+ and "Allow npm dist-tag" on each package's trusted
 // publisher.
 //
+// Before it moves anything, --move-latest waits until npm serves every
+// version it is about to point latest at: the install metadata (the
+// abbreviated packument npm and pnpm read) lists the version and its tarball
+// downloads in full and matches dist.integrity, before the wait runs out.
+// npm takes 1-25 minutes after an accepted upload before that is
+// true, and a version npm staged instead of publishing never gets there.
+// Moving latest earlier sends `npm install <pkg>` to a version that can't be
+// installed yet. If a version isn't installable within
+// PUBLISH_INSTALLABLE_TIMEOUT_MS (default 40 minutes), latest is not moved
+// for any package and the script exits 1; re-running waits again.
+//
 // Usage:
 //   node publish-packages.mjs [--tag <dist-tag>] [--concurrency <n>] [--registry <url>]
 //                             [--pnpm-filter-prod <filter>]... [--move-latest] [--dry-run]
@@ -49,6 +60,7 @@
 // apply exactly as they do for `pnpm publish -r`.
 
 import { execFile, execFileSync, spawn } from 'node:child_process';
+import { createHash } from 'node:crypto';
 import { readFileSync } from 'node:fs';
 import path from 'node:path';
 import { promisify } from 'node:util';
@@ -67,6 +79,8 @@ const REGISTRY_POLL_MS = 2_000;
 const PUBLISH_TIMEOUT_MS = Number(process.env.PUBLISH_TIMEOUT_MS ?? 10 * 60_000);
 const FETCH_ATTEMPTS = 3;
 const FETCH_TIMEOUT_MS = 15_000;
+const INSTALLABLE_TIMEOUT_MS = Number(process.env.PUBLISH_INSTALLABLE_TIMEOUT_MS ?? 40 * 60_000);
+const INSTALLABLE_POLL_MS = Number(process.env.PUBLISH_INSTALLABLE_POLL_MS ?? 15_000);
 
 function parseArgs(argv) {
   const options = {
@@ -126,11 +140,15 @@ const isSigningFailure = output => /TLOG_|tlog entry|transparency log|sigstore|f
 const isTransient = status => status === 408 || status === 429 || status >= 500;
 
 // The response for a 200, undefined for a 404. Retries transient failures.
-async function registryGet(url, what) {
+// `deadline` (a Date.now() value) caps every attempt, including reading the
+// body of the response returned.
+async function registryGet(url, what, headers = {}, deadline = Infinity) {
   for (let attempt = 1; ; attempt++) {
     let status;
     try {
-      const response = await fetch(url, { signal: AbortSignal.timeout(FETCH_TIMEOUT_MS) });
+      const timeout = Math.min(FETCH_TIMEOUT_MS, deadline - Date.now());
+      if (timeout <= 0) throw new Error('reached the deadline');
+      const response = await fetch(url, { headers, signal: AbortSignal.timeout(timeout) });
       status = response.status;
       if (status === 200) return response;
       await response.body?.cancel();
@@ -159,11 +177,63 @@ async function latestVersion(registry, name) {
   return response ? (await response.json()).latest : undefined;
 }
 
+// Whether an install can resolve and download the version right now, from
+// what installs see (npm's CDN caches the metadata for up to 5 minutes).
+// Whether the install metadata lists the version and its tarball downloads in
+// full, matching dist.integrity, before `deadline`.
+async function isInstallable(registry, { name, version }, deadline) {
+  const response = await registryGet(
+    `${registry}/${encodeName(name)}`,
+    `install metadata of ${name}`,
+    { accept: 'application/vnd.npm.install-v1+json' },
+    deadline,
+  );
+  const dist = response && (await response.json()).versions?.[version]?.dist;
+  if (!dist?.tarball) return false;
+  const download = await registryGet(dist.tarball, `tarball of ${name}@${version}`, {}, deadline);
+  if (!download) return false;
+  const bytes = Buffer.from(await download.arrayBuffer());
+  if (!dist.integrity) return true;
+  return `sha512-${createHash('sha512').update(bytes).digest('base64')}` === dist.integrity;
+}
+
+async function waitUntilInstallable(packages, options, registry) {
+  const start = Date.now();
+  const deadline = start + INSTALLABLE_TIMEOUT_MS;
+  let waiting = packages;
+  for (;;) {
+    const ready = await mapConcurrent(waiting, options.concurrency, pkg =>
+      isInstallable(registry, pkg, deadline).catch(() => false),
+    );
+    waiting = waiting.filter((_, i) => !ready[i]);
+    const elapsed = Math.round((Date.now() - start) / 1000);
+    if (waiting.length === 0) {
+      console.log(`All ${packages.length} version(s) are installable from ${registry} (${elapsed}s).`);
+      return true;
+    }
+    if (Date.now() - start + INSTALLABLE_POLL_MS > INSTALLABLE_TIMEOUT_MS) {
+      console.log(
+        `::error::Not installable from ${registry} after ${elapsed}s, so latest was not moved: ${waiting
+          .map(pkg => `${pkg.name}@${pkg.version}`)
+          .join(', ')}. Re-run to wait again.`,
+      );
+      return false;
+    }
+    console.log(`Waiting for npm to serve ${waiting.length} version(s) (${elapsed}s)...`);
+    await sleep(INSTALLABLE_POLL_MS);
+  }
+}
+
 async function moveLatest(packages, options, registry) {
-  const results = await mapConcurrent([...packages.values()], options.concurrency, async pkg => {
-    const latest = await latestVersion(registry, pkg.name);
-    if (latest === pkg.version) return 'already';
-    const change = `${pkg.name} ${latest ?? '(none)'} -> ${pkg.version}`;
+  const all = [...packages.values()];
+  const latest = await mapConcurrent(all, options.concurrency, pkg => latestVersion(registry, pkg.name));
+  const toMove = all.filter((pkg, i) => latest[i] !== pkg.version);
+  if (!options.dryRun && toMove.length > 0 && !(await waitUntilInstallable(toMove, options, registry))) {
+    process.exit(1);
+  }
+  const results = await mapConcurrent(all, options.concurrency, async (pkg, i) => {
+    if (latest[i] === pkg.version) return 'already';
+    const change = `${pkg.name} ${latest[i] ?? '(none)'} -> ${pkg.version}`;
     if (options.dryRun) {
       console.log(`Would move latest: ${change}`);
       return 'moved';
@@ -200,7 +270,7 @@ async function mapConcurrent(items, concurrency, fn) {
   const worker = async () => {
     while (next < items.length) {
       const index = next++;
-      results[index] = await fn(items[index]);
+      results[index] = await fn(items[index], index);
     }
   };
   await Promise.all(Array.from({ length: Math.min(concurrency, items.length) }, worker));

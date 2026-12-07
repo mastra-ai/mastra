@@ -1,5 +1,6 @@
 import assert from 'node:assert/strict';
 import { execFileSync, spawn } from 'node:child_process';
+import { createHash } from 'node:crypto';
 import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { createServer } from 'node:http';
 import { tmpdir } from 'node:os';
@@ -16,6 +17,14 @@ const script = fileURLToPath(new URL('./publish-packages.mjs', import.meta.url))
 // PUT responses are delayed so concurrent publishes overlap, and every PUT is
 // checked against the dependencies that had finished publishing when it arrived.
 //
+// `GET /<name>` is the install metadata (abbreviated packument) and lists a
+// version, with a tarball under `/-/tarball/`, only once npm would serve it:
+// `hiddenForReads` leaves it out of a package's first N reads, and
+// `neverInstallable` never lists it, like a version npm staged.
+// `truncatedTarballs` cut their download short after the headers,
+// `mismatchedTarballs` download in full but don't match dist.integrity, and
+// `slowTarballs` answer only after a delay.
+//
 // `tlogConflict` answers a package's next N PUTs with the 409 npm's provenance
 // signing gets from the sigstore transparency log. With `uploadedDespiteConflict`
 // the version still lands, but GETs only see it `lagMs` later, like npm's CDN.
@@ -31,10 +40,18 @@ async function startRegistry(
     lagMs = 0,
     latest = {},
     failDistTag = [],
+    hiddenForReads = {},
+    neverInstallable = [],
+    truncatedTarballs = [],
+    mismatchedTarballs = [],
+    slowTarballs = {},
   } = {},
 ) {
   const versions = new Set(published);
   const visibleAt = new Map();
+  const hiddenReads = new Map(Object.entries(hiddenForReads));
+  const tarballBytes = Buffer.from('tgz');
+  const tarballIntegrity = `sha512-${createHash('sha512').update(tarballBytes).digest('base64')}`;
   const conflicts = new Map(Object.entries(tlogConflict));
   const failures = new Map(Object.entries(failPut));
   const hangs = new Map(Object.entries(hangPut));
@@ -47,6 +64,7 @@ async function startRegistry(
     failures,
     distTags: Object.fromEntries(Object.entries(latest).map(([pkg, version]) => [pkg, { latest: version }])),
     distTagPuts: [],
+    metadataReads: [],
   };
   const server = createServer((req, res) => {
     let body = '';
@@ -70,6 +88,47 @@ async function startRegistry(
         return;
       }
       const name = decodeURIComponent(req.url.slice(1));
+      const tarball = req.url.match(/^\/-\/tarball\/(.+)\/([^/]+)$/);
+      if (req.method === 'GET' && tarball) {
+        const pkg = decodeURIComponent(tarball[1]);
+        const ok = versions.has(`${pkg}@${decodeURIComponent(tarball[2])}`);
+        if (!ok) {
+          res.writeHead(404);
+          res.end();
+          return;
+        }
+        if (truncatedTarballs.includes(pkg)) {
+          res.writeHead(200, { 'content-length': String(tarballBytes.length * 10) });
+          res.write(tarballBytes);
+          setTimeout(() => res.destroy(), 50);
+          return;
+        }
+        const body = mismatchedTarballs.includes(pkg) ? Buffer.from('tgx') : tarballBytes;
+        setTimeout(() => {
+          res.writeHead(200, { 'content-length': String(body.length) });
+          res.end(body);
+        }, slowTarballs[pkg] ?? 0);
+        return;
+      }
+      if (req.method === 'GET' && !name.slice(name.indexOf('/') + 1).includes('/')) {
+        state.metadataReads.push(name);
+        const hidden = (hiddenReads.get(name) ?? 0) > 0;
+        if (hidden) hiddenReads.set(name, hiddenReads.get(name) - 1);
+        const listed = [...versions]
+          .filter(id => id.startsWith(`${name}@`) && !neverInstallable.includes(name) && !hidden)
+          .map(id => id.slice(name.length + 1));
+        const base = `http://${req.headers.host}/-/tarball/${encodeURIComponent(name)}`;
+        res.writeHead(listed.length ? 200 : 404, { 'content-type': 'application/json' });
+        res.end(
+          JSON.stringify({
+            name,
+            versions: Object.fromEntries(
+              listed.map(v => [v, { dist: { tarball: `${base}/${v}`, integrity: tarballIntegrity } }]),
+            ),
+          }),
+        );
+        return;
+      }
       if (req.method === 'GET') {
         const [, scope, rest] = req.url.match(/^\/(@[^%]+)%2f(.+)$/) ?? [];
         const id = scope ? `${scope}/${decodeURIComponent(rest).replace('/', '@')}` : '';
@@ -295,6 +354,85 @@ test('--move-latest points latest at every version once all are published, and a
   assert.equal(finish.status, 0, finish.output);
   assert.deepEqual(registry.state.distTagPuts.slice(failed), ['@fx/voice@1.0.0']);
   assert.match(finish.output, /Moved latest for 1 package\(s\); 4 were already there/);
+});
+
+test('--move-latest waits until npm serves every version before moving latest', async t => {
+  const registry = await startRegistry(t, {
+    published: ['@fx/stable@1.0.0'],
+    latest: { '@fx/stable': '1.0.0' },
+    hiddenForReads: { '@fx/core': 1 },
+    dependencies: releaseDependencies,
+  });
+  const cwd = makeWorkspace(t, registry.url, releasePackages);
+
+  const { status, output } = await run(cwd, registry.url, ['--tag', 'pre-latest', '--move-latest'], {
+    PUBLISH_INSTALLABLE_POLL_MS: '200',
+  });
+
+  assert.equal(status, 0, output);
+  assert.match(output, /Waiting for npm to serve 1 version\(s\)/);
+  const installable = output.indexOf('All 4 version(s) are installable');
+  assert.ok(installable !== -1, output);
+  assert.ok(installable < output.indexOf('latest: '), 'latest moved before every version was installable');
+  assert.equal(registry.state.distTagPuts.length, 4);
+  // @fx/stable was already latest, so its install metadata is never read.
+  assert.ok(!registry.state.metadataReads.includes('@fx/stable'));
+});
+
+test('--move-latest moves nothing when a version never becomes installable, like a staged one', async t => {
+  const registry = await startRegistry(t, { neverInstallable: ['@fx/voice'], dependencies: releaseDependencies });
+  const cwd = makeWorkspace(t, registry.url, releasePackages);
+
+  const { status, output } = await run(cwd, registry.url, ['--tag', 'pre-latest', '--move-latest'], {
+    PUBLISH_INSTALLABLE_POLL_MS: '200',
+    PUBLISH_INSTALLABLE_TIMEOUT_MS: '1000',
+  });
+
+  assert.equal(status, 1, output);
+  assert.deepEqual(registry.state.distTagPuts, []);
+  assert.match(output, /Not installable from .* latest was not moved: @fx\/voice@1\.0\.0\. Re-run/);
+});
+
+test('--move-latest does not count a tarball download that stops partway', async t => {
+  const registry = await startRegistry(t, { truncatedTarballs: ['@fx/voice'], dependencies: releaseDependencies });
+  const cwd = makeWorkspace(t, registry.url, releasePackages);
+
+  const { status, output } = await run(cwd, registry.url, ['--tag', 'pre-latest', '--move-latest'], {
+    PUBLISH_INSTALLABLE_POLL_MS: '200',
+    PUBLISH_INSTALLABLE_TIMEOUT_MS: '1500',
+  });
+
+  assert.equal(status, 1, output);
+  assert.deepEqual(registry.state.distTagPuts, []);
+  assert.match(output, /latest was not moved: @fx\/voice@1\.0\.0\./);
+});
+
+test('--move-latest does not count a full download that does not match dist.integrity', async t => {
+  const registry = await startRegistry(t, { mismatchedTarballs: ['@fx/voice'], dependencies: releaseDependencies });
+  const cwd = makeWorkspace(t, registry.url, releasePackages);
+
+  const { status, output } = await run(cwd, registry.url, ['--tag', 'pre-latest', '--move-latest'], {
+    PUBLISH_INSTALLABLE_POLL_MS: '200',
+    PUBLISH_INSTALLABLE_TIMEOUT_MS: '1500',
+  });
+
+  assert.equal(status, 1, output);
+  assert.deepEqual(registry.state.distTagPuts, []);
+  assert.match(output, /latest was not moved: @fx\/voice@1\.0\.0\./);
+});
+
+test('--move-latest does not count a tarball that answers after the wait is over', async t => {
+  const registry = await startRegistry(t, { slowTarballs: { '@fx/voice': 4000 }, dependencies: releaseDependencies });
+  const cwd = makeWorkspace(t, registry.url, releasePackages);
+
+  const { status, output } = await run(cwd, registry.url, ['--tag', 'pre-latest', '--move-latest'], {
+    PUBLISH_INSTALLABLE_POLL_MS: '200',
+    PUBLISH_INSTALLABLE_TIMEOUT_MS: '1500',
+  });
+
+  assert.equal(status, 1, output);
+  assert.deepEqual(registry.state.distTagPuts, []);
+  assert.match(output, /latest was not moved: @fx\/voice@1\.0\.0\./);
 });
 
 test('--move-latest leaves latest alone until every version is published', async t => {
