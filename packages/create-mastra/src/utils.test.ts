@@ -1,6 +1,6 @@
 import * as fsPromises from 'node:fs/promises';
 import { x } from 'tinyexec';
-import { beforeEach, describe, expect, it, vi } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
 import { getCreateVersionTag, getPackageVersion } from './utils.js';
 
@@ -105,5 +105,42 @@ describe('getCreateVersionTag', () => {
     expect(consoleError).toHaveBeenCalledWith(
       'We could not resolve the create-mastra version tag, falling back to "latest"',
     );
+  });
+
+  describe('pnpm_config_registry forwarding', () => {
+    const names = [
+      'pnpm_config_registry',
+      'PNPM_CONFIG_REGISTRY',
+      'npm_config_registry',
+      'NPM_CONFIG_REGISTRY',
+    ] as const;
+    const saved = new Map<string, string | undefined>();
+
+    beforeEach(() => {
+      for (const name of names) {
+        saved.set(name, process.env[name]);
+        delete process.env[name];
+      }
+    });
+
+    afterEach(() => {
+      for (const name of names) {
+        const value = saved.get(name);
+        if (value === undefined) delete process.env[name];
+        else process.env[name] = value;
+      }
+    });
+
+    it('forwards pnpm_config_registry as npm_config_registry to npm dist-tag ls', async () => {
+      const previewRegistry = 'https://us-central1-npm.pkg.dev/mastra-cloud/mastra-npm-virtual/';
+      process.env.pnpm_config_registry = previewRegistry;
+      process.env.NPM_CONFIG_REGISTRY = 'https://registry.npmjs.org/';
+      mockDistTags('feat-key: 0.0.0-feat-key-20261207151247');
+
+      await expect(getCreateVersionTag('0.0.0-feat-key-20261207151247')).resolves.toBe('feat-key');
+      const callOptions = vi.mocked(x).mock.calls[0]?.[2] as { nodeOptions?: { env?: NodeJS.ProcessEnv } } | undefined;
+      expect(callOptions?.nodeOptions?.env?.npm_config_registry).toBe(previewRegistry);
+      expect(callOptions?.nodeOptions?.env?.NPM_CONFIG_REGISTRY).toBeUndefined();
+    });
   });
 });
