@@ -527,8 +527,8 @@ function isReattachFailure(error: unknown): boolean {
   );
 }
 
-/** An error's message for logs, cut in the middle past 2000 characters, as session retirement logs it. */
-function boundedError(error: unknown): string {
+/** An error's message for logs, cut in the middle past 2000 characters. */
+export function boundedError(error: unknown): string {
   const detail = error instanceof Error ? error.message : String(error);
   if (detail.length <= 2000) return detail;
   return `${detail.slice(0, 200)}...${detail.slice(-1797)}`;

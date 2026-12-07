@@ -842,9 +842,10 @@ export class PlatformSandbox extends MastraSandbox {
    *    (`_sandboxId`, `_lease`) is cleared as a side
    *    effect so the next `start()` provisions fresh instead of reattaching
    *    to a dead id; under `reattach: 'required'` the id is kept and that
-   *    `start()` throws instead (see `_clearDestroyedState`). The diagnostic distinction (pre-flight vs post-hoc)
-   *    is preserved in log level: debug for the expected pre-flight skip,
-   *    warn for the surprise upstream destroy.
+   *    `start()` throws instead (see `_clearDestroyedState`). The diagnostic
+   *    distinction (pre-flight vs post-hoc) is preserved in log level: debug
+   *    for the expected pre-flight skip, warn for the surprise upstream
+   *    destroy.
    *
    * Concurrent callers on the same instance coalesce onto a single in-flight
    * `POST /checkpoint` so N simultaneous turn-end fires (e.g. several tabs)

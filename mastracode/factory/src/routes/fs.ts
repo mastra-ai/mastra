@@ -683,6 +683,11 @@ async function ignoredTreePaths(
   return ignored;
 }
 
+/** The tree directory a request names: a blank path is the top level, any other is kept as sent. */
+function treeRequestPath(path: string): string {
+  return path.trim() ? path : '';
+}
+
 /**
  * List one directory of a session's working directory from its sandbox,
  * without git internals or entries a checkout ignores. Passive like every
@@ -694,7 +699,7 @@ export async function listSessionWorkspaceTree(
   path = '',
   deps?: SessionFsDeps,
 ): Promise<WorkspaceTreeListing> {
-  const requested = path.trim() ? path : '';
+  const requested = treeRequestPath(path);
   const handle = await sessionSandbox(session, deps);
   const listing = { workspacePath: session.sessionId, path: requested };
   if ('reason' in handle) return { ...listing, available: false, reason: handle.reason, entries: [] };
@@ -1533,10 +1538,9 @@ export function buildFsRoutes(options: { root?: string; sessionFs?: SessionFsDep
           return c.json(await listSessionWorkspaceTree(session, c.req.query('path') ?? '', sessionFs));
         } catch (error) {
           if (error instanceof SessionSandboxGoneError) {
-            const path = c.req.query('path') ?? '';
             const listing: WorkspaceTreeListing = {
               workspacePath,
-              path: path.trim() ? path : '',
+              path: treeRequestPath(c.req.query('path') ?? ''),
               available: false,
               reason: 'gone',
               entries: [],

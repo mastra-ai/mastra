@@ -16,6 +16,7 @@ import type {
 import type { WorkItemsStorage } from '../storage/domains/work-items/base.js';
 import { requireExec } from './materialization.js';
 import {
+  boundedError,
   clearFailedSetupCommands,
   clearFailedSetupMarkers,
   dropFailedSetupMarkersOnNextStart,
@@ -73,12 +74,6 @@ export interface RetireSessionInput {
   orgId: string;
   sessionId: string;
   deleteSession: boolean;
-}
-
-function boundedError(error: unknown): string {
-  const detail = error instanceof Error ? error.message : String(error);
-  if (detail.length <= 2000) return detail;
-  return `${detail.slice(0, 200)}...${detail.slice(-1797)}`;
 }
 
 /**
