@@ -250,8 +250,9 @@ type PrefetchedRun = { control: ControlAtDispatch; run: Promise<WorkflowRunState
 type PendingFailure = { error: Error; publishAttempts: number; failRun?: Omit<ProcessorArgs, 'workflow'> };
 
 /**
- * A terminal outcome that `onWorkflowTerminal` or the `workflows-finish` publication failed to deliver. Its event is
- * redelivered without spending the delivery budget, so a stored outcome is never replaced by a compensating failure.
+ * A terminal outcome that `onWorkflowTerminal` or the `workflows-finish` publication failed to deliver, or whose
+ * cleanup failed after it was delivered. Its event is redelivered without spending the delivery budget, so a stored or
+ * reported outcome is never replaced by a compensating failure.
  */
 class WorkflowTerminalDeliveryError extends Error {}
 
@@ -1715,9 +1716,31 @@ export class WorkflowEventProcessor extends EventProcessor {
     try {
       await this.#publishToFinishTopic(event);
     } catch (cause) {
-      // Keeps the publish error's message for callers that run the end or fail handler directly.
+      // Keeps the publish error's message for callers that await the handler directly, such as tests or subclasses.
       throw new WorkflowTerminalDeliveryError(
         `Workflow finish publication failed: ${getErrorFromUnknown(cause).message}`,
+        { cause },
+      );
+    }
+  }
+
+  /**
+   * Runs the cleanup that follows a terminal outcome `publishFinishEvent` already delivered. When `delivered` and
+   * `onWorkflowTerminal` is set, a failure throws {@link WorkflowTerminalDeliveryError}: the callback and
+   * `workflows-finish` already saw the outcome, so spending the delivery budget would end in a contradicting
+   * `workflow.fail`.
+   */
+  async #afterTerminalDelivery(delivered: boolean, cleanup: () => Promise<void>) {
+    if (!delivered || !this.onWorkflowTerminal) {
+      return cleanup();
+    }
+    try {
+      await cleanup();
+    } catch (cause) {
+      if (cause instanceof WorkflowTerminalDeliveryError) throw cause;
+      // Keeps the cleanup error's message for callers that await the handler directly, such as tests or subclasses.
+      throw new WorkflowTerminalDeliveryError(
+        `Workflow terminal cleanup failed: ${getErrorFromUnknown(cause).message}`,
         { cause },
       );
     }
@@ -1888,33 +1911,35 @@ export class WorkflowEventProcessor extends EventProcessor {
         !paused,
       );
 
-      await this.assertCurrentRunFence(runId);
-      // A loop failure still to report keeps the snapshot, accepting that a declined one can outlive the run.
-      if (deleteSnapshotAfterEnd === true && !loopFailure) {
-        // Declined terminal snapshots must not outlive completed runs (#22209),
-        // but remain recoverable until parent/loop and finish publications succeed.
-        try {
-          await this.#runStorage(workflowId, runId).delete();
-        } catch (e) {
-          if (isRunFenceConflictError(e)) throw e;
-          this.mastra.getLogger()?.warn('Failed to clean up workflow snapshot', { workflowId, runId, error: e });
+      await this.#afterTerminalDelivery(!paused, async () => {
+        await this.assertCurrentRunFence(runId);
+        // A loop failure still to report keeps the snapshot, accepting that a declined one can outlive the run.
+        if (deleteSnapshotAfterEnd === true && !loopFailure) {
+          // Declined terminal snapshots must not outlive completed runs (#22209),
+          // but remain recoverable until parent/loop and finish publications succeed.
+          try {
+            await this.#runStorage(workflowId, runId).delete();
+          } catch (e) {
+            if (isRunFenceConflictError(e)) throw e;
+            this.mastra.getLogger()?.warn('Failed to clean up workflow snapshot', { workflowId, runId, error: e });
+          }
+          await this.publishFinishEvent({
+            type: 'workflow.finish-cleanup-complete',
+            runId,
+            data: { workflowId, requestContext },
+          });
         }
-        await this.publishFinishEvent({
-          type: 'workflow.finish-cleanup-complete',
-          runId,
-          data: { workflowId, requestContext },
-        });
-      }
 
-      await this.assertCurrentRunFence(runId);
-      // A successor may have replaced the registration while finish was published.
-      if (
-        internalWorkflow &&
-        this.mastra.__hasInternalWorkflow(args.workflowId, runId) &&
-        this.mastra.__getInternalWorkflow(args.workflowId, runId) === internalWorkflow
-      ) {
-        this.mastra.__unregisterInternalWorkflow(args.workflowId, runId);
-      }
+        await this.assertCurrentRunFence(runId);
+        // A successor may have replaced the registration while finish was published.
+        if (
+          internalWorkflow &&
+          this.mastra.__hasInternalWorkflow(args.workflowId, runId) &&
+          this.mastra.__getInternalWorkflow(args.workflowId, runId) === internalWorkflow
+        ) {
+          this.mastra.__unregisterInternalWorkflow(args.workflowId, runId);
+        }
+      });
     } catch (error) {
       // Report the loop failure even if finishing the child failed: a redelivery of this
       // workflow.end would evaluate the loop condition again.
@@ -2309,25 +2334,27 @@ export class WorkflowEventProcessor extends EventProcessor {
       !ownershipLost,
     );
 
-    if (!ownershipLost && !shouldPersist) {
-      // As with successful runs, cleanup must wait for every terminal publication.
-      try {
-        await runStorage.delete();
-      } catch (e) {
-        this.mastra.getLogger()?.warn('Failed to clean up workflow snapshot', { workflowId, runId, error: e });
+    await this.#afterTerminalDelivery(!ownershipLost, async () => {
+      if (!ownershipLost && !shouldPersist) {
+        // As with successful runs, cleanup must wait for every terminal publication.
+        try {
+          await runStorage.delete();
+        } catch (e) {
+          this.mastra.getLogger()?.warn('Failed to clean up workflow snapshot', { workflowId, runId, error: e });
+        }
+        await this.publishFinishEvent({
+          type: 'workflow.finish-cleanup-complete',
+          runId,
+          data: { workflowId, requestContext },
+        });
       }
-      await this.publishFinishEvent({
-        type: 'workflow.finish-cleanup-complete',
-        runId,
-        data: { workflowId, requestContext },
-      });
-    }
 
-    // Clean up run-scoped internal workflow registrations (e.g. execution-workflow)
-    // now that all events for this run have been processed.
-    if (this.mastra.__hasInternalWorkflow(args.workflowId, runId)) {
-      this.mastra.__unregisterInternalWorkflow(args.workflowId, runId);
-    }
+      // Clean up run-scoped internal workflow registrations (e.g. execution-workflow)
+      // now that all events for this run have been processed.
+      if (this.mastra.__hasInternalWorkflow(args.workflowId, runId)) {
+        this.mastra.__unregisterInternalWorkflow(args.workflowId, runId);
+      }
+    });
   }
 
   /**
@@ -5791,8 +5818,9 @@ export class WorkflowEventProcessor extends EventProcessor {
    * `workflow.step.run` of a step that already finished, which is dropped or,
    * when the run still has to continue from the step's saved result,
    * dispatched once more to continue it. With `onWorkflowTerminal` set, a
-   * `workflow.end` or `workflow.fail` delivery that failed in the callback or
-   * the finish publication is retried without spending the budget.
+   * `workflow.end` or `workflow.fail` delivery that failed in the callback, the
+   * finish publication, or the cleanup after them is retried without spending
+   * the budget.
    */
   async #handle(event: Event, prefetched?: PrefetchedRun): Promise<{ ok: true } | { ok: false; retry: boolean }> {
     // Build a stable retry key once per call. If event.id is missing we fall
@@ -5822,7 +5850,9 @@ export class WorkflowEventProcessor extends EventProcessor {
     // counts deliveries made to other processors too (e.g. a Redis nack picked
     // up by another consumer), so it is a floor for the local count. With a
     // terminal callback it also counts the uncapped delivery retries, so those
-    // events keep a per-process budget from the local count alone.
+    // events keep a per-process budget from the local count alone. That budget
+    // starts over when its entry is evicted from the bounded map or the process
+    // restarts.
     const priorAttempts = hasTerminalCallback
       ? localAttempts
       : Math.max(localAttempts, (event.deliveryAttempt ?? 1) - 1);
@@ -5889,7 +5919,7 @@ export class WorkflowEventProcessor extends EventProcessor {
       return { ok: true };
     } catch (err) {
       if (err instanceof WorkflowTerminalDeliveryError) {
-        this.deliveryAttempts.delete(eventKey);
+        // Neither spends nor resets the count, so processing failures between delivery failures still exhaust it.
         this.mastra
           .getLogger()
           ?.warn('Retrying workflow terminal delivery after a callback or finish publication failure', {
