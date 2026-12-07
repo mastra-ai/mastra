@@ -2,15 +2,49 @@ import type { CommandsApi } from '@internal/workspace';
 import { CommandExitError, Sandbox, TimeoutError } from 'e2b';
 import type { EntryInfo } from 'e2b';
 
-import type { DirectExecOptions, DirectExecResult, ExecLease } from './direct-exec.js';
-
 const E2B_ENVD_VERSION = '0.4.0';
+
+/** Lease payload returned by `POST /v1/e2b/projects/:projectId/sandbox/:sandboxId/exec-lease`. */
+export interface ExecLease {
+  /** envd access token for the VM. */
+  jwt: string;
+  /** The VM's envd URL. */
+  wsEndpoint: string;
+  /** ISO-8601 UTC. Null when the provider issues a token without an expiry. */
+  expiresAt: string | null;
+}
 
 export interface E2BExecLease extends ExecLease {
   sandboxId: string;
 }
 
-export type E2BExecRunner = (lease: E2BExecLease, options: DirectExecOptions) => Promise<DirectExecResult>;
+/** Inputs to one command run over an exec lease. */
+export interface E2BExecOptions {
+  command: string;
+  cwd?: string;
+  env?: Record<string, string>;
+  /** Wall-clock cap for the command. */
+  timeoutMs?: number;
+  onStdout?: (chunk: string) => void;
+  onStderr?: (chunk: string) => void;
+}
+
+/**
+ * Result of one command run over an exec lease. `exitCode` is `null` when
+ * the call ended without an exit code and did not time out — a transport
+ * failure the caller may retry.
+ */
+export interface E2BExecResult {
+  exitCode: number | null;
+  stdout: string;
+  stderr: string;
+  truncated: boolean;
+  timedOut: boolean;
+  /** Error message when the call failed at the transport layer. */
+  closeReason?: string;
+}
+
+export type E2BExecRunner = (lease: E2BExecLease, options: E2BExecOptions) => Promise<E2BExecResult>;
 
 export const execViaE2BLease: E2BExecRunner = async (lease, options) => {
   const stdoutChunks: string[] = [];
@@ -45,7 +79,6 @@ export const execViaE2BLease: E2BExecRunner = async (lease, options) => {
       stderr: result.stderr,
       truncated: false,
       timedOut: false,
-      opened: true,
     };
   } catch (error) {
     if (error instanceof CommandExitError) {
@@ -55,7 +88,6 @@ export const execViaE2BLease: E2BExecRunner = async (lease, options) => {
         stderr: error.stderr,
         truncated: false,
         timedOut: false,
-        opened: true,
       };
     }
     return {
@@ -65,7 +97,6 @@ export const execViaE2BLease: E2BExecRunner = async (lease, options) => {
       truncated: false,
       timedOut: error instanceof TimeoutError,
       closeReason: error instanceof Error ? error.message : String(error),
-      opened: true,
     };
   }
 };

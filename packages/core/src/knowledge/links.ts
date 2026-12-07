@@ -137,8 +137,11 @@ class BodyLinkResolver {
       if (this.#answers.get(keyOf(ref)) !== null || this.#ambiguous.has(keyOf(ref))) continue;
       const at = ref.lastIndexOf('@');
       if (at <= 0 || at === ref.length - 1) continue;
-      const [pageId] = (await this.#resolvePages([ref.slice(0, at)], homeScopeId)).values();
+      // Nothing may pad the `@`: a rename finds item refs by `<page key>@`, so a padded one would never be re-resolved.
+      const pageRef = ref.slice(0, at);
       const itemId = ref.slice(at + 1);
+      if (pageRef !== pageRef.trimEnd() || itemId !== itemId.trimStart()) continue;
+      const [pageId] = (await this.#resolvePages([pageRef], homeScopeId)).values();
       if (pageId && (await this.#isKnownItem(pageId, itemId))) {
         answer(ref, pageId);
         this.#items.set(keyOf(ref), itemId);
@@ -304,7 +307,14 @@ export const MAX_KNOWLEDGE_LINK_REPAIR_SOURCES = 1_000;
  * next written or `knowledge.reindexLinks()` runs.
  */
 export class KnowledgeLinkRefreshIncompleteError extends Error {
-  constructor(message: string) {
+  /**
+   * @param items What to look up the timeline items it left by, for {@link repairKnowledgeItemLinks}
+   * to finish later. Absent when it left only pages.
+   */
+  constructor(
+    message: string,
+    readonly items?: KnowledgeItemLinkTargets,
+  ) {
     super(message);
     this.name = 'KnowledgeLinkRefreshIncompleteError';
   }
@@ -469,6 +479,9 @@ export async function refreshKnowledgeLinksTo(
     const names = pages.map(page => `"${page.name}"`).join(', ');
     throw new KnowledgeLinkRefreshIncompleteError(
       `At least ${left} more pages or timeline items link to ${names}; their links were left as they were`,
+      itemSources.length > now.length
+        ? { refs: [...refs].sort(), toPageIds: [...new Set(affected.map(page => page.id))].sort() }
+        : undefined,
     );
   }
   if (crowded.length) throw crowdedError();
@@ -487,6 +500,34 @@ export async function updateKnowledgeLinks(
   } catch (error) {
     if (error instanceof KnowledgeUnsupportedCapabilityError) return;
     warn?.(`Knowledge link index update failed; run knowledge.reindexLinks() to repair: ${String(error)}`);
+  }
+}
+
+/**
+ * Re-resolves the timeline items on `pages` that hold body links, for a move that may have carried them
+ * into another scope. Items without links resolve the same anywhere, so they cost nothing. At most
+ * {@link MAX_KNOWLEDGE_LINK_REFRESH_SOURCES} items; past that it throws {@link KnowledgeLinkRefreshIncompleteError}.
+ */
+export async function relinkMovedKnowledgeItems(storage: KnowledgeStorage, pages: KnowledgePage[]): Promise<void> {
+  const sequences = storage.sequences;
+  if (!sequences || !pages.length) return;
+  const timelines = (await sequences.listSequenceSummaries({ pageIds: pages.map(page => page.id), read: 'all' })).map(
+    sequence => sequence.pageId,
+  );
+  if (!timelines.length) return;
+  const sources = await sequences.listItemLinkSources({
+    sequenceIds: timelines,
+    limit: MAX_KNOWLEDGE_LINK_REFRESH_SOURCES + 1,
+  });
+  await refreshKnowledgeItemLinks(storage, sources.slice(0, MAX_KNOWLEDGE_LINK_REFRESH_SOURCES));
+  if (sources.length > MAX_KNOWLEDGE_LINK_REFRESH_SOURCES) {
+    const names = pages
+      .filter(page => timelines.includes(page.id))
+      .map(page => `"${page.name}"`)
+      .join(', ');
+    throw new KnowledgeLinkRefreshIncompleteError(
+      `More than ${MAX_KNOWLEDGE_LINK_REFRESH_SOURCES} timeline items on ${names} link pages; the rest kept the links they had before the move`,
+    );
   }
 }
 

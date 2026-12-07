@@ -793,8 +793,9 @@ export function createKnowledgeSequenceTests(createStore: () => Promise<Knowledg
         const { page } = await call('knowledge_page', { op: 'write', scope: `resource:${resourceId}`, name: 'Log' });
         await sequencesOf(store).markSequence({ pageId: page.id, orderBy: 'timeline' });
         const { item } = await call('knowledge_sequence', { op: 'append', in: page.ref, body: 'mine' });
+        const transaction = store.transaction.bind(store);
         const flush = () =>
-          store.transaction<unknown>(tx =>
+          transaction<unknown>(tx =>
             sequencesOf(tx).upsertItems({
               sequenceId: page.id,
               items: [
@@ -815,11 +816,17 @@ export function createKnowledgeSequenceTests(createStore: () => Promise<Knowledg
         const remove = proto.removeItems;
         let flushed: Promise<unknown> | undefined;
         let flushedDuringWrite = false;
-        // Whether the flush had finished when the agent's own write ran; work the tool does after its
-        // commit (link refresh, embedding) may overlap the flush and doesn't count.
+        // Whether the flush had finished when the transaction holding the agent's own write committed;
+        // work the tool does after that commit (link refresh, embedding) may overlap the flush and doesn't count.
         let flushedFirst: boolean | undefined;
+        let agentWrote = false;
         const agentWrite = (items: { writtenBy: string }[]) => {
-          if (items.some(written => written.writtenBy !== importer)) flushedFirst ??= flushedDuringWrite;
+          if (items.some(written => written.writtenBy !== importer)) agentWrote = true;
+        };
+        store.transaction = async operation => {
+          const result = await transaction(operation);
+          if (agentWrote) flushedFirst ??= flushedDuringWrite;
+          return result;
         };
         proto.getItemsByExternalId = async function (this: KnowledgeSequencesStorage, input) {
           const found = await read.call(this, input);
@@ -855,6 +862,7 @@ export function createKnowledgeSequenceTests(createStore: () => Promise<Knowledg
           proto.getItemsByExternalId = read;
           proto.upsertItems = upsert;
           proto.removeItems = remove;
+          store.transaction = transaction;
         }
       }
 
@@ -2173,8 +2181,10 @@ export function createKnowledgeSequenceTests(createStore: () => Promise<Knowledg
 
     describe('item body links', () => {
       const link = (toPageId: string | null, ref: string, count = 1) => ({ ref, toPageId, count });
-      const sources = async (sequences: KnowledgeSequencesStorage, input: { refs?: string[]; toPageIds?: string[] }) =>
-        (await sequences.listItemLinkSources(input)).map(source => [source.sequenceId, source.itemId]).sort();
+      const sources = async (
+        sequences: KnowledgeSequencesStorage,
+        input: { refs?: string[]; toPageIds?: string[]; sequenceIds?: string[] },
+      ) => (await sequences.listItemLinkSources(input)).map(source => [source.sequenceId, source.itemId]).sort();
 
       async function linked() {
         const base = await setup();
@@ -2230,6 +2240,20 @@ export function createKnowledgeSequenceTests(createStore: () => Promise<Knowledg
         const last = await sequences.listItemLinkSources({ toPageIds: [target.id], after: second[1]!, limit: 2 });
         expect(last).toEqual(all.slice(4));
         expect(await sequences.listItemLinkSources({ toPageIds: [target.id], after: all[4]! })).toEqual([]);
+      });
+
+      it('lists the items of a sequence that hold body links, skipping items without any, with bounded continuation', async () => {
+        const { sequences, page, item, target, rota } = await linked();
+        const first = await item('a', 1, { body: '[[Runbook]]', bodyLinks: [link(target.id, 'runbook')] });
+        await item('plain', 2, { body: 'no links' });
+        const second = await item('b', 3, { body: '[[Missing]]', bodyLinks: [link(null, 'missing')] });
+        const expected = [first.item.id, second.item.id].sort();
+        const one = await sequences.listItemLinkSources({ sequenceIds: [page.id], limit: 1 });
+        expect(one).toEqual([{ sequenceId: page.id, itemId: expected[0] }]);
+        const two = await sequences.listItemLinkSources({ sequenceIds: [page.id], after: one[0]!, limit: 1 });
+        expect(two).toEqual([{ sequenceId: page.id, itemId: expected[1] }]);
+        expect(await sequences.listItemLinkSources({ sequenceIds: [page.id], after: two[0]! })).toEqual([]);
+        expect(await sequences.listItemLinkSources({ sequenceIds: [rota.id] })).toEqual([]);
       });
 
       it('discovers unresolved composite refs by literal page prefix with bounded continuation', async () => {
@@ -2660,6 +2684,25 @@ export function createKnowledgeSequenceTests(createStore: () => Promise<Knowledg
           after = found.edges.at(-1)!.from;
         }
         expect(walked).toEqual(froms(forEng));
+
+        // A source linking both a page and one of its items counts toward the page only by the page link.
+        const both = (
+          await sequences.upsertItem({
+            resolvedSchema: null,
+            sequenceId: ops.id,
+            externalId: 'ops-both',
+            occurredAt: at(6),
+            body: 'see general and its decision',
+            bodyLinks: [
+              link(page.id, '#general', 2),
+              { ref: `#general@${decision.id}`, toPageId: page.id, toItemId: decision.id, count: 3 },
+            ],
+            writtenBy: importer,
+          })
+        ).item;
+        expect(froms(await linksTo('all', page.id)).filter(([pageId]) => pageId === ops.id)).toEqual([
+          [ops.id, both.id, 2],
+        ]);
 
         // Removed items, deleted timelines and an unreadable or deleted target drop out.
         await sequences.removeItems({ sequenceId: page.id, items: [{ externalId: 'twice', writtenBy: importer }] });

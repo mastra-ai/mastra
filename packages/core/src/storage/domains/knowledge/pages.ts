@@ -1053,6 +1053,8 @@ export interface KnowledgePageStore {
    * per item, ordered by `from` (`pageId`, then `itemId`), after `after` when given. A link is listed
    * only while the target page, the item, its timeline page and their scopes are live and readable
    * under `read`, the item's stamps included. `more` says readable edges follow the last one.
+   * Items on `pageId`'s own timeline are listed too: the item is the source, though
+   * {@link listPageLinks} drops the timeline's edge to itself.
    *
    * Refuses a `limit` that is not a positive integer up to
    * {@link MAX_KNOWLEDGE_ITEM_LINK_WINDOW_EDGES} (the default).

@@ -19,7 +19,7 @@ export function ReadLines({ page }: { page: unknown }) {
   const lines = parts.filter((part): part is string => part !== undefined);
   if (!lines.length) return null;
   return (
-    <Txt as="p" variant="meta" font="mono" className="whitespace-pre-wrap">
+    <Txt as="p" variant="meta" font="mono" wrap="pre">
       {lines.join('\n⋯\n')}
     </Txt>
   );
@@ -33,7 +33,7 @@ export function PageLink({ page }: { page: PageSummary }) {
 
 export function Meta({ children }: { children: ReactNode }) {
   return (
-    <Txt as="span" variant="meta" tone="muted" className="truncate">
+    <Txt as="span" variant="meta" tone="muted" truncate>
       {children}
     </Txt>
   );
@@ -155,7 +155,7 @@ export function ListTree({ entries }: { entries: ListEntry[] }) {
           className={`flex min-w-0 flex-col ${DEPTH_INDENT[Math.min(Math.max(entry.depth, 1), 3) - 1]}`}
         >
           <div className="flex min-w-0 items-baseline gap-2">
-            <Txt as="span" variant="label" className="truncate">
+            <Txt as="span" variant="label" truncate>
               <KnowledgePageLink pageRef={entry.ref}>{entry.name}</KnowledgePageLink>
             </Txt>
             {entry.ref !== entry.name ? <Meta>{entry.ref}</Meta> : null}

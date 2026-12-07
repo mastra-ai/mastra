@@ -3,6 +3,7 @@ import { useState } from 'react';
 import { expect, within } from 'storybook/test';
 
 import { Button } from '../Button';
+import { Card, CardContent } from '../Card';
 import type { DateRangePreset } from '../DateTimeRangePicker';
 import { FilterBar } from '../FilterBar';
 import { DEFAULT_FILTER_OPERATORS } from '../FilterBar/default-operators';
@@ -10,6 +11,7 @@ import { FILTER_BAR_TIME_RANGE_FIELD, FILTER_BAR_TIME_RANGE_ITEM } from '../Filt
 import type { FilterBarItem } from '../FilterBar/types';
 import { Input } from '../Input';
 import { SegmentedControl, SegmentedControlItem } from '../SegmentedControl';
+import { Txt } from '../Txt';
 import { ActionRow } from './index';
 
 const meta: Meta<typeof ActionRow> = {
@@ -45,6 +47,72 @@ export const StartAndEnd: Story = {
       </ActionRow.End>
     </ActionRow>
   ),
+};
+
+/** `align="start"` keeps the end group at the top when the start group runs to several lines. */
+export const AlignStart: Story = {
+  render: () => (
+    <ActionRow align="start">
+      <ActionRow.Start>
+        <div className="flex flex-col gap-1">
+          <Txt as="h2" variant="heading">
+            Agents
+          </Txt>
+          <Txt variant="caption" tone="muted">
+            Agents your team built, ready to run or to copy into your library.
+          </Txt>
+        </div>
+      </ActionRow.Start>
+      <ActionRow.End>
+        <Button variant="primary">New agent</Button>
+      </ActionRow.End>
+    </ActionRow>
+  ),
+};
+
+/** `docked` sets the row at the top of a frame, with the frame's rule under it. */
+export const Docked: Story = {
+  render: () => (
+    <Card clip>
+      <ActionRow docked>
+        <ActionRow.Start>
+          <Input placeholder="Search pages" className="max-w-80" />
+        </ActionRow.Start>
+        <ActionRow.End>
+          <Button>Refresh</Button>
+        </ActionRow.End>
+      </ActionRow>
+      <CardContent>
+        <Txt variant="caption" tone="muted">
+          The page tree sits under the docked toolbar.
+        </Txt>
+      </CardContent>
+    </Card>
+  ),
+};
+
+/** `floating` lets the pointer through to the canvas between its controls. */
+export const Floating: Story = {
+  render: () => (
+    <div className="relative h-40">
+      <ActionRow floating className="absolute inset-x-0 top-0">
+        <ActionRow.Start>
+          <Button>Graph</Button>
+          <Button>Tree</Button>
+        </ActionRow.Start>
+        <ActionRow.End>
+          <Button>Fit</Button>
+        </ActionRow.End>
+      </ActionRow>
+    </div>
+  ),
+  play: async ({ canvasElement }) => {
+    const row = canvasElement.querySelector<HTMLElement>('[data-slot="action-row"]');
+    if (!row) throw new Error('Expected the action row');
+    await expect(getComputedStyle(row).pointerEvents).toBe('none');
+    const button = within(canvasElement).getByRole('button', { name: 'Fit' });
+    await expect(getComputedStyle(button).pointerEvents).toBe('auto');
+  },
 };
 
 export const EndOnly: Story = {

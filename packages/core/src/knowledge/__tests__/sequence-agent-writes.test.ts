@@ -107,6 +107,34 @@ describe('knowledge_sequence: agents write their own items', () => {
     expect(await into(rota.id)).toEqual([[log.id, 'body']]);
   });
 
+  it.each(['append', 'edit'])('returns the saved item when the link refresh after it fails (%s)', async op => {
+    const log = await sequence('Deploys');
+    const previous =
+      op === 'edit' ? (await sam()('knowledge_sequence', { op: 'append', in: log.ref, body: 'initial' })).item : null;
+    const warnings: string[] = [];
+    (knowledge as any).logger = {
+      warn: (message: string) => warnings.push(message),
+      debug() {},
+      info() {},
+      error() {},
+    };
+    // The item and its first links commit inside the transaction; only the refresh after it fails.
+    sequences.replaceItemLinks = async () => {
+      throw new Error('store went away');
+    };
+    const written =
+      op === 'append'
+        ? await sam()('knowledge_sequence', { op: 'append', in: log.ref, body: 'see [[Runbook]]' })
+        : await sam()('knowledge_sequence', {
+            op: 'edit',
+            item: previous.ref,
+            version: previous.version,
+            body: 'see [[Runbook]]',
+          });
+    expect(written.item).toMatchObject({ body: 'see [[Runbook]]' });
+    expect(warnings.some(message => message.includes('knowledge.reindexLinks()'))).toBe(true);
+  });
+
   it.each(['append', 'edit'])('reconciles links when a target renames before the item publishes (%s)', async op => {
     const log = await sequence('Deploys');
     const runbook = (await sam()('knowledge_page', { op: 'write', scope: 'org:acme', name: 'Runbook', body: 'Steps.' }))

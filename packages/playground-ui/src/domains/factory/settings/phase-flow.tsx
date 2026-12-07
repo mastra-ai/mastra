@@ -124,12 +124,10 @@ export function BoardSettingsPhaseFlow({
       rulesEditable={rulesEditable}
       edit={edit && { ...edit, keyFromName, keyProblem }}
       intake={{
-        sentence: order && intakeSentence(order.boards, order.evaluator, boardId),
+        sentence: order && intakeSentence(order.boards, boardId),
         reorderHref: host.routingHref(boardId, { intakeOrder: true }),
-        // The old route list still files by these rules; a board left out of the order never gets the chance.
-        asked:
-          order !== undefined &&
-          (order.evaluator === 'route-list' || order.boards.some(board => board.boardKey === boardId)),
+        // A board left out of the order never gets the chance.
+        asked: order !== undefined && order.boards.some(board => board.boardKey === boardId),
       }}
       LinkComponent={host.LinkComponent}
     />

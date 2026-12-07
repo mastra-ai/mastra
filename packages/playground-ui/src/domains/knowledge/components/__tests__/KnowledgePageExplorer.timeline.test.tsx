@@ -62,7 +62,13 @@ const PAGES: Record<string, KnowledgeExplorerTimelinePage> = Object.fromEntries(
   ]),
 );
 
-function Host({ onRequest }: { onRequest: (request: KnowledgeExplorerTimelineRequest | null) => void }) {
+function Host({
+  onRequest,
+  selectedPageId = 'log',
+}: {
+  onRequest: (request: KnowledgeExplorerTimelineRequest | null) => void;
+  selectedPageId?: string;
+}) {
   const [request, setRequest] = useState<KnowledgeExplorerTimelineRequest | null>(null);
   const onRequestChange = useCallback(
     (next: KnowledgeExplorerTimelineRequest | null) => {
@@ -79,7 +85,7 @@ function Host({ onRequest }: { onRequest: (request: KnowledgeExplorerTimelineReq
       <KnowledgePageExplorer
         graph={graph}
         source={source}
-        selectedPageId="log"
+        selectedPageId={selectedPageId}
         onSelect={() => {}}
         view="graph"
         onViewChange={() => {}}
@@ -97,6 +103,9 @@ beforeAll(() => {
     unobserve() {}
     disconnect() {}
   };
+  window.DOMMatrixReadOnly ??= class {
+    m22 = 1;
+  } as unknown as typeof DOMMatrixReadOnly;
 });
 
 describe('KnowledgePageExplorer timeline card from the host', () => {
@@ -121,6 +130,20 @@ describe('KnowledgePageExplorer timeline card from the host', () => {
     fireEvent.click(screen.getByRole('button', { name: 'Newer' }));
     await waitFor(() => expect(onRequest).toHaveBeenLastCalledWith({ pageId: 'log', cursor: null }));
     expect(screen.getByRole('button', { name: 'Newer' }).hasAttribute('disabled')).toBe(true);
+  });
+
+  it('starts a timeline again from its newest items after another page was selected', async () => {
+    const onRequest = vi.fn<(request: KnowledgeExplorerTimelineRequest | null) => void>();
+    const { rerender } = renderWithProviders(<Host onRequest={onRequest} />);
+    await waitFor(() => expect(rowIds()).toEqual(['i0', 'i1', 'i2', 'i3', 'i4']));
+    fireEvent.click(screen.getByRole('button', { name: 'Older' }));
+    await waitFor(() => expect(onRequest).toHaveBeenLastCalledWith({ pageId: 'log', cursor: 'c1' }));
+
+    rerender(<Host onRequest={onRequest} selectedPageId="org" />);
+    await waitFor(() => expect(onRequest).toHaveBeenLastCalledWith(null));
+    rerender(<Host onRequest={onRequest} />);
+    await waitFor(() => expect(onRequest).toHaveBeenLastCalledWith({ pageId: 'log', cursor: null }));
+    await waitFor(() => expect(rowIds()).toEqual(['i0', 'i1', 'i2', 'i3', 'i4']));
   });
 
   it('shows the card in the graph instead of the docked preview', async () => {

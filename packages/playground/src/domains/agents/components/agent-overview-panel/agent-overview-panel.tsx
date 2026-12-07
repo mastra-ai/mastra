@@ -168,9 +168,11 @@ function AgentOverviewSections({ agentId }: AgentOverviewPanelProps) {
 
   if (!agent) {
     return (
-      <Txt variant="body" tone="muted" className="p-4">
-        Agent not found
-      </Txt>
+      <div className="p-4">
+        <Txt variant="body" tone="muted">
+          Agent not found
+        </Txt>
+      </div>
     );
   }
 

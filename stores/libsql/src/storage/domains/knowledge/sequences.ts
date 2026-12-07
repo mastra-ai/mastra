@@ -1004,13 +1004,15 @@ export class LibSQLKnowledgeSequences implements KnowledgeSequencesStorage {
   async listItemLinkSources(input: {
     refs?: string[];
     toPageIds?: string[];
+    sequenceIds?: string[];
     after?: KnowledgeSequenceItemLinkSource;
     limit?: number;
   }): Promise<KnowledgeSequenceItemLinkSource[]> {
     const refs = input.refs ?? [];
     const targets = input.toPageIds ?? [];
-    if (refs.length === 0 && targets.length === 0) return [];
-    const args: Array<string | number> = [JSON.stringify(refs), JSON.stringify(targets)];
+    const sequenceIds = input.sequenceIds ?? [];
+    if (refs.length === 0 && targets.length === 0 && sequenceIds.length === 0) return [];
+    const args: Array<string | number> = [JSON.stringify(refs), JSON.stringify(targets), JSON.stringify(sequenceIds)];
     let after = '';
     if (input.after) {
       args.push(input.after.sequenceId, input.after.sequenceId, input.after.itemId);
@@ -1022,7 +1024,7 @@ export class LibSQLKnowledgeSequences implements KnowledgeSequencesStorage {
       limit = ' LIMIT ?';
     }
     const { rows } = await this.#read.execute({
-      sql: `SELECT DISTINCT sequenceId, itemId FROM "${T.itemLinks}" WHERE (EXISTS (SELECT 1 FROM json_each(?) r WHERE ref = r.value OR substr(ref, 1, length(r.value) + 1) = r.value || '@') OR toPageId IN (SELECT value FROM json_each(?)))${after} ORDER BY sequenceId, itemId${limit}`,
+      sql: `SELECT DISTINCT sequenceId, itemId FROM "${T.itemLinks}" WHERE (EXISTS (SELECT 1 FROM json_each(?) r WHERE ref = r.value OR substr(ref, 1, length(r.value) + 1) = r.value || '@') OR toPageId IN (SELECT value FROM json_each(?)) OR sequenceId IN (SELECT value FROM json_each(?)))${after} ORDER BY sequenceId, itemId${limit}`,
       args,
     });
     return rows.map(row => ({ sequenceId: String(row.sequenceId), itemId: String(row.itemId) }));

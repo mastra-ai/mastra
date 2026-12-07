@@ -4089,7 +4089,6 @@ export class AgentThreadStreamRuntime {
     state.forwardedIdleLeaseChecks.set(key, check);
   }
 
-  /** Whether the thread lease may still name `runId`: it does, or the backend could not say. */
   /**
    * Wait until the thread lease no longer names `runId`, for a produced run whose end this process read before the
    * workers that run it released the thread: their settle releases it after the run's last step. Polls as
@@ -4105,6 +4104,7 @@ export class AgentThreadStreamRuntime {
     }
   }
 
+  /** Whether the thread lease may still name `runId`: it does, or the backend could not say. */
   async #leaseMayStillName(pubsub: PubSub | undefined, key: string, runId: string): Promise<boolean> {
     const { provider } = this.#resolveLeaseProvider(pubsub);
     try {
@@ -4955,12 +4955,20 @@ export class AgentThreadStreamRuntime {
     }
     if (storageBacked) {
       // As at the end of any storage-backed run, the lease is released unless queued work here takes it, and the
-      // check of the store acquires it fresh.
+      // check of the store acquires it fresh. A produced run counts as parked once its approval part is read, which
+      // can be before its worker saved the suspension under the run's claim: the check waits until that claim is no
+      // longer live, so a follow-up doesn't take the lease from the worker. A failed close still waits for the claim.
       const queued = this.#hasPendingThreadWork(state, key);
       if (!queued) this.#releaseEndedStoredRun(state, pubsub, key, record);
       const check = () => void this.#drainPendingSignals(state, pubsub, key, record, { freshLease: !queued });
-      if (closing) void closing.then(check, check);
-      else check();
+      const claimReleased = record.produced
+        ? this.#waitForRunClaimRelease(record, this.#claimWaitWanted(pubsub, state, key, record))
+        : undefined;
+      if (closing || record.produced) {
+        void Promise.allSettled([closing, claimReleased]).then(([, wait]) => {
+          if (wait.status !== 'fulfilled' || wait.value !== false) check();
+        });
+      } else check();
       return true;
     }
     if (this.#hasPendingThreadWork(state, key)) {
@@ -5932,6 +5940,82 @@ export class AgentThreadStreamRuntime {
     ])
       .catch(() => true)
       .finally(() => clearTimeout(giveUp));
+  }
+
+  /**
+   * Wait until the execution claim of a produced run that ended here is no longer live, before a check of its stored
+   * leftovers starts a follow-up that takes the thread lease. This process can read the run's end while the run's last
+   * step is still settling: the worker that ran it renews and may reclaim the thread lease under the same owner until
+   * its settle releases the claim, and a follow-up that took the lease meanwhile makes that worker lose the run, which
+   * then ends failed although it finished. A free lease the worker simply takes back. A run settled here releases its
+   * claim in this process right after its end, and a run whose claim already lapsed or was released (never dispatched,
+   * settled, parked) goes on at once. Without run fencing nothing records the claim, and the run goes on as before.
+   *
+   * A claim that is live, or that can't be read in time, is read again: the stored input waits in storage meanwhile,
+   * so nothing is lost. A dead worker's claim stops being live once its lease expires, so the wait ends on its own.
+   * It is given up when `wanted` turns false: the thread's state here was replaced, or another run holds the thread,
+   * which then takes the stored input. It is given up too once the run's Mastra shuts down, checked before each read
+   * and before the check goes on: an ended run has no record left for the runtime's shutdown to stop, and a follow-up
+   * must not start in a process that is stopping. The stored input then waits for the thread's next run.
+   * @param wanted - Whether the check this wait guards is still wanted
+   * @returns Whether to go on with the check
+   */
+  async #waitForRunClaimRelease(run: EndedThreadRun, wanted: () => boolean): Promise<boolean> {
+    for (;;) {
+      if (this.#runHostShuttingDown(run)) return false;
+      const claim = await this.#readRunClaimInTime(run);
+      // Checked again after the read, which can take a while, and before a released claim lets the check go on.
+      if (!wanted()) return false;
+      if (claim === 'released' || claim === 'unfenced') return true;
+      await new Promise(resolve => {
+        const retry = setTimeout(resolve, DURABLE_THREAD_CLAIM_POLL_MS);
+        retry.unref?.();
+      });
+    }
+  }
+
+  /**
+   * One read of a run's execution claim, bounded as {@link #readLeaseOwnerInTime} bounds a lease read: store
+   * resolution and the ownership read share one deadline. `unknown` when they fail or don't answer in time, which
+   * says nothing about the claim; `unfenced` when storage has no run fencing to record one.
+   */
+  async #readRunClaimInTime(run: EndedThreadRun): Promise<'live' | 'released' | 'unknown' | 'unfenced'> {
+    let giveUp: ReturnType<typeof setTimeout> | undefined;
+    const read = (async function readRunClaim() {
+      const store = await run.agent.getMastraInstance?.()?.getStorage?.()?.getStore('workflows');
+      if (!store || !(await store.supportsRunFencing())) return 'unfenced' as const;
+      return (await store.getRunOwnership({ runId: run.runId }))?.live === true
+        ? ('live' as const)
+        : ('released' as const);
+    })();
+    return Promise.race([
+      read,
+      new Promise<'unknown'>(resolve => {
+        giveUp = setTimeout(() => resolve('unknown'), AGENT_THREAD_LEASE_RENEW_INTERVAL_MS);
+        giveUp.unref?.();
+      }),
+    ])
+      .catch(() => 'unknown' as const)
+      .finally(() => clearTimeout(giveUp));
+  }
+
+  /**
+   * Whether a check that waits for `run`'s claim, for the thread at `key`, is still wanted: the run's Mastra isn't
+   * shutting down, the thread's state here is still `state`, and no other run holds the thread.
+   */
+  #claimWaitWanted(pubsub: PubSub | undefined, state: AgentThreadRuntimeState, key: string, run: EndedThreadRun) {
+    return () => {
+      if (this.#runHostShuttingDown(run)) return false;
+      const active = state.activeThreadRunIds.get(key);
+      return (
+        this.#statesByPubSub.get(this.#getPubSub(pubsub)) === state && (active === undefined || active === run.runId)
+      );
+    };
+  }
+
+  /** Whether the Mastra instance `run`'s agent belongs to has started shutting down. */
+  #runHostShuttingDown(run: EndedThreadRun): boolean {
+    return run.agent.getMastraInstance?.()?.__shuttingDown === true;
   }
 
   /**
@@ -7666,9 +7750,16 @@ export class AgentThreadStreamRuntime {
         } else if (this.#isStorageBacked(record)) {
           // A storage-backed run's leftovers are only known to the store. The lease is released first, as for
           // any run with nothing queued here, since a read can outlast this run's hold on it; a check that finds
-          // leftovers takes the lease again.
+          // leftovers takes the lease again. A produced run's worker may still be settling it under that lease, and
+          // a follow-up taking the lease meanwhile makes it lose the run: the check waits until the run's claim is no
+          // longer live. The release itself is harmless to the worker, which takes a free lease back.
           this.#releaseEndedStoredRun(state, pubsub, key, record);
-          void this.#drainPendingSignals(state, pubsub, key, record, { freshLease: true });
+          const check = () => void this.#drainPendingSignals(state, pubsub, key, record, { freshLease: true });
+          if (record.produced) {
+            void this.#waitForRunClaimRelease(record, this.#claimWaitWanted(pubsub, state, key, record)).then(go => {
+              if (go) check();
+            });
+          } else check();
         } else {
           this.#releaseThreadLease(pubsub, key, record.runId, record.leaseOwner);
         }

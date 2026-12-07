@@ -88,7 +88,7 @@ export function SpanDataPanelRoot({
             : tab && (
                 <>
                   <Tabs<SpanTab> defaultTab={tab.props.value} value={tab.props.value} onValueChange={changeTab}>
-                    <DataPanel.Header className="flex-nowrap border-b border-surface-rim">
+                    <DataPanel.Header wrap={false} divided>
                       <div className="min-w-0 flex-1">
                         <TabList variant="pill-ghost" size="sm">
                           {tabs.map(item => (

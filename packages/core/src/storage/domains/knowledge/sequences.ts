@@ -593,12 +593,14 @@ export abstract class KnowledgeSequencesStorage {
   }): Promise<void>;
   /**
    * Items (distinct, unfiltered: core-internal) with a body link whose `ref` is in `refs`
-   * (resolved or not), starts with a ref followed by `@`, or resolved to a page in `toPageIds`: ordered by
-   * `sequenceId` then `itemId`, after `after` when given, at most `limit` when given.
+   * (resolved or not), starts with a ref followed by `@`, resolved to a page in `toPageIds`, or that has any
+   * body link and sits on a sequence in `sequenceIds`: ordered by `sequenceId` then `itemId`, after `after`
+   * when given, at most `limit` when given.
    */
   abstract listItemLinkSources(input: {
     refs?: string[];
     toPageIds?: string[];
+    sequenceIds?: string[];
     after?: KnowledgeSequenceItemLinkSource;
     limit?: number;
   }): Promise<KnowledgeSequenceItemLinkSource[]>;

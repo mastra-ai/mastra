@@ -75,7 +75,6 @@ describe('execViaE2BLease', () => {
       stderr: '',
       truncated: false,
       timedOut: false,
-      opened: true,
     });
   });
 
@@ -88,7 +87,6 @@ describe('execViaE2BLease', () => {
       stderr: 'err',
       truncated: false,
       timedOut: false,
-      opened: true,
     });
   });
 
@@ -105,7 +103,6 @@ describe('execViaE2BLease', () => {
       truncated: false,
       timedOut: true,
       closeReason: 'deadline exceeded',
-      opened: true,
     });
   });
 });

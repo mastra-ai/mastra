@@ -1,6 +1,7 @@
 import { useChatRuntime } from '../context/useChatRuntime';
 import { useChatSessionActions } from '../context/useChatSessionActions';
 import { useChatSessionContext } from '../context/useChatSessionContext';
+import { Badge } from '@/ds/components/Badge';
 import { Button } from '@/ds/components/Button';
 import { Txt } from '@/ds/components/Txt';
 import { IconTarget } from '@/ds/icons/central/IconTarget';
@@ -21,19 +22,14 @@ export function GoalPanel() {
       <span className="inline-flex text-badge-pink-indicator">
         <IconTarget className="size-icon-md" />
       </span>
-      <Txt as="span" variant="column" className="flex-1 overflow-hidden text-ellipsis whitespace-nowrap">
+      <Txt as="span" variant="column" truncate className="flex-1">
         {goal.objective}
       </Txt>
-      <Txt as="span" variant="caption" tone="muted" className="rounded-full bg-fill px-2 py-px tabular-nums">
+      <Badge shape="pill" numeric>
         {progress}
-      </Txt>
+      </Badge>
       {goal.reason && (
-        <Txt
-          as="span"
-          variant="caption"
-          tone="muted"
-          className="max-w-52 overflow-hidden text-ellipsis whitespace-nowrap"
-        >
+        <Txt as="span" variant="caption" tone="muted" truncate className="max-w-52">
           {goal.reason}
         </Txt>
       )}

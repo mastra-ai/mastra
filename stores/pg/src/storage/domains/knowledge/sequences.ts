@@ -107,7 +107,8 @@ export function pgKnowledgeSequencesDDL(schemaName?: string): string[] {
     // Item targets arrived after item links: additive, idempotent; older rows name only their page.
     `ALTER TABLE ${t.itemLinks} ADD COLUMN IF NOT EXISTS "toItemId" text COLLATE "C"`,
     // Every row by ref, resolved or not: a page claiming a name finds the item links resolved to a namesake.
-    `CREATE INDEX IF NOT EXISTS mastra_knowledge_sequence_item_links_by_ref ON ${t.itemLinks} ("ref")`,
+    // Byte order, so a renamed page's `<name>@<item>` refs are one index range (see listItemLinkSources).
+    `CREATE INDEX IF NOT EXISTS mastra_knowledge_sequence_item_links_by_ref_c ON ${t.itemLinks} ("ref" COLLATE "C")`,
     `CREATE INDEX IF NOT EXISTS mastra_knowledge_sequence_item_links_to ON ${t.itemLinks} ("toPageId")`,
     // A link window reads one item's incoming links in linking-item order and stops at its share;
     // its outgoing ones come by the primary key.
@@ -1131,25 +1132,35 @@ export class PgKnowledgeSequences implements KnowledgeSequencesStorage {
   async listItemLinkSources(input: {
     refs?: string[];
     toPageIds?: string[];
+    sequenceIds?: string[];
     after?: KnowledgeSequenceItemLinkSource;
     limit?: number;
   }): Promise<KnowledgeSequenceItemLinkSource[]> {
     const refs = [...new Set(input.refs ?? [])];
     const targets = [...new Set(input.toPageIds ?? [])];
-    if (!refs.length && !targets.length) return [];
-    const params: unknown[] = [refs, targets];
+    const sequenceIds = [...new Set(input.sequenceIds ?? [])];
+    if (!refs.length && !targets.length && !sequenceIds.length) return [];
+    const params: unknown[] = [refs, targets, sequenceIds];
     let after = '';
     if (input.after) {
       params.push(input.after.sequenceId, input.after.itemId);
-      after = ` AND ("sequenceId", "itemId") > ($3, $4)`;
+      after = ` WHERE ("sequenceId", "itemId") > ($4, $5)`;
     }
     let limit = '';
     if (input.limit !== undefined) {
       params.push(input.limit);
       limit = ` LIMIT $${params.length}`;
     }
+    // One indexed arm per way an item can match, merged by UNION: an OR across them scans the whole table.
+    // A `<page>@<item>` ref starts with `<page>@`; in byte order those are exactly the refs from `<page>@` up to `<page>A`.
     const rows = await this.#client.any(
-      `SELECT DISTINCT "sequenceId", "itemId" FROM ${this.#t.itemLinks} WHERE (EXISTS (SELECT 1 FROM unnest($1::text[]) r WHERE "ref" = r OR starts_with("ref", r || '@')) OR "toPageId" = ANY($2::text[]))${after} ORDER BY "sequenceId", "itemId"${limit}`,
+      `WITH r AS (SELECT unnest($1::text[]) AS v), hits AS (
+        SELECT l."sequenceId", l."itemId" FROM ${this.#t.itemLinks} l JOIN r ON l."ref" COLLATE "C" = r.v
+        UNION SELECT l."sequenceId", l."itemId" FROM ${this.#t.itemLinks} l
+          JOIN r ON l."ref" COLLATE "C" >= r.v || '@' AND l."ref" COLLATE "C" < r.v || 'A'
+        UNION SELECT "sequenceId", "itemId" FROM ${this.#t.itemLinks} WHERE "toPageId" = ANY($2::text[])
+        UNION SELECT "sequenceId", "itemId" FROM ${this.#t.itemLinks} WHERE "sequenceId" = ANY($3::text[])
+      ) SELECT "sequenceId", "itemId" FROM hits${after} ORDER BY "sequenceId", "itemId"${limit}`,
       params,
     );
     return rows.map(row => ({ sequenceId: String(row.sequenceId), itemId: String(row.itemId) }));

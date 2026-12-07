@@ -2136,6 +2136,12 @@ export class LibSQLKnowledgePages implements KnowledgePageStore {
         ...wanted.args,
       ]);
       if (!visible?.ok) continue;
+      // The edge reads run as their own statements: each rechecks the item, so an edit that hides it
+      // between reads returns none of its links.
+      const still = {
+        sql: `${timeline.sql} AND ${wanted.sql}`,
+        args: [input.pageId, ...timeline.args, input.pageId, itemId, ...wanted.args],
+      };
       const source = liveItem('si', 'il.sequenceId', 'il.itemId');
       const fromPage = livePage('fp', 's.pageId');
       const sinceIn = past('s.pageId', 's.itemId', input.after?.[itemId]?.in);
@@ -2148,11 +2154,21 @@ export class LibSQLKnowledgePages implements KnowledgePageStore {
             SELECT il.sequenceId, il.itemId, il.count
               FROM "${links}" il WHERE il.toPageId = ? AND il.toItemId = ? AND ${source.sql}
           ) s
-          WHERE ${sinceIn.sql} AND ${fromPage.sql}
+          WHERE ${sinceIn.sql} AND ${fromPage.sql} AND ${still.sql}
           GROUP BY s.pageId, s.itemId
           ORDER BY s.pageId, s.itemId IS NOT NULL, s.itemId
           LIMIT ?`,
-        [input.pageId, itemId, input.pageId, itemId, ...source.args, ...sinceIn.args, ...fromPage.args, share + 1],
+        [
+          input.pageId,
+          itemId,
+          input.pageId,
+          itemId,
+          ...source.args,
+          ...sinceIn.args,
+          ...fromPage.args,
+          ...still.args,
+          share + 1,
+        ],
       );
       const toPage = livePage('op', 'il.toPageId');
       const toItem = liveItem('oi', 'il.toPageId', 'il.toItemId');
@@ -2163,10 +2179,11 @@ export class LibSQLKnowledgePages implements KnowledgePageStore {
           FROM "${links}" il
           WHERE il.sequenceId = ? AND il.itemId = ? AND il.toPageId IS NOT NULL
             AND ${sinceOut.sql} AND ${toPage.sql} AND (il.toItemId IS NULL OR ${toItem.sql})
+            AND ${still.sql}
           GROUP BY il.toPageId, il.toItemId
           ORDER BY il.toPageId, il.toItemId IS NOT NULL, il.toItemId
           LIMIT ?`,
-        [input.pageId, itemId, ...sinceOut.args, ...toPage.args, ...toItem.args, share + 1],
+        [input.pageId, itemId, ...sinceOut.args, ...toPage.args, ...toItem.args, ...still.args, share + 1],
       );
       const self = { pageId: input.pageId, itemId };
       const end = (row: Record<string, unknown>) => ({

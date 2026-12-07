@@ -1,10 +1,11 @@
 import { EventEmitter } from 'node:events';
-import { afterEach, describe, expect, it, vi } from 'vitest';
+import { afterEach, describe, expect, it, onTestFinished, vi } from 'vitest';
 import { z } from 'zod/v4';
 import { EventEmitterPubSub } from '../../events/event-emitter';
 import type { Event } from '../../events/types';
 import { Mastra } from '../../mastra';
 import { InMemoryStore } from '../../storage';
+import { WORKFLOW_RUN_LEASE_TTL_MS } from '../run-ownership';
 import { isUndispatched } from './helpers';
 import { createStep, createWorkflow } from '.';
 
@@ -88,6 +89,97 @@ async function rejectionOf(promise: Promise<unknown>): Promise<unknown> {
   throw new Error('expected the start to reject');
 }
 
+/** A publish that refuses every `workflow.start` before the broker gets it, so no worker gets the start. */
+function refuseStart(pubsub: EventEmitterPubSub): EventEmitterPubSub['publish'] {
+  const publish = pubsub.publish.bind(pubsub);
+  return async (topic, event, options) => {
+    if (topic === 'workflows' && event.type === 'workflow.start') throw new Error('refused');
+    return publish(topic, event, options);
+  };
+}
+
+/**
+ * Make the store fail the write that settles a start as never dispatched (`pending` to `failed`), its first `times`
+ * attempts, as a store that is down. With `commitFirst`, a failed attempt still writes, as when only the reply is lost.
+ * `calls` counts every attempt.
+ */
+function refuseSettleWrites(
+  h: Awaited<ReturnType<typeof host>>,
+  { times, commitFirst = false }: { times: number; commitFirst?: boolean },
+): { calls: number } {
+  const counter = { calls: 0 };
+  for (const method of ['updateWorkflowState', 'updateWorkflowRunHeader'] as const) {
+    const original = (h.workflows as any)[method].bind(h.workflows);
+    vi.spyOn(h.workflows as any, method).mockImplementation(async (args: any) => {
+      if (args?.opts?.status !== 'failed' || args.opts.expectedStatus !== 'pending') return original(args);
+      counter.calls++;
+      if (counter.calls > times) return original(args);
+      if (commitFirst) await original(args);
+      throw new Error('storage unavailable');
+    });
+  }
+  return counter;
+}
+
+/**
+ * Make the store stop answering, as a store that hangs: the reads of the run's row once `after()` holds, and with
+ * `writes` the write that settles a start as never dispatched too. `hung` counts the calls left without an answer.
+ */
+function hangSettleCalls(
+  h: Awaited<ReturnType<typeof host>>,
+  { after, writes = false }: { after: () => boolean; writes?: boolean },
+): { hung: number } {
+  const counter = { hung: 0 };
+  const hang = () => {
+    counter.hung++;
+    return new Promise<never>(() => {});
+  };
+  for (const method of ['loadWorkflowSnapshot', 'loadWorkflowRunHeader'] as const) {
+    const original = (h.workflows as any)[method].bind(h.workflows);
+    vi.spyOn(h.workflows as any, method).mockImplementation((args: any) => (after() ? hang() : original(args)));
+  }
+  if (writes) {
+    for (const method of ['updateWorkflowState', 'updateWorkflowRunHeader'] as const) {
+      const original = (h.workflows as any)[method].bind(h.workflows);
+      vi.spyOn(h.workflows as any, method).mockImplementation((args: any) =>
+        args?.opts?.status === 'failed' && args.opts.expectedStatus === 'pending' ? hang() : original(args),
+      );
+    }
+  }
+  return counter;
+}
+
+describe('a start whose dispatch publish rejected, while storage stops answering', () => {
+  // A storage call that never answers tells nothing about the run's row: once the run's lease time passed, the caller
+  // settles the run failed, as when storage refuses every call. Timers are faked so the lease time can be skipped.
+  it.each([
+    { call: 'the read of the run, after a refused settle write', writes: false },
+    { call: 'the settle write', writes: true },
+  ])('when $call never answers, the caller settles it failed after the run lease', async ({ writes }) => {
+    const h = await host();
+    h.pubsub.publish = refuseStart(h.pubsub);
+    const refused = writes ? { calls: 0 } : refuseSettleWrites(h, { times: Infinity });
+    const hung = hangSettleCalls(h, { after: () => writes || refused.calls > 0, writes });
+    const run = await h.workflow.createRun();
+    vi.useFakeTimers({
+      toFake: ['setTimeout', 'clearTimeout', 'setInterval', 'clearInterval', 'Date'],
+      shouldAdvanceTime: true,
+    });
+    onTestFinished(() => void vi.useRealTimers());
+
+    const outcome = { settled: false };
+    const rejection = rejectionOf(run.start({ inputData: { city: 'Paris' } })).finally(() => (outcome.settled = true));
+    await vi.waitFor(() => expect(hung.hung).toBeGreaterThan(0));
+    expect(outcome.settled).toBe(false);
+    await vi.advanceTimersByTimeAsync(WORKFLOW_RUN_LEASE_TTL_MS);
+
+    const error = await rejection;
+    expect((error as Error).message).toBe('refused');
+    expect(isUndispatched(error)).toBe(true);
+    expect(hung.hung).toBe(1);
+  });
+});
+
 describe('a start whose dispatch publish rejected', () => {
   // The broker stored the start and a worker is running it when the publish rejects: the run is dispatched.
   it('is not settled by the caller when a worker took it first, and finishes once', async () => {
@@ -113,6 +205,60 @@ describe('a start whose dispatch publish rejected', () => {
     expect(result.status).toBe('success');
     expect(h.state.executions).toBe(1);
     expect(await h.status(run.runId)).toBe('success');
+  });
+
+  // Storage fails the caller's write that would settle the run, but its row shows the worker took the start: the run
+  // is the worker's, and the caller waits for its result as for any dispatched run.
+  it('whose settle write storage refused, while a worker took it: the worker ends the run once', async () => {
+    const h = await host();
+    const opened = Promise.withResolvers<void>();
+    h.state.gate = opened.promise;
+    const publish = h.pubsub.publish.bind(h.pubsub);
+    h.pubsub.publish = async (topic, event, options) => {
+      await publish(topic, event, options);
+      if (topic === 'workflows' && event.type === 'workflow.start') {
+        await vi.waitFor(() => expect(h.state.executions).toBe(1));
+        throw new Error('lost reply');
+      }
+    };
+    const refused = refuseSettleWrites(h, { times: Infinity });
+
+    const run = await h.workflow.createRun();
+    const started = run.start({ inputData: { city: 'Paris' } });
+    await vi.waitFor(() => expect(refused.calls).toBeGreaterThan(0));
+    opened.resolve();
+
+    expect((await started).status).toBe('success');
+    expect(h.state.executions).toBe(1);
+    expect(await h.status(run.runId)).toBe('success');
+  });
+
+  // No worker got the start, and storage refuses the settle a while: the caller retries until storage answers, and
+  // ends the run failed once.
+  it('whose settle write storage refused a while, with no worker: the caller settles it failed', async () => {
+    const h = await host();
+    h.pubsub.publish = refuseStart(h.pubsub);
+    const refused = refuseSettleWrites(h, { times: 2 });
+
+    const run = await h.workflow.createRun();
+    const error = await rejectionOf(run.start({ inputData: { city: 'Paris' } }));
+    expect((error as Error).message).toBe('refused');
+    expect(isUndispatched(error)).toBe(true);
+    expect(refused.calls).toBe(3);
+    expect(await h.status(run.runId)).toBe('failed');
+  });
+
+  // The settle write lands but its reply is lost: the row, failed with no worker's start on it, is the caller's own.
+  it('whose settle write landed without a reply: the caller settles it failed once', async () => {
+    const h = await host();
+    h.pubsub.publish = refuseStart(h.pubsub);
+    const refused = refuseSettleWrites(h, { times: 1, commitFirst: true });
+
+    const run = await h.workflow.createRun();
+    const error = await rejectionOf(run.start({ inputData: { city: 'Paris' } }));
+    expect(isUndispatched(error)).toBe(true);
+    expect(refused.calls).toBe(1);
+    expect(await h.status(run.runId)).toBe('failed');
   });
 
   // The publish rejects before the broker delivered it; the caller settles the run, then the start arrives late.

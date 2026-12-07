@@ -1,4 +1,8 @@
-import type { KnowledgeLinkCountsResponse, KnowledgePageLinksResponse } from '@mastra/client-js';
+import type {
+  KnowledgeItemLinksResponse,
+  KnowledgeLinkCountsResponse,
+  KnowledgePageLinksResponse,
+} from '@mastra/client-js';
 import { TooltipProvider } from '@mastra/playground-ui/components/Tooltip';
 import { LinkComponentProvider } from '@mastra/playground-ui/lib/framework';
 import { fireEvent, screen, waitFor, within } from '@testing-library/react';
@@ -392,6 +396,28 @@ describe('Knowledge page', () => {
       await waitFor(() => expect(cardText()).toContain('Rolled out'));
       expect(cardText()).toContain('Paused rollout');
       expect(cardText()).not.toContain('Couldn’t load items.');
+    });
+
+    it('marks a row count as a lower bound when the read cut its links short', async () => {
+      const edge = {
+        from: { pageId: 'page-payments', itemId: null },
+        to: { pageId: 'page-runbook', itemId: 'item-1' },
+        count: 1,
+      };
+      openCard(
+        () => HttpResponse.json(runbookTimelineItems),
+        () =>
+          HttpResponse.json({
+            items: [
+              { itemId: 'item-1', in: { edges: [edge], more: true }, out: { edges: [], more: false } },
+              { itemId: 'item-2', in: { edges: [], more: false }, out: { edges: [], more: false } },
+            ],
+            pages: [],
+            endItems: [],
+          } satisfies KnowledgeItemLinksResponse),
+      );
+      const count = await screen.findByLabelText('1 or more incoming links');
+      expect(count.textContent).toBe('→1+');
     });
   });
 

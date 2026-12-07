@@ -4,7 +4,6 @@ import { mkdirSync, mkdtempSync, realpathSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { basename, join } from 'node:path';
 
-import { CommandsApiProcessManager } from '@internal/workspace';
 import type { CommandsApi, CommandsApiHandle } from '@internal/workspace';
 import { AuthenticationError, TimeoutError } from 'e2b';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
@@ -138,9 +137,9 @@ function json(body: unknown, init?: ResponseInit) {
   return new Response(JSON.stringify(body), { status: 200, headers: { 'content-type': 'application/json' }, ...init });
 }
 
-function e2bLease(jwt = 'envd-token-1', provider = 'e2b') {
+function e2bLease(jwt = 'envd-token-1') {
   return json({
-    provider,
+    provider: 'e2b',
     sandboxId: 'sbx_1',
     providerResourceId: 'e2b_sbx_1',
     jwt,
@@ -162,7 +161,6 @@ describe('PlatformSandbox.processes', () => {
   let vm: HostVm;
 
   beforeEach(() => {
-    vi.stubEnv('SANDBOX_PROVIDER', 'e2b');
     vi.stubEnv('MASTRA_WORKSPACE_PROXY_URL', 'https://proxy.test');
     vm = new HostVm();
   });
@@ -448,18 +446,5 @@ describe('PlatformSandbox.processes', () => {
     failKill = true;
     await expect(attached!.kill()).rejects.toThrow('socket hang up');
     expect(vm.calls.filter(call => call.endsWith(' kill'))).toHaveLength(1);
-  });
-
-  it('keeps the exec-backed manager on a Railway sandbox', async () => {
-    vi.stubEnv('SANDBOX_PROVIDER', 'railway');
-    const { sandbox } = makeSandbox(vi.fn().mockResolvedValue(created()));
-    const exec = vi
-      .spyOn(sandbox, 'executeCommand')
-      .mockResolvedValue({ success: true, exitCode: 0, stdout: 'ok\n', stderr: '', executionTimeMs: 1 });
-
-    expect(sandbox.processes).not.toBeInstanceOf(CommandsApiProcessManager);
-    const handle = await sandbox.processes!.spawn('echo ok');
-    expect((await handle.wait()).stdout).toBe('ok\n');
-    expect(exec).toHaveBeenCalledWith('echo ok', undefined, expect.any(Object));
   });
 });

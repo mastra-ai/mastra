@@ -116,8 +116,7 @@ function buildApp(
       projects: seed.projects,
       workItems: seed.workItems,
       boardRegistry,
-      // No intake rules to read: the route list, as before intake order.
-      intakeEvaluator: 'route-list',
+      intakeRoutes: seed.boards,
       queueHealth: seed.queueHealth,
       // Absent when a test turns it off: a host that wired no way to tell the board.
       get announceMove() {

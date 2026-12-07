@@ -29,19 +29,24 @@ export function ToolResponseBody({ isRunning, lastRun }: ToolResponseBodyProps) 
   }
 
   if (lastRun.status === 'error') {
-    return <Code code={getRunCode(lastRun)} className="overflow-x-auto p-4 text-caption whitespace-pre" />;
+    return (
+      <div className="p-4">
+        <Code code={getRunCode(lastRun)} size="caption" overflow="scroll" />
+      </div>
+    );
   }
 
   return (
-    <CodeEditor
-      value={getRunCode(lastRun)}
-      language="json"
-      editable={false}
-      lineNumbers={false}
-      showCopyButton={false}
-      variant="embedded"
-      aria-label="Tool response"
-      className="p-4"
-    />
+    <div className="p-4">
+      <CodeEditor
+        value={getRunCode(lastRun)}
+        language="json"
+        editable={false}
+        lineNumbers={false}
+        showCopyButton={false}
+        variant="embedded"
+        aria-label="Tool response"
+      />
+    </div>
   );
 }

@@ -450,8 +450,15 @@ export async function applyKnowledgeImportFlush(input: KnowledgeImportSinkInput)
     }
     await syncLinks(async () => {
       if (sync) await syncKnowledgePageBodyLinks(storage, sync);
-      if (refresh) {
+      if (!refresh) return;
+      try {
         await refreshKnowledgeLinksTo(storage, refresh.pages, { withDescendants: refresh.withDescendants });
+      } catch (error) {
+        // Items past the refresh's one chunk wait for the settle slice, as in a batched flush.
+        if (error instanceof KnowledgeLinkRefreshIncompleteError && error.items) {
+          itemTargets = mergeKnowledgeItemLinkTargets(itemTargets, error.items);
+        }
+        throw error;
       }
     });
   };

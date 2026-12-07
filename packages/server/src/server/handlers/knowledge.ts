@@ -508,7 +508,7 @@ export const GET_KNOWLEDGE_ITEM_LINKS_ROUTE = createRoute({
   responseSchema: knowledgeItemLinksResponseSchema,
   summary: "Read the links in and out of a timeline's items",
   description:
-    "Returns, for up to 20 items on one timeline page, the [[page@item]] and [[page]] links into and out of each item, the limit shared equally between the items per direction, with more set when an item has more. A link counts only while the caller can read both ends, item stamps included; an item the caller can't see is left out. pages are the readable pages at the other ends; endItems give the title and type of up to 40 items at the other ends. 404 when the page is not a timeline the caller can read; 501 when the store has no link index.",
+    "Returns, for up to 20 items on one timeline page, the [[page@item]] and [[page]] links into and out of each item, the limit split between the items per direction with at least 1 each, with more set when an item has more (this route has no cursor). A link counts only while the caller can read both ends, item stamps included; an item the caller can't see is left out. pages are the readable pages at the other ends; endItems give the title and type of up to 40 items at the other ends. 404 when the page is not a timeline the caller can read; 501 when the store has no link index.",
   tags: ['Knowledge'],
   requiresAuth: true,
   handler: async ({ mastra, requestContext, knowledgeKey, pageId, itemId, limit }) => {
