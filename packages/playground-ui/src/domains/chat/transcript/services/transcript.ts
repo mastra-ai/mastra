@@ -107,10 +107,13 @@ function requestedPath(payload: unknown): string | undefined {
 /**
  * The resume schema a suspension is answered through: its payload's `resumeSchema` (a Code Mode
  * payload carries its nested tool's), else the one core sent with it. None for tools with their own
- * card, nested in a Code Mode program or not.
+ * card, and for an `ask_user` nested in a Code Mode program.
  */
 export function suspensionResumeSchema(prompt: SuspensionPrompt): Record<string, unknown> | undefined {
-  if (OWN_ANSWER_CARD.has(suspensionToAnswer(prompt).toolName)) return undefined;
+  if (OWN_ANSWER_CARD.has(prompt.toolName)) return undefined;
+  // Every transcript answers `ask_user` in its row. A nested `submit_plan` or `request_access` keeps the
+  // schema form for hosts with no suspension card; a host's card unwraps the program before it asks.
+  if (suspensionToAnswer(prompt).toolName === 'ask_user') return undefined;
   return resumeSchemaOf(prompt.suspendPayload, prompt.resumeSchema);
 }
 

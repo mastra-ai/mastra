@@ -220,6 +220,44 @@ describe('a transcript drawn by a host that plugs in no slots', () => {
     expect(onRespond).toHaveBeenCalledExactlyOnceWith('call-size', { size: 'L' }, 'suspension-size');
   });
 
+  it('lets the reader answer a Code Mode program parked on a nested request_access through its resume schema', async () => {
+    const user = userEvent.setup();
+    const onRespond = vi.fn();
+    const args = { code: 'await tools.request_access({ path: "/srv/shared" });' };
+    render(
+      <TranscriptEntries
+        entries={[
+          assistantCalling('assistant-1', 'call-exec', 'execute', args),
+          {
+            kind: 'suspension',
+            id: 'suspension-exec',
+            toolCallId: 'call-exec',
+            toolName: 'execute',
+            args,
+            suspendPayload: {
+              type: 'code-mode-suspended',
+              checkpoint: 'ckpt-1',
+              call: { key: 'k1', tool: 'request_access' },
+              suspendPayload: { requestedPath: '/srv/shared', reason: 'Read logs' },
+              toolCalls: [],
+              resumeSchema: { type: 'string' },
+            },
+          },
+        ]}
+        onApprove={noop}
+        onRespond={onRespond}
+      />,
+    );
+
+    const form = screen.getByRole('region', { name: 'Answer request_access' });
+    expect(within(form).getByTestId('tool-resume-payload').textContent).toContain('/srv/shared');
+    expect(screen.getAllByRole('button', { name: /execute/i })).toHaveLength(1);
+    await user.type(within(form).getByRole('textbox', { name: /input/i }), 'Yes');
+    await user.click(within(form).getByRole('button', { name: 'Resume' }));
+
+    expect(onRespond).toHaveBeenCalledExactlyOnceWith('call-exec', 'Yes', 'suspension-exec');
+  });
+
   describe('when the suspended call has no tool row on screen', () => {
     const standalone = (resumeSchema: object): TimelineEntry => ({
       kind: 'suspension',
