@@ -418,18 +418,23 @@ const pageCredits = filtered.slice(page * pageSize, (page + 1) * pageSize);
     setPage(0);
   }}
 />
-<Table variant="inset" aria-label="Credit history">
+<Table
+  variant="inset"
+  aria-label="Credit history"
+  footer={
+    <Table.Pagination
+      aria-label="Credit history pages"
+      page={page}
+      pageCount={Math.ceil(filtered.length / pageSize)}
+      onPageChange={setPage}
+    />
+  }
+>
   <CreditHeader />
   <Table.Body>
     <CreditRows credits={pageCredits} />
   </Table.Body>
 </Table>
-<Table.Pagination
-  aria-label="Credit history pages"
-  page={page}
-  pageCount={Math.ceil(filtered.length / pageSize)}
-  onPageChange={setPage}
-/>
 ```
 
 For server-side pages, pass the page index you requested and compute `pageCount` from the response's total, `Math.ceil(total / perPage)`. Render the rows the server returned without slicing them again, and send search, sort, and filters to the server. With React Query, `placeholderData` keeps the previous page on screen while the next one loads; set `aria-busy` on the table meanwhile. Translate a one-based API page at the request boundary, because the pager is zero-based.
