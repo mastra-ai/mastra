@@ -74,7 +74,7 @@ export function EnvironmentBuildLog({
   const canLoadMore = !live && !caughtUp && lines !== undefined;
   const [minLevel, setMinLevel] = useLocalStorageState<Level>({
     initialKey: MIN_LEVEL_STORAGE_KEY,
-    defaultValue: 'debug',
+    defaultValue: 'info',
     schema: z.enum(LEVELS),
   });
   const [newestFirst, setNewestFirst] = useState(false);

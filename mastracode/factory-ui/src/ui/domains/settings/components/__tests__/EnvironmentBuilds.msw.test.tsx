@@ -515,7 +515,7 @@ describe('Environment builds', () => {
     expect(within(view).getByRole('status')).toBeInTheDocument();
   });
 
-  it('shows every level, then hides lines below the chosen minimum level', async () => {
+  it('starts at INFO, shows every level at DEBUG, then hides lines below the chosen minimum level', async () => {
     const holder = {
       environment: environmentPayload({ build: { buildId: 'bld-1', attemptedAt: '2026-10-08T10:00:00Z' } }),
     };
@@ -539,8 +539,12 @@ describe('Environment builds', () => {
 
     await user.click(await screen.findByRole('button', { name: 'Build bld-1' }));
     const view = await screen.findByRole('log', { name: 'Build log' });
-    expect(view).toHaveTextContent('RUN pnpm install');
-    expect(view).toHaveTextContent('Uploading layer');
+    await waitFor(() => expect(view).toHaveTextContent('RUN pnpm install'));
+    expect(view).not.toHaveTextContent('Uploading layer');
+
+    await user.click(screen.getByRole('button', { name: 'Min level: INFO' }));
+    await user.click(await screen.findByRole('menuitemradio', { name: 'DEBUG' }));
+    await waitFor(() => expect(view).toHaveTextContent('Uploading layer'));
     expect(view.querySelector('[data-line="2"] [data-elapsed]')).toHaveAttribute('data-elapsed', '4.3s');
 
     await user.click(screen.getByRole('button', { name: 'Min level: DEBUG' }));
@@ -592,19 +596,16 @@ describe('Environment builds', () => {
 
     const first = renderEnvironmentSettings();
     await user.click(await screen.findByRole('button', { name: 'Build bld-1' }));
-    await user.click(await screen.findByRole('button', { name: 'Min level: DEBUG' }));
-    await user.click(await screen.findByRole('menuitemradio', { name: 'INFO' }));
-    await waitFor(() =>
-      expect(screen.getByRole('log', { name: 'Build log' })).not.toHaveTextContent('Uploading layer'),
-    );
+    await user.click(await screen.findByRole('button', { name: 'Min level: INFO' }));
+    await user.click(await screen.findByRole('menuitemradio', { name: 'DEBUG' }));
+    await waitFor(() => expect(screen.getByRole('log', { name: 'Build log' })).toHaveTextContent('Uploading layer'));
     first.unmount();
 
     renderEnvironmentSettings();
     await user.click(await screen.findByRole('button', { name: 'Build bld-1' }));
     const view = await screen.findByRole('log', { name: 'Build log' });
-    await waitFor(() => expect(view).toHaveTextContent('RUN pnpm install'));
-    expect(view).not.toHaveTextContent('Uploading layer');
-    expect(screen.getByRole('button', { name: 'Min level: INFO' })).toBeInTheDocument();
+    await waitFor(() => expect(view).toHaveTextContent('Uploading layer'));
+    expect(screen.getByRole('button', { name: 'Min level: DEBUG' })).toBeInTheDocument();
   });
 
   it('says a build is already running when Build now lands while one starts', async () => {
