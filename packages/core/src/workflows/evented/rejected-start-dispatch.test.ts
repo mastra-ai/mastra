@@ -1,10 +1,11 @@
 import { EventEmitter } from 'node:events';
-import { afterEach, describe, expect, it, vi } from 'vitest';
+import { afterEach, describe, expect, it, onTestFinished, vi } from 'vitest';
 import { z } from 'zod/v4';
 import { EventEmitterPubSub } from '../../events/event-emitter';
 import type { Event } from '../../events/types';
 import { Mastra } from '../../mastra';
 import { InMemoryStore } from '../../storage';
+import { WORKFLOW_RUN_LEASE_TTL_MS } from '../run-ownership';
 import { isUndispatched } from './helpers';
 import { createStep, createWorkflow } from '.';
 
@@ -119,6 +120,65 @@ function refuseSettleWrites(
   }
   return counter;
 }
+
+/**
+ * Make the store stop answering, as a store that hangs: the reads of the run's row once `after()` holds, and with
+ * `writes` the write that settles a start as never dispatched too. `hung` counts the calls left without an answer.
+ */
+function hangSettleCalls(
+  h: Awaited<ReturnType<typeof host>>,
+  { after, writes = false }: { after: () => boolean; writes?: boolean },
+): { hung: number } {
+  const counter = { hung: 0 };
+  const hang = () => {
+    counter.hung++;
+    return new Promise<never>(() => {});
+  };
+  for (const method of ['loadWorkflowSnapshot', 'loadWorkflowRunHeader'] as const) {
+    const original = (h.workflows as any)[method].bind(h.workflows);
+    vi.spyOn(h.workflows as any, method).mockImplementation((args: any) => (after() ? hang() : original(args)));
+  }
+  if (writes) {
+    for (const method of ['updateWorkflowState', 'updateWorkflowRunHeader'] as const) {
+      const original = (h.workflows as any)[method].bind(h.workflows);
+      vi.spyOn(h.workflows as any, method).mockImplementation((args: any) =>
+        args?.opts?.status === 'failed' && args.opts.expectedStatus === 'pending' ? hang() : original(args),
+      );
+    }
+  }
+  return counter;
+}
+
+describe('a start whose dispatch publish rejected, while storage stops answering', () => {
+  // A storage call that never answers tells nothing about the run's row: once the run's lease time passed, the caller
+  // settles the run failed, as when storage refuses every call. Timers are faked so the lease time can be skipped.
+  it.each([
+    { call: 'the read of the run, after a refused settle write', writes: false },
+    { call: 'the settle write', writes: true },
+  ])('when $call never answers, the caller settles it failed after the run lease', async ({ writes }) => {
+    const h = await host();
+    h.pubsub.publish = refuseStart(h.pubsub);
+    const refused = writes ? { calls: 0 } : refuseSettleWrites(h, { times: Infinity });
+    const hung = hangSettleCalls(h, { after: () => writes || refused.calls > 0, writes });
+    const run = await h.workflow.createRun();
+    vi.useFakeTimers({
+      toFake: ['setTimeout', 'clearTimeout', 'setInterval', 'clearInterval', 'Date'],
+      shouldAdvanceTime: true,
+    });
+    onTestFinished(() => void vi.useRealTimers());
+
+    const outcome = { settled: false };
+    const rejection = rejectionOf(run.start({ inputData: { city: 'Paris' } })).finally(() => (outcome.settled = true));
+    await vi.waitFor(() => expect(hung.hung).toBeGreaterThan(0));
+    expect(outcome.settled).toBe(false);
+    await vi.advanceTimersByTimeAsync(WORKFLOW_RUN_LEASE_TTL_MS);
+
+    const error = await rejection;
+    expect((error as Error).message).toBe('refused');
+    expect(isUndispatched(error)).toBe(true);
+    expect(hung.hung).toBe(1);
+  });
+});
 
 describe('a start whose dispatch publish rejected', () => {
   // The broker stored the start and a worker is running it when the publish rejects: the run is dispatched.

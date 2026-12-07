@@ -2613,8 +2613,10 @@ export class EventedRun<
    * Decided on what storage answers, retried while it doesn't answer: a run still `pending` gets the compare-and-set
    * again; a `failed` run without a `startEventId` is this caller's own write, which landed though its reply was lost;
    * a run a worker took (`running` or later, or ended with a `startEventId`), or whose row a finished run's settle
-   * deleted, is the worker's. When storage answers nothing within {@link WORKFLOW_RUN_LEASE_TTL_MS}, or the run is
-   * aborted or Mastra shuts down meanwhile, the run is settled here as failed, as before this guard.
+   * deleted, is the worker's. When storage answers nothing within {@link WORKFLOW_RUN_LEASE_TTL_MS}, or Mastra shuts
+   * down meanwhile, the run is settled here as failed, as before this guard, also while a storage call is still
+   * pending: a call that doesn't answer in time tells nothing about the row. An abort of the run stops the retries
+   * after the attempt under way (see {@link #beforeSettleGivesUp}).
    * @returns `settled` when the caller ends the run as never dispatched, `taken` when a worker took the start
    */
   async #failUndispatchedRun(error: unknown): Promise<'settled' | 'taken'> {
@@ -2626,18 +2628,27 @@ export class EventedRun<
     } catch {
       serialized = { name: 'Error', message: error instanceof Error ? error.message : String(error) };
     }
-    // With no store there is nothing to race on: no worker can have taken a start this process stores nowhere.
-    if (!(await this.mastra?.getStorage()?.getStore('workflows'))) return 'settled';
     const deadline = Date.now() + WORKFLOW_RUN_LEASE_TTL_MS;
+    // With no store there is nothing to race on: no worker can have taken a start this process stores nowhere.
+    const store = await this.#beforeSettleGivesUp(
+      async () => this.mastra?.getStorage()?.getStore('workflows'),
+      deadline,
+    )
+      .then(answer => (answer === 'expired' ? undefined : answer.value))
+      .catch(() => undefined);
+    if (!store) return 'settled';
     let delay = RESUME_SNAPSHOT_POLL_INTERVAL_MS;
     let reported = false;
     for (;;) {
       try {
         // Only a start no worker took is still `pending`: the worker moves it to `running` with the same kind of
         // compare-and-set (see the evented start handler), so exactly one of the two applies.
-        if (await this.runStorage.updateHeader({ status: 'failed', expectedStatus: 'pending', error: serialized })) {
-          return 'settled';
-        }
+        const write = await this.#beforeSettleGivesUp(
+          () => this.runStorage.updateHeader({ status: 'failed', expectedStatus: 'pending', error: serialized }),
+          deadline,
+        );
+        if (write === 'expired') return 'settled';
+        if (write.value) return 'settled';
       } catch (persistError) {
         // The write may still have landed, or a worker may hold the run: the stored row below decides.
         if (!reported) {
@@ -2650,25 +2661,54 @@ export class EventedRun<
             );
         }
       }
-      const outcome = await this.runStorage.loadHeader().then(
-        header => {
-          // Nothing left `pending` without this caller but its own failed write, or a worker that took the start and
-          // recorded it. A worker that took it publishes the run's finish, and so does a cancel: `cancel()` writes
-          // `canceled` only once its `workflow.cancel` went out. The caller then gets that finish, as for a dispatched
-          // run, and settling here too would end the run twice. A missing row was deleted by the settle of a run that
-          // ended: this caller wrote it before the dispatch.
-          if (!header) return 'taken' as const;
-          if (header.status === 'pending') return undefined;
-          return header.status === 'failed' && !header.startEventId ? ('settled' as const) : ('taken' as const);
-        },
-        () => undefined,
-      );
-      if (outcome) return outcome;
+      // A read that fails is retried like a `pending` row.
+      const read = await this.#beforeSettleGivesUp(() => this.runStorage.loadHeader(), deadline).catch(() => undefined);
+      if (read === 'expired') return 'settled';
+      if (read) {
+        const header = read.value;
+        // Nothing left `pending` without this caller but its own failed write, or a worker that took the start and
+        // recorded it. A worker that took it publishes the run's finish, and so does a cancel: `cancel()` writes
+        // `canceled` only once its `workflow.cancel` went out. The caller then gets that finish, as for a dispatched
+        // run, and settling here too would end the run twice. A missing row was deleted by the settle of a run that
+        // ended: this caller wrote it before the dispatch.
+        if (!header) return 'taken';
+        if (header.status !== 'pending') {
+          return header.status === 'failed' && !header.startEventId ? 'settled' : 'taken';
+        }
+      }
       if (Date.now() >= deadline || this.abortController.signal.aborted || this.mastra?.__shuttingDown) {
         return 'settled';
       }
       await new Promise(resolve => setTimeout(resolve, Math.min(delay, Math.max(0, deadline - Date.now()))));
       delay = Math.min(delay * 2, WORKFLOW_RUN_LEASE_RENEW_INTERVAL_MS);
+    }
+  }
+
+  /**
+   * One storage call of {@link #failUndispatchedRun}, unless the settle gives up first: `deadline` passes or Mastra
+   * starts shutting down. Then `expired`, and the call is left to finish on its own: what it returns or throws later is
+   * dropped. Rejects when `call` rejects in time.
+   *
+   * The run's abort doesn't cut a call short: `cancel()` aborts before it writes the run `canceled`, and the read that
+   * follows is what tells the settle a canceled run. The settle's loop stops on an abort between attempts instead.
+   */
+  async #beforeSettleGivesUp<T>(call: () => Promise<T>, deadline: number): Promise<{ value: T } | 'expired'> {
+    if (Date.now() >= deadline || this.mastra?.__shuttingDown) return 'expired';
+    let giveUp: ReturnType<typeof setTimeout> | undefined;
+    let shutdownCheck: ReturnType<typeof setInterval> | undefined;
+    const expired = new Promise<'expired'>(resolve => {
+      giveUp = setTimeout(() => resolve('expired'), deadline - Date.now());
+      // Mastra's shutdown is a flag with no event, so it is read while the call is pending.
+      shutdownCheck = setInterval(() => {
+        if (this.mastra?.__shuttingDown) resolve('expired');
+      }, RESUME_SNAPSHOT_POLL_INTERVAL_MS);
+    });
+    try {
+      // The race keeps a handler on the call, so a rejection after the bound is not unhandled.
+      return await Promise.race([call().then(value => ({ value })), expired]);
+    } finally {
+      clearTimeout(giveUp);
+      clearInterval(shutdownCheck);
     }
   }
 
