@@ -1,5 +1,42 @@
 # @mastra/core
 
+## 1.88.0-alpha.8
+
+### Patch Changes
+
+- A durable agent run on an agent controller worker keeps the controller's tools (such as `task_write` and `ask_user`) when a resume moves it to a new run segment. Before, those tools went missing on that worker and the next call failed with "tool not found". ([#31705](https://github.com/mastra-ai/mastra/pull/31705))
+
+- Agents now ignore a per-call `observationalMemory` opt-in when the `Memory` instance does not run observational memory (requires the matching `@mastra/memory` release): ([#30557](https://github.com/mastra-ai/mastra/pull/30557))
+
+  - Durable agents flush the turn through the normal finalize step. A failing output processor is logged without failing the completed turn, and thread-title permission is checked before finalize completes, as for any other run.
+  - `savePerStep` keeps saving after each step.
+  - `agent.network()` runs instead of throwing `AGENT_NETWORK_OBSERVATIONAL_MEMORY_UNSUPPORTED`.
+
+- Fixed a TypeScript error when the observability `sampling.type` is a string such as `'ratio'`, as shown in the docs. Both the string and the `SamplingStrategyType` enum now type-check. Fixes #32661. ([#32677](https://github.com/mastra-ai/mastra/pull/32677))
+
+- Fixed an approved tool call running with the starting caller's tools when a different caller resumes the run. Durable, evented, and Inngest agents now run the approved call with tools built for the resuming caller, on the same server, on another server or worker, and after crash recovery. A plain `Agent` resume does the same. If the resuming caller's tools do not include the pending tool, the call fails with a tool error instead of running as the starting caller. ([#31705](https://github.com/mastra-ai/mastra/pull/31705))
+
+  For a toolset supplied at call time, pass it again when approving in the same process. If the approving caller doesn't have the tool, the pending call now fails instead of using the starter's tool.
+
+  ```ts
+  // Before: the approval could reuse the starter's call-time tools.
+  await agent.approveToolCall({ runId, toolCallId });
+
+  // After: pass the toolsets available to the approving caller.
+  await agent.approveToolCall({ runId, toolCallId, toolsets: approverToolsets });
+  ```
+
+  `RunRegistryEntry.requestTools` is deprecated but remains populated for older adapters. Core no longer uses it to select tools during resume.
+
+- Fixed tools on the evented engine reading the wrong conversation when they run on a different worker than the model step that called them. `getMessages` was missing on a worker that had no copy of the run, and returned an out-of-date copy on a worker that had run an earlier step; sub-agents could get an out-of-date prompt the same way. Tools and sub-agents now see the same conversation as on the default engine. ([#32670](https://github.com/mastra-ai/mastra/pull/32670))
+
+- Fixed channel runs whose plain-text answer never reached the chat thread. When a run ends with its answer as plain text instead of posting it with `reply_in_thread`, Mastra posts that text for it. This now also works when: ([#32709](https://github.com/mastra-ai/mastra/pull/32709))
+
+  - the agent runs on the evented engine and its steps run on workers
+  - the run's reply was refused by the tool or failed to post
+
+  A run that posted its answer with the channel's `postMessage` tool into its own thread no longer gets the same answer posted a second time.
+
 ## 1.88.0-alpha.7
 
 ### Patch Changes

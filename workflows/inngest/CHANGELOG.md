@@ -1,5 +1,35 @@
 # @mastra/inngest
 
+## 1.11.7-alpha.1
+
+### Patch Changes
+
+- Fixed an Inngest durable agent approval running with the starting caller's tools when it resumes in the same process. On a warm resume, Inngest rebuilds the paused call's tools for the resuming caller and drops tools only the starting caller had. If that rebuild fails, Inngest rejects the warm resume before claiming the suspension, leaving the run waiting for approval. ([#31705](https://github.com/mastra-ai/mastra/pull/31705))
+
+  If you previously called `agent.resume(runId, { approved: true }, { toolCallId })` for a tool supplied at call time, pass the approving caller's toolset again on a warm resume:
+
+  ```ts
+  await agent.resume(runId, { approved: true }, { toolCallId, toolsets: approverToolsets });
+  ```
+
+- Updated dependencies [[`5897470`](https://github.com/mastra-ai/mastra/commit/589747091082e3c9530e5318e59c27411a314e77), [`51d5e23`](https://github.com/mastra-ai/mastra/commit/51d5e231b62ea9af9e3385d0f641966f5bd9a1b4), [`edd08ee`](https://github.com/mastra-ai/mastra/commit/edd08eec34f54ab1f886f18512828251963ddc27), [`5897470`](https://github.com/mastra-ai/mastra/commit/589747091082e3c9530e5318e59c27411a314e77), [`0d798da`](https://github.com/mastra-ai/mastra/commit/0d798dab62607d73b05819b637d4e8ee01542c94), [`7094b86`](https://github.com/mastra-ai/mastra/commit/7094b86b968072c946e2477f55926f648e364cbc)]:
+  - @mastra/core@1.88.0-alpha.8
+
+## 1.11.7-alpha.1
+
+### Patch Changes
+
+- Fixed an Inngest durable agent approval running with the starting caller's tools when it resumes in the same process. On a warm resume, Inngest rebuilds the paused call's tools for the resuming caller and drops tools only the starting caller had. If that rebuild fails, Inngest rejects the warm resume before claiming the suspension, leaving the run waiting for approval. ([#31705](https://github.com/mastra-ai/mastra/pull/31705))
+
+  If you previously called `agent.resume(runId, { approved: true }, { toolCallId })` for a tool supplied at call time, pass the approving caller's toolset again on a warm resume:
+
+  ```ts
+  await agent.resume(runId, { approved: true }, { toolCallId, toolsets: approverToolsets });
+  ```
+
+- Updated dependencies [[`5897470`](https://github.com/mastra-ai/mastra/commit/589747091082e3c9530e5318e59c27411a314e77), [`51d5e23`](https://github.com/mastra-ai/mastra/commit/51d5e231b62ea9af9e3385d0f641966f5bd9a1b4), [`edd08ee`](https://github.com/mastra-ai/mastra/commit/edd08eec34f54ab1f886f18512828251963ddc27), [`5897470`](https://github.com/mastra-ai/mastra/commit/589747091082e3c9530e5318e59c27411a314e77), [`0d798da`](https://github.com/mastra-ai/mastra/commit/0d798dab62607d73b05819b637d4e8ee01542c94), [`7094b86`](https://github.com/mastra-ai/mastra/commit/7094b86b968072c946e2477f55926f648e364cbc)]:
+  - @mastra/core@1.88.0-alpha.8
+
 ## 1.11.7-alpha.0
 
 ### Patch Changes

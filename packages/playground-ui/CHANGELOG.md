@@ -1,5 +1,196 @@
 # @mastra/playground-ui
 
+## 73.0.0-alpha.8
+
+### Minor Changes
+
+- Added `VideoPlayer` to the design system: a video with play and pause, a scrubber, elapsed and total time, a playback speed button, mute and full screen. It shows a spinner while the video loads or buffers, and an error with a Retry button when it can't load. Focused, it takes Space or K to play and pause, the arrow keys to seek five seconds, M to mute and F for full screen. ([#32525](https://github.com/mastra-ai/mastra/pull/32525))
+
+  ```tsx
+  import { VideoPlayer } from '@mastra/playground-ui/components/VideoPlayer';
+
+  <VideoPlayer src={recordingUrl} aria-label="Session recording" crossOrigin="use-credentials" />;
+  ```
+
+  Pass `VideoPlayer.Marker` children to mark moments on the timeline, such as clicks or errors in a session recording. Hovering a marker shows its label and time, clicking it seeks there, and Shift with the arrow keys jumps between markers.
+
+  ```tsx
+  <VideoPlayer src={recordingUrl} aria-label="Session recording">
+    <VideoPlayer.Marker time={42}>Clicked Deploy</VideoPlayer.Marker>
+    <VideoPlayer.Marker time={95} tone="destructive">
+      Console error
+    </VideoPlayer.Marker>
+  </VideoPlayer>
+  ```
+
+  Also added `formatTimecode` to `@mastra/playground-ui/utils/duration`, which formats a media position as `1:05`, or `1:02:05` from an hour up.
+
+- `AgentCMSBlocks` is now a compound component that never loads shared prompts itself. Your app places its parts in an `AgentCMSBlocksLayout`, draws each block, and loads what a shared prompt or the prompt picker needs in components of its own. ([#32694](https://github.com/mastra-ai/mastra/pull/32694))
+
+  **Why:** each shared prompt loads on its own, any app can host the blocks, and nothing is passed down through several components.
+
+  - `AgentCMSBlocks` takes `items`, `onChange`, `schema` and `readOnly`, and its parts read them. Read-only blocks offer nothing that changes them, so compose the same parts either way.
+  - `AgentCMSBlocks.List` holds the blocks and reorders them by dragging. Draw a text block with `AgentCMSBlocks.Text`. Pass `onCreatePromptBlock` to offer **Save as prompt block**; the dialog stays open with the error when creating fails.
+  - Draw a shared prompt with `AgentCMSBlocks.Ref` once it has loaded, or with `RefSkeleton`, `RefError` or `RefMissing` while it loads, fails or isn't found. A shared prompt that no longer exists can now be removed from the instructions.
+  - `AgentCMSBlocks.AddMenu` adds a block at the end, and shows nothing when the blocks are read-only. Pass your picker as `picker` to offer **Shared prompt**: render `AgentCMSBlocks.Picker`, `PickerSkeleton` or `PickerError` in it. The picker opens on the first page with no search every time, even after a page failed to load.
+  - `AgentCMSRefBlock` and `PromptBlockPickerDialog` are now `AgentCMSBlocks.Ref` and `AgentCMSBlocks.Picker`. Removed `AgentCMSBlock` and `canSaveAsPromptBlock`.
+
+  ```tsx
+  // Before
+  <AgentCMSBlocks items={items} onChange={setItems} canSaveAsPromptBlock />;
+
+  // After
+  import { AgentCMSBlocks, AgentCMSBlocksLayout } from '@mastra/playground-ui/domains/instruction-blocks';
+  import { useStoredPromptBlock, useStoredPromptBlockMutations } from '@mastra/react/hooks/prompt-blocks';
+
+  function SharedPrompt({ block }) {
+    const { data: promptBlock, isPending } = useStoredPromptBlock({ blockId: block.promptBlockId });
+    const { updateStoredPromptBlock } = useStoredPromptBlockMutations({ blockId: block.promptBlockId });
+
+    if (isPending) return <AgentCMSBlocks.RefSkeleton block={block} />;
+    if (!promptBlock) return <AgentCMSBlocks.RefMissing block={block} />;
+
+    return (
+      <AgentCMSBlocks.Ref
+        block={block}
+        promptBlock={promptBlock}
+        onSaveContent={content => updateStoredPromptBlock.mutate({ content })}
+      />
+    );
+  }
+
+  const { createStoredPromptBlock } = useStoredPromptBlockMutations();
+
+  <AgentCMSBlocks items={items} onChange={setItems}>
+    <AgentCMSBlocksLayout
+      list={
+        <AgentCMSBlocks.List>
+          {items.map(block =>
+            block.type === 'prompt_block_ref' ? (
+              <SharedPrompt key={block.id} block={block} />
+            ) : (
+              <AgentCMSBlocks.Text
+                key={block.id}
+                block={block}
+                onCreatePromptBlock={createStoredPromptBlock.mutateAsync}
+              />
+            ),
+          )}
+        </AgentCMSBlocks.List>
+      }
+      addMenu={<AgentCMSBlocks.AddMenu />}
+    />
+  </AgentCMSBlocks>;
+  ```
+
+- The prompt block editor in `@mastra/playground-ui/domains/prompt-blocks` is now a compound component, `PromptBlockEdit`, that never loads or saves anything itself. Your app loads the prompt block with the hooks in `@mastra/react/hooks/prompt-blocks`, places the parts in a `PromptBlockEditLayout`, and passes the callbacks that save. Each action stays busy until its callback settles, and shows a toast if it fails. ([#32694](https://github.com/mastra-ai/mastra/pull/32694))
+
+  **Why:** the editor can now run in any app, each slot loads on its own, and nothing is passed down through several components.
+
+  - `PromptBlockEdit` holds the form, filled from `source`: the prompt block or the version to edit. A refetch of the same one refreshes the fields nobody changed and keeps what was typed. The variables and the display conditions are kept or refreshed whole, never merged with the refetched ones. Leave `source` out to create a prompt block.
+  - `Details`, `Variables` and `Content` edit the form. `UsedBy` lists the agents that use the prompt block.
+  - `SaveActions` (`onSaveDraft`, `onPublish`), `CreateAction` (`onCreate`) and `PreviousVersionNotice` (`onViewLatest`, `onPublish`) send it. Pass the prompt block's own `hasDraft` to `SaveActions`, so Publish is offered with nothing changed.
+  - `DetailsSkeleton`, `VariablesSkeleton`, `ContentSkeleton`, `SaveActionsSkeleton`, `UsedBySkeleton`, `UsedByError` and `VersionError` cover loading and failures.
+  - Removed `PromptBlockEditContent` (and `PromptBlockEditContentProps`), `PromptBlockCreateContent`, `PromptBlockEditSidebar`, `PromptBlockEditMain`, `PromptBlockVariablesEditor` and `usePromptBlockEditForm`: compose `PromptBlockEdit` instead.
+  - `DeletePromptBlockAction` takes `onDelete` instead of `blockId`.
+  - `PromptBlockVersionCombobox` takes the loaded `versions` instead of `blockId`. Render `PromptBlockVersionComboboxSkeleton` or `PromptBlockVersionComboboxError` while they load or if they fail.
+  - `PromptsList` drops `isLoading`: render `PromptsListSkeleton` while the list loads.
+
+  `agentsUsingPromptBlock` works out which agents use a prompt block.
+
+  To edit a prompt block:
+
+  ```tsx
+  // Before
+  <PromptBlockEditContent
+    block={block}
+    blockId={blockId}
+    selectedVersionId={versionId}
+    hasDraft={hasDraft}
+    latestVersionId={latestVersionId}
+    activeVersionId={block.activeVersionId}
+    onClearVersion={clearVersion}
+  />;
+
+  // After
+  import { PromptBlockEdit, PromptBlockEditLayout } from '@mastra/playground-ui/domains/prompt-blocks';
+  import { usePublishPromptBlock, useStoredPromptBlockMutations } from '@mastra/react/hooks/prompt-blocks';
+
+  const { updateStoredPromptBlock } = useStoredPromptBlockMutations({ blockId });
+  const publish = usePublishPromptBlock({ blockId });
+
+  <PromptBlockEdit key={`${blockId}:${version?.id ?? 'latest'}`} source={version ?? block}>
+    <PromptBlockEditLayout
+      sidebar={
+        <>
+          <PromptBlockEdit.Details />
+          <PromptBlockEdit.Variables />
+        </>
+      }
+      actions={
+        <PromptBlockEdit.SaveActions
+          hasDraft={block.hasDraft}
+          onSaveDraft={async params => {
+            await updateStoredPromptBlock.mutateAsync(params);
+          }}
+          onPublish={async params => {
+            await publish.mutateAsync(params);
+          }}
+        />
+      }
+      content={<PromptBlockEdit.Content />}
+    />
+  </PromptBlockEdit>;
+  ```
+
+  To create one:
+
+  ```tsx
+  // Before
+  <PromptBlockCreateContent onSuccess={block => navigate(`/prompt-blocks/${block.id}`)} />;
+
+  // After
+  import { PromptBlockEdit, PromptBlockEditLayout } from '@mastra/playground-ui/domains/prompt-blocks';
+  import { useStoredPromptBlockMutations } from '@mastra/react/hooks/prompt-blocks';
+
+  const { createStoredPromptBlock } = useStoredPromptBlockMutations();
+
+  <PromptBlockEdit>
+    <PromptBlockEditLayout
+      sidebar={
+        <>
+          <PromptBlockEdit.Details />
+          <PromptBlockEdit.Variables />
+        </>
+      }
+      actions={
+        <PromptBlockEdit.CreateAction
+          onCreate={async params => {
+            const block = await createStoredPromptBlock.mutateAsync(params);
+            navigate(`/prompt-blocks/${block.id}`);
+          }}
+        />
+      }
+      content={<PromptBlockEdit.Content />}
+    />
+  </PromptBlockEdit>;
+  ```
+
+### Patch Changes
+
+- Show interrupted Factory runs on board cards and let users retry the affected working phase. Custom board hosts can pass their item-ID-to-phase map through `data.interruptedPhases`: ([#32691](https://github.com/mastra-ai/mastra/pull/32691))
+
+  ```tsx
+  <BoardContent {...boardProps} data={{ ...boardProps.data, interruptedPhases }} />
+  ```
+
+- Updated dependencies [[`51d5e23`](https://github.com/mastra-ai/mastra/commit/51d5e231b62ea9af9e3385d0f641966f5bd9a1b4), [`5897470`](https://github.com/mastra-ai/mastra/commit/589747091082e3c9530e5318e59c27411a314e77), [`51d5e23`](https://github.com/mastra-ai/mastra/commit/51d5e231b62ea9af9e3385d0f641966f5bd9a1b4), [`edd08ee`](https://github.com/mastra-ai/mastra/commit/edd08eec34f54ab1f886f18512828251963ddc27), [`5897470`](https://github.com/mastra-ai/mastra/commit/589747091082e3c9530e5318e59c27411a314e77), [`0d798da`](https://github.com/mastra-ai/mastra/commit/0d798dab62607d73b05819b637d4e8ee01542c94), [`e11f901`](https://github.com/mastra-ai/mastra/commit/e11f9017568af1efb18d242f14e821468affbad8), [`7094b86`](https://github.com/mastra-ai/mastra/commit/7094b86b968072c946e2477f55926f648e364cbc), [`75939a5`](https://github.com/mastra-ai/mastra/commit/75939a5bc7d4bf792aaaacaa140c214c99187c1a), [`75939a5`](https://github.com/mastra-ai/mastra/commit/75939a5bc7d4bf792aaaacaa140c214c99187c1a)]:
+  - @mastra/memory@1.43.0-alpha.5
+  - @mastra/core@1.88.0-alpha.8
+  - @mastra/react@1.18.0-alpha.8
+  - @mastra/ai-sdk@1.12.3-alpha.0
+  - @mastra/client-js@1.64.0-alpha.8
+
 ## 73.0.0-alpha.7
 
 ### Minor Changes
