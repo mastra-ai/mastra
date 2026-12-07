@@ -1324,12 +1324,6 @@ export class StoredBoardsStorage extends FactoryStorageDomain {
   }
 
   /**
-   * Creates the project's route lock row (see `FACTORY_INTAKE_ROUTE_LOCKS_SCHEMA`) and adds each of
-   * `DEFAULT_INTAKE_ROUTES` the row doesn't list as added yet, after the project's routes. The row
-   * records every default it added, so a project whose admin deleted one doesn't get it back. Runs
-   * before, never inside, a write's transaction: the lock taken there must always be an update.
-   */
-  /**
    * Pull requests link to the card of the issue they close on their own: a route that joined them
    * is switched off and loses the join, so it reads as the pull request rule it otherwise is, and
    * stays to keep its history readable. One an admin had changed and still had on is named in the
@@ -1366,6 +1360,12 @@ export class StoredBoardsStorage extends FactoryStorageDomain {
     });
   }
 
+  /**
+   * Creates the project's route lock row (see `FACTORY_INTAKE_ROUTE_LOCKS_SCHEMA`) and adds each of
+   * `DEFAULT_INTAKE_ROUTES` the row doesn't list as added yet, after the project's routes. The row
+   * records every default it added, so a project whose admin deleted one doesn't get it back. Runs
+   * before, never inside, a write's transaction: the lock taken there must always be an update.
+   */
   async #ensureIntakeRoutes(scope: StoredBoardScope): Promise<void> {
     const lock = await this.ops.findOne<IntakeRouteLockRow>(INTAKE_ROUTE_LOCKS, scopeWhere(scope));
     if (lock && missingDefaults(lock).length === 0 && pendingRouteMigrations(lock).length === 0) return;
@@ -1380,6 +1380,8 @@ export class StoredBoardsStorage extends FactoryStorageDomain {
       const pending = pendingRouteMigrations(current);
       // Join routes this transaction switched off: the linked rule added below takes their slot.
       const retired = new Set<string>();
+      // A rule switched off here no longer places new cards, so a derived order is worked out again.
+      let switchedOff = false;
       if (pending.length > 0) {
         // The gates rules used to keep out of sight become conditions on the rules, before any
         // default below is added (those already say what they need).
@@ -1393,6 +1395,7 @@ export class StoredBoardsStorage extends FactoryStorageDomain {
           if (pending.includes(JOIN_ROUTE_MIGRATION) && row.join_closed_issue) {
             await this.#retireJoinRoute(ops, scope, current, row);
             if (row.enabled) retired.add(row.id);
+            switchedOff ||= row.enabled;
             continue;
           }
           const on = routeEvents(row);
@@ -1426,6 +1429,7 @@ export class StoredBoardsStorage extends FactoryStorageDomain {
             updated_by: DEFAULT_INTAKE_ROUTE_ACTOR,
           });
           if (!row.enabled) continue;
+          switchedOff = true;
           await ops.upsertOne(INTAKE_DECISIONS, ['org_id', 'factory_project_id', 'idempotency_key'], {
             ...scopeWhere(scope),
             idempotency_key: `rule-retired:${row.id}`,
@@ -1444,6 +1448,7 @@ export class StoredBoardsStorage extends FactoryStorageDomain {
             resolved_by: null,
           });
         }
+        if (switchedOff) await forgetDerivedIntakeOrder(ops, scope);
         await ops.updateMany(INTAKE_ROUTE_LOCKS, scopeWhere(scope), {
           route_migrations: [...(current.route_migrations ?? []), ...pending],
         });

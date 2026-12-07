@@ -600,13 +600,16 @@ export function planEventMove(
   // route agrees with it. Merging, and closing a pull request's own card, keep the rule's move when
   // no route takes the card, so disabling or narrowing a route never strands a merged card in
   // review. A close of a pull request linked to an issue's card moves it only where a route says
-  // (the default asks for `pullRequest.working`): an outsider's linked pull request settles nothing.
+  // (the default asks for `pullRequest.working`), or, on a board with no route on the close, when
+  // the card works on that pull request: an outsider's linked pull request settles nothing.
   const settling = isPullRequestEvent(event.type) && SETTLING_PULL_REQUEST_EVENTS.has(event.type);
   const keepsRuleMove =
     settling && (event.type === 'pull_request.merged' || cardRuleFacts(item)['source.kind'] === 'pull_request');
   const defaulted = { outcome: 'rule_default' as const, phase: fallback?.stage ?? null };
   if (!routesHandleEvent(routes, event, board)) {
-    return isPullRequestEvent(event.type) && !settling ? { outcome: 'stays', rules: [] } : { ...defaulted, rules: [] };
+    if (!isPullRequestEvent(event.type)) return { ...defaulted, rules: [] };
+    const fallsBack = keepsRuleMove || (settling && event.pullRequestWorking === true);
+    return fallsBack ? { ...defaulted, rules: [] } : { outcome: 'stays', rules: [] };
   }
   const facts = { ...cardRuleFacts(item), ...(stage !== undefined ? { 'card.phase': stage } : {}) };
   const { move, rules } = traceEventRoute(

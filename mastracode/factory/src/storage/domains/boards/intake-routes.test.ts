@@ -349,6 +349,9 @@ describe.each(['libsql', ...(postgresUrl ? ['postgres'] : [])])('intake routes o
     await storage.ops.updateMany('factory_intake_route_locks', where, {
       seeded_defaults: DEFAULT_INTAKE_ROUTES.map(({ key }) => key).filter(key => key !== 'linked-pull-request'),
       route_migrations: ['pull-request-trust-conditions', 'pull-request-close-working'],
+      // An order derived while the join routes still placed cards.
+      intake_order: ['work'],
+      intake_order_origin: null,
     });
     await storage.ops.deleteMany('factory_intake_routes', { ...where, name: LINKED_PULL_REQUEST_ROUTE.name });
     const shippedWhen = {
@@ -406,6 +409,8 @@ describe.each(['libsql', ...(postgresUrl ? ['postgres'] : [])])('intake routes o
       phase_key: 'pr-review',
     });
     expect(stored.filter(row => row.join_closed_issue)).toEqual([]);
+    // Switching rules off forgets the derived order, so it is worked out again from the rules left on.
+    expect(await storage.ops.findOne('factory_intake_route_locks', where)).toMatchObject({ intake_order: null });
     // Only the route an admin had changed is named in the decision log: the linked rule doesn't do what it did.
     const logged = await storage.ops.findMany<{ outcome: string; route_id: string; reason: string }>(
       'factory_intake_decisions',

@@ -8222,6 +8222,47 @@ describe.each(['libsql', ...(postgresUrl ? ['postgres'] : [])])(
       },
     );
 
+    // With no route on the close, it falls back to the integration's own move only for a pull
+    // request the card works on: an outsider's linked one nobody picked settles nothing.
+    async function withoutCloseRoutes(h: Awaited<ReturnType<typeof harness>>) {
+      const scope = { orgId: 'org-1', factoryProjectId: h.project.id };
+      for (const route of await h.boards.listIntakeRoutes(scope)) {
+        if (route.on.includes('pull_request.closed')) {
+          await h.boards.deleteIntakeRoute(scope, route.id, { expectedRevision: route.revision });
+        }
+      }
+    }
+
+    it("keeps issue 42's card in PR review when an outsider closes their linked pull request on a board with no close route", async () => {
+      const h = await harness('read');
+      await withoutCloseRoutes(h);
+      const issue = await h.issueCard(42, 'pr-review');
+      await h.ingest(openedPullRequest(17, 'Fixes #42'));
+
+      await h.ingest(openedPullRequest(17, 'Fixes #42', 'delivery-close-17', 'closed'));
+
+      expect(await h.cards()).toEqual([expect.objectContaining({ id: issue.id, stages: ['pr-review'] })]);
+    });
+
+    it("moves issue 42's card back to Intake when the pull request a person picked closes on a board with no close route", async () => {
+      const h = await harness('read');
+      await withoutCloseRoutes(h);
+      const issue = await h.issueCard(42, 'pr-review');
+      await h.ingest(openedPullRequest(17, 'Fixes #42'));
+      const linked = (await h.cards())[0]!;
+      await h.workItems.update({
+        orgId: 'org-1',
+        id: issue.id,
+        userId: 'user-1',
+        patch: { metadata: { ...linked.metadata, openPullRequestNumber: 17 } },
+        expectedRevision: linked.revision,
+      });
+
+      await h.ingest(openedPullRequest(17, 'Fixes #42', 'delivery-close-17', 'closed'));
+
+      expect((await h.cards())[0]).toMatchObject({ id: issue.id, stages: ['intake'] });
+    });
+
     const repositoryIsAcme: RuleGroup = {
       operator: 'AND',
       conditions: [{ field: 'source.repository', operator: 'equals', value: 'acme/repo' }],
