@@ -499,8 +499,14 @@ export async function resolveKnowledgeBodyKeyRefs(
   );
   const refs = [...new Set(links.map(match => match[1]!.trim()))].slice(0, MAX_KNOWLEDGE_PAGE_BODY_LINKS);
   if (!refs.length) return { body: input.body, rewritten: [], unresolved: [] };
-  const resolved = await new BodyLinkResolver(storage, read).resolve(refs, input.scopeId);
-  let missing = refs.filter(ref => resolved.get(ref) === null);
+  // A ref counts as resolved only when the writer and the link index (which reads every page) agree on
+  // its page; otherwise the index would store no link, or one the writer can't see. The index's answer
+  // only decides whether to search, so it never reaches the output.
+  const [resolved, indexed] = await Promise.all([
+    new BodyLinkResolver(storage, read).resolve(refs, input.scopeId),
+    new BodyLinkResolver(storage).resolve(refs, input.scopeId),
+  ]);
+  let missing = refs.filter(ref => resolved.get(ref) === null || resolved.get(ref) !== indexed.get(ref));
   if (!missing.length) return { body: input.body, rewritten: [], unresolved: [] };
 
   let keys = missing.filter(ref => !/[/#%]/.test(ref));

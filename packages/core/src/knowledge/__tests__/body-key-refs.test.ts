@@ -454,4 +454,42 @@ describe('knowledge_page write: [[key]] links', () => {
 
     expect(await body(result.page.id)).toBe('~~~\ncode\n~~~~\n[[org:acme#map/people/abhi-aiyer]]');
   });
+
+  it('rewrites a name the writer resolves but the link index finds ambiguous', async () => {
+    const { call, callAs, create, out, body } = setup();
+    await callAs('u-2', { scope: 'resource:u-2', key: 'glossary', name: 'glossary', body: '' });
+    await call({ scope: 'resource:u-1', key: 'glossary', name: 'glossary', body: '' });
+    await create('Hub', 'hub');
+    const terms = await create('Terms', 'glossary', 'org:acme#hub');
+
+    const result = await call({
+      scope: 'org:acme',
+      parent: 'org:acme#hub',
+      key: 'w',
+      name: 'W',
+      body: 'See [[glossary]].',
+    });
+
+    expect(await body(result.page.id)).toBe('See [[org:acme#hub/glossary]].');
+    expect(await out(result.page.id)).toEqual([terms.id]);
+    expect(result.rewrittenLinks).toEqual([{ ref: 'glossary', to: 'org:acme#hub/glossary' }]);
+  });
+
+  it('rewrites a name only an unreadable page has to the readable page keyed with it', async () => {
+    const { call, callAs, create, out, body } = setup();
+    await callAs('u-2', { scope: 'resource:u-2', key: 'roadmap', name: 'roadmap', body: '' });
+    await create('Hub', 'hub');
+    const plan = await create('Plan', 'roadmap', 'org:acme#hub');
+
+    const result = await call({
+      scope: 'org:acme',
+      parent: 'org:acme#hub',
+      key: 'w',
+      name: 'W',
+      body: 'See [[roadmap]].',
+    });
+
+    expect(await body(result.page.id)).toBe('See [[org:acme#hub/roadmap]].');
+    expect(await out(result.page.id)).toEqual([plan.id]);
+  });
 });
