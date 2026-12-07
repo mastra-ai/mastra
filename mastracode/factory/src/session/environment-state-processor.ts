@@ -105,23 +105,37 @@ export function setSessionEnvironmentBuildNote(sessionId: string, note: string |
 }
 
 // What the agent is told when its sandbox runs on a different VM from the last start.
-// Kept apart from the state so sessions without an environment get it too.
+// Kept apart from the state so sessions without an environment get it too,
+// and so an idle unload, which clears the state, keeps a note not yet sent.
 const sandboxNotes = new Map<string, string>();
+// Sessions whose current note went out in a snapshot at least once.
+const sentSandboxNotes = new Set<string>();
 
 /**
- * Set or clear what the agent is told about its sandbox being replaced. A
- * session with no recorded environment still gets a snapshot with only this note.
+ * Set or withdraw what the agent is told about its sandbox being replaced. A
+ * session with no recorded environment still gets a snapshot with only this
+ * note. Withdrawing (`null`) only drops a note the processor already sent:
+ * a start between the replacement and the next model step must not lose it.
  */
 export function setSessionSandboxNote(sessionId: string, note: string | null): void {
-  if (note) sandboxNotes.set(sessionId, note);
-  else sandboxNotes.delete(sessionId);
+  if (note) {
+    sandboxNotes.set(sessionId, note);
+    sentSandboxNotes.delete(sessionId);
+  } else if (sentSandboxNotes.has(sessionId)) {
+    clearSessionSandboxNote(sessionId);
+  }
 }
 
-/** Forget the session's environment state, its teardown commands and its notes. */
+/** Drop the note, sent or not, when the VM is replaced on purpose or the session is retired. */
+export function clearSessionSandboxNote(sessionId: string): void {
+  sandboxNotes.delete(sessionId);
+  sentSandboxNotes.delete(sessionId);
+}
+
+/** Forget the session's environment state, its teardown commands and its build note. */
 export function clearSessionEnvironment(sessionId: string): void {
   environments.delete(sessionId);
   buildNotes.delete(sessionId);
-  sandboxNotes.delete(sessionId);
 }
 
 export function peekSessionEnvironment(sessionId: string): SessionEnvironmentState | undefined {
@@ -137,6 +151,7 @@ export function __clearSessionEnvironmentsForTests(): void {
   environments.clear();
   buildNotes.clear();
   sandboxNotes.clear();
+  sentSandboxNotes.clear();
 }
 
 function escapeText(value: string): string {
@@ -182,12 +197,18 @@ export class FactoryEnvironmentStateProcessor implements Processor<'factory-envi
   readonly id = STATE_ID;
   readonly stateId = STATE_ID;
 
-  /** The snapshot for the session's environment and notes; nothing while the one in the window still matches. */
+  /**
+   * The snapshot for the session's environment and notes; nothing while the
+   * one in the window still matches. Records that the sandbox note was sent.
+   */
   async computeStateSignal(args: ComputeStateSignalArgs): Promise<ComputeStateSignalResult> {
     const sessionId = sessionIdFromContext(args.requestContext);
     if (!sessionId) return;
     const state = environments.get(sessionId)?.state;
     const sandboxNote = sandboxNotes.get(sessionId);
+    // Every path below either sends a snapshot holding the note or finds one
+    // in the window, so from here on the model has it.
+    if (sandboxNote) sentSandboxNotes.add(sessionId);
     const hasBase = Boolean(args.lastSnapshot) && args.contextWindow.hasSnapshot;
     const windowKey = hasBase
       ? (args.tracking?.currentCacheKey ?? args.lastSnapshot?.metadata?.state?.cacheKey)

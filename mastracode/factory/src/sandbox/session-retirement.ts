@@ -7,7 +7,7 @@ import {
 } from '../integrations/github/sandbox-release.js';
 import { DEFAULT_COMMAND_TIMEOUT_MS, runTeardownCommand } from '../integrations/github/sandbox.js';
 import { factoryMetrics } from '../metrics/metrics.js';
-import { peekSessionEnvironmentTeardown } from '../session/environment-state-processor.js';
+import { clearSessionSandboxNote, peekSessionEnvironmentTeardown } from '../session/environment-state-processor.js';
 import type {
   ProjectRepository,
   SourceControlSession,
@@ -218,7 +218,10 @@ export class SessionRetirementCoordinator {
     );
   }
 
-  /** Resolves `true` when the session had a sandbox and releasing it succeeded. */
+  /**
+   * Resolves `true` when the session had a sandbox and releasing it
+   * succeeded. Drops the session's replaced-VM note either way.
+   */
   async #retireSession(input: RetireSessionInput): Promise<boolean> {
     const session = await input.sourceControl.sessions.getBySessionId(input.sessionId);
     if (!session || session.orgId !== input.orgId) return false;
@@ -229,6 +232,8 @@ export class SessionRetirementCoordinator {
     } finally {
       await this.#invalidate(session);
       await this.#unload(session);
+      // The idle unload keeps the note; a retired session has no use for it.
+      clearSessionSandboxNote(session.sessionId);
 
       if (input.deleteSession) {
         // Refs first: clearing again is a no-op, but refs on a deleted row would dangle forever.
@@ -351,7 +356,10 @@ export class SessionRetirementCoordinator {
     }
   }
 
-  /** Destroy the session's VM and its stored id, and the failure markers of a sandbox this process can reach. */
+  /**
+   * Destroy the session's VM and its stored id, the failure markers of a
+   * sandbox this process can reach, and the session's replaced-VM note.
+   */
   async #recreateSessionSandbox(input: RecreateSessionSandboxInput): Promise<'recreated' | 'not-found'> {
     const session = await input.sourceControl.sessions.getBySessionId(input.sessionId);
     if (!session || session.orgId !== input.orgId) return 'not-found';
@@ -372,13 +380,15 @@ export class SessionRetirementCoordinator {
     // built a fresh instance from the old `sandboxId`; drop it and fence it.
     evictSessionSandbox(session.id);
     await this.#invalidate(session);
+    // The user asked for the new VM; a note about an earlier one is stale.
+    clearSessionSandboxNote(session.sessionId);
     return 'recreated';
   }
 
   /**
    * Replace this process's VM for the session. Removes the failure markers of
-   * a running local sandbox first, then forgets the failed setup commands and
-   * the VM id recorded against the old VM.
+   * a running local sandbox first, then forgets the failed setup commands,
+   * the VM id recorded against the old VM and the replaced-VM note.
    */
   async #resetSessionSandbox(input: RecreateSessionSandboxInput): Promise<'reset' | 'not-found' | 'not-here'> {
     const session = await input.sourceControl.sessions.getBySessionId(input.sessionId);
@@ -399,6 +409,7 @@ export class SessionRetirementCoordinator {
     clearFailedSetupCommands(session.id);
     // The user asked for the new VM, so its first start is not news to the agent.
     forgetSessionSandboxVmId(session.id);
+    clearSessionSandboxNote(session.sessionId);
     // Re-read: a start that settled while this reset waited may have stored a newer workdir.
     const latest = await input.sourceControl.sessions.getBySessionId(input.sessionId);
     await input.sourceControl.sessions.setSandbox({

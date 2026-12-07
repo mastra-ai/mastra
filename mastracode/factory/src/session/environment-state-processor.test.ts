@@ -4,6 +4,7 @@ import { afterEach, describe, expect, it } from 'vitest';
 import {
   __clearSessionEnvironmentsForTests,
   clearSessionEnvironment,
+  clearSessionSandboxNote,
   FactoryEnvironmentStateProcessor,
   peekSessionEnvironmentTeardown,
   recordSessionEnvironment,
@@ -343,8 +344,16 @@ describe('FactoryEnvironmentStateProcessor', () => {
     expect(cleared.cacheKey).not.toBe(withEnvironment.cacheKey);
     expect(cleared.contents).not.toContain('new VM');
 
+    // A note not sent yet survives an idle unload, which clears the state,
+    // and a start that is not a replacement; a retirement drops it.
     setSessionSandboxNote('sess-1', note);
     clearSessionEnvironment('sess-1');
+    setSessionSandboxNote('sess-1', null);
+    await expect(processor.computeStateSignal(stateArgs(requestContext()))).resolves.toMatchObject({
+      contents: note,
+    });
+    setSessionSandboxNote('sess-1', note);
+    clearSessionSandboxNote('sess-1');
     await expect(processor.computeStateSignal(stateArgs(requestContext()))).resolves.toBeUndefined();
   });
 

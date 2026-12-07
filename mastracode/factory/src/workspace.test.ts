@@ -2495,6 +2495,34 @@ describe('GitHub session workspace preparation', () => {
     expect(mocks.materializeRepo).toHaveBeenCalledTimes(1);
   });
 
+  it('keeps the replaced-VM note through an idle unload until the agent has been sent it', async () => {
+    const registry = new FactoryWorkspaceRegistry();
+    const { workspace } = await createLocalFactory('mastracode-web-local-unsent-note-', registry);
+    addProject();
+    addSession({ id: 'session-a', sandboxId: 'vm-lost' });
+    const requestContext = createGithubRequestContext('project-1', 'session-a');
+    const signal = () =>
+      new FactoryEnvironmentStateProcessor().computeStateSignal({
+        requestContext,
+        contextWindow: { hasSnapshot: false },
+      } as never) as Promise<{ contents: string } | undefined>;
+    // The stored VM is gone, so the first start creates another one.
+    const create = mocks.createSandbox.getMockImplementation()!;
+    mocks.createSandbox.mockImplementationOnce(ctx => create({ ...ctx, sandboxId: 'vm-replacement' }));
+    await workspace({ requestContext });
+
+    // The idle unload runs before any model step, and the reopen reconnects.
+    await registry.invalidateSession('session-a');
+    mocks.startOutcome = 'connected';
+    await workspace({ requestContext });
+    expect((await signal())?.contents).toContain('Your sandbox now runs on a different VM');
+
+    // Once sent, the next start that is not a replacement withdraws it.
+    await registry.invalidateSession('session-a');
+    await workspace({ requestContext });
+    await expect(signal()).resolves.toBeUndefined();
+  });
+
   it('drops an unloaded session workspace and its caches without stopping or destroying its sandbox', async () => {
     // Unloading a session invalidates its workspaces before deleting the controller session:
     // the Factory caches must let go so the Workspace can be collected, while the VM keeps
