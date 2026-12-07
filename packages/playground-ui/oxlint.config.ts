@@ -1,4 +1,4 @@
-import { copyRuleExclusions, recommended as playgroundUiRules } from '@mastra/playground-ui/oxlint';
+import { recommended } from '@mastra/playground-ui/oxlint';
 import { defineConfig } from 'oxlint';
 import rootConfig from '../../oxlint.config.ts';
 
@@ -186,11 +186,14 @@ const LEGACY_LOADING_PROP_FILES = [
 ];
 
 export default defineConfig({
-  extends: [rootConfig],
-  jsPlugins: ['oxlint-tailwindcss', 'eslint-plugin-storybook', '@mastra/playground-ui/oxlint'],
+  extends: [rootConfig, recommended],
+  jsPlugins: ['oxlint-tailwindcss', 'eslint-plugin-storybook'],
   settings: { tailwindcss: { entryPoint: './src/index.css' } },
   ignorePatterns: ['storybook-static/**'],
   rules: {
+    // No pages live here: PageLayout draws the page frames, and a centred max-w-* column is a reading
+    // measure inside a panel (chat, editor, draft).
+    'playground-ui/no-page-width': 'off',
     // Off in tests (root config), which run in Node.
     'no-restricted-imports': [
       'error',
@@ -207,9 +210,6 @@ export default defineConfig({
         ],
       },
     ],
-    'playground-ui/icon-button-size': 'error',
-    'playground-ui/button-icon-prop': 'error',
-    'playground-ui/button-loading': 'error',
     'typescript/no-unnecessary-type-assertion': 'error',
     'typescript/no-unnecessary-template-expression': 'error',
     'typescript/no-unnecessary-type-arguments': 'error',
@@ -240,11 +240,6 @@ export default defineConfig({
   },
   overrides: [
     {
-      files: ['src/**/*.{ts,tsx}'],
-      rules: playgroundUiRules,
-    },
-    copyRuleExclusions,
-    {
       // The design system styles its own parts; only its consumers are held to placement-only classNames.
       files: ['src/ds/**/*.{ts,tsx}'],
       rules: { 'playground-ui/font-mono': 'off', 'playground-ui/no-ds-class-override': 'off' },
@@ -253,16 +248,6 @@ export default defineConfig({
       // A story is a consumer: it shows the component as callers get it.
       files: ['src/ds/**/*.stories.tsx'],
       rules: { 'playground-ui/no-ds-class-override': 'error' },
-    },
-    {
-      // Storybook's fixtures and decorators render the components the way an app does.
-      files: ['.storybook/**/*.{ts,tsx}'],
-      rules: { 'playground-ui/no-ds-class-override': 'error', 'playground-ui/spacing-scale': 'error' },
-    },
-    {
-      // Tests render components the way an assertion needs them.
-      files: ['src/**/*.{test,spec}.*', 'src/**/__tests__/**'],
-      rules: { 'playground-ui/no-ds-class-override': 'off' },
     },
     {
       files: ['src/domains/**/*.{ts,tsx}'],
@@ -326,23 +311,9 @@ export default defineConfig({
       rules: { 'mastra/restricted-syntax': ['error', fetchingHookSelector, ...neverRequestSelectors] },
     },
     {
-      files: ['src/**/*.test.*', 'src/**/*.stories.*'],
-      rules: {
-        'playground-ui/text-role': 'off',
-        'playground-ui/txt-tone': 'off',
-        'playground-ui/font-mono': 'off',
-        'playground-ui/icon-size-from-parent': 'off',
-      },
-    },
-    {
       // Test stubs aren't UI people see.
       files: ['src/**/*.test.*', 'src/**/__tests__/**'],
-      rules: {
-        'mastra/sentence-case-labels': 'off',
-        'playground-ui/placeholder-text': 'off',
-        'playground-ui/date-locale': 'off',
-        'playground-ui/button-icon-prop': 'off',
-      },
+      rules: { 'mastra/sentence-case-labels': 'off' },
     },
     {
       files: ['**/*.stories.tsx'],

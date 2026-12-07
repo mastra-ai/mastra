@@ -161,7 +161,7 @@ export function FactoryOnboarding({ local, githubCallback, onDismissGithubCallba
         </header>
         <main
           ref={mainRef}
-          className="mx-auto flex w-full max-w-[520px] flex-col gap-2 px-4 pt-6 pb-6 min-[900px]:px-5"
+          className="mx-auto flex w-full max-w-[520px] flex-col gap-2 px-4 pt-6 pb-6 min-[900px]:px-6"
         >
           <Txt as="h1" variant="display" className="mb-4">
             Set up your factory
@@ -226,7 +226,7 @@ export function FactoryOnboarding({ local, githubCallback, onDismissGithubCallba
             )}
           </OnboardingSlot>
         </main>
-        <Txt as="p" variant="meta" tone="muted" className="mt-auto px-6 pt-2 pb-32 min-[900px]:pb-5">
+        <Txt as="p" variant="meta" tone="muted" className="mt-auto px-6 pt-2 pb-16 min-[900px]:pb-6">
           You can change your factory name, codebase, work sources and model anytime in Settings.
         </Txt>
       </div>
