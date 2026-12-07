@@ -510,6 +510,67 @@ describe('KnowledgeLibSQL stamp scope lifecycle', () => {
   });
 });
 
+describe('KnowledgeLibSQL item link window', () => {
+  it('returns no links of an item hidden between the visibility read and the edge reads', async () => {
+    const raw = createClient({ url: 'file::memory:' });
+    let hideAfterCheck: (() => Promise<unknown>) | undefined;
+    // Runs the hide right after the window confirms the item is visible, before it reads the edges.
+    const client = new Proxy(raw, {
+      get(target, key) {
+        if (key !== 'execute') {
+          const value = Reflect.get(target, key, target);
+          return typeof value === 'function' ? value.bind(target) : value;
+        }
+        return async (...args: Parameters<typeof raw.execute>) => {
+          const result = await raw.execute(...args);
+          const sql = typeof args[0] === 'string' ? args[0] : args[0].sql;
+          if (hideAfterCheck && sql.includes('AS ok')) {
+            const hide = hideAfterCheck;
+            hideAfterCheck = undefined;
+            await hide();
+          }
+          return result;
+        };
+      },
+    });
+    try {
+      const knowledge = new KnowledgeLibSQL({ client });
+      await knowledge.init();
+      const provenance = { author: 'host' };
+      const { scope } = await knowledge.materializeScope({
+        address: 'org:window',
+        declaration: 'org:$orgId',
+        name: 'Window',
+        provenance,
+      });
+      const page = await knowledge.createPage({ parentId: scope.id, name: 'Timeline', provenance });
+      const runbook = await knowledge.createPage({ parentId: scope.id, name: 'Runbook', provenance });
+      const sequences = knowledge.sequences!;
+      await sequences.markSequence({ pageId: page.id });
+      const { item } = await sequences.upsertItem({
+        sequenceId: page.id,
+        externalId: 'src',
+        title: 'Links out',
+        occurredAt: new Date(0),
+        bodyLinks: [{ ref: 'Runbook', toPageId: runbook.id, toItemId: null, count: 1 }],
+        resolvedSchema: null,
+        writtenBy: 'importer:test',
+      });
+      const window = async () =>
+        (await knowledge.listItemLinkWindow({ pageId: page.id, itemIds: [item.id], read: 'all' }))[0]?.out.edges ?? [];
+      expect(await window()).toHaveLength(1);
+      hideAfterCheck = () =>
+        raw.execute({
+          sql: 'UPDATE mastra_knowledge_sequence_items SET deletedAt = ? WHERE id = ?',
+          args: [new Date().toISOString(), item.id],
+        });
+      expect(await window()).toEqual([]);
+    } finally {
+      raw.close();
+    }
+  });
+});
+
 describe('KnowledgeLibSQL stored sequence item count', () => {
   const provenance = { author: 'host' };
   const seed = async (client: ReturnType<typeof createClient>) => {
