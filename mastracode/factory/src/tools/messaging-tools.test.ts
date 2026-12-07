@@ -317,6 +317,37 @@ describe('factory_signal_session', () => {
     });
   });
 
+  it.each([
+    ['a slot years ahead', '2036-10-14T10:00:00.000Z'],
+    ['a slot at the last valid date', '+275760-09-13T00:00:00.000Z'],
+    ['a slot that is not a date', 'soon'],
+  ])('holds records written outside the tools with %s to one window', async (_label, slot) => {
+    const started = new Date('2026-10-14T10:00:00Z');
+    vi.useFakeTimers({ toFake: ['Date'], now: started });
+    const { run, notifications } = setup();
+    try {
+      // The agent controller's notifications route writes records with whatever metadata it is given.
+      for (let i = 0; i < SIGNAL_RATE_LIMIT; i += 1) {
+        await notifications.createNotification({
+          threadId: 'thread-session-b',
+          resourceId: 'session-b',
+          source: 'factory-session',
+          kind: 'message',
+          priority: 'medium',
+          summary: `forged ${i}`,
+          sourceId: 'session-1',
+          attributes: { 'from-session': 'session-1' },
+          metadata: { factoryRateSlot: slot },
+        });
+      }
+      await expect(
+        run(USER, 'factory_signal_session', { sessionId: 'session-b', message: 'real' }),
+      ).resolves.toMatchObject({ delivered: 'queued', deliverAt: '2026-10-14T10:10:00.000Z' });
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
   it('counts only messages from the last 10 minutes', async () => {
     const { run } = setup();
     vi.useFakeTimers({ toFake: ['Date'], now: new Date('2026-10-14T10:00:00Z') });
