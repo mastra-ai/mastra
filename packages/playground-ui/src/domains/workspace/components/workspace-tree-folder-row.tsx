@@ -42,17 +42,17 @@ export function FolderRow({ row, actions }: { row: WorkspaceEntryRow; actions: W
           title={mount.error}
           className="flex shrink-0"
         >
-          <IconExclamationCircle className="size-icon-xs text-destructive-foreground" />
+          <IconExclamationCircle tone="destructive" className="size-icon-xs" />
         </span>
       ) : null}
       {mount && isReadOnly(row.path) ? (
         <span role="img" aria-label="Read-only" title="Read-only" className="flex shrink-0">
-          <IconLock className="size-icon-xs text-muted-foreground" />
+          <IconLock tone="muted" className="size-icon-xs" />
         </span>
       ) : null}
       {row.loading ? (
         <span className="flex shrink-0 animate-in delay-200 fill-mode-backwards fade-in">
-          <Spinner size="sm" aria-label={`Loading ${name}`} className="size-3 text-muted-foreground" />
+          <Spinner size="sm" aria-label={`Loading ${name}`} tone="muted" className="size-3" />
         </span>
       ) : null}
       {canDelete || canCreate ? (

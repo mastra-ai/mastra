@@ -432,11 +432,13 @@ const sidebars = {
       label: 'Memory',
       collapsed: true,
       items: [
+        { type: 'doc', id: 'memory/branch-utilities', label: 'Branch Navigation' },
         { type: 'doc', id: 'memory/clone-utilities', label: 'Cloned Thread Utilities' },
         { type: 'doc', id: 'memory/memory-class', label: 'Memory Class' },
         { type: 'doc', id: 'memory/observational-memory', label: 'Observational Memory' },
         { type: 'doc', id: 'memory/serialized-memory-config', label: 'SerializedMemoryConfig' },
         { type: 'doc', id: 'memory/summarizeConversation', label: 'summarizeConversation()' },
+        { type: 'doc', id: 'memory/branchThread', label: '.branchThread()' },
         { type: 'doc', id: 'memory/cloneThread', label: '.cloneThread()' },
         { type: 'doc', id: 'memory/copyThread', label: '.copyThread()' },
         { type: 'doc', id: 'memory/createThread', label: '.createThread()' },
@@ -618,6 +620,11 @@ const sidebars = {
       collapsed: true,
       items: [
         { type: 'doc', id: 'processors/agents-md-injector', label: 'AgentsMDInjector' },
+        {
+          type: 'doc',
+          id: 'processors/anthropic-cache-processor',
+          label: 'AnthropicCacheProcessor',
+        },
         { type: 'doc', id: 'processors/batch-parts-processor', label: 'BatchPartsProcessor' },
         { type: 'doc', id: 'processors/classifier-processor', label: 'ClassifierProcessor' },
         { type: 'doc', id: 'processors/cyber-refusal-handler', label: 'CyberRefusalHandler' },

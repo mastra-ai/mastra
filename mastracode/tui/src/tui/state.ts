@@ -54,6 +54,7 @@ import { pruneChatContainer } from './prune-chat.js';
 import { installRenderScheduler } from './render-scheduler.js';
 import type { RenderScheduler } from './render-scheduler.js';
 import type { FactoryRuntimeInfo, LocalRuntime, TuiController, TuiSession } from './runtime.js';
+import type { ThemeSync } from './theme-sync.js';
 import { getEditorTheme, getTermWidth, mastra } from './theme.js';
 import { VoiceController } from './voice/voice-controller.js';
 
@@ -244,6 +245,12 @@ export interface TUIState {
   renderScheduler?: RenderScheduler;
   mouseController?: MouseController;
   footerAnimationRenderer?: FooterAnimationRenderer;
+  /** Follows terminal light/dark switches while the UI runs. */
+  themeSync?: ThemeSync;
+  /** The /theme choice of this session, kept even when saving it failed. */
+  themePreference?: string;
+  /** True while the /theme picker previews themes, so a theme sync leaves the preview alone. */
+  themePickerOpen?: boolean;
   chatContainer: Container;
   editorContainer: Container;
   /** Menus open here, in place of the prompt. */

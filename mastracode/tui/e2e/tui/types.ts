@@ -15,6 +15,7 @@ export type ScenarioName =
   | 'account-rotation'
   | 'account-routing-targeted'
   | 'branch-context-long-name'
+  | 'branch-commands'
   | 'active-signal-followup'
   | 'agent-connections-cross-project'
   | 'agent-connections-expected-reply-watchdog'
@@ -191,6 +192,8 @@ export type ScenarioName =
   | 'legacy-settings-no-prompt'
   | 'legacy-settings-upgrade'
   | 'preview-lines-settings'
+  | 'theme-live-switch'
+  | 'theme-focus-recheck'
   | 'web-search-provider-settings'
   | 'streaming-preview-height'
   | 'tool-history-parity'
@@ -272,6 +275,10 @@ export type McE2eTerminal = {
   wheel?: (direction: 'up' | 'down', count?: number) => void;
   /** xterm's current mouse tracking mode ('none' when the terminal owns the mouse). */
   mouseTracking?: () => string;
+  /** Switch the terminal to a light or dark background, as an OS appearance change does, with a mode 2031 report if the terminal sends them. */
+  setColorScheme?: (scheme: 'light' | 'dark', backgroundColor: string) => void;
+  /** Report focus-in, as a terminal does when its window comes back to the front. */
+  focus?: () => void;
   resize: (columns: number, rows: number) => void;
   serialize: () => { view: string };
   serializeHistory?: () => { output: string };
@@ -359,6 +366,8 @@ export type McE2eScenario = {
   entrypoint?: (context: McE2ePrepareContext) => string;
   inProcessApp?: (context: McE2eInProcessAppContext) => Promise<McE2eInProcessApp> | McE2eInProcessApp;
   terminalBackend?: 'subprocess';
+  /** False emulates a terminal without mode 2031 light/dark reports (Zed, Terminal.app). Defaults to true. */
+  terminalSendsColorSchemeReports?: boolean;
   prepare?: (context: McE2ePrepareContext) => Promise<void> | void;
   run: (context: { terminal: McE2eTerminal; runtime: McE2eScenarioRuntime; dbPath: string }) => Promise<void>;
   verifyAimockRequests?: (requests: unknown[]) => void;

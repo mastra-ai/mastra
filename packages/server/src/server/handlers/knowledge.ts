@@ -2,7 +2,7 @@ import * as coreKnowledge from '@mastra/core/knowledge';
 import type { Knowledge, KnowledgeChangeEvent } from '@mastra/core/knowledge';
 import type { Mastra } from '@mastra/core/mastra';
 import type { RequestContext } from '@mastra/core/request-context';
-import type { KnowledgeReadScope, KnowledgeStorage } from '@mastra/core/storage';
+import type { KnowledgeReadScope, KnowledgeSequenceItemRecord, KnowledgeStorage } from '@mastra/core/storage';
 import { MASTRA_KNOWLEDGE_PRINCIPALS_KEY } from '../constants';
 import { MastraFGAPermissions } from '../fga-permissions';
 import { HTTPException } from '../http-exception';
@@ -18,6 +18,8 @@ import {
   knowledgePathParams,
   knowledgeSearchQuerySchema,
   knowledgeSearchResponseSchema,
+  knowledgeSequenceQuerySchema,
+  knowledgeSequenceResponseSchema,
   knowledgeLinkCountsQuerySchema,
   knowledgeLinkCountsResponseSchema,
   knowledgePageLinksQuerySchema,
@@ -272,8 +274,15 @@ export const GET_KNOWLEDGE_PAGE_ROUTE = createRoute({
       const view = await readers.readKnowledgePage(store, { pageId, read, noteCursor, noteLimit });
       if (!view) throw new HTTPException(404, { message: 'Knowledge page not found' });
       const label = <T extends { isScope: boolean; declaration?: string }>(page: T) => withDisplayLabel(instance, page);
+      // Stores without sequences (and older cores) send none, and the explorer shows a plain page.
+      const record = await store.sequences?.getSequence({ pageId: view.page.id });
+      // The schema is resolved from config at read time, so the explorer shows what writes are checked against.
+      const sequence = record
+        ? { orderBy: record.orderBy, itemSchema: await instance.itemSchema(record.itemSchema) }
+        : undefined;
       return {
         ...view,
+        ...(sequence ? { sequence } : {}),
         page: label(view.page),
         ancestors: view.ancestors.map(label),
         related: view.related.map(label),
@@ -404,6 +413,87 @@ export const SEARCH_KNOWLEDGE_ROUTE = createRoute({
   },
 });
 
+/** A caller sees an item when it can read one of its stamp scopes; it is shown only those. */
+async function readableStamps(store: KnowledgeStorage, items: KnowledgeSequenceItemRecord[], read: KnowledgeReadScope) {
+  if (read === 'all') return items.map(item => ({ ...item }));
+  const stamped = [...new Set(items.flatMap(item => item.stampScopeIds ?? []))];
+  const readable = new Set((await store.getPages({ ids: stamped, read })).map(page => page.id));
+  return items.map(item => ({
+    ...item,
+    stampScopeIds: item.stampScopeIds && item.stampScopeIds.filter(id => readable.has(id)),
+  }));
+}
+
+export const GET_KNOWLEDGE_SEQUENCE_ROUTE = createRoute({
+  method: 'GET',
+  path: '/knowledge/:knowledgeKey/pages/:pageId/sequence',
+  responseType: 'json',
+  pathParamSchema: knowledgePagePathParams,
+  queryParamSchema: knowledgeSequenceQuerySchema,
+  responseSchema: knowledgeSequenceResponseSchema,
+  summary: "Read a sequence page's items",
+  description:
+    "Returns a sequence page's items in the sequence's order (newest first on a timeline, first position first on a position sequence), paged with cursor, narrowed to a since/until range (timeline sequences only) or item types. With q, returns the items matching those keywords instead, best first and not paged. 400 for a date range on a position sequence or a cursor of the other order; 404 when the page is not a sequence the caller can read; 501 when the store has no sequences.",
+  tags: ['Knowledge'],
+  requiresAuth: true,
+  handler: async ({
+    mastra,
+    requestContext,
+    knowledgeKey,
+    pageId,
+    since,
+    until,
+    order,
+    type,
+    untyped,
+    includeDeleted,
+    q,
+    cursor,
+    limit,
+  }) => {
+    try {
+      const { store, read } = await resolveStore(mastra, requestContext, knowledgeKey);
+      const sequences = store.sequences;
+      if (!sequences) throw new HTTPException(501, { message: 'This Knowledge store has no sequences.' });
+      const page = await store.getPage({ id: pageId, read });
+      const sequence = page ? await sequences.getSequence({ pageId: page.id }) : null;
+      if (!page || !sequence) throw new HTTPException(404, { message: 'Knowledge sequence not found' });
+      if (sequence.orderBy === 'position' && (since || until)) {
+        throw new HTTPException(400, { message: 'A position sequence has no date range; leave out since and until.' });
+      }
+      if (cursor && (cursor[0] === 'p') !== (sequence.orderBy === 'position')) {
+        throw new HTTPException(400, { message: 'Invalid sequence cursor' });
+      }
+      const range = { since: since ? new Date(since) : undefined, until: until ? new Date(until) : undefined };
+      const filter = { types: type, untyped };
+      if (q) {
+        const items = await sequences.searchItems({
+          query: q,
+          read,
+          sequenceIds: [page.id],
+          ...range,
+          ...filter,
+          limit: limit ?? 20,
+        });
+        return { items: await readableStamps(store, items, read), nextCursor: null };
+      }
+      const result = await sequences.listItems({
+        sequenceId: page.id,
+        read,
+        ...range,
+        ...filter,
+        order,
+        cursor: cursor || undefined,
+        includeDeleted: includeDeleted ?? true,
+        limit: limit ?? 50,
+      });
+      return { items: await readableStamps(store, result.items, read), nextCursor: result.nextCursor };
+    } catch (error) {
+      return handleError(error, 'Error reading Knowledge sequence');
+    }
+  },
+});
+
 export const GET_KNOWLEDGE_ACTIVITY_ROUTE = createRoute({
   method: 'GET',
   path: '/knowledge/:knowledgeKey/activity',
@@ -467,7 +557,7 @@ export const STREAM_KNOWLEDGE_EVENTS_ROUTE = createRoute({
   responseSchema: knowledgeEventsResponseSchema,
   summary: 'Stream Knowledge changes',
   description:
-    'Server-Sent Events, one per committed write the caller can read: { kind, op, pageId?, scopeId?, at }. Ids the caller cannot read are left out, and changes they cannot read at all are not sent. Re-read what changed with the other Knowledge routes.',
+    'Server-Sent Events, one per committed write the caller can read: { kind, op, pageId?, scopeId?, at }. Sequence item writes come as kind item, with the sequence page as pageId. Ids the caller cannot read are left out, and changes they cannot read at all are not sent. Re-read what changed with the other Knowledge routes.',
   tags: ['Knowledge'],
   requiresAuth: true,
   handler: async ({ mastra, requestContext, knowledgeKey, abortSignal }) => {

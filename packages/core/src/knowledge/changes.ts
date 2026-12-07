@@ -33,6 +33,8 @@ export type KnowledgeChangeEvent = {
     }
   | { kind: 'note'; op: 'add' | 'restamp' | 'remove' | 'restore'; pageId: string; noteId: string }
   | { kind: 'pin'; op: 'add' | 'remove'; pageId: string }
+  /** An item of the sequence page `pageId` was created, changed or removed. Unchanged, ignored and refused writes emit nothing. */
+  | { kind: 'item'; op: 'create' | 'update' | 'remove'; pageId: string; itemId: string }
 );
 
 /** @experimental */
@@ -98,6 +100,21 @@ const WRITES: Record<string, Describe> = {
   removePinAudience: (result, input: { pageId: string }) => ({ kind: 'pin', op: 'remove', pageId: input.pageId }),
 };
 
+const ITEM_OPS = { created: 'create', updated: 'update', removed: 'remove' } as const;
+
+/** Sequence item writes: one event per item they created, changed or removed. */
+const ITEM_WRITES: Record<string, Describe> = Object.fromEntries(
+  ['upsertItem', 'upsertItems', 'removeItem', 'removeItems'].map(name => [
+    name,
+    (result: unknown, input: { sequenceId: string }) =>
+      (Array.isArray(result) ? result : [result]).flatMap(one => {
+        const { status, item } = one as { status: string; item?: { id: string } };
+        const op = ITEM_OPS[status as keyof typeof ITEM_OPS];
+        return op && item ? [{ kind: 'item', op, pageId: input.sequenceId, itemId: item.id } as Change] : [];
+      }),
+  ]),
+);
+
 /** Writes whose event says where the page was before; the page id is read from the input. */
 const MOVED_PAGE: Record<string, (input: any) => string> = {
   movePage: (input: { id: string }) => input.id,
@@ -141,6 +158,8 @@ export function emitKnowledgeChanges(
     get(target, property) {
       if (property === UNWRAP) return target;
       const value = Reflect.get(target, property, target);
+      // Item writes go through the store's `sequences`; on a transaction view they are held with its other writes.
+      if (property === 'sequences' && value) return emitWrites(value, ITEM_WRITES, report, listening, onError);
       if (typeof value !== 'function') return value;
       if (property === 'transaction') {
         return async (operation: (tx: KnowledgeStorage) => Promise<unknown>, ...rest: unknown[]) => {
@@ -173,9 +192,10 @@ export function emitKnowledgeChanges(
           return result;
         };
       }
-      const describe = typeof property === 'string' ? WRITES[property] : undefined;
+      const describe = typeof property === 'string' && Object.hasOwn(WRITES, property) ? WRITES[property] : undefined;
       if (!describe) return value.bind(target);
-      const moved = typeof property === 'string' ? MOVED_PAGE[property] : undefined;
+      const moved =
+        typeof property === 'string' && Object.hasOwn(MOVED_PAGE, property) ? MOVED_PAGE[property] : undefined;
       return async (input: unknown, ...rest: unknown[]) => {
         let fromScopeId: string | undefined;
         if (moved && listening()) {
@@ -195,6 +215,46 @@ export function emitKnowledgeChanges(
           onError(error);
         }
         // One listener failing must not cost the rest of a batch its notifications.
+        for (const one of changes) {
+          try {
+            report(one);
+          } catch (error) {
+            onError(error);
+          }
+        }
+        return result;
+      };
+    },
+  });
+}
+
+/**
+ * Wraps a store member object (`sequences`) so each write in `writes` reports its events after it
+ * resolves. Members call one another on the real object, so a write reports once.
+ */
+function emitWrites<T extends object>(
+  target: T,
+  writes: Record<string, Describe>,
+  report: (change: Change) => void,
+  listening: () => boolean,
+  onError: (error: unknown) => void,
+): T {
+  return new Proxy(target, {
+    get(object, property) {
+      const value = Reflect.get(object, property, object);
+      if (typeof value !== 'function') return value;
+      const describe = typeof property === 'string' && Object.hasOwn(writes, property) ? writes[property] : undefined;
+      if (!describe) return value.bind(object);
+      return async (input: unknown, ...rest: unknown[]) => {
+        const result = await value.call(object, input, ...rest);
+        if (!listening()) return result;
+        let changes: Change[] = [];
+        try {
+          const change = describe(result, input, undefined);
+          changes = Array.isArray(change) ? change : change ? [change] : [];
+        } catch (error) {
+          onError(error);
+        }
         for (const one of changes) {
           try {
             report(one);

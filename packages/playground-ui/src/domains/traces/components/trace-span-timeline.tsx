@@ -67,11 +67,12 @@ export function TraceSpanTimeline({
                 tone="muted"
                 as="span"
                 variant="meta"
+                wrap="nowrap"
                 key={tick}
                 style={{ left: `${tick * 100}%` }}
                 // Each label sits just after its gridline; the last one lands in the track's right padding.
                 className={cn(
-                  'absolute top-0.5 px-1.5 whitespace-nowrap',
+                  'absolute top-0.5 ml-1.5',
                   index > 0 && index < TIMELINE_TICKS.length - 1 && 'hidden sm:inline',
                 )}
               >

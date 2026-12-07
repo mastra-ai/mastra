@@ -841,7 +841,7 @@ describe('MastraFactory.prepare', () => {
     const blockingCalls = controllerMock.onSessionCreated.mock.calls.filter(
       call => (call[1] as { blocking?: boolean } | undefined)?.blocking === true,
     );
-    expect(blockingCalls).toHaveLength(3);
+    expect(blockingCalls).toHaveLength(4);
     const blockingCall = blockingCalls[0];
 
     // Seed the owner's web session row and stored memory settings through the
@@ -2563,7 +2563,7 @@ describe('MastraFactory.prepare', () => {
       const blockingCalls = controllerMock.onSessionCreated.mock.calls.filter(
         call => (call[1] as { blocking?: boolean } | undefined)?.blocking === true,
       );
-      const applyPermissions = blockingCalls[2]![0] as (session: unknown) => Promise<void>;
+      const applyPermissions = blockingCalls[3]![0] as (session: unknown) => Promise<void>;
 
       const controller = new AgentController({
         workspace: new Workspace({ name: 'test-workspace', skills: ['/tmp/test-skills'] }),

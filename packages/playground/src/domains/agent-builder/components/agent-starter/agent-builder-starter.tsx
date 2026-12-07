@@ -80,43 +80,43 @@ export const AgentBuilderStarter = () => {
   return (
     <div className="starter-aurora flex min-h-full flex-col items-center justify-center bg-sidebar px-4 py-16">
       <div className="relative z-10 flex w-full max-w-3xl flex-col gap-6">
-        <Txt font="display" as="h1" variant="title" tone="ink" className="starter-heading text-center">
-          What should we build today?
-        </Txt>
+        <div className="starter-heading">
+          <Txt font="display" as="h1" variant="title" tone="ink" align="center">
+            What should we build today?
+          </Txt>
+        </div>
 
-        <Form
-          onSubmit={handleSubmit}
-          className="starter-prompt gap-0 rounded-2xl border border-border bg-background transition-colors duration-normal ease-out-custom focus-within:border-muted-foreground"
-          style={{ viewTransitionName: 'chat-composer' }}
-        >
-          <Textarea
-            ref={textareaRef}
-            testId="agent-builder-starter-input"
-            size="md"
-            variant="unstyled"
-            placeholder="Describe the agent you want to build"
-            value={message}
-            onChange={e => setMessage(e.target.value)}
-            onKeyDown={handleKeyDown}
-            disabled={isCreating}
-            className="min-h-[112px] resize-none px-5 py-4 text-body outline-none placeholder:text-muted-foreground focus:outline-none focus-visible:outline-none"
-            rows={3}
-          />
+        <div className="starter-prompt">
+          <Form variant="prompt" onSubmit={handleSubmit} style={{ viewTransitionName: 'chat-composer' }}>
+            <Textarea
+              ref={textareaRef}
+              testId="agent-builder-starter-input"
+              size="lg"
+              variant="prompt"
+              placeholder="Describe the agent you want to build"
+              value={message}
+              onChange={e => setMessage(e.target.value)}
+              onKeyDown={handleKeyDown}
+              disabled={isCreating}
+              className="min-h-[112px]"
+              rows={3}
+            />
 
-          <div className="flex items-center justify-end px-3 pb-2.5">
-            <Button
-              type="submit"
-              variant="default"
-              size="icon-md"
-              tooltip="Start building"
-              disabled={isSubmitBlocked}
-              data-testid="agent-builder-starter-submit"
-              loading={isCreating}
-            >
-              <IconArrowUp />
-            </Button>
-          </div>
-        </Form>
+            <div className="flex items-center justify-end px-3 pb-3">
+              <Button
+                type="submit"
+                variant="default"
+                size="icon-md"
+                tooltip="Start building"
+                disabled={isSubmitBlocked}
+                data-testid="agent-builder-starter-submit"
+                loading={isCreating}
+              >
+                <IconArrowUp />
+              </Button>
+            </div>
+          </Form>
+        </div>
 
         <ExampleList onExampleClick={handleExampleClick} />
       </div>

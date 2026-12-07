@@ -189,12 +189,12 @@ export function ModelPackList({ label, packSet, models, startModelId, readOnly, 
         <Collapsible open={showOtherPacks} onOpenChange={setShowOtherPacks}>
           <CollapsibleTrigger
             render={
-              <Button variant="ghost" size="sm" className="w-full justify-between" iconEnd={<DisclosureChevron />}>
+              <Button variant="ghost" size="sm" align="start" className="w-full" iconEnd={<DisclosureChevron />}>
                 Other packs ({otherPacks.length})
               </Button>
             }
           />
-          <CollapsibleContent className="pt-1">
+          <CollapsibleContent gap="title">
             <ul aria-label="Other packs" className="flex flex-col gap-2">
               {otherPacks.map(renderPack)}
             </ul>
@@ -212,7 +212,7 @@ export function ModelPackList({ label, packSet, models, startModelId, readOnly, 
         </Txt>
       )}
       {!creating && error && (
-        <Txt as="p" variant="caption" className="text-destructive-foreground" role="alert">
+        <Txt as="p" variant="caption" tone="destructive" role="alert">
           {error}
         </Txt>
       )}

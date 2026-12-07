@@ -1636,6 +1636,21 @@ export function createLLMExecutionStep<TOOLS extends ToolSet = ToolSet, OUTPUT =
         ? `${messageIdPassed}-${currentIteration}`
         : inputData.messageId || messageIdPassed;
 
+      // A signal sent while a tool was running seals the message holding that tool call, but
+      // this step's id was carried over from before the tool ran. Streaming into the sealed
+      // message would place the reply ahead of the signal it answers.
+      const carriedMessageSealed =
+        !inputData.isTaskCompleteCheckFailed &&
+        !inputData.processorRetryFeedback &&
+        (
+          messageList.get.all.db().find(message => message.id === currentMessageId)?.content.metadata?.mastra as
+            | { responseBoundary?: boolean }
+            | undefined
+        )?.responseBoundary === true;
+      if (carriedMessageSealed) {
+        currentMessageId = rotateLoopResponseMessageId(currentMessageId);
+      }
+
       // The abort reason from a processor-requested retry goes at the end of the conversation,
       // verbatim, as a reminder signal, so the retry reuses the cached prompt prefix. A system message would
       // sit ahead of the whole conversation and invalidate it. The response message id is
@@ -2156,6 +2171,14 @@ export function createLLMExecutionStep<TOOLS extends ToolSet = ToolSet, OUTPUT =
               apiProviderId: await resolveApiProviderId(currentStep.model),
               messageList,
               workspace: currentStep.workspace,
+              // A native structured-output request under toolChoice 'none' sends no tools (see prepareToolsAndToolChoice).
+              tools:
+                currentStep.toolChoice === 'none' &&
+                sendsNativeResponseFormat(currentStep.structuredOutput, currentStep.model)
+                  ? {}
+                  : currentStep.tools,
+              activeTools: currentStep.activeTools as string[] | undefined,
+              providerOptions: currentStep.providerOptions,
               stepNumber: inputData.output?.steps?.length || 0,
               steps: inputData.output?.steps || [],
               retryCount: inputData.processorRetryCount || 0,

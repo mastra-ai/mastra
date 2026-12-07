@@ -37,6 +37,7 @@ import {
 import { backgroundSubagentsScenario } from './background-subagents.js';
 import { backgroundToolsSettingsScenario } from './background-tools-settings.js';
 import { bedrockModelDiscoveryScenario } from './bedrock-model-discovery.js';
+import { branchCommandsScenario } from './branch-commands.js';
 import { branchContextLongNameScenario } from './branch-context-long-name.js';
 import { browserActivePendingStatusScenario } from './browser-active-pending-status.js';
 import { browserModelPickerScenario } from './browser-model-picker.js';
@@ -248,6 +249,7 @@ import { taskPatchToolsScenario } from './task-patch-tools.js';
 import { taskProgressEventsScenario } from './task-progress-events.js';
 import { taskPromptContextNextTurnScenario } from './task-prompt-context-next-turn.js';
 import { terminalResizeReflowScenario } from './terminal-resize-reflow.js';
+import { themeFocusRecheckScenario, themeLiveSwitchScenario } from './theme-live-switch.js';
 import { thinkPickerPerModelScenario } from './think-picker-per-model.js';
 import { threadHistoryScenario } from './thread-history.js';
 import { toolHistoryParityScenario } from './tool-history-parity.js';
@@ -281,6 +283,7 @@ export const scenarios: Record<ScenarioName, McE2eScenario> = {
   'abort-queued-followup': abortQueuedFollowupScenario,
   'startup-interrupted': startupInterruptedScenario,
   'branch-context-long-name': branchContextLongNameScenario,
+  'branch-commands': branchCommandsScenario,
   'active-signal-followup': activeSignalFollowupScenario,
   'agent-connections-cross-project': agentConnectionsCrossProjectScenario,
   'agent-connections-expected-reply-watchdog': agentConnectionsExpectedReplyWatchdogScenario,
@@ -464,6 +467,8 @@ export const scenarios: Record<ScenarioName, McE2eScenario> = {
   'legacy-settings-no-prompt': legacySettingsNoPromptScenario,
   'legacy-settings-upgrade': legacySettingsUpgradeScenario,
   'preview-lines-settings': previewLinesSettingsScenario,
+  'theme-live-switch': themeLiveSwitchScenario,
+  'theme-focus-recheck': themeFocusRecheckScenario,
   'shell-description': shellDescriptionScenario,
   'shell-grouped': shellGroupedScenario,
   'web-search-provider-settings': webSearchProviderSettingsScenario,

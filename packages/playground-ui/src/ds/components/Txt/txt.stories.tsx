@@ -23,12 +23,18 @@ const meta: Meta<typeof Txt> = {
     },
     tone: {
       control: { type: 'select' },
-      options: [undefined, 'ink', 'muted', 'faint'],
+      options: [undefined, 'ink', 'muted', 'faint', 'destructive', 'warning', 'success', 'info'],
     },
     font: {
       control: { type: 'inline-radio' },
       options: ['body', 'display', 'mono'],
     },
+    truncate: { control: 'boolean' },
+    lines: { control: { type: 'select' }, options: [undefined, 1, 2, 3, 4, 5, 6] },
+    numeric: { control: 'boolean' },
+    align: { control: { type: 'inline-radio' }, options: [undefined, 'start', 'center', 'end'] },
+    wrap: { control: { type: 'select' }, options: [undefined, 'pretty', 'balance', 'pre', 'anywhere', 'nowrap'] },
+    quiet: { control: { type: 'inline-radio' }, options: [undefined, 'self', 'group'] },
   },
 };
 
@@ -93,7 +99,7 @@ export const DisplayLarge: Story = {
         <Txt variant="label" tone="muted">
           Current plan
         </Txt>
-        <Txt variant="display-lg" tone="ink" className="tabular-nums">
+        <Txt variant="display-lg" tone="ink" numeric>
           $250
         </Txt>
         <Txt variant="caption" tone="muted">
@@ -104,7 +110,7 @@ export const DisplayLarge: Story = {
         <Txt variant="label" tone="muted">
           Credits
         </Txt>
-        <Txt variant="display-lg" tone="ink" className="tabular-nums">
+        <Txt variant="display-lg" tone="ink" numeric>
           $1,284.17
         </Txt>
         <Txt variant="caption" tone="muted">
@@ -136,8 +142,88 @@ export const Tones: Story = {
       <Txt variant="body-sm" tone="faint">
         Faint — placeholders and absent values
       </Txt>
+      <Txt variant="body-sm" tone="destructive">
+        Destructive — an error under a field or in a list
+      </Txt>
+      <Txt variant="body-sm" tone="warning">
+        Warning — something to check before going on
+      </Txt>
+      <Txt variant="body-sm" tone="success">
+        Success — a check that passed
+      </Txt>
+      <Txt variant="body-sm" tone="info">
+        Info — a neutral note
+      </Txt>
     </div>
   ),
+};
+
+/**
+ * How the text fits its box is a prop too, so a call site never restyles a Txt with a class: `truncate` and
+ * `lines` cut it, `wrap` sets how lines break, `align` sets the edge, `numeric` lines digits up.
+ */
+export const Fitting: Story = {
+  render: () => (
+    <div className="flex w-80 max-w-full flex-col gap-4">
+      <Txt variant="body-sm" truncate>
+        truncate · support-agent-with-a-very-long-name-that-does-not-fit
+      </Txt>
+      <Txt variant="body-sm" lines={2}>
+        lines={'{2}'} · A description that runs on for longer than two lines is cut at the end of the second one, so a
+        card keeps its height whatever the text says.
+      </Txt>
+      <Txt variant="body-sm" font="mono" wrap="anywhere">
+        wrap="anywhere" · run_8f3c2a91d4e64b7f9a0c5e1b2d3f4a6c8e9b0d1f7a2e
+      </Txt>
+      <Txt variant="body-sm" font="mono" wrap="pre">
+        {'wrap="pre"\n{\n  "status": "ok"\n}'}
+      </Txt>
+      <Txt variant="body-sm" wrap="balance" align="center">
+        wrap="balance" align="center" · A heading that breaks over two lines keeps them even
+      </Txt>
+      <div className="grid grid-cols-2 gap-x-4">
+        <Txt variant="body-sm">numeric</Txt>
+        <Txt variant="body-sm" numeric align="end">
+          1,204
+        </Txt>
+        <Txt variant="body-sm">numeric</Txt>
+        <Txt variant="body-sm" numeric align="end">
+          98.11
+        </Txt>
+      </div>
+    </div>
+  ),
+  play: async ({ canvas }) => {
+    const truncated = getComputedStyle(canvas.getByText(/^truncate/));
+    await expect(truncated.textOverflow).toBe('ellipsis');
+    await expect(truncated.whiteSpace).toBe('nowrap');
+    await expect(getComputedStyle(canvas.getByText(/^lines=/)).webkitLineClamp).toBe('2');
+    await expect(getComputedStyle(canvas.getByText('1,204')).fontVariantNumeric).toBe('tabular-nums');
+    await expect(getComputedStyle(canvas.getByText('1,204')).textAlign).toBe('end');
+    await expect(getComputedStyle(canvas.getByText(/^wrap="pre"/)).whiteSpace).toBe('pre-wrap');
+  },
+};
+
+/**
+ * `quiet` keeps text muted until it's pointed at: `self` for the text itself, `group` for the card or row it
+ * describes (an element with the `group` class).
+ */
+export const Quiet: Story = {
+  render: () => (
+    <a href="#quiet" className="group flex w-80 flex-col gap-1">
+      <Txt variant="body-sm" tone="ink">
+        Support agent
+      </Txt>
+      <Txt variant="caption" quiet="group">
+        Answers billing questions and hands off to a person when it can't.
+      </Txt>
+    </a>
+  ),
+  // A pointer's `:hover` can't be played here; at rest the description steps back from the title's ink.
+  play: async ({ canvas }) => {
+    const title = getComputedStyle(canvas.getByText('Support agent')).color;
+    await expect(getComputedStyle(canvas.getByText(/^Answers billing/)).color).not.toBe(title);
+  },
 };
 
 export const Monospace: Story = {
@@ -209,16 +295,16 @@ export const AsLabel: Story = {
 
 export const TechnicalValues: Story = {
   render: () => (
-    <div className="flex w-80 max-w-full flex-col gap-5">
+    <div className="flex w-80 max-w-full flex-col gap-4">
       <div className="grid gap-2">
         <Txt as="label" htmlFor="review-command" variant="label">
           Setup command
         </Txt>
-        <Input className="font-mono" id="review-command" defaultValue="pnpm install && pnpm test" />
+        <Input font="mono" id="review-command" defaultValue="pnpm install && pnpm test" />
       </div>
       <Tree>
         <Tree.File id="src/index.ts">
-          <Tree.Label className="font-mono">src/index.ts</Tree.Label>
+          <Tree.Label font="mono">src/index.ts</Tree.Label>
         </Tree.File>
       </Tree>
       <Txt variant="caption" tone="muted">
@@ -244,7 +330,7 @@ export const TechnicalValues: Story = {
 
 export const TextLeaves: Story = {
   render: () => (
-    <div className="flex w-80 max-w-full flex-col gap-5">
+    <div className="flex w-80 max-w-full flex-col gap-4">
       <div className="flex items-center justify-between rounded-lg border border-border p-3">
         <Txt as="span" variant="label">
           Layout stays on the div

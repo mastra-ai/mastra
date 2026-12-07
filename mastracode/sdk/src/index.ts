@@ -70,7 +70,9 @@ import {
   createMastraCodeGateway,
   getDynamicModel,
   getGoalJudgeModel,
+  prepareProviderWebSearchRoute,
   resolveModel,
+  resolveProviderWebSearchRoute,
   setHostModelRoute,
   startHostModelRouteOnRecentFallback,
 } from './agents/model.js';
@@ -129,6 +131,7 @@ import type { PluginProcessorEntries } from './plugins/types.js';
 import { PlanRejectionAbortProcessor } from './processors/plan-rejection-abort.js';
 import { RouteAwareStreamErrorRetryProcessor } from './processors/route-aware-stream-error-retry.js';
 import { createAmazonBedrockGateway } from './providers/amazon-bedrock-gateway.js';
+import { createAnthropicCacheProcessor } from './providers/anthropic-prompt-cache.js';
 import { setAuthStorage } from './providers/claude-max.js';
 import { createGitHubCopilotGateway } from './providers/github-copilot-gateway.js';
 import { setAuthStorage as setGitHubCopilotAuthStorage } from './providers/github-copilot.js';
@@ -166,6 +169,7 @@ import {
 } from './utils/project.js';
 import type { StorageConfig } from './utils/project.js';
 import { createSignalsPubSub } from './utils/signals-pubsub.js';
+import { resolveSignalsSocketRoot } from './utils/signals-socket-root.js';
 import { createStorage, createVectorStore } from './utils/storage-factory.js';
 import type { StorageResult } from './utils/storage-factory.js';
 import { createStorageMaintenance, DEFAULT_RETENTION, resolveLocalDbFiles } from './utils/storage-maintenance.js';
@@ -768,9 +772,27 @@ export async function createMastraCodeAgentController(config?: MastraCodeConfig)
   const configuredPubSub = config?.pubsub;
   const useUnixSocketPubSub =
     (config?.unixSocketPubSub ?? globalSettings.signals?.unixSocketPubSub ?? false) && process.platform !== 'win32';
+  // The socket root backs both the signals pubsub and the notification
+  // dispatch lease below. If it is unsafe (for example another user owns it),
+  // run without cross-process coordination rather than trust it. Without the
+  // lease, each process delivers its resources' due notifications unleased, as
+  // on Windows, so two instances of one project can both deliver one.
+  let signalsSocketRoot: string | undefined;
+  if (!configuredPubSub && process.platform !== 'win32') {
+    try {
+      signalsSocketRoot = resolveSignalsSocketRoot();
+    } catch (error) {
+      console.warn(
+        `Signals between Mastra Code instances are disabled, and instances of one project may each deliver the same scheduled notification: ${(error as Error).message}`,
+      );
+    }
+  }
   const ownSignalsPubSub =
-    !configuredPubSub && useUnixSocketPubSub
-      ? createSignalsPubSub(project.resourceId, { sharedAgentDiscovery: useCrossAgentSignals })
+    signalsSocketRoot && useUnixSocketPubSub
+      ? createSignalsPubSub(project.resourceId, {
+          sharedAgentDiscovery: useCrossAgentSignals,
+          rootDir: signalsSocketRoot,
+        })
       : undefined;
   const signalsPubSub = configuredPubSub ?? ownSignalsPubSub;
   const crossProcessPubSub = config?.crossProcessPubSub ?? Boolean(ownSignalsPubSub);
@@ -1018,8 +1040,8 @@ export async function createMastraCodeAgentController(config?: MastraCodeConfig)
   // too; on Windows there is none, and each process dispatches unleased.
   const ownsNotificationDispatch = !configuredPubSub;
   const dispatchLeasePubSub =
-    ownsNotificationDispatch && !ownSignalsPubSub && process.platform !== 'win32'
-      ? createSignalsPubSub(project.resourceId)
+    ownsNotificationDispatch && !ownSignalsPubSub && signalsSocketRoot
+      ? createSignalsPubSub(project.resourceId, { rootDir: signalsSocketRoot })
       : undefined;
   const notificationDispatchLeases = ownsNotificationDispatch
     ? (ownSignalsPubSub ?? dispatchLeasePubSub)?.getLeaseProvider()
@@ -1607,6 +1629,20 @@ export async function createMastraCodeAgentController(config?: MastraCodeConfig)
       tools: getGoalJudgeTools,
     },
     inputProcessors: async ({ requestContext }) => {
+      // The Mastra gateway's Chat Completions route keeps its own cache layout: with a project key the gateway owns
+      // the cache, and with an organization key the model's prompt-cache middleware marks it. A fallback hop can
+      // move a request between routes, so each model call is checked; a request-scoped router names its model
+      // `mastracode/<model id>`. A route that can't be read fails the model's own resolution too, so keep the marks.
+      const cacheProcessor = createAnthropicCacheProcessor(async ({ model }) => {
+        const id = model.id?.startsWith('mastracode/') ? model.id.slice('mastracode/'.length) : model.id;
+        if (!id) return false;
+        try {
+          await prepareProviderWebSearchRoute(id, { requestContext });
+          return resolveProviderWebSearchRoute(id, { requestContext }) === 'mastra-gateway';
+        } catch {
+          return false;
+        }
+      });
       // The Agent skips its own skills processor when one is configured, so this one is the only catalog.
       // An embedder that configures its own catalog or on-demand skill discovery keeps it alone.
       // The lane also runs outside requests, where a throw drops every processor: without a workspace,
@@ -1621,6 +1657,8 @@ export async function createMastraCodeAgentController(config?: MastraCodeConfig)
           new AccountStartNoticeProcessor({ credentialStore: authStorage }),
           ...readPluginProcessors().input.map(entry => entry.value),
           ...(pluginSignalLane?.getInputProcessors() ?? []),
+          // Last, so its cache marks see the prompt every other processor built.
+          ...(cacheProcessor ? [cacheProcessor] : []),
         ];
         const providesSkills = (p: (typeof rest)[number]) =>
           p.id === 'skills-processor' || ('providesSkillDiscovery' in p && p.providesSkillDiscovery === 'on-demand');

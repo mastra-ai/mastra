@@ -112,7 +112,7 @@ export function PhaseOutcomesList({
                   />
                   {problem.key && <FieldError>{problem.key}</FieldError>}
                 </Field>
-                <IconArrowRight aria-hidden className="mt-2 size-icon-xs shrink-0 text-muted-foreground" />
+                <IconArrowRight aria-hidden tone="muted" className="mt-2 size-icon-xs shrink-0" />
                 <Select
                   value={outcome.to}
                   disabled={disabled}

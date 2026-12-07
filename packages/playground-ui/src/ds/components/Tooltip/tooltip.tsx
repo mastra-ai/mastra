@@ -6,6 +6,8 @@ import * as React from 'react';
 
 import { FLOATING_POSITION_METHOD } from '@/ds/primitives/floating';
 import { overlaySurfaceStyle } from '@/ds/primitives/raised-surface';
+import { termClassName } from '@/ds/primitives/term';
+import { focusRing } from '@/ds/primitives/transitions';
 import { cn } from '@/lib/utils';
 
 type TooltipProviderProps = Omit<TooltipPrimitive.Provider.Props, 'delay' | 'timeout'> & {
@@ -31,18 +33,38 @@ function TooltipProvider({ delay, delayDuration, timeout, skipDelayDuration, ...
 
 const Tooltip = TooltipPrimitive.Root;
 
-type TooltipTriggerProps = TooltipPrimitive.Trigger.Props & {
+type TooltipTriggerProps = Omit<TooltipPrimitive.Trigger.Props, 'className'> & {
+  className?: string;
   /** @deprecated Use Base UI's native `render` prop instead for stronger composition typing. */
   asChild?: boolean;
+  /**
+   * Text with more behind it: the dotted underline and help cursor of a HoverCard term, in the ink of the text
+   * around it. Opt-in, because a trigger can also be a chart point, a header cell or an icon.
+   */
+  term?: boolean;
+  /**
+   * The trigger is not a control (a label, a badge, an icon): it joins the tab order so keyboard users can open the
+   * tooltip too, shows the focus ring, and keeps the arrow cursor over its text.
+   */
+  focusable?: boolean;
 };
 
 const TooltipTrigger = React.forwardRef<HTMLButtonElement, TooltipTriggerProps>(
-  ({ asChild, render, children, ...props }, ref) => {
+  ({ asChild, render, children, className, term = false, focusable = false, ...props }, ref) => {
+    const look =
+      cn(
+        focusable && cn('cursor-default rounded-sm', focusRing),
+        term && termClassName,
+        // A bare trigger is a button inside text: it takes the text's case, which a button otherwise resets.
+        !asChild && render === undefined && '[text-transform:inherit]',
+        className,
+      ) || undefined;
+    const focusProps = focusable ? { tabIndex: 0 } : {};
     if (asChild && React.isValidElement(children)) {
-      return <TooltipPrimitive.Trigger ref={ref} render={children} {...props} />;
+      return <TooltipPrimitive.Trigger ref={ref} render={children} className={look} {...focusProps} {...props} />;
     }
     return (
-      <TooltipPrimitive.Trigger ref={ref} render={render} {...props}>
+      <TooltipPrimitive.Trigger ref={ref} render={render} className={look} {...focusProps} {...props}>
         {children}
       </TooltipPrimitive.Trigger>
     );
@@ -103,7 +125,7 @@ const TooltipContent = React.forwardRef<HTMLDivElement, TooltipContentProps>(
             // Base UI omits the tooltip role queried by existing consumers.
             role="tooltip"
             className={cn(
-              'relative z-100 flex origin-(--transform-origin) flex-col rounded-lg px-2.5 py-1.5 text-caption text-foreground transition-[transform,scale,opacity] duration-150',
+              'relative z-100 flex origin-(--transform-origin) flex-col rounded-lg px-3 py-1.5 text-caption text-foreground transition-[transform,scale,opacity] duration-150',
               overlaySurfaceStyle,
               'data-[starting-style]:scale-95 data-[starting-style]:opacity-0',
               'data-[ending-style]:scale-95 data-[ending-style]:opacity-0',

@@ -94,6 +94,59 @@ describe('importer flush statements (PostgreSQL, as Platform runs it)', () => {
     }
   });
 
+  it('writes 200 or 500 sequence items with two sink reads beside the bulk statements', async () => {
+    await pool.query(`DROP SCHEMA IF EXISTS ${schemaName} CASCADE`);
+    await pool.query(`CREATE SCHEMA ${schemaName}`);
+    const knowledge = new Knowledge({
+      scopes: { 'docs:$orgId': {} },
+      storage: new PostgresStore({ id: 'sequence-statements', pool, schemaName, transactionTimeoutHeadroomMs: 1_000 }),
+      importers: [new Notes({ id: 'b1', target: 'docs:acme#site' })],
+    });
+    const host = knowledge.importers!.host;
+    const started = await host.startRun('b1');
+    if (started.status !== 'started') throw new Error('run did not start');
+    let seq = 0;
+    const flush = async (ops: KnowledgeImporterOp[]) => {
+      const query = vi.spyOn(Client.prototype, 'query');
+      try {
+        const receipt = await host.flush({
+          runId: started.runId,
+          generation: started.generation,
+          seq: ++seq,
+          digest: await knowledgeImporterFlushDigest({ ops }),
+          ops,
+        });
+        return { receipt, statements: query.mock.calls.length };
+      } finally {
+        query.mockRestore();
+      }
+    };
+    const items = (n: number, tag: string): KnowledgeImporterOp[] =>
+      Array.from({ length: n }, (_, i) => ({
+        op: 'sequenceItem',
+        sequence: 'feed',
+        sequenceItem: {
+          externalId: `${tag}-${i}`,
+          occurredAt: new Date(Date.UTC(2026, 10, 29, 10, 0, 0, i)).toISOString(),
+          body: `message ${i}`,
+        },
+      }));
+    await flush([{ op: 'upsert', item: { sourceId: 'feed', title: 'Feed', body: '', sequence: {} } }]);
+    // The same flush with no items is the host's own cost; the items add only the sequence phase.
+    const baseline = (await flush([])).statements;
+    // Per sequence the sink adds one node read and one sequence read to the store's bulk upsert,
+    // which sequence-batch-writes.test.ts pins at 5 statements for 200 items and 11 for 500; inside
+    // the flush's transaction that upsert is a savepoint, which adds SAVEPOINT and RELEASE.
+    for (const [n, store] of [
+      [200, 5],
+      [500, 11],
+    ] as const) {
+      const written = await flush(items(n, `m${n}`));
+      expect(written.receipt).toMatchObject({ refused: [], items: { created: n, refused: 0 } });
+      expect(written.statements - baseline).toBe(2 + 2 + store);
+    }
+  });
+
   it('settles 5, 20 or 40 children whose parent arrives later in at most 60 statements plus one a move', async () => {
     await pool.query(`DROP SCHEMA IF EXISTS ${schemaName} CASCADE`);
     await pool.query(`CREATE SCHEMA ${schemaName}`);

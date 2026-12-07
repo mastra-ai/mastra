@@ -108,9 +108,11 @@ export function LogViewRows<T extends LogViewLine>({
         <LogStream.HeaderCell>Message</LogStream.HeaderCell>
       </LogStream.Header>
       {logs.length === 0 && (
-        <Txt variant="body-sm" tone="muted" className="col-span-full px-3 py-2">
-          No logs match your search
-        </Txt>
+        <div className="col-span-full px-3 py-2">
+          <Txt variant="body-sm" tone="muted">
+            No logs match your search
+          </Txt>
+        </div>
       )}
       {pagesAbove && pageEdge}
       <LogStream.Spacer height={paddingTop} />

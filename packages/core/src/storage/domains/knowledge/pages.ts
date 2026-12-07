@@ -283,7 +283,23 @@ export const MAX_KNOWLEDGE_PAGE_DEPTH = 10;
  *
  * @experimental
  */
-export const MAX_KNOWLEDGE_MOVE_PAGES = 500;
+export const MAX_KNOWLEDGE_MOVE_PAGES = 10_000;
+
+/**
+ * Most pages one delete with children may remove (the page and everything under it). They go in
+ * transactions of {@link MAX_KNOWLEDGE_DELETE_CHUNK_PAGES} pages, deepest first, where the store has them.
+ *
+ * @experimental
+ */
+export const MAX_KNOWLEDGE_DELETE_PAGES = 10_000;
+
+/**
+ * Most pages one transaction of a delete with children removes, which bounds how long it holds its
+ * locks.
+ *
+ * @experimental
+ */
+export const MAX_KNOWLEDGE_DELETE_CHUNK_PAGES = 1_000;
 
 /** @experimental */
 export const MAX_KNOWLEDGE_PAGE_LIST_LIMIT = 100;
@@ -725,7 +741,9 @@ export type KnowledgePageActivityAction =
   | 'note-removed'
   | 'note-restored'
   | 'pin-added'
-  | 'pin-removed';
+  | 'pin-removed'
+  /** An item of the page's sequence was written or removed (one event per write call). */
+  | 'sequence-updated';
 
 /** @experimental */
 export interface KnowledgePageActivityEvent {

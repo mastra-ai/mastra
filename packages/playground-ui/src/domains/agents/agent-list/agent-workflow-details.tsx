@@ -1,7 +1,7 @@
 import type { GetAgentResponse } from '@mastra/client-js';
 import { useId } from 'react';
 import { Button } from '@/ds/components/Button';
-import { CardDescription, CardTitle } from '@/ds/components/Card';
+import { CardTitle } from '@/ds/components/Card';
 import { HoverCard, HoverCardContent, HoverCardTrigger } from '@/ds/components/HoverCard';
 import { Txt } from '@/ds/components/Txt';
 import { WorkflowIcon } from '@/ds/icons/WorkflowIcon';
@@ -57,11 +57,13 @@ export function AgentWorkflowDetails({ agentName, workflows }: AgentWorkflowDeta
           >
             {workflowEntries.map(([workflowKey, workflow]) => (
               <li key={workflowKey} className="grid gap-1">
-                <Txt as="span" variant="column" tone="ink" className="overflow-wrap-anywhere">
+                <Txt as="span" variant="column" tone="ink" wrap="anywhere">
                   {workflow.name || workflowKey}
                 </Txt>
                 {workflow.description ? (
-                  <CardDescription className="overflow-wrap-anywhere">{workflow.description}</CardDescription>
+                  <Txt variant="caption" tone="muted" wrap="anywhere">
+                    {workflow.description}
+                  </Txt>
                 ) : null}
               </li>
             ))}

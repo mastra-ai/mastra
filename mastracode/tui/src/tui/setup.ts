@@ -91,10 +91,12 @@ export function setupKeyboardShortcuts(
       return;
     }
 
+    state.themeSync?.pause();
     state.ui.stop();
     const onContinue = () => {
       state.ui.start();
       state.ui.requestRender();
+      void state.themeSync?.resume();
     };
     process.once('SIGCONT', onContinue);
     try {
@@ -103,6 +105,7 @@ export function setupKeyboardShortcuts(
       process.off('SIGCONT', onContinue);
       state.ui.start();
       state.ui.requestRender();
+      void state.themeSync?.resume();
       showError(state, 'Unable to suspend in the current terminal');
     }
   });
@@ -422,6 +425,9 @@ export function setupAutocomplete(state: TUIState): void {
   const slashCommands: SlashCommand[] = [
     { name: 'new', description: 'Start a new thread' },
     { name: 'clone', description: 'Clone the current thread' },
+    { name: 'branch', description: 'Branch the current thread from its latest message' },
+    { name: 'parent', description: 'Switch to the parent thread of a branch' },
+    { name: 'branches', description: 'List and switch to branches of this thread' },
     { name: 'thread', description: 'Show current thread info' },
     { name: 'threads', description: 'Switch between threads' },
     { name: 'resume', description: 'Alias for /threads' },

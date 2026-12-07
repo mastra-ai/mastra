@@ -216,7 +216,7 @@ function qualifier(schemaName?: string) {
 }
 
 /** Collects bind parameters and hands back their `$n` placeholders. */
-class Params {
+export class Params {
   readonly values: unknown[] = [];
   add(value: unknown): string {
     this.values.push(value);
@@ -229,7 +229,7 @@ class Params {
  * check in it. A large frontier travels as a handful of array parameters (`= ANY($n::text[])`,
  * `unnest`), never as a long `IN (...)` list.
  */
-class ReadFilter {
+export class ReadFilter {
   readonly #all: boolean;
   readonly #pages: string;
   readonly #addresses?: string;
@@ -442,7 +442,7 @@ function toListedPin(row: Row): KnowledgeListedPin {
   return { ...toPin(row), pageName: String(row.pageName) };
 }
 
-function escapeLike(term: string): string {
+export function escapeLike(term: string): string {
   return term.replace(/[\\%_]/g, match => `\\${match}`);
 }
 
@@ -523,17 +523,33 @@ function isUniqueViolation(error: unknown): boolean {
 /** Rounds of lock-and-reread before a move whose subtree keeps changing is refused. */
 const MOVE_LOCK_ROUNDS = 3;
 
+/** Called after a page write that can change its sequence item: `from` is the page's parent before it. */
+export type PgPagePlaced = (
+  tx: TxClient,
+  pageId: string,
+  from: string | null,
+  options?: { reposition?: boolean; actor?: string },
+) => Promise<void>;
+
 export class PgKnowledgePages implements KnowledgePageStore {
   readonly #client: DbClient;
   readonly #schemaName?: string;
   readonly #bounds: () => Promise<PgKnowledgePagesBounds>;
   readonly #q: (table: string) => string;
+  /** Keeps sequence page items in step with a child page, in the page's write transaction. */
+  readonly #placed?: PgPagePlaced;
 
-  constructor(options: { client: DbClient; schemaName?: string; bounds: () => Promise<PgKnowledgePagesBounds> }) {
+  constructor(options: {
+    client: DbClient;
+    schemaName?: string;
+    bounds: () => Promise<PgKnowledgePagesBounds>;
+    placed?: PgPagePlaced;
+  }) {
     this.#client = options.client;
     this.#schemaName = options.schemaName;
     this.#bounds = options.bounds;
     this.#q = qualifier(options.schemaName);
+    this.#placed = options.placed;
   }
 
   get #pages() {
@@ -614,11 +630,6 @@ export class PgKnowledgePages implements KnowledgePageStore {
         iso(event.at),
       ],
     );
-  }
-
-  async #lockPage(db: Queryable, id: string): Promise<KnowledgePage | null> {
-    const rows = await this.#rows(db, `SELECT * FROM ${this.#pages} WHERE "id" = $1 FOR UPDATE`, [id]);
-    return rows[0] ? toPage(rows[0]) : null;
   }
 
   async #requireLivePage(db: Queryable, id: string, lock = true): Promise<KnowledgePage> {
@@ -727,6 +738,20 @@ export class PgKnowledgePages implements KnowledgePageStore {
       [arriving.rootId ?? arriving.childrenOf, parentId, exceptId ?? null],
     );
     if (rows[0]) throw new core.KnowledgePageKeyConflictError(String(rows[0].key), parentId);
+  }
+
+  /**
+   * Locks two live pages in the one order every structural writer uses: an ancestor before its
+   * descendant (as marking a sequence and locking a subtree do), and otherwise the lower id first.
+   * `maybeAncestor` is the page that may sit above `other`; the pair comes back in argument order.
+   */
+  async #lockPair(db: Queryable, maybeAncestor: string, other: string): Promise<[KnowledgePage, KnowledgePage]> {
+    if (maybeAncestor < other || (await this.#isInSubtree(db, maybeAncestor, other))) {
+      const first = await this.#requireLivePage(db, maybeAncestor);
+      return [first, await this.#requireLivePage(db, other)];
+    }
+    const second = await this.#requireLivePage(db, other);
+    return [await this.#requireLivePage(db, maybeAncestor), second];
   }
 
   async #isInSubtree(db: Queryable, rootId: string, candidateId: string): Promise<boolean> {
@@ -1318,7 +1343,7 @@ export class PgKnowledgePages implements KnowledgePageStore {
     }
     return this.#tx(async tx => {
       const parent = await this.#requireLivePage(tx, input.parentId);
-      return this.#insertPage(tx, {
+      const page = await this.#insertPage(tx, {
         id: input.id,
         parent,
         key: input.key,
@@ -1329,6 +1354,9 @@ export class PgKnowledgePages implements KnowledgePageStore {
         provenance: input.provenance,
         at: new Date(),
       });
+      if (!this.#placed) return page;
+      await this.#placed(tx, page.id, null, { reposition: input.position === undefined });
+      return toPage((await this.#rows(tx, `SELECT * FROM ${this.#pages} WHERE "id" = $1`, [page.id]))[0]!);
     });
   }
 
@@ -1421,6 +1449,7 @@ export class PgKnowledgePages implements KnowledgePageStore {
         `UPDATE ${this.#pages} SET ${sets.join(', ')} WHERE "id" = $1 RETURNING *`,
         params.values,
       );
+      if (input.name !== undefined) await this.#placed?.(tx, input.id, page.parentId);
       await this.#logActivity(tx, {
         action: 'page-updated',
         scopeId: page.scopeId,
@@ -1435,17 +1464,19 @@ export class PgKnowledgePages implements KnowledgePageStore {
   async movePage(input: MoveKnowledgePageInput): Promise<KnowledgePage> {
     const core = await loadPagesCore();
     return this.#tx(async tx => {
-      const page = await this.#requireLivePage(tx, input.id);
+      if (input.parentId === input.id) {
+        throw new Error(`Knowledge page ${input.id} can't move under itself or its own subtree`);
+      }
+      const [parent, page] = await this.#lockPair(tx, input.parentId, input.id);
       if (page.version !== input.expectedVersion) throw new KnowledgeConflictError(input.id);
       if (page.isScope) throw new Error(`Knowledge scope page ${input.id} can't be moved`);
       if (input.key !== undefined) {
         const problem = knowledgePageKeyProblem(input.key);
         if (problem) throw new Error(problem);
       }
-      if (input.parentId === input.id || (await this.#isInSubtree(tx, input.id, input.parentId))) {
+      if (await this.#isInSubtree(tx, input.id, input.parentId)) {
         throw new Error(`Knowledge page ${input.id} can't move under itself or its own subtree`);
       }
-      const parent = await this.#requireLivePage(tx, input.parentId);
       const live = await this.#lockStableSubtree(tx, input.id, core.MAX_KNOWLEDGE_MOVE_PAGES);
       const stats = await this.#subtreeStats(tx, input.id);
       if (stats.live + 1 > core.MAX_KNOWLEDGE_MOVE_PAGES) {
@@ -1503,7 +1534,9 @@ export class PgKnowledgePages implements KnowledgePageStore {
           provenance: input.provenance,
           at: now,
         });
-        return toPage(rows[0]!);
+        if (!this.#placed) return toPage(rows[0]!);
+        await this.#placed(tx, input.id, page.parentId, { reposition: input.position === undefined });
+        return toPage((await this.#rows(tx, `SELECT * FROM ${this.#pages} WHERE "id" = $1`, [input.id]))[0]!);
       } catch (error) {
         if (isUniqueViolation(error))
           throw new KnowledgeConflictError(
@@ -1519,12 +1552,7 @@ export class PgKnowledgePages implements KnowledgePageStore {
     return this.#tx(async tx => {
       if (input.sourceId === input.targetId)
         throw new Error(`Knowledge page ${input.sourceId} can't merge into itself or its own subtree`);
-      // Lock in id order so two opposing merges can't deadlock.
-      const [firstId, secondId] = [input.sourceId, input.targetId].sort();
-      await this.#lockPage(tx, firstId!);
-      await this.#lockPage(tx, secondId!);
-      const source = await this.#requireLivePage(tx, input.sourceId, false);
-      const target = await this.#requireLivePage(tx, input.targetId, false);
+      const [target, source] = await this.#lockPair(tx, input.targetId, input.sourceId);
       if (source.version !== input.sourceVersion) throw new KnowledgeConflictError(input.sourceId);
       if (source.isScope || target.isScope) throw new Error("Knowledge scope pages can't be merged");
       if (await this.#isInSubtree(tx, source.id, target.id)) {
@@ -1549,14 +1577,23 @@ export class PgKnowledgePages implements KnowledgePageStore {
           `${this.#subtree('$1')} UPDATE ${this.#pages} SET "scopeId" = $2, "depth" = "depth" + $3 WHERE "id" IN (SELECT "id" FROM sub)`,
           [source.id, target.scopeId, delta],
         );
-        await tx.query(`UPDATE ${this.#pages} SET "parentId" = $2 WHERE "parentId" = $1 AND NOT "isScope"`, [
-          source.id,
-          target.id,
-        ]);
+        const moved = await this.#rows(
+          tx,
+          `WITH moved AS (UPDATE ${this.#pages} SET "parentId" = $2 WHERE "parentId" = $1 AND NOT "isScope" RETURNING "id", "position", "deletedAt")
+           SELECT "id" FROM moved WHERE "deletedAt" IS NULL ORDER BY "position" COLLATE "C", "id" COLLATE "C"`,
+          [source.id, target.id],
+        );
+        // Live children join the target's sequence, if it is one, after its items in their old order.
+        for (const child of moved)
+          await this.#placed?.(tx, String(child.id), source.id, {
+            reposition: true,
+            actor: input.provenance.author,
+          });
       } catch (error) {
         if (isUniqueViolation(error)) throw new KnowledgeConflictError(source.id);
         throw error;
       }
+      await this.#placed?.(tx, source.id, source.parentId);
       await tx.query(`UPDATE ${this.#notes} SET "pageId" = $2 WHERE "pageId" = $1`, [source.id, target.id]);
       await tx.query(
         `DELETE FROM ${this.#mentions} m WHERE m."pageId" = $1 AND EXISTS (SELECT 1 FROM ${this.#mentions} t WHERE t."noteId" = m."noteId" AND t."pageId" = $2)`,
@@ -1612,6 +1649,7 @@ export class PgKnowledgePages implements KnowledgePageStore {
         `UPDATE ${this.#pages} SET "deletedAt" = $2, "deletedBy" = $3, "version" = "version" + 1, "updatedAt" = $2, "updatedBy" = $4::jsonb WHERE "id" = $1 RETURNING *`,
         [input.id, iso(now), input.deletedBy, JSON.stringify({ author: input.deletedBy })],
       );
+      await this.#placed?.(tx, input.id, page.parentId);
       await tx.query(`DELETE FROM ${this.#pins} WHERE "pageId" = $1`, [input.id]);
       await this.#logActivity(tx, {
         action: 'page-deleted',
@@ -2653,11 +2691,13 @@ export class PgKnowledgePages implements KnowledgePageStore {
   }
 
   /** Deletes every row but keeps the tables and the schema-version marker. */
-  async clearAll(): Promise<void> {
+  /** `alsoClear` (qualified names) go in the same `TRUNCATE`, so either every table clears or none does. */
+  async clearAll(alsoClear: string[] = []): Promise<void> {
     const t = PG_KNOWLEDGE_PAGES_TABLES;
-    const tables = [t.activity, t.pins, t.mentions, t.stamps, t.notes, t.links, t.pages]
-      .map(name => this.#q(name))
-      .join(', ');
+    const tables = [
+      ...alsoClear,
+      ...[t.activity, t.pins, t.mentions, t.stamps, t.notes, t.links, t.pages].map(name => this.#q(name)),
+    ].join(', ');
     await this.#client.query(`TRUNCATE ${tables}`);
   }
 
