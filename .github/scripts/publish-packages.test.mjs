@@ -22,7 +22,8 @@ const script = fileURLToPath(new URL('./publish-packages.mjs', import.meta.url))
 // `hiddenForReads` leaves it out of a package's first N reads, and
 // `neverInstallable` never lists it, like a version npm staged.
 // `truncatedTarballs` cut their download short after the headers, and
-// `slowTarballs` answer only after a delay.
+// `slowTarballs` answer only after a delay, and `corruptTarballs` download in
+// full but don't match dist.integrity.
 //
 // `tlogConflict` answers a package's next N PUTs with the 409 npm's provenance
 // signing gets from the sigstore transparency log. With `uploadedDespiteConflict`
@@ -43,6 +44,7 @@ async function startRegistry(
     neverInstallable = [],
     truncatedTarballs = [],
     slowTarballs = {},
+    corruptTarballs = [],
   } = {},
 ) {
   const versions = new Set(published);
@@ -93,6 +95,11 @@ async function startRegistry(
         if (!ok) {
           res.writeHead(404);
           res.end();
+          return;
+        }
+        if (corruptTarballs.includes(pkg)) {
+          res.writeHead(200, { 'content-length': String(tarballBytes.length) });
+          res.end(Buffer.from('xyz'));
           return;
         }
         if (truncatedTarballs.includes(pkg)) {
@@ -392,6 +399,20 @@ test('--move-latest moves nothing when a version never becomes installable, like
 
 test('--move-latest does not count a tarball download that stops partway', async t => {
   const registry = await startRegistry(t, { truncatedTarballs: ['@fx/voice'], dependencies: releaseDependencies });
+  const cwd = makeWorkspace(t, registry.url, releasePackages);
+
+  const { status, output } = await run(cwd, registry.url, ['--tag', 'pre-latest', '--move-latest'], {
+    PUBLISH_INSTALLABLE_POLL_MS: '200',
+    PUBLISH_INSTALLABLE_TIMEOUT_MS: '1500',
+  });
+
+  assert.equal(status, 1, output);
+  assert.deepEqual(registry.state.distTagPuts, []);
+  assert.match(output, /latest was not moved: @fx\/voice@1\.0\.0\./);
+});
+
+test('--move-latest does not count a tarball that does not match dist.integrity', async t => {
+  const registry = await startRegistry(t, { corruptTarballs: ['@fx/voice'], dependencies: releaseDependencies });
   const cwd = makeWorkspace(t, registry.url, releasePackages);
 
   const { status, output } = await run(cwd, registry.url, ['--tag', 'pre-latest', '--move-latest'], {
