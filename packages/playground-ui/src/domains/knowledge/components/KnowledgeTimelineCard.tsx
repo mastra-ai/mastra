@@ -84,6 +84,11 @@ export interface KnowledgeTimelineCardProps {
   style?: CSSProperties;
 }
 
+/** Link counts written as the graph's circles write them: `→in` first, then `out→`. */
+function linkGlyphs(links: { in: number; out: number }) {
+  return [links.in > 0 ? `→${links.in}` : '', links.out > 0 ? `${links.out}→` : ''].filter(Boolean).join(' ');
+}
+
 /**
  * A timeline opened in place in the graph: its name and how many items it shows of how many, one row per
  * item, and Newer/Older to page. Lines to the rows are the graph's to draw; this is layout only.
@@ -126,14 +131,15 @@ export function KnowledgeTimelineCard({
             {name}
           </Txt>
           {pageLinks && pageLinks.in + pageLinks.out > 0 ? (
-            <span className="flex shrink-0 gap-2">
-              <Txt as="span" variant="meta" tone="muted" className="tabular-nums">
-                {pageLinks.out} out
-              </Txt>
-              <Txt as="span" variant="meta" tone="muted" className="tabular-nums">
-                {pageLinks.in} in
-              </Txt>
-            </span>
+            <Txt
+              as="span"
+              variant="meta"
+              tone="muted"
+              aria-label={`Links: ${pageLinks.in} in, ${pageLinks.out} out`}
+              className="shrink-0 tabular-nums"
+            >
+              {linkGlyphs(pageLinks)}
+            </Txt>
           ) : null}
         </div>
       </div>
@@ -171,11 +177,10 @@ export function KnowledgeTimelineCard({
                   <span className="min-w-0 flex-1 truncate">{item.title ?? 'Untitled'}</span>
                   {links && links.in + links.out > 0 ? (
                     <span
-                      aria-label={`${links.out} out, ${links.in} in`}
+                      aria-label={`${links.in} in, ${links.out} out`}
                       className="shrink-0 text-caption text-muted-foreground tabular-nums"
                     >
-                      {links.out > 0 ? `${links.out}→` : ''}
-                      {links.in > 0 ? `→${links.in}` : ''}
+                      {linkGlyphs(links)}
                     </span>
                   ) : null}
                   {hidden > 0 ? (
