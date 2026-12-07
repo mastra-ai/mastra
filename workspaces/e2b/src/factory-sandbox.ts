@@ -222,12 +222,8 @@ export class E2BFactorySandbox extends FactorySandbox<E2BFactorySandboxSettings>
     };
     // Logs only when asked for: one page from the offset, like E2B's own read.
     if (logsOffset === undefined) return reply;
-    const logs = response.logEntries?.length
-      ? response.logEntries.map(entry => entry.toString())
-      : response.logs?.length
-        ? response.logs
-        : undefined;
-    return { ...reply, ...(logs ? { logs } : {}) };
+    const logs = response.logEntries?.map(entry => entry.toString()) ?? [];
+    return { ...reply, ...(logs.length ? { logs } : {}) };
   }
 
   async #listBuilds(ctx: FactorySandboxContext, settings: E2BFactorySandboxSettings): Promise<FactorySandboxBuild[]> {
