@@ -1,27 +1,27 @@
 # Try the support demo
 
-In Studio, the signed-in user owns each run. The request context preset determines which example user PostHog evaluates. Use a fresh chat for each Agent Router request, which accepts one message at a time.
+Sign in to local Mastra Studio using the [README quickstart](../README.md). The signed-in user owns each workflow run. The request context preset selects the example user PostHog evaluates. Start a fresh chat for each Agent Router request.
 
 ## Run the workflow in Studio
 
-1. Open **Workflows** and select `supportWorkflow` (`support-workflow`). It picks the implementation from the flag assignment.
-2. Open **Request context**, select a preset, and click **Save**. Leave initial state empty.
+1. Open **Workflows** and select `supportWorkflow` (`support-workflow`).
+2. Under **Request context**, choose a preset and click **Save**. Leave the initial state empty.
 3. Run with `{"message":"The nightly sync failed after a token rotation. What should I check?"}`.
-4. Compare `agentId` and `decisions` with the assignments below.
+4. Compare `agentId` and `decisions` with the table.
 
 ## Expected assignments
 
-| Profile | Agent              | Model variant and model       | Document tool | Workflow implementation   |
+With the [example PostHog rules](posthog-setup.md) in place, successful flag evaluations give these assignments.
+
+| Profile | Agent              | Model variant and model       | Document tool | Workflow                  |
 | ------- | ------------------ | ----------------------------- | ------------- | ------------------------- |
 | Alice   | `support-agent-v2` | `beta`, `openai/gpt-5-mini`   | Available     | `support-workflow-beta`   |
 | Bob     | `support-agent`    | `stable`, `openai/gpt-5-nano` | Available     | `support-workflow-stable` |
 | Charlie | `support-agent`    | `stable`, `openai/gpt-5-nano` | Disabled      | `support-workflow-stable` |
 
-The table assumes the [example PostHog rules](posthog-setup.md) and successful flag evaluations. See the [kill switch walkthrough](rollout-and-rollback.md#stop-beta-behavior-on-new-runs) for fallback behavior.
-
 ## Try the document tool
 
-Run this prompt as Bob, then start a fresh run as Charlie.
+Run this prompt as Bob, then as Charlie in a fresh run.
 
 ```text
 Use the document analysis tool if it is available. List the headings, unchecked items, and word count.
@@ -32,26 +32,27 @@ The nightly sync failed after a token rotation.
 - [x] Confirm the service is reachable.
 ```
 
-Look for the `analyzeDocument` call (`document-analysis`) in Bob's trace. Its result should identify `Sync incident` as the heading and `Verify the rotated token.` as the only unchecked item. Charlie's trace should show no document tool call.
+Bob's trace should show an `analyzeDocument` call with `Sync incident` as the heading and `Verify the rotated token.` as the only unchecked item. Charlie's trace should show no document tool call.
 
 ## Call the HTTP endpoint
 
-From the project directory, run this with the dev server running. Each bearer token selects the corresponding profile.
+Run from the project directory while the dev server is running. For a hosted run, set `SERVER_URL` and supply the deployed tokens through your shell environment. Set `DEMO_PROFILE=Alice` to check only Alice.
 
 ```sh
-node --env-file=.env --input-type=module <<'JS'
+node --env-file-if-exists=.env --input-type=module <<'JS'
+const serverUrl = process.env.SERVER_URL || 'http://localhost:4111';
 const message = 'The integration stopped syncing after a token rotation. Where should I start?';
-const profiles = {
-  Alice: 'DEMO_ALICE_TOKEN',
-  Bob: 'DEMO_BOB_TOKEN',
-  Charlie: 'DEMO_CHARLIE_TOKEN',
-};
 
-for (const [profile, tokenEnv] of Object.entries(profiles)) {
-  const response = await fetch('http://localhost:4111/demo/support', {
+const profiles = process.env.DEMO_PROFILE ? [process.env.DEMO_PROFILE.toUpperCase()] : ['ALICE', 'BOB', 'CHARLIE'];
+
+for (const profile of profiles) {
+  const tokenName = `DEMO_${profile}_TOKEN`;
+  const token = process.env[tokenName];
+  if (!token) throw new Error(`Set ${tokenName} before sending a request.`);
+  const response = await fetch(new URL('/demo/support', serverUrl), {
     method: 'POST',
     headers: {
-      Authorization: `Bearer ${process.env[tokenEnv]}`,
+      Authorization: `Bearer ${token}`,
       'Content-Type': 'application/json',
     },
     body: JSON.stringify({ message }),
@@ -62,4 +63,8 @@ for (const [profile, tokenEnv] of Object.entries(profiles)) {
 JS
 ```
 
-A `200` response contains `answer`, `agentId`, and `decisions`. Missing or invalid credentials return `401`. A protected action blocked after admission returns `409` with a structured `stop`. The endpoint runs the selected agent. Its `workflowVariant` field shows which implementation the Studio workflow would pick for the same flag assignment.
+A `200` response contains `answer`, `agentId`, and `decisions`. The endpoint runs the selected agent and reports which `workflowVariant` the Studio workflow would use. Invalid or missing credentials return `401`. A protected action blocked after admission returns `409` with a structured `stop`.
+
+## Try the alpha route
+
+Send the same request to `POST /demo/alpha`. With the demo rules, Bob gets `agentId` set to `alpha-agent`, while Alice and Charlie get `403` before generation. Use this HTTP route to run AlphaAgent. Studio lists the agent for inspection.
