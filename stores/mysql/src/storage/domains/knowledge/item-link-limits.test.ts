@@ -1,14 +1,13 @@
-import { describe, expect, it } from 'vitest';
+import { createPool } from 'mysql2/promise';
+import { afterAll, describe, expect, it } from 'vitest';
 
-import { MySQLKnowledgePages } from './pages';
+import { StoreOperationsMySQL } from '../operations';
+import { KnowledgeMySQL } from './index';
 
-// No sequences here, so these reads find nothing, but they refuse a limit every other store refuses.
-const unused = {
-  execute: async () => {
-    throw new Error('no query expected');
-  },
-};
-const store = new MySQLKnowledgePages({ read: unused, transaction: operation => operation(unused) });
+// The public domain must return empty reads without connecting: this adapter has no sequences.
+const pool = createPool({ host: '127.0.0.1', port: 1 });
+const store = new KnowledgeMySQL({ pool, operations: new StoreOperationsMySQL({ pool, database: 'unused' }) });
+afterAll(() => pool.end());
 
 describe('MySQL item link reads', () => {
   it.each([0, 101, 1.5])('refuse limit %s like the stores with sequences', async limit => {
