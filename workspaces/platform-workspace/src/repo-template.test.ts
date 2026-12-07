@@ -742,7 +742,7 @@ describe('createRepoTemplate with repos', () => {
       markerStepAt(repoSetupMarkerPath('widgets'), 'exit 7').args[0],
     ]);
     // The helper is installed once, then each step of the repository calls it.
-    expect(commands(guarded).slice(0, 6)).toEqual([
+    const guardedSteps = [
       repoHelperInstallCommand(),
       ...guardedRepoSteps({
         repoDir: 'widgets',
@@ -752,9 +752,10 @@ describe('createRepoTemplate with repos', () => {
         marker: { path: repoSetupMarkerPath('widgets'), content: setupMarkerContent('exit 7') },
         continueOnFailure: true,
       }),
-    ]);
+    ];
+    expect(commands(guarded).slice(0, guardedSteps.length)).toEqual(guardedSteps);
     // The workspace steps still fail the build.
-    expect(commands(guarded).slice(6)).toEqual(plainCommands.slice(5));
+    expect(commands(guarded).slice(guardedSteps.length)).toEqual(plainCommands.slice(5));
   });
 
   it('clones a repository unpinned when its head cannot be resolved, keeping the others pinned', async () => {

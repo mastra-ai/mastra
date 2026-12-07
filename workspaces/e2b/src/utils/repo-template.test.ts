@@ -657,7 +657,7 @@ describe('createRepoTemplate with repos', () => {
     mockHeads({ 'acme/widgets': PRIVATE_SHA });
     const spec = await resolve(listOptions);
     const steps = runSteps(await serializedSteps(spec));
-    expect(steps.some(step => step.includes(`checkout widgets '${PRIVATE_SHA}'`))).toBe(true);
+    expect(steps.some(step => step.includes('checkout widgets') && step.includes(`'${PRIVATE_SHA}'`))).toBe(true);
     expect(steps.some(step => step.includes('checkout hello'))).toBe(false);
     expect(spec.ref.endsWith(':current')).toBe(true);
   });

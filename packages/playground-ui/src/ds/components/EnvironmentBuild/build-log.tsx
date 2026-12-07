@@ -351,7 +351,6 @@ function LogTime({ at, elapsed }: { at: number; elapsed: string }) {
 
 const RESULT_STEP: Record<string, { ok: string; failed: string }> = {
   clone: { ok: 'cloned', failed: 'clone failed' },
-  fetch: { ok: 'fetched the commit', failed: "couldn't fetch the commit" },
   checkout: { ok: 'checked out the commit', failed: "couldn't check out the commit" },
   setup: { ok: 'setup command finished', failed: 'setup command failed' },
 };
@@ -386,16 +385,10 @@ function RepoStepText({ step }: { step: NonNullable<BuildLogLine['repoStep']> })
       return <span>Install build helpers</span>;
     case 'clone':
       return <span>Clone {step.args[0] ? repoName(step.args[0]) : repo}</span>;
-    case 'fetch':
-      return (
-        <span>
-          Fetch {repo} @ {shortSha(step.args[1])}
-        </span>
-      );
     case 'checkout':
       return (
         <span>
-          Check out {repo} @ {shortSha(step.args[0])}
+          Check out {repo} @ {shortSha(step.args[1])}
         </span>
       );
     case 'setup':

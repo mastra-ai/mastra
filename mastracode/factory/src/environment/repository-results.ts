@@ -37,9 +37,7 @@ export function repositoryOutcomes(
   }
   const outcomes = new Map<string, { status: 'configured' | 'failed'; error: string | null }>();
   for (const [repo, steps] of latest) {
-    const checkout = [steps.get('clone'), steps.get('fetch'), steps.get('checkout')].find(
-      result => result?.status === 'failed',
-    );
+    const checkout = [steps.get('clone'), steps.get('checkout')].find(result => result?.status === 'failed');
     const setup = steps.get('setup');
     if (checkout) {
       outcomes.set(repo, { status: 'failed', error: cloneFailureMessage(checkout.error ?? 'git failed.') });

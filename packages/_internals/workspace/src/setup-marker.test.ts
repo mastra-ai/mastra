@@ -197,8 +197,7 @@ describe('guardedRepoSteps', () => {
   it('reads as one helper call per step when the guard is on', () => {
     expect(steps(true, { tokenEnv: 'X_TOKEN', setupCommands: ["echo 'hi'"] })).toEqual([
       `sh ${REPO_HELPER_PATH} clone x 'https://github.com/acme/x' X_TOKEN`,
-      `sh ${REPO_HELPER_PATH} fetch x 'https://github.com/acme/x' 'abc' X_TOKEN`,
-      `sh ${REPO_HELPER_PATH} checkout x 'abc'`,
+      `sh ${REPO_HELPER_PATH} checkout x 'https://github.com/acme/x' 'abc' X_TOKEN`,
       `sh ${REPO_HELPER_PATH} setup x 'echo '\\''hi'\\'''`,
       `sh ${REPO_HELPER_PATH} done x "${repoSetupMarkerPath('x')}" 'sha256:x'`,
     ]);
@@ -269,12 +268,11 @@ describe('guardedRepoSteps', () => {
       head = git(origin, 'rev-parse', 'HEAD');
     }
 
-    it('clones, fetches, checks out, sets up and marks a reachable repository, recording no failure', () => {
+    it('clones, checks out the commit, sets up and marks a reachable repository, recording no failure', () => {
       setup();
       const path = join(realpathSync(build), 'widgets');
       expect(runAll(repoSteps('widgets', `file://${origin}`))).toEqual([
         { repo: 'widgets', step: 'clone', status: 'ok', path, url: `file://${origin}` },
-        { repo: 'widgets', step: 'fetch', status: 'ok', path },
         { repo: 'widgets', step: 'checkout', status: 'ok', path },
         { repo: 'widgets', step: 'setup', status: 'ok', path },
       ]);
@@ -291,7 +289,7 @@ describe('guardedRepoSteps', () => {
         ...repoSteps('gone', `file://${join(tmp, 'missing')}`),
         ...repoSteps('widgets', `file://${origin}`),
       ]);
-      // The fetch step clones again before giving up, so the clone fails twice and nothing else of `gone` runs.
+      // The checkout step clones again before giving up, so the clone fails twice and nothing else of `gone` runs.
       const gone = results.filter(result => result.repo === 'gone');
       expect(gone.map(({ step, status }) => [step, status])).toEqual([
         ['clone', 'failed'],
@@ -322,7 +320,7 @@ describe('guardedRepoSteps', () => {
         { mode: 0o755 },
       );
       path = `${bin}:${path}`;
-      // No commit to pin, so no fetch step that would clone again on its own.
+      // No commit to pin, so no checkout step that would clone again on its own.
       expect(runAll(repoSteps('widgets', `file://${origin}`, undefined))[0]).toMatchObject({
         repo: 'widgets',
         step: 'clone',
@@ -384,21 +382,21 @@ describe('guardedRepoSteps', () => {
       const results = runAll(repoSteps('widgets', `file://${origin}`, 'f'.repeat(40)));
       expect(results.map(({ step, status }) => [step, status])).toEqual([
         ['clone', 'ok'],
-        ['fetch', 'failed'],
+        ['checkout', 'failed'],
       ]);
       expect(readFileSync(join(build, repoCloneFailedPath('widgets')), 'utf8')).not.toBe('');
       expect(existsSync(join(build, 'widgets', 'setup-ran'))).toBe(false);
       expect(existsSync(join(build, repoSetupMarkerPath('widgets')))).toBe(false);
     });
 
-    it('clones again in the fetch step when a cached clone step had failed', () => {
+    it('clones again in the checkout step when a cached clone step had failed', () => {
       setup();
       const [clone, ...rest] = repoSteps('widgets', `file://${origin}`);
       // The clone step's earlier failure is what a cached build layer carries.
       mkdirSync(join(build, CLONE_FAILED_MARKER_DIR), { recursive: true });
       writeFileSync(join(build, repoCloneFailedPath('widgets')), 'no access');
       expect(clone).toBeDefined();
-      expect(runAll(rest).map(({ step }) => step)).toEqual(['clone', 'fetch', 'checkout', 'setup']);
+      expect(runAll(rest).map(({ step }) => step)).toEqual(['clone', 'checkout', 'setup']);
       expect(existsSync(join(build, repoCloneFailedPath('widgets')))).toBe(false);
       expect(existsSync(join(build, 'widgets', 'setup-ran'))).toBe(true);
       expect(existsSync(join(build, repoSetupMarkerPath('widgets')))).toBe(true);

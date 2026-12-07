@@ -250,7 +250,7 @@ Every repository is cloned to `<workingDirectory>/<repo>`. Public repositories a
 
 Markers tell a session what the image already ran: `.mastra-sandbox/repos/<repo>` per repository and `.mastra-sandbox/workspace-setup` after the workspace commands, all under the working directory. With `continueOnSetupFailure`, check `.mastra-sandbox/setup-failed` first.
 
-With `continueOnSetupFailure`, each clone, fetch, checkout and setup step also prints one line to the build log, such as `::mastra-repo-result {"repo":"widgets","step":"clone","status":"failed","error":"…"}`. Read the build log to learn which repositories cloned and set up. A cached step prints nothing, because it didn't run in that build.
+With `continueOnSetupFailure`, each clone, checkout and setup step also prints one line to the build log, such as `::mastra-repo-result {"repo":"widgets","step":"clone","status":"failed","error":"…"}`. Read the build log to learn which repositories cloned and set up. A cached step prints nothing, because it didn't run in that build.
 
 The working directory and the ordered repository list form the family key, so changing either starts a new family that boots cold until its first build is ready, while edits to setup commands or credentials stay in the warm one. If any entry's access can't be resolved the template degrades to resources-only until the next resolve. A repository whose head can't be resolved is cloned unpinned while the others keep their pins.
 

@@ -122,13 +122,13 @@ export interface GuardedRepoStepsOptions {
   /**
    * When true every step runs through the build helper
    * ({@link repoHelperInstallCommand}, installed once before the first
-   * repository): a clone or fetch failure writes {@link repoCloneFailedPath}
+   * repository): a clone or checkout failure writes {@link repoCloneFailedPath}
    * and the later steps of this repository are skipped, a setup failure is
    * listed in {@link SETUP_FAILED_MARKER_PATH}, and every step exits 0 so the
    * build carries on with the other repositories.
    */
   continueOnFailure: boolean;
-  /** Seconds a guarded clone, fetch or checkout waits before its one retry. Defaults to 5. */
+  /** Seconds a guarded clone or checkout waits before its one retry. Defaults to 5. */
   retryDelaySeconds?: number;
 }
 
@@ -138,7 +138,7 @@ export const REPO_HELPER_PATH = `${SETUP_MARKER_DIR}/mastra-repo`;
 /**
  * The build helper: runs one build step of one repository. Every step exits
  * 0, so a repository that fails doesn't fail the build; each prints a result
- * line ({@link REPO_RESULT_PREFIX}) instead. A clone or fetch that fails is
+ * line ({@link REPO_RESULT_PREFIX}) instead. A clone or checkout that fails is
  * tried once more after a pause, and its error is kept as the repository's
  * clone-failure file, which makes the repository's later steps skip.
  */
@@ -174,6 +174,11 @@ authed_git() {
   fi
 }
 
+# Fetches one commit onto the shallow clone and checks it out.
+fetch_checkout() {
+  authed_git "$1" -C "$dir" fetch origin "$2" && git -C "$dir" checkout "$2"
+}
+
 cleanup() { :; }
 
 recorded() {
@@ -201,11 +206,10 @@ clone() {
 
 case "$action" in
   clone) clone "$1" "\${2:-}" ;;
-  fetch)
+  checkout)
     # A cached clone step that failed: clone again, so access granted since is picked up.
     if [ -e "$failed" ]; then clone "$1" "\${3:-}"; fi
-    [ -e "$failed" ] || recorded fetch authed_git "\${3:-}" -C "$dir" fetch origin "$2" ;;
-  checkout) [ -e "$failed" ] || recorded checkout git -C "$dir" checkout "$1" ;;
+    [ -e "$failed" ] || recorded checkout fetch_checkout "\${3:-}" "$2" ;;
   setup)
     [ -e "$failed" ] && exit 0
     if ( cd "$dir" && sh -c "$1" ); then
@@ -241,13 +245,13 @@ export function repoHelperInstallCommand(): string {
 }
 
 /**
- * Every build step of one repository: clone, fetch and checkout of the
+ * Every build step of one repository: clone, checkout of the
  * commit, setup, marker.
  *
  * Without the guard these are the plain steps and any failure fails the
  * build. With it, each step is a call to the build helper and a repository
  * that can't be cloned (no access, deleted, a bad commit) fails on its own.
- * The fetch step clones again when the cached clone step failed, so access
+ * The checkout step clones again when the cached clone step failed, so access
  * granted later is picked up by the next build of a new commit; an unpinned
  * repository retries only when the clone step itself reruns.
  */
@@ -278,12 +282,7 @@ export function guardedRepoSteps({
   const token = tokenEnv ? [tokenEnv] : [];
   return [
     helper('clone', repoDir, shellQuote(cloneUrl), ...token),
-    ...(sha
-      ? [
-          helper('fetch', repoDir, shellQuote(cloneUrl), shellQuote(sha), ...token),
-          helper('checkout', repoDir, shellQuote(sha)),
-        ]
-      : []),
+    ...(sha ? [helper('checkout', repoDir, shellQuote(cloneUrl), shellQuote(sha), ...token)] : []),
     ...setupCommands.map(command => helper('setup', repoDir, shellQuote(command))),
     helper('done', repoDir, `"${marker.path}"`, `'${marker.content}'`),
   ];
@@ -296,7 +295,7 @@ export function guardedRepoSteps({
  */
 export const REPO_RESULT_PREFIX = '::mastra-repo-result ';
 
-export type RepoResultStep = 'clone' | 'fetch' | 'checkout' | 'setup';
+export type RepoResultStep = 'clone' | 'checkout' | 'setup';
 
 /** One repository step's outcome, as printed in the build log. */
 export interface RepoResult {
@@ -304,7 +303,7 @@ export interface RepoResult {
   repo: string;
   step: RepoResultStep;
   status: 'ok' | 'failed';
-  /** The end of git's error output, for a failed clone, fetch or checkout. */
+  /** The end of git's error output, for a failed clone or checkout. */
   error?: string;
   /** Where the repository was cloned, as an absolute path. */
   path?: string;
@@ -317,7 +316,7 @@ function repoResultCommand(repoDir: string, step: RepoResultStep, status: RepoRe
   return `printf '%s\\n' '${REPO_RESULT_PREFIX}{"repo":"${repoDir}","step":"${step}","status":"${status}"}'`;
 }
 
-const REPO_RESULT_STEPS = new Set<string>(['clone', 'fetch', 'checkout', 'setup']);
+const REPO_RESULT_STEPS = new Set<string>(['clone', 'checkout', 'setup']);
 
 /** The repository result in a build log line, wherever the provider put it in the line. */
 export function parseRepoResult(line: string): RepoResult | undefined {
