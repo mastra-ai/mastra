@@ -107,6 +107,8 @@ export const useActivatePromptBlockVersion = ({
   return useMutation<ActivatePromptBlockVersionResponse, Error, string>({
     mutationFn: (versionId: string) => client.getStoredPromptBlock(blockId).activateVersion(versionId, requestContext),
     onSuccess: () => {
+      // The list shows which blocks are published.
+      void queryClient.invalidateQueries({ queryKey: ['stored-prompt-blocks'] });
       void queryClient.invalidateQueries({ queryKey: ['prompt-block-versions', blockId] });
       void queryClient.invalidateQueries({ queryKey: ['stored-prompt-block', blockId] });
     },

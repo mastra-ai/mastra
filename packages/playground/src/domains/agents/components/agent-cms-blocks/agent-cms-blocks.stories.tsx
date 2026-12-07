@@ -1,11 +1,13 @@
+import type { StoredPromptBlockResponse } from '@mastra/client-js';
 import { TooltipProvider } from '@mastra/playground-ui/components/Tooltip';
+import type { AgentCMSBlocksProps } from '@mastra/playground-ui/domains/instruction-blocks';
 import type { JsonSchema } from '@mastra/playground-ui/utils/json-schema';
 import type { Meta, StoryObj } from '@storybook/react-vite';
 import { useState } from 'react';
 
-import { createInstructionBlock } from '../agent-edit-page/utils/form-validation';
+import { createInstructionBlock, createRefInstructionBlock } from '../agent-edit-page/utils/form-validation';
 import type { InstructionBlock } from '../agent-edit-page/utils/form-validation';
-import { AgentCMSBlocks } from '.';
+import { AgentCMSBlocks, AgentCMSRefBlock, PromptBlockPickerDialog } from '.';
 
 const meta: Meta<typeof AgentCMSBlocks> = {
   title: 'Domain/Agents/AgentCMSBlocks',
@@ -62,16 +64,45 @@ const complexSchema: JsonSchema = {
   },
 };
 
+const tonePromptBlock: StoredPromptBlockResponse = {
+  id: 'tone',
+  status: 'published',
+  activeVersionId: 'tone-v1',
+  createdAt: '2026-06-16T00:00:00.000Z',
+  updatedAt: '2026-06-16T00:00:00.000Z',
+  name: 'Tone',
+  description: 'How we sound',
+  content: 'Be warm and brief.',
+};
+
+// Stories stand in for the host: every reference shows the Tone prompt, and saves go nowhere.
+const sharedPrompts: Pick<AgentCMSBlocksProps, 'renderRefBlock' | 'renderPromptBlockPicker' | 'onCreatePromptBlock'> = {
+  renderRefBlock: ref => (
+    <AgentCMSRefBlock {...ref} promptBlock={tonePromptBlock} usedBy={[]} onSaveContent={() => {}} />
+  ),
+  renderPromptBlockPicker: picker => (
+    <PromptBlockPickerDialog {...picker} blocks={[tonePromptBlock]} page={0} hasMore={false} onPageChange={() => {}} />
+  ),
+  onCreatePromptBlock: async () => ({ id: tonePromptBlock.id }),
+};
+
 const InteractiveExample = () => {
   const [items, setItems] = useState<Array<InstructionBlock>>([
     createInstructionBlock('You are a helpful assistant that answers questions about programming.'),
     createInstructionBlock('Always be polite and professional in your responses.'),
+    createRefInstructionBlock(tonePromptBlock.id),
   ]);
 
   return (
     <div className="w-[800px]">
       <TooltipProvider>
-        <AgentCMSBlocks items={items} onChange={setItems} placeholder="Enter content" schema={complexSchema} />
+        <AgentCMSBlocks
+          items={items}
+          onChange={setItems}
+          placeholder="Enter content"
+          schema={complexSchema}
+          {...sharedPrompts}
+        />
       </TooltipProvider>
 
       <div className="mt-4 rounded-lg bg-background p-3">
@@ -97,6 +128,7 @@ const EmptyExample = () => {
           onChange={setItems}
           placeholder="Add your first content block"
           schema={complexSchema}
+          {...sharedPrompts}
         />
       </TooltipProvider>
     </div>
@@ -115,7 +147,13 @@ const SingleBlockExample = () => {
   return (
     <div className="w-[500px]">
       <TooltipProvider>
-        <AgentCMSBlocks items={items} onChange={setItems} placeholder="Enter content" schema={complexSchema} />
+        <AgentCMSBlocks
+          items={items}
+          onChange={setItems}
+          placeholder="Enter content"
+          schema={complexSchema}
+          {...sharedPrompts}
+        />
       </TooltipProvider>
     </div>
   );

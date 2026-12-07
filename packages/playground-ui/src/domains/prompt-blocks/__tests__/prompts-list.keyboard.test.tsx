@@ -16,7 +16,7 @@ const promptBlocks = [
 const renderList = () =>
   renderWithProviders(
     <TestLinkProvider>
-      <PromptsList promptBlocks={promptBlocks} isLoading={false} />
+      <PromptsList promptBlocks={promptBlocks} />
     </TestLinkProvider>,
   );
 

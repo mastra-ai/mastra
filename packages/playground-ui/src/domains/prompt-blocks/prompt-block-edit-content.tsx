@@ -1,23 +1,25 @@
-import type { StoredPromptBlockResponse, UpdateStoredPromptBlockParams } from '@mastra/client-js';
-import { useMastraClient } from '@mastra/react';
-import { usePromptBlockVersion, useStoredPromptBlockMutations } from '@mastra/react/hooks/prompt-blocks';
-import { useQueryClient } from '@tanstack/react-query';
-import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import type {
+  PromptBlockVersionResponse,
+  StoredPromptBlockResponse,
+  UpdateStoredPromptBlockParams,
+} from '@mastra/client-js';
+import type { ReactNode } from 'react';
+import { useEffect, useMemo, useRef, useState } from 'react';
 
 import { AgentEditLayout } from './edit-layout';
 import { PromptBlockEditMain } from './prompt-block-edit-page/prompt-block-edit-main';
 import { PromptBlockEditSidebar } from './prompt-block-edit-page/prompt-block-edit-sidebar';
 import { usePromptBlockEditForm } from './prompt-block-edit-page/use-prompt-block-edit-form';
 import type { PromptBlockFormValues } from './prompt-block-edit-page/utils/form-validation';
+import { promptBlockHasDraft } from './prompt-block-has-draft';
 import { Button } from '@/ds/components/Button';
 import { Form } from '@/ds/components/Form';
 import { Notice } from '@/ds/components/Notice';
 import { IconEyeOpen } from '@/ds/icons/central/IconEyeOpen';
 import { IconRocket } from '@/ds/icons/central/IconRocket';
+import { usePendingAction } from '@/hooks/use-pending-action';
 import { useLinkComponent } from '@/lib/framework';
 import { toast } from '@/utils/toast';
-
-type StoredPromptBlockData = StoredPromptBlockResponse;
 
 function buildUpdateParams(values: PromptBlockFormValues): UpdateStoredPromptBlockParams {
   return {
@@ -29,41 +31,44 @@ function buildUpdateParams(values: PromptBlockFormValues): UpdateStoredPromptBlo
   };
 }
 
+const errorMessage = (error: unknown) => (error instanceof Error ? error.message : 'Unknown error');
+
 export interface PromptBlockEditContentProps {
-  block: StoredPromptBlockData;
-  blockId: string;
-  selectedVersionId: string | null;
-  hasDraft: boolean;
+  block: StoredPromptBlockResponse;
+  /** The version picked in the version menu; leave it out to edit the latest. */
+  version?: PromptBlockVersionResponse;
+  /** The newest version's id; a picked version that isn't it is a previous version. */
   latestVersionId?: string;
-  activeVersionId?: string;
+  /** Goes back to the latest version. */
   onClearVersion: () => void;
+  /** Saves the edits as a draft, which makes a new version. A rejection keeps the edits and says why. */
+  onSaveDraft: (params: UpdateStoredPromptBlockParams) => Promise<void>;
+  /** Saves the edits and publishes the version that makes. On success the page goes back to the list. */
+  onPublish: (params: UpdateStoredPromptBlockParams) => Promise<void>;
+  /** Publishes a previous version as it is. On success the page goes back to the list. */
+  onPublishVersion: (versionId: string) => Promise<void>;
+  /** The agents that use the block: `PromptBlockUsedBy`, or its skeleton or error. */
+  usedBySlot?: ReactNode;
 }
 
 export function PromptBlockEditContent({
   block,
-  blockId,
-  selectedVersionId,
-  hasDraft,
+  version,
   latestVersionId,
-  activeVersionId,
   onClearVersion,
+  onSaveDraft,
+  onPublish,
+  onPublishVersion,
+  usedBySlot,
 }: PromptBlockEditContentProps) {
-  const client = useMastraClient();
-  const queryClient = useQueryClient();
   const { navigate, paths } = useLinkComponent();
-  const { updateStoredPromptBlock } = useStoredPromptBlockMutations({ blockId: blockId });
-  const [isSubmitting, setIsSubmitting] = useState(false);
-  const [isSavingDraft, setIsSavingDraft] = useState(false);
-
-  const { data: versionData } = usePromptBlockVersion({
-    blockId,
-    versionId: selectedVersionId ?? '',
-    queryOptions: { enabled: !!blockId && !!selectedVersionId },
+  const publishVersion = usePendingAction(onPublishVersion, {
+    onError: error => toast.error(`Failed to publish version: ${errorMessage(error)}`),
   });
 
-  const isViewingVersion = !!selectedVersionId && !!versionData;
-  const isViewingPreviousVersion = isViewingVersion && selectedVersionId !== latestVersionId;
-  const dataSource = isViewingVersion ? versionData : block;
+  const isViewingPreviousVersion = version !== undefined && version.id !== latestVersionId;
+  const isPublished = version !== undefined && version.id === block.activeVersionId;
+  const dataSource = version ?? block;
 
   const initialValues: PromptBlockFormValues = useMemo(
     () => ({
@@ -79,7 +84,7 @@ export function PromptBlockEditContent({
   const { form } = usePromptBlockEditForm({ initialValues });
   const [formResetKey, setFormResetKey] = useState(0);
 
-  const sourceKey = `${blockId}:${isViewingVersion ? selectedVersionId : 'latest'}`;
+  const sourceKey = `${block.id}:${version?.id ?? 'latest'}`;
   const loadedSourceKey = useRef(sourceKey);
 
   useEffect(() => {
@@ -90,80 +95,43 @@ export function PromptBlockEditContent({
     setFormResetKey(prev => prev + 1);
   }, [initialValues, form, sourceKey]);
 
-  const handleSaveDraft = useCallback(async () => {
+  const validate = async () => {
     const isValid = await form.trigger();
-    if (!isValid) {
-      toast.error('Please fill in all required fields');
+    if (!isValid) toast.error('Please fill in all required fields');
+    return isValid;
+  };
+
+  const handleSaveDraft = async () => {
+    if (!(await validate())) return;
+    const submitted = form.getValues();
+    try {
+      await onSaveDraft(buildUpdateParams(submitted));
+    } catch (error) {
+      toast.error(`Failed to save draft: ${errorMessage(error)}`);
       return;
     }
+    // Only what was sent counts as saved; edits typed during the request stay dirty.
+    form.reset(submitted, { keepValues: true });
+    toast.success('Draft saved');
+  };
 
-    setIsSavingDraft(true);
+  const handlePublish = async () => {
+    if (!(await validate())) return;
     try {
-      const submitted = form.getValues();
-      await updateStoredPromptBlock.mutateAsync(buildUpdateParams(submitted));
-      // Only what was sent counts as saved; edits typed during the request stay dirty.
-      form.reset(submitted, { keepValues: true });
-      toast.success('Draft saved');
+      await onPublish(buildUpdateParams(form.getValues()));
     } catch (error) {
-      toast.error(`Failed to save draft: ${error instanceof Error ? error.message : 'Unknown error'}`);
-    } finally {
-      setIsSavingDraft(false);
-    }
-  }, [form, updateStoredPromptBlock]);
-
-  const handlePublish = useCallback(async () => {
-    const isValid = await form.trigger();
-    if (!isValid) {
-      toast.error('Please fill in all required fields');
+      toast.error(`Failed to publish: ${errorMessage(error)}`);
       return;
     }
+    toast.success('Prompt block published');
+    navigate(paths.promptBlocksLink());
+  };
 
-    setIsSubmitting(true);
-    try {
-      const params = buildUpdateParams(form.getValues());
-      await updateStoredPromptBlock.mutateAsync(params);
-
-      // Fetch latest version after save and activate it
-      const versionsResponse = await client
-        .getStoredPromptBlock(blockId)
-        .listVersions({ orderBy: { direction: 'DESC' }, perPage: 1 });
-      const latestVersion = versionsResponse.versions[0];
-      if (!latestVersion) {
-        throw new Error('No version found to publish');
-      }
-      await client.getStoredPromptBlock(blockId).activateVersion(latestVersion.id);
-
-      void queryClient.invalidateQueries({ queryKey: ['stored-prompt-blocks'] });
-      void queryClient.invalidateQueries({ queryKey: ['stored-prompt-block'] });
-      void queryClient.invalidateQueries({ queryKey: ['prompt-block-versions', blockId] });
-      toast.success('Prompt block published');
-      navigate(paths.promptBlocksLink());
-    } catch (error) {
-      toast.error(`Failed to publish: ${error instanceof Error ? error.message : 'Unknown error'}`);
-    } finally {
-      setIsSubmitting(false);
-    }
-  }, [form, updateStoredPromptBlock, client, blockId, navigate, paths, queryClient]);
-
-  const handlePublishVersion = useCallback(async () => {
-    if (isViewingPreviousVersion && selectedVersionId) {
-      setIsSubmitting(true);
-      try {
-        await client.getStoredPromptBlock(blockId).activateVersion(selectedVersionId);
-        void queryClient.invalidateQueries({ queryKey: ['stored-prompt-blocks'] });
-        void queryClient.invalidateQueries({ queryKey: ['stored-prompt-block'] });
-        void queryClient.invalidateQueries({ queryKey: ['prompt-block-versions', blockId] });
-        toast.success('Version published');
-        navigate(paths.promptBlocksLink());
-      } catch (error) {
-        toast.error(`Failed to publish version: ${error instanceof Error ? error.message : 'Unknown error'}`);
-      } finally {
-        setIsSubmitting(false);
-      }
-    } else {
-      await handlePublish();
-    }
-  }, [handlePublish, isViewingPreviousVersion, selectedVersionId, client, blockId, queryClient, navigate, paths]);
+  const handlePublishVersion = async (versionId: string) => {
+    if (!(await publishVersion.run(versionId))) return;
+    toast.success('Version published');
+    navigate(paths.promptBlocksLink());
+  };
 
   return (
     <AgentEditLayout
@@ -172,13 +140,11 @@ export function PromptBlockEditContent({
           form={form}
           onPublish={handlePublish}
           onSaveDraft={handleSaveDraft}
-          isSubmitting={isSubmitting}
-          isSavingDraft={isSavingDraft}
           isDirty={form.formState.isDirty}
-          hasDraft={hasDraft}
+          hasDraft={promptBlockHasDraft(block.activeVersionId, latestVersionId)}
           formResetKey={formResetKey}
           mode="edit"
-          blockId={blockId}
+          usedBySlot={usedBySlot}
         />
       }
     >
@@ -194,9 +160,9 @@ export function PromptBlockEditContent({
               type="button"
               variant="default"
               size="sm"
-              onClick={handlePublishVersion}
-              disabled={selectedVersionId === activeVersionId}
-              loading={isSubmitting}
+              onClick={() => void handlePublishVersion(version.id)}
+              disabled={isPublished}
+              loading={publishVersion.isRunning}
             >
               Publish this version
             </Button>

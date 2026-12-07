@@ -1,6 +1,4 @@
-import { useStoredAgents } from '@mastra/react/hooks/agents';
-import { useCallback, useMemo } from 'react';
-import { useWatch } from 'react-hook-form';
+import type { ReactNode } from 'react';
 import type { UseFormReturn } from 'react-hook-form';
 import { SectionHeader } from '../section-header';
 import { PromptBlockVariablesEditor } from './prompt-block-variables-editor';
@@ -10,56 +8,45 @@ import { Field, FieldError, FieldLabel } from '@/ds/components/Field';
 import { InlineCode } from '@/ds/components/InlineCode';
 import { Input } from '@/ds/components/Input';
 import { ScrollArea } from '@/ds/components/ScrollArea';
-
 import { Textarea } from '@/ds/components/Textarea';
-import { Txt } from '@/ds/components/Txt';
 import { IconCheckmark2Medium } from '@/ds/icons/central/IconCheckmark2Medium';
 import { IconFloppyDisk1 } from '@/ds/icons/central/IconFloppyDisk1';
-import { useLinkComponent } from '@/lib/framework';
+import { usePendingAction } from '@/hooks/use-pending-action';
 
 interface PromptBlockEditSidebarProps {
   form: UseFormReturn<PromptBlockFormValues>;
-  onPublish: () => void;
-  onSaveDraft?: () => void;
-  isSubmitting?: boolean;
-  isSavingDraft?: boolean;
+  /** Publishes the block, or creates it in create mode. The button shows its progress until the promise settles. */
+  onPublish: () => Promise<void>;
+  /** Saves the edits as a draft, in edit mode. The button shows its progress until the promise settles. */
+  onSaveDraft?: () => Promise<void>;
   isDirty?: boolean;
   hasDraft?: boolean;
   mode?: 'create' | 'edit';
   /** Key that changes when form is reset with new data, forces JSONSchemaForm to remount */
   formResetKey?: number;
-  /** Block ID, used to show "Used by" agents section in edit mode */
-  blockId?: string;
+  /**
+   * The agents that use the block, shown in edit mode under "Used by": `PromptBlockUsedBy`, or its
+   * skeleton or error while the host loads them. Leave it out to hide the section.
+   */
+  usedBySlot?: ReactNode;
 }
 
 export function PromptBlockEditSidebar({
   form,
   onPublish,
   onSaveDraft,
-  isSubmitting = false,
-  isSavingDraft = false,
   isDirty = false,
   hasDraft = false,
   mode = 'create',
   formResetKey = 0,
-  blockId,
+  usedBySlot,
 }: PromptBlockEditSidebarProps) {
   const {
     register,
-    control,
     formState: { errors },
   } = form;
-
-  const { data: storedAgentsData } = useStoredAgents();
-  const { navigate, paths } = useLinkComponent();
-
-  const usedByAgents = useMemo(() => {
-    if (!blockId || !storedAgentsData?.agents) return [];
-    return storedAgentsData.agents.filter(agent => {
-      if (!Array.isArray(agent.instructions)) return false;
-      return agent.instructions.some(instr => instr.type === 'prompt_block_ref' && instr.id === blockId);
-    });
-  }, [blockId, storedAgentsData]);
+  const publishing = usePendingAction(onPublish);
+  const savingDraft = usePendingAction(onSaveDraft ?? (() => Promise.resolve()));
 
   return (
     <div className="flex h-full flex-col">
@@ -97,29 +84,10 @@ export function PromptBlockEditSidebar({
           <PromptBlockVariablesEditor form={form} resetKey={formResetKey} />
         </div>
 
-        {mode === 'edit' && blockId && (
+        {mode === 'edit' && usedBySlot && (
           <div className="flex flex-col gap-3 border-t border-border p-4">
             <SectionHeader title="Used by" subtitle="Agents that reference this prompt block." />
-            {usedByAgents.length > 0 ? (
-              <div className="flex flex-col gap-1.5">
-                {usedByAgents.map(agent => (
-                  <button
-                    key={agent.id}
-                    type="button"
-                    onClick={() => navigate(paths.agentLink(agent.id))}
-                    className="flex items-center gap-2 rounded-md px-2 py-1.5 text-left hover:bg-fill-subtle"
-                  >
-                    <Txt variant="caption" tone="ink" truncate>
-                      {agent.name || agent.id}
-                    </Txt>
-                  </button>
-                ))}
-              </div>
-            ) : (
-              <Txt variant="caption" tone="muted">
-                Not referenced by any agents yet.
-              </Txt>
-            )}
+            {usedBySlot}
           </div>
         )}
       </ScrollArea>
@@ -128,21 +96,21 @@ export function PromptBlockEditSidebar({
         {mode === 'edit' && onSaveDraft ? (
           <div className="flex gap-2">
             <Button
-              onClick={onSaveDraft}
-              disabled={!isDirty || isSubmitting}
+              onClick={() => void savingDraft.run()}
+              disabled={!isDirty || publishing.isRunning}
               className="flex-1"
               icon={<IconFloppyDisk1 />}
-              loading={isSavingDraft}
+              loading={savingDraft.isRunning}
             >
               Save
             </Button>
             <Button
               variant="primary"
-              onClick={onPublish}
-              disabled={(!hasDraft && !isDirty) || isSavingDraft}
+              onClick={() => void publishing.run()}
+              disabled={(!hasDraft && !isDirty) || savingDraft.isRunning}
               className="flex-1"
               icon={<IconCheckmark2Medium />}
-              loading={isSubmitting}
+              loading={publishing.isRunning}
             >
               Publish
             </Button>
@@ -150,10 +118,10 @@ export function PromptBlockEditSidebar({
         ) : (
           <Button
             variant="primary"
-            onClick={onPublish}
+            onClick={() => void publishing.run()}
             className="w-full"
             icon={<IconCheckmark2Medium />}
-            loading={isSubmitting}
+            loading={publishing.isRunning}
           >
             Create prompt block
           </Button>

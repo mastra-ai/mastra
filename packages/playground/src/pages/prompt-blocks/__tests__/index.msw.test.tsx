@@ -49,6 +49,30 @@ beforeEach(() => {
 });
 
 describe('Prompt Blocks page', () => {
+  describe('while the first page loads', () => {
+    it('shows the list loading until the blocks arrive', async () => {
+      let releaseFirstPage: () => void = () => {};
+      const gate = new Promise<void>(resolve => {
+        releaseFirstPage = resolve;
+      });
+      server.use(
+        http.get(`${TEST_BASE_URL}/api/stored/prompt-blocks`, async () => {
+          await gate;
+          return HttpResponse.json(fewPromptBlocks);
+        }),
+        http.get(`${TEST_BASE_URL}/api/system/packages`, () => HttpResponse.json(systemPackages)),
+      );
+      renderPage();
+
+      expect(await screen.findByRole('status', { name: 'Loading prompt blocks' })).not.toBeNull();
+
+      releaseFirstPage();
+
+      await waitFor(() => expect(screen.queryByRole('status', { name: 'Loading prompt blocks' })).toBeNull());
+      expect(screen.getByText('Prompt Block 1')).not.toBeNull();
+    });
+  });
+
   describe('when there are more blocks than one page', () => {
     it('requests 50 blocks per page', async () => {
       usePagedPromptBlocks();

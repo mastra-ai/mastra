@@ -1,5 +1,4 @@
 import type { CreateStoredPromptBlockParams } from '@mastra/client-js';
-import { useStoredPromptBlockMutations } from '@mastra/react/hooks/prompt-blocks';
 import { AgentEditLayout } from './edit-layout';
 
 import { PromptBlockEditMain } from './prompt-block-edit-page/prompt-block-edit-main';
@@ -8,15 +7,17 @@ import { usePromptBlockEditForm } from './prompt-block-edit-page/use-prompt-bloc
 import { Form } from '@/ds/components/Form';
 import { toast } from '@/utils/toast';
 
-interface PromptBlockCreateContentProps {
+export interface PromptBlockCreateContentProps {
+  /** Creates the block and resolves with it. A rejection keeps the form and says why. */
+  onCreate: (params: CreateStoredPromptBlockParams) => Promise<{ id: string }>;
+  /** Called with the new block once it is created, e.g. to open it. */
   onSuccess?: (block: { id: string }) => void;
 }
 
-export function PromptBlockCreateContent({ onSuccess }: PromptBlockCreateContentProps) {
-  const { createStoredPromptBlock } = useStoredPromptBlockMutations();
+export function PromptBlockCreateContent({ onCreate, onSuccess }: PromptBlockCreateContentProps) {
   const { form } = usePromptBlockEditForm();
 
-  const handlePublish = async () => {
+  const handleCreate = async () => {
     const isValid = await form.trigger();
     if (!isValid) {
       toast.error('Please fill in all required fields');
@@ -24,17 +25,14 @@ export function PromptBlockCreateContent({ onSuccess }: PromptBlockCreateContent
     }
 
     const values = form.getValues();
-
     try {
-      const createParams: CreateStoredPromptBlockParams = {
+      const created = await onCreate({
         name: values.name,
         description: values.description || undefined,
         content: values.content,
         rules: values.rules || undefined,
         requestContextSchema: (values.variables as Record<string, unknown>) || undefined,
-      };
-
-      const created = await createStoredPromptBlock.mutateAsync(createParams);
+      });
       toast.success('Prompt block created successfully');
       onSuccess?.(created);
     } catch (error) {
@@ -43,15 +41,7 @@ export function PromptBlockCreateContent({ onSuccess }: PromptBlockCreateContent
   };
 
   return (
-    <AgentEditLayout
-      leftSlot={
-        <PromptBlockEditSidebar
-          form={form}
-          onPublish={handlePublish}
-          isSubmitting={createStoredPromptBlock.isPending}
-        />
-      }
-    >
+    <AgentEditLayout leftSlot={<PromptBlockEditSidebar form={form} onPublish={handleCreate} />}>
       <Form className="h-full">
         <PromptBlockEditMain form={form} />
       </Form>

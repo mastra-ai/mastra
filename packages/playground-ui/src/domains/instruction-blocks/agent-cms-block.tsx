@@ -1,8 +1,9 @@
 import type { DraggableProvidedDragHandleProps } from '@hello-pangea/dnd';
-import { AgentCMSRefBlock } from './agent-cms-ref-block';
+import type { ReactNode } from 'react';
 import { BlockActions } from './block-actions';
 import { BlockShell } from './block-shell';
-import type { InstructionBlock, InlineInstructionBlock } from './types';
+import type { AgentCMSRefBlockSlotProps } from './ref-block-slot-props';
+import type { InstructionBlock, InlineInstructionBlock, SaveAsPromptBlockFields } from './types';
 import { ContentBlock } from '@/ds/components/ContentBlocks';
 import { MarkdownEditor } from '@/ds/components/MarkdownEditor';
 import { Txt } from '@/ds/components/Txt';
@@ -17,7 +18,10 @@ export interface AgentCMSBlockProps {
   onBlockChange: (block: InstructionBlock) => void;
   onDelete?: (index: number) => void;
   onDereference?: (index: number, content: string) => void;
-  onConvertToRef?: (sourceBlockId: string, promptBlockId: string) => void;
+  /** Saves a text block as a prompt block and puts a reference to it in its place; leave it out to not offer it. */
+  onSaveAsPromptBlock?: (source: InlineInstructionBlock, fields: SaveAsPromptBlockFields) => Promise<void>;
+  /** Draws a reference to a shared prompt: the host loads the prompt and picks the part for its state. */
+  renderRefBlock: (ref: AgentCMSRefBlockSlotProps) => ReactNode;
   placeholder?: string;
   className?: string;
   schema?: JsonSchema;
@@ -29,7 +33,7 @@ interface InlineBlockContentProps {
   index: number;
   block: InlineInstructionBlock;
   onBlockChange: (block: InstructionBlock) => void;
-  onConvertToRef?: (blockId: string) => void;
+  onSaveAsPromptBlock?: (fields: SaveAsPromptBlockFields) => Promise<void>;
   placeholder?: string;
   dragHandleProps?: DraggableProvidedDragHandleProps | null;
   onDelete?: () => void;
@@ -45,7 +49,7 @@ const InlineBlockContent = ({
   index,
   block,
   onBlockChange,
-  onConvertToRef,
+  onSaveAsPromptBlock,
   placeholder,
   dragHandleProps,
   onDelete,
@@ -71,12 +75,12 @@ const InlineBlockContent = ({
       actions={
         <BlockActions
           // Remounts when saving is turned off, so a Save dialog it had open doesn't come back with it.
-          key={onConvertToRef ? 'can-save' : 'no-save'}
+          key={onSaveAsPromptBlock ? 'can-save' : 'no-save'}
           label={label}
           block={block}
           schema={schema}
           onRulesChange={handleRulesChange}
-          onConvertToRef={onConvertToRef}
+          onSaveAsPromptBlock={onSaveAsPromptBlock}
           onDelete={onDelete}
         />
       }
@@ -109,7 +113,8 @@ export const AgentCMSBlock = ({
   onBlockChange,
   onDelete,
   onDereference,
-  onConvertToRef,
+  onSaveAsPromptBlock,
+  renderRefBlock,
   placeholder,
   className,
   schema,
@@ -117,18 +122,16 @@ export const AgentCMSBlock = ({
   readOnly = false,
 }: AgentCMSBlockProps) => {
   if (block.type === 'prompt_block_ref') {
-    return (
-      <AgentCMSRefBlock
-        index={index}
-        block={block}
-        onBlockChange={onBlockChange}
-        onDelete={readOnly ? undefined : onDelete}
-        onDereference={readOnly ? undefined : onDereference}
-        className={className}
-        schema={schema}
-        readOnly={readOnly}
-      />
-    );
+    return renderRefBlock({
+      index,
+      block,
+      onBlockChange,
+      onDelete: readOnly ? undefined : onDelete,
+      onDereference: readOnly ? undefined : onDereference,
+      className,
+      schema,
+      readOnly,
+    });
   }
 
   return (
@@ -138,9 +141,7 @@ export const AgentCMSBlock = ({
           index={index}
           block={block}
           onBlockChange={onBlockChange}
-          onConvertToRef={
-            onConvertToRef ? (promptBlockId: string) => onConvertToRef(block.id, promptBlockId) : undefined
-          }
+          onSaveAsPromptBlock={onSaveAsPromptBlock ? fields => onSaveAsPromptBlock(block, fields) : undefined}
           placeholder={placeholder}
           dragHandleProps={dragHandleProps}
           onDelete={onDelete ? () => onDelete(index) : undefined}

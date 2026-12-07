@@ -14,6 +14,7 @@ export {
   type PromptBlockFormValues,
   PromptsList,
   type PromptsListProps,
+  PromptsListSkeleton,
   NoPromptBlocksInfo,
 } from '@mastra/playground-ui/domains/prompt-blocks';
 

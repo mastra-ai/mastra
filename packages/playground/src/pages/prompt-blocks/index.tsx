@@ -11,7 +11,7 @@ import { PageBreadcrumbs } from '@/components/ui/page-breadcrumbs';
 import { StudioSessionExpired } from '@/domains/auth/components/studio-session-expired';
 import { useIsCmsAvailable } from '@/domains/cms/hooks/use-is-cms-available';
 import { navCrumb } from '@/domains/navigation/crumbs';
-import { useStoredPromptBlocks, PromptsList, NoPromptBlocksInfo } from '@/domains/prompt-blocks';
+import { useStoredPromptBlocks, PromptsList, PromptsListSkeleton, NoPromptBlocksInfo } from '@/domains/prompt-blocks';
 import { PromptBlocksHeaderCreateAction } from '@/domains/prompt-blocks/prompt-blocks-header-actions';
 
 const crumbs = [navCrumb('/prompts')];
@@ -37,7 +37,7 @@ export default function PromptBlocks() {
         : undefined,
     [sort],
   );
-  const { data, isLoading, error, isPlaceholderData } = useStoredPromptBlocks({
+  const { data, isPending, error, isPlaceholderData } = useStoredPromptBlocks({
     page,
     perPage: PROMPT_BLOCKS_PER_PAGE,
     orderBy,
@@ -96,7 +96,7 @@ export default function PromptBlocks() {
     );
   }
 
-  if (promptBlocks.length === 0 && !isLoading && page === 0) {
+  if (promptBlocks.length === 0 && !isPending && page === 0) {
     return (
       <PageLayout variant="page" breadcrumbs={<PageBreadcrumbs crumbs={crumbs} />}>
         <h1 className="sr-only">Prompts</h1>
@@ -126,17 +126,20 @@ export default function PromptBlocks() {
       }
     >
       <h1 className="sr-only">Prompts</h1>
-      <PromptsList
-        promptBlocks={promptBlocks}
-        isLoading={isLoading}
-        search={search}
-        currentPage={page}
-        hasMore={hasMore}
-        onNextPage={handleNextPage}
-        onPrevPage={handlePrevPage}
-        updatedSort={sort?.direction}
-        onSortChange={handleSortChange}
-      />
+      {isPending ? (
+        <PromptsListSkeleton />
+      ) : (
+        <PromptsList
+          promptBlocks={promptBlocks}
+          search={search}
+          currentPage={page}
+          hasMore={hasMore}
+          onNextPage={handleNextPage}
+          onPrevPage={handlePrevPage}
+          updatedSort={sort?.direction}
+          onSortChange={handleSortChange}
+        />
+      )}
     </PageLayout>
   );
 }
