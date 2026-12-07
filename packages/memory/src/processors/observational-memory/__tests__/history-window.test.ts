@@ -73,7 +73,10 @@ describe('readNewestWindow', () => {
     const images = [0, 1, 2].map(imageRow);
     const windowTokens = 2_000;
 
-    const window = await readNewestWindow({ tokenCounter, windowTokens, skip: () => false }, pagesOf([...text, ...images]));
+    const window = await readNewestWindow(
+      { tokenCounter, windowTokens, skip: () => false },
+      pagesOf([...text, ...images]),
+    );
 
     // The window must hold as many tokens as the threshold will count, so it reaches into the text.
     expect(await tokenCounter.countMessagesAsync(window)).toBeGreaterThanOrEqual(windowTokens);
