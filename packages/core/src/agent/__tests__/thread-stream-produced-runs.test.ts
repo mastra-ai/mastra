@@ -222,6 +222,7 @@ async function cluster(script: ModelScript = {}, { fencing = true } = {}) {
       holdSuspension,
       holdRunning,
       refuseUndispatchedSettle = false,
+      holdWorkflowsCalls,
       ownPubSub = false,
     }: {
       workers: boolean;
@@ -247,6 +248,8 @@ async function cluster(script: ModelScript = {}, { fencing = true } = {}) {
        * its first `times` attempts. With `commitFirst` a failed attempt still writes, as when only the reply is lost.
        */
       refuseUndispatchedSettle?: boolean | { times: number; commitFirst?: boolean };
+      /** Every call to this process's workflows store first waits for what this returns, when it returns a promise. */
+      holdWorkflowsCalls?: (method: string, args: unknown[]) => Promise<unknown> | undefined;
       /** The agent gets a pubsub of its own, a second connection to the same broker. */
       ownPubSub?: boolean;
     },
@@ -322,7 +325,9 @@ async function cluster(script: ModelScript = {}, { fencing = true } = {}) {
                 process.storage,
                 refuseUndispatchedSettle === true ? { times: Infinity } : refuseUndispatchedSettle,
               )
-            : process.storage,
+            : holdWorkflowsCalls
+              ? holdingWorkflowsCalls(process.storage, holdWorkflowsCalls)
+              : process.storage,
       pubsub: process.pubsub,
       cache: process.cache,
       ...(workers ? {} : { workers: false }),
@@ -447,6 +452,35 @@ function refusingUndispatchedSettle<T extends object>(
                   return written.then(() => Promise.reject(new Error('the store is unavailable')));
                 }
                 return value.apply(object, args);
+              };
+            },
+          });
+        };
+      }
+      const value = Reflect.get(target, prop, target);
+      return typeof value === 'function' ? value.bind(target) : value;
+    },
+  });
+}
+
+/** The store with every call to its workflows domain first waiting for what `hold` returns for it, if anything. */
+function holdingWorkflowsCalls<T extends object>(
+  storage: T,
+  hold: (method: string, args: unknown[]) => Promise<unknown> | undefined,
+): T {
+  return new Proxy(storage, {
+    get(target, prop) {
+      if (prop === 'getStore') {
+        return async (name: string) => {
+          const domain = await (target as any).getStore(name);
+          if (name !== 'workflows' || !domain) return domain;
+          return new Proxy(domain as object, {
+            get(object, key) {
+              const value = Reflect.get(object, key, object);
+              if (typeof value !== 'function') return value;
+              return (...args: unknown[]) => {
+                const held = hold(String(key), args);
+                return held ? held.then(() => value.apply(object, args)) : value.apply(object, args);
               };
             },
           });
@@ -1464,6 +1498,126 @@ describe('work queued behind a produced run with the starting process alive', ()
     expect(c.runsStarted.filter(text => text === 'from the starting process')).toHaveLength(1);
     expect(c.runsStarted.filter(text => text === 'from a third process')).toHaveLength(1);
   }, 60_000);
+});
+
+describe('a message sent from another process while a produced run gives its answer, and its worker is slow to end it', () => {
+  // The worker's claim stays live for as long as it renews it: the follow-up waits for its release however long that
+  // takes, here past the five seconds the wait once gave up after. Timers advance with the clock, and jump past them.
+  it('starts the follow-up only once the worker released the run', async () => {
+    vi.useFakeTimers({
+      toFake: ['setTimeout', 'clearTimeout', 'setInterval', 'clearInterval', 'Date'],
+      shouldAdvanceTime: true,
+    });
+    onTestFinished(() => void vi.useRealTimers());
+    const c = await cluster({ toolCalls: 1 });
+    const runEnd = Promise.withResolvers<void>();
+    const slow = { runId: '', held: false, claimReads: 0 };
+    const api = await c.boot('api', {
+      workers: false,
+      holdWorkflowsCalls: (method, args) => {
+        if (method === 'getRunOwnership' && (args[0] as { runId?: string })?.runId === slow.runId) {
+          if (new Error().stack?.includes('readRunClaim')) slow.claimReads++;
+        }
+        return undefined;
+      },
+    });
+    await c.boot('worker', {
+      workers: true,
+      // The step after the one that emits the run's `finish`: the worker is still in a step, renewing its claim, and
+      // settles and releases the claim only after it.
+      holdWorkflowsCalls: (method, args) => {
+        const call = args[0] as { runId?: string; stepId?: string } | undefined;
+        if (method !== 'updateWorkflowResults' || call?.runId !== slow.runId) return undefined;
+        if (call.stepId !== 'execute-scorers') return undefined;
+        slow.held = true;
+        return runEnd.promise;
+      },
+    });
+    const session = await c.boot('session', { workers: false });
+    const watcher = await c.boot('watcher', { workers: false });
+    const follower = await follow(watcher.agent, c.threadId);
+    const answer = c.holdAnswer();
+
+    const { runId, reader } = await startRun(api.agent, c.threadId);
+    slow.runId = runId;
+    await waitFor(() => expect(c.executions).toHaveLength(1));
+    c.openTools();
+    await waitFor(() => expect(answer.started()).toBe(true));
+    await session.agent.queueMessage('second message', { resourceId: RESOURCE, threadId: c.threadId }).accepted;
+    answer.release();
+
+    await reader.done;
+    await waitFor(() => expect(slow.held).toBe(true));
+    await waitFor(() => expect(slow.claimReads).toBeGreaterThan(0));
+    const followUpRegistered = () =>
+      c.threadEvents().some(event => event.type === 'run-registered' && event.data.runId !== runId);
+    await vi.advanceTimersByTimeAsync(6_000);
+    const readsAfterJump = slow.claimReads;
+    await waitFor(() => expect(slow.claimReads).toBeGreaterThan(readsAfterJump));
+    expect(followUpRegistered()).toBe(false);
+    runEnd.resolve();
+
+    await waitFor(() => expect(follower.statuses()).toEqual(['success', 'success']));
+    const events = c.threadEvents();
+    const ends = events
+      .filter(event => event.type === 'run-completed' || event.type === 'run-aborted')
+      .map(event => [event.process, event.data.runId === runId ? 'first' : 'follow-up', event.data.status]);
+    expect(ends).toEqual([
+      ['worker', 'first', 'success'],
+      ['worker', 'follow-up', 'success'],
+    ]);
+    const firstEnd = events.findIndex(event => event.type === 'run-completed' && event.data.runId === runId);
+    const followUp = events.findIndex(event => event.type === 'run-registered' && event.data.runId !== runId);
+    expect(followUp).toBeGreaterThan(firstEnd);
+  }, 90_000);
+});
+
+describe('a message sent from another process while a produced run gives its answer, while its claim is unreadable', () => {
+  // An ownership read that doesn't answer proves nothing about the worker's claim: the follow-up waits, and starts
+  // once a read shows the claim released.
+  it('starts the follow-up once a read answers, after reads that never did', async () => {
+    const c = await cluster({ toolCalls: 1 });
+    const hang = { on: false, hung: 0, runId: '' };
+    const api = await c.boot('api', {
+      workers: false,
+      holdWorkflowsCalls: (method, args) => {
+        if (method !== 'getRunOwnership' || !hang.on || hang.hung >= 2) return undefined;
+        if ((args[0] as { runId?: string } | undefined)?.runId !== hang.runId) return undefined;
+        // Only the reads of the check that guards the stored follow-up: the run's own publishes read the same claim.
+        if (!new Error().stack?.includes('readRunClaim')) return undefined;
+        hang.hung++;
+        return new Promise(() => {});
+      },
+    });
+    await c.boot('worker', { workers: true });
+    const session = await c.boot('session', { workers: false });
+    const watcher = await c.boot('watcher', { workers: false });
+    const follower = await follow(watcher.agent, c.threadId);
+    const answer = c.holdAnswer();
+
+    const { runId, reader } = await startRun(api.agent, c.threadId);
+    hang.runId = runId;
+    await waitFor(() => expect(c.executions).toHaveLength(1));
+    c.openTools();
+    await waitFor(() => expect(answer.started()).toBe(true));
+    await session.agent.queueMessage('second message', { resourceId: RESOURCE, threadId: c.threadId }).accepted;
+    hang.on = true;
+    answer.release();
+
+    await reader.done;
+    await waitFor(() => expect(hang.hung).toBe(2));
+    // No read answered yet, so no follow-up took the thread.
+    expect(c.threadEvents().some(event => event.type === 'run-registered' && event.data.runId !== runId)).toBe(false);
+    await waitFor(() => expect(follower.statuses()).toEqual(['success', 'success']));
+    const ends = c
+      .threadEvents()
+      .filter(event => event.type === 'run-completed' || event.type === 'run-aborted')
+      .map(event => [event.process, event.data.runId === runId ? 'first' : 'follow-up', event.data.status]);
+    expect(ends).toEqual([
+      ['worker', 'first', 'success'],
+      ['worker', 'follow-up', 'success'],
+    ]);
+  }, 90_000);
 });
 
 describe('a message sent from another process while a produced run gives its answer', () => {
