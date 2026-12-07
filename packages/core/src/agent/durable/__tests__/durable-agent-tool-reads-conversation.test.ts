@@ -7,6 +7,7 @@
  * worker deployment.
  */
 import type { LanguageModelV2, LanguageModelV2Prompt, LanguageModelV2StreamPart } from '@ai-sdk/provider-v5';
+import type { ModelMessage } from '@internal/ai-sdk-v5';
 import { MockLanguageModelV2, convertArrayToReadableStream } from '@internal/ai-sdk-v5/test';
 import { afterEach, describe, expect, it } from 'vitest';
 import { z } from 'zod';
@@ -93,6 +94,17 @@ const viewPrompt = (prompt: LanguageModelV2Prompt) =>
       : [`${message.role}: ${message.content.flatMap(part => (part.type === 'text' ? [part.text] : [])).join(' ')}`],
   );
 
+/** A tool hook's model messages, one line per message. */
+const viewModel = (messages: readonly ModelMessage[]) =>
+  messages.map(
+    message =>
+      `${message.role}: ${
+        typeof message.content === 'string'
+          ? message.content
+          : message.content.flatMap(part => (part.type === 'text' ? [part.text] : [])).join(' ')
+      }`,
+  );
+
 const earlierTurn = (): MastraDBMessage[] =>
   (
     [
@@ -114,6 +126,7 @@ const reads = [
   [...earlier, 'assistant: Let me look. read_conversation(call-1)'],
   [...earlier, 'assistant: Let me look. read_conversation(call-1) Let me ask. read_conversation(call-2)'],
 ];
+const input = ['user: Who am I?'];
 const helperPrompt = [...earlier, 'assistant: Let me look. Let me ask.', 'user: Who is the user?'];
 
 /**
@@ -145,7 +158,8 @@ describe('a tool reads the conversation', () => {
     await memory.saveMessages({ messages: earlierTurn() });
 
     const modelSteps: string[] = [];
-    const tools: Array<{ host: string; messages?: string[]; prompt?: string[] }> = [];
+    const tools: Array<{ host: string; input?: string[]; messages?: string[]; prompt?: string[] }> = [];
+    const inputs = new Map<string, string[]>();
     const instance = (host: string, options: { workers?: false } = {}) => {
       const helper = new Agent({
         id: 'helper',
@@ -167,9 +181,15 @@ describe('a tool reads the conversation', () => {
             id: 'read_conversation',
             description: 'Read the conversation',
             inputSchema: z.object({}),
+            onInputAvailable: ({ toolCallId, messages }) =>
+              void inputs.set(`${host}:${toolCallId}`, viewModel(messages)),
             execute: async (_input, context) => {
               const getMessages = context.agent?.getMessages;
-              tools.push({ host, messages: getMessages ? view(getMessages()) : undefined });
+              tools.push({
+                host,
+                input: inputs.get(`${host}:${context.agent?.toolCallId}`),
+                messages: getMessages ? view(getMessages()) : undefined,
+              });
               return { read: true };
             },
           }),
@@ -194,8 +214,8 @@ describe('a tool reads the conversation', () => {
 
   /** The tools' reads and the sub-agent's prompt, on the hosts that ran the tool steps. */
   const seen = (...hosts: string[]) => [
-    { host: hosts[0], messages: reads[0] },
-    { host: hosts[1], messages: reads[1] },
+    { host: hosts[0], input, messages: reads[0] },
+    { host: hosts[1], input, messages: reads[1] },
     { host: hosts[2], prompt: helperPrompt },
   ];
 

@@ -1738,7 +1738,7 @@ export function createDurableToolCallStep() {
           await (tool as any).onInputAvailable({
             toolCallId,
             input: cleanedArgs,
-            messages: messageList ? messageList.get.input.aiV5.model() : [],
+            messages: contextMessageList?.get.input.aiV5.model() ?? [],
           });
         } catch (hookError) {
           logger?.error?.('Error calling onInputAvailable', hookError);
