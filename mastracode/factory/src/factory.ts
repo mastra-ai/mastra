@@ -3141,19 +3141,23 @@ export class MastraFactory {
   }
 
   /**
-   * Session messages past the rate cap wait as deferred notifications. With a
-   * pubsub configured, only the core notification dispatch schedule delivers
-   * them, and it needs the storage's schedules domain. Every shipped storage
-   * has it; a custom one without it would hold those messages forever.
+   * Session messages past the rate cap wait as deferred notifications, which
+   * the core notification dispatch schedule delivers; it needs the storage's
+   * schedules domain. Without a pubsub this process also delivers them itself,
+   * but only for sessions loaded here: bringing an unloaded session back is
+   * the schedule's job. Every shipped storage has the domain. A host with no
+   * storage yet has nothing to check.
    */
   async #warnIfDeferredNotificationsCannotDispatch(): Promise<void> {
-    if (!this.#config.pubsub) return;
-    const schedules = await this.#prepared?.base.controller.getMastra()?.getStorage()?.getStore('schedules');
-    if (schedules) return;
+    const storage = this.#prepared?.base.controller.getMastra()?.getStorage();
+    if (!storage || (await storage.getStore('schedules'))) return;
     console.warn(
-      '[factory] a pubsub is configured but the storage has no schedules domain, so deferred notifications ' +
-        'are never delivered. Session messages held back by the rate cap stay pending. Use a storage adapter ' +
-        'that implements schedules.',
+      this.#config.pubsub
+        ? '[factory] the storage has no schedules domain, so deferred notifications are never delivered. ' +
+            'Session messages held back by the rate cap stay pending. Use a storage adapter that implements schedules.'
+        : '[factory] the storage has no schedules domain, so deferred notifications only reach sessions loaded ' +
+            'in this process. Session messages held back by the rate cap for any other session stay pending. ' +
+            'Use a storage adapter that implements schedules.',
     );
   }
 
