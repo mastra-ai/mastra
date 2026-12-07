@@ -272,13 +272,16 @@ describe('session messages past the rate cap', () => {
 
     expect(delivered.failed.map(failure => failure.error)).toEqual([]);
     expect(delivered.delivered.map(record => record.summary)).toEqual(['low past the cap']);
-    // A wake would have started its run before the dispatcher saw the signal accepted. Once the
-    // thread has no run left, that run would have called the model.
+    // A wake run saves the message only after it has started, and leaves the thread only after its
+    // model call. So once the message is on the thread and the thread has no run left, a wake would
+    // have reached the model.
+    await vi.waitFor(async () => {
+      const { messages } = await second.controller.queryThreadMessages({ threadId, perPage: 20, page: 0 });
+      expect(JSON.stringify(messages)).toContain('low past the cap');
+    });
     await vi.waitFor(() =>
       expect(second.controller.listActiveThreadRuns().filter(run => run.threadId === threadId)).toEqual([]),
     );
     expect(mock.getRequests()).toEqual([]);
-    const { messages } = await second.controller.queryThreadMessages({ threadId, perPage: 20, page: 0 });
-    expect(JSON.stringify(messages)).toContain('low past the cap');
   });
 });
