@@ -17,6 +17,7 @@ import type { WorkItemsStorage } from '../storage/domains/work-items/base.js';
 import { requireExec } from './materialization.js';
 import {
   clearFailedSetupCommands,
+  clearFailedSetupMarkers,
   evictSessionSandbox,
   forgetSessionSandboxVmId,
   peekSessionSandbox,
@@ -350,6 +351,7 @@ export class SessionRetirementCoordinator {
     }
   }
 
+  /** Destroy the session's VM and its stored id, and the failure markers of a sandbox this process can reach. */
   async #recreateSessionSandbox(input: RecreateSessionSandboxInput): Promise<'recreated' | 'not-found'> {
     const session = await input.sourceControl.sessions.getBySessionId(input.sessionId);
     if (!session || session.orgId !== input.orgId) return 'not-found';
@@ -359,6 +361,9 @@ export class SessionRetirementCoordinator {
     await this.#invalidate(session);
     const entry = peekSessionSandbox(session.id);
     evictSessionSandbox(session.id);
+    // A local sandbox keeps its disk across a destroy, and a failure marker
+    // left there would skip that setup command on the new sandbox for good.
+    await this.#settledWithin(clearFailedSetupMarkers(entry));
 
     await this.#destroyForRecreate(session, entry?.sandbox);
     await input.sourceControl.sessions.setSandbox({ id: session.id, sandboxId: null, sandboxWorkdir: '' });

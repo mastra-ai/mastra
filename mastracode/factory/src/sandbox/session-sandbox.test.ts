@@ -12,7 +12,9 @@ import {
   createSessionSetupHook,
   evictSessionSandbox,
   getSessionSandbox,
+  hasFailedSetupCommand,
   peekSessionSandbox,
+  recordFailedSetupCommand,
   resolveSessionWorkdir,
   sessionLayout,
 } from './session-sandbox.js';
@@ -356,6 +358,32 @@ describe('session setup hook', () => {
     await expect(fs.stat(path.join(boot, '.mastra-sandbox/setup'))).rejects.toThrow();
   });
 
+  it('a restarted server skips a setup command that already failed this session, but runs an edited one', async () => {
+    const boot = path.join(dir, 'failed-before-restart');
+    const ran: string[] = [];
+    // What the boot does: skip a known failure, else run, and record a failure.
+    const run = (command: string) => async (sb: WorkspaceSandbox, _workdir: string, gate: SessionSetupGate) => {
+      await sb.executeCommand!('mkdir -p repo/.git');
+      if (gate.setupDone || hasFailedSetupCommand('sess-hook', command)) return;
+      ran.push(command);
+      recordFailedSetupCommand('sess-hook', command);
+      await gate.markSetupFailed();
+    };
+    const start = (command: string) =>
+      new LocalSandbox({
+        workingDirectory: boot,
+        onStart: createSessionSetupHook(run(command), 'sess-hook', 'acme/repo', command),
+      })._start();
+
+    await start(SETUP);
+    __clearSessionSandboxesForTests();
+    await start(SETUP);
+    expect(ran).toEqual([SETUP]);
+
+    await start('pnpm ci');
+    expect(ran).toEqual([SETUP, 'pnpm ci']);
+  });
+
   it('a failed setup fails start() loudly, writes no marker, and the next start self-heals', async () => {
     const boot = path.join(dir, 'fail');
     const failing = new LocalSandbox({
@@ -579,6 +607,39 @@ describe('environment setup hook', () => {
     await new LocalSandbox({ workingDirectory: boot, onStart: hook(log) })._start();
     expect(log).toEqual(['acme/docs']);
     await expect(fs.readFile(path.join(boot, '.mastra-sandbox/setup-failed'), 'utf8')).resolves.toBe('');
+  });
+
+  it('a restarted server skips every environment setup command that already failed this session', async () => {
+    const boot = path.join(dir, 'failed-before-restart');
+    const ran: string[] = [];
+    // The boot records the session's own repository by its bare command, the others by slug.
+    const keyOf = (slug: string, command: string) => (slug === 'acme/api' ? command : `${slug}:${command}`);
+    const onStart = createEnvironmentSetupHook(
+      async (sb, env) => {
+        for (const repo of env.repos) {
+          await sb.executeCommand!(`mkdir -p "${repo.dir}/.git"`);
+          const key = keyOf(repo.slug, repo.setupCommand!);
+          if (repo.gate.setupDone || hasFailedSetupCommand('sess-env', key)) continue;
+          ran.push(repo.slug);
+          recordFailedSetupCommand('sess-env', key);
+          await repo.gate.markSetupFailed();
+        }
+        const workspaceKey = `workspace:${WORKSPACE}`;
+        if (env.workspace.setupDone || hasFailedSetupCommand('sess-env', workspaceKey)) return;
+        ran.push('workspace');
+        recordFailedSetupCommand('sess-env', workspaceKey);
+        await env.workspace.markSetupFailed();
+      },
+      'sess-env',
+      'acme/api',
+      { repos, workspaceSetupCommand: WORKSPACE },
+    );
+
+    await new LocalSandbox({ workingDirectory: boot, onStart })._start();
+    __clearSessionSandboxesForTests();
+    await new LocalSandbox({ workingDirectory: boot, onStart })._start();
+
+    expect(ran).toEqual(['acme/api', 'acme/docs', 'workspace']);
   });
 
   it('a missing checkout reads as not done even when the marker matches', async () => {

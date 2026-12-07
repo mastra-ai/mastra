@@ -1793,6 +1793,7 @@ export function createWorkspaceFactory(options: CreateWorkspaceFactoryOptions = 
             // agent what happens next. Infra failures (transport, clone)
             // rethrow untouched and retry in full.
             recordFailedSetupCommand(session.id, projectRepository.setupCommand);
+            await gate.markSetupFailed();
             throw new SetupCommandError(
               `${setupError.message}. The sandbox stays usable: this setup command is skipped for the rest of the session — retry your command, then fix the setup command in the repository settings or run it manually.`,
               setupError.code,
@@ -1963,6 +1964,7 @@ export function createWorkspaceFactory(options: CreateWorkspaceFactoryOptions = 
           } catch (error) {
             if (!(error instanceof SetupCommandError)) throw error;
             recordFailedSetupCommand(session.id, `${repo.slug}:${repo.setupCommand}`);
+            await entry.gate.markSetupFailed();
             state.setupStatus = 'failed';
             failures.set(repo.slug, error.message);
             console.warn('[Mastra Factory] Environment repository setup command failed; continuing the boot', {
@@ -2019,6 +2021,7 @@ export function createWorkspaceFactory(options: CreateWorkspaceFactoryOptions = 
             } catch (error) {
               if (!(error instanceof SetupCommandError)) throw error;
               recordFailedSetupCommand(session.id, `workspace:${workspaceCommand}`);
+              await gate.workspace.markSetupFailed();
               throw new SetupCommandError(
                 `${error.message}. The sandbox stays usable: the workspace setup command is skipped for the rest of the session. Retry your command, then fix it in the environment settings or run it manually.`,
                 error.code,

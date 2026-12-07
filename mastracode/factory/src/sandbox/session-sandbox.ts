@@ -1,3 +1,4 @@
+import { createHash } from 'node:crypto';
 import path from 'node:path';
 import {
   CLONE_FAILED_MARKER_DIR,
@@ -98,6 +99,11 @@ export interface SessionSetupGate {
   startCommit?: string;
   /** Write the marker once the setup command succeeded. Best-effort. */
   markSetupDone: () => Promise<void>;
+  /**
+   * Record in the sandbox that the setup command failed this session, so a
+   * start from another process skips it as well. Best-effort.
+   */
+  markSetupFailed: () => Promise<void>;
 }
 
 /**
@@ -348,10 +354,46 @@ export function __clearSessionSandboxesForTests(): void {
  * command instead of wedging the session behind a permanently failing
  * onStart: clone and checkout still run, and the agent can fix or re-run
  * the setup itself. Keyed by the exact command, one entry per failed command, so an
- * edited setup command runs fresh. In-memory only — a server restart re-runs the (idempotent)
- * setup.
+ * edited setup command runs fresh. Each failure also leaves a marker in the
+ * sandbox, which the start hooks read back, so a restarted server or another
+ * replica skips the command too.
  */
 const failedSetupCommands = new Map<string, Set<string>>();
+
+/**
+ * Per-session failure markers, one empty file per failed command named by the
+ * digest of its key. The template build owns `setup-failed`, so this is a
+ * separate directory.
+ */
+const SESSION_FAILED_MARKER_DIR = '.mastra-sandbox/session-failed';
+
+function failedSetupMarkerName(key: string): string {
+  return createHash('sha256').update(key).digest('hex');
+}
+
+/** Write a failed command's marker under the workspace root. Best-effort, like `writeMarker`. */
+async function writeFailedSetupMarker(sandbox: WorkspaceSandbox, root: string, key: string): Promise<void> {
+  const dir = `${root}/${SESSION_FAILED_MARKER_DIR}`;
+  await sandbox.executeCommand!(
+    `mkdir -p ${shellQuote(dir)} && : > ${shellQuote(`${dir}/${failedSetupMarkerName(key)}`)}`,
+  ).catch(() => {});
+}
+
+/** Record every key whose marker is among `names`, the files listed in the marker directory. */
+function restoreFailedSetupCommands(sessionId: string, keys: string[], names: Set<string>): void {
+  for (const key of keys) if (names.has(failedSetupMarkerName(key))) recordFailedSetupCommand(sessionId, key);
+}
+
+/**
+ * Remove the session's failure markers, so a recreated sandbox that keeps its
+ * disk (local) runs every setup command again. Only for a running sandbox:
+ * a command would start a stopped one. Best-effort.
+ */
+export async function clearFailedSetupMarkers(entry: SessionSandboxEntry | undefined): Promise<void> {
+  if (!entry?.workdir || entry.sandbox.status !== 'running' || !entry.sandbox.executeCommand) return;
+  const root = path.posix.dirname(entry.workdir);
+  await entry.sandbox.executeCommand(`rm -rf ${shellQuote(`${root}/${SESSION_FAILED_MARKER_DIR}`)}`).catch(() => {});
+}
 
 export function recordFailedSetupCommand(sessionId: string, command: string): void {
   const failed = failedSetupCommands.get(sessionId) ?? new Set<string>();
@@ -409,7 +451,9 @@ async function writeMarker(sandbox: WorkspaceSandbox, workdir: string, content: 
  * every start, fresh VM or reconnect: materialize and checkout always run,
  * and the setup command runs unless the sandbox already carries the marker
  * for it (a warm template image, or an earlier successful start). Throwing
- * fails `start()` loudly; core treats onStart errors as fatal.
+ * fails `start()` loudly; core treats onStart errors as fatal. A failure
+ * marker the sandbox carries for the command is recorded before `run`, so
+ * `hasFailedSetupCommand` answers for it in a process that never saw it fail.
  */
 export function createSessionSetupHook(
   run: SessionSetupRun,
@@ -436,11 +480,30 @@ export function createSessionSetupHook(
         `[factory:setup] ${setupDone ? 'marker matches, skipping setup command' : 'no matching marker, setup command will run'} (${markerShellPath(workdir)})\n`,
       );
     }
+    const root = path.posix.dirname(workdir);
+    if (marker && !setupDone) {
+      restoreFailedSetupCommands(sessionId, [setupCommand!], await listFailedSetupMarkers(sandbox, root));
+    }
     await run(sandbox, workdir, {
       setupDone,
       markSetupDone: () => (marker ? writeMarker(sandbox, workdir, marker) : Promise.resolve()),
+      markSetupFailed: () => (marker ? writeFailedSetupMarker(sandbox, root, setupCommand!) : Promise.resolve()),
     });
   };
+}
+
+/** The file names in the session's failure marker directory; none when it can't be listed. */
+async function listFailedSetupMarkers(sandbox: WorkspaceSandbox, root: string): Promise<Set<string>> {
+  const probe = await sandbox.executeCommand!(
+    `ls -1 ${shellQuote(`${root}/${SESSION_FAILED_MARKER_DIR}`)} 2>/dev/null || true`,
+  ).catch(() => undefined);
+  if (probe?.exitCode !== 0) return new Set();
+  return new Set(
+    probe.stdout
+      .split('\n')
+      .map(name => name.trim())
+      .filter(Boolean),
+  );
 }
 
 /**
@@ -505,22 +568,33 @@ export async function readCheckoutHeads(
 
 /**
  * The repositories the environment build couldn't clone, with the end of
- * git's error for each, in one command for the whole workspace. A probe that
- * can't run reads as no failures, like the marker probes.
+ * git's error for each, and the session's failed setup markers, in one
+ * command for the whole workspace. A probe that can't run reads as no
+ * failures, like the marker probes.
  */
-async function probeCloneFailures(sandbox: WorkspaceSandbox, root: string): Promise<Map<string, string>> {
+async function probeCloneFailures(
+  sandbox: WorkspaceSandbox,
+  root: string,
+): Promise<{ cloneFailures: Map<string, string>; failedSetups: Set<string> }> {
   const dir = `${root}/${CLONE_FAILED_MARKER_DIR}`;
+  const failedDir = `${root}/${SESSION_FAILED_MARKER_DIR}`;
+  // A failed setup marker prints as `/<name>`: no repository directory name holds a slash.
   const probe = await sandbox.executeCommand!(
-    `[ -d "${dir}" ] || exit 0; for f in "${dir}"/*; do case "$f" in *.err) continue;; esac; [ -f "$f" ] || continue; printf '%s\\t' "$(basename "$f")"; tail -c 1000 "$f" | base64 | tr -d '\\n'; echo; done`,
+    `for f in ${shellQuote(failedDir)}/*; do [ -f "$f" ] && printf '/%s\\n' "$(basename "$f")"; done; [ -d "${dir}" ] || exit 0; for f in "${dir}"/*; do case "$f" in *.err) continue;; esac; [ -f "$f" ] || continue; printf '%s\\t' "$(basename "$f")"; tail -c 1000 "$f" | base64 | tr -d '\\n'; echo; done`,
   ).catch(() => undefined);
-  const failures = new Map<string, string>();
-  if (probe?.exitCode !== 0) return failures;
+  const cloneFailures = new Map<string, string>();
+  const failedSetups = new Set<string>();
+  if (probe?.exitCode !== 0) return { cloneFailures, failedSetups };
   for (const line of probe.stdout.split('\n')) {
+    if (line.startsWith('/')) {
+      failedSetups.add(line.slice(1).trim());
+      continue;
+    }
     const [repoDir, encoded] = line.split('\t');
     if (!repoDir || encoded === undefined) continue;
-    failures.set(repoDir, Buffer.from(encoded, 'base64').toString('utf8').trim() || 'git exited with an error');
+    cloneFailures.set(repoDir, Buffer.from(encoded, 'base64').toString('utf8').trim() || 'git exited with an error');
   }
-  return failures;
+  return { cloneFailures, failedSetups };
 }
 
 /** Write a repository's marker and drop it from `setup-failed`. Best-effort, like `writeMarker`. */
@@ -564,6 +638,8 @@ async function writeWorkspaceMarker(sandbox: WorkspaceSandbox, root: string, con
  * derived from it rather than probed twice.
  *
  * `repos` is in position order and must include the primary (`repoFullName`).
+ * Failure markers the sandbox carries are recorded before `run`, like in
+ * `createSessionSetupHook`.
  */
 export function createEnvironmentSetupHook(
   run: SessionEnvironmentSetupRun,
@@ -581,7 +657,21 @@ export function createEnvironmentSetupHook(
     const workdir = await resolveSessionWorkdir(sessionId, sandbox, repoFullName);
     const root = path.posix.dirname(workdir);
     const repos: SessionEnvironmentRepositoryGate[] = [];
-    const cloneFailures = await timedPhase('workspace.clone-failures', () => probeCloneFailures(sandbox, root));
+    const { cloneFailures, failedSetups } = await timedPhase('workspace.clone-failures', () =>
+      probeCloneFailures(sandbox, root),
+    );
+    // The keys the boot records failures under: the session's own repository
+    // by its bare command, the others prefixed with their slug.
+    const failedSetupKey = (repo: SessionEnvironmentRepository) =>
+      repo.slug.toLowerCase() === repoFullName.toLowerCase() ? repo.setupCommand! : `${repo.slug}:${repo.setupCommand}`;
+    restoreFailedSetupCommands(
+      sessionId,
+      [
+        ...environment.repos.filter(repo => repo.setupCommand?.trim()).map(failedSetupKey),
+        ...(workspaceCommand ? [`workspace:${workspaceCommand}`] : []),
+      ],
+      failedSetups,
+    );
     for (const repo of environment.repos) {
       const repoDir = repositoryDirectoryName(repo.slug);
       const marker = repo.setupCommand?.trim() ? setupMarkerContent(repo.setupCommand) : undefined;
@@ -591,7 +681,12 @@ export function createEnvironmentSetupHook(
         repos.push({
           ...repo,
           dir: `${root}/${repoDir}`,
-          gate: { setupDone: false, cloneFailedInBuild, markSetupDone: () => Promise.resolve() },
+          gate: {
+            setupDone: false,
+            cloneFailedInBuild,
+            markSetupDone: () => Promise.resolve(),
+            markSetupFailed: () => Promise.resolve(),
+          },
         });
         continue;
       }
@@ -620,6 +715,8 @@ export function createEnvironmentSetupHook(
           ...(notBuilt ? { notBuilt } : {}),
           ...(startCommit ? { startCommit } : {}),
           markSetupDone: () => (marker ? writeRepoMarker(sandbox, root, repoDir, marker) : Promise.resolve()),
+          markSetupFailed: () =>
+            marker ? writeFailedSetupMarker(sandbox, root, failedSetupKey(repo)) : Promise.resolve(),
         },
       });
     }
@@ -637,6 +734,8 @@ export function createEnvironmentSetupHook(
         ...(!workspaceDone && options.setupOnlyInBuild ? { notBuilt: true } : {}),
         markSetupDone: () =>
           workspaceMarker ? writeWorkspaceMarker(sandbox, root, workspaceMarker) : Promise.resolve(),
+        markSetupFailed: () =>
+          workspaceCommand ? writeFailedSetupMarker(sandbox, root, `workspace:${workspaceCommand}`) : Promise.resolve(),
       },
     });
   };
