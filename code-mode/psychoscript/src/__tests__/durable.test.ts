@@ -457,6 +457,49 @@ describe('nested approval', () => {
     expect(result).toMatchObject({ success: true, result: { delegated: { approved: true } } });
     expect(ran.delegating.map(call => call.resumeData)).toEqual([undefined, { approved: true }]);
   });
+
+  // #32731: the sub-agent's program parked before its step's message joined the sub-agent's
+  // conversation, so the first approval was refused and asked again.
+  it("runs a sub-agent's gated nested call on the supervisor's first approval", async () => {
+    const { tools, ran } = shopTools();
+    const storage = new InMemoryStore();
+    const shop = new Agent({
+      id: 'shop',
+      name: 'shop',
+      description: 'Refunds orders',
+      instructions: 'Help with orders.',
+      model: programModel(REFUND_PROGRAM).model,
+      tools,
+      memory: new MockMemory({ storage }),
+      inputProcessors: [new PsychoscriptCodeModeProcessor()],
+    });
+    const supervisor = new Agent({
+      id: 'supervisor',
+      name: 'supervisor',
+      instructions: 'Delegate order work to shop.',
+      model: scriptedModel((prompt, index) =>
+        index === 0
+          ? { toolCall: { id: 'call-sub', name: 'agent-shop', input: { prompt: 'Refund order a' } } }
+          : { text: 'Refunded.' },
+      ).model,
+      agents: { shop },
+      memory: new MockMemory({ storage }),
+    });
+    new Mastra({ agents: { supervisor, shop }, storage, cache: new SharedTestCache(), logger: false });
+    const memory = { thread: 'thread-sub', resource: 'user-1' };
+
+    const first = await supervisor.stream('Refund order a', { memory });
+    const approval = (await collect(first)).find(c => c.type === 'tool-call-approval');
+    expect(approval?.payload).toMatchObject({ toolName: 'refund' });
+    expect(ran).toMatchObject({ getOrder: 1, refund: 0 });
+
+    const resumed = await collect(
+      await supervisor.approveToolCall({ runId: first.runId, toolCallId: approval!.payload.toolCallId, memory }),
+    );
+
+    expect(resumed.some(c => c.type === 'tool-call-approval')).toBe(false);
+    expect(ran).toMatchObject({ getOrder: 1, refund: 1 });
+  });
 });
 
 describe('nested suspend', () => {
