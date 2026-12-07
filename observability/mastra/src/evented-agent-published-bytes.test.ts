@@ -66,9 +66,10 @@ class MeasuringPubSub extends EventEmitterPubSub {
 }
 
 /** Calls `lookup` `toolCallsPerStep` times on every model step but the last, which answers. */
-function scriptedModel(modelSteps: number, toolCallsPerStep: number) {
+function scriptedModel(modelSteps: number, toolCallsPerStep: number, promptBytes: number[]) {
   return new MockLanguageModelV2({
     doStream: async ({ prompt }: any) => {
+      promptBytes.push(JSON.stringify(prompt).length);
       const lastUser = prompt.map((message: any) => message.role).lastIndexOf('user');
       const step = prompt.slice(lastUser).filter((message: any) => message.role === 'assistant').length;
       const parts =
@@ -126,7 +127,9 @@ async function runTurn(turn: {
 }) {
   const storage = new InMemoryStore();
   const pubsub = new MeasuringPubSub();
-  const memory = new MockMemory({ storage });
+  // MockMemory recalls the last 10 messages unless told otherwise.
+  const memory = new MockMemory({ storage, options: { lastMessages: 100 } });
+  const promptBytes: number[] = [];
   await memory.saveThread({
     thread: {
       id: thread.thread,
@@ -159,7 +162,7 @@ async function runTurn(turn: {
         id: 'budget-agent',
         name: 'Budget Agent',
         instructions: 'You are a coding agent. '.padEnd(21_000, 'i'),
-        model: scriptedModel(turn.modelSteps, turn.toolCallsPerStep) as any,
+        model: scriptedModel(turn.modelSteps, turn.toolCallsPerStep, promptBytes) as any,
         memory,
         tools: tools(turn.toolResultBytes),
         durable: { executionEngine: 'evented', storageVersion: 2 },
@@ -183,6 +186,8 @@ async function runTurn(turn: {
         ),
       ).toBe(true),
     );
+    // The whole thread reached the model, so the events were measured with it in the prompt.
+    expect(promptBytes[0]).toBeGreaterThan(turn.historyBytes);
     return { pubsub, runId };
   } finally {
     await mastra.shutdown();
@@ -198,8 +203,8 @@ describe('bytes an evented agent turn publishes to the workflow topics', () => {
       historyBytes: 300_000,
     });
 
-    expect(pubsub.bytes('workflows') / MB, pubsub.breakdown()).toBeLessThan(20);
-    expect(pubsub.bytes('workflows-finish') / MB, pubsub.breakdown()).toBeLessThan(3.8);
+    expect(pubsub.bytes('workflows') / MB, pubsub.breakdown()).toBeLessThan(30);
+    expect(pubsub.bytes('workflows-finish') / MB, pubsub.breakdown()).toBeLessThan(5.4);
     // Each model step is a nested run that nothing waits for: only the agent's own run announces its end.
     const announced = new Set(pubsub.published.filter(event => event.topic === 'workflows-finish').map(e => e.runId));
     expect([...announced]).toEqual([runId]);
