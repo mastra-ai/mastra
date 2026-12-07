@@ -358,6 +358,35 @@ describe('Environment builds', () => {
     expect(offsets).toEqual([0, 1, 3]);
   }, 15_000);
 
+  it('keeps a running build open when it finishes, so the log stays where the reader is', async () => {
+    const holder = {
+      environment: environmentPayload({ build: { buildId: 'bld-1', attemptedAt: '2026-10-08T10:00:00Z' } }),
+    };
+    useFactory();
+    useEnvironment(holder);
+    let logReads = 0;
+    server.use(
+      http.get(`${ENVIRONMENT_URL}/builds/:buildId`, ({ params, request }) => {
+        const offset = new URL(request.url).searchParams.get('logsOffset');
+        const status = logReads >= 2 ? 'ready' : 'building';
+        if (offset === null) return HttpResponse.json({ build: { buildId: params.buildId, status } });
+        logReads += 1;
+        return HttpResponse.json({
+          build: { buildId: params.buildId, status, logs: logReads === 1 ? ['Step 1/1'] : [] },
+        });
+      }),
+    );
+
+    renderEnvironmentSettings();
+
+    const row = await screen.findByRole('button', { name: 'Build bld-1' });
+    expect(row).toHaveAttribute('aria-expanded', 'true');
+    expect(await screen.findByText('Step 1/1')).toBeInTheDocument();
+    await waitFor(() => expect(within(row).getByText('Ready')).toBeInTheDocument(), { timeout: 15_000 });
+    expect(row).toHaveAttribute('aria-expanded', 'true');
+    expect(screen.getByLabelText('Build log')).toHaveTextContent('Step 1/1');
+  }, 25_000);
+
   it('loads a finished build log a page at a time until a read returns no lines', async () => {
     const holder = {
       environment: environmentPayload({ build: { buildId: 'bld-1', attemptedAt: '2026-10-08T10:00:00Z' } }),
