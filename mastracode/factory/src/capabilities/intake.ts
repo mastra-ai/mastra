@@ -98,6 +98,10 @@ export interface GetIntakeIssueInput {
   connection: IntegrationConnection;
   sourceId?: string;
   issueId: string;
+  /** Read only from the workspace with this URL key, for a link naming its workspace. Providers with one workspace per connection ignore it. */
+  workspaceUrlKey?: string;
+  /** Throw instead of guessing when a bare key could name issues in several connected workspaces. */
+  requireDisambiguation?: boolean;
 }
 
 export interface CreateIntakeCommentInput extends GetIntakeIssueInput {

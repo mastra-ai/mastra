@@ -43,6 +43,7 @@ describe('createLinearIssueLookup', () => {
     expect(getIssue).toHaveBeenCalledWith({
       connection: { type: 'oauth', accessToken: 'fresh-token' },
       issueId: 'ENG-42',
+      requireDisambiguation: true,
     });
   });
 });

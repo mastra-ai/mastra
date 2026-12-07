@@ -245,10 +245,7 @@ export function createFactoryWorkItemTools(
       );
     }
     // A key repeats across workspaces: a link only matches the issue in the workspace it names.
-    if (
-      result.status === 'not_found' ||
-      (workspace !== undefined && linearWorkspaceOf(result.issue.url) !== workspace)
-    ) {
+    if (result.status !== 'found' || (workspace !== undefined && linearWorkspaceOf(result.issue.url) !== workspace)) {
       throw new Error(`Linear issue ${issue} was not found in the connected Linear workspace(s).`);
     }
     return result.issue;

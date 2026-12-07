@@ -2,6 +2,7 @@ import type { RequestContext } from '@mastra/core/request-context';
 import type { ApiRoute } from '@mastra/core/server';
 import { registerApiRoute } from '@mastra/core/server';
 import type { MastraWorker } from '@mastra/core/worker';
+import type { IntakeItemLookup } from '../../../boards/intake-lookup.js';
 import { loose } from '../../../routes/route.js';
 
 import type { RouteAuth } from '../../../routes/route.js';
@@ -13,6 +14,7 @@ import type { IssueReconciler } from '../../issue-reconciler.js';
 import { buildLinearAgentTools } from '../../linear/agent-tools.js';
 import type { LinearEventRules } from '../../linear/default-rules.js';
 import { defaultLinearRules } from '../../linear/default-rules.js';
+import { linearIntakeLookup } from '../../linear/intake-lookup.js';
 import type {
   LinearConnectionCheck,
   LinearIntegration,
@@ -65,6 +67,7 @@ export class PlatformLinearIntegration extends PlatformConnectIntegration {
       this.#migration.settled ? null : 'the move of legacy Linear workspaces to Mastra Connect has not finished',
     knownWorkspace: connectionId => this.#migration.workspaceOfConnection(connectionId),
   });
+  readonly intakeLookup: IntakeItemLookup = linearIntakeLookup(this);
   readonly #rules: LinearEventRules;
   readonly #endpointHost: string;
   readonly #migration: PlatformLinearMigration;

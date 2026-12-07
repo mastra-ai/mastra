@@ -6,10 +6,10 @@
  */
 
 import type { FactoryLinearRuleContext } from '@internal/factory-contract';
-import type { IntakeIssueDetail } from '../../capabilities/intake.js';
+import type { Intake, IntakeIssueDetail } from '../../capabilities/intake.js';
 import type { Card } from '../../storage/domains/work-items/base.js';
-import type { LinearIntegration } from './integration.js';
 import type { LinearIssueIngress } from './rules.js';
+import type { LinearConnectionRow } from './storage.js';
 
 /** The external id a Linear issue's card is filed under. */
 export function linearIssueSourceKey(identifier: string): string {
@@ -59,23 +59,55 @@ export function findLinearIssueCard(
   return byIssueId.find(item => !isTerminal(item)) ?? byIssueId[0];
 }
 
+/** A bare key names issues in more than one connected Linear workspace. */
+export class LinearIssueAmbiguousError extends Error {
+  constructor() {
+    super('Use the issue UUID or pass a sourceId from linear_list_projects to identify the Linear workspace.');
+    this.name = 'LinearIssueAmbiguousError';
+  }
+}
+
 export type LinearIssueLookupResult =
-  { status: 'found'; issue: IntakeIssueDetail } | { status: 'not_connected' } | { status: 'not_found' };
+  | { status: 'found'; issue: IntakeIssueDetail }
+  | { status: 'not_connected' }
+  | { status: 'not_found' }
+  | { status: 'ambiguous' };
+
+export interface LinearIssueLookupOptions {
+  /** The workspace a linear.app link names: only that workspace is searched. */
+  workspace?: string;
+}
 
 /** Reads one Linear issue through an organization's Linear connection. */
 export interface LinearIssueLookup {
-  getIssue(orgId: string, issueRef: string): Promise<LinearIssueLookupResult>;
+  getIssue(orgId: string, issueRef: string, options?: LinearIssueLookupOptions): Promise<LinearIssueLookupResult>;
 }
 
-export function createLinearIssueLookup(
-  linear: Pick<LinearIntegration, 'loadConnection' | 'getFreshAccessToken' | 'intake'>,
-): LinearIssueLookup {
+/** The parts of a Linear integration (OSS OAuth or Platform connect) an issue read needs. */
+export interface LinearIssueSource {
+  loadConnection(orgId: string): Promise<LinearConnectionRow | null>;
+  getFreshAccessToken(connection: LinearConnectionRow): Promise<string>;
+  readonly intake: Pick<Intake, 'getIssue'>;
+}
+
+export function createLinearIssueLookup(linear: LinearIssueSource): LinearIssueLookup {
   return {
-    async getIssue(orgId, issueRef) {
+    async getIssue(orgId, issueRef, options = {}) {
       const connection = await linear.loadConnection(orgId);
       if (!connection) return { status: 'not_connected' };
       const accessToken = await linear.getFreshAccessToken(connection);
-      const issue = await linear.intake.getIssue({ connection: { type: 'oauth', accessToken }, issueId: issueRef });
+      let issue: IntakeIssueDetail | null;
+      try {
+        issue = await linear.intake.getIssue({
+          connection: { type: 'oauth', accessToken },
+          issueId: issueRef,
+          ...(options.workspace ? { workspaceUrlKey: options.workspace } : {}),
+          requireDisambiguation: true,
+        });
+      } catch (error) {
+        if (error instanceof LinearIssueAmbiguousError) return { status: 'ambiguous' };
+        throw error;
+      }
       return issue ? { status: 'found', issue } : { status: 'not_found' };
     },
   };

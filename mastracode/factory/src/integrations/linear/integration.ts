@@ -22,6 +22,7 @@
 import type { RequestContext } from '@mastra/core/request-context';
 import type { ApiRoute } from '@mastra/core/server';
 import type { MastraWorker } from '@mastra/core/worker';
+import type { IntakeItemLookup } from '../../boards/intake-lookup.js';
 import type { IntegrationConnection } from '../../capabilities/connection.js';
 import type {
   CreateIntakeCommentInput,
@@ -56,6 +57,7 @@ import {
   updateIssueState,
 } from './graphql.js';
 import type { LinearGraphqlIssue, LinearIssueTarget } from './graphql.js';
+import { linearIntakeLookup } from './intake-lookup.js';
 import { attachLinearIssueReconciler } from './issue-reconciler.js';
 import { linearIssueReconciliationInterval } from './reconciliation-config.js';
 import { buildLinearRoutes } from './routes.js';
@@ -66,7 +68,6 @@ const LINEAR_AUTHORIZE_URL = 'https://linear.app/oauth/authorize';
 
 /** Credentials for the Linear OAuth application. */
 export interface LinearIntegrationConfig {
-
   /** OAuth client id of the Linear application. */
   clientId: string;
   /** OAuth client secret of the Linear application. */
@@ -465,6 +466,8 @@ export class LinearIntegration implements FactoryIntegration {
     this.#orgIdByResourceId.clear();
     this.#connectionChecks.clear();
   }
+
+  readonly intakeLookup: IntakeItemLookup = linearIntakeLookup(this);
 
   readonly intake: Intake = {
     resolveIntakeDispatch: input => this.#resolveIntakeDispatch(input),

@@ -938,6 +938,48 @@ describe('PlatformLinearIntegration', () => {
     await expect(integration.intake.getIssue({ connection: oauth, issueId: 'ENG-404' })).resolves.toBeNull();
   });
 
+  it('reads a linked issue in the workspace its link names, and refuses a key two workspaces hold', async () => {
+    const uuid = '00000000-0000-4000-8000-000000000042';
+    fake.connect(linearWorkspace());
+    fake.connect(
+      linearWorkspace('workspace-2', {
+        urlKey: 'other',
+        issues: [linearIssue({ id: uuid, title: 'Other workspace', url: 'https://linear.app/other/issue/ENG-42' })],
+      }),
+    );
+    const integration = createIntegration();
+    const scope = { orgId: 'org-1', factoryProjectId: 'project-1' };
+
+    await expect(
+      integration.intakeLookup.lookup(scope, 'https://linear.app/other/issue/ENG-42/fix-intake'),
+    ).resolves.toMatchObject({
+      status: 'found',
+      title: 'ENG-42: Other workspace',
+      filing: { metadata: { linearIssueId: uuid } },
+    });
+    await expect(integration.intakeLookup.lookup(scope, 'https://linear.app/acme/issue/ENG-42')).resolves.toMatchObject(
+      {
+        status: 'found',
+        filing: { metadata: { linearIssueId: 'issue-1' } },
+      },
+    );
+    await expect(integration.intakeLookup.lookup(scope, 'https://linear.app/missing/issue/ENG-42')).resolves.toEqual({
+      status: 'not_found',
+    });
+    await expect(integration.intakeLookup.lookup(scope, 'ENG-42')).resolves.toEqual({
+      status: 'refused',
+      message: expect.stringContaining('more than one connected Linear workspace'),
+    });
+    await expect(integration.intakeLookup.lookup(scope, uuid)).resolves.toMatchObject({
+      status: 'found',
+      filing: { metadata: { linearIssueId: uuid } },
+    });
+    // Callers that don't ask to disambiguate keep reading the first workspace's issue.
+    await expect(integration.intake.getIssue({ connection: oauth, issueId: 'ENG-42' })).resolves.toMatchObject({
+      id: 'issue-1',
+    });
+  });
+
   it('refuses to report an unscoped issue as gone while a connection needs a fresh connect', async () => {
     fake.connect(linearWorkspace());
     fake.connect(linearWorkspace('workspace-2'), { status: 'needs_reauth' });
