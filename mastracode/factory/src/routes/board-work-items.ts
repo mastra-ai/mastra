@@ -15,7 +15,6 @@ import type { FeedMove } from '../feed-events.js';
 import type { FactoryTransitionRequest } from '../rules/transition-service.js';
 import { auditRequestOrigin } from '../storage/domains/audit/domain.js';
 import type { AuditEmitter } from '../storage/domains/audit/domain.js';
-import type { IntakeEvaluator } from '../storage/domains/boards/base.js';
 import type { FactoryProjectsStorage } from '../storage/domains/projects/base.js';
 import type {
   Card,
@@ -54,7 +53,6 @@ export interface BoardWorkItemRoutesDeps extends RouteDependencies {
   /** Tells the project's open boards how a move answered `202` ended. */
   announceMove?: (scope: { orgId: string; factoryProjectId: string }, move: FeedMove) => void;
   intakeRoutes?: IntakeRoutesReader;
-  intakeEvaluator?: IntakeEvaluator;
 }
 
 /** Validate an untrusted create body. Unknown keys are dropped. */
@@ -356,7 +354,6 @@ export class BoardWorkItemRoutes extends Route<BoardWorkItemRoutesDeps> {
               boards: await this.deps.boards.load(resolved),
               boardEngine,
               intakeRoutes: this.deps.intakeRoutes,
-              intakeEvaluator: this.deps.intakeEvaluator,
               audit: auditInput => emitCommitted(audit, { context: loose(c), input: auditInput }),
               orgId: resolved.orgId,
               userId: resolved.userId,

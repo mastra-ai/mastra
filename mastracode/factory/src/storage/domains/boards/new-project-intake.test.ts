@@ -9,7 +9,7 @@ import { StoredBoardsStorage } from './base.js';
 
 const postgresUrl = process.env.FACTORY_TEST_POSTGRES_URL;
 
-describe.each(['libsql', ...(postgresUrl ? ['postgres'] : [])])('a project’s intake evaluator on %s', backend => {
+describe.each(['libsql', ...(postgresUrl ? ['postgres'] : [])])('a new project’s intake on %s', backend => {
   async function open({ withBoards = true } = {}) {
     const storage =
       backend === 'postgres'
@@ -22,15 +22,12 @@ describe.each(['libsql', ...(postgresUrl ? ['postgres'] : [])])('a project’s i
     return { storage, projects, boards: boards! };
   }
 
-  it('stamps a project created now with intake order, and its first intake read still adds the default rules', async () => {
+  it('still adds the default rules on a new project’s first intake read', async () => {
     const { projects, boards } = await open();
     const orgId = `org-${randomUUID()}`;
     const project = await projects.create({ orgId, userId: 'admin', input: { name: 'New' } });
-    const scope = { orgId, factoryProjectId: project.id };
 
-    expect(await boards.intakeEvaluator(scope)).toBe('intake-order');
-    expect((await boards.listIntakeRoutes(scope)).length).toBeGreaterThan(0);
-    expect(await boards.intakeEvaluator(scope)).toBe('intake-order');
+    expect((await boards.listIntakeRoutes({ orgId, factoryProjectId: project.id })).length).toBeGreaterThan(0);
   });
 
   it('keeps a new project’s order its own, so a board added later is asked before Work’s catch-all', async () => {
@@ -59,13 +56,13 @@ describe.each(['libsql', ...(postgresUrl ? ['postgres'] : [])])('a project’s i
     expect(await boards.readIntakeOrder(scope)).toEqual({ boardKeys: ['notes', 'work'], origin: 'explicit' });
   });
 
-  it('creates a project with its setting where the boards domain is not registered', async () => {
+  it('gives a project its own intake order where the boards domain is not registered', async () => {
     const { storage, projects } = await open({ withBoards: false });
     const orgId = `org-${randomUUID()}`;
     const project = await projects.create({ orgId, userId: 'admin', input: { name: 'Alone' } });
 
     expect(
       await storage.ops.findOne('factory_intake_route_locks', { org_id: orgId, factory_project_id: project.id }),
-    ).toMatchObject({ intake_evaluator: 'intake-order' });
+    ).toMatchObject({ intake_order: [], intake_order_origin: 'explicit' });
   });
 });

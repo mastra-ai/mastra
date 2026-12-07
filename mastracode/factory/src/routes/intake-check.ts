@@ -1,8 +1,7 @@
 /**
  * The intake dry run and "Where would this go?" tester behind the intake routes. Both decide with
- * the intake order evaluator's own code ({@link traceIntakeOrder}), so they answer what filing
- * does under `intake-order`; a project still on `route-list` files differently, and the responses
- * say which evaluator it runs. Both use saved rules or a draft of them, and write nothing: no
+ * the code filing uses ({@link traceIntakeOrder}), so they answer what filing does. Both use saved
+ * rules or a draft of them, and write nothing: no
  * decision rows, no cards, no audit events, and no provider writes.
  */
 

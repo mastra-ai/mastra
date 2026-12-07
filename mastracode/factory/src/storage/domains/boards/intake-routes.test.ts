@@ -7,7 +7,7 @@ import { LibSQLFactoryStorage } from '@mastra/libsql';
 import { PgFactoryStorage } from '@mastra/pg';
 import { describe, expect, it, onTestFinished, vi } from 'vitest';
 
-import { placesArrival, resolveIntakePlacement } from '../../../boards/intake-routing.js';
+import { placesArrival, resolveIntake } from '../../../boards/intake-routing.js';
 import { createTriageWorkRegistry } from '../../../boards/test-utils.js';
 import { createIsolatedFactoryPostgresForTests } from '../../test-utils.js';
 import {
@@ -1028,10 +1028,14 @@ describe.each(['libsql', ...(postgresUrl ? ['postgres'] : [])])('intake routes o
     // It keeps filing issues and pull requests with no card.
     expect(placesArrival(stored, { 'source.kind': 'issue' })).toBe(true);
     expect(placesArrival(stored, { 'source.kind': 'pull_request' })).toBe(true);
-    expect(resolveIntakePlacement([stored], { 'source.kind': 'issue' }, createTriageWorkRegistry())).toMatchObject({
-      board: 'work',
-      routeId: id,
-    });
+    expect(
+      resolveIntake({
+        routes: [stored],
+        order: [],
+        facts: { 'source.kind': 'issue' },
+        registry: createTriageWorkRegistry(),
+      }),
+    ).toMatchObject({ outcome: 'placed', board: 'work', routeId: id });
     // Still a catch-all for both: a new issue rule and a new pull request rule each go ahead of it.
     for (const on of [['work_item.opened'], ['pull_request.opened']] as const) {
       const placed = await boards.createIntakeRoute(

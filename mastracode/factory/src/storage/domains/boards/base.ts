@@ -252,8 +252,8 @@ export { MAX_INTAKE_ROUTES_PER_BOARD };
 export type IntakeDecisionOutcome = 'placed' | 'not_routed' | 'rule_skipped' | 'rule_retired';
 
 /**
- * Which evaluator decides where an arrival goes: `route-list` is the old one, which projects created
- * before `intake-order` shipped keep until an admin switches them.
+ * Which evaluator decided an intake decision. Every decision is now `intake-order`; `route-list`
+ * rows are history from older releases, which filed by the whole route list.
  */
 export type IntakeEvaluator = 'route-list' | 'intake-order';
 
@@ -272,7 +272,6 @@ export interface StoredIntakeOrder {
 export interface IntakeDecisionInput {
   idempotencyKey: string;
   outcome: IntakeDecisionOutcome;
-  evaluator: IntakeEvaluator;
   boardKey?: string | null;
   routeId?: string | null;
   reason?: string | null;
@@ -415,8 +414,6 @@ interface IntakeRouteLockRow extends Record<string, unknown> {
   intake_order: string[] | null;
   /** Null while derived. */
   intake_order_origin: 'explicit' | null;
-  /** Null on projects created before the setting: they use `route-list`. */
-  intake_evaluator?: IntakeEvaluator | null;
   /** Keys of the stored-route migrations applied to the project; null before the first one. */
   route_migrations?: string[] | null;
 }
@@ -945,23 +942,6 @@ export class StoredBoardsStorage extends FactoryStorageDomain {
     });
   }
 
-  /** The project's own evaluator; null for a project created before the setting, which uses `route-list`. */
-  async intakeEvaluator(scope: StoredBoardScope): Promise<IntakeEvaluator | null> {
-    const lock = await this.ops.findOne<IntakeRouteLockRow>(INTAKE_ROUTE_LOCKS, scopeWhere(scope));
-    return lock?.intake_evaluator ?? null;
-  }
-
-  /** Switches the project's evaluator; returns the setting it had (null: none). */
-  async setIntakeEvaluator(scope: StoredBoardScope, evaluator: IntakeEvaluator): Promise<IntakeEvaluator | null> {
-    await this.#ensureIntakeRoutes(scope);
-    return this.#transact(async ops => {
-      await lockIntakeRoutes(ops, scope);
-      const lock = (await ops.findOne<IntakeRouteLockRow>(INTAKE_ROUTE_LOCKS, scopeWhere(scope)))!;
-      await ops.updateMany(INTAKE_ROUTE_LOCKS, scopeWhere(scope), { intake_evaluator: evaluator });
-      return lock.intake_evaluator ?? null;
-    });
-  }
-
   /** Records how intake decided an arrival; a redelivery under the same key replaces the row. */
   async recordIntakeDecision(
     scope: StoredBoardScope,
@@ -975,7 +955,7 @@ export class StoredBoardsStorage extends FactoryStorageDomain {
         ...scopeWhere(scope),
         idempotency_key: input.idempotencyKey,
         outcome: input.outcome,
-        evaluator: input.evaluator,
+        evaluator: 'intake-order',
         board_key: input.boardKey ?? null,
         route_id: input.routeId ?? null,
         reason: input.reason ?? null,
@@ -1329,12 +1309,7 @@ export class StoredBoardsStorage extends FactoryStorageDomain {
    * stays to keep its history readable. One an admin had changed and still had on is named in the
    * decision log: the linked rule doesn't do all it did.
    */
-  async #retireJoinRoute(
-    ops: FactoryStorageOps,
-    scope: StoredBoardScope,
-    lock: IntakeRouteLockRow,
-    row: IntakeRouteRow,
-  ): Promise<void> {
+  async #retireJoinRoute(ops: FactoryStorageOps, scope: StoredBoardScope, row: IntakeRouteRow): Promise<void> {
     await updateIntakeRouteRow(ops, row, {
       enabled: false,
       join_closed_issue: false,
@@ -1345,7 +1320,7 @@ export class StoredBoardsStorage extends FactoryStorageDomain {
       ...scopeWhere(scope),
       idempotency_key: `rule-retired:${row.id}`,
       outcome: 'rule_retired',
-      evaluator: lock.intake_evaluator ?? 'route-list',
+      evaluator: 'intake-order',
       board_key: row.board_key,
       route_id: row.id,
       reason:
@@ -1393,7 +1368,7 @@ export class StoredBoardsStorage extends FactoryStorageDomain {
         );
         for (const row of await readIntakeRoutes(ops, scope)) {
           if (pending.includes(JOIN_ROUTE_MIGRATION) && row.join_closed_issue) {
-            await this.#retireJoinRoute(ops, scope, current, row);
+            await this.#retireJoinRoute(ops, scope, row);
             if (row.enabled) retired.add(row.id);
             switchedOff ||= row.enabled;
             continue;
@@ -1434,7 +1409,7 @@ export class StoredBoardsStorage extends FactoryStorageDomain {
             ...scopeWhere(scope),
             idempotency_key: `rule-retired:${row.id}`,
             outcome: 'rule_retired',
-            evaluator: current.intake_evaluator ?? 'route-list',
+            evaluator: 'intake-order',
             board_key: row.board_key,
             route_id: row.id,
             reason:
@@ -1740,8 +1715,8 @@ function decodeDecisionCursor(cursor: string): { decidedAt: Date; id: string } {
 }
 
 /**
- * Stamps a project being created with the `intake-order` evaluator, through `ops`, the creating
- * transaction's, so the project and its setting commit together. A new project has no lock row yet;
+ * Stamps a project being created with its own intake order, through `ops`, the creating
+ * transaction's, so the project and its order commit together. A new project has no lock row yet;
  * its first intake read adds the default routes to this one. Its intake order is its own from the
  * start (`explicit`, empty): deriving one from the route list is for projects that had one before,
  * and would keep Work, whose defaults lead the list, ahead of every board added later. Each board
@@ -1754,7 +1729,6 @@ export async function stampNewProjectIntake(ops: FactoryStorageOps, scope: Store
     seeded_defaults: [],
     intake_order: [],
     intake_order_origin: 'explicit',
-    intake_evaluator: 'intake-order',
   });
 }
 

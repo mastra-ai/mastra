@@ -2,7 +2,6 @@ import {
   arrivalKind,
   arrivalKinds,
   deriveIntakeOrder,
-  evaluateRuleGroup,
   eventMovesCard,
   eventRuleFacts,
   explainRuleGroup,
@@ -20,16 +19,16 @@ import type {
   RuleFacts,
   RuleGroup,
 } from '@internal/factory-contract';
-import type { IntakeEvaluator, StoredBoardsStorage, StoredIntakeRouteRecord } from '../storage/domains/boards/base.js';
+import type { StoredBoardsStorage, StoredIntakeRouteRecord } from '../storage/domains/boards/base.js';
 import type { Card } from '../storage/domains/work-items/base.js';
 import { cardRuleFacts } from './card-facts.js';
 import type { BoardRegistry, InstalledBoard } from './registry.js';
-import { boardFlow, boardForWorkItem, hasPullRequest, intakeTarget, isTerminalWorkItem } from './semantics.js';
+import { boardFlow, boardForWorkItem, hasPullRequest, isTerminalWorkItem } from './semantics.js';
 
 /** Reads a project's intake routes and intake order, and logs how intake decided each arrival. */
 export type IntakeRoutesReader = Pick<
   StoredBoardsStorage,
-  'listIntakeRoutes' | 'readIntakeOrder' | 'recordIntakeDecision' | 'resolveNotRouted' | 'intakeEvaluator'
+  'listIntakeRoutes' | 'readIntakeOrder' | 'recordIntakeDecision' | 'resolveNotRouted'
 >;
 
 type IntakeRoute = Pick<StoredIntakeRouteRecord, 'id' | 'enabled' | 'when' | 'on' | 'pullRequestOpenedMovesOnly'> & {
@@ -159,39 +158,14 @@ export function closedIssueRuleFacts(closedIssue: Pick<Card, 'stages' | 'workIte
   };
 }
 
-/**
- * Where a new card lands: the first enabled route that places new cards, whose condition matches
- * it and whose target can take it, on an installed board; a route without a phase, or whose phase
- * has since gone, lands it in the board's initial phase. Routes that once joined a pull request to
- * the card of the issue it closes place nothing: pull requests link to that card on their own.
- * Undefined leaves today's placement alone.
- */
-export function resolveIntakePlacement(
-  routes: readonly IntakeRoute[],
-  facts: RuleFacts,
-  registry: BoardRegistry,
-): { board: string; phase: string; routeId: string } | undefined {
-  for (const route of routes) {
-    if (!route.enabled || !placesArrival(route, facts)) continue;
-    if (!evaluateRuleGroup(route.when, facts)) continue;
-    const board = registry.get(route.target.boardKey);
-    if (!board) continue;
-    const phase = landingPhase(board, route.target.phaseKey);
-    if (!placementTakesCard(board, phase, facts)) continue;
-    return { board: board.id, phase, routeId: route.id };
-  }
-  return undefined;
-}
-
 /** Where intake sends an arrival: placed on a board, or Not routed with the reason. */
 export type IntakeResolution =
   | { outcome: 'placed'; board: string; phase: string; routeId: string | null }
   | { outcome: 'not_routed'; reason: string };
 
 export interface IntakeQuery {
-  evaluator: IntakeEvaluator;
   routes: readonly IntakeRoute[];
-  /** Board keys in intake order; only the `intake-order` evaluator reads it. */
+  /** Board keys in intake order. */
   order: readonly string[];
   facts: RuleFacts;
   registry: BoardRegistry;
@@ -220,78 +194,8 @@ export async function arrivalRuleFacts(
   return { ...facts, ...closedIssueRuleFacts(open) };
 }
 
-/**
- * Prefixes the decision an admin's Route again commits. Such an arrival is resolved by intake order
- * whatever this replica's evaluator: only that evaluator leaves an item Not routed.
- */
-export const ROUTE_AGAIN_KEY_PREFIX = 'intake-route-again:';
-
-/** The env var that forces an evaluator on every project, for deployments with projects from before intake order. */
-export const INTAKE_EVALUATOR_ENV = 'FACTORY_INTAKE_EVALUATOR';
-
-/**
- * The evaluator this process forces on every project: a valid `FACTORY_INTAKE_EVALUATOR`.
- * Undefined when it isn't set: each project uses its own.
- */
-export function intakeEvaluatorFrom(
-  env: Record<string, string | undefined> = process.env,
-): IntakeEvaluator | undefined {
-  const value = env[INTAKE_EVALUATOR_ENV];
-  return value === 'intake-order' || value === 'route-list' ? value : undefined;
-}
-
-/**
- * The evaluator that decides a project's arrivals: the forced one, else the project's setting
- * (`intake-order` for a project created since it shipped), else `route-list`.
- */
-export async function projectIntakeEvaluator(
-  forced: IntakeEvaluator | undefined,
-  storage: Pick<StoredBoardsStorage, 'intakeEvaluator'>,
-  scope: { orgId: string; factoryProjectId: string },
-): Promise<IntakeEvaluator> {
-  return forced ?? (await storage.intakeEvaluator(scope)) ?? 'route-list';
-}
-
-/** Where intake sends an arrival, by the evaluator `query` names. Join routes never place here. */
-export function resolveIntake(query: IntakeQuery): IntakeResolution {
-  return query.evaluator === 'intake-order' ? resolveByIntakeOrder(query) : resolveByRouteList(query);
-}
-
-/** How many of a project's newest cards {@link compareIntakeOrder} reads. */
+/** How many of a project's newest items intake's dry runs read. */
 export const INTAKE_ORDER_SAMPLE = 200;
-
-export interface IntakeOrderComparison {
-  /** Cards compared: the project's newest, at most {@link INTAKE_ORDER_SAMPLE}. */
-  compared: number;
-  /** Of those, how many the intake order would place on another board than the route list does. */
-  differing: number;
-  /** Of those, how many no board's rules take under the intake order. */
-  notRouted: number;
-}
-
-/**
- * Runs both evaluators over `cards` (newest first) as if each arrived now, so an admin sees what
- * switching to `order` changes before switching.
- */
-export function compareIntakeOrder(
-  query: Pick<IntakeQuery, 'routes' | 'order' | 'registry'> & { cards: readonly Card[] },
-): IntakeOrderComparison {
-  const sample = query.cards.slice(0, INTAKE_ORDER_SAMPLE);
-  let differing = 0;
-  let notRouted = 0;
-  for (const card of sample) {
-    const base = { routes: query.routes, order: query.order, registry: query.registry, facts: cardRuleFacts(card) };
-    const old = resolveIntake({ ...base, evaluator: 'route-list' });
-    const next = resolveIntake({ ...base, evaluator: 'intake-order' });
-    if (next.outcome === 'not_routed') notRouted += 1;
-    if (placedOn(old) !== placedOn(next)) differing += 1;
-  }
-  return { compared: sample.length, differing, notRouted };
-}
-
-function placedOn(resolution: IntakeResolution): string | null {
-  return resolution.outcome === 'placed' ? resolution.board : null;
-}
 
 /** How one intake rule answered an item, in the order intake asked it. */
 export type IntakeRuleVerdict =
@@ -334,7 +238,7 @@ export interface IntakeTrace {
  * matched but lost. Both read the same verdicts, so what they show is what filing does.
  */
 export function traceIntakeOrder(
-  { routes, order, facts, registry }: Omit<IntakeQuery, 'evaluator'>,
+  { routes, order, facts, registry }: IntakeQuery,
   options: { full?: boolean } = {},
 ): IntakeTrace {
   const boards: IntakeBoardTrace[] = [];
@@ -394,22 +298,13 @@ export function traceIntakeOrder(
   };
 }
 
-function resolveByIntakeOrder(query: IntakeQuery): IntakeResolution {
-  return traceIntakeOrder(query).resolution;
-}
-
 /**
- * The old evaluator, kept behind the flag until every replica runs the new one: the first
- * matching route of the whole list, else the default board's first phase, else the first board.
- * The only place intake still names a default board; delete it with the flag.
+ * Where intake sends an arrival: the boards are asked in intake order, each rule of a board in
+ * turn, and the first rule that matches and whose phase takes the item files it. No board's rule
+ * taking it leaves it Not routed.
  */
-function resolveByRouteList({ routes, facts, registry }: IntakeQuery): IntakeResolution {
-  const placement = resolveIntakePlacement(routes, facts, registry);
-  if (placement) return { outcome: 'placed', ...placement };
-  const fallback = intakeTarget(registry);
-  return fallback
-    ? { outcome: 'placed', board: fallback.board, phase: fallback.initialPhase, routeId: null }
-    : { outcome: 'not_routed', reason: 'The project has no board to take it.' };
+export function resolveIntake(query: IntakeQuery): IntakeResolution {
+  return traceIntakeOrder(query).resolution;
 }
 
 /** The phase a route's card lands in: its named phase while it exists and isn't terminal, else the board's first. */

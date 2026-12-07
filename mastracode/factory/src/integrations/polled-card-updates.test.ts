@@ -78,7 +78,6 @@ async function setup(provider: Provider, options: { onlyShipFiles?: boolean } = 
     boards,
     transitionService: new FactoryTransitionService({ storage: seeded.workItems, boards, configVersion: 'v1' }),
     intakeRoutes: seeded.boards,
-    intakeEvaluator: 'intake-order',
     ownerId: 'polled-updates',
   });
   const scope = { orgId: 'org-1', userId: 'user-1', factoryProjectId: project.id };
