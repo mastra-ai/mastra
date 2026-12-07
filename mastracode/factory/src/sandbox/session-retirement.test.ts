@@ -242,6 +242,27 @@ describe('SessionRetirementCoordinator detached sandboxes', () => {
     expect(sandbox.create.mock.results[0]!.value.stop).not.toHaveBeenCalled();
   });
 
+  it('drops a read-only attachment when it retires a session this process never opened', async () => {
+    const storage = new SourceControlStorageInMemory();
+    seedRepositoryLink(storage);
+    const session = await materializedSession(storage);
+    const calls: string[] = [];
+    const sandbox = attachableFactorySandbox(calls);
+    const attach = () => attachSessionSandbox(session, { sandbox, sourceControl: async () => storage });
+    await expect(attach()).resolves.toHaveProperty('attachment');
+
+    await new SessionRetirementCoordinator({ sandbox }).retireSession({
+      sourceControl: storage,
+      orgId: 'org-1',
+      sessionId: session.sessionId,
+      deleteSession: false,
+    });
+    await expect(attach()).resolves.toHaveProperty('attachment');
+
+    expect(calls).toEqual(['start:vm-1:required', 'stop:vm-1', 'start:vm-1:required']);
+    expect(sandbox.create.mock.results[0]!.value.stop).not.toHaveBeenCalled();
+  });
+
   it('destroys a deleted session VM this process never attached to', async () => {
     const storage = new SourceControlStorageInMemory();
     seedRepositoryLink(storage);

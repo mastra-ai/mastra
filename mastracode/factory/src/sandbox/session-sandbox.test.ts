@@ -840,23 +840,23 @@ describe('read-only session sandbox attach', () => {
 
   /**
    * A real Platform provider over a scripted workspace proxy. `vm` is what the
-   * proxy says about `sbx-1`; every request is recorded so a test can prove
-   * no `POST /sandbox` (a provision) was ever sent.
+   * proxy says about every existing sandbox id; every request is recorded so a
+   * test can prove no `POST /sandbox` (a provision) was ever sent.
    */
   function platform(vm: { gone: boolean }) {
     const requests: string[] = [];
     const fetch = vi.fn(async (input: string | URL | Request, init?: RequestInit) => {
       const url = String(input);
       requests.push(`${init?.method ?? 'GET'} ${url.slice(PROXY.length) || '/'}`);
-      if (vm.gone && url.startsWith(`${PROXY}/sbx-1`)) {
+      const [, id, lease] = url.slice(PROXY.length).match(/^\/([^/]+)(\/exec-lease)?$/) ?? [];
+      if (id && vm.gone) {
         return json({ error: { message: 'Sandbox has been destroyed', type: 'sandbox_destroyed' } }, 410);
       }
-      if (url === `${PROXY}/sbx-1`)
-        return json({ id: 'sbx-1', createdAt: '2026-12-01T00:00:00.000Z', destroyedAt: null });
-      if (url === `${PROXY}/sbx-1/exec-lease`) {
+      if (id && !lease) return json({ id, createdAt: '2026-12-01T00:00:00.000Z', destroyedAt: null });
+      if (id && lease) {
         return json({
           provider: 'e2b',
-          sandboxId: 'sbx-1',
+          sandboxId: id,
           providerResourceId: 'e2b_sbx_1',
           jwt: 'jwt',
           wsEndpoint: 'https://49983-e2b-sbx-1.e2b.app',
@@ -1007,5 +1007,85 @@ describe('read-only session sandbox attach', () => {
       expect(create, provider).not.toHaveBeenCalled();
     }
     expect(requests).toEqual([]);
+  });
+
+  it('drops an attachment left idle for ten minutes, so the next read attaches again', async () => {
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
+    try {
+      const { sandbox, requests } = platform({ gone: false });
+      const attaches = () => requests.filter(request => request === 'GET /sbx-1').length;
+
+      await attachSessionSandbox(session(), storage(sandbox));
+      // Each read restarts the idle period.
+      vi.advanceTimersByTime(9 * 60_000);
+      await attachSessionSandbox(session(), storage(sandbox));
+      vi.advanceTimersByTime(9 * 60_000);
+      await attachSessionSandbox(session(), storage(sandbox));
+      expect(attaches()).toBe(1);
+
+      vi.advanceTimersByTime(10 * 60_000);
+      await attachSessionSandbox(session(), storage(sandbox));
+      expect(attaches()).toBe(2);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it('attaches again when the session row points at another VM', async () => {
+    const { sandbox, requests } = platform({ gone: false });
+
+    const first = await attachSessionSandbox(session({ sandboxId: 'sbx-1' }), storage(sandbox));
+    const second = await attachSessionSandbox(session({ sandboxId: 'sbx-2' }), storage(sandbox));
+
+    if (!('attachment' in first) || !('attachment' in second)) throw new Error('expected two attachments');
+    expect(second.attachment.sandbox).not.toBe(first.attachment.sandbox);
+    expect(requests.filter(request => request === 'GET /sbx-1' || request === 'GET /sbx-2')).toEqual([
+      'GET /sbx-1',
+      'GET /sbx-2',
+    ]);
+  });
+
+  it('never serves an instance whose start provisioned a VM, and attaches again on the next read', async () => {
+    const warn = vi.spyOn(console, 'warn').mockImplementation(() => {});
+    // A provider that ignored 'required': its start reports a new VM.
+    const create = vi.fn(() => ({
+      id: 'sbx-new',
+      _start: vi.fn(async () => ({ outcome: 'created' })),
+      executeCommand: vi.fn(async () => ({ exitCode: 0, stdout: '/home/user\n', stderr: '' })),
+    }));
+    const provisioning = { provider: 'platform', create } as unknown as SessionSandboxAttachDeps['sandbox'];
+
+    await expect(attachSessionSandbox(session(), storage(provisioning))).resolves.toEqual({ reason: 'attach-failed' });
+    await expect(attachSessionSandbox(session(), storage(provisioning))).resolves.toEqual({ reason: 'attach-failed' });
+
+    expect(create).toHaveBeenCalledTimes(2);
+    expect(warn).toHaveBeenCalledWith(
+      '[Mastra Factory] Read-only session sandbox attach failed',
+      expect.objectContaining({ sessionId: 'session-1', error: expect.stringContaining('created a VM') }),
+    );
+  });
+
+  it('logs an attach that fails for any reason but a lost VM, and answers attach-failed', async () => {
+    const warn = vi.spyOn(console, 'warn').mockImplementation(() => {});
+    const { sandbox } = platform({ gone: false });
+
+    const result = await attachSessionSandbox(session(), {
+      ...storage(sandbox),
+      sourceControl: async () => {
+        throw new Error('storage is down');
+      },
+    });
+
+    expect(result).toEqual({ reason: 'attach-failed' });
+    expect(warn).toHaveBeenCalledWith('[Mastra Factory] Read-only session sandbox attach failed', {
+      sessionId: 'session-1',
+      error: 'storage is down',
+    });
+
+    // A lost VM is an expected outcome, not a failure to log.
+    warn.mockClear();
+    const gone = platform({ gone: true });
+    await expect(attachSessionSandbox(session(), storage(gone.sandbox))).resolves.toEqual({ reason: 'gone' });
+    expect(warn).not.toHaveBeenCalled();
   });
 });
