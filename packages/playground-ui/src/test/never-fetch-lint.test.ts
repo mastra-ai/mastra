@@ -23,6 +23,12 @@ const neverFetch = {
     'Domain components never fetch. The host app calls the data hook from `@mastra/react/hooks/<domain>` ' +
     'and passes the records down as props.',
 };
+const neverLoadingProps = {
+  message:
+    'Domain components never take loading or error flags. The host renders an exported `XxxSkeleton` ' +
+    'while loading and an `XxxError` on failure, and the component only once its data has arrived. ' +
+    'For an action, return a promise from the callback and let the component track it.',
+};
 
 tester.run('never-fetch', mastraPlugin.rules['restricted-syntax'], {
   valid: [
@@ -89,6 +95,18 @@ tester.run('never-fetch', mastraPlugin.rules['restricted-syntax'], {
       code: "export const load = () => window.fetch('/api/audit');",
       options: selectors,
       errors: [neverFetch],
+    },
+    {
+      name: 'flags a loading prop',
+      code: 'interface TraceSpansProps { isLoading: boolean }',
+      options: selectors,
+      errors: [neverLoadingProps],
+    },
+    {
+      name: 'flags an error prop',
+      code: 'interface TraceSpansProps { error?: Error }',
+      options: selectors,
+      errors: [neverLoadingProps],
     },
   ],
 });
