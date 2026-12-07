@@ -7,7 +7,6 @@ import type {
 import { parseKnowledgePageRef } from '../storage/domains/knowledge';
 import { knowledgeAccessGrants, knowledgeReadScopeFor, knowledgeRoleOn } from './access';
 import type { KnowledgeAccessGrant } from './access';
-import { knowledgeHiddenItemTypes } from './item-scopes';
 import {
   compileKnowledgeScopes,
   KnowledgeDeclarationError,
@@ -15,6 +14,7 @@ import {
   strongerKnowledgeRole,
 } from './declarations';
 import type { CompiledKnowledgeScopes, KnowledgeRole, KnowledgeScopeDeclarations } from './declarations';
+import { knowledgeHiddenItemTypes } from './item-scopes';
 import { refreshKnowledgeLinksTo, updateKnowledgeLinks } from './links';
 
 /** Why a run can or can't reach a scope or page. See {@link Knowledge.explainAccess}. @experimental */

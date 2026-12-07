@@ -52,8 +52,8 @@ export type { KnowledgeImporterServiceHost, KnowledgeImporterServiceStartOptions
 let hostWriterOf: (knowledge: Knowledge) => KnowledgeHostWriter;
 import { buildKnowledgeInstructions } from './instructions';
 import type { KnowledgeInstructionsOption } from './instructions';
-import { reindexKnowledgeLinks } from './links';
 import { knowledgeItemGuards } from './item-scopes';
+import { reindexKnowledgeLinks } from './links';
 import { buildKnowledgePageTools, heldScopes } from './page-tools';
 import { DEFAULT_MAX_PINS, DEFAULT_PINNED_MAX_TOKENS, knowledgeDeliveredPins } from './pinned';
 import type { PinBudget, PinEntry } from './pinned';
