@@ -1773,15 +1773,6 @@ export class FactoryDecisionDispatcher {
   // `autoStartWhen` matches). Anything else waits for a person.
   async #needsApproval(record: FactoryDeferredDecisionRecord, decision: FactoryCommitDecision): Promise<boolean> {
     if (record.approvedAt !== null) return false;
-    // Older releases stamped a run or wake queued by an outside author's pull request event; one
-    // still waiting keeps waiting for a person. Routes now decide such events with
-    // `actor.trusted`, so nothing new carries the stamp.
-    if (
-      (decision.type === 'invokeSkill' || decision.type === 'sendMessage') &&
-      decision.untrustedPullRequestEvent === true
-    ) {
-      return true;
-    }
     const boards = await this.#boards.load(record);
     if (!requestsConsent(boards, record, decision)) return false;
     const item = record.workItemId ? await this.#storage.get({ orgId: record.orgId, id: record.workItemId }) : null;

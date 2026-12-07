@@ -33,7 +33,7 @@ export type IntakeRoutesReader = Pick<
 >;
 
 type IntakeRoute = Pick<StoredIntakeRouteRecord, 'id' | 'enabled' | 'when' | 'on' | 'pullRequestOpenedMovesOnly'> & {
-  target: Pick<StoredIntakeRouteRecord['target'], 'boardKey' | 'phaseKey' | 'joinClosedIssue'> & {
+  target: Pick<StoredIntakeRouteRecord['target'], 'boardKey' | 'phaseKey'> & {
     moveToBoardKey?: string | null;
   };
 } & Partial<Pick<StoredIntakeRouteRecord, 'name'>>;
@@ -75,7 +75,7 @@ export function placedByIntakeRoute(item: Pick<Card, 'metadata'>): boolean {
 }
 
 export type IntakeTargetProblem = {
-  code: 'unknown_board' | 'unknown_phase' | 'terminal_phase' | 'join_on_event' | 'move_on_arrival';
+  code: 'unknown_board' | 'unknown_phase' | 'terminal_phase' | 'move_on_arrival';
   message: string;
 };
 
@@ -87,7 +87,7 @@ export type IntakeTargetProblem = {
 export function intakeTargetProblem(
   registry: BoardRegistry,
   route: RouteArrivals & {
-    target: { boardKey: string; phaseKey?: string | null; joinClosedIssue?: boolean; moveToBoardKey?: string | null };
+    target: { boardKey: string; phaseKey?: string | null; moveToBoardKey?: string | null };
   },
 ): IntakeTargetProblem | undefined {
   const { target } = route;
@@ -95,7 +95,7 @@ export function intakeTargetProblem(
   if (!owner) {
     return { code: 'unknown_board', message: `Board "${target.boardKey}" is not installed in this project.` };
   }
-  if (target.moveToBoardKey && (target.joinClosedIssue || placesNewCards(route))) {
+  if (target.moveToBoardKey && placesNewCards(route)) {
     return {
       code: 'move_on_arrival',
       message:
@@ -106,28 +106,7 @@ export function intakeTargetProblem(
   if (!board) {
     return { code: 'unknown_board', message: `Board "${target.moveToBoardKey}" is not installed in this project.` };
   }
-  if (
-    target.joinClosedIssue &&
-    route.on.some(event => event !== 'pull_request.opened' && event !== LEGACY_ARRIVAL_EVENT)
-  ) {
-    return {
-      code: 'join_on_event',
-      message:
-        'A route that joins a pull request to the card of the issue it closes handles only pull requests arriving: its `on` must be `pull_request.opened` alone.',
-    };
-  }
   if (!target.phaseKey) return undefined;
-  if (target.joinClosedIssue && board.phaseKind(target.phaseKey) === 'terminal') {
-    return {
-      code: 'terminal_phase',
-      message: `Phase "${target.phaseKey}" on board "${board.id}" is terminal; a card a pull request joins can't move there.`,
-    };
-  }
-  if (target.joinClosedIssue) {
-    return board.phaseKind(target.phaseKey)
-      ? undefined
-      : { code: 'unknown_phase', message: `Board "${board.id}" has no phase "${target.phaseKey}".` };
-  }
   const kind = board.phaseKind(target.phaseKey);
   if (!kind) {
     return { code: 'unknown_phase', message: `Board "${board.id}" has no phase "${target.phaseKey}".` };
@@ -193,7 +172,7 @@ export function resolveIntakePlacement(
   registry: BoardRegistry,
 ): { board: string; phase: string; routeId: string } | undefined {
   for (const route of routes) {
-    if (!route.enabled || route.target.joinClosedIssue || !placesArrival(route, facts)) continue;
+    if (!route.enabled || !placesArrival(route, facts)) continue;
     if (!evaluateRuleGroup(route.when, facts)) continue;
     const board = registry.get(route.target.boardKey);
     if (!board) continue;
@@ -370,7 +349,7 @@ export function traceIntakeOrder(
     const trace: IntakeBoardTrace = { boardKey: board.id, name: board.name, rules: [] };
     boards.push(trace);
     for (const route of routes) {
-      if (route.target.boardKey !== boardKey || route.target.joinClosedIssue || !placesNewCards(route)) continue;
+      if (route.target.boardKey !== boardKey || !placesNewCards(route)) continue;
       const phase = landingPhase(board, route.target.phaseKey);
       const rule = { routeId: route.id, name: route.name ?? null, phase };
       if (!route.enabled) {

@@ -113,7 +113,6 @@ export class IntakeCheck {
         target: {
           boardKey: board.boardKey,
           phaseKey: route.target.phaseKey ?? null,
-          joinClosedIssue: route.target.joinClosedIssue ?? false,
           moveToBoardKey: route.target.moveToBoardKey ?? null,
         },
         on: route.on ?? [...DEFAULT_ROUTE_EVENTS],

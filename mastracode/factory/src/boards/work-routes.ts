@@ -214,7 +214,7 @@ export const RETIRED_JOIN_ROUTE: Pick<StoredIntakeRouteInput, 'when' | 'target'>
       { field: 'closedIssue.hasPullRequest', operator: 'equals', value: false },
     ],
   },
-  target: { boardKey: 'work', phaseKey: 'pr-review', joinClosedIssue: true },
+  target: { boardKey: 'work', phaseKey: 'pr-review' },
 };
 
 /** The key `LINKED_PULL_REQUEST_ROUTE` is seeded under; seeding it retires the project's join routes. */
@@ -278,7 +278,6 @@ export const BUILT_IN_PULL_REQUEST_ROUTES = DEFAULT_INTAKE_ROUTES.filter(({ rout
   target: {
     boardKey: route.target.boardKey,
     phaseKey: route.target.phaseKey ?? null,
-    joinClosedIssue: false,
     moveToBoardKey: null,
   },
 }));

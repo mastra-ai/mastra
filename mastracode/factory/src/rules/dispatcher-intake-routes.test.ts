@@ -1589,10 +1589,7 @@ describe('intake routes moving existing cards on status events', () => {
     // Any decision marked as answering an outside author's pull request event parks for a
     // person before the consent check lets messages through — a wake holds a session for a
     // whole run, so it is never free.
-    it.each([
-      ['parks a wake marked as answering', true, 'proposed'],
-      ['delivers an unmarked wake', false, 'pending'],
-    ] as const)("%s an outside author's pull request event", async (_what, marked, status) => {
+    it("delivers a wake an older release marked as answering an outside author's pull request event like any other", async () => {
       const { deliver, deliverDecision, workItems, project, retry } = await setup();
       const card = (await deliver({
         sourceKey: 'github-pr:17',
@@ -1601,20 +1598,20 @@ describe('intake routes moving existing cards on status events', () => {
         metadata: { authorTrusted: false, state: 'open' },
       }))!;
 
+      // Routes decide outside authors' events now; the old marker is read and dropped, not refused.
       await deliverDecision(card.id, {
         type: 'sendMessage',
         idempotencyKey: 'wake:outsider-push',
         message: 'New commits on pull request #17.',
         idleBehavior: 'wake',
-        ...(marked ? { untrustedPullRequestEvent: true } : {}),
-      });
+        untrustedPullRequestEvent: true,
+      } as FactoryCommitDecision);
       await retry();
       const wakes = (await workItems.listDeferredDecisions('org-1', project.id)).filter(
         record => record.workItemId === card.id && record.decision.type === 'sendMessage',
       );
       expect(wakes).toHaveLength(1);
-      if (marked) expect(wakes[0]!.status).toBe(status);
-      else expect(wakes[0]!.status).not.toBe('proposed');
+      expect(wakes[0]!.status).toBe('succeeded');
     });
 
     it("keeps the run the new board asks for, even when another worker parks it before the old board's work is dropped", async () => {

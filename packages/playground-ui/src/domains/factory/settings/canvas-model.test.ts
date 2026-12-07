@@ -23,7 +23,7 @@ function route(name: string, fields: Partial<IntakeRouteInfo> = {}): IntakeRoute
     enabled: true,
     position: seq,
     when: null,
-    target: { boardKey: 'work', phaseKey: null, joinClosedIssue: false, moveToBoardKey: null },
+    target: { boardKey: 'work', phaseKey: null, moveToBoardKey: null },
     on: ['work_item.opened'],
     revision: 1,
     createdBy: 'ada',
@@ -36,7 +36,7 @@ function route(name: string, fields: Partial<IntakeRouteInfo> = {}): IntakeRoute
 }
 
 function into(phaseKey: string | null, fields: Partial<IntakeRouteInfo['target']> = {}): IntakeRouteInfo['target'] {
-  return { boardKey: 'work', phaseKey, joinClosedIssue: false, moveToBoardKey: null, ...fields };
+  return { boardKey: 'work', phaseKey, moveToBoardKey: null, ...fields };
 }
 
 function labelled(value: string): IntakeRouteInfo['when'] {

@@ -3775,9 +3775,6 @@ export const FACTORY_API_ROUTE_SCHEMAS = {
                       "null"
                     ]
                   },
-                  "joinClosedIssue": {
-                    "type": "boolean"
-                  },
                   "moveToBoardKey": {
                     "type": [
                       "string",
@@ -3788,7 +3785,6 @@ export const FACTORY_API_ROUTE_SCHEMAS = {
                 "required": [
                   "boardKey",
                   "phaseKey",
-                  "joinClosedIssue",
                   "moveToBoardKey"
                 ]
               },
@@ -4117,9 +4113,6 @@ export const FACTORY_API_ROUTE_SCHEMAS = {
                     "null"
                   ]
                 },
-                "joinClosedIssue": {
-                  "type": "boolean"
-                },
                 "moveToBoardKey": {
                   "type": [
                     "string",
@@ -4130,7 +4123,6 @@ export const FACTORY_API_ROUTE_SCHEMAS = {
               "required": [
                 "boardKey",
                 "phaseKey",
-                "joinClosedIssue",
                 "moveToBoardKey"
               ]
             },
@@ -8063,9 +8055,6 @@ export const FACTORY_API_ROUTE_SCHEMAS = {
                 }
               ]
             },
-            "joinClosedIssue": {
-              "type": "boolean"
-            },
             "moveToBoardKey": {
               "anyOf": [
                 {
@@ -8182,9 +8171,6 @@ export const FACTORY_API_ROUTE_SCHEMAS = {
                     "null"
                   ]
                 },
-                "joinClosedIssue": {
-                  "type": "boolean"
-                },
                 "moveToBoardKey": {
                   "type": [
                     "string",
@@ -8195,7 +8181,6 @@ export const FACTORY_API_ROUTE_SCHEMAS = {
               "required": [
                 "boardKey",
                 "phaseKey",
-                "joinClosedIssue",
                 "moveToBoardKey"
               ]
             },
@@ -10710,9 +10695,6 @@ export const FACTORY_API_ROUTE_SCHEMAS = {
                 }
               ]
             },
-            "joinClosedIssue": {
-              "type": "boolean"
-            },
             "moveToBoardKey": {
               "anyOf": [
                 {
@@ -10995,9 +10977,6 @@ export const FACTORY_API_ROUTE_SCHEMAS = {
                     "null"
                   ]
                 },
-                "joinClosedIssue": {
-                  "type": "boolean"
-                },
                 "moveToBoardKey": {
                   "type": [
                     "string",
@@ -11008,7 +10987,6 @@ export const FACTORY_API_ROUTE_SCHEMAS = {
               "required": [
                 "boardKey",
                 "phaseKey",
-                "joinClosedIssue",
                 "moveToBoardKey"
               ]
             },
@@ -11360,9 +11338,6 @@ export const FACTORY_API_ROUTE_SCHEMAS = {
                       "null"
                     ]
                   },
-                  "joinClosedIssue": {
-                    "type": "boolean"
-                  },
                   "moveToBoardKey": {
                     "type": [
                       "string",
@@ -11373,7 +11348,6 @@ export const FACTORY_API_ROUTE_SCHEMAS = {
                 "required": [
                   "boardKey",
                   "phaseKey",
-                  "joinClosedIssue",
                   "moveToBoardKey"
                 ]
               },
@@ -11781,9 +11755,6 @@ export const FACTORY_API_ROUTE_SCHEMAS = {
                       "type": "null"
                     }
                   ]
-                },
-                "joinClosedIssue": {
-                  "type": "boolean"
                 }
               },
               "additionalProperties": false
@@ -12404,9 +12375,6 @@ export const FACTORY_API_ROUTE_SCHEMAS = {
                       "type": "null"
                     }
                   ]
-                },
-                "joinClosedIssue": {
-                  "type": "boolean"
                 }
               },
               "additionalProperties": false

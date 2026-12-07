@@ -157,7 +157,7 @@ describe('Routing page: the intake order', () => {
     const pulls = rule({ name: 'Pull requests', on: ['pull_request.opened'] });
     const releases = rule({
       name: 'Releases',
-      target: { boardKey: 'release', phaseKey: null, joinClosedIssue: false, moveToBoardKey: null },
+      target: { boardKey: 'release', phaseKey: null, moveToBoardKey: null },
     });
     serveRules({ rules: [bugs, everything, pulls, releases] });
     serveDryRun([

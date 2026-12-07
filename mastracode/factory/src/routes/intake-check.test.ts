@@ -250,15 +250,15 @@ describe.each(['libsql', ...(postgresUrl ? ['postgres'] : [])])('intake dry run 
     expect(await snapshot()).toEqual(before);
   });
 
-  it("previews a board's saved rules sent back unchanged as no change, a rule joining closed issues included", async () => {
+  it("previews a board's saved rules sent back unchanged as no change", async () => {
     const { send, domains, scope, workAll } = await setup();
     const joining = await domains.boards.createIntakeRoute(
       scope,
       {
-        name: 'Closes an issue',
+        name: 'Pull requests',
         on: ['pull_request.opened'],
         when: null,
-        target: { boardKey: 'work', joinClosedIssue: true },
+        target: { boardKey: 'work' },
       },
       ADMIN,
     );
@@ -267,7 +267,7 @@ describe.each(['libsql', ...(postgresUrl ? ['postgres'] : [])])('intake dry run 
       name: route.name,
       when: route.when,
       on: route.on,
-      target: { phaseKey: route.target.phaseKey, joinClosedIssue: route.target.joinClosedIssue },
+      target: { phaseKey: route.target.phaseKey },
     });
     const draft = { boards: [{ boardKey: 'work', routes: [asDraft(joining), asDraft(workAll)] }] };
     expect(await send('/intake/dry-run', draft)).toMatchObject({ status: 200, body: { changed: 0 } });
@@ -450,7 +450,7 @@ describe.each(['libsql', ...(postgresUrl ? ['postgres'] : [])])('intake dry run 
       name: route.name,
       when: route.when,
       on: route.on,
-      target: { phaseKey: route.target.phaseKey, joinClosedIssue: route.target.joinClosedIssue },
+      target: { phaseKey: route.target.phaseKey },
     });
     const echoed = await send('/intake/test', {
       itemId: docsCard.id,

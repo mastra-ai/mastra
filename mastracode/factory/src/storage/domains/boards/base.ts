@@ -183,15 +183,9 @@ export interface StoredBoardSnapshot {
 export interface IntakeRouteTarget {
   boardKey: string;
   /**
-   * Unset lands the card in the board's first phase. On a route that joins a closed issue's
-   * card, the phase that card moves to when its board allows it; unset leaves it where it is.
+   * Unset lands the card in the board's first phase.
    */
   phaseKey?: string | null;
-  /**
-   * Files a pull request on the card of the issue it closes, which must be on `boardKey`, as one
-   * more source instead of a card of its own. The route doesn't match any other arrival.
-   */
-  joinClosedIssue?: boolean;
   /**
    * On a route moving existing cards (one naming events besides `work_item.opened`), the board the
    * card moves to, at `phaseKey`. `boardKey` stays the board whose cards the route moves. Unset
@@ -221,7 +215,7 @@ export interface StoredIntakeRouteRecord {
   enabled: boolean;
   position: number;
   when: RuleGroup | null;
-  target: { boardKey: string; phaseKey: string | null; joinClosedIssue: boolean; moveToBoardKey: string | null };
+  target: { boardKey: string; phaseKey: string | null; moveToBoardKey: string | null };
   on: RouteEvent[];
   /**
    * Set on a route stored before `pull_request.opened` filed pull requests with no card (0.28): it
@@ -471,7 +465,10 @@ function seededDefaults(lock: IntakeRouteLockRow): string[] {
   return lock.seeded_defaults ?? ORIGINAL_DEFAULT_KEYS;
 }
 
-const ROUTE_MIGRATIONS = [PULL_REQUEST_TRUST_MIGRATION, PULL_REQUEST_CLOSE_MIGRATION] as const;
+/** Key the join-route retirement is recorded under: routes no longer join a pull request to an issue's card. */
+const JOIN_ROUTE_MIGRATION = 'retire-join-routes';
+
+const ROUTE_MIGRATIONS = [PULL_REQUEST_TRUST_MIGRATION, PULL_REQUEST_CLOSE_MIGRATION, JOIN_ROUTE_MIGRATION] as const;
 
 function pendingRouteMigrations(lock: IntakeRouteLockRow): Array<(typeof ROUTE_MIGRATIONS)[number]> {
   return ROUTE_MIGRATIONS.filter(migration => !(lock.route_migrations ?? []).includes(migration));
@@ -1259,7 +1256,6 @@ export class StoredBoardsStorage extends FactoryStorageDomain {
         ...(patch.target !== undefined && {
           board_key: patch.target.boardKey,
           phase_key: patch.target.phaseKey ?? null,
-          join_closed_issue: patch.target.joinClosedIssue ?? false,
           move_to_board_key: patch.target.moveToBoardKey ?? null,
         }),
         updated_by: options.actor,
@@ -1333,6 +1329,43 @@ export class StoredBoardsStorage extends FactoryStorageDomain {
    * records every default it added, so a project whose admin deleted one doesn't get it back. Runs
    * before, never inside, a write's transaction: the lock taken there must always be an update.
    */
+  /**
+   * Pull requests link to the card of the issue they close on their own: a route that joined them
+   * is switched off and loses the join, so it reads as the pull request rule it otherwise is, and
+   * stays to keep its history readable. One an admin had changed and still had on is named in the
+   * decision log: the linked rule doesn't do all it did.
+   */
+  async #retireJoinRoute(
+    ops: FactoryStorageOps,
+    scope: StoredBoardScope,
+    lock: IntakeRouteLockRow,
+    row: IntakeRouteRow,
+  ): Promise<void> {
+    await updateIntakeRouteRow(ops, row, {
+      enabled: false,
+      join_closed_issue: false,
+      updated_by: DEFAULT_INTAKE_ROUTE_ACTOR,
+    });
+    if (!row.enabled || isShippedJoinRoute(row)) return;
+    await ops.upsertOne(INTAKE_DECISIONS, ['org_id', 'factory_project_id', 'idempotency_key'], {
+      ...scopeWhere(scope),
+      idempotency_key: `rule-retired:${row.id}`,
+      outcome: 'rule_retired',
+      evaluator: lock.intake_evaluator ?? 'route-list',
+      board_key: row.board_key,
+      route_id: row.id,
+      reason:
+        'Switched off: pull requests now link to the card of the issue they close on their own, and only the rule `Trusted pull requests take a waiting issue to Review` moves a waiting card. Add a card-move rule on pull_request.opened to move cards the way this route did.',
+      source_key: null,
+      title: row.name,
+      url: null,
+      arrival: null,
+      decided_at: new Date(),
+      resolved_at: null,
+      resolved_by: null,
+    });
+  }
+
   async #ensureIntakeRoutes(scope: StoredBoardScope): Promise<void> {
     const lock = await this.ops.findOne<IntakeRouteLockRow>(INTAKE_ROUTE_LOCKS, scopeWhere(scope));
     if (lock && missingDefaults(lock).length === 0 && pendingRouteMigrations(lock).length === 0) return;
@@ -1345,6 +1378,8 @@ export class StoredBoardsStorage extends FactoryStorageDomain {
       // Read under the lock: a racing seeder that committed first already added what it listed.
       const current = (await ops.findOne<IntakeRouteLockRow>(INTAKE_ROUTE_LOCKS, scopeWhere(scope)))!;
       const pending = pendingRouteMigrations(current);
+      // Join routes this transaction switched off: the linked rule added below takes their slot.
+      const retired = new Set<string>();
       if (pending.length > 0) {
         // The gates rules used to keep out of sight become conditions on the rules, before any
         // default below is added (those already say what they need).
@@ -1355,6 +1390,11 @@ export class StoredBoardsStorage extends FactoryStorageDomain {
           ]),
         );
         for (const row of await readIntakeRoutes(ops, scope)) {
+          if (pending.includes(JOIN_ROUTE_MIGRATION) && row.join_closed_issue) {
+            await this.#retireJoinRoute(ops, scope, current, row);
+            if (row.enabled) retired.add(row.id);
+            continue;
+          }
           const on = routeEvents(row);
           let when: RuleGroup | undefined;
           if (pending.includes(PULL_REQUEST_TRUST_MIGRATION)) {
@@ -1411,35 +1451,6 @@ export class StoredBoardsStorage extends FactoryStorageDomain {
       const missing = missingDefaults(current);
       if (missing.length === 0) return;
       const rows = await readIntakeRoutes(ops, scope);
-      const retired = new Set<string>();
-      // Pull requests link to the card of the issue they close on their own now: a route that
-      // joined them is switched off, and kept so its history stays readable.
-      // One an admin had changed is named in the decision log: the linked rule doesn't do all it did.
-      if (missing.some(({ key }) => key === LINKED_PULL_REQUEST_ROUTE_KEY)) {
-        for (const row of rows) {
-          if (!row.join_closed_issue || !row.enabled) continue;
-          await updateIntakeRouteRow(ops, row, { enabled: false, updated_by: DEFAULT_INTAKE_ROUTE_ACTOR });
-          retired.add(row.id);
-          if (isShippedJoinRoute(row)) continue;
-          await ops.upsertOne(INTAKE_DECISIONS, ['org_id', 'factory_project_id', 'idempotency_key'], {
-            ...scopeWhere(scope),
-            idempotency_key: `rule-retired:${row.id}`,
-            outcome: 'rule_retired',
-            evaluator: current.intake_evaluator ?? 'route-list',
-            board_key: row.board_key,
-            route_id: row.id,
-            reason:
-              'Switched off: pull requests now link to the card of the issue they close on their own, and only the rule `Trusted pull requests take a waiting issue to Review` moves a waiting card. Add a card-move rule on pull_request.opened to move cards the way this route did.',
-            source_key: null,
-            title: row.name,
-            url: null,
-            arrival: null,
-            decided_at: new Date(),
-            resolved_at: null,
-            resolved_by: null,
-          });
-        }
-      }
       let position = rows.reduce((max, row) => Math.max(max, row.position), -1) + 1;
       const first: string[] = [];
       const perBoard = new Map<string, number>();
@@ -1692,7 +1703,6 @@ function toIntakeRouteRecord(row: IntakeRouteRow): StoredIntakeRouteRecord {
     target: {
       boardKey: row.board_key,
       phaseKey: row.phase_key,
-      joinClosedIssue: row.join_closed_issue === true,
       moveToBoardKey: row.move_to_board_key ?? null,
     },
     on: routeEvents(row),
@@ -1774,11 +1784,7 @@ function isShippedJoinRoute(row: IntakeRouteRow): boolean {
 
 /** Whether `row` files every new issue, or pull request, that reaches it, as the seeded "Everything else" route does. */
 function catchesEveryNewCard(row: IntakeRouteRow, kind: ArrivalKind): boolean {
-  return (
-    row.enabled &&
-    !row.join_closed_issue &&
-    kindsTakenWhole({ when: row.when_condition, ...routeArrivals(row) }).includes(kind)
-  );
+  return row.enabled && kindsTakenWhole({ when: row.when_condition, ...routeArrivals(row) }).includes(kind);
 }
 
 async function readIntakeRoutes(ops: FactoryStorageOps, scope: StoredBoardScope): Promise<IntakeRouteRow[]> {
@@ -1831,7 +1837,6 @@ async function insertIntakeRoute(
     board_key: route.input.target.boardKey,
     phase_key: route.input.target.phaseKey ?? null,
     on_events: route.input.on ?? null,
-    join_closed_issue: route.input.target.joinClosedIssue ?? false,
     opened_files_pull_requests: route.input.pullRequestOpenedMovesOnly ? null : true,
     outsider_pull_requests_gated: false,
     move_to_board_key: route.input.target.moveToBoardKey ?? null,
