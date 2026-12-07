@@ -6,7 +6,7 @@ export default defineConfig({
   extends: [rootConfig, recommended],
   // This package did not previously run lint; adopt assertion checks without an unrelated lint migration.
   rules: {
-    // 171 existing hits, separate cleanup.
+    // TODO(enable): 171 hits, separate cleanup.
     'playground-ui/no-ds-class-override': 'off',
     'mastra/import-order': 'off',
     'typescript/no-unnecessary-type-assertion': 'error',
