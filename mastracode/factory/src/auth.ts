@@ -343,7 +343,6 @@ async function authenticateRequest(
   }
 }
 
-/** The providers `provider` delegates to: itself, or every provider a `CompositeAuth` wraps. */
 /**
  * Resolve a bearer token the Factory's other routes accept (a Platform API key,
  * a login token) to its user, for routes that authenticate outside the gate.
@@ -358,6 +357,7 @@ export function authenticateFactoryBearer(
   return authenticateRequest(provider, token, raw, options);
 }
 
+/** The providers `provider` delegates to: itself, or every provider a `CompositeAuth` wraps. */
 export function authProviders(provider: IMastraAuthProvider | undefined): IMastraAuthProvider[] {
   if (!provider) return [];
   return provider instanceof CompositeAuth ? provider.getProviders().flatMap(authProviders) : [provider];
