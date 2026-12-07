@@ -42,6 +42,12 @@
         "min": 1
       }
     ],
+    "north-mini-code-1.0": [
+      {
+        "type": "effort",
+        "values": ["none", "high"]
+      }
+    ],
     "north-mini-code-1-0": [
       {
         "type": "effort",
@@ -55,12 +61,6 @@
       {
         "type": "budget_tokens",
         "min": 1
-      }
-    ],
-    "north-mini-code-1.0": [
-      {
-        "type": "effort",
-        "values": ["none", "high"]
       }
     ]
   }

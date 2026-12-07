@@ -37,7 +37,7 @@ function channelRun({
     platform: 'slack',
     ...(textDisplay ? { textDisplay } : {}),
     streaming: { enabled: streaming },
-    chatThread: { post },
+    chatThread: { id: 'slack:C1:1', post },
   });
   requestContext.set('controller', {
     threadId: 'thread-1',
@@ -52,6 +52,42 @@ async function replyTool(requestContext: RequestContext): Promise<ReplyTool> {
   const tool = createChannelReplyTool(requestContext, { link, resolveRender: stashed })[REPLY_TOOL_NAME];
   expect(tool).toBeDefined();
   return tool as unknown as ReplyTool;
+}
+
+/** Parts of a run's step, as `result.steps` records them on every engine. */
+type StepPart = Record<string, unknown>;
+const said = (text: string): StepPart => ({ type: 'text', text });
+const called = (toolCallId: string, toolName: string, input: unknown = {}): StepPart => ({
+  type: 'tool-call',
+  toolCallId,
+  toolName,
+  input,
+});
+const returned = (toolCallId: string, toolName: string, value: unknown): StepPart => ({
+  type: 'tool-result',
+  toolCallId,
+  toolName,
+  output: { type: 'json', value },
+});
+const threw = (toolCallId: string, toolName: string, error: string): StepPart => ({
+  type: 'tool-error',
+  toolCallId,
+  toolName,
+  error,
+});
+
+/** Ends a run whose steps hold these parts. */
+function finishRun(
+  processor: ChannelReplyStreamProcessor,
+  requestContext: RequestContext,
+  steps: StepPart[][],
+  finishReason = 'stop',
+) {
+  return processor.processOutputResult({
+    messageList: {},
+    requestContext,
+    result: { text: '', usage: {}, finishReason, steps: steps.map(content => ({ content })) },
+  } as any);
 }
 
 describe('reply_in_thread', () => {
@@ -320,6 +356,10 @@ describe('streaming reply_in_thread into the thread', () => {
     await run(chunk('tool-error', { toolCallId: 'c1', toolName: REPLY_TOOL_NAME, error: 'bad input' }));
     await run(chunk('text-delta', { id: 't', text: 'Partial answer' }));
     await run(chunk('finish', { stepResult: { reason: 'stop' } }));
+    await finishRun(processor, requestContext, [
+      [called('c1', REPLY_TOOL_NAME, { text: 'Partial' }), threw('c1', REPLY_TOOL_NAME, 'bad input')],
+      [said('Partial answer')],
+    ]);
 
     expect(thread.deleted).toEqual(['Partial']);
     expect(thread.whole).toEqual([{ markdown: 'Partial answer' }]);
@@ -430,6 +470,10 @@ describe('streaming reply_in_thread into the thread', () => {
     await run(chunk('tool-error', { toolCallId: 'c1', toolName: REPLY_TOOL_NAME, error: 'blank text' }));
     await run(chunk('text-delta', { id: 't', text: 'Done — all green.' }));
     await run(chunk('finish', { stepResult: { reason: 'stop' } }));
+    await finishRun(processor, requestContext, [
+      [called('c1', REPLY_TOOL_NAME, { text: '   ' }), threw('c1', REPLY_TOOL_NAME, 'blank text')],
+      [said('Done — all green.')],
+    ]);
 
     expect(thread.streamed).toEqual([]);
     expect(thread.whole).toEqual([{ markdown: 'Done — all green.' }]);
@@ -444,87 +488,153 @@ describe('streaming reply_in_thread into the thread', () => {
 });
 
 describe('a run that answers without reply_in_thread', () => {
-  const chunk = (type: string, payload: Record<string, unknown> = {}) =>
-    ({ type, runId: 'r', from: 'AGENT', payload }) as any;
-  const finish = chunk('finish', { stepResult: { reason: 'stop' } });
-
   const cameInOnChannel = (requestContext: RequestContext) => !!requestContext.get('channel');
-
-  function runner(requestContext: RequestContext) {
-    const processor = new ChannelReplyStreamProcessor(stashed, cameInOnChannel);
-    const state: Record<string, unknown> = {};
-    return (part: unknown) => processor.processOutputStream({ part, state, requestContext } as any);
-  }
+  const processor = new ChannelReplyStreamProcessor(stashed, cameInOnChannel);
 
   it('posts the text written after its last tool call', async () => {
     const { requestContext, post } = channelRun({ streaming: false });
-    const run = runner(requestContext);
 
-    await run(chunk('text-delta', { id: 't', text: 'Checking Pablo’s lane.' }));
-    await run(chunk('tool-call', { toolCallId: 'c1', toolName: 'read_agent_thread' }));
-    await run(chunk('text-delta', { id: 't', text: 'Yes — Pablo acked ' }));
-    await run(chunk('text-delta', { id: 't', text: 'all three tasks.' }));
-    await run(finish);
+    await finishRun(processor, requestContext, [
+      [said('Checking Pablo’s lane.'), called('c1', 'read_agent_thread')],
+      [said('Yes — Pablo acked '), said('all three tasks.')],
+    ]);
 
     expect(post).toHaveBeenCalledWith({ markdown: 'Yes — Pablo acked all three tasks.' });
   });
 
   it('posts nothing when the run already replied', async () => {
     const { requestContext, post } = channelRun({ streaming: false });
-    const run = runner(requestContext);
 
-    await run(chunk('tool-call', { toolCallId: 'c1', toolName: REPLY_TOOL_NAME }));
-    await run(chunk('tool-result', { toolCallId: 'c1', toolName: REPLY_TOOL_NAME, result: { posted: true } }));
-    await run(chunk('text-delta', { id: 't', text: 'Relayed.' }));
-    await run(finish);
+    await finishRun(processor, requestContext, [
+      [
+        called('c1', REPLY_TOOL_NAME, { text: 'Pablo acked all three tasks.' }),
+        returned('c1', REPLY_TOOL_NAME, { posted: true }),
+      ],
+      [said('Relayed.')],
+    ]);
+
+    expect(post).not.toHaveBeenCalled();
+  });
+
+  it('posts nothing after a short reply, even an ending longer than it', async () => {
+    const { requestContext, post } = channelRun({ streaming: false });
+
+    await finishRun(processor, requestContext, [
+      [called('c1', REPLY_TOOL_NAME, { text: 'Yes, it is live.' }), returned('c1', REPLY_TOOL_NAME, { posted: true })],
+      [said('Let me know if you need anything else!')],
+    ]);
 
     expect(post).not.toHaveBeenCalled();
   });
 
   it('posts nothing for an empty or placeholder answer', async () => {
     const { requestContext, post } = channelRun({ streaming: false });
-    const run = runner(requestContext);
 
-    await run(chunk('text-delta', { id: 't', text: '  <empty_message>  ' }));
-    await run(finish);
-    await run(chunk('text-delta', { id: 't', text: '   ' }));
-    await run(finish);
+    await finishRun(processor, requestContext, [[said('  <empty_message>  ')]]);
+    await finishRun(processor, requestContext, [[said('   ')]]);
 
     expect(post).not.toHaveBeenCalled();
   });
 
-  it('posts nothing for a run that stops on a tool, errors or suspends', async () => {
-    const { requestContext, post } = channelRun({ streaming: false });
-    const run = runner(requestContext);
+  // The durable engines end a cancelled run with `abort`, the plain agent with `aborted`.
+  it.each(['error', 'abort', 'aborted', 'tripwire', 'suspended'])(
+    'posts nothing for a run that ends with %s',
+    async reason => {
+      const { requestContext, post } = channelRun({ streaming: false });
 
-    await run(chunk('text-delta', { id: 't', text: 'Working on it' }));
-    await run(chunk('error', { error: 'boom' }));
-    await run(chunk('text-delta', { id: 't', text: 'Need approval' }));
-    await run(chunk('tool-call-approval', { toolCallId: 'c2', toolName: 'deploy' }));
-    await run(finish);
+      await finishRun(processor, requestContext, [[said('Working on it')]], reason);
+
+      expect(post).not.toHaveBeenCalled();
+    },
+  );
+
+  it('posts nothing for a run whose last step called a tool', async () => {
+    const { requestContext, post } = channelRun({ streaming: false });
+
+    await finishRun(processor, requestContext, [[said('Need approval'), called('c1', 'deploy')]], 'tool-calls');
 
     expect(post).not.toHaveBeenCalled();
   });
 
   it('posts the answer when a reply_in_thread call failed validation and posted nothing', async () => {
     const { requestContext, post } = channelRun({ streaming: false });
-    const run = runner(requestContext);
 
-    await run(chunk('tool-call', { toolCallId: 'c1', toolName: REPLY_TOOL_NAME }));
-    await run(chunk('tool-error', { toolCallId: 'c1', toolName: REPLY_TOOL_NAME, error: 'text must not be blank' }));
-    await run(chunk('text-delta', { id: 't', text: 'Done — all green.' }));
-    await run(finish);
+    // The tool refuses bad input with an error result rather than a thrown error.
+    await finishRun(processor, requestContext, [
+      [
+        called('c1', REPLY_TOOL_NAME, { text: '' }),
+        returned('c1', REPLY_TOOL_NAME, { error: true, message: 'text must not be blank' }),
+      ],
+      [said('Done — all green.')],
+    ]);
 
     expect(post).toHaveBeenCalledWith({ markdown: 'Done — all green.' });
+  });
+
+  it('posts no repeat of an answer posted into the thread with postMessage', async () => {
+    const { requestContext, post } = channelRun({ streaming: false });
+
+    await finishRun(processor, requestContext, [
+      [
+        called('c1', 'postMessage', { threadId: 'slack:C1:1', message: 'Pablo acked all three tasks.' }),
+        returned('c1', 'postMessage', { messageId: 'm1', threadId: 'slack:C1:1' }),
+      ],
+      [said('Pablo acked all three tasks.')],
+    ]);
+
+    expect(post).not.toHaveBeenCalled();
+  });
+
+  it('posts no repeat of an answer postMessage sent as markdown', async () => {
+    const { requestContext, post } = channelRun({ streaming: false });
+
+    await finishRun(processor, requestContext, [
+      [
+        called('c1', 'postMessage', {
+          threadId: 'slack:C1:1',
+          message: { markdown: 'Pablo acked all three tasks.\n' },
+        }),
+        returned('c1', 'postMessage', { messageId: 'm1', threadId: 'slack:C1:1' }),
+      ],
+      [said('Pablo acked all three tasks.')],
+    ]);
+
+    expect(post).not.toHaveBeenCalled();
+  });
+
+  it('posts the answer after a progress note sent into the thread with postMessage', async () => {
+    const { requestContext, post } = channelRun({ streaming: false });
+
+    await finishRun(processor, requestContext, [
+      [
+        called('c1', 'postMessage', { threadId: 'slack:C1:1', message: 'On it.' }),
+        returned('c1', 'postMessage', { messageId: 'm1', threadId: 'slack:C1:1' }),
+      ],
+      [said('Pablo acked all three tasks.')],
+    ]);
+
+    expect(post).toHaveBeenCalledWith({ markdown: 'Pablo acked all three tasks.' });
+  });
+
+  it('posts the answer when postMessage put it in another thread', async () => {
+    const { requestContext, post } = channelRun({ streaming: false });
+
+    await finishRun(processor, requestContext, [
+      [
+        called('c1', 'postMessage', { threadId: 'slack:C1:2', message: 'Pablo acked all three tasks.' }),
+        returned('c1', 'postMessage', { messageId: 'm1', threadId: 'slack:C1:2' }),
+      ],
+      [said('Pablo acked all three tasks.')],
+    ]);
+
+    expect(post).toHaveBeenCalledWith({ markdown: 'Pablo acked all three tasks.' });
   });
 
   it('posts nothing for a linked run that did not come in on the channel', async () => {
     const { requestContext, post } = channelRun({ streaming: false });
     requestContext.delete('channel');
-    const run = runner(requestContext);
 
-    await run(chunk('text-delta', { id: 't', text: 'Answering the Studio user.' }));
-    await run(finish);
+    await finishRun(processor, requestContext, [[said('Answering the Studio user.')]]);
 
     expect(post).not.toHaveBeenCalled();
   });
@@ -534,20 +644,16 @@ describe('a run that answers without reply_in_thread', () => {
     const { requestContext } = channelRun({ streaming: false, post });
     const warn = vi.fn();
     (requestContext.get(CHAT_CHANNEL_RENDER_CONTEXT_KEY) as any).logger = { warn };
-    const run = runner(requestContext);
 
-    await run(chunk('text-delta', { id: 't', text: 'Answer' }));
-    await expect(run(finish)).resolves.toBeDefined();
+    await expect(finishRun(processor, requestContext, [[said('Answer')]])).resolves.toBeDefined();
 
     expect(warn).toHaveBeenCalledWith('[channels] could not post the unsent answer', expect.anything());
   });
 
   it('leaves runs whose thread shows reply text alone', async () => {
     const { requestContext, post } = channelRun({ textDisplay: 'show', streaming: false });
-    const run = runner(requestContext);
 
-    await run(chunk('text-delta', { id: 't', text: 'Hello' }));
-    await run(finish);
+    await finishRun(processor, requestContext, [[said('Hello')]]);
 
     expect(post).not.toHaveBeenCalled();
   });

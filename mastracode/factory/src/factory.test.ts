@@ -1044,9 +1044,20 @@ describe('MastraFactory.prepare', () => {
     expect(() => new MastraFactory({ storage: fakeStorage(), rules: {} } as never)).toThrow(/configVersion/);
   });
 
-  it('rejects the removed intake option and points at FACTORY_INTAKE_EVALUATOR', () => {
+  it('rejects the removed intake option, pointing at intake order', () => {
     const config = { storage: fakeStorage(), intake: { evaluator: 'intake-order' } };
-    expect(() => new MastraFactory(config as never)).toThrow(/FACTORY_INTAKE_EVALUATOR/);
+    expect(() => new MastraFactory(config as never)).toThrow(
+      /'intake' was removed\. Every project files new items by its intake order/,
+    );
+  });
+
+  it('warns that FACTORY_INTAKE_EVALUATOR is no longer read, and boots', () => {
+    vi.stubEnv('FACTORY_INTAKE_EVALUATOR', 'route-list');
+    onTestFinished(() => vi.unstubAllEnvs());
+    const warn = vi.spyOn(console, 'warn').mockImplementation(() => {});
+    onTestFinished(() => warn.mockRestore());
+    expect(() => new MastraFactory({ storage: fakeStorage() } as never)).not.toThrow();
+    expect(warn.mock.calls.filter(([message]) => String(message).includes('FACTORY_INTAKE_EVALUATOR'))).toHaveLength(1);
   });
 
   it('forwards the configured dispatcher concurrency cap to the decision dispatcher', async () => {

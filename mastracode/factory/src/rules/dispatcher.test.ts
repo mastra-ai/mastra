@@ -14,6 +14,7 @@ import type { FactoryBoardEngine, FactoryCardPlacement } from '../board-engine/e
 import { createDispatcherBoardEngine } from '../board-engine/engine.js';
 import { boardRegistryOf, createBoardRegistry, defineBoard, FACTORY_AGENT_ID, workBoard } from '../boards/index.js';
 import type { BoardPhaseDefinition, BoardRegistry } from '../boards/index.js';
+import type { IntakeRoutesReader } from '../boards/intake-routing.js';
 import { toBoardSource } from '../boards/project-boards.js';
 import { reviewBoard } from '../boards/review.js';
 import {
@@ -39,6 +40,7 @@ import {
   observeSessionRunEnd,
   waitForSessionRunAudit,
 } from '../session/run-audit.js';
+import type { StoredIntakeRouteRecord } from '../storage/domains/boards/base.js';
 import { factoryOpenRunSchema } from '../storage/domains/open-runs/base.js';
 import type { OpenRunsStorage } from '../storage/domains/open-runs/base.js';
 import { FACTORY_RULE_MATERIALIZATION_KEY, WorkItemUpdateConflictError } from '../storage/domains/work-items/base.js';
@@ -8411,7 +8413,8 @@ describe('FactoryDecisionDispatcher', () => {
   });
 
   it('resolves provenance recorded after a parentless PR decision was committed but before materialization', async () => {
-    const storage = (await createFactoryStorageForTests()).workItems;
+    const seed = await createFactoryStorageForTests();
+    const storage = seed.workItems;
     const parent = await createItem(storage);
     await storage.commitRuleEvaluation({
       orgId: 'org-1',
@@ -8448,8 +8451,7 @@ describe('FactoryDecisionDispatcher', () => {
       boards: autoStartingBoards(),
       transitionService,
       storage,
-      // No intake rules to read: the route list, as before intake order.
-      intakeEvaluator: 'route-list',
+      intakeRoutes: seed.boards,
       ownerId: 'worker-1',
       resolveLinkedWorkItemParentId,
     });
@@ -9323,12 +9325,21 @@ describe('FactoryDecisionDispatcher', () => {
     const storage = (await createFactoryStorageForTests()).workItems;
     const { transitionService } = await preparePromptKickoff(storage);
     const controller = { getSession: vi.fn(), listActiveThreadRuns: vi.fn(() => []) };
-    const executePhaseKickoff = vi.fn(async () => ({ runId: 'managed-run-1' }));
+    const [pending] = await storage.listPendingStarts('org-1', PROJECT_ID);
+    // A Stop sent for the previous run can land on the new binding after the next phase was queued.
+    await storage.requestRunBindingStop({ orgId: 'org-1', sessionId: 'session-1', at: new Date() });
+    expect(await storage.runBindingStopRequested({ orgId: 'org-1', bindingId: pending!.bindingId })).toBe(true);
+    let stopRequestedAtExecution: boolean | undefined;
+    const executePhaseKickoff = vi.fn(async ({ binding }: { binding: { id: string } }) => {
+      stopRequestedAtExecution = await storage.runBindingStopRequested({ orgId: 'org-1', bindingId: binding.id });
+      return { runId: 'managed-run-1' };
+    });
     const dispatcher = new FactoryDecisionDispatcher({ controller, transitionService, storage, executePhaseKickoff });
 
     await dispatcher.runOnce(new Date('2030-01-01T00:00:00Z'));
     await dispatcher.runOnce(new Date('2030-01-01T00:01:00Z'));
 
+    expect(stopRequestedAtExecution).toBe(false);
     expect(executePhaseKickoff).toHaveBeenCalledExactlyOnceWith(
       expect.objectContaining({
         record: expect.objectContaining({ kickoffKey: 'kickoff-1' }),
@@ -9338,6 +9349,30 @@ describe('FactoryDecisionDispatcher', () => {
     );
     expect(controller.getSession).not.toHaveBeenCalled();
     expect((await storage.listPendingStarts('org-1', PROJECT_ID))[0]?.status).toBe('sent');
+  });
+
+  it('keeps a stop requested after an external kickoff started when the kickoff is replayed', async () => {
+    const storage = (await createFactoryStorageForTests()).workItems;
+    const { transitionService } = await preparePromptKickoff(storage);
+    const controller = { getSession: vi.fn(), listActiveThreadRuns: vi.fn(() => []) };
+    const executePhaseKickoff = vi.fn(async (): Promise<{ runId: string }> => {
+      // The host started the run and the user stopped it before the dispatcher settled the kickoff.
+      await storage.requestRunBindingStop({ orgId: 'org-1', sessionId: 'session-1', at: new Date() });
+      throw new Error('Factory kickoff lease was lost before completion.');
+    });
+    const dispatcher = new FactoryDecisionDispatcher({ controller, transitionService, storage, executePhaseKickoff });
+    const warn = vi.spyOn(console, 'warn').mockImplementation(() => {});
+    onTestFinished(() => warn.mockRestore());
+
+    await dispatcher.runOnce(new Date('2030-01-01T00:00:00Z'));
+    expect((await storage.listPendingStarts('org-1', PROJECT_ID))[0]?.status).toBe('retry');
+    await dispatcher.runOnce(new Date('2030-01-01T00:01:00Z'));
+
+    const [pending] = await storage.listPendingStarts('org-1', PROJECT_ID);
+    expect(executePhaseKickoff).toHaveBeenCalledOnce();
+    expect(pending?.status).toBe('sent');
+    expect(await storage.runBindingStopRequested({ orgId: 'org-1', bindingId: pending!.bindingId })).toBe(true);
+    expect(warn).toHaveBeenCalledWith(expect.stringMatching(new RegExp(`kickoff-1 on binding ${pending!.bindingId}`)));
   });
 
   it('redelivers a kickoff notification across consecutive ending runs until the session wakes', async () => {
@@ -9741,6 +9776,24 @@ describe('custom-board deferred targets', () => {
     metadata: { authorTrusted: true, releaseTag: 'v1' },
   };
 
+  /** The project's intake rules: one rule filing every new issue in the Release board's `phase`. */
+  function filesInRelease(phase: string): IntakeRoutesReader {
+    const route = {
+      id: 'release-rule',
+      name: 'Releases',
+      enabled: true,
+      when: null,
+      on: ['work_item.opened'],
+      target: { boardKey: 'release', phaseKey: phase },
+    } as unknown as StoredIntakeRouteRecord;
+    return {
+      listIntakeRoutes: async () => [route],
+      readIntakeOrder: async () => ({ boardKeys: ['release'], origin: 'explicit' }),
+      recordIntakeDecision: async () => ({}) as never,
+      resolveNotRouted: async () => undefined as never,
+    };
+  }
+
   async function persist(storage: WorkItemsStorage, decision: FactoryCommitDecision, workItemId?: string) {
     const item = workItemId ? await storage.get({ orgId: 'org-1', id: workItemId }) : null;
     await storage.commitRuleEvaluation({
@@ -9769,6 +9822,7 @@ describe('custom-board deferred targets', () => {
     boards: ReturnType<typeof createBoardRegistry>,
     configVersion = 'custom-v1',
     boardEngine?: FactoryBoardEngine,
+    intakePhase = 'queued',
   ) {
     return new FactoryDecisionDispatcher({
       controller: createSession().controller as never,
@@ -9776,8 +9830,7 @@ describe('custom-board deferred targets', () => {
       boards: autoStartingBoards(boards),
       transitionService: new FactoryTransitionService({ storage, boards, configVersion }),
       ...(boardEngine ? { boardEngine } : {}),
-      // No intake rules to read: the route list, as before intake order.
-      intakeEvaluator: 'route-list',
+      intakeRoutes: filesInRelease(intakePhase),
       ownerId: 'custom-worker',
     });
   }
@@ -9801,7 +9854,7 @@ describe('custom-board deferred targets', () => {
     });
     const boards = boardRegistryOf([board]);
     await persist(storage, { ...linkedDecision, stage: 'shipping' });
-    const dispatcher = dispatcherFor(storage, boards);
+    const dispatcher = dispatcherFor(storage, boards, 'custom-v1', undefined, 'shipping');
     await dispatcher.runOnce();
     expect(await decisionByKey(storage, 'custom-linked')).toMatchObject({ status: 'succeeded' });
     await dispatcher.runOnce();
@@ -10248,7 +10301,12 @@ describe('custom-board deferred targets', () => {
   it.each(['missing-board', 'foreign-phase'] as const)('rejects %s before materialization', async mode => {
     const storage = (await createFactoryStorageForTests()).workItems;
     const boards = createBoardRegistry({ boards: mode === 'missing-board' ? [] : [createTestBoard()] });
-    await persist(storage, { ...linkedDecision, stage: mode === 'foreign-phase' ? 'planning' : 'queued' });
+    // Only an explicit placement names its own target; intake rules name installed ones.
+    await persist(storage, {
+      ...linkedDecision,
+      stage: mode === 'foreign-phase' ? 'planning' : 'queued',
+      skipRules: true,
+    });
     const upsert = vi.spyOn(storage, 'upsert');
     await dispatcherFor(storage, boards).runOnce();
     expect(upsert).not.toHaveBeenCalled();
@@ -10380,7 +10438,7 @@ describe('custom-board deferred targets', () => {
       boards: autoStartingBoards(boards),
       transitionService: service,
       controller: createSession().controller as never,
-      intakeEvaluator: 'route-list',
+      intakeRoutes: filesInRelease('shipping'),
     }).runOnce();
     expect(await decisionByKey(storage, 'custom-linked')).toMatchObject({
       status: 'retry',

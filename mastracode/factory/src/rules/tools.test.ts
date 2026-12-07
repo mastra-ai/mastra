@@ -4,6 +4,7 @@ import { describe, expect, it, vi } from 'vitest';
 import type { BoardTransitionPolicy } from '../boards/index.js';
 import { boardRegistryOf, defineBoard, workBoard } from '../boards/index.js';
 import { createPolicyTestRegistry, selfReviewWorkBoard, createTriageWorkRegistry } from '../boards/test-utils.js';
+import { FactoryRunBindingRevokedError } from '../storage/domains/work-items/base.js';
 import type { WorkItemsStorage } from '../storage/domains/work-items/base.js';
 import { createFactoryStorageForTests } from '../storage/test-utils.js';
 import { createFactoryOutcomeTools } from './tools.js';
@@ -152,7 +153,9 @@ describe('factory_report_outcome', () => {
       return update({ ...input, expectedRevision: replacement.item.revision });
     });
 
-    await expect(execute(tool, context, { outcome: 'advance', reason: 'Ready.' })).rejects.toThrow(/no longer active/);
+    await expect(execute(tool, context, { outcome: 'advance', reason: 'Ready.' })).rejects.toThrow(
+      FactoryRunBindingRevokedError,
+    );
     expect((await storage.get({ orgId: binding.orgId, id: item.id }))?.metadata?.phaseOutcome).toBeUndefined();
   });
 
