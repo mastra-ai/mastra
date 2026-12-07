@@ -92,7 +92,7 @@ const studioAgentStreamSchema = z.object({
  * Configures bearer authentication, registered API routes and local Studio access for the demo
  * profiles.
  */
-export function createDemoServer(
+export function createServer(
   env: NodeJS.ProcessEnv = process.env,
   routeStudioAgent: AgentRouteHandler = routeSupportInStudio,
   registeredAgents: Record<string, { readonly id: string }> = agents,

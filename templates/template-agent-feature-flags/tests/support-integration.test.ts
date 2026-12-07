@@ -2,7 +2,7 @@ import assert from 'node:assert/strict';
 import { execFile, spawn } from 'node:child_process';
 import { once } from 'node:events';
 import { copyFile, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
-import { createServer, type ServerResponse } from 'node:http';
+import { createServer as createHttpServer, type ServerResponse } from 'node:http';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { test, type TestContext } from 'node:test';
@@ -105,7 +105,7 @@ async function supportServices(
     if (failure) throw failure.error;
   }
 
-  const server = createServer(async (request, response) => {
+  const server = createHttpServer(async (request, response) => {
     const chunks: Buffer[] = [];
     for await (const chunk of request) chunks.push(chunk);
 
@@ -794,13 +794,13 @@ function studioStreamChunks(stream: string) {
 }
 
 test('requires_unique_demo_credentials_and_a_loopback_development_launch', async () => {
-  const { createDemoServer, permitsLocalStudio } = await import('../src/mastra/server/server.ts');
-  assert.throws(() => createDemoServer({ ...demoTokens, DEMO_BOB_TOKEN: '   ' }), /Configure DEMO_BOB_TOKEN/);
+  const { createServer, permitsLocalStudio } = await import('../src/mastra/server/server.ts');
+  assert.throws(() => createServer({ ...demoTokens, DEMO_BOB_TOKEN: '   ' }), /Configure DEMO_BOB_TOKEN/);
   for (const token of ['invalid credential', ' invalid\tcredential ', 'invalid\ncredential']) {
-    assert.throws(() => createDemoServer({ ...demoTokens, DEMO_BOB_TOKEN: token }), /DEMO_BOB_TOKEN.*whitespace/);
+    assert.throws(() => createServer({ ...demoTokens, DEMO_BOB_TOKEN: token }), /DEMO_BOB_TOKEN.*whitespace/);
   }
   assert.throws(
-    () => createDemoServer({ ...demoTokens, DEMO_BOB_TOKEN: demoTokens.DEMO_ALICE_TOKEN }),
+    () => createServer({ ...demoTokens, DEMO_BOB_TOKEN: demoTokens.DEMO_ALICE_TOKEN }),
     /tokens must be unique/,
   );
   assert.equal(permitsLocalStudio({ MASTRA_DEV: 'true' }, '127.0.0.1'), true);
