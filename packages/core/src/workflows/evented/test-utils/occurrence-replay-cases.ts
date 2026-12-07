@@ -137,6 +137,45 @@ export function describeOccurrenceReplayCases({
       }
     }, 8_000);
 
+    // Step ids are keys of the per-step maps a step message carries, so one named like an
+    // Object.prototype key must not read the prototype's value as its recorded start.
+    it('runs steps named like Object.prototype keys once each', async () => {
+      const driver = new RedeliveryDriver();
+      const schema = z.object({ n: z.number() });
+      const calls: string[] = [];
+      const step = (id: string) =>
+        createStep({
+          id,
+          inputSchema: schema,
+          outputSchema: schema,
+          execute: async ({ inputData }) => {
+            calls.push(id);
+            return inputData;
+          },
+        });
+      const workflow = createWorkflow({
+        id: `prototype-step-ids-${randomUUID()}`,
+        inputSchema: schema,
+        outputSchema: schema,
+      })
+        .then(step('constructor'))
+        .then(step('toString'))
+        .commit();
+      const mastra = new Mastra({ storage, pubsub: driver.pubsub, workflows: { [workflow.id]: workflow } });
+      try {
+        await mastra.startWorkers();
+        const run = await workflow.createRun();
+        expect(await run.start({ inputData: { n: 1 } })).toMatchObject({ status: 'success', result: { n: 1 } });
+        expect(calls).toEqual(['constructor', 'toString']);
+      } finally {
+        try {
+          await mastra.stopWorkers();
+        } finally {
+          driver.dispose();
+        }
+      }
+    }, 8_000);
+
     it.each(['step', 'workflow', 'nested-completion', 'snapshots-disabled'] as const)(
       'continues a saved %s loop result after the worker dies before publishing the next iteration',
       async bodyKind => {
