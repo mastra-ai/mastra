@@ -228,7 +228,6 @@ export function BoardContentRoot(props: BoardContentProps | BoardContentSkeleton
             pinnedKey={targetItemId && workItemCardKey(stage.id, targetItemId)}
             renderItem={(item: WorkItem) => (
               <WorkItemCard
-                interrupted={content.interruptedPhases?.get(item.id) === stage.id}
                 layout={layout}
                 repository={repository}
                 item={item}
@@ -252,7 +251,7 @@ export function BoardContentRoot(props: BoardContentProps | BoardContentSkeleton
                 onApproveProposal={approve}
                 onDismissProposal={dismiss}
                 onRetryDecision={retry}
-                onMove={(toStage, options) => items.move(item.id, toStage, options)}
+                onMove={toStage => items.move(item.id, toStage)}
                 onMoveToBoard={(toBoard, toStage) => items.moveToBoard(item.id, toBoard, toStage)}
                 onRemove={() => void tracked(actions.removeItem)(item.id).catch(() => {})}
               />

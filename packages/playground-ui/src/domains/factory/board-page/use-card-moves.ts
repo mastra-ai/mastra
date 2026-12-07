@@ -17,7 +17,6 @@ export interface CardTransition {
 }
 
 interface MoveOptions {
-  reenter?: true;
   /** What the server records as the reason for the move; a drag says so, a card button does not. */
   cause?: string;
 }
@@ -68,7 +67,7 @@ export function useCardMoves({
       board: toBoard,
       stage: toStage,
       cause: options.cause ?? 'card_action',
-      ...(options.reenter || (item.stages.length === 1 && item.stages[0] === toStage) ? { reenter: true } : {}),
+      ...(item.stages.length === 1 && item.stages[0] === toStage ? { reenter: true } : {}),
     })
       .then(result => {
         if (result.status === 'rejected') refused(result.reason);

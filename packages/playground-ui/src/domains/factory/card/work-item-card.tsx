@@ -26,7 +26,6 @@ import { IconDotGrid1x3Vertical } from '@/ds/icons/central/IconDotGrid1x3Vertica
 
 export function WorkItemCard({
   item,
-  interrupted,
   boards,
   deepLinkRef,
   highlighted,
@@ -54,7 +53,6 @@ export function WorkItemCard({
   repository,
 }: {
   item: WorkItem;
-  interrupted?: boolean;
   /** The project's boards, from the catalog: the card's own and the ones it can move to. */
   boards: readonly InstalledBoardInfo[];
   deepLinkRef: (element: HTMLElement | null) => void;
@@ -88,7 +86,7 @@ export function WorkItemCard({
    * skips that rule on the server, so the card holds it back instead.
    */
   ownerCurrent?: boolean;
-  onMove: (toStage: string, options?: { reenter: true }) => void;
+  onMove: (toStage: string) => void;
   onMoveToBoard: (toBoard: string, toStage: string) => void;
   onRemove: () => void;
   layout: BoardLayout;
@@ -117,7 +115,6 @@ export function WorkItemCard({
     sessionStatus,
     sessionHolds,
     ...(attentionReason ? { attentionReason } : {}),
-    interrupted,
     onApproveProposal,
     onRetryDecision,
     onMove,
