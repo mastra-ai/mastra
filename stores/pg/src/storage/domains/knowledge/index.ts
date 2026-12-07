@@ -504,10 +504,16 @@ export class KnowledgePG extends KnowledgeStorage {
     return this.#pages.listPageLinks(input);
   }
 
-  override listItemLinks(
-    input: Parameters<KnowledgePageStore['listItemLinks']>[0],
-  ): ReturnType<KnowledgePageStore['listItemLinks']> {
-    return this.#pages.listItemLinks(input);
+  override listItemLinkWindow(
+    input: Parameters<KnowledgePageStore['listItemLinkWindow']>[0],
+  ): ReturnType<KnowledgePageStore['listItemLinkWindow']> {
+    return this.#pages.listItemLinkWindow(input);
+  }
+
+  override listItemLinksTo(
+    input: Parameters<KnowledgePageStore['listItemLinksTo']>[0],
+  ): ReturnType<KnowledgePageStore['listItemLinksTo']> {
+    return this.#pages.listItemLinksTo(input);
   }
 
   override countNotes(

@@ -595,10 +595,15 @@ export abstract class KnowledgeStorage extends StorageDomain implements Knowledg
   ): ReturnType<KnowledgePageStore['listPageLinks']> {
     return Promise.reject(new KnowledgeUnsupportedCapabilityError('listPageLinks'));
   }
-  listItemLinks(
-    _input: Parameters<KnowledgePageStore['listItemLinks']>[0],
-  ): ReturnType<KnowledgePageStore['listItemLinks']> {
-    return Promise.reject(new KnowledgeUnsupportedCapabilityError('listItemLinks'));
+  listItemLinkWindow(
+    _input: Parameters<KnowledgePageStore['listItemLinkWindow']>[0],
+  ): ReturnType<KnowledgePageStore['listItemLinkWindow']> {
+    return Promise.reject(new KnowledgeUnsupportedCapabilityError('listItemLinkWindow'));
+  }
+  listItemLinksTo(
+    _input: Parameters<KnowledgePageStore['listItemLinksTo']>[0],
+  ): ReturnType<KnowledgePageStore['listItemLinksTo']> {
+    return Promise.reject(new KnowledgeUnsupportedCapabilityError('listItemLinksTo'));
   }
   countNotes(_input: Parameters<KnowledgePageStore['countNotes']>[0]): ReturnType<KnowledgePageStore['countNotes']> {
     return Promise.reject(new KnowledgeUnsupportedCapabilityError('countNotes'));

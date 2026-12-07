@@ -306,6 +306,26 @@ describe('timeline item body links', () => {
     expect(await edges(newBook.id)).toEqual([[timeline.id, 'body', 1]]);
   });
 
+  it('re-resolves at most one chunk of linking items when a page they link moves', async () => {
+    const { storage, scope, timeline, write, edges } = await setup();
+    const book = await storage.createPage({ parentId: scope.id, key: 'runbook', name: 'Runbook', provenance });
+    const folder = await storage.createPage({ parentId: scope.id, key: 'folder', name: 'Folder', provenance });
+    const linkers = MAX_KNOWLEDGE_LINK_REFRESH_SOURCES + 20;
+    for (let i = 0; i < linkers; i++) await write(`m${i}`, 'see [[Runbook]]');
+    const replaced = vi.spyOn(storage.sequences, 'replaceItemLinks');
+    const warnings: string[] = [];
+    await moveKnowledgePageAndRelink(storage, message => warnings.push(message), {
+      id: book.id,
+      expectedVersion: book.version,
+      parentId: folder.id,
+      provenance,
+    });
+    expect(replaced.mock.calls.length).toBeLessThanOrEqual(MAX_KNOWLEDGE_LINK_REFRESH_SOURCES);
+    expect(warnings).toEqual([expect.stringContaining('more pages or timeline items link to "Runbook"')]);
+    // The page keeps its id, so the links left for later still point at it.
+    expect(await edges(book.id)).toEqual([[timeline.id, 'body', linkers]]);
+  });
+
   it.each(['immediate', 'batched'])('discovers unresolved item refs after a timeline rename (%s)', async mode => {
     const { storage, scope, timeline, write, edges } = await setup();
     const target = await storage.createPage({ parentId: scope.id, key: 'old', name: 'Old', provenance });
@@ -366,7 +386,12 @@ describe('timeline item body links', () => {
     const state = storage.sequences.snapshot();
     const scans = vi.spyOn(state.items, 'values');
     storage.sequences.restore(state);
-    expect(await storage.listItemLinks({ pageId: timeline.id, read: 'all' })).toHaveLength(items.length);
+    const window = await storage.listItemLinkWindow({
+      pageId: timeline.id,
+      itemIds: items.map(item => item.id),
+      read: 'all',
+    });
+    expect(window.map(item => item.in.edges.length)).toEqual(items.map(() => 1));
     expect(scans.mock.calls.length).toBeLessThanOrEqual(2);
     expect(await storage.listPageLinks({ pageIds: [timeline.id], read: 'all' })).toEqual([]);
   });
@@ -444,7 +469,7 @@ describe('timeline item body links', () => {
     });
     await reindexKnowledgeLinks(storage);
     expect(await edges(timeline.id)).toEqual([]);
-    expect(await storage.listItemLinks({ pageId: timeline.id, read: 'all' })).toEqual([]);
+    expect(await storage.listItemLinkWindow({ pageId: timeline.id, itemIds: [item.id], read: 'all' })).toEqual([]);
   });
 
   it.each([2, 200])('uses two page lookup passes for an unresolved ref with %i @ characters', async count => {
@@ -500,15 +525,20 @@ describe('timeline item body links', () => {
     await syncKnowledgePageBodyLinks(storage, notes);
     const reply = await write('m2', `per [[org:acme#general@${decision.id}]]`, 2);
 
-    const linked = await readKnowledgeItemLinks(storage, { pageId: timeline.id, read: 'all' });
-    expect(linked?.edges.map(edge => [edge.toItemId, edge.fromPageId, edge.fromItemId, edge.count]).sort()).toEqual(
+    const linked = await readKnowledgeItemLinks(storage, {
+      pageId: timeline.id,
+      itemIds: [decision.id, reply.id],
+      read: 'all',
+    });
+    const [into, outOf] = linked!.items;
+    expect(into!.in.edges.map(edge => [edge.from.pageId, edge.from.itemId, edge.count])).toEqual(
       [
-        [decision.id, notes.id, null, 1],
-        [decision.id, timeline.id, reply.id, 1],
-      ].sort(),
+        [notes.id, null, 1],
+        [timeline.id, reply.id, 1],
+      ].sort((a, b) => (String(a[0]) < String(b[0]) ? -1 : 1)),
     );
+    expect(outOf!.out.edges.map(edge => [edge.to.pageId, edge.to.itemId])).toEqual([[timeline.id, decision.id]]);
     expect(linked?.pages.map(page => page.id)).toEqual([notes.id]);
-    expect(linked?.truncated).toBe(false);
     // The page-level edge stays on the timeline; the page link carries no item.
     expect(
       (await storage.listPageLinks({ pageIds: [notes.id], read: 'all', direction: 'out' })).map(edge => edge.toPageId),

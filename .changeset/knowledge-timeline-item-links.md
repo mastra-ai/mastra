@@ -4,6 +4,14 @@
 '@mastra/libsql': patch
 ---
 
-`[[Page]]` links in timeline item text now resolve like links in a page body. They count toward the linked page's backlinks and link counts, and draw as edges from the timeline page. `[[page@itemId]]` points at one item: it counts as a link to the timeline page, and the new `readKnowledgeItemLinks(await knowledge.getStorage(), { pageId, read })` lists which pages and items link each item. A link to a removed item stays on the page but is no longer listed under the item. Links to a page that does not exist yet resolve once it is created, and a rename updates them. Importers repair these links in bounded steps after each run, so large imports stay within their per-flush statement budget.
+`[[Page]]` links in timeline item text now resolve like links in a page body. They count toward the linked page's backlinks and link counts, and draw as edges from the timeline page. Links to a page that does not exist yet resolve once it is created, and a rename updates them. Importers repair these links in bounded steps after each run, so large imports stay within their per-flush statement budget.
+
+`[[page@itemId]]` points at that one item, never at its page. It counts only while the item is live and readable: a link to a removed item drops out, with no fallback to the timeline page.
+
+`readKnowledgeItemLinks(await knowledge.getStorage(), { pageId, itemIds, read })` reads the links in and out of up to 20 items of a timeline at once. The window holds up to 100 links per direction, shared equally between the items, with a cursor per item and direction for the rest.
+
+`knowledge_read` shows agents the links in and out of an item when they read `<page>@<itemId>`, and the timeline items linking a page when they read the page, 20 at a time with a `linksCursor` for more.
+
+When a page moves, the timeline items linking it are re-resolved one chunk of 100 at a time, as on a rename; the page keeps its id, so links left for later still point at it.
 
 A stamped item's links count only for readers who can read one of its stamp scopes.

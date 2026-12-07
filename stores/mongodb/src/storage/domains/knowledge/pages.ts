@@ -1459,8 +1459,16 @@ export class MongoKnowledgePages implements KnowledgePageStore {
   }
 
   // This store keeps no sequences, so no link can name a timeline item.
-  async listItemLinks(_input: { pageId: string; read: KnowledgeReadScope; limit?: number }): Promise<never[]> {
+  async listItemLinkWindow(_input: { pageId: string; itemIds: string[]; read: KnowledgeReadScope }): Promise<never[]> {
     return [];
+  }
+
+  // No sequences here either, so no item links a page.
+  async listItemLinksTo(_input: {
+    pageId: string;
+    read: KnowledgeReadScope;
+  }): Promise<{ edges: never[]; more: false }> {
+    return { edges: [], more: false };
   }
 
   async listPageLinks(input: {

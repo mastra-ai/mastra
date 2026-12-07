@@ -19,7 +19,11 @@
  * @experimental Knowledge APIs are experimental and may change without notice.
  */
 
-import { knowledgePageKeyProblem } from '@internal/core/knowledge-compat';
+import {
+  knowledgePageKeyProblem,
+  MAX_KNOWLEDGE_ITEM_LINK_WINDOW_EDGES,
+  MAX_KNOWLEDGE_ITEM_LINK_WINDOW_ITEMS,
+} from '@internal/core/knowledge-compat';
 import { estimateTokenCount } from 'tokenx';
 
 /**
@@ -267,20 +271,50 @@ export interface KnowledgePageLinkEdge {
 }
 
 /**
- * One resolved link to an item on a timeline: from the body of page `fromPageId`, or from item
- * `fromItemId` on the timeline `fromPageId`.
+ * One end of a link: a page, or an item on the timeline `pageId` when `itemId` is set.
+ *
+ * @experimental
+ */
+export interface KnowledgeItemLinkEnd {
+  pageId: string;
+  itemId: string | null;
+}
+
+/**
+ * One resolved link touching a timeline item: from a page body (`from.itemId` is `null`) or an item
+ * body, to a page or an item.
  *
  * @experimental
  */
 export interface KnowledgeItemLinkEdge {
-  fromPageId: string;
-  /** The linking item, or `null` when the link is in `fromPageId`'s own body. */
-  fromItemId: string | null;
-  /** The timeline page. */
-  toPageId: string;
-  toItemId: string;
-  /** How many times the source body links the item (at least 1). */
+  from: KnowledgeItemLinkEnd;
+  to: KnowledgeItemLinkEnd;
+  /** How many times the source body links the target (at least 1). */
   count: number;
+}
+
+/**
+ * One direction of one item's links in a {@link KnowledgePageStore.listItemLinkWindow} read.
+ *
+ * @experimental
+ */
+export interface KnowledgeItemLinkPage {
+  edges: KnowledgeItemLinkEdge[];
+  /** More readable edges follow the last one; pass its other end as `after` to read them. */
+  more: boolean;
+}
+
+/**
+ * The links in and out of one item.
+ *
+ * @experimental
+ */
+export interface KnowledgeItemLinkWindowItem {
+  itemId: string;
+  /** Links to the item, by `from` (page bodies first within a page). */
+  in: KnowledgeItemLinkPage;
+  /** Links from the item's body, by `to` (page targets first within a page). */
+  out: KnowledgeItemLinkPage;
 }
 
 /**
@@ -349,6 +383,13 @@ export const MAX_KNOWLEDGE_PAGE_LIST_LIMIT = 100;
 
 /** Most edges one {@link KnowledgePageStore.listPageLinks} call returns. @experimental */
 export const MAX_KNOWLEDGE_PAGE_LINKS = 10_000;
+export {
+  compareKnowledgeItemLinkEnds,
+  knowledgeItemLinkLimit,
+  knowledgeItemLinkWindowShare,
+  MAX_KNOWLEDGE_ITEM_LINK_WINDOW_EDGES,
+  MAX_KNOWLEDGE_ITEM_LINK_WINDOW_ITEMS,
+} from '@internal/core/knowledge-compat';
 
 /** Distinct `[[refs]]` core indexes per page body; further refs stay plain text. @experimental */
 export const MAX_KNOWLEDGE_PAGE_BODY_LINKS = 1_000;
@@ -986,16 +1027,42 @@ export interface KnowledgePageStore {
     limit?: number;
   }): Promise<KnowledgePageLinkEdge[]>;
   /**
-   * The resolved links to items on the timeline `pageId`, from page bodies and from item bodies. A
-   * link is listed only when the timeline, the source page and the target item are live and readable
-   * under `read`, and a source item is live and readable too; item stamps narrow both items as on item
-   * reads. Each listed link also counts as a body link to the timeline page in {@link listPageLinks},
-   * except links within the same page: item detail includes these, but page edges exclude self-links.
-   * Ordered by `toItemId`, `fromPageId`, then `fromItemId`
-   * (page bodies first); at most `limit`, a positive integer (default 1,000, capped at
-   * {@link MAX_KNOWLEDGE_PAGE_LINKS}).
+   * The links in and out of `itemIds`, items on the timeline `pageId`, a bounded window for showing
+   * them beside the items. Links come from page bodies and item bodies. A link is listed only while
+   * both its ends are live and readable under `read`: the pages, their scopes, and each item end with
+   * its stamps. A link to a removed or hidden item is never shown as a link to its page.
+   *
+   * Items come back in `itemIds` order, each once; unknown, removed or unreadable items are left out.
+   * Each item gets an equal share of `limit` per direction, `floor(limit / itemIds.length)` and at
+   * least 1, so one busy item never hides the others. Edges are one per (from, to), ordered by the
+   * other end's `pageId`, then `itemId` (`null` first); `after` maps an item to the other end of the
+   * last edge it read in each direction, to continue after it. Every call re-checks access.
+   *
+   * Refuses an empty `itemIds`, more than {@link MAX_KNOWLEDGE_ITEM_LINK_WINDOW_ITEMS}, and a `limit`
+   * that is not a positive integer up to {@link MAX_KNOWLEDGE_ITEM_LINK_WINDOW_EDGES} (the default).
    */
-  listItemLinks(input: { pageId: string; read: KnowledgeReadScope; limit?: number }): Promise<KnowledgeItemLinkEdge[]>;
+  listItemLinkWindow(input: {
+    pageId: string;
+    itemIds: string[];
+    read: KnowledgeReadScope;
+    limit?: number;
+    after?: Record<string, { in?: KnowledgeItemLinkEnd; out?: KnowledgeItemLinkEnd }>;
+  }): Promise<KnowledgeItemLinkWindowItem[]>;
+  /**
+   * The timeline items whose bodies link the page `pageId` itself (not one of its items), one edge
+   * per item, ordered by `from` (`pageId`, then `itemId`), after `after` when given. A link is listed
+   * only while the target page, the item, its timeline page and their scopes are live and readable
+   * under `read`, the item's stamps included. `more` says readable edges follow the last one.
+   *
+   * Refuses a `limit` that is not a positive integer up to
+   * {@link MAX_KNOWLEDGE_ITEM_LINK_WINDOW_EDGES} (the default).
+   */
+  listItemLinksTo(input: {
+    pageId: string;
+    read: KnowledgeReadScope;
+    limit?: number;
+    after?: KnowledgeItemLinkEnd;
+  }): Promise<KnowledgeItemLinkPage>;
   /** Readable live ordinary pages, optionally in one scope and by name prefix, by name then id. */
   listPages(input: {
     read: KnowledgeReadScope;

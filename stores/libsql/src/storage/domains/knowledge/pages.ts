@@ -11,12 +11,18 @@ import {
   knowledgeSearchWords,
   KnowledgeInvalidCursorError,
   TABLE_KNOWLEDGE_PAGES_STATE,
+  compareKnowledgeItemLinkEnds,
+  knowledgeItemLinkLimit,
+  knowledgeItemLinkWindowShare,
 } from '@internal/core/knowledge-compat';
 import type { KnowledgeSearchRank } from '@internal/core/knowledge-compat';
 import { coreFeatures } from '@mastra/core/features';
 import { createKnowledgeUlid, KnowledgeConflictError, KnowledgeNotFoundError } from '@mastra/core/storage';
 import type {
   AddKnowledgeNoteInput,
+  KnowledgeItemLinkEdge,
+  KnowledgeItemLinkEnd,
+  KnowledgeItemLinkWindowItem,
   CreateKnowledgePageInput,
   KnowledgeNote,
   KnowledgeNoteListOutput,
@@ -117,13 +123,18 @@ export async function upgradeKnowledgePinKinds(tx: PageExecutor): Promise<void> 
  */
 /**
  * Link tables from before item targets get a nullable `toItemId`: an `<page>@<item>` link written
- * earlier names only its timeline page until its source is next written or reindexed. Run after the
- * DDL that creates `table`, in the same transaction; a no-op once the column exists.
+ * earlier names only its timeline page until its source is next written or reindexed. Then each gets
+ * the index a link window reads one item's incoming links by. Run after the DDL that creates `table`,
+ * in the same transaction; idempotent.
  */
 export async function upgradeKnowledgeLinkItemTargets(tx: PageExecutor, table: string): Promise<void> {
   const columns = await tx.execute(`SELECT name FROM pragma_table_info('${table}')`);
-  if (columns.rows.some(row => String(row.name) === 'toItemId')) return;
-  await tx.execute(`ALTER TABLE "${table}" ADD COLUMN toItemId TEXT`);
+  if (!columns.rows.some(row => String(row.name) === 'toItemId')) {
+    await tx.execute(`ALTER TABLE "${table}" ADD COLUMN toItemId TEXT`);
+  }
+  await tx.execute(
+    `CREATE INDEX IF NOT EXISTS "idx_${table}_to_item" ON "${table}" (toPageId, toItemId) WHERE toItemId IS NOT NULL`,
+  );
 }
 
 export async function upgradeKnowledgeActivityFeed(tx: PageExecutor): Promise<void> {
@@ -2084,57 +2095,145 @@ export class LibSQLKnowledgePages implements KnowledgePageStore {
     }));
   }
 
-  async listItemLinks(
-    input: Parameters<KnowledgePageStore['listItemLinks']>[0],
-  ): ReturnType<KnowledgePageStore['listItemLinks']> {
-    const limit = input.limit ?? 1_000;
-    if (!Number.isInteger(limit) || limit < 1) throw new RangeError('Knowledge link limit must be a positive integer');
+  async listItemLinkWindow(
+    input: Parameters<KnowledgePageStore['listItemLinkWindow']>[0],
+  ): ReturnType<KnowledgePageStore['listItemLinkWindow']> {
+    const { itemIds, share } = knowledgeItemLinkWindowShare(input);
     if (!this.#itemLinks || !(await this.#hasItemLinkTables())) return [];
-    const core = await loadPagesCore();
     const { links, items, sequences } = this.#itemLinks;
-    const timeline = pageReadable('tp', input.read);
-    const from = pageReadable('fp', input.read);
-    const target = itemReadable('ti', input.read);
-    const source = itemReadable('si', input.read);
-    // Page-body rows and item-body rows to items of this timeline, each end live and readable.
-    const rows = await this.#query(
-      this.#read,
-      `SELECT e.fromPageId AS fromPageId, e.fromItemId AS fromItemId, e.toItemId AS toItemId, SUM(e.count) AS count
-        FROM (
-          SELECT l.fromPageId AS fromPageId, NULL AS fromItemId, l.toItemId AS toItemId, l.count AS count
-            FROM "${T.links}" l WHERE l.toPageId = ? AND l.toItemId IS NOT NULL
-          UNION ALL
-          SELECT il.sequenceId, il.itemId, il.toItemId, il.count
-            FROM "${links}" il
-            JOIN "${items}" si ON si.sequenceId = il.sequenceId AND si.id = il.itemId AND si.deletedAt IS NULL
-            JOIN "${sequences}" ss ON ss.pageId = il.sequenceId
-            WHERE il.toPageId = ? AND il.toItemId IS NOT NULL AND ${source.sql}
-        ) e
-        JOIN "${T.pages}" tp ON tp.id = ? AND tp.deletedAt IS NULL AND ${timeline.sql}
-        JOIN "${sequences}" ts ON ts.pageId = tp.id
-        JOIN "${items}" ti ON ti.sequenceId = tp.id AND ti.id = e.toItemId AND ti.deletedAt IS NULL AND ${target.sql}
-        JOIN "${T.pages}" fp ON fp.id = e.fromPageId AND fp.deletedAt IS NULL AND ${from.sql}
-        GROUP BY e.toItemId, e.fromPageId, e.fromItemId
-        ORDER BY e.toItemId, e.fromPageId, e.fromItemId IS NOT NULL, e.fromItemId
-        LIMIT ?`,
-      [
-        input.pageId,
-        input.pageId,
-        ...source.args,
+    const read = input.read;
+    const livePage = (alias: string, id: string) => {
+      const readable = pageReadable(alias, read);
+      return {
+        sql: `EXISTS (SELECT 1 FROM "${T.pages}" ${alias} WHERE ${alias}.id = ${id} AND ${alias}.deletedAt IS NULL AND ${readable.sql})`,
+        args: readable.args,
+      };
+    };
+    const liveItem = (alias: string, pageCol: string, itemCol: string) => {
+      const readable = itemReadable(alias, read);
+      return {
+        sql: `EXISTS (SELECT 1 FROM "${items}" ${alias} JOIN "${sequences}" ${alias}q ON ${alias}q.pageId = ${alias}.sequenceId WHERE ${alias}.sequenceId = ${pageCol} AND ${alias}.id = ${itemCol} AND ${alias}.deletedAt IS NULL AND ${readable.sql})`,
+        args: readable.args,
+      };
+    };
+    // The other end sorts by page, then item with the page itself first; a cursor continues after it.
+    const past = (pageCol: string, itemCol: string, after: KnowledgeItemLinkEnd | undefined) =>
+      after
+        ? {
+            sql: `(${pageCol} > ? OR (${pageCol} = ? AND ${itemCol} IS NOT NULL AND (? IS NULL OR ${itemCol} > ?)))`,
+            args: [after.pageId, after.pageId, after.itemId, after.itemId],
+          }
+        : { sql: 'TRUE', args: [] };
+    const timeline = livePage('tp', '?');
+    const wanted = liveItem('ti', '?', '?');
+    const result: KnowledgeItemLinkWindowItem[] = [];
+    for (const itemId of itemIds) {
+      const [visible] = await this.#query(this.#read, `SELECT ${timeline.sql} AND ${wanted.sql} AS ok`, [
         input.pageId,
         ...timeline.args,
-        ...target.args,
-        ...from.args,
-        Math.min(limit, core.MAX_KNOWLEDGE_PAGE_LINKS),
-      ],
+        input.pageId,
+        itemId,
+        ...wanted.args,
+      ]);
+      if (!visible?.ok) continue;
+      const source = liveItem('si', 'il.sequenceId', 'il.itemId');
+      const fromPage = livePage('fp', 's.pageId');
+      const sinceIn = past('s.pageId', 's.itemId', input.after?.[itemId]?.in);
+      const incoming = await this.#query(
+        this.#read,
+        `SELECT s.pageId AS pageId, s.itemId AS itemId, SUM(s.count) AS count FROM (
+            SELECT l.fromPageId AS pageId, NULL AS itemId, l.count AS count
+              FROM "${T.links}" l WHERE l.toPageId = ? AND l.toItemId = ?
+            UNION ALL
+            SELECT il.sequenceId, il.itemId, il.count
+              FROM "${links}" il WHERE il.toPageId = ? AND il.toItemId = ? AND ${source.sql}
+          ) s
+          WHERE ${sinceIn.sql} AND ${fromPage.sql}
+          GROUP BY s.pageId, s.itemId
+          ORDER BY s.pageId, s.itemId IS NOT NULL, s.itemId
+          LIMIT ?`,
+        [input.pageId, itemId, input.pageId, itemId, ...source.args, ...sinceIn.args, ...fromPage.args, share + 1],
+      );
+      const toPage = livePage('op', 'il.toPageId');
+      const toItem = liveItem('oi', 'il.toPageId', 'il.toItemId');
+      const sinceOut = past('il.toPageId', 'il.toItemId', input.after?.[itemId]?.out);
+      const outgoing = await this.#query(
+        this.#read,
+        `SELECT il.toPageId AS pageId, il.toItemId AS itemId, SUM(il.count) AS count
+          FROM "${links}" il
+          WHERE il.sequenceId = ? AND il.itemId = ? AND il.toPageId IS NOT NULL
+            AND ${sinceOut.sql} AND ${toPage.sql} AND (il.toItemId IS NULL OR ${toItem.sql})
+          GROUP BY il.toPageId, il.toItemId
+          ORDER BY il.toPageId, il.toItemId IS NOT NULL, il.toItemId
+          LIMIT ?`,
+        [input.pageId, itemId, ...sinceOut.args, ...toPage.args, ...toItem.args, share + 1],
+      );
+      const self = { pageId: input.pageId, itemId };
+      const end = (row: Record<string, unknown>) => ({
+        pageId: String(row.pageId),
+        itemId: row.itemId === null ? null : String(row.itemId),
+      });
+      const pageOf = (edges: KnowledgeItemLinkEdge[], side: 'from' | 'to') => {
+        edges.sort((a, b) => compareKnowledgeItemLinkEnds(a[side], b[side]));
+        return { edges: edges.slice(0, share), more: edges.length > share };
+      };
+      result.push({
+        itemId,
+        in: pageOf(
+          incoming.map(row => ({ from: end(row), to: { ...self }, count: Number(row.count) })),
+          'from',
+        ),
+        out: pageOf(
+          outgoing.map(row => ({ from: { ...self }, to: end(row), count: Number(row.count) })),
+          'to',
+        ),
+      });
+    }
+    return result;
+  }
+
+  async listItemLinksTo(
+    input: Parameters<KnowledgePageStore['listItemLinksTo']>[0],
+  ): ReturnType<KnowledgePageStore['listItemLinksTo']> {
+    const limit = knowledgeItemLinkLimit(input.limit);
+    if (!this.#itemLinks || !(await this.#hasItemLinkTables())) return { edges: [], more: false };
+    const { links, items, sequences } = this.#itemLinks;
+    const livePage = (alias: string, id: string) => {
+      const readable = pageReadable(alias, input.read);
+      return {
+        sql: `EXISTS (SELECT 1 FROM "${T.pages}" ${alias} WHERE ${alias}.id = ${id} AND ${alias}.deletedAt IS NULL AND ${readable.sql})`,
+        args: readable.args,
+      };
+    };
+    const target = livePage('tp', '?');
+    const timeline = livePage('fp', 'il.sequenceId');
+    const item = itemReadable('si', input.read);
+    // Items sort after their page's own end, so a page end continues at that page's first item.
+    const past = !input.after
+      ? { sql: 'TRUE', args: [] as InValue[] }
+      : input.after.itemId === null
+        ? { sql: 'il.sequenceId >= ?', args: [input.after.pageId] }
+        : {
+            sql: '(il.sequenceId > ? OR (il.sequenceId = ? AND il.itemId > ?))',
+            args: [input.after.pageId, input.after.pageId, input.after.itemId],
+          };
+    const rows = await this.#query(
+      this.#read,
+      `SELECT il.sequenceId AS sequenceId, il.itemId AS itemId, SUM(il.count) AS count FROM "${links}" il
+        WHERE il.toPageId = ? AND il.toItemId IS NULL AND ${past.sql} AND ${target.sql}
+          AND EXISTS (SELECT 1 FROM "${items}" si JOIN "${sequences}" sq ON sq.pageId = si.sequenceId WHERE si.sequenceId = il.sequenceId AND si.id = il.itemId AND si.deletedAt IS NULL AND ${item.sql})
+          AND ${timeline.sql}
+        GROUP BY il.sequenceId, il.itemId
+        ORDER BY il.sequenceId, il.itemId
+        LIMIT ?`,
+      [input.pageId, ...past.args, input.pageId, ...target.args, ...item.args, ...timeline.args, limit + 1],
     );
-    return rows.map(row => ({
-      fromPageId: String(row.fromPageId),
-      fromItemId: row.fromItemId === null ? null : String(row.fromItemId),
-      toPageId: input.pageId,
-      toItemId: String(row.toItemId),
+    const edges = rows.slice(0, limit).map(row => ({
+      from: { pageId: String(row.sequenceId), itemId: String(row.itemId) },
+      to: { pageId: input.pageId, itemId: null },
       count: Number(row.count),
     }));
+    return { edges, more: rows.length > limit };
   }
 
   async countNotes(input: { pageIds: string[]; read: KnowledgeReadScope }): Promise<Record<string, number>> {

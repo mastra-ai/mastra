@@ -442,9 +442,13 @@ export async function refreshKnowledgeLinksTo(
     }
     exhausted = resolver.looked >= MAX_KNOWLEDGE_PAGE_BODY_LINKS;
   }
-  // Items share what is left of the source budget with pages, in chunks of the same size. One
-  // overflow row detects incomplete work without loading every linking item on a high-fanout target.
-  const itemBudget = exhausted ? 0 : Math.max(maxSources - Math.min(sources.length, maxSources), 0);
+  // Items share what is left of the source budget with pages, at most one chunk of them: a tree
+  // budget is for the paths a tree change rewrites, and a page keeps its id across a move, so the
+  // items left over still point at it. One overflow row detects incomplete work without loading
+  // every linking item on a high-fanout target.
+  const itemBudget = exhausted
+    ? 0
+    : Math.min(Math.max(maxSources - Math.min(sources.length, maxSources), 0), MAX_KNOWLEDGE_LINK_REFRESH_SOURCES);
   const itemSources =
     (await storage.sequences?.listItemLinkSources({
       refs: [...refs],

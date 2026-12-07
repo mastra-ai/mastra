@@ -111,7 +111,7 @@ describe('KnowledgePG storage isolation', () => {
       expect(await knowledge.countPageLinks({ pageIds: [other.id], read: 'all' })).toEqual({
         [other.id]: { in: 1, out: 0 },
       });
-      expect(await knowledge.listItemLinks({ pageId: other.id, read: 'all' })).toEqual([]);
+      expect(await knowledge.listItemLinkWindow({ pageId: other.id, itemIds: ['missing'], read: 'all' })).toEqual([]);
       // Page, tree and graph reads ask for sequence metadata; without the tables every page is a plain page.
       expect(await knowledge.sequences!.getSequence({ pageId: parent.id })).toBeNull();
       expect(await knowledge.sequences!.listSequenceSummaries({ read: 'all', pageIds: [parent.id, other.id] })).toEqual(
@@ -589,7 +589,9 @@ describe('KnowledgePG stamp scope lifecycle', () => {
       const read = { addresses: ['org:summary', 'team:summary'], prefixes: [], children: [] };
       const count = async () => (await sequences.listSequenceSummaries({ pageIds: [page.id], read }))[0]!.itemCount;
       const linkers = async () =>
-        (await knowledge.listItemLinks({ pageId: page.id, read })).map(link => link.fromItemId);
+        (await knowledge.listItemLinkWindow({ pageId: page.id, itemIds: [target.item.id], read }))[0]!.in.edges.map(
+          link => link.from.itemId,
+        );
       expect(await count()).toBe(2);
       expect(await linkers()).toHaveLength(1);
       // Model a tombstoned scope retained by the host.

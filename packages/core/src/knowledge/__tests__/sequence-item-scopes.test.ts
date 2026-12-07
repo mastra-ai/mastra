@@ -496,14 +496,19 @@ describe('itemScopes: a type guarded by another scope', () => {
       body: `See [[${log.note.ref}]] and [[${log.refund.ref}]].`,
     });
     const memoId = memo.page.id as string;
+    const id = (ref: string) => ref.split('@').at(-1)!;
     const linked = async (principals: string[]) => {
       const read = await readFor(principals);
       return {
-        items: (await store.listItemLinks({ pageId: log.id, read })).map(edge => edge.toItemId).sort(),
+        items: (
+          await store.listItemLinkWindow({ pageId: log.id, itemIds: [id(log.note.ref), id(log.refund.ref)], read })
+        )
+          .filter(window => window.in.edges.length > 0)
+          .map(window => window.itemId)
+          .sort(),
         totals: (await store.countPageLinks({ pageIds: [log.id, memoId], read }))[log.id],
       };
     };
-    const id = (ref: string) => ref.split('@').at(-1)!;
     expect(await linked(FINANCE)).toEqual({
       items: [id(log.note.ref), id(log.refund.ref)].sort(),
       totals: { in: 1, out: 0 },
