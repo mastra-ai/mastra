@@ -17,7 +17,8 @@ export type LinearIssueReconciler = () => Promise<LinearIssueReconcileSummary>;
 /**
  * One Linear sweep: refresh carded issues (metadata, closes), then list every
  * project's bound sources so issues nobody has carded yet get their card.
- * Linear sends Factory no webhooks, so this is the only first-sight path.
+ * OAuth Linear sends Factory no webhooks, so this is its only first-sight path;
+ * Platform Linear also files new issues from Connect webhooks, and this is the backstop.
  */
 export function attachLinearIssueReconciler(
   linear: Pick<LinearIntegration, 'intake' | 'rules' | 'loadConnection' | 'getFreshAccessToken'>,
