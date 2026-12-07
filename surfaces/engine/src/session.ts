@@ -24,11 +24,29 @@ export interface PendingApproval {
   args: unknown;
 }
 
+/** A tool paused for the user, e.g. `ask_user` with `{ question, options }` or `submit_plan` with `{ path }`. */
+export interface PendingSuspension {
+  runId: string;
+  toolCallId: string;
+  toolName: string;
+  args: unknown;
+  payload: unknown;
+}
+
+export interface TaskItem {
+  id?: string;
+  content: string;
+  status: 'pending' | 'in_progress' | 'completed';
+  activeForm: string;
+}
+
 export interface ChatState {
   items: ChatItem[];
   /** Run active on the thread, from any client. */
   runId: string | null;
   pendingApproval: PendingApproval | null;
+  /** A suspended tool waiting for the user's answer; send it with `resume()`. */
+  pendingSuspension: PendingSuspension | null;
   /** Tokens seen this session: `context` is the latest step's prompt size, `output` sums generated tokens. */
   usage: { context: number; output: number };
   /** The thread's stored title, once it has a meaningful one. */
@@ -47,6 +65,8 @@ export interface ChatState {
   memory: MemoryUsage | null;
   /** The thread's goal while it is active. */
   goal: { objective: string; startedAt: number; activeDurationMs?: number } | null;
+  /** The agent's task list, from its latest `task_*` tool result. */
+  tasks: TaskItem[];
 }
 
 /** The thread methods the session uses. Both `Agent` and `PlatformAgent` provide them. */
@@ -72,14 +92,16 @@ export type ThreadAgent = Pick<
   | 'abortThreadStream'
   | 'approveToolCall'
   | 'declineToolCall'
+  | 'sendToolApproval'
   | 'getObjective'
   | 'setObjective'
   | 'clearObjective'
   | 'getMemory'
-> & {
-  /** Observational Memory fill for a thread, when the agent can report it (e.g. `PlatformAgent`). */
-  memoryUsage?: (ids: { threadId: string; resourceId: string }) => Promise<MemoryUsage | undefined>;
-};
+> &
+  Partial<Pick<Agent, 'listSuspendedRuns'>> & {
+    /** Observational Memory fill for a thread, when the agent can report it (e.g. `PlatformAgent`). */
+    memoryUsage?: (ids: { threadId: string; resourceId: string }) => Promise<MemoryUsage | undefined>;
+  };
 
 /** Observational Memory fill: unobserved message tokens and observation tokens, each against its threshold. */
 export interface MemoryUsage {
@@ -113,6 +135,8 @@ export class AgentChatSession {
     items: [],
     runId: null,
     pendingApproval: null,
+    pendingSuspension: null,
+    tasks: [],
     usage: { context: 0, output: 0 },
     title: null,
     runStartedAt: null,
@@ -203,6 +227,29 @@ export class AgentChatSession {
     ]).catch(() => {});
   }
 
+  /** Picks up a tool still waiting for the user (e.g. after reopening the thread, or if the live event was missed). */
+  async #restoreSuspension(): Promise<void> {
+    if (this.#state.pendingSuspension || !this.agent.listSuspendedRuns) return;
+    try {
+      const { runs } = await this.agent.listSuspendedRuns(this.#ids);
+      for (const run of runs) {
+        const call = run.toolCalls?.find(c => !c.requiresApproval && c.toolCallId);
+        if (!call?.toolCallId) continue;
+        this.#updateTool(call.toolCallId, { status: 'awaiting-approval' });
+        this.#set({
+          pendingSuspension: {
+            runId: run.runId,
+            toolCallId: call.toolCallId,
+            toolName: call.toolName ?? 'tool',
+            args: call.args,
+            payload: call.suspendPayload,
+          },
+        });
+        return;
+      }
+    } catch {}
+  }
+
   /** Subscribes to the thread. Resolves once stored history has loaded. */
   start(): Promise<void> {
     this.#ready ??= this.#start();
@@ -218,6 +265,7 @@ export class AgentChatSession {
     });
     this.#unsubscribe = subscription.unsubscribe;
     void this.refreshMeta();
+    void this.#restoreSuspension();
     const iterator = subscription.stream[Symbol.asyncIterator]();
     const first = await iterator.next();
     if (!first.done) this.#apply(first.value as Chunk);
@@ -313,6 +361,26 @@ export class AgentChatSession {
     }
   }
 
+  /** Answers the pending suspended tool, e.g. `resume('yes')` for `ask_user`; the run continues on the thread. */
+  async resume(resumeData: unknown): Promise<void> {
+    const pending = this.#state.pendingSuspension;
+    if (!pending) return;
+    this.#set({ pendingSuspension: null });
+    try {
+      await this.agent.sendToolApproval({
+        threadId: this.threadId,
+        resourceId: this.resourceId,
+        runId: pending.runId,
+        toolCallId: pending.toolCallId,
+        approved: true,
+        resumeData,
+      });
+    } catch (error) {
+      this.#set({ pendingSuspension: pending });
+      this.#push({ kind: 'error', id: crypto.randomUUID(), text: errorText(error) });
+    }
+  }
+
   close(): void {
     this.#closed = true;
     this.#unsubscribe?.();
@@ -327,7 +395,7 @@ export class AgentChatSession {
         const items = chunk.payload.messages.flatMap(historyItems);
         for (const item of items) if (item.kind === 'user') this.#seenUserMessages.add(item.id);
         const runId = chunk.payload.activeRunId ?? null;
-        this.#set({ items, runId, runStartedAt: runId ? Date.now() : null });
+        this.#set({ items, runId, runStartedAt: runId ? Date.now() : null, tasks: latestTasks(items) ?? [] });
         return;
       }
       case 'data-user-message': {
@@ -406,8 +474,22 @@ export class AgentChatSession {
           },
         });
         return;
+      case 'tool-call-suspended':
+        this.#updateTool(chunk.payload.toolCallId, { status: 'awaiting-approval' });
+        this.#set({
+          pendingSuspension: {
+            runId: chunk.runId,
+            toolCallId: chunk.payload.toolCallId,
+            toolName: chunk.payload.toolName,
+            args: chunk.payload.args,
+            payload: chunk.payload.suspendPayload,
+          },
+        });
+        return;
       case 'tool-call-resumed':
         this.#updateTool(chunk.payload.toolCallId, { status: 'running' });
+        if (this.#state.pendingSuspension?.toolCallId === chunk.payload.toolCallId)
+          this.#set({ pendingSuspension: null });
         if (this.#state.pendingApproval?.toolCallId === chunk.payload.toolCallId) this.#set({ pendingApproval: null });
         return;
       case 'tool-result':
@@ -420,6 +502,10 @@ export class AgentChatSession {
           status: chunk.payload.isError ? 'error' : 'done',
           result: chunk.payload.result,
         });
+        {
+          const tasks = taskList(chunk.payload.toolName, chunk.payload.result);
+          if (tasks) this.#set({ tasks });
+        }
         return;
       case 'tool-error':
         this.#updateTool(chunk.payload.toolCallId, { status: 'error', result: chunk.payload.error });
@@ -439,13 +525,14 @@ export class AgentChatSession {
           runStartedAt: null,
           lastChunkAt: null,
           streaming: null,
-          ...(status !== 'suspended' && { pendingApproval: null }),
+          ...(status !== 'suspended' && { pendingApproval: null, pendingSuspension: null }),
           ...(started && status !== 'suspended' && { lastRun: { durationMs: Date.now() - started, outcome } }),
           // The next queued message runs once this run ends.
           ...(status !== 'suspended' && { queued: Math.max(0, this.#state.queued - 1) }),
         });
         // The server titles threads and judges goals after runs.
         if (status !== 'suspended') void this.refreshMeta();
+        else void this.#restoreSuspension();
       }
     }
   }
@@ -537,6 +624,23 @@ function historyItems(message: StoredMessage): ChatItem[] {
     }
   });
   return items;
+}
+
+/** The task list a `task_*` tool returned, if `toolName` is one. */
+function taskList(toolName: string, result: unknown): TaskItem[] | undefined {
+  if (!toolName.startsWith('task_') || !result || typeof result !== 'object') return undefined;
+  const tasks = (result as { tasks?: unknown }).tasks;
+  return Array.isArray(tasks) ? (tasks as TaskItem[]) : undefined;
+}
+
+function latestTasks(items: ChatItem[]): TaskItem[] | undefined {
+  for (let i = items.length - 1; i >= 0; i--) {
+    const item = items[i]!;
+    if (item.kind !== 'tool' || item.status !== 'done') continue;
+    const tasks = taskList(item.toolName, item.result);
+    if (tasks) return tasks;
+  }
+  return undefined;
 }
 
 function contentsText(contents: unknown): string {

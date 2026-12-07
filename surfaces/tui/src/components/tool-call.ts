@@ -19,6 +19,16 @@ function stringify(value: unknown): string {
   }
 }
 
+/** Pulls the printable text out of common tool results, e.g. `{ stdout, stderr }` from execute_command. */
+function resultText(value: unknown): string {
+  if (value && typeof value === 'object' && !Array.isArray(value)) {
+    const v = value as Record<string, unknown>;
+    const parts = ['stdout', 'stderr', 'output', 'content', 'text'].map(k => v[k]).filter(x => typeof x === 'string');
+    if (parts.length) return parts.join('\n').trimEnd();
+  }
+  return stringify(value).trimEnd();
+}
+
 function argSummary(args: unknown): string {
   if (!args || typeof args !== 'object') return stringify(args);
   return Object.entries(args as Record<string, unknown>)
@@ -30,6 +40,8 @@ function argSummary(args: unknown): string {
 
 /** A tool call as a Mastra Code tool block: dot + name + args, with the result underneath. */
 export class ToolCallComponent implements Component {
+  expanded = false;
+
   constructor(private item: ToolItem) {}
 
   update(item: ToolItem) {
@@ -61,12 +73,13 @@ export class ToolCallComponent implements Component {
         .split('\n')
         .map(l => theme.fg('error', l));
     else if (status === 'done' && result !== undefined) {
-      const lines = stringify(result)
+      const lines = resultText(result)
         .split('\n')
         .flatMap(l => (l ? wrapTextWithAnsi(l, Math.max(10, width - 4)) : ['']));
-      output = lines.slice(0, MAX_OUTPUT_LINES).map(l => theme.fg('muted', l));
-      if (lines.length > MAX_OUTPUT_LINES)
-        output.push(theme.fg('dim', `… ${lines.length - MAX_OUTPUT_LINES} more lines`));
+      const shown = this.expanded ? lines : lines.slice(0, MAX_OUTPUT_LINES);
+      output = shown.map(l => theme.fg('muted', l));
+      if (shown.length < lines.length)
+        output.push(theme.fg('dim', `… ${lines.length - shown.length} more lines (ctrl+e to expand)`));
     }
     return toolBlock(dot, title, output, width);
   }

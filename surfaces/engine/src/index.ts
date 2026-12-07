@@ -7,6 +7,7 @@ export type {
   ChatItem,
   ChatState,
   PendingApproval,
+  TaskItem,
 } from './session';
 export { listAgentThreads, timeAgo } from './threads';
 export type { ThreadListingAgent, ThreadSummary } from './threads';

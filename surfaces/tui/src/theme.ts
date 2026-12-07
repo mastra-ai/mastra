@@ -5,6 +5,7 @@
 
 import type { MarkdownTheme, EditorTheme, SelectListTheme } from '@earendil-works/pi-tui';
 import chalk from 'chalk';
+import { highlightCode } from './syntax-highlight';
 import { mastraBrand } from './theme-palette';
 
 // =============================================================================
@@ -754,6 +755,7 @@ export function getMarkdownTheme(): MarkdownTheme {
     code: (text: string) => chalk.hex(getTheme().textHighlight).bold(text),
     codeBlock: (text: string) => chalk.hex(getTheme().text)(text),
     codeBlockBorder: (text: string) => chalk.hex(getTheme().dim)(text),
+    highlightCode: (code: string, lang?: string) => highlightCode(code, lang).split('\n'),
     quote: (text: string) => chalk.hex(getTheme().muted).italic(text),
     quoteBorder: (text: string) => chalk.hex(getTheme().borderMuted)(text),
     hr: (text: string) => chalk.hex(getTheme().borderMuted)(text),

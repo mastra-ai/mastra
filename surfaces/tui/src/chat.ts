@@ -19,6 +19,7 @@ import { getSpacingBetweenComponents } from './components/chat-spacing';
 import { CustomEditor } from './components/custom-editor';
 import { PromptMenu, PromptQuestion } from './components/prompt-menu';
 import { card } from './components/surface';
+import { TaskProgressComponent } from './components/task-progress';
 import { ToolCallComponent } from './components/tool-call';
 import { UserMessageComponent } from './components/user-message';
 import { detectFdPath } from './fd';
@@ -49,12 +50,15 @@ export class ChatView extends Container {
   private readonly transcript = new Container();
   private readonly rendered = new Map<string, { component: Component; update: (item: ChatItem) => void }>();
   private readonly working = new Text('', 1, 0);
+  private readonly tasks = new TaskProgressComponent();
   private readonly status = new Text('', 1, 0);
   private readonly errorText = new Text('', 1, 0);
   private readonly cleanup: (() => void)[] = [];
   private model?: string;
   private progressNotice = false;
   private picking = false;
+  private lastCtrlC = 0;
+  private toolsExpanded = false;
   /** Holds the editor, or a menu opened in its place. */
   private readonly slot = new Container();
 
@@ -85,6 +89,7 @@ export class ChatView extends Container {
     this.addChild(this.transcript);
     this.addChild(this.errorText);
     this.addChild(new Spacer(1));
+    this.addChild(this.tasks);
     this.addChild(this.working);
     this.slot.addChild(this.editor);
     this.addChild(this.slot);
@@ -130,10 +135,27 @@ export class ChatView extends Container {
 
   private handleKey(data: string) {
     if (matchesKey(data, 'ctrl+c')) {
-      this.options.onExit();
+      const now = Date.now();
+      if (now - this.lastCtrlC < 2000) {
+        this.options.onExit();
+      } else if (this.state.runId) {
+        this.options.session.abort();
+      } else if (this.editor.getText()) {
+        this.editor.setText('');
+      } else {
+        this.notice('Press Ctrl+C again to exit');
+      }
+      this.lastCtrlC = now;
       return { consume: true };
     }
     if (this.picking) return undefined;
+    if (matchesKey(data, 'ctrl+e')) {
+      this.toolsExpanded = !this.toolsExpanded;
+      for (const { component } of this.rendered.values())
+        if (component instanceof ToolCallComponent) component.expanded = this.toolsExpanded;
+      this.tui.requestRender();
+      return { consume: true };
+    }
     if (this.state.pendingApproval && (data === 'y' || data === 'n' || matchesKey(data, 'escape'))) {
       this.options.session.respondToApproval(data === 'y').catch(e => this.fail(e));
       return { consume: true };
@@ -169,6 +191,41 @@ export class ChatView extends Container {
   private attachments: ChatAttachment[] = [];
 
   private readonly builtins: Record<string, ChatCommand> = {
+    answer: {
+      description: "Reply to the agent's pending question",
+      run: () => {
+        if (!this.state.pendingSuspension) return this.notice('Nothing is waiting for an answer');
+        void this.answerSuspension();
+      },
+    },
+    help: {
+      description: 'List commands and keys',
+      run: (_args, chat) => {
+        const commands = { ...this.options.commands, ...this.builtins };
+        const keys: [string, string][] = [
+          ['Enter', 'send (queues while the agent is working)'],
+          ['Shift+Enter', 'new line'],
+          ['↑ / ↓', 'previous / next prompt'],
+          ['@', 'mention a file'],
+          ['Esc', 'stop the run, or close a menu'],
+          ['Ctrl+E', 'expand / collapse tool output'],
+          ['Ctrl+C', 'clear input or stop the run; twice to exit'],
+          ['y / n', 'allow / deny a tool call'],
+        ];
+        const width = Math.max(...Object.keys(commands).map(n => n.length + 1), ...keys.map(([k]) => k.length)) + 2;
+        chat.notice(
+          [
+            'Commands',
+            ...Object.entries(commands)
+              .sort(([a], [b]) => a.localeCompare(b))
+              .map(([name, c]) => `  ${theme.fg('accent', `/${name}`.padEnd(width))}${c.description}`),
+            '',
+            'Keys',
+            ...keys.map(([k, d]) => `  ${theme.fg('accent', k.padEnd(width))}${d}`),
+          ].join('\n'),
+        );
+      },
+    },
     attach: {
       description: 'Attach a file to your next message (/attach clear to drop them)',
       run: async (args, chat) => {
@@ -315,8 +372,59 @@ export class ChatView extends Container {
     this.tui.requestRender();
   }
 
+  private answering: string | null = null;
+
+  /** Prompts for a suspended tool's answer (ask_user, submit_plan, …) and resumes the run with it. */
+  private async answerSuspension() {
+    const pending = this.state.pendingSuspension;
+    if (!pending || this.answering === pending.toolCallId) return;
+    this.answering = pending.toolCallId;
+    const payload = (pending.payload ?? {}) as { question?: string; options?: { label: string }[]; path?: string };
+    let answer: unknown;
+    if (pending.toolName === 'ask_user') {
+      const question = payload.question ?? 'The agent has a question';
+      answer = payload.options?.length
+        ? await this.pick(
+            question,
+            payload.options.map(o => ({ value: o.label, label: o.label })),
+          )
+        : await this.ask(question);
+    } else if (pending.toolName === 'submit_plan') {
+      const written = this.state.items.findLast(
+        i => i.kind === 'tool' && (i.args as { path?: string } | null)?.path === payload.path,
+      );
+      const plan = written?.kind === 'tool' ? (written.args as { content?: string }).content : undefined;
+      if (plan) this.notice(plan.trim());
+      const action = await this.pick(`Plan ready${payload.path ? `: ${payload.path}` : ''}`, [
+        { value: 'approved', label: 'Approve' },
+        { value: 'rejected', label: 'Request changes' },
+      ]);
+      if (action === 'rejected') {
+        const feedback = await this.ask('What should change?');
+        answer = { action, ...(feedback ? { feedback } : {}) };
+      } else if (action) answer = { action };
+    } else {
+      const raw = await this.ask(`${pending.toolName} is waiting for input (JSON or text)`);
+      if (raw !== undefined) {
+        try {
+          answer = JSON.parse(raw);
+        } catch {
+          answer = raw;
+        }
+      }
+    }
+    this.answering = null;
+    if (answer === undefined) {
+      this.notice('Answer skipped — esc again to stop the run, or /answer to reply');
+      return;
+    }
+    await this.options.session.resume(answer).catch(e => this.fail(e));
+  }
+
   private sync() {
+    if (this.state.pendingSuspension && !this.answering && !this.picking) void this.answerSuspension();
     const { items } = this.state;
+    this.tasks.tasks = this.state.tasks;
     this.transcript.clear();
     for (const item of items) {
       let entry = this.rendered.get(item.id);
@@ -346,6 +454,7 @@ export class ChatView extends Container {
     if (item.kind === 'user') return { component: new UserMessageComponent(item.text), update: () => {} };
     if (item.kind === 'tool') {
       const tool = new ToolCallComponent(item);
+      tool.expanded = this.toolsExpanded;
       return { component: tool, update: (i: ChatItem) => tool.update(i as typeof item) };
     }
     const text = new Text('', 1, 0);
@@ -366,6 +475,8 @@ export class ChatView extends Container {
         `${theme.bold(theme.fg('text', `Allow ${pendingApproval.toolName}?`))}   ${[key('y', 'yes'), key('n', 'no')].join(theme.fg('dim', '  ·  '))}`,
       ]).join('\n');
     }
+    if (this.state.pendingSuspension)
+      return theme.fg('warning', ` ? ${this.state.pendingSuspension.toolName} is waiting for your answer`);
     if (runId) {
       const started = this.state.runStartedAt;
       const elapsed = started

@@ -43,7 +43,8 @@
     "@earendil-works/pi-tui": "0.80.6",
     "@mastra/platform": "workspace:*",
     "@mastra/surface-engine": "workspace:*",
-    "chalk": "^5.6.2"
+    "chalk": "^5.6.2",
+    "highlight.js": "^10.7.3"
   },
   "devDependencies": {
     "@internal/ai-sdk-v5": "workspace:*",

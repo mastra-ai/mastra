@@ -8991,6 +8991,9 @@ importers:
       chalk:
         specifier: ^5.6.2
         version: 5.6.2
+      highlight.js:
+        specifier: ^10.7.3
+        version: 10.7.3
     devDependencies:
       '@internal/ai-sdk-v5':
         specifier: workspace:*
