@@ -9437,6 +9437,10 @@ export class AgentThreadStreamRuntime {
       for (const [olderStreamId, older] of generationsByStreamId) {
         if (older.runId !== runId || older.generation >= generation) continue;
         generationsByStreamId.delete(olderStreamId);
+        // streamSeq is per process, so a recovering process can register a lower one than the
+        // stream it supersedes. Forget the superseded sequence so it can't mark the recovered
+        // stream as an answered half and drop its outcome.
+        registeredSeqsByRunId.get(runId)?.delete(olderStreamId);
         supersededStreamIds.add(olderStreamId);
         discardStream(runId, olderStreamId);
       }

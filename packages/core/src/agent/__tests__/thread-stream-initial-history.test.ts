@@ -563,6 +563,60 @@ describe('subscribeToThread withInitialHistory', () => {
     }
   });
 
+  // streamSeq is a per-process counter, so a process taking the run over can register a lower
+  // streamSeq than a stream it superseded. That stale sequence must not mark the recovered stream
+  // as an already-answered half and drop its outcome. (#32529)
+  it('reports the outcome of a forced takeover by a process with a lower stream sequence (#32529)', async () => {
+    const { emit, pubsub, subscribe } = setup(() => []);
+    pubsub.owners.set([resourceId, threadId].join('\u0000'), runId);
+    const { subscription, collected, consumed } = await subscribe();
+    try {
+      // Process A: the run suspends in a tool.
+      await emit({ type: 'run-registered', runId, streamId: 'a-1', streamSeq: 1, generation: 1, sourceId: 'a' });
+      await emit({ type: 'run-suspended', runId, streamId: 'a-1' });
+      // Process B resumes it, then dies mid-run.
+      await emit({ type: 'run-registered', runId, streamId: 'b-1', streamSeq: 1, generation: 2, sourceId: 'b' });
+      // Process A force-recovers it: its second stream for the run.
+      await emit({
+        type: 'run-registered',
+        runId,
+        streamId: 'a-2',
+        streamSeq: 2,
+        generation: 3,
+        supersedes: true,
+        sourceId: 'a',
+      });
+      // Process C force-recovers it: its first stream for the run, and the one that finishes it.
+      await emit({
+        type: 'run-registered',
+        runId,
+        streamId: 'c-1',
+        streamSeq: 1,
+        generation: 4,
+        supersedes: true,
+        sourceId: 'c',
+      });
+      await emit({
+        type: 'stream-part',
+        runId,
+        streamId: 'c-1',
+        sourceId: 'c',
+        part: { type: 'text-delta', payload: { text: 'answer from C' } },
+      });
+      await emit({ type: 'run-completed', runId, streamId: 'a-2', status: 'success', persisted: false });
+      await emit({ type: 'run-completed', runId, streamId: 'c-1', status: 'success', persisted: true });
+      await nextTicks(10);
+      expect(collected.filter(p => p.type === 'text-delta').map(p => p.payload.text)).toEqual(['answer from C']);
+      expect(collected.filter(p => p.type === 'thread-run-status').map(p => p.payload.status)).toEqual([
+        'suspended',
+        'success',
+      ]);
+    } finally {
+      subscription.unsubscribe();
+      await consumed;
+    }
+  });
+
   it('reports a run handed back at shutdown as interrupted, then its recovered outcome (#30480)', async () => {
     const { emit, pubsub, subscribe } = setup(() => []);
     pubsub.owners.set([resourceId, threadId].join('\u0000'), runId);
