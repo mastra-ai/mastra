@@ -1,23 +1,22 @@
-import { isHumanActorId } from '@internal/factory-contract';
 import type { BoardItemRow } from '../storage/domains/work-items/base.js';
 
-/** Intake placement, event routes, the external orchestrator and GitLab sync also stamp phase moves. */
-const SYSTEM_ACTORS = new Set(['factory-intake-route', 'factory-intake-route-again', 'factory-external-orchestrator']);
-const SYSTEM_ACTOR_PREFIXES = ['intake-route:', 'gitlab:'];
+/**
+ * Signed-in people carry their auth provider's user id (WorkOS `user_…`).
+ * Every system writer of a phase move or `createdBy` stamps a kebab-case name
+ * or a `namespace:` id instead (`factory-held-card-sweep`, `intake-route:…`,
+ * `agent:…`, `factory-project:…`), so accepting only the person shape means a
+ * new system actor can never be credited.
+ */
+const PERSON_ID = /^user_[A-Za-z0-9]+$/;
 
 function isPerson(actorId: string | undefined): actorId is string {
-  return (
-    isHumanActorId(actorId) &&
-    !SYSTEM_ACTORS.has(actorId) &&
-    !SYSTEM_ACTOR_PREFIXES.some(prefix => actorId.startsWith(prefix))
-  );
+  return actorId !== undefined && PERSON_ID.test(actorId);
 }
 
 /**
  * The person behind a work item's run: whoever last moved it between phases,
- * else its creator. Agent, rule, intake-route, provider-sync and
- * Factory-principal actors never count, so this returns `undefined` rather
- * than crediting automation.
+ * else its creator. Returns `undefined` when no person touched the card, so
+ * automation is never credited.
  */
 export function resolveWorkItemHumanUserId(item: Pick<BoardItemRow, 'stageHistory' | 'createdBy'>): string | undefined {
   for (let i = item.stageHistory.length - 1; i >= 0; i--) {

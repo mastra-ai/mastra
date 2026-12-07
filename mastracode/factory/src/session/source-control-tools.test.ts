@@ -262,7 +262,7 @@ describe('createSourceControlTools', () => {
       }
       const setup = await fixture('github');
       const getPullRequestAssigneeLogins = vi.fn(async (ids: string[]) =>
-        ids.flatMap(id => (id === 'user-lennart' ? ['LekoArts'] : id === 'user-ada' ? ['ada'] : [])),
+        ids.flatMap(id => (id === 'user_01LENNART' ? ['LekoArts'] : id === 'user_01ADA' ? ['ada'] : [])),
       );
       const versionControl = { ...setup.versionControl, getPullRequestAssigneeLogins };
       const tools = await createSourceControlTools({
@@ -275,25 +275,25 @@ describe('createSourceControlTools', () => {
     }
 
     it('credits and assigns the person who last moved the card', async () => {
-      const { setup, tools, getPullRequestAssigneeLogins } = await stageSession(['user-lennart', 'agent:binding-1']);
-      expect(getPullRequestAssigneeLogins).toHaveBeenCalledWith(['user-lennart']);
+      const { setup, tools, getPullRequestAssigneeLogins } = await stageSession(['user_01LENNART', 'agent:binding-1']);
+      expect(getPullRequestAssigneeLogins).toHaveBeenCalledWith(['user_01LENNART']);
       expect(tools.source_control_create_change_request!.description).toContain('--assignee LekoArts');
 
       await (tools.source_control_create_change_request!.execute as any)({ title: 'Ship it' });
       expect(setup.createPullRequest).toHaveBeenCalledWith(
         expect.objectContaining({
-          actingUserId: 'user-lennart',
-          assigneeUserId: 'user-lennart',
-          additionalAssigneeUserIds: ['user-lennart'],
+          actingUserId: 'user_01LENNART',
+          assigneeUserId: 'user_01LENNART',
+          additionalAssigneeUserIds: ['user_01LENNART'],
         }),
       );
 
       await (tools.source_control_list_change_request_reviews!.execute as any)({ changeRequestId: 17 });
-      expect(setup.listReviews).toHaveBeenCalledWith(expect.objectContaining({ actingUserId: 'user-lennart' }));
+      expect(setup.listReviews).toHaveBeenCalledWith(expect.objectContaining({ actingUserId: 'user_01LENNART' }));
     });
 
     it('publishes Review commit checks on behalf of that person', async () => {
-      const { seed, setup } = await stageSession(['user-lennart']);
+      const { seed, setup } = await stageSession(['user_01LENNART']);
       const head = 'a'.repeat(40);
       setup.getPullRequest.mockResolvedValue({ id: '17', state: 'open', headSha: head, headBranch: 'b' } as any);
       const publishCommitCheck = vi.fn(async () => ({ id: '9' }));
@@ -316,32 +316,32 @@ describe('createSourceControlTools', () => {
         summary: 'ok',
         headSha: head,
       });
-      expect(publishCommitCheck).toHaveBeenCalledWith(expect.objectContaining({ actingUserId: 'user-lennart' }));
+      expect(publishCommitCheck).toHaveBeenCalledWith(expect.objectContaining({ actingUserId: 'user_01LENNART' }));
     });
 
     it('assigns the last mover rather than a different creator', async () => {
-      const { setup, tools, getPullRequestAssigneeLogins } = await stageSession(['user-lennart'], {
-        creator: 'user-ada',
+      const { setup, tools, getPullRequestAssigneeLogins } = await stageSession(['user_01LENNART'], {
+        creator: 'user_01ADA',
       });
-      expect(getPullRequestAssigneeLogins).toHaveBeenCalledWith(['user-lennart']);
+      expect(getPullRequestAssigneeLogins).toHaveBeenCalledWith(['user_01LENNART']);
       expect(tools.source_control_create_change_request!.description).toContain('--assignee LekoArts;');
 
       await (tools.source_control_create_change_request!.execute as any)({ title: 'Ship it' });
       expect(setup.createPullRequest).toHaveBeenCalledWith(
         expect.objectContaining({
-          actingUserId: 'user-lennart',
-          assigneeUserId: 'user-lennart',
-          additionalAssigneeUserIds: ['user-lennart'],
+          actingUserId: 'user_01LENNART',
+          assigneeUserId: 'user_01LENNART',
+          additionalAssigneeUserIds: ['user_01LENNART'],
         }),
       );
     });
 
     it('leaves a personal session assigning the creator, not the last mover', async () => {
-      const { setup, tools, getPullRequestAssigneeLogins } = await stageSession(['user-lennart'], {
-        creator: 'user-ada',
+      const { setup, tools, getPullRequestAssigneeLogins } = await stageSession(['user_01LENNART'], {
+        creator: 'user_01ADA',
         sessionUserId: 'user-1',
       });
-      expect(getPullRequestAssigneeLogins).toHaveBeenCalledWith(['user-ada']);
+      expect(getPullRequestAssigneeLogins).toHaveBeenCalledWith(['user_01ADA']);
       expect(tools.source_control_create_change_request!.description).toContain('--assignee ada;');
 
       await (tools.source_control_create_change_request!.execute as any)({ title: 'Ship it' });
@@ -349,7 +349,7 @@ describe('createSourceControlTools', () => {
         expect.objectContaining({
           actingUserId: 'user-1',
           assigneeUserId: 'user-1',
-          additionalAssigneeUserIds: ['user-ada'],
+          additionalAssigneeUserIds: ['user_01ADA'],
         }),
       );
     });
