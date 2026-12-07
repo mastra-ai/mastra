@@ -51,10 +51,10 @@ export interface CustomSamplerOptions {
  * Sampling strategy configuration
  */
 export type SamplingStrategy =
-  | { type: SamplingStrategyType.ALWAYS }
-  | { type: SamplingStrategyType.NEVER }
-  | { type: SamplingStrategyType.RATIO; probability: number }
-  | { type: SamplingStrategyType.CUSTOM; sampler: (options?: CustomSamplerOptions) => boolean };
+  | { type: `${SamplingStrategyType.ALWAYS}` }
+  | { type: `${SamplingStrategyType.NEVER}` }
+  | { type: `${SamplingStrategyType.RATIO}`; probability: number }
+  | { type: `${SamplingStrategyType.CUSTOM}`; sampler: (options?: CustomSamplerOptions) => boolean };
 
 // ============================================================================
 // Observability Configuration Types
