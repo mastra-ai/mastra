@@ -12,8 +12,13 @@ const workspacePackages = [
   { id: 's3', name: '@mastra/s3', dependencies: {} },
   { id: 'docker', name: '@mastra/docker', dependencies: {} },
 ];
-const route = (input: { changedFiles: string[]; affectedTests?: string[]; fullSuite?: boolean }) =>
-  routeTests({ affectedTests: [], fullSuite: false, workspacePackages, ...input });
+const route = (input: {
+  changedFiles: string[];
+  affectedTests?: string[];
+  fullSuite?: boolean;
+  storeNames?: string[];
+  distTestPaths?: string[];
+}) => routeTests({ affectedTests: [], fullSuite: false, workspacePackages, ...input });
 
 describe('Prebuild test routing', () => {
   test('the full suite runs every suite and carries no test selection', () => {
@@ -122,6 +127,88 @@ describe('Prebuild test routing', () => {
     const { flags } = route({ changedFiles: ['packages/core/README.md', 'stores/pg/CHANGELOG.md'] });
 
     expect(Object.values(flags).some(Boolean)).toBe(false);
+  });
+
+  test('splits Studio E2E from registry/CLI/packaging E2E', () => {
+    const studioOnly = route({ changedFiles: ['packages/playground-ui/src/domains/agents/index.tsx'] });
+    expect(studioOnly.flags).toMatchObject({
+      studio_e2e_changed: true,
+      e2e_changed: false,
+      experiment_worker_e2e_changed: false,
+    });
+
+    const mcpOnly = route({ changedFiles: ['packages/core/src/mcp/index.ts'] });
+    expect(mcpOnly.flags).toMatchObject({
+      e2e_changed: true,
+      studio_e2e_changed: false,
+    });
+
+    const serverEdit = route({ changedFiles: ['packages/server/src/index.ts'] });
+    expect(serverEdit.flags).toMatchObject({
+      e2e_changed: true,
+      studio_e2e_changed: true,
+    });
+  });
+
+  test('routes Combined Store Tests to only changed/affected stores unless shared store infra changes', () => {
+    const storeNames = ['libsql', 'pg', 'mongodb'];
+
+    const pgOnly = route({
+      changedFiles: ['stores/pg/src/storage/index.ts'],
+      storeNames,
+    });
+    expect(pgOnly.flags.stores_changed).toBe(true);
+    expect(pgOnly.selectedStores).toEqual(['pg']);
+
+    const coreHitsTwo = route({
+      changedFiles: ['packages/core/src/storage/base.ts'],
+      affectedTests: ['stores/pg/src/a.test.ts', 'stores/libsql/src/b.test.ts'],
+      storeNames,
+    });
+    expect(coreHitsTwo.flags.stores_changed).toBe(true);
+    expect(coreHitsTwo.selectedStores).toEqual(['libsql', 'pg']);
+
+    const sharedUtils = route({
+      changedFiles: ['stores/_test-utils/src/index.ts'],
+      storeNames,
+    });
+    expect(sharedUtils.flags.stores_changed).toBe(true);
+    expect(sharedUtils.selectedStores).toEqual([]);
+  });
+
+  test('runs Build-required UNIT Test only when affected unit tests include typecheck or dist tests', () => {
+    const distTestPaths = ['packages/core/src/storage/bundle.test.ts', 'packages/memory/type-tests'];
+
+    const plainUnit = route({
+      changedFiles: ['packages/core/src/agent/index.ts'],
+      affectedTests: ['packages/core/src/agent/index.test.ts'],
+      distTestPaths,
+    });
+    expect(plainUnit.hasBuildRequiredTests).toBe(false);
+
+    const typeTest = route({
+      changedFiles: ['packages/core/src/agent/index.ts'],
+      affectedTests: ['packages/core/src/agent/index.test-d.ts'],
+      distTestPaths,
+    });
+    expect(typeTest.hasBuildRequiredTests).toBe(true);
+
+    const distFile = route({
+      changedFiles: ['packages/core/src/storage/index.ts'],
+      affectedTests: ['packages/core/src/storage/bundle.test.ts'],
+      distTestPaths,
+    });
+    expect(distFile.hasBuildRequiredTests).toBe(true);
+
+    const distDir = route({
+      changedFiles: ['packages/memory/src/index.ts'],
+      affectedTests: ['packages/memory/type-tests/memory.test.ts'],
+      distTestPaths,
+    });
+    expect(distDir.hasBuildRequiredTests).toBe(true);
+
+    const full = route({ changedFiles: [], fullSuite: true, distTestPaths });
+    expect(full.hasBuildRequiredTests).toBe(true);
   });
 });
 
@@ -237,9 +324,19 @@ describe('Prebuild test tiers', () => {
     expect(result.flags.e2e_changed).toBe(true);
   });
 
-  test('the E2E registry publishes whenever the E2E workflow runs', () => {
-    // npm import is not tiered and needs the registry, so its publisher can't be tiered either.
-    // It runs as steps of the shared e2e-light job, which has no job-level condition.
+  test('turns stores_changed off when the only affected store is quiet and untouched', () => {
+    const result = tiered({
+      changedFiles: ['packages/core/src/storage/base.ts'],
+      affectedTests: ['stores/pg/src/storage/index.test.ts'],
+    });
+    expect(result.flags.stores_changed).toBe(false);
+    expect(result.selectedStores).toEqual([]);
+  });
+
+  test('the E2E registry publishes for registry-backed and experiment runs, and skips Studio-only runs', () => {
+    // npm import is not tiered and needs the registry, so neither publish-e2e-registry nor
+    // e2e-light may depend on skip_jobs. Studio-only runs (e2e-kitchen-sink) don't need the
+    // registry and skip publishing it.
     const workflow = parse(readFileSync(new URL('../workflows/e2e-tests.yml', import.meta.url), 'utf8'));
     type Job = { needs?: string | string[]; if?: string; steps: { name?: string; if?: string }[] };
     const jobs = workflow.jobs as Record<string, Job>;
@@ -248,11 +345,16 @@ describe('Prebuild test tiers', () => {
       .map(([name]) => name);
 
     expect(consumers).toContain('e2e-light');
-    expect(jobs['e2e-light'].if).toBeUndefined();
+    expect(consumers).not.toContain('e2e-kitchen-sink');
+    expect(jobs['e2e-light'].if).toContain('inputs.run_registry_e2e');
+    expect(jobs['e2e-light'].if).not.toContain('skip_jobs');
+    expect(jobs['e2e-kitchen-sink'].if).toContain('inputs.run_studio_e2e');
     const npmImport = jobs['e2e-light'].steps.filter(step => step.name?.startsWith('E2E npm import'));
     expect(npmImport).toHaveLength(2);
     for (const step of npmImport) expect(step.if ?? '').not.toContain('skip_jobs');
-    expect(workflow.jobs['publish-e2e-registry'].if).toBeUndefined();
+    expect(jobs['publish-e2e-registry'].if).toContain('inputs.run_registry_e2e');
+    expect(jobs['publish-e2e-registry'].if).toContain('inputs.experiment_worker_e2e_changed');
+    expect(jobs['publish-e2e-registry'].if).not.toContain('skip_jobs');
   });
 
   // Suites that share a runner must not share a time budget: every step has its own timeout and

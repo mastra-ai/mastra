@@ -12,6 +12,7 @@ import {
   boundedGh,
   applyCatches,
   applyVersioningFailures,
+  classifyJobFailure,
   classifyPrFailure,
   compareFiles,
   failingFilesFromLog,
@@ -19,6 +20,7 @@ import {
   isTransientGhError,
   JOB_WIDE_FILES,
   jobWideSummary,
+  markRunWideJobFailures,
   onlyOwnChanges,
   ownChangedFiles,
   projectRootsFromConfigs,
@@ -31,7 +33,9 @@ import {
   prRuns,
   recordPrFailures,
   retryTransient,
+  RUN_WIDE_JOBS,
   runsToInspect,
+  scrubJobWideCatches,
   settleDay,
   syncFiles,
   waitingRunReady,
@@ -1790,4 +1794,121 @@ test('a whole-job store failure is not a flake because a later green run of the 
     assert.deepEqual(failureVerdicts(failed, keys, [failed, later], keysOf, true), [
       { key: 'job:store/pg', verdict: 'flake' },
     ]);
+});
+
+test('classifyJobFailure requires a PR source fix to promote a whole job', () => {
+  assert.equal(classifyJobFailure({ rerunPassed: true, nextGreenHead: null, diffFiles: null }), 'flake');
+  assert.equal(classifyJobFailure({ rerunPassed: false, nextGreenHead: null, diffFiles: null }), 'unresolved');
+  assert.equal(
+    classifyJobFailure({ rerunPassed: false, nextGreenHead: 'b', diffFiles: ['packages/core/src/a.ts'] }),
+    'fail',
+  );
+  assert.equal(
+    classifyJobFailure({ rerunPassed: false, nextGreenHead: 'b', diffFiles: ['e2e-tests/monorepo/a.test.ts'] }),
+    'test-fix',
+  );
+  // Empty own diff (e.g. merged main's fix) or docs-only does not promote the job.
+  assert.equal(classifyJobFailure({ rerunPassed: false, nextGreenHead: 'b', diffFiles: [] }), 'other');
+  assert.equal(classifyJobFailure({ rerunPassed: false, nextGreenHead: 'b', diffFiles: ['README.md'] }), 'other');
+});
+
+test('failureVerdicts uses classifyJobFailure when diffContext is supplied', () => {
+  const keysOf = j => jobKeysFor('Prebuild', j.name, () => '', j.steps ?? []);
+  const failed = {
+    name: 'Combined Store Tests / test (pg)',
+    run_id: 10,
+    run_attempt: 1,
+    conclusion: 'failure',
+    steps: [],
+  };
+  const keys = jobKeysFor('Prebuild', failed.name, () => '', []);
+  assert.deepEqual(
+    failureVerdicts(failed, keys, [failed], keysOf, true, { nextGreenHead: undefined, diffFiles: null }),
+    [{ key: 'job:store/pg', verdict: 'unresolved' }],
+  );
+  assert.deepEqual(failureVerdicts(failed, keys, [failed], keysOf, true, { nextGreenHead: 'b', diffFiles: [] }), [
+    { key: 'job:store/pg', verdict: 'other' },
+  ]);
+  assert.deepEqual(
+    failureVerdicts(failed, keys, [failed], keysOf, true, { nextGreenHead: 'b', diffFiles: ['stores/pg/src/a.ts'] }),
+    [{ key: 'job:store/pg', verdict: 'fail' }],
+  );
+});
+
+test('markRunWideJobFailures downgrades non-flake job failures when a run trips >= RUN_WIDE_JOBS keys', () => {
+  const mk = n =>
+    Array.from({ length: n }, (_, i) => ({
+      file: `job:store/s${i}`,
+      jobId: String(i),
+      date: '2026-12-02',
+      verdict: 'fail',
+    }));
+  const under = markRunWideJobFailures(mk(RUN_WIDE_JOBS - 1));
+  assert.ok(under.every(f => f.verdict === 'fail'));
+
+  const mixed = [
+    ...mk(RUN_WIDE_JOBS),
+    { file: 'job:e2e/monorepo', jobId: '99', date: '2026-12-02', verdict: 'flake' },
+    { file: 'job:e2e/deployers', jobId: '100', date: '2026-12-02', verdict: 'unresolved' },
+    { file: 'packages/core/src/a.test.ts', jobId: '101', date: '2026-12-02', verdict: 'catch' },
+  ];
+  const over = markRunWideJobFailures(mixed);
+  assert.equal(over.filter(f => f.verdict === 'job-wide').length, RUN_WIDE_JOBS);
+  assert.equal(over.find(f => f.file === 'job:e2e/monorepo').verdict, 'flake');
+  assert.equal(over.find(f => f.file === 'job:e2e/deployers').verdict, 'unresolved');
+  assert.equal(over.find(f => f.file === 'packages/core/src/a.test.ts').verdict, 'catch');
+});
+
+test('scrubJobWideCatches retroactively reverts files poisoned solely by >= JOB_WIDE_FILES jobs', () => {
+  const files = {};
+  // 20 files brought in solely on 2026-11-30 by one wide job
+  for (let i = 0; i < JOB_WIDE_FILES; i++) {
+    files[`packages/core/src/f${i}.test.ts`] = {
+      tier: 'in',
+      since: '2026-11-30',
+      last_failure: '2026-11-30',
+      reason: 'pr-catch',
+      pr_failures: { 999: { date: '2026-11-30', verdict: 'catch' } },
+    };
+  }
+  // One file that also had an earlier real catch stays in with the real catch date
+  files['packages/core/src/f0.test.ts'].pr_failures['111'] = { date: '2026-11-25', verdict: 'catch' };
+  // One file that was already `in` since 2026-10-20 keeps its `since` so moveOut can retire it
+  files['packages/core/src/f1.test.ts'].since = '2026-10-20';
+  // One file that was already `in` recently (2026-11-20) keeps its `since` and stays in after moveOut
+  files['packages/core/src/f2.test.ts'].since = '2026-11-20';
+
+  const t = tiers(files);
+  const res = scrubJobWideCatches(t, '2026-12-07');
+  assert.equal(res.jobs, 1);
+  assert.equal(res.verdicts, JOB_WIDE_FILES);
+  assert.equal(res.revertedOut.length, JOB_WIDE_FILES - 3);
+  assert.equal(res.updated.length, 3);
+
+  // f0 had real catch on 2026-11-25 -> stays in with last_failure 2026-11-25
+  assert.equal(t.files['packages/core/src/f0.test.ts'].tier, 'in');
+  assert.equal(t.files['packages/core/src/f0.test.ts'].last_failure, '2026-11-25');
+  assert.equal(t.files['packages/core/src/f0.test.ts'].pr_failures['999'].verdict, 'job-wide');
+
+  // f1 was in since 2026-10-20 -> still in until moveOut retires it (>30d clean)
+  assert.equal(t.files['packages/core/src/f1.test.ts'].tier, 'in');
+  assert.equal(t.files['packages/core/src/f1.test.ts'].last_failure, null);
+
+  // f2 was in since 2026-11-20 -> stays in even after moveOut
+  assert.equal(t.files['packages/core/src/f2.test.ts'].tier, 'in');
+  assert.equal(t.files['packages/core/src/f2.test.ts'].since, '2026-11-20');
+
+  // f3 was brought in solely by job 999 -> immediately reverted to out
+  assert.equal(t.files['packages/core/src/f3.test.ts'].tier, 'out');
+  assert.equal(t.files['packages/core/src/f3.test.ts'].reason, 'scrub-job-wide');
+  assert.equal(t.files['packages/core/src/f3.test.ts'].last_failure, null);
+
+  const movedOut = moveOut(t, '2026-12-07');
+  assert.deepEqual(movedOut, ['packages/core/src/f1.test.ts']);
+  assert.equal(t.files['packages/core/src/f2.test.ts'].tier, 'in');
+
+  // Idempotent on second run
+  const second = scrubJobWideCatches(t, '2026-12-07');
+  assert.equal(second.jobs, 0);
+  assert.equal(second.verdicts, 0);
 });
