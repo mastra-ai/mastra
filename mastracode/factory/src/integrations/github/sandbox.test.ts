@@ -1305,7 +1305,7 @@ describe('runSetupCommand', () => {
     expect(err.message).toContain('ERR_PNPM_NO_LOCKFILE');
   });
 
-  it('fails with a phase-tagged timeout instead of hanging on a wedged sandbox', async () => {
+  it('fails as a setup failure with a phase-tagged timeout instead of hanging on a wedged sandbox', async () => {
     vi.useFakeTimers();
     try {
       const sandbox = new FakeSandbox();
@@ -1315,7 +1315,9 @@ describe('runSetupCommand', () => {
       const outcome = pending.catch(e => e);
       await vi.advanceTimersByTimeAsync(15 * 60_000 + 1_000);
       const err = await outcome;
-      expect(err).toBeInstanceOf(Error);
+      // The boot records only a SetupCommandError as failed, so the next start skips the command.
+      expect(err).toBeInstanceOf(SetupCommandError);
+      expect(err.code).toBe('setup-failed');
       expect(err.message).toContain('timed out');
       expect(err.message).toContain('setup command');
     } finally {
@@ -1367,6 +1369,8 @@ describe('runTeardownCommand', () => {
       await vi.advanceTimersByTimeAsync(21);
 
       const err = await outcome;
+      expect(err).toBeInstanceOf(SetupCommandError);
+      expect(err.code).toBe('teardown-failed');
       expect(err.message).toContain('teardown command');
       expect(execute).toHaveBeenCalledWith('sh', ['-c', expect.any(String)], { timeout: 20 });
     } finally {
