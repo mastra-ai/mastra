@@ -36,7 +36,7 @@
   "author": "",
   "license": "Apache-2.0",
   "dependencies": {
-    "@babel/core": "^8.1.4",
+    "@babel/core": "^8.1.5",
     "@microsoft/api-extractor": "catalog:",
     "local-pkg": "^1.2.1",
     "resolve.exports": "^2.0.4",
