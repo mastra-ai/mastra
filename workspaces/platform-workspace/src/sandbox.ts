@@ -51,7 +51,9 @@ export interface PlatformSandboxOptions extends Omit<MastraSandboxOptions, 'proc
    *
    * - `'best-effort'` (default): provision a replacement sandbox.
    * - `'required'`: throw a `SandboxError` with code `SANDBOX_REATTACH_FAILED`
-   *   instead of provisioning, so the caller can surface the lost VM.
+   *   instead of provisioning, so the caller can surface the lost VM. An exec
+   *   or file operation that finds the sandbox gone (410) throws the same
+   *   error and keeps `sandboxId`, so no later `start()` provisions either.
    */
   reattach?: 'best-effort' | 'required';
   /** Boot-only fallback checkpoint for a fresh sandbox whose primary recovery key has no state. */
@@ -921,9 +923,13 @@ export class PlatformSandbox extends MastraSandbox {
    * Also resets `status` to `'pending'` so a subsequent `_start()` on this
    * reused instance re-runs provisioning instead of short-circuiting on
    * the cached `'running'` state (see `MastraSandbox._start`).
+   *
+   * Under `reattach: 'required'` the id is kept, so that next `_start()`
+   * checks the same id again and throws `SANDBOX_REATTACH_FAILED` instead of
+   * provisioning.
    */
   private _clearDestroyedState(): void {
-    this._sandboxId = undefined;
+    if (this._reattach !== 'required') this._sandboxId = undefined;
     this._createdAt = null;
     this._lease = null;
     this.status = 'pending';
@@ -1012,6 +1018,8 @@ export class PlatformSandbox extends MastraSandbox {
    *   Nulls the cached `_lease` and `_sandboxId` and throws
    *   {@link SandboxDestroyedError}. Callers (typically `SandboxFleet`) must
    *   catch this, clear the stale binding, and reprovision + replay.
+   *   Under `reattach: 'required'` it keeps `_sandboxId` and throws a
+   *   `SandboxError` with code `SANDBOX_REATTACH_FAILED` instead.
    * - **Persistent transport failure** (both attempts end without an exit
    *   code against a live sandbox) → {@link SandboxExecTransportError}.
    * - **Other `PlatformApiError`s** (404/500/501) propagate directly.
@@ -1066,12 +1074,14 @@ export class PlatformSandbox extends MastraSandbox {
         // a "reprovision me" signal.
         if (error instanceof PlatformApiError && error.status === 410) {
           this._lease = null;
-          const priorSandboxId = this._sandboxId;
-          this._sandboxId = undefined;
           // Reset lifecycle status too: the next `ensureRunning()` must re-run
           // the full start lifecycle (acquisition + `onStart` hook) so a
           // replacement VM is set up, not just leased.
           this.status = 'stopped';
+          // Under 'required' the id stays, so the next start rechecks it and fails instead of provisioning.
+          this._failIfReattachRequired('410', error);
+          const priorSandboxId = this._sandboxId;
+          this._sandboxId = undefined;
           throw new SandboxDestroyedError(
             `Sandbox ${priorSandboxId ?? '(unknown)'} was destroyed; /exec-lease returned 410`,
             {
@@ -1299,16 +1309,21 @@ export class PlatformSandbox extends MastraSandbox {
     return this._e2bCommands;
   }
 
-  /** `_ensureLease`, with a 410 handled the same way `_runDirectExec` handles it. */
+  /**
+   * `_ensureLease`, with a 410 handled the same way `_runDirectExec` handles it,
+   * including throwing `SANDBOX_REATTACH_FAILED` and keeping the id under
+   * `reattach: 'required'`.
+   */
   private async _fileLease(operation: string, attempts: number, prefix = 'filesystem.'): Promise<CachedExecLease> {
     try {
       return await this._ensureLease();
     } catch (error) {
       if (error instanceof PlatformApiError && error.status === 410) {
         this._lease = null;
+        this.status = 'stopped';
+        this._failIfReattachRequired('410', error);
         const priorSandboxId = this._sandboxId;
         this._sandboxId = undefined;
-        this.status = 'stopped';
         throw new SandboxDestroyedError(
           `Sandbox ${priorSandboxId ?? '(unknown)'} was destroyed; /exec-lease returned 410`,
           { ...(priorSandboxId && { sandboxId: priorSandboxId }), command: `${prefix}${operation}`, attempts },
