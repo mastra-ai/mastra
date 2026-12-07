@@ -106,10 +106,12 @@ function createSession(
     /**
      * Per-call notification outcomes. `deliver` models a kickoff queued onto a
      * run already in flight; `endRun: true` ends that run afterwards, freeing
-     * the session for a redelivery. Exhausted entries fall back to the default
+     * the session for a redelivery. `lands: true` puts the kickoff in the
+     * thread; without it the ack is all there is, as when the thread was busy
+     * and core sent only a summary. Exhausted entries fall back to the default
      * wake response.
      */
-    notificationResponses?: Array<{ action: 'deliver'; endRun?: boolean } | { action: 'wake' }>;
+    notificationResponses?: Array<{ action: 'deliver'; endRun?: boolean; lands?: boolean } | { action: 'wake' }>;
     /**
      * The kicked-off run suspends on `submit_plan`. Like core, the suspension
      * ends the run (`agent_end: 'suspended'`); answering it resumes a run that
@@ -183,20 +185,28 @@ function createSession(
       const scripted = options?.notificationResponses?.[notificationSends];
       notificationSends += 1;
       if (scripted?.action === 'deliver') {
+        // As core does, only a send that hands over the notification itself names the signal it went out as.
+        const deliveredSignalId = scripted.lands ? `notification-signal-${notificationSends}` : undefined;
+        if (deliveredSignalId) deliveredSignals.add(deliveredSignalId);
         if (scripted.endRun) {
           // The busy run finishes without acting on the queued kickoff, which
           // is the moment the session becomes free to take it again.
           queueMicrotask(() => emitAgentEnd('complete'));
         }
-        return { persisted: Promise.resolve(), accepted: Promise.resolve({ action: 'deliver' }) };
+        return {
+          record: { deliveredSignalId },
+          persisted: Promise.resolve(),
+          accepted: Promise.resolve({ action: 'deliver' }),
+        };
       }
       if (scripted?.action === 'wake') {
         return {
+          record: {},
           persisted: Promise.resolve(),
           accepted: Promise.resolve({ action: 'wake', output: { consumeStream } }),
         };
       }
-      return { persisted: Promise.resolve(), accepted: notificationAccepted };
+      return { record: {}, persisted: Promise.resolve(), accepted: notificationAccepted };
     },
   );
   const abort = vi.fn(() => {});
@@ -9375,12 +9385,12 @@ describe('FactoryDecisionDispatcher', () => {
     expect(warn).toHaveBeenCalledWith(expect.stringMatching(new RegExp(`kickoff-1 on binding ${pending!.bindingId}`)));
   });
 
-  it('redelivers a kickoff notification across consecutive ending runs until the session wakes', async () => {
+  it('resends a kickoff that never reached the thread across consecutive ending runs until the session wakes', async () => {
     const storage = (await createFactoryStorageForTests()).workItems;
-    // The first two sends land on consecutive runs that end without acting on
-    // the kickoff; the dispatcher must follow both boundaries and wake the idle
-    // session on the third send.
-    const { controller, delivered, getAgentEndListenerCount } = createSession(undefined, {
+    // The first two sends are acknowledged on consecutive runs that end without
+    // the kickoff reaching the thread; the dispatcher must follow both boundaries
+    // and wake the idle session on the third send.
+    const { controller, sendNotificationSignal, getAgentEndListenerCount } = createSession(undefined, {
       notificationResponses: [
         { action: 'deliver', endRun: true },
         { action: 'deliver', endRun: true },
@@ -9398,18 +9408,42 @@ describe('FactoryDecisionDispatcher', () => {
 
     await dispatcher.runOnce(new Date('2030-01-01T00:00:00Z'));
 
-    expect(delivered).toEqual([
+    // Core takes a send under the key of a kickoff it still holds pending as that kickoff's
+    // delivery; a key of its own would make every resend one more kickoff (COR-1678).
+    expect(sendNotificationSignal.mock.calls.map(([input]) => input.dedupeKey)).toEqual([
       'factory-kickoff:kickoff-1',
-      'factory-kickoff:kickoff-1:retry:1:1',
-      'factory-kickoff:kickoff-1:retry:1:2',
+      'factory-kickoff:kickoff-1',
+      'factory-kickoff:kickoff-1',
     ]);
     expect((await storage.listPendingStarts('org-1', PROJECT_ID))[0]?.status).toBe('sent');
     expect(getAgentEndListenerCount()).toBe(0);
   });
 
+  it('sends a kickoff once when the run it was acknowledged on takes it', async () => {
+    const storage = (await createFactoryStorageForTests()).workItems;
+    // COR-1678: `deliver` is also the answer when a run that just ended takes the kickoff as
+    // the thread's next turn. It is in the thread then, and a resend prompts the agent twice.
+    const { controller, sendNotificationSignal } = createSession(undefined, {
+      notificationResponses: [{ action: 'deliver', endRun: true, lands: true }, { action: 'wake' }],
+    });
+    const { transitionService } = await preparePromptKickoff(storage);
+    const dispatcher = new FactoryDecisionDispatcher({
+      controller: controller as never,
+      boards: autoStartingBoards(),
+      transitionService,
+      storage,
+      ownerId: 'worker-1',
+    });
+
+    await dispatcher.runOnce(new Date('2030-01-01T00:00:00Z'));
+
+    expect(sendNotificationSignal).toHaveBeenCalledTimes(1);
+    expect((await storage.listPendingStarts('org-1', PROJECT_ID))[0]?.status).toBe('sent');
+  });
+
   it('does not resend a kickoff notification queued onto a run that was stopped', async () => {
     const storage = (await createFactoryStorageForTests()).workItems;
-    const { controller, delivered, sendNotificationSignal } = createSession(undefined, {
+    const { controller, sendNotificationSignal } = createSession(undefined, {
       notificationResponses: [{ action: 'deliver', endRun: true }, { action: 'wake' }],
     });
     const send = sendNotificationSignal.getMockImplementation()!;
@@ -9429,7 +9463,8 @@ describe('FactoryDecisionDispatcher', () => {
 
     await dispatcher.runOnce(new Date('2030-01-01T00:00:00Z'));
 
-    expect(delivered).toEqual(['factory-kickoff:kickoff-1']);
+    // Counted by send: a resend now reuses the first send's key, so the keys alone cannot tell them apart.
+    expect(sendNotificationSignal).toHaveBeenCalledTimes(1);
     expect((await storage.listPendingStarts('org-1', PROJECT_ID))[0]?.status).toBe('sent');
   });
 

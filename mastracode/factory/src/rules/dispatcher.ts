@@ -3828,45 +3828,54 @@ export class FactoryDecisionDispatcher {
               this.#controller.listActiveThreadRuns().some(active => active.threadId === binding.threadId),
             stopRequested,
           });
-          const sendKickoff = async (dedupeKey: string) => {
+          // The signals that carried the kickoff itself. A send answered while the thread is busy
+          // carries only a summary of it, and core keeps the kickoff pending for a later delivery.
+          const kickoffSignalIds = new Set<string>();
+          /**
+           * Sends the kickoff. Every send uses the same dedupe key: a kickoff core still holds pending
+           * takes the resend as its own delivery, where a new key would add a second kickoff beside it.
+           */
+          const sendKickoff = async () => {
             await this.#storage.clearRunBindingStopRequest({ orgId: record.orgId, bindingId: binding.id });
-            return awaitNotification(
-              () =>
-                session.sendNotificationSignal(
-                  {
-                    source: 'factory',
-                    kind: 'run-kickoff',
-                    summary: record.message!,
-                    priority: 'high',
-                    payload: { message: record.message },
-                    sourceId: record.id,
-                    dedupeKey,
-                  },
-                  { ifActive: { behavior: 'deliver' }, ifIdle: { behavior: 'wake' }, requestContext },
-                ),
-              true,
-            );
+            return awaitNotification(async () => {
+              const sent = await session.sendNotificationSignal(
+                {
+                  source: 'factory',
+                  kind: 'run-kickoff',
+                  summary: record.message!,
+                  priority: 'high',
+                  payload: { message: record.message },
+                  sourceId: record.id,
+                  dedupeKey: `factory-kickoff:${record.kickoffKey}`,
+                },
+                { ifActive: { behavior: 'deliver' }, ifIdle: { behavior: 'wake' }, requestContext },
+              );
+              if (sent.record.deliveredSignalId) kickoffSignalIds.add(sent.record.deliveredSignalId);
+              return sent;
+            }, true);
           };
+          /** Whether a kickoff signal is in the thread, which the ack alone does not prove. */
+          const kickoffLanded = async () =>
+            kickoffSignalIds.size > 0 &&
+            (await session.thread.listActiveMessages()).some(message => kickoffSignalIds.has(message.id));
           try {
-            let settled = await sendKickoff(`factory-kickoff:${record.kickoffKey}`);
-            let deliveryGeneration = 0;
+            let settled = await sendKickoff();
             while (settled?.action === 'deliver') {
-              // `deliver` only proves the signal was queued onto a run already
-              // in flight. If that run ends without draining its queue the
-              // kickoff is dropped silently. Another run can start while the
-              // previous one is finishing, so follow every run boundary until
-              // the kickoff wakes an idle session. The generation-scoped
-              // dedupeKey defeats inbox dedupe and the kickoff key keeps a
-              // duplicate run bounded, while a dropped kickoff strands the card.
+              // `deliver` is the answer for a kickoff that joined a run in flight, for one a run
+              // that just ended took as the thread's next turn, and for a busy thread that got
+              // only a summary. Only a kickoff that never reaches the thread is sent again:
+              // resending one that landed prompts the agent with the same kickoff twice.
+              if (await kickoffLanded()) break;
+              // Another run can start while the previous one is finishing, so follow every run
+              // boundary until the kickoff lands or wakes an idle session.
               if (!(await run.wait())) {
                 throw new Error('Factory kickoff is waiting on a run that has not ended.');
               }
+              // A kickoff taken by an ending run reaches the thread only when its own turn starts.
+              if (await kickoffLanded()) break;
               if (await stopRequested()) throw new FactoryRunStopped();
               run.arm();
-              deliveryGeneration += 1;
-              settled = await sendKickoff(
-                `factory-kickoff:${record.kickoffKey}:retry:${record.attempts}:${deliveryGeneration}`,
-              );
+              settled = await sendKickoff();
             }
             await this.#recordRunStart(
               session,
