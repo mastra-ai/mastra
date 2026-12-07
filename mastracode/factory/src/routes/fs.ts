@@ -686,7 +686,7 @@ export async function listSessionWorkspaceTree(
   const requested = path.trim() ? path : '';
   const handle = await sessionSandbox(session, deps);
   const listing = { workspacePath: session.sessionId, path: requested };
-  if ('reason' in handle) return { ...listing, available: false, entries: [] };
+  if ('reason' in handle) return { ...listing, available: false, reason: handle.reason, entries: [] };
 
   const { layout, sandbox, filesystem } = handle;
   const location = treeLocation(layout, requested);
@@ -894,7 +894,9 @@ export async function listSessionWorkspaceFiles(
   deps?: SessionFsDeps,
 ): Promise<WorkspaceFileIndex> {
   const handle = await sessionSandbox(session, deps);
-  if ('reason' in handle) return { workspacePath: session.sessionId, available: false, paths: [], truncated: false };
+  if ('reason' in handle) {
+    return { workspacePath: session.sessionId, available: false, reason: handle.reason, paths: [], truncated: false };
+  }
   const { layout, sandbox } = handle;
   const physical =
     layout.repos.length > 1
@@ -1067,8 +1069,12 @@ export function parseWorkspaceChangeStats(output: string) {
   return stats;
 }
 
-function unavailableWorkspaceChanges(workspacePath: string): WorkspaceChanges {
-  return { workspacePath, available: false, changes: [] };
+/** Changes that could not be read; `reason` only when the sandbox itself could not be reached. */
+function unavailableWorkspaceChanges(
+  workspacePath: string,
+  reason?: SessionSandboxUnavailableReason,
+): WorkspaceChanges {
+  return { workspacePath, available: false, ...(reason ? { reason } : {}), changes: [] };
 }
 
 function isWorkspaceChangesScope(value: string): value is WorkspaceChangesScope {
@@ -1193,7 +1199,7 @@ export async function listSessionWorkspaceChanges(
   deps?: SessionFsDeps,
 ): Promise<WorkspaceChanges> {
   const handle = await sessionSandbox(session, deps);
-  if ('reason' in handle) return unavailableWorkspaceChanges(session.sessionId);
+  if ('reason' in handle) return unavailableWorkspaceChanges(session.sessionId, handle.reason);
   const { sandbox, layout, baseBranches } = handle;
 
   const inspected = await Promise.all(
@@ -1271,8 +1277,13 @@ function prefixedEntries<T>(prefix: string, entries: Map<string, T>): [string, T
   return Array.from(entries, ([path, value]): [string, T] => [`${prefix}${path}`, value]);
 }
 
-function unavailableWorkspacePatches(workspacePath: string, scope: WorkspaceChangesScope): WorkspaceChangePatches {
-  return { ...unavailableWorkspaceChanges(workspacePath), scope, patches: {}, omittedPatches: {} };
+/** Patches that could not be read; `reason` only when the sandbox itself could not be reached. */
+function unavailableWorkspacePatches(
+  workspacePath: string,
+  scope: WorkspaceChangesScope,
+  reason?: SessionSandboxUnavailableReason,
+): WorkspaceChangePatches {
+  return { ...unavailableWorkspaceChanges(workspacePath, reason), scope, patches: {}, omittedPatches: {} };
 }
 
 /** The session's changes with their patches for `scope`, `available: false` when its VM cannot be read without a start. */
@@ -1282,7 +1293,7 @@ export async function listSessionWorkspacePatches(
   deps?: SessionFsDeps,
 ): Promise<WorkspaceChangePatches> {
   const handle = await sessionSandbox(session, deps);
-  if ('reason' in handle) return unavailableWorkspacePatches(session.sessionId, scope);
+  if ('reason' in handle) return unavailableWorkspacePatches(session.sessionId, scope, handle.reason);
   const { sandbox, layout, baseBranches } = handle;
 
   const inspected = await Promise.all(

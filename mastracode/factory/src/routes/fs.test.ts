@@ -956,6 +956,7 @@ describe('live session file tree', () => {
     await expect(listSessionWorkspaceFiles(makeSession(), deps)).resolves.toEqual({
       workspacePath: makeSession().sessionId,
       available: false,
+      reason: 'unsupported',
       paths: [],
       truncated: false,
     });
@@ -968,6 +969,7 @@ describe('live session file tree', () => {
       workspacePath: makeSession().sessionId,
       path: 'src',
       available: false,
+      reason: 'unsupported',
       entries: [],
     });
     expect(create).not.toHaveBeenCalled();

@@ -72,20 +72,33 @@ export interface WorkspaceTreeEntry {
   linkedPath?: string;
 }
 
+/**
+ * Why the server could not reach a session's sandbox to read it:
+ * - `not-started`: the session has no VM yet, or its sandbox is still starting.
+ * - `gone`: the session's VM no longer exists.
+ * - `unsupported`: this server can't attach to the VM without starting it (local, Docker and custom sandboxes).
+ * - `attach-failed`: attaching to the VM failed; a retry may work.
+ */
+export type WorkspaceUnavailableReason = 'not-started' | 'gone' | 'unsupported' | 'attach-failed';
+
 /** One directory of a session's checkouts, read live from its sandbox. */
 export interface WorkspaceTreeListing {
   workspacePath: string;
   /** The listed directory; empty for the top level. */
   path: string;
-  /** False when this process holds no sandbox for the session, so nothing was read. */
+  /** False when the session's sandbox could not be reached, so nothing was read. */
   available: boolean;
+  /** Why the sandbox could not be reached. Set only with `available: false`. */
+  reason?: WorkspaceUnavailableReason;
   entries: WorkspaceTreeEntry[];
 }
 
 export interface WorkspaceFileIndex {
   workspacePath: string;
-  /** False when this process holds no sandbox for the session, so nothing was read. */
+  /** False when the session's sandbox could not be reached, so nothing was read. */
   available: boolean;
+  /** Why the sandbox could not be reached. Set only with `available: false`. */
+  reason?: WorkspaceUnavailableReason;
   /** Tracked and untracked files git doesn't ignore, workspace-relative, in each checkout's order. */
   paths: string[];
   /** Files are left out: a checkout's list hit the size cap, or a checkout couldn't be listed. */
@@ -123,7 +136,13 @@ export interface WorkspaceChangesRepository {
 
 export interface WorkspaceChanges {
   workspacePath: string;
+  /** False when the sandbox could not be reached, or git could not inspect any checkout. */
   available: boolean;
+  /**
+   * Why the sandbox could not be reached. Absent when it was reached and git
+   * failed, so `available: false` without a reason is a checkout problem.
+   */
+  reason?: WorkspaceUnavailableReason;
   /** Every repository's changes, paths prefixed by the repository directory in a multi-repository session. */
   changes: WorkspaceChange[];
   additions?: number;
