@@ -533,6 +533,8 @@ mastra env restart <env>
 
 `<env>` can be an environment name, slug, or ID. Fails with a conflict error if the environment has never been deployed.
 
+The command waits until the restarted service is running before reporting that saved env vars are live. It exits with an error if the restart fails or its status can't be confirmed.
+
 ### `mastra env vars pull`
 
 Pulls an environment's env vars into a local env file (default: `.env`). The file contains the set a deploy of that environment runs with: the vars stored on the environment itself (for example, added in the dashboard's environment editor). Each environment is pulled on its own, and values stored on another environment are never merged in. Projects still on the [legacy pipeline](/docs/mastra-platform/deploy/overview#migrating-from-server-and-studio-deploys) run from project-level vars instead, so pulling any of their environments returns those shared project-level values. Managed vars injected by attached databases, and [secrets](/docs/mastra-platform/deploy/environments#secrets-and-config) on environments where secrets are write-only, are listed as comments (names only) because their values can't be read back. Config values are written in full.

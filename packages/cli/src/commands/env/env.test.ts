@@ -70,15 +70,30 @@ describe('restartEnvironment', () => {
     vi.unstubAllEnvs();
   });
 
-  it('posts to the restart endpoint', async () => {
-    mockFetch.mockResolvedValue({ ok: true, status: 200, json: async () => ({ status: 'ok' }) });
+  it('posts to the restart endpoint and returns the restart deploy', async () => {
+    mockFetch.mockResolvedValue({
+      ok: true,
+      status: 200,
+      json: async () => ({ id: 'dep-restart', status: 'deploying' }),
+    });
 
-    await expect(restartEnvironment('tok', 'org-1', 'proj-1', 'env-1')).resolves.toBeUndefined();
+    await expect(restartEnvironment('tok', 'org-1', 'proj-1', 'env-1')).resolves.toEqual({
+      id: 'dep-restart',
+      status: 'deploying',
+    });
 
     const [url, init] = mockFetch.mock.calls[0]!;
     expect(url).toBe('http://localhost:9999/v1/projects/proj-1/environments/env-1/restart');
     expect(init.method).toBe('POST');
     expect(init.headers).toMatchObject({ Authorization: 'Bearer tok', 'x-organization-id': 'org-1' });
+  });
+
+  it('rejects a success response without a deploy ID', async () => {
+    mockFetch.mockResolvedValue({ ok: true, status: 200, json: async () => ({ status: 'ok' }) });
+
+    await expect(restartEnvironment('tok', 'org-1', 'proj-1', 'env-1')).rejects.toThrow(
+      'Restart started, but the API returned no deploy ID to track',
+    );
   });
 
   it.each([
