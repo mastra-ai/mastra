@@ -19,6 +19,7 @@ import {
   clearFailedSetupCommands,
   clearFailedSetupMarkers,
   dropFailedSetupMarkersOnNextStart,
+  dropSessionSandboxAttachment,
   evictSessionSandbox,
   forgetSessionSandboxVmId,
   peekSessionSandbox,
@@ -149,7 +150,8 @@ export class SessionRetirementCoordinator {
    * its work-item refs, so the session's next start resumes the same sandbox.
    * Unlike retirement no teardown command runs, because a resume does not
    * run setup again. Reaches the VM by identity when this process never
-   * attached to it.
+   * attached to it, and drops any read-only attachment so the next read
+   * attaches to the VM as it is after the stop.
    */
   async stopSessionSandbox(input: Omit<RetireSessionInput, 'deleteSession' | 'workItems'>): Promise<void> {
     await this.#withSessionLock(input.sessionId, async () => {
@@ -159,6 +161,7 @@ export class SessionRetirementCoordinator {
         if (peekSessionSandbox(session.id)) await releaseSessionSandbox({ sessionId: session.id });
         else await this.#releaseDetachedSandbox({ ...input, deleteSession: false }, session);
       } finally {
+        dropSessionSandboxAttachment(session.id);
         await this.#invalidate(session);
         await this.#unload(session);
       }

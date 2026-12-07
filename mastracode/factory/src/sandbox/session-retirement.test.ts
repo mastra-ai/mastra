@@ -17,6 +17,7 @@ import type { Card, WorkItemsStorage } from '../storage/domains/work-items/base.
 import { SessionRetirementCoordinator } from './session-retirement.js';
 import {
   __clearSessionSandboxesForTests,
+  attachSessionSandbox,
   getSessionSandbox,
   hasFailedSetupCommand,
   peekSessionSandbox,
@@ -191,12 +192,55 @@ function fakeFactorySandbox(calls: string[], { failDestroy = false } = {}) {
   return { provider: 'stub', create } as never as FactorySandbox & { create: typeof create };
 }
 
+/**
+ * A FactorySandbox that reports itself as Platform, so the read-only attach
+ * path uses it. Records each start (with the reattach mode it was asked for)
+ * and each stop, per instance.
+ */
+function attachableFactorySandbox(calls: string[]) {
+  const create = vi.fn((ctx: FactorySandboxContext) => ({
+    id: `sbx-${ctx.sessionId}`,
+    status: 'pending',
+    _start: vi.fn(async () => {
+      calls.push(`start:${ctx.sandboxId}:${ctx.reattach ?? 'best-effort'}`);
+      return { outcome: 'connected' };
+    }),
+    executeCommand: vi.fn(async () => ({ exitCode: 0, stdout: '/home/user\n', stderr: '' })),
+    stop: vi.fn(async () => {
+      calls.push(`stop:${ctx.sandboxId}`);
+    }),
+  }));
+  return { provider: 'platform', create } as never as FactorySandbox & { create: typeof create };
+}
+
 describe('SessionRetirementCoordinator detached sandboxes', () => {
   async function materializedSession(storage: SourceControlStorageInMemory) {
     const session = await seedSession(storage);
     await storage.sessions.setSandbox({ id: session.id, sandboxId: 'vm-1', sandboxWorkdir: '/workspace/repo' });
     return (await storage.sessions.getBySessionId(session.sessionId))!;
   }
+
+  it('drops a read-only attachment when it stops a session VM this process never opened', async () => {
+    const storage = new SourceControlStorageInMemory();
+    seedRepositoryLink(storage);
+    const session = await materializedSession(storage);
+    const calls: string[] = [];
+    const sandbox = attachableFactorySandbox(calls);
+    const attach = () => attachSessionSandbox(session, { sandbox, sourceControl: async () => storage });
+    await expect(attach()).resolves.toHaveProperty('attachment');
+
+    await new SessionRetirementCoordinator({ sandbox }).stopSessionSandbox({
+      sourceControl: storage,
+      orgId: 'org-1',
+      sessionId: session.sessionId,
+    });
+    // A stale attachment would answer from the instance built before the stop, without a new start.
+    await expect(attach()).resolves.toHaveProperty('attachment');
+
+    expect(calls).toEqual(['start:vm-1:required', 'stop:vm-1', 'start:vm-1:required']);
+    // Only the detached instance the stop built was stopped, never the attachment.
+    expect(sandbox.create.mock.results[0]!.value.stop).not.toHaveBeenCalled();
+  });
 
   it('destroys a deleted session VM this process never attached to', async () => {
     const storage = new SourceControlStorageInMemory();
