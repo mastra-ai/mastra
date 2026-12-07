@@ -93,8 +93,10 @@ jobs:
         run: |
           SLUG=$(echo "$GITHUB_REF_NAME" | iconv -t ascii//TRANSLIT | sed -r 's/[^a-zA-Z0-9]+/-/g' | sed -r 's/^-+|-+$//g' | tr 'A-Z' 'a-z')
           TAG="${REQUESTED_TAG:-$SLUG}"
-          if [[ ! "$TAG" =~ ^[a-zA-Z][a-zA-Z0-9-]*$ ]] || [[ "$TAG" =~ ^(latest|next|alpha|beta|rc|stable)$ ]]; then
-            echo "::error::Use a non-release snapshot tag starting with a letter and containing only letters, numbers, or hyphens."
+          # npm refuses tags that are semver ranges; with only letters, digits
+          # and hyphens, that's v*<number>, v*x and v*X (e.g. v1, x).
+          if [[ ! "$TAG" =~ ^[a-zA-Z][a-zA-Z0-9-]*$ ]] || [[ "$TAG" =~ ^(latest|next|alpha|beta|rc|stable)$ ]] || [[ "$TAG" =~ ^v*([xX]|0|[1-9][0-9]*)$ ]]; then
+            echo "::error::Use a non-release snapshot tag starting with a letter and containing only letters, numbers, or hyphens, and not a version range such as v1."
             exit 1
           fi
           echo "TAG=$TAG" >> "$GITHUB_ENV"
