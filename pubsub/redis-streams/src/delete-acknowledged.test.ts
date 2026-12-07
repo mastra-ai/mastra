@@ -229,7 +229,10 @@ describe('acknowledged entries on the workflow queue topics', () => {
     async mode => {
       const prefix = `del-ack-${randomUUID()}`;
       const key = `${prefix}:workflows`;
-      const pubsub = makePubSub(prefix, mode === 'timeout' ? { inFlightTimeoutMs: 200, reclaimIntervalMs: 50 } : {});
+      const pubsub = makePubSub(
+        prefix, // The gated retry keeps timing out, so no cap: a dropped event would leave no entry to look at.
+        mode === 'timeout' ? { inFlightTimeoutMs: 200, reclaimIntervalMs: 50, maxDeliveryAttempts: 1_000_000 } : {},
+      );
       let release!: () => void;
       const gate = new Promise<void>(r => (release = r));
       let retried = false;
