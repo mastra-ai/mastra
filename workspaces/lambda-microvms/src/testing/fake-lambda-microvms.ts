@@ -80,7 +80,19 @@ export async function launchSandboxd(
  * once sandboxd has exited, or after 2 s; throws when its sessions could not be listed either way, rather than report a
  * teardown that may have left them running.
  */
-export async function stopSandboxd(d: LocalSandboxd, signal: NodeJS.Signals = 'SIGTERM'): Promise<void> {
+export function stopSandboxd(d: LocalSandboxd, signal: NodeJS.Signals = 'SIGTERM'): Promise<void> {
+  // Once per sandboxd: a later call (the test's close() after a TerminateMicrovm) gets the first one's outcome, rather
+  // than find a sandboxd that is already going and can no longer list its sessions.
+  let stopping = stops.get(d);
+  if (!stopping) {
+    stopping = stop(d, signal);
+    stops.set(d, stopping);
+  }
+  return stopping;
+}
+const stops = new WeakMap<LocalSandboxd, Promise<void>>();
+
+async function stop(d: LocalSandboxd, signal: NodeJS.Signals): Promise<void> {
   const base = `http://127.0.0.1:${d.api}/v1/processes`;
   const wasRunning = d.child.exitCode === null && d.child.signalCode === null;
   // Read before sandboxd is stopped: once it exits, its sessions are no longer its children.
