@@ -234,7 +234,7 @@ export class PlatformFactorySandbox extends FactorySandbox<PlatformFactorySandbo
       }
       throw error;
     }
-    const logs = found.logEntries?.map(entry => `[${entry.level}] ${entry.message}`) ?? [];
+    const logs = found.logEntries?.map(entry => `[${entry.timestamp}] [${entry.level}] ${entry.message}`) ?? [];
     return {
       buildId,
       templateId: found.templateId,

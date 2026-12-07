@@ -1,6 +1,7 @@
+import { isEnvironmentBuildActive } from '@mastra/playground-ui/components/EnvironmentBuild';
 import type { EnvironmentBuild } from '@mastra/playground-ui/components/EnvironmentBuild';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
-import { useRef } from 'react';
+import { useCallback, useEffect, useRef, useState } from 'react';
 
 import { useApiConfig } from '../api/config';
 import { queryKeys } from '../api/keys';
@@ -65,10 +66,6 @@ const ACTIVE_BUILD_POLL_MS = 10_000;
 const PIN_WAIT_POLL_MS = 5_000;
 const PIN_WAIT_MAX_POLLS = 12;
 
-function isActive(build: EnvironmentBuild | undefined) {
-  return build?.status === 'pending' || build?.status === 'building';
-}
-
 /**
  * Live status of one build, polled every 10 s only while it is pending or
  * building. The environment query itself never polls; when the build settles
@@ -92,7 +89,7 @@ export function useEnvironmentBuildQuery(factoryId: string | undefined, buildId:
         queryKeys.factoryEnvironmentBuild(factoryId, buildId),
       );
       const build = await getEnvironmentBuild(baseUrl, factoryId!, buildId!);
-      if (isActive(previous) && !isActive(build)) {
+      if (isEnvironmentBuildActive(previous) && !isEnvironmentBuildActive(build)) {
         pinPolls.current = 0;
         void queryClient.invalidateQueries({ queryKey: queryKeys.factoryEnvironment(factoryId) });
         void queryClient.invalidateQueries({ queryKey: queryKeys.factoryEnvironmentBuilds(factoryId) });
@@ -104,7 +101,7 @@ export function useEnvironmentBuildQuery(factoryId: string | undefined, buildId:
     },
     enabled: Boolean(factoryId && buildId),
     refetchInterval: query => {
-      if (isActive(query.state.data)) return ACTIVE_BUILD_POLL_MS;
+      if (isEnvironmentBuildActive(query.state.data)) return ACTIVE_BUILD_POLL_MS;
       if (awaitingPin(query.state.data) && pinPolls.current < PIN_WAIT_MAX_POLLS) return PIN_WAIT_POLL_MS;
       return false;
     },
@@ -119,4 +116,55 @@ export function useEnvironmentBuildsQuery(factoryId: string | undefined, enabled
     queryFn: () => listEnvironmentBuilds(baseUrl, factoryId!),
     enabled: Boolean(factoryId) && enabled,
   });
+}
+
+/** How often a running build's log is read for new lines. */
+const LIVE_LOG_POLL_MS = 2_000;
+
+/**
+ * One build's log, read a page at a time from where the last read ended.
+ * While the build runs, new lines are read every 2 s; once it finishes,
+ * `loadMore` reads the next page until a read returns none. `latest` is the
+ * newest read of the build, for its status and failure reason.
+ */
+export function useEnvironmentBuildLog(factoryId: string, build: EnvironmentBuild) {
+  const { baseUrl } = useApiConfig();
+  const [log, setLog] = useState<{ lines?: string[]; latest?: EnvironmentBuild; caughtUp: boolean; error?: string }>({
+    caughtUp: false,
+  });
+  const offset = useRef(0);
+  const reading = useRef(false);
+  const live = isEnvironmentBuildActive(log.latest ?? build);
+
+  const loadMore = useCallback(async () => {
+    if (reading.current) return;
+    reading.current = true;
+    try {
+      const read = await getEnvironmentBuild(baseUrl, factoryId, build.buildId, { logsOffset: offset.current });
+      const page = read.logs ?? [];
+      offset.current += page.length;
+      // An empty page keeps the same lines, so polling a quiet build doesn't re-render the log.
+      setLog(previous => ({
+        lines: page.length > 0 ? [...(previous.lines ?? []), ...page] : (previous.lines ?? []),
+        latest: read,
+        caughtUp: page.length === 0,
+      }));
+    } catch (err) {
+      setLog(previous => ({ ...previous, error: err instanceof Error ? err.message : 'Failed to load the build log' }));
+    } finally {
+      reading.current = false;
+    }
+  }, [baseUrl, factoryId, build.buildId]);
+
+  useEffect(() => {
+    void loadMore();
+  }, [loadMore]);
+
+  useEffect(() => {
+    if (!live) return;
+    const timer = setInterval(() => void loadMore(), LIVE_LOG_POLL_MS);
+    return () => clearInterval(timer);
+  }, [live, loadMore]);
+
+  return { ...log, live, loadMore };
 }

@@ -4,13 +4,19 @@ import { toast } from '@mastra/playground-ui/components/Toaster';
 import { SettingsContainer, SettingsRow, SettingsSkeleton } from '@mastra/playground-ui/new/settings';
 
 import {
+  useEnvironmentBuildLog,
   useEnvironmentBuildQuery,
   useEnvironmentBuildsQuery,
   useFactoryEnvironmentQuery,
   useRequestEnvironmentBuildMutation,
 } from '../../../../hooks/useFactoryEnvironment';
 import type { FactoryEnvironmentPayload } from '../../workspaces/services/environment';
-import { EnvironmentBuildHistory, EnvironmentBuildStatus } from '@mastra/playground-ui/components/EnvironmentBuild';
+import {
+  EnvironmentBuildHistory,
+  EnvironmentBuildLog,
+  EnvironmentBuildStatus,
+} from '@mastra/playground-ui/components/EnvironmentBuild';
+import type { EnvironmentBuild } from '@mastra/playground-ui/components/EnvironmentBuild';
 import { BuildTriggersRows } from './environment/BuildTriggersBlock';
 import { providerLine, SandboxBlock } from './environment/SandboxBlock';
 import { AddSandboxEnvButton, SandboxEnvsBlock } from './environment/SandboxEnvsBlock';
@@ -96,11 +102,7 @@ function EnvironmentBlocks({ factoryId, environment }: { factoryId: string; envi
           </SettingsContainer>
         </SettingsSubsection>
       )}
-      {canBuild && environment.sandbox.capabilities.builds.history && (
-        <SettingsSubsection scope="factory" title="Build history">
-          <BuildHistory factoryId={factoryId} />
-        </SettingsSubsection>
-      )}
+      {canBuild && <BuildHistory factoryId={factoryId} environment={environment} />}
     </>
   );
 }
@@ -115,6 +117,8 @@ function BuildNow({ factoryId, environment }: { factoryId: string; environment: 
       {
         onSuccess: started => {
           if (started.outcome === 'started') toast.success('Build started');
+          else if (started.reason === 'starting' || started.reason === 'in_progress')
+            toast.info('A build is already running');
           else toast.error(`Build not started: ${started.reason ?? started.outcome}`);
         },
         onError: err => toast.error(err instanceof Error ? err.message : 'Failed to start the build'),
@@ -131,18 +135,46 @@ function BuildNow({ factoryId, environment }: { factoryId: string; environment: 
   );
 }
 
-function BuildHistory({ factoryId }: { factoryId: string }) {
-  const buildsQuery = useEnvironmentBuildsQuery(factoryId, true);
+/**
+ * The provider's build history, or, for a provider that keeps none, the last
+ * build alone. The last build's row carries its live status.
+ */
+function BuildHistory({ factoryId, environment }: { factoryId: string; environment: FactoryEnvironmentPayload }) {
+  const history = environment.sandbox.capabilities.builds.history;
+  const buildsQuery = useEnvironmentBuildsQuery(factoryId, history);
+  const lastBuildQuery = useEnvironmentBuildQuery(factoryId, environment.build?.buildId);
+  const last = lastBuildQuery.data;
+  const builds = history
+    ? buildsQuery.data?.map(build => (build.buildId === last?.buildId ? { ...build, ...last } : build))
+    : environment.build
+      ? last && [last]
+      : [];
+  const query = history ? buildsQuery : lastBuildQuery;
+  const title = history ? 'Build history' : 'Latest build';
   return (
-    <EnvironmentBuildHistory
-      builds={buildsQuery.data}
-      error={
-        buildsQuery.isError
-          ? buildsQuery.error instanceof Error
-            ? buildsQuery.error.message
-            : 'Failed to load builds'
-          : undefined
-      }
+    <SettingsSubsection scope="factory" title={title}>
+      <EnvironmentBuildHistory
+        label={title}
+        builds={builds}
+        error={
+          query.isError ? (query.error instanceof Error ? query.error.message : 'Failed to load builds') : undefined
+        }
+        renderDetail={build => <BuildDetail key={build.buildId} factoryId={factoryId} build={build} />}
+      />
+    </SettingsSubsection>
+  );
+}
+
+function BuildDetail({ factoryId, build }: { factoryId: string; build: EnvironmentBuild }) {
+  const log = useEnvironmentBuildLog(factoryId, build);
+  return (
+    <EnvironmentBuildLog
+      build={log.latest ?? build}
+      lines={log.lines}
+      live={log.live}
+      caughtUp={log.caughtUp}
+      error={log.error}
+      onLoadMore={log.loadMore}
     />
   );
 }

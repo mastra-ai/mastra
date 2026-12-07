@@ -12,8 +12,14 @@ export interface EnvironmentBuild {
   startedAt?: string;
   finishedAt?: string;
   error?: string;
-  /** Log lines, as the provider streams them. */
+  /** The build step that failed, when the provider reports it. */
+  failedStep?: string;
+  /** One page of log lines, when the read asked for them with `logsOffset`. */
   logs?: string[];
+}
+
+export function isEnvironmentBuildActive(build: Pick<EnvironmentBuild, 'status'> | undefined): boolean {
+  return build?.status === 'pending' || build?.status === 'building';
 }
 
 export const ENVIRONMENT_BUILD_STATUS: Record<

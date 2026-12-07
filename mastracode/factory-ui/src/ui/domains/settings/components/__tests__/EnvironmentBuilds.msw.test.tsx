@@ -4,7 +4,7 @@ import { screen, waitFor, within } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import { http, HttpResponse } from 'msw';
 import { MemoryRouter, Route, Routes } from 'react-router';
-import { describe, expect, it } from 'vitest';
+import { afterEach, describe, expect, it, vi } from 'vitest';
 
 import { server } from '../../../../../../e2e/ui/msw-server';
 import { renderWithProviders, TEST_BASE_URL } from '../../../../../../e2e/ui/render';
@@ -78,6 +78,10 @@ function renderEnvironmentSettings() {
 }
 
 describe('Environment builds', () => {
+  afterEach(() => {
+    vi.unstubAllGlobals();
+  });
+
   it('shows no build blocks for a sandbox without the builds capability', async () => {
     useFactory();
     useEnvironment({ environment: customEnvironment() });
@@ -90,7 +94,7 @@ describe('Environment builds', () => {
     expect(screen.queryByRole('switch', { name: 'Rebuild on push' })).toBeNull();
   });
 
-  it('builds now from the Builds header, polls until ready, and lists no history on platform', async () => {
+  it('builds now from the Builds header, polls until ready, and shows only the latest build on platform', async () => {
     const holder = { environment: environmentPayload() };
     useFactory();
     const reads = useEnvironment(holder);
@@ -110,8 +114,10 @@ describe('Environment builds', () => {
         historyReads += 1;
         return HttpResponse.json({ error: 'no_history' }, { status: 404 });
       }),
-      http.get(`${ENVIRONMENT_URL}/builds/:buildId`, ({ params }) => {
-        const status = statuses.length > 1 ? statuses.shift()! : statuses[0];
+      http.get(`${ENVIRONMENT_URL}/builds/:buildId`, ({ params, request }) => {
+        // Status polls move the build along; the open row's log reads only see where it is.
+        const logRead = new URL(request.url).searchParams.has('logsOffset');
+        const status = !logRead && statuses.length > 1 ? statuses.shift()! : statuses[0];
         return HttpResponse.json({ build: { buildId: params.buildId, status, templateId: 'tpl-1' } });
       }),
     );
@@ -123,9 +129,10 @@ describe('Environment builds', () => {
 
     expect(await screen.findByText('Build started')).toBeInTheDocument();
     expect(posts).toBe(1);
-    expect(await screen.findByText('Building')).toBeInTheDocument();
+    // The header badge and the Latest build row both carry the status.
+    expect(await screen.findAllByText('Building')).toHaveLength(2);
     window.dispatchEvent(new Event('visibilitychange'));
-    expect(await screen.findByText('Ready', {}, { timeout: 5_000 })).toBeInTheDocument();
+    await waitFor(() => expect(screen.getAllByText('Ready')).toHaveLength(2), { timeout: 5_000 });
     const readsAtReady = reads.count;
     holder.environment = { ...holder.environment, activeTemplateId: 'tpl-1' };
     await waitFor(() => expect(reads.count).toBeGreaterThan(readsAtReady), { timeout: 8_000 });
@@ -134,6 +141,8 @@ describe('Environment builds', () => {
     expect(reads.count).toBe(readsAtPin);
     expect(historyReads).toBe(0);
     expect(screen.getByRole('heading', { name: 'Builds' })).toBeInTheDocument();
+    expect(screen.getByRole('heading', { name: 'Latest build' })).toBeInTheDocument();
+    expect(screen.getByRole('list', { name: 'Latest build' })).toHaveTextContent('Ready');
     expect(screen.queryByRole('button', { name: /^Build tpl/ })).toBeNull();
   }, 25_000);
 
@@ -267,26 +276,198 @@ describe('Environment builds', () => {
     await waitFor(() => expect(patches.at(-1)).toEqual({ buildTriggers: { schedule: { enabled: false } } }));
   });
 
-  it('lists the provider history and opens a failed build to its logs', async () => {
+  it('lists the provider history, opens the failed newest build to its step, error and log, and opens others on click', async () => {
     const holder = { environment: e2bEnvironment() };
     useFactory();
     useEnvironment(holder);
-    server.use(http.get(`${ENVIRONMENT_URL}/builds`, () => HttpResponse.json({ builds: buildHistory() })));
+    const logReads: string[] = [];
+    server.use(
+      http.get(`${ENVIRONMENT_URL}/builds`, () => HttpResponse.json({ builds: buildHistory() })),
+      http.get(`${ENVIRONMENT_URL}/builds/:buildId`, ({ params, request }) => {
+        const buildId = String(params.buildId);
+        const offset = Number(new URL(request.url).searchParams.get('logsOffset'));
+        logReads.push(`${buildId}@${offset}`);
+        if (buildId === 'tpl-1:bld-2') {
+          const log = ['[builder 3/7] RUN pnpm install', '[stderr]: ERR_PNPM_FETCH 404'];
+          return HttpResponse.json({
+            build: {
+              buildId,
+              status: 'failed',
+              error: 'failed to run command: exit status 1',
+              failedStep: '3',
+              logs: log.slice(offset),
+            },
+          });
+        }
+        return HttpResponse.json({ build: { buildId, status: 'ready', logs: offset === 0 ? ['done'] : [] } });
+      }),
+    );
 
     renderEnvironmentSettings();
     const user = userEvent.setup();
 
-    expect(await screen.findByRole('heading', { name: 'Builds' })).toBeInTheDocument();
     const failed = await screen.findByRole('button', { name: 'Build tpl-1:bld-2' });
     const ready = screen.getByRole('button', { name: 'Build tpl-1:bld-1' });
     expect(within(failed).getByText('Failed')).toBeInTheDocument();
     expect(within(ready).getByText('Ready')).toBeInTheDocument();
-    expect(screen.queryByText(/ERR_PNPM_FETCH/)).toBeNull();
+    expect(failed).toHaveAttribute('aria-expanded', 'true');
+    expect(ready).toHaveAttribute('aria-expanded', 'false');
+    expect(await screen.findByText('Step 3 failed: failed to run command: exit status 1')).toBeInTheDocument();
+    const log = screen.getByRole('log', { name: 'Build log' });
+    expect(log).toHaveTextContent('ERR_PNPM_FETCH 404');
+    expect(log).not.toHaveTextContent('[stderr]');
+    expect(log.querySelector('[data-step="3"]')).toHaveTextContent('Step 3/7RUN pnpm install');
+    expect(logReads).not.toContain('tpl-1:bld-1@0');
+
+    await user.click(ready);
+    expect(await screen.findByText('done')).toBeInTheDocument();
+    expect(logReads).toContain('tpl-1:bld-1@0');
 
     await user.click(failed);
-    expect(screen.getByText('pnpm install exited with 1')).toBeInTheDocument();
-    expect(screen.getByText(/ERR_PNPM_FETCH 404/)).toBeInTheDocument();
-    expect(failed).toHaveAttribute('aria-expanded', 'true');
+    expect(failed).toHaveAttribute('aria-expanded', 'false');
+    expect(screen.queryByText(/ERR_PNPM_FETCH/)).toBeNull();
+  });
+
+  it('streams a running build log by reading from where the last read ended', async () => {
+    const holder = {
+      environment: environmentPayload({ build: { buildId: 'bld-1', attemptedAt: '2026-10-08T10:00:00Z' } }),
+    };
+    useFactory();
+    useEnvironment(holder);
+    const offsets: number[] = [];
+    const arriving = [['Step 1/3'], ['Step 2/3', 'Step 3/3']];
+    server.use(
+      http.get(`${ENVIRONMENT_URL}/builds/:buildId`, ({ params, request }) => {
+        const offset = new URL(request.url).searchParams.get('logsOffset');
+        if (offset === null) return HttpResponse.json({ build: { buildId: params.buildId, status: 'building' } });
+        offsets.push(Number(offset));
+        const page = arriving.shift() ?? [];
+        const status = arriving.length > 0 || page.length > 0 ? 'building' : 'ready';
+        return HttpResponse.json({ build: { buildId: params.buildId, status, logs: page } });
+      }),
+    );
+
+    renderEnvironmentSettings();
+
+    const row = await screen.findByRole('button', { name: 'Build bld-1' });
+    expect(row).toHaveAttribute('aria-expanded', 'true');
+    expect(await screen.findByText('Step 1/3')).toBeInTheDocument();
+    await waitFor(() => expect(screen.getByLabelText('Build log')).toHaveTextContent('Step 3/3'), { timeout: 5_000 });
+    await waitFor(() => expect(offsets).toEqual([0, 1, 3]), { timeout: 5_000 });
+    await new Promise(resolve => setTimeout(resolve, 2_500));
+    expect(offsets).toEqual([0, 1, 3]);
+  }, 15_000);
+
+  it('loads a finished build log a page at a time until a read returns no lines', async () => {
+    const holder = {
+      environment: environmentPayload({ build: { buildId: 'bld-1', attemptedAt: '2026-10-08T10:00:00Z' } }),
+    };
+    useFactory();
+    useEnvironment(holder);
+    // The end of the log is always in view, so each page read leads to the next until it's caught up.
+    vi.stubGlobal(
+      'IntersectionObserver',
+      class {
+        constructor(private readonly notify: (entries: Array<{ isIntersecting: boolean }>) => void) {}
+        observe() {
+          this.notify([{ isIntersecting: true }]);
+        }
+        unobserve() {}
+        disconnect() {}
+      },
+    );
+    const pages: Record<string, string[]> = { '0': ['line 1', 'line 2'], '2': ['line 3'] };
+    server.use(
+      http.get(`${ENVIRONMENT_URL}/builds/:buildId`, ({ params, request }) => {
+        const offset = new URL(request.url).searchParams.get('logsOffset');
+        const logs = offset === null ? undefined : (pages[offset] ?? []);
+        return HttpResponse.json({ build: { buildId: params.buildId, status: 'ready', ...(logs ? { logs } : {}) } });
+      }),
+    );
+
+    renderEnvironmentSettings();
+    const user = userEvent.setup();
+
+    const row = await screen.findByRole('button', { name: 'Build bld-1' });
+    expect(row).toHaveAttribute('aria-expanded', 'false');
+    await user.click(row);
+    expect(await screen.findByText(/line 2/)).toBeInTheDocument();
+
+    await waitFor(() => expect(screen.getByLabelText('Build log')).toHaveTextContent('line 3'));
+    const rows = screen.getByRole('log', { name: 'Build log' }).querySelectorAll('[data-line]');
+    expect([...rows].map(row => row.textContent)).toEqual(['line 1', 'line 2', 'line 3']);
+  });
+
+  it('shows every level, then hides lines below the chosen minimum level', async () => {
+    const holder = {
+      environment: environmentPayload({ build: { buildId: 'bld-1', attemptedAt: '2026-10-08T10:00:00Z' } }),
+    };
+    useFactory();
+    useEnvironment(holder);
+    const log = [
+      '[2026-10-08T10:00:00.000Z] [info] [builder 1/2] RUN pnpm install',
+      '[2026-10-08T10:00:04.300Z] [debug] Uploading layer: c4d0e9eb',
+      '[2026-10-08T10:00:05.000Z] [warn] [builder 1/2] [stderr]: deprecated package',
+    ];
+    server.use(
+      http.get(`${ENVIRONMENT_URL}/builds/:buildId`, ({ params, request }) => {
+        const offset = new URL(request.url).searchParams.get('logsOffset');
+        const logs = offset === null ? undefined : log.slice(Number(offset));
+        return HttpResponse.json({ build: { buildId: params.buildId, status: 'ready', ...(logs ? { logs } : {}) } });
+      }),
+    );
+
+    renderEnvironmentSettings();
+    const user = userEvent.setup({ pointerEventsCheck: 0 });
+
+    await user.click(await screen.findByRole('button', { name: 'Build bld-1' }));
+    const view = await screen.findByRole('log', { name: 'Build log' });
+    expect(view).toHaveTextContent('RUN pnpm install');
+    expect(view).toHaveTextContent('Uploading layer');
+    expect(view.querySelector('[data-line="2"] [data-elapsed]')).toHaveAttribute('data-elapsed', '4.3s');
+
+    await user.click(screen.getByRole('button', { name: 'Min level: DEBUG' }));
+    await user.click(await screen.findByRole('menuitemradio', { name: 'WARN' }));
+    await waitFor(() => expect(view).not.toHaveTextContent('Uploading layer'));
+    expect(view).not.toHaveTextContent('RUN pnpm install');
+    expect(view).toHaveTextContent('deprecated package');
+
+    await user.click(screen.getByRole('button', { name: 'Min level: WARN' }));
+    await user.click(await screen.findByRole('menuitemradio', { name: 'DEBUG' }));
+    const order = () => [...view.querySelectorAll('[data-line]')].map(row => row.getAttribute('data-line'));
+    await waitFor(() => expect(order()).toEqual(['1', '2', '3']));
+    await user.click(screen.getByRole('button', { name: 'Time, oldest first' }));
+    expect(order()).toEqual(['3', '2', '1']);
+    expect(screen.getByRole('button', { name: 'Time, newest first' })).toBeInTheDocument();
+
+    await user.click(screen.getByRole('button', { name: 'Min level: DEBUG' }));
+    await user.click(await screen.findByRole('menuitemradio', { name: 'ERROR' }));
+    expect(await screen.findByText('No lines at this level.')).toBeInTheDocument();
+    await user.click(screen.getByRole('button', { name: 'Min level: ERROR' }));
+    await user.click(await screen.findByRole('menuitemradio', { name: 'DEBUG' }));
+    await waitFor(() => expect(order()).toEqual(['3', '2', '1']));
+
+    const writeText = vi.spyOn(navigator.clipboard, 'writeText').mockResolvedValue();
+    await user.click(screen.getByRole('button', { name: 'Build log actions' }));
+    await user.click(await screen.findByRole('menuitem', { name: 'Copy log' }));
+    expect(writeText).toHaveBeenCalledWith(expect.stringContaining('RUN pnpm install'));
+    expect(writeText.mock.calls[0]?.[0].split('\n')).toHaveLength(3);
+  });
+
+  it('says a build is already running when Build now lands while one starts', async () => {
+    const holder = { environment: environmentPayload() };
+    useFactory();
+    useEnvironment(holder);
+    server.use(
+      http.post(`${ENVIRONMENT_URL}/build`, () => HttpResponse.json({ outcome: 'skipped', reason: 'starting' })),
+    );
+
+    renderEnvironmentSettings();
+    const user = userEvent.setup();
+
+    await user.click(await screen.findByRole('button', { name: 'Build now' }));
+    expect(await screen.findByText('A build is already running')).toBeInTheDocument();
+    expect(screen.queryByText(/Build not started/)).toBeNull();
   });
 
   it('refreshes the build history after Build now so the new build is listed', async () => {

@@ -1,5 +1,6 @@
 import { useState } from 'react';
-import { ENVIRONMENT_BUILD_STATUS, formatEnvironmentBuildTime } from './environment-build';
+import type { ReactNode } from 'react';
+import { ENVIRONMENT_BUILD_STATUS, formatEnvironmentBuildTime, isEnvironmentBuildActive } from './environment-build';
 import type { EnvironmentBuild } from './environment-build';
 import { Badge } from '@/ds/components/Badge';
 import { DisclosureChevron } from '@/ds/components/DisclosureChevron';
@@ -9,25 +10,42 @@ import { SettingsContainer, SettingsEmptyRow, SettingsNoticeRow, SettingsSkeleto
 import { focusRing } from '@/ds/primitives/transitions';
 import { cn } from '@/lib/utils';
 
-/** The provider's build history, newest first; a row opens to its error and logs. */
+/**
+ * Builds, newest first. A row opens to `renderDetail`, which reads that
+ * build's error and log. The newest build starts open while it runs or when
+ * it failed.
+ */
 export function EnvironmentBuildHistory({
   builds,
   error,
+  label = 'Build history',
+  renderDetail,
 }: {
   builds: EnvironmentBuild[] | undefined;
   error: string | undefined;
+  label?: string;
+  renderDetail: (build: EnvironmentBuild) => ReactNode;
 }) {
   // Only the loaded builds make a list; the error, skeleton and empty row are single rows of the same card.
   const listed = !error && builds !== undefined && builds.length > 0;
   return (
-    <SettingsContainer role={listed ? 'list' : undefined} aria-label={listed ? 'Build history' : undefined}>
-      <BuildHistoryRows builds={builds} error={error} />
+    <SettingsContainer role={listed ? 'list' : undefined} aria-label={listed ? label : undefined}>
+      <BuildHistoryRows builds={builds} error={error} renderDetail={renderDetail} />
     </SettingsContainer>
   );
 }
 
-function BuildHistoryRows({ builds, error }: { builds: EnvironmentBuild[] | undefined; error: string | undefined }) {
-  const [open, setOpen] = useState<string>();
+function BuildHistoryRows({
+  builds,
+  error,
+  renderDetail,
+}: {
+  builds: EnvironmentBuild[] | undefined;
+  error: string | undefined;
+  renderDetail: (build: EnvironmentBuild) => ReactNode;
+}) {
+  // Rows the reader opened or closed; the rest follow the default.
+  const [toggled, setToggled] = useState<Record<string, boolean>>({});
 
   if (error) {
     return (
@@ -41,10 +59,10 @@ function BuildHistoryRows({ builds, error }: { builds: EnvironmentBuild[] | unde
 
   return (
     <>
-      {builds.map(build => {
+      {builds.map((build, index) => {
         const status = ENVIRONMENT_BUILD_STATUS[build.status];
-        const expanded = open === build.buildId;
-        const detail = build.error || (build.logs && build.logs.length > 0);
+        const expanded =
+          toggled[build.buildId] ?? (index === 0 && (isEnvironmentBuildActive(build) || build.status === 'failed'));
         return (
           <div key={build.buildId} role="listitem" className="flex flex-col gap-3">
             <button
@@ -52,7 +70,7 @@ function BuildHistoryRows({ builds, error }: { builds: EnvironmentBuild[] | unde
               className={cn('flex w-full items-center gap-3 rounded-sm text-left', focusRing)}
               aria-expanded={expanded}
               aria-label={`Build ${build.buildId}`}
-              onClick={() => setOpen(expanded ? undefined : build.buildId)}
+              onClick={() => setToggled(previous => ({ ...previous, [build.buildId]: !expanded }))}
             >
               <DisclosureChevron direction="right" className="size-icon-sm" />
               <Badge size="sm" variant={status.variant}>
@@ -76,25 +94,7 @@ function BuildHistoryRows({ builds, error }: { builds: EnvironmentBuild[] | unde
                 {build.templateId ?? build.buildId}
               </Txt>
             </button>
-            {expanded && (
-              <div className="flex flex-col gap-2">
-                {build.error && (
-                  <Txt as="p" font="mono" variant="meta" className="text-destructive whitespace-pre-wrap">
-                    {build.error}
-                  </Txt>
-                )}
-                {build.logs && build.logs.length > 0 && (
-                  <pre className="bg-surface2 max-h-64 overflow-auto rounded-md p-3 font-mono text-caption whitespace-pre-wrap">
-                    {build.logs.join('\n')}
-                  </pre>
-                )}
-                {!detail && (
-                  <Txt as="p" variant="meta" tone="muted">
-                    No logs for this build.
-                  </Txt>
-                )}
-              </div>
-            )}
+            {expanded && renderDetail(build)}
           </div>
         );
       })}
