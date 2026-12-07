@@ -615,14 +615,28 @@ export class InMemoryKnowledgeSequencesStorage extends KnowledgeSequencesStorage
     return visible;
   }
 
+  /** Whether a link's target is still there for `read`: a link to an item needs the item live and readable. */
+  targetVisible(read: KnowledgeReadScope): (link: KnowledgePageBodyLink) => boolean {
+    const visible = new Set<string>();
+    for (const item of this.#s.items.values()) {
+      if (!item.deletedAt && this.#s.sequences.has(item.sequenceId) && this.#stampVisible(item, read)) {
+        visible.add(keyOf(item.sequenceId, item.id));
+      }
+    }
+    return link => !link.toItemId || (link.toPageId !== null && visible.has(keyOf(link.toPageId, link.toItemId)));
+  }
+
   itemLinkEdges(read: KnowledgeReadScope): Array<{ fromPageId: string; toPageId: string; count: number }> {
+    const targetVisible = this.targetVisible(read);
     // One edge per linking item and target, whatever the ref's count: an item links a page or doesn't.
     return this.#linkingItems(read).flatMap(({ item, links }) =>
-      [...new Set(links.flatMap(link => (link.toPageId === null ? [] : [link.toPageId])))].map(toPageId => ({
-        fromPageId: item.sequenceId,
-        toPageId,
-        count: 1,
-      })),
+      [...new Set(links.flatMap(link => (link.toPageId === null || !targetVisible(link) ? [] : [link.toPageId])))].map(
+        toPageId => ({
+          fromPageId: item.sequenceId,
+          toPageId,
+          count: 1,
+        }),
+      ),
     );
   }
 }

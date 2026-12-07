@@ -426,7 +426,7 @@ describe('timeline item body links', () => {
     ]);
   });
 
-  it('keeps the page backlink to a removed item after reindexing, but not an unknown item', async () => {
+  it('drops the backlink to a removed item, with no fallback to its page, after reindexing', async () => {
     const { storage, scope, timeline, write, edges } = await setup();
     const item = await write('decision', 'a decision');
     const source = await storage.createPage({
@@ -437,12 +437,13 @@ describe('timeline item body links', () => {
       provenance,
     });
     await syncKnowledgePageBodyLinks(storage, source);
+    expect(await edges(timeline.id)).toEqual([[source.id, 'body', 1]]);
     await storage.sequences.removeItems({
       sequenceId: timeline.id,
       items: [{ externalId: 'decision', writtenBy: 'test' }],
     });
     await reindexKnowledgeLinks(storage);
-    expect(await edges(timeline.id)).toEqual([[source.id, 'body', 1]]);
+    expect(await edges(timeline.id)).toEqual([]);
     expect(await storage.listItemLinks({ pageId: timeline.id, read: 'all' })).toEqual([]);
   });
 

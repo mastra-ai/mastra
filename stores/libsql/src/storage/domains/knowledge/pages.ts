@@ -1977,19 +1977,31 @@ export class LibSQLKnowledgePages implements KnowledgePageStore {
     const sources: string[] = [];
     const args: InValue[] = [];
     if (wanted.has('body')) {
+      const itemTables = this.#itemLinks && (await this.#hasItemLinkTables()) ? this.#itemLinks : undefined;
+      // A link to an item counts only while that item is live and readable; it never falls back to its page.
+      const targetLive = (alias: string): Fragment => {
+        if (!itemTables) return { sql: `${alias}.toItemId IS NULL`, args: [] };
+        const stamped = stampReadable('ti', read);
+        return {
+          sql: `(${alias}.toItemId IS NULL OR EXISTS (SELECT 1 FROM "${itemTables.items}" ti WHERE ti.sequenceId = ${alias}.toPageId AND ti.id = ${alias}.toItemId AND ti.deletedAt IS NULL AND ${stamped.sql}))`,
+          args: stamped.args,
+        };
+      };
       const near = touches('l.fromPageId', 'l.toPageId');
+      const live = targetLive('l');
       sources.push(
-        `SELECT l.fromPageId AS fromPageId, l.toPageId AS toPageId, 'body' AS kind, l.count AS count FROM "${T.links}" l WHERE l.toPageId IS NOT NULL AND ${near.sql}`,
+        `SELECT l.fromPageId AS fromPageId, l.toPageId AS toPageId, 'body' AS kind, l.count AS count FROM "${T.links}" l WHERE l.toPageId IS NOT NULL AND ${near.sql} AND ${live.sql}`,
       );
-      args.push(...near.args);
-      if (this.#itemLinks && (await this.#hasItemLinkTables())) {
+      args.push(...near.args, ...live.args);
+      if (itemTables) {
         // One link per live item and target page, whatever its ref count.
         const itemNear = touches('il.sequenceId', 'il.toPageId');
+        const itemLive = targetLive('il');
         const stamped = stampReadable('i', read);
         sources.push(
-          `SELECT il.sequenceId AS fromPageId, il.toPageId AS toPageId, 'body' AS kind, 1 AS count FROM (SELECT DISTINCT il.sequenceId, il.itemId, il.toPageId FROM "${this.#itemLinks.links}" il WHERE il.toPageId IS NOT NULL AND ${itemNear.sql}) il JOIN "${this.#itemLinks.items}" i ON i.sequenceId = il.sequenceId AND i.id = il.itemId AND i.deletedAt IS NULL WHERE ${stamped.sql}`,
+          `SELECT il.sequenceId AS fromPageId, il.toPageId AS toPageId, 'body' AS kind, 1 AS count FROM (SELECT DISTINCT il.sequenceId, il.itemId, il.toPageId FROM "${itemTables.links}" il WHERE il.toPageId IS NOT NULL AND ${itemNear.sql} AND ${itemLive.sql}) il JOIN "${itemTables.items}" i ON i.sequenceId = il.sequenceId AND i.id = il.itemId AND i.deletedAt IS NULL WHERE ${stamped.sql}`,
         );
-        args.push(...itemNear.args, ...stamped.args);
+        args.push(...itemNear.args, ...itemLive.args, ...stamped.args);
       }
     }
     if (wanted.has('note')) {

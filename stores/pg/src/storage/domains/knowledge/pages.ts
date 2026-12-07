@@ -2113,13 +2113,18 @@ export class PgKnowledgePages implements KnowledgePageStore {
           : `(${from} = ANY(${idsParam}) OR ${to} = ANY(${idsParam}))`;
     const branches: string[] = [];
     if (wanted.has('body')) {
+      const itemTables = includeItemLinks ? this.#itemLinks : undefined;
+      // A link to an item counts only while that item is live and readable; it never falls back to its page.
+      const targetLive = (alias: string) =>
+        itemTables
+          ? `(${alias}."toItemId" IS NULL OR EXISTS (SELECT 1 FROM ${this.#q(itemTables.items)} ti WHERE ti."sequenceId" = ${alias}."toPageId" AND ti."id" = ${alias}."toItemId" AND ti."deletedAt" IS NULL AND ${this.#itemStampReadable('ti', filter)}))`
+          : `${alias}."toItemId" IS NULL`;
       // One link per live item and target page, whatever its ref count, summed with the page body's.
-      const itemRows =
-        includeItemLinks && this.#itemLinks
-          ? ` UNION ALL SELECT il."sequenceId", il."toPageId", 1 FROM (SELECT DISTINCT x."sequenceId", x."itemId", x."toPageId" FROM ${this.#q(this.#itemLinks.links)} x WHERE x."toPageId" IS NOT NULL AND ${touch('x."sequenceId"', 'x."toPageId"')}) il JOIN ${this.#q(this.#itemLinks.items)} i ON i."sequenceId" = il."sequenceId" AND i."id" = il."itemId" AND i."deletedAt" IS NULL WHERE ${this.#itemStampReadable('i', filter)}`
-          : '';
+      const itemRows = itemTables
+        ? ` UNION ALL SELECT il."sequenceId", il."toPageId", 1 FROM (SELECT DISTINCT x."sequenceId", x."itemId", x."toPageId" FROM ${this.#q(itemTables.links)} x WHERE x."toPageId" IS NOT NULL AND ${touch('x."sequenceId"', 'x."toPageId"')} AND ${targetLive('x')}) il JOIN ${this.#q(itemTables.items)} i ON i."sequenceId" = il."sequenceId" AND i."id" = il."itemId" AND i."deletedAt" IS NULL WHERE ${this.#itemStampReadable('i', filter)}`
+        : '';
       branches.push(`SELECT l."fromPageId" AS "fromPageId", l."toPageId" AS "toPageId", 'body'::text AS "kind", sum(l."count")::int AS "count"
-        FROM (SELECT pl."fromPageId", pl."toPageId", pl."count" FROM ${this.#links} pl WHERE pl."toPageId" IS NOT NULL AND ${touch('pl."fromPageId"', 'pl."toPageId"')}${itemRows}) l
+        FROM (SELECT pl."fromPageId", pl."toPageId", pl."count" FROM ${this.#links} pl WHERE pl."toPageId" IS NOT NULL AND ${touch('pl."fromPageId"', 'pl."toPageId"')} AND ${targetLive('pl')}${itemRows}) l
         JOIN ${this.#pages} fp ON fp."id" = l."fromPageId" AND fp."deletedAt" IS NULL
         JOIN ${this.#pages} fs ON fs."id" = fp."scopeId"
         JOIN ${this.#pages} tp ON tp."id" = l."toPageId" AND tp."deletedAt" IS NULL
