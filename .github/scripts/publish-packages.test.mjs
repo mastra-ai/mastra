@@ -785,9 +785,11 @@ test('--time-limit kills what the publish started, not just the publish', { time
   mkdirSync(bin);
   writeFileSync(
     path.join(bin, 'pnpm'),
-    `#!/bin/sh\nif [ "$1" = publish ]; then sleep 300 & echo $! > ${pidFile}; wait; fi\nexec ${realPnpm} "$@"\n`,
+    `#!/bin/sh\nif [ "$1" = publish ]; then sleep 300 >/dev/null 2>&1 & echo $! > ${pidFile}; wait; fi\nexec ${realPnpm} "$@"\n`,
     { mode: 0o755 },
   );
+  // The child doesn't hold the publish's output open, so run() returns even
+  // when it survives, and this cleanup stops it.
   let pid;
   t.after(() => {
     try {

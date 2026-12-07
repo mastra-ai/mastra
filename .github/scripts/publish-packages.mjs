@@ -235,6 +235,7 @@ async function registryGet(url, what, { headers = {}, deadline = Infinity, authe
     if ((typeof status === 'number' && !isTransient(status)) || attempt === FETCH_ATTEMPTS) {
       throw new Error(`Could not check ${what}: ${status}`);
     }
+    if (Date.now() + 1000 * attempt >= deadline) throw new Error(`Could not check ${what}: reached the deadline`);
     await sleep(1000 * attempt);
   }
 }
