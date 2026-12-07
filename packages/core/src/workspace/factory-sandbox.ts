@@ -123,6 +123,8 @@ export interface FactorySandboxBuild {
   startedAt?: string;
   finishedAt?: string;
   error?: string;
+  /** The build step that failed, when the provider reports one. */
+  failedStep?: string;
   /** Log lines from the read's `logsOffset` on; absent when no offset was asked for. */
   logs?: string[];
 }

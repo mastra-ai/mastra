@@ -221,6 +221,7 @@ export class E2BFactorySandbox extends FactorySandbox<E2BFactorySandboxSettings>
       templateId: response.templateID,
       status: mapStatus(response.status),
       ...(response.reason?.message ? { error: response.reason.message } : {}),
+      ...(response.reason?.step ? { failedStep: response.reason.step } : {}),
     };
     // Logs only when asked for, so a status poll stays one call.
     if (logsOffset === undefined) return reply;

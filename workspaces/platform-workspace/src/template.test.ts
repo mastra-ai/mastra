@@ -182,32 +182,6 @@ describe('Template', () => {
     });
   });
 
-  it('asks for a rebuild only when told to', async () => {
-    vi.stubEnv('MASTRA_WORKSPACE_PROXY_URL', 'https://proxy.test');
-    const fetchMock = vi.fn().mockImplementation(
-      async () =>
-        new Response(JSON.stringify({ status: 'pending', templateId: 'tpl_123' }), {
-          status: 202,
-          headers: { 'content-type': 'application/json' },
-        }),
-    );
-    const options = {
-      accessToken: 'sk_test',
-      projectId: 'proj_123',
-      environmentId: 'env_123',
-      sandboxProvider: 'e2b' as const,
-      fetch: fetchMock,
-    };
-
-    await Template()
-      .runCmd('pnpm install')
-      .build({ ...options, rebuild: true });
-    await Template().runCmd('pnpm install').build(options);
-
-    expect(JSON.parse(fetchMock.mock.calls[0]![1].body as string).rebuild).toBe(true);
-    expect(JSON.parse(fetchMock.mock.calls[1]![1].body as string)).not.toHaveProperty('rebuild');
-  });
-
   it('reads a build status with its log from an offset, like E2B getBuildStatus', async () => {
     vi.stubEnv('MASTRA_WORKSPACE_PROXY_URL', 'https://proxy.test');
     const status = {

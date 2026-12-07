@@ -64,14 +64,6 @@ export interface SandboxTemplateBuildOptions extends PlatformClientOptions {
   environmentId?: string;
 }
 
-export interface SandboxTemplateStartBuildOptions extends SandboxTemplateBuildOptions {
-  /**
-   * Build again even when this definition's last build failed. A failed build
-   * otherwise stays failed until the definition changes.
-   */
-  rebuild?: boolean;
-}
-
 export interface SandboxTemplateBuildResult {
   status: 'ready' | 'pending' | 'failed';
   templateId: string;
@@ -95,7 +87,7 @@ export interface SandboxTemplateBuilder {
    */
   docker(): SandboxTemplateBuilder;
   /** Start or reuse this template's provider build without provisioning a sandbox. */
-  build(options?: SandboxTemplateStartBuildOptions): Promise<SandboxTemplateBuildResult>;
+  build(options?: SandboxTemplateBuildOptions): Promise<SandboxTemplateBuildResult>;
   runCmd(command: string | string[]): SandboxTemplateBuilder;
   setWorkdir(path: string): SandboxTemplateBuilder;
   /**
@@ -154,7 +146,7 @@ class SerializableSandboxTemplateBuilder implements SandboxTemplateBuilder {
     return this.#append('docker', [true]);
   }
 
-  async build(options: SandboxTemplateStartBuildOptions = {}): Promise<SandboxTemplateBuildResult> {
+  async build(options: SandboxTemplateBuildOptions = {}): Promise<SandboxTemplateBuildResult> {
     return buildSandboxTemplate(this, options);
   }
 
@@ -278,7 +270,7 @@ export function getSandboxTemplateBuildEnvs(template: SandboxTemplateBuilder): R
 
 async function buildSandboxTemplate(
   template: SandboxTemplateBuilder,
-  options: SandboxTemplateStartBuildOptions,
+  options: SandboxTemplateBuildOptions,
 ): Promise<SandboxTemplateBuildResult> {
   const environmentId = options.environmentId ?? process.env.MASTRA_ENVIRONMENT_ID;
   if (!environmentId) {
@@ -294,7 +286,6 @@ async function buildSandboxTemplate(
       environmentId,
       templateDefinition: serializeSandboxTemplate(template),
       ...(templateBuildEnvs !== undefined && { templateBuildEnvs }),
-      ...(options.rebuild === true && { rebuild: true }),
     }),
   });
   return (await response.json()) as SandboxTemplateBuildResult;
@@ -311,6 +302,8 @@ export interface SandboxTemplateBuildStatus {
   status: 'pending' | 'building' | 'ready' | 'failed';
   updatedAt: string;
   error?: string;
+  /** The build step that failed, when the provider reports one. Absent for timeouts and cancellations. */
+  failedStep?: string;
   /** Log lines from `logsOffset` on, masked. Present only when `logsOffset` was passed. */
   logEntries?: SandboxTemplateBuildLogEntry[];
 }

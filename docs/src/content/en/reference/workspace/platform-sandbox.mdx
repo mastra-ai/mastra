@@ -170,8 +170,6 @@ await sandbox.start()
 
 `Template()` supports `cpuCount`, `memoryMB`, `docker`, `runCmd`, `setWorkdir`, `setEnvs`, `aptInstall`, `pipInstall`, and `npmInstall`. Platform serializes the builder internally and computes the content hash. Call `await template.build(options)` to start or reuse that provider build without provisioning a sandbox. It returns `ready`, `pending`, or `failed`, with the template ID and an optional retry hint or error.
 
-A failed build stays failed until the definition changes. To try the same definition again, pass `rebuild: true`:
-
 ```typescript
 const connection = {
   environmentId: 'env_abc',
@@ -179,12 +177,12 @@ const connection = {
   accessToken: process.env.MASTRA_PLATFORM_ACCESS_TOKEN,
 } as const
 
-const result = await template.build({ ...connection, rebuild: true })
+const result = await template.build(connection)
 ```
 
 `template.build()` and `Template.getBuildStatus()` don't read the `PlatformSandbox` constructor's options. Pass the same connection options to each call, or set `MASTRA_ENVIRONMENT_ID`, `MASTRA_PROJECT_ID`, and `MASTRA_PLATFORM_ACCESS_TOKEN`, which they use for any option you leave out.
 
-Read a build's status without starting one with `Template.getBuildStatus({ templateId }, options)`. It resolves to `undefined` when the environment has no build for that template ID. Pass `logsOffset` to also receive the build's log as `logEntries`, each with a `timestamp`, `level`, and `message`. Without `logsOffset`, only the status and any error come back. To read only newer lines, pass `logsOffset` plus the number of entries returned:
+Read a build's status without starting one with `Template.getBuildStatus({ templateId }, options)`. It resolves to `undefined` when the environment has no build for that template ID. A failed build includes `error` and, when the provider reports it, `failedStep`, the build step that failed. Pass `logsOffset` to also receive the build's log as `logEntries`, each with a `timestamp`, `level`, and `message`. Each read returns up to 100 entries. Without `logsOffset`, only the status, error, and failed step come back. To read only newer lines, pass `logsOffset` plus the number of entries returned:
 
 ```typescript
 let logsOffset = 0

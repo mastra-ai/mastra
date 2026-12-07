@@ -291,7 +291,7 @@ describe('E2BFactorySandbox', () => {
         status: sdkStatus,
         logEntries: [logEntry('info', 'cloning'), logEntry('error', 'boom')],
         logs: ['cloning', 'boom'],
-        ...(sdkStatus === 'error' ? { reason: { message: 'setup failed', logEntries: [] } } : {}),
+        ...(sdkStatus === 'error' ? { reason: { message: 'setup failed', step: '8', logEntries: [] } } : {}),
       });
       const build = await sandbox.builds.get(context(), {}, 'tpl_1:bld_1', { logsOffset: 0 });
       expect(sdk.getBuildStatus).toHaveBeenCalledWith(
@@ -303,7 +303,7 @@ describe('E2BFactorySandbox', () => {
         templateId: 'tpl_1',
         status,
         logs: ['[info] cloning', '[error] boom'],
-        ...(sdkStatus === 'error' ? { error: 'setup failed' } : {}),
+        ...(sdkStatus === 'error' ? { error: 'setup failed', failedStep: '8' } : {}),
       });
     });
 

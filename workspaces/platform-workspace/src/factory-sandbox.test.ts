@@ -462,6 +462,7 @@ describe('PlatformFactorySandbox', () => {
             status: 'failed',
             updatedAt: '2026-11-30T00:00:00.000Z',
             error: 'Template build failed',
+            failedStep: '8',
             ...(offset !== null && { logEntries: pages[offset] }),
           }),
           { status: 200 },
@@ -476,6 +477,7 @@ describe('PlatformFactorySandbox', () => {
         templateId: 'tpl_1',
         status: 'failed',
         error: 'Template build failed',
+        failedStep: '8',
         logs: ['[error] step 1', '[error] step 2', '[error] boom'],
       });
       expect(urls.map(url => url.searchParams.get('logsOffset'))).toEqual(['4', '6', '7']);
