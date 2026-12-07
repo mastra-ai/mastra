@@ -110,12 +110,19 @@ export function useBoardContent(
   const sessions = useCardSessions(factoryProjectId);
   const decisions = useItemDecisions(factoryProjectId);
   const attentionReasons = useAttentionReasons(factoryProjectId, decisions.effectByItem);
+  const workingPhases = new Set(
+    catalog.data
+      ?.find(entry => entry.id === board)
+      ?.phases.filter(phase => phase.kind === 'working')
+      .map(phase => phase.id),
+  );
   const interruptedPhases = useInterruptedPhases(
     factoryProjectId,
     decisions.isCurrent && sessions.current && !phases.isPlaceholderData
       ? (phases.data?.workItems ?? [])
           .filter(
             item =>
+              item.stages.some(stage => workingPhases.has(stage)) &&
               Object.keys(item.sessions).length > 0 &&
               !sessions.held.has(item.id) &&
               decisions.effectByItem.get(item.id)?.status !== 'failed',

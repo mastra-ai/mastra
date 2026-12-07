@@ -498,15 +498,26 @@ describe('Board card pending states', () => {
   it('reenters the current phase of a multi-stage card when the board host loads an interrupted run', async () => {
     stubBoardEndpoints();
     const requests: unknown[] = [];
+    const ineligibleReads: string[] = [];
     server.use(
       http.get(`${TEST_BASE_URL}/web/factory/projects/${FACTORY_ID}/work-items`, () =>
-        HttpResponse.json({ workItems: [{ ...workItem, stages: ['triage', 'review'] }] }),
+        HttpResponse.json({
+          workItems: [
+            { ...workItem, stages: ['triage', 'review'] },
+            { ...workItem, id: 'done-item', sourceKey: 'github-issue:2', title: 'Done item', stages: ['done'] },
+            { ...workItem, id: 'resting-item', sourceKey: 'github-issue:3', title: 'Resting item', stages: ['intake'] },
+          ],
+        }),
       ),
       http.get(`${TEST_BASE_URL}/web/factory/projects/${FACTORY_ID}/work-items/${ITEM_ID}/run-state`, () =>
         HttpResponse.json({
           runState: { state: 'needs_attention', phase: 'triage', attempts: 1, probes: 0 },
         }),
       ),
+      http.get(`${TEST_BASE_URL}/web/factory/projects/${FACTORY_ID}/work-items/:itemId/run-state`, ({ params }) => {
+        ineligibleReads.push(String(params.itemId));
+        return HttpResponse.json({ runState: null });
+      }),
       http.post(
         `${TEST_BASE_URL}/web/factory/projects/${FACTORY_ID}/work-items/${ITEM_ID}/transition`,
         async ({ request }) => {
@@ -531,6 +542,9 @@ describe('Board card pending states', () => {
     await user.click(within(card).getByRole('button', { name: 'Retry interrupted run' }));
     await waitFor(() => expect(requests).toEqual([expect.objectContaining({ stage: 'triage', reenter: true })]));
     await waitForMutationsIdle(client);
+    expect(screen.getByRole('article', { name: 'Done item' })).toBeVisible();
+    expect(screen.getByRole('article', { name: 'Resting item' })).toBeVisible();
+    expect(ineligibleReads).toEqual([]);
   });
 
   it('does not offer phase reentry for an interruption in a previous phase', async () => {
