@@ -118,6 +118,17 @@ describe('Knowledge Memory thread and resource scopes are created by their first
     expect(await resource()).toBeUndefined();
   });
 
+  it('a path create into the thread below a parent in another scope is refused, and places no page', async () => {
+    const { page: holidays } = await call('knowledge_page', { op: 'write', scope: 'org:acme', name: 'Holidays' });
+
+    await expect(
+      call('knowledge_page', { op: 'write', scope: 'thread:t-1', parent: holidays.ref, name: 'A/B' }),
+    ).rejects.toThrow(`Parent "${holidays.ref}" is not in scope "thread:t-1".`);
+
+    const { pages } = await store.listPages({ read: 'all', limit: 50 });
+    expect(pages.filter(page => page.name === 'A' || page.name === 'B')).toEqual([]);
+  });
+
   it('a path create into the thread whose page write fails rolls the new thread and resource back with it', async () => {
     const createPage = store.createPage.bind(store);
     store.createPage = async input => {
