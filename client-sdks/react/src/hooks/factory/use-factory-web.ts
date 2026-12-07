@@ -20,6 +20,7 @@ import type {
 } from '@mastra/client-js';
 import type { QueryClient, UseQueryOptions, UseQueryResult } from '@tanstack/react-query';
 import { queryOptions, skipToken, useMutation, useQueries, useQuery, useQueryClient } from '@tanstack/react-query';
+import { useCallback } from 'react';
 
 import { useFactoryWeb } from './context';
 import { factoryWebKeys } from './web-keys';
@@ -55,6 +56,29 @@ export function defaultModelQueryOptions(
 
 export function useDefaultModelQuery({ enabled = true }: { enabled?: boolean } = {}) {
   return useQuery({ ...defaultModelQueryOptions(useFactoryWeb()), enabled });
+}
+
+/** The person's model defaults as a shared session reads them: what has loaded so far, and a read that waits for it. */
+export interface PersonalModelDefaults {
+  data: PersonalModelDefaultsResponse | undefined;
+  error: Error | undefined;
+  /** Resolves with the defaults, reading them if they haven't loaded or the last read failed; rejects when they can't be read. */
+  load: () => Promise<PersonalModelDefaultsResponse>;
+}
+
+/** Reads the person's model defaults for a host to hand to a shared session. */
+export function usePersonalModelDefaults(): PersonalModelDefaults {
+  const web = useFactoryWeb();
+  const queryClient = useQueryClient();
+  const { data, error } = useDefaultModelQuery();
+  const load = useCallback(() => {
+    const options = defaultModelQueryOptions(web);
+    // A failed read keeps the defaults it read before; read again rather than hand back stale ones.
+    return queryClient.getQueryState(options.queryKey)?.status === 'error'
+      ? queryClient.fetchQuery(options)
+      : queryClient.ensureQueryData(options);
+  }, [queryClient, web]);
+  return { data, error: error ?? undefined, load };
 }
 
 export function useSetDefaultModel() {

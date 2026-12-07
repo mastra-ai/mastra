@@ -39,11 +39,6 @@ export const threadGeometryClass = [
 ].join(' ');
 export const chatColumnClass = '[--chat-column:var(--thread-column)] [--chat-edge:var(--thread-edge)]';
 
-/** The composer sits a touch wider than the transcript, at every width: it keeps the
- * reading column but gives back most of its gutter, so it reads as the page's input
- * rather than another message. */
-export const composerColumnClass = 'px-1 md:px-1';
-
 /** Concentric with the pill rows it wraps: their radius (`h-control-sm` ÷ 2) plus the
  * 6px inset (`p-1.5`) and the 1px border that sit between them and the card edge. */
 export const cardRadiusClass = 'rounded-[calc(var(--spacing-control-sm)/2+7px)]';

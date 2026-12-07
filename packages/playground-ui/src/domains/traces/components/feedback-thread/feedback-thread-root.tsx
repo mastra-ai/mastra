@@ -21,8 +21,9 @@ export type FeedbackThreadProps = {
 export function FeedbackThreadRoot({ variant = 'thread', children }: FeedbackThreadProps) {
   return (
     <FeedbackThreadContext.Provider value={{ variant }}>
-      <Comment variant={variant} className="min-h-0 gap-3">
-        {children}
+      <Comment variant={variant} className="min-h-0">
+        {/* The composer, the list and its pagination sit 12px apart in every variant. */}
+        <div className="flex min-h-0 flex-1 flex-col gap-3">{children}</div>
       </Comment>
     </FeedbackThreadContext.Provider>
   );

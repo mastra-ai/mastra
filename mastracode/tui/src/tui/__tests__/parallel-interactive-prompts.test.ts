@@ -40,7 +40,10 @@ function createMockState(): TUIState {
     chatContainer,
     ui: {
       requestRender: vi.fn(),
+      showOverlay: vi.fn(() => ({ hide: vi.fn() })),
     },
+    editor: { handleInput: vi.fn() },
+    inlinePromptChoices: new Map(),
     activeInlineQuestion: undefined,
     activeInlinePlanApproval: undefined,
     pendingInlineQuestions: [],
@@ -97,11 +100,9 @@ describe('Parallel interactive tool calls (issue #13642)', () => {
       expect(state.activeInlineQuestion).toBe(firstComponent);
 
       // Cleanup: resolve both pending prompts
-      state.activeInlineQuestion!.handleInput('y');
-      state.activeInlineQuestion!.handleInput('\r');
+      state.activeInlineQuestion!.submitTypedAnswer('y');
       await p1;
-      state.activeInlineQuestion!.handleInput('y');
-      state.activeInlineQuestion!.handleInput('\r');
+      state.activeInlineQuestion!.submitTypedAnswer('y');
       await p2;
     });
 
@@ -144,11 +145,7 @@ describe('Parallel interactive tool calls (issue #13642)', () => {
       const comp1 = state.activeInlineQuestion!;
 
       // For free-text input questions, type text and press Enter
-      comp1.handleInput('a');
-      comp1.handleInput('n');
-      comp1.handleInput('s');
-      comp1.handleInput('1');
-      comp1.handleInput('\r'); // Enter to submit
+      comp1.submitTypedAnswer('ans1');
 
       // Wait for the first promise to resolve
       await p1;
@@ -160,11 +157,7 @@ describe('Parallel interactive tool calls (issue #13642)', () => {
       const comp2 = state.activeInlineQuestion!;
       expect(comp2).not.toBe(comp1);
 
-      comp2.handleInput('a');
-      comp2.handleInput('n');
-      comp2.handleInput('s');
-      comp2.handleInput('2');
-      comp2.handleInput('\r');
+      comp2.submitTypedAnswer('ans2');
 
       await p2;
 
@@ -174,11 +167,7 @@ describe('Parallel interactive tool calls (issue #13642)', () => {
       expect(state.activeInlineQuestion).toBeDefined();
       const comp3 = state.activeInlineQuestion!;
 
-      comp3.handleInput('a');
-      comp3.handleInput('n');
-      comp3.handleInput('s');
-      comp3.handleInput('3');
-      comp3.handleInput('\r');
+      comp3.submitTypedAnswer('ans3');
 
       await p3;
 
@@ -217,8 +206,7 @@ describe('Parallel interactive tool calls (issue #13642)', () => {
       expect(state.pendingInlineQuestions).toHaveLength(2);
 
       // Answer color → size activates on the size component with the size question.
-      colorComp.handleInput('b');
-      colorComp.handleInput('\r');
+      colorComp.submitTypedAnswer('b');
       await Promise.resolve();
       expect(sizeSpy).toHaveBeenCalledTimes(1);
       expect(sizeSpy.mock.calls[0][0].question).toBe('Pick a size:');
@@ -242,14 +230,12 @@ describe('Parallel interactive tool calls (issue #13642)', () => {
 
       // Answer first
       const comp1 = state.activeInlineQuestion!;
-      comp1.handleInput('y');
-      comp1.handleInput('\r');
+      comp1.submitTypedAnswer('y');
       await p1;
 
       // Answer second
       const comp2 = state.activeInlineQuestion!;
-      comp2.handleInput('n');
-      comp2.handleInput('\r');
+      comp2.submitTypedAnswer('n');
       await p2;
 
       // Both should have been answered
@@ -375,8 +361,7 @@ describe('Parallel interactive tool calls (issue #13642)', () => {
       expect(state.activeInlineQuestion).toBe(colorComp);
 
       // Answer color → resume fires size's tool_suspended → size must activate.
-      colorComp.handleInput('b');
-      colorComp.handleInput('\r');
+      colorComp.submitTypedAnswer('b');
       await Promise.resolve();
       expect(respondToToolSuspension).toHaveBeenCalledWith({ toolCallId: 'color', resumeData: 'b' });
       expect(state.activeInlineQuestion).toBe(sizeComp);

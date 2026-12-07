@@ -1,7 +1,7 @@
 import type { ClientScoreRowData, ListScoresResponse } from '@mastra/client-js';
 import { useState } from 'react';
 import { TraceScoresTabViewEmpty } from './trace-scores-tab-view-empty';
-import { Card } from '@/ds/components/Card';
+import { Card, CardContent } from '@/ds/components/Card';
 import { Metadata } from '@/ds/components/Metadata';
 import { TablePagination } from '@/ds/components/Table/table-pagination';
 import { getShortId } from '@/ds/components/Text';
@@ -42,31 +42,36 @@ function TraceScoreCard({ score, onSelect }: { score: ClientScoreRowData; onSele
   const scorerName = String(score.scorer?.name || score.scorer?.id || 'Scorer');
 
   return (
-    <Card className="relative grid min-w-0 cursor-pointer gap-1.5 px-4 py-3">
-      <button
-        type="button"
-        onClick={onSelect}
-        aria-label={`Score ${getShortId(score.id)}`}
-        className="grid cursor-pointer gap-1 text-left after:absolute after:inset-0 after:content-['']"
-      >
-        <Txt as="span" variant="subheading" tone="ink">
-          {scorerName}
-        </Txt>
-        <strong className="text-title text-foreground tabular-nums [text-box:trim-both_cap_alphabetic]">
-          {String(score.score)}
-        </strong>
-        <Txt as="span" variant="meta" tone="muted" className="tabular-nums">
-          <Metadata>
-            <Metadata.Item>
-              <Txt as="span" variant="meta" font="mono">
-                {getShortId(score.id)}
-              </Txt>
-            </Metadata.Item>
-            <Metadata.Item>{formatDate(createdAt, 'date-time-seconds')}</Metadata.Item>
-          </Metadata>
-        </Txt>
-      </button>
-      {score.reason && <TraceScoreReason reason={score.reason} />}
+    // The button's ::after covers the card, so the whole card opens the score; Read more sits above it.
+    <Card className="relative min-w-0">
+      <CardContent>
+        <div className="grid gap-1.5">
+          <button
+            type="button"
+            onClick={onSelect}
+            aria-label={`Score ${getShortId(score.id)}`}
+            className="grid cursor-pointer gap-1 text-left after:absolute after:inset-0 after:content-['']"
+          >
+            <Txt as="span" variant="subheading" tone="ink">
+              {scorerName}
+            </Txt>
+            <strong className="text-title text-foreground tabular-nums [text-box:trim-both_cap_alphabetic]">
+              {String(score.score)}
+            </strong>
+            <Txt as="span" variant="meta" tone="muted" numeric>
+              <Metadata>
+                <Metadata.Item>
+                  <Txt as="span" variant="meta" font="mono">
+                    {getShortId(score.id)}
+                  </Txt>
+                </Metadata.Item>
+                <Metadata.Item>{formatDate(createdAt, 'date-time-seconds')}</Metadata.Item>
+              </Metadata>
+            </Txt>
+          </button>
+          {score.reason && <TraceScoreReason reason={score.reason} />}
+        </div>
+      </CardContent>
     </Card>
   );
 }

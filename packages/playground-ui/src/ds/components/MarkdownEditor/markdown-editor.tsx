@@ -10,7 +10,7 @@ import type { VariantProps } from 'class-variance-authority';
 import { forwardRef, useMemo, useState } from 'react';
 import type { HTMLAttributes } from 'react';
 import { completionIcon } from './extensions/block-icons';
-import { blockMarks } from './extensions/block-marks';
+import { activeLineMarkup, blockMarks } from './extensions/block-marks';
 import { fileReferences } from './extensions/file-references';
 import { links } from './extensions/links';
 import { livePreview } from './extensions/live-preview';
@@ -19,6 +19,7 @@ import { proseStyle } from './extensions/prose-style';
 import { createLinkCard, createSelectionToolbar } from './extensions/selection-toolbar';
 import { slashCommands } from './extensions/slash-commands';
 import { slashCue } from './extensions/slash-cue';
+import { tabKeys } from './extensions/tab-keys';
 import { FormattingToolbar } from './formatting-toolbar';
 import { LinkCard } from './link-card';
 import { codeLanguages } from '@/ds/components/CodeEditor/code-languages';
@@ -31,14 +32,16 @@ import {
 import { flattenSchemaToVariables } from '@/ds/components/CodeEditor/schema-to-variables';
 import { createVariableCompletionSource } from '@/ds/components/CodeEditor/variable-autocomplete-extension';
 import { variableHighlight } from '@/ds/components/CodeEditor/variable-highlight-extension';
-import { fieldErrorRimWithin, inputSurfaceAndFocusWithinStyle } from '@/ds/primitives/form-element';
+import { fieldErrorRimWithin, inputSurfaceWithinStyle } from '@/ds/primitives/form-element';
 import type { JsonSchema } from '@/lib/json-schema';
 import { cn } from '@/lib/utils';
 
 const markdownEditorVariants = cva('relative transition-colors duration-normal ease-out-custom', {
   variants: {
     variant: {
-      default: cn(inputSurfaceAndFocusWithinStyle, 'rounded-md px-3 py-2', fieldErrorRimWithin),
+      // No focus rim: the caret and the active line's markup show where focus is, and a writing surface that
+      // lights up around the text pulls the eye off it.
+      default: cn(inputSurfaceWithinStyle, 'rounded-md px-3 py-2', fieldErrorRimWithin),
       inline: '',
     },
   },
@@ -67,6 +70,7 @@ const markdownExtensions: Extension[] = [
   blockMarks,
   links,
   formattingKeymap,
+  tabKeys,
   slashCommands,
   slashCue,
   autocompletion({ addToOptions: [{ render: completionIcon, position: 20 }] }),
@@ -95,6 +99,8 @@ export type MarkdownEditorProps = {
   variables?: JsonSchema;
   /** Lines held open while the text is shorter. Defaults to 3, for a document body; a block in a list uses 1. */
   minLines?: number;
+  /** The line holding the caret, or each line the selection touches, shows its markdown as typed, `## ` before a heading; the other lines stay rendered. On by default. */
+  revealMarkupOnActiveLine?: boolean;
 } & VariantProps<typeof markdownEditorVariants> &
   Omit<HTMLAttributes<HTMLDivElement>, 'onChange'>;
 
@@ -108,6 +114,7 @@ export const MarkdownEditor = forwardRef<ReactCodeMirrorRef, MarkdownEditorProps
     files,
     variables,
     minLines = 3,
+    revealMarkupOnActiveLine = true,
     variant,
     className,
     id,
@@ -140,9 +147,10 @@ export const MarkdownEditor = forwardRef<ReactCodeMirrorRef, MarkdownEditorProps
       ...(files?.length ? [fileReferences(files)] : []),
       ...(variables ? variableExtensions(variables) : []),
       ...(editable ? [] : [readOnly]),
+      ...(revealMarkupOnActiveLine ? [activeLineMarkup] : []),
       ...(minLines === 3 ? [] : [Prec.high(EditorView.theme({ '.cm-content': { minHeight: `${minLines}lh` } }))]),
     ],
-    [contentAttributes, toolbar, linkCard, editable, files, variables, minLines],
+    [contentAttributes, toolbar, linkCard, editable, files, variables, minLines, revealMarkupOnActiveLine],
   );
 
   return (
@@ -157,6 +165,7 @@ export const MarkdownEditor = forwardRef<ReactCodeMirrorRef, MarkdownEditorProps
         placeholder={placeholder}
         autoFocus={autoFocus}
         basicSetup={basicSetup}
+        indentWithTab={false}
       />
       <FormattingToolbar toolbar={toolbar} />
       <LinkCard card={linkCard} />

@@ -144,14 +144,14 @@ export const EveryKind: Story = {
         <Code>{'export const config = {};'}</Code>
       </ActivityItem>
       <ActivityItem
-        icon={<IconLayersTwo className="text-badge-purple-indicator" aria-hidden />}
+        icon={<IconLayersTwo tone="purple" aria-hidden />}
         label="factory-phase"
         badges={<Badge size="xs">delta</Badge>}
         detail="Stage: building → review"
         aria-label="Signal: factory-phase"
       />
       <ActivityItem
-        icon={<IconBell2 className="text-warning-foreground" aria-hidden />}
+        icon={<IconBell2 tone="warning" aria-hidden />}
         label="github / issue-opened"
         badges={
           <Badge size="xs" variant="orange">

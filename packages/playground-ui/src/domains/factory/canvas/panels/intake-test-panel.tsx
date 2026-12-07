@@ -33,7 +33,7 @@ export function IntakeTestPanel({
       ) : (
         <>
           <div className="flex items-start justify-between gap-2">
-            <Txt as="h2" variant="card-title-strong" className="min-w-0 break-words">
+            <Txt as="h2" variant="card-title-strong" wrap="anywhere" className="min-w-0">
               {subject}
             </Txt>
             {close}

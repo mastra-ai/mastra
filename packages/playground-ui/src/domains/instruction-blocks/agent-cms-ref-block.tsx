@@ -130,7 +130,7 @@ const RefBlockContent = ({
               {promptBlock.name}
             </Txt>
             {promptBlock.description && (
-              <Txt as="span" variant="meta" tone="muted" className="line-clamp-2">
+              <Txt as="span" variant="meta" tone="muted" lines={2}>
                 {promptBlock.description}
               </Txt>
             )}
@@ -179,7 +179,7 @@ const RefBlockContent = ({
         <>
           <div className="flex items-center gap-1.5 pb-1 text-muted-foreground">
             <IconFileText className="size-icon-sm shrink-0" aria-label="Shared prompt" />
-            <Txt as="span" variant="meta" tone="muted" className="truncate">
+            <Txt as="span" variant="meta" tone="muted" truncate>
               {promptBlock.name}
             </Txt>
             {isDraft && (
@@ -217,7 +217,7 @@ const RefBlockContent = ({
           />
         </>
       ) : (
-        <Txt variant="caption" className="text-warning-foreground">
+        <Txt variant="caption" tone="warning">
           Prompt block not found (ID: {block.promptBlockId})
         </Txt>
       )}

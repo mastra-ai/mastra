@@ -84,7 +84,7 @@ export function PromptBlockPickerDialog({ open, onOpenChange, onSelect }: Prompt
         </DialogHeader>
         <DialogBody>
           {isLoading ? (
-            <div className="flex flex-col items-center justify-center gap-2 py-5 text-muted-foreground">
+            <div className="flex flex-col items-center justify-center gap-2 py-6 text-muted-foreground">
               <Spinner />
               <Txt variant="caption">Loading prompt blocks...</Txt>
             </div>
@@ -109,7 +109,7 @@ export function PromptBlockPickerDialog({ open, onOpenChange, onSelect }: Prompt
                     {block.name}
                   </Txt>
                   {block.description && (
-                    <Txt variant="meta" tone="muted" className="line-clamp-1">
+                    <Txt variant="meta" tone="muted" lines={1}>
                       {block.description}
                     </Txt>
                   )}

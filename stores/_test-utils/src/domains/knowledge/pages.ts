@@ -51,6 +51,39 @@ export function createKnowledgePageStoreTests(createStore: () => Promise<Knowled
       name: string,
       extra: Partial<{ key: string; description: string; body: string; position: string }> = {},
     ) => store.createPage({ parentId, name, provenance: alex, ...extra });
+    /**
+     * Seeds `count` children under `parent` (at `depth`) for the move-cap tests: in batches on stores
+     * with `applyPageWrites`, else as concurrent creates with positions worked out up front.
+     */
+    const seedChildren = async (
+      parent: { id: string; scopeId: string },
+      depth: number,
+      count: number,
+      prefix: string,
+    ) => {
+      const positions: string[] = [];
+      for (let i = 0; i < count; i++) positions.push(knowledgePositionBetween(positions[i - 1]));
+      const batch = store.applyPageWrites ? 1000 : 50;
+      for (let start = 0; start < count; start += batch) {
+        const chunk = positions.slice(start, start + batch).map((position, i) => ({ position, n: start + i }));
+        if (store.applyPageWrites) {
+          await store.applyPageWrites({
+            writes: chunk.map(({ position, n }) => ({
+              op: 'create' as const,
+              id: `${prefix}-${n}`,
+              scopeId: parent.scopeId,
+              parentId: parent.id,
+              name: `${prefix}${n}`,
+              position,
+              depth,
+              provenance: alex,
+            })),
+          });
+        } else {
+          await Promise.all(chunk.map(({ position, n }) => page(parent.id, `${prefix}${n}`, { position })));
+        }
+      }
+    };
 
     describe('scopes', () => {
       it('materializes a scope once, with its template children and keyed pages', async () => {
@@ -1680,7 +1713,7 @@ export function createKnowledgePageStoreTests(createStore: () => Promise<Knowled
         const acme = await scope('org:acme', ORG);
         const globex = await scope('org:globex', ORG);
         const root = await page(acme.id, 'root');
-        for (let i = 0; i < MAX_KNOWLEDGE_MOVE_PAGES; i++) await page(root.id, `c${i}`);
+        await seedChildren(root, 2, MAX_KNOWLEDGE_MOVE_PAGES, 'c');
         await rejectsNamed(
           store.movePage({ id: root.id, expectedVersion: 1, parentId: globex.id, provenance: host }),
           'KnowledgeMoveTooLargeError',
@@ -1854,7 +1887,7 @@ export function createKnowledgePageStoreTests(createStore: () => Promise<Knowled
 
         const big = await page(acme.id, 'Big');
         const shallow = await page(globex.id, 'Shallow');
-        for (let i = 0; i < MAX_KNOWLEDGE_MOVE_PAGES + 1; i++) await page(big.id, `b${i}`);
+        await seedChildren(big, 2, MAX_KNOWLEDGE_MOVE_PAGES + 1, 'b');
         await rejectsNamed(
           store.mergePages({ sourceId: big.id, sourceVersion: 1, targetId: shallow.id, provenance: host }),
           'KnowledgeMoveTooLargeError',
