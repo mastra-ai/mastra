@@ -395,26 +395,45 @@ As a result, subagents have the context they need without cluttering their memor
 Tool approvals propagate through the delegation chain. When a subagent uses a tool with `requireApproval: true` or calls `suspend()`, the approval request surfaces in the parent agent's stream.
 
 ```typescript
+import { Agent } from '@mastra/core/agent'
+import { createTool } from '@mastra/core/tools'
+import { Memory } from '@mastra/memory'
+import { LibSQLStore } from '@mastra/libsql'
+import { z } from 'zod'
+
 const sensitiveDataTool = createTool({
   id: 'get-user-data',
+  description: 'Gets account data for a user.',
+  inputSchema: z.object({ userId: z.string() }),
   requireApproval: true,
   execute: async input => {
-    return await database.getUserData(input.userId)
+    return { userId: input.userId, plan: 'pro' }
   },
 })
 
 const dataAgent = new Agent({
   id: 'data-agent',
+  name: 'Data Agent',
+  description: 'Looks up user account data.',
+  instructions: 'You look up user data with your tools.',
+  model: '__GATEWAY_OPENAI_MODEL_LUNA__',
   tools: { sensitiveDataTool },
 })
 
 const parentAgent = new Agent({
   id: 'parent-agent',
+  name: 'Parent Agent',
+  instructions: 'You delegate user data requests to data-agent.',
+  model: '__GATEWAY_OPENAI_MODEL__',
   agents: { dataAgent },
-  memory: new Memory(),
+  memory: new Memory({
+    storage: new LibSQLStore({ id: 'storage', url: 'file:mastra.db' }),
+  }),
 })
 
-const stream = await parentAgent.stream('Get data for user 123')
+const stream = await parentAgent.stream('Get data for user 123', {
+  memory: { thread: 'thread-1', resource: 'user-123' },
+})
 
 for await (const chunk of stream.fullStream) {
   if (chunk.type === 'tool-call-approval') {
@@ -520,6 +539,7 @@ The parent agent uses these descriptions to make delegation decisions.
 ```typescript
 const parentAgent = new Agent({
   id: 'parent-agent',
+  name: 'Parent Agent',
   instructions: `You coordinate research and writing tasks.
 
 Available resources:
@@ -534,6 +554,7 @@ Delegation strategy:
 Success criteria:
 - All user questions are fully answered
 - Response is well-formatted and complete`,
+  model: '__GATEWAY_OPENAI_MODEL__',
   agents: { researchAgent, writingAgent },
 })
 ```
