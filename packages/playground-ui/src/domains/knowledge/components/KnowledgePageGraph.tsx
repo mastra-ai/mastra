@@ -716,8 +716,8 @@ function TimelineNodeComponent({ data }: NodeProps<Node<TimelineNodeData>>) {
         onTapItem={data.onTapItem}
         className="cursor-default"
       />
-      <Handle type="target" position={Position.Top} className="!invisible" />
-      <Handle type="source" position={Position.Bottom} className="!invisible" />
+      <Handle type="target" position={Position.Top} className="invisible" />
+      <Handle type="source" position={Position.Bottom} className="invisible" />
     </div>
   );
 }
@@ -739,11 +739,11 @@ function ItemTagComponent({ data }: NodeProps<Node<ItemTagData>>) {
       className="knowledge-circle flex items-center rounded-full border bg-card px-2 shadow-raised"
       style={{ width: ITEM_TAG_WIDTH, height: ITEM_TAG_HEIGHT, borderColor: 'var(--border-strong)' }}
     >
-      <Txt as="span" variant="meta" tone="ink" className="truncate">
+      <Txt as="span" variant="meta" tone="ink" truncate>
         {data.title}
       </Txt>
-      <Handle type="target" position={Position.Left} className="!invisible" />
-      <Handle type="source" position={Position.Right} className="!invisible" />
+      <Handle type="target" position={Position.Left} className="invisible" />
+      <Handle type="source" position={Position.Right} className="invisible" />
     </div>
   );
 }

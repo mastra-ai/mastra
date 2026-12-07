@@ -183,15 +183,15 @@ export function KnowledgeTimelineCard({
     >
       <div className="flex shrink-0 flex-col justify-center px-3" style={{ height: TIMELINE_CARD_HEADER }}>
         <div className="flex items-center gap-2">
-          <Txt as="span" variant="meta" tone="muted" className="uppercase">
+          <Txt as="span" variant="eyebrow" tone="muted">
             Timeline
           </Txt>
-          <Txt as="span" variant="meta" tone="muted" className="ml-auto tabular-nums">
+          <Txt as="span" variant="meta" tone="muted" numeric className="ml-auto">
             {data.total === null ? `${shown} shown` : `${count.format(shown)} of ${count.format(data.total)}`}
           </Txt>
         </div>
         <div className="flex items-center gap-2">
-          <Txt as="span" variant="label" tone="ink" className="min-w-0 flex-1 truncate">
+          <Txt as="span" variant="label" tone="ink" truncate className="min-w-0 flex-1">
             {name}
           </Txt>
           {pageLinks && pageLinks.in + pageLinks.out > 0 ? (
@@ -199,8 +199,9 @@ export function KnowledgeTimelineCard({
               as="span"
               variant="meta"
               tone="muted"
+              numeric
               aria-label={`Links: ${pageLinks.in} in, ${pageLinks.out} out`}
-              className="shrink-0 tabular-nums"
+              className="shrink-0"
             >
               {linkGlyphs(pageLinks)}
             </Txt>
