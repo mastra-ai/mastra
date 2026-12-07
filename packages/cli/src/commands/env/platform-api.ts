@@ -91,7 +91,7 @@ export async function fetchProjects(token: string, orgId: string, signal?: Abort
 
   if (!resp.ok) {
     const err = await resp.json().catch(() => ({}));
-    throwApiError('Failed to fetch projects', resp.status, extractApiErrorDetail(err));
+    throwApiError('Failed to fetch projects', resp.status, token, extractApiErrorDetail(err));
   }
 
   const data = (await resp.json()) as { projects: Project[] };
@@ -112,7 +112,7 @@ export async function renameProject(token: string, orgId: string, projectId: str
 
   if (!resp.ok) {
     const err = await resp.json().catch(() => ({}));
-    throwApiError('Failed to rename project', resp.status, extractApiErrorDetail(err));
+    throwApiError('Failed to rename project', resp.status, token, extractApiErrorDetail(err));
   }
 
   // Returns the bare project, not `{ project }`.
@@ -157,7 +157,7 @@ export async function fetchEnvironmentList(token: string, orgId: string, project
 
   if (!resp.ok) {
     const err = await resp.json().catch(() => ({}));
-    throwApiError('Failed to fetch environments', resp.status, extractApiErrorDetail(err));
+    throwApiError('Failed to fetch environments', resp.status, token, extractApiErrorDetail(err));
   }
 
   const data = (await resp.json()) as EnvironmentList;
@@ -184,7 +184,7 @@ export async function fetchEnvironmentDeploys(
 
   if (!resp.ok) {
     const err = await resp.json().catch(() => ({}));
-    throwApiError('Failed to fetch deploys', resp.status, extractApiErrorDetail(err));
+    throwApiError('Failed to fetch deploys', resp.status, token, extractApiErrorDetail(err));
   }
 
   const data = (await resp.json()) as { deploys: EnvironmentDeploy[] };
@@ -209,7 +209,7 @@ export async function createEnvironment(
 
   if (!resp.ok) {
     const err = await resp.json().catch(() => ({}));
-    throwApiError('Failed to create environment', resp.status, extractApiErrorDetail(err));
+    throwApiError('Failed to create environment', resp.status, token, extractApiErrorDetail(err));
   }
 
   const data = (await resp.json()) as { environment: Environment };
@@ -236,7 +236,7 @@ export async function restartEnvironment(
 
   if (!resp.ok) {
     const err = await resp.json().catch(() => ({}));
-    throwApiError('Failed to restart environment', resp.status, extractApiErrorDetail(err));
+    throwApiError('Failed to restart environment', resp.status, token, extractApiErrorDetail(err));
   }
 }
 
@@ -267,7 +267,7 @@ export async function updateEnvironmentVars(
 
   if (!resp.ok) {
     const err = await resp.json().catch(() => ({}));
-    throwApiError('Failed to update environment variables', resp.status, extractApiErrorDetail(err));
+    throwApiError('Failed to update environment variables', resp.status, token, extractApiErrorDetail(err));
   }
 
   const data = (await resp.json()) as { environment: Environment };
@@ -285,7 +285,7 @@ export async function deleteEnvironment(token: string, orgId: string, projectId:
 
   if (!resp.ok) {
     const err = await resp.json().catch(() => ({}));
-    throwApiError('Failed to delete environment', resp.status, extractApiErrorDetail(err));
+    throwApiError('Failed to delete environment', resp.status, token, extractApiErrorDetail(err));
   }
 }
 
@@ -320,7 +320,7 @@ export async function fetchEnvironmentDeployDiagnosis(
 
   if (!resp.ok) {
     const err = await resp.json().catch(() => ({}));
-    throwApiError('Failed to fetch deploy diagnosis', resp.status, extractApiErrorDetail(err));
+    throwApiError('Failed to fetch deploy diagnosis', resp.status, token, extractApiErrorDetail(err));
   }
 
   const data = (await resp.json()) as { diagnosis: DeployDiagnosis | null };
@@ -353,7 +353,7 @@ export async function startEnvironmentDeployDiagnosis(
   if (resp.status === 304 || resp.ok) return;
 
   const err = await resp.json().catch(() => ({}));
-  throwApiError('Failed to start deploy diagnosis', resp.status, extractApiErrorDetail(err));
+  throwApiError('Failed to start deploy diagnosis', resp.status, token, extractApiErrorDetail(err));
 }
 
 function getApiUrl(): string {

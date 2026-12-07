@@ -18,7 +18,7 @@ vi.mock('./client.js', () => ({
     return h;
   }),
   platformFetch: (...args: unknown[]) => mockPlatformFetch(...args),
-  throwApiError: (message: string, status: number, detail?: string) => {
+  throwApiError: (message: string, status: number, _token: string, detail?: string) => {
     if (status === 401) throw new Error('Session expired. Run: mastra auth login');
     if (detail) throw new Error(detail);
     throw new Error(`${message}: ${status}`);

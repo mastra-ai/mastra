@@ -440,6 +440,54 @@ describe('pollServerDeploy', () => {
     expect(result.instanceUrl).toBe('https://app.example');
   });
 
+  it('stops polling with token guidance when MASTRA_API_TOKEN is rejected', async () => {
+    vi.stubEnv('MASTRA_API_TOKEN', 'sk_env_token');
+    const { getToken } = await import('../auth/credentials.js');
+    const statusCalls: string[] = [];
+    mockGET.mockImplementation(async (path: string) => {
+      if (String(path).includes('/logs')) {
+        return { data: { buildLogs: [], deployLogs: [] }, error: undefined, response: { status: 200 } };
+      }
+      statusCalls.push(path);
+      return { data: undefined, error: { detail: 'Unauthorized' }, response: { status: 401 } };
+    });
+
+    const { pollServerDeploy } = await import('./platform-api.js');
+    await expect(pollServerDeploy('d1', 'sk_env_token', 'org-1', 60_000)).rejects.toThrow(
+      'MASTRA_API_TOKEN was rejected (401). Check that the token is valid and not revoked.',
+    );
+    expect(statusCalls).toHaveLength(1);
+    expect(getToken).not.toHaveBeenCalled();
+    vi.unstubAllEnvs();
+  });
+
+  it('reacquires a login session token after a status 401 and keeps polling', async () => {
+    vi.stubEnv('MASTRA_API_TOKEN', 'sk_env_token');
+    const { getToken } = await import('../auth/credentials.js');
+    vi.mocked(getToken).mockResolvedValue('refreshed-token');
+    let statusCalls = 0;
+    mockGET.mockImplementation(async (path: string) => {
+      if (String(path).includes('/logs')) {
+        return { data: { buildLogs: [], deployLogs: [] }, error: undefined, response: { status: 200 } };
+      }
+      statusCalls++;
+      return statusCalls === 1
+        ? { data: undefined, error: { detail: 'Unauthorized' }, response: { status: 401 } }
+        : {
+            data: { id: 'd1', status: 'running', instanceUrl: null, error: null },
+            error: undefined,
+            response: { status: 200 },
+          };
+    });
+
+    const { pollServerDeploy } = await import('./platform-api.js');
+    await expect(pollServerDeploy('d1', 'session-token', 'org-1', 60_000)).resolves.toMatchObject({
+      status: 'running',
+    });
+    expect(getToken).toHaveBeenCalledTimes(1);
+    vi.unstubAllEnvs();
+  });
+
   it('waits the poll interval after a 401 on the logs endpoint and gives up after three', async () => {
     let logsCalls = 0;
     let deployStatusCalls = 0;
