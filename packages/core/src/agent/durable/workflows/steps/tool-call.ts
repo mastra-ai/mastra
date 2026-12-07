@@ -544,8 +544,24 @@ export function createDurableToolCallStep() {
       // Access pubsub via symbol
       const pubsub = (params as any)[PUBSUB_SYMBOL] as PubSub | undefined;
 
-      const typedInput = inputData as DurableToolCallInput;
+      // Calls of runs started by earlier versions, and Inngest's, carry the model step's span. The results
+      // don't pass it or its id on: nothing after this step reads them.
+      const { stepSpanData: carriedStepSpanData, stepSpanId, ...typedInput } = inputData as DurableToolCallInput;
       const { toolCallId, toolName, args: rawArgs, providerExecuted, output, activeTools } = typedInput;
+      let llmOutputRead: Promise<DurableLLMStepOutput | null | undefined> | undefined;
+      const readLLMOutput = () =>
+        (llmOutputRead ??= Promise.resolve(getStepResultAsync?.<DurableLLMStepOutput>(DurableStepIds.LLM_EXECUTION)));
+      /**
+       * The exported MODEL_STEP span of the step that made this call. The process that ran that step
+       * kept it; any other process reads it from the step's stored result.
+       */
+      const readStepSpanData = async (): Promise<ExportedSpan<SpanType.MODEL_STEP> | undefined> => {
+        if (carriedStepSpanData) return carriedStepSpanData as ExportedSpan<SpanType.MODEL_STEP>;
+        const kept = getRunRegistryEntry(runId, mastra as Mastra | undefined)?.openStepSpanData;
+        if (kept && kept.id === stepSpanId) return kept;
+        const llmOutput = await readLLMOutput().catch(() => undefined);
+        return llmOutput?.stepSpanData as ExportedSpan<SpanType.MODEL_STEP> | undefined;
+      };
       const suspendData = ownToolCallSuspendData(params.suspendData, toolCallId);
       // A replay receives the original foreach input, not the tool's effective grant when it parked.
       const checkpointScopeGrant = suspendData
@@ -685,15 +701,15 @@ export function createDurableToolCallStep() {
           // Tool calls that run side by side can each suspend here, so none of them records it.
           // A total the provider left partly unknown is not recorded either: its known detail
           // counts would be reported without the total they are part of.
-          const ownsStep = !!typedInput.stepSpanData && segmentOwnsStep(segment, typedInput.stepSpanData);
+          const stepSpanData = await readStepSpanData();
+          const ownsStep = !!stepSpanData && segmentOwnsStep(segment, stepSpanData);
           const reported = initData.generationReportedUsage;
           const total = calculateAccumulatedUsage(initData.accumulatedUsage, typedInput.stepUsage);
           const usage =
             reported && ownsStep && !typedInput.sideBySide && !isUsageIncomplete(total)
               ? subtractReportedUsage(total, reported)
               : undefined;
-          if (ownsStep) {
-            const stepSpanData = typedInput.stepSpanData as ExportedSpan<SpanType.MODEL_STEP>;
+          if (stepSpanData && ownsStep) {
             (liveSegmentSpan(stepSpanData, reg?.openStepSpan) ?? obs.rebuildSpan(stepSpanData))?.end({
               output,
               ...(reported ? { attributes: { usage: extractUsageMetrics(typedInput.stepUsage) } } : {}),
@@ -1133,7 +1149,7 @@ export function createDurableToolCallStep() {
       // Replayed step transcripts supply context only, not messages to persist.
       let contextMessageList = holdsCall ? messageList : undefined;
       if (!contextMessageList) {
-        const llmOutput = await getStepResultAsync?.<DurableLLMStepOutput>(DurableStepIds.LLM_EXECUTION);
+        const llmOutput = await readLLMOutput();
         const messageListState = await readMessageListState(params, llmOutput ?? {});
         if (messageListState) {
           contextMessageList = createRunMessageList({
@@ -1820,10 +1836,9 @@ export function createDurableToolCallStep() {
       // resumed execution did not open the step that suspended, so its tool call nests under its
       // own generation instead, as the non-durable resume does.
       const toolSegment = segmentSpanData(requestContext, runId, initData, registryEntry);
+      const stepSpanData = observability ? await readStepSpanData() : undefined;
       const toolParentData =
-        typedInput.stepSpanData && segmentOwnsStep(toolSegment, typedInput.stepSpanData)
-          ? (typedInput.stepSpanData as ExportedSpan<SpanType.MODEL_STEP>)
-          : toolSegment.modelSpanData;
+        stepSpanData && segmentOwnsStep(toolSegment, stepSpanData) ? stepSpanData : toolSegment.modelSpanData;
       const stepSpan =
         liveSegmentSpan(toolParentData, registryEntry?.resumeModelSpan) ??
         (toolParentData && observability ? observability.rebuildSpan(toolParentData) : undefined);
