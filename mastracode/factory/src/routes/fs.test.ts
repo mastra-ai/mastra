@@ -1748,16 +1748,24 @@ describe('session reads from a process that never opened the workspace', () => {
     vi.unstubAllEnvs();
   });
 
-  // A restarted server, another replica or an idle unload holds no instance
-  // for the session; the Changes tab used to say the sandbox was not running.
-  it('lists the changes of a running VM by attaching to it, and never provisions', async () => {
+  /**
+   * Session fs deps over a real Platform provider and a scripted proxy. The
+   * VM's home is /home/user and its checkout has one edited file. With
+   * `dieAfterProbe`, the proxy reports the VM destroyed (410) once the attach
+   * has probed its home, as when the VM goes away while being read.
+   */
+  function platformSessionFs({ dieAfterProbe = false } = {}) {
     vi.stubEnv('MASTRA_WORKSPACE_PROXY_URL', 'https://proxy.test');
     const requests: string[] = [];
-    const json = (body: unknown) =>
-      new Response(JSON.stringify(body), { headers: { 'content-type': 'application/json' } });
+    let gone = false;
+    const json = (body: unknown, status = 200) =>
+      new Response(JSON.stringify(body), { status, headers: { 'content-type': 'application/json' } });
     const fetch = vi.fn(async (input: string | URL | Request, init?: RequestInit) => {
       const url = String(input);
       requests.push(`${init?.method ?? 'GET'} ${url.slice(PROXY.length) || '/'}`);
+      if (gone && url.startsWith(`${PROXY}/sbx-1`)) {
+        return json({ error: { message: 'Sandbox has been destroyed', type: 'sandbox_destroyed' } }, 410);
+      }
       if (url === `${PROXY}/sbx-1`)
         return json({ id: 'sbx-1', createdAt: '2026-12-01T00:00:00.000Z', destroyedAt: null });
       if (url === `${PROXY}/sbx-1/exec-lease`) {
@@ -1768,13 +1776,14 @@ describe('session reads from a process that never opened the workspace', () => {
           jwt: 'jwt',
           wsEndpoint: 'https://49983-e2b-sbx-1.e2b.app',
           subprotocol: 'e2b-access-token',
-          expiresAt: '2030-01-01T00:00:00.000Z',
+          // No expiry, so every command mints a lease and sees a VM that went away.
+          expiresAt: null,
         });
       }
       return new Response('{}', { status: 500 });
     });
-    // The VM: home is /home/user, the checkout has one edited file.
     const e2bExecRunner: PlatformFactorySandboxOptions['e2bExecRunner'] = async (_lease, { command }) => {
+      if (command === 'pwd' && dieAfterProbe) gone = true;
       const stdout =
         command === 'pwd'
           ? '/home/user\n'
@@ -1807,6 +1816,13 @@ describe('session reads from a process that never opened the workspace', () => {
         e2bExecRunner,
       }),
     };
+    return { deps, session, requests };
+  }
+
+  // A restarted server, another replica or an idle unload holds no instance
+  // for the session; the Changes tab used to say the sandbox was not running.
+  it('lists the changes of a running VM by attaching to it, and never provisions', async () => {
+    const { deps, session, requests } = platformSessionFs();
 
     const changes = await requestSessionRoute('/web/workspace/changes', deps);
     const response = await changes(`?workspacePath=${session.sessionId}`);
@@ -1821,5 +1837,32 @@ describe('session reads from a process that never opened the workspace', () => {
     });
     expect(requests).toContain('GET /sbx-1');
     expect(requests.every(request => request.includes('/sbx-1'))).toBe(true);
+  });
+
+  it('reads a VM that goes away mid-read as gone, without its id or the provider message', async () => {
+    const { deps, session, requests } = platformSessionFs({ dieAfterProbe: true });
+
+    const changes = await (
+      await requestSessionRoute('/web/workspace/changes', deps)
+    )(`?workspacePath=${session.sessionId}`);
+    expect(changes.status).toBe(200);
+    expect(await changes.json()).toEqual({
+      workspacePath: session.sessionId,
+      available: false,
+      reason: 'gone',
+      changes: [],
+    });
+
+    // A single file read that hits the same failure answers a fixed message.
+    const reread = platformSessionFs({ dieAfterProbe: true });
+    const file = await (
+      await requestSessionRoute('/web/workspace/file', reread.deps)
+    )(`?workspacePath=${session.sessionId}&path=README.md`);
+    expect(file.status).toBe(403);
+    expect(await file.json()).toEqual({ error: 'Session workspace is not available: its sandbox no longer exists' });
+
+    for (const sent of [requests, reread.requests]) {
+      expect(sent.some(request => request.startsWith('POST /') && !request.includes('/sbx-1/'))).toBe(false);
+    }
   });
 });

@@ -32,7 +32,12 @@ import type { FactorySandbox, WorkspaceSandbox } from '@mastra/core/workspace';
 import type { Context } from 'hono';
 import { requireExec } from '../sandbox/materialization.js';
 import type { ExecutableSandbox } from '../sandbox/materialization.js';
-import { attachSessionSandbox, peekSessionSandbox, sessionLayout } from '../sandbox/session-sandbox.js';
+import {
+  attachSessionSandbox,
+  peekSessionSandbox,
+  SessionSandboxGoneError,
+  sessionLayout,
+} from '../sandbox/session-sandbox.js';
 import type {
   SessionLayout,
   SessionLayoutRepository,
@@ -1478,6 +1483,8 @@ export function buildFsRoutes(options: { root?: string; sessionFs?: SessionFsDep
           if (!session || !sessionFs) return c.json(unavailableWorkspaceChanges(workspacePath, 'unsupported'));
           return c.json(await listSessionWorkspaceChanges(session, sessionFs));
         } catch (error) {
+          if (error instanceof SessionSandboxGoneError)
+            return c.json(unavailableWorkspaceChanges(workspacePath, 'gone'));
           const message = error instanceof Error ? error.message : String(error);
           return c.json({ error: message }, message.includes('not available') ? 403 : 500);
         }
@@ -1496,6 +1503,9 @@ export function buildFsRoutes(options: { root?: string; sessionFs?: SessionFsDep
           if (!session || !sessionFs) return c.json(unavailableWorkspacePatches(workspacePath, scope, 'unsupported'));
           return c.json(await listSessionWorkspacePatches(session, scope, sessionFs));
         } catch (error) {
+          if (error instanceof SessionSandboxGoneError) {
+            return c.json(unavailableWorkspacePatches(workspacePath, scope, 'gone'));
+          }
           const message = error instanceof Error ? error.message : String(error);
           return c.json({ error: message }, message.includes('not available') ? 403 : 500);
         }
@@ -1512,6 +1522,17 @@ export function buildFsRoutes(options: { root?: string; sessionFs?: SessionFsDep
           if (!session || !sessionFs) return c.json({ error: 'Session workspace is not available' }, 403);
           return c.json(await listSessionWorkspaceTree(session, c.req.query('path') ?? '', sessionFs));
         } catch (error) {
+          if (error instanceof SessionSandboxGoneError) {
+            const path = c.req.query('path') ?? '';
+            const listing: WorkspaceTreeListing = {
+              workspacePath,
+              path: path.trim() ? path : '',
+              available: false,
+              reason: 'gone',
+              entries: [],
+            };
+            return c.json(listing);
+          }
           const message = error instanceof Error ? error.message : String(error);
           const status =
             message.includes('relative') || message.includes('escapes') || message.includes('not available')
@@ -1534,6 +1555,16 @@ export function buildFsRoutes(options: { root?: string; sessionFs?: SessionFsDep
           if (!session || !sessionFs) return c.json({ error: 'Session workspace is not available' }, 403);
           return c.json(await listSessionWorkspaceFiles(session, sessionFs));
         } catch (error) {
+          if (error instanceof SessionSandboxGoneError) {
+            const index: WorkspaceFileIndex = {
+              workspacePath,
+              available: false,
+              reason: 'gone',
+              paths: [],
+              truncated: false,
+            };
+            return c.json(index);
+          }
           const message = error instanceof Error ? error.message : String(error);
           return c.json({ error: message }, message.includes('not available') ? 403 : 500);
         }

@@ -455,9 +455,33 @@ export async function attachSessionSandbox(
     return { attachment };
   } catch (error) {
     if (sessionAttachments.get(session.id) === current) dropSessionSandboxAttachment(session.id);
-    const code = (error as { code?: unknown } | null)?.code;
-    return { reason: code === 'SANDBOX_REATTACH_FAILED' ? 'gone' : 'attach-failed' };
+    return { reason: isReattachFailure(error) ? 'gone' : 'attach-failed' };
   }
+}
+
+/**
+ * The VM behind a read-only attachment no longer exists. Its message names
+ * no VM, so routes can pass it to the browser.
+ */
+export class SessionSandboxGoneError extends Error {
+  override name = 'SessionSandboxGoneError';
+  constructor() {
+    super('Session workspace is not available: its sandbox no longer exists');
+  }
+}
+
+/** True for a provider's lost-VM error under `reattach: 'required'`, or one already turned into {@link SessionSandboxGoneError}. */
+function isReattachFailure(error: unknown): boolean {
+  return (
+    error instanceof SessionSandboxGoneError || (error as { code?: unknown } | null)?.code === 'SANDBOX_REATTACH_FAILED'
+  );
+}
+
+/** An error's message for logs, cut in the middle past 2000 characters, as session retirement logs it. */
+function boundedError(error: unknown): string {
+  const detail = error instanceof Error ? error.message : String(error);
+  if (detail.length <= 2000) return detail;
+  return `${detail.slice(0, 200)}...${detail.slice(-1797)}`;
 }
 
 /**
@@ -525,12 +549,19 @@ async function openSessionSandboxAttachment(
 
   const executeCommand = sandbox.executeCommand?.bind(sandbox);
   if (!executeCommand) throw new Error(`Sandbox '${sandbox.id}' cannot run commands`);
+  // Route errors reach the browser by message, and a provider's message names
+  // the VM and its internals, so a failed command is rethrown with a fixed one.
   sandbox.executeCommand = async (...args) => {
     try {
       return await executeCommand(...args);
     } catch (error) {
       onCommandError();
-      throw error;
+      if (isReattachFailure(error)) throw new SessionSandboxGoneError();
+      console.warn('[Mastra Factory] Command on a read-only session sandbox failed', {
+        sessionId: session.sessionId,
+        error: boundedError(error),
+      });
+      throw new Error('Session workspace could not be read', { cause: error });
     }
   };
 

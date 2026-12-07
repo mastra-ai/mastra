@@ -21,6 +21,7 @@ import {
   peekSessionSandbox,
   recordFailedSetupCommand,
   resolveSessionWorkdir,
+  SessionSandboxGoneError,
   sessionLayout,
 } from './session-sandbox.js';
 import type { SessionEnvironmentGate, SessionSandboxAttachDeps, SessionSetupGate } from './session-sandbox.js';
@@ -981,9 +982,9 @@ describe('read-only session sandbox attach', () => {
 
     vm.gone = true;
     // The 410 on the next read drops the attachment, so the following read re-checks the id.
-    await expect(attached.attachment.sandbox.executeCommand!('git', ['status'])).rejects.toMatchObject({
-      code: 'SANDBOX_REATTACH_FAILED',
-    });
+    await expect(attached.attachment.sandbox.executeCommand!('git', ['status'])).rejects.toBeInstanceOf(
+      SessionSandboxGoneError,
+    );
     await expect(attachSessionSandbox(session(), storage(sandbox))).resolves.toEqual({ reason: 'gone' });
     await expect(attachSessionSandbox(session(), storage(sandbox))).resolves.toEqual({ reason: 'gone' });
 
