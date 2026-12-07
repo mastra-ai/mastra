@@ -3113,6 +3113,7 @@ export class MastraFactory {
     }
     await timedPhase('finalize.controller', () => this.#prepared!.finalize());
     await this.#environmentBuilds?.probeSchedules();
+    await this.#warnIfDeferredNotificationsCannotDispatch();
     // Results written while no process was watching are caught up by the
     // dispatcher's first tick, in the background. Awaiting that walk here held
     // boot for one sequential pass over every active binding.
@@ -3137,6 +3138,23 @@ export class MastraFactory {
     if (bootDiagnosticsEnabled && this.#prepareStartedAt !== undefined)
       logTiming(`boot ${Math.round(performance.now() - this.#prepareStartedAt)}ms`);
     if (process.env.MASTRA_FACTORY_DEV === 'true') void logIntegrationSummary(this.#integrations);
+  }
+
+  /**
+   * Session messages past the rate cap wait as deferred notifications. With a
+   * pubsub configured, only the core notification dispatch schedule delivers
+   * them, and it needs the storage's schedules domain. Every shipped storage
+   * has it; a custom one without it would hold those messages forever.
+   */
+  async #warnIfDeferredNotificationsCannotDispatch(): Promise<void> {
+    if (!this.#config.pubsub) return;
+    const schedules = await this.#prepared?.base.controller.getMastra()?.getStorage()?.getStore('schedules');
+    if (schedules) return;
+    console.warn(
+      '[factory] a pubsub is configured but the storage has no schedules domain, so deferred notifications ' +
+        'are never delivered. Session messages held back by the rate cap stay pending. Use a storage adapter ' +
+        'that implements schedules.',
+    );
   }
 
   /** Once a minute, an engine that keeps deadlines looks at the cards past theirs. */
