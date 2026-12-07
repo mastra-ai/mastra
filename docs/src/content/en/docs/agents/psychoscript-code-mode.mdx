@@ -221,9 +221,9 @@ Mastra Code and Factory can run their coding agent with code mode. It's experime
 
 Each nested call goes through Mastra Code's approval rules and hooks, as a direct call does. The `execute` call itself doesn't ask unless you add a rule for it.
 
-Studio, Factory, and Mastra Code show each nested call as a row under the `execute` call, with its status and duration. Studio and Factory update rows while the program runs. Mastra Code shows them once the call ends.
+Studio, Factory, and Mastra Code show each nested call as a row under the `execute` call, with its status and duration. Studio updates rows while the program runs. Factory and Mastra Code show them once the call ends. While the program waits on a nested call, Factory shows the calls made so far.
 
-To answer a nested `suspend()`, each client shows a form built from the nested tool's `resumeSchema`. Studio and Factory show it while the run waits. Mastra Code shows it as an inline prompt, and Esc cancels the run. A headless Mastra Code run stops with an error that names the waiting tool.
+To answer a nested `suspend()`, each client shows a form built from the nested tool's `resumeSchema`. Studio and Factory show it while the run waits. In Studio and Factory, a nested `ask_user` shows the same question card as a direct `ask_user` call. Mastra Code shows it as an inline prompt, and Esc cancels the run. A headless Mastra Code run stops with an error that names the waiting tool.
 
 ## Known limits
 
