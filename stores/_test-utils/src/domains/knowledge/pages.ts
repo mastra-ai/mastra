@@ -2381,6 +2381,8 @@ export function createKnowledgePageStoreTests(createStore: () => Promise<Knowled
         expect(await ids('invoice process')).toEqual([english.id, invoice.id]);
         // A mixed query finds both.
         expect((await ids('invoice 退单')).sort()).toEqual([invoice.id, english.id].sort());
+        // Full-width punctuation next to a Latin word is not part of the word.
+        expect(await ids('说明（Process）')).toEqual([english.id]);
       });
 
       it('treats % and _ in the query as literal characters', async () => {

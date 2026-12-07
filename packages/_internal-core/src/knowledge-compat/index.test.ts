@@ -184,6 +184,17 @@ describe('search words', () => {
     expect(knowledgeSearchWords('一二三四五六七八九十甲乙丙丁戊己庚辛')).toHaveLength(16);
   });
 
+  it('drops full-width punctuation glued to Latin words between CJK runs', () => {
+    expect(knowledgeSearchWords('客户A，退单')).toEqual(['客户', 'a', '退单']);
+    expect(knowledgeSearchWords('设计（v2）')).toEqual(['设计', 'v2']);
+    expect(knowledgeSearchWords('API，设计')).toEqual(['api', '设计']);
+    expect(knowledgeSearchWords('「Mastra」と「API」：使い方')).toEqual(['mastra', 'と', 'api', '使い', 'い方']);
+    expect(knowledgeSearchWords('A、B设计')).toEqual(['a', 'b', '设计']);
+    // Pieces without CJK letters split exactly as before, punctuation included.
+    expect(knowledgeSearchWords('Error:')).toEqual(['error:']);
+    expect(knowledgeSearchWords('（v2）')).toEqual(['（v2）']);
+  });
+
   it('counts word length in characters, not UTF-16 units', () => {
     const emoji = '\u{1F600}'.repeat(128);
     expect(knowledgeSearchWords(`a ${emoji}`)).toEqual(['a', emoji]);

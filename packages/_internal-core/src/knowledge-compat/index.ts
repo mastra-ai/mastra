@@ -359,13 +359,20 @@ export class KnowledgeInvalidSearchError extends Error {
 const CJK_LETTER = /[\p{Script=Han}\p{Script=Hiragana}\p{Script=Katakana}\p{Script=Hangul}\u30FC]/u;
 const CJK_RUNS = /([\p{Script=Han}\p{Script=Hiragana}\p{Script=Katakana}\p{Script=Hangul}\u30FC]+)/u;
 const LETTER_OR_DIGIT = /[\p{L}\p{N}]/u;
+/**
+ * Punctuation written with CJK text: CJK symbols (、。「」…), full-width ASCII punctuation (，（）：！？…,
+ * leaving full-width letters and digits alone), half-width forms, vertical and small forms, and curly
+ * quotes, ellipses and dashes. Between CJK runs it separates words instead of joining them.
+ */
+const CJK_PUNCTUATION =
+  /[\u3000-\u303F\u30FB\uFE10-\uFE1F\uFE30-\uFE4F\uFE50-\uFE6F\uFF01-\uFF0F\uFF1A-\uFF20\uFF3B-\uFF40\uFF5B-\uFF65\u2010-\u2027]+/u;
 
 /**
  * The search words in one whitespace-separated piece of a query. A piece with no CJK letters is one
  * word, as typed. In a piece with CJK letters, each run of them becomes its overlapping two-letter
  * pairs (a one-letter run stays one word), since those scripts have no spaces to split words on;
- * the text between runs, such as the `A` in `客户A`, is a word of its own when it holds a letter or
- * digit, and punctuation such as `，` is dropped.
+ * the text between runs, such as the `A` in `客户A`, is split on CJK punctuation such as `，` and
+ * `（）`, and each part is a word of its own when it holds a letter or digit.
  */
 function pieceWords(piece: string): string[] {
   if (!CJK_LETTER.test(piece)) return [piece];
@@ -373,7 +380,7 @@ function pieceWords(piece: string): string[] {
   for (const part of piece.split(CJK_RUNS)) {
     if (!part) continue;
     if (!CJK_LETTER.test(part)) {
-      if (LETTER_OR_DIGIT.test(part)) words.push(part);
+      for (const word of part.split(CJK_PUNCTUATION)) if (LETTER_OR_DIGIT.test(word)) words.push(word);
       continue;
     }
     const letters = [...part];
