@@ -37,7 +37,8 @@ const isRequestBody = (value: unknown): value is RequestBody =>
 
 const readBody = async (request: Request): Promise<RequestBody> => {
   const body: unknown = await request.json();
-  return isRequestBody(body) ? body : {};
+  if (!isRequestBody(body)) throw new Error(`Expected a JSON object as the request body, got ${JSON.stringify(body)}`);
+  return body;
 };
 
 const BASE_URL = 'http://localhost:4111';

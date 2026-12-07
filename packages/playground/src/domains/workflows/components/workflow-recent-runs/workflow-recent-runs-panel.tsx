@@ -59,7 +59,7 @@ export function WorkflowRecentRunsPanel({ workflowId, activeRunId }: WorkflowRec
             workflowId={workflowId}
             run={run}
             isActive={run.runId === activeRunId}
-            onDelete={canDeleteRuns ? () => deleteRun(run.runId) : undefined}
+            onDelete={canDeleteRuns ? () => void deleteRun(run.runId) : undefined}
           >
             {run.runId === activeRunId && <OpenRunInput workflowId={workflowId} runId={run.runId} />}
           </WorkflowRecentRuns.Run>

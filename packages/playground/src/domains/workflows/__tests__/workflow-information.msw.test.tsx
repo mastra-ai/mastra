@@ -5,6 +5,7 @@ import { toast } from '@mastra/playground-ui/utils/toast';
 import type { AuthCapabilities } from '@mastra/react/hooks/auth';
 import { fireEvent, screen, waitFor, within } from '@testing-library/react';
 import { http, HttpResponse } from 'msw';
+import type { ReactNode } from 'react';
 import { Outlet, Route, Routes } from 'react-router';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
@@ -21,6 +22,7 @@ import {
   viewerCapabilities,
 } from './fixtures/workflow-runs';
 import { LIVE_RUN_ID, succeededRunChunks } from './fixtures/workflow-stream';
+import { Workflow } from '@/pages/workflows/workflow';
 import { stubLinkPaths, TestLinkProvider } from '@/test/link-provider';
 import { server } from '@/test/msw-server';
 import { recordRequests } from '@/test/record-requests';
@@ -42,7 +44,13 @@ const serveWorkflowPage = ({
     http.get(`${TEST_BASE_URL}/api/system/packages`, () => HttpResponse.json(packagesWithoutObservability)),
   );
 
-const renderWorkflowPage = (path: string, navigate = vi.fn<(path: string) => void>()) =>
+const renderWorkflowPage = (
+  path: string,
+  {
+    navigate = vi.fn<(path: string) => void>(),
+    graph = <div data-testid="workflow-graph" />,
+  }: { navigate?: (path: string) => void; graph?: ReactNode } = {},
+) =>
   renderWithProviders(
     <TestLinkProvider navigate={navigate}>
       <TooltipProvider>
@@ -55,8 +63,8 @@ const renderWorkflowPage = (path: string, navigate = vi.fn<(path: string) => voi
               </WorkflowLayout>
             }
           >
-            <Route path="graph" element={<div data-testid="workflow-graph" />} />
-            <Route path="graph/:runId" element={<div data-testid="workflow-graph" />} />
+            <Route path="graph" element={graph} />
+            <Route path="graph/:runId" element={graph} />
           </Route>
         </Routes>
       </TooltipProvider>
@@ -174,7 +182,7 @@ describe('Workflow information panel', () => {
         }),
       );
       const navigate = vi.fn<(path: string) => void>();
-      renderWorkflowPage(OPEN_RUN_PAGE, navigate);
+      renderWorkflowPage(OPEN_RUN_PAGE, { navigate });
 
       const row = (await findRun(OPEN_RUN_ID)).closest('li');
       fireEvent.click(within(row ?? document.body).getByRole('button', { name: 'delete run' }));
@@ -212,7 +220,7 @@ describe('Workflow information panel', () => {
         ),
       );
       const navigate = vi.fn<(path: string) => void>();
-      renderWorkflowPage(NEW_RUN_PAGE, navigate);
+      renderWorkflowPage(NEW_RUN_PAGE, { navigate });
 
       const row = (await findRun(OPEN_RUN_ID)).closest('li');
       fireEvent.click(within(row ?? document.body).getByRole('button', { name: 'delete run' }));
@@ -221,6 +229,36 @@ describe('Workflow information panel', () => {
       expect(await screen.findByText('Failed to delete workflow run')).not.toBeNull();
       expect(navigate).not.toHaveBeenCalled();
       expect(screen.getByRole('link', { name: new RegExp(OPEN_RUN_ID) })).not.toBeNull();
+    });
+
+    it('still says a deletion failed when another one was confirmed before it finished', async () => {
+      serveWorkflowPage();
+      let failFirstDeletion = () => {};
+      const firstDeletionFails = new Promise<void>(resolve => {
+        failFirstDeletion = resolve;
+      });
+      server.use(
+        http.delete(`${WORKFLOW_URL}/runs/:runId`, async ({ params }) => {
+          if (params.runId !== OPEN_RUN_ID) return HttpResponse.json({ message: 'Workflow run deleted' });
+          await firstDeletionFails;
+          return HttpResponse.json({ error: 'Run is locked' }, { status: 400 });
+        }),
+      );
+      renderWorkflowPage(NEW_RUN_PAGE);
+
+      const deleteRun = async (runId: string) => {
+        const row = (await findRun(runId)).closest('li');
+        fireEvent.click(within(row ?? document.body).getByRole('button', { name: 'delete run' }));
+        fireEvent.click(await screen.findByRole('button', { name: 'Continue' }));
+        await waitFor(() => expect(screen.queryByText('Are you absolutely sure?')).toBeNull());
+      };
+      await deleteRun(OPEN_RUN_ID);
+      await deleteRun(OTHER_RUN_ID);
+      expect(await screen.findByText('Workflow run deleted successfully')).not.toBeNull();
+
+      failFirstDeletion();
+
+      expect(await screen.findByText('Failed to delete workflow run')).not.toBeNull();
     });
   });
 
@@ -284,9 +322,9 @@ describe('Workflow information panel', () => {
         http.get(WORKFLOW_URL, () => HttpResponse.json({ error: 'Workflow is unavailable' }, { status: 400 })),
       );
       const requests = recordRequests();
-      renderWorkflowPage(NEW_RUN_PAGE);
+      renderWorkflowPage(NEW_RUN_PAGE, { graph: <Workflow /> });
 
-      await screen.findByTestId('workflow-graph');
+      await screen.findByText(/^Error loading workflow: .*Workflow is unavailable/);
       await new Promise(resolve => setTimeout(resolve, 300));
 
       expect(requests.filter(path => path === `/api/workflows/${WORKFLOW_ID}`)).toEqual([
