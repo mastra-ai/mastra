@@ -1728,7 +1728,9 @@ export class WorkflowEventProcessor extends EventProcessor {
    * Runs the cleanup that follows a terminal outcome `publishFinishEvent` already delivered. When `delivered` and
    * `onWorkflowTerminal` is set, a failure throws {@link WorkflowTerminalDeliveryError}: the callback and
    * `workflows-finish` already saw the outcome, so spending the delivery budget would end in a contradicting
-   * `workflow.fail`.
+   * `workflow.fail`. These retries are uncapped, so a deterministic cleanup bug would retry indefinitely. That is
+   * accepted because the realistic failures here are transient broker publishes, and a lost fence is bounded: the
+   * next delivery fails the fence check before the callback and spends the budget.
    */
   async #afterTerminalDelivery(delivered: boolean, cleanup: () => Promise<void>) {
     if (!delivered || !this.onWorkflowTerminal) {
@@ -5922,7 +5924,7 @@ export class WorkflowEventProcessor extends EventProcessor {
         // Neither spends nor resets the count, so processing failures between delivery failures still exhaust it.
         this.mastra
           .getLogger()
-          ?.warn('Retrying workflow terminal delivery after a callback or finish publication failure', {
+          ?.warn('Retrying workflow terminal delivery after a terminal delivery or cleanup failure', {
             type: event.type,
             runId: event.runId,
             error: err.cause,
