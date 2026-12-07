@@ -141,6 +141,30 @@ describe('Knowledge sequence route', () => {
     expect(direct.items[0].stampScopeIds).toEqual([support.id]);
   });
 
+  it('404s a directly requested item of a type the read hides (typeScopes)', async () => {
+    const { mastra, knowledge, channel } = await setup();
+    const all = await call(GET_KNOWLEDGE_SEQUENCE_ROUTE, { mastra, knowledgeKey: 'main', pageId: channel.id });
+    const byExternalId = (externalId: string) =>
+      all.items.find((item: { externalId: string }) => item.externalId === externalId).id;
+    vi.spyOn(knowledge, 'readScopeFor').mockResolvedValue({
+      addresses: ['team:acme:support'],
+      prefixes: [],
+      children: [],
+      hiddenItemTypes: [{ declaration: 'team:$orgId:$teamId', types: ['thread-reply'] }],
+    });
+    vi.spyOn(mastra, 'getServer').mockReturnValue({ auth: { authenticateToken: async () => ({ id: 'u1' }) } });
+    const requestContext = new RequestContext();
+    requestContext.set('user', { id: 'u1' });
+    requestContext.set(MASTRA_KNOWLEDGE_PRINCIPALS_KEY, ['team:acme:support']);
+    const args = { mastra, requestContext, knowledgeKey: 'main', pageId: channel.id };
+    await expect(call(GET_KNOWLEDGE_SEQUENCE_ROUTE, { ...args, itemId: byExternalId('m3') })).rejects.toMatchObject({
+      status: 404,
+    });
+    const untyped = await call(GET_KNOWLEDGE_SEQUENCE_ROUTE, { ...args, itemId: byExternalId('m1') });
+    expect(ids(untyped)).toEqual(['m1']);
+    expect(ids(await call(GET_KNOWLEDGE_SEQUENCE_ROUTE, args))).toEqual(['m4', 'm1']);
+  });
+
   it('rejects direct item reads combined with list filters', () => {
     expect(knowledgeSequenceQuerySchema.safeParse({ itemId: 'item', cursor: 't0_other' }).success).toBe(false);
     expect(knowledgeSequenceQuerySchema.safeParse({ itemId: 'item', q: 'refund' }).success).toBe(false);
