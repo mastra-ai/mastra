@@ -127,7 +127,7 @@ export async function runDocumentAnalysis(
     const lines = linesOutsideCodeBlocks(document);
     const result = {
       wordCount: document.match(/[\p{L}\p{N}][\p{L}\p{N}\p{M}]*/gu)?.length ?? 0,
-      headings: lines.flatMap(line => line.match(/^\s{0,3}#{1,6}\s+(.+)$/)?.[1]?.trim() || []),
+      headings: lines.flatMap(line => line.match(/^\s{0,3}#{1,6}[ \t]+(.+)$/)?.[1]?.trim() || []),
       actionItems: lines.flatMap(line => line.match(/^\s*[-*+]\s+\[ \]\s+(.+)$/)?.[1]?.trim() || []),
     };
     recordProtectedAction(mastra, admission, 'document-analysis', authority.workflowId, tracingContext);

@@ -30,19 +30,25 @@ async function postHogServer(
 ) {
   const evaluations: WireRequest[] = [];
   const events: WireEvent[] = [];
-  const bodyErrors: unknown[] = [];
+  const requestErrors: unknown[] = [];
   const server = createServer(async (request, response) => {
     if (request.method !== 'POST') {
       response.writeHead(404).end();
       return;
     }
-    let body: WireRequest;
     let batch: WireEvent[] | undefined;
     try {
       const chunks: Buffer[] = [];
       for await (const chunk of request) chunks.push(chunk);
       const buffer = Buffer.concat(chunks);
-      body = JSON.parse((request.headers['content-encoding'] === 'gzip' ? gunzipSync(buffer) : buffer).toString());
+      const body: WireRequest = JSON.parse(
+        (request.headers['content-encoding'] === 'gzip' ? gunzipSync(buffer) : buffer).toString(),
+      );
+      if (request.url?.startsWith('/flags/')) {
+        evaluations.push(body);
+        respond(body, response);
+        return;
+      }
       if (request.url === '/i/v1/analytics/events') {
         const received = body?.batch;
         if (!Array.isArray(received) || received.some(event => typeof event?.uuid !== 'string')) {
@@ -51,14 +57,11 @@ async function postHogServer(
         batch = received;
       }
     } catch (error) {
-      bodyErrors.push(error);
+      requestErrors.push(error);
       response.writeHead(400).end();
       return;
     }
-    if (request.url?.startsWith('/flags/')) {
-      evaluations.push(body);
-      respond(body, response);
-    } else if (batch) {
+    if (batch) {
       events.push(...batch);
       const results = Object.fromEntries(batch.map(event => [event.uuid, { result: 'ok' }]));
       response.writeHead(200, { 'Content-Type': 'application/json' }).end(JSON.stringify({ results }));
@@ -85,7 +88,7 @@ async function postHogServer(
     } finally {
       server.close();
       server.closeAllConnections();
-      assert.deepEqual(bodyErrors, [], 'The SDK sent an unreadable request body');
+      assert.deepEqual(requestErrors, [], 'The PostHog fixture received an unexpected SDK request');
     }
   });
   return { provider, shutdownProvider, evaluations, events };
@@ -433,7 +436,8 @@ test('rejects_critical_permits_without_fresh_remote_evidence', async t => {
     ['unavailable', response({ value: true }), 'provider-error', 503],
   ];
   const server = await postHogServer(t, ({ distinct_id }, reply) => {
-    const scenario = cases.find(([name]) => name === distinct_id)!;
+    const scenario = cases.find(([name]) => name === distinct_id);
+    assert.ok(scenario, `Unexpected critical flag subject: ${JSON.stringify(distinct_id)}`);
     reply.writeHead(scenario[3] ?? 200, { 'Content-Type': 'application/json' }).end(JSON.stringify(scenario[1]));
   });
   const { provider } = server;

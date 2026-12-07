@@ -52,7 +52,8 @@ if (operation === 'start') {
           await Promise.allSettled([run.cancel(), pending]);
           throw outcome.error;
         }
-        if (outcome.observed) await run.cancel();
+        if (!outcome.observed) throw new Error('Resume finished before the cancellation checkpoint was observed.');
+        await run.cancel();
       } finally {
         observer.abort();
       }

@@ -1,7 +1,16 @@
 import assert from 'node:assert/strict';
 import { execFileSync } from 'node:child_process';
 import { once } from 'node:events';
-import { copyFileSync, mkdirSync, mkdtempSync, readFileSync, rmSync, statSync, writeFileSync } from 'node:fs';
+import {
+  chmodSync,
+  copyFileSync,
+  mkdirSync,
+  mkdtempSync,
+  readFileSync,
+  rmSync,
+  statSync,
+  writeFileSync,
+} from 'node:fs';
 import { createServer } from 'node:net';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
@@ -40,6 +49,7 @@ test('setup_preserves_existing_environment_and_starts_local_storage', async t =>
 
   const envPath = join(directory, '.env');
   const firstRun = setup();
+  if (process.platform !== 'win32') assert.equal(statSync(envPath).mode & 0o777, 0o600);
   const env = parseEnv(readFileSync(envPath, 'utf8'));
   const tokens = [env.DEMO_ALICE_TOKEN, env.DEMO_BOB_TOKEN, env.DEMO_CHARLIE_TOKEN];
   assert.ok(tokens.every(token => token && /^[\w-]{43}$/.test(token) && !firstRun.includes(token)));
@@ -54,7 +64,9 @@ test('setup_preserves_existing_environment_and_starts_local_storage', async t =>
     'DEMO_BOB_TOKEN=',
   ];
   writeFileSync(envPath, existing.join('\n'));
+  if (process.platform !== 'win32') chmodSync(envPath, 0o644);
   setup();
+  if (process.platform !== 'win32') assert.equal(statSync(envPath).mode & 0o777, 0o600);
   const afterSetup = readFileSync(envPath, 'utf8');
   const updated = parseEnv(afterSetup);
   assert.ok(afterSetup.startsWith(existing.join('\n')));

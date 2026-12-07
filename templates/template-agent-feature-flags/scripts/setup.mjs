@@ -1,6 +1,6 @@
 import { spawnSync } from 'node:child_process';
 import { randomBytes } from 'node:crypto';
-import { appendFileSync, existsSync, readFileSync, writeFileSync } from 'node:fs';
+import { appendFileSync, closeSync, existsSync, fchmodSync, openSync, readFileSync, writeFileSync } from 'node:fs';
 import { parseEnv } from 'node:util';
 import { exampleProfiles } from '../src/configs/profiles.ts';
 
@@ -24,7 +24,13 @@ function setup() {
   if (!envExists) {
     writeFileSync(envFile, `${contents.trimEnd()}\n\n${generated}`, { flag: 'wx', mode: 0o600 });
   } else if (generated) {
-    appendFileSync(envFile, `\n${generated}`, { flag: 'a', mode: 0o600 });
+    const fd = openSync(envFile, 'a', 0o600);
+    try {
+      fchmodSync(fd, 0o600);
+      appendFileSync(fd, `\n${generated}`);
+    } finally {
+      closeSync(fd);
+    }
   }
 
   console.log('Setup complete. Configure OPENAI_API_KEY and POSTHOG_PROJECT_API_KEY in .env, then run npm run dev.');

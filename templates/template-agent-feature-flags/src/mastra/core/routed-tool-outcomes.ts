@@ -118,7 +118,8 @@ export function observeRoutedTools(abortSignal?: AbortSignal) {
       active = undefined;
     }
   };
-  abortSignal?.addEventListener('abort', cleanup, { once: true });
+  if (abortSignal?.aborted) cleanup();
+  else abortSignal?.addEventListener('abort', cleanup, { once: true });
   return {
     available: Boolean(install.restore),
     read: (output: MastraModelOutput<unknown>) => readProcessorOutcomes(output, install.observed),

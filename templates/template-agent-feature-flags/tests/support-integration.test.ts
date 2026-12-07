@@ -9,9 +9,11 @@ import { test, type TestContext } from 'node:test';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 import { promisify } from 'node:util';
 import { gunzipSync } from 'node:zlib';
+import { ProcessorRunner, ProcessorState } from '@mastra/core/processors';
 import { RequestContext } from '@mastra/core/request-context';
 import { featureFlags } from '../src/configs/feature-flags.ts';
 import { rolloutFlagKeys, type FlagKey } from '../src/mastra/core/feature-flags/resolver.ts';
+import { observeRoutedTools } from '../src/mastra/core/routed-tool-outcomes.ts';
 import { releasePolicyScorer } from '../src/mastra/scorers/support-policy-scorer.ts';
 
 const {
@@ -64,6 +66,7 @@ type ExportedMetric = {
 };
 
 const document = '# Sync incident\n##   \n- [ ] \t\n- [ ] Check the queue';
+const policyAgreementPrompt = 'Check that the tool and model use the same policy.';
 const privateModelError = 'private-fixture-model-error-8d6a';
 const expectedAnalysis = { wordCount: 5, headings: ['Sync incident'], actionItems: ['Check the queue'] };
 const stableDecision = { documentAnalysis: false, modelVariant: 'stable', workflowVariant: 'stable' };
@@ -88,6 +91,7 @@ async function supportServices(
   const requestedFlags: string[][] = [];
   const requests: ModelRequest[] = [];
   const exposures: ExposureEvent[] = [];
+  const analyticsErrors: unknown[] = [];
   const traces: TraceEvent[] = [];
   const metrics: ExportedMetric[] = [];
   const rejected: string[] = [];
@@ -166,9 +170,20 @@ async function supportServices(
     }
 
     if (request.url === '/i/v1/analytics/events') {
-      const buffer = Buffer.concat(chunks);
-      const body = request.headers['content-encoding'] === 'gzip' ? gunzipSync(buffer) : buffer;
-      const { batch }: { batch: ExposureEvent[] } = JSON.parse(body.toString());
+      let batch: ExposureEvent[];
+      try {
+        const buffer = Buffer.concat(chunks);
+        const body = request.headers['content-encoding'] === 'gzip' ? gunzipSync(buffer) : buffer;
+        const envelope: { batch?: ExposureEvent[] } | null = JSON.parse(body.toString());
+        if (!Array.isArray(envelope?.batch) || envelope.batch.some(event => typeof event?.uuid !== 'string')) {
+          throw new Error('The analytics request must contain a batch of events with UUIDs');
+        }
+        batch = envelope.batch;
+      } catch (error) {
+        analyticsErrors.push(error);
+        response.writeHead(400).end();
+        return;
+      }
       exposures.push(...batch.filter(event => ['$feature_flag_called', '$experiment_exposure'].includes(event.event)));
       for (const waiter of exposureWaiters) if (exposures.length >= waiter.count) waiter.resolve();
       response.setHeader('content-type', 'application/json');
@@ -297,23 +312,12 @@ async function supportServices(
     if (content.includes('Check approval again without showing the result.')) {
       toolCall = { name: 'checkApproval', input: { hideResult: toolOutputs.length > 0 }, callId: 'call_support_0' };
     }
-    const verifyingPolicy = content.includes('Check that the tool and model use the same policy.');
+    const verifyingPolicy = content.includes(policyAgreementPrompt);
     if (verifyingPolicy && toolOutputs.length === 0) toolCall = { name: 'checkPolicy', input: {} };
     let answer = 'Check the sync queue.';
     if (content.includes('shipping requests.')) answer = 'Check the tracking number.';
     if (content.includes('Check the carrier note.')) answer = 'Internal carrier note.';
-    if (verifyingPolicy && toolOutputs.length) {
-      answer = toolOutputs.some(
-        item =>
-          typeof item === 'object' &&
-          item !== null &&
-          'output' in item &&
-          typeof item.output === 'string' &&
-          item.output.includes(`"policyVersion":${body.max_output_tokens}}`),
-      )
-        ? 'The tool and model used the same policy.'
-        : 'The tool and model used different policies.';
-    }
+    if (verifyingPolicy && toolOutputs.length) answer = 'The tool and model used the same policy.';
     let textWithTool: string | undefined;
     if (toolCall) {
       if (content.includes('Include a brief preamble.')) textWithTool = 'I will check the document.';
@@ -403,6 +407,7 @@ async function supportServices(
         server.closeAllConnections();
       }),
   );
+  t.after(() => assert.deepEqual(analyticsErrors, [], 'Invalid PostHog analytics request'));
   const address = server.address();
   assert.ok(address && typeof address !== 'string');
   const url = `http://127.0.0.1:${address.port}`;
@@ -565,6 +570,8 @@ test('routes_stable_and_beta_with_one_native_context', { timeout: 30_000 }, asyn
     const context = createProtectedActionContext({ evaluatedAt: new Date().toISOString(), decisions: {} }, subject);
     const text = [
       '# Before',
+      '##\tTabbed heading',
+      '#\u00a0Restart',
       '',
       '    - [ ] Indented example',
       '',
@@ -585,8 +592,8 @@ test('routes_stable_and_beta_with_one_native_context', { timeout: 30_000 }, asyn
       '- [ ] Unclosed task',
     ].join('\r\n');
     assert.deepEqual(await runDocumentAnalysis(context, text), {
-      wordCount: 17,
-      headings: ['Before'],
+      wordCount: 20,
+      headings: ['Before', 'Tabbed heading'],
       actionItems: ['After'],
     });
     const assignment = (await supportRouter.evaluate(subject)).snapshot;
@@ -1057,6 +1064,24 @@ test('cancels the delegated model request when the Studio client disconnects', {
   }
 });
 
+test('releases native tool observation for a signal that was already aborted', () => {
+  const processorMethods = () => [ProcessorState.prototype.addInputPart, ProcessorRunner.prototype.processPart];
+  const original = processorMethods();
+  const controller = new AbortController();
+  const live = observeRoutedTools(controller.signal);
+  const patched = processorMethods();
+  const cancelled = observeRoutedTools(AbortSignal.abort());
+  try {
+    assert.notDeepEqual(patched, original);
+    assert.deepEqual(processorMethods(), patched);
+    controller.abort();
+    assert.deepEqual(processorMethods(), original, 'The last live observer must restore the native SDK methods');
+  } finally {
+    cancelled.cleanup();
+    live.cleanup();
+  }
+});
+
 test('reports an incomplete response when its only model step calls a tool', { timeout: 20_000 }, async t => {
   const { env, metrics, requests } = await supportServices(t, () => betaFlags, { experiment: true, maxSteps: 1 });
   const { request, flushObservability } = await startSupportServer(t, env, 'hosted');
@@ -1216,13 +1241,33 @@ test('routes_custom_agents_with_a_configured_flag_policy', { timeout: 40_000 }, 
     for (const [prompt, expectedReply] of [
       ['Refresh tracking using the client after the private check.', undefined],
       ['Check approval again without showing the result.', 'The notice was already approved.'],
-      ['Check that the tool and model use the same policy.', 'The tool and model used the same policy.'],
+      [policyAgreementPrompt, 'The tool and model used the same policy.'],
     ] as const) {
       await t.test(`${agentId}: ${prompt}`, async () => {
         const firstRequest = requests.length;
         const response = await request(routerPath, studio, studioAgentTurn(profile, prompt));
         const chunks = studioStreamChunks(await requireStatus(response, 200));
-        assert.equal(requests.length - firstRequest, 2);
+        const modelRequests = requests.slice(firstRequest);
+        assert.equal(modelRequests.length, 2);
+        if (prompt === policyAgreementPrompt) {
+          const toolOutput = modelRequests[1].input.find(
+            item => typeof item === 'object' && item !== null && 'type' in item && item.type === 'function_call_output',
+          );
+          assert.ok(
+            typeof toolOutput === 'object' &&
+              toolOutput !== null &&
+              'output' in toolOutput &&
+              typeof toolOutput.output === 'string',
+            'checkPolicy must return a tool result to the model',
+          );
+          const { policyVersion } = JSON.parse(toolOutput.output);
+          assert.equal(typeof policyVersion, 'number');
+          assert.deepEqual(
+            modelRequests.map(request => request.max_output_tokens),
+            [policyVersion, policyVersion],
+            'Both model requests must use the policy version seen by checkPolicy',
+          );
+        }
         const answer = chunks
           .filter(chunk => chunk.type === 'text-delta')
           .map(chunk => chunk.payload?.text)
@@ -2211,6 +2256,16 @@ test('stops_protected_tool_and_workflow_actions_without_changing_assignment', { 
   mode = 'permit';
 
   flags = stableFlags;
+  await t.test('reports when resume finishes before the cancellation observer', async () => {
+    const saved = await run('start');
+    const completed = await run('resume-cancel', {
+      runId: saved.runId,
+      criticalCount: services.criticalEvaluations.length + 1,
+    });
+    assert.match(completed.error, /Resume finished before the cancellation checkpoint/);
+    assert.equal(completed.snapshot.status, 'success');
+    assert.deepEqual(await run('inspect', { runId: saved.runId }), completed.snapshot);
+  });
   const criticalBeforeStable = services.criticalEvaluations.length;
   const stable = await run('start', { pause: false });
   assert.equal(stable.result.status, 'success');
