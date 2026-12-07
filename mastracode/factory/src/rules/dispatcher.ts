@@ -3913,10 +3913,13 @@ export class FactoryDecisionDispatcher {
                     : 'Factory kickoff is waiting on a run that has not ended.',
                 );
               }
-              if (kickoffRun()) break;
-              // Armed before the next await, so the end of a run that starts during it is not missed.
-              run.arm();
+              // Read at every run end, the kickoff run's included: a stop that aborts a run already
+              // failing ends it in `error`, and settling on that error would retry what was stopped.
+              // Armed first, so the end of a run that starts during the read is not missed.
+              const taken = kickoffRun();
+              if (!taken) run.arm();
               if (await stopRequested()) throw new FactoryRunStopped();
+              if (taken) break;
               // Core already sent the kickoff as a signal, and the run that just ended hands it to
               // the thread's next turn. Sending again would prompt the agent twice; if no run takes
               // it, `run.wait()` fails the attempt and the retry sends it.

@@ -9516,10 +9516,17 @@ describe('FactoryDecisionDispatcher', () => {
     expect((await storage.listPendingStarts('org-1', PROJECT_ID))[0]).toMatchObject({ status: 'sent' });
   });
 
-  it('does not resend a kickoff notification queued onto a run that was stopped', async () => {
+  it.each([
+    { when: 'ended without taking it', response: { action: 'deliver' as const, endRun: true } },
+    // Core reports `error` ahead of `aborted`, so a stop that aborts a run already failing ends it in error.
+    {
+      when: 'took it and ended in error',
+      response: { action: 'deliver' as const, takenBy: 'busy-run' as const, kickoffRunEnd: 'error' as const },
+    },
+  ])('does not resend or retry a kickoff when the stopped run $when', async ({ response }) => {
     const storage = (await createFactoryStorageForTests()).workItems;
     const { controller, sendNotificationSignal } = createSession(undefined, {
-      notificationResponses: [{ action: 'deliver', endRun: true }, { action: 'wake' }],
+      notificationResponses: [response, { action: 'wake' }],
     });
     const send = sendNotificationSignal.getMockImplementation()!;
     sendNotificationSignal.mockImplementation(async (input, options) => {
