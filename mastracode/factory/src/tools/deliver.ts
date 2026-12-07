@@ -39,6 +39,8 @@ export type FactoryDeliveryResult =
    * next checks its inbox, not now.
    */
   | { delivered: 'woken' | 'mid-run' | 'persisted' | 'summarized'; notificationId: string; reason?: string }
+  /** Stored until the sender's `notBefore`; the dispatcher delivers it at `deliverAt`. */
+  | { delivered: 'deferred'; notificationId: string; deliverAt: Date }
   | {
       delivered: 'skipped';
       notificationId?: string;
@@ -143,6 +145,13 @@ export async function deliverFactorySessionNotification({
       return { delivered: 'summarized', notificationId, ...reason };
     case 'discard':
       return { delivered: 'skipped', notificationId, reason: 'discarded' };
+    case 'defer':
+      // Only the policy's not-before deferral carries exactly that time. A
+      // defer to now (no session here runs the thread) is still `persisted`.
+      if (notBefore && result.decision.deliverAt?.getTime() === notBefore.getTime()) {
+        return { delivered: 'deferred', notificationId, deliverAt: notBefore };
+      }
+      return { delivered: 'persisted', notificationId, ...reason };
     default:
       return { delivered: 'persisted', notificationId, ...reason };
   }
