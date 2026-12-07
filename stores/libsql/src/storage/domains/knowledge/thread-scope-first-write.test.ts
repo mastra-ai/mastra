@@ -3,9 +3,11 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 
 import { Knowledge, knowledgeMemoryScopes } from '@mastra/core/knowledge';
-import { afterAll, describe, expect, it } from 'vitest';
+import { afterAll, describe, expect, it, vi } from 'vitest';
 
 import { LibSQLStore } from '../../index';
+
+import { LibSQLKnowledgeSequences } from './sequences';
 
 const dir = mkdtempSync(join(tmpdir(), 'knowledge-thread-first-write-'));
 afterAll(() => rmSync(dir, { recursive: true, force: true }));
@@ -63,5 +65,37 @@ describe('Knowledge Memory thread and resource scopes on a LibSQL file', () => {
     const [resource] = await store.getScopesByAddress(['resource:u-rl']);
     const [org] = await store.getScopesByAddress(['org:rl']);
     expect(resource?.parentId).toBe(org!.id);
+  });
+
+  it('a path create into a new thread creates the resource, the thread, the parents and the page in one transaction', async () => {
+    const storage = new LibSQLStore({ id: 'thread-path-create', url: `file:${join(dir, 'path-create.db')}` });
+    const knowledge = new Knowledge({ storage, tools: { write: true }, scopes: knowledgeMemoryScopes() });
+    const store = await knowledge.getStorage();
+    const tools = knowledge.createTools({ principals: ['org:pp', 'resource:u-pp', 'thread:t-pp'] });
+    const create = () =>
+      tools.knowledge_page!.execute!(
+        { op: 'write', scope: 'thread:t-pp', name: 'Trips/2027/Japan', sequence: { orderBy: 'timeline' } } as never,
+        {} as never,
+      ) as Promise<any>;
+    const scopes = async () =>
+      (await store.getScopesByAddress(['resource:u-pp', 'thread:t-pp'])).map(scope => scope.address).sort();
+
+    // The leaf's sequence mark is the last row the write makes: refused, the scopes roll back with the pages.
+    const spy = vi
+      .spyOn(LibSQLKnowledgeSequences.prototype, 'markSequence')
+      .mockRejectedValueOnce(new Error('store refused the mark'));
+    await expect(create()).rejects.toThrow('store refused the mark');
+    spy.mockRestore();
+    expect(await scopes()).toEqual([]);
+
+    const { page } = await create();
+    const [resource] = await store.getScopesByAddress(['resource:u-pp']);
+    const [thread] = await store.getScopesByAddress(['thread:t-pp']);
+    expect(thread?.parentId).toBe(resource!.id);
+    const trips = await store.getPageByPath({ scopeId: thread!.id, path: ['Trips'], read: 'all' });
+    expect(trips?.parentId).toBe(thread!.id);
+    const leaf = await store.getPageByPath({ scopeId: thread!.id, path: ['Trips', '2027', 'Japan'], read: 'all' });
+    expect(leaf?.id).toBe(page.id);
+    expect(await store.sequences!.getSequence({ pageId: page.id })).toMatchObject({ orderBy: 'timeline' });
   });
 });
