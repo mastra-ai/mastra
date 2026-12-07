@@ -389,6 +389,38 @@ describe('FactoryEnvironmentStateProcessor', () => {
     expect((await signal(neutral.cacheKey))?.contents).toBe(note);
   });
 
+  it.each([false, true])(
+    'sends a second replacement with the same text while the first is still in the window (environment: %s)',
+    async withEnvironment => {
+      if (withEnvironment) recordSessionEnvironment('sess-1', environment);
+      const processor = new FactoryEnvironmentStateProcessor();
+      const note = 'Your sandbox now runs on a different VM.';
+      const signal = (cacheKey?: string) =>
+        processor.computeStateSignal(
+          stateArgs(
+            requestContext(),
+            cacheKey
+              ? {
+                  contextWindow: { hasSnapshot: true },
+                  lastSnapshot: { metadata: { state: { cacheKey } } },
+                  tracking: { currentCacheKey: cacheKey },
+                }
+              : {},
+          ),
+        ) as Promise<{ cacheKey: string; contents: string } | undefined>;
+
+      setSessionSandboxNote('sess-1', note, 'vm-b');
+      const first = (await signal())!;
+      // The same replacement is not sent twice.
+      await expect(signal(first.cacheKey)).resolves.toBeUndefined();
+
+      setSessionSandboxNote('sess-1', note, 'vm-c');
+      const second = await signal(first.cacheKey);
+      expect(second?.contents).toContain(note);
+      expect(second?.contents).not.toContain('vm-c');
+    },
+  );
+
   it('never renders a token or a clone URL: the state only carries slugs, paths, branches and statuses', async () => {
     recordSessionEnvironment('sess-1', environment);
     const processor = new FactoryEnvironmentStateProcessor();

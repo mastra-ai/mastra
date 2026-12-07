@@ -1248,6 +1248,8 @@ export function createWorkspaceFactory(options: CreateWorkspaceFactoryOptions = 
                 replaced
                   ? 'Your sandbox now runs on a different VM from its last start, and files from the old VM may be gone. Before you continue, check your working tree with git status and confirm that your unpushed commits are still there. Processes you started earlier are no longer running.'
                   : null,
+                // Tells two replacements in a row apart; only its digest reaches the cache key.
+                args.sandbox.sandboxId,
               );
               // Failures recorded against an earlier VM say nothing about a
               // created one. The setup hook reloads those its markers still record.

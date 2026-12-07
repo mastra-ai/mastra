@@ -107,19 +107,22 @@ export function setSessionEnvironmentBuildNote(sessionId: string, note: string |
 // What the agent is told when its sandbox runs on a different VM from the last start.
 // Kept apart from the state so sessions without an environment get it too,
 // and so an idle unload, which clears the state, keeps a note not yet sent.
-const sandboxNotes = new Map<string, string>();
+const sandboxNotes = new Map<string, { text: string; replacement: string }>();
 // Sessions whose current note went out in a snapshot at least once.
 const sentSandboxNotes = new Set<string>();
 
 /**
  * Set or withdraw what the agent is told about its sandbox being replaced. A
  * session with no recorded environment still gets a snapshot with only this
- * note. Withdrawing (`null`) only drops a note the processor already sent:
- * a start between the replacement and the next model step must not lose it.
+ * note. `replacement` names the replacement, for example the new VM id; it
+ * only enters the snapshot's cache key, so two replacements in a row with
+ * the same text are both sent. Withdrawing (`null`) only drops a note the
+ * processor already sent: a start between the replacement and the next
+ * model step must not lose it.
  */
-export function setSessionSandboxNote(sessionId: string, note: string | null): void {
+export function setSessionSandboxNote(sessionId: string, note: string | null, replacement = ''): void {
   if (note) {
-    sandboxNotes.set(sessionId, note);
+    sandboxNotes.set(sessionId, { text: note, replacement });
     sentSandboxNotes.delete(sessionId);
   } else if (sentSandboxNotes.has(sessionId)) {
     clearSessionSandboxNote(sessionId);
@@ -205,7 +208,15 @@ export class FactoryEnvironmentStateProcessor implements Processor<'factory-envi
     const sessionId = sessionIdFromContext(args.requestContext);
     if (!sessionId) return;
     const state = environments.get(sessionId)?.state;
-    const sandboxNote = sandboxNotes.get(sessionId);
+    const noteEntry = sandboxNotes.get(sessionId);
+    const sandboxNote = noteEntry?.text;
+    // The replacement goes into the key, never into the contents.
+    const noteKey = noteEntry
+      ? createHash('sha256')
+          .update(JSON.stringify([noteEntry.replacement, noteEntry.text]))
+          .digest('hex')
+          .slice(0, 16)
+      : undefined;
     // Every path below either sends a snapshot holding the note or finds one
     // in the window, so from here on the model has it.
     if (sandboxNote) sentSandboxNotes.add(sessionId);
@@ -221,9 +232,7 @@ export class FactoryEnvironmentStateProcessor implements Processor<'factory-envi
       // had a note has no such snapshot and gets nothing.
       const noteOnlyInWindow = windowKey?.startsWith(SANDBOX_NOTE_KEY_PREFIX) && windowKey !== NO_SANDBOX_NOTE_KEY;
       if (!sandboxNote && !noteOnlyInWindow) return;
-      const cacheKey = sandboxNote
-        ? `${SANDBOX_NOTE_KEY_PREFIX}${createHash('sha256').update(sandboxNote).digest('hex').slice(0, 16)}`
-        : NO_SANDBOX_NOTE_KEY;
+      const cacheKey = noteKey ? `${SANDBOX_NOTE_KEY_PREFIX}${noteKey}` : NO_SANDBOX_NOTE_KEY;
       if (inWindow(cacheKey)) return;
       return {
         id: STATE_ID,
@@ -238,7 +247,7 @@ export class FactoryEnvironmentStateProcessor implements Processor<'factory-envi
     const cacheKey =
       environmentCacheKey(state) +
       (buildNote ? `:${environmentCacheKey({ ...state, note: buildNote })}` : '') +
-      (sandboxNote ? `:${environmentCacheKey({ ...state, note: sandboxNote })}` : '') +
+      (noteKey ? `:sandbox-${noteKey}` : '') +
       (untrusted ? ':untrusted' : '');
     if (inWindow(cacheKey)) return;
     const lines = state.repositories.map(
