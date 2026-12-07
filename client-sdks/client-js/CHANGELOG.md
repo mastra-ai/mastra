@@ -1,5 +1,18 @@
 # @mastra/client-js
 
+## 1.64.0-alpha.5
+
+### Patch Changes
+
+- Suspended tools can now be resumed with structured data that matches their resume schema: ([#32457](https://github.com/mastra-ai/mastra/pull/32457))
+
+  - `useChat` keeps `resumeSchema` on live suspended tool calls, so a form can be shown before the page is reloaded.
+  - `respondToToolSuspension` accepts objects, not only strings and plan decisions.
+  - Headless Mastra Code runs stop with an error naming the waiting tool, instead of answering it with a fixed text reply. Only `ask_user` still gets that reply.
+
+- Updated dependencies [[`6040967`](https://github.com/mastra-ai/mastra/commit/6040967f04e77ad9614b2dc23c736b70d1751eee), [`5cc43b1`](https://github.com/mastra-ai/mastra/commit/5cc43b155f9f11ed0f6d7b0fcd8a1e026407e9f1), [`b2e953f`](https://github.com/mastra-ai/mastra/commit/b2e953fd8be265797eea665a0fd3b247f9a84b15)]:
+  - @mastra/core@1.88.0-alpha.5
+
 ## 1.64.0-alpha.4
 
 ### Patch Changes

@@ -1,5 +1,15 @@
 # mastra
 
+## 1.42.0-alpha.5
+
+### Patch Changes
+
+- Added a link to the Knowledge docs on Studio's Knowledge page when there is nothing to browse. When the server lists no instances, the page now says you may not have access to any, instead of asking you to set Knowledge up. ([#32521](https://github.com/mastra-ai/mastra/pull/32521))
+
+- Updated dependencies [[`6040967`](https://github.com/mastra-ai/mastra/commit/6040967f04e77ad9614b2dc23c736b70d1751eee), [`5cc43b1`](https://github.com/mastra-ai/mastra/commit/5cc43b155f9f11ed0f6d7b0fcd8a1e026407e9f1), [`b2e953f`](https://github.com/mastra-ai/mastra/commit/b2e953fd8be265797eea665a0fd3b247f9a84b15)]:
+  - @mastra/core@1.88.0-alpha.5
+  - @mastra/deployer@1.88.0-alpha.5
+
 ## 1.42.0-alpha.4
 
 ### Patch Changes
