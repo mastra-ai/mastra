@@ -207,6 +207,12 @@ describe('AuditDomain', () => {
       recorded: null,
     },
     {
+      name: 'records nothing when the session row has no project',
+      state: { factoryProjectId: 'project-forged', projectRepositoryId: 'repo-link-forged' },
+      row: { ...realRow, factoryProjectId: null },
+      recorded: null,
+    },
+    {
       name: 'records nothing when the session row cannot be read',
       state: { factoryProjectId: 'project-forged' },
       row: new Error('db down'),

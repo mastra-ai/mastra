@@ -102,8 +102,9 @@ export interface AuditDomainOptions {
   agentTenant?: (requestContext: RequestContext) => { orgId?: string; userId?: string } | undefined;
   /**
    * Factory session rows, read on every agent event. Session state is writable
-   * by the session's user, so the row decides the project when one exists.
-   * Without it, agent events take the project from session state.
+   * by the session's user, so a row that exists decides the project and
+   * session state is used only when the session has no row. Without this
+   * option, agent events take the project from session state.
    */
   sessions?: AuditSessionLookup;
 }
@@ -305,8 +306,9 @@ export class AuditDomain implements AuditEmitter, AuditAgentEmitter {
    * The project and repository link an agent event is filed under, or
    * `undefined` when the event must not be recorded. Only Factory writes the
    * session row, while the session's user can write any session state key, so
-   * the row wins whenever it exists. Sessions without a row (chat channel
-   * sessions, for example) keep using state.
+   * a row that exists decides alone: its project and link, or no event when it
+   * belongs to another organization or has no project. State is used only for
+   * sessions without a row, such as chat channel sessions.
    */
   async #agentProject({
     sessionId,
@@ -346,8 +348,12 @@ export class AuditDomain implements AuditEmitter, AuditAgentEmitter {
       });
       return undefined;
     }
-    // Null only on rows the backfill could not resolve, so state is the only source left.
-    if (!row.factoryProjectId) return fromState;
+    // Null only on rows the backfill could not resolve. State cannot fill the
+    // gap, because a forged project there would pass unchecked.
+    if (!row.factoryProjectId) {
+      console.warn('[Audit] Dropped agent audit event: session row has no project', { action, sessionId });
+      return undefined;
+    }
     // The row's repository link stays paired with the row's project, even when null.
     return { factoryProjectId: row.factoryProjectId, projectRepositoryId: row.projectRepositoryId ?? undefined };
   }
