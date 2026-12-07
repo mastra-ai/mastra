@@ -1,5 +1,5 @@
 /**
- * Scope `itemScopes`: item types of a sequence guarded by another scope. One resolver gives the read
+ * Scope `typeScopes`: item types of a sequence guarded by another scope. One resolver gives the read
  * filter a run carries, the guard a write must pass, and what the held-scopes signal shows, so the
  * three can't disagree.
  *
@@ -20,16 +20,16 @@ type Except = NonNullable<KnowledgeHiddenItemTypes['except']>;
 export function knowledgeItemGuard(compiled: CompiledKnowledgeScopes, address: string, type: string): string | null {
   const match = compiled.match(address);
   if (!match) return null;
-  const concrete = compiled.concrete.get(address)?.itemScopes.get(type);
+  const concrete = compiled.concrete.get(address)?.typeScopes.get(type);
   if (concrete) return concrete;
-  const pattern = match.compiled.itemScopes.get(type);
+  const pattern = match.compiled.typeScopes.get(type);
   return pattern ? bindKnowledgePattern(pattern, match.params) : null;
 }
 
 /** Whether any declaration or concrete address maps an item type. */
-function hasItemScopes(compiled: CompiledKnowledgeScopes): boolean {
-  for (const declaration of compiled.declarations.values()) if (declaration.itemScopes.size) return true;
-  for (const entry of compiled.concrete.values()) if (entry.itemScopes.size) return true;
+function hasTypeScopes(compiled: CompiledKnowledgeScopes): boolean {
+  for (const declaration of compiled.declarations.values()) if (declaration.typeScopes.size) return true;
+  for (const entry of compiled.concrete.values()) if (entry.typeScopes.size) return true;
   return false;
 }
 
@@ -87,7 +87,7 @@ export async function knowledgeHiddenItemTypes(
   lookupScopes: LookupScopes,
   isCurrent: (scope: KnowledgePage) => boolean,
 ): Promise<KnowledgeHiddenItemTypes[]> {
-  if (!sensitiveTypes.length && !hasItemScopes(compiled)) return [];
+  if (!sensitiveTypes.length && !hasTypeScopes(compiled)) return [];
 
   // Guard pattern reach → candidate S-space targets with the guard address each one needs live.
   const readByDeclaration = new Map<string, { addresses: string[]; prefixes: string[] }>();
@@ -109,7 +109,7 @@ export async function knowledgeHiddenItemTypes(
   }> = [];
   const hidden: KnowledgeHiddenItemTypes[] = [];
   for (const declaration of compiled.declarations.values()) {
-    for (const [type, guard] of declaration.itemScopes) {
+    for (const [type, guard] of declaration.typeScopes) {
       const entry: KnowledgeHiddenItemTypes = {
         declaration: declaration.key,
         types: [type],
@@ -136,7 +136,7 @@ export async function knowledgeHiddenItemTypes(
   for (const [address, entry] of compiled.concrete) {
     const match = compiled.match(address);
     if (!match) continue;
-    for (const [type, guard] of entry.itemScopes) {
+    for (const [type, guard] of entry.typeScopes) {
       const only: KnowledgeHiddenItemTypes = { declaration: match.declaration, types: [type], only: [address] };
       pending.push({ entry: only, guard });
     }
@@ -146,7 +146,7 @@ export async function knowledgeHiddenItemTypes(
   if (sensitiveTypes.length) {
     const owner = await knowledgeReadScopeFor(compiled, principals, lookupScopes, 'owner');
     for (const declaration of compiled.declarations.values()) {
-      const types = sensitiveTypes.filter(type => !declaration.itemScopes.has(type));
+      const types = sensitiveTypes.filter(type => !declaration.typeScopes.has(type));
       if (!types.length) continue;
       const except: Except = {
         addresses: owner.addresses.filter(address => compiled.match(address)?.declaration === declaration.key),
@@ -157,7 +157,7 @@ export async function knowledgeHiddenItemTypes(
       const byConcrete = new Map<string, string[]>();
       for (const [address, entry] of compiled.concrete) {
         if (compiled.match(address)?.declaration !== declaration.key) continue;
-        for (const type of entry.itemScopes.keys()) {
+        for (const type of entry.typeScopes.keys()) {
           if (types.includes(type)) byConcrete.set(type, [...(byConcrete.get(type) ?? []), address]);
         }
       }
@@ -215,10 +215,10 @@ export function knowledgeItemGuards(compiled: CompiledKnowledgeScopes, address: 
   const guards = new Map<string, string>();
   const match = compiled.match(address);
   if (!match) return guards;
-  for (const [type, pattern] of match.compiled.itemScopes) {
+  for (const [type, pattern] of match.compiled.typeScopes) {
     const bound = bindKnowledgePattern(pattern, match.params);
     if (bound) guards.set(type, bound);
   }
-  for (const [type, guard] of compiled.concrete.get(address)?.itemScopes ?? []) guards.set(type, guard);
+  for (const [type, guard] of compiled.concrete.get(address)?.typeScopes ?? []) guards.set(type, guard);
   return guards;
 }

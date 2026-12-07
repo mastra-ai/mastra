@@ -80,10 +80,10 @@ export const knowledge = new Knowledge({
     isOptional: true,
   },
   {
-    name: 'itemScopes',
+    name: 'typeScopes',
     type: 'Record<string, string>',
     description:
-      'Guards sequence item types with another scope: each key is an item type, each value the address of its guard scope, such as `team:$orgId:finance`. See [Guard item types](#guard-item-types-with-itemscopes).',
+      'Guards types with another scope: each key is a type (today, a sequence item type), each value the address of its guard scope, such as `team:$orgId:finance`. See [Guard types](#guard-types-with-typescopes).',
     isOptional: true,
   },
   {
@@ -282,18 +282,18 @@ Declare the pattern first. A concrete address with no matching pattern fails at 
 Knowledge scope "feature:acme:a" doesn't match a declared pattern; declare its pattern first.
 ```
 
-A concrete address can add `description`, `displayLabel`, `access`, `itemScopes`, `pinnedContext` and `pinnedContextPriority`. Declare `belongsTo`, `children` and `pages` on the pattern.
+A concrete address can add `description`, `displayLabel`, `access`, `typeScopes`, `pinnedContext` and `pinnedContextPriority`. Declare `belongsTo`, `children` and `pages` on the pattern.
 
-## Guard item types with `itemScopes`
+## Guard types with `typeScopes`
 
-Items on a [sequence page](/reference/knowledge/knowledge-tools#knowledge_sequence) follow the rules of the page's scope. `itemScopes` narrows that for named item types: an item of a mapped type also needs a role on its guard scope.
+Items on a [sequence page](/reference/knowledge/knowledge-tools#knowledge_sequence) follow the rules of the page's scope. `typeScopes` narrows that for named types: each key guards a type, and an item of that type also needs a role on its guard scope. Today only sequence item types have types, so `typeScopes` guards sequence items only. Pages have no type yet.
 
 ```typescript oxfmt:false
 scopes: {
   'org:$orgId': {
     access: [{ principal: 'self', role: 'contributor' }],
     // Only the finance team sees or writes refund items in the org's sequences.
-    itemScopes: { refund: 'team:$orgId:finance' },
+    typeScopes: { refund: 'team:$orgId:finance' },
   },
   'team:$orgId:$teamId': {
     access: [{ principal: 'self', role: 'contributor' }],
@@ -327,14 +327,14 @@ A run that reads a guarded type but can't write it sees `read only for "refund" 
 The guard's params must be a leading run of the declaration's params, in order, so `team:$orgId:finance` works on `org:$orgId` and on `site:$orgId:$siteId`. A concrete address may add types for one scope but may not remap a type its pattern maps. A declaration maps at most 50 types. Each of these fails at startup:
 
 ```text
-Knowledge itemScopes "refund" on "org:$orgId" uses $teamId, which "org:$orgId" can't bind.
-Knowledge itemScopes "refund" on "org:acme" remaps a type "org:$orgId" already maps; a concrete address may only add types.
-Knowledge itemScopes "refund" on "org:$orgId" points at the scope itself, which would change nothing.
+Knowledge typeScopes "refund" on "org:$orgId" uses $teamId, which "org:$orgId" can't bind.
+Knowledge typeScopes "refund" on "org:acme" remaps a type "org:$orgId" already maps; a concrete address may only add types.
+Knowledge typeScopes "refund" on "org:$orgId" points at the scope itself, which would change nothing.
 ```
 
 ### Sensitive item types
 
-A type in a [property schema](/reference/knowledge/knowledge-class#constructor-options) can set `sensitive: true`, for example from an importer that knows the data is private. A sensitive type that no `itemScopes` maps is visible only to owners of the page's scope, and only owners can write it. Map it to a guard scope to open it to that scope's readers. `sensitive` only hides: it never grants access.
+A type in a [property schema](/reference/knowledge/knowledge-class#constructor-options) can set `sensitive: true`, for example from an importer that knows the data is private. A sensitive type that no `typeScopes` maps is visible only to owners of the page's scope, and only owners can write it. Map it to a guard scope to open it to that scope's readers. `sensitive` only hides: it never grants access.
 
 ## Run scopes
 

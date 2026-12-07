@@ -129,7 +129,7 @@ describe('Knowledge item links route', () => {
     expect(result.endItems).toEqual([]);
   });
 
-  it('leaves out links from items of a type the read hides (itemScopes)', async () => {
+  it('leaves out links from items of a type the read hides (typeScopes)', async () => {
     const { mastra, knowledge, channel, engChannel, m3, s1 } = await setup();
     const requestContext = narrowTo(mastra, knowledge, ['team:acme:support', 'team:acme:eng'], {
       hiddenItemTypes: [{ declaration: 'team:$orgId:$teamId', types: ['deploy'] }],

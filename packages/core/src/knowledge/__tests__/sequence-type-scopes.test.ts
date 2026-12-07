@@ -18,7 +18,7 @@ function declarations(extra: KnowledgeScopeDeclarations = {}): KnowledgeScopeDec
         { principal: 'self', role: 'editor' },
         { principal: 'admin:$orgId', role: 'owner' },
       ],
-      itemScopes: { refund: 'team:$orgId:finance', salary: 'team:$orgId:hr' },
+      typeScopes: { refund: 'team:$orgId:finance', salary: 'team:$orgId:hr' },
     },
     'admin:$orgId': { access: [{ principal: 'self', role: 'owner' }] },
     'team:$orgId:$teamId': {
@@ -36,7 +36,7 @@ const FINANCE = ['org:acme', 'team:acme:finance'];
 const AUDIT = ['org:acme', 'team:acme:audit'];
 const ADMIN = ['org:acme', 'admin:acme'];
 
-describe('itemScopes: a type guarded by another scope', () => {
+describe('typeScopes: a type guarded by another scope', () => {
   let storage: InMemoryStore;
   let store: KnowledgeStorage;
   let sequences: KnowledgeSequencesStorage;
@@ -86,31 +86,31 @@ describe('itemScopes: a type guarded by another scope', () => {
 
     it('refuses a type key that is not an item type', () => {
       expect(
-        refused(declarations({ 'org:$orgId': { access: [], itemScopes: { 'Bad Type': 'team:$orgId:finance' } } })),
+        refused(declarations({ 'org:$orgId': { access: [], typeScopes: { 'Bad Type': 'team:$orgId:finance' } } })),
       ).toThrow(/Bad Type/);
     });
     it('refuses a guard with a param the scope does not have', () => {
-      expect(refused(declarations({ 'org:$orgId': { access: [], itemScopes: { refund: 'team:$teamId:x' } } }))).toThrow(
+      expect(refused(declarations({ 'org:$orgId': { access: [], typeScopes: { refund: 'team:$teamId:x' } } }))).toThrow(
         /\$teamId/,
       );
     });
     it('refuses a guard no declaration covers', () => {
-      expect(refused(declarations({ 'org:$orgId': { access: [], itemScopes: { refund: 'vault:$orgId' } } }))).toThrow(
+      expect(refused(declarations({ 'org:$orgId': { access: [], typeScopes: { refund: 'vault:$orgId' } } }))).toThrow(
         /vault:\$orgId/,
       );
     });
     it('refuses a guard equal to the scope itself', () => {
-      expect(refused(declarations({ 'org:$orgId': { access: [], itemScopes: { refund: 'org:$orgId' } } }))).toThrow(
+      expect(refused(declarations({ 'org:$orgId': { access: [], typeScopes: { refund: 'org:$orgId' } } }))).toThrow(
         /itself/,
       );
     });
     it('refuses more than 50 entries', () => {
       const many = Object.fromEntries(Array.from({ length: 51 }, (_, i) => [`t${i}`, 'team:$orgId:finance']));
-      expect(refused(declarations({ 'org:$orgId': { access: [], itemScopes: many } }))).toThrow(/50/);
+      expect(refused(declarations({ 'org:$orgId': { access: [], typeScopes: many } }))).toThrow(/50/);
     });
     it('refuses a concrete address remapping a type its pattern maps, and accepts one adding a type', () => {
-      expect(refused(declarations({ 'org:acme': { itemScopes: { refund: 'team:acme:audit' } } }))).toThrow(/refund/);
-      expect(() => build(declarations({ 'org:acme': { itemScopes: { payroll: 'team:acme:hr' } } }))).not.toThrow();
+      expect(refused(declarations({ 'org:acme': { typeScopes: { refund: 'team:acme:audit' } } }))).toThrow(/refund/);
+      expect(() => build(declarations({ 'org:acme': { typeScopes: { payroll: 'team:acme:hr' } } }))).not.toThrow();
     });
     it("refuses a guard whose params aren't a leading run of the scope's params", () => {
       expect(
@@ -118,7 +118,7 @@ describe('itemScopes: a type guarded by another scope', () => {
           declarations({
             'room:$orgId:$roomId': {
               access: [{ principal: 'self', role: 'editor' }],
-              itemScopes: { refund: 'team:$roomId:x' },
+              typeScopes: { refund: 'team:$roomId:x' },
             },
           }),
         ),
@@ -290,7 +290,7 @@ describe('itemScopes: a type guarded by another scope', () => {
   });
 
   it('hides a type a concrete address maps only from readers who cannot read its guard', async () => {
-    knowledge = build(declarations({ 'org:acme': { itemScopes: { payroll: 'team:acme:hr' } } }));
+    knowledge = build(declarations({ 'org:acme': { typeScopes: { payroll: 'team:acme:hr' } } }));
     const log = await incidentLog();
     const hr = as('hr', ['org:acme', 'team:acme:hr']);
     await hr('knowledge_sequence', { op: 'append', in: log.ref, type: 'payroll', body: 'march payroll' });
@@ -308,7 +308,7 @@ describe('itemScopes: a type guarded by another scope', () => {
       declarations({
         'org:$orgId': {
           access: [{ principal: 'self', role: 'editor' }],
-          itemScopes: { refund: 'team:$orgId:finance', memo: 'desk:$orgId' },
+          typeScopes: { refund: 'team:$orgId:finance', memo: 'desk:$orgId' },
         },
         'desk:$orgId': {
           access: [
@@ -415,7 +415,7 @@ describe('itemScopes: a type guarded by another scope', () => {
             { principal: 'self', role: 'editor' },
             { principal: 'admin:$orgId', role: 'owner' },
           ],
-          itemScopes: { secret: 'team:$orgId:finance' },
+          typeScopes: { secret: 'team:$orgId:finance' },
         },
       }),
       { propertySchemas: schemas },

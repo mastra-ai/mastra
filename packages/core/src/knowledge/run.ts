@@ -20,9 +20,9 @@ import {
   knowledgeScopeAddress,
 } from './declarations';
 import type { KnowledgeRole } from './declarations';
-import { knowledgeItemGuard } from './item-scopes';
 import { knowledgePageRefs } from './page-refs';
 import type { KnowledgeScopeRuntime } from './scope-runtime';
+import { knowledgeItemGuard } from './type-scopes';
 
 /** What tools receive as their second argument. */
 export type KnowledgeRunContext = {
@@ -136,7 +136,7 @@ export class KnowledgeRun {
 
   /**
    * Throws unless the run may write an item of `type` in a sequence whose home scope is `home`: with
-   * contributor on the type's guard scope when `itemScopes` maps it, or as an owner of `home` when the
+   * contributor on the type's guard scope when `typeScopes` maps it, or as an owner of `home` when the
    * type is `sensitive` and unmapped. Never names a guard the run can't read. `verb` starts the
    * refusal, e.g. "Appending".
    */

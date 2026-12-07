@@ -19,8 +19,8 @@ import type {
   KnowledgeScopeDeclaration,
   KnowledgeScopeDeclarations,
 } from './declarations';
-import { knowledgeHiddenItemTypes } from './item-scopes';
 import { refreshKnowledgeLinksTo, updateKnowledgeLinks } from './links';
+import { knowledgeHiddenItemTypes } from './type-scopes';
 
 /** Why a run can or can't reach a scope or page. See {@link Knowledge.explainAccess}. @experimental */
 export interface KnowledgeAccessExplanation {

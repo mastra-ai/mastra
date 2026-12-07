@@ -91,7 +91,7 @@ export function pgKnowledgeSequencesDDL(schemaName?: string): string[] {
     `CREATE INDEX IF NOT EXISTS mastra_knowledge_sequence_items_position ON ${t.items} ("sequenceId", "position", "id") WHERE "position" IS NOT NULL`,
     // Summaries add the stamped items a reader can see to the stored count; this keeps that read small.
     `CREATE INDEX IF NOT EXISTS mastra_knowledge_sequence_items_stamped ON ${t.items} ("sequenceId") WHERE "stampScopeIds" IS NOT NULL AND "deletedAt" IS NULL`,
-    // Summaries subtract the live unstamped items of types a reader can't see (scope `itemScopes`)
+    // Summaries subtract the live unstamped items of types a reader can't see (scope `typeScopes`)
     // from the stored count by type, index-only.
     `CREATE INDEX IF NOT EXISTS mastra_knowledge_sequence_items_type ON ${t.items} ("sequenceId", "type") WHERE "deletedAt" IS NULL AND "stampScopeIds" IS NULL`,
     // Item body links: one row per (item, ref key), as page body links are per (page, ref key).
