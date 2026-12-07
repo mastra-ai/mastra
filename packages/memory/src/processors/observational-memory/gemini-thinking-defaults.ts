@@ -1,4 +1,4 @@
-import type { RequestContext } from '@mastra/core/request-context';
+import type { InputProcessor } from '@mastra/core/processors';
 
 import { OBSERVATIONAL_MEMORY_DEFAULTS } from './constants';
 import type { ProviderOptions } from './types';
@@ -10,42 +10,50 @@ import type { ProviderOptions } from './types';
  */
 const GEMINI_2_THINKING_BUDGETS = { observation: 215, reflection: 1024 } as const;
 
-function getModelId(model: unknown, requestContext?: RequestContext): string | undefined {
-  if (typeof model === 'string') return model;
-  if (typeof model === 'function') {
-    if (!requestContext) return undefined;
-    try {
-      const resolved = model({ requestContext });
-      if (resolved instanceof Promise) {
-        resolved.catch(() => undefined);
-        return undefined;
+type ThinkingConfig = { thinkingBudget?: number; thinkingLevel?: string; [key: string]: unknown };
+
+/**
+ * Adjust the default Gemini thinking options for the model a step actually runs on.
+ * It runs for every model attempt, so dynamic models and fallback lists are covered.
+ *
+ * - Gemini 2.x gets the token budget instead of the default thinking level.
+ * - A thinking budget set on a fallback entry wins over the default thinking level,
+ *   since Google rejects requests that send both.
+ */
+function createGeminiThinkingDefaultsProcessor(phase: 'observation' | 'reflection'): InputProcessor {
+  return {
+    id: `om-gemini-thinking-defaults-${phase}`,
+    processInputStep({ model, providerOptions }) {
+      const google = providerOptions?.google as Record<string, unknown> | undefined;
+      const thinkingConfig = google?.thinkingConfig as ThinkingConfig | undefined;
+      if (!google || !thinkingConfig?.thinkingLevel) return;
+
+      const modelName = String(model.modelId ?? '')
+        .split('/')
+        .pop()
+        ?.toLowerCase();
+      let next: ThinkingConfig | undefined;
+      if (modelName?.startsWith('gemini-2')) {
+        const { thinkingLevel: _level, ...rest } = thinkingConfig;
+        next = { ...rest, thinkingBudget: thinkingConfig.thinkingBudget ?? GEMINI_2_THINKING_BUDGETS[phase] };
+      } else if (thinkingConfig.thinkingBudget !== undefined) {
+        const { thinkingLevel: _level, ...rest } = thinkingConfig;
+        next = rest;
       }
-      return getModelId(resolved);
-    } catch {
-      return undefined;
-    }
-  }
-  if (model && typeof model === 'object' && typeof (model as { modelId?: unknown }).modelId === 'string') {
-    return (model as { modelId: string }).modelId;
-  }
-  return undefined;
+      if (!next) return;
+      return { providerOptions: { ...providerOptions, google: { ...google, thinkingConfig: next } } as any };
+    },
+  };
 }
 
 /**
- * Swap the default Gemini thinking level for the matching token budget when the model is
- * a Gemini 2.x model. Provider options the user set are returned unchanged.
+ * Input processors for the Observer or Reflector agent. Only the built-in default provider
+ * options are adjusted; provider options the user set are sent unchanged.
  */
-export function resolveDefaultGeminiThinking(
+export function geminiThinkingDefaultsProcessors(
   providerOptions: ProviderOptions,
   phase: 'observation' | 'reflection',
-  model: unknown,
-  requestContext?: RequestContext,
-): ProviderOptions {
-  if (providerOptions !== OBSERVATIONAL_MEMORY_DEFAULTS[phase].providerOptions) return providerOptions;
-  const modelName = getModelId(model, requestContext)?.split('/').pop()?.toLowerCase();
-  if (!modelName?.startsWith('gemini-2')) return providerOptions;
-  return {
-    ...providerOptions,
-    google: { ...providerOptions.google, thinkingConfig: { thinkingBudget: GEMINI_2_THINKING_BUDGETS[phase] } },
-  };
+): InputProcessor[] {
+  if (providerOptions !== OBSERVATIONAL_MEMORY_DEFAULTS[phase].providerOptions) return [];
+  return [createGeminiThinkingDefaultsProcessor(phase)];
 }
