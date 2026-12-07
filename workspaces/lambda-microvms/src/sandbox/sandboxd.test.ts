@@ -18,7 +18,7 @@ import {
   PROTOCOL,
   sessionMembers,
 } from '../../server/sandboxd.mjs';
-import { hookUrl, launchSandboxd } from '../testing/fake-lambda-microvms';
+import { freePort, hookUrl, launchSandboxd, stopSandboxd } from '../testing/fake-lambda-microvms';
 import type { LocalSandboxd } from '../testing/fake-lambda-microvms';
 import { API_PORT } from './endpoint';
 import { SANDBOXD_PROTOCOL } from './index';
@@ -574,6 +574,58 @@ describe('sandboxd over HTTP', () => {
     const r = await api('/v1/processes', { method: 'POST', body: JSON.stringify({ command: 'true', timeoutMs: -1 }) });
     expect(r.status).toBe(400);
   });
+});
+
+describe('the fake control plane stopping sandboxd', () => {
+  let d: LocalSandboxd;
+  let tmp: string;
+  let session: number | undefined;
+  beforeEach(async () => {
+    tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'sandboxd-stop-'));
+    d = await launchSandboxd();
+  });
+  afterEach(() => {
+    // Whatever the test's teardown left of the command's session (its process group), then sandboxd.
+    if (session) {
+      try {
+        process.kill(-session, 'SIGKILL');
+      } catch {
+        // Already gone.
+      }
+    }
+    d.child.kill('SIGKILL');
+    fs.rmSync(tmp, { recursive: true, force: true });
+  });
+
+  /** A command whose session holds a job that would outlive sandboxd; sandboxd itself then can't be asked for its list. */
+  const startDetachedJob = async () => {
+    const r = await fetch(`http://127.0.0.1:${d.api}/v1/processes`, {
+      method: 'POST',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({ command: 'sleep 60 & echo $! > job.pid; sleep 60', cwd: tmp }),
+    });
+    session = Number(((await r.json()) as { pid: string }).pid);
+    const pidFile = path.join(tmp, 'job.pid');
+    for (let i = 0; i < 50 && !fs.existsSync(pidFile); i++) await new Promise(res => setTimeout(res, 50));
+    return Number(fs.readFileSync(pidFile, 'utf8'));
+  };
+
+  it.skipIf(!procfs)('ends the command sessions of a sandboxd that does not answer, found through /proc', async () => {
+    const job = await startDetachedJob();
+    await stopSandboxd({ ...d, api: await freePort() });
+    for (let i = 0; i < 40 && alive(job); i++) await new Promise(res => setTimeout(res, 50));
+    expect(alive(job)).toBe(false);
+  });
+
+  it.skipIf(procfs)(
+    'fails the teardown when the sessions of a sandboxd that does not answer cannot be listed',
+    async () => {
+      await startDetachedJob();
+      await expect(stopSandboxd({ ...d, api: await freePort() })).rejects.toThrow(
+        /command sessions could not be listed/,
+      );
+    },
+  );
 });
 
 describe('sandboxd log', () => {

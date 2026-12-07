@@ -11,8 +11,10 @@
  */
 import { spawn } from 'node:child_process';
 import type { ChildProcess } from 'node:child_process';
+import fs from 'node:fs';
 import http from 'node:http';
 import net from 'node:net';
+import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import type { LambdaMicrovmsClient } from '@aws-sdk/client-lambda-microvms';
 import { sessionMembers as sandboxdSessionMembers } from '../../server/sandboxd.mjs';
@@ -73,11 +75,17 @@ export async function launchSandboxd(
  * Stop a sandboxd and, first, every command session it started: those are detached (each in a session of its own), so
  * killing sandboxd alone would leave them running on this host. A command whose output has closed can still have left
  * work in its session (`cmd >file &`), which sandboxd no longer signals: on Linux every member of each command's
- * session is killed from here (sandboxd's own sessionMembers, over /proc). Resolves once sandboxd has exited, or after
- * 2 s.
+ * session is killed from here (sandboxd's own sessionMembers, over /proc). The sessions are those sandboxd lists, and on
+ * Linux also its children that lead a session, so a sandboxd that doesn't answer still has its sessions found. Resolves
+ * once sandboxd has exited, or after 2 s; throws when its sessions could not be listed either way, rather than report a
+ * teardown that may have left them running.
  */
 export async function stopSandboxd(d: LocalSandboxd, signal: NodeJS.Signals = 'SIGTERM'): Promise<void> {
   const base = `http://127.0.0.1:${d.api}/v1/processes`;
+  const wasRunning = d.child.exitCode === null && d.child.signalCode === null;
+  // Read before sandboxd is stopped: once it exits, its sessions are no longer its children.
+  const leaders = d.child.pid === undefined ? undefined : sessionLeadersUnder(d.child.pid);
+  let listed: number[] | undefined;
   try {
     const list = (await (await fetch(base, { signal: AbortSignal.timeout(2_000) })).json()) as {
       id: string;
@@ -96,30 +104,67 @@ export async function stopSandboxd(d: LocalSandboxd, signal: NodeJS.Signals = 'S
           }).catch(() => {}),
         ),
     );
-    for (const p of list) {
-      for (const member of sessionMembers(Number(p.pid))) {
-        try {
-          process.kill(member, 'SIGKILL');
-        } catch {
-          // Already gone.
-        }
+    listed = list.map(p => Number(p.pid));
+  } catch {
+    // sandboxd already gone, or not answering: its sessions are those found in /proc.
+  }
+  for (const sid of new Set([...(listed ?? []), ...(leaders ?? [])])) {
+    for (const member of sessionMembers(sid)) {
+      try {
+        process.kill(member, 'SIGKILL');
+      } catch {
+        // Already gone.
       }
     }
-  } catch {
-    // sandboxd already gone, or not answering: only it is stopped below.
   }
+  const unlisted = wasRunning && listed === undefined && leaders === undefined;
   const gone = () => d.child.exitCode !== null || d.child.signalCode !== null;
-  if (gone()) return;
+  const unseen = () => {
+    if (unlisted) {
+      throw new Error(
+        `sandboxd (pid ${d.child.pid}) stopped, but its command sessions could not be listed: any it started may still be running on this host`,
+      );
+    }
+  };
+  if (gone()) return unseen();
   const exited = new Promise<boolean>(resolve => d.child.once('exit', () => resolve(true)));
   const within = (ms: number) =>
     Promise.race([exited, new Promise<boolean>(resolve => setTimeout(resolve, ms, false))]);
   d.child.kill(signal);
-  if (await within(2_000)) return;
+  if (await within(2_000)) return unseen();
   // Still there: SIGKILL, and fail the teardown if even that is not confirmed, rather than leave it running unseen.
   d.child.kill('SIGKILL');
   if (!(await within(2_000)) && !gone()) {
     throw new Error(`sandboxd (pid ${d.child.pid}) did not exit after SIGKILL`);
   }
+  unseen();
+}
+
+/**
+ * The processes `parent` started that lead a session of their own (sandboxd's command sessions), read from /proc;
+ * `undefined` where there is no /proc to read.
+ */
+function sessionLeadersUnder(parent: number, procDir = '/proc'): number[] | undefined {
+  let names: string[];
+  try {
+    names = fs.readdirSync(procDir);
+  } catch {
+    return undefined;
+  }
+  const out: number[] = [];
+  for (const name of names) {
+    if (!/^\d+$/.test(name)) continue;
+    let stat: string;
+    try {
+      stat = fs.readFileSync(path.join(procDir, name, 'stat'), 'utf8');
+    } catch {
+      continue; // ended meanwhile
+    }
+    // "pid (comm) state ppid pgrp session ...": comm may hold spaces and parentheses, so the fields count from the last ')'.
+    const fields = stat.slice(stat.lastIndexOf(')') + 2).split(' ');
+    if (Number(fields[1]) === parent && Number(fields[3]) === Number(name)) out.push(Number(name));
+  }
+  return out;
 }
 
 export const hookUrl = (port: number, hook: string) => `http://127.0.0.1:${port}${HOOKS}${hook}`;
