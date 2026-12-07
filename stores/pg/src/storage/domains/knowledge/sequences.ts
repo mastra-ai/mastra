@@ -87,6 +87,8 @@ export function pgKnowledgeSequencesDDL(schemaName?: string): string[] {
     `CREATE INDEX IF NOT EXISTS mastra_knowledge_sequence_items_position ON ${t.items} ("sequenceId", "position", "id") WHERE "position" IS NOT NULL`,
     // Summaries add the stamped items a reader can see to the stored count; this keeps that read small.
     `CREATE INDEX IF NOT EXISTS mastra_knowledge_sequence_items_stamped ON ${t.items} ("sequenceId") WHERE "stampScopeIds" IS NOT NULL AND "deletedAt" IS NULL`,
+    // Summaries subtract the live items of types a reader can't see (scope `itemScopes`) by type.
+    `CREATE INDEX IF NOT EXISTS mastra_knowledge_sequence_items_type ON ${t.items} ("sequenceId", "type") WHERE "deletedAt" IS NULL`,
     ...itemCountDDL(t, schemaName),
   ];
 }
@@ -625,11 +627,16 @@ export class PgKnowledgeSequences implements KnowledgeSequencesStorage {
     const ids = params.add(pageIds);
     const stamped = this.#stampReadable('i', new ReadFilter(read, params, this.#t.pages));
     const readable = read === 'all' ? '' : this.#readableSequence('t', read, params);
+    const typeHidden = this.#typeHidden('i', 's', read, params);
+    // Hidden unstamped items are in the stored count; take them back out through the type index.
+    const unstamped = typeHidden
+      ? `t."unstampedItemCount" - (SELECT COUNT(*) FROM ${this.#t.items} i WHERE i."sequenceId" = t."pageId" AND i."deletedAt" IS NULL AND i."type" IS NOT NULL AND i."stampScopeIds" IS NULL AND ${typeHidden})`
+      : `t."unstampedItemCount"`;
     const rows = await withoutSequenceTables(
       () =>
         this.#client.any(
           `SELECT t."pageId", t."orderBy",
-        t."unstampedItemCount" + (SELECT COUNT(*) FROM ${this.#t.items} i WHERE i."sequenceId" = t."pageId" AND i."stampScopeIds" IS NOT NULL AND i."deletedAt" IS NULL AND ${stamped}) AS "itemCount"
+        ${unstamped} + (SELECT COUNT(*) FROM ${this.#t.items} i WHERE i."sequenceId" = t."pageId" AND i."stampScopeIds" IS NOT NULL AND i."deletedAt" IS NULL AND ${stamped}${typeHidden ? ` AND NOT ${typeHidden}` : ''}) AS "itemCount"
       FROM ${this.#t.sequences} t ${readable} WHERE t."pageId" = ANY(${ids}::text[])`,
           params.values,
         ),
@@ -898,6 +905,23 @@ export class PgKnowledgeSequences implements KnowledgeSequencesStorage {
    * Item `alias` is unstamped, or a stamp is a scope page readable under `read`, matched by the
    * same scope rules as pages.
    */
+  /**
+   * True when item `alias`'s type is hidden in its home scope `scope` by the read's `hiddenItemTypes`,
+   * or '' when the read hides no type. Untyped items are never hidden. Same matching as
+   * `knowledgeItemTypeHidden`: exact, case-sensitive, prefixes by `starts_with`.
+   */
+  #typeHidden(alias: string, scope: string, read: KnowledgeReadScope, params: Params): string {
+    if (read === 'all' || !read.hiddenItemTypes?.length) return '';
+    const entries = params.add(JSON.stringify(read.hiddenItemTypes));
+    return `(${alias}."type" IS NOT NULL AND EXISTS (SELECT 1 FROM jsonb_array_elements(${entries}::jsonb) h WHERE h->>'declaration' = ${scope}."declaration" AND (h->'types') ? ${alias}."type" AND (NOT (h ? 'only') OR COALESCE((h->'only') ? ${scope}."address", FALSE)) AND NOT (COALESCE((h->'except'->'addresses') ? ${scope}."address", FALSE) OR EXISTS (SELECT 1 FROM jsonb_array_elements_text(COALESCE(h->'except'->'prefixes', '[]'::jsonb)) x("prefix") WHERE starts_with(${scope}."address", x."prefix")) OR COALESCE((h->'except'->'parentIds') ? ${scope}."parentId", FALSE))))`;
+  }
+
+  /** Item `alias` passes the read's stamps and hidden types; `scope` is its sequence's home scope alias. */
+  #itemReadable(alias: string, scope: string, read: KnowledgeReadScope, params: Params, filter: ReadFilter): string {
+    const hidden = this.#typeHidden(alias, scope, read, params);
+    return hidden ? `${this.#stampReadable(alias, filter)} AND NOT ${hidden}` : this.#stampReadable(alias, filter);
+  }
+
   #stampReadable(alias: string, filter: ReadFilter): string {
     const readable = filter.readable('sp');
     if (readable === 'TRUE') return 'TRUE';
@@ -913,7 +937,7 @@ export class PgKnowledgeSequences implements KnowledgeSequencesStorage {
     const sequence = params.add(input.sequenceId);
     const id = params.add(input.id);
     const row = await this.#client.oneOrNone(
-      `SELECT e.* FROM ${this.#t.items} e JOIN ${this.#t.sequences} t ON t."pageId" = e."sequenceId" ${this.#readableSequence('t', input.read, params)} WHERE e."sequenceId" = ${sequence} AND e."id" = ${id} AND ${this.#stampReadable('e', new ReadFilter(input.read, params, this.#t.pages))}`,
+      `SELECT e.* FROM ${this.#t.items} e JOIN ${this.#t.sequences} t ON t."pageId" = e."sequenceId" ${this.#readableSequence('t', input.read, params)} WHERE e."sequenceId" = ${sequence} AND e."id" = ${id} AND ${this.#itemReadable('e', 's', input.read, params, new ReadFilter(input.read, params, this.#t.pages))}`,
       params.values,
     );
     return row ? toItem(row) : null;
@@ -944,7 +968,7 @@ export class PgKnowledgeSequences implements KnowledgeSequencesStorage {
     const desc = (input.order ?? (orderBy === 'position' ? 'asc' : 'desc')) === 'desc';
     const arg = (value: unknown) => params.add(value);
     if (!input.includeDeleted) where.push(`e."deletedAt" IS NULL`);
-    where.push(this.#stampReadable('e', new ReadFilter(input.read, params, this.#t.pages)));
+    where.push(this.#itemReadable('e', 's', input.read, params, new ReadFilter(input.read, params, this.#t.pages)));
     if (input.since) where.push(`e."occurredAt" >= ${arg(input.since.getTime())}`);
     if (input.until) where.push(`e."occurredAt" < ${arg(input.until.getTime())}`);
     if (typeFilter) where.push(typeSql('e.', typeFilter, arg));
@@ -977,7 +1001,7 @@ export class PgKnowledgeSequences implements KnowledgeSequencesStorage {
       `e."deletedAt" IS NULL`,
       `p."deletedAt" IS NULL`,
       filter.readable('s'),
-      this.#stampReadable('e', filter),
+      this.#itemReadable('e', 's', input.read, params, filter),
       `(${patterns.map(pattern => `e."searchText" LIKE ${pattern}`).join(' OR ')})`,
     ];
     if (input.sequenceIds) where.push(`e."sequenceId" = ANY(${params.add(input.sequenceIds)}::text[])`);

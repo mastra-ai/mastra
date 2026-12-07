@@ -12,6 +12,7 @@ import {
   KnowledgeSequencePurgeRefusedError,
   KnowledgeSequenceSchemaInvalidError,
   KnowledgeSequenceTooManyChildrenError,
+  knowledgeItemTypeHidden,
   MAX_KNOWLEDGE_SEQUENCE_ITEM_STAMPS,
   MAX_KNOWLEDGE_SEQUENCE_JSON_DEPTH,
   MAX_KNOWLEDGE_SEQUENCE_MARK_CHILDREN,
@@ -2473,6 +2474,132 @@ export function createKnowledgeSequenceTests(createStore: () => Promise<Knowledg
           'v2',
           'v1',
         ]);
+      });
+    });
+
+    describe('hidden item types (scope itemScopes)', () => {
+      const ids = (items: { externalId: string }[]) => items.map(item => item.externalId).sort();
+      const hiding = (entry: Record<string, unknown>) => ({ ...acme, hiddenItemTypes: [entry] as never });
+      async function typed() {
+        const base = await setup();
+        await base.item('note', 1, { type: 'note' });
+        await base.item('plain', 2);
+        await base.item('refund', 3, { type: 'refund' });
+        await base.item('salary', 4, { type: 'salary' });
+        return base;
+      }
+
+      it('hides the listed types in the matching home scopes on every read, before the limit, and never untyped items', async () => {
+        const { page, sequences } = await typed();
+        const read = hiding({ declaration: 'org:$orgId', types: ['refund', 'salary'] });
+        expect(ids((await sequences.listItems({ sequenceId: page.id, read, limit: 100 })).items)).toEqual([
+          'note',
+          'plain',
+        ]);
+        const first = await sequences.listItems({ sequenceId: page.id, read, limit: 1, order: 'desc' });
+        expect(ids(first.items)).toEqual(['plain']);
+        const second = await sequences.listItems({
+          sequenceId: page.id,
+          read,
+          limit: 1,
+          order: 'desc',
+          cursor: first.nextCursor!,
+        });
+        expect(ids(second.items)).toEqual(['note']);
+        expect(second.nextCursor).toBeNull();
+        const refund = (await sequences.listItems({ sequenceId: page.id, read: 'all', limit: 100 })).items.find(
+          item => item.externalId === 'refund',
+        )!;
+        expect(await sequences.getItem({ sequenceId: page.id, id: refund.id, read })).toBeNull();
+        expect(await sequences.getItem({ sequenceId: page.id, id: refund.id, read: acme })).toMatchObject({
+          externalId: 'refund',
+        });
+        expect(ids(await sequences.searchItems({ sequenceIds: [page.id], query: 'message', read, limit: 2 }))).toEqual([
+          'note',
+          'plain',
+        ]);
+        expect(
+          ids(await sequences.searchItems({ sequenceIds: [page.id], query: 'message', read: 'all', limit: 10 })),
+        ).toEqual(['note', 'plain', 'refund', 'salary']);
+      });
+
+      it('matches entries the way knowledgeItemTypeHidden does: declaration, only, and except by address, prefix and parent', async () => {
+        const { page, sequences, scope } = await typed();
+        const cases: Array<[Record<string, unknown>, string[]]> = [
+          [{ declaration: 'team:$teamId', types: ['refund'] }, ['note', 'plain', 'refund', 'salary']],
+          [
+            { declaration: 'org:$orgId', types: ['refund'], only: ['org:other'] },
+            ['note', 'plain', 'refund', 'salary'],
+          ],
+          [{ declaration: 'org:$orgId', types: ['refund'], only: ['org:acme'] }, ['note', 'plain', 'salary']],
+          [
+            {
+              declaration: 'org:$orgId',
+              types: ['refund'],
+              except: { addresses: ['org:acme'], prefixes: [], parentIds: [] },
+            },
+            ['note', 'plain', 'refund', 'salary'],
+          ],
+          [
+            {
+              declaration: 'org:$orgId',
+              types: ['refund'],
+              except: { addresses: [], prefixes: ['org:ac'], parentIds: [] },
+            },
+            ['note', 'plain', 'refund', 'salary'],
+          ],
+          [
+            {
+              declaration: 'org:$orgId',
+              types: ['refund'],
+              except: { addresses: [], prefixes: ['org:AC', 'org:acme_'], parentIds: [] },
+            },
+            ['note', 'plain', 'salary'],
+          ],
+          [
+            {
+              declaration: 'org:$orgId',
+              types: ['refund'],
+              except: { addresses: ['org:ACME'], prefixes: [], parentIds: ['nope'] },
+            },
+            ['note', 'plain', 'salary'],
+          ],
+        ];
+        for (const [entry, visible] of cases) {
+          const read = hiding(entry);
+          expect({
+            entry,
+            visible: ids((await sequences.listItems({ sequenceId: page.id, read, limit: 100 })).items),
+          }).toEqual({
+            entry,
+            visible,
+          });
+          expect(knowledgeItemTypeHidden(scope, 'refund', read)).toBe(!visible.includes('refund'));
+        }
+      });
+
+      it('counts only the items a full list returns, stamped or not', async () => {
+        const { store, page, sequences, item } = await typed();
+        const { scope: eng } = await store.materializeScope({
+          address: 'team:eng',
+          declaration: 'team:$teamId',
+          name: 'Eng',
+          provenance: host,
+        });
+        await item('stamped-refund', 5, { type: 'refund', stampScopeIds: [eng.id] });
+        await item('stamped-note', 6, { type: 'note', stampScopeIds: [eng.id] });
+        await sequences.removeItem({ sequenceId: page.id, externalId: 'salary', writtenBy: importer });
+        const engReader = { addresses: ['org:acme', 'team:eng'], prefixes: [], children: [] };
+        for (const read of [
+          acme,
+          engReader,
+          { ...engReader, hiddenItemTypes: [{ declaration: 'org:$orgId', types: ['refund', 'salary'] }] },
+          hiding({ declaration: 'org:$orgId', types: ['refund', 'salary', 'note'] }),
+        ]) {
+          const [summary] = await sequences.listSequenceSummaries({ pageIds: [page.id], read: read as never });
+          const all = await sequences.listItems({ sequenceId: page.id, read: read as never, limit: 100 });
+          expect({ read, count: summary!.itemCount }).toEqual({ read, count: all.items.length });
+        }
       });
     });
   });

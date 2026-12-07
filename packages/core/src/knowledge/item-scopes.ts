@@ -54,7 +54,10 @@ function scopeTarget(
  */
 function guardParamsFromPrefix(pattern: KnowledgeScopePattern, prefix: string): Record<string, string> | null {
   if (!prefix.startsWith(`${pattern.type}:`)) return null;
-  const fixed = prefix.slice(pattern.type.length + 1).split(':').slice(0, -1);
+  const fixed = prefix
+    .slice(pattern.type.length + 1)
+    .split(':')
+    .slice(0, -1);
   const params: Record<string, string> = {};
   for (const [i, value] of fixed.entries()) {
     const segment = pattern.segments[i];
@@ -99,8 +102,11 @@ export async function knowledgeHiddenItemTypes(
   }
   for (const { declaration, prefix } of read.prefixes) entryFor(declaration).prefixes.push(prefix);
 
-  const pending: Array<{ entry: KnowledgeHiddenItemTypes; guard?: string; target?: { address: string } | { prefix: string } }> =
-    [];
+  const pending: Array<{
+    entry: KnowledgeHiddenItemTypes;
+    guard?: string;
+    target?: { address: string } | { prefix: string };
+  }> = [];
   const hidden: KnowledgeHiddenItemTypes[] = [];
   for (const declaration of compiled.declarations.values()) {
     for (const [type, guard] of declaration.itemScopes) {

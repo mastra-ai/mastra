@@ -65,8 +65,7 @@ describe('itemScopes: a type guarded by another scope', () => {
       sequence: { orderBy: 'timeline' },
     });
     const ref = written.page.ref as string;
-    const note = (await fin('knowledge_sequence', { op: 'append', in: ref, type: 'note', body: 'checkout slow' }))
-      .item;
+    const note = (await fin('knowledge_sequence', { op: 'append', in: ref, type: 'note', body: 'checkout slow' })).item;
     const refund = (
       await fin('knowledge_sequence', { op: 'append', in: ref, type: 'refund', body: 'refunded checkout order 7' })
     ).item;
@@ -117,7 +116,10 @@ describe('itemScopes: a type guarded by another scope', () => {
       expect(
         refused(
           declarations({
-            'room:$orgId:$roomId': { access: [{ principal: 'self', role: 'editor' }], itemScopes: { refund: 'team:$roomId:x' } },
+            'room:$orgId:$roomId': {
+              access: [{ principal: 'self', role: 'editor' }],
+              itemScopes: { refund: 'team:$roomId:x' },
+            },
           }),
         ),
       ).toThrow(/leading/);
@@ -132,7 +134,12 @@ describe('itemScopes: a type guarded by another scope', () => {
     const found = await org('knowledge_search', { query: 'checkout', in: log.ref });
     expect(found.results.map((hit: Result) => hit.item?.body)).toEqual(['checkout slow']);
     // A page linking to the hidden item renders the link as missing.
-    await org('knowledge_page', { op: 'write', scope: 'org:acme', name: 'Postmortem', body: `See [[${log.refund.ref}]].` });
+    await org('knowledge_page', {
+      op: 'write',
+      scope: 'org:acme',
+      name: 'Postmortem',
+      body: `See [[${log.refund.ref}]].`,
+    });
     const postmortem = await org('knowledge_read', { page: 'Postmortem' });
     expect(JSON.stringify(postmortem)).not.toContain('refunded checkout order 7');
   });
@@ -140,7 +147,8 @@ describe('itemScopes: a type guarded by another scope', () => {
   it('pages a list past hidden items without losing visible ones', async () => {
     const log = await incidentLog();
     const fin = as('fin', FINANCE);
-    for (let i = 0; i < 3; i++) await fin('knowledge_sequence', { op: 'append', in: log.ref, type: 'refund', body: `r${i}` });
+    for (let i = 0; i < 3; i++)
+      await fin('knowledge_sequence', { op: 'append', in: log.ref, type: 'refund', body: `r${i}` });
     await fin('knowledge_sequence', { op: 'append', in: log.ref, body: 'untyped' });
     const read = await readFor(ORG);
     const seen: string[] = [];
@@ -181,9 +189,9 @@ describe('itemScopes: a type guarded by another scope', () => {
   it("refuses a guarded append without naming a guard the run can't read, and writes nothing", async () => {
     const log = await incidentLog();
     const before = await store.listPageActivity({ read: 'all' as never, pageId: log.id });
-    await expect(as('org', ORG)('knowledge_sequence', { op: 'append', in: log.ref, type: 'refund', body: 'x' })).rejects.toThrow(
-      'Appending a "refund" item isn\'t allowed in "org:acme" for this run.',
-    );
+    await expect(
+      as('org', ORG)('knowledge_sequence', { op: 'append', in: log.ref, type: 'refund', body: 'x' }),
+    ).rejects.toThrow('Appending a "refund" item isn\'t allowed in "org:acme" for this run.');
     expect((await sequences.listItems({ sequenceId: log.id, read: 'all', limit: 10 })).items).toHaveLength(2);
     expect((await store.listPageActivity({ read: 'all' as never, pageId: log.id })).events).toHaveLength(
       before.events.length,
@@ -199,9 +207,16 @@ describe('itemScopes: a type guarded by another scope', () => {
     ).rejects.toThrow(/"refund" item isn't allowed/);
     const fin = as('fin', FINANCE);
     // Finance retypes its refund to a note; the org run then sees it, but finance still owns it.
-    await fin('knowledge_sequence', { op: 'edit', item: log.refund.ref, version: 1, type: 'note', body: 'was a refund' });
+    await fin('knowledge_sequence', {
+      op: 'edit',
+      item: log.refund.ref,
+      version: 1,
+      type: 'note',
+      body: 'was a refund',
+    });
     const audit = as('aud', ['org:acme', 'team:acme:audit']);
-    const viewerOwned = (await audit('knowledge_sequence', { op: 'append', in: log.ref, type: 'note', body: 'a' })).item;
+    const viewerOwned = (await audit('knowledge_sequence', { op: 'append', in: log.ref, type: 'note', body: 'a' }))
+      .item;
     await expect(
       audit('knowledge_sequence', { op: 'edit', item: viewerOwned.ref, version: 1, type: 'refund', body: 'a' }),
     ).rejects.toThrow(/needs contributor on "team:acme:finance"/);
@@ -234,7 +249,9 @@ describe('itemScopes: a type guarded by another scope', () => {
       org('knowledge_sequence', { op: 'edit', item: mine.ref, version: 2, type: 'note', body: 'edited' }),
     ).rejects.toThrow(/not found/i);
     sequences.getItem = getItem;
-    const [stored] = (await sequences.getItemsByExternalId({ sequenceId: log.id, externalIds: [mine.externalId] })).values();
+    const [stored] = (
+      await sequences.getItemsByExternalId({ sequenceId: log.id, externalIds: [mine.externalId] })
+    ).values();
     expect(stored).toMatchObject({ type: 'refund', body: 'mine', version: 2 });
   });
 
@@ -260,14 +277,71 @@ describe('itemScopes: a type guarded by another scope', () => {
       writtenBy: 'host',
       resolvedSchema: null,
     });
-    for (const held of [ORG, FINANCE, ADMIN]) {
+    // AUDIT reaches team:acme:hr through a prefix, FINANCE and ADMIN not at all; none sees it.
+    for (const held of [ORG, FINANCE, ADMIN, AUDIT]) {
       expect(bodies(await as('x', held)('knowledge_read', { page: log.ref }))).not.toContain('raise for pat');
     }
-    await expect(as('fin', FINANCE)('knowledge_sequence', { op: 'append', in: log.ref, type: 'salary', body: 'x' })).rejects.toThrow(
-      /"salary" item isn't allowed/,
+    await expect(
+      as('fin', FINANCE)('knowledge_sequence', { op: 'append', in: log.ref, type: 'salary', body: 'x' }),
+    ).rejects.toThrow(/"salary" item isn't allowed/);
+    expect(
+      (await sequences.listItems({ sequenceId: log.id, read: 'all', limit: 10 })).items.map(i => i.body),
+    ).toContain('raise for pat');
+  });
+
+  it('hides a type a concrete address maps only from readers who cannot read its guard', async () => {
+    knowledge = build(declarations({ 'org:acme': { itemScopes: { payroll: 'team:acme:hr' } } }));
+    const log = await incidentLog();
+    const hr = as('hr', ['org:acme', 'team:acme:hr']);
+    await hr('knowledge_sequence', { op: 'append', in: log.ref, type: 'payroll', body: 'march payroll' });
+    expect(bodies(await hr('knowledge_read', { page: log.ref }))).toContain('march payroll');
+    // AUDIT reads team:acme:hr through its prefix rule, so it sees the item too.
+    expect(bodies(await as('aud', AUDIT)('knowledge_read', { page: log.ref }))).toContain('march payroll');
+    for (const held of [ORG, FINANCE]) {
+      expect(bodies(await as('x', held)('knowledge_read', { page: log.ref }))).not.toContain('march payroll');
+    }
+  });
+
+  it('hides a type whose guard a run reaches only through belongsTo (fails closed)', async () => {
+    // desk:$orgId belongs to a resource; its resource reads it, through belongsTo only.
+    knowledge = build(
+      declarations({
+        'org:$orgId': {
+          access: [{ principal: 'self', role: 'editor' }],
+          itemScopes: { refund: 'team:$orgId:finance', memo: 'desk:$orgId' },
+        },
+        'desk:$orgId': {
+          access: [
+            { principal: 'self', role: 'contributor' },
+            { principal: 'resource:$resourceId', role: 'contributor' },
+          ],
+          belongsTo: 'resource:$resourceId',
+        },
+      }),
     );
-    expect((await sequences.listItems({ sequenceId: log.id, read: 'all', limit: 10 })).items.map(i => i.body)).toContain(
-      'raise for pat',
+    const log = await incidentLog();
+    await as('desk', ['org:acme', 'desk:acme', 'resource:r1'])('knowledge_page', {
+      op: 'write',
+      scope: 'desk:acme',
+      name: 'Desk',
+      body: 'desk',
+    });
+    await sequences.upsertItem({
+      sequenceId: log.id,
+      externalId: 'host/memo',
+      occurredAt: new Date(),
+      type: 'memo',
+      body: 'desk memo',
+      writtenBy: 'host',
+      resolvedSchema: null,
+    });
+    const viaResource = as('res', ['org:acme', 'resource:r1']);
+    const desk = await viaResource('knowledge_read', { page: 'desk:acme' });
+    expect(JSON.stringify(desk)).toContain('Desk');
+    expect(bodies(await viaResource('knowledge_read', { page: log.ref }))).not.toContain('desk memo');
+    // A run holding the guard itself reads it by address and sees the memo.
+    expect(bodies(await as('desk', ['org:acme', 'desk:acme'])('knowledge_read', { page: log.ref }))).toContain(
+      'desk memo',
     );
   });
 
@@ -317,7 +391,14 @@ describe('itemScopes: a type guarded by another scope', () => {
     await sequences.upsertItems({
       sequenceId: log.id,
       items: [
-        { externalId: 'imp/r', occurredAt: new Date(), type: 'refund', body: 'imported refund', writtenBy: 'importer:x', resolvedSchema: null },
+        {
+          externalId: 'imp/r',
+          occurredAt: new Date(),
+          type: 'refund',
+          body: 'imported refund',
+          writtenBy: 'importer:x',
+          resolvedSchema: null,
+        },
       ],
     });
     expect(bodies(await as('org', ORG)('knowledge_read', { page: log.ref }))).not.toContain('imported refund');
@@ -329,9 +410,9 @@ describe('itemScopes: a type guarded by another scope', () => {
     const finOnly = as('f2', ['team:acme:finance']);
     await expect(finOnly('knowledge_read', { page: log.ref })).rejects.toThrow(/not found/i);
     await expect(finOnly('knowledge_read', { page: log.refund.ref })).rejects.toThrow(/not found/i);
-    await expect(finOnly('knowledge_sequence', { op: 'append', in: log.ref, type: 'refund', body: 'x' })).rejects.toThrow(
-      /not found/i,
-    );
+    await expect(
+      finOnly('knowledge_sequence', { op: 'append', in: log.ref, type: 'refund', body: 'x' }),
+    ).rejects.toThrow(/not found/i);
     await expect(
       finOnly('knowledge_sequence', { op: 'edit', item: log.refund.ref, version: 1, type: 'refund', body: 'x' }),
     ).rejects.toThrow(/not found/i);
@@ -344,7 +425,10 @@ describe('itemScopes: a type guarded by another scope', () => {
   it('lists the types a run reads but cannot write in its held scopes, and nothing it cannot see', async () => {
     await incidentLog();
     const audit = await knowledge.__heldScopes(agentRunContext('aud', AUDIT) as never);
-    expect(audit.find(scope => scope.address === 'org:acme')).toMatchObject({ role: 'editor', readOnlyItemTypes: ['refund'] });
+    expect(audit.find(scope => scope.address === 'org:acme')).toMatchObject({
+      role: 'editor',
+      readOnlyItemTypes: ['refund'],
+    });
     const org = await knowledge.__heldScopes(agentRunContext('org', ORG) as never);
     expect(org.find(scope => scope.address === 'org:acme')?.readOnlyItemTypes).toBeUndefined();
     const fin = await knowledge.__heldScopes(agentRunContext('fin', FINANCE) as never);
@@ -354,7 +438,9 @@ describe('itemScopes: a type guarded by another scope', () => {
   it('carries the hidden types in the read scope, so a store call with only that read hides them', async () => {
     const log = await incidentLog();
     const org = await readFor(ORG);
-    expect(await sequences.getItem({ sequenceId: log.id, id: log.refund.ref.split('@').at(-1)!, read: org })).toBeNull();
+    expect(
+      await sequences.getItem({ sequenceId: log.id, id: log.refund.ref.split('@').at(-1)!, read: org }),
+    ).toBeNull();
     const found = await sequences.searchItems({ query: 'checkout', read: org, limit: 10 });
     expect(found.map(item => item.body)).toEqual(['checkout slow']);
     expect(

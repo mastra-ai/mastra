@@ -437,7 +437,10 @@ export function compileKnowledgeScopes(declarations: KnowledgeScopeDeclarations)
     all.set(key, compiled);
   }
 
-  const concrete = new Map<string, { declaration: KnowledgeScopeDeclaration; rules: CompiledKnowledgeRule[] }>();
+  const concrete = new Map<
+    string,
+    { declaration: KnowledgeScopeDeclaration; rules: CompiledKnowledgeRule[]; itemScopes: Map<string, string> }
+  >();
   for (const [address, declaration] of concreteEntries) {
     const pattern = parsePattern(address, 'Knowledge scope key');
     const owner = byType.get(pattern.type)?.find(candidate => matchKnowledgePattern(candidate.pattern, address));

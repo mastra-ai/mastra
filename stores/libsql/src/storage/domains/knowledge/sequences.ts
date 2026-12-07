@@ -72,6 +72,8 @@ export const KNOWLEDGE_SEQUENCE_DDL = [
   )`,
   `CREATE INDEX IF NOT EXISTS idx_kseq_items_order ON "${T.items}" (sequenceId, occurredAt, id)`,
   `CREATE INDEX IF NOT EXISTS idx_kseq_items_position ON "${T.items}" (sequenceId, position, id) WHERE position IS NOT NULL`,
+  // Summaries subtract the live items of types a reader can't see (scope `itemScopes`) by type.
+  `CREATE INDEX IF NOT EXISTS idx_kseq_items_type ON "${T.items}" (sequenceId, type) WHERE deletedAt IS NULL`,
 ];
 
 /** Adds the columns an item table from before page items, placement identity and stamps lacks. */
@@ -153,14 +155,28 @@ const toItem = (row: Row): KnowledgeSequenceItemRecord => ({
 
 /**
  * Item `alias` is unstamped, or one of its stamps is a scope readable under `read`, matched by the
- * same scope rules as pages.
+ * same scope rules as pages; and its type isn't hidden in its sequence's home scope.
  */
-function stampReadable(alias: string, read: KnowledgeReadScope): { sql: string; args: InValue[] } {
+function itemReadable(alias: string, read: KnowledgeReadScope): { sql: string; args: InValue[] } {
   if (read === 'all') return { sql: 'TRUE', args: [] };
   const scopes = readableScopes(read);
+  const stamped = `(${alias}.stampScopeIds IS NULL OR EXISTS (SELECT 1 FROM json_each(${alias}.stampScopeIds) st JOIN "${PAGES}" sp ON sp.id = st.value AND sp.isScope = 1 AND sp.deletedAt IS NULL WHERE sp.id IN (${scopes.sql})))`;
+  const hidden = typeHidden(alias, read);
+  return hidden
+    ? { sql: `${stamped} AND NOT ${hidden.sql}`, args: [...scopes.args, ...hidden.args] }
+    : { sql: stamped, args: scopes.args };
+}
+
+/**
+ * True when item `alias`'s type is hidden in its sequence's home scope by the read's
+ * `hiddenItemTypes`, or null when the read hides no type. Untyped items are never hidden. Same
+ * matching as `knowledgeItemTypeHidden`: exact and case-sensitive, prefixes by leading substring.
+ */
+function typeHidden(alias: string, read: KnowledgeReadScope): { sql: string; args: InValue[] } | null {
+  if (read === 'all' || !read.hiddenItemTypes?.length) return null;
   return {
-    sql: `(${alias}.stampScopeIds IS NULL OR EXISTS (SELECT 1 FROM json_each(${alias}.stampScopeIds) st JOIN "${PAGES}" sp ON sp.id = st.value AND sp.isScope = 1 AND sp.deletedAt IS NULL WHERE sp.id IN (${scopes.sql})))`,
-    args: scopes.args,
+    sql: `(${alias}.type IS NOT NULL AND EXISTS (SELECT 1 FROM "${PAGES}" hp JOIN "${PAGES}" hs ON hs.id = hp.scopeId JOIN json_each(?) h WHERE hp.id = ${alias}.sequenceId AND json_extract(h.value, '$.declaration') = hs.declaration AND ${alias}.type IN (SELECT value FROM json_each(h.value, '$.types')) AND (json_type(h.value, '$.only') IS NULL OR hs.address IN (SELECT value FROM json_each(h.value, '$.only'))) AND NOT (COALESCE(hs.address IN (SELECT value FROM json_each(h.value, '$.except.addresses')), 0) OR EXISTS (SELECT 1 FROM json_each(h.value, '$.except.prefixes') x WHERE substr(hs.address, 1, length(x.value)) = x.value) OR COALESCE(hs.parentId IN (SELECT value FROM json_each(h.value, '$.except.parentIds')), 0))))`,
+    args: [JSON.stringify(read.hiddenItemTypes)],
   };
 }
 
@@ -559,16 +575,21 @@ export class LibSQLKnowledgeSequences implements KnowledgeSequencesStorage {
     read: KnowledgeReadScope;
   }): Promise<KnowledgeSequenceSummary[]> {
     if (pageIds.length === 0) return [];
-    const stamped = stampReadable('i', read);
+    const stamped = itemReadable('i', read);
     const readable = read === 'all' ? { sql: '', args: [] } : readableSequence('s', read);
+    // Hidden unstamped items are in the stored count; take them back out through the type index.
+    const hidden = typeHidden('u', read);
+    const unstamped = hidden
+      ? `s.unstampedItemCount - (SELECT COUNT(*) FROM "${T.items}" u WHERE u.sequenceId = s.pageId AND u.deletedAt IS NULL AND u.type IS NOT NULL AND u.stampScopeIds IS NULL AND ${hidden.sql})`
+      : 's.unstampedItemCount';
     const rows = await withoutSequenceTables(
       async () =>
         (
           await this.#read.execute({
             sql: `SELECT s.pageId, s.orderBy,
-        s.unstampedItemCount + (SELECT COUNT(*) FROM "${T.items}" i WHERE i.sequenceId = s.pageId AND i.stampScopeIds IS NOT NULL AND i.deletedAt IS NULL AND ${stamped.sql}) AS itemCount
+        ${unstamped} + (SELECT COUNT(*) FROM "${T.items}" i WHERE i.sequenceId = s.pageId AND i.stampScopeIds IS NOT NULL AND i.deletedAt IS NULL AND ${stamped.sql}) AS itemCount
       FROM "${T.sequences}" s ${readable.sql} WHERE s.pageId IN (SELECT value FROM json_each(?))`,
-            args: [...stamped.args, ...readable.args, JSON.stringify(pageIds)],
+            args: [...(hidden?.args ?? []), ...stamped.args, ...readable.args, JSON.stringify(pageIds)],
           })
         ).rows,
       [],
@@ -787,7 +808,7 @@ export class LibSQLKnowledgeSequences implements KnowledgeSequencesStorage {
     read: KnowledgeReadScope;
   }): Promise<KnowledgeSequenceItemRecord | null> {
     const readable = readableSequence('t', input.read);
-    const stamped = stampReadable('e', input.read);
+    const stamped = itemReadable('e', input.read);
     const { rows } = await this.#read.execute({
       sql: `SELECT e.* FROM "${T.items}" e JOIN "${T.sequences}" t ON t.pageId = e.sequenceId ${readable.sql} WHERE e.sequenceId = ? AND e.id = ? AND ${stamped.sql}`,
       args: [...readable.args, input.sequenceId, input.id, ...stamped.args],
@@ -820,7 +841,7 @@ export class LibSQLKnowledgeSequences implements KnowledgeSequencesStorage {
     const where = ['e.sequenceId = ?'];
     const args: InValue[] = [...readable.args, input.sequenceId];
     if (!input.includeDeleted) where.push('e.deletedAt IS NULL');
-    const stamped = stampReadable('e', input.read);
+    const stamped = itemReadable('e', input.read);
     where.push(stamped.sql);
     args.push(...stamped.args);
     if (input.since) {
@@ -870,7 +891,7 @@ export class LibSQLKnowledgeSequences implements KnowledgeSequencesStorage {
       `(${words.map(() => has).join(' OR ')})`,
     ];
     const args: InValue[] = [...readable.args, ...likes];
-    const stamped = stampReadable('e', input.read);
+    const stamped = itemReadable('e', input.read);
     where.push(stamped.sql);
     args.push(...stamped.args);
     if (input.sequenceIds) {
