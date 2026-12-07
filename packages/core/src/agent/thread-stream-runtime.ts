@@ -5953,13 +5953,17 @@ export class AgentThreadStreamRuntime {
    * A claim that is live, or that can't be read in time, is read again: the stored input waits in storage meanwhile,
    * so nothing is lost. A dead worker's claim stops being live once its lease expires, so the wait ends on its own.
    * It is given up when `wanted` turns false: the thread's state here was replaced, or another run holds the thread,
-   * which then takes the stored input.
+   * which then takes the stored input. It is given up too once the run's Mastra shuts down, checked before each read
+   * and before the check goes on: an ended run has no record left for the runtime's shutdown to stop, and a follow-up
+   * must not start in a process that is stopping. The stored input then waits for the thread's next run.
    * @param wanted - Whether the check this wait guards is still wanted
    * @returns Whether to go on with the check
    */
   async #waitForRunClaimRelease(run: EndedThreadRun, wanted: () => boolean): Promise<boolean> {
     for (;;) {
+      if (this.#runHostShuttingDown(run)) return false;
       const claim = await this.#readRunClaimInTime(run);
+      if (this.#runHostShuttingDown(run)) return false;
       if (claim === 'released' || claim === 'unfenced') return true;
       if (!wanted()) return false;
       await new Promise(resolve => {
@@ -5995,16 +5999,22 @@ export class AgentThreadStreamRuntime {
   }
 
   /**
-   * Whether a check that waits for `run`'s claim, for the thread at `key`, is still wanted: the thread's state here is
-   * still `state`, and no other run holds the thread.
+   * Whether a check that waits for `run`'s claim, for the thread at `key`, is still wanted: the run's Mastra isn't
+   * shutting down, the thread's state here is still `state`, and no other run holds the thread.
    */
   #claimWaitWanted(pubsub: PubSub | undefined, state: AgentThreadRuntimeState, key: string, run: EndedThreadRun) {
     return () => {
+      if (this.#runHostShuttingDown(run)) return false;
       const active = state.activeThreadRunIds.get(key);
       return (
         this.#statesByPubSub.get(this.#getPubSub(pubsub)) === state && (active === undefined || active === run.runId)
       );
     };
+  }
+
+  /** Whether the Mastra instance `run`'s agent belongs to has started shutting down. */
+  #runHostShuttingDown(run: EndedThreadRun): boolean {
+    return run.agent.getMastraInstance?.()?.__shuttingDown === true;
   }
 
   /**

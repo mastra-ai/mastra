@@ -1572,6 +1572,55 @@ describe('a message sent from another process while a produced run gives its ans
   }, 90_000);
 });
 
+describe('a message sent from another process while a produced run gives its answer, when its process shuts down', () => {
+  // The process that started the run waits for the worker's claim before it starts the follow-up, and can't read the
+  // claim. Its shutdown ends the wait: no more reads of the closed store, and no follow-up in a stopping process.
+  it('stops reading the claim once it shuts down, and starts no follow-up', async () => {
+    vi.useFakeTimers({
+      toFake: ['setTimeout', 'clearTimeout', 'setInterval', 'clearInterval', 'Date'],
+      shouldAdvanceTime: true,
+    });
+    onTestFinished(() => void vi.useRealTimers());
+    const c = await cluster({ toolCalls: 1 });
+    const hang = { on: false, reads: 0, runId: '' };
+    const api = await c.boot('api', {
+      workers: false,
+      holdWorkflowsCalls: (method, args) => {
+        if (method !== 'getRunOwnership' || !hang.on) return undefined;
+        if ((args[0] as { runId?: string } | undefined)?.runId !== hang.runId) return undefined;
+        if (!new Error().stack?.includes('readRunClaim')) return undefined;
+        hang.reads++;
+        return new Promise(() => {});
+      },
+    });
+    await c.boot('worker', { workers: true });
+    const session = await c.boot('session', { workers: false });
+    const answer = c.holdAnswer();
+
+    const { runId, reader } = await startRun(api.agent, c.threadId);
+    hang.runId = runId;
+    await waitFor(() => expect(c.executions).toHaveLength(1));
+    c.openTools();
+    await waitFor(() => expect(answer.started()).toBe(true));
+    await session.agent.queueMessage('second message', { resourceId: RESOURCE, threadId: c.threadId }).accepted;
+    hang.on = true;
+    answer.release();
+
+    await reader.done;
+    await waitFor(() => expect(hang.reads).toBeGreaterThanOrEqual(2));
+    await api.mastra.shutdown();
+    const readsAtShutdown = hang.reads;
+    // Past several read bounds and retries: a wait still running would have read again.
+    await vi.advanceTimersByTimeAsync(60_000);
+
+    expect(hang.reads).toBe(readsAtShutdown);
+    const followUps = c
+      .threadEvents()
+      .filter(event => event.type === 'run-registered' && event.process === 'api' && event.data.runId !== runId);
+    expect(followUps).toEqual([]);
+  }, 90_000);
+});
+
 describe('a message sent from another process while a produced run gives its answer, while its claim is unreadable', () => {
   // An ownership read that doesn't answer proves nothing about the worker's claim: the follow-up waits, and starts
   // once a read shows the claim released.
