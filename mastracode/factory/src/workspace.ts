@@ -56,6 +56,7 @@ import {
   sandboxBuildContext,
 } from './sandbox/sandbox-env.js';
 import {
+  clearFailedSetupCommands,
   createEnvironmentSetupHook,
   createSessionSetupHook,
   evictSessionSandbox,
@@ -1238,6 +1239,9 @@ export function createWorkspaceFactory(options: CreateWorkspaceFactoryOptions = 
                 ? 'Your sandbox now runs on a new VM: the previous one was lost. Changes that were not pushed, files outside the repository checkouts, and processes you started there may be gone.'
                 : null,
             );
+            // Failures recorded against an earlier VM say nothing about a
+            // created one. The setup hook reloads those its markers still record.
+            if (args.outcome === 'created') clearFailedSetupCommands(session.id);
             if (args.outcome === 'created' && builtHeads && sessionEnvironment) {
               options.onSandboxCreated?.(sessionEnvironment.project);
             }

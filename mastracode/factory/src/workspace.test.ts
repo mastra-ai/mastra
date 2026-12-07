@@ -1545,6 +1545,22 @@ describe('GitHub session workspace preparation', () => {
     await expect(signal()).resolves.toBeUndefined();
   });
 
+  it('runs a failed setup command again on a new VM that carries no failure marker', async () => {
+    const { workspace } = await createLocalFactory();
+    addProject({ setupCommand: 'pnpm i' });
+    addSession({ id: 'session-a' });
+    const requestContext = createGithubRequestContext('project-1', 'session-a');
+    mocks.runSetupCommand.mockRejectedValueOnce(new SetupCommandError('Setup command failed (exit 1)', 'setup-failed'));
+    await expect(workspace({ requestContext })).rejects.toThrow(/Setup command failed/);
+
+    // The provider lost that VM, so the next start creates an empty one.
+    const sandbox = mocks.createSandbox.mock.results[0]!.value as { sandboxId: string };
+    sandbox.sandboxId = 'vm-replacement';
+    await workspace({ requestContext });
+
+    expect(mocks.runSetupCommand).toHaveBeenCalledTimes(2);
+  });
+
   it('does not register GitHub refresh after an infrastructure setup failure', async () => {
     const { workspace } = await createLocalFactory();
     addProject({ setupCommand: 'pnpm i' });
@@ -2298,7 +2314,9 @@ describe('GitHub session workspace preparation', () => {
       /skipped for the rest of the session/,
     );
     // Second attempt skips the known-bad command instead of wedging the
-    // session behind a permanently failing start.
+    // session behind a permanently failing start. It reconnects to the VM the
+    // failed start acquired, as a provider that can find it does.
+    mocks.startOutcome = 'connected';
     const warn = vi.spyOn(console, 'warn').mockImplementation(() => {});
     try {
       await expect(
@@ -5398,7 +5416,8 @@ describe('factory environment sandbox context', () => {
         'octocat/docs',
       ]);
 
-      // The next start skips the failed workspace command instead of failing again.
+      // The next start reconnects and skips the failed workspace command instead of failing again.
+      mocks.startOutcome = 'connected';
       mocks.runSetupCommand.mockClear();
       const warn = vi.spyOn(console, 'warn').mockImplementation(() => {});
       await expect(boot(resolver)).resolves.toBeDefined();
@@ -5764,6 +5783,8 @@ describe('factory environment sandbox context', () => {
       );
 
       setBuildStatus.mockClear();
+      // The retry reconnects to the VM the failed start acquired.
+      mocks.startOutcome = 'connected';
       await expect(boot(resolver)).resolves.toBeDefined();
 
       expect(mocks.runSetupCommand.mock.calls.filter(call => call[2] === 'pnpm docs')).toHaveLength(1);
@@ -5796,6 +5817,8 @@ describe('factory environment sandbox context', () => {
       );
 
       setBuildStatus.mockClear();
+      // The retry reconnects to the VM the failed start acquired.
+      mocks.startOutcome = 'connected';
       await boot(resolver).catch(() => undefined);
 
       expect(mocks.runSetupCommand.mock.calls.filter(call => call[2] === 'pnpm i')).toHaveLength(1);
