@@ -754,7 +754,7 @@ describe('WorkspaceViewerPanel', () => {
       // A server that predates `reason` meant the sandbox wasn't running.
       [undefined, /The sandbox isn.t running/, true],
       ['gone', 'The sandbox no longer exists. Wake starts a new one.', true],
-      ['not-started', "This workspace hasn't been opened yet.", true],
+      ['not-started', "This workspace isn't open right now.", true],
       // The sandbox is up and git failed, so waking it can't help.
       ['unreadable', /Git couldn.t read this checkout/, false],
     ] as const)('says why changes are unavailable (%s)', async (reason, message, offersWake) => {

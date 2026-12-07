@@ -6,8 +6,9 @@ import type { WorkspaceUnavailableReason } from '@internal/factory-contract';
 import { useStartSessionSandbox } from '../../workspaces/hooks/useStartSessionSandbox';
 
 const MESSAGES: Record<WorkspaceUnavailableReason, string> = {
-  // Also sent while a sandbox this server holds hasn't started, so it says nothing about the VM.
-  'not-started': "This workspace hasn't been opened yet.",
+  // Also sent for a session that ran before but has no stored VM id, or a
+  // sandbox this server holds but hasn't started, so it claims no history.
+  'not-started': "This workspace isn't open right now.",
   gone: 'The sandbox no longer exists. Wake starts a new one.',
   unsupported: "This server can't read the sandbox until the workspace is opened here.",
   'attach-failed': "Couldn't connect to the sandbox.",
