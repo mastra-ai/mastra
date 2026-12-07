@@ -563,9 +563,6 @@ describe('subscribeToThread withInitialHistory', () => {
     }
   });
 
-  // streamSeq is a per-process counter, so a process taking the run over can register a lower
-  // streamSeq than a stream it superseded. That stale sequence must not mark the recovered stream
-  // as an already-answered half and drop its outcome. (#32529)
   // The same per-process counters, without a takeover: a run that suspends twice on one process
   // reaches streamSeq 2 there, and a plain resume on another process starts at 1. (#32529)
   for (const fenced of [true, false]) {
@@ -604,6 +601,43 @@ describe('subscribeToThread withInitialHistory', () => {
     });
   }
 
+  // A follower can see a resumed stream's parts before its registration and track it under a
+  // placeholder sequence. The registration's real sequence must replace it. (#32529)
+  it('orders a resumed stream by its registered sequence when its parts arrive first (#32529)', async () => {
+    const { emit, pubsub, subscribe } = setup(() => []);
+    pubsub.owners.set([resourceId, threadId].join('\u0000'), runId);
+    const { subscription, collected, consumed } = await subscribe();
+    try {
+      await emit({ type: 'run-registered', runId, streamId: 'a-1', streamSeq: 1, sourceId: 'a' });
+      await emit({ type: 'run-suspended', runId, streamId: 'a-1' });
+      await emit({ type: 'run-registered', runId, streamId: 'a-2', streamSeq: 2, sourceId: 'a' });
+      await emit({ type: 'run-suspended', runId, streamId: 'a-2' });
+      await emit({
+        type: 'stream-part',
+        runId,
+        streamId: 'a-3',
+        sourceId: 'a',
+        part: { type: 'text-delta', payload: { text: 'resumed answer' } },
+      });
+      await nextTicks(10);
+      await emit({ type: 'run-registered', runId, streamId: 'a-3', streamSeq: 3, sourceId: 'a' });
+      await emit({ type: 'run-completed', runId, streamId: 'a-3', status: 'success', persisted: true });
+      await nextTicks(10);
+      expect(collected.filter(p => p.type === 'text-delta').map(p => p.payload.text)).toEqual(['resumed answer']);
+      expect(collected.filter(p => p.type === 'thread-run-status').map(p => p.payload.status)).toEqual([
+        'suspended',
+        'suspended',
+        'success',
+      ]);
+    } finally {
+      subscription.unsubscribe();
+      await consumed;
+    }
+  });
+
+  // streamSeq is a per-process counter, so a process taking the run over can register a lower
+  // streamSeq than a stream it superseded. That stale sequence must not mark the recovered stream
+  // as an already-answered half and drop its outcome. (#32529)
   it('reports the outcome of a forced takeover by a process with a lower stream sequence (#32529)', async () => {
     const { emit, pubsub, subscribe } = setup(() => []);
     pubsub.owners.set([resourceId, threadId].join('\u0000'), runId);

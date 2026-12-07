@@ -1078,7 +1078,14 @@ export type ProducedThreadPart = {
 };
 
 /** A registered stream of a run, as one subscription knows it. */
-type RunHalfRegistration = { streamSeq: number; sourceId?: string; generation?: number; order: number };
+type RunHalfRegistration = {
+  streamSeq: number;
+  sourceId?: string;
+  generation?: number;
+  order: number;
+  /** The sequence is a follower's placeholder until the stream's registration supplies the real one. */
+  provisional?: boolean;
+};
 
 type SerializableAgentSignal = AgentSignal & Pick<CreatedAgentSignal, 'id' | 'createdAt'>;
 
@@ -9706,7 +9713,9 @@ export class AgentThreadStreamRuntime {
         // run's remaining streams.
         if (registeredSeqsByRunId.get(data.runId)?.delete(data.streamId)) {
           const suspendedStreamId = suspendedStreamIdsByRunId.get(data.runId);
-          if (suspendedStreamId !== undefined) answeredStreamIds.delete(suspendedStreamId);
+          if (suspendedStreamId !== undefined && !storedEndedStreamIds.has(suspendedStreamId)) {
+            answeredStreamIds.delete(suspendedStreamId);
+          }
           noteRunHalf(data.runId);
         }
         // A session that subscribed here while a resume's registration was pending was seeded with that resume's
@@ -9772,7 +9781,10 @@ export class AgentThreadStreamRuntime {
           (storedStatus === 'missing' && historicalSuspension) ||
           (storedStatus !== undefined && storedStatus !== 'missing' && TERMINAL_STORED_RUN_STATUSES.has(storedStatus));
         // Its prompt was answered; keep the history but drop the stale prompt.
-        if (suspendedRunEnded) answeredStreamIds.add(eventStreamId);
+        if (suspendedRunEnded) {
+          answeredStreamIds.add(eventStreamId);
+          storedEndedStreamIds.add(eventStreamId);
+        }
         if (deferredRecord) {
           deferredRunsByStreamId.delete(eventStreamId);
           const bufferedRun = remoteRuns.get(eventStreamId);
@@ -9879,8 +9891,8 @@ export class AgentThreadStreamRuntime {
     // Read lazily: creating the source id early changes this runtime's self-echo checks.
     const getLocalSourceId = () => this.#getSourceId();
     // Whether `a` is a later half of its run than `b`. `streamSeq` counts per process, so it
-    // only orders streams from the same source. Across processes, the claim generation orders
-    // them (every claim, including a resume's, takes a higher one); without both generations,
+    // only orders streams from the same source. Across processes, storage ownership claims
+    // order them by generation; pubsub leases carry no generation, so without both generations
     // fall back to the order the registrations reached this subscription.
     const isLaterHalf = (a: RunHalfRegistration, b: RunHalfRegistration) => {
       if (a.sourceId !== undefined && a.sourceId === b.sourceId) return a.streamSeq > b.streamSeq;
@@ -9897,24 +9909,40 @@ export class AgentThreadStreamRuntime {
     const handledRegistrationEventIds = new Set<string>();
     /** Suspended halves whose run has since resumed: their prompts are already answered. */
     const answeredStreamIds = new Set<string>();
+    /** Suspensions storage reports as ended; a discard must not revive their prompt. */
+    const storedEndedStreamIds = new Set<string>();
     // A run registering a later stream means its suspension was answered. A
     // lagging publisher can deliver that registration before the suspended
     // half's `run-suspended`, so check whichever arrives second. Only a later
     // stream answers: a resumed half that suspends again is still pending.
     function noteRunHalf(
       runId: string,
-      registration?: { streamId: string; streamSeq: number; sourceId?: string; generation?: number },
+      registration?: {
+        streamId: string;
+        streamSeq: number;
+        sourceId?: string;
+        generation?: number;
+        provisional?: boolean;
+      },
     ) {
       const registered = registeredSeqsByRunId.get(runId) ?? new Map<string, RunHalfRegistration>();
       if (registration) {
-        const { streamId, streamSeq, sourceId, generation } = registration;
-        // A stream's sequence never changes; a later sighting only fills in what an earlier one lacked.
+        const { streamId, streamSeq, sourceId, generation, provisional } = registration;
+        // A stream's sequence never changes; a later sighting only fills in what an earlier one lacked,
+        // and a registration replaces a placeholder sequence.
         const known = registered.get(streamId);
+        const replacesPlaceholder = known?.provisional && !provisional;
         registered.set(
           streamId,
           known
-            ? { ...known, sourceId: known.sourceId ?? sourceId, generation: known.generation ?? generation }
-            : { streamSeq, sourceId, generation, order: ++registrationOrder },
+            ? {
+                ...known,
+                streamSeq: replacesPlaceholder ? streamSeq : known.streamSeq,
+                sourceId: known.sourceId ?? sourceId,
+                generation: known.generation ?? generation,
+                provisional: known.provisional && provisional,
+              }
+            : { streamSeq, sourceId, generation, order: ++registrationOrder, provisional },
         );
         const settledStreamId = settledRunIds.get(runId);
         if (settledStreamId && settledStreamId !== registration.streamId) settledRunIds.delete(runId);
@@ -10229,6 +10257,8 @@ export class AgentThreadStreamRuntime {
               // Remote runs pass through here too; only a local run is this process's own stream.
               sourceId: run.createSubscriberStream ? getLocalSourceId() : undefined,
               generation: run.generation,
+              // A remote run seen before its registration carries a placeholder sequence.
+              provisional: !run.createSubscriberStream,
             });
             // Local registered runs expose createSubscriberStream, while remote runs are
             // already per-subscription streams. Do not silently skip locked streams here:
