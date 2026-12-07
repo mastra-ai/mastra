@@ -191,7 +191,7 @@ export function SubagentCard({ entry }: { entry: SubagentEntry }) {
           {lastSegment(entry.modelId)}
         </Txt>
       </div>
-      <Txt variant="caption" className="py-1">
+      <Txt variant="caption" className="my-1">
         {entry.task}
       </Txt>
     </div>

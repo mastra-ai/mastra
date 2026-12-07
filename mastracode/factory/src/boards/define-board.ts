@@ -60,8 +60,8 @@ type BoardEventHandlerMap<EventName extends string, Context> = Readonly<
 
 /**
  * How cards on this board react to integration events, keyed by integration then event.
- * Consulted for events bound to a card on this board, after any handler the deployment set
- * explicitly on the integration and before the integration default.
+ * Consulted for events bound to a card on this board, ahead of the integration default: a
+ * decision wins, `null` switches the default off, and no decision leaves the default in force.
  */
 export interface BoardEventRules {
   readonly github?: BoardEventHandlerMap<FactoryGithubEventName, FactoryGithubRuleContext>;

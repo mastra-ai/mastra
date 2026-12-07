@@ -49,7 +49,7 @@ export function OnboardingStepCard({
           </Txt>
         </span>
         {/* Focusable from script only: the page moves focus here when the section opens. */}
-        <Txt as="h2" id={id} variant="label" tabIndex={-1} className="outline-none">
+        <Txt as="h2" id={id} variant="label" tabIndex={-1}>
           {label}
         </Txt>
         {headerEnd && <div className="ms-auto max-[899px]:ms-0 max-[899px]:basis-full">{headerEnd}</div>}
@@ -60,7 +60,7 @@ export function OnboardingStepCard({
         <div className="flex items-center justify-between gap-3 p-1">
           {actions && <div className="flex flex-wrap items-center gap-2">{actions}</div>}
           {!actions && note && (
-            <Txt variant="meta" tone="muted" className="ps-2 max-[899px]:hidden">
+            <Txt variant="meta" tone="muted" className="ms-2 max-[899px]:hidden">
               {note}
             </Txt>
           )}

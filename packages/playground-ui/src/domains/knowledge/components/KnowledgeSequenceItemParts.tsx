@@ -112,7 +112,7 @@ function ItemRow({
           </Badge>
         ) : null}
         {item.occurredAt ? (
-          <Txt as="span" variant="caption" tone="muted" className="tabular-nums">
+          <Txt as="span" variant="caption" tone="muted" numeric>
             <time dateTime={item.occurredAt}>{timeFormat.format(new Date(item.occurredAt))}</time>
           </Txt>
         ) : null}
@@ -123,7 +123,7 @@ function ItemRow({
         ) : null}
       </div>
       {item.deletedAt ? (
-        <Txt variant="body-sm" tone="muted" className="italic">
+        <Txt variant="body-sm" tone="muted">
           Deleted
         </Txt>
       ) : (
@@ -134,7 +134,7 @@ function ItemRow({
                 {item.title}
               </Button>
             ) : (
-              <Txt as="strong" variant="body-sm" tone="ink" className="wrap-anywhere">
+              <Txt as="strong" variant="body-sm" tone="ink" wrap="anywhere">
                 {item.title}
               </Txt>
             )

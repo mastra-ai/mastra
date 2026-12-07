@@ -113,7 +113,7 @@ export function MovesGraph({
           {shown ? (
             <>
               <BoardStageIcon stage={shown.entry.stage} kind={shown.kind} decorative />
-              <Txt as="span" variant="caption" tone="ink" className="min-w-0 truncate">
+              <Txt as="span" variant="caption" tone="ink" truncate className="min-w-0">
                 {shown.name}
               </Txt>
               <Txt as="span" variant="caption" tone="muted" className="shrink-0">
@@ -134,7 +134,7 @@ export function MovesGraph({
         lanes={lanes.map(stage => ({ id: stage }))}
         segments={segments}
         active={shown ? String(shown.index) : undefined}
-        className="px-2"
+        className="mx-2"
       >
         <HypnogramLaneLabels>
           {({ id }) => {
@@ -147,7 +147,7 @@ export function MovesGraph({
                 )}
               >
                 <BoardStageIcon stage={id} kind={kind} decorative />
-                <Txt as="span" variant="caption" tone="muted" className="max-w-24 truncate">
+                <Txt as="span" variant="caption" tone="muted" truncate className="max-w-24">
                   {name}
                 </Txt>
               </span>
@@ -175,10 +175,8 @@ export function MovesGraph({
         {ticks.length > 0 ? <HypnogramAxis ticks={ticks} /> : null}
         {parked ? (
           <HypnogramLegend>
-            {working ? (
-              <HypnogramLegendItem className="text-muted-foreground">Agent working</HypnogramLegendItem>
-            ) : null}
-            <HypnogramLegendItem fill="hatched" className="text-muted-foreground">
+            {working ? <HypnogramLegendItem tone="muted">Agent working</HypnogramLegendItem> : null}
+            <HypnogramLegendItem fill="hatched" tone="muted">
               Parked, no agent
             </HypnogramLegendItem>
           </HypnogramLegend>

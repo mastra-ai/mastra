@@ -169,13 +169,7 @@ export function MessageBubble({
         footer={
           <>
             {steeringStatus && (
-              <Txt
-                as="span"
-                variant="meta"
-                tone="muted"
-                className={cn(steeringFailed && 'text-destructive-foreground')}
-                aria-live="polite"
-              >
+              <Txt as="span" variant="meta" tone={steeringFailed ? 'destructive' : 'muted'} aria-live="polite">
                 {steeringStatus}
               </Txt>
             )}

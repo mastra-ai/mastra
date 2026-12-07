@@ -290,7 +290,8 @@ function TranscriptItem({
       messageId={entry.id}
       scrollAnchor={scrollAnchor}
       // Prepend anchoring needs real item heights, not off-screen estimates.
-      className={cn('[content-visibility:visible] empty:hidden', arriving)}
+      renderOffscreen
+      className={cn('empty:hidden', arriving)}
     >
       <ArrivalScope>{children}</ArrivalScope>
     </MessageScrollerItem>
@@ -302,7 +303,7 @@ function NoticeCard({ entry }: { entry: NoticeEntry }) {
   if (entry.error) return <RunErrorNotice error={entry.error} entryId={entry.id} />;
   return (
     <Notice className="my-2" variant={entry.level === 'error' ? 'destructive' : 'info'}>
-      <MarkdownRenderer className="text-current">{entry.text}</MarkdownRenderer>
+      <MarkdownRenderer tone="inherit">{entry.text}</MarkdownRenderer>
     </Notice>
   );
 }

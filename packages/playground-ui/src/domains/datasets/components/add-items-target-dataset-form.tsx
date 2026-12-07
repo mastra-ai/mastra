@@ -37,9 +37,11 @@ export function AddItemsTargetDatasetForm({
             </SelectTrigger>
             <SelectContent>
               {datasets.length === 0 ? (
-                <Txt as="p" variant="body" tone="muted" className="px-2 py-4 text-center">
-                  No other datasets available
-                </Txt>
+                <div className="px-2 py-4">
+                  <Txt as="p" variant="body" tone="muted" align="center">
+                    No other datasets available
+                  </Txt>
+                </div>
               ) : (
                 datasets.map(dataset => (
                   <SelectItem key={dataset.id} value={dataset.id}>

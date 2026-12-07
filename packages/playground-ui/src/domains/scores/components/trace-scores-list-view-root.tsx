@@ -75,8 +75,10 @@ function TraceScoreLine({ score, onSelect }: { score: ClientScoreRowData; onSele
             >
               <IconCircleInfo />
             </HoverCardTrigger>
-            <HoverCardContent side="left" align="start" className="max-h-80 max-w-100 overflow-y-auto">
-              <MarkdownRenderer>{reason}</MarkdownRenderer>
+            <HoverCardContent side="left" align="start">
+              <div className="max-h-74 overflow-y-auto">
+                <MarkdownRenderer>{reason}</MarkdownRenderer>
+              </div>
             </HoverCardContent>
           </HoverCard>
         )}

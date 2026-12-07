@@ -71,7 +71,7 @@ export function KnowledgeSequenceItemLine({
   return (
     <>
       <ItemMarker item={item} orderBy={orderBy} slot={slot} />
-      {item.pageId ? <IconFileText aria-hidden className="size-icon-xs shrink-0 text-muted-foreground" /> : null}
+      {item.pageId ? <IconFileText aria-hidden tone="muted" className="size-icon-xs shrink-0" /> : null}
       {item.type ? (
         <Badge variant="neutral" size="sm">
           {item.type}
@@ -175,7 +175,7 @@ export function KnowledgeSequencePreviewCard({
       )}
     >
       <div className="flex items-center gap-2">
-        <Txt as="h3" variant="label" tone="ink" className="min-w-0 flex-1 truncate">
+        <Txt as="h3" variant="label" tone="ink" truncate className="min-w-0 flex-1">
           {sequence.name}
           {total !== undefined ? (
             <Txt as="span" variant="meta" tone="muted" className="ml-1.5">

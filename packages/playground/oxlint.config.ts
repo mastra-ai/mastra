@@ -119,6 +119,7 @@ export default defineConfig({
         'mastra/sentence-case-labels': 'off',
         'playground-ui/placeholder-text': 'off',
         'playground-ui/date-locale': 'off',
+        'playground-ui/no-ds-class-override': 'off',
       },
     },
     {

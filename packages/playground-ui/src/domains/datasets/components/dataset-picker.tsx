@@ -34,9 +34,11 @@ export function DatasetPicker({ datasets, value, onValueChange, onCreateDataset 
           {onCreateDataset && <SelectItem value={CREATE_DATASET_VALUE}>Create dataset</SelectItem>}
           {datasets.length === 0
             ? !onCreateDataset && (
-                <Txt as="p" variant="body" tone="muted" className="px-2 py-4 text-center">
-                  No datasets available
-                </Txt>
+                <div className="px-2 py-4">
+                  <Txt as="p" variant="body" tone="muted" align="center">
+                    No datasets available
+                  </Txt>
+                </div>
               )
             : datasets.map(dataset => (
                 <SelectItem key={dataset.id} value={dataset.id}>

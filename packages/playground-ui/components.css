@@ -250,6 +250,12 @@
     outline-offset: 0;
   }
 
+  /* A heading that script focuses (`tabIndex={-1}`, when a section opens or a page loads) tells a screen
+     reader where it landed. It is not a control, so it draws no ring. */
+  :is(h1, h2, h3, h4, h5, h6)[tabindex='-1']:focus-visible {
+    outline: none;
+  }
+
   body {
     background-color: var(--sidebar);
     color: var(--foreground);

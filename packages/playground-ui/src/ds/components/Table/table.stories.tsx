@@ -648,7 +648,8 @@ function AgentBudget({ agent }: { agent: string }) {
       size="sm"
       value={budget}
       onChange={event => setBudget(event.target.value)}
-      className="ml-auto w-20 text-end"
+      align="end"
+      className="ml-auto w-20"
     />
   );
 }
@@ -689,8 +690,8 @@ export const InsetComposition: Story = {
           {AGENT_USAGE.map(usage => (
             <Table.Row key={usage.agent}>
               <Table.Cell>{usage.agent}</Table.Cell>
-              <Table.Cell>
-                <Txt as="p" variant="body-sm" className="min-w-64 whitespace-normal">
+              <Table.Cell wrap>
+                <Txt as="p" variant="body-sm" className="min-w-64">
                   {usage.note}
                 </Txt>
               </Table.Cell>

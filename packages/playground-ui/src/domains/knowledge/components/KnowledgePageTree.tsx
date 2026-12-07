@@ -402,7 +402,7 @@ export function KnowledgePageTree({
                 </span>
               ) : null}
               {pinned.has(row.page.id) ? (
-                <IconPin className="size-icon-xs shrink-0 text-badge-amber-indicator" aria-label="Pinned" />
+                <IconPin tone="amber" className="size-icon-xs shrink-0" aria-label="Pinned" />
               ) : null}
               {row.page.isScope && row.page.address && row.page.address !== scopeTitle(row.page) ? (
                 <span

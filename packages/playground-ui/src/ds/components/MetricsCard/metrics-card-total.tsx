@@ -1,3 +1,4 @@
+import { metricsCardStaleStyles } from './metrics-card-root';
 import { SkeletonText } from '@/ds/components/Skeleton';
 import { cn } from '@/lib/utils';
 
@@ -20,14 +21,20 @@ export function MetricsCardTotal({
   className?: string;
 }) {
   return (
-    <span className={cn('order-last shrink-0 text-subheading text-foreground tabular-nums', className)}>
+    <span
+      className={cn(
+        'order-last shrink-0 text-subheading text-foreground tabular-nums',
+        metricsCardStaleStyles,
+        className,
+      )}
+    >
       <TotalValue value={value} isLoading={isLoading} />
     </span>
   );
 }
 
 function TotalValue({ value, isLoading }: { value: string | readonly MetricsCardTotalPart[]; isLoading: boolean }) {
-  if (isLoading) return <SkeletonText line="text-body" className="h-4 w-14" />;
+  if (isLoading) return <SkeletonText line="body" className="h-4 w-14" />;
   if (typeof value === 'string') return value;
   return (
     <span className="inline-flex items-center gap-3">

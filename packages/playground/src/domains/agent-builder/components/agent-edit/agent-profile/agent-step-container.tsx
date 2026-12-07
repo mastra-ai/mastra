@@ -83,7 +83,7 @@ export const AgentStepContainer = ({
         {panelOverlay}
         {title && (
           <div className="border-b border-border px-4 pt-4 pb-4" data-testid="agent-step-title-section">
-            <Txt as="h2" variant="display" tone="ink" className="pb-1">
+            <Txt as="h2" variant="display" tone="ink" className="mb-1">
               {title}
             </Txt>
             {description && <div className="w-1/2 text-muted-foreground">{description}</div>}
