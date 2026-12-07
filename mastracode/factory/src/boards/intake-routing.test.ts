@@ -103,9 +103,8 @@ describe('resolveIntake', () => {
     expect(resolution).toMatchObject({ outcome: 'not_routed' });
   });
 
-  it('places only with a board’s own rules, skips join and disabled rules, and boards not installed', () => {
+  it('places only with a board’s own rules, skips disabled rules and boards not installed', () => {
     const routes = [
-      route({ id: 'join', target: { boardKey: 'ship', phaseKey: null, joinClosedIssue: true } }),
       { ...everything('off', 'ship'), enabled: false },
       everything('gone', 'docs'),
       everything('all', 'work'),

@@ -34,7 +34,7 @@ export function rule(fields: Partial<IntakeRouteInfo> & Pick<IntakeRouteInfo, 'n
     enabled: true,
     position: 0,
     when: null,
-    target: { boardKey: 'work', phaseKey: null, joinClosedIssue: false, moveToBoardKey: null },
+    target: { boardKey: 'work', phaseKey: null, moveToBoardKey: null },
     on: ['work_item.opened'],
     revision: 1,
     createdBy: 'ada',
@@ -47,7 +47,7 @@ export function rule(fields: Partial<IntakeRouteInfo> & Pick<IntakeRouteInfo, 'n
 }
 
 function catchesEveryNewCard(route: IntakeRouteInfo) {
-  return route.enabled && route.when === null && route.on.includes('work_item.opened') && !route.target.joinClosedIssue;
+  return route.enabled && route.when === null && route.on.includes('work_item.opened');
 }
 
 /**
@@ -115,7 +115,6 @@ export function serveRules({
         target: {
           boardKey: body.target.boardKey,
           phaseKey: body.target.phaseKey ?? null,
-          joinClosedIssue: body.target.joinClosedIssue ?? false,
           moveToBoardKey: body.target.moveToBoardKey ?? null,
         },
       });
@@ -176,7 +175,6 @@ export function serveRules({
           ? {
               boardKey: target.boardKey,
               phaseKey: target.phaseKey ?? null,
-              joinClosedIssue: target.joinClosedIssue ?? current.target.joinClosedIssue,
               moveToBoardKey:
                 target.moveToBoardKey === undefined ? current.target.moveToBoardKey : target.moveToBoardKey,
             }

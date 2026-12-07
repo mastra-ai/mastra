@@ -31,11 +31,6 @@ export const intakeRouteTargetSchema = z
     /** Unset lands the card in the board's first phase. */
     phaseKey: boardIdentifierSchema.nullable().optional(),
     /**
-     * File a pull request on the card of the issue it closes (on `boardKey`) instead of a new card;
-     * that card moves to `phaseKey` when its board allows it. Matches no other arrival.
-     */
-    joinClosedIssue: z.boolean().optional(),
-    /**
      * On a route moving existing cards on later events, the board the card moves to, at `phaseKey`;
      * `boardKey` stays the board whose cards the route moves. Unset keeps the card on `boardKey`.
      */
@@ -217,8 +212,6 @@ export const intakeDraftBoardSchema = z
                 phaseKey: z.string().min(1).max(MAX_BOARD_IDENTIFIER_LENGTH).nullable().optional(),
                 /** On a card-move rule: the board the card moves to; unset keeps it on this board. */
                 moveToBoardKey: intakeRouteTargetSchema.shape.moveToBoardKey,
-                /** On a pull request rule: join the card of the issue it closes, as the saved rule does. */
-                joinClosedIssue: z.boolean().optional(),
               })
               .strict(),
             on: intakeRouteFields.on.optional(),

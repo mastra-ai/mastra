@@ -236,7 +236,7 @@ describe.each(['libsql', ...(postgresUrl ? ['postgres'] : [])])('intake route ma
       position: 12,
       on: ['pull_request.opened'],
       when: LINKED_PULL_REQUEST_ROUTE.when,
-      target: { boardKey: 'work', phaseKey: 'pr-review', joinClosedIssue: false },
+      target: { boardKey: 'work', phaseKey: 'pr-review' },
       createdBy: 'factory',
       problems: [],
     });
@@ -255,7 +255,7 @@ describe.each(['libsql', ...(postgresUrl ? ['postgres'] : [])])('intake route ma
       position: 2,
       on: ['pull_request.opened'],
       when: PULL_REQUEST_INTAKE_ROUTE.when,
-      target: { boardKey: 'work', phaseKey: 'pr-review', joinClosedIssue: false },
+      target: { boardKey: 'work', phaseKey: 'pr-review' },
       createdBy: 'factory',
       problems: [],
     });
@@ -431,7 +431,7 @@ describe.each(['libsql', ...(postgresUrl ? ['postgres'] : [])])('intake route ma
     }
     const route = (await replicaA.send('POST', base, { name: 'Ok', when: DOCS, target: { boardKey: 'work' } })).body
       .intakeRoute as Route;
-    expect(route.target).toEqual({ boardKey: 'work', phaseKey: null, joinClosedIssue: false, moveToBoardKey: null });
+    expect(route.target).toEqual({ boardKey: 'work', phaseKey: null, moveToBoardKey: null });
     const patch = await replicaA.send('PATCH', `${base}/${route.id}`, {
       target: { boardKey: 'work', phaseKey: 'canceled' },
       expectedRevision: 1,
@@ -725,27 +725,19 @@ describe.each(['libsql', ...(postgresUrl ? ['postgres'] : [])])('intake route ma
     expect((await byName()).get('Pushes go to Review')).toMatchObject({ when: null, revision: 3 });
   });
 
-  it('refuses a new route that joins pull requests to their issue, but lets an admin switch off a stored one', async () => {
-    const { a, scope, base, replicaA } = await setup();
+  it('refuses the retired joinClosedIssue target on a new route and on an edit', async () => {
+    const { base, replicaA } = await setup();
     const joins = { boardKey: 'work', phaseKey: 'pr-review', joinClosedIssue: true };
-    const refused = { status: 422, body: { error: 'join_retired' } };
 
-    expect(await replicaA.send('POST', base, { name: 'Joins', target: joins })).toMatchObject(refused);
+    const created = await replicaA.send('POST', base, { name: 'Joins', target: joins });
+    expect(created).toMatchObject({ status: 422, body: { error: 'invalid_intake_route' } });
     const plain = (await replicaA.send('POST', base, { name: 'Plain', target: { boardKey: 'work' } })).body
       .intakeRoute as Route;
-    expect(
-      await replicaA.send('PATCH', `${base}/${plain.id}`, { target: joins, expectedRevision: plain.revision }),
-    ).toMatchObject(refused);
-
-    // One stored before pull requests linked on their own stays editable as it is.
-    const stored = await a.boards.createIntakeRoute(scope, { name: 'Old join', when: null, target: joins }, 'admin');
-    expect(
-      await replicaA.send('PATCH', `${base}/${stored.id}`, {
-        enabled: false,
-        target: joins,
-        expectedRevision: stored.revision,
-      }),
-    ).toMatchObject({ status: 200, body: { intakeRoute: { enabled: false, target: joins } } });
+    const edited = await replicaA.send('PATCH', `${base}/${plain.id}`, {
+      target: joins,
+      expectedRevision: plain.revision,
+    });
+    expect(edited).toMatchObject({ status: 422, body: { error: 'invalid_intake_route' } });
   });
 
   it('refuses a route that names no event, an unknown or repeated one, activity, or event conditions it cannot test', async () => {
