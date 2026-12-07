@@ -369,7 +369,7 @@ export interface SessionFsDeps {
   sessions: {
     getBySessionId(sessionId: string): Promise<SourceControlSession | null>;
     /** The session's source-control storage, read when a read attaches to a VM this process never opened. */
-    getSourceControlBySessionId?(sessionId: string): Promise<SourceControlStorageHandle | null>;
+    getSourceControlBySessionId(sessionId: string): Promise<SourceControlStorageHandle | null>;
   };
   /** Resolves the memory resource a session runs on, so a session still on its owner's memory stays the owner's. */
   controller?: SessionThreadLookup;
@@ -439,7 +439,7 @@ async function sessionSandbox(
   }
   const attached = await attachSessionSandbox(session, {
     sandbox: deps?.sandbox,
-    sourceControl: async () => (await deps?.sessions.getSourceControlBySessionId?.(session.sessionId)) ?? null,
+    sourceControl: async () => (await deps?.sessions.getSourceControlBySessionId(session.sessionId)) ?? null,
     ...(deps?.projects ? { projects: deps.projects } : {}),
   });
   if ('reason' in attached) return attached;

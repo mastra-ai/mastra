@@ -328,7 +328,7 @@ function makeSessionFs({
         tenant: () => ({ orgId: session.orgId, userId: session.userId }),
         isOrganizationAdmin: async () => false,
       },
-      sessions: { getBySessionId: vi.fn(async () => session) },
+      sessions: { getBySessionId: vi.fn(async () => session), getSourceControlBySessionId: vi.fn(async () => null) },
       controller: {
         queryThreadById: vi.fn(async () =>
           ownThreadResourceId ? ({ id: session.sessionId, resourceId: ownThreadResourceId } as never) : null,
@@ -384,7 +384,7 @@ describe('local filesystem routes auth', () => {
         tenant: () => undefined,
         isOrganizationAdmin: async () => false,
       },
-      sessions: { getBySessionId: vi.fn(async () => null) },
+      sessions: { getBySessionId: vi.fn(async () => null), getSourceControlBySessionId: vi.fn(async () => null) },
     };
 
     for (const path of localRoutes) {
@@ -406,7 +406,7 @@ describe('local filesystem routes auth', () => {
         isOrganizationAdmin: async () => false,
       },
       // An unresolved session must not fall through to the host workspace.
-      sessions: { getBySessionId: vi.fn(async () => null) },
+      sessions: { getBySessionId: vi.fn(async () => null), getSourceControlBySessionId: vi.fn(async () => null) },
     };
 
     const request = async (path: string, query: string) => {
@@ -436,7 +436,7 @@ describe('local filesystem routes auth', () => {
         tenant: () => undefined,
         isOrganizationAdmin: async () => false,
       },
-      sessions: { getBySessionId: vi.fn(async () => null) },
+      sessions: { getBySessionId: vi.fn(async () => null), getSourceControlBySessionId: vi.fn(async () => null) },
     };
 
     const response = await requestLocalRoute({ path: '/web/fs/list', root, sessionFs });
