@@ -192,6 +192,7 @@ export class PlatformFactorySandbox extends FactorySandbox<PlatformFactorySandbo
       id: ctx.sessionId,
       sessionId: ctx.sessionId,
       sandboxId: ctx.sandboxId,
+      reattach: ctx.reattach ?? options.reattach,
       template: this.template(ctx, settings),
       // The template clones under this directory; the session looks for the
       // checkouts there instead of probing the VM's home.

@@ -209,6 +209,15 @@ describe('E2BFactorySandbox', () => {
     expect(envOf('fac-mastra')).toEqual({});
   });
 
+  it("lets the context ask for reattach 'required' over the host option", () => {
+    // Factory's read-only attach relies on this: without it a gone VM would be replaced.
+    const reattachOf = (sandbox: E2BFactorySandbox, ctx: FactorySandboxContext) =>
+      (sandbox.create(ctx, {}) as any)._constructorOptions.reattach;
+    expect(reattachOf(new E2BFactorySandbox({}), { ...context(), reattach: 'required' })).toBe('required');
+    expect(reattachOf(new E2BFactorySandbox({ reattach: 'required' }), context())).toBe('required');
+    expect(reattachOf(new E2BFactorySandbox({}), context())).toBeUndefined();
+  });
+
   describe('Factory build env from the context', () => {
     const withBuild = (buildEnv: Record<string, string>, buildEnvRevision?: string): FactorySandboxContext => ({
       ...context(),
