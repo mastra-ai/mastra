@@ -24,8 +24,11 @@ const CALLBACK_TOKEN_PREFIX = 'chat:callback:';
 interface CachedValue<T = unknown> {
   value: T;
   expiresAt: number | null; // null = no expiry
-  /** Written here because the shared write failed, so it beats the shared copy. */
-  fallback?: boolean;
+  /**
+   * Only this worker has it (the shared write failed, or it was a conditional
+   * write, which never goes through the shared cache), so it beats the shared copy.
+   */
+  localOnly?: boolean;
 }
 
 /**
@@ -139,8 +142,14 @@ export class MastraStateAdapter implements StateAdapter {
 
   async get<T = unknown>(key: string): Promise<T | null> {
     const local = this.liveEntry(key);
-    if (local?.fallback) return local.value as T;
-    const shared = await this.withSharedCache(key, async cache => ((await cache.get(this.cacheKey(key))) ?? null) as T);
+    if (local?.localOnly) return local.value as T;
+    // A consumed callback token may linger in this worker's copy, so a failed
+    // read fails the interaction rather than firing the callback again.
+    const shared = await this.withSharedCache(
+      key,
+      async cache => ((await cache.get(this.cacheKey(key))) ?? null) as T,
+      { rethrow: key.startsWith(CALLBACK_TOKEN_PREFIX) },
+    );
     if (shared === undefined) return (local?.value ?? null) as T | null;
     // The shared cache answered: its absence means the value was consumed or expired.
     if (shared === null) this.cache.delete(key);
@@ -156,14 +165,14 @@ export class MastraStateAdapter implements StateAdapter {
     this.cache.set(key, {
       value,
       expiresAt: ttlMs ? Date.now() + ttlMs : null,
-      ...(stored ? {} : { fallback: true }),
+      ...(stored ? {} : { localOnly: true }),
     });
   }
 
   async setIfNotExists(key: string, value: unknown, ttlMs?: number): Promise<boolean> {
     if (this.liveEntry(key)) return false;
     // Reserve before awaiting so concurrent claims in this process can't both win.
-    const entry: CachedValue = { value, expiresAt: ttlMs ? Date.now() + ttlMs : null };
+    const entry: CachedValue = { value, expiresAt: ttlMs ? Date.now() + ttlMs : null, localOnly: true };
     this.cache.set(key, entry);
     // A fresh owner per claim: acquiring with the same owner again succeeds,
     // so reusing one would let a retried delivery win twice. Claims are never

@@ -549,6 +549,26 @@ describe('MastraStateAdapter', () => {
       await expect(a.delete('modal-context:slack:ctx')).resolves.toBeUndefined();
       expect(await b.get('chat:callback:tok')).toEqual({ url: 'https://cb' });
     });
+
+    it("fails reading a button callback token another worker consumed when this worker's cache read fails", async () => {
+      const cache = new InMemoryServerCache({ maxSize: 10_000, ttlMs: 0 });
+      const [a, b] = workers(cache, { warn: vi.fn() });
+      await a.set('chat:callback:tok', { url: 'https://cb' }, 60_000);
+      await b.delete('chat:callback:tok');
+
+      vi.spyOn(cache, 'get').mockRejectedValueOnce(new Error('cache down'));
+      await expect(a.get('chat:callback:tok')).rejects.toThrow('cache down');
+      expect(await a.get('chat:callback:tok')).toBeNull();
+    });
+
+    it('reads back a conditional write to a shared key, which only this worker holds', async () => {
+      const cache = new InMemoryServerCache({ maxSize: 10_000, ttlMs: 0 });
+      const [a] = workers(cache);
+      expect(await a.setIfNotExists('thread-state:slack:C1:1', { step: 1 }, 60_000)).toBe(true);
+      expect(await a.get('thread-state:slack:C1:1')).toEqual({ step: 1 });
+      expect(await a.setIfNotExists('thread-state:slack:C1:1', { step: 2 }, 60_000)).toBe(false);
+      expect(await a.get('thread-state:slack:C1:1')).toEqual({ step: 1 });
+    });
   });
 
   describe('per-process claims and locks without a lease backend', () => {
