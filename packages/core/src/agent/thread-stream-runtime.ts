@@ -5963,9 +5963,9 @@ export class AgentThreadStreamRuntime {
     for (;;) {
       if (this.#runHostShuttingDown(run)) return false;
       const claim = await this.#readRunClaimInTime(run);
-      if (this.#runHostShuttingDown(run)) return false;
-      if (claim === 'released' || claim === 'unfenced') return true;
+      // Checked again after the read, which can take a while, and before a released claim lets the check go on.
       if (!wanted()) return false;
+      if (claim === 'released' || claim === 'unfenced') return true;
       await new Promise(resolve => {
         const retry = setTimeout(resolve, DURABLE_THREAD_CLAIM_POLL_MS);
         retry.unref?.();
