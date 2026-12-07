@@ -4,6 +4,7 @@ import { RequestContext } from '@mastra/core/request-context';
 import { InMemoryStore } from '@mastra/core/storage';
 import { describe, expect, it, vi } from 'vitest';
 import { MASTRA_KNOWLEDGE_PRINCIPALS_KEY } from '../constants';
+import { knowledgeEventsResponseSchema } from '../schemas/knowledge';
 import { deriveAction, extractResource } from '../server-adapter/routes/permissions';
 import { STREAM_KNOWLEDGE_EVENTS_ROUTE } from './knowledge';
 
@@ -82,6 +83,26 @@ describe('Knowledge change stream', () => {
     expect(await events.next()).toMatchObject({ kind: 'page', op: 'create', pageId: page.id, scopeId: support.id });
     expect(await events.next()).toMatchObject({ kind: 'note', op: 'add', pageId: refunds.id });
     expect(await events.next()).toMatchObject({ kind: 'page', op: 'update', pageId: page.id });
+    events.abort.abort();
+  });
+
+  it('sends a committed sequence item write as an item event its response schema accepts', async () => {
+    const { mastra, store, refunds } = await setup();
+    await store.sequences!.markSequence({ pageId: refunds.id, orderBy: 'timeline' });
+    const events = await open(mastra);
+
+    await store.sequences!.upsertItem({
+      sequenceId: refunds.id,
+      externalId: 'r-1',
+      occurredAt: new Date('2026-11-23T12:00:00Z'),
+      body: 'Refunded order 1042.',
+      writtenBy: 'agent:alex',
+      resolvedSchema: null,
+    });
+
+    const event = await events.next();
+    expect(event).toEqual({ kind: 'item', op: 'create', pageId: refunds.id, at: expect.any(String) });
+    expect(knowledgeEventsResponseSchema.safeParse(event).success).toBe(true);
     events.abort.abort();
   });
 

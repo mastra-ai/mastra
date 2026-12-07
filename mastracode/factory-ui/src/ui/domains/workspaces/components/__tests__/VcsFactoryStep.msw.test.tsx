@@ -841,4 +841,39 @@ describe('VCS Factory step', () => {
     await waitForMutationsIdle(client);
     expect(refreshStatuses).toEqual([503, 200]);
   });
+
+  it('defaults the factory name to the selected repository and preserves a custom name', async () => {
+    const secondRepo = { ...repo, id: 2, name: 'web-app', fullName: 'octo/web-app' };
+    server.use(
+      http.get(`${TEST_BASE_URL}/web/github/status`, () => HttpResponse.json(connectedGithub)),
+      http.get(`${TEST_BASE_URL}/web/github/repos`, () => HttpResponse.json({ repos: [repo, secondRepo] })),
+    );
+    const onNameChange = vi.fn();
+    renderStep({ onNameChange });
+
+    expect(await screen.findByRole('radio', { name: 'octo/hello' })).toBeInTheDocument();
+    expect(screen.queryByRole('textbox', { name: 'Factory name' })).not.toBeInTheDocument();
+
+    await userEvent.click(screen.getByRole('radio', { name: 'octo/hello' }));
+    const nameInput = screen.getByRole('textbox', { name: 'Factory name' });
+    expect(nameInput).toHaveValue('hello');
+
+    await userEvent.click(screen.getByRole('radio', { name: 'octo/web-app' }));
+    expect(nameInput).toHaveValue('web-app');
+
+    await userEvent.clear(nameInput);
+    await userEvent.type(nameInput, 'Platform Team');
+    expect(nameInput).toHaveValue('Platform Team');
+    expect(onNameChange).toHaveBeenLastCalledWith('Platform Team');
+
+    await userEvent.click(screen.getByRole('radio', { name: 'octo/hello' }));
+    expect(nameInput).toHaveValue('Platform Team');
+
+    await userEvent.clear(nameInput);
+    await userEvent.type(nameInput, 'web-app');
+    expect(onNameChange).toHaveBeenLastCalledWith('web-app');
+    await userEvent.click(screen.getByRole('radio', { name: 'octo/web-app' }));
+    await userEvent.click(screen.getByRole('radio', { name: 'octo/hello' }));
+    expect(nameInput).toHaveValue('web-app');
+  });
 });

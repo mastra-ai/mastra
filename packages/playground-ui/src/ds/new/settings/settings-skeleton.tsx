@@ -6,8 +6,6 @@ import { Skeleton } from '@/ds/components/Skeleton/skeleton';
 import { SkeletonText } from '@/ds/components/Skeleton/skeleton-text';
 import { cn } from '@/lib/utils';
 
-const bar = 'motion-reduce:before:animate-none';
-
 export type SettingsSkeletonProps = {
   /** Announced while loading, e.g. "Loading members". */
   label: string;
@@ -42,7 +40,7 @@ export function SettingsSkeleton({ label, rows = 2, variant = 'row', placeholder
       role="status"
       aria-label={label}
       data-slot="settings-skeleton"
-      className={cn('grid divide-y divide-separator *:py-3.25 *:first:pt-0 *:last:pb-0', className)}
+      className={cn('grid divide-y divide-separator *:py-3 *:first:pt-0 *:last:pb-0', className)}
     >
       {Array.from({ length: rows }, (_, index) =>
         placeholder === undefined ? <Placeholder key={index} /> : <Fragment key={index}>{placeholder}</Fragment>,
@@ -55,9 +53,9 @@ function ItemPlaceholder() {
   return (
     <SettingsItem
       aria-hidden
-      media={<Skeleton className={cn('size-avatar-md shrink-0 rounded-lg', bar)} />}
-      title={<SkeletonText line="text-label" className={cn('w-32', bar)} />}
-      description={<SkeletonText line="text-caption" className={cn('w-48 max-w-full', bar)} />}
+      media={<Skeleton shape="box" className="size-avatar-md shrink-0" />}
+      title={<SkeletonText line="label" className="w-32" />}
+      description={<SkeletonText line="caption" className="w-48 max-w-full" />}
     />
   );
 }
@@ -66,10 +64,10 @@ function RowPlaceholder() {
   return (
     <SettingsRow
       aria-hidden
-      label={<SkeletonText line="text-label" className={cn('w-28', bar)} />}
-      description={<SkeletonText line="text-caption" className={cn('w-48 max-w-full', bar)} />}
+      label={<SkeletonText line="label" className="w-28" />}
+      description={<SkeletonText line="caption" className="w-48 max-w-full" />}
     >
-      <Skeleton className={cn('h-control-sm w-28 max-w-full rounded-full', bar)} />
+      <Skeleton shape="pill" className="h-control-sm w-28 max-w-full" />
     </SettingsRow>
   );
 }

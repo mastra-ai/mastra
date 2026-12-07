@@ -67,7 +67,7 @@ function ConfigBadge({ icon: Icon, tooltip, enabled, value }: ConfigBadgeProps) 
           >
             <Icon className="size-3 shrink-0" />
             {value !== undefined && (
-              <Txt as="span" variant="meta" className="tabular-nums">
+              <Txt as="span" variant="meta" numeric>
                 {value}
               </Txt>
             )}
@@ -81,7 +81,7 @@ function ConfigBadge({ icon: Icon, tooltip, enabled, value }: ConfigBadgeProps) 
 
 function MemorySidebarSkeleton() {
   return (
-    <div data-testid="memory-sidebar-skeleton" className="flex size-full min-h-0 flex-col gap-2.5 p-3">
+    <div data-testid="memory-sidebar-skeleton" className="flex size-full min-h-0 flex-col gap-3 p-3">
       <Skeleton className="h-3 w-28" />
       <Skeleton className="h-3 w-20" />
       <Skeleton className="h-3 w-24" />
@@ -184,7 +184,7 @@ export function AgentThreadSidebar({
           </Txt>
         </span>
         {canExpand ? (
-          <DisclosureChevron direction="up" open={showMemory} className="size-icon-md text-muted-foreground" />
+          <DisclosureChevron direction="up" open={showMemory} tone="muted" className="size-icon-md" />
         ) : undefined}
       </span>
 
@@ -242,7 +242,7 @@ export function AgentThreadSidebar({
       ) : undefined}
     </>
   );
-  const summaryClassName = 'w-full shrink-0 bg-transparent px-3 py-2.5 text-left';
+  const summaryClassName = 'w-full shrink-0 bg-transparent p-3 text-left';
 
   return (
     <div className="flex size-full min-h-0 flex-col overflow-hidden">

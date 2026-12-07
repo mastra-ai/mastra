@@ -8,7 +8,7 @@ import { join } from 'node:path';
 import type { ProcessAPIErrorArgs, Processor, StreamErrorRetryProcessorOptions } from '@mastra/core/processors';
 import { RequestContext } from '@mastra/core/request-context';
 import { InMemoryStore } from '@mastra/core/storage';
-import { beforeEach, describe, expect, it, vi } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
 const providerRegistryMock = vi.hoisted((): Record<string, unknown> => ({}));
 const mastraCodeGatewayMock = {
@@ -23,6 +23,11 @@ const createMastraCodeGatewayMock = vi.fn(() => mastraCodeGatewayMock);
 const mastraCodeCatalogProviderMock = vi.fn();
 const createMastraCodeModelCatalogProviderMock = vi.fn(() => mastraCodeCatalogProviderMock);
 const resolveModelMock = vi.fn();
+const requestModelRouteMock = vi.fn((): { entries: { modelId: string }[]; modelId: string | undefined } => ({
+  entries: [],
+  modelId: undefined,
+}));
+const resolveProviderWebSearchRouteMock = vi.fn((_modelId: string | undefined): string | undefined => undefined);
 const knowledgeScopeTreeMock = vi.fn(async () => ({
   identityKey: 'identity-key',
   defaultLevel: 'resource' as const,
@@ -301,6 +306,13 @@ const streamErrorRetryProcessorConstructorMock = vi.fn();
 const agentsMdInjectorConstructorMock = vi.fn();
 
 vi.mock('@mastra/core/processors', () => ({
+  AnthropicCacheProcessor: class {
+    readonly id = 'anthropic-cache';
+    processInputStep() {}
+    processLLMRequest() {
+      return { prompt: [{ role: 'system', content: 'marked' }] };
+    }
+  },
   AgentsMDInjector: class {
     readonly id = 'agents-md-injector';
     constructor(options?: unknown) {
@@ -347,8 +359,10 @@ vi.mock('../agents/model.js', () => ({
   createMastraCodeModelCatalogProvider: createMastraCodeModelCatalogProviderMock,
   getDynamicModel: vi.fn(),
   getGoalJudgeModel: vi.fn(),
-  requestModelRoute: vi.fn(() => ({ entries: [], host: false, modelId: undefined, thinkingLevel: undefined })),
+  prepareProviderWebSearchRoute: vi.fn(() => undefined),
+  requestModelRoute: requestModelRouteMock,
   resolveModel: resolveModelMock,
+  resolveProviderWebSearchRoute: resolveProviderWebSearchRouteMock,
   setHostModelRoute: vi.fn(),
   startHostModelRouteOnRecentFallback: vi.fn(),
 }));
@@ -526,6 +540,12 @@ const createSignalsPubSubMock = vi.fn(() => ({ close: vi.fn(async () => {}), get
 vi.mock('../utils/signals-pubsub.js', async importOriginal => ({
   ...(await importOriginal<typeof import('../utils/signals-pubsub.js')>()),
   createSignalsPubSub: createSignalsPubSubMock,
+}));
+
+const resolveSignalsSocketRootMock = vi.fn(() => '/run/user/1000/mc');
+
+vi.mock('../utils/signals-socket-root.js', () => ({
+  resolveSignalsSocketRoot: resolveSignalsSocketRootMock,
 }));
 
 vi.mock('../utils/thread-lock.js', () => ({
@@ -1570,7 +1590,7 @@ describe('createMastraCode', () => {
       await createMastraCode();
 
       expect(createSignalsPubSubMock).toHaveBeenCalledTimes(1);
-      expect(sharedDiscoveryFlag()).toEqual({ sharedAgentDiscovery: true });
+      expect(sharedDiscoveryFlag()).toEqual({ sharedAgentDiscovery: true, rootDir: '/run/user/1000/mc' });
     });
 
     it('keeps peer discovery in the project when cross-agent communication is off', async () => {
@@ -1579,7 +1599,7 @@ describe('createMastraCode', () => {
 
       await createMastraCode();
 
-      expect(sharedDiscoveryFlag()).toEqual({ sharedAgentDiscovery: false });
+      expect(sharedDiscoveryFlag()).toEqual({ sharedAgentDiscovery: false, rootDir: '/run/user/1000/mc' });
     });
 
     it('never shares discovery when the Unix socket PubSub is off', async () => {
@@ -1607,12 +1627,48 @@ describe('createMastraCode', () => {
       const { createMastraCode } = await import('../index.js');
 
       await createMastraCode({ crossAgentSignals: false });
-      expect(sharedDiscoveryFlag()).toEqual({ sharedAgentDiscovery: false });
+      expect(sharedDiscoveryFlag()).toEqual({ sharedAgentDiscovery: false, rootDir: '/run/user/1000/mc' });
 
       loadSettingsMock.mockReturnValue(signalSettings({ unixSocketPubSub: true }));
       await createMastraCode({ crossAgentSignals: true });
-      expect(sharedDiscoveryFlag()).toEqual({ sharedAgentDiscovery: true });
+      expect(sharedDiscoveryFlag()).toEqual({ sharedAgentDiscovery: true, rootDir: '/run/user/1000/mc' });
     });
+
+    it.skipIf(process.platform === 'win32')(
+      'runs without cross-process signals when the socket root is refused',
+      async () => {
+        loadSettingsMock.mockReturnValue(
+          signalSettings({ unixSocketPubSub: true, experimentalCrossAgentSignals: true }),
+        );
+        resolveSignalsSocketRootMock.mockImplementationOnce(() => {
+          throw new Error('Refusing to use /run/user/1000/mc for Mastra Code signal sockets: it is a symbolic link.');
+        });
+        const warn = vi.spyOn(console, 'warn').mockImplementation(() => {});
+        const { createMastraCode } = await import('../index.js');
+
+        await createMastraCode();
+
+        expect(createSignalsPubSubMock).not.toHaveBeenCalled();
+        expect(warn).toHaveBeenCalledWith(
+          expect.stringContaining('Signals between Mastra Code instances are disabled'),
+        );
+        expect(warn).toHaveBeenCalledWith(expect.stringContaining('may each deliver the same scheduled notification'));
+        warn.mockRestore();
+      },
+    );
+
+    it.skipIf(process.platform === 'win32')(
+      'puts the dispatch lease store under the per-user socket root',
+      async () => {
+        loadSettingsMock.mockReturnValue(signalSettings({}));
+        const { createMastraCode } = await import('../index.js');
+
+        await createMastraCode();
+
+        expect(createSignalsPubSubMock).toHaveBeenCalledTimes(1);
+        expect(sharedDiscoveryFlag()).toEqual({ rootDir: '/run/user/1000/mc' });
+      },
+    );
   });
 
   it('registers the built-in state signal providers on the code agent', async () => {
@@ -2395,6 +2451,7 @@ describe('createMastraCode', () => {
       'plan-rejection-abort',
       'agents-md-injector',
       'mastracode-account-start-notice',
+      'anthropic-cache',
     ]);
     expect(resolveOutputProcessors().map(processor => processor.id)).toEqual(['cyber-refusal-handler']);
   });
@@ -2433,7 +2490,70 @@ describe('createMastraCode', () => {
       'plan-rejection-abort',
       'agents-md-injector',
       'mastracode-account-start-notice',
+      'anthropic-cache',
     ]);
+  });
+
+  describe('Anthropic cache processor on Mastra gateway routes', () => {
+    const gatewayModel = 'mastra/anthropic/claude-opus-4-6';
+    const nativeModel = 'anthropic/claude-opus-4-6';
+    type CacheProcessor = {
+      id?: string;
+      processLLMRequest: (args: unknown) => Promise<{ prompt: unknown[] } | undefined>;
+    };
+
+    // One processor serves the whole request, every fallback hop included.
+    const cacheProcessor = async () => {
+      requestModelRouteMock.mockReturnValue({
+        entries: [{ modelId: nativeModel }, { modelId: gatewayModel }],
+        modelId: nativeModel,
+      });
+      resolveProviderWebSearchRouteMock.mockImplementation(modelId =>
+        modelId === gatewayModel ? 'mastra-gateway' : 'anthropic',
+      );
+      const { createMastraCode } = await import('../index.js');
+      await createMastraCode({ disablePlugins: true });
+      const processors = await resolveInputProcessors();
+      expect(processors.at(-1)?.id).toBe('anthropic-cache');
+      return processors.at(-1) as CacheProcessor;
+    };
+    const marks = async (processor: CacheProcessor, id: string | undefined) =>
+      (
+        await processor.processLLMRequest({
+          prompt: [],
+          model: { id },
+          requestContext: new RequestContext(),
+          state: {},
+        })
+      )?.prompt.length === 1;
+
+    afterEach(() => {
+      requestModelRouteMock.mockReset();
+      requestModelRouteMock.mockReturnValue({ entries: [], modelId: undefined });
+      resolveProviderWebSearchRouteMock.mockReset();
+    });
+
+    // The gateway's chat route keeps its own cache layout: a project key's gateway owns it, and an organization
+    // key's model middleware marks it. A fallback hop can change the route, so each model call is checked.
+    it('marks a native call and leaves a gateway call alone on the same fallback route', async () => {
+      const processor = await cacheProcessor();
+      expect(await marks(processor, nativeModel)).toBe(true);
+      expect(await marks(processor, gatewayModel)).toBe(false);
+      expect(resolveProviderWebSearchRouteMock).toHaveBeenCalledWith(gatewayModel, expect.anything());
+    });
+
+    // With a credential tenant resolver each call runs on a request-scoped router named `mastracode/<model id>`.
+    it('reads the model id behind a request-scoped router', async () => {
+      expect(await marks(await cacheProcessor(), `mastracode/${gatewayModel}`)).toBe(false);
+    });
+
+    it('marks the call when its route cannot be read', async () => {
+      const processor = await cacheProcessor();
+      resolveProviderWebSearchRouteMock.mockImplementation(() => {
+        throw new Error('no credentials');
+      });
+      expect(await marks(processor, gatewayModel)).toBe(true);
+    });
   });
 
   it('hands Mastra to configured input processors, which the function lane takes out of the Agent path', async () => {
@@ -2489,6 +2609,7 @@ describe('createMastraCode', () => {
       'agents-md-injector',
       'mastracode-account-start-notice',
       'acme-input',
+      'anthropic-cache',
     ]);
     expect(resolveOutputProcessors()).toEqual([expect.objectContaining({ id: 'cyber-refusal-handler' }), pluginOutput]);
 
@@ -2500,6 +2621,7 @@ describe('createMastraCode', () => {
       'plan-rejection-abort',
       'agents-md-injector',
       'mastracode-account-start-notice',
+      'anthropic-cache',
     ]);
     expect(resolveOutputProcessors().map(processor => processor.id)).toEqual(['cyber-refusal-handler']);
   });
@@ -2544,6 +2666,7 @@ describe('createMastraCode', () => {
       'agents-md-injector',
       'mastracode-account-start-notice',
       'acme-provider-input',
+      'anthropic-cache',
     ]);
     expect(resolveOutputProcessors()).toEqual([
       expect.objectContaining({ id: 'cyber-refusal-handler' }),
@@ -2647,6 +2770,7 @@ describe('createMastraCode', () => {
       'plan-rejection-abort',
       'agents-md-injector',
       'mastracode-account-start-notice',
+      'anthropic-cache',
     ]);
     expect(resolveOutputProcessors().map(processor => processor.id)).toEqual(['cyber-refusal-handler']);
     // Warned once, not once per request: this is the hot path.

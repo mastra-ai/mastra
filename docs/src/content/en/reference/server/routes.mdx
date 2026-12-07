@@ -499,7 +499,7 @@ The NestJS adapter doesn't serve these routes yet.
 
 ```typescript oxfmt:false
 {
-  kind: 'scope' | 'page' | 'note' | 'pin';
+  kind: 'scope' | 'page' | 'note' | 'pin' | 'item';
   op: string;       // such as 'create', 'update', 'delete' or 'merge'
   pageId?: string;  // left out when the caller can't read the page, including a deleted one
   scopeId?: string; // left out when the caller can't read the scope
@@ -507,7 +507,7 @@ The NestJS adapter doesn't serve these routes yet.
 }
 ```
 
-Writes that touch nothing the caller can read aren't sent. Events carry IDs, not content, so fetch what changed with the other routes. When `pageId` is missing, refresh the scope in `scopeId`.
+An `item` event is a sequence item that was created, updated or removed. Its `pageId` is the sequence page. Writes that touch nothing the caller can read aren't sent. Events carry IDs, not content, so fetch what changed with the other routes. When `pageId` is missing, refresh the scope in `scopeId`.
 
 The server sends a keepalive comment every 25 seconds and closes the stream after five minutes. Reconnect when it closes. The new stream reads the caller's scopes again, so revoked access stops updates. Writes made while disconnected aren't replayed, so refresh what you show after reconnecting.
 

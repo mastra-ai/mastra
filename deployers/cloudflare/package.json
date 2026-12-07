@@ -59,6 +59,7 @@
     "@mastra/core": "workspace:*",
     "@mastra/hono": "workspace:*",
     "@mastra/mcp": "workspace:*",
+    "@mastra/observability": "workspace:*",
     "@mastra/schema-compat": "workspace:*",
     "@modelcontextprotocol/node": "2.1.2",
     "@modelcontextprotocol/server": "2.4.0",
@@ -69,7 +70,7 @@
     "tsdown": "0.23.1",
     "typescript": "catalog:",
     "vitest": "catalog:",
-    "wrangler": "^4.152.0",
+    "wrangler": "^4.170.0",
     "zod": "^4.6.7"
   },
   "homepage": "https://mastra.ai",
@@ -82,7 +83,7 @@
     "url": "https://github.com/mastra-ai/mastra/issues"
   },
   "peerDependencies": {
-    "@mastra/core": ">=1.85.1-0 <2.0.0-0",
+    "@mastra/core": ">=1.86.0-0 <2.0.0-0",
     "wrangler": "^4.0.0",
     "zod": "^3.25.0 || ^4.0.0"
   },

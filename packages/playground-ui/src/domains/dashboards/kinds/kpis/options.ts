@@ -20,6 +20,7 @@ export const kpiItemSchema = z
      * `compare` on the queries.
      */
     value: valueExprSchema,
+    /** No longer shown; still accepted so dashboards saved with it keep parsing. */
     detail: z.string().optional(),
     lowerIsBetter: z.boolean().optional(),
   })

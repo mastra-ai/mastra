@@ -29,97 +29,109 @@ function Conversation({ scenario, onReset }: { scenario: Scenario; onReset: () =
     <TooltipProvider>
       <ChatShell className="h-dvh" scroller={{ autoScroll: true, defaultScrollPosition: 'end' }}>
         <ChatShell.Bar>
-          <ChatShell.Column className="flex-row items-center justify-between gap-3 py-3">
-            <Txt as="h1" variant="body">
-              Composer review
-            </Txt>
-            <Button icon={<IconArrowRotateCounterClockwise />} size="sm" variant="ghost" onClick={onReset}>
-              Reset conversation
-            </Button>
+          <ChatShell.Column>
+            <div className="flex items-center justify-between gap-3 py-3">
+              <Txt as="h1" variant="body">
+                Composer review
+              </Txt>
+              <Button icon={<IconArrowRotateCounterClockwise />} size="sm" variant="ghost" onClick={onReset}>
+                Reset conversation
+              </Button>
+            </div>
           </ChatShell.Column>
         </ChatShell.Bar>
         <ChatShell.Stage>
           <ChatShell.Viewport>
             <ChatShell.Content>
-              <ChatShell.Column className="gap-8 py-6">
-                {turns.length === 0 && (
-                  <EmptyState
-                    iconSlot={<IconChatBubble7 />}
-                    titleSlot="Start a conversation"
-                    descriptionSlot="Add a file or send a message to try the composer."
-                  />
-                )}
-                {turns.map((turn, index) => (
-                  <ChatShell.Turn
-                    key={turn.id}
-                    role="region"
-                    aria-label={`Turn ${index + 1}`}
-                    opensTurn
-                    holdsRoom={turn.phase === 'streaming'}
-                    restored={turn.id === 'review'}
-                    className="gap-6"
-                  >
-                    <MessageScrollerItem
-                      messageId={turn.id}
-                      scrollAnchor
-                      className="ml-auto flex max-w-[85%] min-w-0 flex-col items-end gap-2"
+              <ChatShell.Column>
+                <div className="flex flex-col gap-8 py-6">
+                  {turns.length === 0 && (
+                    <EmptyState
+                      iconSlot={<IconChatBubble7 />}
+                      titleSlot="Start a conversation"
+                      descriptionSlot="Add a file or send a message to try the composer."
+                    />
+                  )}
+                  {turns.map((turn, index) => (
+                    <ChatShell.Turn
+                      key={turn.id}
+                      role="region"
+                      aria-label={`Turn ${index + 1}`}
+                      opensTurn
+                      holdsRoom={turn.phase === 'streaming'}
+                      restored={turn.id === 'review'}
                     >
-                      <div className="flex items-center gap-2">
-                        <Txt variant="caption">You</Txt>
-                        <Avatar name="You" size="sm" />
+                      <div className="flex flex-col gap-6">
+                        <MessageScrollerItem messageId={turn.id} scrollAnchor className="ml-auto max-w-[85%] min-w-0">
+                          <div className="flex flex-col items-end gap-2">
+                            <div className="flex items-center gap-2">
+                              <Txt variant="caption">You</Txt>
+                              <Avatar name="You" size="sm" />
+                            </div>
+                            <Message
+                              from="user"
+                              className="max-w-full"
+                              attachments={turn.files.length > 0 && <MessageAttachments parts={turn.files} />}
+                            >
+                              {turn.prompt && <UserTextPartRenderer part={{ type: 'text', text: turn.prompt }} />}
+                            </Message>
+                          </div>
+                        </MessageScrollerItem>
+                        <MessageScrollerItem messageId={`${turn.id}-reply`} className="min-w-0">
+                          <div className="flex flex-col gap-3">
+                            <div className="flex items-center gap-2">
+                              <Avatar name="Assistant" size="sm" />
+                              <Txt variant="caption">Assistant</Txt>
+                            </div>
+                            <ConversationResponse turn={turn} transitionTurn={transitionTurn} />
+                          </div>
+                        </MessageScrollerItem>
                       </div>
-                      <Message
-                        from="user"
-                        className="max-w-full"
-                        attachments={turn.files.length > 0 && <MessageAttachments parts={turn.files} />}
-                      >
-                        {turn.prompt && <UserTextPartRenderer part={{ type: 'text', text: turn.prompt }} />}
-                      </Message>
-                    </MessageScrollerItem>
-                    <MessageScrollerItem messageId={`${turn.id}-reply`} className="flex min-w-0 flex-col gap-3">
-                      <div className="flex items-center gap-2">
-                        <Avatar name="Assistant" size="sm" />
-                        <Txt variant="caption">Assistant</Txt>
-                      </div>
-                      <ConversationResponse turn={turn} transitionTurn={transitionTurn} />
-                    </MessageScrollerItem>
-                  </ChatShell.Turn>
-                ))}
+                    </ChatShell.Turn>
+                  ))}
+                </div>
               </ChatShell.Column>
             </ChatShell.Content>
             <ChatShell.Dock>
               <ChatShell.ScrollButton aria-label="Jump to latest message" />
-              <ChatShell.Column className="gap-2">
-                {activeTurn?.review && (
-                  <TaskList
-                    defaultOpen={false}
-                    hideWhenComplete={false}
-                    scrollActiveIntoView={false}
-                    tasks={[
-                      {
-                        id: 'inspect',
-                        content: 'Inspect the composer',
-                        activeForm: 'Inspecting the composer',
-                        status: 'completed',
-                      },
-                      { id: 'plan', content: 'Review the plan', activeForm: 'Reviewing the plan', status: 'completed' },
-                      {
-                        id: 'verify',
-                        content: 'Verify the interaction',
-                        activeForm: 'Verifying the interaction',
-                        status: verificationStatus,
-                      },
-                    ]}
+              <ChatShell.Column>
+                <div className="flex flex-col gap-2">
+                  {activeTurn?.review && (
+                    <TaskList
+                      defaultOpen={false}
+                      hideWhenComplete={false}
+                      scrollActiveIntoView={false}
+                      tasks={[
+                        {
+                          id: 'inspect',
+                          content: 'Inspect the composer',
+                          activeForm: 'Inspecting the composer',
+                          status: 'completed',
+                        },
+                        {
+                          id: 'plan',
+                          content: 'Review the plan',
+                          activeForm: 'Reviewing the plan',
+                          status: 'completed',
+                        },
+                        {
+                          id: 'verify',
+                          content: 'Verify the interaction',
+                          activeForm: 'Verifying the interaction',
+                          status: verificationStatus,
+                        },
+                      ]}
+                    />
+                  )}
+                  <ConversationComposer
+                    phase={phase}
+                    busy={busy}
+                    onSend={sendMessage}
+                    onStop={() => {
+                      if (activeTurn) transitionTurn(activeTurn.id, 'streaming', 'stopped');
+                    }}
                   />
-                )}
-                <ConversationComposer
-                  phase={phase}
-                  busy={busy}
-                  onSend={sendMessage}
-                  onStop={() => {
-                    if (activeTurn) transitionTurn(activeTurn.id, 'streaming', 'stopped');
-                  }}
-                />
+                </div>
               </ChatShell.Column>
             </ChatShell.Dock>
           </ChatShell.Viewport>

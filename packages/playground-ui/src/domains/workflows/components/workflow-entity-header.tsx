@@ -6,9 +6,7 @@ import { IconChip } from '@/ds/icons/central/IconChip';
 import { IconServer1 } from '@/ds/icons/central/IconServer1';
 import { IconSquareBehindSquare1 } from '@/ds/icons/central/IconSquareBehindSquare1';
 import { WorkflowIcon } from '@/ds/icons/WorkflowIcon';
-import { focusRing } from '@/ds/primitives/transitions';
 import { useCopyToClipboard } from '@/hooks/use-copy-to-clipboard';
-import { cn } from '@/utils/cn';
 
 export interface WorkflowEntityHeaderProps {
   requestContext?: Record<string, any>;
@@ -51,13 +49,7 @@ export const WorkflowEntityHeader = ({ workflowId, requestContext }: WorkflowEnt
 
           {workflow?.origin === 'dynamic' && (
             <Tooltip>
-              <TooltipTrigger
-                render={<span />}
-                role="note"
-                tabIndex={0}
-                aria-label="Dynamic workflow"
-                className={cn('rounded-[7px]', focusRing)}
-              >
+              <TooltipTrigger focusable render={<span />} role="note" aria-label="Dynamic workflow">
                 <Badge icon={<IconServer1 />} variant="blue">
                   Dynamic
                 </Badge>

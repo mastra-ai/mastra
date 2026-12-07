@@ -1127,6 +1127,8 @@ describe('durable tool-call background task dispatch', () => {
           toolCallId: TOOL_CALL_ID,
         }),
       }),
+      // Final as produced: plain enqueues it past the output processors.
+      true,
     );
   });
 
@@ -1350,6 +1352,8 @@ describe('durable tool-call background task dispatch', () => {
       },
     });
 
+    // Published once the step has decided where the chunks are processed, so after onChunk returns.
+    await vi.waitFor(() => expect(vi.mocked(emitChunkEvent).mock.calls).toHaveLength(2));
     const calls = vi.mocked(emitChunkEvent).mock.calls;
     const types = calls.map(c => c[2].type);
     expect(types).toContain('tool-call');
@@ -1397,6 +1401,8 @@ describe('durable tool-call background task dispatch', () => {
       },
     });
 
+    // Published once the step has decided where the chunks are processed, so after onChunk returns.
+    await vi.waitFor(() => expect(vi.mocked(emitChunkEvent).mock.calls).toHaveLength(2));
     const calls = vi.mocked(emitChunkEvent).mock.calls;
     const types = calls.map(c => c[2].type);
     expect(types).toContain('tool-call');

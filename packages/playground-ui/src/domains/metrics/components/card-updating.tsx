@@ -8,7 +8,7 @@ export type CardUpdatingProps = {
 };
 
 /**
- * Wrap a loaded `ChartCard` or `KpiCard` in it: while `updating`, their figures stay on screen,
+ * Wrap a loaded `ChartCard` in it: while `updating`, its figures stay on screen,
  * dimmed, and the card is marked busy. It stays mounted either way, so the card keeps its own state
  * (a list's "Show more", a table's page) when an update starts and ends.
  */

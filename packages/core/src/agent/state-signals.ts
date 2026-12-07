@@ -324,12 +324,15 @@ export async function publishStateSignal({
 }
 
 /**
- * Publishes a state signal with {@link publishStateSignal}, then saves the whole thread with the
- * signal's tracking through `memory.saveThread`. Skipped signals write nothing.
+ * Publishes a state signal with {@link publishStateSignal}, then writes the signal's tracking into the
+ * stored thread's latest metadata through `memory.updateThreadMetadata`. Skipped signals write nothing.
+ *
+ * When storage has no such thread, nothing is written: a copy of the thread the run holds (read
+ * earlier, or from the request context) cannot show the thread was never stored, and saving it would
+ * bring back a thread someone deleted. Agent runs store their thread before processors run.
  */
 export async function applyStateSignal({
   memory,
-  resourceId,
   memoryConfig,
   ...args
 }: PublishStateSignalArgs & {
@@ -340,19 +343,16 @@ export async function applyStateSignal({
   const result = await publishStateSignal(args);
   if (result.skipped) return result;
 
-  const { thread, threadId } = args;
-  await memory.saveThread({
-    thread: {
-      ...thread,
-      id: threadId,
-      resourceId: thread.resourceId ?? resourceId,
-      createdAt: thread.createdAt ?? new Date(),
-      updatedAt: result.tracking.updatedAt ? new Date(result.tracking.updatedAt) : new Date(),
-      metadata: setStateSignalMetadata(thread.metadata, result.stateId, result.tracking),
-    },
+  // Merge the tracking into the stored thread's latest metadata. Saving the `thread` read before the
+  // signal was computed would write its stale title and metadata back over changes made since, such as
+  // a rename.
+  await memory.updateThreadMetadata({
+    threadId: args.threadId,
     memoryConfig,
+    update: latest => ({
+      mastra: setStateSignalMetadata(latest.metadata, result.stateId, result.tracking).mastra,
+    }),
   });
-
   return result;
 }
 
@@ -409,7 +409,7 @@ export class StateSignalStepBatch {
     threadId: string;
     resourceId: string;
     memoryConfig?: MemoryConfigInternal;
-    /** Used when storage does not have the thread, as the unbatched path does. */
+    /** Published against when storage does not have the thread, as the unbatched path does; never saved. */
     fallbackThread?: Partial<StorageThreadType> & { id: string };
   }) {
     this.#memory = memory;
@@ -520,7 +520,8 @@ export class StateSignalStepBatch {
         } else if (!this.#thread && this.#fallbackThread) {
           this.#thread = this.#normalize(this.#fallbackThread);
         }
-        // Not found again: keep the step's copy, so the write below still creates the row.
+        // Not found again: publish against the step's copy; the write below finds no thread and
+        // writes nothing.
         const thread = this.#thread;
         if (!thread) return null;
         const result = await publishStateSignal({ ...args, thread, threadId: this.#threadId });
@@ -548,8 +549,8 @@ export class StateSignalStepBatch {
    *
    * The write goes through `memory.updateThreadMetadata`: only the changed `stateSignals` entries
    * are merged into the latest metadata, so metadata another writer saved during the step survives.
-   * When the thread does not exist (deleted, or only the request context had it), the step's thread
-   * is saved whole through the memory, which creates the row as the unbatched path does.
+   * When the thread does not exist, nothing is written, as on the unbatched path: saving the step's
+   * copy would bring back a thread someone deleted.
    *
    * Writes run one after another: a late signal's write waits for the step's write to settle.
    */
@@ -576,8 +577,8 @@ export class StateSignalStepBatch {
     // The memory decides where its threads live and how to update them: its storage's atomic
     // update for `Memory`, a read and a whole save for any other memory.
     // No resourceId: a thread moved to another resource during the step keeps its new owner and
-    // still gets the tracking. `null` then only means the thread does not exist.
-    const updated = await this.#memory.updateThreadMetadata({
+    // still gets the tracking. A thread that no longer exists gets nothing.
+    await this.#memory.updateThreadMetadata({
       threadId: thread.id,
       memoryConfig: this.#memoryConfig,
       update: latest => {
@@ -586,14 +587,6 @@ export class StateSignalStepBatch {
         // The patch is merged shallowly at the top level, so return the whole `mastra` key.
         return { mastra: { ...mastra, stateSignals: { ...stateSignals, ...changed } } };
       },
-    });
-    if (updated) return;
-
-    // No such thread (deleted, or only the request context had it): saving the step's copy, which
-    // holds this tracking, creates the row as the unbatched path does.
-    await this.#memory.saveThread({
-      thread: { ...thread, updatedAt: new Date() },
-      memoryConfig: this.#memoryConfig,
     });
   }
 }

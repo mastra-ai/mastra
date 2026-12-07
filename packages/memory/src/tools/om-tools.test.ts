@@ -536,7 +536,7 @@ describe('om-tools', () => {
             resourceId,
             role: 'user',
             content: { format: 2, parts: [{ type: 'text', text: 'Backfilled history message' }] },
-            createdAt: new Date('2024-01-01T09:55:00Z'),
+            createdAt: new Date('2024-01-01T10:02:30Z'),
           },
         ],
       });
@@ -546,11 +546,45 @@ describe('om-tools', () => {
         threadId,
         resourceId,
         cursor: colonId,
-        limit: 5,
+        limit: 1,
       });
 
-      expect(result.count).toBeGreaterThanOrEqual(1);
+      // The page after the colon ID starts at the next message, so resolving the wrong cursor shows another message.
+      expect(result.count).toBe(1);
+      expect(result.messages).toContain('Message 4');
+      expect(result.messages).not.toContain('Message 3');
       expect(result.messages).not.toContain('looks like a range');
+    });
+
+    it('should not split colon-containing message IDs when the cursor is a range of them', async () => {
+      const range = 'thread-history:u1:s1:thread-history:u2:s2';
+      const result = await recallMessages({
+        memory: memory as any,
+        threadId,
+        resourceId,
+        cursor: range,
+      });
+
+      expect(result.count).toBe(0);
+      expect(result.messages).toContain('looks like a range');
+      expect(result.messages).toContain(range);
+      expect(result.messages).not.toContain('start="thread-history"');
+      expect(result.messages).not.toContain('end="u1:s1:thread-history:u2:s2"');
+    });
+
+    it('should not split colon-containing message IDs in a merged range cursor', async () => {
+      const range = 'thread-history:u1:s1:msg-2,msg-3:msg-4';
+      const result = await recallMessages({
+        memory: memory as any,
+        threadId,
+        resourceId,
+        cursor: range,
+      });
+
+      expect(result.count).toBe(0);
+      expect(result.messages).toContain('looks like a range');
+      expect(result.messages).toContain(range);
+      expect(result.messages).not.toContain('start="thread-history"');
     });
 
     it('should resolve a colon-containing ID with a gap suffix', async () => {
@@ -4211,6 +4245,25 @@ describe('om-tools', () => {
         expect(schema.properties.mode.description).not.toContain('"search"');
         expect(schema.properties).not.toHaveProperty('query');
       }
+    });
+
+    it('keeps search and observations out of every parameter description when search is not enabled (#31924)', () => {
+      for (const retrievalScope of ['thread', 'resource'] as const) {
+        const schema = getInputJSONSchema(recallTool(undefined, { retrievalScope, searchEnabled: false }));
+
+        for (const name of ['before', 'after', 'limit']) {
+          const description = schema.properties[name]?.description ?? '';
+          expect(description).not.toMatch(/search/i);
+          expect(description).not.toMatch(/observations/i);
+        }
+      }
+    });
+
+    it('still describes search filters and paging when search is enabled', () => {
+      const schema = getInputJSONSchema(recallTool(undefined, { retrievalScope: 'resource' }));
+
+      expect(schema.properties.before.description).toContain('mode="search"');
+      expect(schema.properties.limit.description).toContain('For search');
     });
 
     it('keeps "search" advertised by default for direct callers', () => {

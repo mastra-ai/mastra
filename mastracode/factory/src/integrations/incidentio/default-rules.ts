@@ -1,9 +1,6 @@
 import type { FactoryIncidentioEventName, FactoryIncidentioRuleContext, FactoryRuleHandler } from '@internal/factory-contract';
-import { closedByRoutes, recordExplicitRuleOverrides } from '../../rules/event-rules.js';
+import { closedByRoutes } from '../../rules/event-rules.js';
 
-export type IncidentioRuleOverrides = Partial<
-  Record<FactoryIncidentioEventName, FactoryRuleHandler<FactoryIncidentioRuleContext> | null | undefined>
->;
 export type IncidentioEventRules = Readonly<
   Record<FactoryIncidentioEventName, FactoryRuleHandler<FactoryIncidentioRuleContext> | null>
 >;
@@ -65,29 +62,3 @@ export const defaultIncidentioRules = Object.freeze({
   followUpObserved: incidentioFollowUpObserved,
   followUpClosed: incidentioFollowUpClosed,
 } satisfies IncidentioEventRules);
-
-export function resolveIncidentioRules(overrides?: IncidentioRuleOverrides): IncidentioEventRules {
-  if (
-    overrides !== undefined &&
-    (overrides === null ||
-      typeof overrides !== 'object' ||
-      Array.isArray(overrides) ||
-      ![Object.prototype, null].includes(Object.getPrototypeOf(overrides)))
-  ) {
-    throw new Error('incident.io rules must be a plain object.');
-  }
-  const rules: Record<string, FactoryRuleHandler<FactoryIncidentioRuleContext> | null> = {
-    ...defaultIncidentioRules,
-  };
-  for (const key of Reflect.ownKeys(overrides ?? {})) {
-    if (typeof key !== 'string' || !Object.hasOwn(defaultIncidentioRules, key)) {
-      throw new Error(`Unknown incident.io rule event: ${String(key)}.`);
-    }
-    const handler = overrides?.[key as FactoryIncidentioEventName];
-    if (handler !== undefined && handler !== null && typeof handler !== 'function') {
-      throw new Error(`incident.io rule ${key} must be a function, null, or undefined.`);
-    }
-    if (handler !== undefined) rules[key] = handler;
-  }
-  return recordExplicitRuleOverrides(Object.freeze(rules) as IncidentioEventRules, overrides);
-}

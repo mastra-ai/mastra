@@ -243,6 +243,17 @@ describe('Button', () => {
       );
       expect(screen.getByRole('button', { name: 'Save' })).toBeTruthy();
     });
+
+    it('keeps the visible label as the name when the label sits inside an element', () => {
+      render(
+        <TooltipProvider>
+          <Button tooltip="Clear selection">
+            <span>3 selected</span>
+          </Button>
+        </TooltipProvider>,
+      );
+      expect(screen.getByRole('button', { name: '3 selected' })).toBeTruthy();
+    });
   });
 
   // Stand-in for react-router's Link: navigates from `to`, not `href`.

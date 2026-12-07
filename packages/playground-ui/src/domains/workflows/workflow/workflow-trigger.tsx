@@ -155,8 +155,8 @@ export function WorkflowTrigger({
 
   if (isLoading) {
     return (
-      <ScrollArea className="h-[calc(100vh-126px)] px-4 pt-2 pb-4">
-        <div className="space-y-4">
+      <ScrollArea className="h-[calc(100vh-126px)]">
+        <div className="space-y-4 px-4 pt-2 pb-4">
           <Skeleton className="h-10" />
           <Skeleton className="h-10" />
         </div>
@@ -195,14 +195,16 @@ export function WorkflowTrigger({
   return (
     <div className="pt-3">
       <div>
-        {isSuspendedSteps && isStreamingWorkflow && (
-          <div className="-mt-5 flex items-center gap-2 border-b border-border bg-card px-5 py-2">
-            <Icon>
-              <IconLoadingCircle className="animate-spin text-foreground" />
-            </Icon>
-            <Txt>Resuming workflow</Txt>
-          </div>
-        )}
+        {isSuspendedSteps &&
+          isStreamingWorkflow && (
+            // Cancels the wrapper's pt-3 so the banner meets the panel's divider.
+            <div className="-mt-3 flex items-center gap-2 border-b border-border bg-card px-4 py-2">
+              <Icon>
+                <IconLoadingCircle spin tone="ink" />
+              </Icon>
+              <Txt>Resuming workflow</Txt>
+            </div>
+          )}
 
         {canExecuteWorkflow && (
           <WorkflowTriggerForm
@@ -225,17 +227,19 @@ export function WorkflowTrigger({
         )}
 
         {!canExecuteWorkflow && (
-          <Txt variant="caption" tone="muted" className="px-5 py-2">
-            You don't have permission to execute workflows.
-          </Txt>
+          <div className="px-4 py-2">
+            <Txt variant="caption" tone="muted">
+              You don't have permission to execute workflows.
+            </Txt>
+          </div>
         )}
 
         {hasFinished && streamResultToUse && (
-          <WorkflowRunError result={streamResultToUse} workflowError={workflowError} className="mx-5 mb-4" />
+          <WorkflowRunError result={streamResultToUse} workflowError={workflowError} className="mx-4 mb-4" />
         )}
 
         {isPausedDebug && canExecuteWorkflow && (
-          <div className="px-5 pt-3 pb-4">
+          <div className="px-4 pt-3 pb-4">
             <WorkflowDebugStepControls
               requestContext={requestContext}
               isStreaming={isStreamingWorkflow}
@@ -247,7 +251,7 @@ export function WorkflowTrigger({
         )}
 
         {showsCancelButton && (
-          <div data-testid="workflow-cancel-action" className="flex justify-end px-5 pt-3 pb-4">
+          <div data-testid="workflow-cancel-action" className="flex justify-end px-4 pt-3 pb-4">
             {cancelAction}
           </div>
         )}

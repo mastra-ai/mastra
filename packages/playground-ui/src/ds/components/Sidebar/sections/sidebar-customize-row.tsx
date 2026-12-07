@@ -48,7 +48,7 @@ export function SidebarCustomizeRow({
       data-customize-row
       data-index={index}
       // On a narrow screen the select wraps under the name rather than squeezing it out.
-      className={cn('flex min-h-8 flex-wrap items-center gap-x-2.5 gap-y-1 py-0.5', dimmed && 'opacity-40')}
+      className={cn('flex min-h-8 flex-wrap items-center gap-x-2 gap-y-1 py-0.5', dimmed && 'opacity-40')}
     >
       {gripProps ? (
         <Button
@@ -57,7 +57,8 @@ export function SidebarCustomizeRow({
           size="icon-sm"
           aria-label={`Move ${link.name}`}
           tooltip="Drag, or press ↑ ↓"
-          className="-ml-1.5 shrink-0 cursor-grab active:cursor-grabbing"
+          grip
+          className="-ml-1.5 shrink-0"
           {...gripProps}
           onKeyDown={event => {
             const move = { ArrowUp: moves.up, ArrowDown: moves.down }[event.key];
