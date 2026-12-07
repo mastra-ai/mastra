@@ -132,7 +132,16 @@ export async function deliverFactorySessionNotification({
         ? { metadata: { ...notification.metadata, [NOTIFICATION_NOT_BEFORE_METADATA_KEY]: notBefore.toISOString() } }
         : {}),
     },
-    { resourceId: ownerResourceId, threadId: target.threadId },
+    {
+      resourceId: ownerResourceId,
+      threadId: target.threadId,
+      // At delivery time the dispatcher keeps only the policy's stream options
+      // and hold, so a deferred `low` message would wake an idle target in
+      // full where one under the cap is only summarized. Core stores this as
+      // the record's routing requirement, so the late delivery persists it on
+      // an idle thread instead.
+      ...(notBefore && notification.priority === 'low' ? { ifIdle: { behavior: 'persist' as const } } : {}),
+    },
   );
   await Promise.all([result.persisted, result.accepted].filter(Boolean));
 

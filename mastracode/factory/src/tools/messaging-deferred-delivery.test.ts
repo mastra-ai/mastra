@@ -154,83 +154,95 @@ async function startInstance(sessions: Awaited<ReturnType<typeof seedSessions>>[
   return code;
 }
 
+/**
+ * The sender has used its cap on the target's thread over the last few
+ * minutes. A first server accepts `messages` past the cap while the target is
+ * not loaded, and shuts down. Returns a second server over the same database
+ * and a dispatch pass for the target's resource, run once every message is due.
+ */
+async function acceptPastTheCapThenRestart(messages: Array<{ text: string; priority: 'low' | 'medium' }>) {
+  const { seed, project, sessions } = await seedSessions();
+  const first = await startInstance(sessions);
+  let firstStopped = false;
+  const stopFirst = async () => {
+    if (firstStopped) return;
+    firstStopped = true;
+    await first.controller.shutdown?.();
+  };
+  stops.push(stopFirst);
+  const target = await first.controller.createSession({
+    id: TARGET,
+    resourceId: TARGET,
+    ownerId: TARGET_OWNER,
+    requestContext: new RequestContext([['user', { workosId: TARGET_OWNER, organizationId: ORG }]]),
+  });
+  const threadId = target.thread.getId()!;
+  await first.controller.deleteSession({ sessionId: TARGET });
+
+  const notifications = (await first.controller.getMastra()!.getStorage()!.getStore('notifications'))!;
+  const capStart = Date.now() - 9 * 60_000;
+  for (let i = 0; i < SIGNAL_RATE_LIMIT; i += 1) {
+    const record = await notifications.createNotification({
+      agentId: first.codeAgent.id,
+      resourceId: TARGET,
+      threadId,
+      source: 'factory-session',
+      kind: 'message',
+      priority: 'medium',
+      summary: `earlier ${i}`,
+      sourceId: SENDER,
+      attributes: { 'from-session': SENDER },
+      metadata: { factoryRateSlot: new Date(capStart + i * 30_000).toISOString() },
+    });
+    await notifications.updateNotification({ id: record.id, threadId, status: 'delivered' });
+  }
+
+  const scope: FactoryToolScope = {
+    orgId: ORG,
+    factoryProjectId: project.id,
+    userId: 'user-sender',
+    sessionId: SENDER,
+    resourceId: SENDER,
+    threadId: SENDER,
+    kind: 'user',
+    interactive: true,
+  };
+  const tools = createFactoryMessagingTools(scope, {
+    sessions,
+    workItems: seed.workItems,
+    auditRecorder: { record: async () => null } as never,
+    messaging: async () => ({ controller: first.controller, notifications, agent: first.codeAgent }),
+  }) as unknown as Record<string, { execute: (input: unknown, context: unknown) => Promise<{ deliverAt?: string }> }>;
+  const queued = [];
+  for (const { text, priority } of messages) {
+    queued.push(await tools.factory_signal_session!.execute({ sessionId: TARGET, message: text, priority }, {}));
+  }
+  const dueTimes = queued.map(result => Date.parse(result.deliverAt!));
+  // Nothing woke the target to hold them.
+  expect(await first.controller.getSession(TARGET)).toBeUndefined();
+  await stopFirst();
+
+  const second = await startInstance(sessions);
+  stops.push(() => second.controller.shutdown?.());
+  const store = (await second.controller.getMastra()!.getStorage()!.getStore('notifications'))!;
+  const pass = () =>
+    dispatchDueNotifications({
+      mastra: second.controller.getMastra()!,
+      storage: store,
+      resourceId: TARGET,
+      now: new Date(Math.max(...dueTimes) + 1_000),
+    });
+  return { queued, dueTimes, capStart, threadId, second, pass };
+}
+
 describe('session messages past the rate cap', () => {
   it('are delivered once, in the order they were sent, by another server after the one that accepted them is gone', async () => {
-    const { seed, project, sessions } = await seedSessions();
-    const first = await startInstance(sessions);
-    let firstStopped = false;
-    const stopFirst = async () => {
-      if (firstStopped) return;
-      firstStopped = true;
-      await first.controller.shutdown?.();
-    };
-    stops.push(stopFirst);
-    const target = await first.controller.createSession({
-      id: TARGET,
-      resourceId: TARGET,
-      ownerId: TARGET_OWNER,
-      requestContext: new RequestContext([['user', { workosId: TARGET_OWNER, organizationId: ORG }]]),
-    });
-    const threadId = target.thread.getId()!;
-    await first.controller.deleteSession({ sessionId: TARGET });
-
-    // The sender already used its cap on the target's thread over the last few minutes.
-    const notifications = (await first.controller.getMastra()!.getStorage()!.getStore('notifications'))!;
-    const now = Date.now();
-    for (let i = 0; i < SIGNAL_RATE_LIMIT; i += 1) {
-      const record = await notifications.createNotification({
-        agentId: first.codeAgent.id,
-        resourceId: TARGET,
-        threadId,
-        source: 'factory-session',
-        kind: 'message',
-        priority: 'medium',
-        summary: `earlier ${i}`,
-        sourceId: SENDER,
-        attributes: { 'from-session': SENDER },
-        metadata: { factoryRateSlot: new Date(now - 9 * 60_000 + i * 30_000).toISOString() },
-      });
-      await notifications.updateNotification({ id: record.id, threadId, status: 'delivered' });
-    }
-
-    const scope: FactoryToolScope = {
-      orgId: ORG,
-      factoryProjectId: project.id,
-      userId: 'user-sender',
-      sessionId: SENDER,
-      resourceId: SENDER,
-      threadId: SENDER,
-      kind: 'user',
-      interactive: true,
-    };
-    const tools = createFactoryMessagingTools(scope, {
-      sessions,
-      workItems: seed.workItems,
-      auditRecorder: { record: async () => null } as never,
-      messaging: async () => ({ controller: first.controller, notifications, agent: first.codeAgent }),
-    }) as unknown as Record<string, { execute: (input: unknown, context: unknown) => Promise<{ deliverAt?: string }> }>;
-    const signal = (message: string) =>
-      tools.factory_signal_session!.execute({ sessionId: TARGET, message, priority: 'medium' }, {});
-
-    const queued = [await signal('first past the cap'), await signal('second past the cap')];
-    const dueTimes = queued.map(result => Date.parse(result.deliverAt!));
+    const { queued, dueTimes, capStart, pass } = await acceptPastTheCapThenRestart([
+      { text: 'first past the cap', priority: 'medium' },
+      { text: 'second past the cap', priority: 'medium' },
+    ]);
     expect(queued).toMatchObject([{ delivered: 'queued' }, { delivered: 'queued' }]);
-    expect(dueTimes[0]).toBe(now - 9 * 60_000 + SIGNAL_RATE_WINDOW_MS);
-    expect(dueTimes[1]).toBe(now - 9 * 60_000 + 30_000 + SIGNAL_RATE_WINDOW_MS);
-    // Nothing woke the target to hold them.
-    expect(await first.controller.getSession(TARGET)).toBeUndefined();
-    await stopFirst();
-
-    const second = await startInstance(sessions);
-    stops.push(() => second.controller.shutdown?.());
-    const store = (await second.controller.getMastra()!.getStorage()!.getStore('notifications'))!;
-    const pass = () =>
-      dispatchDueNotifications({
-        mastra: second.controller.getMastra()!,
-        storage: store,
-        resourceId: TARGET,
-        now: new Date(dueTimes[1]! + 1_000),
-      });
+    expect(dueTimes).toEqual([capStart + SIGNAL_RATE_WINDOW_MS, capStart + 30_000 + SIGNAL_RATE_WINDOW_MS]);
 
     const delivered = await pass();
 
@@ -241,5 +253,24 @@ describe('session messages past the rate cap', () => {
       { timeout: 30_000 },
     );
     expect((await pass()).delivered).toEqual([]);
+  });
+
+  it('keep a low-priority message from waking an idle session when it is delivered late', async () => {
+    const { pass, second, threadId } = await acceptPastTheCapThenRestart([
+      { text: 'low past the cap', priority: 'low' },
+    ]);
+
+    const delivered = await pass();
+
+    expect(delivered.failed.map(failure => failure.error)).toEqual([]);
+    expect(delivered.delivered.map(record => record.summary)).toEqual(['low past the cap']);
+    // A wake would have started its run before the dispatcher saw the signal accepted. Once the
+    // thread has no run left, that run would have called the model.
+    await vi.waitFor(() =>
+      expect(second.controller.listActiveThreadRuns().filter(run => run.threadId === threadId)).toEqual([]),
+    );
+    expect(mock.getRequests()).toEqual([]);
+    const { messages } = await second.controller.queryThreadMessages({ threadId, perPage: 20, page: 0 });
+    expect(JSON.stringify(messages)).toContain('low past the cap');
   });
 });
