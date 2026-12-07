@@ -328,6 +328,7 @@ export class ObservationalMemoryProcessor implements Processor<'observational-me
           threadId,
           resourceId,
           runState,
+          omitStateSnapshot: true,
         });
         // Recall guidance is useful even with no record; null preserves read-only behavior.
         const systemMessages = await this.engine.buildContextSystemMessages({

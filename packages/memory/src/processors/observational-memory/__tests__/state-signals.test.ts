@@ -149,6 +149,51 @@ describe('observationalMemory.stateSignals', () => {
     expect(after!.updatedAt).toEqual(before!.updatedAt);
   });
 
+  // A read-only call puts the sections in the system prompt, so a stored snapshot from an
+  // earlier writable call would show the model a second, possibly stale, copy.
+  it('leaves stored state snapshots out of a read-only call after a writable one', async () => {
+    const { run, setHints } = await setup({ stateSignals: true });
+    expect(conversation(await run('first')).join('\n')).toContain('<observational-memory>');
+
+    await setHints({ currentTask: 'Fix the flaky test', suggestedResponse: 'Ask which test' });
+    const prompt = await run('second', { readOnly: true });
+
+    expect(system(prompt).join('\n')).toContain('<current-task>\nFix the flaky test\n</current-task>');
+    const turns = conversation(prompt).join('\n');
+    expect(turns).not.toContain('<observational-memory>');
+    expect(turns).not.toContain('Ship the report');
+    expect(turns).toContain('first');
+  });
+
+  // The stored snapshot stays in the agent's history, so an unchanged one is not sent and saved again.
+  it('sends the snapshot once while the extracted values stay the same', async () => {
+    const { run, memory } = await setup({ stateSignals: true });
+    await run('first');
+    await run('second');
+    const prompt = await run('third');
+
+    const { messages } = await memory.recall({ threadId, resourceId, perPage: false });
+    expect(messages.filter(m => m.role === 'signal')).toHaveLength(1);
+    expect(conversation(prompt).filter(m => m.includes('<observational-memory>'))).toHaveLength(1);
+  });
+
+  // Context loads keep the snapshot, so the turn's messages hold it; the Observer must still not see it.
+  it('keeps the stored snapshot out of what the Observer reads', async () => {
+    const { run, memory } = await setup({ stateSignals: true });
+    await run('first');
+
+    const engine = (await memory.omEngine)!;
+    const record = (await engine.getRecord(threadId, resourceId))!;
+    const context = await engine.loadUnobservedMessages({ threadId, resourceId, keepStateSnapshot: true });
+    expect(context.map(m => m.role)).toEqual(['user', 'signal', 'assistant']);
+
+    expect(engine.getUnobservedMessages(context, record).map(m => m.role)).toEqual(['user', 'assistant']);
+    expect((await engine.loadUnobservedMessages({ threadId, resourceId })).map(m => m.role)).toEqual([
+      'user',
+      'assistant',
+    ]);
+  });
+
   it('sends an empty state once the values are cleared, so the old ones stop applying', async () => {
     const { run, setHints } = await setup({ stateSignals: true });
     await run('first');

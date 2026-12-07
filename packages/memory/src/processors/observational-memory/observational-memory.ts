@@ -68,26 +68,35 @@ const OM_OWNED_STATE_IDS = new Set<unknown>([WORKING_MEMORY_STATE_ID, OBSERVATIO
  * @internal
  */
 export function isOMOwnedStateSignal(message: MastraDBMessage): boolean {
-  if (message.role !== 'signal') return false;
+  return OM_OWNED_STATE_IDS.has(getStateSignalId(message));
+}
+
+/**
+ * Returns true for OM's own extracted-values snapshot (`observationalMemory.stateSignals`). Context loads keep it,
+ * so the agent sees the snapshot it was sent and an unchanged one is not sent again; observation never reads it.
+ * @internal
+ */
+export function isObservationalMemoryStateSnapshot(message: MastraDBMessage): boolean {
+  return getStateSignalId(message) === OBSERVATIONAL_MEMORY_STATE_ID;
+}
+
+function getStateSignalId(message: MastraDBMessage): unknown {
+  if (message.role !== 'signal') return undefined;
 
   const signal = message.content.metadata?.signal;
-  if (!signal || typeof signal !== 'object' || Array.isArray(signal)) return false;
+  if (!signal || typeof signal !== 'object' || Array.isArray(signal)) return undefined;
 
   const signalRecord = signal as Record<string, unknown>;
   // Mirror core's mastraDBMessageToSignal: signal.type with fallback to top-level message.type
   const signalType = signalRecord.type ?? (message as { type?: unknown }).type;
-  if (signalType !== 'state') return false;
+  if (signalType !== 'state') return undefined;
 
   const metadata = signalRecord.metadata;
-  if (!metadata || typeof metadata !== 'object' || Array.isArray(metadata)) return false;
+  if (!metadata || typeof metadata !== 'object' || Array.isArray(metadata)) return undefined;
 
   const state = (metadata as Record<string, unknown>).state;
-  return (
-    !!state &&
-    typeof state === 'object' &&
-    !Array.isArray(state) &&
-    OM_OWNED_STATE_IDS.has((state as Record<string, unknown>).id)
-  );
+  if (!state || typeof state !== 'object' || Array.isArray(state)) return undefined;
+  return (state as Record<string, unknown>).id;
 }
 
 function messageHasVisibleContent(msg: MastraDBMessage): boolean {
@@ -1861,7 +1870,7 @@ export class ObservationalMemory {
   getUnobservedMessages(
     allMessages: MastraDBMessage[],
     record: ObservationalMemoryRecord,
-    opts?: { excludeBuffered?: boolean },
+    opts?: { excludeBuffered?: boolean; keepStateSnapshot?: boolean },
   ): MastraDBMessage[] {
     const lastObservedAt = record.lastObservedAt;
     // Safeguard: track message IDs that were already observed to prevent re-observation
@@ -1887,7 +1896,9 @@ export class ObservationalMemory {
     const result: MastraDBMessage[] = [];
 
     for (const msg of allMessages) {
-      if (msg.role === 'system' || isOMOwnedStateSignal(msg)) {
+      if (msg.role === 'system') continue;
+      if (isOMOwnedStateSignal(msg)) {
+        if (opts?.keepStateSnapshot && isObservationalMemoryStateSnapshot(msg)) result.push(msg);
         continue;
       }
 
@@ -2373,6 +2384,7 @@ export class ObservationalMemory {
     threadId: string,
     resourceId: string | undefined,
     lastObservedAt?: Date,
+    opts?: { keepStateSnapshot?: boolean },
   ): Promise<MastraDBMessage[]> {
     // Reload the cursor timestamp inclusively, then use observed message IDs to remove
     // processed rows. This avoids losing distinct messages with the same timestamp.
@@ -2443,8 +2455,12 @@ export class ObservationalMemory {
 
     // Exclude OM-owned state signals so storage-loaded paths (e.g. observe()
     // without explicit messages, buffering token counts) never re-observe stored
-    // working memory (#21961).
-    return messages.filter(msg => msg.role !== 'system' && !isOMOwnedStateSignal(msg));
+    // working memory (#21961). Context loads keep OM's own snapshot.
+    return messages.filter(
+      msg =>
+        msg.role !== 'system' &&
+        (!isOMOwnedStateSignal(msg) || (opts?.keepStateSnapshot === true && isObservationalMemoryStateSnapshot(msg))),
+    );
   }
 
   /**
@@ -3741,15 +3757,21 @@ ${formattedMessages}
    * hasn't been observed yet (e.g. in a stateless gateway proxy that
    * only receives the latest message from the HTTP request).
    */
-  async loadUnobservedMessages(opts: { threadId: string; resourceId?: string }): Promise<MastraDBMessage[]> {
-    const { threadId, resourceId } = opts;
+  async loadUnobservedMessages(opts: {
+    threadId: string;
+    resourceId?: string;
+    /** Keep OM's own extracted-values snapshot, for loading the agent's context. */
+    keepStateSnapshot?: boolean;
+  }): Promise<MastraDBMessage[]> {
+    const { threadId, resourceId, keepStateSnapshot } = opts;
     const record = await this.getOrCreateRecord(threadId, resourceId);
     const rawMessages = await this.loadMessagesFromStorage(
       threadId,
       resourceId,
       record.lastObservedAt ? new Date(record.lastObservedAt) : undefined,
+      { keepStateSnapshot },
     );
-    return this.getUnobservedMessages(rawMessages, record);
+    return this.getUnobservedMessages(rawMessages, record, { keepStateSnapshot });
   }
 
   /**

@@ -1,6 +1,7 @@
 import type { MessageList } from '@mastra/core/agent';
 import type { MemoryRunState } from '@mastra/core/memory';
 
+import { isObservationalMemoryStateSnapshot } from '../observational-memory';
 import type { MemoryContextProvider } from '../processor';
 
 export async function loadMemoryContextMessages({
@@ -9,16 +10,21 @@ export async function loadMemoryContextMessages({
   threadId,
   resourceId,
   runState,
+  omitStateSnapshot,
 }: {
   memory: MemoryContextProvider;
   messageList: MessageList;
   threadId: string;
   resourceId?: string;
   runState?: MemoryRunState;
+  /** Leave out OM's stored extracted-values snapshot; read-only calls put those values in the system prompt. */
+  omitStateSnapshot?: boolean;
 }): Promise<Awaited<ReturnType<MemoryContextProvider['getContext']>>> {
   const ctx = await memory.getContext({ threadId, resourceId, runState });
 
-  const messages = ctx.messages.filter(msg => msg.role !== 'system');
+  const messages = ctx.messages.filter(
+    msg => msg.role !== 'system' && !(omitStateSnapshot && isObservationalMemoryStateSnapshot(msg)),
+  );
   if (messages.length) messageList.add(messages, 'memory');
 
   return ctx;
