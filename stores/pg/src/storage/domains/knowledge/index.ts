@@ -510,6 +510,12 @@ export class KnowledgePG extends KnowledgeStorage {
     return this.#pages.listItemLinkWindow(input);
   }
 
+  override listItemLinksTo(
+    input: Parameters<KnowledgePageStore['listItemLinksTo']>[0],
+  ): ReturnType<KnowledgePageStore['listItemLinksTo']> {
+    return this.#pages.listItemLinksTo(input);
+  }
+
   override countNotes(
     input: Parameters<KnowledgePageStore['countNotes']>[0],
   ): ReturnType<KnowledgePageStore['countNotes']> {

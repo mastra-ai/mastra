@@ -25,6 +25,7 @@ import {
   MAX_KNOWLEDGE_PAGE_LINKS,
   MAX_KNOWLEDGE_PAGE_LIST_LIMIT,
   compareKnowledgeItemLinkEnds,
+  knowledgeItemLinkLimit,
   knowledgeItemLinkWindowShare,
 } from './pages';
 import type {
@@ -769,6 +770,28 @@ export class InMemoryKnowledgePageStore implements KnowledgePageStore {
       in: page(edges.in.get(itemId)!, 'from', input.after?.[itemId]?.in),
       out: page(edges.out.get(itemId)!, 'to', input.after?.[itemId]?.out),
     }));
+  }
+
+  async listItemLinksTo(input: Parameters<Store['listItemLinksTo']>[0]) {
+    const limit = knowledgeItemLinkLimit(input.limit);
+    const live = (id: string) => {
+      const page = this.#pages.get(id);
+      return !!page && !page.deletedAt && this.#pageReadable(page, input.read);
+    };
+    const placement = this.placement;
+    if (!placement || !live(input.pageId)) return { edges: [], more: false };
+    const to = { pageId: input.pageId, itemId: null };
+    const edges: KnowledgeItemLinkEdge[] = [];
+    for (const { sequenceId, itemId, links } of placement.itemLinks(input.read)) {
+      const from = { pageId: sequenceId, itemId };
+      if (!live(sequenceId) || (input.after && compareKnowledgeItemLinkEnds(from, input.after) <= 0)) continue;
+      const count = links
+        .filter(link => link.toPageId === input.pageId && !link.toItemId)
+        .reduce((sum, link) => sum + link.count, 0);
+      if (count > 0) edges.push({ from, to: { ...to }, count });
+    }
+    edges.sort((a, b) => compareKnowledgeItemLinkEnds(a.from, b.from));
+    return { edges: edges.slice(0, limit), more: edges.length > limit };
   }
 
   async listPages(input: Parameters<Store['listPages']>[0]) {

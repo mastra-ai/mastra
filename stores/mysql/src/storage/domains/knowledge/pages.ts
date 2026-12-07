@@ -1359,6 +1359,14 @@ export class MySQLKnowledgePages implements KnowledgePageStore {
     return [];
   }
 
+  // No sequences here either, so no item links a page.
+  async listItemLinksTo(_input: {
+    pageId: string;
+    read: KnowledgeReadScope;
+  }): Promise<{ edges: never[]; more: false }> {
+    return { edges: [], more: false };
+  }
+
   async listPageLinks(input: {
     pageIds: string[];
     read: KnowledgeReadScope;

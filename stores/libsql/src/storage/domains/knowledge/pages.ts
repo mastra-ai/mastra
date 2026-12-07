@@ -12,6 +12,7 @@ import {
   KnowledgeInvalidCursorError,
   TABLE_KNOWLEDGE_PAGES_STATE,
   compareKnowledgeItemLinkEnds,
+  knowledgeItemLinkLimit,
   knowledgeItemLinkWindowShare,
 } from '@internal/core/knowledge-compat';
 import type { KnowledgeSearchRank } from '@internal/core/knowledge-compat';
@@ -2165,6 +2166,50 @@ export class LibSQLKnowledgePages implements KnowledgePageStore {
       });
     }
     return result;
+  }
+
+  async listItemLinksTo(
+    input: Parameters<KnowledgePageStore['listItemLinksTo']>[0],
+  ): ReturnType<KnowledgePageStore['listItemLinksTo']> {
+    const limit = knowledgeItemLinkLimit(input.limit);
+    if (!this.#itemLinks || !(await this.#hasItemLinkTables())) return { edges: [], more: false };
+    const { links, items, sequences } = this.#itemLinks;
+    const livePage = (alias: string, id: string) => {
+      const readable = pageReadable(alias, input.read);
+      return {
+        sql: `EXISTS (SELECT 1 FROM "${T.pages}" ${alias} WHERE ${alias}.id = ${id} AND ${alias}.deletedAt IS NULL AND ${readable.sql})`,
+        args: readable.args,
+      };
+    };
+    const target = livePage('tp', '?');
+    const timeline = livePage('fp', 'il.sequenceId');
+    const item = stampReadable('si', input.read);
+    // Items sort after their page's own end, so a page end continues at that page's first item.
+    const past = !input.after
+      ? { sql: 'TRUE', args: [] as InValue[] }
+      : input.after.itemId === null
+        ? { sql: 'il.sequenceId >= ?', args: [input.after.pageId] }
+        : {
+            sql: '(il.sequenceId > ? OR (il.sequenceId = ? AND il.itemId > ?))',
+            args: [input.after.pageId, input.after.pageId, input.after.itemId],
+          };
+    const rows = await this.#query(
+      this.#read,
+      `SELECT il.sequenceId AS sequenceId, il.itemId AS itemId, SUM(il.count) AS count FROM "${links}" il
+        WHERE il.toPageId = ? AND il.toItemId IS NULL AND ${past.sql} AND ${target.sql}
+          AND EXISTS (SELECT 1 FROM "${items}" si JOIN "${sequences}" sq ON sq.pageId = si.sequenceId WHERE si.sequenceId = il.sequenceId AND si.id = il.itemId AND si.deletedAt IS NULL AND ${item.sql})
+          AND ${timeline.sql}
+        GROUP BY il.sequenceId, il.itemId
+        ORDER BY il.sequenceId, il.itemId
+        LIMIT ?`,
+      [input.pageId, ...past.args, input.pageId, ...target.args, ...item.args, ...timeline.args, limit + 1],
+    );
+    const edges = rows.slice(0, limit).map(row => ({
+      from: { pageId: String(row.sequenceId), itemId: String(row.itemId) },
+      to: { pageId: input.pageId, itemId: null },
+      count: Number(row.count),
+    }));
+    return { edges, more: rows.length > limit };
   }
 
   async countNotes(input: { pageIds: string[]; read: KnowledgeReadScope }): Promise<Record<string, number>> {

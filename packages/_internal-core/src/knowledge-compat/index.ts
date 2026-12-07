@@ -598,6 +598,17 @@ export const MAX_KNOWLEDGE_ITEM_LINK_WINDOW_ITEMS = 20;
 /** Most edges one Knowledge item link window read returns per direction, over all its items. */
 export const MAX_KNOWLEDGE_ITEM_LINK_WINDOW_EDGES = 100;
 
+/** Checks a Knowledge item link read's limit, defaulting to the most a read returns per direction. */
+export function knowledgeItemLinkLimit(limit: number | undefined): number {
+  const checked = limit ?? MAX_KNOWLEDGE_ITEM_LINK_WINDOW_EDGES;
+  if (!Number.isInteger(checked) || checked < 1 || checked > MAX_KNOWLEDGE_ITEM_LINK_WINDOW_EDGES) {
+    throw new RangeError(
+      `Knowledge item link limit must be a positive integer up to ${MAX_KNOWLEDGE_ITEM_LINK_WINDOW_EDGES}`,
+    );
+  }
+  return checked;
+}
+
 /**
  * Checks a Knowledge item link window input and returns the distinct item ids with each one's share of the limit per direction. Adapters call it so they refuse and share alike.
  */
@@ -605,12 +616,7 @@ export function knowledgeItemLinkWindowShare(input: { itemIds: string[]; limit?:
   itemIds: string[];
   share: number;
 } {
-  const limit = input.limit ?? MAX_KNOWLEDGE_ITEM_LINK_WINDOW_EDGES;
-  if (!Number.isInteger(limit) || limit < 1 || limit > MAX_KNOWLEDGE_ITEM_LINK_WINDOW_EDGES) {
-    throw new RangeError(
-      `Knowledge item link limit must be a positive integer up to ${MAX_KNOWLEDGE_ITEM_LINK_WINDOW_EDGES}`,
-    );
-  }
+  const limit = knowledgeItemLinkLimit(input.limit);
   const itemIds = [...new Set(input.itemIds)];
   if (!itemIds.length || itemIds.length > MAX_KNOWLEDGE_ITEM_LINK_WINDOW_ITEMS) {
     throw new RangeError(`Knowledge item link reads take 1 to ${MAX_KNOWLEDGE_ITEM_LINK_WINDOW_ITEMS} items`);

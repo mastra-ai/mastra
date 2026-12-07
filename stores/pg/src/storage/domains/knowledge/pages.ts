@@ -6,6 +6,7 @@ import {
   knowledgePageWriteVersions,
   knowledgePageKeyProblem,
   compareKnowledgeItemLinkEnds,
+  knowledgeItemLinkLimit,
   knowledgeItemLinkWindowShare,
   compareKnowledgeSearchHits,
   KNOWLEDGE_SEARCH_WEIGHTS,
@@ -28,6 +29,7 @@ import type {
   KnowledgePageBodyLink,
   KnowledgePageLinkCounts,
   KnowledgeItemLinkEdge,
+  KnowledgeItemLinkPage,
   KnowledgeItemLinkWindowItem,
   KnowledgePageLinkEdge,
   KnowledgePageLinkKind,
@@ -2290,6 +2292,44 @@ export class PgKnowledgePages implements KnowledgePageStore {
     return [...found]
       .sort((a, b) => a[1].ord - b[1].ord)
       .map(([itemId, entry]) => ({ itemId, in: pageOf(entry.in, 'from'), out: pageOf(entry.out, 'to') }));
+  }
+
+  async listItemLinksTo(input: Parameters<KnowledgePageStore['listItemLinksTo']>[0]): Promise<KnowledgeItemLinkPage> {
+    const limit = knowledgeItemLinkLimit(input.limit);
+    if (!this.#itemLinks || !(await this.#hasItemLinkTables())) return { edges: [], more: false };
+    const params = new Params();
+    const filter = new ReadFilter(input.read, params, this.#pages);
+    const page = `${params.add(input.pageId)}::text`;
+    const links = this.#q(this.#itemLinks.links);
+    const items = this.#q(this.#itemLinks.items);
+    const sequences = this.#q(this.#itemLinks.sequences);
+    const livePage = (alias: string, id: string) =>
+      `EXISTS (SELECT 1 FROM ${this.#pages} ${alias} JOIN ${this.#pages} ${alias}s ON ${alias}s."id" = ${alias}."scopeId" WHERE ${alias}."id" = ${id} AND ${alias}."deletedAt" IS NULL AND ${filter.readable(`${alias}s`)})`;
+    let past = 'TRUE';
+    if (input.after) {
+      const afterPage = `${params.add(input.after.pageId)}::text`;
+      // Items sort after their page's own end, so a page end continues at that page's first item.
+      past =
+        input.after.itemId === null
+          ? `il."sequenceId" >= ${afterPage}`
+          : `(il."sequenceId", il."itemId") > (${afterPage}, ${params.add(input.after.itemId)}::text)`;
+    }
+    const rows = await this.#rows(
+      this.#client,
+      `SELECT il."sequenceId", il."itemId", sum(il."count")::int AS "count" FROM ${links} il
+       WHERE il."toPageId" = ${page} AND il."toItemId" IS NULL AND ${past} AND ${livePage('tp', page)}
+         AND EXISTS (SELECT 1 FROM ${items} si JOIN ${sequences} sq ON sq."pageId" = si."sequenceId" WHERE si."sequenceId" = il."sequenceId" AND si."id" = il."itemId" AND si."deletedAt" IS NULL AND ${this.#itemStampReadable('si', filter)})
+         AND ${livePage('fp', 'il."sequenceId"')}
+       GROUP BY il."sequenceId", il."itemId"
+       ORDER BY il."sequenceId", il."itemId" LIMIT ${limit + 1}`,
+      params.values,
+    );
+    const edges = rows.slice(0, limit).map(row => ({
+      from: { pageId: String(row.sequenceId), itemId: String(row.itemId) },
+      to: { pageId: input.pageId, itemId: null },
+      count: Number(row.count),
+    }));
+    return { edges, more: rows.length > limit };
   }
 
   async countNotes(input: { pageIds: string[]; read: KnowledgeReadScope }): Promise<Record<string, number>> {

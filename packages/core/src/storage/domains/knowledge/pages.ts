@@ -364,6 +364,7 @@ export const MAX_KNOWLEDGE_PAGE_LIST_LIMIT = 100;
 export const MAX_KNOWLEDGE_PAGE_LINKS = 10_000;
 export {
   compareKnowledgeItemLinkEnds,
+  knowledgeItemLinkLimit,
   knowledgeItemLinkWindowShare,
   MAX_KNOWLEDGE_ITEM_LINK_WINDOW_EDGES,
   MAX_KNOWLEDGE_ITEM_LINK_WINDOW_ITEMS,
@@ -999,6 +1000,21 @@ export interface KnowledgePageStore {
     limit?: number;
     after?: Record<string, { in?: KnowledgeItemLinkEnd; out?: KnowledgeItemLinkEnd }>;
   }): Promise<KnowledgeItemLinkWindowItem[]>;
+  /**
+   * The timeline items whose bodies link the page `pageId` itself (not one of its items), one edge
+   * per item, ordered by `from` (`pageId`, then `itemId`), after `after` when given. A link is listed
+   * only while the target page, the item, its timeline page and their scopes are live and readable
+   * under `read`, the item's stamps included. `more` says readable edges follow the last one.
+   *
+   * Refuses a `limit` that is not a positive integer up to
+   * {@link MAX_KNOWLEDGE_ITEM_LINK_WINDOW_EDGES} (the default).
+   */
+  listItemLinksTo(input: {
+    pageId: string;
+    read: KnowledgeReadScope;
+    limit?: number;
+    after?: KnowledgeItemLinkEnd;
+  }): Promise<KnowledgeItemLinkPage>;
   /** Readable live ordinary pages, optionally in one scope and by name prefix, by name then id. */
   listPages(input: {
     read: KnowledgeReadScope;

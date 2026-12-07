@@ -2576,6 +2576,104 @@ export function createKnowledgeSequenceTests(createStore: () => Promise<Knowledg
         await expect(window('all', [decision.id], 101)).rejects.toThrow(RangeError);
       });
 
+      it('lists the items that link a page, paged, each item live and readable', async () => {
+        const { store, sequences, page, item, scope, target, rota } = await linked();
+        const { scope: eng } = await store.materializeScope({
+          address: 'team:eng',
+          declaration: 'team:$teamId',
+          name: 'Eng',
+          provenance: host,
+        });
+        const engReader = { addresses: ['org:acme', 'team:eng'], prefixes: [], children: [] };
+        const ops = await store.createPage({ parentId: scope.id, key: 'ops', name: '#ops', provenance: host });
+        await sequences.markSequence({ pageId: ops.id });
+        const decision = (await item('decision', 1)).item;
+        const twice = (await item('twice', 2, { bodyLinks: [link(target.id, 'runbook', 2)] })).item;
+        const secret = (await item('secret', 3, { stampScopeIds: [eng.id], bodyLinks: [link(target.id, 'runbook')] }))
+          .item;
+        // Links to the rota, to an item on the target's own page, and from a page body: none link the page itself.
+        await item('elsewhere', 4, {
+          bodyLinks: [
+            link(rota.id, 'rota'),
+            { ref: `#general@${decision.id}`, toPageId: page.id, toItemId: decision.id, count: 1 },
+          ],
+        });
+        await store.replacePageBodyLinks({ pageId: rota.id, links: [link(target.id, 'runbook')] });
+        const fromOps = (
+          await sequences.upsertItem({
+            resolvedSchema: null,
+            sequenceId: ops.id,
+            externalId: 'ops-1',
+            occurredAt: at(5),
+            body: 'see runbook',
+            bodyLinks: [link(target.id, 'runbook')],
+            writtenBy: importer,
+          })
+        ).item;
+
+        type Read = typeof acme | 'all';
+        const linksTo = (
+          read: Read,
+          pageId: string,
+          limit?: number,
+          after?: { pageId: string; itemId: string | null },
+        ) => store.listItemLinksTo({ pageId, read, ...(limit ? { limit } : {}), ...(after ? { after } : {}) });
+        const froms = (found: Awaited<ReturnType<typeof linksTo>>) =>
+          found.edges.map(edge => [edge.from.pageId, edge.from.itemId, edge.count]);
+        const sorted = (rows: unknown[][]) =>
+          [...rows].sort((a, b) =>
+            String(a[0]) === String(b[0])
+              ? String(a[1]) < String(b[1])
+                ? -1
+                : 1
+              : String(a[0]) < String(b[0])
+                ? -1
+                : 1,
+          );
+
+        const forAcme = await linksTo(acme, target.id);
+        expect(froms(forAcme)).toEqual(
+          sorted([
+            [page.id, twice.id, 2],
+            [ops.id, fromOps.id, 1],
+          ]),
+        );
+        expect(forAcme.more).toBe(false);
+        expect(forAcme.edges.every(edge => edge.to.pageId === target.id && edge.to.itemId === null)).toBe(true);
+        const forEng = await linksTo(engReader, target.id);
+        expect(froms(forEng)).toEqual(
+          sorted([
+            [page.id, twice.id, 2],
+            [page.id, secret.id, 1],
+            [ops.id, fromOps.id, 1],
+          ]),
+        );
+
+        // Walking one edge at a time from each last end reads every edge once, in order.
+        const walked: unknown[][] = [];
+        let after: { pageId: string; itemId: string | null } | undefined;
+        for (let step = 0; step < 10; step++) {
+          const found = await linksTo(engReader, target.id, 1, after);
+          walked.push(...froms(found));
+          if (!found.more) break;
+          after = found.edges.at(-1)!.from;
+        }
+        expect(walked).toEqual(froms(forEng));
+
+        // Removed items, deleted timelines and an unreadable or deleted target drop out.
+        await sequences.removeItems({ sequenceId: page.id, items: [{ externalId: 'twice', writtenBy: importer }] });
+        const live = await store.getPage({ id: ops.id, read: 'all' });
+        await store.deletePage({ id: ops.id, expectedVersion: live!.version, deletedBy: 'host' });
+        expect(froms(await linksTo(engReader, target.id))).toEqual([[page.id, secret.id, 1]]);
+        expect((await linksTo({ addresses: ['org:other'], prefixes: [], children: [] }, target.id)).edges).toEqual([]);
+        const gone = await store.getPage({ id: target.id, read: 'all' });
+        await store.deletePage({ id: target.id, expectedVersion: gone!.version, deletedBy: 'host' });
+        expect(await linksTo('all', target.id)).toEqual({ edges: [], more: false });
+
+        await expect(linksTo('all', rota.id, 101)).rejects.toThrow(RangeError);
+        await expect(store.listItemLinksTo({ pageId: rota.id, read: 'all', limit: 0 })).rejects.toThrow(RangeError);
+      });
+
       it('counts a link to an item in page edges and totals only while the item is live and readable', async () => {
         const { store, sequences, page, item, scope, target, rota } = await linked();
         const { scope: eng } = await store.materializeScope({

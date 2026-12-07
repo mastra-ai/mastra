@@ -108,6 +108,8 @@ export function pgKnowledgeSequencesDDL(schemaName?: string): string[] {
     `CREATE INDEX IF NOT EXISTS mastra_knowledge_sequence_item_links_to ON ${t.itemLinks} ("toPageId")`,
     // A link window reads one item's incoming links; its outgoing ones come by the primary key.
     `CREATE INDEX IF NOT EXISTS mastra_knowledge_sequence_item_links_to_item ON ${t.itemLinks} ("toPageId", "toItemId") WHERE "toItemId" IS NOT NULL`,
+    // The items linking one page itself, in the order a page read lists them.
+    `CREATE INDEX IF NOT EXISTS mastra_knowledge_sequence_item_links_to_page ON ${t.itemLinks} ("toPageId", "sequenceId", "itemId") WHERE "toItemId" IS NULL`,
     ...itemCountDDL(t, schemaName),
   ];
 }

@@ -229,7 +229,14 @@ export class KnowledgeLibSQL extends KnowledgeStorage {
         await upgradeKnowledgeSequenceItemCount(tx);
       }
       await upgradeKnowledgeLinkItemTargets(tx, KNOWLEDGE_PAGE_TABLES.links);
-      if (this.#sequences) await upgradeKnowledgeLinkItemTargets(tx, LIBSQL_KNOWLEDGE_SEQUENCE_TABLES.itemLinks);
+      if (this.#sequences) {
+        const itemLinks = LIBSQL_KNOWLEDGE_SEQUENCE_TABLES.itemLinks;
+        await upgradeKnowledgeLinkItemTargets(tx, itemLinks);
+        // The items linking one page itself, in the order a page read lists them.
+        await tx.execute(
+          `CREATE INDEX IF NOT EXISTS "idx_${itemLinks}_to_page" ON "${itemLinks}" (toPageId, sequenceId, itemId) WHERE toItemId IS NULL`,
+        );
+      }
       await upgradeKnowledgePinKinds(tx);
       await tx.execute({
         sql: `INSERT OR IGNORE INTO "${TABLE_KNOWLEDGE_PAGES_STATE}" (id, schemaVersion) VALUES ('knowledge', ?)`,
@@ -458,6 +465,12 @@ export class KnowledgeLibSQL extends KnowledgeStorage {
     input: Parameters<KnowledgePageStore['listItemLinkWindow']>[0],
   ): ReturnType<KnowledgePageStore['listItemLinkWindow']> {
     return this.#pages.listItemLinkWindow(input);
+  }
+
+  override listItemLinksTo(
+    input: Parameters<KnowledgePageStore['listItemLinksTo']>[0],
+  ): ReturnType<KnowledgePageStore['listItemLinksTo']> {
+    return this.#pages.listItemLinksTo(input);
   }
 
   override countNotes(
