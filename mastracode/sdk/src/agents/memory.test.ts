@@ -78,6 +78,7 @@ type MemoryConfig = {
         threadTitle: boolean;
         instruction: string;
         observeAttachments: unknown;
+        observeReasoning?: boolean;
       };
       reflection: {
         bufferActivation: unknown;
@@ -346,6 +347,22 @@ describe('getDynamicMemory', () => {
       observerModelSelection: 'openai/session-observer',
       reflectorModelSelection: 'openai/session-reflector',
     });
+  });
+
+  it('leaves assistant reasoning out of the Observer input', async () => {
+    vi.resetModules();
+    memoryConstructorMock.mockClear();
+    getOmScopeMock.mockReturnValue('thread');
+
+    const { getDynamicMemory } = await import('./memory.js');
+    const memory = getDynamicMemory(
+      { storage: true } as never,
+      undefined as never,
+    )({
+      requestContext: createRequestContext({}) as never,
+    }) as unknown as { config: MemoryConfig };
+
+    expect(memory.config.options.observationalMemory.observation.observeReasoning).toBe(false);
   });
 
   it('applies the Factory row thresholds and observe-attachments over session state', async () => {

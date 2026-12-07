@@ -31,6 +31,7 @@ import {
   refreshKnowledgeLinksTo,
   syncKnowledgePageBodyLinks,
 } from '../links';
+import { ensureKnowledgePagePath, knowledgeImportKey, knowledgePagePathProblem } from '../page-path';
 import {
   ImportOverlay,
   importChainPaths,
@@ -233,15 +234,6 @@ export function parseKnowledgeImportTarget(target: string): { scope: string; pat
   return { scope, path };
 }
 
-/**
- * A reversible page key for a source ID: `/`, `#`, `%`, `:` and `~` become `~` and two hex digits,
- * and an empty ID is `~`. As Platform's sink, so imported paths match.
- */
-export function knowledgeImportKey(sourceId: string): string {
-  if (!sourceId) return '~';
-  return sourceId.replace(/[/#%:~]/g, char => `~${char.charCodeAt(0).toString(16).toUpperCase()}`);
-}
-
 const LINK_MARKER_OPEN = '\uE000';
 const LINK_MARKER_CLOSE = '\uE001';
 /** A link marker in a body: the sourceId between the two delimiters, with the space before it. */
@@ -325,17 +317,7 @@ export function knowledgeImportItemProblem(item: KnowledgeImportDeclaration, tar
   if (path === undefined) return null;
   if (item.parent != null || item.fallbackParent !== undefined)
     return 'path is not allowed with parent or fallbackParent';
-  if (path.length === 0) return 'path must have at least one segment';
-  if (path.some(segment => !segment.trim())) return 'path segments must not be empty or blank';
-  if (path.some(segment => segment.includes('\n'))) return 'path segments must not contain a newline';
-  // The encoded key, which can be three times the segment.
-  if (path.some(segment => knowledgeImportKey(segment).length > MAX_KNOWLEDGE_PAGE_LINK_REF_LENGTH)) {
-    return `path segment keys must be at most ${MAX_KNOWLEDGE_PAGE_LINK_REF_LENGTH} characters`;
-  }
-  if (targetDepth + path.length > MAX_KNOWLEDGE_PAGE_DEPTH) {
-    return `path would sit more than ${MAX_KNOWLEDGE_PAGE_DEPTH} levels below the scope`;
-  }
-  return null;
+  return knowledgePagePathProblem(path, targetDepth);
 }
 
 /** Core errors that mean "this op can't land here", by name: an adapter may carry its own core copy. */
@@ -763,45 +745,40 @@ export async function applyKnowledgeImportFlush(input: KnowledgeImportSinkInput)
       parentSourceId = holder?.bindingId === binding.id ? holder.sourceId : null;
       holderOf = null;
     };
-    const relative: string[] = [];
-    for (const segment of path.slice(0, -1)) {
-      const key = knowledgeImportKey(segment);
-      relative.push(key);
-      const keys = [...at.keys, key];
-      const found = await storage.getPageByPath({ scopeId: scope.id, path: keys, read: 'all' });
-      if (found) {
-        await storage.lockPages([found.id]);
-        const fresh = await storage.getPage({ id: found.id, read: 'all' });
-        if (!live(fresh) || fresh.parentId !== at.page.id || fresh.key !== key) {
-          throw new KnowledgeImportRefusalError('conflict');
-        }
-        holderOf = fresh;
-        at = { page: fresh, keys };
-        continue;
-      }
-      await readHolder();
-      const sourceId = KNOWLEDGE_IMPORT_PATH_STUB_PREFIX + relative.join('/');
-      const page = await storage.createPage({ parentId: at.page.id, key, name: segment, body: '', provenance });
-      await importers.saveNode({
-        bindingId: binding.id,
-        sourceId,
-        pageId: page.id,
-        kind: null,
-        parentSourceId,
-        aliases: [],
-        unresolvedLinks: [],
-        links: [],
-        linkSection: null,
-        template: null,
-        stub: false,
-        adopted: false,
-        unsettled: false,
-      });
-      await links(page, { pages: [page] });
-      madeFolders.push({ sourceId, page, keys });
-      parentSourceId = sourceId;
-      at = { page, keys };
-    }
+    at = await ensureKnowledgePagePath(storage, {
+      scopeId: scope.id,
+      from: at,
+      segments: path.slice(0, -1),
+      read: 'all',
+      changed: () => new KnowledgeImportRefusalError('conflict'),
+      found: page => {
+        holderOf = page;
+      },
+      create: async (parent, key, segment, keys) => {
+        await readHolder();
+        const sourceId = KNOWLEDGE_IMPORT_PATH_STUB_PREFIX + keys.slice(anchor!.keys.length).join('/');
+        const page = await storage.createPage({ parentId: parent.id, key, name: segment, body: '', provenance });
+        await importers.saveNode({
+          bindingId: binding.id,
+          sourceId,
+          pageId: page.id,
+          kind: null,
+          parentSourceId,
+          aliases: [],
+          unresolvedLinks: [],
+          links: [],
+          linkSection: null,
+          template: null,
+          stub: false,
+          adopted: false,
+          unsettled: false,
+        });
+        await links(page, { pages: [page] });
+        madeFolders.push({ sourceId, page, keys });
+        parentSourceId = sourceId;
+        return page;
+      },
+    });
     await readHolder();
     return { destination: at, parentSourceId };
   };
