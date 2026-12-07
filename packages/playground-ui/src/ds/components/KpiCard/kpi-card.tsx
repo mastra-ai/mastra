@@ -1,6 +1,7 @@
 import type { ReactNode } from 'react';
 import { Card } from '@/ds/components/Card';
 import { Skeleton } from '@/ds/components/Skeleton';
+import { statValueClassName } from '@/ds/components/Stat/stat-value-style';
 import { Txt } from '@/ds/components/Txt';
 import { cn } from '@/lib/utils';
 
@@ -77,7 +78,7 @@ function KpiCardFigure({ value, isLoading, error, change, indicator, aside }: Kp
   return (
     <>
       {indicator}
-      <strong className="text-title text-foreground [text-box:trim-both_cap_alphabetic]">{value}</strong>
+      <strong className={cn(statValueClassName, '[text-box:trim-both_cap_alphabetic]')}>{value}</strong>
       {change}
       {aside && (
         <Txt as="span" variant="body-sm" tone="muted" className="min-w-0 truncate">

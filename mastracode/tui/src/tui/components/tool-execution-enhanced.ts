@@ -15,8 +15,8 @@ import type { TUI } from '@earendil-works/pi-tui';
 import { MC_TOOLS } from '@mastra/code-sdk/tool-names';
 import type { TaskItemInput } from '@mastra/core/signals';
 import chalk from 'chalk';
+import { formatDuration } from '../format-duration.js';
 import { sanitizeAnsiForRendering } from '../sanitize-ansi.js';
-import { formatStatusDuration } from '../status-duration.js';
 import { highlightCode } from '../syntax-highlight.js';
 import {
   BOX_INDENT,
@@ -219,7 +219,8 @@ export class ToolExecutionComponentEnhanced extends WidthAwareContainer implemen
   private liveUpdatesStopped = false;
   private shellTicker?: ReturnType<typeof setInterval>;
   private shellGroupWidth?: number;
-  private shellGroupPreview?: string[];
+  /** The box's shared preview, drawn by its last call; `minRows` carries the rows it already used. */
+  private shellGroupPreview?: { lines: string[]; minRows: number };
   private shellHeld = false;
   /** Rows the shell box preview has used so far; it never shrinks, so rows below don't jump. */
   private shellPreviewRowFloor = 0;
@@ -480,11 +481,17 @@ export class ToolExecutionComponentEnhanced extends WidthAwareContainer implemen
     return lines.slice(-this.previewLineLimit);
   }
 
-  /** Set on the first call of a shell box, which draws the box's preview above its header. */
-  setShellGroupPreview(lines: string[] | undefined): void {
+  /** Rows this call's box preview uses, so the call that draws it next keeps at least as many. */
+  getShellPreviewRows(): number {
+    return this.shellGroupPreview ? this.shellPreviewRowFloor : 0;
+  }
+
+  /** Set on the last call of a shell box, which draws the box's preview under its row. */
+  setShellGroupPreview(lines: string[] | undefined, minRows = 0): void {
     const current = this.shellGroupPreview;
-    if (current === lines || (current && lines && current.join('\n') === lines.join('\n'))) return;
-    this.shellGroupPreview = lines;
+    if (current === undefined && lines === undefined) return;
+    if (current && lines && current.minRows === minRows && current.lines.join('\n') === lines.join('\n')) return;
+    this.shellGroupPreview = lines && { lines, minRows };
     if (this.isCompactShell()) this.rebuild();
   }
 
@@ -1638,7 +1645,7 @@ export class ToolExecutionComponentEnhanced extends WidthAwareContainer implemen
       maxStreamLines = Math.abs(parseInt(tailMatch[1]!, 10));
     }
 
-    const timeoutSuffix = timeout ? theme.fg('muted', ` (timeout ${timeout}s)`) : '';
+    const timeoutSuffix = timeout ? theme.fg('muted', ` (timeout ${formatDuration(timeout * 1000)})`) : '';
     const cwdSuffix = cwd ? theme.fg('muted', ` in ${cwd}`) : '';
     const timeSuffix = this.isPartial ? timeoutSuffix : this.getDurationSuffix();
 
@@ -1732,18 +1739,7 @@ export class ToolExecutionComponentEnhanced extends WidthAwareContainer implemen
     const headerPath = singleLine(this.getShellHeaderPath());
     const header = row(`${theme.bold(theme.fg('toolTitle', '$'))} ${theme.fg('muted', headerPath)}`);
     const lines: string[] = [];
-    if (!this.compactToolContinuation) {
-      lines.push(rule('╭', '╮'));
-      const preview = this.shellGroupPreview ?? [];
-      this.shellPreviewRowFloor = Math.min(this.previewLineLimit, Math.max(this.shellPreviewRowFloor, preview.length));
-      if (this.shellPreviewRowFloor > 0) {
-        for (let i = 0; i < this.shellPreviewRowFloor; i++) {
-          lines.push(row(theme.fg('toolOutput', singleLine(preview[i] ?? ''))));
-        }
-        lines.push(rule('├', '┤'));
-      }
-      lines.push(header, rule('├', '┤'));
-    }
+    if (!this.compactToolContinuation) lines.push(rule('╭', '╮'), header, rule('├', '┤'));
 
     const rowText = this.getShellRowText();
     const description = rowText.muted ? theme.fg('muted', singleLine(rowText.text)) : singleLine(rowText.text);
@@ -1763,8 +1759,7 @@ export class ToolExecutionComponentEnhanced extends WidthAwareContainer implemen
     } else if (running) {
       mark = theme.fg('warning', SPINNER_FRAMES[Math.floor(Date.now() / 100) % SPINNER_FRAMES.length]!);
       const elapsed = Date.now() - this.startTime;
-      time =
-        elapsed < 60_000 ? `${Math.floor(elapsed / 1000)}s` : formatStatusDuration(elapsed, { includeSeconds: true });
+      time = formatDuration(elapsed);
     } else {
       errorLine = this.getShellFailureLine();
       mark = errorLine !== undefined ? theme.fg('error', '✗') : theme.fg('success', '✓');
@@ -1772,6 +1767,22 @@ export class ToolExecutionComponentEnhanced extends WidthAwareContainer implemen
     }
     lines.push(row(`${mark} ${description}`, theme.fg('muted', time)));
     if (errorLine) lines.push(row(theme.fg('error', `  └▸ ${singleLine(errorLine)}`)));
+    // The preview sits at the bottom, under the running call (like pi's output under its command), so
+    // streaming output only changes the box's last rows. Rows that scrolled off the top of a tall box
+    // never change: pi-tui would otherwise clear the scrollback and redraw the whole chat for each line.
+    if (this.shellGroupPreview) {
+      const preview = this.shellGroupPreview.lines;
+      this.shellPreviewRowFloor = Math.min(
+        this.previewLineLimit,
+        Math.max(this.shellPreviewRowFloor, this.shellGroupPreview.minRows, preview.length),
+      );
+      if (this.shellPreviewRowFloor > 0) {
+        lines.push(rule('├', '┤'));
+        for (let i = 0; i < this.shellPreviewRowFloor; i++) {
+          lines.push(row(theme.fg('toolOutput', singleLine(preview[i] ?? ''))));
+        }
+      }
+    }
     if (!this.compactToolHasFollowingContinuation) lines.push(rule('╰', '╯'));
 
     // Last guard for terminals too narrow for the minimum box: clip rather than wrap.
@@ -2176,9 +2187,7 @@ export class ToolExecutionComponentEnhanced extends WidthAwareContainer implemen
   private formatDuration(): string {
     if (this.durationUnknown) return '';
     const ms = (this.endTime ?? Date.now()) - this.startTime;
-    if (ms < 1000) return `${ms}ms`;
-    if (ms < 60_000) return `${(ms / 1000).toFixed(1)}s`;
-    return formatStatusDuration(ms, { includeSeconds: true });
+    return formatDuration(ms, { precision: 'ms' });
   }
 
   private getFormattedOutput(): string {

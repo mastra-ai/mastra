@@ -14,7 +14,7 @@ export type McpTokenVerifier = (token: string) => Promise<McpCaller | null>;
 
 /**
  * Verifies MCP access tokens as JWTs issued for this endpoint alone: signed by
- * one of `authorizationServers`, with `aud` naming `resource`. A token issued
+ * one of `authorizationServers`, with `aud` naming only entries of `resources`. A token issued
  * for anything else (a Platform login, another Factory, Platform's own MCP)
  * is refused, and the Factory's auth gate refuses tokens issued for this one.
  *
@@ -30,7 +30,8 @@ export type McpTokenVerifier = (token: string) => Promise<McpCaller | null>;
  */
 export function createMcpTokenVerifier(options: {
   authorizationServers: string[];
-  resource: string;
+  /** The endpoint's URLs, current first; a token may name any of them. */
+  resources: string[];
   resolveCaller?: McpCallerResolver;
   timeoutMs?: number;
   metadataMaxAgeMs?: number;
@@ -84,12 +85,12 @@ export function createMcpTokenVerifier(options: {
     try {
       const { payload } = await jwtVerify(token, await keysFor(issuer), {
         issuer: [issuer, `${issuer}/`],
-        audience: options.resource,
+        audience: options.resources,
         requiredClaims: ['sub', 'exp'],
       });
       // `jose` accepts an audience list that merely includes ours.
       const audience = Array.isArray(payload.aud) ? payload.aud : [payload.aud];
-      if (audience.some(aud => aud !== options.resource)) return null;
+      if (audience.some(aud => typeof aud !== 'string' || !options.resources.includes(aud))) return null;
       // `requiredClaims` checks that `sub` is present, not that it's a string.
       if (typeof payload.sub !== 'string' || !payload.sub) return null;
       const orgId = typeof payload.org_id === 'string' && payload.org_id ? payload.org_id : undefined;

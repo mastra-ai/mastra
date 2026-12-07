@@ -116,6 +116,7 @@ export function restoreRequestContext(
   entries?: Record<string, unknown>,
   runLevel?: RequestContext,
   liveRunContext?: RequestContext,
+  scopeGrant?: unknown,
 ): RequestContext {
   if (liveRunContext) return liveRunContext;
   if (entries) {
@@ -132,7 +133,7 @@ export function restoreRequestContext(
     if (isRestoredWorkerControllerContext(controller)) {
       restored.set('controller', controller);
     }
-    restoreRunAgentScopes(restored);
+    restoreRunAgentScopes(restored, scopeGrant);
     return restored;
   }
   return runLevel ?? new RequestContext();

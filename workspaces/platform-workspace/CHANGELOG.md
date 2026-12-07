@@ -1,5 +1,30 @@
 # @mastra/platform
 
+## 2.0.0-alpha.1
+
+### Major Changes
+
+- Removed the Railway backend from `PlatformSandbox`. Platform sandboxes now always run on E2B, and the provider can no longer be configured. ([#32532](https://github.com/mastra-ai/mastra/pull/32532))
+
+  **Removed**
+
+  - The `sandboxProvider` option on `PlatformSandbox`, `PlatformFilesystem`, `PlatformClient`, template builds, and the `platformSandboxProvider` config schema. The `SANDBOX_PROVIDER` environment variable is ignored.
+  - The `SandboxProvider` type and the Railway-only exports `execViaPrivateNetwork`, `PrivateNetExecHttpError`, `InProcessSandboxAddressRegistry`, and `SandboxAddressRegistry`, along with the `webSocketFactory`, `privateNetFetch`, and `addressRegistry` options.
+  - The `opened` and `closeCode` fields on `SandboxExecTransportError`.
+
+  ```typescript
+  // Before
+  const sandbox = new PlatformSandbox({ environmentId: 'env_abc', sandboxProvider: 'e2b' });
+
+  // After
+  const sandbox = new PlatformSandbox({ environmentId: 'env_abc' });
+  ```
+
+### Patch Changes
+
+- Updated dependencies [[`56ec86b`](https://github.com/mastra-ai/mastra/commit/56ec86b71613ccf3526df9522c60d3d67b626c9b), [`56ec86b`](https://github.com/mastra-ai/mastra/commit/56ec86b71613ccf3526df9522c60d3d67b626c9b), [`2b18d8c`](https://github.com/mastra-ai/mastra/commit/2b18d8c0de765d17daf07dd5094cd3e0936d47e7), [`36c23b4`](https://github.com/mastra-ai/mastra/commit/36c23b49132903f9f0f3f2086070313c56805ebf), [`ed03b62`](https://github.com/mastra-ai/mastra/commit/ed03b622c9ab2056a80f54c175732c576b8f964c)]:
+  - @mastra/core@1.88.0-alpha.7
+
 ## 1.15.1-alpha.0
 
 ### Patch Changes

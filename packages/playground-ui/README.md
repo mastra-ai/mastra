@@ -137,6 +137,13 @@ import { IconMagnifyingGlass } from '@mastra/playground-ui/icons/central/IconMag
 </Icon>;
 ```
 
+An icon takes the color of the text around it. To set its own ink, pass `tone`: the `Txt` tones (`muted`, `faint`, `destructive`, `warning`, `success`, `info`…) or a Badge hue (`amber`, `blue`, `purple`…) that tells kinds apart, such as a folder and a script. `spin` turns an icon while something runs, and holds it still when the system asks for reduced motion. `Icon` takes the same `tone`.
+
+```tsx
+<IconLock tone="muted" />
+<IconLoadingCircle spin />
+```
+
 The **Icons/All Icons** Storybook story shows every icon available.
 
 #### Adding an icon
@@ -543,7 +550,7 @@ Text uses roles, not sizes. A role such as `body-sm` or `caption` sets size, lin
 
 Roles use two weights. Regular (`--font-weight-normal`, 465) is for anything read: `body`, `body-sm`, `caption`, `lead`, and `menu`. Strong (`--font-weight-medium`, 515) is for anything that labels or heads something: `label`, `column`, `eyebrow`, `meta`, and every heading role. Text without a role inherits regular. `font-normal` and `font-medium` resolve to the same two weights, so inline emphasis such as a highlighted name in a sentence stays on the scale. Before adding `font-medium` to a role, check whether another role already pairs that size with the strong weight: `text-body font-medium` is `subheading`, and `text-body-sm font-medium` is `label`.
 
-Shared components own their typography. Use their existing size and semantic variant APIs, and let compound slots style direct children through inheritance. Use `Txt` for text that the call site owns. Do not add a generic text-role prop or wrap arbitrary children just to migrate a CSS class. A specialized surface can use the existing `className` escape hatch with a DS role when the component's defaults do not fit.
+Shared components own their typography. Use their existing size and semantic variant APIs, and let compound slots style direct children through inheritance. Use `Txt` for text that the call site owns. Do not add a generic text-role prop or wrap arbitrary children just to migrate a CSS class. When a component's defaults do not fit, add a prop or variant to the component: a call site's `className` only places it (see [Lint rules](#lint-rules)).
 
 Floating menu rows, values, and search fields use `menu`: 13px text at the regular weight with a 20px line height and −0.01em tracking. DropdownMenu, ContextMenu, Select, and Combobox share this role; their triggers keep the button label role. Labels use the muted foreground tone, with lighter icons. Hover, keyboard highlight, and open submenus increase the contrast of both labels and icons together.
 
@@ -552,6 +559,17 @@ Floating menu rows, values, and search fields use `menu`: 13px text at the regul
 `display-lg` is the 28px role for plan prices and credit balances. `display` remains 22px. Use `<Txt variant="display-lg">$250</Txt>` without size or weight overrides.
 
 `Txt` defaults to the `body` role. With `as="strong"` or `as="b"`, omitting `variant` keeps the text bold; an explicit variant uses that role's weight.
+
+`tone` sets the ink: `ink`, `muted`, `faint`, and the status inks `destructive`, `warning`, `success` and `info` for text on a plain surface. How the text fits its box is a prop too: `truncate` keeps one line and ends it with an ellipsis, `lines={2}` shows at most two lines, `wrap` sets how lines break (`pretty`, `balance`, `pre` for a log or a payload, `anywhere` for a long id, `nowrap`), `align` sets the edge, and `numeric` gives every digit the same width. `quiet` keeps text muted until it's pointed at: `quiet="self"` for the text itself, `quiet="group"` for a description that brightens with the card or row it sits in. A `Button` whose label is a changing count ("3 selected") takes `numeric` too.
+
+```tsx
+<Txt variant="body-sm" tone="destructive" lines={2}>
+  {error.message}
+</Txt>
+<Txt variant="caption" numeric align="end">
+  1,204
+</Txt>
+```
 
 `Txt` renders text elements: headings, paragraphs, inline text, labels, and timestamps. Use `Code` for preformatted code. `Txt` cannot render a button, input, link, table, list, or layout container, and has no `render` prop. Keep controls and layout on their own components and put `Txt` at the text leaf:
 
@@ -614,11 +632,11 @@ Monospace is a typeface, not another role. `font="mono"` swaps the family to `--
 | Values a user copies or compares by character      | Status text and badges that name a state  |
 |                                                    | Prose, descriptions, and empty-state copy |
 
-Time is mono: a timestamp marks a moment and a duration measures one, and both are machine values a user compares digit by digit. Other numbers (counts, costs, scores, percentages) stay in the body face; add `tabular-nums` where their digits should line up, such as table columns. Data visualization is the exception: KPI values, chart axes, and chart tooltips stay in the body face with `tabular-nums`, even for timestamps and durations, so a row of KPIs or a set of charts reads in one face.
+Time is mono: a timestamp marks a moment and a duration measures one, and both are machine values a user compares digit by digit. Other numbers (counts, costs, scores, percentages) stay in the body face; give them `numeric` (`tabular-nums`) where their digits should line up, such as table columns. Data visualization is the exception: KPI values, chart axes, and chart tooltips stay in the body face with `tabular-nums`, even for timestamps and durations, so a row of KPIs or a set of charts reads in one face.
 
 Mono pairs with the text roles: `body` for logs, `body-sm` for values in tables and fields, `caption` for secondary identifiers, and `meta` for compact values such as versions. Heading roles stay proportional.
 
-Product code never writes the `font-mono` class, and lint rejects it outside the design system. Use `Txt font="mono"` for identifiers, timestamps, and durations, `InlineCode` or `CodeBlock` for code, and `tabular-nums` for numbers. A raw `<pre>` or `<code>` element is already monospace.
+Product code never writes the `font-mono` class, and lint rejects it outside the design system. Use `Txt font="mono"` for identifiers, timestamps, and durations, `InlineCode` or `CodeBlock` for code, and `Txt numeric` for numbers. A raw `<pre>` or `<code>` element is already monospace.
 
 `--font-mono` defaults to the system monospace stack, and `fonts.css` points it at Commit Mono. To use another face, override it in an unlayered rule in your own CSS, and every mono value follows.
 
@@ -672,16 +690,21 @@ See DataDisplay/Meter in Storybook for the billing states. Feedback/Dialog’s R
 
 ### Lint rules
 
-The package ships its design-system lint rules as an [oxlint](https://oxc.rs/docs/guide/usage/linter) JS plugin that apps on the design system can enable. Load the plugin and spread the recommended rules into your `oxlint.config.ts`:
+The package ships its design-system lint rules as an [oxlint](https://oxc.rs/docs/guide/usage/linter) JS plugin. Extend its `recommended` config in your `oxlint.config.ts`. It turns every rule on, and off in tests, so your config lists only your opt-outs:
 
 ```ts
-import { copyRuleExclusions, recommended as playgroundUiRules } from '@mastra/playground-ui/oxlint';
+import { recommended } from '@mastra/playground-ui/oxlint';
 import { defineConfig } from 'oxlint';
 
 export default defineConfig({
-  jsPlugins: ['@mastra/playground-ui/oxlint'],
-  rules: { ...playgroundUiRules },
-  overrides: [copyRuleExclusions],
+  extends: [recommended],
+  overrides: [
+    {
+      // Hundreds of existing hits, separate cleanup.
+      files: ['src/**'],
+      rules: { 'playground-ui/text-role': 'off' },
+    },
+  ],
 });
 ```
 
@@ -690,16 +713,46 @@ export default defineConfig({
 | `playground-ui/icon-button-size`       | A `<Button>` holding only an icon without an `icon-*` size                                                                                                               |
 | `playground-ui/button-icon-prop`       | An icon beside a `<Button>` label as a child instead of `icon` / `iconEnd`                                                                                               |
 | `playground-ui/button-loading`         | A `Spinner` or spinning icon inside a `<Button>` instead of its `loading` prop                                                                                           |
+| `playground-ui/icon-size-from-parent`  | An icon with its own `size-*` / `h-*` / `w-*` class instead of its parent's size, an `<Icon size>` or `size-icon-*`                                                      |
 | `playground-ui/text-role`              | Tailwind text sizes (`text-sm`, `text-[13px]`) instead of a text role                                                                                                    |
 | `playground-ui/txt-tone`               | A `text-foreground` / `text-muted-foreground` / `text-placeholder` class on `<Txt>`                                                                                      |
 | `playground-ui/font-mono`              | `font-mono` on `<Txt>`; `{ anywhere: true, allowIn: ['Input'] }` checks every class string                                                                               |
 | `playground-ui/no-barrel-imports`      | Imports, re-exports and `vi.mock()` of the package root or a `components`/`hooks`/`utils` barrel                                                                         |
+| `playground-ui/placeholder-text`       | A placeholder in Title Case or with a trailing ellipsis                                                                                                                  |
 | `playground-ui/no-text-separators`     | Decorative pipes, middots, bullets, spaced or double hyphens, and em dashes in authored UI copy                                                                          |
 | `playground-ui/no-text-layout-spacing` | Repeated spaces, tabs, or nonbreaking spaces used to lay out UI copy                                                                                                     |
+| `playground-ui/no-page-width`          | A centred `max-w-*` column instead of a `PageLayout` variant                                                                                                             |
+| `playground-ui/page-layout-props`      | A `PageLayout` without a `variant`, or with props its variant doesn't take                                                                                               |
+| `playground-ui/no-page-spacing`        | Padding or spacing around a page's body that `PageLayout` already provides                                                                                               |
 | `playground-ui/date-locale`            | A pinned locale, a forced 12/24-hour clock or a date-fns display pattern on a date or time                                                                               |
+| `playground-ui/spacing-scale`          | A spacing utility off the scale: 0, px, 0.5, 1, 1.5, 2, 3, 4, 6, 8, 12, 16                                                                                               |
+| `playground-ui/no-ds-class-override`   | A class on a design system component that does more than place it, a parent restyling its children, or `!`                                                               |
 | `playground-ui/disclosure-chevron`     | A chevron rotated (`open && 'rotate-180'`, `group-aria-expanded:rotate-90`) or swapped (`open ? <Down /> : <Right />`) by an open state instead of `<DisclosureChevron>` |
 
-Turn rules off per glob in `overrides`, for example for tests and stories. For a one-off exception, disable the rule on that line and say why: `// oxlint-disable-next-line playground-ui/disclosure-chevron -- points at the sort direction`.
+Turn a rule off per glob in `overrides`, with a one-line reason. For a one-off exception, disable the rule on that line and say why: `// oxlint-disable-next-line playground-ui/disclosure-chevron -- points at the sort direction`.
+
+#### Placement-only classNames
+
+A design system component's look comes from its props. At a call site, its `className` (and any `*ClassName` prop) may only place it:
+
+- size: `w-*`, `h-*`, `size-*`, `min-*`, `max-*`
+- flex or grid placement: `flex-1`, `shrink-0`, `basis-*`, `self-*`, `order-*`, `col-span-*`
+- margins and position: `mt-2`, `absolute`, `inset-0`, `z-10`
+- visibility of the whole element: `hidden`, `md:block`, `sr-only`
+- how a picture fills its box: `object-cover`
+- `group` and `peer` markers, `@container`, and custom properties the component reads, such as `[--field-max-width:13.75rem]`
+
+Colour, type, padding, borders, radius, shadows, opacity, text behaviour, the layout of the component's children (`flex`, `gap-*`) and variants that reach inside (`*:`, `[&>svg]:`) are reported. Use a prop instead, for example `<Txt tone="muted" truncate numeric>` or `<IconLock tone="muted" />`, or lay out the children on an element you own:
+
+```tsx
+<CollapsibleContent>
+  <div className="flex flex-col gap-2">{rows}</div>
+</CollapsibleContent>
+```
+
+An element of your own may lay out what it holds (`*:col-start-1`, `[&>svg]:size-4`) but not restyle it: `[&_svg]:text-muted-foreground` or `[&_li]:my-0` reaches into design system parts past their props, so it's reported too. Tone the icon on itself (`<IconTarget tone="faint" />`), and set a library's own parts (`[&_.recharts-surface]`) where you render them. `!` is reported on any element: it beats a component's declaration instead of asking it for another, so `min-w-0!` on a card becomes a prop such as `<MetricsCard fill>`.
+
+When no prop fits, add one to the component rather than restyling it at the call site. The rule reads class strings in literals, template literals, `cn()` calls, ternaries, `&&`, clsx objects and constants declared in the same file. It checks components imported from `@mastra/playground-ui`, `@/ds/` or a `ds/` folder, and in a design system story, the component imported from its own folder. The design system's own definitions are exempt.
 
 #### Copy rules
 
@@ -709,9 +762,7 @@ The copy rules inspect JSX text, copy props, copy-named fields and helpers such 
 
 Code, preformatted content, Markdown sources, agent prompts, tool descriptions, browser tab titles assigned to `document.title`, and technical style or schema fields are excluded. JSX source indentation is normalized before checking whitespace. The rules report without automatic fixes because a metadata row and a sentence need different replacements.
 
-In this workspace, the copy rules apply only to the `src` trees in Playground, Playground UI, and Factory UI. Tests, stories, fixtures, and generated source are excluded.
-
-Both rules are part of `recommended`. Consumers that need only these rules can use `copyRules`. Put `copyRuleExclusions` after the rule-enabling override to keep authored UI copy separate from test and story content.
+Both rules are on in `recommended` and off in tests and stories (`*.test.*`, `*.spec.*`, `*.stories.*`, `*.story.*`) and under `e2e/`, `test/`, `tests/`, `__tests__/`, `__mocks__/`, `__fixtures__/`, `fixtures/` and `generated/` folders. Turn them off for other files, such as a `*.generated.tsx`, per glob in `overrides`.
 
 The root `pnpm lint` command includes Playground, Playground UI, and Factory UI in regular CI linting. Run `pnpm turbo lint --filter=@internal/playground` to build its required dependency types and check Playground on its own. Documentation prose keeps its existing Vale and Remark checks.
 

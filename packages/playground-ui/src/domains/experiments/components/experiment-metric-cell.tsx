@@ -9,7 +9,7 @@ export function ExperimentMetricCell({
 }) {
   const formatted = value === undefined ? undefined : format(value);
   return (
-    <DataList.TextCell className="text-center tabular-nums">
+    <DataList.TextCell align="center" numeric>
       {formatted ?? <span className="text-subtle-foreground">—</span>}
     </DataList.TextCell>
   );

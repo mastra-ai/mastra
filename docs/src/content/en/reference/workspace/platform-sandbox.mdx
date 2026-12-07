@@ -1,6 +1,6 @@
 ---
 title: 'Reference: PlatformSandbox | Workspace'
-description: "Use PlatformSandbox to provision, inspect, execute commands in, and delete isolated sandboxes within a Mastra Platform environment."
+description: 'Use PlatformSandbox to provision, inspect, execute commands in, and delete isolated sandboxes within a Mastra Platform environment.'
 packages:
   - '@mastra/platform-workspace'
 ---
@@ -52,7 +52,7 @@ Configure the platform credentials. The access token, project ID, and environmen
 
 On a Mastra Platform deployment, `MASTRA_PLATFORM_ACCESS_TOKEN`, `MASTRA_PROJECT_ID`, and `MASTRA_ENVIRONMENT_ID` are injected automatically, so the constructor can be called with no options. The platform injects `MASTRA_PLATFORM_ACCESS_TOKEN` unless [observability](/docs/mastra-platform/observability/overview) is turned off for the project; in that case, add an access token to the environment as `MASTRA_PLATFORM_SECRET_KEY`, which the provider reads when `MASTRA_PLATFORM_ACCESS_TOKEN` is unset. For local development, `MASTRA_PLATFORM_ACCESS_TOKEN` can contain an `sk_` API token from your organization's settings page under **API Keys**.
 
-The sandbox provider resolves from the constructor's `sandboxProvider` option, then `SANDBOX_PROVIDER`, then defaults to `e2b`.
+Platform sandboxes always run on E2B.
 
 ## Usage
 
@@ -163,7 +163,6 @@ const template = Template()
 
 const sandbox = new PlatformSandbox({
   environmentId: 'env_abc',
-  sandboxProvider: 'e2b',
   template,
 })
 await sandbox.start()
@@ -171,11 +170,9 @@ await sandbox.start()
 
 `Template()` supports `cpuCount`, `memoryMB`, `docker`, `runCmd`, `setWorkdir`, `setEnvs`, `aptInstall`, `pipInstall`, and `npmInstall`. Platform serializes the builder internally and computes the content hash. Call `await template.build(options)` to start or reuse that provider build without provisioning a sandbox. It returns `ready`, `pending`, or `failed`, with the template ID and an optional retry hint or error.
 
-For E2B, `cpuCount()` and `memoryMB()` set the template build resources inherited by sandboxes created from the exact template or a resource-matched stale template. Both methods accept a positive safe integer. They default to 2 CPUs and 1,024 MB. Resource setters use last-value-wins semantics, and their effective values are part of the content identity. Omitting both setters is equivalent to explicitly selecting the defaults. If a pending build falls back to the provider base, that sandbox may use the provider's default resources. Check `templatePending` to detect this case.
+`cpuCount()` and `memoryMB()` set the template build resources inherited by sandboxes created from the exact template or a resource-matched stale template. Both methods accept a positive safe integer. They default to 2 CPUs and 1,024 MB. Resource setters use last-value-wins semantics, and their effective values are part of the content identity. Omitting both setters is equivalent to explicitly selecting the defaults. If a pending build falls back to the provider base, that sandbox may use the provider's default resources. Check `templatePending` to detect this case.
 
-`docker()` installs Docker Engine and Compose in the E2B template. The daemon starts the first time something uses Docker, so sandboxes that never use it don't pay for it. Docker is part of the content identity only when it's on, so templates without it keep their IDs. Use at least 2,048 MB of memory with Docker.
-
-Railway converts the command, working directory, environment, and package operations to Railway template instructions. Railway currently ignores `cpuCount()` and `memoryMB()` because its sandbox template API doesn't expose matching resource settings.
+`docker()` installs Docker Engine and Compose in the template. The daemon starts the first time something uses Docker, so sandboxes that never use it don't pay for it. Docker is part of the content identity only when it's on, so templates without it keep their IDs. Use at least 2,048 MB of memory with Docker.
 
 For public GitHub repositories, `createRepoTemplate()` can resolve and build the commit-pinned definition lazily when `start()` needs a fresh sandbox:
 
@@ -253,7 +250,7 @@ if (sandbox.templatePending) {
 
 :::warning
 
-By default, every template operation is serialized and sent to Platform, which interprets it according to the selected provider's capabilities. Use `setEnvs(values, { ephemeral: true })` for short-lived build credentials: these values are sent separately and excluded from both content identity and persistence. They're unavailable at runtime and take precedence over serialized environment values with the same key. Supply them again on every build or fresh provision that may need to build. On Railway, the provider cache includes the transient build variables. Rotating a value can therefore trigger another provider build even though the Platform template ID stays stable.
+By default, every template operation is serialized and sent to Platform, which builds it as an E2B template. Use `setEnvs(values, { ephemeral: true })` for short-lived build credentials: these values are sent separately and excluded from both content identity and persistence. They're unavailable at runtime and take precedence over serialized environment values with the same key. Supply them again on every build or fresh provision that may need to build.
 
 :::
 
@@ -366,12 +363,6 @@ A long-running process's output stream reconnects periodically, and the process 
     isOptional: true,
   },
   {
-    name: 'sandboxProvider',
-    type: "'railway' | 'e2b'",
-    description: 'Provider used for sandbox and template routes. Falls back to SANDBOX_PROVIDER, then e2b.',
-    isOptional: true,
-  },
-  {
     name: 'environmentId',
     type: 'string',
     description:
@@ -404,7 +395,7 @@ A long-running process's output stream reconnects periodically, and the process 
     name: 'template',
     type: 'SandboxTemplateBuilder | (() => SandboxTemplateBuilder | undefined | Promise<SandboxTemplateBuilder | undefined>)',
     description:
-      'Reusable template builder or lazy resolver used during a fresh sandbox provision. Resolver and provider build failures fall back to the selected provider default.',
+      'Reusable template builder or lazy resolver used during a fresh sandbox provision. Resolver and provider build failures fall back to the E2B base template.',
     isOptional: true,
   },
   {
@@ -630,7 +621,7 @@ try {
 
 `code` and `proxyMessage` are `undefined` when the response body isn't JSON, for example an HTML 502 from a load balancer.
 
-`executeCommand` runs over the direct-exec data plane (a WebSocket to the Railway tcp-proxy) and can also throw two typed sandbox errors on unrecoverable failure:
+`executeCommand` runs through a short-lived exec lease against the E2B sandbox and can also throw two typed sandbox errors on unrecoverable failure:
 
 ```typescript
 import { SandboxDestroyedError, SandboxExecTransportError } from '@mastra/platform-workspace'
@@ -643,14 +634,14 @@ try {
     // The cached sandbox id and lease have already been cleared,
     // so reusing the instance will reprovision on the next call.
   } else if (err instanceof SandboxExecTransportError) {
-    // Both the initial WebSocket attempt and the built-in retry
-    // closed without an exit frame against a live sandbox.
-    console.error(err.closeCode, err.closeReason, err.wsEndpoint)
+    // Both the initial attempt and the built-in retry ended
+    // without an exit code against a live sandbox.
+    console.error(err.closeReason, err.wsEndpoint)
   }
 }
 ```
 
-`SandboxExecTransportError` carries diagnostic fields (`opened`, `closeCode`, `closeReason`, `wsEndpoint`, plus `sandboxId`, `command`, and `attempts`) so operators can distinguish a broken Railway data plane from a failed command.
+`SandboxExecTransportError` carries diagnostic fields (`closeReason`, `wsEndpoint`, `sandboxId`, `command`, and `attempts`) so operators can distinguish a broken exec transport from a failed command.
 
 ## Related
 

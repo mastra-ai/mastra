@@ -16,6 +16,7 @@ import { controlTriggerOpenStateFor } from '@/ds/primitives/control-size';
 import { fieldTriggerStyle } from '@/ds/primitives/form-element';
 import { cn } from '@/lib/utils';
 import { formatDate } from '@/utils/date-format';
+import type { DatePreset } from '@/utils/date-format';
 
 type CommonProps = Omit<DayPickerSingleProps, 'mode' | 'selected' | 'onSelect'> & {
   value: Date | undefined | null;
@@ -285,14 +286,19 @@ export const DateTimePickerContent = ({
   );
 };
 
-type DefaultButtonProps = Pick<ButtonProps, 'variant' | 'size' | 'tooltip' | 'disabled'> & {
+type DefaultButtonProps = Pick<
+  ButtonProps,
+  'variant' | 'size' | 'tooltip' | 'disabled' | 'id' | 'aria-labelledby' | 'aria-describedby' | 'aria-invalid'
+> & {
   className?: string;
   placeholder?: string;
   value: Date | undefined | null;
+  /** How the picked value reads. `date-time` by default; `date-long` for a field that holds a day. */
+  preset?: Extract<DatePreset, 'date-time' | 'date-long'>;
 };
 
 export const DefaultTrigger = React.forwardRef<HTMLButtonElement, DefaultButtonProps>(
-  ({ value, placeholder, variant = 'default', size, className, ...props }, ref) => {
+  ({ value, placeholder, variant = 'default', size, preset = 'date-time', className, ...props }, ref) => {
     return (
       <Button
         ref={ref}
@@ -308,7 +314,7 @@ export const DefaultTrigger = React.forwardRef<HTMLButtonElement, DefaultButtonP
         {...props}
       >
         {value ? (
-          <span className="text-foreground">{formatDate(value, 'date-time')}</span>
+          <span className="text-foreground">{formatDate(value, preset)}</span>
         ) : (
           <span className="text-muted-foreground">{placeholder ?? 'Pick a date'}</span>
         )}

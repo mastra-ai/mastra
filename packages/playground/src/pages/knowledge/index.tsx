@@ -2,7 +2,6 @@ import type { KnowledgeGraphResponse } from '@mastra/client-js';
 import { EmptyState } from '@mastra/playground-ui/components/EmptyState';
 import { PageLayout } from '@mastra/playground-ui/components/PageLayout';
 import { PermissionDenied } from '@mastra/playground-ui/domains/auth/components/permission-denied';
-import { SessionExpired } from '@mastra/playground-ui/domains/auth/components/session-expired';
 import { KnowledgeGraphLoader } from '@mastra/playground-ui/domains/knowledge/components/KnowledgeGraphLoader';
 import { KnowledgePageExplorer } from '@mastra/playground-ui/domains/knowledge/components/KnowledgePageExplorer';
 import type {
@@ -23,6 +22,7 @@ import { useSearchParams } from 'react-router';
 import { KnowledgeSetup } from './knowledge-setup';
 import { KnowledgeSequenceView } from './sequence';
 import { PageBreadcrumbs } from '@/components/ui/page-breadcrumbs';
+import { StudioSessionExpired } from '@/domains/auth/components/studio-session-expired';
 import {
   useKnowledgeActivity,
   useKnowledgeLinkCounts,
@@ -211,7 +211,7 @@ export default function KnowledgePage() {
   if (error && is401UnauthorizedError(error)) {
     return (
       <Shell>
-        <SessionExpired variant="fill" />
+        <StudioSessionExpired variant="fill" />
       </Shell>
     );
   }

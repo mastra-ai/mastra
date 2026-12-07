@@ -639,7 +639,7 @@ export class Factory extends BaseResource {
     return this.request(`${this.project}/intake-routes/reroute`, { method: 'POST' });
   }
 
-  /** The order intake asks the project's boards, and which evaluator files new items. */
+  /** The order intake asks the project's boards, and whether it was saved or worked out from the order of the rules. */
   intakeOrder({ signal }: Read = {}): Promise<IntakeOrderResponse> {
     return this.request(`${this.project}/intake-order`, { signal });
   }

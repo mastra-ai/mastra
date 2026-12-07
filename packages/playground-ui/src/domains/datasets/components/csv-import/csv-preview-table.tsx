@@ -46,18 +46,14 @@ export function CSVPreviewTable({ headers, data, maxRows = 5 }: CSVPreviewTableP
 
                   if (index === 0) {
                     return (
-                      <DataList.RowHeaderCell
-                        key={`${index}-${header}`}
-
-                        className="max-w-[14rem] text-caption"
-                      >
+                      <DataList.RowHeaderCell key={`${index}-${header}`} className="max-w-[14rem]">
                         {value}
                       </DataList.RowHeaderCell>
                     );
                   }
 
                   return (
-                    <DataList.Cell key={`${index}-${header}`} className="max-w-[12rem] text-caption">
+                    <DataList.Cell key={`${index}-${header}`} className="max-w-[12rem]">
                       <span className="block truncate">{value}</span>
                     </DataList.Cell>
                   );
