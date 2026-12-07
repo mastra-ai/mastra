@@ -365,14 +365,12 @@ describe('Knowledge page', () => {
             directReads++;
             return HttpResponse.json({
               ...runbookTimelineItems,
-              items: runbookTimelineItems.items
-                .slice(0, 1)
-                .map(item => ({
-                  ...item,
-                  id: 'old',
-                  title: 'First rollout months ago',
-                  body: 'First rollout months ago',
-                })),
+              items: runbookTimelineItems.items.slice(0, 1).map(item => ({
+                ...item,
+                id: 'old',
+                title: 'First rollout months ago',
+                body: 'First rollout months ago',
+              })),
               nextCursor: null,
             });
           }
