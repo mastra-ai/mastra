@@ -319,7 +319,7 @@ export class WorkflowBoardEngine implements FactoryBoardEngine {
     }
     if (pending.request.workItemId !== workItemId) return undefined;
     try {
-      const result = await context.transitionService.transition(pending.request);
+      const result = await context.transitionService.transition(pending.request, state);
       pending.answer = { result };
       return await this.#stateAfterMove(pending.request, result, state);
     } catch (error) {
