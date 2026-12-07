@@ -203,7 +203,7 @@ export default {
 
 Requests that arrive while setup is running wait for the same setup. If setup fails, the entry clears `app` so the next request tries again.
 
-Pass `ctx` to `app.hono.fetch()`. Mastra uses it to keep work running after the response is sent, such as generating a thread title. Without `ctx`, the Worker stops that work when the response ends and the thread stays untitled.
+Pass `ctx` to `hono.fetch()`. Mastra uses it to keep work running after the response is sent, such as generating a thread title. Without `ctx`, the Worker stops that work when the response ends and the thread stays untitled.
 
 ### Send traces
 
