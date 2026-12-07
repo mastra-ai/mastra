@@ -586,7 +586,13 @@ export class FactoryTransitionService {
         `Board "${targetBoard}" is not installed.`,
       );
     }
-    const fromStage = item.stages.length === 1 ? item.stages[0] : undefined;
+    const reentersHeldPhase =
+      request.reenter === true &&
+      request.cause === 'card_action' &&
+      isHumanTransition(request) &&
+      targetBoard === request.board &&
+      item.stages.includes(request.stage);
+    const fromStage = reentersHeldPhase ? request.stage : item.stages.length === 1 ? item.stages[0] : undefined;
     if (!fromStage || !Object.prototype.hasOwnProperty.call(fromBoard.phases, fromStage)) {
       return this.#commitRejection(
         request,

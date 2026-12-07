@@ -1929,6 +1929,22 @@ describe('audit trail', () => {
     expect(events).toEqual([expect.objectContaining({ actorId: 'agent:binding-7', actorType: 'agent' })]);
   });
 
+  it('reenters the selected held phase for a multi-stage board card', async () => {
+    const seed = await createFactoryStorageForTests();
+    const item = await createItem(seed.workItems, { stages: ['planning', 'execute'] });
+    const service = new FactoryTransitionService({ storage: seed.workItems, configVersion: 'retry-test' });
+
+    const result = await service.transition({
+      ...request(item, { stage: 'execute', identity: 'board-retry' }),
+      cause: 'card_action',
+      reenter: true,
+    });
+
+    expect(result).toMatchObject({ status: 'accepted', stage: 'execute' });
+    const updated = await seed.workItems.get({ orgId: 'org-1', id: item.id });
+    expect(updated?.stages).toEqual(['execute']);
+  });
+
   it('records a re-entry onto the stage the card already holds', async () => {
     const seed = await createFactoryStorageForTests();
     const item = await createItem(seed.workItems, { stages: ['planning'] });
