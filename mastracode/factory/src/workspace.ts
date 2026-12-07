@@ -1230,20 +1230,24 @@ export function createWorkspaceFactory(options: CreateWorkspaceFactoryOptions = 
             const previousVmId = swapSessionSandboxVmId(session.id, args.sandbox.sandboxId);
             const replaced =
               args.outcome === 'created' && previousVmId !== null && args.sandbox.sandboxId !== previousVmId;
-            if (replaced) {
-              console.warn('[Mastra Factory] Session sandbox was replaced by a new VM', {
-                orgId: session.orgId,
-                sessionId: session.sessionId,
-                previousSandboxId: previousVmId,
-                sandboxId: args.sandbox.sandboxId,
-              });
+            // A retired instance, such as one built from a row read before a
+            // Recreate, would announce the VM the user asked for.
+            if (workspaceRegistry.generation(session.sessionId) === workspaceGeneration) {
+              if (replaced) {
+                console.warn('[Mastra Factory] Session sandbox was replaced by a new VM', {
+                  orgId: session.orgId,
+                  sessionId: session.sessionId,
+                  previousSandboxId: previousVmId,
+                  sandboxId: args.sandbox.sandboxId,
+                });
+              }
+              setSessionSandboxNote(
+                session.sessionId,
+                replaced
+                  ? 'Your sandbox now runs on a new VM: the previous one was lost. Changes that were not pushed, files outside the repository checkouts, and processes you started there may be gone.'
+                  : null,
+              );
             }
-            setSessionSandboxNote(
-              session.sessionId,
-              replaced
-                ? 'Your sandbox now runs on a new VM: the previous one was lost. Changes that were not pushed, files outside the repository checkouts, and processes you started there may be gone.'
-                : null,
-            );
             // Failures recorded against an earlier VM say nothing about a
             // created one. The setup hook reloads those its markers still record.
             if (args.outcome === 'created') clearFailedSetupCommands(session.id);
