@@ -261,18 +261,22 @@ describe('CMS prompt block edit page', () => {
     it('finds the agents past the first page, and shows them loading until the last page arrives', async () => {
       stubTonePage();
       const lastPage = gate();
+      const lastPageAsked = gate();
       const [triage, billing] = storedAgents.agents;
       server.use(
         http.get(`${TEST_BASE_URL}/api/stored/agents`, async ({ request }) => {
           if (new URL(request.url).searchParams.get('page') !== '1') {
             return HttpResponse.json({ ...storedAgents, agents: billing ? [billing] : [], hasMore: true });
           }
+          lastPageAsked.open();
           await lastPage.opened;
           return HttpResponse.json({ ...storedAgents, agents: triage ? [triage] : [], page: 1, hasMore: false });
         }),
       );
       renderPage();
 
+      // The first page has arrived and the last one is on its way.
+      await lastPageAsked.opened;
       expect(await screen.findByRole('status', { name: 'Loading agents' })).not.toBeNull();
       expect(screen.queryByText('Not referenced by any agents yet.')).toBeNull();
       lastPage.open();

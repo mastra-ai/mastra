@@ -51,7 +51,9 @@ export const useAllStoredAgents = <TData = StoredAgentResponse[]>({
       for (let page = 0; ; page++) {
         const response = await client.listStoredAgents({ ...filters, page, perPage: ALL_STORED_AGENTS_PER_PAGE });
         agents.push(...response.agents);
-        if (!response.hasMore || response.agents.length === 0) return agents;
+        // Only `hasMore` ends it: the server hides agents the caller may not see after it paginates, so a page can
+        // come back empty with more to go.
+        if (!response.hasMore) return agents;
       }
     },
     ...queryOptions,

@@ -70,6 +70,16 @@ describe('useAllStoredAgents', () => {
       expect(requests.map(params => params.get('page'))).toEqual(['0', '1', '2']);
     });
 
+    it('reads past a page that shows none of them', async () => {
+      // The server hides agents the caller may not see after it paginates, so a page can come back empty with more to go.
+      const requests = servePages([page(0, [], true), page(1, [agent('billing')], false)]);
+
+      const { result } = renderHookWithProviders(() => useAllStoredAgents());
+
+      await waitFor(() => expect(result.current.data?.map(a => a.id)).toEqual(['billing']));
+      expect(requests.map(params => params.get('page'))).toEqual(['0', '1']);
+    });
+
     it('stays pending until the last page arrives', async () => {
       let release: () => void = () => {};
       const lastPageReady = new Promise<void>(resolve => {
