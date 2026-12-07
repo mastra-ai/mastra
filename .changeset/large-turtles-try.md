@@ -10,15 +10,15 @@ The traces, spans and observability domains no longer define or re-export data h
 
 Each `use…Query` hook is replaced by a `use…Request` hook. It returns the arguments of the `@mastra/react` hook that loads the record.
 
-| Removed                           | Use instead                                                       |
-| --------------------------------- | ----------------------------------------------------------------- |
-| `useTracesListQuery`              | `useTracesListSource(useTracesListRequest(…))`                    |
-| `useTracesHistogramQuery`         | `useTracesHistogram(useTracesHistogramRequest(…))`                |
-| `useTracesDiscoveryQuery`         | `useTraceMetadataFilterFields(useTracesDiscoveryRequest(…))`      |
-| `useTracesFilterSuggestionsQuery` | `useTraceFilterSuggestions(useTracesFilterSuggestionsRequest(…))` |
-| `useSpansHistogramQuery`          | `useSpansHistogram(useSpansHistogramRequest(…))`                  |
-| `useTracesUsageQuery`             | `useTraceUsage` from `@mastra/react/hooks/traces`                 |
-| `useColumnsMenuSupport`           | `useTraceColumnsSupport` from `@mastra/react/hooks/traces`        |
+| Removed                                   | Use instead                                                                  |
+| ----------------------------------------- | ---------------------------------------------------------------------------- |
+| `useTracesListQuery`                      | `useTracesListSource(useTracesListRequest(…))`                               |
+| `useTracesHistogramQuery`                 | `useTracesHistogram(useTracesHistogramRequest(…))`                           |
+| `useTracesDiscoveryQuery`                 | `useTraceMetadataFilterFields(useTracesDiscoveryRequest(…))`                 |
+| `useTracesFilterSuggestionsQuery`         | `useTraceFilterSuggestions(useTracesFilterSuggestionsRequest(…))`            |
+| `useSpansHistogramQuery`                  | `useSpansHistogram(useSpansHistogramRequest(…))`                             |
+| `useTracesUsageQuery`                     | `useTraceUsage` from `@mastra/react/hooks/traces`                            |
+| `useColumnsMenuSupport`                   | `useTraceColumnsSupport` from `@mastra/react/hooks/traces`                   |
 
 `useTracesListSource`, `useSpansListSource`, `useTracesCapabilities`, `useOpenTraceUsage`, `useThreadTraceSpans`, `useTraceAsItemData` and `useObservabilityViews` moved to `@mastra/react`. So did the list polling helpers: `mergeHeadRows`, `useListHeadPoll`, `useListAnchor`, `observabilityListQueryOptions` and the `OBSERVABILITY_LIST_*` constants. The re-exports of `useTraces`, `useTraceQuery`, `useTraceSpans`, `useSpanDetail`, `useBranch` and the other `@mastra/react/hooks/traces` hooks are removed. `useDownloadTraceJson` and `useLiveToolCalls` are no longer exported.
 

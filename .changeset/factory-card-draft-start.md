@@ -17,17 +17,10 @@ const start: CardDraftStart = {
     const session = await createSession();
     await bind.mutateAsync({
       id: item.id,
-      patch: {
-        sessions: {
-          chat: { sessionId: session.threadId, threadId: session.threadId, branch: itemSessionSpec(item).branch },
-        },
-      },
+      patch: { sessions: { chat: { sessionId: session.threadId, threadId: session.threadId, branch: itemSessionSpec(item).branch } } },
     });
     stashHandoffFiles(session.threadId, files);
-    navigate(threadHref(session.threadId), {
-      replace: true,
-      state: startPromptHandoff(session.threadId, prompt, { modelSelection }),
-    });
+    navigate(threadHref(session.threadId), { replace: true, state: startPromptHandoff(session.threadId, prompt, { modelSelection }) });
   },
   ownsSession: sessionId => sessionId === draftId,
 };

@@ -17,10 +17,7 @@ const { item } = await tools.knowledge_sequence.execute(
   { op: 'append', in: page.ref, title: 'Shipped v2', body: 'All green.' },
   context,
 );
-await tools.knowledge_sequence.execute(
-  { op: 'edit', item: item.ref, version: item.version, body: 'Rolled back.' },
-  context,
-);
+await tools.knowledge_sequence.execute({ op: 'edit', item: item.ref, version: item.version, body: 'Rolled back.' }, context);
 ```
 
 The item write is refused, and no item changes, if the sequence page moves to another scope or is deleted while the call runs. Append and edit also refuse a changed item schema. Edit and remove refuse an item that stops being the agent's, except that a scope owner may still remove another writer's item. Remove returns the item's ref at the path where its sequence page sits when the write commits. Scope pages the run created when it started stay. A version-checked write is stored even when an earlier edit carries a later `editedAt`. `Knowledge.onChange` listeners receive `{ kind: 'item', op: 'create' | 'update' | 'remove', pageId, itemId }` for each item a write created, changed or removed.

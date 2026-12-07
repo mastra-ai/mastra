@@ -7,5 +7,5 @@ MastraPlatformExporter accepts an accessToken getter, called before each request
 ```ts
 new MastraPlatformExporter({
   accessToken: async () => mintShortLivedToken(),
-});
+})
 ```

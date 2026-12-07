@@ -6,15 +6,15 @@ The Metrics cards no longer fetch data. Your app calls the metrics hooks from `@
 
 **Cards**
 
-| Card              | Hook from `@mastra/react/hooks/metrics`          | Total, from `domains/metrics/lib/card-totals` |
-| ----------------- | ------------------------------------------------ | --------------------------------------------- |
-| `TokenUsageCard`  | `useMetricsActivity`                             | `tokenUsageTotal`                             |
-| `AgentRunsCard`   | `useMetricsActivity`                             | `agentRunsTotal`                              |
-| `FailureRateCard` | `useMetricsActivity`                             | `failureRateTotal`                            |
-| `LatencyCard`     | `useMetricsLatency`                              | `latencyTotal`                                |
-| `TraceVolumeCard` | `useTraceVolumeMetrics`                          | `traceVolumeTotal`                            |
-| `UsageCard`       | `useTokenUsageByAgentMetrics` or `useTokenSpend` | `usageTotal`                                  |
-| `ScoresCard`      | `useMetricsScores`                               | none                                          |
+| Card | Hook from `@mastra/react/hooks/metrics` | Total, from `domains/metrics/lib/card-totals` |
+| --- | --- | --- |
+| `TokenUsageCard` | `useMetricsActivity` | `tokenUsageTotal` |
+| `AgentRunsCard` | `useMetricsActivity` | `agentRunsTotal` |
+| `FailureRateCard` | `useMetricsActivity` | `failureRateTotal` |
+| `LatencyCard` | `useMetricsLatency` | `latencyTotal` |
+| `TraceVolumeCard` | `useTraceVolumeMetrics` | `traceVolumeTotal` |
+| `UsageCard` | `useTokenUsageByAgentMetrics` or `useTokenSpend` | `usageTotal` |
+| `ScoresCard` | `useMetricsScores` | none |
 
 - While the request loads, pass `total={<ChartCardTotalSkeleton />}`. When it failed, pass no total.
 - `AgentRunsCard` no longer switches to the failure rate itself. Hold the view, and render `FailureRateCard` with `titleMenu` set to `AGENT_RUNS_VIEWS` when the user picks it.

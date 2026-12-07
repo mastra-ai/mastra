@@ -15,12 +15,7 @@ The Factory model components no longer fetch data, and none of them takes a load
 
 ```tsx
 // Before
-<ProviderList
-  credentialScope="user"
-  auth={{ authEnabled: true, pending: false }}
-  gatewayIncluded
-  customEndpoints={customEndpoints}
-/>;
+<ProviderList credentialScope="user" auth={{ authEnabled: true, pending: false }} gatewayIncluded customEndpoints={customEndpoints} />;
 
 // After
 import { useProviderList } from '@mastra/react/hooks/factory';
@@ -51,22 +46,12 @@ if (!list.data) return <ProviderList.Error error={list.error} onRetry={list.retr
 <FactorySettingsModels routing={{ personal, factory }} voice={voice} />;
 
 // After
-<FactorySettingsModels
-  routing={<ModelRoutingView scope="user" personal={personal} factory={factory} />}
-  voice={voice}
-/>;
+<FactorySettingsModels routing={<ModelRoutingView scope="user" personal={personal} factory={factory} />} voice={voice} />;
 ```
 
 ```tsx
 // Before
-<ModelPackList
-  packSet={packSet}
-  models={models}
-  readOnly={false}
-  saving={save.isPending}
-  error={save.error?.message}
-  onSave={next => save.mutateAsync(next)}
-/>;
+<ModelPackList packSet={packSet} models={models} readOnly={false} saving={save.isPending} error={save.error?.message} onSave={next => save.mutateAsync(next)} />;
 
 // After
 <ModelPackList packSet={packSet} models={models} readOnly={false} onSave={save.mutateAsync} />;

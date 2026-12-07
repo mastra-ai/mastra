@@ -13,20 +13,8 @@ On PostgreSQL, a call that would store a NUL byte (U+0000) in an item's text, li
 const results = await store.sequences.upsertItems({
   sequenceId,
   items: [
-    {
-      externalId: 'deploy-4821',
-      occurredAt: new Date('2026-12-01T10:00Z'),
-      title: 'Deploy 4821',
-      writtenBy: 'importer:deploys',
-      resolvedSchema: null,
-    },
-    {
-      externalId: 'deploy-4822',
-      occurredAt: new Date('2026-12-01T10:05Z'),
-      title: 'Deploy 4822',
-      writtenBy: 'importer:deploys',
-      resolvedSchema: null,
-    },
+    { externalId: 'deploy-4821', occurredAt: new Date('2026-12-01T10:00Z'), title: 'Deploy 4821', writtenBy: 'importer:deploys', resolvedSchema: null },
+    { externalId: 'deploy-4822', occurredAt: new Date('2026-12-01T10:05Z'), title: 'Deploy 4822', writtenBy: 'importer:deploys', resolvedSchema: null },
   ],
 });
 // results[0].status === 'created', results[1].status === 'created'
