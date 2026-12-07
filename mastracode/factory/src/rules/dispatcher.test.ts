@@ -9323,7 +9323,14 @@ describe('FactoryDecisionDispatcher', () => {
     const storage = (await createFactoryStorageForTests()).workItems;
     const { transitionService } = await preparePromptKickoff(storage);
     const controller = { getSession: vi.fn(), listActiveThreadRuns: vi.fn(() => []) };
-    await storage.requestRunBindingStop({ orgId: 'org-1', sessionId: 'session-1', at: new Date() });
+    const [pending] = await storage.listPendingStarts('org-1', PROJECT_ID);
+    // A stop stamped before the pending start existed is about an earlier run.
+    await storage.requestRunBindingStop({
+      orgId: 'org-1',
+      sessionId: 'session-1',
+      at: new Date(pending!.createdAt.getTime() - 1_000),
+    });
+    expect(await storage.runBindingStopRequested({ orgId: 'org-1', bindingId: pending!.bindingId })).toBe(true);
     let stopRequestedAtExecution: boolean | undefined;
     const executePhaseKickoff = vi.fn(async ({ binding }: { binding: { id: string } }) => {
       stopRequestedAtExecution = await storage.runBindingStopRequested({ orgId: 'org-1', bindingId: binding.id });
@@ -9344,6 +9351,27 @@ describe('FactoryDecisionDispatcher', () => {
     );
     expect(controller.getSession).not.toHaveBeenCalled();
     expect((await storage.listPendingStarts('org-1', PROJECT_ID))[0]?.status).toBe('sent');
+  });
+
+  it('keeps a stop requested after an external kickoff started when the kickoff is replayed', async () => {
+    const storage = (await createFactoryStorageForTests()).workItems;
+    const { transitionService } = await preparePromptKickoff(storage);
+    const controller = { getSession: vi.fn(), listActiveThreadRuns: vi.fn(() => []) };
+    const executePhaseKickoff = vi.fn(async (): Promise<{ runId: string }> => {
+      // The host started the run and the user stopped it before the dispatcher settled the kickoff.
+      await storage.requestRunBindingStop({ orgId: 'org-1', sessionId: 'session-1', at: new Date() });
+      throw new Error('Factory kickoff lease was lost before completion.');
+    });
+    const dispatcher = new FactoryDecisionDispatcher({ controller, transitionService, storage, executePhaseKickoff });
+
+    await dispatcher.runOnce(new Date('2030-01-01T00:00:00Z'));
+    expect((await storage.listPendingStarts('org-1', PROJECT_ID))[0]?.status).toBe('retry');
+    await dispatcher.runOnce(new Date('2030-01-01T00:01:00Z'));
+
+    const [pending] = await storage.listPendingStarts('org-1', PROJECT_ID);
+    expect(executePhaseKickoff).toHaveBeenCalledOnce();
+    expect(pending?.status).toBe('sent');
+    expect(await storage.runBindingStopRequested({ orgId: 'org-1', bindingId: pending!.bindingId })).toBe(true);
   });
 
   it('redelivers a kickoff notification across consecutive ending runs until the session wakes', async () => {
