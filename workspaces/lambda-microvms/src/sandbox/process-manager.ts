@@ -95,9 +95,18 @@ export class LambdaMicrovmProcessHandle extends ProcessHandle {
   }
 
   #end(code: number): number {
+    this.#setExit(code);
+    this.#reportExit(this.#exitCode!);
+    return this.#exitCode!;
+  }
+
+  /**
+   * Record the exit, and tell the base class it happened: it is often after `wait()` returned (something the command
+   * left behind held the output), and the process manager keeps the run's abort listener until then.
+   */
+  #setExit(code: number): void {
     this.#exitCode ??= code;
-    this.#reportExit(this.#exitCode);
-    return this.#exitCode;
+    this.notifyExited();
   }
 
   /** Wait while paused, or until `ms` passes (or the reader is paused, resumed or stopped meanwhile). */
@@ -141,7 +150,6 @@ export class LambdaMicrovmProcessHandle extends ProcessHandle {
         const state = e instanceof MicrovmGoneError ? e : await this.endpoint.state().catch((err: unknown) => err);
         if (state instanceof MicrovmGoneError) {
           this.emitStderr(`\n[the sandbox ended: ${state.message}]\n`);
-          this.#exitCode = 137;
           return this.#end(137);
         }
         const suspended = state === 'SUSPENDED' || state === 'SUSPENDING';
@@ -163,7 +171,7 @@ export class LambdaMicrovmProcessHandle extends ProcessHandle {
         if (!exitKnown) this.#reportExit(r.exitCode);
         exitKnown = true;
         if (r.running === false) {
-          this.#exitCode = r.exitCode;
+          this.#setExit(r.exitCode);
           return r.exitCode;
         }
       }

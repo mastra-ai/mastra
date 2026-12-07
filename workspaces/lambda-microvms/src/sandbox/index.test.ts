@@ -106,6 +106,22 @@ describe('LambdaMicrovmSandbox commands and files', () => {
     expect(r).toMatchObject({ exitCode: 0, stdout: 'hi\n' });
   });
 
+  it('reports the exit of a command whose left-behind child held its output, once that child ends', async () => {
+    // The process manager drops a run's abort listener when the handle reports the exit (#32199): a provider that
+    // learns it after wait() returned has to report it, or the listener stays for the life of the abort signal.
+    const sandbox = make();
+    const run = new AbortController();
+    const h = await sandbox.processes.spawn('sleep 1 & exit 0', { abortSignal: run.signal });
+    expect((await h.wait()).exitCode).toBe(0);
+    expect(h.exitCode).toBeUndefined();
+    const exited = await Promise.race([
+      h.whenExited().then(() => true),
+      new Promise<boolean>(resolve => setTimeout(resolve, 8_000, false)),
+    ]);
+    expect(exited).toBe(true);
+    expect(h.exitCode).toBe(0);
+  }, 15_000);
+
   it('streams a background process, takes stdin and closes it', async () => {
     const sandbox = make();
     const seen: string[] = [];
