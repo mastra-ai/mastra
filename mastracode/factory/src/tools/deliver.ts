@@ -39,7 +39,7 @@ export type FactoryDeliveryResult =
    * next checks its inbox, not now.
    */
   | { delivered: 'woken' | 'mid-run' | 'persisted' | 'summarized'; notificationId: string; reason?: string }
-  /** Stored until the sender's `notBefore`; the dispatcher delivers it at `deliverAt`. */
+  /** A `notBefore` message the policy deferred; a dispatcher delivers it at `deliverAt`. */
   | { delivered: 'deferred'; notificationId: string; deliverAt: Date }
   | {
       delivered: 'skipped';
@@ -160,10 +160,13 @@ export async function deliverFactorySessionNotification({
     case 'discard':
       return { delivered: 'skipped', notificationId, reason: 'discarded' };
     case 'defer':
-      // Only the policy's not-before deferral carries exactly that time. A
-      // defer to now (no session here runs the thread) is still `persisted`.
-      if (notBefore && result.decision.deliverAt?.getTime() === notBefore.getTime()) {
-        return { delivered: 'deferred', notificationId, deliverAt: notBefore };
+      // A held message is deferred either to its not-before time by the
+      // policy, or to now when no session here runs the thread, which happens
+      // when that time passed between the check above and the policy's own.
+      // Either way a dispatcher delivers it at `deliverAt`, so the sender hears
+      // when. Without `notBefore`, a defer to now is reported as `persisted`.
+      if (notBefore && result.decision.deliverAt) {
+        return { delivered: 'deferred', notificationId, deliverAt: result.decision.deliverAt };
       }
       return { delivered: 'persisted', notificationId, ...reason };
     default:

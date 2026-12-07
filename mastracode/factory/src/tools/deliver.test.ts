@@ -262,6 +262,30 @@ describe('deliverFactorySessionNotification', () => {
     );
   });
 
+  it('reports a held message as deferred when its time passed before the policy deferred it to now', async () => {
+    // Checked against an earlier clock than the policy's: no session was created, and nobody here runs the thread.
+    const { controller, sessions } = setup({ offline: true });
+    const now = new Date();
+    const codeAgent = {
+      sendNotificationSignal: vi.fn(async () => ({
+        record: { id: 'notification-9' },
+        decision: { action: 'defer', deliverAt: now, hold: true },
+      })),
+    };
+
+    const result = await deliverFactorySessionNotification({
+      controller: controller as unknown as FactoryDeliveryController,
+      sessions,
+      runs: RUNS,
+      target: { sessionId: 'session-b', threadId: 'thread-stored' },
+      notification: MESSAGE,
+      notBefore: new Date(now.getTime() + 60_000),
+      agent: codeAgent as never,
+    });
+
+    expect(result).toEqual({ delivered: 'deferred', notificationId: 'notification-9', deliverAt: now });
+  });
+
   it('reports a discarded notification as skipped', async () => {
     const { deliver } = setup({ action: 'discard' });
     await expect(deliver()).resolves.toEqual({
