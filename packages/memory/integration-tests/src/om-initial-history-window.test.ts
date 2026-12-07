@@ -277,4 +277,122 @@ describe.each(stores)('Observational Memory on a long thread that has never been
     expect(observerPrompts[0]).toContain('Paged fact 245.');
     expect(observerPrompts[0]).not.toContain('Paged fact 285.');
   });
+
+  it('does not let stored working-memory signals use up the window budget', async () => {
+    const observerPrompts: string[] = [];
+    const memory = createMemory(observerPrompts);
+    const threadId = 'signal-thread';
+    const resourceId = 'signal-resource';
+    await memory.createThread({ threadId, resourceId, title: 'Signal thread' });
+    const rows = historyRows(threadId, resourceId, 300, 'Signal');
+    // Working-memory snapshots interleaved with the newest history, each larger than a history row.
+    const signals = Array.from({ length: 120 }, (_, index): MastraDBMessage => {
+      const id = `wm-${String(index).padStart(3, '0')}`;
+      const createdAt = new Date(rows[180 + index]!.createdAt.getTime() + 500);
+      return {
+        id,
+        threadId,
+        resourceId,
+        role: 'signal',
+        type: 'working-memory',
+        createdAt,
+        content: {
+          format: 2,
+          parts: [{ type: 'text', text: `# User\n- note ${index}: ${FILLER} ${FILLER} ${FILLER}` }],
+          metadata: {
+            signal: {
+              id,
+              type: 'state',
+              tagName: 'working-memory',
+              createdAt: createdAt.toISOString(),
+              metadata: { state: { id: 'working-memory', cacheKey: 'wm', mode: 'snapshot' } },
+            },
+          },
+        },
+      } as MastraDBMessage;
+    });
+    await seed([...rows, ...signals]);
+
+    const result = await (await memory.omEngine)!.observe({ threadId, resourceId });
+
+    // Signals are never observed, so they must not count toward the window either: the window
+    // still holds enough history to reach the threshold and is observed on this call.
+    expect(result.observed).toBe(true);
+    expect(observerPrompts[0]).toContain('Signal fact 299.');
+    expect(observerPrompts[0]).not.toContain('# User');
+    expect(result.record.observedMessageIds?.length).toBeGreaterThan(40);
+  });
+
+  it('bounds the combined first read when the resource has a branch', async () => {
+    const observerPrompts: string[] = [];
+    const memory = createMemory(observerPrompts, 'resource');
+    const resourceId = 'branched-resource';
+    await memory.createThread({ threadId: 'older-thread', resourceId, title: 'Older' });
+    await memory.createThread({ threadId: 'newer-thread', resourceId, title: 'Newer' });
+    const older = historyRows('older-thread', resourceId, 150, 'Older');
+    const newer = historyRows('newer-thread', resourceId, 150, 'Newer', Date.UTC(2026, 1, 1));
+    await seed([...older, ...newer]);
+    await memory.branchThread({ threadId: 'older-thread', branchPointMessageId: 'Older-010' });
+
+    const unobserved = await (await memory.omEngine)!.loadUnobservedMessages({ threadId: 'newer-thread', resourceId });
+
+    // Each thread is read up to its own window; the newer thread alone fills one window, so the
+    // older thread's window is trimmed away.
+    const ids = unobserved.map(message => message.id);
+    expect(ids).toContain('Newer-149');
+    expect(ids.filter(id => id.startsWith('Older-'))).toEqual([]);
+    expect(ids.length).toBeLessThan(100);
+  });
+
+  it('shows only the newest window of another thread when the record has no cursor yet', async () => {
+    const memory = createMemory([], 'resource');
+    const resourceId = 'other-threads-resource';
+    await memory.createThread({ threadId: 'other-thread', resourceId, title: 'Other' });
+    await memory.createThread({ threadId: 'current-thread', resourceId, title: 'Current' });
+    await seed(historyRows('other-thread', resourceId, 300, 'Other'));
+
+    const om = (await memory.omEngine)!;
+    const record = await om.getOrCreateRecord('current-thread', resourceId);
+    expect(record.lastObservedAt).toBeUndefined();
+
+    const context = (await om.getOtherThreadsContext(resourceId, 'current-thread')) ?? '';
+    expect(context).toContain('Other fact 299.');
+    expect(context).not.toContain('Other fact 000.');
+    expect(context.match(/Other fact \d{3}\./g)?.length ?? 0).toBeLessThan(100);
+  });
+
+  it('reads each thread only up to its own window and keeps one window across the resource', async () => {
+    const observerPrompts: string[] = [];
+    const memory = createMemory(observerPrompts, 'resource');
+    const resourceId = 'many-threads-resource';
+    await memory.createThread({ threadId: 'older-thread', resourceId, title: 'Older' });
+    await memory.createThread({ threadId: 'newer-thread', resourceId, title: 'Newer' });
+    const older = historyRows('older-thread', resourceId, 300, 'Older');
+    // The older thread's newest message alone is larger than a whole window, so its window is the
+    // largest and would be observed first if the resource-wide trim did not drop it.
+    older[299] = {
+      ...older[299]!,
+      content: { format: 2, parts: [{ type: 'text', text: `Older fact 299. ${FILLER.repeat(150)}` }] },
+    };
+    await seed([...older, ...historyRows('newer-thread', resourceId, 300, 'Newer', Date.UTC(2026, 1, 1))]);
+
+    const memoryStore = (await storage.getStore('memory'))!;
+    const listMessages = memoryStore.listMessages.bind(memoryStore);
+    let rowsRead = 0;
+    memoryStore.listMessages = (async (args: Parameters<typeof listMessages>[0]) => {
+      const result = await listMessages(args);
+      rowsRead += result.messages.length;
+      return result;
+    }) as typeof memoryStore.listMessages;
+
+    const result = await (await memory.omEngine)!.observe({ threadId: 'newer-thread', resourceId });
+
+    expect(result.observed).toBe(true);
+    // Each thread's window fits in two 50-row pages; reading either thread in full takes 300 rows.
+    expect(rowsRead).toBeLessThanOrEqual(2 * 100);
+    // Both windows together are more than one window, so the older thread's newest rows are trimmed.
+    const prompt = observerPrompts.join('\n');
+    expect(prompt).toContain('Newer fact 299.');
+    expect(prompt).not.toContain('Older fact 299.');
+  });
 });

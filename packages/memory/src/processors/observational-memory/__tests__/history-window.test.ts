@@ -65,6 +65,26 @@ describe('readNewestWindow', () => {
     expect(window.at(-1)!.id).toBe('text-198');
   });
 
+  it('keeps each message once when a row arriving between page reads shifts the next page', async () => {
+    const tokenCounter = new TokenCounter();
+    const rows = Array.from({ length: 200 }, (_, index) => textRow(index));
+    const windowTokens = await tokenCounter.countMessagesAsync(rows.slice(-80));
+    const newestFirst = [...rows].reverse();
+
+    // After page 0 is read a new row lands, so every later offset page starts one row earlier
+    // and repeats the last row of the page before it.
+    const window = await readNewestWindow({ tokenCounter, windowTokens, skip: () => false }, async (page, perPage) => {
+      const start = page === 0 ? 0 : page * perPage - 1;
+      const slice = newestFirst.slice(start, start + perPage);
+      return { messages: slice, hasMore: start + perPage < newestFirst.length };
+    });
+
+    const ids = window.map(message => message.id);
+    expect(new Set(ids).size).toBe(ids.length);
+    expect(ids.at(-1)).toBe('text-199');
+    expect(await tokenCounter.countMessagesAsync(window)).toBeGreaterThanOrEqual(windowTokens);
+  });
+
   it('counts images the way the observation threshold does', async () => {
     // Measured 1x1 images cost far less than Anthropic's estimate for an image of unknown size.
     vi.mocked(probeImageSize).mockResolvedValue({ width: 1, height: 1 } as never);
