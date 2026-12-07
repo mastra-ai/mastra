@@ -84,14 +84,24 @@ const OWN_ANSWER_CARD = new Set(['ask_user', 'submit_plan', 'request_access']);
  * card (`ask_user` in a program) is answered as that tool, with what it asked; the call id and prompt id
  * stay the program's, since resuming the program hands the answer to the nested call.
  *
- * A nested `ask_user` whose question didn't survive (Code Mode caps the payloads it streams) stays the
- * program's suspension, so it is answered through the nested tool's resume schema instead.
+ * A nested call whose card would lose what it asks (Code Mode caps the payloads it streams) stays the
+ * program's suspension, so it is answered through the nested tool's resume schema instead: an
+ * `ask_user` without its question, or a `request_access` that doesn't say which path it wants.
  */
 export function suspensionToAnswer(prompt: SuspensionPrompt): SuspensionPrompt {
   const nested = getCodeModeSuspension(prompt.suspendPayload);
   if (!nested || !OWN_ANSWER_CARD.has(nested.call.tool)) return prompt;
   if (nested.call.tool === 'ask_user' && !askUserPayload(nested.suspendPayload)) return prompt;
+  if (nested.call.tool === 'request_access' && !requestedPath(nested.suspendPayload)) return prompt;
   return { ...prompt, toolName: nested.call.tool, suspendPayload: nested.suspendPayload };
+}
+
+function requestedPath(payload: unknown): string | undefined {
+  const path =
+    payload !== null && typeof payload === 'object'
+      ? (payload as { requestedPath?: unknown }).requestedPath
+      : undefined;
+  return typeof path === 'string' && path.length > 0 ? path : undefined;
 }
 
 /**

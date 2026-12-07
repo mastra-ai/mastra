@@ -299,6 +299,28 @@ describe('a suspended tool with a resume schema', () => {
     expect(screen.getAllByRole('button', { name: /execute/i })).toHaveLength(1);
   });
 
+  it("doesn't offer to grant access for a Code Mode nested request_access that names no path", async () => {
+    const sessionFixture = stubPreparingSession({ materialized: true, autoAgentEnd: false });
+    const { client: queryClient } = renderThread();
+    await releaseSession(sessionFixture.finishWorkspace, queryClient);
+
+    await act(async () => {
+      await sessionFixture.emit({
+        ...codeModeSuspension,
+        suspendPayload: {
+          ...codeModeSuspension.suspendPayload,
+          call: { key: 'k1', tool: 'request_access' },
+          // Code Mode caps a large suspend payload to a truncated JSON string.
+          suspendPayload: '{"requestedPath":"/repo/sec…',
+          resumeSchema: { type: 'string' },
+        },
+      });
+    });
+
+    expect(await screen.findByRole('region', { name: 'Answer request_access' })).toBeInTheDocument();
+    expect(screen.queryByRole('button', { name: /^Allow access/ })).toBeNull();
+  });
+
   it('keeps the question card for a tool without a schema', async () => {
     const sessionFixture = stubPreparingSession({ materialized: true, autoAgentEnd: false });
     const { client: queryClient } = renderThread();
