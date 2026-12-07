@@ -29,7 +29,10 @@ export interface OrchestrationWorkerConfig {
    * For terminal events handled by this worker's processor, awaited before publishing
    * the terminal result or deleting the snapshot. Must be idempotent.
    * A rejection withholds finish publication and asks the transport to redeliver.
-   * Only Redis Streams and Valkey Streams bypass their delivery attempt cap;
+   * Callback and finish publication failures retry without the delivery attempt cap;
+   * other failures handling the terminal event keep the normal delivery budget,
+   * counted per process.
+   * Only Redis Streams and Valkey Streams bypass their transport delivery cap;
    * local-only deliveries retry in memory and do not survive process restart.
    * Delegated events are handled by the run owner's processor, not this worker's.
    * To observe delegated runs, all processors that can own those runs

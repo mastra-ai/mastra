@@ -174,6 +174,29 @@ describe('evented terminal publication ordering', () => {
     );
   });
 
+  it('fails the run when end processing keeps failing with a terminal callback configured', async () => {
+    const { args, mastra, processor, store, endEvent, events } = await setup();
+    await processor.end(args);
+    const event = endEvent();
+    vi.spyOn(store, 'loadWorkflowSnapshot').mockRejectedValue(new Error('SQLITE_BUSY: database is locked'));
+    const onWorkflowTerminal = vi.fn(async () => {});
+    const consumer = new TerminalProcessor({ mastra, onWorkflowTerminal });
+    const failures = () => events.filter(({ topic, event }) => topic === 'workflows' && event.type === 'workflow.fail');
+
+    for (let deliveryAttempt = 1; deliveryAttempt < 3; deliveryAttempt++) {
+      expect(await consumer.handle({ ...event, deliveryAttempt })).toEqual({ ok: false, retry: true });
+    }
+    expect(failures()).toEqual([]);
+
+    expect(await consumer.handle({ ...event, deliveryAttempt: 3 })).toEqual({ ok: false, retry: false });
+    expect(failures()).toHaveLength(1);
+    expect(failures()[0]!.event.data.prevResult.error.message).toContain('SQLITE_BUSY');
+
+    expect(await consumer.handle({ ...event, deliveryAttempt: 4 })).toEqual({ ok: false, retry: false });
+    expect(failures()).toHaveLength(1);
+    expect(onWorkflowTerminal).not.toHaveBeenCalled();
+  });
+
   for (const nested of [false, true]) {
     describe(nested ? 'nested run' : 'top-level run', () => {
       for (const boundary of ['watch', 'workflow.end']) {
