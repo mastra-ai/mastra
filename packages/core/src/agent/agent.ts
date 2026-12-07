@@ -190,7 +190,7 @@ import type {
 import { validateToolInput } from '../tools/validation';
 import type { DynamicArgument } from '../types';
 import type { ToolOptions } from '../utils';
-import { makeCoreTool, createMastraProxy, ensureToolProperties, deepMerge, rebindProcessorTools } from '../utils';
+import { makeCoreTool, createMastraProxy, ensureToolProperties, deepMerge, refreshStepToolsForCaller } from '../utils';
 import { resolveDynamicArgument } from '../utils/dynamic-argument';
 import { slugify } from '../utils/slugify';
 import type { IMastraVoice } from '../voice';
@@ -16707,19 +16707,6 @@ export class Agent<
     const executionFence = await this.#claimExecution(runId, 'acquire');
     let requestTools: Record<string, CoreTool> | undefined;
     const rebuiltTools = new Map<RunRegistryEntry, Record<string, CoreTool>>();
-    const refresh = (
-      built: Record<string, CoreTool>,
-      current: Record<string, CoreTool>,
-      previous: Record<string, CoreTool> | undefined,
-    ) => {
-      const next = { ...current };
-      for (const [name, tool] of Object.entries(built)) {
-        // A name missing from current but present in previous was withheld by a processor.
-        const configured = name in current ? current[name] === previous?.[name] : !previous || !(name in previous);
-        if (configured) next[name] = tool;
-      }
-      return next;
-    };
     let initialToolCalls: ToolCallChunk[];
     let resumedText: { priorText: string; stepText: string } | undefined;
     let resumeOffset: number | 'latest';
@@ -16820,10 +16807,7 @@ export class Agent<
         }
         for (const reg of new Set([entry, getRunRegistryEntry(runId, this.#mastra)])) {
           if (reg)
-            rebuiltTools.set(
-              reg,
-              rebindProcessorTools(refresh(requestTools, reg.tools ?? {}, reg.requestTools), resumeRequestContext),
-            );
+            rebuiltTools.set(reg, refreshStepToolsForCaller(reg.tools ?? {}, requestTools, resumeRequestContext));
         }
       }
       // Checked against the tools the suspended call will execute: this call's build for a warm resume, the tools
@@ -16851,18 +16835,6 @@ export class Agent<
           throw error;
         }
       }
-      // Later steps of a warm resume use the tools built for this call (#31588). Cold resumes already
-      // rebuilt everything in prepare() above.
-      for (const [reg, tools] of rebuiltTools) {
-        reg.tools = tools;
-        // Later steps start from this caller's build alone. Processors add or withhold tools
-        // again on every step, so nothing from the earlier build needs carrying over.
-        reg.baseTools = requestTools;
-        // Tools this rebuild did not produce still hold their earlier build, so
-        // keep that as their baseline; otherwise a later resume can never refresh them.
-        reg.requestTools = { ...reg.requestTools, ...requestTools };
-        if (options?.delegation) reg.delegation = resolvedOptions.delegation;
-      }
       if (resumeRequestContext) await this.coverMemory(executionFence, resumeRequestContext);
       ({ toolCalls: initialToolCalls, resumedText } = await this.#loadSuspendedIteration(runId));
       // Skip events already broadcast by the original run (e.g. the SUSPENDED
@@ -16882,6 +16854,15 @@ export class Agent<
       await agentThreadStreamRuntime.reacquireParkedRunLease(runId, this.getPubSub(), executionFence.generation);
 
       await this.loadRecalledMessages(runId, coldSnapshot, resumeRequestContext);
+      // Publish a warm resume's tools only after setup succeeds, so a rejected attempt
+      // cannot change the paused step's tool map for the next caller.
+      for (const [reg, tools] of rebuiltTools) {
+        reg.tools = tools;
+        // Later steps start from this caller's build alone; processors run again on each step.
+        reg.baseTools = requestTools;
+        reg.requestTools = requestTools;
+        if (options?.delegation) reg.delegation = resolvedOptions.delegation;
+      }
       // A rejected resume must not replace the context of the active segment.
       entry.requestContext = resumeRequestContext;
       entry.requestContextRebuilt = false;
@@ -16905,7 +16886,10 @@ export class Agent<
       reg.resumeToolCallId = resolvedOptions.toolCallId;
       // This process holds the resume's live request, so its steps adopt the tools built here
       // instead of rebuilding them from the snapshot.
-      if (!coldSnapshot) reg.toolsSegment = undefined;
+      if (!coldSnapshot) {
+        reg.toolsSegment = undefined;
+        reg.toolsRequestContext = undefined;
+      }
     }
 
     // Install a fresh abort controller for the resumed segment. The original

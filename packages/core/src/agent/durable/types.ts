@@ -867,10 +867,7 @@ export interface RunRegistryEntry {
    */
   baseTools?: Record<string, CoreTool>;
   /**
-   * The tools built for the request that started (or last resumed) the run.
-   * A warm resume rebuilds these with the resuming call's request context and
-   * swaps out only entries that still hold one of them, so processor-added or
-   * replaced tools are kept (#25960).
+   * @deprecated Legacy request-built tool identity baseline for older adapters. New execution does not read it.
    */
   requestTools?: Record<string, CoreTool>;
   /**
@@ -880,8 +877,13 @@ export interface RunRegistryEntry {
    */
   toolsSegment?: string;
   /**
+   * The request context a segment's tools were rebuilt with. Their closures write to it, for
+   * example the delegation bail flag, so later steps in the segment read it from here.
+   */
+  toolsRequestContext?: RequestContext;
+  /**
    * The method that started the run (`stream` or `generate`). A warm resume
-   * rebuilds `requestTools` for this method, so a streamed run's sub-agents keep
+   * rebuilds its tools for this method, so a streamed run's sub-agents keep
    * streaming whatever the resume's `closeOnSuspend` is (#29436).
    */
   methodType?: AgentMethodType;
