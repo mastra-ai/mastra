@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { parseBuildLogLine } from './build-log-line';
+import { pairRepoResults, parseBuildLogLine } from './build-log-line';
 
 const DIGEST = 'f'.repeat(64);
 
@@ -75,5 +75,66 @@ describe('parseBuildLogLine', () => {
       level: 'debug',
       text: 'Uploading layer: c4d0e9eb [x]',
     });
+  });
+
+  it('reads a repository result line the template printed', () => {
+    expect(
+      parseBuildLogLine(
+        '[2026-12-07T21:41:38.000Z] [info] [builder 4/15] [stdout]: ::mastra-repo-result {"repo":"docs","step":"clone","status":"failed","error":"fatal: repository not found"}',
+      ),
+    ).toMatchObject({
+      kind: 'result',
+      label: 'Step 4/15',
+      result: { repo: 'docs', step: 'clone', status: 'failed', error: 'fatal: repository not found' },
+    });
+    expect(
+      parseBuildLogLine(
+        '[builder 4/15] [stdout]: ::mastra-repo-result {"repo":"mastra","step":"clone","status":"ok","path":"/home/user/mastra","url":"https://github.com/mastra-ai/mastra"}',
+      ).result,
+    ).toEqual({
+      repo: 'mastra',
+      step: 'clone',
+      status: 'ok',
+      path: '/home/user/mastra',
+      url: 'https://github.com/mastra-ai/mastra',
+    });
+    expect(parseBuildLogLine('[builder 4/15] [stdout]: ::mastra-repo-result {broken').kind).toBe('stdout');
+  });
+
+  it('reads a build helper step as its action and unquoted arguments', () => {
+    expect(
+      parseBuildLogLine(
+        "[builder 7/15] RUN sh .mastra-sandbox/mastra-repo setup mastra 'sleep 30 && echo '\\''rig-check-4'\\'''",
+      ).repoStep,
+    ).toEqual({ action: 'setup', repo: 'mastra', args: ["sleep 30 && echo 'rig-check-4'"] });
+    expect(
+      parseBuildLogLine(
+        "[builder 4/15] RUN sh .mastra-sandbox/mastra-repo clone mastra 'https://github.com/mastra-ai/mastra' GH_TOKEN_0",
+      ).repoStep,
+    ).toEqual({ action: 'clone', repo: 'mastra', args: ['https://github.com/mastra-ai/mastra', 'GH_TOKEN_0'] });
+    expect(
+      parseBuildLogLine('CACHED [builder 3/15] RUN : install the mastra-repo build helper && mkdir -p x').repoStep,
+    ).toEqual({
+      action: 'install',
+      args: [],
+    });
+    expect(
+      parseBuildLogLine(
+        `[builder 14/14] RUN mkdir -p "$(dirname ".mastra-sandbox/workspace-setup")" && printf '%s' 'sha256:46a4' > ".mastra-sandbox/workspace-setup"`,
+      ).repoStep,
+    ).toEqual({ action: 'workspace-done', args: [] });
+    expect(parseBuildLogLine('[builder 2/15] RUN pnpm install').repoStep).toBeUndefined();
+  });
+
+  it('pairs each helper step with the result it printed, and only that one', () => {
+    const lines = pairRepoResults(
+      [
+        "[builder 4/9] RUN sh .mastra-sandbox/mastra-repo setup web 'exit 1'",
+        '[builder 4/9] [stdout]: ::mastra-repo-result {"repo":"api","step":"setup","status":"ok"}',
+        '[builder 4/9] [stdout]: ::mastra-repo-result {"repo":"web","step":"setup","status":"failed"}',
+      ].map(parseBuildLogLine),
+    );
+    expect(lines[0]?.outcome).toEqual({ repo: 'web', step: 'setup', status: 'failed' });
+    expect(lines.map(line => line.paired ?? false)).toEqual([false, false, true]);
   });
 });

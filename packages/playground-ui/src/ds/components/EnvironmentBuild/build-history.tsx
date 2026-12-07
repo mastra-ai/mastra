@@ -1,6 +1,7 @@
-import { useState } from 'react';
+import { useEffect, useState } from 'react';
 import type { ReactNode } from 'react';
-import { ENVIRONMENT_BUILD_STATUS, formatEnvironmentBuildTime, isEnvironmentBuildActive } from './environment-build';
+import { EnvironmentBuildTime } from './build-time';
+import { ENVIRONMENT_BUILD_STATUS, isEnvironmentBuildActive } from './environment-build';
 import type { EnvironmentBuild } from './environment-build';
 import { Badge } from '@/ds/components/Badge';
 import { DisclosureChevron } from '@/ds/components/DisclosureChevron';
@@ -44,8 +45,13 @@ function BuildHistoryRows({
   error: string | undefined;
   renderDetail: (build: EnvironmentBuild) => ReactNode;
 }) {
-  // Rows the reader opened or closed; the rest follow the default.
+  // Rows the reader opened or closed, plus rows that opened on their own; the rest follow the default.
   const [toggled, setToggled] = useState<Record<string, boolean>>({});
+  const autoOpen = builds?.[0] && opensByDefault(builds[0]) ? builds[0].buildId : undefined;
+  // A row that opened on its own stays open when its build finishes, so it doesn't close under the reader.
+  useEffect(() => {
+    if (autoOpen) setToggled(previous => (autoOpen in previous ? previous : { ...previous, [autoOpen]: true }));
+  }, [autoOpen]);
 
   if (error) {
     return (
@@ -61,8 +67,7 @@ function BuildHistoryRows({
     <>
       {builds.map((build, index) => {
         const status = ENVIRONMENT_BUILD_STATUS[build.status];
-        const expanded =
-          toggled[build.buildId] ?? (index === 0 && (isEnvironmentBuildActive(build) || build.status === 'failed'));
+        const expanded = toggled[build.buildId] ?? (index === 0 && opensByDefault(build));
         return (
           <div key={build.buildId} role="listitem" className="flex flex-col gap-3">
             <button
@@ -76,13 +81,9 @@ function BuildHistoryRows({
               <Badge size="sm" variant={status.variant}>
                 {status.label}
               </Badge>
-              <Txt as="span" variant="meta" tone="muted">
-                {build.finishedAt
-                  ? formatEnvironmentBuildTime(build.finishedAt)
-                  : build.startedAt
-                    ? formatEnvironmentBuildTime(build.startedAt)
-                    : ''}
-              </Txt>
+              {(build.finishedAt ?? build.startedAt) && (
+                <EnvironmentBuildTime iso={build.finishedAt ?? build.startedAt ?? ''} />
+              )}
               <Txt
                 as="span"
                 font="mono"
@@ -100,4 +101,8 @@ function BuildHistoryRows({
       })}
     </>
   );
+}
+
+function opensByDefault(build: EnvironmentBuild): boolean {
+  return isEnvironmentBuildActive(build) || build.status === 'failed';
 }

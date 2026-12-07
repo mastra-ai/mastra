@@ -1,4 +1,4 @@
-export type BuildLogLineKind = 'step' | 'stderr' | 'stdout' | 'plain';
+export type BuildLogLineKind = 'step' | 'stderr' | 'stdout' | 'plain' | 'result';
 
 export interface BuildLogLine {
   kind: BuildLogLineKind;
@@ -11,7 +11,39 @@ export interface BuildLogLine {
   step?: { index: string; total: string };
   /** The step came from the cache, so it did not run in this build. */
   cached?: boolean;
+  /** A repository step's outcome, printed by the template as a `::mastra-repo-result` line. */
+  /** A repository step run through the build helper, read from its `RUN` command. */
+  repoStep?: { action: string; repo?: string; args: string[] };
+  /** On a helper step: the result line it printed, once {@link pairRepoResults} found it. */
+  outcome?: NonNullable<BuildLogLine['result']>;
+  /** On a result line: it belongs to the step above it, which now shows it. */
+  paired?: boolean;
+  result?: { repo: string; step: string; status: 'ok' | 'failed'; error?: string; path?: string; url?: string };
   text: string;
+}
+
+const REPO_RESULT_PREFIX = '::mastra-repo-result ';
+
+function parseRepoResult(text: string): BuildLogLine['result'] {
+  const start = text.indexOf(REPO_RESULT_PREFIX);
+  if (start < 0) return undefined;
+  try {
+    const value = JSON.parse(text.slice(start + REPO_RESULT_PREFIX.length).trim()) as Record<string, unknown>;
+    const { repo, step, status, error, path, url } = value;
+    if (typeof repo !== 'string' || typeof step !== 'string' || (status !== 'ok' && status !== 'failed')) {
+      return undefined;
+    }
+    return {
+      repo,
+      step,
+      status,
+      ...(typeof error === 'string' && error.trim() ? { error: error.trim() } : {}),
+      ...(typeof path === 'string' && path ? { path } : {}),
+      ...(typeof url === 'string' && url ? { url } : {}),
+    };
+  } catch {
+    return undefined;
+  }
 }
 
 const ANSI = /\u001b\[[0-9;]*[A-Za-z]/g;
@@ -57,7 +89,83 @@ export function parseBuildLogLine(raw: string): BuildLogLine {
     rest = rest.slice(prefix.length);
   }
   const stream = STREAM.exec(rest);
-  if (stream) return { ...line, kind: stream[1] as 'stderr' | 'stdout', text: rest.slice(stream[0].length) };
-  if (step) return { ...line, kind: 'step', text: rest.replace(DIGEST, '') };
+  if (stream) {
+    const text = rest.slice(stream[0].length);
+    const result = parseRepoResult(text);
+    if (result) return { ...line, kind: 'result', result, text };
+    return { ...line, kind: stream[1] as 'stderr' | 'stdout', text };
+  }
+  if (step) {
+    const text = rest.replace(DIGEST, '');
+    const repoStep = parseRepoStep(text);
+    return { ...line, kind: 'step', text, ...(repoStep ? { repoStep } : {}) };
+  }
   return { ...line, kind: 'plain', text: rest };
+}
+
+const HELPER_INSTALL = /^RUN : install the mastra-repo build helper\b/;
+const WORKSPACE_MARKER = /^RUN mkdir -p .*> "\.mastra-sandbox\/workspace-setup"$/;
+const HELPER_CALL = /^RUN (?:\w+=\S* )*sh \.mastra-sandbox\/mastra-repo (.*)$/;
+
+/** The build helper step a `RUN` line runs, with its arguments unquoted. */
+function parseRepoStep(text: string): BuildLogLine['repoStep'] {
+  if (HELPER_INSTALL.test(text)) return { action: 'install', args: [] };
+  if (WORKSPACE_MARKER.test(text)) return { action: 'workspace-done', args: [] };
+  const call = HELPER_CALL.exec(text);
+  if (!call) return undefined;
+  const [action, repo, ...args] = shellWords(call[1] ?? '');
+  if (!action) return undefined;
+  return { action, ...(repo ? { repo } : {}), args };
+}
+
+/** Splits a shell command line into words, undoing single and double quotes. */
+function shellWords(input: string): string[] {
+  const words: string[] = [];
+  let word = '';
+  let started = false;
+  for (let i = 0; i < input.length; i++) {
+    const char = input.charAt(i);
+    if (char === "'") {
+      const end = input.indexOf("'", i + 1);
+      word += input.slice(i + 1, end < 0 ? undefined : end);
+      i = end < 0 ? input.length : end;
+      started = true;
+    } else if (char === '"') {
+      const end = input.indexOf('"', i + 1);
+      word += input.slice(i + 1, end < 0 ? undefined : end);
+      i = end < 0 ? input.length : end;
+      started = true;
+    } else if (char === '\\' && i + 1 < input.length) {
+      word += input.charAt(++i);
+      started = true;
+    } else if (char === ' ') {
+      if (started) words.push(word);
+      word = '';
+      started = false;
+    } else {
+      word += char;
+      started = true;
+    }
+  }
+  if (started) words.push(word);
+  return words;
+}
+
+/**
+ * Hands each build helper step the result line it printed, so the step can
+ * show how it went, and marks those result lines as paired. A result belongs
+ * to the nearest helper step above it for the same repository and step.
+ */
+export function pairRepoResults(lines: BuildLogLine[]): BuildLogLine[] {
+  const out = lines.map(line => ({ ...line }));
+  let open: BuildLogLine | undefined;
+  for (const line of out) {
+    if (line.kind === 'step') open = line.repoStep ? line : undefined;
+    else if (line.result && open?.repoStep?.action === line.result.step && open.repoStep.repo === line.result.repo) {
+      open.outcome = line.result;
+      line.paired = true;
+      open = undefined;
+    }
+  }
+  return out;
 }

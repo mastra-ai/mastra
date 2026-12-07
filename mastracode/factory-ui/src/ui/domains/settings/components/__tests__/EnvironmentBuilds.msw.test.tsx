@@ -67,7 +67,7 @@ function recordPatches(holder: { environment: FactoryEnvironmentPayload }) {
 }
 
 function renderEnvironmentSettings() {
-  renderWithProviders(
+  return renderWithProviders(
     <MemoryRouter initialEntries={[`/factories/${FACTORY_ID}/settings/factory`]}>
       <Routes>
         <Route path="/factories/:factoryId/settings/factory" element={<FactoryManagementSection />} />
@@ -80,6 +80,7 @@ function renderEnvironmentSettings() {
 describe('Environment builds', () => {
   afterEach(() => {
     vi.unstubAllGlobals();
+    localStorage.clear();
   });
 
   it('shows no build blocks for a sandbox without the builds capability', async () => {
@@ -358,6 +359,35 @@ describe('Environment builds', () => {
     expect(offsets).toEqual([0, 1, 3]);
   }, 15_000);
 
+  it('keeps a running build open when it finishes, so the log stays where the reader is', async () => {
+    const holder = {
+      environment: environmentPayload({ build: { buildId: 'bld-1', attemptedAt: '2026-10-08T10:00:00Z' } }),
+    };
+    useFactory();
+    useEnvironment(holder);
+    let logReads = 0;
+    server.use(
+      http.get(`${ENVIRONMENT_URL}/builds/:buildId`, ({ params, request }) => {
+        const offset = new URL(request.url).searchParams.get('logsOffset');
+        const status = logReads >= 2 ? 'ready' : 'building';
+        if (offset === null) return HttpResponse.json({ build: { buildId: params.buildId, status } });
+        logReads += 1;
+        return HttpResponse.json({
+          build: { buildId: params.buildId, status, logs: logReads === 1 ? ['Step 1/1'] : [] },
+        });
+      }),
+    );
+
+    renderEnvironmentSettings();
+
+    const row = await screen.findByRole('button', { name: 'Build bld-1' });
+    expect(row).toHaveAttribute('aria-expanded', 'true');
+    expect(await screen.findByText('Step 1/1')).toBeInTheDocument();
+    await waitFor(() => expect(within(row).getByText('Ready')).toBeInTheDocument(), { timeout: 15_000 });
+    expect(row).toHaveAttribute('aria-expanded', 'true');
+    expect(screen.getByLabelText('Build log')).toHaveTextContent('Step 1/1');
+  }, 25_000);
+
   it('loads a finished build log a page at a time until a read returns no lines', async () => {
     const holder = {
       environment: environmentPayload({ build: { buildId: 'bld-1', attemptedAt: '2026-10-08T10:00:00Z' } }),
@@ -398,7 +428,94 @@ describe('Environment builds', () => {
     expect([...rows].map(row => row.textContent)).toEqual(['line 1', 'line 2', 'line 3']);
   });
 
-  it('shows every level, then hides lines below the chosen minimum level', async () => {
+  it('says how long ago the latest build started', async () => {
+    const attemptedAt = new Date(Date.now() - 20 * 60_000).toISOString();
+    const holder = { environment: environmentPayload({ build: { buildId: 'bld-1', attemptedAt } }) };
+    useFactory();
+    useEnvironment(holder);
+    server.use(
+      http.get(`${ENVIRONMENT_URL}/builds/:buildId`, ({ params }) =>
+        HttpResponse.json({ build: { buildId: params.buildId, status: 'ready' } }),
+      ),
+    );
+
+    renderEnvironmentSettings();
+
+    expect(
+      await within(await screen.findByRole('list', { name: 'Latest build' })).findByText('20 minutes ago'),
+    ).toBeInTheDocument();
+  });
+
+  it('shows each repository step on one row that ends in how it went', async () => {
+    const holder = {
+      environment: environmentPayload({ build: { buildId: 'bld-1', attemptedAt: '2026-10-08T10:00:00Z' } }),
+    };
+    useFactory();
+    useEnvironment(holder);
+    const result = (fields: string) => `[stdout]: ::mastra-repo-result {${fields}}`;
+    const log = [
+      "[2026-10-08T10:00:00.500Z] [info] [builder 4/9] RUN sh .mastra-sandbox/mastra-repo clone hello 'https://github.com/octocat/hello'",
+      `[2026-10-08T10:00:01.000Z] [info] [builder 4/9] ${result('"repo":"hello","step":"clone","status":"ok","path":"/home/user/hello","url":"https://github.com/octocat/hello"')}`,
+      "[2026-10-08T10:00:01.100Z] [info] [builder 5/9] RUN sh .mastra-sandbox/mastra-repo setup hello 'pnpm i && pnpm build'",
+      '[2026-10-08T10:00:01.500Z] [info] [builder 5/9] [stdout]: built',
+      `[2026-10-08T10:00:01.600Z] [info] [builder 5/9] ${result('"repo":"hello","step":"setup","status":"ok"')}`,
+      "[2026-10-08T10:00:01.700Z] [info] [builder 6/9] RUN sh .mastra-sandbox/mastra-repo clone docs 'https://github.com/octocat/docs'",
+      `[2026-10-08T10:00:02.000Z] [info] [builder 6/9] ${result('"repo":"docs","step":"clone","status":"failed","path":"/home/user/docs","error":"fatal: repository not found"')}`,
+    ];
+    server.use(
+      http.get(`${ENVIRONMENT_URL}/builds/:buildId`, ({ params, request }) => {
+        const offset = new URL(request.url).searchParams.get('logsOffset');
+        const logs = offset === null ? undefined : log.slice(Number(offset));
+        return HttpResponse.json({ build: { buildId: params.buildId, status: 'ready', ...(logs ? { logs } : {}) } });
+      }),
+    );
+
+    renderEnvironmentSettings();
+    const user = userEvent.setup();
+
+    await user.click(await screen.findByRole('button', { name: 'Build bld-1' }));
+    const view = await screen.findByRole('log', { name: 'Build log' });
+    await waitFor(() =>
+      expect(view.querySelector('[data-line="1"]')).toHaveTextContent('Cloned octocat/hello into /home/user/hello'),
+    );
+    expect(view.querySelector('[data-line="3"]')).toHaveTextContent('Set up hello: pnpm i && pnpm build');
+    expect(view.querySelector('[data-line="4"]')).toHaveTextContent('built');
+    expect(view.querySelector('[data-line="6"]')).toHaveTextContent(
+      'Failed to clone octocat/docs into /home/user/docs',
+    );
+    // A failure's error shows under its step; successful results only show on their step.
+    expect(view.querySelector('[data-line="7"]')).toHaveTextContent('fatal: repository not found');
+    expect(view.querySelector('[data-line="2"]')).toBeNull();
+    expect(view.querySelector('[data-line="5"]')).toBeNull();
+    expect(view).not.toHaveTextContent('::mastra-repo-result');
+    expect(view).not.toHaveTextContent('.mastra-sandbox/mastra-repo');
+  });
+
+  it('spins on the step the build is running until its result arrives', async () => {
+    const holder = {
+      environment: environmentPayload({ build: { buildId: 'bld-1', attemptedAt: '2026-10-08T10:00:00Z' } }),
+    };
+    useFactory();
+    useEnvironment(holder);
+    const log = [
+      "[2026-10-08T10:00:00.500Z] [info] [builder 4/9] RUN sh .mastra-sandbox/mastra-repo clone hello 'https://github.com/octocat/hello'",
+    ];
+    server.use(
+      http.get(`${ENVIRONMENT_URL}/builds/:buildId`, ({ params, request }) => {
+        const offset = new URL(request.url).searchParams.get('logsOffset');
+        const logs = offset === null ? undefined : log.slice(Number(offset));
+        return HttpResponse.json({ build: { buildId: params.buildId, status: 'building', ...(logs ? { logs } : {}) } });
+      }),
+    );
+
+    renderEnvironmentSettings();
+
+    const view = await screen.findByRole('log', { name: 'Build log' });
+    await waitFor(() => expect(view).toHaveTextContent('Cloning octocat/hello'));
+    expect(within(view).getByRole('status')).toBeInTheDocument();
+  });
+
+  it('starts at INFO, shows every level at DEBUG, then hides lines below the chosen minimum level', async () => {
     const holder = {
       environment: environmentPayload({ build: { buildId: 'bld-1', attemptedAt: '2026-10-08T10:00:00Z' } }),
     };
@@ -422,8 +539,12 @@ describe('Environment builds', () => {
 
     await user.click(await screen.findByRole('button', { name: 'Build bld-1' }));
     const view = await screen.findByRole('log', { name: 'Build log' });
-    expect(view).toHaveTextContent('RUN pnpm install');
-    expect(view).toHaveTextContent('Uploading layer');
+    await waitFor(() => expect(view).toHaveTextContent('RUN pnpm install'));
+    expect(view).not.toHaveTextContent('Uploading layer');
+
+    await user.click(screen.getByRole('button', { name: 'Min level: INFO' }));
+    await user.click(await screen.findByRole('menuitemradio', { name: 'DEBUG' }));
+    await waitFor(() => expect(view).toHaveTextContent('Uploading layer'));
     expect(view.querySelector('[data-line="2"] [data-elapsed]')).toHaveAttribute('data-elapsed', '4.3s');
 
     await user.click(screen.getByRole('button', { name: 'Min level: DEBUG' }));
@@ -452,6 +573,39 @@ describe('Environment builds', () => {
     await user.click(await screen.findByRole('menuitem', { name: 'Copy log' }));
     expect(writeText).toHaveBeenCalledWith(expect.stringContaining('RUN pnpm install'));
     expect(writeText.mock.calls[0]?.[0].split('\n')).toHaveLength(3);
+  });
+
+  it('remembers the chosen minimum level the next time a build log opens', async () => {
+    const holder = {
+      environment: environmentPayload({ build: { buildId: 'bld-1', attemptedAt: '2026-10-08T10:00:00Z' } }),
+    };
+    useFactory();
+    useEnvironment(holder);
+    const log = [
+      '[2026-10-08T10:00:00.000Z] [info] [builder 1/2] RUN pnpm install',
+      '[2026-10-08T10:00:04.300Z] [debug] Uploading layer: c4d0e9eb',
+    ];
+    server.use(
+      http.get(`${ENVIRONMENT_URL}/builds/:buildId`, ({ params, request }) => {
+        const offset = new URL(request.url).searchParams.get('logsOffset');
+        const logs = offset === null ? undefined : log.slice(Number(offset));
+        return HttpResponse.json({ build: { buildId: params.buildId, status: 'ready', ...(logs ? { logs } : {}) } });
+      }),
+    );
+    const user = userEvent.setup({ pointerEventsCheck: 0 });
+
+    const first = renderEnvironmentSettings();
+    await user.click(await screen.findByRole('button', { name: 'Build bld-1' }));
+    await user.click(await screen.findByRole('button', { name: 'Min level: INFO' }));
+    await user.click(await screen.findByRole('menuitemradio', { name: 'DEBUG' }));
+    await waitFor(() => expect(screen.getByRole('log', { name: 'Build log' })).toHaveTextContent('Uploading layer'));
+    first.unmount();
+
+    renderEnvironmentSettings();
+    await user.click(await screen.findByRole('button', { name: 'Build bld-1' }));
+    const view = await screen.findByRole('log', { name: 'Build log' });
+    await waitFor(() => expect(view).toHaveTextContent('Uploading layer'));
+    expect(screen.getByRole('button', { name: 'Min level: DEBUG' })).toBeInTheDocument();
   });
 
   it('says a build is already running when Build now lands while one starts', async () => {

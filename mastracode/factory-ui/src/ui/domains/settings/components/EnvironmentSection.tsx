@@ -147,7 +147,7 @@ function BuildHistory({ factoryId, environment }: { factoryId: string; environme
   const builds = history
     ? buildsQuery.data?.map(build => (build.buildId === last?.buildId ? { ...build, ...last } : build))
     : environment.build
-      ? last && [last]
+      ? last && [{ ...last, startedAt: last.startedAt ?? environment.build.attemptedAt ?? undefined }]
       : [];
   const query = history ? buildsQuery : lastBuildQuery;
   const title = history ? 'Build history' : 'Latest build';

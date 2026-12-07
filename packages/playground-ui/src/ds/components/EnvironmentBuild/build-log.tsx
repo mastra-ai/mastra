@@ -1,7 +1,9 @@
-import { ArrowDown, ArrowUp, EllipsisVertical, ListFilter } from 'lucide-react';
+import { ArrowDown, ArrowUp, Check, EllipsisVertical, ListFilter, X } from 'lucide-react';
 import { useEffect, useMemo, useRef, useState } from 'react';
-import { parseBuildLogLine } from './build-log-line';
+import { z } from 'zod/v4';
+import { pairRepoResults, parseBuildLogLine } from './build-log-line';
 import type { BuildLogLine } from './build-log-line';
+import { formatTimeAgo, formatUtcTime } from './environment-build';
 import type { EnvironmentBuild } from './environment-build';
 import { Badge } from '@/ds/components/Badge';
 import type { BadgeVariant } from '@/ds/components/Badge';
@@ -9,9 +11,11 @@ import { Button } from '@/ds/components/Button';
 import { DropdownMenu } from '@/ds/components/DropdownMenu';
 import { Notice } from '@/ds/components/Notice';
 import { Skeleton } from '@/ds/components/Skeleton';
+import { Spinner } from '@/ds/components/Spinner';
 import { Tooltip, TooltipContent, TooltipTrigger } from '@/ds/components/Tooltip/tooltip';
 import { Txt } from '@/ds/components/Txt';
 import { useCopyToClipboard } from '@/hooks/use-copy-to-clipboard';
+import { useLocalStorageState } from '@/hooks/use-local-storage-state';
 import { cn } from '@/lib/utils';
 
 /** Within this many pixels of the bottom, new lines keep the log scrolled to the end. */
@@ -19,11 +23,13 @@ const STICK_TO_END_PX = 24;
 
 const LEVELS = ['debug', 'info', 'warn', 'error'] as const;
 type Level = (typeof LEVELS)[number];
+/** The reader's chosen minimum level, kept across builds and visits. */
+const MIN_LEVEL_STORAGE_KEY = 'mastra:environment-build-log:min-level';
 const LEVEL_TEXT: Record<Level, string> = {
   debug: 'text-muted-foreground',
   info: 'text-badge-blue-foreground',
-  warn: 'text-warning',
-  error: 'text-destructive',
+  warn: 'text-warning-indicator',
+  error: 'text-destructive-indicator',
 };
 
 const LEVEL_BADGE: Record<Level, BadgeVariant> = {
@@ -66,22 +72,29 @@ export function EnvironmentBuildLog({
   const stickToEnd = useRef(true);
   const [atEnd, setAtEnd] = useState(true);
   const canLoadMore = !live && !caughtUp && lines !== undefined;
-  const [minLevel, setMinLevel] = useState<Level>('debug');
+  const [minLevel, setMinLevel] = useLocalStorageState<Level>({
+    initialKey: MIN_LEVEL_STORAGE_KEY,
+    defaultValue: 'info',
+    schema: z.enum(LEVELS),
+  });
   const [newestFirst, setNewestFirst] = useState(false);
   const { handleCopy: copyLog } = useCopyToClipboard({
     text: lines?.join('\n') ?? '',
     copyMessage: 'Build log copied',
   });
-  const parsed = useMemo(() => lines?.map(parseBuildLogLine), [lines]);
+  const parsed = useMemo(() => (lines ? pairRepoResults(lines.map(parseBuildLogLine)) : undefined), [lines]);
   const startedAt = parsed?.find(line => line.at !== undefined)?.at;
   const columns = {
     time: parsed?.some(line => line.at !== undefined) ?? false,
     level: parsed?.some(line => levelRank(line.level) >= 0) ?? false,
     label: parsed?.some(line => line.label !== undefined) ?? false,
   };
-  // Lines without a level are always shown.
+  // The helper step still waiting on its result, while the build runs.
+  const running = live ? parsed?.findLast(line => line.kind === 'step') : undefined;
+  // Lines without a level are always shown. A result line shows on its step instead, unless it carries an error.
   const shown = parsed
     ?.map((line, index) => ({ line, number: index + 1 }))
+    .filter(({ line }) => !line.paired || (line.result?.status === 'failed' && line.result.error))
     .filter(({ line }) => levelRank(line.level) < 0 || levelRank(line.level) >= levelRank(minLevel));
   if (newestFirst) shown?.reverse();
 
@@ -128,7 +141,7 @@ export function EnvironmentBuildLog({
   return (
     <div className="flex flex-col gap-2">
       {failure && (
-        <Txt as="p" font="mono" variant="meta" className="text-destructive whitespace-pre-wrap">
+        <Txt as="p" font="mono" variant="meta" className="whitespace-pre-wrap text-destructive-indicator">
           {failure}
         </Txt>
       )}
@@ -216,6 +229,7 @@ export function EnvironmentBuildLog({
                   startedAt={startedAt}
                   failedStep={failedStep}
                   columns={columns}
+                  running={line === running}
                 />
               ))}
               {shown.length === 0 && (
@@ -266,9 +280,12 @@ function BuildLogRow({
   startedAt,
   failedStep,
   columns,
+  running,
 }: {
   number: number;
   line: BuildLogLine;
+  /** The step is the build's current one and hasn't printed its result yet. */
+  running: boolean;
   startedAt: number | undefined;
   failedStep: string | undefined;
   /** Which columns the log has, so every row keeps them aligned. */
@@ -287,9 +304,9 @@ function BuildLogRow({
         'flex items-center gap-3 px-3 py-1 whitespace-pre',
         header && !line.cached && 'font-semibold text-foreground',
         level === 'debug' && 'text-muted-foreground',
-        level === 'warn' && 'text-warning',
-        (line.kind === 'stderr' || level === 'error') && 'text-destructive',
-        failed && 'text-destructive bg-destructive-subtle',
+        level === 'warn' && 'text-warning-indicator',
+        (line.kind === 'stderr' || level === 'error') && 'text-destructive-indicator',
+        failed && 'bg-destructive-subtle text-destructive-indicator',
       )}
     >
       {columns.time && (
@@ -311,31 +328,21 @@ function BuildLogRow({
         </span>
       )}
       {header && line.cached && <span className="shrink-0 font-semibold text-badge-green-foreground">CACHED</span>}
-      <span>{line.text}</span>
+      {line.paired && line.result?.error ? (
+        <span className="font-normal text-destructive-indicator">{line.result.error}</span>
+      ) : line.result ? (
+        <RepoResultText result={line.result} />
+      ) : header && line.repoStep ? (
+        <RepoStepText step={line.repoStep} outcome={line.outcome} running={running && !line.outcome} />
+      ) : (
+        <span>{line.text}</span>
+      )}
     </div>
   );
 }
 
-const RELATIVE = new Intl.RelativeTimeFormat(undefined, { numeric: 'auto' });
-const RELATIVE_UNITS: [Intl.RelativeTimeFormatUnit, number][] = [
-  ['day', 86_400_000],
-  ['hour', 3_600_000],
-  ['minute', 60_000],
-  ['second', 1_000],
-];
-
-function timeAgo(at: number): string {
-  const diff = at - Date.now();
-  for (const [unit, ms] of RELATIVE_UNITS) {
-    if (Math.abs(diff) >= ms || unit === 'second') return RELATIVE.format(Math.round(diff / ms), unit);
-  }
-  return '';
-}
-
 /** Seconds since the build log started; hovering shows how long ago it was and the UTC time. */
 function LogTime({ at, elapsed }: { at: number; elapsed: string }) {
-  const date = new Date(at);
-  const utc = date.toISOString().slice(0, 19).replace('T', ' ');
   return (
     <Tooltip>
       <TooltipTrigger
@@ -349,13 +356,105 @@ function LogTime({ at, elapsed }: { at: number; elapsed: string }) {
       />
       <TooltipContent side="right">
         <span className="flex flex-col gap-1">
-          <span className="text-muted-foreground">{timeAgo(at)}</span>
+          <span className="text-muted-foreground">{formatTimeAgo(at)}</span>
           <span className="flex gap-3">
             <span className="text-muted-foreground">UTC</span>
-            <span className="font-mono">{utc}</span>
+            <span className="font-mono">{formatUtcTime(at)}</span>
           </span>
         </span>
       </TooltipContent>
     </Tooltip>
+  );
+}
+
+const RESULT_STEP: Record<string, { ok: string; failed: string }> = {
+  clone: { ok: 'cloned', failed: 'clone failed' },
+  checkout: { ok: 'checked out the commit', failed: "couldn't check out the commit" },
+  setup: { ok: 'setup command finished', failed: 'setup command failed' },
+};
+
+/** `owner/name` of a clone URL, such as `mastra-ai/mastra`. */
+function repoName(url: string): string {
+  return url.replace(/^[a-z][a-z0-9+.-]*:\/\/[^/]*\//i, '').replace(/\.git$/, '');
+}
+
+/** A repository step's outcome, in place of the raw result line. */
+function RepoResultText({ result }: { result: NonNullable<BuildLogLine['result']> }) {
+  const ok = result.status === 'ok';
+  const words =
+    ok && result.step === 'clone' && result.url
+      ? `Cloned ${repoName(result.url)}${result.path ? ` into ${result.path}` : ''}`
+      : `${result.repo} ${RESULT_STEP[result.step]?.[result.status] ?? `${result.step} ${ok ? 'finished' : 'failed'}`}`;
+  return (
+    <span className={cn('font-semibold', ok ? 'text-badge-green-foreground' : 'text-destructive-indicator')}>
+      {ok ? '✓' : '✗'} {words}
+      {result.error && <span className="font-normal">: {result.error}</span>}
+    </span>
+  );
+}
+
+const shortSha = (sha: string | undefined) => (sha && /^[0-9a-f]{40}$/.test(sha) ? sha.slice(0, 7) : (sha ?? ''));
+
+/** A build helper step in words, with how it went once its result line arrived. */
+function RepoStepText({
+  step,
+  outcome,
+  running,
+}: {
+  step: NonNullable<BuildLogLine['repoStep']>;
+  outcome: BuildLogLine['outcome'];
+  running: boolean;
+}) {
+  const repo = step.repo ?? '';
+  const name = step.action === 'clone' && step.args[0] ? repoName(step.args[0]) : repo;
+  const into = outcome?.path ? ` into ${outcome.path}` : '';
+  const sha = shortSha(step.args[1]);
+  const command = step.action === 'setup' ? step.args[0] : undefined;
+  const ok = outcome?.status === 'ok';
+  const failed = outcome?.status === 'failed';
+  const words: Record<string, { running: string; ok: string; failed: string }> = {
+    clone: { running: `Cloning ${name}`, ok: `Cloned ${name}${into}`, failed: `Failed to clone ${name}${into}` },
+    checkout: {
+      running: `Checking out ${repo} @ ${sha}`,
+      ok: `Checked out ${repo} @ ${sha}`,
+      failed: `Failed to check out ${repo} @ ${sha}`,
+    },
+    setup: { running: `Setting up ${repo}`, ok: `Set up ${repo}`, failed: `Failed to set up ${repo}` },
+  };
+  const text = words[step.action];
+  if (step.action === 'install') return <span>Install build helpers</span>;
+  if (step.action === 'workspace-done') {
+    // Records which workspace setup commands ran, so a session knows the build finished.
+    return <span className="font-normal text-muted-foreground">Finish workspace setup</span>;
+  }
+  if (step.action === 'done') {
+    // Records that every step of the repository ran, whatever their outcome; the steps above say how they went.
+    return <span className="font-normal text-muted-foreground">Finish {repo}</span>;
+  }
+  if (!text) return <span>{`${step.action} ${repo}`}</span>;
+  return (
+    <span
+      className={cn(
+        'flex items-center gap-2',
+        ok && 'text-badge-green-foreground',
+        failed && 'text-destructive-indicator',
+      )}
+    >
+      {(running || ok || failed) && (
+        <span className="inline-flex w-4 justify-center">
+          {running ? (
+            <Spinner size="sm" aria-label="Running" />
+          ) : ok ? (
+            <Check aria-hidden className="size-icon-sm text-badge-green-foreground" strokeWidth={3} />
+          ) : (
+            <X aria-hidden className="size-icon-sm text-destructive-indicator" strokeWidth={3} />
+          )}
+        </span>
+      )}
+      <span>
+        {failed ? text.failed : ok ? text.ok : running ? text.running : text.ok.replace(/ into .*$/, '')}
+        {command && <span className="font-normal">: {command}</span>}
+      </span>
+    </span>
   );
 }
