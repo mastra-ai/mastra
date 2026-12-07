@@ -124,7 +124,8 @@ export async function knowledgeHiddenItemTypes(
       }
       for (const prefix of reach?.prefixes ?? []) {
         const params = guardParamsFromPrefix(guard, prefix);
-        // A reach that leaves some guard params free can't name one guard to check live: fails closed.
+        // A reach that leaves some guard params free can't name one guard to check live: fails closed
+        // (the type hides; run.itemTypeAccess refuses writes the same way).
         if (!params || !guard.params.every(param => params[param] !== undefined)) continue;
         const address = bindKnowledgePattern(guard, params);
         if (address) pending.push({ entry, guard: address, target: scopeTarget(declaration, params) ?? undefined });

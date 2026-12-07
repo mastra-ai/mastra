@@ -18,3 +18,5 @@ const knowledge = new Knowledge({
 ```
 
 Item types can also be marked `sensitive: true` in a property schema. A sensitive type with no guard is visible only to owners of the scope until you map it. The Knowledge scopes state signal lists item types a run can read but not write.
+
+A guarded type stays hidden, and unwritable, for a run that reaches its guard scope only through a grant that doesn't name the guard's params (for example one rule that reads every org's teams) or only through `belongsTo`. Grant such readers access that names the org to let them see it.

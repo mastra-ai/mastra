@@ -343,6 +343,44 @@ describe('itemScopes: a type guarded by another scope', () => {
     expect(bodies(await as('desk', ['org:acme', 'desk:acme'])('knowledge_read', { page: log.ref }))).toContain(
       'desk memo',
     );
+    // Writes follow reads: the resource's contributor reach on the guard doesn't let it append a memo.
+    await expect(
+      viaResource('knowledge_sequence', { op: 'append', in: log.ref, type: 'memo', body: 'via resource' }),
+    ).rejects.toThrow(/Appending a "memo" item isn't allowed in "org:acme"/);
+  });
+
+  it('hides a type, and refuses writes of it, when a grant reaches the guard without naming its params', async () => {
+    // auditor:global reads and writes every org and every team, but no grant names an org, so it can't
+    // be tied to one live guard: refund and salary hide for it everywhere (fails closed).
+    const base = declarations();
+    knowledge = build({
+      ...base,
+      'org:$orgId': {
+        ...base['org:$orgId']!,
+        access: [...base['org:$orgId']!.access!, { principal: 'auditor:global', role: 'editor' }],
+      },
+      'team:$orgId:$teamId': {
+        access: [
+          { principal: 'self', role: 'contributor' },
+          { principal: 'auditor:global', role: 'contributor' },
+        ],
+      },
+      'auditor:$name': { access: [{ principal: 'self', role: 'owner' }] },
+    });
+    const log = await incidentLog();
+    const aud = as('aud', ['auditor:global']);
+    expect(bodies(await aud('knowledge_read', { page: log.ref }))).toEqual(['checkout slow']);
+    // It still reads the guard scope itself; only the guarded type hides.
+    expect(JSON.stringify(await aud('knowledge_read', { page: 'team:acme:finance' }))).toContain('team:acme:finance');
+    await expect(
+      aud('knowledge_sequence', { op: 'append', in: log.ref, type: 'refund', body: 'global refund' }),
+    ).rejects.toThrow(/Appending a "refund" item isn't allowed in "org:acme"/);
+    const stored = await sequences.listItems({ sequenceId: log.id, read: 'all', limit: 10 });
+    expect(stored.items.map(item => item.body)).not.toContain('global refund');
+    // Ordinary items stay writable, and the held-scopes signal lists no read-only type it can't see.
+    await aud('knowledge_sequence', { op: 'append', in: log.ref, type: 'note', body: 'global note' });
+    const held = await (knowledge as any).__heldScopes(agentRunContext('aud', ['auditor:global']));
+    expect(JSON.stringify(held)).not.toContain('refund');
   });
 
   it('hides an unmapped sensitive type from all but owners of the scope, until it is mapped', async () => {
