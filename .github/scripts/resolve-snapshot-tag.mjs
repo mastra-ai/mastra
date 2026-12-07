@@ -19,8 +19,31 @@ const RESERVED_TAGS = /^(latest|next|alpha|beta|rc|stable)$/i;
 // and hyphens, that's v*<number>, v*x, and v*X (e.g. v1, vvx, x, X).
 const SEMVER_RANGE_TAG = /^v*(?:[xX]|0|[1-9][0-9]*)$/;
 
+// Latin letters that NFKD does not decompose into ASCII base letters,
+// matching glibc's `iconv -t ascii//TRANSLIT` output used previously.
+const LATIN_TRANSLITERATIONS = {
+  ß: 'ss',
+  ẞ: 'ss',
+  æ: 'ae',
+  Æ: 'ae',
+  œ: 'oe',
+  Œ: 'oe',
+  ø: 'o',
+  Ø: 'o',
+  ł: 'l',
+  Ł: 'l',
+  đ: 'd',
+  Đ: 'd',
+  ð: 'd',
+  Ð: 'd',
+  þ: 'th',
+  Þ: 'th',
+};
+const LATIN_TRANSLIT_RE = new RegExp(`[${Object.keys(LATIN_TRANSLITERATIONS).join('')}]`, 'g');
+
 export function slugifyBranch(branch) {
   return String(branch ?? '')
+    .replace(LATIN_TRANSLIT_RE, ch => LATIN_TRANSLITERATIONS[ch])
     .normalize('NFKD')
     .replace(/[\u0300-\u036f]/g, '')
     .replace(/[^a-zA-Z0-9]+/g, '-')

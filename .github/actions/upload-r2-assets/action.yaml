@@ -1,5 +1,5 @@
 name: Upload CLI studio and factory assets to R2
-description: Syncs packages/cli/dist/studio (and optionally factory) to Cloudflare R2
+description: Syncs packages/cli/dist/studio and packages/cli/dist/factory to Cloudflare R2
 
 inputs:
   access-key-id:
@@ -14,14 +14,6 @@ inputs:
   endpoint-url:
     description: 'Cloudflare R2 S3-compatible endpoint URL'
     required: true
-  version:
-    description: 'Version directory prefix (defaults to packages/cli/package.json version)'
-    required: false
-    default: ''
-  include-factory:
-    description: 'Whether to also sync packages/cli/dist/factory'
-    required: false
-    default: 'true'
 
 runs:
   using: composite
@@ -33,17 +25,13 @@ runs:
         AWS_SECRET_ACCESS_KEY: ${{ inputs.secret-access-key }}
         STUDIO_BUCKET_NAME: ${{ inputs.bucket }}
         STUDIO_ENDPOINT_URL: ${{ inputs.endpoint-url }}
-        REQUESTED_VERSION: ${{ inputs.version }}
-        INCLUDE_FACTORY: ${{ inputs.include-factory }}
       run: |
-        version="${REQUESTED_VERSION:-$(node -p 'require("./packages/cli/package.json").version')}"
+        version=$(node -p 'require("./packages/cli/package.json").version')
         status=0
         aws s3 sync packages/cli/dist/studio "s3://${STUDIO_BUCKET_NAME}/${version}/studio/" \
           --endpoint-url "${STUDIO_ENDPOINT_URL}" \
           --delete || status=$?
-        if [[ "$INCLUDE_FACTORY" == "true" ]]; then
-          aws s3 sync packages/cli/dist/factory "s3://${STUDIO_BUCKET_NAME}/${version}/factory/" \
-            --endpoint-url "${STUDIO_ENDPOINT_URL}" \
-            --delete || status=$?
-        fi
+        aws s3 sync packages/cli/dist/factory "s3://${STUDIO_BUCKET_NAME}/${version}/factory/" \
+          --endpoint-url "${STUDIO_ENDPOINT_URL}" \
+          --delete || status=$?
         exit "$status"

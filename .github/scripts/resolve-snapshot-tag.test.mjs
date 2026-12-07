@@ -24,6 +24,8 @@ test('slugifyBranch normalizes accents, slashes, punctuation, and edge hyphens',
   assert.equal(slugifyBranch('feat/Agent_Builder--v2!'), 'feat-agent-builder-v2');
   assert.equal(slugifyBranch('---leading/and/trailing---'), 'leading-and-trailing');
   assert.equal(slugifyBranch('café/naïve'), 'cafe-naive');
+  assert.equal(slugifyBranch('fix/straße'), 'fix-strasse');
+  assert.equal(slugifyBranch('feat/Æther-œuvre-ø-ł'), 'feat-aether-oeuvre-o-l');
 });
 
 test('validateSnapshotTag rejects reserved tags, bad characters, and SemVer ranges', () => {

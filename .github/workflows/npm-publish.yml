@@ -77,6 +77,7 @@ jobs:
         uses: ./.github/actions/setup-pnpm-node
         with:
           package-manager-cache: 'false'
+          isolate-store: 'true'
           frozen-lockfile: 'false'
 
       - name: Verify alpha prerelease state
@@ -126,6 +127,7 @@ jobs:
         uses: ./.github/actions/setup-pnpm-node
         with:
           package-manager-cache: 'false'
+          isolate-store: 'true'
           frozen-lockfile: 'false'
           registry-url: 'https://registry.npmjs.org'
           upgrade-npm: 'true'
@@ -225,7 +227,7 @@ jobs:
       - name: Save packed tarballs for a re-run
         if: always()
         continue-on-error: true
-        uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
         with:
           name: prerelease-tarballs
           path: ${{ runner.temp }}/tarballs
@@ -334,11 +336,27 @@ jobs:
         id: base
         run: echo "sha=$(git rev-parse HEAD)" >> "$GITHUB_OUTPUT"
 
-      - name: Setup pnpm and Node.js
-        uses: ./.github/actions/setup-pnpm-node
+      # Keep setup and packing inline here rather than calling local composite
+      # actions: this job checks out main or an approved release/* commit, which
+      # may predate edits to ./.github/actions/* on the workflow's branch.
+      - name: Isolate pnpm store and cache
+        run: |
+          echo "pnpm_config_store_dir=$RUNNER_TEMP/pnpm-store" >> "$GITHUB_ENV"
+          echo "pnpm_config_cache_dir=$RUNNER_TEMP/pnpm-cache" >> "$GITHUB_ENV"
+
+      - uses: pnpm/action-setup@0ebf47130e4866e96fce0953f49152a61190b271
+        name: Install pnpm
         with:
-          package-manager-cache: 'false'
-          frozen-lockfile: 'false'
+          run_install: false
+
+      - name: Setup Node.js 24.x
+        uses: actions/setup-node@04be95cf3511ea51ebf9f224ddfb99cc7ab87cd4
+        with:
+          node-version: 24.22.1
+          package-manager-cache: false
+
+      - name: Install dependencies
+        run: pnpm install --no-frozen-lockfile
 
       - name: Exit prerelease mode
         id: version
@@ -357,11 +375,25 @@ jobs:
       - name: Build packages
         run: pnpm build
 
-      - name: Pack and upload build output
-        uses: ./.github/actions/pack-build-output
+      # Every git-ignored file the build wrote (dist/, docs/build/ that the
+      # packages' prepack reads, ...), without dependencies or turbo's cache.
+      - name: Pack build output
+        run: |
+          git ls-files -z --others --ignored --exclude-standard --directory \
+            | grep -zvE '(^|/)(node_modules|\.turbo)(/|$)' \
+            | tar --null -T - -czf "$RUNNER_TEMP/build-output.tgz"
+          ls -lh "$RUNNER_TEMP/build-output.tgz"
+
+      - name: Upload build output
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
         with:
           name: stable-build-output
-          extra-paths: ${{ runner.temp }}/version.patch
+          path: |
+            ${{ runner.temp }}/build-output.tgz
+            ${{ runner.temp }}/version.patch
+          if-no-files-found: error
+          compression-level: 0
+          retention-days: 1
 
   stable:
     needs: stable_build
@@ -419,13 +451,31 @@ jobs:
           git apply --index "$RUNNER_TEMP/version.patch"
           git commit -m 'chore: version - exit prerelease mode' --no-verify
 
-      - name: Setup pnpm and Node.js
-        uses: ./.github/actions/setup-pnpm-node
+      # Keep setup and R2 upload inline here rather than calling local composite
+      # actions: this job checked out needs.stable_build.outputs.base, which may
+      # predate edits to ./.github/actions/* on the workflow's branch.
+      - name: Isolate pnpm store and cache
+        run: |
+          echo "pnpm_config_store_dir=$RUNNER_TEMP/pnpm-store" >> "$GITHUB_ENV"
+          echo "pnpm_config_cache_dir=$RUNNER_TEMP/pnpm-cache" >> "$GITHUB_ENV"
+
+      - uses: pnpm/action-setup@0ebf47130e4866e96fce0953f49152a61190b271
+        name: Install pnpm
         with:
-          package-manager-cache: 'false'
-          frozen-lockfile: 'false'
+          run_install: false
+
+      - name: Setup Node.js 24.x
+        uses: actions/setup-node@04be95cf3511ea51ebf9f224ddfb99cc7ab87cd4
+        with:
+          node-version: 24.22.1
           registry-url: 'https://registry.npmjs.org'
-          upgrade-npm: 'true'
+          package-manager-cache: false
+
+      - name: Ensure npm 11.5.1+ for OIDC
+        run: npm install -g npm@latest
+
+      - name: Install dependencies
+        run: pnpm install --no-frozen-lockfile
 
       # Fail before the version commit is pushed to main and before anything
       # publishes. See the prerelease job for --oidc and --retry-404 details.
@@ -476,12 +526,21 @@ jobs:
       - name: Upload studio and factory assets to R2 (production)
         if: ${{ !inputs.dry_run }}
         continue-on-error: true
-        uses: ./.github/actions/upload-r2-assets
-        with:
-          access-key-id: ${{ secrets.STUDIO_R2_ACCESS_KEY_ID_PROD }}
-          secret-access-key: ${{ secrets.STUDIO_R2_ACCESS_SECRET_PROD }}
-          bucket: ${{ vars.STUDIO_R2_BUCKET_PROD }}
-          endpoint-url: ${{ vars.STUDIO_R2_ENDPOINT_URL_PROD }}
+        env:
+          AWS_ACCESS_KEY_ID: ${{ secrets.STUDIO_R2_ACCESS_KEY_ID_PROD }}
+          AWS_SECRET_ACCESS_KEY: ${{ secrets.STUDIO_R2_ACCESS_SECRET_PROD }}
+          STUDIO_BUCKET_NAME: ${{ vars.STUDIO_R2_BUCKET_PROD }}
+          STUDIO_ENDPOINT_URL: ${{ vars.STUDIO_R2_ENDPOINT_URL_PROD }}
+        run: |
+          version=$(node -p 'require("./packages/cli/package.json").version')
+          status=0
+          aws s3 sync packages/cli/dist/studio "s3://${STUDIO_BUCKET_NAME}/${version}/studio/" \
+            --endpoint-url "${STUDIO_ENDPOINT_URL}" \
+            --delete || status=$?
+          aws s3 sync packages/cli/dist/factory "s3://${STUDIO_BUCKET_NAME}/${version}/factory/" \
+            --endpoint-url "${STUDIO_ENDPOINT_URL}" \
+            --delete || status=$?
+          exit "$status"
 
       # App tokens expire after an hour, and waiting for npm can take this job
       # past that. A fresh token (also written to .netrc) for the tag push and
@@ -597,6 +656,7 @@ jobs:
         uses: ./.github/actions/setup-pnpm-node
         with:
           package-manager-cache: 'false'
+          isolate-store: 'true'
           frozen-lockfile: 'false'
 
       - name: Enter prerelease mode

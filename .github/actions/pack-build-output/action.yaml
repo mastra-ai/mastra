@@ -5,10 +5,6 @@ inputs:
   name:
     description: 'Artifact name'
     required: true
-  extra-paths:
-    description: 'Optional extra paths (newline-separated) to upload alongside build-output.tgz'
-    required: false
-    default: ''
 
 runs:
   using: composite
@@ -24,12 +20,10 @@ runs:
         ls -lh "$RUNNER_TEMP/build-output.tgz"
 
     - name: Upload build output
-      uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a
+      uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
       with:
         name: ${{ inputs.name }}
-        path: |
-          ${{ runner.temp }}/build-output.tgz
-          ${{ inputs.extra-paths }}
+        path: ${{ runner.temp }}/build-output.tgz
         if-no-files-found: error
         compression-level: 0
         retention-days: 1
