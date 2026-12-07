@@ -92,6 +92,15 @@ describe('an image the agent showed with factory_show_image', () => {
 });
 
 describe('parseFactoryImagePart', () => {
+  it('checks the same part data once and reuses the result', () => {
+    const part = {
+      type: FACTORY_IMAGE_PART_TYPE,
+      data: { filename: 'a.png', mediaType: 'image/png', data: PNG_BASE64 },
+    };
+    const first = parseFactoryImagePart(part);
+    expect(first).not.toBeNull();
+    expect(parseFactoryImagePart({ ...part })).toBe(first);
+  });
   it.each([
     ['another part type', { type: 'data-other', data: { mediaType: 'image/png', data: PNG_BASE64 } }],
     ['missing data', { type: FACTORY_IMAGE_PART_TYPE }],
