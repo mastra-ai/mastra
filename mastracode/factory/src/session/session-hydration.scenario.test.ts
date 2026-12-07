@@ -54,16 +54,21 @@ async function mountController(
     (await seed.projects.list({ orgId: 'org-1' }))[0] ??
     (await seed.projects.create({ orgId: 'org-1', userId: 'user-1', input: { name: 'Personal models' } }));
   await seed.projects.update({ orgId: 'org-1', id: project.id, input: { modelScope: 'user' } });
+  // Each lookup fans out across source-control providers in production, so tests assert how
+  // many a rebuilt session makes.
+  const rowReads: string[] = [];
   /** Return the row of a web user session in this project, as the create route writes it. */
-  const getBySessionId = async (sessionId: string) =>
-    ({
+  const getBySessionId = async (sessionId: string) => {
+    rowReads.push(sessionId);
+    return {
       sessionId,
       orgId: 'org-1',
       userId: 'user-1',
       factoryProjectId: project.id,
       projectRepositoryId: 'repo-1',
       baseBranch: 'main',
-    }) as never;
+    } as never;
+  };
   registerSessionHydration(controller, {
     sourceControlSessions: { getBySessionId },
     projects: seed.projects,
@@ -76,7 +81,7 @@ async function mountController(
     },
     modelDefaults: seed.modelDefaults,
   });
-  return { seed, storage, controller, project };
+  return { seed, storage, controller, project, rowReads };
 }
 
 /**
@@ -159,8 +164,9 @@ describe('scenario: a Factory project user session is hydrated in production hoo
 });
 
 // COR-1718: with a pubsub that JSON-copies events (Redis Streams), a durable run rebuilds the
-// session from the run binding and `initialState` on each server it runs on. Tool hooks, the subscription tool gates and
-// board processors read the project from that session, so PR subscriptions were silently skipped.
+// session from the run binding and `initialState` on each server it runs on. Tool hooks, the
+// subscription tool gates and board processors read the project from that session, so PR
+// subscriptions were silently skipped.
 describe('scenario: a Factory session rebuilt for a durable step', () => {
   it('reports the org, project and repository of its row, on its own model', async () => {
     const { seed, controller, project } = await mountController();
@@ -191,10 +197,11 @@ describe('scenario: a Factory session rebuilt for a durable step', () => {
       posture: { untrusted: true, unread: true },
     },
   ])('restores the checkout posture of a session that held $held', async ({ bindings, posture }) => {
-    const { controller, project } = await mountController(undefined, undefined, bindings);
+    const { controller, project, rowReads } = await mountController(undefined, undefined, bindings);
     const session = await controller.createSession({ id: 'session-1', resourceId: 'session-1', ownerId: 'user-1' });
     const warn = vi.spyOn(console, 'warn').mockImplementation(() => undefined);
     onTestFinished(() => warn.mockRestore());
+    rowReads.length = 0;
 
     const state = await restoreForStep(controller, { threadId: session.thread.requireId() });
 
@@ -202,6 +209,8 @@ describe('scenario: a Factory session rebuilt for a durable step', () => {
     expect(state.untrustedCheckout).toBe(posture.untrusted);
     // The trusted base comes from the row; a verdict reached without the bindings has none.
     expect(state.baseRef).toBe(posture.untrusted && !posture.unread ? 'main' : undefined);
+    // The organization, project and checkout hooks share one row lookup for the rebuilt session.
+    expect(rowReads).toEqual(['session-1']);
   });
 });
 

@@ -1,5 +1,5 @@
 import type { MastraCodeState } from '@mastra/code-sdk/schema';
-import type { AgentController } from '@mastra/core/agent-controller';
+import type { AgentController, AgentControllerSessionCreatedInfo } from '@mastra/core/agent-controller';
 
 import { readSessionCheckoutPosture } from '../rules/binding-context.js';
 import type { SessionCheckoutPosture } from '../rules/binding-context.js';
@@ -31,14 +31,35 @@ export function registerSessionHydration(
   controller: Pick<AgentController<MastraCodeState>, 'onSessionCreated'>,
   { sourceControlSessions, projects, workItems, modelDefaults }: SessionHydrationDependencies,
 ): void {
-  const sourceControl = { sessions: sourceControlSessions };
+  // A rebuilt session reads its row once: the organization, project and
+  // checkout hooks all need the same row, and each lookup fans out across the
+  // source-control providers. The create path is left as it was and reads
+  // storage in each hook.
+  const restoredRows = new WeakMap<object, ReturnType<SourceControlSessionLookup['getBySessionId']>>();
+  /** The row lookup a hook uses for `session`: shared for a rebuilt session, storage itself otherwise. */
+  const rowsFor = (
+    session: object,
+    info?: AgentControllerSessionCreatedInfo,
+  ): Pick<SourceControlSessionLookup, 'getBySessionId'> => {
+    if (!info?.restored) return sourceControlSessions;
+    return {
+      getBySessionId: sessionId => {
+        let row = restoredRows.get(session);
+        if (!row) {
+          row = sourceControlSessions.getBySessionId(sessionId);
+          restoredRows.set(session, row);
+        }
+        return row;
+      },
+    };
+  };
 
   // The organization first, so per-invocation memory settings and knowledge
   // capture use the correct tenant immediately.
-  controller.onSessionCreated(session => hydrateSessionMemorySettings(session, { sourceControl }), {
-    blocking: true,
-    workerRestore: true,
-  });
+  controller.onSessionCreated(
+    (session, info) => hydrateSessionMemorySettings(session, { sourceControl: { sessions: rowsFor(session, info) } }),
+    { blocking: true, workerRestore: true },
+  );
 
   // Personal default models seed interactive user sessions only. Active Factory
   // run bindings are excluded and continue to use the project default model.
@@ -60,8 +81,9 @@ export function registerSessionHydration(
   // `createSession` walks keeps its shape.
   controller.onSessionCreated(
     async (session, info) => {
-      await restoreSessionFactoryProject(session, { sourceControl });
-      if (info?.restored) await restoreCheckoutPosture(session, { workItems, sessions: sourceControlSessions });
+      const sessions = rowsFor(session, info);
+      await restoreSessionFactoryProject(session, { sourceControl: { sessions } });
+      if (info?.restored) await restoreCheckoutPosture(session, { workItems, sessions });
     },
     { blocking: true, workerRestore: true },
   );
