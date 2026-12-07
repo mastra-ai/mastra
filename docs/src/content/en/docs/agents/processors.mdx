@@ -1027,17 +1027,24 @@ For `StreamErrorRetryProcessor`, its own `maxRetries` (default `1`) bounds retri
 All processors expose an `onViolation` property that fires whenever a policy violation is detected, both when `abort()` is called (block strategy) and when a processor issues a warning (warn strategy). Use it for alerting, logging, or side effects without affecting the processor's main logic:
 
 ```typescript title="src/mastra/processors/violation-logging.ts"
-import { ModerationProcessor, TokenCostControl, type Processor } from '@mastra/core/processors'
+import {
+  ModerationProcessor,
+  TokenCostControl,
+  type ProcessorViolation,
+} from '@mastra/core/processors'
 
-const moderation: Processor = new ModerationProcessor({
-  model: '__GATEWAY_OPENAI_MODEL_LUNA__',
-  strategy: 'block',
-})
-
-moderation.onViolation = ({ processorId, message, detail }) => {
-  // Log to external monitoring, send alerts, update dashboards
-  monitor.track('processor_violation', { processorId, message, detail })
-}
+const moderation = Object.assign(
+  new ModerationProcessor({
+    model: '__GATEWAY_OPENAI_MODEL_LUNA__',
+    strategy: 'block',
+  }),
+  {
+    onViolation: ({ processorId, message, detail }: ProcessorViolation) => {
+      // Log to external monitoring, send alerts, update dashboards
+      monitor.track('processor_violation', { processorId, message, detail })
+    },
+  },
+)
 
 const tokenCostControl = new TokenCostControl({
   maxCost: 10.0,
