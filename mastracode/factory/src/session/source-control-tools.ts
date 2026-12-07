@@ -261,19 +261,28 @@ const changeRequestSchema = repositorySchema.extend({
  * The person behind the session's card run. A Factory-scoped stage session runs
  * as the Factory principal, so its GitHub writes are credited to this person.
  */
-async function sessionWorkItemHumanUserId(
+async function sessionWorkItem(
   requestContext: RequestContext,
   workItems: Pick<WorkItemsStorage, 'findActiveRunBindingByThread' | 'get'> | undefined,
-): Promise<string | undefined> {
+) {
   if (!workItems) return undefined;
   try {
     const binding = await findSessionRunBinding(requestContext, workItems);
     if (!binding) return undefined;
     const item = await workItems.get({ orgId: binding.orgId, id: binding.workItemId });
-    return item?.factoryProjectId === binding.factoryProjectId ? resolveWorkItemHumanUserId(item) : undefined;
+    return item?.factoryProjectId === binding.factoryProjectId ? item : undefined;
   } catch {
     return undefined;
   }
+}
+
+/** The card's person, who stands in for the Factory principal a stage session runs as. */
+async function sessionWorkItemHumanUserId(
+  requestContext: RequestContext,
+  workItems: Pick<WorkItemsStorage, 'findActiveRunBindingByThread' | 'get'> | undefined,
+): Promise<string | undefined> {
+  const item = await sessionWorkItem(requestContext, workItems);
+  return item ? resolveWorkItemHumanUserId(item) : undefined;
 }
 
 export async function createSourceControlTools({
@@ -325,11 +334,16 @@ export async function createSourceControlTools({
   // execute re-resolves, so a failure here only drops the descriptions' detail.
   const sessionMatch = await resolveProviderSession(controller.sessionId, providers).catch(() => undefined);
   const repositoryArgument = repositoryArgumentDescription(await describeSessionRepositories(sessionMatch));
-  const human = await sessionWorkItemHumanUserId(requestContext, workItems);
+  const item = await sessionWorkItem(requestContext, workItems);
+  const factoryScoped = isFactoryPrincipalId(identity.userId);
+  const human = factoryScoped && item ? resolveWorkItemHumanUserId(item) : undefined;
   const onBehalfOf = <T extends string | undefined>(userId: T): string | T =>
     isFactoryPrincipalId(userId) ? (human ?? userId) : userId;
+  // A personal or Slack session keeps assigning the card's creator; only a
+  // Factory-scoped stage session assigns the card's person in its place.
+  const cardAssigneeUserIds = factoryScoped ? (human ? [human] : []) : item ? [item.createdBy] : [];
   const requester = slackPullRequestRequester(requestContext);
-  const guidanceUsers = [...new Set([...(requester ? [requester.userId] : []), ...(human ? [human] : [])])];
+  const guidanceUsers = [...new Set([...(requester ? [requester.userId] : []), ...cardAssigneeUserIds])];
   const logins =
     guidanceUsers.length && sessionMatch?.provider.versionControl.getPullRequestAssigneeLogins
       ? await sessionMatch.provider.versionControl.getPullRequestAssigneeLogins(guidanceUsers).catch(() => [])
@@ -557,7 +571,7 @@ export async function createSourceControlTools({
         const created = await target.provider.versionControl.createPullRequest({
           ...(await reference(target)),
           assigneeUserId: onBehalfOf(pullRequestAssigneeUserId(requestContext)),
-          ...(human ? { additionalAssigneeUserIds: [human] } : {}),
+          ...(cardAssigneeUserIds.length ? { additionalAssigneeUserIds: cardAssigneeUserIds } : {}),
           title: input.title,
           ...(input.body !== undefined ? { body: input.body } : {}),
           baseBranch,

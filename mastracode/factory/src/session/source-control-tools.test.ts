@@ -238,12 +238,12 @@ describe('createSourceControlTools', () => {
   describe('in a Factory-scoped stage session', () => {
     const principal = 'factory-project:fp-1';
 
-    async function stageSession(moves: string[]) {
+    async function stageSession(moves: string[], { creator = 'github:intake', sessionUserId = principal } = {}) {
       const seed = await createFactoryStorageForTests();
       const project = await seed.projects.create({ orgId: 'org-1', userId: 'user-1', input: { name: 'Test' } });
       const { item } = await seed.workItems.prepareRunStart({
         orgId: 'org-1',
-        userId: 'github:intake',
+        userId: creator,
         factoryProjectId: project.id,
         workItem: { input: { board: 'work', title: 'A card', stages: ['triage'], sessions: {}, metadata: {} } },
         role: 'work',
@@ -262,11 +262,11 @@ describe('createSourceControlTools', () => {
       }
       const setup = await fixture('github');
       const getPullRequestAssigneeLogins = vi.fn(async (ids: string[]) =>
-        ids.includes('user-lennart') ? ['LekoArts'] : [],
+        ids.flatMap(id => (id === 'user-lennart' ? ['LekoArts'] : id === 'user-ada' ? ['ada'] : [])),
       );
       const versionControl = { ...setup.versionControl, getPullRequestAssigneeLogins };
       const tools = await createSourceControlTools({
-        requestContext: requestContext({ userId: principal }),
+        requestContext: requestContext({ userId: sessionUserId }),
         providers: [{ id: 'github', storage: setup.storage, versionControl }],
         audit: setup.audit,
         workItems: seed.workItems,
@@ -317,6 +317,53 @@ describe('createSourceControlTools', () => {
         headSha: head,
       });
       expect(publishCommitCheck).toHaveBeenCalledWith(expect.objectContaining({ actingUserId: 'user-lennart' }));
+    });
+
+    it('assigns the last mover rather than a different creator', async () => {
+      const { setup, tools, getPullRequestAssigneeLogins } = await stageSession(['user-lennart'], {
+        creator: 'user-ada',
+      });
+      expect(getPullRequestAssigneeLogins).toHaveBeenCalledWith(['user-lennart']);
+      expect(tools.source_control_create_change_request!.description).toContain('--assignee LekoArts;');
+
+      await (tools.source_control_create_change_request!.execute as any)({ title: 'Ship it' });
+      expect(setup.createPullRequest).toHaveBeenCalledWith(
+        expect.objectContaining({
+          actingUserId: 'user-lennart',
+          assigneeUserId: 'user-lennart',
+          additionalAssigneeUserIds: ['user-lennart'],
+        }),
+      );
+    });
+
+    it('leaves a personal session assigning the creator, not the last mover', async () => {
+      const { setup, tools, getPullRequestAssigneeLogins } = await stageSession(['user-lennart'], {
+        creator: 'user-ada',
+        sessionUserId: 'user-1',
+      });
+      expect(getPullRequestAssigneeLogins).toHaveBeenCalledWith(['user-ada']);
+      expect(tools.source_control_create_change_request!.description).toContain('--assignee ada;');
+
+      await (tools.source_control_create_change_request!.execute as any)({ title: 'Ship it' });
+      expect(setup.createPullRequest).toHaveBeenCalledWith(
+        expect.objectContaining({
+          actingUserId: 'user-1',
+          assigneeUserId: 'user-1',
+          additionalAssigneeUserIds: ['user-ada'],
+        }),
+      );
+    });
+
+    it('keeps Factory attribution for an intake-routed card no person moved', async () => {
+      const { setup, getPullRequestAssigneeLogins, tools } = await stageSession(
+        ['factory-intake-route', 'intake-route:route-1'],
+        { creator: 'factory-intake-route' },
+      );
+      expect(getPullRequestAssigneeLogins).not.toHaveBeenCalled();
+      await (tools.source_control_create_change_request!.execute as any)({ title: 'Ship it' });
+      const input = setup.createPullRequest.mock.calls[0]![0] as Record<string, unknown>;
+      expect(input).toMatchObject({ actingUserId: principal, assigneeUserId: principal });
+      expect(input).not.toHaveProperty('additionalAssigneeUserIds');
     });
 
     it('keeps Factory attribution when no person touched the card', async () => {

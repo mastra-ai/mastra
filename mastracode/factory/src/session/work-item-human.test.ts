@@ -27,6 +27,30 @@ describe('resolveWorkItemHumanUserId', () => {
     ).toBe('user-creator');
   });
 
+  it('does not let intake placement or event-route moves after a person override them', () => {
+    expect(
+      resolveWorkItemHumanUserId({
+        createdBy: 'factory-intake-route',
+        stageHistory: [
+          entry('user-lennart'),
+          entry('intake-route:route-1'),
+          entry('factory-intake-route-again'),
+          entry('factory-external-orchestrator'),
+          entry('gitlab:someone'),
+        ],
+      }),
+    ).toBe('user-lennart');
+  });
+
+  it('credits nobody for an intake-routed card no person moved', () => {
+    expect(
+      resolveWorkItemHumanUserId({
+        createdBy: 'factory-intake-route',
+        stageHistory: [entry('factory-intake-route'), entry('intake-route:route-1'), entry('gitlab:someone')],
+      }),
+    ).toBeUndefined();
+  });
+
   it('returns undefined when nothing human touched the card', () => {
     expect(
       resolveWorkItemHumanUserId({
