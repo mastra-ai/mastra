@@ -1010,7 +1010,8 @@ export abstract class BaseObservabilityInstance extends MastraBase implements Ob
     span: Span<TType>,
     endOptions: EndSpanOptions<TType> | undefined,
   ):
-    { ancestor: AnySpan; usage: UsageStats; provider?: string; model?: string; usageIncomplete?: boolean } | undefined {
+    | { ancestor: AnySpan; usage: UsageStats; provider?: string; model?: string; usageIncomplete?: boolean }
+    | undefined {
     if (span.type !== SpanType.MODEL_GENERATION) return undefined;
     // If the span itself will be exported, the existing auto-extract pipeline
     // emits its metrics; nothing to roll up.
