@@ -228,11 +228,16 @@ esac
  * The build step that installs the build helper. It goes once before the
  * first repository's steps, after the working directory is set: the steps
  * find the helper relative to the build cwd. It starts with a no-op that names
- * it, so the build log reads what the step does before the encoded script.
+ * it, so the build log reads what the step does before the script's lines.
  */
 export function repoHelperInstallCommand(): string {
-  const encoded = Buffer.from(repoHelperScript()).toString('base64');
-  return `: install the mastra-repo build helper && mkdir -p "${SETUP_MARKER_DIR}" && printf '%s' '${encoded}' | base64 -d > "${REPO_HELPER_PATH}"`;
+  // Each script line is its own quoted argument, so the step stays on one line and reads as plain text.
+  const lines = repoHelperScript()
+    .replace(/\n$/, '')
+    .split('\n')
+    .map(line => shellQuote(line))
+    .join(' ');
+  return `: install the mastra-repo build helper && mkdir -p "${SETUP_MARKER_DIR}" && printf '%s\\n' ${lines} > "${REPO_HELPER_PATH}"`;
 }
 
 /**

@@ -208,6 +208,12 @@ describe('guardedRepoSteps', () => {
     expect(() => steps(true, { repoDir: 'a b' })).toThrow(TypeError);
   });
 
+  it('installs the helper as plain, readable text', () => {
+    const install = repoHelperInstallCommand();
+    expect(install).not.toContain('base64 -d');
+    expect(install).toContain('\'case "$action" in\'');
+  });
+
   it('keeps every step, and the helper install, on one line', () => {
     for (const step of [repoHelperInstallCommand(), ...steps(true)]) expect(step).not.toContain('\n');
   });
