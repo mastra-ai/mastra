@@ -383,6 +383,30 @@ describe('preview registry config', () => {
     expect(await fs.readFile(outside, 'utf8')).toBe('kept=true\n');
   });
 
+  it('refuses a symlink swapped in after the read instead of writing through it', async () => {
+    const projectPath = await createInvocationDirectory();
+    const npmrcPath = path.join(projectPath, '.npmrc');
+    await fs.writeFile(npmrcPath, 'engine-strict=true\n', 'utf8');
+    const outside = path.join(await createInvocationDirectory(), 'user.npmrc');
+    await fs.writeFile(outside, 'kept=true\n', 'utf8');
+    const realReadFile = fs.readFile;
+    const readFile = vi.spyOn(fs, 'readFile').mockImplementationOnce(async (...args) => {
+      const content = await realReadFile(...args);
+      await fs.rm(npmrcPath);
+      await fs.symlink(outside, npmrcPath);
+      return content;
+    });
+
+    try {
+      await expect(writePreviewRegistryConfig(projectPath, previewRegistry)).rejects.toMatchObject({ code: 'ELOOP' });
+      expect(readFile).toHaveBeenCalledTimes(1);
+    } finally {
+      readFile.mockRestore();
+    }
+
+    expect(await fs.readFile(outside, 'utf8')).toBe('kept=true\n');
+  });
+
   describe('when no registry is passed', () => {
     const names = ['npm_config_registry', 'NPM_CONFIG_REGISTRY'] as const;
     const saved = new Map<string, string | undefined>();
