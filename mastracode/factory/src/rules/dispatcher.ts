@@ -599,7 +599,13 @@ export interface FactoryDecisionDispatcherOptions {
     record: FactoryDeferredDecisionRecord;
     decision: Extract<FactoryCommitDecision, { type: 'invokeSkill' }>;
   }) => Promise<void>;
-  /** Accept a pending phase kickoff without an OSS session. Replays must return the same durable run ID. */
+  /**
+   * Starts every pending kickoff, Factory agent included, without an OSS session. The dispatcher
+   * clears the binding's stop request first and then skips credential priming, recording the run
+   * start (audit and open runs) and reporting the run end (phase-outcome application or the
+   * run-incomplete check), so the host owns those. Must be idempotent per `record.kickoffKey`: the
+   * dispatcher may call it again after a lease loss and does not store the receipt.
+   */
   executePhaseKickoff?: (input: {
     record: FactoryPendingStartRecord;
     binding: FactoryRunBindingRecord;
@@ -3809,6 +3815,7 @@ export class FactoryDecisionDispatcher {
           const startedBy = item?.sessions[binding.role]?.startedBy;
           if (!item || !startedBy) throw new Error(`Factory binding ${binding.id} has no authenticated session owner.`);
           if (this.#executePhaseKickoff) {
+            await this.#storage.clearRunBindingStopRequest({ orgId: record.orgId, bindingId: binding.id });
             const receipt = await this.#executePhaseKickoff({ record, binding, item, startedBy });
             if (!('runId' in receipt ? receipt.runId : receipt.notificationId)) {
               throw new Error('Factory phase executor did not return a durable receipt.');

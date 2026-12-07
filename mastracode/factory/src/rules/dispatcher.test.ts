@@ -9323,12 +9323,18 @@ describe('FactoryDecisionDispatcher', () => {
     const storage = (await createFactoryStorageForTests()).workItems;
     const { transitionService } = await preparePromptKickoff(storage);
     const controller = { getSession: vi.fn(), listActiveThreadRuns: vi.fn(() => []) };
-    const executePhaseKickoff = vi.fn(async () => ({ runId: 'managed-run-1' }));
+    await storage.requestRunBindingStop({ orgId: 'org-1', sessionId: 'session-1', at: new Date() });
+    let stopRequestedAtExecution: boolean | undefined;
+    const executePhaseKickoff = vi.fn(async ({ binding }: { binding: { id: string } }) => {
+      stopRequestedAtExecution = await storage.runBindingStopRequested({ orgId: 'org-1', bindingId: binding.id });
+      return { runId: 'managed-run-1' };
+    });
     const dispatcher = new FactoryDecisionDispatcher({ controller, transitionService, storage, executePhaseKickoff });
 
     await dispatcher.runOnce(new Date('2030-01-01T00:00:00Z'));
     await dispatcher.runOnce(new Date('2030-01-01T00:01:00Z'));
 
+    expect(stopRequestedAtExecution).toBe(false);
     expect(executePhaseKickoff).toHaveBeenCalledExactlyOnceWith(
       expect.objectContaining({
         record: expect.objectContaining({ kickoffKey: 'kickoff-1' }),
