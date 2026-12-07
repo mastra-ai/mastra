@@ -66,10 +66,10 @@ class MeasuringPubSub extends EventEmitterPubSub {
 }
 
 /** Calls `lookup` `toolCallsPerStep` times on every model step but the last, which answers. */
-function scriptedModel(modelSteps: number, toolCallsPerStep: number, promptBytes: number[]) {
+function scriptedModel(modelSteps: number, toolCallsPerStep: number, recalled: number[]) {
   return new MockLanguageModelV2({
     doStream: async ({ prompt }: any) => {
-      promptBytes.push(JSON.stringify(prompt).length);
+      recalled.push(prompt.filter((message: any) => JSON.stringify(message.content).includes('"history ')).length);
       const lastUser = prompt.map((message: any) => message.role).lastIndexOf('user');
       const step = prompt.slice(lastUser).filter((message: any) => message.role === 'assistant').length;
       const parts =
@@ -129,7 +129,7 @@ async function runTurn(turn: {
   const pubsub = new MeasuringPubSub();
   // MockMemory recalls the last 10 messages unless told otherwise.
   const memory = new MockMemory({ storage, options: { lastMessages: 100 } });
-  const promptBytes: number[] = [];
+  const recalled: number[] = [];
   await memory.saveThread({
     thread: {
       id: thread.thread,
@@ -162,7 +162,7 @@ async function runTurn(turn: {
         id: 'budget-agent',
         name: 'Budget Agent',
         instructions: 'You are a coding agent. '.padEnd(21_000, 'i'),
-        model: scriptedModel(turn.modelSteps, turn.toolCallsPerStep, promptBytes) as any,
+        model: scriptedModel(turn.modelSteps, turn.toolCallsPerStep, recalled) as any,
         memory,
         tools: tools(turn.toolResultBytes),
         durable: { executionEngine: 'evented', storageVersion: 2 },
@@ -186,8 +186,8 @@ async function runTurn(turn: {
         ),
       ).toBe(true),
     );
-    // The whole thread reached the model, so the events were measured with it in the prompt.
-    expect(promptBytes[0]).toBeGreaterThan(turn.historyBytes);
+    // Every message of the thread reached the model, so the events were measured with it in the prompt.
+    expect(recalled).toEqual(Array(turn.modelSteps).fill(turn.historyBytes / 10_000));
     return { pubsub, runId };
   } finally {
     await mastra.shutdown();
