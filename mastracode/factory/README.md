@@ -1660,6 +1660,15 @@ claude mcp add --transport http factory https://<your-factory>/api/mcp \
   --header "Authorization: Bearer $MASTRA_API_KEY"
 ```
 
+#### Read-only access
+
+Some callers can look at the Factory but not change it. This applies on every route, the web UI and this endpoint alike:
+
+- **Viewers**: people whose only role in the organization is `viewer` can read. Members, admins and custom roles can change things.
+- **Scoped Platform API keys**: a key created with a permission scope gets what the scope grants. `factory:write` (or `org:write`) can change things, `factory:read` (or `org:read`) can only read, and a scope with none of these can't use the Factory at all. Unscoped keys act as a member.
+
+A read-only caller can make `GET` requests, open a session to watch it, mark their own attention items read or archived, and dry-run intake. Anything else answers `403 { "error": "read_only" }`. Over MCP they get the lookup tools alone (`factory_list_work_items`, `factory_inspect_work_item`, `factory_list_attention`, `factory_list_audit_events`, `search`, `fetch`). `GET /auth/me` reports `user.access` as `read` or `write`.
+
 To connect a client:
 
 - **Claude** (claude.ai and Claude Desktop): open **Settings → Connectors → Add custom connector**, paste the endpoint URL, then sign in when asked. Claude connects from Anthropic's servers, so the Factory must be reachable over public HTTPS.

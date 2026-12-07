@@ -1,0 +1,5 @@
+---
+'@mastra/factory': minor
+---
+
+The Factory now honors read-only access. People whose only organization role is `viewer`, and Platform API keys scoped to `factory:read` or `org:read`, can look at the Factory but not change it: writes answer `403 { "error": "read_only" }`, and over MCP they get only the lookup tools. Keys scoped to `factory:write` or `org:write` can change things. A scoped key granting none of these is refused. `GET /auth/me` now reports `user.access` (`read` or `write`) so the UI can tell.

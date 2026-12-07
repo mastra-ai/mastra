@@ -15,6 +15,8 @@ import type { ApiRoute, IMastraAuthProvider, ISessionProvider } from '@mastra/co
 import type { Context, Hono } from 'hono';
 import { HTTPException } from 'hono/http-exception';
 
+import { factoryAccess, isReadRequest } from './access.js';
+import type { FactoryAccessSubject } from './access.js';
 import {
   CUSTOM_DOMAIN_UNSUPPORTED_ERROR,
   PLATFORM_AUTH_PROVIDER,
@@ -68,6 +70,10 @@ export interface FactoryAuthUser {
   organizationId?: string;
   /** Organization ids proven by the provider's authenticated membership response. */
   organizationMembershipIds?: string[];
+  /** Role slugs per organization id, for the organizations the provider reported them for. */
+  organizationRoles?: Record<string, string[]>;
+  /** Permissions a scoped Platform API key was limited to; absent for people and unscoped keys. */
+  scopedPermissions?: string[];
 }
 
 /**
@@ -257,6 +263,8 @@ function toFactoryAuthUser(result: unknown): FactoryAuthUser | null {
     organizationId?: unknown;
     memberships?: unknown;
     memberOrgIds?: unknown;
+    role?: unknown;
+    apiKey?: unknown;
   };
   const id = typeof flat.id === 'string' ? flat.id : undefined;
   const workosId = typeof flat.workosId === 'string' ? flat.workosId : undefined;
@@ -272,15 +280,69 @@ function toFactoryAuthUser(result: unknown): FactoryAuthUser | null {
     ? flat.memberOrgIds.filter((organizationId): organizationId is string => typeof organizationId === 'string')
     : [];
   const organizationMembershipIds = [...new Set([...membershipOrganizationIds, ...memberOrgIds])];
+  const organizationId = typeof flat.organizationId === 'string' ? flat.organizationId : undefined;
+  const organizationRoles = userOrganizationRoles(flat, organizationId);
+  const scopedPermissions = apiKeyScopedPermissions(flat.apiKey);
   return {
     id,
     workosId,
     email: typeof flat.email === 'string' ? flat.email : undefined,
     name: typeof flat.name === 'string' ? flat.name : undefined,
     avatarUrl: typeof flat.avatarUrl === 'string' ? flat.avatarUrl : undefined,
-    organizationId: typeof flat.organizationId === 'string' ? flat.organizationId : undefined,
+    organizationId,
     organizationMembershipIds,
+    ...(organizationRoles ? { organizationRoles } : {}),
+    ...(scopedPermissions ? { scopedPermissions } : {}),
   };
+}
+
+/**
+ * The user's roles per organization: a Platform user carries one `role` in the
+ * org they act in; WorkOS memberships name theirs in `roles` (multi-role
+ * environments) or `role`.
+ */
+function userOrganizationRoles(
+  user: { role?: unknown; memberships?: unknown },
+  organizationId: string | undefined,
+): Record<string, string[]> | undefined {
+  const roles: Record<string, string[]> = {};
+  if (Array.isArray(user.memberships)) {
+    for (const entry of user.memberships) {
+      if (!entry || typeof entry !== 'object') continue;
+      const membership = entry as {
+        organizationId?: unknown;
+        role?: { slug?: unknown };
+        roles?: Array<{ slug?: unknown }>;
+      };
+      if (typeof membership.organizationId !== 'string') continue;
+      const slugs = (
+        membership.roles?.length ? membership.roles.map(role => role?.slug) : [membership.role?.slug]
+      ).filter((slug): slug is string => typeof slug === 'string' && slug.length > 0);
+      if (slugs.length) roles[membership.organizationId] = slugs;
+    }
+  }
+  if (organizationId && typeof user.role === 'string' && user.role) roles[organizationId] = [user.role];
+  return Object.keys(roles).length ? roles : undefined;
+}
+
+/** What decides `user`'s Factory access in the org they act in now. */
+export function factoryAccessSubject(user: FactoryAuthUser): FactoryAccessSubject {
+  const roles = user.organizationId ? user.organizationRoles?.[user.organizationId] : undefined;
+  return {
+    ...(roles ? { roles } : {}),
+    ...(user.scopedPermissions ? { scopedPermissions: user.scopedPermissions } : {}),
+  };
+}
+
+/** A Platform API key's scope permissions, or `undefined` when the key is unscoped (or not a key). */
+function apiKeyScopedPermissions(apiKey: unknown): string[] | undefined {
+  if (!apiKey || typeof apiKey !== 'object') return undefined;
+  const scope = (apiKey as { scope?: unknown }).scope;
+  if (!scope || typeof scope !== 'object') return undefined;
+  const permissions = (scope as { permissions?: unknown }).permissions;
+  // A malformed scope limits the key to nothing rather than to everything.
+  if (!Array.isArray(permissions)) return [];
+  return permissions.filter((permission): permission is string => typeof permission === 'string');
 }
 
 export interface FactoryAuthOptions {
@@ -646,6 +708,8 @@ async function handleAuthMe(
       name: user.name,
       avatarUrl: user.avatarUrl,
       organizationId: user.organizationId,
+      // `read`: the SPA can show the Factory without offering changes it would refuse.
+      access: factoryAccess(factoryAccessSubject(user)),
     },
     ...meta,
   });
@@ -1066,6 +1130,11 @@ export function createFactoryAuthGate(provider: IMastraAuthProvider, options: Fa
       // so the org id resolves on this request (see ensureFactoryAuthUser).
       if (!(await applyRequestedOrganization(provider, c, token, user))) {
         return c.json({ error: 'organization_forbidden' }, 403);
+      }
+      const access = factoryAccess(factoryAccessSubject(user));
+      if (!access) return c.json({ error: 'forbidden' }, 403);
+      if (access === 'read' && !isReadRequest(c.req.method, path)) {
+        return c.json({ error: 'read_only', message: 'Your access to this Factory is read-only.' }, 403);
       }
       c.set(FACTORY_AUTH_USER_KEY, user);
       const requestContext = c.get('requestContext');

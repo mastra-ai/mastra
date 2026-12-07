@@ -202,7 +202,7 @@ function createSearchFetchTools(
 export function createFactoryMcpTools(
   scope: FactoryToolScope,
   deps: FactoryMcpRoutesDeps,
-  options: { persistedSession?: boolean } = {},
+  options: { persistedSession?: boolean; readOnly?: boolean } = {},
 ): Record<string, Tool<any, any, any, any>> {
   const factoryTools = createFactoryTools({ scope, deps: deps.tools }) as Record<string, Tool<any, any, any, any>>;
   const tools: Record<string, Tool<any, any, any, any>> = {};
@@ -215,6 +215,11 @@ export function createFactoryMcpTools(
   Object.assign(tools, createSearchFetchTools(scope, deps, factoryTools.factory_inspect_work_item));
   for (const [name, tool] of Object.entries(tools)) {
     const annotations = FACTORY_TOOL_ANNOTATIONS[name];
+    // A read-only caller gets the lookups alone, so writes are neither listed nor callable.
+    if (options.readOnly && !annotations?.readOnlyHint) {
+      delete tools[name];
+      continue;
+    }
     if (annotations) tool.mcp = { ...tool.mcp, annotations };
   }
   return tools;
@@ -260,6 +265,7 @@ async function handleMcp(deps: FactoryMcpRoutesDeps, c: Context): Promise<Respon
     ? ((await deps.verifyAccessToken(token)) ?? (await deps.authenticateBearer?.(token, c.req.raw)) ?? null)
     : null;
   if (!tenant) return unauthorized(deps, Boolean(token));
+  if (tenant.access === null) return c.json({ error: 'forbidden' }, 403);
   if (!tenant.orgId) return c.json({ error: 'organization_required' }, 403);
   if (deps.organizationId && tenant.orgId !== deps.organizationId) {
     return c.json({ error: 'organization_forbidden' }, 403);
@@ -303,7 +309,7 @@ async function handleMcp(deps: FactoryMcpRoutesDeps, c: Context): Promise<Respon
     instructions: FACTORY_MCP_INSTRUCTIONS,
     // VS Code and Cursor still open with 2025-era `initialize`; serve them statelessly.
     legacy: 'stateless',
-    tools: createFactoryMcpTools(scope, deps, { persistedSession: persisted }),
+    tools: createFactoryMcpTools(scope, deps, { persistedSession: persisted, readOnly: tenant.access === 'read' }),
     events: {
       'factory.activity': factoryActivityEvent({
         orgId: tenant.orgId,

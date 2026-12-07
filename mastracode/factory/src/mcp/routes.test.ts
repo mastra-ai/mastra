@@ -534,6 +534,40 @@ describe('Factory MCP server', () => {
     expect(unknown.headers.get('WWW-Authenticate')).toContain('error="invalid_token"');
   });
 
+  it('a read-only caller gets the lookups and none of the changes', async () => {
+    const keys: Record<string, McpCaller> = {
+      sk_reader: { userId: 'alice', orgId: 'org-1', access: 'read' },
+      sk_nothing: { userId: 'alice', orgId: 'org-1', access: null },
+    };
+    const { url, item, authServer } = await setup({ authenticateBearer: async token => keys[token] ?? null });
+    const names = (body: { result: { tools: Array<{ name: string }> } } | undefined) =>
+      body?.result.tools.map(tool => tool.name) ?? [];
+
+    const list = await claudeRequest(url, 'tools/list', {}, 'sk_reader');
+    expect(list.status).toBe(200);
+    expect(names(list.body)).toEqual(
+      expect.arrayContaining(['factory_list_work_items', 'factory_inspect_work_item', 'search', 'fetch']),
+    );
+    expect(names(list.body)).not.toContain('factory_update_work_item');
+    expect(names(list.body)).not.toContain('factory_start_session');
+    const call = await claudeRequest(
+      url,
+      'tools/call',
+      { name: 'factory_update_work_item', arguments: { workItem: item.id, title: 'Renamed by a reader' } },
+      'sk_reader',
+    );
+    expect(call.body?.error ?? call.body?.result.isError).toBeTruthy();
+
+    // A key whose scope grants nothing in the Factory is refused outright.
+    expect((await claudeRequest(url, 'tools/list', {}, 'sk_nothing')).status).toBe(403);
+
+    // A viewer signing in with OAuth is read-only too.
+    const viewer = await authServer.sign({ sub: 'alice', org_id: 'org-1', role: 'viewer' });
+    expect(names((await claudeRequest(url, 'tools/list', {}, viewer)).body)).not.toContain('factory_update_work_item');
+    const member = await authServer.sign({ sub: 'alice', org_id: 'org-1', role: 'member' });
+    expect(names((await claudeRequest(url, 'tools/list', {}, member)).body)).toContain('factory_update_work_item');
+  });
+
   it("serves an organization's first project when it has created others since", async () => {
     const { url, projects } = await setup();
     const second = await projects.create({ orgId: 'org-1', userId: 'alice', input: { name: 'Second' } });

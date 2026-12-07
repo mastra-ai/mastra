@@ -621,6 +621,104 @@ describe('mountFactoryAuth gate (enabled)', () => {
   });
 });
 
+describe('mountFactoryAuth gate: read-only callers', () => {
+  beforeEach(enableEnv);
+
+  const json = { Accept: 'application/json' };
+
+  it('lets a viewer look but refuses their changes', async () => {
+    mockAuthenticate.mockResolvedValue({
+      workosId: 'user_v',
+      organizationId: 'org_1',
+      memberships: [{ organizationId: 'org_1', role: { slug: 'viewer' } }],
+    });
+    const { app } = buildApp();
+
+    expect((await app.request('/web/factory/projects/p1/work-items', { headers: json })).status).toBe(200);
+    const write = await app.request('/web/factory/projects/p1/work-items', { method: 'POST', headers: json });
+    expect(write.status).toBe(403);
+    expect(await write.json()).toMatchObject({ error: 'read_only' });
+    const message = await app.request('/api/agent-controller/factory/sessions/s1/messages', {
+      method: 'POST',
+      headers: json,
+    });
+    expect(message.status).toBe(403);
+    // Watching a session and clearing their own inbox aren't changes.
+    expect(
+      (await app.request('/api/agent-controller/factory/sessions', { method: 'POST', headers: json })).status,
+    ).toBe(200);
+    expect(
+      (await app.request('/web/factory/projects/p1/attention/read-all', { method: 'POST', headers: json })).status,
+    ).toBe(200);
+  });
+
+  it('judges a viewer by their role in the org they act in', async () => {
+    mockAuthenticate.mockResolvedValue({
+      workosId: 'user_v',
+      organizationId: 'org_1',
+      memberships: [
+        { organizationId: 'org_1', role: { slug: 'viewer' } },
+        { organizationId: 'org_2', role: { slug: 'member' } },
+      ],
+    });
+    const { app } = buildApp();
+
+    const inOrg1 = await app.request('/web/factory/projects', {
+      method: 'POST',
+      headers: { ...json, Authorization: 'Bearer t' },
+    });
+    expect(inOrg1.status).toBe(403);
+    const inOrg2 = await app.request('/web/factory/projects', {
+      method: 'POST',
+      headers: { ...json, Authorization: 'Bearer t', 'X-Mastra-Organization-Id': 'org_2' },
+    });
+    expect(inOrg2.status).toBe(200);
+  });
+
+  it('holds a scoped Platform key to its permissions', async () => {
+    const { app } = buildApp();
+    const key = (permissions: string[]) =>
+      mockAuthenticate.mockResolvedValue({
+        id: 'api_key_1',
+        organizationId: 'org_1',
+        role: 'member',
+        apiKey: { id: 'api_key_1', scope: { permissions } },
+      });
+
+    key(['org:read']);
+    expect((await app.request('/web/factory/projects', { headers: json })).status).toBe(200);
+    expect((await app.request('/web/factory/projects', { method: 'POST', headers: json })).status).toBe(403);
+
+    key(['factory:write']);
+    expect((await app.request('/web/factory/projects', { method: 'POST', headers: json })).status).toBe(200);
+
+    key(['agents:read']);
+    const refused = await app.request('/web/factory/projects', { headers: json });
+    expect(refused.status).toBe(403);
+    expect(await refused.json()).toEqual({ error: 'forbidden' });
+  });
+
+  it('lets an unscoped key and a member change things', async () => {
+    const { app } = buildApp();
+    mockAuthenticate.mockResolvedValue({
+      id: 'api_key_1',
+      organizationId: 'org_1',
+      role: 'member',
+      apiKey: { id: 'api_key_1', scope: null },
+    });
+    expect((await app.request('/web/factory/projects', { method: 'POST', headers: json })).status).toBe(200);
+    mockAuthenticate.mockResolvedValue({ id: 'user_m', organizationId: 'org_1', role: 'member' });
+    expect((await app.request('/web/factory/projects', { method: 'POST', headers: json })).status).toBe(200);
+  });
+
+  it('tells the SPA a viewer is read-only', async () => {
+    mockAuthenticate.mockResolvedValue({ id: 'user_v', organizationId: 'org_1', role: 'viewer' });
+    const { app } = buildApp();
+    const res = await app.request('/auth/me');
+    expect((await res.json()).user.access).toBe('read');
+  });
+});
+
 describe('mountFactoryAuth /auth routes (enabled)', () => {
   beforeEach(enableEnv);
 
@@ -777,6 +875,7 @@ describe('mountFactoryAuth /auth routes (enabled)', () => {
         name: 'User',
         avatarUrl: 'https://avatars.example/user.png',
         organizationId: 'org_new',
+        access: 'write',
       },
       provider: 'workos',
     });
@@ -796,7 +895,7 @@ describe('mountFactoryAuth /auth routes (enabled)', () => {
     expect(await res.json()).toEqual({
       authenticated: true,
       telemetryEnabled: false,
-      user: { email: 'user@example.com', name: 'User', organizationId: 'org_a', userId: 'user_1' },
+      user: { email: 'user@example.com', name: 'User', organizationId: 'org_a', userId: 'user_1', access: 'write' },
       provider: 'workos',
     });
     expect(mockEnsureOrganization).not.toHaveBeenCalled();

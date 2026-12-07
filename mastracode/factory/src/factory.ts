@@ -48,6 +48,7 @@ import type { MastraWorker } from '@mastra/core/worker';
 import type { AnyWorkflow } from '@mastra/core/workflows';
 import { describeFactorySandbox, isFactorySandbox } from '@mastra/core/workspace';
 import type { FactorySandbox, FactorySandboxDescription, WorkspaceSandbox } from '@mastra/core/workspace';
+import { factoryAccess } from './access.js';
 import {
   buildAuthDisabledRoutes,
   buildAuthRoutes,
@@ -59,6 +60,7 @@ import {
   getFactoryAuthUserFromContext,
   getFactoryAuthUserId,
   authenticateFactoryBearer,
+  factoryAccessSubject,
 } from './auth.js';
 import { publishBoardChange, subscribeBoardChanges } from './board-changes.js';
 import { adoptOpenCards } from './board-engine/adopt-open-cards.js';
@@ -2565,7 +2567,8 @@ export class MastraFactory {
                         if (!user || !userId) return null;
                         const orgId = getFactoryAuthOrgId(user);
                         const profile = { name: user.name, email: user.email, avatarUrl: user.avatarUrl };
-                        return { userId, ...(orgId ? { orgId } : {}), profile };
+                        const access = factoryAccess(factoryAccessSubject(user));
+                        return { userId, ...(orgId ? { orgId } : {}), profile, access };
                       },
                     }
                   : {}),
