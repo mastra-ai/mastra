@@ -55,7 +55,16 @@ it('reads the thread once per held run scope and still rejects a foreign resourc
       await restore('held');
       expect(reads).not.toHaveBeenCalled();
 
-      await expect(restore('held', { resourceId: 'other-resource' })).rejects.toThrow();
+      // The restore's own error: a later layer also rejects a foreign resource, and the message
+      // shows the held view was not reused for a binding it was not built for.
+      const rejected = 'Cannot restore controller context for this durable run';
+      await expect(restore('held', { resourceId: 'other-resource' })).rejects.toThrow(rejected);
+      await expect(restore('held', { threadId: 'other-thread' })).rejects.toThrow(rejected);
+
+      // Last in this block: a restore for another session replaces the held view.
+      reads.mockClear();
+      await restore('held', { sessionId: 'other-session' });
+      expect(reads).toHaveBeenCalled();
     } finally {
       mastra.__releaseRunScope('held');
     }
@@ -65,7 +74,7 @@ it('reads the thread once per held run scope and still rejects a foreign resourc
     expect(reads).toHaveBeenCalled();
 
     await threads.deleteThread({ threadId: 'thread' });
-    await expect(restore('unheld')).rejects.toThrow();
+    await expect(restore('unheld')).rejects.toThrow('Cannot restore controller context for this durable run');
   } finally {
     await mastra.shutdown();
   }
