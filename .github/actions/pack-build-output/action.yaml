@@ -1,0 +1,35 @@
+name: Pack and upload build output
+description: Archives git-ignored build artifacts (excluding node_modules and .turbo) and uploads them
+
+inputs:
+  name:
+    description: 'Artifact name'
+    required: true
+  extra-paths:
+    description: 'Optional extra paths (newline-separated) to upload alongside build-output.tgz'
+    required: false
+    default: ''
+
+runs:
+  using: composite
+  steps:
+    # Every git-ignored file the build wrote (dist/, docs/build/ that the
+    # packages' prepack reads, ...), without dependencies or turbo's cache.
+    - name: Pack build output
+      shell: bash
+      run: |
+        git ls-files -z --others --ignored --exclude-standard --directory \
+          | grep -zvE '(^|/)(node_modules|\.turbo)(/|$)' \
+          | tar --null -T - -czf "$RUNNER_TEMP/build-output.tgz"
+        ls -lh "$RUNNER_TEMP/build-output.tgz"
+
+    - name: Upload build output
+      uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a
+      with:
+        name: ${{ inputs.name }}
+        path: |
+          ${{ runner.temp }}/build-output.tgz
+          ${{ inputs.extra-paths }}
+        if-no-files-found: error
+        compression-level: 0
+        retention-days: 1
