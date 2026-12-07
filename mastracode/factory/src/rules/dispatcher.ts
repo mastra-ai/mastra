@@ -132,6 +132,11 @@ const MAX_BACKOFF_MS = 60_000;
 // A run the registry no longer shows never started or ended unobserved:
 // checked at this cadence, and failed for retry.
 const RUN_REGISTRY_HEARTBEAT_MS = 10 * 60_000;
+// A kickoff core sent out as a signal is taken by a run that registers once the run before it has
+// released the thread, which on the evented engine can take its lease TTL (15 s by default) plus
+// the claim wait (5 s). Failing sooner resends a kickoff core still holds. A thread with no run
+// this long after an end dropped the kickoff, or its run died before its first step.
+const KICKOFF_HANDOVER_CHECK_MS = 60_000;
 // A run the registry still shows past this is a hang, not a slow run: failed
 // terminally so the lease and the in-flight slot come back.
 const SKILL_COMPLETION_OBSERVATION_TIMEOUT_MS = 6 * 60 * 60_000;
@@ -374,10 +379,11 @@ function watchRun(
     }
   });
   // Failing a run the registry still shows would kick off a duplicate into a busy session.
-  const wait = async () => {
+  // `registryCheckMs` is how long a missing `agent_end` is waited on before the registry is asked.
+  const wait = async (registryCheckMs = RUN_REGISTRY_HEARTBEAT_MS) => {
     const deadline = Date.now() + timeoutMs;
     while (Date.now() < deadline) {
-      const heartbeatMs = Math.min(RUN_REGISTRY_HEARTBEAT_MS, deadline - Date.now());
+      const heartbeatMs = Math.min(registryCheckMs, deadline - Date.now());
       if (await waitForAgentEndOrTimeout(agentEnd, heartbeatMs)) return true;
       if (runStillActive()) continue;
       const stored = await storedRunEnd?.();
@@ -471,6 +477,39 @@ function waitForAgentEndOrTimeout(agentEnd: Promise<void>, timeoutMs: number): P
       resolve(true);
     });
   });
+}
+
+/**
+ * Tracks which signals each run on a session took, read off the session's own event order: a run
+ * reports a signal when it takes it and reports its end afterwards. Thread storage cannot place a
+ * signal's run among the runs around it, because a signal is saved only once its run's step saves.
+ */
+function watchSignals(session: Pick<DispatcherSession, 'subscribe'>) {
+  let takenByRunInFlight = new Set<string>();
+  const takenByEndedRuns = new Set<string>();
+  const unsubscribe = session.subscribe(event => {
+    if (event.type === 'message_start' && event.message.role === 'signal') {
+      takenByRunInFlight.add(event.message.id);
+      return;
+    }
+    if (event.type === 'agent_end') {
+      for (const signalId of takenByRunInFlight) takenByEndedRuns.add(signalId);
+      takenByRunInFlight = new Set();
+    }
+  });
+  return {
+    /** Where the run that took one of `signalIds` stands; `undefined` while no run has taken one. */
+    runOf(signalIds: ReadonlySet<string>): 'in-flight' | 'ended' | undefined {
+      for (const signalId of signalIds) {
+        if (takenByRunInFlight.has(signalId)) return 'in-flight';
+      }
+      for (const signalId of signalIds) {
+        if (takenByEndedRuns.has(signalId)) return 'ended';
+      }
+      return undefined;
+    },
+    close: unsubscribe,
+  };
 }
 
 interface SessionOwner {
@@ -3838,6 +3877,8 @@ export class FactoryDecisionDispatcher {
           const sendKickoff = async () => {
             await this.#storage.clearRunBindingStopRequest({ orgId: record.orgId, bindingId: binding.id });
             return awaitNotification(async () => {
+              // A run that ended before this send cannot be the kickoff's, so its end is not kept.
+              run.arm();
               const sent = await session.sendNotificationSignal(
                 {
                   source: 'factory',
@@ -3854,29 +3895,36 @@ export class FactoryDecisionDispatcher {
               return sent;
             }, true);
           };
-          /** Whether a kickoff signal is in the thread, which the ack alone does not prove. */
-          const kickoffLanded = async () =>
-            kickoffSignalIds.size > 0 &&
-            (await session.thread.listActiveMessages()).some(message => kickoffSignalIds.has(message.id));
+          const signals = watchSignals(session);
+          /** Where the run that took this attempt's kickoff signal stands. */
+          const kickoffRun = () => signals.runOf(kickoffSignalIds);
           try {
             let settled = await sendKickoff();
+            // `deliver` is the answer for a kickoff that joined a run in flight, for one a run
+            // that just ended took as the thread's next turn, and for a busy thread that got
+            // only a summary. Another run can start while the previous one is finishing, so
+            // follow every run boundary until a run takes the kickoff or a send wakes the session.
             while (settled?.action === 'deliver') {
-              // `deliver` is the answer for a kickoff that joined a run in flight, for one a run
-              // that just ended took as the thread's next turn, and for a busy thread that got
-              // only a summary. Only a kickoff that never reaches the thread is sent again:
-              // resending one that landed prompts the agent with the same kickoff twice.
-              if (await kickoffLanded()) break;
-              // Another run can start while the previous one is finishing, so follow every run
-              // boundary until the kickoff lands or wakes an idle session.
-              if (!(await run.wait())) {
-                throw new Error('Factory kickoff is waiting on a run that has not ended.');
+              const sentAsSignal = kickoffSignalIds.size > 0;
+              if (!(await run.wait(sentAsSignal ? KICKOFF_HANDOVER_CHECK_MS : undefined))) {
+                throw new Error(
+                  sentAsSignal
+                    ? 'Factory kickoff was sent and no run took it.'
+                    : 'Factory kickoff is waiting on a run that has not ended.',
+                );
               }
-              // A kickoff taken by an ending run reaches the thread only when its own turn starts.
-              if (await kickoffLanded()) break;
-              if (await stopRequested()) throw new FactoryRunStopped();
+              if (kickoffRun()) break;
+              // Armed before the next await, so the end of a run that starts during it is not missed.
               run.arm();
+              if (await stopRequested()) throw new FactoryRunStopped();
+              // Core already sent the kickoff as a signal, and the run that just ended hands it to
+              // the thread's next turn. Sending again would prompt the agent twice; if no run takes
+              // it, `run.wait()` fails the attempt and the retry sends it.
+              if (sentAsSignal) continue;
               settled = await sendKickoff();
             }
+            // An end observed before the kickoff's run began is another run's verdict.
+            if (kickoffRun() === 'in-flight' && run.endReason()) run.arm();
             await this.#recordRunStart(
               session,
               binding,
@@ -3887,6 +3935,7 @@ export class FactoryDecisionDispatcher {
             );
             await this.#reportingRunEnd({ binding, startedBy, since, attempts: record.attempts }, () => run.settle());
           } finally {
+            signals.close();
             run.close();
           }
         },

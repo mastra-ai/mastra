@@ -132,6 +132,7 @@ async function mountFactory() {
     const result = await dispatchDueNotifications({ mastra, storage: store!, now: new Date(Date.now() + 60_000) });
     return result.delivered.length;
   };
+  /** The card's pending starts, read back from Factory storage. */
   const pendingStarts = () => storage.listPendingStarts('org-1', PROJECT_ID);
 
   return {
@@ -141,16 +142,18 @@ async function mountFactory() {
     dispatchNotifications,
     pendingStarts,
     prompts,
+    /** Makes the next model call hold its stream open, so the run it belongs to stays in flight. */
     holdNextRun: () => {
       holdNextRun = true;
     },
+    /** Lets the held model call finish, which ends the busy run. */
     releaseBusyRun: () => releaseBusyRun(),
   };
 }
 
 /** Counts the kickoff notifications rendered into one model prompt. */
 function kickoffsIn(prompt: string | undefined) {
-  // Prompts are recorded as JSON, so the attribute quotes arrive escaped; attribute order varies with coalescing.
+  // Prompts are recorded as JSON, so attribute quotes arrive escaped. A coalesced record renders once, with an extra coalescedCount attribute.
   return (prompt ?? '').match(/<notification\b[^>]*kind=\\"run-kickoff\\"/g)?.length ?? 0;
 }
 
@@ -185,9 +188,8 @@ describe('scenario: a started card kicks off its agent once', () => {
     // A record left pending is delivered by this pass into the idle thread, which starts one more run.
     const deliveredByPass = await factory.dispatchNotifications();
     await waitFor(
-      () =>
-        factory.prompts.length >= promptsBeforePass + Math.min(deliveredByPass, 1) && !factory.session.run.isRunning(),
-      'a run started by the dispatch pass to end',
+      () => factory.prompts.length >= promptsBeforePass + Math.min(deliveredByPass, 1),
+      'a run started by the dispatch pass to reach the model',
     );
 
     expect(factory.prompts.at(-1)).toContain(KICKOFF);
