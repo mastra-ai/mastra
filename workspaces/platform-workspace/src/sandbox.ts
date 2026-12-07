@@ -459,7 +459,8 @@ export class PlatformSandbox extends MastraSandbox {
       return { url: `${new URL(url).origin}/`, cookie };
     } catch (error) {
       if (error instanceof PlatformApiError && error.status === 410) {
-        // Destroyed upstream: stop pointing at it, unless a new sandbox replaced it meanwhile.
+        // Destroyed upstream: drop its state, unless a new sandbox replaced it
+        // meanwhile. Under reattach 'required' the id is kept (see _clearDestroyedState).
         if (this._sandboxId === sandboxId) this._clearDestroyedState();
         return null;
       }
@@ -840,7 +841,8 @@ export class PlatformSandbox extends MastraSandbox {
    *    discriminant matches the pre-flight case. Local state
    *    (`_sandboxId`, `_lease`) is cleared as a side
    *    effect so the next `start()` provisions fresh instead of reattaching
-   *    to a dead id. The diagnostic distinction (pre-flight vs post-hoc)
+   *    to a dead id; under `reattach: 'required'` the id is kept and that
+   *    `start()` throws instead (see `_clearDestroyedState`). The diagnostic distinction (pre-flight vs post-hoc)
    *    is preserved in log level: debug for the expected pre-flight skip,
    *    warn for the surprise upstream destroy.
    *
@@ -904,7 +906,7 @@ export class PlatformSandbox extends MastraSandbox {
     if (json.status === 'skipped') {
       // Proxy's own `skipped` means the upstream sandbox is already
       // destroyed — same actionable outcome as a 410, so normalize to
-      // the same discriminant + clear local state.
+      // the same discriminant and drop the same local state.
       this.logger.warn(
         `captureCheckpoint skipped: sandbox destroyed upstream (proxy reported skipped, sandboxId=${sandboxId})`,
       );
@@ -915,18 +917,16 @@ export class PlatformSandbox extends MastraSandbox {
   }
 
   /**
-   * Clear local state that would otherwise let the caller keep exec'ing
-   * against a sandbox the upstream has already destroyed. Mirrors what
-   * `destroy()` does minus the outbound DELETE — the sandbox is already
-   * gone, so all that remains is to stop pointing at it.
+   * Drop the local state tied to a sandbox the upstream has already
+   * destroyed: its lease and creation time. With `reattach: 'best-effort'`
+   * the id goes too, like `destroy()` minus the outbound DELETE, so the next
+   * `_start()` provisions a fresh sandbox. With `reattach: 'required'` the id
+   * is kept, because forgetting it is what would let that `_start()`
+   * provision; it checks the same id again and throws `SANDBOX_REATTACH_FAILED`.
    *
    * Also resets `status` to `'pending'` so a subsequent `_start()` on this
-   * reused instance re-runs provisioning instead of short-circuiting on
-   * the cached `'running'` state (see `MastraSandbox._start`).
-   *
-   * Under `reattach: 'required'` the id is kept, so that next `_start()`
-   * checks the same id again and throws `SANDBOX_REATTACH_FAILED` instead of
-   * provisioning.
+   * reused instance runs again instead of short-circuiting on the cached
+   * `'running'` state (see `MastraSandbox._start`).
    */
   private _clearDestroyedState(): void {
     if (this._reattach !== 'required') this._sandboxId = undefined;

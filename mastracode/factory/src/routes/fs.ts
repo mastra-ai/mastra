@@ -490,7 +490,12 @@ function repositoryBaseBranches(
   return bases;
 }
 
-/** List an approved rendered root inside a Factory session's sandbox workdir. */
+/**
+ * List an approved rendered root inside a Factory session's sandbox workdir.
+ * A session this process never opened is read through a read-only attach to
+ * its stored VM; when the VM can't be reached without starting it, the
+ * listing is empty.
+ */
 export async function listSessionRenderedPath(
   session: SourceControlSession,
   renderedRoot: string,
@@ -894,7 +899,11 @@ async function rootFiles(
   return { paths: [...paths].filter(path => !refused.has(path)), truncated: listing.truncated };
 }
 
-/** Every file path a session's tree could show. Passive like every session read: a VM that cannot be reached without a start means `available: false`, never a new sandbox. */
+/**
+ * Every file path a session's tree could show. Passive like every session
+ * read: a VM that cannot be reached without a start means `available: false`,
+ * never a new sandbox.
+ */
 export async function listSessionWorkspaceFiles(
   session: SourceControlSession,
   deps?: SessionFsDeps,
