@@ -1,8 +1,11 @@
 import { randomUUID } from 'node:crypto';
+import * as fs from 'node:fs/promises';
+import * as os from 'node:os';
+import * as path from 'node:path';
 
-import { MastraSandbox } from '@mastra/core/workspace';
+import { LocalSandbox, MastraSandbox } from '@mastra/core/workspace';
 import type { FactorySandbox, FactorySandboxContext, ProviderStatus, WorkspaceSandbox } from '@mastra/core/workspace';
-import { afterEach, describe, expect, it, vi } from 'vitest';
+import { afterEach, describe, expect, it, onTestFinished, vi } from 'vitest';
 
 import {
   __clearSessionEnvironmentsForTests,
@@ -1016,6 +1019,24 @@ describe('SessionRetirementCoordinator.resetSessionSandbox', () => {
 
     expect((await sandbox.executeCommand()).stdout).toBe('vm-new-1');
     expect(setups).toEqual(['vm-old', 'vm-new-1']);
+  });
+
+  it('removes the failure markers of a local sandbox, whose disk outlives the reset', async () => {
+    const storage = new SourceControlStorageInMemory();
+    const session = await seedStartedSession(storage);
+    const dir = await fs.mkdtemp(path.join(os.tmpdir(), 'factory-reset-'));
+    onTestFinished(() => fs.rm(dir, { recursive: true, force: true }));
+    const sandbox = new LocalSandbox({ workingDirectory: dir });
+    getSessionSandbox(session.id, 'acme/mastra', () => sandbox);
+    await sandbox._start();
+    const markers = path.join(dir, '.mastra-sandbox/session-failed');
+    await fs.mkdir(markers, { recursive: true });
+    await fs.writeFile(path.join(markers, 'a'.repeat(64)), '');
+
+    await expect(reset(new SessionRetirementCoordinator(), storage, session.sessionId)).resolves.toBe('reset');
+
+    await expect(fs.stat(markers)).rejects.toThrow();
+    await expect(fs.stat(path.join(dir, '.mastra-sandbox'))).resolves.toBeDefined();
   });
 
   it('replaces a VM whose start hook failed', async () => {

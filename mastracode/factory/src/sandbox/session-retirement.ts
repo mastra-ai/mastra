@@ -375,15 +375,23 @@ export class SessionRetirementCoordinator {
     return 'recreated';
   }
 
-  /** Replace this process's VM for the session and forget what the old VM taught this process. */
+  /**
+   * Replace this process's VM for the session. Removes the failure markers of
+   * a running sandbox first, then forgets the failed setup commands and the VM
+   * id recorded against the old VM.
+   */
   async #resetSessionSandbox(input: RecreateSessionSandboxInput): Promise<'reset' | 'not-found' | 'not-here'> {
     const session = await input.sourceControl.sessions.getBySessionId(input.sessionId);
     if (!session || session.orgId !== input.orgId) return 'not-found';
-    const sandbox = peekSessionSandbox(session.id)?.sandbox;
+    const entry = peekSessionSandbox(session.id);
+    const sandbox = entry?.sandbox;
     if (!sandbox) return 'not-here';
 
     const resettable = sandbox as { _reset?: (options?: { timeoutMs?: number }) => Promise<void> };
     if (!resettable._reset) return 'not-here';
+    // Removed while the old VM still answers: a local sandbox keeps its disk
+    // across the destroy, and the next start would read the markers back.
+    await this.#settledWithin(clearFailedSetupMarkers(entry));
     await resettable._reset({ timeoutMs: this.#destroyTimeoutMs });
     // The new VM runs setup from scratch, including commands that failed on the old one.
     clearFailedSetupCommands(session.id);
