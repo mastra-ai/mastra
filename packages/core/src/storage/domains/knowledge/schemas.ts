@@ -58,7 +58,7 @@ export interface KnowledgeSequenceItemType {
   propertiesSchema?: KnowledgeSequencePropertiesSchema;
   /**
    * Hides items of this type from every run that isn't an owner of the sequence's scope, until that
-   * scope's `typeScopes` maps the type. It can only hide, never grant, so any schema source may set it.
+   * scope's `itemTypes` lists the type. It can only hide, never grant, so any schema source may set it.
    */
   sensitive?: true;
 }

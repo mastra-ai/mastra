@@ -509,7 +509,7 @@ Append needs `in`. Edit and remove need `item` and `version`. An item needs at l
 | Remove your own item | `contributor` on the sequence page's scope |
 | Remove another writer's item (not a child-page item) | `owner` on the sequence page's scope |
 
-A scope's [`typeScopes`](/reference/knowledge/scope-declarations#guard-types-with-typescopes) can guard an item type with another scope. Writing an item of a guarded type also needs `contributor` on the guard scope, and a run that can't read the guard doesn't see those items. An item the run may not edit or remove reads as not found. Each call that changes an item logs one `sequence-updated` event on the sequence page, which `knowledge_activity` returns.
+A scope's [`itemTypes`](/reference/knowledge/scope-declarations#item-type-access-with-itemtypes) can set other rules for an item type. Writing an item of a listed type then needs `contributor` from that type's rules, and a run with no role on the type doesn't see those items. An item the run may not edit or remove reads as not found. Each call that changes an item logs one `sequence-updated` event on the sequence page, which `knowledge_activity` returns.
 
 Errors:
 

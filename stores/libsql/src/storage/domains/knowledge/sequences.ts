@@ -117,7 +117,7 @@ export async function upgradeKnowledgeSequenceItemCount(tx: Executor): Promise<v
   await tx.execute(
     `CREATE INDEX IF NOT EXISTS idx_kseq_items_stamped ON "${T.items}" (sequenceId) WHERE stampScopeIds IS NOT NULL AND deletedAt IS NULL`,
   );
-  // Summaries subtract the live unstamped items of types a reader can't see (scope `typeScopes`)
+  // Summaries subtract the live unstamped items of types a reader can't see (scope `itemTypes`)
   // from the stored count by type.
   await tx.execute(
     `CREATE INDEX IF NOT EXISTS idx_kseq_items_type ON "${T.items}" (sequenceId, type) WHERE deletedAt IS NULL AND stampScopeIds IS NULL`,

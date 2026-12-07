@@ -13,6 +13,7 @@ import {
   createKnowledgeLegacyUpgradeTests,
   createKnowledgeSchemaResetTests,
   createKnowledgeHeldScopeTests,
+  createKnowledgeItemTypeTests,
   createKnowledgePersonaScopeTests,
   createKnowledgeHostWriteTests,
   createKnowledgePageStoreTests,
@@ -649,3 +650,4 @@ describe('KnowledgeLibSQL stored sequence item count', () => {
     }
   });
 });
+createKnowledgeItemTypeTests(() => new KnowledgeLibSQL({ url: 'file::memory:?cache=shared' }));

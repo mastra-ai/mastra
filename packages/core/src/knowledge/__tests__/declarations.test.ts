@@ -289,7 +289,7 @@ describe('compileKnowledgeScopes: validation', () => {
       { pages: [{ key: 'k', name: 'K' }] },
     ]) {
       expect(() => compileKnowledgeScopes({ ...knowledgeMemoryScopes(), 'org:acme': extra })).toThrow(
-        /can only add displayLabel, description, access, typeScopes, pinnedContext and pinnedContextPriority/,
+        /can only add displayLabel, description, access, itemTypes, pinnedContext and pinnedContextPriority/,
       );
     }
     expect(() =>

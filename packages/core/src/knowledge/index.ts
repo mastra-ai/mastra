@@ -11,7 +11,7 @@ import { knowledgeAccessGrants } from './access';
 import { emitKnowledgeChanges } from './changes';
 import type { KnowledgeChangeEvent, KnowledgeChangeListener } from './changes';
 import type { KnowledgeConfig } from './config';
-import { KnowledgeDeclarationError, strongerKnowledgeRole } from './declarations';
+import { KnowledgeDeclarationError, knowledgeRoleAtLeast, strongerKnowledgeRole } from './declarations';
 import type {
   KnowledgeRole,
   KnowledgeScopeDeclaration as ScopeDeclaration,
@@ -52,6 +52,7 @@ export type { KnowledgeImporterServiceHost, KnowledgeImporterServiceStartOptions
 let hostWriterOf: (knowledge: Knowledge) => KnowledgeHostWriter;
 import { buildKnowledgeInstructions } from './instructions';
 import type { KnowledgeInstructionsOption } from './instructions';
+import { knowledgeListedItemTypes } from './item-types';
 import { reindexKnowledgeLinks } from './links';
 import { buildKnowledgePageTools, heldScopes } from './page-tools';
 import { DEFAULT_MAX_PINS, DEFAULT_PINNED_MAX_TOKENS, knowledgeDeliveredPins } from './pinned';
@@ -561,17 +562,25 @@ export class Knowledge extends MastraBase {
   async __heldScopes(context: KnowledgeRunContext): Promise<HeldScopeEntry[]> {
     const run = await KnowledgeRun.start(this.#runtime, await this.getStorage(), context);
     return Promise.all(
-      (await heldScopes(run)).flatMap(({ address, role, can }) => {
+      (await heldScopes(run)).flatMap(({ address, page, role, can }) => {
         if (!role) return [];
         return [
           (async (): Promise<HeldScopeEntry> => {
+            // Listed item types whose role here differs from the scope's: read only, or writable.
             const readOnly: string[] = [];
-            if (can === 'write') {
-              for (const type of knowledgeItemGuards(run.runtime.compiled, address).keys()) {
-                if ((await run.itemTypeAccess(address, type)).can === 'read') readOnly.push(type);
-              }
+            const writable: string[] = [];
+            for (const type of page ? knowledgeListedItemTypes(run.runtime.compiled, address) : []) {
+              const { role: typeRole } = await run.itemRole(page!, type);
+              const typeCan = knowledgeRoleAtLeast(typeRole, 'contributor') ? 'write' : typeRole ? 'read' : 'none';
+              if (can === 'write' && typeCan === 'read') readOnly.push(type);
+              if (can === 'read' && typeCan === 'write') writable.push(type);
             }
-            return { address, role, ...(readOnly.length ? { readOnlyItemTypes: readOnly } : {}) };
+            return {
+              address,
+              role,
+              ...(readOnly.length ? { readOnlyItemTypes: readOnly } : {}),
+              ...(writable.length ? { writableItemTypes: writable } : {}),
+            };
           })(),
         ];
       }),
@@ -758,10 +767,10 @@ export type {
   KnowledgeScopeDeclarationInfo,
   KnowledgeScopeDeclarations,
   KnowledgeAccessRule,
+  KnowledgeItemTypeAccess,
   KnowledgeRole,
 } from './declarations';
 import { KnowledgeSemanticIndex } from './semantic';
-import { knowledgeItemGuards } from './type-scopes';
 export type { KnowledgeAccessExplanation } from './scope-runtime';
 export type { KnowledgeAccessGrant } from './access';
 

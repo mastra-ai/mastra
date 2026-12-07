@@ -2122,7 +2122,7 @@ export class PgKnowledgePages implements KnowledgePageStore {
 
   /**
    * Same rule as the sequences store: unstamped, or one live stamp scope is readable; and its type
-   * isn't hidden in its home scope (scope `typeScopes`).
+   * isn't hidden in its home scope (scope `itemTypes`).
    */
   #itemStampReadable(alias: string, filter: ReadFilter): string {
     const readable = filter.readable('sp');

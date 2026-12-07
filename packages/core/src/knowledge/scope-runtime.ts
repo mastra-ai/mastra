@@ -19,8 +19,8 @@ import type {
   KnowledgeScopeDeclaration,
   KnowledgeScopeDeclarations,
 } from './declarations';
+import { knowledgeHiddenItemTypes, knowledgeItemTypeRules } from './item-types';
 import { refreshKnowledgeLinksTo, updateKnowledgeLinks } from './links';
-import { knowledgeHiddenItemTypes } from './type-scopes';
 
 /** Why a run can or can't reach a scope or page. See {@link Knowledge.explainAccess}. @experimental */
 export interface KnowledgeAccessExplanation {
@@ -300,13 +300,34 @@ export class KnowledgeScopeRuntime {
     const hiddenItemTypes = await knowledgeHiddenItemTypes(
       this.compiled,
       principals,
-      current,
       await this.sensitiveTypes(),
       async addresses =>
         addresses.length ? (await storage.getScopesByAddress(addresses)).filter(scope => this.#isCurrent(scope)) : [],
-      scope => this.#isCurrent(scope),
     );
     return hiddenItemTypes.length ? { ...current, hiddenItemTypes } : current;
+  }
+
+  /**
+   * The role `principals` have on items of `type` in a scope, by that type's `itemTypes` rules (or the
+   * `sensitive` rule), or `undefined` when the type isn't listed there and the scope's role applies.
+   */
+  async itemTypeRoleOn(
+    principals: readonly string[],
+    scope: KnowledgePage,
+    type: string,
+  ): Promise<KnowledgeRole | null | undefined> {
+    this.validatePrincipals(principals);
+    if (!scope.isScope || !scope.address) throw new Error('Knowledge roles require a scope page.');
+    const rules = knowledgeItemTypeRules(this.compiled, scope.address, type, await this.sensitiveTypes());
+    if (!rules) return undefined;
+    if (!this.#isCurrent(scope)) return null;
+    const storage = await this.getStorage();
+    return knowledgeRoleOn(
+      this.compiled,
+      principals,
+      { address: scope.address, parentAddress: await this.#currentParentAddress(storage, scope) },
+      rules,
+    );
   }
 
   async roleOn(principals: readonly string[], scope: KnowledgePage): Promise<KnowledgeRole | null> {

@@ -3125,7 +3125,7 @@ export function createKnowledgeSequenceTests(createStore: () => Promise<Knowledg
       });
     });
 
-    describe('hidden item types (scope typeScopes)', () => {
+    describe('hidden item types (scope itemTypes)', () => {
       const ids = (items: { externalId: string }[]) => items.map(item => item.externalId).sort();
       const hiding = (entry: Record<string, unknown>) => ({ ...acme, hiddenItemTypes: [entry] as never });
       async function typed() {
