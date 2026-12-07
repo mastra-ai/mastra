@@ -24,22 +24,22 @@ Start with a Mastra project in a GitHub repository. Add these scripts to its `pa
 }
 ```
 
-1. Create a [Railway service from the repository](https://docs.railway.com/quick-start). If the Mastra app is in a subdirectory, set the service's root directory to the folder containing its `package.json`. Railpack uses the project's scripts to build and start the server.
+1. Create a [Railway service from the repository](https://docs.railway.com/quick-start?utm_medium=integration&utm_source=docs&utm_campaign=mastra). If the Mastra app is in a subdirectory, set the service's root directory to the folder containing its `package.json`. Railpack uses the project's scripts to build and start the server.
 1. Set your model provider credentials in the service's **Variables** tab. Ensure the server listens on `0.0.0.0` and reads Railway's `PORT` environment variable.
 1. Set the health check path to `/health`. If clients outside Railway need to call the API, configure [Mastra authentication](/docs/auth/overview) and generate a public domain in the service's networking settings.
 
-Verify that `GET /health` returns `200`, then send an authenticated request to one of your agents. See [Railway's health check documentation](https://docs.railway.com/deployments/healthchecks).
+Verify that `GET /health` returns `200`, then send an authenticated request to one of your agents. See [Railway's health check documentation](https://docs.railway.com/deployments/healthchecks?utm_medium=integration&utm_source=docs&utm_campaign=mastra).
 
 ## Store agent memory in PostgreSQL
 
-Add [PostgreSQL](https://docs.railway.com/databases/postgresql) to the same Railway environment. Set `DATABASE_URL` on the Mastra service to `${{Postgres.DATABASE_URL}}`, using the database service's actual name. Configure Mastra's memory with a `PostgresStore` from `@mastra/pg` and pass it that connection string.
+Add [PostgreSQL](https://docs.railway.com/databases/postgresql?utm_medium=integration&utm_source=docs&utm_campaign=mastra) to the same Railway environment. Set `DATABASE_URL` on the Mastra service to `${{Postgres.DATABASE_URL}}`, using the database service's actual name. Configure Mastra's memory with a `PostgresStore` from `@mastra/pg` and pass it that connection string.
 
 To verify persistence, send the agent a message, redeploy the service, and continue the conversation with the same thread and resource IDs. See [Mastra memory](/docs/memory/overview).
 
-For semantic recall, use the [pgvector template](https://railway.com/deploy/pgvector-postgresql). Reference its `DATABASE_URL_PRIVATE` variable and run `CREATE EXTENSION IF NOT EXISTS vector;` in the application database. Configure `PgVector` and an embedding model alongside `PostgresStore` so Mastra can retrieve older messages by meaning. See [semantic recall](/docs/memory/semantic-recall).
+For semantic recall, use the [pgvector template](https://railway.com/deploy/pgvector-postgresql?utm_medium=integration&utm_source=docs&utm_campaign=mastra). Reference its `DATABASE_URL_PRIVATE` variable and run `CREATE EXTENSION IF NOT EXISTS vector;` in the application database. Configure `PgVector` and an embedding model alongside `PostgresStore` so Mastra can retrieve older messages by meaning. See [semantic recall](/docs/memory/semantic-recall).
 
 ## Run agent tools in a sandbox
 
 Install `@mastra/railway` and configure a Mastra `Workspace` with `RailwaySandbox`. Create a Railway project token scoped to the environment that will run the sandboxes and set it as `RAILWAY_TOKEN` on the Mastra service.
 
-For a first test, run a command against a sample file, return the result to the agent, and verify the sandbox is removed when your code destroys the workspace. See the [Railway sandbox integration](/integrations/sandboxes/railway) for setup and lifecycle options.
+For example, a support tool can parse a ticket export in its own VM, return grouped issues and ticket IDs to the agent, and destroy the workspace after returning the result. Keep any report your application needs before cleanup. See the [Railway sandbox integration](/integrations/sandboxes/railway) for setup and lifecycle options.
