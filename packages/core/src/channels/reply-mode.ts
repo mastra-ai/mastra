@@ -129,13 +129,17 @@ export class ChannelReplyModeProcessor implements Processor {
       new ChannelReplyGuidanceProcessor({ instructions: config.instructions }).processInputStep(args);
       return { messageList: args.messageList };
     }
-    const tools = {
-      ...args.tools,
-      ...createChannelReplyTool(requestContext, {
-        resolveRender: async () => render,
-        link: threadLinkOptions(adapter.threadLink),
-      }),
-    };
+    // An agent that registers its own reply tool keeps it: its tools are rebuilt on whichever
+    // process runs a tool step, while one added here exists only on the process that ran this step.
+    const tools = args.tools?.[REPLY_TOOL_NAME]
+      ? args.tools
+      : {
+          ...args.tools,
+          ...createChannelReplyTool(requestContext, {
+            resolveRender: async () => render,
+            link: threadLinkOptions(adapter.threadLink),
+          }),
+        };
     const withTools = { ...args, tools };
     new ChannelReplyGuidanceProcessor({ instructions: config.instructions }).processInputStep(withTools);
     await new ChannelReplyReminderProcessor({ afterMs: config.reminderAfterMs, now: this.#deps.now }).processInputStep(

@@ -53,7 +53,12 @@ describe('channelReplyTypingStatus', () => {
 describe('ChannelReplyModeProcessor', () => {
   const render = { platform: 'slack', textDisplay: 'hidden', chatThread: {} } as never;
 
-  async function step(adapter: ChannelReplyModeAdapter | undefined, found: unknown = render, activeTools?: string[]) {
+  async function step(
+    adapter: ChannelReplyModeAdapter | undefined,
+    found: unknown = render,
+    activeTools?: string[],
+    tools: Record<string, unknown> = { other: {} },
+  ) {
     const messageList = new MessageList({});
     const requestContext = new RequestContext();
     requestContext.set('channel', { platform: 'slack', isDM: false });
@@ -64,7 +69,7 @@ describe('ChannelReplyModeProcessor', () => {
     const result = await processor.processInputStep({
       messageList,
       requestContext,
-      tools: { other: {} },
+      tools,
       activeTools,
       state: {},
     } as unknown as ProcessInputStepArgs);
@@ -94,5 +99,16 @@ describe('ChannelReplyModeProcessor', () => {
     const { result } = await step({ replyMode: 'tool' }, render, ['other']);
     expect(result!.activeTools).toEqual(['other', REPLY_TOOL_NAME]);
     expect((await step({ replyMode: 'tool' })).result).not.toHaveProperty('activeTools');
+  });
+
+  it("keeps the agent's own reply_in_thread instead of replacing it", async () => {
+    const own = { id: REPLY_TOOL_NAME };
+    const { result, guidance } = await step({ replyMode: 'tool' }, render, ['other'], {
+      other: {},
+      [REPLY_TOOL_NAME]: own,
+    });
+    expect(result!.tools![REPLY_TOOL_NAME]).toBe(own);
+    expect(result!.activeTools).toEqual(['other', REPLY_TOOL_NAME]);
+    expect(guidance).toHaveLength(1);
   });
 });

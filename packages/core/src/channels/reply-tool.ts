@@ -33,8 +33,6 @@ type RenderResolver = (requestContext: RequestContext) => Promise<ChatChannelRen
  * The only way a channel run speaks in reply mode, where the adapter hides reply
  * text. Posting becomes a choice the agent makes, so it stops narrating each
  * step into the thread and can say nothing on purpose.
- *
- * @internal
  */
 export interface ChannelReplyOptions {
   /** Finds the chat thread to post to: the run's own, or the one its thread is linked to. */
@@ -43,7 +41,11 @@ export interface ChannelReplyOptions {
   link?: ChannelThreadLinkProcessorOptions;
 }
 
-/** @internal */
+/**
+ * The `reply_in_thread` tool. Reply mode adds it to a model step by itself; register
+ * it on the agent too when tool steps can run on another process (evented runs on
+ * several servers), so that process can rebuild it. Reply mode then uses the agent's.
+ */
 export function createChannelReplyTool(requestContext: RequestContext, options: ChannelReplyOptions) {
   const { resolveRender } = options;
   return {
