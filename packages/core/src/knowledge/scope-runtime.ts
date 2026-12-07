@@ -403,14 +403,16 @@ export class KnowledgeScopeRuntime {
    * roll back with the caller's transaction. Declarations must already be resolved
    * ({@link resolve}): nothing here reads the runtime's own storage, so a one-connection pool
    * can't deadlock against the open transaction. `wrote` is false only when no row can have changed.
+   * `principals` place it as {@link materializeScope} would, creating a held `belongsTo` parent in the same transaction.
    */
   async materializeScopeIn(
     storage: KnowledgeStorage,
     address: string,
     provenance: KnowledgeProvenance,
+    principals: readonly string[] = [],
   ): Promise<{ scope: KnowledgePage; wrote: boolean }> {
-    const run: MaterializeRun = { held: this.#held([]), storage, wrote: false };
-    const scope = await this.#materialize(address, [], provenance, [], run);
+    const run: MaterializeRun = { held: this.#held(principals), storage, wrote: false };
+    const scope = await this.#materialize(address, principals, provenance, [], run);
     return { scope, wrote: run.wrote === true };
   }
 

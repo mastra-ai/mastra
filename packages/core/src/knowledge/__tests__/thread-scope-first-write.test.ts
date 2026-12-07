@@ -92,6 +92,47 @@ describe('Knowledge Memory thread and resource scopes are created by their first
     expect(after.empty).toBeUndefined();
   });
 
+  it('a path create into the thread creates the resource, the thread under it, the parents and the page, in one write', async () => {
+    const result = await call('knowledge_page', {
+      op: 'write',
+      scope: 'thread:t-1',
+      name: 'Trips/2027/Japan',
+      sequence: { orderBy: 'timeline' },
+    });
+
+    const scope = await thread();
+    expect(scope?.parentId).toBe((await resource())!.id);
+    const trips = await store.getPageByPath({ scopeId: scope!.id, path: ['Trips'], read: 'all' });
+    const page = await store.getPageByPath({ scopeId: scope!.id, path: ['Trips', '2027', 'Japan'], read: 'all' });
+    expect(trips?.parentId).toBe(scope!.id);
+    expect(page?.id).toBe(result.page.id);
+    expect(await store.sequences!.getSequence({ pageId: page!.id })).toMatchObject({ orderBy: 'timeline' });
+  });
+
+  it('a path create into the thread that is refused before writing creates no thread or resource', async () => {
+    await expect(
+      call('knowledge_page', { op: 'write', scope: 'thread:t-1', name: `Trips/${'x'.repeat(300)}` }),
+    ).rejects.toThrow(/at most 255 characters/);
+
+    expect(await thread()).toBeUndefined();
+    expect(await resource()).toBeUndefined();
+  });
+
+  it('a path create into the thread whose page write fails rolls the new thread and resource back with it', async () => {
+    const createPage = store.createPage.bind(store);
+    store.createPage = async input => {
+      if (input.name === 'Japan') throw new Error('store refused the page');
+      return createPage(input);
+    };
+
+    await expect(call('knowledge_page', { op: 'write', scope: 'thread:t-1', name: 'Trips/Japan' })).rejects.toThrow(
+      'store refused the page',
+    );
+
+    expect(await thread()).toBeUndefined();
+    expect(await resource()).toBeUndefined();
+  });
+
   it('writing the thread scope page body creates the scope', async () => {
     await call('knowledge_page', { op: 'write', page: 'thread:t-1', body: 'Working notes' });
 

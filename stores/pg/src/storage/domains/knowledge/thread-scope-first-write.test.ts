@@ -5,6 +5,8 @@ import { afterAll, describe, expect, it, vi } from 'vitest';
 import { PostgresStore } from '../../index';
 import { connectionString as defaultConnectionString } from '../../test-utils';
 
+import { PgKnowledgeSequences } from './sequences';
+
 vi.setConfig({ testTimeout: 60_000, hookTimeout: 60_000 });
 
 const connectionString = process.env.KNOWLEDGE_PG_URL ?? defaultConnectionString;
@@ -113,5 +115,37 @@ describe('Knowledge Memory thread and resource scopes on Postgres', () => {
       {} as never,
     )) as any;
     expect(results).toEqual([]);
+  });
+
+  it('a path create into a new thread creates the resource, the thread, the parents and the page in one transaction', async () => {
+    const storage = new PostgresStore({ id: 'thread-path-create', pool, schemaName });
+    const knowledge = new Knowledge({ storage, tools: { write: true }, scopes: knowledgeMemoryScopes() });
+    const store = await knowledge.getStorage();
+    const tools = knowledge.createTools({ principals: ['org:pp', 'resource:u-pp', 'thread:t-pp'] });
+    const create = () =>
+      tools.knowledge_page!.execute!(
+        { op: 'write', scope: 'thread:t-pp', name: 'Trips/2027/Japan', sequence: { orderBy: 'timeline' } } as never,
+        {} as never,
+      ) as Promise<any>;
+    const scopes = async () =>
+      (await store.getScopesByAddress(['resource:u-pp', 'thread:t-pp'])).map(scope => scope.address).sort();
+
+    // The leaf's sequence mark is the last row the write makes: refused, the scopes roll back with the pages.
+    const spy = vi
+      .spyOn(PgKnowledgeSequences.prototype, 'markSequence')
+      .mockRejectedValueOnce(new Error('store refused the mark'));
+    await expect(create()).rejects.toThrow('store refused the mark');
+    spy.mockRestore();
+    expect(await scopes()).toEqual([]);
+
+    const { page } = await create();
+    const [resource] = await store.getScopesByAddress(['resource:u-pp']);
+    const [thread] = await store.getScopesByAddress(['thread:t-pp']);
+    expect(thread?.parentId).toBe(resource!.id);
+    const trips = await store.getPageByPath({ scopeId: thread!.id, path: ['Trips'], read: 'all' });
+    expect(trips?.parentId).toBe(thread!.id);
+    const leaf = await store.getPageByPath({ scopeId: thread!.id, path: ['Trips', '2027', 'Japan'], read: 'all' });
+    expect(leaf?.id).toBe(page.id);
+    expect(await store.sequences!.getSequence({ pageId: page.id })).toMatchObject({ orderBy: 'timeline' });
   });
 });

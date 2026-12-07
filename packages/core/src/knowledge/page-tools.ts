@@ -427,6 +427,8 @@ async function checkLinks(
   refs: Iterable<string>,
   limit = MAX_FEEDBACK_LINKS,
   homeScopeId?: string,
+  // A feedback check only looks; a stored mention id needs the page, so a mention creates a held deferred scope.
+  createsNothing = true,
 ): Promise<{ ids: string[]; unresolved: UnresolvedLink[]; unchecked: number }> {
   const ids = new Set<string>();
   const unresolved: UnresolvedLink[] = [];
@@ -441,7 +443,7 @@ async function checkLinks(
       continue;
     }
     try {
-      ids.add((await run.page(ref)).id);
+      ids.add((await run.page(ref, undefined, { createsNothing })).id);
     } catch (error) {
       if (error instanceof KnowledgeAmbiguousNameError) {
         // The stored body-link index resolves a name to the one page in the linking page's home scope first.
@@ -463,6 +465,8 @@ function resolveMentions(run: KnowledgeRun, text: string) {
     run,
     [...text.matchAll(MENTION)].map(([, ref]) => ref!),
     Infinity,
+    undefined,
+    false,
   );
 }
 
@@ -523,26 +527,31 @@ const MAX_KNOWLEDGE_PAGE_KEY_LENGTH = 255;
  * written in one transaction, so a failure writes nothing. On a store without them, a store error
  * after some parents are made leaves those parents. A parent another write creates at the same
  * moment is reused, not duplicated; a page another write creates at the same path is refused as
- * already existing.
+ * already existing. `parent` may instead be the address of a held scope left for its first write
+ * ({@link KnowledgeRun.defersScopeToWrite}): the scope (and a held parent it belongs to) is created in the
+ * same write, after every check above, so a refused path creates no scope.
  */
 async function createKnowledgePageAtPath(
   run: KnowledgeRun,
-  parent: KnowledgePage,
+  parent: KnowledgePage | string,
   args: { name: string; key?: string; description?: string; body?: string },
   sequence?: { orderBy: KnowledgeSequenceOrderBy; itemSchema: string | null },
 ): Promise<{ created: KnowledgePage; made: KnowledgePage[] }> {
   const { provenance } = run;
   const { name } = args;
   const titles = name.split('/').map(title => title.trim());
-  const chain = await run.storage.getPageParents({ parentId: parent.id, read: 'all' });
-  const scope = chain.at(-1)!;
+  // A scope address: a held scope left for its first write, created inside this write.
+  const deferred = typeof parent === 'string' ? parent : undefined;
+  const chain =
+    typeof parent === 'string' ? [] : await run.storage.getPageParents({ parentId: parent.id, read: 'all' });
+  const address = deferred ?? chain.at(-1)!.address;
   const parentKeys = chain
     .slice(0, -1)
     .reverse()
     .map(page => page.key);
   const problem = knowledgePagePathProblem(titles, parentKeys.length);
   if (problem) throw new Error(`Page name "${name}" is a path, but ${problem}.`);
-  if (parentKeys.some(pageKey => pageKey === undefined)) {
+  if (typeof parent !== 'string' && parentKeys.some(pageKey => pageKey === undefined)) {
     throw new Error(
       `Page name "${name}" is a path, but parent "${parent.name}" (or one of its parents) has no key, so the path can't be followed from it.`,
     );
@@ -559,8 +568,8 @@ async function createKnowledgePageAtPath(
   }
   const from = parentKeys as string[];
   // The ref this returns, checked as body links check theirs, so linking to it can't be skipped.
-  const ref = `${scope.address}#${[...from, ...keys.slice(0, -1), leafKey].join('/')}`;
-  if (scope.address && knowledgeLinkRefKey(ref).length > MAX_KNOWLEDGE_PAGE_LINK_REF_LENGTH) {
+  const ref = `${address}#${[...from, ...keys.slice(0, -1), leafKey].join('/')}`;
+  if (address && knowledgeLinkRefKey(ref).length > MAX_KNOWLEDGE_PAGE_LINK_REF_LENGTH) {
     throw new Error(
       `Page name "${name}" is a path, but its ref "${[...ref].slice(0, 40).join('')}…" would be ${knowledgeLinkRefKey(ref).length} UTF-16 units, over the ${MAX_KNOWLEDGE_PAGE_LINK_REF_LENGTH} a [[link]] can reach; use shorter titles or key.`,
     );
@@ -570,8 +579,9 @@ async function createKnowledgePageAtPath(
     ...titles.slice(0, -1).map((_, i) => [...from, ...keys.slice(0, i + 1)]),
     [...from, ...keys.slice(0, -1), leafKey],
   ];
-  for (const path of paths) {
-    if (!(await run.storage.getPageByPath({ scopeId: scope.id, path, read: run.read }))) break;
+  // A scope not created yet has no pages; one another write creates meanwhile is checked in the write.
+  for (const path of chain.length ? paths : []) {
+    if (!(await run.storage.getPageByPath({ scopeId: chain.at(-1)!.id, path, read: run.read }))) break;
     // A page under an existing parent with the leaf's key: only possible when every parent exists.
     if (path === paths.at(-1)) {
       throw new Error(`"${name}" already exists at that path; edit it, or pick another name or key.`);
@@ -582,9 +592,12 @@ async function createKnowledgePageAtPath(
   const isConflict = (error: unknown) => (error as Error | undefined)?.name === 'KnowledgePageKeyConflictError';
   const write = async (storage: KnowledgeStorage) => {
     const made: KnowledgePage[] = [];
+    const scope = deferred
+      ? (await run.runtime.materializeScopeIn(storage, deferred, provenance, run.principals)).scope
+      : chain.at(-1)!;
     const at = await ensureKnowledgePagePath(storage, {
       scopeId: scope.id,
-      from: { page: parent, keys: from },
+      from: { page: typeof parent === 'string' ? scope : parent, keys: from },
       segments: titles.slice(0, -1),
       read: run.read,
       changed,
@@ -1996,10 +2009,20 @@ function pageTool(host: KnowledgePageToolHost, canRead: boolean) {
           return done(updated, { links: args.body === undefined ? undefined : await bodyLinks(updated) });
         }
         if (!args.scope || !args.name) throw new Error('Creating a page needs scope and name.');
-        const scope = await run.targetScope(args.scope, 'contributor', 'Creating a page');
-        const parent = args.parent ? await run.page(args.parent) : scope;
-        if (parent.id !== scope.id && parent.scopeId !== scope.id) {
-          throw new Error(`Parent "${args.parent}" is not in scope "${args.scope}".`);
+        const isPath = args.name.includes('/');
+        // A path create into a held scope not created yet creates it in the path's own write, so a refused
+        // path leaves no empty scope behind.
+        const deferredHome =
+          isPath &&
+          (!args.parent || args.parent === args.scope) &&
+          (await run.defersScopeToWrite(args.scope, 'contributor'));
+        let parent: KnowledgePage | undefined;
+        if (!deferredHome) {
+          const scope = await run.targetScope(args.scope, 'contributor', 'Creating a page');
+          parent = args.parent ? await run.page(args.parent) : scope;
+          if (parent.id !== scope.id && parent.scopeId !== scope.id) {
+            throw new Error(`Parent "${args.parent}" is not in scope "${args.scope}".`);
+          }
         }
         const orderBy = args.sequence?.orderBy;
         if (orderBy && (!storage.sequences || !storage.getCapabilities().supportsTransactions))
@@ -2015,7 +2038,7 @@ function pageTool(host: KnowledgePageToolHost, canRead: boolean) {
           }
         }
         const sequence = orderBy ? { orderBy, itemSchema } : undefined;
-        const pageInput = {
+        const pageInput = parent && {
           parentId: parent.id,
           key: args.key,
           name: args.name,
@@ -2024,16 +2047,16 @@ function pageTool(host: KnowledgePageToolHost, canRead: boolean) {
           provenance,
         };
         // The page and its sequence mark commit together.
-        const { created, made } = args.name.includes('/')
-          ? await createKnowledgePageAtPath(run, parent, args as typeof args & { name: string }, sequence)
+        const { created, made } = isPath
+          ? await createKnowledgePageAtPath(run, parent ?? args.scope, args as typeof args & { name: string }, sequence)
           : {
               created: sequence
                 ? await storage.transaction(async tx => {
-                    const page = await tx.createPage(pageInput);
+                    const page = await tx.createPage(pageInput!);
                     await tx.sequences!.markSequence({ pageId: page.id, ...sequence });
                     return page;
                   })
-                : await storage.createPage(pageInput),
+                : await storage.createPage(pageInput!),
               made: [],
             };
         for (const page of [...made, created]) {
