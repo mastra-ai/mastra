@@ -77,11 +77,11 @@ export default defineConfig({
 })
 ```
 
-A Worker with one agent and D1 storage uploads about 21 MiB unminified and about 11 MiB minified (3 MiB compressed). Cloudflare checks the compressed size against your plan's [Worker size limit](https://developers.cloudflare.com/workers/platform/limits/#worker-size).
+Minifying makes the upload much smaller. Cloudflare checks the compressed size against your plan's [Worker size limit](https://developers.cloudflare.com/workers/platform/limits/#worker-size).
 
 ### Keep TypeScript out of the bundle
 
-`@mastra/server` loads the `typescript` package on demand. TypeScript 7 isn't bundled, but if your project installs TypeScript 6 or older, the compiler is bundled into the Worker and adds about 3.5 MiB. Either use TypeScript 7, or alias `typescript` to an empty module:
+`@mastra/server` loads the `typescript` package on demand. TypeScript 7 isn't bundled, but if your project installs TypeScript 6 or older, the compiler is bundled into the Worker and makes it noticeably larger. Either use TypeScript 7, or alias `typescript` to an empty module:
 
 ```typescript title="src/stubs/typescript.ts"
 export default {}
@@ -335,7 +335,7 @@ export default {
 } satisfies ExportedHandler<Env>
 ```
 
-In local profiling, this cut startup time by about 20%. Measure your own Worker with `npx wrangler check startup`.
+Measure the effect on your own Worker with `npx wrangler check startup`.
 
 ## Channels
 
