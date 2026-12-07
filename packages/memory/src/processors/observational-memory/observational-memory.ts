@@ -804,6 +804,7 @@ export class ObservationalMemory {
       observeAttachments: config.observation?.observeAttachments ?? [
         ...OBSERVATIONAL_MEMORY_DEFAULTS.observation.observeAttachments,
       ],
+      observeReasoning: config.observation?.observeReasoning ?? true,
       extractors: composeObservationExtractors({
         threadTitle: config.observation?.threadTitle ?? false,
         extract: config.observation?.extract,
@@ -2453,7 +2454,11 @@ export class ObservationalMemory {
 
       // Format messages with timestamps, truncating large parts (e.g. tool results)
       // since this is injected as context for the actor, not sent to the observer
-      const formattedMessages = formatMessagesForObserver(messages, { maxPartLength: 500, timeZone });
+      const formattedMessages = formatMessagesForObserver(messages, {
+        maxPartLength: 500,
+        timeZone,
+        includeReasoning: this.observationConfig.observeReasoning,
+      });
 
       if (formattedMessages) {
         const obscuredId = await this.representThreadIDInContext(threadId);

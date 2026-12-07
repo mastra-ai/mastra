@@ -1,4 +1,4 @@
-import { knowledgeSearchWords } from '@internal/core/knowledge-compat';
+import { knowledgePageKeyProblem, knowledgeSearchWords } from '@internal/core/knowledge-compat';
 import type { JSONSchema7 } from 'json-schema';
 import { estimateTokenCount } from 'tokenx';
 import type {
@@ -10,18 +10,22 @@ import type {
   KnowledgeStorage,
   KnowledgeSequenceItemRecord,
   KnowledgeSequencesStorage,
+  KnowledgeSequenceOrderBy,
   KnowledgeSequenceRecord,
 } from '../storage/domains/knowledge';
 import {
+  assertKnowledgePageDescriptionWithinBound,
   checkKnowledgeSchemaName,
   createKnowledgeUlid,
   KNOWLEDGE_SCHEMA_NAME,
   KNOWLEDGE_SEQUENCE_ITEM_TYPE,
   KnowledgePageHasChildrenError,
   knowledgeScopeReadable,
+  knowledgeLinkRefKey,
   knowledgeSequenceTypeFilter,
   knowledgeSequenceTypeMatches,
   KnowledgeUnsupportedCapabilityError,
+  MAX_KNOWLEDGE_PAGE_LINK_REF_LENGTH,
   MAX_KNOWLEDGE_PIN_LIST_DEPTH,
   MAX_KNOWLEDGE_SEQUENCE_READ_LIMIT,
   MAX_KNOWLEDGE_SEQUENCE_TYPE_FILTER,
@@ -36,6 +40,7 @@ import type { KnowledgeRole } from './declarations';
 import { moveKnowledgePageAndRelink } from './host-writes';
 import { KNOWLEDGE_LINK_INSTRUCTION } from './instructions';
 import {
+  knowledgeBodyLinkRefs,
   knowledgeSubtree,
   refreshKnowledgeLinksTo,
   resolveKnowledgeBodyKeyRefs,
@@ -56,10 +61,16 @@ import {
   knowledgeBodyWindow,
 } from './page-body';
 import type { KnowledgeLinePosition, KnowledgeLineRange } from './page-body';
+import { ensureKnowledgePagePath, knowledgeImportKey, knowledgePagePathProblem } from './page-path';
 import { knowledgePageRefs } from './page-refs';
 import type { KnowledgePageRefs } from './page-refs';
 import { deleteKnowledgePageTree, knowledgePageHasChildrenMessage } from './page-trees';
-import { KnowledgeNotFoundError, KnowledgeRun } from './run';
+import {
+  KnowledgeAmbiguousNameError,
+  KnowledgeNotFoundError,
+  KnowledgeRun,
+  KnowledgeScopePageRefusedError,
+} from './run';
 import type { KnowledgeRunContext } from './run';
 import type { KnowledgeSchemaRuntime } from './schema-runtime';
 import { encodeKnowledgeScopeId } from './scope-address';
@@ -384,7 +395,10 @@ export async function heldScopes(run: KnowledgeRun): Promise<HeldScope[]> {
   );
 }
 
-/** Scope pages for addresses the run names; each must be readable. */
+/**
+ * Scope pages for addresses the run names; each must be readable. A held scope start left for its first
+ * write that doesn't exist yet has nothing in it, as an empty scope created at start would, so it adds none.
+ */
 async function readableScopes(run: KnowledgeRun, addresses: string[]): Promise<KnowledgePage[]> {
   const page = addresses.find(address => address.includes('#'));
   if (page) {
@@ -395,22 +409,233 @@ async function readableScopes(run: KnowledgeRun, addresses: string[]): Promise<K
   const scopes = await run.storage.getScopesByAddress(addresses);
   for (const address of addresses) {
     const scope = scopes.find(candidate => candidate.address === address);
+    if (!scope && run.principals.includes(address) && run.runtime.defersOnWrite(address)) continue;
     if (!scope || !knowledgeScopeReadable(scope, run.read)) throw new KnowledgeNotFoundError(address);
   }
   return scopes;
 }
 
-/** Resolves `[[mentions]]` among readable pages; unresolved names stay plain text. */
-async function resolveMentions(run: KnowledgeRun, text: string): Promise<string[]> {
+/** The most distinct `[[links]]` one write's feedback checks; the rest are counted as unchecked. */
+const MAX_FEEDBACK_LINKS = 20;
+
+/** A link the run can't resolve to one page: missing or unreadable (no candidates), or an ambiguous name. */
+interface UnresolvedLink {
+  ref: string;
+  candidates?: string[];
+}
+
+/** How `[[links]]` resolve for this run, looking up at most `limit` distinct refs and counting the rest as unchecked. */
+async function checkLinks(
+  run: KnowledgeRun,
+  refs: Iterable<string>,
+  limit = MAX_FEEDBACK_LINKS,
+  homeScopeId?: string,
+  // A feedback check only looks; a stored mention id needs the page, so a mention creates a held deferred scope.
+  createsNothing = true,
+): Promise<{ ids: string[]; unresolved: UnresolvedLink[]; unchecked: number }> {
   const ids = new Set<string>();
-  for (const [, ref] of text.matchAll(MENTION)) {
+  const unresolved: UnresolvedLink[] = [];
+  const seen = new Set<string>();
+  let unchecked = 0;
+  for (const raw of refs) {
+    const ref = raw.trim();
+    if (!ref || seen.has(ref)) continue;
+    seen.add(ref);
+    if (seen.size > limit) {
+      unchecked++;
+      continue;
+    }
     try {
-      ids.add((await run.page(ref!.trim())).id);
+      ids.add((await run.page(ref, undefined, { createsNothing })).id);
     } catch (error) {
-      if (!(error instanceof KnowledgeNotFoundError)) throw error;
+      if (error instanceof KnowledgeAmbiguousNameError) {
+        // The stored body-link index resolves a name to the one page in the linking page's home scope first.
+        const inHome = homeScopeId
+          ? await run.storage.findPagesByName({ name: ref, read: run.read, scopeId: homeScopeId, limit: 2 })
+          : [];
+        if (inHome.length === 1) ids.add(inHome[0]!.id);
+        else unresolved.push({ ref, candidates: error.candidates });
+      } else if (error instanceof KnowledgeNotFoundError) unresolved.push({ ref });
+      else throw error;
     }
   }
-  return [...ids];
+  return { ids: [...ids], unresolved, unchecked };
+}
+
+/** Resolves every `[[mention]]` among readable pages, since the ids are stored; unresolved and ambiguous names stay plain text. */
+function resolveMentions(run: KnowledgeRun, text: string) {
+  return checkLinks(
+    run,
+    [...text.matchAll(MENTION)].map(([, ref]) => ref!),
+    Infinity,
+    undefined,
+    false,
+  );
+}
+
+const UNRESOLVED_LINKS_HINT =
+  "Some [[links]] don't resolve to one page you can read. Link with the ref a Knowledge result or pinned page shows, e.g. [[org:acme#policies/refund]]; for an ambiguous name, use one of its candidates.";
+
+interface LinkFeedback {
+  unresolvedLinks?: UnresolvedLink[];
+  uncheckedLinks?: number;
+  hint?: string;
+}
+
+/** The tool-result fields reporting links that didn't resolve, or none when every checked link resolved. */
+function linkFeedbackResult(links: { unresolved: UnresolvedLink[]; unchecked: number } | undefined): LinkFeedback {
+  return {
+    ...(links?.unresolved.length ? { unresolvedLinks: links.unresolved, hint: UNRESOLVED_LINKS_HINT } : {}),
+    ...(links?.unchecked ? { uncheckedLinks: links.unchecked } : {}),
+  };
+}
+
+/**
+ * Feedback on a write that has already committed: a failure here must not turn the write into an error,
+ * so it is logged and the feedback left out.
+ */
+async function bestEffort<T>(
+  host: KnowledgePageToolHost,
+  what: string,
+  work: () => Promise<T>,
+): Promise<T | undefined> {
+  try {
+    return await work();
+  } catch (error) {
+    host.warn?.(
+      `Knowledge ${what} feedback failed; the write itself succeeded: ${error instanceof Error && error.stack ? error.stack : String(error)}`,
+    );
+    return undefined;
+  }
+}
+
+/**
+ * Longest key, in characters, a path create makes: MySQL's `key` column is `VARCHAR(255)`, the
+ * tightest store, and core declares no key length. Checked before writing, since MySQL writes the
+ * parents without a transaction.
+ */
+const MAX_KNOWLEDGE_PAGE_KEY_LENGTH = 255;
+
+/**
+ * Creates a page named with a path like "a/b/c": titles split on "/" as the importer splits a path,
+ * the last one the page's title, each earlier one a page under `parent` found by key path or created
+ * empty, keyed {@link knowledgeImportKey} of its title as the importer keys its folders. The page's
+ * key is `key` when given, else the last title's key.
+ *
+ * Each title is trimmed. Before writing anything it refuses a path the importer would refuse, a
+ * parent without a key path, a key over {@link MAX_KNOWLEDGE_PAGE_KEY_LENGTH} characters, a returned
+ * ref whose {@link knowledgeLinkRefKey} is over {@link MAX_KNOWLEDGE_PAGE_LINK_REF_LENGTH} UTF-16 units
+ * (so a `[[link]]` to it would be skipped), a page already at the path, and a page the store would
+ * refuse for its key or description. On a store with transactions the parents and the page are
+ * written in one transaction, so a failure writes nothing. On a store without them, a store error
+ * after some parents are made leaves those parents. A parent another write creates at the same
+ * moment is reused, not duplicated; a page another write creates at the same path is refused as
+ * already existing. `parent` may instead be the address of a held scope left for its first write
+ * ({@link KnowledgeRun.defersScopeToWrite}): the scope (and a held parent it belongs to) is created in the
+ * same write, after every check above, so a refused path creates no scope; on a store without transactions,
+ * a store error after it is made leaves it, as it leaves parents.
+ */
+async function createKnowledgePageAtPath(
+  run: KnowledgeRun,
+  parent: KnowledgePage | string,
+  args: { name: string; key?: string; description?: string; body?: string },
+  sequence?: { orderBy: KnowledgeSequenceOrderBy; itemSchema: string | null },
+): Promise<{ created: KnowledgePage; made: KnowledgePage[] }> {
+  const { provenance } = run;
+  const { name } = args;
+  const titles = name.split('/').map(title => title.trim());
+  // A scope address: a held scope left for its first write, created inside this write.
+  const deferred = typeof parent === 'string' ? parent : undefined;
+  const chain =
+    typeof parent === 'string' ? [] : await run.storage.getPageParents({ parentId: parent.id, read: 'all' });
+  const address = deferred ?? chain.at(-1)!.address;
+  const parentKeys = chain
+    .slice(0, -1)
+    .reverse()
+    .map(page => page.key);
+  const problem = knowledgePagePathProblem(titles, parentKeys.length);
+  if (problem) throw new Error(`Page name "${name}" is a path, but ${problem}.`);
+  if (typeof parent !== 'string' && parentKeys.some(pageKey => pageKey === undefined)) {
+    throw new Error(
+      `Page name "${name}" is a path, but parent "${parent.name}" (or one of its parents) has no key, so the path can't be followed from it.`,
+    );
+  }
+  const keys = titles.map(knowledgeImportKey);
+  const leafKey = args.key ?? keys.at(-1)!;
+  const keyProblem = knowledgePageKeyProblem(leafKey);
+  if (keyProblem) throw new Error(keyProblem);
+  const long = [...keys.slice(0, -1), leafKey].find(pageKey => [...pageKey].length > MAX_KNOWLEDGE_PAGE_KEY_LENGTH);
+  if (long !== undefined) {
+    throw new Error(
+      `Page name "${name}" is a path, but page keys must be at most ${MAX_KNOWLEDGE_PAGE_KEY_LENGTH} characters ("${[...long].slice(0, 20).join('')}…" is ${[...long].length}).`,
+    );
+  }
+  const from = parentKeys as string[];
+  // The ref this returns, checked as body links check theirs, so linking to it can't be skipped.
+  const ref = `${address}#${[...from, ...keys.slice(0, -1), leafKey].join('/')}`;
+  if (address && knowledgeLinkRefKey(ref).length > MAX_KNOWLEDGE_PAGE_LINK_REF_LENGTH) {
+    throw new Error(
+      `Page name "${name}" is a path, but its ref "${[...ref].slice(0, 40).join('')}…" would be ${knowledgeLinkRefKey(ref).length} UTF-16 units, over the ${MAX_KNOWLEDGE_PAGE_LINK_REF_LENGTH} a [[link]] can reach; use shorter titles or key.`,
+    );
+  }
+  assertKnowledgePageDescriptionWithinBound(args.description || undefined);
+  const paths = [
+    ...titles.slice(0, -1).map((_, i) => [...from, ...keys.slice(0, i + 1)]),
+    [...from, ...keys.slice(0, -1), leafKey],
+  ];
+  // A scope not created yet has no pages; one another write creates meanwhile is checked in the write.
+  for (const path of chain.length ? paths : []) {
+    if (!(await run.storage.getPageByPath({ scopeId: chain.at(-1)!.id, path, read: run.read }))) break;
+    // A page under an existing parent with the leaf's key: only possible when every parent exists.
+    if (path === paths.at(-1)) {
+      throw new Error(`"${name}" already exists at that path; edit it, or pick another name or key.`);
+    }
+  }
+  const changed = (segments: string[]) =>
+    new Error(`"${segments.join('/')}" changed while "${name}" was being created; try again.`);
+  const isConflict = (error: unknown) => (error as Error | undefined)?.name === 'KnowledgePageKeyConflictError';
+  const write = async (storage: KnowledgeStorage) => {
+    const made: KnowledgePage[] = [];
+    const scope = deferred
+      ? (await run.runtime.materializeScopeIn(storage, deferred, provenance, run.principals)).scope
+      : chain.at(-1)!;
+    const at = await ensureKnowledgePagePath(storage, {
+      scopeId: scope.id,
+      from: { page: typeof parent === 'string' ? scope : parent, keys: from },
+      segments: titles.slice(0, -1),
+      read: run.read,
+      changed,
+      create: async (under, key, title, path) => {
+        try {
+          const page = await storage.createPage({ parentId: under.id, key, name: title, body: '', provenance });
+          made.push(page);
+          return page;
+        } catch (error) {
+          if (!isConflict(error)) throw error;
+          // Another write made this parent first: use it.
+          const raced = await storage.getPageByPath({ scopeId: scope.id, path, read: run.read });
+          if (!raced || raced.parentId !== under.id || raced.key !== key) throw changed(path.slice(from.length));
+          return raced;
+        }
+      },
+    });
+    try {
+      const created = await storage.createPage({
+        parentId: at.page.id,
+        key: leafKey,
+        name: titles.at(-1)!,
+        description: args.description,
+        body: args.body,
+        provenance,
+      });
+      if (sequence) await storage.sequences!.markSequence({ pageId: created.id, ...sequence });
+      return { created, made };
+    } catch (error) {
+      if (!isConflict(error)) throw error;
+      throw new Error(`"${name}" already exists at that path; edit it, or pick another name or key.`);
+    }
+  };
+  return run.storage.getCapabilities().supportsTransactions ? run.storage.transaction(write) : write(run.storage);
 }
 
 async function visibleNote(run: KnowledgeRun, id: string): Promise<{ note: KnowledgeNote; page: KnowledgePage }> {
@@ -532,9 +757,11 @@ function searchTool(host: KnowledgePageToolHost) {
       // Keyword search has no quoting: a quote mark would be matched as a literal character, so
       // `"api" "responses"` would find nothing. Search the quoted words instead.
       const words = knowledgeSearchQuery(query);
+      // Every scope named is a held one that doesn't exist yet: nothing can match.
+      const none = scopeIds?.length === 0;
       const sequences = run.storage.sequences;
       const itemRecords =
-        words && sequences
+        words && sequences && !none
           ? await sequences.searchItems({
               query: words,
               read: run.read,
@@ -557,12 +784,12 @@ function searchTool(host: KnowledgePageToolHost) {
         return page ? [{ type: 'item' as const, item, page }] : [];
       });
       const lexical: SearchHit[] =
-        words && !itemsOnly
+        words && !itemsOnly && !none
           ? await run.storage.searchPages({ query: words, read: run.read, scopeIds, limit: max })
           : [];
       let hits = lexical;
       let itemList = itemHits;
-      if (host.semantic) {
+      if (host.semantic && !none) {
         const inScope = (page: KnowledgePage) => !scopeIds || scopeIds.includes(page.scopeId);
         // Built here, outside the vector callback, so a malformed type key throws to the caller.
         const typeFilter = knowledgeSequenceTypeFilter({ types, untyped });
@@ -1664,15 +1891,24 @@ function pageTool(host: KnowledgePageToolHost, canRead: boolean) {
           description: `The page to edit, move, merge or delete. ${pageRefDescription}`,
         },
         scope: { type: 'string', minLength: 1, description: 'Create: the home scope. Move: the destination scope.' },
-        parent: { type: 'string', minLength: 1, description: 'Create or move: a parent page in that scope.' },
+        parent: {
+          type: 'string',
+          minLength: 1,
+          description: `Create or move: the parent page in that scope; pass its \`ref\` from a Knowledge result or pinned page. ${pageRefDescription}`,
+        },
         into: { type: 'string', minLength: 1, description: 'Merge: the page that remains.' },
         key: {
           type: 'string',
           minLength: 1,
           description:
-            'Create: one key segment, unique among the page\'s siblings, without "/", "#" or "%". `parent` gives the rest of its path.',
+            'Create: one key segment, unique among the page\'s siblings, without "/", "#" or "%". `parent` gives the rest of its path. With a path in `name`, it keys the new page only.',
         },
-        name: { type: 'string', minLength: 1 },
+        name: {
+          type: 'string',
+          minLength: 1,
+          description:
+            'The page\'s title. On create, a path like "a/b/c" nests the page: it is titled "c" and goes under "a/b" (below `parent`, or the scope), whose pages are reused or created empty.',
+        },
         description: { type: 'string', description: 'A short synopsis (about 100 tokens). Empty clears it.' },
         body: {
           type: 'string',
@@ -1746,6 +1982,7 @@ function pageTool(host: KnowledgePageToolHost, canRead: boolean) {
       }
       const run = await start(host, context, true);
       const { storage, provenance } = run;
+      // A bare [[key]] is rewritten before the write; the rest is checked against the body as saved.
       let links: KnowledgeWrittenBodyLinks | undefined;
       const linkBody = async (
         written: { body: string | undefined; span?: { start: number; end: number } },
@@ -1764,11 +2001,28 @@ function pageTool(host: KnowledgePageToolHost, canRead: boolean) {
         });
         return links.body;
       };
-      const done = async (page: KnowledgePage) => ({
-        page: { ...pageSummary(page, await pageRefs(run, [page])), version: page.version },
-        ...(links?.rewritten.length ? { rewrittenLinks: links.rewritten } : {}),
-        ...(links?.unresolved.length ? { unresolvedLinks: links.unresolved } : {}),
-      });
+      // Checks the body as saved, so a range edit's links are read in the context around them (a code fence, say).
+      const bodyLinks = (page: KnowledgePage) =>
+        bestEffort(host, 'link', () =>
+          checkLinks(run, knowledgeBodyLinkRefs(page.body).keys(), MAX_FEEDBACK_LINKS, page.scopeId),
+        );
+      const done = async (page: KnowledgePage, feedback?: { links?: Awaited<ReturnType<typeof checkLinks>> }) => {
+        // A bare key's nearby candidates, or a search cut short, say more than the saved-body check can.
+        const keyRefs = new Map(
+          (links?.unresolved ?? [])
+            .filter(entry => entry.candidates.length || entry.incomplete)
+            .map(entry => [entry.ref, entry]),
+        );
+        const checked = feedback?.links && {
+          ...feedback.links,
+          unresolved: feedback.links.unresolved.map(entry => keyRefs.get(entry.ref) ?? entry),
+        };
+        return {
+          page: { ...pageSummary(page, await pageRefs(run, [page])), version: page.version },
+          ...(links?.rewritten.length ? { rewrittenLinks: links.rewritten } : {}),
+          ...linkFeedbackResult(checked),
+        };
+      };
 
       if (args.op === 'write') {
         if (args.page) {
@@ -1804,22 +2058,24 @@ function pageTool(host: KnowledgePageToolHost, canRead: boolean) {
             // Only the name can change a page's ref keys here; its id, path and address stay.
             if (updated.name !== page.name) await refreshKnowledgeLinksTo(storage, [updated]);
           });
-          return done(updated);
+          return done(updated, { links: args.body === undefined ? undefined : await bodyLinks(updated) });
         }
         if (!args.scope || !args.name) throw new Error('Creating a page needs scope and name.');
-        const scope = await run.targetScope(args.scope, 'contributor', 'Creating a page');
-        const parent = args.parent ? await run.page(args.parent) : scope;
-        if (parent.id !== scope.id && parent.scopeId !== scope.id) {
-          throw new Error(`Parent "${args.parent}" is not in scope "${args.scope}".`);
+        const isPath = args.name.includes('/');
+        // A path create into a held scope not created yet creates it in the path's own write, so a refused
+        // path leaves no empty scope behind.
+        const deferredHome =
+          isPath &&
+          (!args.parent || args.parent === args.scope) &&
+          (await run.defersScopeToWrite(args.scope, 'contributor'));
+        let parent: KnowledgePage | undefined;
+        if (!deferredHome) {
+          const scope = await run.targetScope(args.scope, 'contributor', 'Creating a page');
+          parent = args.parent ? await run.page(args.parent) : scope;
+          if (parent.id !== scope.id && parent.scopeId !== scope.id) {
+            throw new Error(`Parent "${args.parent}" is not in scope "${args.scope}".`);
+          }
         }
-        const pageInput = {
-          parentId: parent.id,
-          key: args.key,
-          name: args.name,
-          description: args.description,
-          body: await linkBody({ body: args.body }, scope.id, parent.id, { key: args.key, name: args.name }),
-          provenance,
-        };
         const orderBy = args.sequence?.orderBy;
         if (orderBy && (!storage.sequences || !storage.getCapabilities().supportsTransactions))
           throw new KnowledgeUnsupportedCapabilityError('sequences');
@@ -1833,26 +2089,48 @@ function pageTool(host: KnowledgePageToolHost, canRead: boolean) {
             );
           }
         }
+        const sequence = orderBy ? { orderBy, itemSchema } : undefined;
+        // A path create's leaf sits under pages it may create itself, so its bare keys are only checked once saved.
+        const pageInput =
+          parent && !isPath
+            ? {
+                parentId: parent.id,
+                key: args.key,
+                name: args.name,
+                description: args.description,
+                body: await linkBody({ body: args.body }, parent.isScope ? parent.id : parent.scopeId, parent.id, {
+                  key: args.key,
+                  name: args.name,
+                }),
+                provenance,
+              }
+            : undefined;
         // The page and its sequence mark commit together.
-        const created = orderBy
-          ? await storage.transaction(async tx => {
-              const page = await tx.createPage(pageInput);
-              await tx.sequences!.markSequence({ pageId: page.id, orderBy, itemSchema });
-              return page;
-            })
-          : await storage.createPage(pageInput);
-        await embed(host, index => index.indexPage(created), pageEmbedFailed(storage, created));
+        const { created, made } = isPath
+          ? await createKnowledgePageAtPath(run, parent ?? args.scope, args as typeof args & { name: string }, sequence)
+          : {
+              created: sequence
+                ? await storage.transaction(async tx => {
+                    const page = await tx.createPage(pageInput!);
+                    await tx.sequences!.markSequence({ pageId: page.id, ...sequence });
+                    return page;
+                  })
+                : await storage.createPage(pageInput!),
+              made: [],
+            };
+        for (const page of [...made, created]) {
+          await embed(host, index => index.indexPage(page), pageEmbedFailed(storage, page));
+        }
         await updateKnowledgeLinks(host.warn, async () => {
           await syncKnowledgePageBodyLinks(storage, created);
-          await refreshKnowledgeLinksTo(storage, [created]);
+          await refreshKnowledgeLinksTo(storage, [...made, created]);
         });
-        return done(created);
+        return done(created, { links: await bodyLinks(created) });
       }
 
       if (!args.page) throw new Error(`op "${args.op}" needs page.`);
-      const page = await run.page(args.page);
-      if (page.isScope)
-        throw new Error(`"${args.page}" is a scope page; scope pages can't be moved, merged or deleted.`);
+      const page = await run.page(args.page, undefined, { refusesScope: true });
+      if (page.isScope) throw new KnowledgeScopePageRefusedError(args.page);
       const home = await run.scopeOf(page);
       const template = await host.runtime.templatePageRef(page);
       if (template) {
@@ -1925,7 +2203,7 @@ function pageTool(host: KnowledgePageToolHost, canRead: boolean) {
       }
 
       if (!args.into) throw new Error('Merging needs into: the page that remains.');
-      const target = await run.page(args.into, 'editor');
+      const target = await run.page(args.into, 'editor', { refusesScope: true });
       await run.require(home, 'owner', 'Merging a page away');
       const targetHome = await run.scopeOf(target);
       // Merging carries the source's child pages into the target's scope, so across scopes it is a move.
@@ -2021,16 +2299,21 @@ function noteTool(host: KnowledgePageToolHost) {
         const home = await run.scopeOf(page);
         await run.require(home, 'contributor', 'Adding a note');
         const stampScopeIds = await stamps('Adding a note', home);
+        const mentions = await resolveMentions(run, args.text);
         const note = await storage.addNote({
           pageId: page.id,
           text: args.text,
           when,
           stampScopeIds,
-          mentions: await resolveMentions(run, args.text),
+          mentions: mentions.ids,
           provenance,
         });
         await embed(host, index => index.indexNote(note), knowledgeEmbedFailedWarning(`note ${note.id}`));
-        return { note: noteSummary(note, await noteMentions(run, note)), page: page.id };
+        return {
+          note: noteSummary(note, await noteMentions(run, note)),
+          page: page.id,
+          ...linkFeedbackResult(mentions),
+        };
       }
 
       if (!args.note) throw new Error(`op "${args.op}" needs note.`);

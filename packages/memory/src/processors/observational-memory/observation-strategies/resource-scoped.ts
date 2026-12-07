@@ -383,6 +383,7 @@ export class ResourceScopedObservationStrategy extends ObservationStrategy {
           formatMessagesForObserver(threadMessages, {
             maxPartLength: 500,
             timeZone: this.opts.record.observedTimezone,
+            includeReasoning: this.observationConfig.observeReasoning,
           }),
         threadId,
         resourceId: this.resourceId,

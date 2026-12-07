@@ -119,7 +119,8 @@ describe('knowledge_page write: [[key]] links', () => {
 
     expect(await body(page.id)).toBe('See [[later]].\nTwo.\nAsk [[org:acme#map/people/abhi-aiyer]].');
     expect(result.rewrittenLinks).toEqual([{ ref: 'abhi-aiyer', to: 'org:acme#map/people/abhi-aiyer' }]);
-    expect(result.unresolvedLinks).toBeUndefined();
+    // The saved body is checked whole, so the older bare link is reported, not rewritten.
+    expect(result.unresolvedLinks).toEqual([{ ref: 'later' }]);
   });
 
   it('on a range edit inside a code fence opened above it, leaves the link as code', async () => {
@@ -190,7 +191,7 @@ describe('knowledge_page write: [[key]] links', () => {
     expect(result.rewrittenLinks).toBeUndefined();
     expect(result.unresolvedLinks).toEqual([
       { ref: 'evals', candidates: ['org:acme#map/concepts/evals', 'org:acme#map/people/evals'] },
-      { ref: 'nobody-here', candidates: [] },
+      { ref: 'nobody-here' },
     ]);
   });
 
@@ -275,14 +276,14 @@ describe('knowledge_page write: [[key]] links', () => {
 
     // Only the u-1 "Twin" is readable, so that name names one page; the hidden ones name none.
     expect(result.unresolvedLinks).toEqual([
-      { ref: 'resource:u-2#plans', candidates: [] },
-      { ref: 'resource:u-2#absent', candidates: [] },
-      { ref: hidden.id, candidates: [] },
-      { ref: '01ZZZZZZZZZZZZZZZZZZZZZZZZ', candidates: [] },
-      { ref: 'Hidden Plans', candidates: [] },
-      { ref: 'Absent Plans', candidates: [] },
-      { ref: 'plans', candidates: [] },
-      { ref: 'absent', candidates: [] },
+      { ref: 'resource:u-2#plans' },
+      { ref: 'resource:u-2#absent' },
+      { ref: hidden.id },
+      { ref: '01ZZZZZZZZZZZZZZZZZZZZZZZZ' },
+      { ref: 'Hidden Plans' },
+      { ref: 'Absent Plans' },
+      { ref: 'plans' },
+      { ref: 'absent' },
     ]);
     expect(result.rewrittenLinks).toBeUndefined();
     expect(await body(result.page.id)).toContain('[[resource:u-2#plans]] [[resource:u-2#absent]]');
@@ -411,7 +412,7 @@ describe('knowledge_page write: [[key]] links', () => {
 
     const result = await call({ scope: 'org:acme', key: 'api-v2', name: 'API#v2', body: 'Me: [[API#v2]].' });
 
-    expect(result.unresolvedLinks).toEqual([{ ref: 'API#v2', candidates: [] }]);
+    expect(result.unresolvedLinks).toEqual([{ ref: 'API#v2' }]);
     expect(await out(result.page.id)).toEqual([]);
   });
 
