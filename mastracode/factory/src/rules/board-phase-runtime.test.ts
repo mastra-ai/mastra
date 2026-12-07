@@ -661,6 +661,88 @@ it.skipIf(!postgresUrl || !redisUrl || !!workerPrefix).each([false, true])(
 );
 
 it.skipIf(!postgresUrl || !redisUrl || !!workerPrefix).each([false, true])(
+  "tells a card's followers its evented run finished, naming the decision a person released (split worker=%s)",
+  async split => {
+    const model = new LLMock({ port: 0 });
+    const keyPrefix = `factory-kickoff-${randomUUID()}`;
+    const pubsub = new RedisStreamsPubSub({ url: redisUrl!, keyPrefix });
+    const connectionString = await isolatedPostgresSchemaForTests(postgresUrl!);
+    const storage = new PgFactoryStorage({ id: 'factory-test', connectionString });
+    const appData = mkdtempSync(join(tmpdir(), 'factory-evented-kickoff-'));
+    const workerStop = join(appData, 'worker.stop');
+    vi.stubEnv('MASTRA_APP_DATA_DIR', appData);
+    vi.stubEnv('MASTRA_EVENTED_EXECUTION', 'true');
+    vi.stubEnv('MASTRACODE_EXPERIMENTAL_AGENT', 'evented');
+    vi.stubEnv('MASTRACODE_DISABLE_OBSERVATIONAL_MEMORY', '1');
+    vi.stubEnv('MASTRACODE_DISABLE_TITLE_GENERATION', '1');
+    // The run ends without a report of its own, so the follower hears from the backstop.
+    model.on({ predicate: request => JSON.stringify(request).includes('large rewrite') }, { content: 'Published.' });
+
+    try {
+      await model.start();
+      vi.stubEnv('OPENAI_BASE_URL', `${model.url.replace(/\/+$/, '')}/v1`);
+      vi.stubEnv('MASTRA_WORKERS', split ? 'false' : undefined);
+      const runtime = await startFactory(release, 'build', [publishSkill], { evented: { storage, pubsub } });
+      const worker = split ? spawnPhaseWorker(connectionString, keyPrefix, workerStop) : undefined;
+      try {
+        if (worker) {
+          await expect.poll(() => worker.output(), { timeout: 30_000 }).toContain('factory-phase-worker-ready');
+        }
+        const { project, workItems, card, decisionsFor, send } = runtime;
+        const large = await card('large rewrite', ['effort:high']);
+        let proposed: string | undefined;
+        await vi.waitFor(
+          async () => {
+            proposed = (await decisionsFor(large)).find(
+              record => record.decision.type === 'invokeSkill' && record.status === 'proposed',
+            )?.id;
+            expect(proposed).toBeDefined();
+          },
+          { timeout: 15_000 },
+        );
+        const followerId = randomUUID();
+        const sessionsUrl = `/web/source-control/projects/${runtime.projectRepository.id}/sessions`;
+        expect((await send('POST', sessionsUrl, { sessionId: followerId })).status).toBe(200);
+        await workItems.subscribeToWorkItem({
+          orgId: ORG,
+          factoryProjectId: project.id,
+          workItemId: large.id,
+          sessionId: followerId,
+          threadId: followerId,
+          resourceId: followerId,
+          userId: 'phase-user',
+          reason: 'subscribed',
+        });
+
+        const approved = await send('POST', `/web/factory/projects/${project.id}/decisions/${proposed}/approve`, {});
+        expect(approved.status, await approved.clone().text()).toBe(200);
+
+        const notifications = (await runtime.storage.getMastraStorage().getStore('notifications'))!;
+        const finished = async () =>
+          (await notifications.listNotifications({ threadId: followerId, source: 'factory-session' })).filter(
+            record => record.kind === 'done',
+          );
+        await expect.poll(async () => (await finished()).length, { timeout: 30_000 }).toBeGreaterThan(0);
+        expect((await finished())[0]).toMatchObject({
+          summary: 'The publisher session for "large rewrite" finished.',
+          attributes: expect.objectContaining({ backstop: 'true', kickoff: proposed }),
+        });
+      } finally {
+        await worker?.stop();
+        await runtime.close();
+      }
+    } finally {
+      await pubsub.close();
+      await storage.close();
+      await model.stop();
+      vi.unstubAllEnvs();
+      rmSync(appData, { recursive: true, force: true });
+    }
+  },
+  120_000,
+);
+
+it.skipIf(!postgresUrl || !redisUrl || !!workerPrefix).each([false, true])(
   'records an approved task in an evented Factory session (owner killed=%s)',
   async crash => {
     const model = new LLMock({ port: 0 });

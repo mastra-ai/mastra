@@ -202,6 +202,8 @@ describe('each run end of a session', () => {
     await env.session.sendMessage({ content: 'Anything else?' });
     await env.runEnded(3);
 
+    // Each end reads the run's stored signals before reporting.
+    await vi.waitFor(() => expect(env.endedRuns).toHaveLength(3));
     const [first, second, third] = env.endedRuns;
     expect(
       env.endedRuns.map(run => run.signalIds?.filter(id => id.startsWith('kick-') || id.startsWith('wake-'))),

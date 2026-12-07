@@ -1,4 +1,5 @@
 import type { AgentControllerEvent, SessionBeforeAgentEndListener } from '@mastra/core/agent-controller';
+import type { MastraDBMessage } from '@mastra/core/memory';
 import { InMemoryNotificationsStorage } from '@mastra/core/notifications';
 import { describe, expect, it, vi } from 'vitest';
 
@@ -8,12 +9,13 @@ import { observeSessionRunReports, reportsTellingOfWaits } from './run-watch.js'
 import type { EndedRun } from './run-watch.js';
 
 /** A session whose runs are numbered as core numbers them: a new id after each end, the same across a resume. */
-function fakeSession() {
+function fakeSession(stored: MastraDBMessage[] = []) {
   const listeners = new Set<(event: AgentControllerEvent) => void>();
   const beforeEnd = new Set<SessionBeforeAgentEndListener>();
   let run = 1;
   return {
     run: { getRunId: () => `run-${run}` },
+    thread: { listActiveMessages: async () => stored },
     /** Starts the next run, as a caller waiting on this run's end may do before `agent_end` goes out. */
     advance: () => void run++,
     emit: (event: AgentControllerEvent) => {
@@ -105,7 +107,7 @@ describe('observeSessionRunReports', () => {
     expect(report.mock.calls.map(([, run]) => run.id)).toEqual(['run-1', 'run-3']);
   });
 
-  it('names the run that ended even when the session moves on to the next run before its end goes out', () => {
+  it('names the run that ended even when the session moves on to the next run before its end goes out', async () => {
     const session = fakeSession();
     // Something told of the end first starts the next run, as a caller awaiting it may.
     session.onBeforeAgentEnd(() => session.advance());
@@ -116,11 +118,11 @@ describe('observeSessionRunReports', () => {
     session.emit(end('complete'));
 
     expect(session.run.getRunId()).toBe('run-2');
-    expect(report.mock.calls.map(([, run]) => run.id)).toEqual(['run-1']);
+    await vi.waitFor(() => expect(report.mock.calls.map(([, run]) => run.id)).toEqual(['run-1']));
   });
 
-  it('keeps one run, and when it started, across a parked run and its resume', () => {
-    vi.useFakeTimers({ now: new Date('2026-10-15T12:00:00Z') });
+  it('keeps one run, and when it started, across a parked run and its resume', async () => {
+    vi.useFakeTimers({ now: new Date('2026-10-15T12:00:00Z'), toFake: ['Date'] });
     try {
       const session = fakeSession();
       const report = vi.fn(async (_outcome: unknown, _run: EndedRun) => {});
@@ -132,10 +134,40 @@ describe('observeSessionRunReports', () => {
       session.emit({ type: 'agent_start' } as AgentControllerEvent);
       session.emit(end('complete'));
 
-      expect(report.mock.calls.map(([, run]) => run)).toEqual([
-        { id: 'run-1', startedAt: new Date('2026-10-15T12:00:00Z'), signalIds: [] },
-        { id: 'run-1', startedAt: new Date('2026-10-15T12:00:00Z'), signalIds: [] },
+      await vi.waitFor(() =>
+        expect(report.mock.calls.map(([, run]) => run)).toEqual([
+          { id: 'run-1', startedAt: new Date('2026-10-15T12:00:00Z'), signalIds: [] },
+          { id: 'run-1', startedAt: new Date('2026-10-15T12:00:00Z'), signalIds: [] },
+        ]),
+      );
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it('names the signals a run on another worker stored, not those of the run before it', async () => {
+    vi.useFakeTimers({ now: new Date('2026-10-15T12:00:10Z'), toFake: ['Date'] });
+    try {
+      const at = (second: number) => new Date(`2026-10-15T12:00:${String(second).padStart(2, '0')}Z`);
+      const message = (id: string, role: MastraDBMessage['role'], second: number) =>
+        ({ id, role, createdAt: at(second), content: { format: 2, parts: [] } }) as unknown as MastraDBMessage;
+      // The run starting at 12:00:10 is woken by kick-2 and takes in wake-2 while it runs; this
+      // process saw none of it, only the run's start and end.
+      const session = fakeSession([
+        message('kick-1', 'signal', 1),
+        message('answer-1', 'assistant', 2),
+        message('kick-2', 'signal', 9),
+        message('answer-2', 'assistant', 11),
+        message('wake-2', 'signal', 12),
+        message('answer-3', 'assistant', 13),
       ]);
+      const report = vi.fn(async (_outcome: unknown, _run: EndedRun) => {});
+      observeSessionRunReports(session, report);
+
+      session.emit({ type: 'agent_start' } as AgentControllerEvent);
+      session.emit(end('complete'));
+
+      await vi.waitFor(() => expect(report.mock.calls.map(([, run]) => run.signalIds)).toEqual([['kick-2', 'wake-2']]));
     } finally {
       vi.useRealTimers();
     }

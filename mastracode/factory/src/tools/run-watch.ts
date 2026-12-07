@@ -1,5 +1,6 @@
 import type { AgentControllerEvent, SessionBeforeAgentEndListener } from '@mastra/core/agent-controller';
 import { toPersistedErrorIdentity } from '@mastra/core/error';
+import type { MastraDBMessage } from '@mastra/core/memory';
 
 import type { FactoryRunOutcome } from './reports.js';
 
@@ -43,6 +44,23 @@ export interface RunReportSession {
   /** Called before each run's `agent_end`, with the id of the run that is ending. */
   onBeforeAgentEnd(listener: SessionBeforeAgentEndListener): () => void;
   run: { getRunId(): string | null };
+  thread: { listActiveMessages(options?: { limit?: number }): Promise<MastraDBMessage[]> };
+}
+
+/** How far back a run end reads the thread for the signals that run took in. */
+const RUN_MESSAGES_SCAN = 100;
+
+/**
+ * The signals stored for the run that started at `startedAt`: those after the last other
+ * message from before it started. A run on another worker streams its end to this process,
+ * not the signals it took in, but it stores them in the thread.
+ */
+export async function storedRunSignalIds(session: RunReportSession, startedAt: Date): Promise<string[]> {
+  const messages = await session.thread.listActiveMessages({ limit: RUN_MESSAGES_SCAN });
+  const before = messages.findLastIndex(
+    message => message.role !== 'signal' && new Date(message.createdAt).getTime() < startedAt.getTime(),
+  );
+  return messages.slice(before + 1).flatMap(message => (message.role === 'signal' ? [message.id] : []));
 }
 
 /**
@@ -134,19 +152,30 @@ export function observeSessionRunReports(
     parked = undefined;
     lastError = undefined;
     const seen = runId && current?.id === runId ? current : undefined;
-    const run: EndedRun = {
-      ...(runId ? { id: runId } : {}),
-      startedAt: seen?.startedAt ?? new Date(),
-      ...(seen ? { signalIds: [...seen.signalIds] } : {}),
-    };
     // A parked run carries on under the same id once it is answered.
     if (seen && event.reason !== 'suspended') current = undefined;
     if (!outcome) return;
     // Not an end: the Factory answers the call and the same run carries on.
     if (outcome.status === 'blocked' && outcome.toolCallId && answersItself?.(outcome.toolCallId)) return;
     // Reported anyway: nothing can tell whether this run was reported, and silence is the worse mistake.
-    if (!run.id) console.warn('[Factory reports] A session run ended without a run id; reporting it unchecked.');
-    settle(report(outcome, run));
+    if (!runId) console.warn('[Factory reports] A session run ended without a run id; reporting it unchecked.');
+    settle(
+      (async () => {
+        const signalIds = new Set(seen?.signalIds);
+        if (seen) {
+          const stored = await storedRunSignalIds(session, seen.startedAt).catch(error => {
+            console.warn("[Factory reports] Unable to read the run's signals; reporting with those seen here.", error);
+            return [];
+          });
+          for (const id of stored) signalIds.add(id);
+        }
+        await report(outcome, {
+          ...(runId ? { id: runId } : {}),
+          startedAt: seen?.startedAt ?? new Date(),
+          ...(seen ? { signalIds: [...signalIds] } : {}),
+        });
+      })(),
+    );
   });
   return () => {
     unsubscribe();
