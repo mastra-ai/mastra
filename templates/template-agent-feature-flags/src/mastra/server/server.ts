@@ -18,6 +18,7 @@ const routerPath = `/api/agents/${agentRouterId}`;
 const routerStreamPath = routerPath + '/stream';
 const studioReadPaths = new Set([
   '/api/agents',
+  '/api/editor/builder/settings',
   '/api/workflows',
   '/api/workflows/run-counts',
   '/api/system/packages',
