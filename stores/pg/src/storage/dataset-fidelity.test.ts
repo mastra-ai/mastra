@@ -85,6 +85,25 @@ describe('PostgreSQL dataset field fidelity', () => {
     },
   );
 
+  it('stores a batch too large for one INSERT statement under a single version', async () => {
+    const dataset = await storage.createDataset({ name: 'large-batch' });
+    const items = Array.from({ length: 6000 }, (_, i) => ({
+      externalId: `ext-${i}`,
+      input: { question: i },
+      groundTruth: i % 2 ? `answer ${i}` : null,
+      metadata: { i },
+    }));
+    const inserted = await storage.batchInsertItems({ datasetId: dataset.id, items });
+
+    expect((await storage.getDatasetById({ id: dataset.id }))?.version).toBe(dataset.version + 1);
+    const stored = await storage.listItems({ datasetId: dataset.id, pagination: { page: 0, perPage: false } });
+    expect(stored.items).toHaveLength(items.length);
+    for (const index of [0, 5956, 5957, 5999]) {
+      expect(await storage.getItemById({ id: inserted[index]!.id })).toEqual(inserted[index]);
+      expect(inserted[index]).toMatchObject(items[index]!);
+    }
+  });
+
   it('keeps legacy SQL NULL absent and new JSON null distinct, including bulk tombstones', async () => {
     const dataset = await storage.createDataset({ name: 'nulls' });
     const item = await storage.addItem({ datasetId: dataset.id, externalId: 'legacy', input: 'before' });
