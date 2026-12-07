@@ -92,6 +92,15 @@ describe('KnowledgePageGraph timeline card', () => {
       expect(edge('item:in:i2:postmortem:')).toBeTruthy();
     });
 
+    it('draws the item lines under the card, so no line crosses its rows', () => {
+      renderGraph({ timeline: card() });
+      const layer = (element: Element | null | undefined) => Number((element as HTMLElement | null)?.style.zIndex || 0);
+      const line = edge('item:out:i1:runbook:')?.closest('svg');
+      const cardNode = screen.getByTestId('knowledge-timeline-card').closest('.react-flow__node');
+      expect(layer(line)).toBeLessThan(layer(cardNode) || 1);
+      expect(layer(line)).toBe(0);
+    });
+
     it('ends a link to an item on another timeline at a small tag on that timeline, named for the item', () => {
       renderGraph({ timeline: card() });
       const tag = screen.getByTestId('knowledge-item-tag');

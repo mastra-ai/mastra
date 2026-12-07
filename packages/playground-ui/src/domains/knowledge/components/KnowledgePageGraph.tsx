@@ -19,6 +19,7 @@ import {
   fitViewport,
   INITIAL_SETTLE_MS,
   nudgeAxis,
+  NUDGE_PADDING,
   uncoveredInsets,
   uncoveredBottomInset,
   uncoveredTopInset,
@@ -1664,7 +1665,6 @@ function KnowledgePageGraphInner({
         source: openTimeline.id,
         target: line.end,
         type: 'item',
-        zIndex: 1,
         data: { kind: 'item', direction: line.direction, count: line.count, row, end },
         style: { ...DIRECTION_EDGE_STYLE[line.direction], strokeWidth: 1.5 },
         markerEnd: DIRECTION_ARROW[line.direction],
@@ -1722,8 +1722,8 @@ function KnowledgePageGraphInner({
   const drawnNodes = useLeavingNodes(emphasisedNodes, prefersMotion());
   const linkedIds = laidOut.shape.linked;
   const paneStyle: PaneStyle = { '--knowledge-pane-left': `${insets.left}px` };
-  const fitState = useRef({ nodes, selectedPageId, centerId, reactFlow, linkedIds, insets });
-  fitState.current = { nodes, selectedPageId, centerId, reactFlow, linkedIds, insets };
+  const fitState = useRef({ nodes: cardNodes, selectedPageId, centerId, reactFlow, linkedIds, insets, itemView });
+  fitState.current = { nodes: cardNodes, selectedPageId, centerId, reactFlow, linkedIds, insets, itemView };
   // Set when a fit found the pane 0×0, so the next non-zero size fits even if it matches the last one seen.
   const fitPending = useRef(false);
   // The pane and what is drawn, or null while the pane has no size (the next non-zero size fits).
@@ -1787,23 +1787,48 @@ function KnowledgePageGraphInner({
     const container = containerRef.current;
     const width = container?.clientWidth ?? 0;
     const height = container?.clientHeight ?? 0;
-    const { nodes: current, selectedPageId: selected, centerId: centre, reactFlow: flow, insets } = fitState.current;
+    const {
+      nodes: current,
+      selectedPageId: selected,
+      centerId: centre,
+      reactFlow: flow,
+      insets,
+      itemView: items,
+    } = fitState.current;
     const anchor = current.find(node => node.id === (selected ?? centre));
     if (!anchor || width === 0 || height === 0) return;
     const covered = uncoveredInsets(width, insets);
     const top = uncoveredTopInset(height, insets.top);
     const bottom = uncoveredBottomInset(height, insets);
     const view = flow.getViewport();
+    const boxOf = (node: (typeof current)[number]) => ({
+      left: node.position.x,
+      top: node.position.y,
+      right: node.position.x + (node.width ?? 0),
+      bottom: node.position.y + (node.height ?? 0),
+    });
+    // An open timeline card brings the pages and tags its rows link to when they fit beside it, else the card.
+    let box = boxOf(anchor);
+    if (anchor.type === 'timeline' && items.lines.length > 0) {
+      const ends = new Set(items.lines.map(line => line.end));
+      const all = [box, ...current.filter(node => ends.has(node.id)).map(boxOf)];
+      const union = {
+        left: Math.min(...all.map(b => b.left)),
+        top: Math.min(...all.map(b => b.top)),
+        right: Math.max(...all.map(b => b.right)),
+        bottom: Math.max(...all.map(b => b.bottom)),
+      };
+      const fits =
+        (union.right - union.left) * view.zoom + NUDGE_PADDING * 2 <= width - covered.left - covered.right &&
+        (union.bottom - union.top) * view.zoom + NUDGE_PADDING * 2 <= height - top - bottom;
+      if (fits) box = union;
+    }
     const dx = nudgeAxis(
-      anchor.position.x * view.zoom + view.x - covered.left,
-      (anchor.width ?? 0) * view.zoom,
+      box.left * view.zoom + view.x - covered.left,
+      (box.right - box.left) * view.zoom,
       width - covered.left - covered.right,
     );
-    const dy = nudgeAxis(
-      anchor.position.y * view.zoom + view.y - top,
-      (anchor.height ?? 0) * view.zoom,
-      height - top - bottom,
-    );
+    const dy = nudgeAxis(box.top * view.zoom + view.y - top, (box.bottom - box.top) * view.zoom, height - top - bottom);
     if (dx === 0 && dy === 0) return;
     void flow.setViewport({ zoom: view.zoom, x: view.x + dx, y: view.y + dy }, duration ? { duration } : undefined);
   }, []);
@@ -1877,6 +1902,12 @@ function KnowledgePageGraphInner({
     if (fromGraph) return;
     nudgeToSelection(fitDuration(prefersMotion()));
   }, [selectedPageId, selectedIsLoaded, nudgeToSelection]);
+  // A timeline card is far bigger than its circle, so when it opens the view moves just enough to show it.
+  // Paging Newer or Older keeps the same card, so the view stays put.
+  const cardShown = !!openTimeline && !!timeline;
+  useEffect(() => {
+    if (initialized.current && cardShown) nudgeToSelection(fitDuration(prefersMotion()));
+  }, [cardShown, openTimelineId, nudgeToSelection]);
 
   // First click selects; a click on the page that is already selected opens it. A double-click is the two.
   const activate = (page: KnowledgePagePayload) => {
