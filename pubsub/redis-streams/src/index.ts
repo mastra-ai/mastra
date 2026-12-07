@@ -425,6 +425,7 @@ export class RedisStreamsPubSub extends PubSub implements LeaseProvider {
   // `UnixSocketPubSub` so consumers like `Mastra.__registerInternalWorkflow`
   // get consistent semantics across transports.
   #localCallbacks: Map<string, Map<EventCallback, Set<ReturnType<typeof setTimeout>>>> = new Map();
+  #localRetryPolicies = new WeakMap<Set<ReturnType<typeof setTimeout>>, readonly string[]>();
   #closed = false;
   /** Set once close() has drained publishes and is about to release the writer. */
   #writerReleased = false;
@@ -779,6 +780,7 @@ export class RedisStreamsPubSub extends PubSub implements LeaseProvider {
     }
     const timers = new Set<ReturnType<typeof setTimeout>>();
     localBucket.set(cb, timers);
+    if (options?.uncappedEventTypes) this.#localRetryPolicies.set(timers, options.uncappedEventTypes);
 
     try {
       await this.#ensureWriterConnected();
@@ -786,6 +788,7 @@ export class RedisStreamsPubSub extends PubSub implements LeaseProvider {
       const groupAnchor = options?.startFrom === 'latest' ? '$' : '0';
       if (options?.group) {
         const sub = await this.#openSubscription(topic, cb, options.group, groupAnchor);
+        sub.uncappedEventTypes = options.uncappedEventTypes;
         this.#subscriptions.set(key, sub);
         sub.loop = this.#runReadLoop(sub);
         this.#startReclaimLoop(sub);
@@ -1567,7 +1570,7 @@ export class RedisStreamsPubSub extends PubSub implements LeaseProvider {
       // Cap redelivery to avoid an infinite poison-pill loop. When the cap
       // is hit we drop the event (xAck without republish) and warn so an
       // operator can find it in logs.
-      if (attempt >= this.#maxDeliveryAttempts) {
+      if (attempt >= this.#maxDeliveryAttempts && !sub.uncappedEventTypes?.includes(event.type)) {
         this.#logger?.warn?.('redis-streams: dropping event after max delivery attempts', {
           topic: sub.topic,
           eventType: event.type,
@@ -1589,6 +1592,10 @@ export class RedisStreamsPubSub extends PubSub implements LeaseProvider {
           sub.inFlight.delete(streamId);
         }
         return;
+      }
+      if (sub.uncappedEventTypes?.includes(event.type)) {
+        const delay = Math.min(1_000, 50 * 2 ** Math.min(attempt - 1, 5));
+        await new Promise<void>(resolve => setTimeout(resolve, delay * (0.75 + Math.random() * 0.25)));
       }
       // Republish with incremented deliveryAttempt FIRST, then ack the
       // original entry. If the republish fails we deliberately leave the
@@ -1655,7 +1662,7 @@ export class RedisStreamsPubSub extends PubSub implements LeaseProvider {
       settled = true;
       sub.settling.delete(streamId);
       const attempt = event.deliveryAttempt ?? 1;
-      const drop = attempt >= this.#maxDeliveryAttempts;
+      const drop = attempt >= this.#maxDeliveryAttempts && !sub.uncappedEventTypes?.includes(event.type);
       const payload = drop ? '' : JSON.stringify({ ...event, deliveryAttempt: attempt + 1 } satisfies Event);
       let owned: unknown;
       try {
@@ -1889,7 +1896,8 @@ export class RedisStreamsPubSub extends PubSub implements LeaseProvider {
       settled = true;
       if (this.#closed || this.#localCallbacks.get(topic)?.get(cb) !== timers) return;
       const attempt = event.deliveryAttempt ?? 1;
-      if (attempt >= this.#maxDeliveryAttempts) {
+      const uncapped = this.#localRetryPolicies.get(timers)?.includes(event.type);
+      if (attempt >= this.#maxDeliveryAttempts && !uncapped) {
         this.#logger?.warn?.('redis-streams: dropping local event after max delivery attempts', {
           topic,
           eventId: event.id,
@@ -1899,7 +1907,9 @@ export class RedisStreamsPubSub extends PubSub implements LeaseProvider {
         });
         return;
       }
-      const delay = Math.min(1000 * 2 ** Math.min(attempt - 1, 5), 30_000);
+      const delay = uncapped
+        ? Math.min(1_000, 50 * 2 ** Math.min(attempt - 1, 5)) * (0.75 + Math.random() * 0.25)
+        : Math.min(1000 * 2 ** Math.min(attempt - 1, 5), 30_000);
       const timer = setTimeout(() => {
         timers.delete(timer);
         this.#invokeLocalCallback(topic, { ...event, deliveryAttempt: attempt + 1 }, cb, timers);
@@ -1946,6 +1956,7 @@ interface FanoutMember {
  * topic in this instance.
  */
 interface Subscription {
+  uncappedEventTypes?: readonly string[];
   members: Map<EventCallback, FanoutMember>;
   // Per in-flight entry: mark a member as settled-with-ack when it leaves
   // before settling, so the entry is not stranded.

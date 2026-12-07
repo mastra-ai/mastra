@@ -51,7 +51,7 @@ describe('E2B template signature compatibility', () => {
 
   it('deliberately excludes non-portable E2B options and methods', () => {
     const assertExcludedOperations = () => {
-      // @ts-expect-error The E2B user option isn't portable to Railway in protocol v1.
+      // @ts-expect-error The E2B user option isn't part of template protocol v1.
       Template().runCmd('whoami', { user: 'root' });
       // @ts-expect-error Local filesystem copies aren't JSON-portable build operations.
       Template().copy('package.json', '/workspace/package.json');

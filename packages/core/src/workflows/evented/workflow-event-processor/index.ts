@@ -249,6 +249,8 @@ type PrefetchedRun = { control: ControlAtDispatch; run: Promise<WorkflowRunState
 /** A `workflow.fail` still to publish. `failRun` overrides the run of the event that failed. */
 type PendingFailure = { error: Error; publishAttempts: number; failRun?: Omit<ProcessorArgs, 'workflow'> };
 
+class WorkflowTerminalCallbackError extends Error {}
+
 export class WorkflowEventProcessor extends EventProcessor {
   private stepExecutor: StepExecutor;
   private stepExecutionStrategy?: StepExecutionStrategy;
@@ -346,16 +348,21 @@ export class WorkflowEventProcessor extends EventProcessor {
     'paused',
   ]);
 
+  private readonly onWorkflowTerminal?: (event: Pick<Event, 'type' | 'runId' | 'data'>) => Promise<void>;
+
   constructor({
     mastra,
     stepExecutionStrategy,
     topicCleanupDelayMs,
+    onWorkflowTerminal,
   }: {
     mastra: Mastra;
     stepExecutionStrategy?: StepExecutionStrategy;
     topicCleanupDelayMs?: number;
+    onWorkflowTerminal?: (event: Pick<Event, 'type' | 'runId' | 'data'>) => Promise<void>;
   }) {
     super({ mastra });
+    this.onWorkflowTerminal = onWorkflowTerminal;
     this.stepExecutor = new StepExecutor({ mastra });
     this.stepExecutionStrategy = stepExecutionStrategy;
     this.topicCleanupDelayMs = topicCleanupDelayMs ?? WorkflowEventProcessor.DEFAULT_TOPIC_CLEANUP_DELAY_MS;
@@ -1688,7 +1695,14 @@ export class WorkflowEventProcessor extends EventProcessor {
     return false;
   }
 
-  private async publishFinishEvent(event: Pick<Event, 'type' | 'runId' | 'data'>) {
+  private async publishFinishEvent(event: Pick<Event, 'type' | 'runId' | 'data'>, terminal = false) {
+    if (terminal) {
+      try {
+        await this.onWorkflowTerminal?.(event);
+      } catch (cause) {
+        throw new WorkflowTerminalCallbackError('Workflow terminal callback failed', { cause });
+      }
+    }
     for (;;) {
       try {
         await this.#pubsub.publish('workflows-finish', event);
@@ -1835,16 +1849,19 @@ export class WorkflowEventProcessor extends EventProcessor {
     }
 
     try {
-      await this.publishFinishEvent({
-        type: 'workflow.end',
-        runId,
-        data: {
-          ...finishArgs,
-          workflow: undefined,
-          state: finalState,
-          finishPendingCleanup: deleteSnapshotAfterEnd === true && !loopFailure,
+      await this.publishFinishEvent(
+        {
+          type: 'workflow.end',
+          runId,
+          data: {
+            ...finishArgs,
+            workflow: undefined,
+            state: finalState,
+            finishPendingCleanup: deleteSnapshotAfterEnd === true && !loopFailure,
+          },
         },
-      });
+        !paused,
+      );
 
       await this.assertCurrentRunFence(runId);
       // A loop failure still to report keeps the snapshot, accepting that a declined one can outlive the run.
@@ -2253,11 +2270,19 @@ export class WorkflowEventProcessor extends EventProcessor {
       });
     }
 
-    await this.publishFinishEvent({
-      type: 'workflow.fail',
-      runId,
-      data: { ...args, workflow: undefined, state: finalState, finishPendingCleanup: !ownershipLost && !shouldPersist },
-    });
+    await this.publishFinishEvent(
+      {
+        type: 'workflow.fail',
+        runId,
+        data: {
+          ...args,
+          workflow: undefined,
+          state: finalState,
+          finishPendingCleanup: !ownershipLost && !shouldPersist,
+        },
+      },
+      !ownershipLost,
+    );
 
     if (!ownershipLost && !shouldPersist) {
       // As with successful runs, cleanup must wait for every terminal publication.
@@ -5772,8 +5797,10 @@ export class WorkflowEventProcessor extends EventProcessor {
     // retry the publish instead of rerunning the handler. Each publish retry
     // spends one delivery past the budget, so the publish count is derived
     // from the delivery count and survives eviction.
+    const hasTerminalCallback =
+      this.onWorkflowTerminal && (event.type === 'workflow.end' || event.type === 'workflow.fail');
     try {
-      if (priorAttempts >= WorkflowEventProcessor.MAX_DELIVERY_ATTEMPTS) {
+      if (priorAttempts >= WorkflowEventProcessor.MAX_DELIVERY_ATTEMPTS && !hasTerminalCallback) {
         // Its dispatch must read the run after the checks below, not before them.
         prefetched = undefined;
         if ((event.type === 'workflow.step.run' || event.type === 'workflow.step.end') && baseWorkflowData.workflowId) {
@@ -5829,6 +5856,15 @@ export class WorkflowEventProcessor extends EventProcessor {
       this.deliveryAttempts.delete(eventKey);
       return { ok: true };
     } catch (err) {
+      if (err instanceof WorkflowTerminalCallbackError) {
+        this.deliveryAttempts.delete(eventKey);
+        this.mastra.getLogger()?.warn('Retrying workflow terminal delivery after callback failure', {
+          type: event.type,
+          runId: event.runId,
+          error: err.cause,
+        });
+        return { ok: false, retry: true };
+      }
       if (isWorkflowStepConflictError(err) && (err.reason === 'stale' || err.reason === 'completed')) {
         if (err.reason === 'stale') {
           const data = event.data as Partial<Pick<ProcessorArgs, 'workflowId' | 'executionPath'>> | undefined;
@@ -5860,7 +5896,9 @@ export class WorkflowEventProcessor extends EventProcessor {
       // Deterministic failures (e.g. a throwing user callback) would fail the
       // same way on every redelivery, so fail them on the first attempt.
       const exhausted =
-        missingSnapshot || attempts >= WorkflowEventProcessor.MAX_DELIVERY_ATTEMPTS || isNonRedeliverable(err);
+        missingSnapshot ||
+        (!hasTerminalCallback && attempts >= WorkflowEventProcessor.MAX_DELIVERY_ATTEMPTS) ||
+        isNonRedeliverable(err);
       // Record an exhausted event at the full budget so a redelivery never
       // reruns its handler, even if its pending-failure entry is evicted.
       this.#setDeliveryAttempts(
