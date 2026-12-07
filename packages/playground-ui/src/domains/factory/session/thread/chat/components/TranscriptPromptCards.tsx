@@ -96,10 +96,12 @@ export function SuspensionCard({ prompt: suspended, isSubmitting, onRespond }: S
   }
 
   if (prompt.toolName === 'request_access') {
+    // Never offer to grant access to a path the reader can't see, as when Code Mode capped the payload.
+    const path = payload.requestedPath;
     return (
       <div className={promptCardSuspension} role="group" aria-label="Access request">
         <Txt as="p" variant="subheading" tone="ink" className={promptTitle}>
-          Grant access to {payload.requestedPath ?? 'a path'}?
+          {path ? `Grant access to ${path}?` : "Access requested to a path that can't be shown"}
         </Txt>
         {payload.reason && (
           <Txt as="p" variant="caption" tone="muted" className="mt-0.5">
@@ -107,19 +109,22 @@ export function SuspensionCard({ prompt: suspended, isSubmitting, onRespond }: S
           </Txt>
         )}
         <div className={promptActions}>
+          {path && (
+            <Button
+              variant="primary"
+              size="sm"
+              aria-label={`Allow access to ${path}`}
+              autoFocus
+              disabled={isSubmitting}
+              onClick={() => onRespond(prompt.toolCallId, 'Yes', prompt.id)}
+            >
+              Allow
+            </Button>
+          )}
           <Button
-            variant="primary"
             size="sm"
-            aria-label={`Allow access to ${payload.requestedPath ?? 'the requested path'}`}
-            autoFocus
-            disabled={isSubmitting}
-            onClick={() => onRespond(prompt.toolCallId, 'Yes', prompt.id)}
-          >
-            Allow
-          </Button>
-          <Button
-            size="sm"
-            aria-label={`Deny access to ${payload.requestedPath ?? 'the requested path'}`}
+            aria-label={`Deny access to ${path ?? 'the requested path'}`}
+            autoFocus={!path}
             disabled={isSubmitting}
             onClick={() => onRespond(prompt.toolCallId, 'No', prompt.id)}
           >

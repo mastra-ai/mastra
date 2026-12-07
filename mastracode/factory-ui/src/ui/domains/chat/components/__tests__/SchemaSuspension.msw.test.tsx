@@ -9,6 +9,8 @@ import { SESSION_ID, releaseSession, renderThread, stubPreparingSession } from '
 
 const agentControllerBaseUrl = `${TEST_BASE_URL}/api/agent-controller/code`;
 const SIZE_SCHEMA = { type: 'object', properties: { size: { type: 'string' } }, required: ['size'] };
+/** request_access's resume schema, `z.union([z.string(), z.array(z.string())])` as JSON Schema. */
+const ACCESS_RESUME_SCHEMA = { anyOf: [{ type: 'string' }, { type: 'array', items: { type: 'string' } }] };
 
 /** A plain tool parked on a question, as core reports it: the schema arrives as JSON text. */
 const plainSuspension = {
@@ -288,8 +290,9 @@ describe('a suspended tool with a resume schema', () => {
         suspendPayload: {
           ...codeModeSuspension.suspendPayload,
           call: { key: 'k1', tool: 'request_access' },
-          suspendPayload: { requestedPath: '/repo/secrets', reason: 'Read the deploy key' },
-          resumeSchema: { type: 'string' },
+          // What request_access suspends with.
+          suspendPayload: { kind: 'sandbox_access_request', path: '/repo/secrets', reason: 'Read the deploy key' },
+          resumeSchema: ACCESS_RESUME_SCHEMA,
         },
       });
       await sessionFixture.emit({ type: 'message_end', id: 'message-exec' });
@@ -297,10 +300,19 @@ describe('a suspended tool with a resume schema', () => {
 
     expect(await screen.findByRole('button', { name: 'Allow access to /repo/secrets' })).toBeInTheDocument();
     expect(screen.getAllByRole('button', { name: /execute/i })).toHaveLength(1);
+    expect(screen.queryByRole('region', { name: /^Answer / })).toBeNull();
   });
 
-  it("doesn't offer to grant access for a Code Mode nested request_access that names no path", async () => {
+  it("can't grant access for a Code Mode nested request_access whose path was capped, only deny it", async () => {
+    const captureToolResume = vi.fn();
+    server.use(
+      http.post(`${agentControllerBaseUrl}/sessions/:resourceId/tool-suspension`, async ({ request, params }) => {
+        captureToolResume(params.resourceId, await request.json());
+        return HttpResponse.json({ ok: true });
+      }),
+    );
     const sessionFixture = stubPreparingSession({ materialized: true, autoAgentEnd: false });
+    const user = userEvent.setup();
     const { client: queryClient } = renderThread();
     await releaseSession(sessionFixture.finishWorkspace, queryClient);
 
@@ -311,14 +323,26 @@ describe('a suspended tool with a resume schema', () => {
           ...codeModeSuspension.suspendPayload,
           call: { key: 'k1', tool: 'request_access' },
           // Code Mode caps a large suspend payload to a truncated JSON string.
-          suspendPayload: '{"requestedPath":"/repo/sec…',
-          resumeSchema: { type: 'string' },
+          suspendPayload: '{"kind":"sandbox_access_request","path":"/repo/sec…',
+          resumeSchema: ACCESS_RESUME_SCHEMA,
         },
       });
     });
 
-    expect(await screen.findByRole('region', { name: 'Answer request_access' })).toBeInTheDocument();
+    const card = await screen.findByRole('group', { name: 'Access request' });
+    expect(within(card).getByText("Access requested to a path that can't be shown")).toBeInTheDocument();
     expect(screen.queryByRole('button', { name: /^Allow access/ })).toBeNull();
+    // No free-text form either: request_access grants access for any answer starting with "y".
+    expect(screen.queryByRole('region', { name: /^Answer / })).toBeNull();
+
+    await user.click(within(card).getByRole('button', { name: 'Deny access to the requested path' }));
+    await waitForMutationsIdle(queryClient);
+    await waitFor(() =>
+      expect(captureToolResume).toHaveBeenCalledExactlyOnceWith(SESSION_ID, {
+        toolCallId: codeModeSuspension.toolCallId,
+        resumeData: 'No',
+      }),
+    );
   });
 
   it('keeps the question card for a tool without a schema', async () => {

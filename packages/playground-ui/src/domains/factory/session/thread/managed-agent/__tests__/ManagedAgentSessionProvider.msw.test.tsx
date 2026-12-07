@@ -1320,17 +1320,19 @@ describe('ManagedAgentSessionProvider', () => {
             type: 'code-mode-suspended',
             checkpoint: 'ckpt-1',
             call: { key: 'k2', tool: 'request_access' },
-            suspendPayload: { requestedPath: '/repo/secrets', reason: 'Read the deploy key' },
+            // What request_access suspends with.
+            suspendPayload: { kind: 'sandbox_access_request', path: '/repo/secrets', reason: 'Read the deploy key' },
             toolCalls: [getIssue],
           },
-          { type: 'string' },
+          { anyOf: [{ type: 'string' }, { type: 'array', items: { type: 'string' } }] },
         ),
       ]);
       renderSession();
       await thread.ready();
 
-      await screen.findByRole('button', { name: /execute/i });
+      expect(await screen.findByRole('button', { name: 'Allow access to /repo/secrets' })).toBeTruthy();
       expect(screen.getAllByRole('button', { name: /execute/i })).toHaveLength(1);
+      expect(screen.queryByRole('region', { name: /^Answer / })).toBeNull();
     });
 
     it("answers any other nested tool through its resume schema's form", async () => {

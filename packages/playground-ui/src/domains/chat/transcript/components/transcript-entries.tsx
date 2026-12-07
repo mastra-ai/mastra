@@ -146,7 +146,7 @@ export function TranscriptEntries({
                         activity={activityByEntry.get(entry.id)}
                         redundantSuspension={
                           entry.kind === 'suspension' &&
-                          entry.toolName !== 'request_access' &&
+                          suspensionToAnswer(entry).toolName !== 'request_access' &&
                           canonicalToolCallIds.has(entry.toolCallId)
                         }
                         isSubmitting={isSubmitting}

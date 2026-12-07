@@ -32,7 +32,7 @@ export function CodeModeToolBody({
 
   return (
     <>
-      <ToolCallMono copyText={call.code} className="text-foreground" data-testid="code-mode-program">
+      <ToolCallMono copyText={call.code} tone="ink" data-testid="code-mode-program">
         {call.code}
       </ToolCallMono>
       <CodeModeCalls calls={calls} live={running} omitted={omitted} />
