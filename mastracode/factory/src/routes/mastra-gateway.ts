@@ -143,7 +143,7 @@ function remainingCredits(balance: z.infer<typeof CustomerBalance> | null | unde
 /**
  * The gateway answers for `apiKey` (`GET /v1/credits`): balance, whether its requests are out of credits (it knows the
  * key's BYOK links), and the add-credits page for the key's organization. Mastra's billing, read like the platform
- * dashboard's `useCreditBalance`, answers only for a v1 key, which the gateway can't.
+ * dashboard's `useCreditBalance`, answers only for a v1 key (or no key), which the gateway can't.
  */
 export async function getGatewayCredits(
   auth: RouteAuth,
@@ -151,11 +151,14 @@ export async function getGatewayCredits(
   orgId: string,
   apiKey: string | undefined,
 ): Promise<MastraGatewayCredits> {
-  const [member, gateway] = await Promise.all([
-    platformMember(auth, c, orgId),
-    apiKey ? new MastraGateway({ apiKey }).fetchCredits() : undefined,
-  ]);
+  const keyGateway = apiKey ? new MastraGateway({ apiKey }) : undefined;
+  const [member, gateway] = await Promise.all([platformMember(auth, c, orgId), keyGateway?.fetchCredits()]);
   const canAddCredits = member.isAdmin;
+  // A v2 key's status is the gateway's alone: billing can't see its BYOK links, so a gateway that doesn't answer
+  // leaves it unknown rather than out of credits.
+  if (keyGateway?.isV2() && !gateway) {
+    return { unlimited: false, outOfCredits: false, canAddCredits, addCreditsUrl: addCreditsUrl(orgId) };
+  }
   if (gateway) {
     return {
       remaining: gateway.remainingUsd ?? undefined,

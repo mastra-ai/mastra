@@ -80,6 +80,7 @@ function TracesChart() {
   </SpanDataPanel.Tab>
 </TracePanel.SpanDetail>
 ```
+
 - `ThreadTrace.Loading` is now `ThreadTrace.Skeleton`. New parts: `ThreadTrace.SpansSkeleton`, `TurnMessagesSkeleton`, `TurnMessagesError` and `OlderTurnsError` (put it before the rows when an older page failed; its "Try again" calls `onRetry`). `ThreadTrace.SpanDetail` takes a `fallback`.
 - `TracePanel.Spans`, `ThreadTrace.Spans` and `useExpandedSpanIds` keep the rows the reader collapsed when the spans refresh or more arrive; spans that arrive later start open. A new search in `TracePanel.Spans` opens every row again, so a match is never hidden under a collapsed one.
 - `TraceSpanTree` and `TraceSpanTimeline` take no `isLoading`.

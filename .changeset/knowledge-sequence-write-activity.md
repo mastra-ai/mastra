@@ -9,7 +9,15 @@ Sequence item writes can log page activity. Pass `activity` (the writer's proven
 ```ts
 await knowledgeStore.sequences!.upsertItems({
   sequenceId: page.id,
-  items: [{ externalId: 'deploy-42', occurredAt: new Date(), title: 'Deployed', writtenBy: 'agent:ops', resolvedSchema: null }],
+  items: [
+    {
+      externalId: 'deploy-42',
+      occurredAt: new Date(),
+      title: 'Deployed',
+      writtenBy: 'agent:ops',
+      resolvedSchema: null,
+    },
+  ],
   activity: { author: 'agent:ops' },
 });
 ```

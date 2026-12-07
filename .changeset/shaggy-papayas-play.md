@@ -16,7 +16,8 @@ const sessionCard = useSessionCard(factoryProjectId, sessionId, threadId);
 <CardSessionFrame
   draft={{ item, board }}
   draftOverview={
-    item && (repositoryLoading ? (
+    item &&
+    (repositoryLoading ? (
       <CardDraftOverview.Skeleton />
     ) : (
       <CardDraftOverview item={item} boards={catalog.data ?? catalog.error ?? []} repository={repositoryOrError} />
@@ -34,7 +35,9 @@ const sessionCard = useSessionCard(factoryProjectId, sessionId, threadId);
 if (card.isLoadingError) return <CardDraftView.Error message={card.error.message} onRetry={() => card.refetch()} />;
 if (card.data === null) return <CardDraftView.NotFound backSlot={<Link to={boardPath}>Back to the board</Link>} />;
 if (!item) return <CardDraftView.Skeleton />;
-return <CardDraftView item={item} board={board} start={start} viewerId={viewerId} emptyThreadState={<EmptyThreadState />} />;
+return (
+  <CardDraftView item={item} board={board} start={start} viewerId={viewerId} emptyThreadState={<EmptyThreadState />} />
+);
 ```
 
 A draft opening into its thread keeps its transcript through `TranscriptContinuationContext`, `useContinueIntoThread`, `useTranscriptKey` and `continuesTranscript`, exported from `@mastra/playground-ui/domains/factory/session/thread`. Without the provider, opening a draft's thread just navigates.

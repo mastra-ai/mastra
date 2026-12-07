@@ -63,11 +63,7 @@ const edits = useUnsavedEdits();
 const blocker = useBlocker(({ currentLocation, nextLocation }) =>
   edits.blocksLeave(settingsPage(currentLocation.pathname), settingsPage(nextLocation.pathname)),
 );
-<BoardCanvas
-  {...props}
-  onDirtyChange={edits.onDirtyChange}
-  leaveRequest={boardLeaveRequest(blocker)}
-/>;
+<BoardCanvas {...props} onDirtyChange={edits.onDirtyChange} leaveRequest={boardLeaveRequest(blocker)} />;
 ```
 
 **`RoutingPage` takes the order, the rules and Not routed**

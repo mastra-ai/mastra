@@ -91,7 +91,7 @@ const creditsResponseSchema = z.object({
   out_of_credits: z.boolean(),
   remaining_usd: z.number().nullish(),
   byok: z.boolean().optional(),
-  top_up_url: z.url().optional(),
+  top_up_url: z.url({ protocol: /^https?$/ }).optional(),
 });
 
 /** Whether the gateway's credits block this key's requests, as the gateway reports at `GET /v1/credits`. */

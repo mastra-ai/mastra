@@ -101,8 +101,17 @@ After: `<CardPanelStageBar item={item} sessionItems={items} board={board} contro
 Before:
 
 ```tsx
-<CardPanelOverview item={item} sessionItems={items} boards={boards} boardsFailed={boardsFailed} repository={repository}
-  repositoryFailed={repositoryFailed} subscriptions={subscriptions} pullRequestsFailed={pullRequestsFailed} workspace={workspace} />
+<CardPanelOverview
+  item={item}
+  sessionItems={items}
+  boards={boards}
+  boardsFailed={boardsFailed}
+  repository={repository}
+  repositoryFailed={repositoryFailed}
+  subscriptions={subscriptions}
+  pullRequestsFailed={pullRequestsFailed}
+  workspace={workspace}
+/>
 ```
 
 After:
@@ -186,7 +195,7 @@ loading ? (
     pullRequestsError={pullRequestsFailed ? requests => <CardPanelPullRequestsError {...requests} /> : undefined}
     boardsError={card.boardsFailed ? <CardPanelBoardsError /> : undefined}
   />
-)
+);
 ```
 
 **`CardDraftOverview`**

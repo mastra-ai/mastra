@@ -16,7 +16,8 @@ const reader = (await factory.feedEvents({ signal })).getReader();
 for (;;) {
   const { done, value: event } = await reader.read(); // rejects with FactoryRequestError after 60 s of silence
   if (done) break;
-  if (event.type === 'feed') refreshBoard(); // the board changed
+  if (event.type === 'feed')
+    refreshBoard(); // the board changed
   else settleMove(event.answer); // { inputId, status: 'accepted' } or { inputId, status: 'rejected', code, reason }
 }
 ```
