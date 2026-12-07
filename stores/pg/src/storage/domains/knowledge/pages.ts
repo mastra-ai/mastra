@@ -2151,8 +2151,10 @@ export class PgKnowledgePages implements KnowledgePageStore {
               ) pr
               WHERE (SELECT TRUE FROM ${itemLinks} x JOIN ${this.#q(itemTables.items)} i ON i."sequenceId" = x."sequenceId" AND i."id" = x."itemId" AND i."deletedAt" IS NULL
                 WHERE x."sequenceId" = pr."s" AND x."toPageId" = pr."t" AND ${targetLive('x')} AND ${this.#itemStampReadable('i', filter)} LIMIT 1)`;
+      // Rows fold per page pair before the page and scope checks: 100k item links to one page cost
+      // one pair of page lookups, not 100k.
       branches.push(`SELECT l."fromPageId" AS "fromPageId", l."toPageId" AS "toPageId", 'body'::text AS "kind", sum(l."count")::int AS "count"
-        FROM (SELECT pl."fromPageId", pl."toPageId", pl."count" FROM ${this.#links} pl WHERE pl."toPageId" IS NOT NULL AND ${touch('pl."fromPageId"', 'pl."toPageId"')} AND ${targetLive('pl')}${itemRowsSql}) l
+        FROM (SELECT u."fromPageId", u."toPageId", sum(u."count") AS "count" FROM (SELECT pl."fromPageId", pl."toPageId", pl."count" FROM ${this.#links} pl WHERE pl."toPageId" IS NOT NULL AND ${touch('pl."fromPageId"', 'pl."toPageId"')} AND ${targetLive('pl')}${itemRowsSql}) u GROUP BY u."fromPageId", u."toPageId") l
         JOIN ${this.#pages} fp ON fp."id" = l."fromPageId" AND fp."deletedAt" IS NULL
         JOIN ${this.#pages} fs ON fs."id" = fp."scopeId"
         JOIN ${this.#pages} tp ON tp."id" = l."toPageId" AND tp."deletedAt" IS NULL
@@ -2231,11 +2233,13 @@ export class PgKnowledgePages implements KnowledgePageStore {
       input.kinds,
       await this.#hasItemLinkTables(),
     );
-    const rows = await this.#rows(
-      this.#client,
-      `SELECT * FROM (${edges}) e ORDER BY "fromPageId" COLLATE "C", "toPageId" COLLATE "C", CASE "kind" WHEN 'body' THEN 0 ELSE 1 END LIMIT ${Math.min(limit, core.MAX_KNOWLEDGE_PAGE_LINKS)}`,
-      params.values,
-    );
+    const sql = `SELECT * FROM (${edges}) e ORDER BY "fromPageId" COLLATE "C", "toPageId" COLLATE "C", CASE "kind" WHEN 'body' THEN 0 ELSE 1 END LIMIT ${Math.min(limit, core.MAX_KNOWLEDGE_PAGE_LINKS)}`;
+    // A timeline with 100k links to one page costs ~250 ms to count, but its estimate crosses the
+    // JIT threshold, and compiling the plan alone takes ~800 ms. The read is index probes: no JIT.
+    const rows = await this.#tx(async tx => {
+      await tx.query('SET LOCAL jit = off');
+      return this.#rows(tx, sql, params.values);
+    });
     return rows.map(row => ({
       fromPageId: String(row.fromPageId),
       toPageId: String(row.toPageId),
