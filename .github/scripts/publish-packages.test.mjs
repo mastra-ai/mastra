@@ -1,9 +1,10 @@
 import assert from 'node:assert/strict';
 import { execFileSync, spawn } from 'node:child_process';
 import { createHash } from 'node:crypto';
-import { appendFileSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import { appendFileSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { createServer } from 'node:http';
 import { tmpdir } from 'node:os';
+import { setTimeout as sleep } from 'node:timers/promises';
 import path from 'node:path';
 import test from 'node:test';
 import { fileURLToPath } from 'node:url';
@@ -51,6 +52,8 @@ async function startRegistry(
     truncatedTarballs = [],
     mismatchedTarballs = [],
     slowTarballs = {},
+    // Where install metadata points dist.tarball, like a CDN on another host.
+    tarballOrigin,
   } = {},
 ) {
   const tarballs = new Map();
@@ -139,7 +142,7 @@ async function startRegistry(
         const listed = [...versions]
           .filter(id => id.startsWith(`${name}@`) && !neverInstallable.includes(name) && !hidden)
           .map(id => id.slice(name.length + 1));
-        const base = `http://${req.headers.host}/-/tarball/${encodeURIComponent(name)}`;
+        const base = `${tarballOrigin ?? `http://${req.headers.host}`}/-/tarball/${encodeURIComponent(name)}`;
         res.writeHead(listed.length ? 200 : 404, { 'content-type': 'application/json' });
         res.end(
           JSON.stringify({
@@ -506,6 +509,24 @@ test('--move-latest does not count a tarball that answers after the wait is over
   assert.match(output, /latest was not moved: @fx\/voice@1\.0\.0\./);
 });
 
+test('--move-latest sends PUBLISH_REGISTRY_TOKEN only to the registry, not to a tarball host elsewhere', async t => {
+  const versions = ['core', 'memory', 'server', 'voice', 'stable'].map(name => `@fx/${name}@1.0.0`);
+  const cdn = await startRegistry(t, { published: versions });
+  const registry = await startRegistry(t, { dependencies: releaseDependencies, tarballOrigin: cdn.url });
+  const cwd = makeWorkspace(t, registry.url, releasePackages);
+
+  const { status, output } = await run(cwd, registry.url, ['--tag', 'pre-latest', '--move-latest'], {
+    PUBLISH_REGISTRY_TOKEN: 'secret',
+    PUBLISH_INSTALLABLE_POLL_MS: '200',
+    PUBLISH_INSTALLABLE_TIMEOUT_MS: '3000',
+  });
+
+  assert.equal(status, 0, output);
+  assert.equal(registry.state.distTagPuts.length, 5);
+  assert.ok(registry.state.authorizations.includes('Bearer secret'));
+  assert.deepEqual(cdn.state.authorizations, []);
+});
+
 test('--move-latest leaves latest alone until every version is published', async t => {
   const registry = await startRegistry(t, { failPut: { '@fx/voice': Infinity }, dependencies: releaseDependencies });
   const cwd = makeWorkspace(t, registry.url, releasePackages);
@@ -720,6 +741,76 @@ test('--reuse-from refuses a downloaded tarball that does not match its integrit
   assert.notEqual(retry.status, 0, retry.output);
   assert.match(retry.output, /does not match its integrity/);
   assert.deepEqual(npm.state.puts, []);
+});
+
+test('--time-limit also bounds a --reuse-from lookup that never answers', { timeout: 60_000 }, async t => {
+  const silent = createServer(() => {});
+  await new Promise(resolve => silent.listen(0, '127.0.0.1', resolve));
+  t.after(() => {
+    silent.closeAllConnections();
+    silent.close();
+  });
+  const npm = await startRegistry(t, { dependencies: releaseDependencies });
+  const cwd = makeWorkspace(
+    t,
+    npm.url,
+    releasePackages.filter(pkg => pkg.name === '@fx/voice'),
+  );
+
+  const started = Date.now();
+  const { status, output } = await run(cwd, npm.url, [
+    '--pack-dir',
+    path.join(cwd, 'tarballs'),
+    '--reuse-from',
+    `http://127.0.0.1:${silent.address().port}`,
+    '--time-limit',
+    '0.05',
+  ]);
+  const seconds = (Date.now() - started) / 1000;
+
+  // Without the limit, the lookup alone takes three 15-second attempts.
+  assert.ok(seconds < 10, `took ${seconds}s with a 3s limit`);
+  assert.notEqual(status, 0, output);
+  assert.deepEqual(npm.state.puts, []);
+});
+
+test('--time-limit kills what the publish started, not just the publish', { timeout: 60_000 }, async t => {
+  const registry = await startRegistry(t);
+  const cwd = makeWorkspace(t, registry.url, [{ name: '@fx/voice' }]);
+  // pnpm stops its own lifecycle scripts when it dies, so a stand-in pnpm
+  // whose publish leaves a child behind tells a group kill from a parent kill.
+  const bin = path.join(cwd, 'bin');
+  const pidFile = path.join(cwd, 'child.pid');
+  const realPnpm = execFileSync('which', ['pnpm'], { encoding: 'utf8' }).trim();
+  mkdirSync(bin);
+  writeFileSync(
+    path.join(bin, 'pnpm'),
+    `#!/bin/sh\nif [ "$1" = publish ]; then sleep 300 & echo $! > ${pidFile}; wait; fi\nexec ${realPnpm} "$@"\n`,
+    { mode: 0o755 },
+  );
+  let pid;
+  t.after(() => {
+    try {
+      if (pid) process.kill(pid, 'SIGKILL');
+    } catch {
+      // Already gone, as it should be.
+    }
+  });
+
+  const { status, output } = await run(cwd, registry.url, ['--time-limit', '0.05'], {
+    PATH: `${bin}${path.delimiter}${process.env.PATH}`,
+  });
+
+  assert.notEqual(status, 0, output);
+  assert.match(output, /Reached --time-limit; killed/);
+  pid = Number(readFileSync(pidFile, 'utf8'));
+  assert.ok(pid > 0, `no pid in ${pidFile}`);
+  await sleep(200);
+  assert.throws(
+    () => process.kill(pid, 0),
+    { code: 'ESRCH' },
+    `process ${pid} that the publish started is still running`,
+  );
 });
 
 // Google goes first in the alpha job; a stalled upload there must leave npm

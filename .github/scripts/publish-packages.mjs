@@ -156,7 +156,8 @@ function parseArgs(argv) {
         console.error(`Invalid --time-limit value: ${argv[i]}`);
         process.exit(2);
       }
-      options.deadline = Date.now() + minutes * 60_000;
+      // Whole milliseconds: execFile refuses a fractional timeout.
+      options.deadline = Date.now() + Math.floor(minutes * 60_000);
     } else if (arg === '--move-latest') options.moveLatest = true;
     else if (arg === '--dry-run') options.dryRun = true;
     else {
@@ -240,9 +241,9 @@ async function registryGet(url, what, { headers = {}, deadline = Infinity, authe
 
 const encodeName = name => name.replaceAll('/', '%2f');
 
-async function isPublished(registry, { name, version }) {
+async function isPublished(registry, { name, version }, deadline) {
   const url = `${registry}/${encodeName(name)}/${encodeURIComponent(version)}`;
-  const response = await registryGet(url, `${name}@${version} on ${registry}`);
+  const response = await registryGet(url, `${name}@${version} on ${registry}`, { deadline });
   await response?.body?.cancel();
   return response !== undefined;
 }
@@ -263,7 +264,11 @@ async function isInstallable(registry, { name, version }, deadline) {
   });
   const dist = response && (await response.json()).versions?.[version]?.dist;
   if (!dist?.tarball) return false;
-  const download = await registryGet(dist.tarball, `tarball of ${name}@${version}`, { deadline });
+  // The metadata can point anywhere; the token only goes to the registry itself.
+  const download = await registryGet(dist.tarball, `tarball of ${name}@${version}`, {
+    deadline,
+    authenticated: dist.tarball.startsWith(`${registry}/`),
+  });
   if (!download) return false;
   const bytes = Buffer.from(await download.arrayBuffer());
   if (!dist.integrity) return true;
@@ -380,20 +385,20 @@ function dependencyLevels(pending) {
 // checked against its dist.integrity, as [file name, bytes]; undefined if
 // none has it. A registry that can't be reached is skipped with a warning,
 // so an outage there doesn't stop this publish.
-async function downloadPublished(pkg, registries) {
+async function downloadPublished(pkg, registries, deadline) {
   for (const registry of registries) {
     const what = `${pkg.name}@${pkg.version} on ${registry}`;
     const url = `${registry}/${encodeName(pkg.name)}/${encodeURIComponent(pkg.version)}`;
     let response;
     try {
-      response = await registryGet(url, what, { authenticated: false });
+      response = await registryGet(url, what, { authenticated: false, deadline });
     } catch (error) {
       console.log(`::warning::${error.message}; packing ${pkg.name}@${pkg.version} without checking it`);
       continue;
     }
     if (!response) continue;
     const { dist } = await response.json();
-    const tarball = await registryGet(dist.tarball, `the tarball of ${what}`, { authenticated: false });
+    const tarball = await registryGet(dist.tarball, `the tarball of ${what}`, { authenticated: false, deadline });
     if (!tarball) throw new Error(`${what} lists ${dist.tarball}, which is not there`);
     const bytes = Buffer.from(await tarball.arrayBuffer());
     const integrity = `sha512-${createHash('sha512').update(bytes).digest('base64')}`;
@@ -416,7 +421,7 @@ async function packOnce(pkg, options) {
     mkdirSync(packDir, { recursive: true });
     const staging = mkdtempSync(path.join(packDir, '.pack-'));
     try {
-      const published = await downloadPublished(pkg, options.reuseFrom);
+      const published = await downloadPublished(pkg, options.reuseFrom, options.deadline);
       if (published) {
         writeFileSync(path.join(staging, published[0]), published[1]);
         console.log(`Reusing the published tarball of ${pkg.name}@${pkg.version} instead of packing it again`);
@@ -449,6 +454,7 @@ async function runPublish(pkg, options) {
     } catch (error) {
       return { code: 1, output: `Packing failed: ${error.stderr || error.message}\n` };
     }
+    if (timeLeft(options) === 0) return { code: 1, output: 'Reached --time-limit after packing; not uploaded.\n' };
     // npm reads the workspace root's .npmrc from here, like pnpm does.
     command = 'npm';
     cwd = process.cwd();
@@ -496,10 +502,10 @@ async function runPublish(pkg, options) {
 
 // Whether the version is on the registry, polling for up to `lagMs` because a
 // version npm just accepted can take a while to show.
-async function appearsOnRegistry(registry, pkg, lagMs) {
-  const deadline = Date.now() + lagMs;
+async function appearsOnRegistry(registry, pkg, lagMs, options) {
+  const deadline = Math.min(Date.now() + lagMs, options.deadline ?? Infinity);
   for (;;) {
-    if (await isPublished(registry, pkg).catch(() => false)) return true;
+    if (await isPublished(registry, pkg, options.deadline).catch(() => false)) return true;
     if (Date.now() + REGISTRY_POLL_MS > deadline) return false;
     await sleep(REGISTRY_POLL_MS);
   }
@@ -532,7 +538,7 @@ async function publishPackage(pkg, options, registry) {
     }
     // The publish can reach npm and still exit non-zero (e.g. a dropped
     // connection after the upload). The registry is the source of truth.
-    if (await appearsOnRegistry(registry, pkg, signing ? REGISTRY_LAG_MS : 0)) {
+    if (await appearsOnRegistry(registry, pkg, signing ? REGISTRY_LAG_MS : 0, options)) {
       console.log(
         `::group::Published ${id} (${seconds}s, reported a failure but is on the registry)\n${output.trimEnd()}\n::endgroup::`,
       );
@@ -563,7 +569,9 @@ async function main() {
     console.log(`Skipping ${skipped.length} package(s) that are not ${options.onlyPrerelease} prereleases.`);
   }
 
-  const published = await mapConcurrent([...packages.values()], 16, pkg => isPublished(registry, pkg));
+  const published = await mapConcurrent([...packages.values()], 16, pkg =>
+    isPublished(registry, pkg, options.deadline),
+  );
   const pending = new Map([...packages.values()].filter((_, i) => !published[i]).map(pkg => [pkg.name, pkg]));
   if (pending.size === 0) {
     console.log('Every publishable package is already on the registry; nothing to publish.');
