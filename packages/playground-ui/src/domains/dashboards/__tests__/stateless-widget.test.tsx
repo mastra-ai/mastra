@@ -4,6 +4,7 @@ import type { DashboardWidget, DashboardWidgetView } from '@mastra/client-js';
 import { requestKey, sendRequest } from '@mastra/react/hooks/dashboards';
 import { act, fireEvent, render, screen, within } from '@testing-library/react';
 import { useEffect, useRef, useState } from 'react';
+import type { ReactNode } from 'react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { olderServerCapabilities } from '../../metrics/components/__tests__/fixtures/trace-aggregate';
 import { renderInMetrics, seedMetrics, serveCapabilities } from '../../metrics/components/__tests__/metrics-msw';
@@ -368,6 +369,57 @@ describe('StatelessWidget on its own', () => {
     );
 
     expect(screen.getByRole('button', { name: 'Share it' })).toBeDefined();
+  });
+
+  describe("a table's column actions", () => {
+    /** Breakdown by agent at org scope: a name, a project (dimension), figures (values) and % Change. */
+    function renderAgents(columnActions?: (columnId: string) => ReactNode) {
+      const widget = prepared(metricsWidget('breakdown'), SCOPES.org);
+      const view = widget.views.findIndex(v => v.label === 'Breakdown by agent');
+      const plan = planWidget(widget, env, { view });
+      if (plan.status !== 'ready') throw new Error('not ready');
+      render(
+        <StatelessWidget
+          prepared={widget}
+          env={env}
+          state={{ view }}
+          onStateChange={() => {}}
+          // Loading: the real header over skeleton rows.
+          results={results(plan.requests.length, { isLoading: true, isRefetching: false, isError: false })}
+          onRetry={() => {}}
+          scope="org"
+          columnActions={columnActions}
+        />,
+      );
+      return screen.getAllByRole('columnheader');
+    }
+
+    it("shows the host's control in every column's header, for that column", () => {
+      const headers = renderAgents(id => <button type="button" aria-label={`${id} settings`} />);
+      const action = (header: HTMLElement) =>
+        within(header)
+          .queryByRole('button', { name: / settings$/ })
+          ?.getAttribute('aria-label');
+
+      expect(headers.map(action)).toEqual([
+        'name settings',
+        'project settings',
+        'errorRate settings',
+        'p95 settings',
+        'tokens settings',
+        'cost settings',
+        'count settings',
+        'change settings',
+      ]);
+    });
+
+    it('shows nothing extra without them', () => {
+      const headers = renderAgents();
+      expect(headers).toHaveLength(8);
+      // Each header holds only its label: a sort button, or text when the column doesn't sort.
+      for (const header of headers) expect(within(header).queryAllByRole('button').length).toBeLessThanOrEqual(1);
+      expect(screen.queryAllByRole('button', { name: /settings/ })).toEqual([]);
+    });
   });
 
   it('asks the host to retry from its error card', () => {
