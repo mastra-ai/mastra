@@ -423,6 +423,27 @@ await memory.updateWorkingMemory({
 })
 ```
 
+### Reading working memory
+
+Read the stored working memory outside an agent call with [`getWorkingMemory()`](/reference/memory/getWorkingMemory), for example to show a user profile in your UI. With resource-scoped memory (the default), pass the `resourceId`. The method throws without it:
+
+```typescript title="src/app/profile.ts"
+const profile = await memory.getWorkingMemory({
+  threadId: 'thread-123',
+  resourceId: 'user-456',
+})
+
+console.log(profile ?? 'No working memory stored yet')
+```
+
+With thread-scoped memory, Mastra reads from the thread's metadata, so only the `threadId` matters:
+
+```typescript title="src/app/profile.ts"
+const notes = await memory.getWorkingMemory({ threadId: 'thread-123' })
+```
+
+The method returns the stored text as a string, or `null` when working memory is disabled or nothing is stored yet. With a `schema`, the string holds JSON, so parse it with `JSON.parse()`.
+
 ## Read-only working memory
 
 In some scenarios, you may want an agent to have access to working memory data without the ability to modify it. This is useful for:

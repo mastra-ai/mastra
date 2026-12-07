@@ -104,6 +104,8 @@ Get the registered agent with `mastra.getAgent("agent")`. When you call it with 
   </TabItem>
 </Tabs>
 
+When you call `generate()` or `stream()` with a thread that doesn't exist yet, Mastra creates it with the `title` and `metadata` you pass. If it already exists, Mastra shallow-merges the `metadata` you pass into the stored metadata: new keys are added, keys you pass overwrite the stored values, and keys you leave out are kept. Passing `title` doesn't rename an existing thread. To rename one, call `memory.updateThread({ id, title })`. [Thread title generation](#thread-title-generation) is separate: with `generateTitle` enabled, Mastra can still set a title on an existing thread that doesn't have one. Observational Memory can also replace a title. Set `metadata.titlePinned` to `true` to keep it. This merge applies only to agent calls. Calling `memory.createThread()` with an existing ID replaces the stored thread.
+
 :::note
 
 Threads and messages are created automatically when you call `agent.generate()` or `agent.stream()`, but you can also create them manually with [`createThread()`](/reference/memory/createThread) and [`saveMessages()`](/reference/memory/memory-class).
