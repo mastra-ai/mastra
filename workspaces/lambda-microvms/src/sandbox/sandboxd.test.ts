@@ -576,6 +576,37 @@ describe('sandboxd over HTTP', () => {
   });
 });
 
+describe('sandboxd request ids at their limit', () => {
+  let d: LocalSandboxd;
+  let tmp: string;
+  beforeEach(async () => {
+    tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'sandboxd-ids-'));
+    d = await launchSandboxd({ SANDBOXD_REQUEST_IDS_KEPT: '3' });
+  });
+  afterEach(() => {
+    d.child.kill('SIGKILL');
+    fs.rmSync(tmp, { recursive: true, force: true });
+  });
+
+  it('refuses a new change once it keeps as many ids as it may, rather than forget one whose repeat could run again', async () => {
+    const mkdir = (name: string, rid?: string) =>
+      fetch(`http://127.0.0.1:${d.api}/v1/fs/op`, {
+        method: 'POST',
+        headers: { 'content-type': 'application/json', ...(rid ? { 'x-mastra-request-id': rid } : {}) },
+        body: JSON.stringify({ op: 'mkdir', path: path.join(tmp, name), recursive: false }),
+      });
+    for (const n of ['a', 'b', 'c']) expect((await mkdir(n, n)).status).toBe(200);
+    const refused = await mkdir('d', 'd');
+    expect(refused.status).toBe(503);
+    expect(await refused.json()).toMatchObject({ code: 'EBUSY' });
+    expect(fs.existsSync(path.join(tmp, 'd'))).toBe(false);
+    // The ids it keeps still answer their repeats without running them again.
+    fs.rmdirSync(path.join(tmp, 'a'));
+    expect((await mkdir('a', 'a')).status).toBe(200);
+    expect(fs.existsSync(path.join(tmp, 'a'))).toBe(false);
+  });
+});
+
 describe('the fake control plane stopping sandboxd', () => {
   let d: LocalSandboxd;
   let tmp: string;

@@ -1096,6 +1096,12 @@ const ANSWER_BYTES = 16 << 10;
  * it waits for at most a minute; ID_KEPT_MS is well past that, however many requests arrive meanwhile.
  */
 const ID_KEPT_MS = 10 * 60_000;
+/**
+ * The most ids kept at once (a few MB of the VM's memory). An id is never dropped early, which would let its repeat
+ * run again: a request that would need one more is refused instead (503 EBUSY), before it runs. Reaching it takes
+ * dozens of changes a second for the whole ID_KEPT_MS. The env override is for tests.
+ */
+const IDS_KEPT = Number(process.env.SANDBOXD_REQUEST_IDS_KEPT) || 50_000;
 /** Request id -> when its first attempt ended (undefined while it runs), oldest ended first. */
 const seen = new Map();
 function forgetOldIds(now = Date.now()) {
@@ -1125,6 +1131,12 @@ async function answerOnce(req, res) {
     });
   }
   forgetOldIds();
+  if (seen.size >= IDS_KEPT) {
+    return send(res, 503, {
+      error: `too many changes in the last ${ID_KEPT_MS / 60_000} minutes to keep their request ids: not run, try again later`,
+      code: 'EBUSY',
+    });
+  }
   seen.set(rid, undefined);
   let settle;
   const answer = new Promise(r => (settle = r));
