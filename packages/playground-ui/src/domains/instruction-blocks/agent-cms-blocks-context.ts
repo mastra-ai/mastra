@@ -12,6 +12,11 @@ export interface AgentCMSBlocksContextValue {
   addedId?: string;
   /** Adds an empty text block at the end. */
   addText: () => void;
+  /**
+   * Puts `next` in a block's place in the list as the host has it now, for a change that lands after an await. Does
+   * nothing once the block is gone, so the host's own changes in the meantime stand.
+   */
+  replaceLatest: (blockId: string, next: InstructionBlock) => void;
 }
 
 export const AgentCMSBlocksContext = createContext<AgentCMSBlocksContextValue | undefined>(undefined);

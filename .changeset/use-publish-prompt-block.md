@@ -12,7 +12,7 @@ import { usePromptBlockWritePending, usePublishPromptBlock } from '@mastra/react
 const publish = usePublishPromptBlock({ blockId });
 const writing = usePromptBlockWritePending({ blockId });
 
-<Button disabled={writing} onClick={() => publish.mutateAsync({ name, content })}>
+<Button disabled={writing} onClick={() => publish.mutate({ name, content })}>
   Publish
 </Button>;
 ```

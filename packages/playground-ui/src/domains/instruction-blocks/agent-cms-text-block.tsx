@@ -27,19 +27,20 @@ const ANY_VARIABLES: JsonSchema = { type: 'object', properties: {} };
 
 /** A block of instructions written in place. */
 export function AgentCMSTextBlock({ block, placeholder, onCreatePromptBlock }: AgentCMSTextBlockProps) {
-  const { items, onChange, schema, readOnly, addedId } = useAgentCMSBlocksContext();
+  const { items, onChange, schema, readOnly, addedId, replaceLatest } = useAgentCMSBlocksContext();
   const index = blockIndex(items, block.id);
   const label = blockLabel(index);
   const create = readOnly ? undefined : onCreatePromptBlock;
 
   const change = (next: InlineInstructionBlock) => onChange(replaceBlock(items, block.id, next));
 
-  // The new prompt block takes the block's text and rules, and a reference to it takes its place.
+  // The new prompt block takes the block's text and rules, and a reference to it takes its place in the list as it is
+  // once created, so what the host changed meanwhile stands.
   const saveAsPromptBlock =
     create &&
     (async ({ name, description }: SaveAsPromptBlockFields) => {
       const created = await create({ name, description, content: block.content, rules: block.rules });
-      onChange(replaceBlock(items, block.id, createRefInstructionBlock(created.id)));
+      replaceLatest(block.id, createRefInstructionBlock(created.id));
     });
 
   return (

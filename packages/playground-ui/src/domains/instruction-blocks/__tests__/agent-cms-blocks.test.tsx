@@ -35,26 +35,27 @@ const LoadedRef = ({ block }: { block: RefInstructionBlock }) => (
   <AgentCMSBlocks.Ref block={block} promptBlock={tone} onSaveContent={() => {}} />
 );
 
-/** Composes the parts the way a host does, with each reference drawn by `ref`. */
-function renderBlocks(
-  items: InstructionBlock[],
-  {
-    onChange = vi.fn<OnChange>(),
-    schema,
-    readOnly = false,
-    onCreatePromptBlock,
-    picker,
-    drawRef = block => <LoadedRef key={block.id} block={block} />,
-  }: {
-    onChange?: OnChange;
-    schema?: { type: 'object'; properties: Record<string, { type: 'string' }> };
-    readOnly?: boolean;
-    onCreatePromptBlock?: (params: CreateStoredPromptBlockParams) => Promise<{ id: string }>;
-    picker?: ReactNode;
-    drawRef?: (block: RefInstructionBlock) => ReactNode;
-  } = {},
-) {
-  return renderWithProviders(
+interface BlocksHostProps {
+  items: InstructionBlock[];
+  onChange?: OnChange;
+  schema?: { type: 'object'; properties: Record<string, { type: 'string' }> };
+  readOnly?: boolean;
+  onCreatePromptBlock?: (params: CreateStoredPromptBlockParams) => Promise<{ id: string }>;
+  picker?: ReactNode;
+  drawRef?: (block: RefInstructionBlock) => ReactNode;
+}
+
+/** Composes the parts the way a host does, with each reference drawn by `drawRef`. */
+function BlocksHost({
+  items,
+  onChange = vi.fn<OnChange>(),
+  schema,
+  readOnly = false,
+  onCreatePromptBlock,
+  picker,
+  drawRef = block => <LoadedRef key={block.id} block={block} />,
+}: BlocksHostProps) {
+  return (
     <TestLinkProvider>
       <AgentCMSBlocks items={items} onChange={onChange} schema={schema} readOnly={readOnly}>
         <AgentCMSBlocksLayout
@@ -72,8 +73,16 @@ function renderBlocks(
           addMenu={!readOnly && <AgentCMSBlocks.AddMenu picker={picker} />}
         />
       </AgentCMSBlocks>
-    </TestLinkProvider>,
+    </TestLinkProvider>
   );
+}
+
+/** Renders the host, and `rerenderBlocks` renders it again in the same tree, as a host does when its data changes. */
+function renderBlocks(items: InstructionBlock[], options: Omit<BlocksHostProps, 'items'> = {}) {
+  const view = renderWithProviders(<BlocksHost items={items} {...options} />);
+  const rerenderBlocks = (nextItems: InstructionBlock[], nextOptions: Omit<BlocksHostProps, 'items'> = {}) =>
+    view.rerender(<BlocksHost items={nextItems} {...nextOptions} />);
+  return { ...view, rerenderBlocks };
 }
 
 // Base UI commits a menu item only on a click preceded by a pointerdown on it.
@@ -149,24 +158,15 @@ describe('AgentCMSBlocks', () => {
 
     it('closes an open Save as prompt block dialog when the host stops offering it', async () => {
       const onCreatePromptBlock = created('tone');
-      const { rerender } = renderBlocks(blocks, { onCreatePromptBlock });
+      const { rerenderBlocks } = renderBlocks(blocks, { onCreatePromptBlock });
       await openActions();
       choose(screen.getByRole('menuitem', { name: 'Save as prompt block' }));
       expect(await screen.findByRole('dialog', { name: 'Save as prompt block' })).toBeTruthy();
 
-      const withSave = (create?: typeof onCreatePromptBlock) => (
-        <TestLinkProvider>
-          <AgentCMSBlocks items={blocks} onChange={vi.fn()}>
-            <AgentCMSBlocks.List>
-              <AgentCMSBlocks.Text block={orders} onCreatePromptBlock={create} />
-            </AgentCMSBlocks.List>
-          </AgentCMSBlocks>
-        </TestLinkProvider>
-      );
-      rerender(withSave());
+      rerenderBlocks(blocks);
       expect(screen.queryByRole('dialog', { name: 'Save as prompt block' })).toBeNull();
 
-      rerender(withSave(onCreatePromptBlock));
+      rerenderBlocks(blocks, { onCreatePromptBlock });
       expect(screen.queryByRole('dialog', { name: 'Save as prompt block' })).toBeNull();
     });
   });
@@ -210,6 +210,55 @@ describe('AgentCMSBlocks', () => {
 
       expect((await within(dialog).findByRole('alert')).textContent).toContain('Name taken');
       expect(onChange).not.toHaveBeenCalled();
+    });
+    describe('when the host changes the list while the prompt block is being created', () => {
+      const refunds = createInstructionBlock('Escalate refunds.');
+
+      /** A create the test finishes itself, once the host has changed the list. */
+      const pendingCreate = () => {
+        let finish: (created: { id: string }) => void = () => {};
+        const onCreatePromptBlock = vi.fn(
+          (_params: CreateStoredPromptBlockParams) =>
+            new Promise<{ id: string }>(resolve => {
+              finish = resolve;
+            }),
+        );
+        return { onCreatePromptBlock, finish: (created: { id: string }) => finish(created) };
+      };
+
+      it('keeps the host’s change to another block', async () => {
+        const onChange = vi.fn<OnChange>();
+        const { onCreatePromptBlock, finish } = pendingCreate();
+        const { rerenderBlocks } = renderBlocks([orders, refunds], { onChange, onCreatePromptBlock });
+        await saveAs('Orders');
+        await waitFor(() => expect(onCreatePromptBlock).toHaveBeenCalled());
+
+        const editedRefunds = { ...refunds, content: 'Escalate refunds over $100.' };
+        rerenderBlocks([orders, editedRefunds], { onChange, onCreatePromptBlock });
+        finish({ id: 'orders' });
+
+        await waitFor(() =>
+          expect(onChange).toHaveBeenCalledWith([
+            expect.objectContaining({ type: 'prompt_block_ref', promptBlockId: 'orders' }),
+            editedRefunds,
+          ]),
+        );
+      });
+
+      it('leaves the block out once the host removed it', async () => {
+        const onChange = vi.fn<OnChange>();
+        const { onCreatePromptBlock, finish } = pendingCreate();
+        const { rerenderBlocks } = renderBlocks([orders, refunds], { onChange, onCreatePromptBlock });
+        await saveAs('Orders');
+        await waitFor(() => expect(onCreatePromptBlock).toHaveBeenCalled());
+
+        rerenderBlocks([refunds], { onChange, onCreatePromptBlock });
+        finish({ id: 'orders' });
+        // Lets the create's continuation run before checking that it changed nothing.
+        await new Promise(resolve => setTimeout(resolve, 0));
+
+        expect(onChange).not.toHaveBeenCalled();
+      });
     });
   });
 

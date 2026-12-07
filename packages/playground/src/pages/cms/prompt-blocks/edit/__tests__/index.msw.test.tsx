@@ -226,6 +226,27 @@ describe('CMS prompt block edit page', () => {
     });
   });
 
+  describe('when the person comes back after the draft changed in another tab', () => {
+    it('shows the newer draft in the fields they did not change, and keeps what they typed', async () => {
+      stubTonePage();
+      let changedElsewhere = false;
+      server.use(
+        http.get(BLOCK_URL, () =>
+          HttpResponse.json(changedElsewhere ? { ...toneBlock, name: 'Voice', content: 'Be brief.' } : toneBlock),
+        ),
+      );
+      renderPage();
+      fireEvent.change(await descriptionField(), { target: { value: 'How I want us to sound' } });
+
+      changedElsewhere = true;
+      fireEvent(window, new Event('visibilitychange'));
+
+      await waitFor(async () => expect((await nameField()).value).toBe('Voice'));
+      expect((await descriptionField()).value).toBe('How I want us to sound');
+      expect(screen.getByRole('button', { name: 'Save' }).hasAttribute('disabled')).toBe(false);
+    });
+  });
+
   describe('the agents that use it', () => {
     it('lists only the agents whose instructions reference the block', async () => {
       stubTonePage();

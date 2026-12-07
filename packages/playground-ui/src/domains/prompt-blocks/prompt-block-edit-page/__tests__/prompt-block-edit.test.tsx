@@ -46,20 +46,18 @@ const deferred = () => {
 
 const renderEditor = (ui: ReactNode) => render(<TooltipProvider>{ui}</TooltipProvider>);
 
+interface EditPageProps {
+  source?: PromptBlockEditSource;
+  onSaveDraft: (params: UpdateStoredPromptBlockParams) => Promise<void>;
+  onPublish: (params: UpdateStoredPromptBlockParams) => Promise<void>;
+  hasDraft: boolean;
+  disabled: boolean;
+}
+
 /** The edit page as a host composes it, with every action's callback in the test's hands. */
-const renderEditPage = ({
-  onSaveDraft = vi.fn<(params: UpdateStoredPromptBlockParams) => Promise<void>>(async () => {}),
-  onPublish = vi.fn<(params: UpdateStoredPromptBlockParams) => Promise<void>>(async () => {}),
-  hasDraft = false,
-  disabled = false,
-}: {
-  onSaveDraft?: (params: UpdateStoredPromptBlockParams) => Promise<void>;
-  onPublish?: (params: UpdateStoredPromptBlockParams) => Promise<void>;
-  hasDraft?: boolean;
-  disabled?: boolean;
-} = {}) => {
-  renderEditor(
-    <PromptBlockEdit source={tone}>
+function EditPage({ source = tone, onSaveDraft, onPublish, hasDraft, disabled }: EditPageProps) {
+  return (
+    <PromptBlockEdit source={source}>
       <PromptBlockEditLayout
         sidebar={
           <>
@@ -77,13 +75,31 @@ const renderEditPage = ({
         }
         content={<PromptBlockEdit.Content />}
       />
-    </PromptBlockEdit>,
+    </PromptBlockEdit>
   );
-  return { onSaveDraft, onPublish };
+}
+
+/** Renders the edit page; `refetched` renders it again with the block as a refetch brings it back. */
+const renderEditPage = ({
+  onSaveDraft = vi.fn<(params: UpdateStoredPromptBlockParams) => Promise<void>>(async () => {}),
+  onPublish = vi.fn<(params: UpdateStoredPromptBlockParams) => Promise<void>>(async () => {}),
+  hasDraft = false,
+  disabled = false,
+}: Partial<Omit<EditPageProps, 'source'>> = {}) => {
+  const props = { onSaveDraft, onPublish, hasDraft, disabled };
+  const { rerender } = renderEditor(<EditPage {...props} />);
+  const refetched = (source: PromptBlockEditSource) =>
+    rerender(
+      <TooltipProvider>
+        <EditPage {...props} source={source} />
+      </TooltipProvider>,
+    );
+  return { onSaveDraft, onPublish, refetched };
 };
 
 const nameField = () => screen.getByRole<HTMLInputElement>('textbox', { name: /^Name/ });
 const descriptionField = () => screen.getByRole<HTMLTextAreaElement>('textbox', { name: 'Description' });
+const contentField = () => screen.getByRole<HTMLTextAreaElement>('textbox', { name: 'Code editor' });
 const saveButton = () => screen.getByRole<HTMLButtonElement>('button', { name: 'Save' });
 const publishButton = () => screen.getByRole<HTMLButtonElement>('button', { name: 'Publish' });
 /** Waits until the button's action has settled: a busy button is never `disabled`. */
@@ -97,9 +113,39 @@ describe('PromptBlockEdit', () => {
 
       expect(nameField().value).toBe('Tone');
       expect(descriptionField().value).toBe('How we sound');
-      expect(screen.getByRole<HTMLTextAreaElement>('textbox', { name: 'Code editor' }).value).toBe(
-        'Be warm with {{plan}} customers.',
-      );
+      expect(contentField().value).toBe('Be warm with {{plan}} customers.');
+    });
+  });
+
+  describe('when the host refetches the block it opened', () => {
+    const newerDraft: PromptBlockEditSource = {
+      ...tone,
+      name: 'Voice',
+      description: 'How we sound in another tab',
+      content: 'Be brief with {{plan}} customers.',
+    };
+
+    it('shows the newer block, with nothing to save', () => {
+      const { refetched } = renderEditPage();
+
+      refetched(newerDraft);
+
+      expect(nameField().value).toBe('Voice');
+      expect(descriptionField().value).toBe('How we sound in another tab');
+      expect(contentField().value).toBe('Be brief with {{plan}} customers.');
+      expect(saveButton().disabled).toBe(true);
+    });
+
+    it('keeps what the person changed, and refreshes the rest', () => {
+      const { refetched } = renderEditPage();
+      fireEvent.change(descriptionField(), { target: { value: 'How I want us to sound' } });
+
+      refetched(newerDraft);
+
+      expect(descriptionField().value).toBe('How I want us to sound');
+      expect(nameField().value).toBe('Voice');
+      expect(contentField().value).toBe('Be brief with {{plan}} customers.');
+      expect(saveButton().disabled).toBe(false);
     });
   });
 
@@ -186,6 +232,34 @@ describe('PromptBlockEdit', () => {
 
       await waitFor(() => expect(toast.success).toHaveBeenCalledWith('Prompt block published'));
       expect(onPublish).toHaveBeenCalledWith(expect.objectContaining({ name: 'Voice' }));
+    });
+
+    it('counts the published edits as saved when the host stays on the page', async () => {
+      renderEditPage();
+
+      fireEvent.change(nameField(), { target: { value: 'Voice' } });
+      fireEvent.click(publishButton());
+
+      await waitFor(() => expect(toast.success).toHaveBeenCalledWith('Prompt block published'));
+      await settled(publishButton);
+      expect(saveButton().disabled).toBe(true);
+      expect(publishButton().disabled).toBe(true);
+    });
+
+    it('keeps what was typed during the publish as unsaved', async () => {
+      const publish = deferred();
+      renderEditPage({ onPublish: () => publish.promise });
+
+      fireEvent.change(nameField(), { target: { value: 'Voice' } });
+      fireEvent.click(publishButton());
+      await waitFor(() => expect(publishButton().getAttribute('aria-busy')).toBe('true'));
+      fireEvent.change(descriptionField(), { target: { value: 'How we sound now' } });
+      publish.resolve();
+
+      await waitFor(() => expect(toast.success).toHaveBeenCalledWith('Prompt block published'));
+      await settled(publishButton);
+      expect(descriptionField().value).toBe('How we sound now');
+      expect(saveButton().disabled).toBe(false);
     });
 
     it('says why when publishing fails', async () => {

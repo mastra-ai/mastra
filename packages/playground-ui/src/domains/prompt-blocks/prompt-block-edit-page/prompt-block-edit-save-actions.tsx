@@ -46,7 +46,10 @@ export function PromptBlockEditSaveActions({
   const publishing = usePendingAction(
     async () => {
       if (!(await validatePromptBlockForm(form))) return;
-      await onPublish(promptBlockParams(form.getValues()));
+      const submitted = form.getValues();
+      await onPublish(promptBlockParams(submitted));
+      // Published edits are saved ones, for a host that stays on the page; what was typed meanwhile stays dirty.
+      form.reset(submitted, { keepValues: true });
       toast.success('Prompt block published');
     },
     { onError: error => toast.error(`Failed to publish: ${errorMessage(error)}`) },

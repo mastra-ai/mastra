@@ -1,8 +1,10 @@
 import type { ReactNode } from 'react';
-import { useState } from 'react';
+import { useRef, useState } from 'react';
 import { AgentCMSBlocksContext } from './agent-cms-blocks-context';
+import { blockIndex, replaceBlock } from './instruction-block-list';
 import type { InstructionBlock } from './types';
 import { createInstructionBlock } from './types';
+import { useIsomorphicLayoutEffect } from '@/hooks/use-isomorphic-layout-effect';
 import type { JsonSchema } from '@/utils/json-schema';
 
 export interface AgentCMSBlocksProps {
@@ -19,6 +21,11 @@ export interface AgentCMSBlocksProps {
 /** An agent's instruction blocks. It renders no markup: its parts draw the blocks and change the list. */
 export function AgentCMSBlocksRoot({ items, onChange, schema, readOnly = false, children }: AgentCMSBlocksProps) {
   const [addedId, setAddedId] = useState<string>();
+  // The list as the host has it now, for changes that land after an await: theirs is the list they started from.
+  const latest = useRef({ items, onChange });
+  useIsomorphicLayoutEffect(() => {
+    latest.current = { items, onChange };
+  });
 
   const addText = () => {
     const added = createInstructionBlock();
@@ -26,8 +33,14 @@ export function AgentCMSBlocksRoot({ items, onChange, schema, readOnly = false, 
     onChange([...items, added]);
   };
 
+  const replaceLatest = (blockId: string, next: InstructionBlock) => {
+    const current = latest.current;
+    if (blockIndex(current.items, blockId) === -1) return;
+    current.onChange(replaceBlock(current.items, blockId, next));
+  };
+
   return (
-    <AgentCMSBlocksContext.Provider value={{ items, onChange, schema, readOnly, addedId, addText }}>
+    <AgentCMSBlocksContext.Provider value={{ items, onChange, schema, readOnly, addedId, addText, replaceLatest }}>
       {children}
     </AgentCMSBlocksContext.Provider>
   );
