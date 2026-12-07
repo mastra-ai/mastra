@@ -1,7 +1,7 @@
 // @vitest-environment jsdom
 import { fireEvent, screen, waitFor } from '@testing-library/react';
 import { useCallback, useState } from 'react';
-import { beforeAll, describe, expect, it, vi } from 'vitest';
+import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest';
 
 import { renderWithProviders } from '../../../../test/render';
 import type { KnowledgePagePayload } from '../../pageTypes';
@@ -65,9 +65,13 @@ const PAGES: Record<string, KnowledgeExplorerTimelinePage> = Object.fromEntries(
 function Host({
   onRequest,
   selectedPageId = 'log',
+  graphData = graph,
+  withTimeline = true,
 }: {
   onRequest: (request: KnowledgeExplorerTimelineRequest | null) => void;
   selectedPageId?: string;
+  graphData?: typeof graph;
+  withTimeline?: boolean;
 }) {
   const [request, setRequest] = useState<KnowledgeExplorerTimelineRequest | null>(null);
   const onRequestChange = useCallback(
@@ -83,13 +87,14 @@ function Host({
   return (
     <div style={{ width: 800, height: 600 }}>
       <KnowledgePageExplorer
-        graph={graph}
+        graph={graphData}
         source={source}
         selectedPageId={selectedPageId}
         onSelect={() => {}}
         view="graph"
         onViewChange={() => {}}
-        timelineCard={{ state, onRequestChange }}
+        sequencePreviews={{ states: new Map(), onIdsChange: () => {} }}
+        timelineCard={withTimeline ? { state, onRequestChange } : undefined}
       />
     </div>
   );
@@ -97,7 +102,12 @@ function Host({
 
 const rowIds = () => screen.getAllByTestId('knowledge-timeline-row').map(row => row.getAttribute('data-item-id'));
 
+const originalMatchMedia = window.matchMedia;
+afterAll(() => {
+  window.matchMedia = originalMatchMedia;
+});
 beforeAll(() => {
+  window.matchMedia = query => ({ ...originalMatchMedia(query), matches: query.includes('max-width') });
   window.ResizeObserver ??= class {
     observe() {}
     unobserve() {}
@@ -149,5 +159,26 @@ describe('KnowledgePageExplorer timeline card from the host', () => {
   it('shows the card in the graph instead of the docked preview', async () => {
     renderWithProviders(<Host onRequest={() => {}} />);
     await waitFor(() => expect(screen.getByTestId('knowledge-timeline-card')).toBeTruthy());
+    expect(screen.queryByTestId('knowledge-sequence-card')).toBeNull();
+  });
+  it('keeps the docked preview when the host does not offer a timeline card', async () => {
+    renderWithProviders(<Host onRequest={() => {}} withTimeline={false} />);
+    expect(await screen.findByTestId('knowledge-sequence-card')).toBeTruthy();
+    expect(screen.queryByTestId('knowledge-timeline-card')).toBeNull();
+  });
+
+  it('keeps the docked preview when the selected timeline is outside the graph', async () => {
+    renderWithProviders(<Host onRequest={() => {}} graphData={{ ...graph, pages: graph.pages.slice(0, 1) }} />);
+    expect(await screen.findByTestId('knowledge-sequence-card')).toBeTruthy();
+    expect(screen.queryByTestId('knowledge-timeline-card')).toBeNull();
+  });
+
+  it('keeps position-ordered sequences in the preview instead of a timeline card', async () => {
+    const positioned = { ...log, sequence: { orderBy: 'position' as const, itemCount: 12 } };
+    renderWithProviders(
+      <Host onRequest={() => {}} graphData={{ ...graph, pages: [...graph.pages.slice(0, 1), positioned] }} />,
+    );
+    expect(await screen.findByTestId('knowledge-sequence-card')).toBeTruthy();
+    expect(screen.queryByTestId('knowledge-timeline-card')).toBeNull();
   });
 });

@@ -621,7 +621,7 @@ export interface KnowledgeLinkRepair {
   /** Pages whose body links are rewritten from their body ({@link syncKnowledgePageBodyLinks}); the last given per id counts. */
   synced: KnowledgePage[];
   /** Pages links to which are re-resolved ({@link refreshKnowledgeLinksTo}), as given then. */
-  refreshed: Array<{ page: KnowledgePage; withDescendants: boolean }>;
+  refreshed: Array<{ page: KnowledgePage; withDescendants: boolean; formerNames?: string[] }>;
 }
 
 /**
@@ -657,7 +657,7 @@ export async function repairKnowledgeLinks(
   }
   const parentIds = affected.flatMap(page => (!page.isScope && page.key && page.parentId ? [page.parentId] : []));
   const chains = parentIds.length ? await storage.getPageChains!({ ids: [...new Set(parentIds)], read: 'all' }) : {};
-  const refs = new Set<string>();
+  const refs = new Set<string>(repair.refreshed.flatMap(item => (item.formerNames ?? []).map(knowledgeLinkRefKey)));
   const names = new Set<string>();
   for (const page of affected) {
     const parents = !page.isScope && page.key && page.parentId ? (chains[page.parentId] ?? []) : [];

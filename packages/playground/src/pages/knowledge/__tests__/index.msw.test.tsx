@@ -379,6 +379,29 @@ describe('Knowledge page', () => {
     // The card node is drawn again as its data arrives, so each check reads the one on screen now.
     const cardText = () => screen.getByTestId('knowledge-timeline-card').textContent ?? '';
 
+    it('polls the card items and links when the server cannot stream changes', async () => {
+      let itemReads = 0;
+      let linkReads = 0;
+      openCard(
+        () => {
+          itemReads++;
+          return HttpResponse.json(runbookTimelineItems);
+        },
+        () => {
+          linkReads++;
+          return HttpResponse.json({ items: [], pages: [], endItems: [] } satisfies KnowledgeItemLinksResponse);
+        },
+      );
+      await waitFor(() => expect(linkReads).toBe(1));
+      await waitFor(
+        () => {
+          expect(itemReads).toBeGreaterThan(1);
+          expect(linkReads).toBeGreaterThan(1);
+        },
+        { timeout: 7_000 },
+      );
+    }, 10_000);
+
     it('says the items could not load when the timeline read fails, not that it has none', async () => {
       openCard(
         () => HttpResponse.json({ error: 'boom' }, { status: 500 }),

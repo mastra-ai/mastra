@@ -108,6 +108,60 @@ describe('KnowledgePageGraph when the selected timeline opens as a card', () => 
     vi.setSystemTime(Date.now() + 60_000);
   };
 
+  it('zooms out to fit an unlinked card on a narrow pane', async () => {
+    paneWidth = 260;
+    const { rerender } = renderWithProviders(
+      <KnowledgePageGraph pages={pages} edges={[]} selectedPageId="log" onSelect={() => {}} />,
+    );
+    await screen.findAllByTestId('knowledge-page-node');
+    pastFirstView();
+    setViewport.mockClear();
+    rerender(
+      <KnowledgePageGraph
+        pages={pages}
+        edges={[]}
+        selectedPageId="log"
+        onSelect={() => {}}
+        timeline={{ ...card, links: [] }}
+      />,
+    );
+    await screen.findByTestId('knowledge-timeline-card');
+    const viewport = setViewport.mock.calls.at(-1)?.[0];
+    expect(viewport).toBeDefined();
+    if (!viewport) throw new Error('Expected a fitted viewport');
+    expect(viewport.zoom).toBeLessThan(ZOOM);
+    expect(TIMELINE_CARD_WIDTH * viewport.zoom).toBeLessThanOrEqual(paneWidth);
+  });
+
+  it('frames the first populated card even without links, but not later pages', async () => {
+    const pending = { ...card, pending: true, items: [], links: [] };
+    const { rerender } = renderWithProviders(
+      <KnowledgePageGraph pages={pages} edges={[]} selectedPageId="log" onSelect={() => {}} timeline={pending} />,
+    );
+    const node = (await screen.findByTestId('knowledge-timeline-card')).closest('.react-flow__node');
+    const origin = flowOrigin(node);
+    currentPan = { x: WIDTH / 2 - (origin.x + TIMELINE_CARD_WIDTH / 2) * ZOOM, y: -origin.y * ZOOM };
+    pastFirstView();
+    setViewport.mockClear();
+    const loaded = { ...card, links: [] };
+    rerender(
+      <KnowledgePageGraph pages={pages} edges={[]} selectedPageId="log" onSelect={() => {}} timeline={loaded} />,
+    );
+    await screen.findAllByTestId('knowledge-timeline-row');
+    expect(setViewport).toHaveBeenCalledTimes(1);
+    setViewport.mockClear();
+    rerender(
+      <KnowledgePageGraph
+        pages={pages}
+        edges={[]}
+        selectedPageId="log"
+        onSelect={() => {}}
+        timeline={{ ...loaded, items: loaded.items.map(item => ({ ...item, id: `older-${item.id}` })) }}
+      />,
+    );
+    expect(setViewport).not.toHaveBeenCalled();
+  });
+
   it('pans just enough to show the whole card, keeping the zoom', async () => {
     const { rerender } = renderWithProviders(
       <KnowledgePageGraph pages={pages} edges={[]} selectedPageId="log" onSelect={() => {}} />,

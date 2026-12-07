@@ -1014,7 +1014,12 @@ export class LibSQLKnowledgeSequences implements KnowledgeSequencesStorage {
       limit = ' LIMIT ?';
     }
     const { rows } = await this.#read.execute({
-      sql: `SELECT DISTINCT sequenceId, itemId FROM "${T.itemLinks}" WHERE (EXISTS (SELECT 1 FROM json_each(?) r WHERE ref = r.value OR substr(ref, 1, length(r.value) + 1) = r.value || '@') OR toPageId IN (SELECT value FROM json_each(?)) OR sequenceId IN (SELECT value FROM json_each(?)))${after} ORDER BY sequenceId, itemId${limit}`,
+      sql: `WITH r AS (SELECT value AS v FROM json_each(?)), hits AS (
+        SELECT l.sequenceId, l.itemId FROM r CROSS JOIN "${T.itemLinks}" l WHERE l.ref = r.v
+        UNION SELECT l.sequenceId, l.itemId FROM r CROSS JOIN "${T.itemLinks}" l WHERE l.ref >= r.v || '@' AND l.ref < r.v || 'A'
+        UNION SELECT sequenceId, itemId FROM "${T.itemLinks}" WHERE toPageId IN (SELECT value FROM json_each(?))
+        UNION SELECT sequenceId, itemId FROM "${T.itemLinks}" WHERE sequenceId IN (SELECT value FROM json_each(?))
+      ) SELECT sequenceId, itemId FROM hits WHERE 1 = 1${after} ORDER BY sequenceId, itemId${limit}`,
       args,
     });
     return rows.map(row => ({ sequenceId: String(row.sequenceId), itemId: String(row.itemId) }));

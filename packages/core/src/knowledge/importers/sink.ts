@@ -440,11 +440,18 @@ export async function applyKnowledgeImportFlush(input: KnowledgeImportSinkInput)
    * Link-index work for a written page: a sync of its body links, then maybe a refresh of the links to
    * it. Run now, or after the batched write in one repair when deciding over the working copy.
    */
-  const links = async (sync: KnowledgePage | null, refresh?: { pages: KnowledgePage[]; withDescendants?: boolean }) => {
+  const links = async (
+    sync: KnowledgePage | null,
+    refresh?: { pages: KnowledgePage[]; withDescendants?: boolean; formerNames?: string[] },
+  ) => {
     if (overlay) {
       if (sync) overlay.deferLinks({ sync });
       for (const page of refresh?.pages ?? []) {
-        overlay.deferLinks({ refresh: page, withDescendants: !!refresh!.withDescendants });
+        overlay.deferLinks({
+          refresh: page,
+          withDescendants: !!refresh!.withDescendants,
+          formerNames: refresh!.formerNames,
+        });
       }
       return;
     }
@@ -452,7 +459,10 @@ export async function applyKnowledgeImportFlush(input: KnowledgeImportSinkInput)
       if (sync) await syncKnowledgePageBodyLinks(storage, sync);
       if (!refresh) return;
       try {
-        await refreshKnowledgeLinksTo(storage, refresh.pages, { withDescendants: refresh.withDescendants });
+        await refreshKnowledgeLinksTo(storage, refresh.pages, {
+          withDescendants: refresh.withDescendants,
+          formerNames: refresh.formerNames,
+        });
       } catch (error) {
         // Items past the refresh's one chunk wait for the settle slice, as in a batched flush.
         if (error instanceof KnowledgeLinkRefreshIncompleteError && error.items) {
@@ -1106,6 +1116,7 @@ export async function applyKnowledgeImportFlush(input: KnowledgeImportSinkInput)
     let change: KnowledgeImporterChangeKind | 'unchanged';
     let moved = false;
     let renamed = false;
+    let formerName: string | undefined;
     let relinked: Relinked[] = [];
     let rewrote = false;
     let adopted = existing?.adopted ?? false;
@@ -1222,6 +1233,7 @@ export async function applyKnowledgeImportFlush(input: KnowledgeImportSinkInput)
         (fields.body === undefined || fields.body === (page.body ?? ''));
       if (!same) {
         renamed = fields.name !== page.name;
+        if (renamed) formerName = page.name;
         page = await storage.updatePage({ id: page.id, expectedVersion: page.version, ...fields, provenance });
       }
       change = !same || rewrote ? 'updated' : moved ? 'moved' : 'unchanged';
@@ -1247,7 +1259,9 @@ export async function applyKnowledgeImportFlush(input: KnowledgeImportSinkInput)
     if (change !== 'unchanged' || existing?.stub) {
       await links(
         page,
-        change === 'created' || renamed || moved ? { pages: [page], withDescendants: moved } : undefined,
+        change === 'created' || renamed || moved
+          ? { pages: [page], withDescendants: moved, formerNames: formerName === undefined ? [] : [formerName] }
+          : undefined,
       );
     }
     return { page, change, moved, relinked };
@@ -1750,7 +1764,9 @@ export async function applyKnowledgeImportFlush(input: KnowledgeImportSinkInput)
               {
                 synced: working.links.flatMap(work => ('sync' in work ? [work.sync] : [])),
                 refreshed: working.links.flatMap(work =>
-                  'refresh' in work ? [{ page: work.refresh, withDescendants: work.withDescendants }] : [],
+                  'refresh' in work
+                    ? [{ page: work.refresh, withDescendants: work.withDescendants, formerNames: work.formerNames }]
+                    : [],
                 ),
               },
               { limit: linkBudget },

@@ -3026,12 +3026,17 @@ function sequenceTool(host: KnowledgePageToolHost, canRead: boolean) {
         });
         // The item is saved: a failed refresh only leaves its links stale, so it warns.
         const saved = result.item;
+        let warning: string | undefined;
         if (saved)
-          await updateKnowledgeLinks(host.warn, () =>
-            refreshKnowledgeItemLinks(run.storage, [{ sequenceId: page.id, itemId: saved.id }]),
+          await updateKnowledgeLinks(
+            message => {
+              warning = message;
+              host.warn?.(message);
+            },
+            () => refreshKnowledgeItemLinks(run.storage, [{ sequenceId: page.id, itemId: saved.id }]),
           );
         await embedItem(page.id, result.item);
-        return { item: itemSummary(result.item, ref) };
+        return { item: itemSummary(result.item, ref), ...(warning ? { warning } : {}) };
       }
 
       const itemRef = args.item!;
@@ -3094,12 +3099,17 @@ function sequenceTool(host: KnowledgePageToolHost, canRead: boolean) {
       // A version-checked edit is never ignored as stale (see the planner); one that raced a removal is.
       if (result.status === 'ignored') throw new KnowledgeNotFoundError(itemRef);
       const saved = result.item;
+      let warning: string | undefined;
       if (saved)
-        await updateKnowledgeLinks(host.warn, () =>
-          refreshKnowledgeItemLinks(run.storage, [{ sequenceId: page.id, itemId: saved.id }]),
+        await updateKnowledgeLinks(
+          message => {
+            warning = message;
+            host.warn?.(message);
+          },
+          () => refreshKnowledgeItemLinks(run.storage, [{ sequenceId: page.id, itemId: saved.id }]),
         );
       await embedItem(page.id, result.item);
-      return { item: itemSummary(result.item, ref) };
+      return { item: itemSummary(result.item, ref), ...(warning ? { warning } : {}) };
     },
   });
 }

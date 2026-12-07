@@ -1100,10 +1100,10 @@ export class PgKnowledgeSequences implements KnowledgeSequencesStorage {
     bodyLinks: KnowledgePageBodyLink[];
   }) {
     await this.#client.tx(async tx => {
+      await tx.oneOrNone(`SELECT "pageId" FROM ${this.#t.sequences} WHERE "pageId" = $1 FOR UPDATE`, [
+        input.sequenceId,
+      ]);
       if (input.expectedVersion !== undefined) {
-        await tx.oneOrNone(`SELECT "pageId" FROM ${this.#t.sequences} WHERE "pageId" = $1 FOR UPDATE`, [
-          input.sequenceId,
-        ]);
         const item = await tx.oneOrNone(
           `SELECT "version" FROM ${this.#t.items} WHERE "sequenceId" = $1 AND "id" = $2`,
           [input.sequenceId, input.itemId],

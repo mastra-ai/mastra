@@ -72,10 +72,12 @@ export function useKnowledgeItemLinks({
   knowledgeKey,
   pageId,
   itemIds,
+  refetchInterval = false,
 }: {
   knowledgeKey: string | undefined;
   pageId: string | undefined;
   itemIds: string[];
+  refetchInterval?: number | false;
 }): UseQueryResult<KnowledgeItemLinksResponse, Error> {
   const client = useMastraClient();
   return useQuery({
@@ -85,5 +87,6 @@ export function useKnowledgeItemLinks({
         ? () => client.getKnowledge(knowledgeKey).itemLinks(pageId, { itemIds })
         : skipToken,
     staleTime: 30_000,
+    refetchInterval,
   });
 }

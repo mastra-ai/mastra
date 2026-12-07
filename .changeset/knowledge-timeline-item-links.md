@@ -15,3 +15,17 @@
 When a page moves, the timeline items linking it are re-resolved one chunk of 100 at a time, as on a rename; the page keeps its id, so links left for later still point at it. When a timeline moves to another scope, up to 100 of its items that hold links are re-resolved there; past that the move warns, and `knowledge.reindexLinks()` repairs the rest.
 
 A stamped item's links count only for readers who can read one of its stamp scopes.
+
+For example, read one item's links with the caller's held scopes:
+
+```ts
+import { readKnowledgeItemLinks } from '@mastra/core/knowledge';
+
+const links = await readKnowledgeItemLinks(await knowledge.getStorage(), {
+  pageId: timelinePageId,
+  itemIds: [itemId],
+  read: await knowledge.readScopeFor(principals),
+});
+```
+
+Agent sequence writes return a `warning` alongside the saved item if link repair fails. The item stays saved; `knowledge.reindexLinks()` repairs its links.
