@@ -218,6 +218,7 @@ describe.each(['libsql', ...(postgresUrl ? ['postgres'] : [])])('IntegrationStor
     /**
      * Insert one GitHub subscription row on `target` and return its id. The thread is the session,
      * as for Factory sessions, so a null session also leaves the thread null like provenance rows.
+     * `data` holds payload fields besides `source`.
      */
     const insert = async (row: {
       session: string | null;
@@ -225,6 +226,7 @@ describe.each(['libsql', ...(postgresUrl ? ['postgres'] : [])])('IntegrationStor
       createdAt: number;
       orgId?: string;
       source?: string;
+      data?: Record<string, unknown>;
     }) =>
       (
         await legacy.ops.insertOne<{ id: string }>('integration_subscriptions', {
@@ -235,7 +237,7 @@ describe.each(['libsql', ...(postgresUrl ? ['postgres'] : [])])('IntegrationStor
           resource_id: 'resource-1',
           thread_id: row.session,
           status: row.status,
-          data: row.source ? { source: row.source } : {},
+          data: { ...row.data, ...(row.source ? { source: row.source } : {}) },
           created_at: new Date(row.createdAt),
           updated_at: new Date(row.createdAt),
         })
@@ -243,7 +245,7 @@ describe.each(['libsql', ...(postgresUrl ? ['postgres'] : [])])('IntegrationStor
     return { open, insert };
   }
 
-  it('boots over duplicate session rows, keeping the open, then managed, then newest row, and then enforces one row', async () => {
+  it('boots over duplicate session rows, keeping the open, then managed, then newest row and any managed source, and then enforces one row', async () => {
     const { open, insert } = await legacyDatabase();
     const openRow = await insert({ session: 'session-1', status: 'open', createdAt: 1_000 });
     await insert({ session: 'session-1', status: 'closed', createdAt: 2_000 });
@@ -257,6 +259,14 @@ describe.each(['libsql', ...(postgresUrl ? ['postgres'] : [])])('IntegrationStor
       source: 'auto-gh-pr-create',
     });
     await insert({ session: 'session-3', status: 'open', createdAt: 2_000, source: 'explicit-tool' });
+    await insert({ session: 'session-4', status: 'closed', createdAt: 1_000, source: 'factory-pr-create' });
+    const explicitRow = await insert({
+      session: 'session-4',
+      status: 'open',
+      createdAt: 2_000,
+      source: 'explicit-tool',
+      data: { repositorySlug: 'octo/hello', subscribedByUserId: 'user-4' },
+    });
     const provenanceRows = [
       await insert({ session: null, status: 'open', createdAt: 1_000 }),
       await insert({ session: null, status: 'open', createdAt: 2_000 }),
@@ -270,13 +280,20 @@ describe.each(['libsql', ...(postgresUrl ? ['postgres'] : [])])('IntegrationStor
     expect(replicas.map(replica => replica.isDomainReady('integrations'))).toEqual([true, true]);
     const github = domains[0]!.forIntegration('github');
     const kept = await github.subscriptions.listByTarget(target);
-    expect(kept.map(row => row.id).sort()).toEqual([openRow, newestRow, managedRow, ...provenanceRows].sort());
+    expect(kept.map(row => row.id).sort()).toEqual(
+      [openRow, newestRow, managedRow, explicitRow, ...provenanceRows].sort(),
+    );
+    // The open row wins over a closed managed one, but must keep the managed handling of reviews.
+    expect(kept.find(row => row.id === explicitRow)).toMatchObject({
+      status: 'open',
+      data: { source: 'factory-pr-create', repositorySlug: 'octo/hello', subscribedByUserId: 'user-4' },
+    });
 
     await expect(
       github.subscriptions.create({ orgId: 'org-1', targetKey: target, sessionId: 'session-1', threadId: 'session-1' }),
     ).rejects.toBeInstanceOf(UniqueViolationError);
     await github.subscriptions.create({ orgId: 'org-1', targetKey: target });
-    expect(await github.subscriptions.listByTarget(target)).toHaveLength(6);
+    expect(await github.subscriptions.listByTarget(target)).toHaveLength(7);
   });
 
   it('keeps integrations available without the index when duplicates span organizations', async () => {

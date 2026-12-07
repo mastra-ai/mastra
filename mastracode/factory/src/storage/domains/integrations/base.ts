@@ -292,15 +292,18 @@ export class IntegrationStorage extends FactoryStorageDomain {
   /**
    * Delete all but one row per `(integration_id, target_key, session_id, thread_id)`. The row kept
    * is an `open` one first, then one Factory manages for a change request the session authored,
-   * then the newest. Rows without a session or thread are left alone, as the index ignores them.
-   * A group spanning several organizations is skipped and logged: deleting another organization's
-   * row is never correct, so the index stays uncreated and init falls back to booting without it.
+   * then the newest. When the kept row is not managed but a deleted one is, the kept row takes the
+   * `data.source` of the best-ranked managed row, so the session still gets the managed handling of
+   * inline reviewer comments in `integrations/github/webhook.ts`. The rest of its `data` stays.
+   * Rows without a session or thread are left alone, as the index ignores them. A group spanning
+   * several organizations is skipped and logged: deleting another organization's row is never
+   * correct, so the index stays uncreated and init falls back to booting without it.
    *
-   * Safe on every boot and from several replicas at once because the read and the deletes run in
-   * one transaction. On Postgres it is serializable, so a replica that raced another one retries
-   * against the committed result and finds nothing left to delete. libSQL ignores the isolation
-   * option; its transaction holds the client's single write lock, which serializes it against
-   * every other writer on that client. Returns the number deleted.
+   * Safe on every boot and from several replicas at once because the read, the source copies and
+   * the deletes run in one transaction. On Postgres it is serializable, so a replica that raced
+   * another one retries against the committed result and finds nothing left to delete. libSQL
+   * ignores the isolation option; its transaction holds the client's single write lock, which
+   * serializes it against every other writer on that client. Returns the number deleted.
    */
   async #removeDuplicateSubscriptions(): Promise<number> {
     return this.storage.withTransaction(
@@ -315,6 +318,7 @@ export class IntegrationStorage extends FactoryStorageDomain {
           else groups.set(key, [row]);
         }
         const crossOrganization: Array<{ integration: string; target: string; session: string | null }> = [];
+        const sourceFixes: Array<{ kept: SubscriptionRow; from: SubscriptionRow }> = [];
         const losers = [...groups.values()].flatMap(group => {
           if (group.length < 2) return [];
           if (new Set(group.map(row => row.org_id)).size > 1) {
@@ -326,15 +330,22 @@ export class IntegrationStorage extends FactoryStorageDomain {
             });
             return [];
           }
-          const [, ...rest] = [...group].sort(
+          const [kept, ...rest] = [...group].sort(
             (a, b) =>
               Number(b.status === 'open') - Number(a.status === 'open') ||
               Number(isManagedAuthoring(b)) - Number(isManagedAuthoring(a)) ||
               b.created_at.getTime() - a.created_at.getTime() ||
               (a.id < b.id ? 1 : a.id > b.id ? -1 : 0),
           );
+          const managed = rest.find(isManagedAuthoring);
+          if (!isManagedAuthoring(kept!) && managed) sourceFixes.push({ kept: kept!, from: managed });
           return rest.map(row => row.id);
         });
+        for (const { kept, from } of sourceFixes) {
+          const data = (kept.data ?? {}) as Record<string, unknown>;
+          const { source } = from.data as { source: unknown };
+          await ops.updateMany('integration_subscriptions', { id: kept.id }, { data: { ...data, source } });
+        }
         if (crossOrganization.length > 0) {
           // The rows are named so an operator can find and resolve them by hand: until then the
           // unique index cannot be created. Capped so one bad import cannot flood the log.
