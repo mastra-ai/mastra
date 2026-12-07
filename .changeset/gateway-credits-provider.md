@@ -2,7 +2,7 @@
 '@mastra/playground-ui': minor
 ---
 
-Added `GatewayCreditsProvider`, `GatewayCreditsNotice`, `AddGatewayCreditsAction` and `GatewayCreditsRunError` to `@mastra/playground-ui/domains/llm`: one Mastra Gateway out-of-credits notice and "Add credits" action for every host. A host passes the credits its server read from the gateway, with `addCreditsUrl` to link to a page or `onAddCredits` to open its own Add credits flow in place.
+Added `GatewayCreditsProvider`, `GatewayCreditsNotice`, `AddGatewayCreditsAction` and `GatewayCreditsRunError` to `@mastra/playground-ui/domains/llm`: one Mastra Gateway out-of-credits notice and "Add credits" action for every host. A host passes the credits its server read from the gateway, with `addCreditsUrl` to link to a page or `onAddCredits` to open its own Add credits flow in place. `withGatewayCreditsNotice(providers, credits)` puts the same notice on the Mastra Gateway in a model picker's providers, and the Factory session's model picker now shows it.
 
 **Migration** (a host that passed `SessionHost.slots.gatewayCreditsAction`)
 

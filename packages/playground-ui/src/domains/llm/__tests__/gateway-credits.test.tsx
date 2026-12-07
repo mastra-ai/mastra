@@ -5,7 +5,8 @@ import { afterEach, describe, expect, it, vi } from 'vitest';
 import { GatewayCreditsNotice, GatewayCreditsProvider, GatewayCreditsRunError } from '../gateway-credits';
 import { ASK_ADMIN_FOR_CREDITS } from '../gateway-credits-context';
 import type { GatewayCredits } from '../gateway-credits-context';
-import { gatewayCreditsPickerNotice } from '../gateway-credits-picker-notice';
+import { gatewayCreditsPickerNotice, withGatewayCreditsNotice } from '../gateway-credits-picker-notice';
+import type { ModelPickerProvider } from '../model-picker-types';
 
 const ADD_CREDITS_URL = 'https://projects.mastra.ai/add-credits/org_1';
 const empty: GatewayCredits = { outOfCredits: true, remaining: 0, addCreditsUrl: ADD_CREDITS_URL };
@@ -47,6 +48,24 @@ describe('gatewayCreditsPickerNotice', () => {
   it('points a viewer who cannot buy credits to an admin', () => {
     const notice = gatewayCreditsPickerNotice({ ...empty, canAddCredits: false });
     expect(notice?.action).toBe(ASK_ADMIN_FOR_CREDITS);
+  });
+});
+
+describe('withGatewayCreditsNotice', () => {
+  const providers: ModelPickerProvider[] = [
+    { id: 'mastra', name: 'Mastra Gateway', models: [{ id: 'openai/gpt-5-mini' }] },
+    { id: 'openai', name: 'OpenAI', models: [{ id: 'gpt-5-mini' }] },
+  ];
+
+  it('puts the out-of-credits notice on the Mastra Gateway only', () => {
+    const [gateway, openai] = withGatewayCreditsNotice(providers, empty);
+    expect(gateway?.notice?.message).toBe('No Gateway credits left');
+    expect(openai?.notice).toBe(undefined);
+  });
+
+  it('leaves the providers as they are while credits are left or unknown', () => {
+    expect(withGatewayCreditsNotice(providers, { ...empty, outOfCredits: false })).toBe(providers);
+    expect(withGatewayCreditsNotice(providers, undefined)).toBe(providers);
   });
 });
 

@@ -24,4 +24,4 @@ export {
 } from './gateway-credits';
 export { ASK_ADMIN_FOR_CREDITS, GATEWAY_CREDITS_RUN_ERROR, useGatewayCredits } from './gateway-credits-context';
 export type { GatewayCredits } from './gateway-credits-context';
-export { gatewayCreditsPickerNotice } from './gateway-credits-picker-notice';
+export { gatewayCreditsPickerNotice, withGatewayCreditsNotice } from './gateway-credits-picker-notice';
