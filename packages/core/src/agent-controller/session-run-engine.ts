@@ -937,6 +937,10 @@ export class SessionRunEngine {
           agent,
           abortSignal: this.#session.run.getAbortSignal(),
         };
+        // Captured with the binding, before any storage read: a rebind during a
+        // read must stop a replayed call from being offered on the new binding.
+        const boundGeneration = this.#session.run.bindingGeneration();
+        const stillBound = () => this.#isStillBound(state, boundGeneration);
 
         if (
           binding.runId &&
@@ -1007,6 +1011,7 @@ export class SessionRunEngine {
         if (currentSuspensionRequiresApproval === false) {
           break;
         }
+        if (heldElsewhere && !stillBound()) break;
 
         if (
           this.#session.approval.isArmed({ toolCallId, threadId: binding.threadId, runId: binding.runId }) ||
@@ -1017,11 +1022,11 @@ export class SessionRunEngine {
         // The holder saves the run as suspended shortly after it parks, and only
         // then can it be resumed from here. Wait for that before offering the
         // call, so an answer cannot arrive before it can land.
-        if (heldElsewhere) {
-          const boundGeneration = this.#session.run.bindingGeneration();
-          const stillBound = () => this.#isStillBound(state, boundGeneration);
-          if (!(await this.#waitForStoredCall([agent], binding, toolCallId, { approval: true, stillBound }))) break;
-        }
+        if (
+          heldElsewhere &&
+          !(await this.#waitForStoredCall([agent], binding, toolCallId, { approval: true, stillBound }))
+        )
+          break;
         const policy = this.#session.resolveToolApproval(toolName, requestContext, { savedRulesOnly: heldElsewhere });
 
         if (policy === 'allow') {

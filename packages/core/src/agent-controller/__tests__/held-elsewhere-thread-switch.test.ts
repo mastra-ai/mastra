@@ -263,6 +263,25 @@ describe('a call replayed from a run another process holds, while storage is dow
     });
   });
 
+  it('does not offer an approval when the session rebinds on the same thread during a failed first read', async () => {
+    const { agent, session, events } = await setup();
+    let reads = 0;
+    vi.spyOn(agent, 'listSuspendedRuns').mockImplementation(async () => {
+      if (++reads === 1) {
+        // Another agent takes over the same thread and resource, as a mode switch does.
+        session.run.supersedeBinding();
+        throw new Error('storage unavailable');
+      }
+      return storedApproval as never;
+    });
+
+    await replay(session, approvalChunk);
+
+    expect(session.thread.getId()).toBe('thread-a');
+    expect(session.approval.list()).toEqual([]);
+    expect(events.map(event => event.type)).not.toContain('tool_approval_required');
+  });
+
   it('does not offer an approval whose run was stopped while storage was read', async () => {
     const { agent, session, events } = await setup();
     const run = session.run.ensureAbortController();
