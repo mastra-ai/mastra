@@ -14,7 +14,7 @@ import { supportAgentIds, supportSettings } from './support-settings.ts';
 
 const { advancedDocumentAnalysis, betaSupportAgent, experimentalModel, workflowV2 } = featureFlags;
 
-export const supportAgentIdSchema = z.enum([supportAgentIds.stable, supportAgentIds.beta]);
+const supportAgentIdSchema = z.enum([supportAgentIds.stable, supportAgentIds.beta]);
 
 export const supportRouteSchema = z.object({
   agentId: supportAgentIdSchema,
@@ -45,6 +45,7 @@ export const supportRouter = createAgentRouter<z.infer<typeof supportRouteSchema
         Object.values(featureFlags)
           .filter(isSupportRollout)
           .map(flag => flag.key),
+        abortSignal,
       ),
       subject,
       abortSignal,

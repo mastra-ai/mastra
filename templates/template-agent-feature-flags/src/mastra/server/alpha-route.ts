@@ -18,7 +18,7 @@ const route = createRoute({
   responseSchema: z.object({ agentId: z.string(), answer: z.string() }),
   handler: async ({ mastra, message, request, requestContext, abortSignal }) => {
     const user = requireBearerSubject(request, requestContext);
-    const flags = await loadFlagContext(user, isAlphaTester);
+    const flags = await loadFlagContext(user, { signal: abortSignal }, isAlphaTester);
     if (!isAlphaTester.read(flags)) throw new HTTPException(403, { message: 'Alpha access is required.' });
 
     const agent = mastra.getAgentById(alphaAgent.id);

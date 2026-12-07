@@ -26,7 +26,9 @@
     "@mastra/pg": "latest",
     "@mastra/posthog": "latest",
     "@mastra/server": "latest",
-    "micromark": "^4.0.3",
+    "mdast-util-from-markdown": "^2.1.0",
+    "mdast-util-gfm-task-list-item": "^2.0.1",
+    "micromark-extension-gfm-task-list-item": "^2.1.0",
     "pg-connection-string": "^2.14.1",
     "posthog-node": "^6.4.0",
     "zod": "^4.6.7"

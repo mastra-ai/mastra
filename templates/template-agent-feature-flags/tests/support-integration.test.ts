@@ -607,6 +607,27 @@ test('routes_stable_and_beta_with_one_native_context', { timeout: 30_000 }, asyn
     );
     assert.deepEqual(result, { wordCount: 4, headings: [], actionItems: ['Real task'] });
 
+    const markdown = [
+      'Sync incident',
+      '=============',
+      '',
+      '## Follow-up ##',
+      '',
+      '<div>',
+      '- [ ] This is raw HTML content',
+      '</div>',
+      '',
+      '> - [ ] Verify the **token**',
+      '>   before restarting.',
+      '> - [x] Read the logs',
+      '',
+      '1. [ ] Notify support',
+    ].join('\n');
+    const parsed = await runDocumentAnalysis(context, markdown);
+    assert.ok('headings' in parsed);
+    assert.deepEqual(parsed.headings, ['Sync incident', 'Follow-up']);
+    assert.deepEqual(parsed.actionItems, ['Verify the token before restarting.', 'Notify support']);
+
     const atLimit = 'x'.repeat(12_000);
     assert.deepEqual(await documentAnalysis.execute!({ document: `${atLimit}\n` }, { requestContext }), {
       wordCount: 1,
@@ -1760,11 +1781,17 @@ test('isolates_telemetry_failures_and_labels_fallback', { timeout: 45_000 }, asy
 
 type SupportEntry = 'studio' | 'http' | 'workflow';
 
-async function checkpointProcess(env: NodeJS.ProcessEnv, operation: string, args: object = {}) {
+async function checkpointProcess(env: NodeJS.ProcessEnv, operation: string, args: object = {}, preload?: URL) {
   const fixture = fileURLToPath(new URL('./fixtures/support-checkpoints.ts', import.meta.url));
   const { stdout } = await promisify(execFile)(
     process.execPath,
-    ['--experimental-strip-types', fixture, operation, JSON.stringify(args)],
+    [
+      '--experimental-strip-types',
+      ...(preload ? ['--import', preload.href] : []),
+      fixture,
+      operation,
+      JSON.stringify(args),
+    ],
     { env: { ...process.env, ...env }, timeout: 20_000, maxBuffer: 2_000_000 },
   );
   return JSON.parse(stdout.trimEnd().split('\n').at(-1)!);
@@ -1899,6 +1926,43 @@ for (const key of ['supportAgent', 'supportAgentV2']) {
   assert.deepEqual(
     services.requests.map(request => request.model),
     ['gpt-5-mini'],
+  );
+});
+
+test('resumes v1 and v2 checkpoints after the support catalog changes', { timeout: 30_000 }, async t => {
+  const services = await supportServices(t, () => stableFlags);
+  const catalog = new URL('../src/configs/feature-flags.ts', import.meta.url);
+  const definitions = new URL('../src/mastra/core/feature-flags/flag-definitions.ts', import.meta.url);
+  const preload = new URL(
+    `data:text/javascript,${encodeURIComponent(`
+    import { featureFlags } from ${JSON.stringify(catalog.href)};
+    import { booleanFlag } from ${JSON.stringify(definitions.href)};
+    Object.assign(featureFlags, {
+      newRollout: { ...booleanFlag('new-rollout', false), scope: 'support' },
+      betaSupportAgent: { ...booleanFlag('beta-support-agent', true), scope: 'support' },
+    });
+  `)}`,
+  );
+  const legacy = await checkpointProcess(services.env, 'import', { variant: 'stable' });
+  const saved = await checkpointProcess(services.env, 'start');
+  for (const { runId } of [legacy, saved]) {
+    const resumed = await checkpointProcess(services.env, 'resume', { runId }, preload);
+    assert.equal(resumed.result.status, 'success', JSON.stringify(resumed.result));
+    assert.equal(resumed.result.result.agentId, 'support-agent');
+    assert.deepEqual(resumed.result.result.decisions, stableDecision);
+    assert.equal(resumed.snapshot.value.checkpoint.workflowId, 'support-workflow-stable');
+  }
+  const extended = await checkpointProcess(services.env, 'start', {}, preload);
+  assert.equal(extended.result.status, 'suspended');
+  const extension = extended.snapshot.value.checkpoint.snapshot.decisions['new-rollout'];
+  assert.deepEqual(extension, { value: false, source: 'default', reason: 'missing' });
+  const afterRollback = await checkpointProcess(services.env, 'resume', { runId: extended.runId });
+  assert.equal(afterRollback.result.status, 'success', JSON.stringify(afterRollback.result));
+  assert.deepEqual(afterRollback.snapshot.value.checkpoint, extended.snapshot.value.checkpoint);
+  assert.deepEqual(services.evaluations, ['alice', 'alice']);
+  assert.deepEqual(
+    services.requests.map(request => request.model),
+    ['gpt-5-nano', 'gpt-5-nano', 'gpt-5-nano'],
   );
 });
 

@@ -1,11 +1,14 @@
+import type { Mastra } from '@mastra/core';
+import { isDurableAgentLike, type AgentExecutionOptionsBase } from '@mastra/core/agent';
+import type { DurableAgentStreamResult } from '@mastra/core/agent/durable';
 import { ProcessorRunner, ProcessorState } from '@mastra/core/processors';
 import type { ChunkType, MastraModelOutput } from '@mastra/core/stream';
 import { z } from 'zod';
 
-export const toolCallsSchema = z.array(
+const toolCallsSchema = z.array(
   z.object({ toolCallId: z.string(), toolName: z.string(), providerExecuted: z.boolean().optional() }),
 );
-export const toolResultsSchema = z.array(
+const toolResultsSchema = z.array(
   toolCallsSchema.element.extend({
     result: z.unknown().optional(),
     error: z.unknown().optional(),
@@ -15,7 +18,7 @@ export const toolResultsSchema = z.array(
   }),
 );
 
-export function isCompletedTool(outcome: z.infer<typeof toolResultsSchema>[number]) {
+function isCompletedTool(outcome: z.infer<typeof toolResultsSchema>[number]) {
   return (
     outcome.providerExecuted ||
     outcome.result !== undefined ||
@@ -31,7 +34,7 @@ type ToolOutcomePart<Output> = Extract<
   { type: 'tool-result' | 'tool-error' | 'tool-output-denied' }
 >;
 
-export function isTerminalToolPart<Output>(part: ChunkType<Output>): part is ToolOutcomePart<Output> {
+function isTerminalToolPart<Output>(part: ChunkType<Output>): part is ToolOutcomePart<Output> {
   return (
     (part.type === 'tool-result' && !part.payload.preliminary) ||
     part.type === 'tool-error' ||
@@ -72,7 +75,7 @@ function readProcessorOutcomes(output: MastraModelOutput<unknown>, observed: Wea
   const firstProcessor = runner?.outputProcessors[0];
   // Model steps and tool execution share the state map of the returned plain stream.
   const states = (runner as unknown as { processorStates?: ProcessorStates } | undefined)?.processorStates;
-  if (!firstProcessor || !states) return undefined;
+  if (!firstProcessor || !(states instanceof Map)) return undefined;
 
   const capturedOnRunner = observed.get(states)?.get(output.runId);
   if (capturedOnRunner) return capturedOnRunner;
@@ -125,8 +128,107 @@ export function observeRoutedTools(abortSignal?: AbortSignal) {
   if (abortSignal?.aborted) cleanup();
   else abortSignal?.addEventListener('abort', cleanup, { once: true });
   return {
-    available: Boolean(install.restore),
     read: (output: MastraModelOutput<unknown>) => readProcessorOutcomes(output, install.observed),
     cleanup,
   };
+}
+
+type FinishPayload = Extract<ChunkType, { type: 'finish' }>['payload'];
+
+const durableToolStepSchema = z.object({
+  toolCalls: toolCallsSchema,
+  toolResults: toolResultsSchema,
+});
+
+function durableStepHasPendingTools(finish: FinishPayload | undefined) {
+  const step = durableToolStepSchema.safeParse(finish?.output?.steps?.at(-1));
+  if (!step.success) return undefined;
+  return step.data.toolCalls.some(
+    call =>
+      !call.providerExecuted &&
+      !step.data.toolResults.some(
+        outcome =>
+          outcome.toolCallId === call.toolCallId && outcome.toolName === call.toolName && isCompletedTool(outcome),
+      ),
+  );
+}
+
+type RoutedAgent = Awaited<ReturnType<Mastra['getAgentById']>>;
+type StreamOptions = AgentExecutionOptionsBase<unknown> & { structuredOutput?: never };
+
+/** Reads a complete routed response while keeping SDK stream and processor details at this boundary. */
+export async function streamRoutedAgent(agent: RoutedAgent, message: string, options: StreamOptions) {
+  const observation = isDurableAgentLike(agent) ? undefined : observeRoutedTools(options.abortSignal);
+  try {
+    const openStream: (
+      message: string,
+      options: StreamOptions,
+    ) => Promise<MastraModelOutput<unknown> | DurableAgentStreamResult<unknown>> = agent.stream;
+    const stream = await openStream.call(agent, message, {
+      ...options,
+      closeOnSuspend: true,
+      eagerToolExecution: false,
+    });
+    const wrapped = 'output' in stream;
+    const output = wrapped ? stream.output : stream;
+    const settledTools = new Map<string, string>();
+    let finish: FinishPayload | undefined;
+    let suspended = false;
+    try {
+      for await (const chunk of output.fullStream) {
+        if (chunk.runId !== stream.runId) continue;
+        if (chunk.type === 'step-start') settledTools.clear();
+        if (chunk.type === 'finish') finish = chunk.payload;
+        if (isTerminalToolPart(chunk)) {
+          settledTools.set(chunk.payload.toolCallId, chunk.payload.toolName);
+        }
+      }
+      const result = await output.getFullOutput();
+      suspended = result.finishReason === 'suspended';
+      if (result.error) throw result.error;
+      const finalStep = result.steps.at(-1);
+      for (const { payload } of finalStep?.toolResults ?? result.toolResults) {
+        settledTools.set(payload.toolCallId, payload.toolName);
+      }
+      // The step's model content also includes results that output processors omitted from the stream.
+      for (const part of finalStep?.content ?? []) {
+        if (part.type === 'tool-result') settledTools.set(part.toolCallId, part.toolName);
+      }
+      // Use the calls the SDK actually dispatched, including any edits by processors.
+      const nativeOutput = finish?.output;
+      const nativeCalls = toolCallsSchema.safeParse(
+        nativeOutput && 'toolCalls' in nativeOutput ? nativeOutput.toolCalls : undefined,
+      );
+      const finalCalls = nativeCalls.success
+        ? nativeCalls.data
+        : (finalStep?.toolCalls ?? result.toolCalls).map(({ payload }) => payload);
+      const observed = observation?.read(output);
+      const outcomes = observed ?? settledTools;
+      // A filtered stream can omit the final step boundary. Require native evidence
+      // when the installed SDK does not expose the pre-filter state we expect.
+      const cannotVerifyTools = !observed && Boolean(output.processorRunner?.outputProcessors.length);
+      const pendingTool =
+        (wrapped ? durableStepHasPendingTools(finish) : undefined) ??
+        finalCalls.some(
+          call => !call.providerExecuted && (cannotVerifyTools || outcomes.get(call.toolCallId) !== call.toolName),
+        );
+      const toolTurn = result.finishReason === 'tool-calls';
+      const stopCause = finish?.stopCause;
+      if (
+        result.tripwire ||
+        suspended ||
+        (pendingTool && (toolTurn || stopCause === 'stop_condition')) ||
+        (toolTurn && (stopCause === 'max_steps' || stopCause === undefined)) ||
+        typeof result.text !== 'string' ||
+        !result.text.trim()
+      ) {
+        throw new Error('The selected agent did not produce a completed response.');
+      }
+      return result.text;
+    } finally {
+      if (wrapped && !suspended) stream.cleanup();
+    }
+  } finally {
+    observation?.cleanup();
+  }
 }

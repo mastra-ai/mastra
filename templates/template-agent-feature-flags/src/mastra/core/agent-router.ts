@@ -1,20 +1,11 @@
 import type { Mastra } from '@mastra/core';
-import { isDurableAgentLike, type AgentExecutionOptionsBase } from '@mastra/core/agent';
-import type { DurableAgentStreamResult } from '@mastra/core/agent/durable';
 import type { TracingContext } from '@mastra/core/observability';
 import type { RequestContext } from '@mastra/core/request-context';
-import type { ChunkType, MastraModelOutput } from '@mastra/core/stream';
 import { z } from 'zod';
 import { createFlagRequestContext } from './feature-flags/request-context.ts';
 import { protectedStopSchema, type ProtectedStop } from './feature-flags/critical-control.ts';
 import type { FlagExecution, FlagKey, FlagSnapshot, FlagSubject } from './feature-flags/resolver.ts';
-import {
-  isCompletedTool,
-  isTerminalToolPart,
-  observeRoutedTools,
-  toolCallsSchema,
-  toolResultsSchema,
-} from './routed-tool-outcomes.ts';
+import { streamRoutedAgent } from './routed-tool-outcomes.ts';
 
 export const agentMessageSchema = z.string().trim().min(1).max(16_000);
 export const agentAnswerSchema = z.string().refine(answer => Boolean(answer.trim()));
@@ -39,25 +30,6 @@ export type AgentRouteHandler = (
 ) => Promise<z.infer<typeof agentRouteResultSchema>>;
 
 type GenerationOutcome = 'success' | 'error' | 'blocked';
-type FinishPayload = Extract<ChunkType, { type: 'finish' }>['payload'];
-
-const durableToolStepSchema = z.object({
-  toolCalls: toolCallsSchema,
-  toolResults: toolResultsSchema,
-});
-
-function durableStepHasPendingTools(finish: FinishPayload | undefined) {
-  const step = durableToolStepSchema.safeParse(finish?.output?.steps?.at(-1));
-  if (!step.success) return undefined;
-  return step.data.toolCalls.some(
-    call =>
-      !call.providerExecuted &&
-      !step.data.toolResults.some(
-        outcome =>
-          outcome.toolCallId === call.toolCallId && outcome.toolName === call.toolName && isCompletedTool(outcome),
-      ),
-  );
-}
 
 /** Application policy for evaluating flags, selecting a registered agent and configuring its run. */
 interface AgentRouterOptions<Route> {
@@ -89,7 +61,12 @@ interface AgentRouter<Route, Result = RouteResult<Route>> {
     message: string,
     assignment: FlagSnapshot | FlagExecution,
     tracingContext?: TracingContext,
-    runtime?: { subject: FlagSubject; abortSignal?: AbortSignal; requestContext?: RequestContext<any> },
+    runtime?: {
+      subject: FlagSubject;
+      abortSignal?: AbortSignal;
+      requestContext?: RequestContext<any>;
+      selectedRoute?: Route;
+    },
   ): Promise<Result>;
   route(
     mastra: Mastra,
@@ -120,7 +97,7 @@ export function createAgentRouter<Route extends { agentId: string }>(
     abortSignal?.throwIfAborted();
     const execution = 'snapshot' in assignment ? assignment : undefined;
     const snapshot = 'snapshot' in assignment ? assignment.snapshot : assignment;
-    const route = select(snapshot);
+    const route = runtime?.selectedRoute ?? select(snapshot);
     const agent = mastra.getAgentById(route.agentId);
     const settings = generation?.(snapshot);
     const exposureKeys = settings?.expose;
@@ -130,75 +107,22 @@ export function createAgentRouter<Route extends { agentId: string }>(
       createFlagRequestContext(snapshot);
     const telemetry = startTelemetry?.(mastra, snapshot, route.agentId, tracingContext, requestContext);
     let outcome: GenerationOutcome = 'error';
-    const observation = isDurableAgentLike(agent) ? undefined : observeRoutedTools(abortSignal);
     try {
-      const streamAgent: (
-        message: string,
-        options: AgentExecutionOptionsBase<unknown> & { structuredOutput?: never },
-      ) => Promise<MastraModelOutput<unknown> | DurableAgentStreamResult<unknown>> = agent.stream;
-      const run = async () => {
-        const stream = await streamAgent.call(agent, message, {
-          requestContext,
-          abortSignal,
-          closeOnSuspend: true,
-          eagerToolExecution: false,
-          ...(settings?.maxSteps === undefined ? {} : { maxSteps: settings.maxSteps }),
-          tracingContext: telemetry?.tracingContext ?? tracingContext,
-          onStepFinish:
-            execution && exposureKeys?.length
-              ? () => {
-                  for (const key of exposureKeys) execution.consume(key);
-                }
-              : undefined,
-        });
-        const wrapped = 'output' in stream;
-        const output = wrapped ? stream.output : stream;
-        const settledTools = new Map<string, string>();
-        let finish: FinishPayload | undefined;
-        let suspended = false;
-        try {
-          for await (const chunk of output.fullStream) {
-            if (chunk.runId !== stream.runId) continue;
-            if (chunk.type === 'step-start') settledTools.clear();
-            if (chunk.type === 'finish') finish = chunk.payload;
-            if (isTerminalToolPart(chunk)) {
-              settledTools.set(chunk.payload.toolCallId, chunk.payload.toolName);
-            }
-          }
-          const result = await output.getFullOutput();
-          suspended = result.finishReason === 'suspended';
-          const finalStep = result.steps.at(-1);
-          for (const { payload } of finalStep?.toolResults ?? result.toolResults) {
-            settledTools.set(payload.toolCallId, payload.toolName);
-          }
-          // The step's model content also includes results that output processors omitted from the stream.
-          for (const part of finalStep?.content ?? []) {
-            if (part.type === 'tool-result') settledTools.set(part.toolCallId, part.toolName);
-          }
-          // Use the calls the SDK actually dispatched, including any edits by processors.
-          const nativeOutput = finish?.output;
-          const nativeCalls = toolCallsSchema.safeParse(
-            nativeOutput && 'toolCalls' in nativeOutput ? nativeOutput.toolCalls : undefined,
-          );
-          const finalCalls = nativeCalls.success
-            ? nativeCalls.data
-            : (finalStep?.toolCalls ?? result.toolCalls).map(({ payload }) => payload);
-          const outcomes = observation?.read(output) ?? settledTools;
-          // If both SDK hooks are read-only, output processors can conceal the
-          // boundary between an earlier tool outcome and the current step.
-          const cannotVerifyTools =
-            observation?.available === false && Boolean(output.processorRunner?.outputProcessors.length);
-          const pendingTool =
-            (wrapped ? durableStepHasPendingTools(finish) : undefined) ??
-            finalCalls.some(
-              call => !call.providerExecuted && (cannotVerifyTools || outcomes.get(call.toolCallId) !== call.toolName),
-            );
-          return { result, stopCause: finish?.stopCause, pendingTool };
-        } finally {
-          if (wrapped && !suspended) stream.cleanup();
-        }
-      };
-      const attempt = await run().catch((error: unknown) => ({ error }));
+      const attempt = await streamRoutedAgent(agent, message, {
+        requestContext,
+        abortSignal,
+        maxSteps: settings?.maxSteps,
+        tracingContext: telemetry?.tracingContext ?? tracingContext,
+        onStepFinish:
+          execution && exposureKeys?.length
+            ? () => {
+                for (const key of exposureKeys) execution.consume(key);
+              }
+            : undefined,
+      }).then(
+        answer => ({ answer }),
+        (error: unknown) => ({ error }),
+      );
       const stop = options.getStop?.(requestContext);
       if (stop) {
         outcome = 'blocked';
@@ -206,21 +130,9 @@ export function createAgentRouter<Route extends { agentId: string }>(
       }
       abortSignal?.throwIfAborted();
       if ('error' in attempt) throw attempt.error;
-      const { result, stopCause, pendingTool } = attempt;
-      if (result.error) throw result.error;
-      if (
-        result.tripwire ||
-        result.finishReason === 'suspended' ||
-        (pendingTool && (result.finishReason === 'tool-calls' || stopCause === 'stop_condition')) ||
-        (result.finishReason === 'tool-calls' && (stopCause === 'max_steps' || stopCause === undefined)) ||
-        !agentAnswerSchema.safeParse(result.text).success
-      ) {
-        throw new Error('The selected agent did not produce a completed response.');
-      }
       outcome = 'success';
-      return { ...route, answer: result.text };
+      return { ...route, answer: attempt.answer };
     } finally {
-      observation?.cleanup();
       telemetry?.finish(outcome);
     }
   };

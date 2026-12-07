@@ -219,7 +219,7 @@ function createShippingDemo() {
     },
   });
   const shippingRouter = createAgentRouter({
-    evaluate: subject => resolvePostHogFlags(subject, [featureFlags.experimentalModel.key]),
+    evaluate: (subject, signal) => resolvePostHogFlags(subject, [featureFlags.experimentalModel.key], signal),
     select: ({ decisions }) => {
       const variant = decisions[featureFlags.experimentalModel.key]?.value ?? 'stable';
       return { agentId: variant === 'beta' ? express.id : standard.id, variant };

@@ -15,11 +15,6 @@ export function criticalAdmissionFor(snapshot: FlagSnapshot): CriticalAdmission 
   return admissions.get(snapshot);
 }
 
-export interface SupportFlagExecution extends FlagExecution {
-  readonly observedSnapshot: FlagSnapshot;
-  readonly critical: CriticalAdmission;
-}
-
 /**
  * Checks the live permit when the rollout selects a protected capability. Suppressed decisions use
  * their defaults and skip experiment exposure.
@@ -28,7 +23,7 @@ export async function admitSupportExecution(
   execution: FlagExecution,
   subject: FlagSubject,
   signal?: AbortSignal,
-): Promise<SupportFlagExecution> {
+): Promise<FlagExecution> {
   const observedSnapshot = execution.snapshot;
   const betaKeys = Object.values(featureFlags)
     .filter(isSupportRollout)
@@ -63,8 +58,6 @@ export async function admitSupportExecution(
   admissions.set(snapshot, critical);
   return {
     snapshot,
-    observedSnapshot,
-    critical,
     consume(key) {
       return suppressed.has(key) ? snapshot.decisions[key] : execution.consume(key);
     },

@@ -27,7 +27,8 @@ type WireFlag = { value: boolean | string; payloadAbsent?: true } | { reason: Fl
 type RequestStatus = {
   failure?: 'provider-error' | 'timeout';
   flags: Map<string, WireFlag>;
-  critical?: { key: string; signal: AbortSignal; requests: number; wire?: WireFlag };
+  signal?: AbortSignal;
+  critical?: { key: string; requests: number; wire?: WireFlag };
 };
 
 function isRecord(value: unknown): value is Record<string, unknown> {
@@ -182,9 +183,10 @@ export function createPostHogFlagProvider(
         if (!evaluation || !/\/flags\/?$/.test(new URL(url).pathname)) return fetch(url, options);
         const critical = evaluation.critical;
         if (critical) critical.requests += 1;
-        const signal = critical
-          ? AbortSignal.any([critical.signal, ...(options.signal ? [options.signal] : [])])
-          : options.signal;
+        const signal =
+          evaluation.signal && options.signal
+            ? AbortSignal.any([evaluation.signal, options.signal])
+            : (evaluation.signal ?? options.signal);
 
         const markFailure = () => {
           evaluation.failure = signal?.aborted ? 'timeout' : 'provider-error';
@@ -222,14 +224,16 @@ export function createPostHogFlagProvider(
   );
 
   return {
-    async evaluate(subject, keys) {
-      const status: RequestStatus = { flags: new Map() };
+    async evaluate(subject, keys, signal) {
+      signal?.throwIfAborted();
+      const status: RequestStatus = { flags: new Map(), signal };
       const snapshot = await evaluations.run(status, () =>
         client.evaluateFlags(subject.userId, {
           flagKeys: [...keys],
           ...targeting(subject),
         }),
       );
+      signal?.throwIfAborted();
 
       const flags: FlagEvaluation['flags'] = Object.fromEntries(
         keys.map(key => {
@@ -250,8 +254,8 @@ export function createPostHogFlagProvider(
     },
     async evaluateCritical(subject, { key, signal }): Promise<CriticalObservation> {
       const startedAtMs = performance.now();
-      const critical: NonNullable<RequestStatus['critical']> = { key, signal, requests: 0 };
-      const status: RequestStatus = { flags: new Map(), critical };
+      const critical: NonNullable<RequestStatus['critical']> = { key, requests: 0 };
+      const status: RequestStatus = { flags: new Map(), critical, signal };
       try {
         const snapshot = await evaluations.run(status, () =>
           criticalClient.evaluateFlags(subject.userId, {
@@ -303,19 +307,25 @@ const provider = projectApiKey
  * Resolves ordinary keys for a trusted subject using the configured PostHog provider and catalog
  * defaults.
  */
-export function resolvePostHogFlags(subject: FlagSubject, keys?: readonly FlagKey[]) {
-  return resolveFlags(provider, subject, keys);
+export function resolvePostHogFlags(subject: FlagSubject, keys?: readonly FlagKey[], signal?: AbortSignal) {
+  return resolveFlags(provider, subject, keys, undefined, signal);
 }
+
+type FlagReference = { readonly key: FlagKey };
+type FlagContextOptions = { readonly signal: AbortSignal | undefined };
 
 /**
  * Evaluates only the supplied definitions and returns a new Mastra request context containing their
  * snapshot.
  */
-export async function loadFlagContext(subject: FlagSubject, ...flags: readonly { readonly key: FlagKey }[]) {
-  const { snapshot } = await resolvePostHogFlags(
-    subject,
-    flags.map(flag => flag.key),
-  );
+export async function loadFlagContext(
+  subject: FlagSubject,
+  ...flagsOrOptions: FlagReference[] | [FlagContextOptions, ...FlagReference[]]
+) {
+  const first = flagsOrOptions[0];
+  const signal = first && 'signal' in first ? first.signal : undefined;
+  const keys = flagsOrOptions.flatMap(flag => ('key' in flag ? [flag.key] : []));
+  const { snapshot } = await resolvePostHogFlags(subject, keys, signal);
   return createFlagRequestContext(snapshot);
 }
 

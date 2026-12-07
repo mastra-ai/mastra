@@ -1,4 +1,5 @@
 import assert from 'node:assert/strict';
+import { once } from 'node:events';
 import { createServer, type ServerResponse } from 'node:http';
 import { test, type TestContext } from 'node:test';
 import { gunzipSync } from 'node:zlib';
@@ -136,6 +137,31 @@ test('evaluates_once_for_the_trusted_subject_and_requested_keys', async t => {
   assert.equal(server.evaluations.length, 2);
   await server.shutdownProvider();
   assert.deepEqual(server.events, []);
+});
+
+test('cancels a pending ordinary PostHog request', { timeout: 4_000 }, async t => {
+  const opened = new AbortController();
+  const closed = new AbortController();
+  const { provider, evaluations } = await postHogServer(
+    t,
+    (_request, response) => {
+      response.once('close', () => closed.abort());
+      opened.abort();
+    },
+    2_000,
+  );
+  const controller = new AbortController();
+  const subject = { userId: 'alice' };
+  const keys = [flags.experimentalModel];
+  const transportClosed = once(closed.signal, 'abort');
+  const resolution = resolveFlags(provider, subject, keys, 1_500, controller.signal);
+  const rejection = assert.rejects(resolution, { name: 'AbortError' });
+  await once(opened.signal, 'abort');
+  controller.abort();
+  await rejection;
+  await transportClosed;
+  await assert.rejects(resolveFlags(provider, subject, keys, 1_500, controller.signal), { name: 'AbortError' });
+  assert.equal(evaluations.length, 1);
 });
 
 test('preserves_valid_flags_and_exposes_only_consumed_assignments', async t => {

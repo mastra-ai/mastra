@@ -1,7 +1,9 @@
 import type { Mastra } from '@mastra/core';
 import type { TracingContext } from '@mastra/core/observability';
 import type { RequestContext } from '@mastra/core/request-context';
-import { parse, postprocess, preprocess } from 'micromark';
+import { fromMarkdown } from 'mdast-util-from-markdown';
+import { gfmTaskListItemFromMarkdown } from 'mdast-util-gfm-task-list-item';
+import { gfmTaskListItem } from 'micromark-extension-gfm-task-list-item';
 import { z } from 'zod';
 import { recordProtectedAction } from '../observability.ts';
 import { protectedStopSchema, type CriticalAdmission, type ProtectedStop } from './critical-control.ts';
@@ -73,22 +75,39 @@ export function protectedWorkflowFor(context: Pick<RequestContext, 'getRaw'>) {
   return getAuthority(context)?.workflowId;
 }
 
-function linesOutsideCodeBlocks(document: string): string[] {
-  // Skip blank boundary lines while retaining the first content line's indentation.
-  const markdown = document.trimEnd().replace(/^(?:[ \t]*(?:\r\n?|\n))+/, '');
-  const events = postprocess(
-    parse()
-      .document()
-      .write(preprocess()(markdown, undefined, true)),
-  );
-  const codeLines = new Set<number>();
-  for (const [event, token] of events) {
-    if (event !== 'enter' || (token.type !== 'codeFenced' && token.type !== 'codeIndented')) continue;
-    // The exclusive end can point to the start of the next line when a containing block ends.
-    const lastLine = token.end.column === 1 ? token.end.line - 1 : token.end.line;
-    for (let line = token.start.line; line <= lastLine; line++) codeLines.add(line);
+type MarkdownRoot = ReturnType<typeof fromMarkdown>;
+type MarkdownNode = MarkdownRoot | MarkdownRoot['children'][number];
+
+function markdownText(node: MarkdownNode): string {
+  if (node.type === 'html') return '';
+  if (node.type === 'break') return ' ';
+  if ('value' in node) return node.value;
+  if ('alt' in node) return node.alt ?? '';
+  return 'children' in node ? node.children.map(markdownText).join('') : '';
+}
+
+function extractDocumentItems(document: string) {
+  const root = fromMarkdown(document, {
+    extensions: [gfmTaskListItem()],
+    mdastExtensions: [gfmTaskListItemFromMarkdown()],
+  });
+  const headings: string[] = [];
+  const actionItems: string[] = [];
+  function visit(node: MarkdownNode) {
+    const label =
+      node.type === 'heading'
+        ? node
+        : node.type === 'listItem' && node.checked === false
+          ? node.children[0]
+          : undefined;
+    if (label) {
+      const text = markdownText(label).replace(/\s+/gu, ' ').trim();
+      if (text) (node.type === 'heading' ? headings : actionItems).push(text);
+    }
+    if ('children' in node) node.children.forEach(visit);
   }
-  return markdown.split(/\r\n?|\n/).filter((_, index) => !codeLines.has(index + 1));
+  visit(root);
+  return { headings, actionItems };
 }
 
 /**
@@ -122,11 +141,9 @@ export async function runDocumentAnalysis(
       return authority.stopped;
     }
     // The controlled action is synchronous: permission is consumed without another await.
-    const lines = linesOutsideCodeBlocks(document);
     const result = {
       wordCount: document.match(/[\p{L}\p{N}][\p{L}\p{N}\p{M}]*/gu)?.length ?? 0,
-      headings: lines.flatMap(line => line.match(/^\s{0,3}#{1,6}[ \t]+(.+)$/)?.[1]?.trim() || []),
-      actionItems: lines.flatMap(line => line.match(/^\s*[-*+]\s+\[ \]\s+(.+)$/)?.[1]?.trim() || []),
+      ...extractDocumentItems(document),
     };
     recordProtectedAction(mastra, admission, 'document-analysis', authority.workflowId, tracingContext);
     return result;

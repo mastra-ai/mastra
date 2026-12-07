@@ -11,10 +11,10 @@ const registeredKeys = registeredFlags.map(([, flag]) => flag.key);
 if (new Set(registeredKeys).size !== registeredKeys.length)
   throw new Error('PostHog feature flag keys must be unique.');
 
-export const rolloutFlagEntries = Object.freeze(
+const rolloutFlagEntries = Object.freeze(
   registeredFlags.filter((entry): entry is [string, RolloutFlag] => entry[1].kind !== 'critical'),
 );
-export const rolloutFlagKeys: readonly FlagKey[] = Object.freeze(rolloutFlagEntries.map(([, flag]) => flag.key));
+const rolloutFlagKeys: readonly FlagKey[] = Object.freeze(rolloutFlagEntries.map(([, flag]) => flag.key));
 
 /** Maps PostHog keys to typed ordinary rollout definitions for validation and fallback. */
 export const flagCatalog = Object.freeze(
@@ -52,7 +52,7 @@ export interface FlagEvaluation {
 
 /** Evaluates the requested keys together for one subject and optionally records experiment exposure. */
 export interface FlagProvider {
-  evaluate(subject: FlagSubject, keys: readonly FlagKey[]): Promise<FlagEvaluation>;
+  evaluate(subject: FlagSubject, keys: readonly FlagKey[], signal?: AbortSignal): Promise<FlagEvaluation>;
 }
 
 /** An accepted provider value or a catalog default with its fallback reason. */
@@ -98,23 +98,39 @@ async function evaluateWithinDeadline(
   subject: FlagSubject,
   keys: readonly FlagKey[],
   timeoutMs: number,
+  signal?: AbortSignal,
 ): Promise<FlagEvaluation> {
   const expiresAt = performance.now() + timeoutMs;
   const timeout: FlagEvaluation = { flags: {}, failure: 'timeout' };
   const providerFailed = (): FlagEvaluation =>
     performance.now() > expiresAt ? timeout : { flags: {}, failure: 'provider-error' };
+  const controller = new AbortController();
+  const evaluationSignal = signal ? AbortSignal.any([signal, controller.signal]) : controller.signal;
+  let onCancel: (() => void) | undefined;
   let timer: ReturnType<typeof setTimeout> | undefined;
   try {
-    const deadline = new Promise<FlagEvaluation>(resolve => {
-      timer = setTimeout(() => resolve(timeout), timeoutMs);
+    signal?.throwIfAborted();
+    const cancelled = new Promise<undefined>(resolve => {
+      onCancel = () => resolve(undefined);
+      signal?.addEventListener('abort', onCancel, { once: true });
     });
-    const evaluation = provider
-      .evaluate(subject, keys)
+    const deadline = new Promise<FlagEvaluation>(resolve => {
+      timer = setTimeout(() => {
+        resolve(timeout);
+        controller.abort();
+      }, timeoutMs);
+    });
+    const evaluation = Promise.resolve()
+      .then(() => {
+        evaluationSignal.throwIfAborted();
+        return provider.evaluate(subject, keys, evaluationSignal);
+      })
       .then(result => (performance.now() > expiresAt ? timeout : result), providerFailed);
-    return await Promise.race([deadline, evaluation]);
-  } catch {
-    return providerFailed();
+    const result = await Promise.race([deadline, evaluation, cancelled]);
+    signal?.throwIfAborted();
+    return result ?? timeout;
   } finally {
+    if (onCancel) signal?.removeEventListener('abort', onCancel);
     clearTimeout(timer);
   }
 }
@@ -128,12 +144,15 @@ export async function resolveFlags(
   subject: FlagSubject,
   keys: readonly FlagKey[] = rolloutFlagKeys,
   timeoutMs = 1_500,
+  signal?: AbortSignal,
 ): Promise<FlagExecution> {
+  signal?.throwIfAborted();
   const requestedKeys = [...new Set(keys)];
   let result: FlagEvaluation = { flags: {}, failure: 'provider-unavailable' };
   if (provider && requestedKeys.length > 0) {
-    result = await evaluateWithinDeadline(provider, subject, requestedKeys, timeoutMs);
+    result = await evaluateWithinDeadline(provider, subject, requestedKeys, timeoutMs, signal);
   }
+  signal?.throwIfAborted();
   const snapshot: FlagSnapshot = Object.freeze({
     evaluatedAt: new Date().toISOString(),
     decisions: Object.freeze(Object.fromEntries(requestedKeys.map(key => [key, normalizeFlag(key, result)]))),

@@ -35,29 +35,16 @@ try {
   process.env.MASTRA_PROJECT_ROOT = root;
   ({ mastra } = await import('../src/mastra/index.ts'));
   const { createSupportWorkflowContext } = await import('../src/mastra/workflows/support-workflow.ts');
-  const { supportRouteSchema, supportRouter } = await import('../src/configs/support-routing.ts');
-  const { supportWorkflowIds, supportWorkflowIdSchema, protectedStopSchema } =
+  const { restoreSupportCheckpoint, supportCheckpointRoute, supportStateSchema } =
+    await import('../src/mastra/workflows/support-checkpoint.ts');
+  const { supportWorkflowIds, protectedStopSchema } =
     await import('../src/mastra/core/feature-flags/protected-actions.ts');
-  const { criticalReasons } = await import('../src/mastra/core/feature-flags/critical-control.ts');
   const { getPostHogCriticalProvider } = await import('../src/mastra/core/feature-flags/posthog.ts');
   provider = getPostHogCriticalProvider();
   storage = mastra.getStorage();
   const workflow = mastra.getWorkflow('supportWorkflow');
   const store = await storage?.getStore('workflows');
   if (!store) throw new CommandError('Workflow storage is required.');
-  const checkpointSchema = z.object({
-    version: z.literal(2),
-    userId: z.literal(userId),
-    organizationId: z.literal(organizationId),
-    agentId: supportRouteSchema.shape.agentId,
-    workflowId: supportWorkflowIdSchema,
-  });
-  const auditSchema = z.strictObject({
-    workflowId: supportWorkflowIdSchema,
-    checkpoint: z.enum(['workflow-response', 'document-analysis']),
-    action: z.enum(['completed', 'blocked']),
-    reason: z.enum(criticalReasons),
-  });
 
   async function inspect(id) {
     runIdSchema.parse(id);
@@ -67,9 +54,8 @@ try {
     }
     const saved = typeof record.snapshot === 'string' ? JSON.parse(record.snapshot) : record.snapshot;
     if (saved.runId !== id) throw new CommandError('The saved checkpoint is invalid.');
-    const checkpoint = checkpointSchema.parse(saved.value?.checkpoint);
-    // Project only bounded fields. Native resume validates the complete saved assignment.
-    const route = supportRouteSchema.parse(supportRouter.select(saved.value.checkpoint.snapshot));
+    const checkpoint = restoreSupportCheckpoint(saved.value, subject);
+    const route = supportCheckpointRoute(checkpoint.snapshot);
     return {
       runId: id,
       nativeStatus: z
@@ -88,7 +74,7 @@ try {
         ])
         .parse(saved.status),
       assignment: { workflowId: checkpoint.workflowId, ...route },
-      ...(saved.value.audit ? { audit: auditSchema.parse(saved.value.audit) } : {}),
+      ...(saved.value.audit ? { audit: supportStateSchema.shape.audit.parse(saved.value.audit) } : {}),
       ...(saved.result?.stop ? { stop: protectedStopSchema.parse(saved.result.stop) } : {}),
     };
   }
