@@ -54,7 +54,11 @@ import { KNOWLEDGE_GRAPH_TRANSITION_MS, prefersMotion, useLeavingNodes } from '.
 import type { KnowledgePageEdge, KnowledgePagePayload, KnowledgeScopeGrantPayload } from '../pageTypes';
 import { KnowledgePageCard } from './KnowledgePageCard';
 import { KnowledgeTimelineCard } from './KnowledgeTimelineCard';
-import type { KnowledgeTimelineCardData } from './KnowledgeTimelineCard';
+import type {
+  KnowledgeTimelineCardData,
+  KnowledgeTimelineCardPort,
+  KnowledgeTimelineCardPorts,
+} from './KnowledgeTimelineCard';
 import { KnowledgeTooltip } from './KnowledgeTooltip';
 
 import { Button } from '@/ds/components/Button';
@@ -660,7 +664,10 @@ type ItemEdgeData = {
   kind: 'item';
   direction: 'in' | 'out';
   count: number;
-  /** Where the line meets the row: the middle of the card side that faces the other end. */
+  /** The item whose row the line leaves, and the card side it leaves from. */
+  itemId: string;
+  side: 'left' | 'right';
+  /** Where the line meets the row: the row's middle, on the card side that faces the other end. */
   row: { x: number; y: number };
   /** Where it meets the other end, on that circle's rim or that tag's side. */
   end: { x: number; y: number };
@@ -682,6 +689,10 @@ type TimelineNodeData = PageNodeData & {
   onNewer?: () => void;
   onOlder?: () => void;
   onOpenItem?: (itemId: string) => void;
+  ports: KnowledgeTimelineCardPorts;
+  activeItemId: string | null;
+  onPointItem: (itemId: string | null) => void;
+  onTapItem: (itemId: string) => void;
 };
 
 /** The selected timeline, opened in place: a card of its items where its circle would be. */
@@ -698,6 +709,10 @@ function TimelineNodeComponent({ data }: NodeProps<Node<TimelineNodeData>>) {
         onNewer={data.onNewer}
         onOlder={data.onOlder}
         onOpenItem={data.onOpenItem}
+        ports={data.ports}
+        activeItemId={data.activeItemId}
+        onPointItem={data.onPointItem}
+        onTapItem={data.onTapItem}
         className="cursor-default"
       />
       <Handle type="target" position={Position.Top} className="!invisible" />
@@ -1368,6 +1383,14 @@ function KnowledgePageGraphInner({
   // The page under the pointer, if any: its own lines show and the rest of the graph fades.
   const [hoveredId, setHoveredId] = useState<string | null>(null);
   useEffect(() => onHover?.(hoveredId), [hoveredId, onHover]);
+  // The open card's item whose lines stand out: the row or line under the mouse, else the row last tapped.
+  const [pointedItemId, setPointedItemId] = useState<string | null>(null);
+  const [tappedItemId, setTappedItemId] = useState<string | null>(null);
+  const shownItems = timeline ? `${timeline.pageId}:${timeline.items.map(item => item.id).join(',')}` : '';
+  useEffect(() => {
+    setPointedItemId(null);
+    setTappedItemId(null);
+  }, [shownItems]);
   // A hovered page's links to pages that are drawn but whose lines aren't, up to a cap.
   const hoverExtra = useMemo(() => {
     if (!hoveredId) return [];
@@ -1460,13 +1483,23 @@ function KnowledgePageGraphInner({
     return { hidden, counts, tags, lines };
   }, [openTimeline, timeline, laidOut]);
   // With the open timeline in emphasis, the pages and tags its rows link to are its neighbourhood too.
+  const activeItemId = useMemo(() => {
+    const id = pointedItemId ?? tappedItemId;
+    return id && openTimeline && itemView.lines.some(line => line.itemId === id) ? id : null;
+  }, [pointedItemId, tappedItemId, openTimeline, itemView]);
   const neighbours = useMemo(() => {
+    // One item in focus: only its card, its lines and the pages and tags they reach stay bright.
+    if (activeItemId && openTimeline) {
+      const near = new Set([openTimeline.id]);
+      for (const line of itemView.lines) if (line.itemId === activeItemId) near.add(line.end);
+      return near;
+    }
     if (!pageNeighbours || !openTimeline || emphasisId !== openTimeline.id || itemView.lines.length === 0)
       return pageNeighbours;
     const near = new Set(pageNeighbours);
     for (const line of itemView.lines) near.add(line.end);
     return near;
-  }, [pageNeighbours, openTimeline, emphasisId, itemView]);
+  }, [pageNeighbours, openTimeline, emphasisId, itemView, activeItemId]);
   // Where each item tag sits: stacked under its timeline's circle, clear of the circle and of the stacked
   // copies drawn up and to its right.
   const tagBoxes = useMemo(() => {
@@ -1526,10 +1559,56 @@ function KnowledgePageGraphInner({
       }),
     [laidOut, selectedPageId, pinned, childrenUndrawn, pageById, hiddenLinks, linkCounts, showCounts, focusParentId],
   );
+  // Lines from the open card's rows: green out of the item, orange and dashed into it, as for the selected page.
+  const itemEdges = useMemo(() => {
+    if (!openTimeline || !timeline) return [];
+    const center = laidOut.positions.get(openTimeline.id) ?? { x: 0, y: 0 };
+    const top = center.y - timelineCardHeight(timeline.items.length) / 2;
+    const sizes = new Map(laidOut.nodes.map(node => [node.id, node.data.size]));
+    return itemView.lines.map((line): Edge<ItemEdgeData> => {
+      const tag = tagBoxes.get(line.end);
+      const y = top + timelineCardRowY(line.row);
+      const endCenter = tag
+        ? { x: tag.x + ITEM_TAG_WIDTH / 2, y: tag.y + ITEM_TAG_HEIGHT / 2 }
+        : (laidOut.positions.get(line.end) ?? center);
+      const left = endCenter.x < center.x;
+      const side = left ? 'left' : 'right';
+      const row = { x: center.x + ((left ? -1 : 1) * TIMELINE_CARD_WIDTH) / 2, y };
+      let end: { x: number; y: number };
+      if (tag) end = { x: tag.x + (left ? ITEM_TAG_WIDTH : 0), y: endCenter.y };
+      else {
+        const { x2, y2 } = rimToRim({ ...row, r: 0 }, { ...endCenter, r: (sizes.get(line.end) ?? 0) / 2 });
+        end = { x: x2, y: y2 };
+      }
+      return {
+        id: line.id,
+        source: openTimeline.id,
+        target: line.end,
+        type: 'item',
+        data: { kind: 'item', direction: line.direction, count: line.count, itemId: line.itemId, side, row, end },
+        style: { ...DIRECTION_EDGE_STYLE[line.direction], strokeWidth: 1.5 },
+        markerEnd: DIRECTION_ARROW[line.direction],
+      };
+    });
+  }, [openTimeline, timeline, laidOut, itemView, tagBoxes]);
+  // Each row with lines gets a port dot where they leave the card, so a line reads as that row's own.
+  const ports = useMemo(() => {
+    const byItem = new Map<string, { left?: KnowledgeTimelineCardPort; right?: KnowledgeTimelineCardPort }>();
+    for (const edge of itemEdges) {
+      if (!edge.data) continue;
+      const { itemId, side, direction } = edge.data;
+      const sides = byItem.get(itemId) ?? {};
+      const had = sides[side];
+      sides[side] = had && had !== direction ? 'both' : direction;
+      byItem.set(itemId, sides);
+    }
+    return byItem;
+  }, [itemEdges]);
   // The open timeline draws as its card, centred where its circle would sit; item tags sit beside the
   // timelines their links end on.
   const openItem = useCallback(
     (itemId: string) => {
+      setTappedItemId(itemId);
       if (timeline) onOpenItem?.(timeline.pageId, itemId);
     },
     [timeline, onOpenItem],
@@ -1559,6 +1638,10 @@ function KnowledgePageGraphInner({
           onNewer: onTimelineNewer,
           onOlder: onTimelineOlder,
           onOpenItem: openItem,
+          ports,
+          activeItemId,
+          onPointItem: setPointedItemId,
+          onTapItem: setTappedItemId,
         },
       };
     });
@@ -1590,7 +1673,19 @@ function KnowledgePageGraphInner({
       ];
     });
     return [...withCard, ...tagNodes];
-  }, [nodes, openTimeline, timeline, laidOut, itemView, tagBoxes, onTimelineNewer, onTimelineOlder, openItem]);
+  }, [
+    nodes,
+    openTimeline,
+    timeline,
+    laidOut,
+    itemView,
+    tagBoxes,
+    onTimelineNewer,
+    onTimelineOlder,
+    openItem,
+    ports,
+    activeItemId,
+  ]);
   const { flowEdges: builtEdges, drawnEdgeStyles } = useMemo(() => {
     const drawn = new Set<EdgeStyleKey>();
     const sizes = new Map(laidOut.nodes.map(node => [node.id, node.data.size]));
@@ -1673,37 +1768,6 @@ function KnowledgePageGraphInner({
       });
     return { flowEdges, drawnEdgeStyles: drawn };
   }, [laidOut, hoverExtra, onMentionSelect, emphasisId, focusParentId, openTimeline, timeline, itemView]);
-  // Lines from the open card's rows: green out of the item, orange and dashed into it, as for the selected page.
-  const itemEdges = useMemo(() => {
-    if (!openTimeline || !timeline) return [];
-    const center = laidOut.positions.get(openTimeline.id) ?? { x: 0, y: 0 };
-    const top = center.y - timelineCardHeight(timeline.items.length) / 2;
-    const sizes = new Map(laidOut.nodes.map(node => [node.id, node.data.size]));
-    return itemView.lines.map((line): Edge<ItemEdgeData> => {
-      const tag = tagBoxes.get(line.end);
-      const y = top + timelineCardRowY(line.row);
-      const endCenter = tag
-        ? { x: tag.x + ITEM_TAG_WIDTH / 2, y: tag.y + ITEM_TAG_HEIGHT / 2 }
-        : (laidOut.positions.get(line.end) ?? center);
-      const left = endCenter.x < center.x;
-      const row = { x: center.x + ((left ? -1 : 1) * TIMELINE_CARD_WIDTH) / 2, y };
-      let end: { x: number; y: number };
-      if (tag) end = { x: tag.x + (left ? ITEM_TAG_WIDTH : 0), y: endCenter.y };
-      else {
-        const { x2, y2 } = rimToRim({ ...row, r: 0 }, { ...endCenter, r: (sizes.get(line.end) ?? 0) / 2 });
-        end = { x: x2, y: y2 };
-      }
-      return {
-        id: line.id,
-        source: openTimeline.id,
-        target: line.end,
-        type: 'item',
-        data: { kind: 'item', direction: line.direction, count: line.count, row, end },
-        style: { ...DIRECTION_EDGE_STYLE[line.direction], strokeWidth: 1.5 },
-        markerEnd: DIRECTION_ARROW[line.direction],
-      };
-    });
-  }, [openTimeline, timeline, laidOut, itemView, tagBoxes]);
   const legendEdgeStyles = useMemo(() => {
     if (itemEdges.length === 0) return drawnEdgeStyles;
     const drawn = new Set(drawnEdgeStyles);
@@ -1735,12 +1799,16 @@ function KnowledgePageGraphInner({
     () =>
       neighbours
         ? flowEdges.map(edge =>
-            neighbours.has(edge.source) && neighbours.has(edge.target)
+            (
+              activeItemId
+                ? edge.data?.kind === 'item' && edge.data.itemId === activeItemId
+                : neighbours.has(edge.source) && neighbours.has(edge.target)
+            )
               ? { ...edge, className: [edge.className, NEIGHBOUR_CLASS].filter(Boolean).join(' ') }
               : edge,
           )
         : flowEdges,
-    [flowEdges, neighbours],
+    [flowEdges, neighbours, activeItemId],
   );
   const pagesById = useMemo(() => new Map(pages.map(page => [page.id, page])), [pages]);
   const reactFlow = useReactFlow();
@@ -2007,10 +2075,17 @@ function KnowledgePageGraphInner({
       pane: { width: box?.width ?? 0, height: box?.height ?? 0 },
     });
   }, []);
+  const onEdgeMouseEnter = useCallback((_: unknown, edge: Edge<RimEdgeData | ItemEdgeData>) => {
+    if (edge.data?.kind === 'item') setPointedItemId(edge.data.itemId);
+  }, []);
+  const onEdgeMouseLeave = useCallback((_: unknown, edge: Edge<RimEdgeData | ItemEdgeData>) => {
+    if (edge.data?.kind === 'item') setPointedItemId(null);
+  }, []);
   const onPaneClick = useCallback((event: React.MouseEvent) => {
     const start = pressedAt.current;
     pressedAt.current = null;
     if (start && Math.hypot(event.clientX - start.x, event.clientY - start.y) > CLICK_SLOP_PX) return;
+    setTappedItemId(null);
     latest.current.onClearSelection?.();
   }, []);
 
@@ -2078,6 +2153,8 @@ function KnowledgePageGraphInner({
         onNodeMouseLeave={onNodeMouseLeave}
         onNodeClick={onNodeClick}
         onEdgeClick={onEdgeClick}
+        onEdgeMouseEnter={onEdgeMouseEnter}
+        onEdgeMouseLeave={onEdgeMouseLeave}
       />
       <div className="absolute bottom-3 left-3 z-10 translate-x-(--knowledge-tree-drawer-inset,0px) transition-transform duration-slow ease-out-custom motion-reduce:transition-none">
         <ButtonsGroup size="sm" aria-label="Zoom" data-knowledge-graph-zoom>
