@@ -43,6 +43,7 @@ function RunActions() {
 function RecentRuns({ workflowId, canDelete }: { workflowId: string; canDelete: boolean }) {
   const { data: runs, isPending, error, hasNextPage, setEndOfListElement } = useWorkflowRuns({ workflowId });
   const { mutateAsync: deleteRun } = useDeleteWorkflowRun({ workflowId });
+  // `navigate` and `paths` come from the host's `LinkComponentProvider`, which the run links already need.
   const { navigate, paths } = useLinkComponent();
 
   // Each deletion awaits its own request, so each outcome is reported. A run that failed stays listed to try again;
