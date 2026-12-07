@@ -199,7 +199,9 @@ jobs:
       # npm still publishes.
       #
       # Tarballs packed by an earlier attempt of this run, so a re-run uploads
-      # the bytes Google may already have instead of a fresh pack.
+      # the bytes Google may already have instead of a fresh pack. If they are
+      # gone, --reuse-from downloads a version from the registry that already
+      # has it instead of packing it again.
       - name: Restore packed tarballs
         continue-on-error: true
         uses: actions/download-artifact@484a0b528fb4d7bd804637ccb632e47a0e638317
@@ -219,9 +221,12 @@ jobs:
           token_format: access_token
           create_credentials_file: false
 
+      # Google gets 5 minutes (the 31-package alpha took 33s), so a stalled
+      # upload leaves npm the rest of the job. The step timeout is a backstop.
       - name: Publish packages to Google Artifact Registry
         if: steps.gcp.outcome == 'success'
         continue-on-error: true
+        timeout-minutes: 7
         env:
           GAR_NPM_REGISTRY: https://us-central1-npm.pkg.dev/mastra-cloud/mastra-npm/
           PUBLISH_REGISTRY_TOKEN: ${{ steps.gcp.outputs.access_token }}
@@ -238,10 +243,17 @@ jobs:
             --registry "$GAR_NPM_REGISTRY" \
             --tag ${{ steps.determine-tag.outputs.tag }} \
             --only-prerelease ${{ steps.determine-tag.outputs.tag }} \
-            --pack-dir "$RUNNER_TEMP/tarballs"
+            --pack-dir "$RUNNER_TEMP/tarballs" \
+            --reuse-from https://registry.npmjs.org \
+            --time-limit 5
 
+      # mastra-npm is publicly readable, so --reuse-from needs no Google token.
       - name: Publish packages
-        run: node .github/scripts/publish-packages.mjs --tag ${{ steps.determine-tag.outputs.tag }} --pack-dir "$RUNNER_TEMP/tarballs"
+        run: |
+          node .github/scripts/publish-packages.mjs \
+            --tag ${{ steps.determine-tag.outputs.tag }} \
+            --pack-dir "$RUNNER_TEMP/tarballs" \
+            --reuse-from https://us-central1-npm.pkg.dev/mastra-cloud/mastra-npm
         env:
           NPM_CONFIG_PROVENANCE: true
           REQUIRE_PACKAGE_DOCS: 'true'

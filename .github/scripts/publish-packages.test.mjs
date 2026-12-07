@@ -20,6 +20,8 @@ const script = fileURLToPath(new URL('./publish-packages.mjs', import.meta.url))
 // `tlogConflict` answers a package's next N PUTs with the 409 npm's provenance
 // signing gets from the sigstore transparency log. With `uploadedDespiteConflict`
 // the version still lands, but GETs only see it `lagMs` later, like npm's CDN.
+// A version uploaded here can be read back with its dist.tarball and
+// dist.integrity; `corruptTarballs` serves bytes that don't match.
 async function startRegistry(
   t,
   {
@@ -35,8 +37,10 @@ async function startRegistry(
     readToken,
     // Serve under a path, like Google Artifact Registry's /<project>/<repo>/.
     basePath = '',
+    corruptTarballs = false,
   } = {},
 ) {
+  const tarballs = new Map();
   const versions = new Set(published);
   const visibleAt = new Map();
   const conflicts = new Map(Object.entries(tlogConflict));
@@ -51,6 +55,7 @@ async function startRegistry(
     failures,
     distTags: Object.fromEntries(Object.entries(latest).map(([pkg, version]) => [pkg, { latest: version }])),
     distTagPuts: [],
+    authorizations: [],
   };
   const server = createServer((req, res) => {
     if (!req.url.startsWith(`${basePath}/`)) {
@@ -80,6 +85,14 @@ async function startRegistry(
         return;
       }
       const name = decodeURIComponent(req.url.slice(1));
+      if (req.method === 'GET' && req.headers.authorization) state.authorizations.push(req.headers.authorization);
+      const tarballPath = req.url.match(/^\/-\/tarball\/(.+)\.tgz$/);
+      if (req.method === 'GET' && tarballPath) {
+        const bytes = tarballs.get(decodeURIComponent(tarballPath[1]));
+        res.writeHead(bytes ? 200 : 404, { 'content-type': 'application/octet-stream' });
+        res.end(bytes && corruptTarballs ? Buffer.concat([bytes, Buffer.from('x')]) : bytes);
+        return;
+      }
       if (req.method === 'GET') {
         if (readToken && req.headers.authorization !== `Bearer ${readToken}`) {
           res.writeHead(401, { 'content-type': 'application/json' });
@@ -90,7 +103,19 @@ async function startRegistry(
         const id = scope ? `${scope}/${decodeURIComponent(rest).replace('/', '@')}` : '';
         const visible = versions.has(id) && Date.now() >= (visibleAt.get(id) ?? 0);
         res.writeHead(visible ? 200 : 404, { 'content-type': 'application/json' });
-        res.end('{}');
+        const bytes = tarballs.get(id);
+        res.end(
+          JSON.stringify(
+            bytes
+              ? {
+                  dist: {
+                    tarball: `http://${req.headers.host}${basePath}/-/tarball/${encodeURIComponent(id)}.tgz`,
+                    integrity: `sha512-${createHash('sha512').update(bytes).digest('base64')}`,
+                  },
+                }
+              : {},
+          ),
+        );
         return;
       }
       const packument = JSON.parse(body);
@@ -143,6 +168,7 @@ async function startRegistry(
           return;
         }
         versions.add(`${name}@${version}`);
+        if (attachment) tarballs.set(`${name}@${version}`, Buffer.from(attachment.data, 'base64'));
         state.distTags[name] = { ...state.distTags[name], ...packument['dist-tags'] };
         res.writeHead(200, { 'content-type': 'application/json' });
         res.end('{}');
@@ -233,7 +259,7 @@ test('a release that fails partway can be re-run and publishes only what is left
   const first = await run(cwd, registry.url);
 
   assert.equal(first.status, 1, first.output);
-  assert.match(first.output, /Failed to publish @fx\/memory@1\.0\.0 after 3 attempts/);
+  assert.match(first.output, /Failed to publish @fx\/memory@1\.0\.0 after 3 attempt\(s\)/);
   assert.match(first.output, /Not published because a dependency failed: @fx\/server@1\.0\.0 \(needs @fx\/memory\)/);
   assert.deepEqual([...registry.state.versions].sort(), ['@fx/core@1.0.0', '@fx/stable@1.0.0', '@fx/voice@1.0.0']);
 
@@ -509,4 +535,75 @@ test('--pack-dir uploads the same tarball bytes to every registry it publishes t
   assert.deepEqual(uploads(npm), uploads(google));
   assert.deepEqual(npm.state.publishedBeforeDependency, []);
   for (const put of npm.state.puts) assert.deepEqual(put.distTags, { alpha: '1.0.0' });
+});
+
+// A re-run of the release job that lost the tarballs Google already got (the
+// artifact expired, or the first attempt died before saving it).
+test('--reuse-from uploads the bytes another registry already has when the packed tarball is gone', async t => {
+  const google = await startRegistry(t, { dependencies: releaseDependencies, basePath: '/mastra-cloud/mastra-npm' });
+  const npm = await startRegistry(t, { dependencies: releaseDependencies });
+  const packages = releasePackages.filter(pkg => pkg.name !== '@fx/stable');
+  const cwd = makeWorkspace(t, google.url, packages);
+  appendFileSync(path.join(cwd, '.npmrc'), `${npm.url.replace(/^http:/, '')}/:_authToken=test-token\n`);
+
+  const first = await run(cwd, google.url, ['--tag', 'alpha', '--pack-dir', path.join(cwd, 'first-attempt')]);
+  assert.equal(first.status, 0, first.output);
+  writeFileSync(path.join(cwd, 'packages', '@fx-core', 'index.js'), 'export const rebuilt = true;\n');
+  google.state.authorizations.length = 0;
+  const retry = await run(
+    cwd,
+    npm.url,
+    ['--tag', 'alpha', '--pack-dir', path.join(cwd, 'retry'), '--reuse-from', google.url],
+    { PUBLISH_REGISTRY_TOKEN: 'npm-only-token' },
+  );
+  assert.equal(retry.status, 0, retry.output);
+
+  const uploads = registry =>
+    Object.fromEntries(registry.state.puts.map(put => [`${put.name}@${put.version}`, put.tarballSha512]));
+  assert.equal(Object.keys(uploads(npm)).length, 4);
+  assert.deepEqual(uploads(npm), uploads(google));
+  assert.match(retry.output, /Reusing the published tarball of @fx\/core@1\.0\.0/);
+  // The token for the registry being published to never goes to the other one.
+  assert.ok(google.state.puts.length > 0);
+  assert.deepEqual(google.state.authorizations, []);
+});
+
+test('--reuse-from refuses a downloaded tarball that does not match its integrity', async t => {
+  const google = await startRegistry(t, { dependencies: releaseDependencies, corruptTarballs: true });
+  const npm = await startRegistry(t, { dependencies: releaseDependencies });
+  const packages = releasePackages.filter(pkg => pkg.name === '@fx/core');
+  const cwd = makeWorkspace(t, google.url, packages);
+  appendFileSync(path.join(cwd, '.npmrc'), `${npm.url.replace(/^http:/, '')}/:_authToken=test-token\n`);
+  const first = await run(cwd, google.url, ['--pack-dir', path.join(cwd, 'first-attempt')]);
+  assert.equal(first.status, 0, first.output);
+
+  const retry = await run(cwd, npm.url, ['--pack-dir', path.join(cwd, 'retry'), '--reuse-from', google.url]);
+
+  assert.notEqual(retry.status, 0, retry.output);
+  assert.match(retry.output, /does not match its integrity/);
+  assert.deepEqual(npm.state.puts, []);
+});
+
+// Google goes first in the alpha job; a stalled upload there must leave npm
+// the rest of the job.
+test('--time-limit stops a stalled run, and the next registry still publishes', { timeout: 60_000 }, async t => {
+  const google = await startRegistry(t, { hangPut: { '@fx/voice': 99 }, dependencies: releaseDependencies });
+  const npm = await startRegistry(t, { dependencies: releaseDependencies });
+  const cwd = makeWorkspace(t, google.url, releasePackages);
+  appendFileSync(path.join(cwd, '.npmrc'), `${npm.url.replace(/^http:/, '')}/:_authToken=test-token\n`);
+  const packDir = path.join(cwd, 'tarballs');
+
+  const started = Date.now();
+  const limited = await run(cwd, google.url, ['--pack-dir', packDir, '--time-limit', '0.1']);
+  const seconds = (Date.now() - started) / 1000;
+
+  assert.notEqual(limited.status, 0, limited.output);
+  assert.ok(seconds < 20, `took ${seconds}s with a 6s limit`);
+  assert.match(limited.output, /Reached --time-limit; killed/);
+  assert.match(limited.output, /Failed: .*@fx\/voice@1\.0\.0/);
+  assert.ok(!google.state.versions.has('@fx/voice@1.0.0'));
+
+  const next = await run(cwd, npm.url, ['--pack-dir', packDir, '--reuse-from', google.url]);
+  assert.equal(next.status, 0, next.output);
+  assert.equal(npm.state.versions.size, 5);
 });
