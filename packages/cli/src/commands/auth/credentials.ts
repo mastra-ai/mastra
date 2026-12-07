@@ -7,7 +7,10 @@ import { join } from 'node:path';
 
 import * as p from '@clack/prompts';
 
+import { isInteractive } from '../../utils/interactive.js';
 import { MASTRA_PLATFORM_API_URL } from './client.js';
+
+export { isInteractive };
 
 const CREDENTIALS_DIR = join(homedir(), '.mastra');
 const CREDENTIALS_FILE = join(CREDENTIALS_DIR, 'credentials.json');
@@ -460,10 +463,6 @@ export async function login(signal?: AbortSignal, options: LoginOptions = {}): P
     });
     if (p.isCancel(choice) || choice === cancelValue) throw new LoginCancelledError();
   }
-}
-
-export function isInteractive(): boolean {
-  return Boolean(process.stdin.isTTY && process.stdout.isTTY) && !process.env.CI;
 }
 
 export async function getToken(signal?: AbortSignal, options: LoginOptions = {}): Promise<string> {
