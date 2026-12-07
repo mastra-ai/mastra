@@ -1,18 +1,14 @@
 ---
-title: "Cloudflare | Deploy"
-description: "Run a Mastra server on Cloudflare Workers with a hand-written @mastra/hono Worker entry, D1 storage, and the cf CLI for local development and deployment."
+title: 'Cloudflare | Deploy'
+description: 'Run a Mastra server on Cloudflare Workers with a hand-written @mastra/hono Worker entry, D1 storage, and the cf CLI for local development and deployment.'
 ---
 
-import Steps from "@site/src/components/Steps";
-import StepItem from "@site/src/components/StepItem";
+import Steps from '@site/src/components/Steps';
+import StepItem from '@site/src/components/StepItem';
 
 # Cloudflare
 
 Run your Mastra server on Cloudflare Workers by writing the Worker entry yourself with the [Hono server adapter](/reference/server/hono-adapter). You keep full control of the Worker: its configuration, its bindings, and how each request reaches Mastra. This guide uses Cloudflare's [`cf` CLI](https://www.npmjs.com/package/cf) to run the Worker locally in workerd and deploy it, and [Cloudflare D1](/integrations/databases/cloudflare-d1) for storage.
-
-:::note
-To have `mastra build` generate the Worker and its Wrangler configuration for you instead, use [`CloudflareDeployer`](/reference/deployer/cloudflare).
-:::
 
 ## Before you begin
 
@@ -42,18 +38,7 @@ Install Mastra, the Hono adapter, and D1 storage:
 npm install @mastra/core@latest @mastra/hono@latest @mastra/memory@latest @mastra/cloudflare-d1@latest hono@latest zod@latest
 ```
 
-Use these versions or later:
-
-| Package | Minimum version |
-| - | - |
-| `@mastra/core` | 1.88.0 |
-| `@mastra/server` | 1.88.0 |
-| `@mastra/hono` | 1.7.30 |
-| `@mastra/schema-compat` | 1.4.3 |
-| `@mastra/observability` | 1.25.0 |
-| `zod` | 4.5.0 |
-
-`@mastra/server` and `@mastra/schema-compat` are installed as dependencies of `@mastra/hono` and `@mastra/core`. You only need `@mastra/observability` if you configure [tracing](#send-traces). Earlier Zod versions take longer to load and can push a Worker over Cloudflare's startup time limit.
+You only need `@mastra/observability` if you configure [tracing](#send-traces). Keep Zod up to date: older releases take longer to load and can push a Worker over Cloudflare's startup time limit.
 
 ## Configure the project
 
@@ -424,5 +409,4 @@ Generate binding types with `npx wrangler types`, run locally with `npx vite dev
 
 - [Hono adapter reference](/reference/server/hono-adapter)
 - [Cloudflare D1 storage](/integrations/databases/cloudflare-d1)
-- [`CloudflareDeployer` reference](/reference/deployer/cloudflare)
 - [Server adapters](/docs/server/server-adapters)
