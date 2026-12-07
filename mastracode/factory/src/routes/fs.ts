@@ -1084,9 +1084,9 @@ export function parseWorkspaceChangeStats(output: string) {
   return stats;
 }
 
-/** Changes that could not be read, and why. */
-function unavailableWorkspaceChanges(workspacePath: string, reason: WorkspaceUnavailableReason): WorkspaceChanges {
-  return { workspacePath, available: false, reason, changes: [] };
+/** Changes that could not be read, and why; no reason for a path that names no Factory session. */
+function unavailableWorkspaceChanges(workspacePath: string, reason?: WorkspaceUnavailableReason): WorkspaceChanges {
+  return { workspacePath, available: false, ...(reason ? { reason } : {}), changes: [] };
 }
 
 function isWorkspaceChangesScope(value: string): value is WorkspaceChangesScope {
@@ -1290,11 +1290,11 @@ function prefixedEntries<T>(prefix: string, entries: Map<string, T>): [string, T
   return Array.from(entries, ([path, value]): [string, T] => [`${prefix}${path}`, value]);
 }
 
-/** Patches that could not be read, and why. */
+/** Patches that could not be read, and why; no reason for a path that names no Factory session. */
 function unavailableWorkspacePatches(
   workspacePath: string,
   scope: WorkspaceChangesScope,
-  reason: WorkspaceUnavailableReason,
+  reason?: WorkspaceUnavailableReason,
 ): WorkspaceChangePatches {
   return { ...unavailableWorkspaceChanges(workspacePath, reason), scope, patches: {}, omittedPatches: {} };
 }
@@ -1488,8 +1488,9 @@ export function buildFsRoutes(options: { root?: string; sessionFs?: SessionFsDep
         if (!workspacePath) return c.json({ error: 'Missing required query param: workspacePath' }, 400);
         try {
           const session = await resolveAuthorizedSession(loose(c), sessionFs, workspacePath);
-          // A path that names no Factory session has no sandbox to read changes from.
-          if (!session || !sessionFs) return c.json(unavailableWorkspaceChanges(workspacePath, 'unsupported'));
+          // A path that names no Factory session (deleted, or a local path) has no
+          // sandbox to wake, so no reason invites the UI to offer one.
+          if (!session || !sessionFs) return c.json(unavailableWorkspaceChanges(workspacePath));
           return c.json(await listSessionWorkspaceChanges(session, sessionFs));
         } catch (error) {
           if (error instanceof SessionSandboxGoneError)
@@ -1509,7 +1510,7 @@ export function buildFsRoutes(options: { root?: string; sessionFs?: SessionFsDep
         if (!isWorkspaceChangesScope(scope)) return c.json({ error: 'scope must be branch or uncommitted' }, 400);
         try {
           const session = await resolveAuthorizedSession(loose(c), sessionFs, workspacePath);
-          if (!session || !sessionFs) return c.json(unavailableWorkspacePatches(workspacePath, scope, 'unsupported'));
+          if (!session || !sessionFs) return c.json(unavailableWorkspacePatches(workspacePath, scope));
           return c.json(await listSessionWorkspacePatches(session, scope, sessionFs));
         } catch (error) {
           if (error instanceof SessionSandboxGoneError) {

@@ -975,6 +975,24 @@ describe('live session file tree', () => {
     expect(create).not.toHaveBeenCalled();
   });
 
+  it('gives no reason for changes of a path that names no Factory session, so nothing offers to wake it', async () => {
+    const { deps } = makeSessionFs();
+    deps.sessions.getBySessionId = vi.fn(async () => null);
+
+    const changes = await (await requestSessionRoute('/web/workspace/changes', deps))('?workspacePath=deleted');
+    const patches = await (await requestSessionRoute('/web/workspace/changes/patches', deps))('?workspacePath=deleted');
+
+    expect(await changes.json()).toEqual({ workspacePath: 'deleted', available: false, changes: [] });
+    expect(await patches.json()).toEqual({
+      workspacePath: 'deleted',
+      available: false,
+      changes: [],
+      scope: 'branch',
+      patches: {},
+      omittedPatches: {},
+    });
+  });
+
   it('fails closed when git cannot say what is ignored', async () => {
     const { executeCommand } = await seedHostCheckouts();
     const host = executeCommand.getMockImplementation()!;

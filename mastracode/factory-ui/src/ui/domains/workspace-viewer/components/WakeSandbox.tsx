@@ -16,8 +16,10 @@ const MESSAGES: Record<WorkspaceUnavailableReason, string> = {
 };
 
 /**
- * A server that predates `reason` sends none. There `available: false` meant
- * the sandbox wasn't running in that process.
+ * No reason comes from a server that predates the field, where
+ * `available: false` meant the sandbox wasn't running in that process, or
+ * for a path that names no Factory session. Both keep the wording they had
+ * before reasons existed.
  */
 const NO_REASON_MESSAGE = "The sandbox isn't running.";
 

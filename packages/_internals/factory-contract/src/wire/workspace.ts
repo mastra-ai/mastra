@@ -73,15 +73,15 @@ export interface WorkspaceTreeEntry {
 }
 
 /**
- * Why a session's workspace could not be read. Every `available: false`
- * response carries one; a response without it comes from a server that
- * predates this field.
+ * Why a session's workspace could not be read. A response for a path that
+ * names no Factory session carries no reason; every other `available: false`
+ * from this server does. A server that predates this field sends none.
  * - `not-started`: no VM id is stored for the session (always the case on a
  *   local sandbox), or this server holds the session's sandbox but hasn't
  *   started it. Says nothing about whether a VM is running.
  * - `gone`: the session's VM no longer exists.
  * - `unsupported`: this server can't attach to the stored VM without starting
- *   it (Docker and custom sandboxes), or the path names no Factory session.
+ *   it (Docker and custom sandboxes).
  * - `attach-failed`: attaching to the VM failed; a retry may work.
  * - `unreadable`: the sandbox was reached, but git could not read the checkout.
  */
