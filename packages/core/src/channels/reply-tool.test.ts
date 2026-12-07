@@ -1,7 +1,8 @@
 import { describe, expect, it, vi } from 'vitest';
 import { RequestContext } from '../request-context';
-import { CHAT_CHANNEL_RENDER_CONTEXT_KEY } from './output-processor';
+import { InMemoryStore } from '../storage';
 
+import { CHAT_CHANNEL_RENDER_CONTEXT_KEY } from './output-processor';
 import { ChannelReplyStreamProcessor, createChannelReplyTool, partialStringField, REPLY_TOOL_NAME } from './reply-tool';
 import type { ChannelReplyOptions } from './reply-tool';
 import { markNewChannelThread } from './thread-link-processor';
@@ -203,6 +204,99 @@ describe('reply_in_thread', () => {
     await tool.execute({ text: 'The build finished: all green.' }, {});
 
     expect(post).toHaveBeenCalledWith({ markdown: 'The build finished: all green.' });
+  });
+});
+
+describe('reply_in_thread run again for the same call', () => {
+  // A memory thread in a store every "process" shares, as Postgres or LibSQL is.
+  async function sharedThread() {
+    const storage = new InMemoryStore();
+    const memory = (await storage.getStore('memory'))!;
+    await memory.saveThread({
+      thread: { id: 'thread-1', resourceId: 'resource-1', title: 't', createdAt: new Date(), updatedAt: new Date() },
+    });
+    const mastra = { getStorage: () => storage, getLogger: () => undefined };
+    const call = (toolCallId: string, runId = 'run-1') => ({
+      mastra,
+      agent: { toolCallId, runId, threadId: 'thread-1', resourceId: 'resource-1' },
+    });
+    return { memory, call };
+  }
+
+  it('posts once when the tool step runs again, on this process or another', async () => {
+    const { call } = await sharedThread();
+    const { requestContext, post } = channelRun({ streaming: false });
+
+    await expect((await replyTool(requestContext)).execute({ text: 'On it.' }, call('call-1'))).resolves.toEqual({
+      posted: true,
+    });
+    // The retry: a tool rebuilt from a fresh request context, as another worker builds it.
+    const elsewhere = channelRun({ streaming: false, post });
+    await expect(
+      (await replyTool(elsewhere.requestContext)).execute({ text: 'On it.' }, call('call-1')),
+    ).resolves.toEqual({ posted: true });
+
+    expect(post).toHaveBeenCalledTimes(1);
+  });
+
+  it('posts again when the first attempt failed to post', async () => {
+    const { call } = await sharedThread();
+    const post = vi.fn().mockRejectedValueOnce(new Error('rate_limited')).mockResolvedValue({});
+    const { requestContext } = channelRun({ streaming: false, post });
+    const tool = await replyTool(requestContext);
+
+    await expect(tool.execute({ text: 'On it.' }, call('call-1'))).rejects.toThrow('rate_limited');
+    await tool.execute({ text: 'On it.' }, call('call-1'));
+
+    expect(post).toHaveBeenCalledTimes(2);
+  });
+
+  it('posts every distinct call, including one from another run that reuses the call id', async () => {
+    const { call, memory } = await sharedThread();
+    const { requestContext, post } = channelRun({ streaming: false });
+    const tool = await replyTool(requestContext);
+
+    await tool.execute({ text: 'On it.' }, call('call-1'));
+    await tool.execute({ text: 'Done.' }, call('call-2'));
+    await tool.execute({ text: 'Again.' }, call('call-1', 'run-2'));
+
+    expect(post).toHaveBeenCalledTimes(3);
+    expect((await memory.getThreadById({ threadId: 'thread-1' }))?.metadata).toEqual({
+      mastra__channelReplies: ['run-1:call-1', 'run-1:call-2', 'run-2:call-1'],
+    });
+  });
+
+  it('deletes the streamed preview of a call an earlier attempt already posted', async () => {
+    const { call } = await sharedThread();
+    const remove = vi.fn(async () => {});
+    const post = vi.fn(async (message: unknown) => {
+      if (typeof message === 'object' && message && Symbol.asyncIterator in message) {
+        for await (const _ of message as AsyncIterable<string>);
+      }
+      return { delete: remove };
+    });
+    const first = channelRun({ post: post as never });
+    await (await replyTool(first.requestContext)).execute({ text: 'On it.' }, call('call-1'));
+
+    const retry = channelRun({ post: post as never });
+    const processor = new ChannelReplyStreamProcessor(stashed);
+    const state: Record<string, unknown> = {};
+    const chunk = (type: string, payload: Record<string, unknown>) =>
+      processor.processOutputStream({
+        part: { type, runId: 'run-1', from: 'AGENT', payload } as never,
+        streamParts: [],
+        state,
+        requestContext: retry.requestContext,
+        abort: (() => {
+          throw new Error('abort');
+        }) as never,
+      } as never);
+    await chunk('tool-call-input-streaming-start', { toolCallId: 'call-1', toolName: REPLY_TOOL_NAME });
+    await chunk('tool-call-delta', { toolCallId: 'call-1', argsTextDelta: '{"text":"On it.' });
+    await (await replyTool(retry.requestContext)).execute({ text: 'On it.' }, call('call-1'));
+
+    expect(post).toHaveBeenCalledTimes(2);
+    expect(remove).toHaveBeenCalledTimes(1);
   });
 });
 

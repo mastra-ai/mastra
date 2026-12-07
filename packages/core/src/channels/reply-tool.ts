@@ -6,6 +6,7 @@ import type { OutputResult, Processor, ProcessOutputResultArgs, ProcessOutputStr
 import type { RequestContext } from '../request-context';
 import type { ChunkType } from '../stream';
 import { createTool } from '../tools';
+import type { ToolExecutionContext } from '../tools/types';
 import type { ChannelToolName } from './chat-tools';
 import type { ChatChannelRenderContext } from './output-processor';
 import { DEFAULT_LINK_LABEL, NEW_CHANNEL_THREAD_KEY } from './thread-link-processor';
@@ -56,13 +57,21 @@ export function createChannelReplyTool(requestContext: RequestContext, options: 
         'Post a message in this chat thread. Use it for anything the people there should see: a short note that you are starting a longer job, a question you need answered, and the outcome when you finish. Post when you have something new; do not repeat yourself or post that nothing changed. If a turn on this thread ends with plain text and no post, that text is posted for you. To stay quiet, do not call it and end your turn with an empty message.',
       inputSchema: replyInput,
       execute: async (input, context) => {
+        // A tool step can run again after its post went out: its worker died, or the
+        // step was retried, before the result was saved. Claim the call first so the
+        // retry, here or on another process, doesn't post the reply a second time.
+        const claim = await claimReply(context);
+        const toolCallId = context?.agent?.toolCallId;
+        const streamed = toolCallId ? replyStreams(requestContext).get(toolCallId) : undefined;
+        if (toolCallId) replyStreams(requestContext).delete(toolCallId);
+        if (claim === 'taken') {
+          await streamed?.discard();
+          return { posted: true };
+        }
         const link = claimFirstReplyLink(requestContext, options.link);
         const suffix = link ? `\n\n[${options.link?.label ?? DEFAULT_LINK_LABEL}](${link})` : '';
         // ChannelReplyStreamProcessor may already be streaming this call's text
         // into the thread; finish that post rather than posting it again.
-        const toolCallId = context?.agent?.toolCallId;
-        const streamed = toolCallId ? replyStreams(requestContext).get(toolCallId) : undefined;
-        if (toolCallId) replyStreams(requestContext).delete(toolCallId);
         try {
           if (!streamed || !(await streamed.finish(input.text, suffix))) {
             const render = await resolveRender(requestContext);
@@ -71,12 +80,64 @@ export function createChannelReplyTool(requestContext: RequestContext, options: 
           }
         } catch (error) {
           if (link) requestContext.set(LINKED_KEY, undefined satisfies LinkState);
+          await claim?.release();
           throw error;
         }
         if (link) requestContext.set(LINKED_KEY, 'posted' satisfies LinkState);
         return { posted: true };
       },
     }),
+  };
+}
+
+/** Thread metadata: the `reply_in_thread` calls that already posted (or started to), newest last. */
+const REPLIES_KEY = 'mastra__channelReplies';
+const KEPT_REPLIES = 100;
+
+/**
+ * Records this call on the run's memory thread, atomically where the store is
+ * transactional. Resolves `taken` when an earlier attempt of the same call got
+ * there first; that attempt posted, or died while posting, so this one skips:
+ * a lost reply is rarer here than a duplicate. Without a memory thread there is
+ * nothing to record in and the call always posts.
+ */
+async function claimReply(
+  context: ToolExecutionContext | undefined,
+): Promise<'taken' | { release(): Promise<void> } | undefined> {
+  const { toolCallId, threadId, resourceId, runId } = context?.agent ?? {};
+  const memoryStore = threadId && toolCallId ? await context?.mastra?.getStorage()?.getStore('memory') : undefined;
+  if (!memoryStore || !threadId) return undefined;
+  const key = `${runId ?? ''}:${toolCallId}`;
+  const claimed = (metadata: Record<string, unknown> | undefined) =>
+    Array.isArray(metadata?.[REPLIES_KEY]) ? (metadata[REPLIES_KEY] as string[]) : [];
+  let taken = false;
+  try {
+    const thread = await memoryStore.updateThreadMetadata({
+      id: threadId,
+      resourceId,
+      update: latest => {
+        const keys = claimed(latest.metadata);
+        taken = keys.includes(key);
+        return taken ? undefined : { [REPLIES_KEY]: [...keys, key].slice(-KEPT_REPLIES) };
+      },
+    });
+    if (!thread) return undefined;
+  } catch (error) {
+    context?.mastra?.getLogger()?.warn('[channels] could not record a reply; posting it unrecorded', { error });
+    return undefined;
+  }
+  if (taken) return 'taken';
+  return {
+    // The post failed, so a retry should post.
+    release: async () => {
+      await memoryStore
+        .updateThreadMetadata({
+          id: threadId,
+          resourceId,
+          update: latest => ({ [REPLIES_KEY]: claimed(latest.metadata).filter(k => k !== key) }),
+        })
+        .catch(() => {});
+    },
   };
 }
 
