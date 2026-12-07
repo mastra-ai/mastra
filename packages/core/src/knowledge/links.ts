@@ -511,12 +511,14 @@ export async function resolveKnowledgeBodyKeyRefs(
   const parentPath = chain.slice(0, -1);
   const selfRewrites: KnowledgeWrittenBodyLinks['rewritten'] = [];
   if (self) {
+    // Names match as the index reads them, case-insensitive; keys match exactly, as path lookups do.
     const own = new Set<string>();
+    const ownExact = new Set<string>();
     const selfRef =
       self.key && scope?.isScope && scope.address && parentPath.every(page => page.key)
         ? `${scope.address}#${[...parentPath.map(page => page.key!).reverse(), self.key].join('/')}`
         : undefined;
-    if (selfRef) own.add(knowledgeLinkRefKey(selfRef));
+    if (selfRef) ownExact.add(selfRef);
     // A ref the index reads as a name (no "#" past its start) resolves after the write as the store
     // will be: the page under its new name, not under its old one. It is left as written when that
     // leaves one page with the name in the scope, or none there and one anywhere.
@@ -537,14 +539,15 @@ export async function resolveKnowledgeBodyKeyRefs(
       knowledgeLinkRefKey(selfRef).length <= MAX_KNOWLEDGE_PAGE_LINK_REF_LENGTH
     ) {
       for (const ref of keys) {
-        if (!own.has(knowledgeLinkRefKey(ref)) && knowledgeLinkRefKey(ref) === knowledgeLinkRefKey(self.key!)) {
+        if (ref === self.key && !own.has(knowledgeLinkRefKey(ref))) {
           selfRewrites.push({ ref, to: selfRef });
-          own.add(knowledgeLinkRefKey(ref));
+          ownExact.add(ref);
         }
       }
     }
-    missing = missing.filter(ref => !own.has(knowledgeLinkRefKey(ref)));
-    keys = keys.filter(ref => !own.has(knowledgeLinkRefKey(ref)));
+    const isOwn = (ref: string) => ownExact.has(ref) || own.has(knowledgeLinkRefKey(ref));
+    missing = missing.filter(ref => !isOwn(ref));
+    keys = keys.filter(ref => !isOwn(ref));
     if (!missing.length && !selfRewrites.length) return { body: input.body, rewritten: [], unresolved: [] };
   }
 

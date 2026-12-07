@@ -360,6 +360,26 @@ describe('knowledge_page write: [[key]] links', () => {
     ).toEqual([result.page.id]);
   });
 
+  it("matches the new page's own key exactly, as path lookups do, so a key differing in case still finds its page", async () => {
+    const { call, create, body } = setup();
+    await create('Hub', 'hub');
+    await create('Other', 'Topic', 'org:acme#hub');
+
+    const result = await call({
+      scope: 'org:acme',
+      parent: 'org:acme#hub',
+      key: 'topic',
+      name: 'Main',
+      body: 'Them: [[Topic]]. Me: [[topic]].',
+    });
+
+    expect(await body(result.page.id)).toBe('Them: [[org:acme#hub/Topic]]. Me: [[org:acme#hub/topic]].');
+    expect(result.rewrittenLinks).toEqual([
+      { ref: 'topic', to: 'org:acme#hub/topic' },
+      { ref: 'Topic', to: 'org:acme#hub/Topic' },
+    ]);
+  });
+
   it('on an edit that renames a page away from a shared name, leaves the link for the page left with that name', async () => {
     const { call, create, body, out } = setup();
     await create('Hub', 'hub');
