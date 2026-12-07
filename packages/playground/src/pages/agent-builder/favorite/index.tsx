@@ -6,7 +6,6 @@ import { PageLayout } from '@mastra/playground-ui/components/PageLayout';
 import { SearchInput, listSearchProps } from '@mastra/playground-ui/components/SearchInput';
 import { Txt } from '@mastra/playground-ui/components/Txt';
 import { PermissionDenied } from '@mastra/playground-ui/domains/auth/components/permission-denied';
-import { SessionExpired } from '@mastra/playground-ui/domains/auth/components/session-expired';
 import { IconStar } from '@mastra/playground-ui/icons/central/IconStar';
 import { controlStateColorTransition } from '@mastra/playground-ui/primitives/transitions';
 import { quietTextHover } from '@mastra/playground-ui/primitives/typography';
@@ -25,6 +24,7 @@ import {
   SkillBuilderListSkeleton,
 } from '@/domains/agent-builder/components/skill-list/skill-builder-list';
 import { useBuilderAgentFeatures } from '@/domains/agent-builder/hooks/use-builder-agent-features';
+import { StudioSessionExpired } from '@/domains/auth/components/studio-session-expired';
 
 type Tab = 'agents' | 'skills';
 
@@ -63,7 +63,7 @@ export default function AgentBuilderFavoritePage() {
     if (is401UnauthorizedError(error)) {
       return (
         <div className="flex items-center justify-center pt-10">
-          <SessionExpired />
+          <StudioSessionExpired />
         </div>
       );
     }

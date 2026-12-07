@@ -6,14 +6,13 @@ import { PageHeader } from '@mastra/playground-ui/components/PageHeader';
 import { PageLayout } from '@mastra/playground-ui/components/PageLayout';
 import { SearchInput, listSearchProps } from '@mastra/playground-ui/components/SearchInput';
 import { PermissionDenied } from '@mastra/playground-ui/domains/auth/components/permission-denied';
-import { SessionExpired } from '@mastra/playground-ui/domains/auth/components/session-expired';
 import { AgentIcon } from '@mastra/playground-ui/icons/AgentIcon';
 import { IconPlusMedium } from '@mastra/playground-ui/icons/central/IconPlusMedium';
 import { useLinkComponent } from '@mastra/playground-ui/lib/framework';
 import { is401UnauthorizedError, is403ForbiddenError } from '@mastra/playground-ui/utils/errors';
 import { useStoredAgents } from '@mastra/react/hooks/agents';
-
 import { useCurrentUser } from '@mastra/react/hooks/auth';
+
 import { useMemo, useState } from 'react';
 import {
   AgentBuilderList,
@@ -21,6 +20,7 @@ import {
 } from '@/domains/agent-builder/components/agent-list/agent-builder-list';
 import { useAgentBuilderAllowedModels } from '@/domains/agent-builder/hooks/use-agent-builder-allowed-models';
 import { useBuilderAgentAccess } from '@/domains/agent-builder/hooks/use-builder-agent-access';
+import { StudioSessionExpired } from '@/domains/auth/components/studio-session-expired';
 
 export default function AgentBuilderAgentsPage() {
   const { data: currentUser, isLoading: isCurrentUserLoading } = useCurrentUser();
@@ -56,7 +56,7 @@ export default function AgentBuilderAgentsPage() {
       if (is401UnauthorizedError(error)) {
         return (
           <div className="flex items-center justify-center pt-10">
-            <SessionExpired />
+            <StudioSessionExpired />
           </div>
         );
       }
