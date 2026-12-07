@@ -19,7 +19,7 @@ To have `mastra build` generate the Worker and its Wrangler configuration for yo
 You'll need:
 
 - A [Cloudflare](https://cloudflare.com/) account, which you only need when you deploy
-- Node.js 22.23 or later
+- Node.js 22.23+, 24.22+, or 26.12+, which `cf` requires
 
 The `cf` CLI is a release candidate, so its commands and configuration can still change.
 
@@ -31,7 +31,7 @@ Cloudflare Workers use an ephemeral filesystem, so any storage you configure (in
 
 Create a Worker project with `cf`:
 
-```bash
+```bash npm2yarn
 npx cf@latest init mastra-worker
 cd mastra-worker
 ```
@@ -119,15 +119,24 @@ export default defineConfig({
 
 ## Create the Mastra instance
 
-Worker bindings such as `env.DB` are passed to each request, so create Mastra in a function that takes `env`:
+Create Mastra in a function the entry file calls on the first request. Import `env` from `cloudflare:workers` and wrap the D1 binding so it's read on each query:
 
 ```typescript title="src/mastra/index.ts"
+import { env } from 'cloudflare:workers'
 import { Mastra } from '@mastra/core/mastra'
 import { Agent } from '@mastra/core/agent'
 import { Memory } from '@mastra/memory'
 import { D1Store } from '@mastra/cloudflare-d1'
 
-export function createMastra(env: Env) {
+// Read env.DB on each query instead of once.
+const db = new Proxy({} as D1Database, {
+  get(_, key) {
+    const value = Reflect.get(env.DB, key)
+    return typeof value === 'function' ? value.bind(env.DB) : value
+  },
+})
+
+export function createMastra() {
   const assistant = new Agent({
     id: 'assistant',
     name: 'Assistant',
@@ -140,10 +149,12 @@ export function createMastra(env: Env) {
 
   return new Mastra({
     agents: { assistant },
-    storage: new D1Store({ id: 'd1-storage', binding: env.DB }),
+    storage: new D1Store({ id: 'd1-storage', binding: db }),
   })
 }
 ```
+
+The entry file reuses this Mastra instance for the life of the isolate. When you deploy a change to bindings only, Cloudflare can keep running isolates, so an instance that held on to the first `env.DB` would keep using the old database. Reading the binding on each query avoids that.
 
 The `Env` type comes from the binding types `cf` generates. Run `npx cf workers types` after changing `cloudflare.config.ts` to update them.
 
@@ -156,32 +167,54 @@ Create the Hono app and Mastra on the first request, then reuse them for the res
 ```typescript title="src/index.ts"
 import { Hono } from 'hono'
 import { MastraServer } from '@mastra/hono'
-import type { Mastra } from '@mastra/core/mastra'
 import { createMastra } from './mastra'
+import { flushAfterResponse } from './flush'
 
-let app: { hono: Hono; mastra: Mastra } | undefined
+async function createApp() {
+  const mastra = createMastra()
+  const hono = new Hono()
+  await new MastraServer({ app: hono, mastra }).init()
+  return { hono, mastra }
+}
+
+let app: ReturnType<typeof createApp> | undefined
 
 export default {
   async fetch(request, env, ctx) {
-    if (!app) {
-      const mastra = createMastra(env)
-      const hono = new Hono()
-      await new MastraServer({ app: hono, mastra }).init()
-      app = { hono, mastra }
-    }
-
-    const response = await app.hono.fetch(request, env, ctx)
-    ctx.waitUntil(app.mastra.observability.flush())
-    return response
+    app ??= createApp().catch(error => {
+      app = undefined
+      throw error
+    })
+    const { hono, mastra } = await app
+    const response = await hono.fetch(request, env, ctx)
+    return flushAfterResponse(response, mastra, ctx)
   },
 } satisfies ExportedHandler<Env>
 ```
+
+Requests that arrive while setup is running wait for the same setup. If setup fails, the entry clears `app` so the next request tries again.
 
 Pass `ctx` to `app.hono.fetch()`. Mastra uses it to keep work running after the response is sent, such as generating a thread title. Without `ctx`, the Worker stops that work when the response ends and the thread stays untitled.
 
 ### Send traces
 
-The Hono adapter doesn't flush traces when a request ends. The `ctx.waitUntil(app.mastra.observability.flush())` line sends buffered spans after the response. Keep it if you configure [observability](/docs/observability/overview); without observability, `flush()` does nothing.
+The Hono adapter doesn't flush traces when a request ends. `flushAfterResponse()` sends buffered spans with `ctx.waitUntil(mastra.observability.flush())` once the response body has been sent. Waiting for the body matters for streaming routes: the response is returned while the agent is still running, so a flush at that point would miss the spans that end later.
+
+```typescript title="src/flush.ts"
+import type { Mastra } from '@mastra/core/mastra'
+
+export function flushAfterResponse(response: Response, mastra: Mastra, ctx: ExecutionContext) {
+  if (!response.body) {
+    ctx.waitUntil(mastra.observability.flush())
+    return response
+  }
+  const { readable, writable } = new TransformStream()
+  ctx.waitUntil(response.body.pipeTo(writable).finally(() => mastra.observability.flush()))
+  return new Response(readable, response)
+}
+```
+
+Keep it if you configure [observability](/docs/observability/overview); without observability, `flush()` does nothing.
 
 ## Run locally
 
@@ -193,7 +226,7 @@ OPENAI_API_KEY=sk-...
 
 Start the Worker in workerd:
 
-```bash
+```bash npm2yarn
 npx cf dev
 ```
 
@@ -219,7 +252,7 @@ curl -X POST http://localhost:8787/api/agents/assistant/generate \
   <StepItem>
     Log in to Cloudflare:
 
-    ```bash
+    ```bash npm2yarn
     npx cf auth login
     ```
   </StepItem>
@@ -227,7 +260,7 @@ curl -X POST http://localhost:8787/api/agents/assistant/generate \
   <StepItem>
     Deploy the Worker and upload its secrets from `.env`:
 
-    ```bash
+    ```bash npm2yarn
     npx cf deploy --secrets-file .env
     ```
 
@@ -247,7 +280,7 @@ curl -X POST http://localhost:8787/api/agents/assistant/generate \
 
 Cloudflare runs the Worker's top-level code when you upload it, and rejects Workers whose startup takes too long. You can do less work there by creating Mastra at module scope and loading the Hono adapter on the first request.
 
-Bindings aren't available while Cloudflare validates the upload, so read `env.DB` lazily. Import `env` from `cloudflare:workers` and wrap the binding so it's only read when D1 is queried:
+Bindings aren't available while Cloudflare validates the upload. The D1 wrapper from [Create the Mastra instance](#create-the-mastra-instance) only reads `env.DB` when D1 is queried, so you can create Mastra at module scope:
 
 ```typescript title="src/mastra/index.ts"
 import { env } from 'cloudflare:workers'
@@ -285,6 +318,7 @@ Then import `hono` and `@mastra/hono` dynamically, so they load on the first req
 ```typescript title="src/index.ts"
 import type { Hono } from 'hono'
 import { mastra } from './mastra'
+import { flushAfterResponse } from './flush'
 
 let app: Promise<Hono> | undefined
 
@@ -302,13 +336,12 @@ export default {
       throw error
     })
     const response = await (await app).fetch(request, env, ctx)
-    ctx.waitUntil(mastra.observability.flush())
-    return response
+    return flushAfterResponse(response, mastra, ctx)
   },
 } satisfies ExportedHandler<Env>
 ```
 
-If setup fails, the entry clears `app` so the next request tries again. In local profiling, this cut startup time by about 20%. Measure your own Worker with `npx wrangler check startup`.
+In local profiling, this cut startup time by about 20%. Measure your own Worker with `npx wrangler check startup`.
 
 ## Channels
 
@@ -344,7 +377,13 @@ The Worker entry and Mastra instance don't depend on `cf`. To use Vite and Wrang
 npm install -D vite @cloudflare/vite-plugin wrangler
 ```
 
-Configure the Worker in `wrangler.jsonc`:
+Create the D1 database:
+
+```bash npm2yarn
+npx wrangler d1 create mastra-db
+```
+
+Configure the Worker in `wrangler.jsonc`, replacing `<your-database-id>` with the `database_id` the command printed:
 
 ```json title="wrangler.jsonc"
 {
@@ -370,7 +409,7 @@ export default defineConfig({
 })
 ```
 
-Generate binding types with `npx wrangler types`, run locally with `npx vite dev`, and deploy with `npx vite build && npx wrangler deploy`.
+Generate binding types with `npx wrangler types`, run locally with `npx vite dev`, and deploy with `npx vite build && npx wrangler deploy --secrets-file .env`.
 
 ## Related
 
