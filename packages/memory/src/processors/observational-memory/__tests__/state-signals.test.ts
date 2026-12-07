@@ -214,10 +214,18 @@ describe('observationalMemory.stateSignals', () => {
     expect(conversation(prompt).join('\n')).not.toContain('<observational-memory>');
   });
 
-  it('still returns the sections from Memory.getContext()', async () => {
-    const { memory } = await setup({ stateSignals: true });
+  it('returns current sections without a stale stored snapshot from Memory.getContext()', async () => {
+    const { run, memory, setHints } = await setup({ stateSignals: true });
+    await run('first');
+    await setHints({ currentTask: 'Fix the flaky test', suggestedResponse: 'Ask which test' });
+    const before = await memory.recall({ threadId, resourceId, perPage: false });
     const context = await memory.getContext({ threadId, resourceId });
+    const after = await memory.recall({ threadId, resourceId, perPage: false });
 
-    expect(JSON.stringify(context)).toContain('Ship the report');
+    expect(context.systemMessage).toContain('<current-task>\nFix the flaky test\n</current-task>');
+    expect(JSON.stringify(context.messages)).not.toContain('Ship the report');
+    expect(JSON.stringify(context.messages)).not.toContain('<observational-memory>');
+    expect(context.messages.some(m => m.role === 'user')).toBe(true);
+    expect(after.messages).toEqual(before.messages);
   });
 });

@@ -3300,6 +3300,13 @@ ${workingMemory}`;
     /** Formatted context blocks from other threads (resource scope only). */
     otherThreadsContext: string | undefined;
   }> {
+    return this.getContextInternal(opts);
+  }
+
+  private async getContextInternal(
+    opts: Parameters<Memory['getContext']>[0],
+    keepStateSnapshot = false,
+  ): ReturnType<Memory['getContext']> {
     const { threadId, resourceId, memoryConfig, runState } = opts;
     const config = this.getMergedThreadConfig(memoryConfig);
     const memoryStore = await this.getMemoryStore();
@@ -3379,13 +3386,16 @@ ${workingMemory}`;
     let messages: MastraDBMessage[];
     if (omEngine && omRecord) {
       const boundary = omRecord.lastObservedAt ? new Date(omRecord.lastObservedAt).toISOString() : '';
-      const loadMessages = () => omEngine.loadUnobservedMessages({ threadId, resourceId, keepStateSnapshot: true });
+      const loadMessages = () => omEngine.loadUnobservedMessages({ threadId, resourceId, keepStateSnapshot });
       const scopeKey =
         omEngine.scope === 'resource' && resourceId
           ? `resource:${resourceId}:thread:${threadId}`
           : `thread:${threadId}`;
       messages = runState
-        ? await runState.load(`observational-memory:messages:${scopeKey}:${boundary}`, loadMessages)
+        ? await runState.load(
+            `observational-memory:messages:${scopeKey}:${boundary}:${keepStateSnapshot ? 'snapshot' : 'context'}`,
+            loadMessages,
+          )
         : await loadMessages();
     } else {
       // No OM: load recent messages
@@ -5572,9 +5582,16 @@ Notes:
     }
 
     const { ObservationalMemoryProcessor } = await import('./processors/observational-memory');
-    return new ObservationalMemoryProcessor(engine, this, {
-      temporalMarkers: effectiveConfig.temporalMarkers,
-    });
+    return new ObservationalMemoryProcessor(
+      engine,
+      {
+        // The processor needs the stored snapshot to deduplicate state signals; public context reads use system sections.
+        getContext: opts => this.getContextInternal(opts, true),
+        persistMessages: (messages, generatedMessageIds) => this.persistMessages(messages, generatedMessageIds),
+        getPersistedMessages: (threadId, ids) => this.getPersistedMessages(threadId, ids),
+      },
+      { temporalMarkers: effectiveConfig.temporalMarkers },
+    );
   }
 
   /**
