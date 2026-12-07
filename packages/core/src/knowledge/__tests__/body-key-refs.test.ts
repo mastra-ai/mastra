@@ -338,6 +338,54 @@ describe('knowledge_page write: [[key]] links', () => {
     expect(await store.listPageBodyLinkSourcesByRef!({ refs: ['topic'], toPageIds: [page.id] })).toEqual([page.id]);
   });
 
+  it("rewrites a bare link to the new page's own key to its full ref, not a nearby page with that key", async () => {
+    const { call, create, body, storage } = setup();
+    await create('Hub', 'hub');
+    await create('Sub', 'sub', 'org:acme#hub');
+    await create('Elsewhere', 'topic', 'org:acme#hub/sub');
+
+    const result = await call({
+      scope: 'org:acme',
+      parent: 'org:acme#hub',
+      key: 'topic',
+      name: 'Main',
+      body: 'Me: [[topic]].',
+    });
+
+    expect(await body(result.page.id)).toBe('Me: [[org:acme#hub/topic]].');
+    expect(result.rewrittenLinks).toEqual([{ ref: 'topic', to: 'org:acme#hub/topic' }]);
+    const store = (await storage.getStore('knowledge'))!;
+    expect(
+      await store.listPageBodyLinkSourcesByRef!({ refs: ['org:acme#hub/topic'], toPageIds: [result.page.id] }),
+    ).toEqual([result.page.id]);
+  });
+
+  it('on an edit that renames a page away from a shared name, leaves the link for the page left with that name', async () => {
+    const { call, create, body, out } = setup();
+    await create('Hub', 'hub');
+    const p = await create('topic', 'p', 'org:acme#hub', 'First.');
+    const q = await create('topic', 'q', 'org:acme#hub');
+    await create('Other', 'topic', 'org:acme#hub');
+
+    const result = await call({ page: p.id, expectedVersion: p.version, name: 'Final', body: 'See [[topic]].' });
+
+    expect(await body(p.id)).toBe('See [[topic]].');
+    expect(result.rewrittenLinks).toBeUndefined();
+    expect(await out(p.id)).toEqual([q.id]);
+  });
+
+  it('leaves a key whose only match has a full ref longer than the index keeps as written, listing the match', async () => {
+    const { call, create, body } = setup();
+    const long = 'x'.repeat(500);
+    await create('Long', long);
+    await create('Long topic', 'topic', `org:acme#${long}`);
+
+    const result = await call({ scope: 'org:acme', key: 'w', name: 'W', body: 'See [[topic]].' });
+
+    expect(await body(result.page.id)).toBe('See [[topic]].');
+    expect(result.unresolvedLinks).toEqual([{ ref: 'topic', candidates: [`org:acme#${long}/topic`] }]);
+  });
+
   it('reports a link by the new page\'s own name when the name holds "#", since the index reads it as a path', async () => {
     const { call, out } = setup();
 

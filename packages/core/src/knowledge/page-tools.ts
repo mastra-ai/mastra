@@ -1751,7 +1751,7 @@ function pageTool(host: KnowledgePageToolHost, canRead: boolean) {
         written: { body: string | undefined; span?: { start: number; end: number } },
         scopeId: string,
         parentId: string,
-        self?: { id?: string; key?: string; name: string },
+        self?: { id?: string; key?: string; name: string; was?: string },
       ) => {
         const { body, span } = written;
         if (body === undefined) return body;
@@ -1794,7 +1794,7 @@ function pageTool(host: KnowledgePageToolHost, canRead: boolean) {
               writtenBody(args, page, maxTokensOf(host), canRead),
               page.scopeId,
               page.isScope ? page.id : (page.parentId ?? page.scopeId),
-              { id: page.id, name: args.name ?? page.name },
+              { id: page.id, key: page.key ?? undefined, name: args.name ?? page.name, was: page.name },
             ),
             provenance,
           });

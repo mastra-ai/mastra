@@ -480,11 +480,12 @@ export async function resolveKnowledgeBodyKeyRefs(
     parentId: string;
     span?: { start: number; end: number };
     /**
-     * The page this write creates under `parentId` (no `id`) or edits (its `id`), as it will be once
-     * the write lands: links that will name it (its full ref, or its name when no other page in the
-     * scope has that name) are left as written and not reported.
+     * The page this write creates under `parentId` (no `id`) or edits (its `id`, and `was`, its name
+     * before the write), as it will be once the write lands. A bare link to its own key is rewritten to
+     * its full ref; links that will name it (its full ref, or a name the index will resolve once the
+     * write lands) are left as written and not reported.
      */
-    self?: { id?: string; key?: string; name: string };
+    self?: { id?: string; key?: string; name: string; was?: string };
   },
 ): Promise<KnowledgeWrittenBodyLinks> {
   // Blank code with same-length spaces so match offsets still index the original body; code is read
@@ -508,23 +509,43 @@ export async function resolveKnowledgeBodyKeyRefs(
   const chain = keys.length || self?.key ? await storage.getPageParents({ parentId: input.parentId, read }) : [];
   const scope = chain.at(-1);
   const parentPath = chain.slice(0, -1);
+  const selfRewrites: KnowledgeWrittenBodyLinks['rewritten'] = [];
   if (self) {
     const own = new Set<string>();
-    if (self.key && scope?.isScope && scope.address && parentPath.every(page => page.key)) {
-      own.add(
-        knowledgeLinkRefKey(`${scope.address}#${[...parentPath.map(page => page.key!).reverse(), self.key].join('/')}`),
-      );
+    const selfRef =
+      self.key && scope?.isScope && scope.address && parentPath.every(page => page.key)
+        ? `${scope.address}#${[...parentPath.map(page => page.key!).reverse(), self.key].join('/')}`
+        : undefined;
+    if (selfRef) own.add(knowledgeLinkRefKey(selfRef));
+    // A ref the index reads as a name (no "#" past its start) resolves after the write as the store
+    // will be: the page under its new name, not under its old one. It is left as written when that
+    // leaves one page with the name in the scope, or none there and one anywhere.
+    const names = new Set([self.name, self.was].filter(n => n !== undefined).map(knowledgeLinkRefKey));
+    for (const ref of missing) {
+      if (ref.indexOf('#') > 0 || !names.has(knowledgeLinkRefKey(ref))) continue;
+      const isSelf = knowledgeLinkRefKey(ref) === knowledgeLinkRefKey(self.name) ? 1 : 0;
+      const others = async (scopeId?: string) =>
+        (await storage.findPagesByName({ name: ref, read, scopeId, limit: 3 })).filter(page => page.id !== self.id)
+          .length;
+      const inScope = (await others(input.scopeId)) + isSelf;
+      if (inScope === 1 || (inScope === 0 && (await others()) === 1)) own.add(knowledgeLinkRefKey(ref));
     }
-    // Only a ref the index reads as a name can name the page: one with "#" past its start is a path.
-    const name = knowledgeLinkRefKey(self.name);
-    const named = missing.find(ref => knowledgeLinkRefKey(ref) === name && !(ref.indexOf('#') > 0));
-    if (named) {
-      const namesakes = await storage.findPagesByName({ name: named, read, scopeId: input.scopeId, limit: 2 });
-      if (!namesakes.some(page => page.id !== self.id)) own.add(name);
+    // The page's own key, written bare, names the page itself: it sits nearer than any match the search finds.
+    if (
+      selfRef &&
+      !/[\]`]/.test(selfRef) &&
+      knowledgeLinkRefKey(selfRef).length <= MAX_KNOWLEDGE_PAGE_LINK_REF_LENGTH
+    ) {
+      for (const ref of keys) {
+        if (!own.has(knowledgeLinkRefKey(ref)) && knowledgeLinkRefKey(ref) === knowledgeLinkRefKey(self.key!)) {
+          selfRewrites.push({ ref, to: selfRef });
+          own.add(knowledgeLinkRefKey(ref));
+        }
+      }
     }
     missing = missing.filter(ref => !own.has(knowledgeLinkRefKey(ref)));
     keys = keys.filter(ref => !own.has(knowledgeLinkRefKey(ref)));
-    if (!missing.length) return { body: input.body, rewritten: [], unresolved: [] };
+    if (!missing.length && !selfRewrites.length) return { body: input.body, rewritten: [], unresolved: [] };
   }
 
   const matches = new Map<string, string[]>();
@@ -583,14 +604,16 @@ export async function resolveKnowledgeBodyKeyRefs(
     }
   }
 
-  const rewritten: KnowledgeWrittenBodyLinks['rewritten'] = [];
+  const rewritten: KnowledgeWrittenBodyLinks['rewritten'] = [...selfRewrites];
   const unresolved: KnowledgeWrittenBodyLinks['unresolved'] = [];
   for (const ref of missing) {
     const candidates = matches.get(ref) ?? [];
-    // A key holding "]" would end the rewritten [[link]] early, and a backtick can pair with another into code
-    // the index skips, so such a match is only listed.
-    if (candidates.length === 1 && !/[\]`]/.test(candidates[0]!)) rewritten.push({ ref, to: candidates[0]! });
-    else unresolved.push({ ref, candidates, ...(incomplete.has(ref) ? { incomplete: true as const } : {}) });
+    // A key holding "]" would end the rewritten [[link]] early, a backtick can pair with another into code
+    // the index skips, and the index drops a ref longer than it keeps, so such a match is only listed.
+    const to = candidates.length === 1 ? candidates[0]! : undefined;
+    if (to && !/[\]`]/.test(to) && knowledgeLinkRefKey(to).length <= MAX_KNOWLEDGE_PAGE_LINK_REF_LENGTH) {
+      rewritten.push({ ref, to });
+    } else unresolved.push({ ref, candidates, ...(incomplete.has(ref) ? { incomplete: true as const } : {}) });
   }
   if (!rewritten.length) return { body: input.body, rewritten, unresolved };
 
