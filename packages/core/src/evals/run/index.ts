@@ -296,6 +296,23 @@ export function runEvals<TWorkflow extends AnyWorkflow>(config: {
   concurrency?: number;
 }): Promise<RunEvalsResult>;
 
+// Agent with per-turn assertions only: every data item uses `turns` and the
+// assertions live on the turns, so top-level gates and scorers are optional.
+export function runEvals<TAgent extends Agent>(config: {
+  data: (RunEvalsDataItem<TAgent> & { turns: EvalTurn[] })[];
+  /** Gates: scorers that must score 1.0 for the run to pass. */
+  gates?: MastraScorer<any, any, any, any>[];
+  scorers?: ScorerEntry[];
+  target: TAgent;
+  targetOptions?: RunEvalsAgentOptions;
+  onItemComplete?: (params: {
+    item: RunEvalsDataItem<TAgent>;
+    targetResult: Awaited<ReturnType<Agent['generate']>>;
+    scorerResults: Record<string, any>; // Flat structure: { scorerName: result }
+  }) => void | Promise<void>;
+  concurrency?: number;
+}): Promise<RunEvalsResult>;
+
 // Agent with agent scorer configuration (agent-level + trajectory scorers)
 export function runEvals<TAgent extends Agent>(config: {
   data: RunEvalsDataItem<TAgent>[];

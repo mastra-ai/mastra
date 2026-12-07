@@ -87,3 +87,53 @@ describe('runEvals gates + categorized scorer config overloads (issue #21136)', 
     });
   });
 });
+
+/**
+ * Regression tests for issue #32660: per-turn `gates`/`scorers` on `turns` data
+ * satisfy the runtime "at least one scorer or gate" rule, so a turns-only call
+ * with no top-level `gates`/`scorers` (the multi-turn docs example) must compile.
+ */
+describe('runEvals turns-only per-turn assertions (issue #32660)', () => {
+  it('accepts turns data with only per-turn gates and scorers', () => {
+    const agent = {} as Agent;
+    const gate = {} as MastraScorer<any, any, any, any>;
+    const scorer = {} as MastraScorer<any, any, any, any>;
+
+    const result = runEvals({
+      target: agent,
+      data: [
+        {
+          turns: [
+            { input: 'Hi, I need help with order 1002', gates: [gate] },
+            { input: 'Where is it now?', gates: [gate], scorers: [{ scorer, threshold: 0.5 }] },
+          ],
+        },
+      ],
+    });
+
+    expectTypeOf(result).resolves.toEqualTypeOf<RunEvalsResult>();
+  });
+
+  it('still accepts turns data together with top-level scorers', () => {
+    const agent = {} as Agent;
+    const scorers = [] as ScorerEntry[];
+
+    const result = runEvals({
+      target: agent,
+      data: [{ turns: [{ input: 'Hi' }, { input: 'Bye' }] }],
+      scorers,
+    });
+
+    expectTypeOf(result).resolves.toEqualTypeOf<RunEvalsResult>();
+  });
+
+  it('still rejects single-turn data with no gates or scorers', () => {
+    const agent = {} as Agent;
+
+    // @ts-expect-error - single-turn data needs top-level gates or scorers
+    void runEvals({
+      target: agent,
+      data: [{ input: 'hi' }],
+    });
+  });
+});
