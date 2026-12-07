@@ -1749,10 +1749,17 @@ function pageTool(host: KnowledgePageToolHost, canRead: boolean) {
         written: { body: string | undefined; span?: { start: number; end: number } },
         scopeId: string,
         parentId: string,
+        creating?: { key?: string; name: string },
       ) => {
         const { body, span } = written;
         if (body === undefined) return body;
-        links = await resolveKnowledgeBodyKeyRefs(storage, run.read, { body, scopeId, parentId, span });
+        links = await resolveKnowledgeBodyKeyRefs(storage, run.read, {
+          body,
+          scopeId,
+          parentId,
+          span,
+          creating,
+        });
         return links.body;
       };
       const done = async (page: KnowledgePage) => ({
@@ -1807,7 +1814,7 @@ function pageTool(host: KnowledgePageToolHost, canRead: boolean) {
           key: args.key,
           name: args.name,
           description: args.description,
-          body: await linkBody({ body: args.body }, scope.id, parent.id),
+          body: await linkBody({ body: args.body }, scope.id, parent.id, { key: args.key, name: args.name }),
           provenance,
         };
         const orderBy = args.sequence?.orderBy;

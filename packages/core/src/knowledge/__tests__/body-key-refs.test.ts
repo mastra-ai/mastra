@@ -25,6 +25,12 @@ function setup() {
   const context = { requestContext, agent: { agentId: 'a', resourceId: 'u-1', threadId: 't-1' } };
   const call = (input: Record<string, unknown>) =>
     tools.knowledge_page!.execute!({ op: 'write', ...input } as never, context as never) as Promise<any>;
+  /** Writes as another user, whose resource scope the default caller can't read. */
+  const callAs = (resourceId: string, input: Record<string, unknown>) =>
+    tools.knowledge_page!.execute!(
+      { op: 'write', ...input } as never,
+      { requestContext, agent: { agentId: 'a', resourceId, threadId: `t-${resourceId}` } } as never,
+    ) as Promise<any>;
   const create = async (name: string, key: string, parent?: string, body = '') =>
     (await call({ scope: 'org:acme', name, key, body, ...(parent ? { parent } : {}) })).page;
   const out = async (pageId: string) =>
@@ -60,7 +66,7 @@ function setup() {
     return counted;
   };
 
-  return { call, create, out, body, layout, countLookups };
+  return { call, callAs, create, out, body, layout, countLookups };
 }
 
 describe('knowledge_page write: [[key]] links', () => {
@@ -246,5 +252,100 @@ describe('knowledge_page write: [[key]] links', () => {
       { ref: 'missing-a', candidates: [], incomplete: true },
       { ref: 'missing-b', candidates: [], incomplete: true },
     ]);
+  });
+
+  it('reports a link to a page the writer cannot read exactly like a link to no page', async () => {
+    const { call, callAs, body } = setup();
+    const hidden = (await callAs('u-2', { scope: 'resource:u-2', key: 'plans', name: 'Hidden Plans', body: '' })).page;
+    await callAs('u-2', { scope: 'resource:u-2', key: 'twin', name: 'Twin', body: '' });
+    await call({ scope: 'resource:u-1', key: 'twin', name: 'Twin', body: '' });
+
+    const result = await call({
+      scope: 'org:acme',
+      key: 'w',
+      name: 'W',
+      body: [
+        `[[resource:u-2#plans]] [[resource:u-2#absent]]`,
+        `[[${hidden.id}]] [[01ZZZZZZZZZZZZZZZZZZZZZZZZ]]`,
+        `[[Hidden Plans]] [[Absent Plans]]`,
+        `[[plans]] [[absent]]`,
+        `[[Twin]]`,
+      ].join('\n'),
+    });
+
+    // Only the u-1 "Twin" is readable, so that name names one page; the hidden ones name none.
+    expect(result.unresolvedLinks).toEqual([
+      { ref: 'resource:u-2#plans', candidates: [] },
+      { ref: 'resource:u-2#absent', candidates: [] },
+      { ref: hidden.id, candidates: [] },
+      { ref: '01ZZZZZZZZZZZZZZZZZZZZZZZZ', candidates: [] },
+      { ref: 'Hidden Plans', candidates: [] },
+      { ref: 'Absent Plans', candidates: [] },
+      { ref: 'plans', candidates: [] },
+      { ref: 'absent', candidates: [] },
+    ]);
+    expect(result.rewrittenLinks).toBeUndefined();
+    expect(await body(result.page.id)).toContain('[[resource:u-2#plans]] [[resource:u-2#absent]]');
+    expect(await body(result.page.id)).toContain('[[plans]] [[absent]]');
+  });
+
+  it('does not report a link to the page being created as unresolved', async () => {
+    const { call, layout } = setup();
+    await layout();
+
+    const result = await call({
+      scope: 'org:acme',
+      parent: 'org:acme#map/people',
+      key: 'topic',
+      name: 'Topic',
+      body: 'This is [[org:acme#map/people/topic]].',
+    });
+
+    expect(result.unresolvedLinks).toBeUndefined();
+  });
+
+  it("leaves a link by the new page's own name for the page itself, not a nearby page with that key", async () => {
+    const { call, create, body } = setup();
+    await create('Hub', 'hub');
+    await create('Existing topic', 'topic', 'org:acme#hub');
+
+    const result = await call({
+      scope: 'org:acme',
+      parent: 'org:acme#hub',
+      key: 'new',
+      name: 'topic',
+      body: 'Me: [[topic]].',
+    });
+
+    expect(await body(result.page.id)).toBe('Me: [[topic]].');
+    expect(result.rewrittenLinks).toBeUndefined();
+    expect(result.unresolvedLinks).toBeUndefined();
+  });
+
+  it('leaves a key whose only match sits under a key with "]" as written, listing the match', async () => {
+    const { call, create, body } = setup();
+    await create('Odd', 'folder]]tail');
+    await create('Odd topic', 'topic', 'org:acme#folder]]tail');
+
+    const result = await call({ scope: 'org:acme', key: 'w', name: 'W', body: 'See [[topic]].' });
+
+    expect(await body(result.page.id)).toBe('See [[topic]].');
+    expect(result.rewrittenLinks).toBeUndefined();
+    expect(result.unresolvedLinks).toEqual([{ ref: 'topic', candidates: ['org:acme#folder]]tail/topic'] }]);
+  });
+
+  it('treats a fence closed by a longer fence as closed, so links after it are prose', async () => {
+    const { call, body, layout } = setup();
+    await layout();
+
+    const result = await call({
+      scope: 'org:acme',
+      parent: 'org:acme#map/people',
+      key: 'w',
+      name: 'W',
+      body: '~~~\ncode\n~~~~\n[[abhi-aiyer]]',
+    });
+
+    expect(await body(result.page.id)).toBe('~~~\ncode\n~~~~\n[[org:acme#map/people/abhi-aiyer]]');
   });
 });

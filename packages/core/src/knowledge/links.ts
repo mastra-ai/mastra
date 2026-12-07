@@ -16,7 +16,8 @@ import {
 
 const WIKILINK = /\[\[([^\]]+)\]\]/g;
 // Code is shown as written, so a `[[ref]]` inside it is not a link (as the explorer renders it).
-const FENCED_CODE = /^(`{3,}|~{3,})[^\n]*\n[\s\S]*?(?:^\1[ \t]*$|(?![\s\S]))/gm;
+// A closing fence repeats the opening fence's character at least as many times.
+const FENCED_CODE = /^((`|~)\2{2,})[^\n]*\n[\s\S]*?(?:^\1\2*[ \t]*$|(?![\s\S]))/gm;
 const INLINE_CODE = /(`+)[\s\S]*?\1/g;
 const LIST_PAGE = 100;
 
@@ -44,12 +45,15 @@ export function knowledgeBodyLinkRefs(body: string | undefined): Map<string, num
  */
 class BodyLinkResolver {
   readonly #storage: KnowledgeStorage;
+  readonly #read: KnowledgeReadScope;
   readonly #answers = new Map<string, string | null>();
   /** Refs looked up in the store so far (answers reused from earlier calls don't count). */
   looked = 0;
 
-  constructor(storage: KnowledgeStorage) {
+  /** `read` limits what refs can resolve to; the link index resolves over every page. */
+  constructor(storage: KnowledgeStorage, read: KnowledgeReadScope = 'all') {
     this.#storage = storage;
+    this.#read = read;
   }
 
   async resolve(refs: string[], homeScopeId: string): Promise<Map<string, string | null>> {
@@ -60,7 +64,7 @@ class BodyLinkResolver {
 
     const remaining: string[] = [];
     if (pending.length) {
-      const byId = new Set((await this.#storage.getPages({ ids: pending, read: 'all' })).map(page => page.id));
+      const byId = new Set((await this.#storage.getPages({ ids: pending, read: this.#read })).map(page => page.id));
       for (const ref of pending) {
         if (byId.has(ref)) answer(ref, ref);
         else remaining.push(ref);
@@ -83,13 +87,21 @@ class BodyLinkResolver {
       for (const scope of await this.#storage.getScopesByAddress([...addresses])) {
         if (!scope.deletedAt && scope.address) scopes.set(scope.address, scope.id);
       }
+      if (this.#read !== 'all' && scopes.size) {
+        const readable = new Set(
+          (await this.#storage.getPages({ ids: [...scopes.values()], read: this.#read })).map(page => page.id),
+        );
+        for (const [address, id] of scopes) if (!readable.has(id)) scopes.delete(address);
+      }
     }
 
     for (const ref of remaining) {
       if (paths.has(ref)) {
         const parsed = paths.get(ref);
         const scopeId = parsed && scopes.get(parsed.scope);
-        const page = scopeId ? await this.#storage.getPageByPath({ scopeId, path: parsed.path, read: 'all' }) : null;
+        const page = scopeId
+          ? await this.#storage.getPageByPath({ scopeId, path: parsed.path, read: this.#read })
+          : null;
         answer(ref, page?.id ?? null);
         continue;
       }
@@ -98,12 +110,17 @@ class BodyLinkResolver {
         answer(ref, scopeId);
         continue;
       }
-      const inHome = await this.#storage.findPagesByName({ name: ref, read: 'all', scopeId: homeScopeId, limit: 2 });
+      const inHome = await this.#storage.findPagesByName({
+        name: ref,
+        read: this.#read,
+        scopeId: homeScopeId,
+        limit: 2,
+      });
       if (inHome.length) {
         answer(ref, inHome.length === 1 ? inHome[0]!.id : null);
         continue;
       }
-      const anywhere = await this.#storage.findPagesByName({ name: ref, read: 'all', limit: 2 });
+      const anywhere = await this.#storage.findPagesByName({ name: ref, read: this.#read, limit: 2 });
       answer(ref, anywhere.length === 1 ? anywhere[0]!.id : null);
     }
 
@@ -457,7 +474,18 @@ export const MAX_KNOWLEDGE_KEY_REF_LOOKUPS = 200;
 export async function resolveKnowledgeBodyKeyRefs(
   storage: KnowledgeStorage,
   read: KnowledgeReadScope,
-  input: { body: string; scopeId: string; parentId: string; span?: { start: number; end: number } },
+  input: {
+    body: string;
+    scopeId: string;
+    parentId: string;
+    span?: { start: number; end: number };
+    /**
+     * The page being created under `parentId`, when this write creates one: links that will name it
+     * once it exists (its full ref, or its name when no other page in the scope has that name) are
+     * left as written and not reported.
+     */
+    creating?: { key?: string; name: string };
+  },
 ): Promise<KnowledgeWrittenBodyLinks> {
   // Blank code with same-length spaces so match offsets still index the original body; code is read
   // over the whole body, so a fence opened before `span` still hides the links inside it.
@@ -470,17 +498,39 @@ export async function resolveKnowledgeBodyKeyRefs(
   );
   const refs = [...new Set(links.map(match => match[1]!.trim()))].slice(0, MAX_KNOWLEDGE_PAGE_BODY_LINKS);
   if (!refs.length) return { body: input.body, rewritten: [], unresolved: [] };
-  const resolved = await new BodyLinkResolver(storage).resolve(refs, input.scopeId);
-  const missing = refs.filter(ref => resolved.get(ref) === null);
+  const resolved = await new BodyLinkResolver(storage, read).resolve(refs, input.scopeId);
+  let missing = refs.filter(ref => resolved.get(ref) === null);
   if (!missing.length) return { body: input.body, rewritten: [], unresolved: [] };
 
-  const keys = missing.filter(ref => !/[/#%]/.test(ref));
+  let keys = missing.filter(ref => !/[/#%]/.test(ref));
+  // Nearest first, ending at the scope page; an unkeyed ancestor has no path, so the walk stops there.
+  const creating = input.creating;
+  const chain = keys.length || creating?.key ? await storage.getPageParents({ parentId: input.parentId, read }) : [];
+  const scope = chain.at(-1);
+  const parentPath = chain.slice(0, -1);
+  if (creating) {
+    const own = new Set<string>();
+    if (creating.key && scope?.isScope && scope.address && parentPath.every(page => page.key)) {
+      own.add(
+        knowledgeLinkRefKey(
+          `${scope.address}#${[...parentPath.map(page => page.key!).reverse(), creating.key].join('/')}`,
+        ),
+      );
+    }
+    const name = knowledgeLinkRefKey(creating.name);
+    const named = missing.find(ref => knowledgeLinkRefKey(ref) === name);
+    if (named) {
+      const namesakes = await storage.findPagesByName({ name: named, read, scopeId: input.scopeId, limit: 1 });
+      if (!namesakes.length) own.add(name);
+    }
+    missing = missing.filter(ref => !own.has(knowledgeLinkRefKey(ref)));
+    keys = keys.filter(ref => !own.has(knowledgeLinkRefKey(ref)));
+    if (!missing.length) return { body: input.body, rewritten: [], unresolved: [] };
+  }
+
   const matches = new Map<string, string[]>();
   const incomplete = new Set<string>();
   if (keys.length) {
-    // Nearest first, ending at the scope page; an unkeyed ancestor has no path, so the walk stops there.
-    const chain = await storage.getPageParents({ parentId: input.parentId, read });
-    const scope = chain.at(-1);
     const ancestors: Array<{ page: KnowledgePage; path: string[] }> = [];
     if (scope?.isScope && scope.address) {
       for (let i = 0; i < chain.length; i++) {
@@ -538,7 +588,8 @@ export async function resolveKnowledgeBodyKeyRefs(
   const unresolved: KnowledgeWrittenBodyLinks['unresolved'] = [];
   for (const ref of missing) {
     const candidates = matches.get(ref) ?? [];
-    if (candidates.length === 1) rewritten.push({ ref, to: candidates[0]! });
+    // A key holding "]" would end the rewritten [[link]] early, so such a match is only listed.
+    if (candidates.length === 1 && !candidates[0]!.includes(']')) rewritten.push({ ref, to: candidates[0]! });
     else unresolved.push({ ref, candidates, ...(incomplete.has(ref) ? { incomplete: true as const } : {}) });
   }
   if (!rewritten.length) return { body: input.body, rewritten, unresolved };
