@@ -428,7 +428,13 @@ describe('GitHub subscription entry points', () => {
     recordSessionEnvironment('session-1', {
       workingDirectory: '/home/user',
       repositories: [
-        { slug: 'mastra-ai/docs', dir: '/home/user/docs', branch: 'factory/issue-1', defaultBranch: 'main', setupStatus: 'skipped' },
+        {
+          slug: 'mastra-ai/docs',
+          dir: '/home/user/docs',
+          branch: 'factory/issue-1',
+          defaultBranch: 'main',
+          setupStatus: 'skipped',
+        },
       ],
     });
     onTestFinished(() => __clearSessionEnvironmentsForTests());
