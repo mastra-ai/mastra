@@ -160,6 +160,7 @@ import {
   hasFailedSetupCommand,
   peekSessionSandbox,
   recordFailedSetupCommand,
+  swapSessionSandboxVmId,
 } from './sandbox/session-sandbox.js';
 import {
   __clearSessionEnvironmentsForTests,
@@ -2506,6 +2507,7 @@ describe('GitHub session workspace preparation', () => {
     await registry.invalidateSession('session-a');
     // The current workspace knows the stored VM; the held one wakes on another.
     await resolver({ requestContext });
+    recordFailedSetupCommand('session-a', 'pnpm i');
     first.status = 'stopped';
     first.sandboxId = 'vm-other';
 
@@ -2519,6 +2521,9 @@ describe('GitHub session workspace preparation', () => {
         contextWindow: { hasSnapshot: false },
       } as never),
     ).resolves.toBeUndefined();
+    // The current workspace's baseline and failure record are untouched.
+    expect(hasFailedSetupCommand('session-a', 'pnpm i')).toBe(true);
+    expect(swapSessionSandboxVmId('session-a', 'vm-next')).toBe('vm-session-a');
   });
 
   it('keeps the replaced-VM note through an idle unload until the agent has been sent it', async () => {

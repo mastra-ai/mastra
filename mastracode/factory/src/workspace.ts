@@ -1225,14 +1225,16 @@ export function createWorkspaceFactory(options: CreateWorkspaceFactoryOptions = 
           // callback installed itself expects a prepared workspace.
           sandbox.setOnStart(previous => async args => {
             recordSandboxAcquired(args.sandbox, args.outcome);
-            // A created start on a different VM from the last one means the
-            // old VM's files may be gone; a reconnect or a first start is not news.
-            const previousVmId = swapSessionSandboxVmId(session.id, args.sandbox.sandboxId);
-            const replaced =
-              args.outcome === 'created' && previousVmId !== null && args.sandbox.sandboxId !== previousVmId;
             // A retired instance, such as one built from a row read before a
-            // Recreate, would announce the VM the user asked for.
+            // Recreate or one whose start settles after the Recreate gave up
+            // waiting, changes nothing the current workspace relies on: not
+            // the last VM id, not the note and not the failed commands.
             if (workspaceRegistry.generation(session.sessionId) === workspaceGeneration) {
+              // A created start on a different VM from the last one means the
+              // old VM's files may be gone; a reconnect or a first start is not news.
+              const previousVmId = swapSessionSandboxVmId(session.id, args.sandbox.sandboxId);
+              const replaced =
+                args.outcome === 'created' && previousVmId !== null && args.sandbox.sandboxId !== previousVmId;
               if (replaced) {
                 console.warn('[Mastra Factory] Session sandbox was replaced by a new VM', {
                   orgId: session.orgId,
@@ -1247,10 +1249,10 @@ export function createWorkspaceFactory(options: CreateWorkspaceFactoryOptions = 
                   ? 'Your sandbox now runs on a different VM from its last start, and files from the old VM may be gone. Before you continue, check your working tree with git status and confirm that your unpushed commits are still there. Processes you started earlier are no longer running.'
                   : null,
               );
+              // Failures recorded against an earlier VM say nothing about a
+              // created one. The setup hook reloads those its markers still record.
+              if (args.outcome === 'created') clearFailedSetupCommands(session.id);
             }
-            // Failures recorded against an earlier VM say nothing about a
-            // created one. The setup hook reloads those its markers still record.
-            if (args.outcome === 'created') clearFailedSetupCommands(session.id);
             if (dropFailureMarkers) {
               dropFailureMarkers = false;
               await clearFailedSetupMarkers(sessionEntry);
