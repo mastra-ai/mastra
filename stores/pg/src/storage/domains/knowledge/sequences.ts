@@ -1,6 +1,5 @@
 import { knowledgeSearchWords } from '@internal/core/knowledge-compat';
 import type {
-  KnowledgeHiddenItemTypes,
   KnowledgeProvenance,
   KnowledgeReadScope,
   KnowledgeSequenceItemsPage,
@@ -685,9 +684,10 @@ export class PgKnowledgeSequences implements KnowledgeSequencesStorage {
     if (pageIds.length === 0) return [];
     const params = new Params();
     const ids = params.add(pageIds);
-    const stamped = this.#stampReadable('i', new ReadFilter(read, params, this.#t.pages));
+    const filter = new ReadFilter(read, params, this.#t.pages);
+    const stamped = this.#stampReadable('i', filter);
     const readable = read === 'all' ? '' : this.#readableSequence('t', read, params);
-    const typeHidden = this.#typeHidden('i', 's', read, params);
+    const typeHidden = filter.typeHidden('i', 's');
     // Hidden unstamped items are in the stored count; take them back out through the type index.
     const unstamped = typeHidden
       ? `t."unstampedItemCount" - (SELECT COUNT(*) FROM ${this.#t.items} i WHERE i."sequenceId" = t."pageId" AND i."deletedAt" IS NULL AND i."type" IS NOT NULL AND i."stampScopeIds" IS NULL AND ${typeHidden})`
@@ -963,26 +963,9 @@ export class PgKnowledgeSequences implements KnowledgeSequencesStorage {
     return `JOIN ${this.#t.pages} p ON p."id" = ${alias}."pageId" AND p."deletedAt" IS NULL JOIN ${this.#t.pages} s ON s."id" = p."scopeId" AND ${filter.readable('s')}`;
   }
 
-  /**
-   * True when item `alias`'s type is hidden in its home scope `scope` by the read's `hiddenItemTypes`,
-   * or '' when the read hides no type. Untyped items are never hidden. Same matching as
-   * `knowledgeItemTypeHidden`: exact, case-sensitive, prefixes by `starts_with`. The hidden types
-   * depend only on the home scope, so they are one array per scope, not a check per item.
-   */
-  #typeHidden(alias: string, scope: string, read: KnowledgeReadScope, params: Params): string {
-    if (read === 'all' || !read.hiddenItemTypes?.length) return '';
-    return `(${alias}."type" IS NOT NULL AND ${alias}."type" = ANY(${this.#hiddenTypes(scope, read.hiddenItemTypes, params)}))`;
-  }
-
-  /** The item types `hiddenItemTypes` hides in the scope page `scope`, as a SQL array. */
-  #hiddenTypes(scope: string, hidden: KnowledgeHiddenItemTypes[], params: Params): string {
-    const entries = params.add(JSON.stringify(hidden));
-    return `ARRAY(SELECT jsonb_array_elements_text(h->'types') COLLATE "C" FROM jsonb_array_elements(${entries}::jsonb) h WHERE h->>'declaration' = ${scope}."declaration" AND (NOT (h ? 'only') OR COALESCE((h->'only') ? ${scope}."address", FALSE)) AND NOT (COALESCE((h->'except'->'addresses') ? ${scope}."address", FALSE) OR EXISTS (SELECT 1 FROM jsonb_array_elements_text(COALESCE(h->'except'->'prefixes', '[]'::jsonb)) x("prefix") WHERE starts_with(${scope}."address", x."prefix")) OR COALESCE((h->'except'->'parentIds') ? ${scope}."parentId", FALSE)))`;
-  }
-
   /** Item `alias` passes the read's stamps and hidden types; `scope` is its sequence's home scope alias. */
-  #itemReadable(alias: string, scope: string, read: KnowledgeReadScope, params: Params, filter: ReadFilter): string {
-    const hidden = this.#typeHidden(alias, scope, read, params);
+  #itemReadable(alias: string, scope: string, filter: ReadFilter): string {
+    const hidden = filter.typeHidden(alias, scope);
     return hidden ? `${this.#stampReadable(alias, filter)} AND NOT ${hidden}` : this.#stampReadable(alias, filter);
   }
 
@@ -1005,7 +988,7 @@ export class PgKnowledgeSequences implements KnowledgeSequencesStorage {
     const sequence = params.add(input.sequenceId);
     const id = params.add(input.id);
     const row = await this.#client.oneOrNone(
-      `SELECT e.* FROM ${this.#t.items} e JOIN ${this.#t.sequences} t ON t."pageId" = e."sequenceId" ${this.#readableSequence('t', input.read, params)} WHERE e."sequenceId" = ${sequence} AND e."id" = ${id} AND ${this.#itemReadable('e', 's', input.read, params, new ReadFilter(input.read, params, this.#t.pages))}`,
+      `SELECT e.* FROM ${this.#t.items} e JOIN ${this.#t.sequences} t ON t."pageId" = e."sequenceId" ${this.#readableSequence('t', input.read, params)} WHERE e."sequenceId" = ${sequence} AND e."id" = ${id} AND ${this.#itemReadable('e', 's', new ReadFilter(input.read, params, this.#t.pages))}`,
       params.values,
     );
     return row ? toItem(row) : null;
@@ -1036,7 +1019,7 @@ export class PgKnowledgeSequences implements KnowledgeSequencesStorage {
     const desc = (input.order ?? (orderBy === 'position' ? 'asc' : 'desc')) === 'desc';
     const arg = (value: unknown) => params.add(value);
     if (!input.includeDeleted) where.push(`e."deletedAt" IS NULL`);
-    where.push(this.#itemReadable('e', 's', input.read, params, new ReadFilter(input.read, params, this.#t.pages)));
+    where.push(this.#itemReadable('e', 's', new ReadFilter(input.read, params, this.#t.pages)));
     if (input.since) where.push(`e."occurredAt" >= ${arg(input.since.getTime())}`);
     if (input.until) where.push(`e."occurredAt" < ${arg(input.until.getTime())}`);
     if (typeFilter) where.push(typeSql('e.', typeFilter, arg));
@@ -1069,7 +1052,7 @@ export class PgKnowledgeSequences implements KnowledgeSequencesStorage {
       `e."deletedAt" IS NULL`,
       `p."deletedAt" IS NULL`,
       filter.readable('s'),
-      this.#itemReadable('e', 's', input.read, params, filter),
+      this.#itemReadable('e', 's', filter),
       `(${patterns.map(pattern => `e."searchText" LIKE ${pattern}`).join(' OR ')})`,
     ];
     if (input.sequenceIds) where.push(`e."sequenceId" = ANY(${params.add(input.sequenceIds)}::text[])`);

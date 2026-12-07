@@ -3000,6 +3000,49 @@ export function createKnowledgeSequenceTests(createStore: () => Promise<Knowledg
         }
       });
 
+      it('drops links to and from a hidden-type item at both ends: edges, totals and item links', async () => {
+        const { store, sequences, page, item, scope } = await setup();
+        const target = await store.createPage({ parentId: scope.id, name: 'Runbook', provenance: host });
+        const memo = await store.createPage({ parentId: scope.id, name: 'Memo', provenance: host });
+        const note = (await item('note', 1, { type: 'note' })).item;
+        const refund = (
+          await item('refund', 2, { type: 'refund', bodyLinks: [{ ref: 'runbook', toPageId: target.id, count: 1 }] })
+        ).item;
+        const toItem = (itemId: string) => ({
+          ref: `#general@${itemId}`,
+          toPageId: page.id,
+          toItemId: itemId,
+          count: 1,
+        });
+        // A page body links both items; the refund item links a page from its own body.
+        await store.replacePageBodyLinks({ pageId: memo.id, links: [toItem(note.id), toItem(refund.id)] });
+        const read = hiding({ declaration: 'org:$orgId', types: ['refund'] });
+
+        const itemLinks = async (r: typeof acme) =>
+          (await store.listItemLinks({ pageId: page.id, read: r })).map(edge => edge.toItemId).sort();
+        const pageOut = async (r: typeof acme) =>
+          (await store.listPageLinks({ pageIds: [page.id], read: r, direction: 'out' })).map(found => found.toPageId);
+        const totals = async (r: typeof acme) =>
+          store.countPageLinks({ pageIds: [page.id, target.id, memo.id], read: r });
+
+        // Without hiding, both ends count.
+        expect(await itemLinks(acme)).toEqual([note.id, refund.id].sort());
+        expect(await pageOut(acme)).toEqual([target.id]);
+        expect(await totals(acme)).toEqual({
+          [page.id]: { in: 1, out: 1 },
+          [target.id]: { in: 1, out: 0 },
+          [memo.id]: { in: 0, out: 1 },
+        });
+        // Hiding refund: no link to it (target end), and none from its body (source end).
+        expect(await itemLinks(read)).toEqual([note.id]);
+        expect(await pageOut(read)).toEqual([]);
+        expect(await totals(read)).toEqual({
+          [page.id]: { in: 1, out: 0 },
+          [target.id]: { in: 0, out: 0 },
+          [memo.id]: { in: 0, out: 1 },
+        });
+      });
+
       it('counts only the items a full list returns, stamped or not', async () => {
         const { store, page, sequences, item } = await typed();
         const { scope: eng } = await store.materializeScope({

@@ -448,6 +448,31 @@ describe('itemScopes: a type guarded by another scope', () => {
     ).toEqual(['checkout slow', 'refunded checkout order 7']);
   });
 
+  it('drops links to a guarded item for a run that cannot see it, in item links and page totals', async () => {
+    const log = await incidentLog();
+    const fin = as('fin', FINANCE);
+    const memo = await fin('knowledge_page', {
+      op: 'write',
+      scope: 'org:acme',
+      name: 'Memo',
+      body: `See [[${log.note.ref}]] and [[${log.refund.ref}]].`,
+    });
+    const memoId = memo.page.id as string;
+    const linked = async (principals: string[]) => {
+      const read = await readFor(principals);
+      return {
+        items: (await store.listItemLinks({ pageId: log.id, read })).map(edge => edge.toItemId).sort(),
+        totals: (await store.countPageLinks({ pageIds: [log.id, memoId], read }))[log.id],
+      };
+    };
+    const id = (ref: string) => ref.split('@').at(-1)!;
+    expect(await linked(FINANCE)).toEqual({
+      items: [id(log.note.ref), id(log.refund.ref)].sort(),
+      totals: { in: 1, out: 0 },
+    });
+    expect((await linked(ORG)).items).toEqual([id(log.note.ref)]);
+  });
+
   it('counts only the items a full list returns', async () => {
     const log = await incidentLog();
     await sequences.upsertItem({

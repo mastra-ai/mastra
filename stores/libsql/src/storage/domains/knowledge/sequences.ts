@@ -22,7 +22,7 @@ import type {
 } from '@mastra/core/storage';
 
 import type { SqliteInValue as InValue, SqliteResultSet as ResultSet } from '../../db/client';
-import { escapeLike, KNOWLEDGE_PAGE_TABLES, pageReadable, readableScopes, stampReadable } from './pages';
+import { escapeLike, itemReadable, KNOWLEDGE_PAGE_TABLES, pageReadable, typeHidden } from './pages';
 
 interface Executor {
   execute(statement: string | { sql: string; args?: InValue[] }): Promise<ResultSet>;
@@ -171,38 +171,6 @@ const toItem = (row: Row): KnowledgeSequenceItemRecord => ({
   stampScopeIds:
     row.stampScopeIds === null || row.stampScopeIds === undefined ? null : JSON.parse(String(row.stampScopeIds)),
 });
-
-/**
- * Item `alias` is unstamped, or one of its stamps is a scope readable under `read`, matched by the
- * same scope rules as pages; and its type isn't hidden in its sequence's home scope.
- */
-function itemReadable(alias: string, read: KnowledgeReadScope): { sql: string; args: InValue[] } {
-  if (read === 'all') return { sql: 'TRUE', args: [] };
-  const scopes = readableScopes(read);
-  const stamped = `(${alias}.stampScopeIds IS NULL OR EXISTS (SELECT 1 FROM json_each(${alias}.stampScopeIds) st JOIN "${PAGES}" sp ON sp.id = st.value AND sp.isScope = 1 AND sp.deletedAt IS NULL WHERE sp.id IN (${scopes.sql})))`;
-  const hidden = typeHidden(alias, read);
-  return hidden
-    ? { sql: `${stamped} AND NOT ${hidden.sql}`, args: [...scopes.args, ...hidden.args] }
-    : { sql: stamped, args: scopes.args };
-}
-
-/**
- * True when item `alias`'s type is hidden in the home scope of sequence `sequence` (a SQL
- * expression, default the item's own) by the read's `hiddenItemTypes`, or null when the read hides
- * no type. Untyped items are never hidden. Same matching as `knowledgeItemTypeHidden`: exact and
- * case-sensitive, prefixes by leading substring. The hidden types depend only on the home scope.
- */
-function typeHidden(
-  alias: string,
-  read: KnowledgeReadScope,
-  sequence = `${alias}.sequenceId`,
-): { sql: string; args: InValue[] } | null {
-  if (read === 'all' || !read.hiddenItemTypes?.length) return null;
-  return {
-    sql: `(${alias}.type IS NOT NULL AND ${alias}.type IN (SELECT tv.value FROM "${PAGES}" hp JOIN "${PAGES}" hs ON hs.id = hp.scopeId JOIN json_each(?) h JOIN json_each(h.value, '$.types') tv WHERE hp.id = ${sequence} AND json_extract(h.value, '$.declaration') = hs.declaration AND (json_type(h.value, '$.only') IS NULL OR hs.address IN (SELECT value FROM json_each(h.value, '$.only'))) AND NOT (COALESCE(hs.address IN (SELECT value FROM json_each(h.value, '$.except.addresses')), 0) OR EXISTS (SELECT 1 FROM json_each(h.value, '$.except.prefixes') x WHERE substr(hs.address, 1, length(x.value)) = x.value) OR COALESCE(hs.parentId IN (SELECT value FROM json_each(h.value, '$.except.parentIds')), 0))))`,
-    args: [JSON.stringify(read.hiddenItemTypes)],
-  };
-}
 
 const toSequence = (row: Row): KnowledgeSequenceRecord => ({
   pageId: String(row.pageId),
