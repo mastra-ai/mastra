@@ -167,6 +167,38 @@ describe('acknowledged entries on the workflow queue topics', () => {
     await waitFor(async () => (await length(key)) === 0);
   });
 
+  // Each process reads `workflows-finish` through its own group, and drops it when it stops waiting.
+  it('deletes an entry only a stopped subscriber was still holding, and keeps what the others have yet to read', async () => {
+    const prefix = `del-ack-${randomUUID()}`;
+    const key = `${prefix}:workflows-finish`;
+    const staying = makePubSub(prefix);
+    const leaving = makePubSub(prefix);
+    const acked: unknown[] = [];
+    await staying.subscribe('workflows-finish', async (ev, ack) => {
+      await ack?.();
+      acked.push(ev.data.i);
+    });
+    let held = false;
+    // Never settles, like a waiter that goes away mid-delivery.
+    const holds: EventCallback = async () => void (held = true);
+    await leaving.subscribe('workflows-finish', holds);
+
+    await staying.publish('workflows-finish', event({ i: 0 }));
+    await waitFor(async () => held && acked.length === 1);
+    expect(await length(key)).toBe(1);
+
+    // A third group that has read nothing yet still needs what comes next.
+    await inspector.xGroupCreate(key, 'behind', '$');
+    await inspector.xAdd(key, '*', {
+      event: JSON.stringify({ ...event({ i: 1 }), id: randomUUID(), createdAt: new Date() }),
+    });
+    await waitFor(async () => acked.length === 2);
+
+    await leaving.unsubscribe('workflows-finish', holds);
+    await waitFor(async () => (await length(key)) === 1);
+    expect((await liveEvents(key)).map(ev => ev.data.i)).toEqual([1]);
+  });
+
   it('compares stream ids by number, not as text, when deciding whether a group has read an entry', async () => {
     const prefix = `del-ack-${randomUUID()}`;
     const key = `${prefix}:workflows`;
@@ -216,7 +248,10 @@ describe('acknowledged entries on the workflow queue topics', () => {
 
       await waitFor(async () => retried);
       await waitFor(async () => (await length(key)) === 1);
-      expect((await liveEvents(key)).map(ev => ev.deliveryAttempt)).toEqual([2]);
+      // In timeout mode the gated retry can time out in turn, which replaces it with the next attempt.
+      const [live] = await liveEvents(key);
+      expect(live!.deliveryAttempt).toBeGreaterThan(1);
+      expect(live!.data.marker).toBe('redelivered');
 
       release();
       await waitFor(async () => (await length(key)) === 0);

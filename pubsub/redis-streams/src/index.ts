@@ -111,6 +111,36 @@ const ACK_AND_DELETE_SCRIPT = `${DELETE_IF_UNNEEDED_LUA}
 `;
 
 /**
+ * Destroy a group, then trim the entries only it was keeping: everything
+ * below the oldest entry a remaining group holds pending or has yet to read.
+ * Other groups acknowledged those while this one still needed them, so no
+ * later acknowledgement would delete them. With no group left nothing is
+ * trimmed: a group created later may still read from the earliest entry.
+ * KEYS[1] stream, ARGV[1] group
+ */
+const DESTROY_GROUP_AND_TRIM_SCRIPT = `${DELETE_IF_UNNEEDED_LUA}
+  if redis.call("EXISTS", KEYS[1]) == 0 then return 0 end
+  redis.call("XGROUP", "DESTROY", KEYS[1], ARGV[1])
+  local oldest
+  for _, info in ipairs(redis.call("XINFO", "GROUPS", KEYS[1])) do
+    local name, last
+    for i = 1, #info, 2 do
+      if info[i] == "name" then name = info[i + 1]
+      elseif info[i] == "last-delivered-id" then last = info[i + 1] end
+    end
+    local needed = redis.call("XPENDING", KEYS[1], name)[2]
+    if not needed then
+      -- The entry after the last one delivered. A sequence too large to add to exactly keeps that entry.
+      local ms, seq = string.match(last, "^(%d+)-(%d+)$")
+      needed = #seq <= 15 and (ms .. "-" .. string.format("%.0f", tonumber(seq) + 1)) or last
+    end
+    if not oldest or id_before(needed, oldest) then oldest = needed end
+  end
+  if not oldest then return 0 end
+  return redis.call("XTRIM", KEYS[1], "MINID", oldest)
+`;
+
+/**
  * Atomically nack a pending entry only if it is still owned by the given
  * consumer. Returns 1 if this consumer owned it and it was settled, 0 if the
  * entry was not pending for this consumer (acked, or claimed by a sibling).
@@ -1250,7 +1280,14 @@ export class RedisStreamsPubSub extends PubSub implements LeaseProvider {
     // For fan-out, drop the private group entirely so the stream can be reclaimed.
     if (!sub.isGrouped) {
       try {
-        await this.#writeClient.xGroupDestroy(sub.streamKey, sub.group);
+        if (this.#deleteAcknowledgedTopics.has(sub.topic)) {
+          await this.#writeClient.eval(DESTROY_GROUP_AND_TRIM_SCRIPT, {
+            keys: [sub.streamKey],
+            arguments: [sub.group],
+          });
+        } else {
+          await this.#writeClient.xGroupDestroy(sub.streamKey, sub.group);
+        }
       } catch (err) {
         this.#logger?.debug?.('redis-streams: xGroupDestroy failed', {
           topic: sub.topic,
