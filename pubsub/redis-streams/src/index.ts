@@ -14,6 +14,9 @@ import type { RedisClientOptions, RedisClientType, RedisClusterOptions, RedisClu
 const RECLAIM_PAGE_SIZE = 100;
 const DEFAULT_STREAM_IDLE_TTL_MS = 7 * 24 * 60 * 60 * 1000;
 const TRIM_PAGE_SIZE = 500;
+// Literal rather than imported so the package works with every @mastra/core
+// in its peer range.
+const DEFAULT_DELETE_ACKNOWLEDGED_TOPICS = ['workflows', 'workflows-finish'];
 // A restarted Redis answers `-LOADING` until it has replayed its RDB/AOF, which
 // takes from seconds to minutes, and a dropped connection fails the commands in
 // flight on it. node-redis retries neither, so a publish that fails there loses
@@ -62,6 +65,52 @@ const EXTEND_IF_OWNED_SCRIPT = `
 `;
 
 /**
+ * Lua helper: delete entry `id` from stream `key` unless a consumer group
+ * still needs it, i.e. has not been delivered past it yet or holds it in its
+ * pending list. Run right after the settling group's XACK. This is Redis 8.2's
+ * `XACKDEL ... ACKED` built from commands Redis 7 and every Valkey have.
+ *
+ * Stream id parts can exceed 2^53, so they are compared as digit strings
+ * (Redis never writes leading zeros): shorter is smaller, else lexicographic.
+ */
+const DELETE_IF_UNNEEDED_LUA = `
+  local function cmp_part(a, b)
+    if #a ~= #b then return #a < #b and -1 or 1 end
+    if a == b then return 0 end
+    return a < b and -1 or 1
+  end
+  local function id_before(a, b)
+    local a_ms, a_seq = string.match(a, "^(%d+)-(%d+)$")
+    local b_ms, b_seq = string.match(b, "^(%d+)-(%d+)$")
+    local c = cmp_part(a_ms, b_ms)
+    if c == 0 then c = cmp_part(a_seq, b_seq) end
+    return c < 0
+  end
+  local function delete_if_unneeded(key, id)
+    if redis.call("EXISTS", key) == 0 then return 0 end
+    for _, info in ipairs(redis.call("XINFO", "GROUPS", key)) do
+      local name, last
+      for i = 1, #info, 2 do
+        if info[i] == "name" then name = info[i + 1]
+        elseif info[i] == "last-delivered-id" then last = info[i + 1] end
+      end
+      if id_before(last, id) then return 0 end
+      if #redis.call("XPENDING", key, name, id, id, 1) > 0 then return 0 end
+    end
+    return redis.call("XDEL", key, id)
+  end
+`;
+
+/**
+ * XACK an entry for one group, then delete it if no group still needs it.
+ * KEYS[1] stream, ARGV[1] group, ARGV[2] entry id
+ */
+const ACK_AND_DELETE_SCRIPT = `${DELETE_IF_UNNEEDED_LUA}
+  redis.call("XACK", KEYS[1], ARGV[1], ARGV[2])
+  return delete_if_unneeded(KEYS[1], ARGV[2])
+`;
+
+/**
  * Atomically nack a pending entry only if it is still owned by the given
  * consumer. Returns 1 if this consumer owned it and it was settled, 0 if the
  * entry was not pending for this consumer (acked, or claimed by a sibling).
@@ -70,9 +119,10 @@ const EXTEND_IF_OWNED_SCRIPT = `
  * ARGV[1] group, ARGV[2] consumer, ARGV[3] stream entry id,
  * ARGV[4] republish payload ('' = drop without republish),
  * ARGV[5] stream idle TTL in ms (0 = none),
- * ARGV[6] approximate MAXLEN for the republish (0 = no trim)
+ * ARGV[6] approximate MAXLEN for the republish (0 = no trim),
+ * ARGV[7] "1" to delete the settled entry once no group needs it
  */
-const NACK_IF_OWNED_SCRIPT = `
+const NACK_IF_OWNED_SCRIPT = `${DELETE_IF_UNNEEDED_LUA}
   local pending = redis.call("XPENDING", KEYS[1], ARGV[1], ARGV[3], ARGV[3], 1)
   if #pending == 0 or pending[1][2] ~= ARGV[2] then
     return 0
@@ -88,6 +138,9 @@ const NACK_IF_OWNED_SCRIPT = `
     end
   end
   redis.call("XACK", KEYS[1], ARGV[1], ARGV[3])
+  if ARGV[7] == "1" then
+    delete_if_unneeded(KEYS[1], ARGV[3])
+  end
   return 1
 `;
 
@@ -261,6 +314,20 @@ export interface RedisStreamsPubSubConfig {
    */
   maxStreamLength?: number;
   /**
+   * Topics whose entries are deleted as soon as every consumer group on the
+   * stream has acknowledged them. An entry stays while any group has not
+   * read it yet or still holds it unacknowledged. A consumer group created
+   * later, or a subscriber starting from the earliest entry, does not see
+   * deleted entries.
+   *
+   * Defaults to `['workflows', 'workflows-finish']`, the evented workflow
+   * engine's queue topics, whose events are large and only read once. Every
+   * other topic keeps acknowledged entries (up to `maxStreamLength`) so late
+   * subscribers can replay them. Pass `[]` to keep acknowledged entries on
+   * every topic.
+   */
+  deleteAcknowledgedTopics?: readonly string[];
+  /**
    * Idle expiry (in ms): a sliding TTL refreshed on every write to the stream
    * (publish, subscribe/group creation, nack retry). Each write resets it, so
    * an actively-used stream never expires mid-flight; a stream left idle for
@@ -394,6 +461,7 @@ export class RedisStreamsPubSub extends PubSub implements LeaseProvider {
   #keyPrefix: string;
   #blockMs: number;
   #maxStreamLength: number;
+  #deleteAcknowledgedTopics: ReadonlySet<string>;
   #streamIdleTtlMs: number;
   #reclaimIntervalMs: number;
   #reclaimIdleMs: number;
@@ -439,6 +507,7 @@ export class RedisStreamsPubSub extends PubSub implements LeaseProvider {
     this.#keyPrefix = options.keyPrefix ?? 'mastra:topic';
     this.#blockMs = options.blockMs ?? 1000;
     this.#maxStreamLength = options.maxStreamLength ?? 10_000;
+    this.#deleteAcknowledgedTopics = new Set(options.deleteAcknowledgedTopics ?? DEFAULT_DELETE_ACKNOWLEDGED_TOPICS);
     const ttl = options.streamIdleTtlMs ?? DEFAULT_STREAM_IDLE_TTL_MS;
     // Must be a non-negative integer: node-redis serializes the PEXPIRE arg with
     // toString(), and Redis rejects a non-integer/Infinity ('value is not an
@@ -619,6 +688,22 @@ export class RedisStreamsPubSub extends PubSub implements LeaseProvider {
     if (this.#streamIdleTtlMs === 0) return 0;
     const scoped = streamTopicIdleTtlMs(topic);
     return scoped === undefined ? this.#streamIdleTtlMs : Math.min(scoped, this.#streamIdleTtlMs);
+  }
+
+  /**
+   * Acknowledge an entry for the subscription's group. On a topic listed in
+   * `deleteAcknowledgedTopics` the entry is also deleted once no group needs
+   * it; elsewhere it stays for late subscribers, bounded by MAXLEN.
+   */
+  async #settle(sub: Subscription, streamId: string): Promise<void> {
+    if (!this.#deleteAcknowledgedTopics.has(sub.topic)) {
+      await this.#writeClient.xAck(sub.streamKey, sub.group, streamId);
+      return;
+    }
+    await this.#writeClient.eval(ACK_AND_DELETE_SCRIPT, {
+      keys: [sub.streamKey],
+      arguments: [sub.group, streamId],
+    });
   }
 
   /** The Redis key of `topic`'s stream, for read-only inspection (e.g. `XINFO GROUPS`). */
@@ -1530,7 +1615,7 @@ export class RedisStreamsPubSub extends PubSub implements LeaseProvider {
         streamId,
       });
       try {
-        await this.#writeClient.xAck(sub.streamKey, sub.group, streamId);
+        await this.#settle(sub, streamId);
       } catch (ackErr) {
         this.#logger?.debug?.('redis-streams: xAck after malformed payload failed', {
           topic: sub.topic,
@@ -1545,10 +1630,10 @@ export class RedisStreamsPubSub extends PubSub implements LeaseProvider {
       if (settled) return;
       settled = true;
       try {
-        // Only ack against this consumer group. Do NOT xDel: the stream may
-        // be consumed by other groups, and xDel removes the entry for all of
-        // them. Stream growth is bounded elsewhere via MAXLEN-style trimming.
-        await this.#writeClient.xAck(sub.streamKey, sub.group, streamId);
+        // XDEL removes an entry for every group, so #settle deletes it only
+        // on allowlisted topics and only once no other group still needs it.
+        // MAXLEN trimming on publish bounds every other topic.
+        await this.#settle(sub, streamId);
       } catch (err) {
         this.#logger?.debug?.('redis-streams: ack cleanup failed', {
           topic: sub.topic,
@@ -1579,8 +1664,7 @@ export class RedisStreamsPubSub extends PubSub implements LeaseProvider {
           max: this.#maxDeliveryAttempts,
         });
         try {
-          // Group-scoped ack only — see ack() above for why we never xDel.
-          await this.#writeClient.xAck(sub.streamKey, sub.group, streamId);
+          await this.#settle(sub, streamId);
         } catch (err) {
           this.#logger?.debug?.('redis-streams: ack on dropped poison message failed', {
             topic: sub.topic,
@@ -1637,7 +1721,7 @@ export class RedisStreamsPubSub extends PubSub implements LeaseProvider {
         return;
       }
       try {
-        await this.#writeClient.xAck(sub.streamKey, sub.group, streamId);
+        await this.#settle(sub, streamId);
       } catch (err) {
         this.#logger?.debug?.('redis-streams: xAck after nack failed', {
           topic: sub.topic,
@@ -1675,6 +1759,7 @@ export class RedisStreamsPubSub extends PubSub implements LeaseProvider {
             payload,
             String(this.#idleTtlFor(sub.topic)),
             String(this.#maxStreamLength > 0 ? this.#maxStreamLength : 0),
+            this.#deleteAcknowledgedTopics.has(sub.topic) ? '1' : '0',
           ],
         });
       } catch (err) {

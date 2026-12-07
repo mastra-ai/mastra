@@ -131,6 +131,14 @@ const pubsub = new RedisStreamsPubSub({
     defaultValue: '10000',
   },
   {
+    name: 'deleteAcknowledgedTopics',
+    type: 'readonly string[]',
+    description:
+      'Topics whose entries are deleted once every consumer group on the stream has acknowledged them. Other topics keep acknowledged entries, up to `maxStreamLength`. Pass `[]` to keep acknowledged entries on every topic. See [acknowledged entries](#acknowledged-entries).',
+    isOptional: true,
+    defaultValue: "['workflows', 'workflows-finish']",
+  },
+  {
     name: 'streamIdleTtlMs',
     type: 'number',
     description:
@@ -303,6 +311,14 @@ done
 ```
 
 The loop only touches streams without a TTL, so it's safe to run more than once. After step 2, a stream that's still in use keeps its data, because every write refreshes the TTL.
+
+## Acknowledged entries
+
+On the topics in `deleteAcknowledgedTopics`, an entry is deleted as soon as it's acknowledged, unless another consumer group hasn't read it yet or still holds it unacknowledged. In that case the entry stays until the last of those groups acknowledges it. The check and the delete run in one Lua script, so they work on Redis 7.0 and later and on Redis Cluster.
+
+The default list holds `workflows` and `workflows-finish`. The evented workflow engine publishes large events to these topics, and each event is read once. Without deletion, a busy deployment keeps up to `maxStreamLength` events it has already handled, which can reach gigabytes.
+
+A deleted entry is gone for every reader. A consumer group created later, or a subscriber that starts from `earliest`, doesn't receive it. All other topics, such as agent run streams, keep acknowledged entries so that late subscribers can replay them. If you add your own topic to the list, make sure nothing needs to replay its handled events. `maxStreamLength` still trims every topic, including the listed ones.
 
 ## Redelivery and reclaim
 
