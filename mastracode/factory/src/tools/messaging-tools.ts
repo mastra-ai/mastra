@@ -192,12 +192,14 @@ export function createFactoryMessagingTools(
       notification: withRateSlot(notification, notBefore?.getTime() ?? Date.now()),
       ...(notBefore ? { notBefore, agent: messaging.agent } : {}),
     });
-    if (result.delivered !== 'skipped' && result.delivered !== 'deferred') {
+    // A message past the cap is audited when it is accepted. Delivery happens
+    // later in a dispatcher, which records a failure on the notification itself.
+    if (result.delivered !== 'skipped') {
       await audit({
         targetSessionId: target.sessionId,
         priority: notification.priority ?? 'medium',
         kind: notification.kind,
-        delivery: result.delivered,
+        delivery: result.delivered === 'deferred' ? 'queued' : result.delivered,
       });
     }
     return result;

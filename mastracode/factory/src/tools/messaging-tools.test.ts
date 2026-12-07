@@ -285,7 +285,7 @@ describe('factory_signal_session', () => {
   });
 
   it('stores the 11th message in 10 minutes from the same sender for later, and allows another sender', async () => {
-    const { run, notifications } = setup();
+    const { run, notifications, auditRecorder } = setup();
     for (let i = 0; i < SIGNAL_RATE_LIMIT; i += 1) {
       await expect(
         run(USER, 'factory_signal_session', { sessionId: 'session-b', message: `ping ${i}` }),
@@ -303,6 +303,12 @@ describe('factory_signal_session', () => {
       status: 'pending',
       deliverAt: new Date((queued as { deliverAt: string }).deliverAt),
     });
+    // Audited when accepted: no process is left to record it at delivery after a restart.
+    expect(auditRecorder.record).toHaveBeenLastCalledWith(
+      expect.objectContaining({
+        metadata: expect.objectContaining({ targetSessionId: 'session-b', delivery: 'queued' }),
+      }),
+    );
     const other = { ...USER, sessionId: 'session-mine-private', threadId: 'thread-session-mine-private' };
     await expect(
       run(other, 'factory_signal_session', { sessionId: 'session-b', message: 'hi' }),
