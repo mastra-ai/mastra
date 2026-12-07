@@ -1318,8 +1318,7 @@ describe('runSetupCommand', () => {
       // The boot records only a SetupCommandError as failed, so the next start skips the command.
       expect(err).toBeInstanceOf(SetupCommandError);
       expect(err.code).toBe('setup-failed');
-      expect(err.message).toContain('timed out');
-      expect(err.message).toContain('setup command');
+      expect(err.message).toBe('Setup command timed out after 900s');
     } finally {
       vi.useRealTimers();
     }
@@ -1371,7 +1370,7 @@ describe('runTeardownCommand', () => {
       const err = await outcome;
       expect(err).toBeInstanceOf(SetupCommandError);
       expect(err.code).toBe('teardown-failed');
-      expect(err.message).toContain('teardown command');
+      expect(err.message).toContain('Teardown command timed out');
       expect(execute).toHaveBeenCalledWith('sh', ['-c', expect.any(String)], { timeout: 20 });
     } finally {
       vi.useRealTimers();

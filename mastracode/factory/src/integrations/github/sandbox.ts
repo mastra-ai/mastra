@@ -141,8 +141,15 @@ async function execute(
 }
 
 /** A sandbox command that the hang guard gave up on. The command may still be running in the sandbox. */
-export class SandboxCommandTimeoutError extends Error {
+class SandboxCommandTimeoutError extends Error {
   override name = 'SandboxCommandTimeoutError';
+  constructor(
+    message: string,
+    /** The budget the guard allowed, so a caller can word its own message. */
+    readonly timeoutMs: number,
+  ) {
+    super(message);
+  }
 }
 
 /**
@@ -161,7 +168,10 @@ async function executeOnce(
     timer = setTimeout(() => {
       const phase = options.phase ? ` during ${options.phase}` : '';
       reject(
-        new SandboxCommandTimeoutError(`Sandbox command timed out after ${Math.round(timeoutMs / 1000)}s${phase}.`),
+        new SandboxCommandTimeoutError(
+          `Sandbox command timed out after ${Math.round(timeoutMs / 1000)}s${phase}.`,
+          timeoutMs,
+        ),
       );
     }, timeoutMs);
     timer.unref?.();
@@ -1345,7 +1355,7 @@ async function runLifecycleCommand(
     // command ends here. As a plain error the boot would neither record nor
     // skip it, and every later start would wait out the guard again.
     if (error instanceof SandboxCommandTimeoutError) {
-      throw new SetupCommandError(`${label} command timed out: ${error.message}`, code);
+      throw new SetupCommandError(`${label} command timed out after ${Math.round(error.timeoutMs / 1000)}s`, code);
     }
     throw error;
   }
