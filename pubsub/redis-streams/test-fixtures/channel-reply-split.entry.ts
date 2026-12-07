@@ -8,6 +8,7 @@ import type { ChatChannelRenderContext } from '../../../packages/core/src/channe
 import { ChannelReplyModeProcessor } from '../../../packages/core/src/channels/reply-mode.ts';
 import { ChannelReplyStreamProcessor, createChannelReplyTool } from '../../../packages/core/src/channels/reply-tool.ts';
 import { Mastra } from '../../../packages/core/src/mastra/index.ts';
+import { OrchestrationWorker } from '../../../packages/core/src/worker/index.ts';
 import { RedisStreamsPubSub } from '../src/index.ts';
 
 /**
@@ -149,7 +150,8 @@ const pubsub = new RedisStreamsPubSub({
   url: process.env.REDIS_URL,
   keyPrefix: prefix,
   blockMs: 200,
-  // A step a dead worker held goes to a live one within a few seconds.
+  // A step a dead worker held goes to a live one within a few seconds. The orchestration
+  // worker below renews in-flight steps well inside this window, so a held step stays put.
   reclaimIdleMs: 6_000,
   reclaimIntervalMs: 250,
 });
@@ -161,7 +163,13 @@ pubsub.unsubscribe = async (topic, cb) => {
   return unsubscribe(topic, cb);
 };
 
-const mastra = new Mastra({ logger: false, agents: { 'slack-agent': agent }, storage, pubsub });
+const mastra = new Mastra({
+  logger: false,
+  agents: { 'slack-agent': agent },
+  storage,
+  pubsub,
+  workers: [new OrchestrationWorker({ leaseRenewIntervalMs: 1_000 })],
+});
 await mastra.startWorkers();
 
 if (role === 'worker') {
