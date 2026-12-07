@@ -271,7 +271,7 @@ describe('createSourceControlTools', () => {
         audit: setup.audit,
         workItems: seed.workItems,
       });
-      return { setup, tools, getPullRequestAssigneeLogins };
+      return { seed, setup, tools, getPullRequestAssigneeLogins };
     }
 
     it('credits and assigns the person who last moved the card', async () => {
@@ -290,6 +290,33 @@ describe('createSourceControlTools', () => {
 
       await (tools.source_control_list_change_request_reviews!.execute as any)({ changeRequestId: 17 });
       expect(setup.listReviews).toHaveBeenCalledWith(expect.objectContaining({ actingUserId: 'user-lennart' }));
+    });
+
+    it('publishes Review commit checks on behalf of that person', async () => {
+      const { seed, setup } = await stageSession(['user-lennart']);
+      const head = 'a'.repeat(40);
+      setup.getPullRequest.mockResolvedValue({ id: '17', state: 'open', headSha: head, headBranch: 'b' } as any);
+      const publishCommitCheck = vi.fn(async () => ({ id: '9' }));
+      const changeRequest = await resolveReviewedChangeRequest({
+        requestContext: requestContext({ userId: principal }),
+        providers: [
+          {
+            id: 'github',
+            storage: setup.storage,
+            versionControl: { ...setup.versionControl, publishCommitCheck } as VersionControl,
+          },
+        ],
+        boundChangeRequestId: async () => '17',
+        workItems: seed.workItems,
+      });
+      await changeRequest!.publishCommitCheck({
+        name: 'tests',
+        status: 'success',
+        title: 'ok',
+        summary: 'ok',
+        headSha: head,
+      });
+      expect(publishCommitCheck).toHaveBeenCalledWith(expect.objectContaining({ actingUserId: 'user-lennart' }));
     });
 
     it('keeps Factory attribution when no person touched the card', async () => {

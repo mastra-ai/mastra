@@ -257,6 +257,25 @@ const changeRequestSchema = repositorySchema.extend({
   changeRequestId: z.union([z.string().trim().min(1), z.number().int().positive()]),
 });
 
+/**
+ * The person behind the session's card run. A Factory-scoped stage session runs
+ * as the Factory principal, so its GitHub writes are credited to this person.
+ */
+async function sessionWorkItemHumanUserId(
+  requestContext: RequestContext,
+  workItems: Pick<WorkItemsStorage, 'findActiveRunBindingByThread' | 'get'> | undefined,
+): Promise<string | undefined> {
+  if (!workItems) return undefined;
+  try {
+    const binding = await findSessionRunBinding(requestContext, workItems);
+    if (!binding) return undefined;
+    const item = await workItems.get({ orgId: binding.orgId, id: binding.workItemId });
+    return item?.factoryProjectId === binding.factoryProjectId ? resolveWorkItemHumanUserId(item) : undefined;
+  } catch {
+    return undefined;
+  }
+}
+
 export async function createSourceControlTools({
   requestContext,
   providers,
@@ -306,24 +325,9 @@ export async function createSourceControlTools({
   // execute re-resolves, so a failure here only drops the descriptions' detail.
   const sessionMatch = await resolveProviderSession(controller.sessionId, providers).catch(() => undefined);
   const repositoryArgument = repositoryArgumentDescription(await describeSessionRepositories(sessionMatch));
-  // The person behind this card run. A Factory-scoped stage session runs as the
-  // Factory principal, so its GitHub writes are credited to this person instead.
-  let workItemHuman: Promise<string | undefined> | undefined;
-  const workItemHumanUserId = (): Promise<string | undefined> =>
-    (workItemHuman ??= (async () => {
-      if (!workItems) return undefined;
-      try {
-        const binding = await findSessionRunBinding(requestContext, workItems);
-        if (!binding) return undefined;
-        const item = await workItems.get({ orgId: binding.orgId, id: binding.workItemId });
-        return item?.factoryProjectId === binding.factoryProjectId ? resolveWorkItemHumanUserId(item) : undefined;
-      } catch {
-        return undefined;
-      }
-    })());
-  const onBehalfOf = async <T extends string | undefined>(userId: T): Promise<string | T> =>
-    isFactoryPrincipalId(userId) ? ((await workItemHumanUserId()) ?? userId) : userId;
-  const human = await workItemHumanUserId();
+  const human = await sessionWorkItemHumanUserId(requestContext, workItems);
+  const onBehalfOf = <T extends string | undefined>(userId: T): string | T =>
+    isFactoryPrincipalId(userId) ? (human ?? userId) : userId;
   const requester = slackPullRequestRequester(requestContext);
   const guidanceUsers = [...new Set([...(requester ? [requester.userId] : []), ...(human ? [human] : [])])];
   const logins =
@@ -348,7 +352,7 @@ export async function createSourceControlTools({
       orgId: target.orgId,
       repositoryId: target.repository.id,
     })),
-    actingUserId: await onBehalfOf(target.userId),
+    actingUserId: onBehalfOf(target.userId),
   });
 
   const resolveWorkItemPush = async (target: SessionTarget, workItemId: string) => {
@@ -552,7 +556,7 @@ export async function createSourceControlTools({
           : (target.projectRepository.branch ?? target.repository.defaultBranch);
         const created = await target.provider.versionControl.createPullRequest({
           ...(await reference(target)),
-          assigneeUserId: await onBehalfOf(pullRequestAssigneeUserId(requestContext)),
+          assigneeUserId: onBehalfOf(pullRequestAssigneeUserId(requestContext)),
           ...(human ? { additionalAssigneeUserIds: [human] } : {}),
           title: input.title,
           ...(input.body !== undefined ? { body: input.body } : {}),
@@ -941,10 +945,12 @@ export async function resolveReviewedChangeRequest({
   requestContext,
   providers,
   boundChangeRequestId,
+  workItems,
 }: {
   requestContext: RequestContext;
   providers: readonly SourceControlToolProvider[];
   boundChangeRequestId: () => Promise<string | undefined>;
+  workItems?: Pick<WorkItemsStorage, 'findActiveRunBindingByThread' | 'get'>;
 }): Promise<ReviewedChangeRequest | undefined> {
   const changeRequestId = await boundChangeRequestId();
   if (changeRequestId === undefined) return undefined;
@@ -954,7 +960,9 @@ export async function resolveReviewedChangeRequest({
       orgId: target.orgId,
       repositoryId: target.repository.id,
     })),
-    actingUserId: target.userId,
+    actingUserId: isFactoryPrincipalId(target.userId)
+      ? ((await sessionWorkItemHumanUserId(requestContext, workItems)) ?? target.userId)
+      : target.userId,
   };
   const read = async () => {
     const pullRequest = await target.provider.versionControl.getPullRequest({ ...ref, pullRequestId: changeRequestId });
