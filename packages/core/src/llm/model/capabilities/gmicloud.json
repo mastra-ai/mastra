@@ -36,17 +36,23 @@
     "zai-org/GLM-5.2-FP8"
   ],
   "reasoning": {
+    "zai-org/GLM-5.2-FP8": [
+      {
+        "type": "effort",
+        "values": ["high", "max"]
+      }
+    ],
     "MiniMaxAI/MiniMax-M3": [
       {
         "type": "toggle"
       }
     ],
-    "Qwen/Qwen3.8-Flash": [
+    "Qwen/Qwen3.8-Max": [
       {
         "type": "toggle"
       }
     ],
-    "Qwen/Qwen3.8-Max": [
+    "Qwen/Qwen3.8-Flash": [
       {
         "type": "toggle"
       }
@@ -70,12 +76,6 @@
         "values": ["low", "medium", "high", "xhigh", "max"]
       }
     ],
-    "anthropic/claude-opus-4.8": [
-      {
-        "type": "effort",
-        "values": ["low", "medium", "high", "xhigh", "max"]
-      }
-    ],
     "anthropic/claude-sonnet-4.6": [
       {
         "type": "budget_tokens",
@@ -83,10 +83,10 @@
         "max": 63999
       }
     ],
-    "zai-org/GLM-5.2-FP8": [
+    "anthropic/claude-opus-4.8": [
       {
         "type": "effort",
-        "values": ["high", "max"]
+        "values": ["low", "medium", "high", "xhigh", "max"]
       }
     ]
   }
