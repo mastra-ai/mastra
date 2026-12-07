@@ -546,7 +546,7 @@ export function createDurableToolCallStep() {
       const { toolCallId, toolName, args: rawArgs, providerExecuted, output, activeTools } = typedInput;
       const suspendData = ownToolCallSuspendData(params.suspendData, toolCallId);
       // A replay receives the original foreach input, not the tool's effective grant when it parked.
-      const scopeGrant = suspendData
+      const checkpointScopeGrant = suspendData
         ? intersectDurableRunScopeGrants(typedInput.scopeGrant, (suspendData as { scopeGrant?: unknown }).scopeGrant)
         : typedInput.scopeGrant;
       // Get context from init data (the parent workflow input)
@@ -575,11 +575,20 @@ export function createDurableToolCallStep() {
 
       const { runId, options: agentOptions, state } = initData;
       const liveContext = getLiveRunRequestContext(
+        getRunRegistryEntry(params.runId, mastra as Mastra | undefined),
+        params.runId,
+        stepRequestContext,
+      );
+      const requestContext = liveContext ?? stepRequestContext ?? new RequestContext();
+      // A nested evented step keeps its own context. Only its verified grant is shared with the owning run.
+      const liveScopeContext = getLiveRunRequestContext(
         getRunRegistryEntry(runId, mastra as Mastra | undefined),
         runId,
         stepRequestContext,
       );
-      const requestContext = liveContext ?? stepRequestContext ?? new RequestContext();
+      const scopeGrant = liveScopeContext
+        ? narrowDurableRunScopeGrant(checkpointScopeGrant, liveScopeContext)
+        : checkpointScopeGrant;
       restoreRunAgentScopes(requestContext, scopeGrant, Boolean(liveContext));
       let toolRequestContext = requestContext;
       const effectiveScopeGrant = () => narrowDurableRunScopeGrant(scopeGrant, toolRequestContext);
@@ -2941,6 +2950,9 @@ export function createDurableToolCallStep() {
           .finally(outcomeRecorded);
 
         ownership?.throwIfLost();
+        if (liveScopeContext && liveScopeContext !== toolRequestContext) {
+          restoreRunAgentScopes(liveScopeContext, effectiveScopeGrant(), true);
+        }
         if (outcome.status === 'error') {
           // Route through the catch below so error serialization and the
           // tool-error chunk emission stay on the single existing path.
