@@ -811,8 +811,7 @@ describe('GitLabRules', () => {
           }),
           storage: seeded.workItems,
           boards: autoStartingBoards(boards),
-          // No intake rules to read: the route list, as before intake order.
-          intakeEvaluator: 'route-list',
+          intakeRoutes: seeded.boards,
           ownerId: 'worker-1',
         });
         // Run the dispatcher's poll tick right after the push's re-review
@@ -1269,8 +1268,7 @@ describe('merge request cards on the Work board', () => {
       }),
       storage: base.seeded.workItems,
       boards: autoStartingBoards(boards),
-      // No intake rules to read: the route list, as before intake order.
-      intakeEvaluator: 'route-list',
+      intakeRoutes: base.seeded.boards,
       ownerId: 'worker-1',
     });
     let tick = 0;

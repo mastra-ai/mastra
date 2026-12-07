@@ -198,18 +198,13 @@ describe('intakeSentence', () => {
   ];
 
   it('says where the board is asked and where the rest go', () => {
-    expect(intakeSentence(order, 'intake-order', 'work')).toBe('Asked 1st; the rest go on to Docs.');
-    expect(intakeSentence(order, 'intake-order', 'docs')).toBe('Asked 2nd, after Work; the rest go on to Release.');
-    expect(intakeSentence(order, 'intake-order', 'release')).toBe(
-      'Asked 3rd, after Work and Docs; the rest end Not routed.',
-    );
+    expect(intakeSentence(order, 'work')).toBe('Asked 1st; the rest go on to Docs.');
+    expect(intakeSentence(order, 'docs')).toBe('Asked 2nd, after Work; the rest go on to Release.');
+    expect(intakeSentence(order, 'release')).toBe('Asked 3rd, after Work and Docs; the rest end Not routed.');
   });
 
-  it('says when the board is not asked, or the old route list decides', () => {
-    expect(intakeSentence(order, 'intake-order', 'triage')).toBe('Not in the intake order: none reach this board.');
-    expect(intakeSentence(order, 'route-list', 'work')).toBe(
-      'Still filed by the old route list until someone saves an order.',
-    );
+  it('says when the board is not asked', () => {
+    expect(intakeSentence(order, 'triage')).toBe('Not in the intake order: none reach this board.');
   });
 });
 
@@ -221,7 +216,6 @@ describe('triggerFallback', () => {
       { boardKey: 'work', name: 'Work' },
       { boardKey: 'release', name: 'Release' },
     ],
-    evaluator: 'intake-order' as const,
     phaseName: (key: string | undefined) => (key ? names[key] : undefined),
     flow: { completed: 'done', canceled: 'canceled' },
   };
@@ -320,7 +314,6 @@ describe('emphasisOf', () => {
       placement: { boardKey: 'work', routeId: bugs.id, phase: 'triage' },
       reason: null,
       note: null,
-      evaluator: 'intake-order',
       boards: [
         {
           boardKey: 'work',

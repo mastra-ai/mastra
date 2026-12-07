@@ -36,7 +36,7 @@ function app(
       projects,
       workItems: seed.workItems,
       boards,
-      intakeEvaluator: 'route-list',
+      intakeRoutes: seed.boards,
       // Places and moves cards; no run driver behind it.
       ...(engine
         ? {

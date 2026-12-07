@@ -90,12 +90,6 @@ export function IntakeTestResult({
       ) : (
         <Notice variant="warning">{`Not routed. ${result.reason ?? ''}`}</Notice>
       )}
-      {result.legacyEvaluator && (
-        <Notice variant="info">
-          This project still files new issues and pull requests with the old route list, so filing may differ from this
-          answer until it switches to intake order.
-        </Notice>
-      )}
       {result.note && (
         <Txt as="p" variant="caption" tone="muted">
           {result.note}

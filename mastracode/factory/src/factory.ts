@@ -78,7 +78,6 @@ import {
   REVIEW_CONTEXT,
 } from './boards/index.js';
 import type { BoardRegistry, InstalledBoard } from './boards/index.js';
-import { intakeEvaluatorFrom } from './boards/intake-routing.js';
 import { createIntegrationBoardSetup } from './boards/integration-board-setup.js';
 import type { IntegrationBoardSetup } from './boards/integration-board-setup.js';
 import { occupiedPhasesOf, ownReviewBoard, ProjectBoardCache, toBoardSource } from './boards/project-boards.js';
@@ -232,12 +231,7 @@ import { observeAgentGitAction } from './storage/domains/audit/agent-audit.js';
 import { AuditStorage } from './storage/domains/audit/base.js';
 import { AuditDomain } from './storage/domains/audit/domain.js';
 import { StoredBoardsStorage } from './storage/domains/boards/base.js';
-import type {
-  IntakeEvaluator,
-  StoredBoardInput,
-  StoredBoardRecord,
-  StoredBoardScope,
-} from './storage/domains/boards/base.js';
+import type { StoredBoardInput, StoredBoardRecord, StoredBoardScope } from './storage/domains/boards/base.js';
 import { ChannelIdentityStorage } from './storage/domains/channel-identity/base.js';
 import { ModelCredentialsStorage } from './storage/domains/credentials/base.js';
 import { CustomProvidersStorage } from './storage/domains/custom-providers/base.js';
@@ -728,8 +722,6 @@ export class MastraFactory {
   readonly #boards: BoardRegistry;
   /** Each project's boards: the code boards plus the boards it stored. Undefined until `prepare()` or when the boards domain is down. */
   #projectBoards: ProjectBoardCache | undefined;
-  /** The evaluator forced on every project by `FACTORY_INTAKE_EVALUATOR`, if set. */
-  readonly #forcedIntake: IntakeEvaluator | undefined;
   /** Writes to stored boards for `upsertBoard()`; undefined until `prepare()` or when the boards domain is down. */
   #boardStore:
     | { writes: BoardWrites; boards: ProjectBoardCache; projects: FactoryProjectsStorage; audit: AuditDomain }
@@ -802,12 +794,16 @@ export class MastraFactory {
     if (config.platform?.github) assertNoRuleOverrides('MastraFactory platform.github', config.platform.github);
     if ('intake' in config) {
       throw new Error(
-        "MastraFactory: 'intake' was removed. New projects use the intake order; to force an evaluator on every " +
-          'project set FACTORY_INTAKE_EVALUATOR (`intake-order` or `route-list`) on every replica.',
+        "MastraFactory: 'intake' was removed. Every project files new items by its intake order and intake rules.",
       );
     }
     this.#skills = assertFactorySkills(config.skills);
-    this.#forcedIntake = intakeEvaluatorFrom(process.env);
+    if (process.env.FACTORY_INTAKE_EVALUATOR) {
+      console.warn(
+        '[factory] FACTORY_INTAKE_EVALUATOR is no longer read: every project files new items by its intake order. ' +
+          'An item no intake rule takes is Not routed.',
+      );
+    }
     for (const problem of findBoardSkillProblems(this.#boards, this.#skills)) {
       console.warn(`[factory] ${problem}`);
     }
@@ -1791,7 +1787,6 @@ export class MastraFactory {
       audit: auditStorage,
       boards: boards,
       // Kept without stored boards too, so intake order refuses rather than files where it can't decide.
-      intakeEvaluator: this.#forcedIntake,
       ...(this.#projectBoards
         ? {
             intakeRoutes: storedBoardsStorage,
@@ -2645,7 +2640,6 @@ export class MastraFactory {
             knowledgeScopes: this.#config.scopes,
             configVersion,
             boardRegistry: boards,
-            intakeEvaluator: this.#forcedIntake,
             ...(this.#projectBoards
               ? {
                   storedBoards: {
@@ -2671,7 +2665,6 @@ export class MastraFactory {
                 openRuns: openRunsStorage,
                 boards: boards,
                 // Kept without stored boards too, so intake order defers arrivals it can't decide.
-                intakeEvaluator: this.#forcedIntake,
                 ...(this.#projectBoards
                   ? {
                       intakeRoutes: storedBoardsStorage,

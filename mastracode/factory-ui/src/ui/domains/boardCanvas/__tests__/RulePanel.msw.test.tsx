@@ -63,7 +63,6 @@ function serveDryRun(rules: () => IntakeRouteInfo[], stats: Record<string, Parti
             ...stats[entry.id],
           }));
       return HttpResponse.json({
-        evaluator: 'intake-order',
         sampled: 200,
         boards: [
           { boardKey: 'work', name: 'Work', takes: [], lostTo: [], rules: boardRules('work') },
@@ -350,7 +349,6 @@ describe('Rule panel', () => {
           placement: { boardKey: 'work', routeId: ruleId('bugs'), phase: body.boards ? 'planning' : 'triage' },
           reason: null,
           note: null,
-          evaluator: 'intake-order',
           boards: [],
           current: null,
           moves: [],

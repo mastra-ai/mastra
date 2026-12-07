@@ -15,8 +15,6 @@ import type {
 export const FACTORY_ID = 'fp-1';
 export const PROJECT_URL = `${TEST_BASE_URL}/web/factory/projects/${FACTORY_ID}`;
 
-type Evaluator = IntakeOrderResponse['evaluator'];
-
 let nextId = 1;
 
 /** A rule id as the server makes them: a UUID. The same name always gives the same id. */
@@ -57,13 +55,11 @@ function catchesEveryNewCard(route: IntakeRouteInfo) {
 export function serveRules({
   rules,
   canEdit = true,
-  evaluator = 'intake-order',
   order = ['work', 'release'],
   skipped = [],
 }: {
   rules: IntakeRouteInfo[];
   canEdit?: boolean;
-  evaluator?: Evaluator;
   order?: string[];
   skipped?: IntakeSkippedResponse['skipped'];
 }) {
@@ -85,10 +81,6 @@ export function serveRules({
           name: boards.find(board => board.id === boardKey)?.title ?? boardKey,
         })),
         origin: 'explicit',
-        evaluator,
-        evaluatorSource: 'project',
-        projectEvaluator: evaluator,
-        comparison: { compared: 0, differing: 0, notRouted: 0 },
         canEdit,
       } satisfies IntakeOrderResponse),
     ),
@@ -157,7 +149,7 @@ export function serveRules({
       if (body.expectedRevision !== current.revision) {
         return HttpResponse.json({ error: 'revision_mismatch', message: 'The rule changed.' }, { status: 409 });
       }
-      if (evaluator === 'intake-order' && body.target && body.target.boardKey !== current.target.boardKey) {
+      if (body.target && body.target.boardKey !== current.target.boardKey) {
         return HttpResponse.json(
           {
             error: 'intake_route_board_fixed',

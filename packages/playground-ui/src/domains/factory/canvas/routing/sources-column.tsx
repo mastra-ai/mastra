@@ -26,7 +26,6 @@ export function SourcesColumn({
   lanes,
   pending,
   error,
-  routeList,
   intakeHref,
   LinkComponent: Link,
 }: {
@@ -35,8 +34,6 @@ export function SourcesColumn({
   pending: boolean;
   /** The lanes' sources didn't load. */
   error: boolean;
-  /** Intake still runs the old route list, so the order decides nothing yet. */
-  routeList: boolean;
   /** The project's Work Intake settings. */
   intakeHref: string;
   LinkComponent: LinkComponent;
@@ -98,17 +95,14 @@ export function SourcesColumn({
       {/* Under the lanes, so they stay level with the order cards they link to. */}
       {error && <Notice variant="warning">Some sources didn’t load.</Notice>}
 
-      {/* With the old route list still in charge, the order's notice says so instead. */}
-      {!routeList && (
-        <div className="flex flex-col gap-2 px-3 pt-2">
-          <Txt as="p" variant="caption" tone="muted">
-            A new issue or pull request is offered to the boards in this order. The first rule that matches keeps it.
-          </Txt>
-          <Txt as="p" variant="caption" tone="muted">
-            After that, only its board’s card rules apply.
-          </Txt>
-        </div>
-      )}
+      <div className="flex flex-col gap-2 px-3 pt-2">
+        <Txt as="p" variant="caption" tone="muted">
+          A new issue or pull request is offered to the boards in this order. The first rule that matches keeps it.
+        </Txt>
+        <Txt as="p" variant="caption" tone="muted">
+          After that, only its board’s card rules apply.
+        </Txt>
+      </div>
     </section>
   );
 }
