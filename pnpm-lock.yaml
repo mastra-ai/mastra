@@ -8251,7 +8251,7 @@ importers:
     dependencies:
       mysql2:
         specifier: ^3.24.6
-        version: 3.26.1(@types/node@22.19.15)
+        version: 3.25.0(@types/node@22.19.15)
     devDependencies:
       '@internal/core':
         specifier: workspace:*
@@ -27750,6 +27750,12 @@ packages:
   mute-stream@3.0.0:
     resolution: {integrity: sha512-dkEJPVvun4FryqBmZ5KhDo0K9iDXAwn08tMLDinNdRBNPcYEDiWYysLcc6k3mjTMlbP9KyylvRpd4wFtwrT9rw==}
     engines: {node: ^20.17.0 || >=22.9.0}
+
+  mysql2@3.25.0:
+    resolution: {integrity: sha512-uImBgrg4QjhwsTPT345hT0hBV55/QVX14AaO9J2H9qpVck6OCJ6w/j4tARZLdR0O0K91qtoE1C8YfTqg/I3j+A==}
+    engines: {node: '>= 8.0'}
+    peerDependencies:
+      '@types/node': 22.19.15
 
   mysql2@3.26.1:
     resolution: {integrity: sha512-oaKGziozCVXn3/UQyGIvtSqdWyjbPx04+7/p9QAWOmPkUVSirQpzYaiT6stQys2dOeakrHvM4q46YUXpmUkt8w==}
@@ -52358,6 +52364,16 @@ snapshots:
 
   mute-stream@3.0.0: {}
 
+  mysql2@3.25.0(@types/node@22.19.15):
+    dependencies:
+      '@types/node': 22.19.15
+      aws-ssl-profiles: 1.1.2
+      generate-function: 2.3.1
+      iconv-lite: 0.7.3
+      long: 5.3.2
+      lru.min: 1.1.5
+      sql-escaper: 1.10.3
+
   mysql2@3.26.1(@types/node@22.19.15):
     dependencies:
       '@types/node': 22.19.15
@@ -52367,6 +52383,7 @@ snapshots:
       long: 5.3.2
       lru.min: 1.1.5
       sql-escaper: 1.10.3
+    optional: true
 
   mz@2.7.0:
     dependencies:
