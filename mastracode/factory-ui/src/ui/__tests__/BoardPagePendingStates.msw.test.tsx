@@ -507,6 +507,7 @@ describe('Board card pending states', () => {
           boards: [
             {
               ...boardWithoutLoop,
+              flow: {},
               phases: boardWithoutLoop.phases
                 .toSorted((a, b) => Number(b.id === 'triage') - Number(a.id === 'triage'))
                 .map(phase =>
