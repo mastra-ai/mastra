@@ -69,7 +69,20 @@ afterEach(async () => {
   rmSync(directory, { recursive: true, force: true });
 });
 
-async function start({ resume, scheduleTools = false }: { resume: 'owner' | 'unresolvable'; scheduleTools?: boolean }) {
+/**
+ * Starts a Mastra Code controller shaped like a Factory host. `resume: 'none'`
+ * leaves `resumeWakeSession` unset, as Factory does with auth off; `pubsub:
+ * false` leaves delivery to the SDK's own resource dispatcher.
+ */
+async function start({
+  resume,
+  scheduleTools = false,
+  pubsub = true,
+}: {
+  resume: 'owner' | 'unresolvable' | 'none';
+  scheduleTools?: boolean;
+  pubsub?: boolean;
+}) {
   const settingsPath = path.join(directory, 'settings.json');
   writeFileSync(
     settingsPath,
@@ -89,7 +102,7 @@ async function start({ resume, scheduleTools = false }: { resume: 'owner' | 'unr
     settingsPath,
     storage,
     storageBackend: 'libsql',
-    pubsub: new EventEmitterPubSub(),
+    ...(pubsub ? { pubsub: new EventEmitterPubSub() } : {}),
     disableMcp: true,
     disableHooks: true,
     disableEnvFile: true,
@@ -100,17 +113,21 @@ async function start({ resume, scheduleTools = false }: { resume: 'owner' | 'unr
     prepareWakeRequestContext: async ({ requestContext, resourceId }) => {
       if (resourceId === SESSION_ID) requestContext.set('user', { ...OWNER });
     },
-    resumeWakeSession: async ({ resourceId, threadId }) => {
-      // An unresolvable owner (no stored session row, no org) leaves the session offline.
-      if (resume === 'unresolvable' || resourceId !== SESSION_ID) return;
-      await controller!.createSession({
-        id: resourceId,
-        resourceId,
-        ownerId: OWNER.workosId,
-        threadId,
-        requestContext: ownerContext(),
-      });
-    },
+    ...(resume === 'none'
+      ? {}
+      : {
+          resumeWakeSession: async ({ resourceId, threadId }: { resourceId: string; threadId: string }) => {
+            // An unresolvable owner (no stored session row, no org) leaves the session offline.
+            if (resume === 'unresolvable' || resourceId !== SESSION_ID) return;
+            await controller!.createSession({
+              id: resourceId,
+              resourceId,
+              ownerId: OWNER.workosId,
+              threadId,
+              requestContext: ownerContext(),
+            });
+          },
+        }),
   });
   controller = code.controller;
   stops.push(() => code.controller.shutdown?.());
@@ -237,6 +254,76 @@ describe('waking a Factory-style session that is not live in this process', () =
     expect(later.failed.map(failure => failure.error)).toEqual([error]);
     const [record] = await notifications.listNotifications({ threadId, resourceId: SESSION_ID });
     expect(record).toMatchObject({ status: 'pending', deliveryAttempts: 2 });
+    expect(mock.getRequests()).toEqual([]);
+  });
+});
+
+/**
+ * A message held back by a rate limit: pending on the evicted session A's
+ * thread with a `deliverAt` a little in the future, as a deferred send leaves
+ * it. The first dispatch pass runs after it is due, the way the shared core
+ * dispatch schedule would after a restart.
+ */
+async function deferToEvictedSession(options: Parameters<typeof start>[0]) {
+  const started = await start(options);
+  const { code, storage, ownerContext } = started;
+  const session = await code.controller.createSession({
+    id: SESSION_ID,
+    resourceId: SESSION_ID,
+    ownerId: OWNER.workosId,
+    requestContext: ownerContext(),
+  });
+  const threadId = session.thread.getId()!;
+  await code.controller.deleteSession({ sessionId: SESSION_ID });
+  const notifications = (await storage.getStore('notifications'))!;
+  await notifications.createNotification({
+    agentId: code.codeAgent.id,
+    resourceId: SESSION_ID,
+    threadId,
+    source: 'factory-session',
+    kind: 'message',
+    summary: 'session-b: over the cap, sent later',
+    priority: 'medium',
+    deliverAt: new Date(Date.now() + 1_000),
+  });
+  const corePass = () =>
+    dispatchDueNotifications({
+      mastra: code.controller.getMastra()!,
+      storage: notifications,
+      resourceId: SESSION_ID,
+      now: new Date(Date.now() + 60_000),
+    });
+  const record = async () => (await notifications.listNotifications({ threadId, resourceId: SESSION_ID }))[0]!;
+  return { ...started, corePass, record };
+}
+
+describe('a deferred session message to a session that is not live in this process', () => {
+  it('is delivered by the resource dispatcher after the core pass brings the session back, without a pubsub', async () => {
+    const { code, corePass, record } = await deferToEvictedSession({ resume: 'owner', pubsub: false });
+    // A mounted controller runs its own dispatcher; the core pass then only resumes and holds.
+    code.startNotificationDispatch();
+    stops.push(() => code.stopNotificationDispatch());
+
+    const pass = await corePass();
+
+    expect(pass).toMatchObject({ delivered: [], failed: [] });
+    expect(await record()).toMatchObject({ status: 'pending', deliveryAttempts: 0 });
+    expect(await code.controller.getSession(SESSION_ID)).toBeDefined();
+    // The resource dispatcher ticks every 10 s and picks up the now-live session's resource.
+    await vi.waitFor(async () => expect((await record()).status).toBe('delivered'), { timeout: 25_000 });
+    await vi.waitFor(() => expect(mock.getRequests().length).toBeGreaterThan(0), { timeout: 20_000 });
+    expect(resolvedTenants.every(tenant => tenant.userId === OWNER.workosId)).toBe(true);
+  });
+
+  it('stays pending without counting an attempt when the host cannot resume sessions (auth off)', async () => {
+    // Factory wires `resumeWakeSession` only with auth on. Accepted for auth-off deployments (plan D1).
+    const { code, corePass, record } = await deferToEvictedSession({ resume: 'none' });
+
+    const pass = await corePass();
+
+    expect(pass).toMatchObject({ delivered: [], failed: [] });
+    expect(await record()).toMatchObject({ status: 'pending', deliveryAttempts: 0 });
+    expect(await code.controller.getSession(SESSION_ID)).toBeUndefined();
     expect(mock.getRequests()).toEqual([]);
   });
 });
