@@ -54,21 +54,16 @@ async function mountController(
     (await seed.projects.list({ orgId: 'org-1' }))[0] ??
     (await seed.projects.create({ orgId: 'org-1', userId: 'user-1', input: { name: 'Personal models' } }));
   await seed.projects.update({ orgId: 'org-1', id: project.id, input: { modelScope: 'user' } });
-  // Each lookup fans out across source-control providers in production, so the
-  // tests count them to check the restore path bounds them.
-  const rowReads: string[] = [];
-  /** Return the row of a web user session in this project, as the create route writes it, and record the read. */
-  const getBySessionId = async (sessionId: string) => {
-    rowReads.push(sessionId);
-    return {
+  /** Return the row of a web user session in this project, as the create route writes it. */
+  const getBySessionId = async (sessionId: string) =>
+    ({
       sessionId,
       orgId: 'org-1',
       userId: 'user-1',
       factoryProjectId: project.id,
       projectRepositoryId: 'repo-1',
       baseBranch: 'main',
-    } as never;
-  };
+    }) as never;
   registerSessionHydration(controller, {
     sourceControlSessions: { getBySessionId },
     projects: seed.projects,
@@ -81,7 +76,7 @@ async function mountController(
     },
     modelDefaults: seed.modelDefaults,
   });
-  return { seed, storage, controller, project, rowReads };
+  return { seed, storage, controller, project };
 }
 
 /**
@@ -163,8 +158,8 @@ describe('scenario: a Factory project user session is hydrated in production hoo
   });
 });
 
-// COR-1718: with a pubsub that JSON-copies events (Redis Streams), each durable step rebuilds the
-// session from the run binding and `initialState`. Tool hooks, the subscription tool gates and
+// COR-1718: with a pubsub that JSON-copies events (Redis Streams), a durable run rebuilds the
+// session from the run binding and `initialState` on each server it runs on. Tool hooks, the subscription tool gates and
 // board processors read the project from that session, so PR subscriptions were silently skipped.
 describe('scenario: a Factory session rebuilt for a durable step', () => {
   it('reports the org, project and repository of its row, on its own model', async () => {
@@ -182,19 +177,6 @@ describe('scenario: a Factory session rebuilt for a durable step', () => {
     // Only default-model hydration writes these. The run's model comes from its binding and thread.
     expect(state.factoryModelScope).toBeUndefined();
     expect(state.factoryOwnerUserId).toBeUndefined();
-  });
-
-  it('reads the row once across the steps of a run', async () => {
-    const { controller, project, rowReads } = await mountController();
-    const session = await controller.createSession({ id: 'session-1', resourceId: 'session-1', ownerId: 'user-1' });
-    const threadId = session.thread.requireId();
-    rowReads.length = 0;
-
-    const steps = [];
-    for (let step = 0; step < 3; step++) steps.push(await restoreForStep(controller, { threadId }));
-
-    expect(steps.map(state => state.factoryProjectId)).toEqual([project.id, project.id, project.id]);
-    expect(rowReads).toEqual(['session-1']);
   });
 
   // Once the project is hydrated, tool resolution reads the session directly and no longer heals

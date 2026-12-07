@@ -1,9 +1,8 @@
 import type { MastraCodeState } from '@mastra/code-sdk/schema';
-import type { AgentController, AgentControllerSessionCreatedInfo } from '@mastra/core/agent-controller';
+import type { AgentController } from '@mastra/core/agent-controller';
 
 import { readSessionCheckoutPosture } from '../rules/binding-context.js';
 import type { SessionCheckoutPosture } from '../rules/binding-context.js';
-import type { SourceControlSession } from '../storage/domains/source-control/base.js';
 import type { WorkItemsStorage } from '../storage/domains/work-items/base.js';
 import { hydrateSessionDefaultModel } from './default-model-hydration.js';
 import type { DefaultModelHydrationDependencies } from './default-model-hydration.js';
@@ -17,17 +16,6 @@ export interface SessionHydrationDependencies extends Omit<DefaultModelHydration
   workItems: DefaultModelHydrationDependencies['workItems'] &
     Pick<WorkItemsStorage, 'listRunBindingsForSession' | 'get'>;
 }
-
-/** How long a rebuilt session reuses the row facts or untrusted verdict read for an earlier step of its run. */
-const RESTORED_TTL_MS = 60_000;
-/**
- * How long a rebuilt session without a row skips the lookup. Rows are written
- * when the session is created, before any run, so a miss during a run almost
- * always stays a miss. The window stays short for the rare row written later.
- */
-const RESTORED_MISS_TTL_MS = 5_000;
-/** Bounds each cache when many runs are in flight on one process. */
-const RESTORED_CACHE_SIZE = 500;
 
 /**
  * Register the blocking hooks that seed a session from its source-control row.
@@ -43,19 +31,14 @@ export function registerSessionHydration(
   controller: Pick<AgentController<MastraCodeState>, 'onSessionCreated'>,
   { sourceControlSessions, projects, workItems, modelDefaults }: SessionHydrationDependencies,
 ): void {
-  const restoredRows = createRestoredRowLookup(sourceControlSessions);
-  const untrustedVerdicts = createExpiringCache<SessionCheckoutPosture>();
-  /** The cached lookup for a rebuilt session, storage itself for a created one. */
-  const rowsFor = (info?: AgentControllerSessionCreatedInfo) => ({
-    sessions: info?.restored ? restoredRows : sourceControlSessions,
-  });
+  const sourceControl = { sessions: sourceControlSessions };
 
   // The organization first, so per-invocation memory settings and knowledge
   // capture use the correct tenant immediately.
-  controller.onSessionCreated(
-    (session, info) => hydrateSessionMemorySettings(session, { sourceControl: rowsFor(info) }),
-    { blocking: true, workerRestore: true },
-  );
+  controller.onSessionCreated(session => hydrateSessionMemorySettings(session, { sourceControl }), {
+    blocking: true,
+    workerRestore: true,
+  });
 
   // Personal default models seed interactive user sessions only. Active Factory
   // run bindings are excluded and continue to use the project default model.
@@ -77,10 +60,8 @@ export function registerSessionHydration(
   // `createSession` walks keeps its shape.
   controller.onSessionCreated(
     async (session, info) => {
-      await restoreSessionFactoryProject(session, { sourceControl: rowsFor(info) });
-      if (info?.restored) {
-        await restoreCheckoutPosture(session, { workItems, sessions: restoredRows, untrustedVerdicts });
-      }
+      await restoreSessionFactoryProject(session, { sourceControl });
+      if (info?.restored) await restoreCheckoutPosture(session, { workItems, sessions: sourceControlSessions });
     },
     { blocking: true, workerRestore: true },
   );
@@ -99,32 +80,23 @@ async function restoreCheckoutPosture(
   options: {
     workItems: Pick<WorkItemsStorage, 'listRunBindingsForSession' | 'get'>;
     sessions: Pick<SourceControlSessionLookup, 'getBySessionId'>;
-    untrustedVerdicts: ExpiringCache<SessionCheckoutPosture>;
   },
 ): Promise<void> {
   const orgId = session.state.get()?.factoryOrgId;
   if (!orgId || !hasResolvedOrg(orgId)) return;
-  const sessionId = session.identity.getId();
-  const key = `${orgId}:${sessionId}`;
-  let posture = options.untrustedVerdicts.get(key)?.value;
-  if (!posture) {
-    try {
-      posture = await readSessionCheckoutPosture({
-        orgId,
-        sessionId,
-        storage: options.workItems,
-        sessions: options.sessions,
-      });
-      // Bindings are never deleted and keep their role, so an untrusted verdict
-      // read from storage holds for the session. A trusted one can still turn
-      // when the session is bound to a review later.
-      if (posture.untrusted) options.untrustedVerdicts.set(key, posture, RESTORED_TTL_MS);
-    } catch (error) {
-      // Fail closed here: core only logs a listener that throws, and the step
-      // would run with the flag missing. Not cached, so the next step reads again.
-      console.warn('[Factory session hydration] Unable to read the session run bindings.', error);
-      posture = { untrusted: true };
-    }
+  let posture: SessionCheckoutPosture;
+  try {
+    posture = await readSessionCheckoutPosture({
+      orgId,
+      sessionId: session.identity.getId(),
+      storage: options.workItems,
+      sessions: options.sessions,
+    });
+  } catch (error) {
+    // Fail closed here: core only logs a listener that throws, and the step
+    // would run with the flag missing.
+    console.warn('[Factory session hydration] Unable to read the session run bindings.', error);
+    posture = { untrusted: true };
   }
   if (!posture.untrusted) return;
   try {
@@ -135,54 +107,4 @@ async function restoreCheckoutPosture(
     console.warn('[Factory session hydration] Unable to restore the checkout base ref.', error);
     await session.state.set({ untrustedCheckout: true });
   }
-}
-
-/** A bounded in-process cache whose entries expire on their own schedule. */
-interface ExpiringCache<T> {
-  /** The entry for `key`, or `undefined` when there is none or it expired. */
-  get(key: string): { value: T } | undefined;
-  /** Store `value` for `ttlMs`, dropping the oldest entry when the cache is full. */
-  set(key: string, value: T, ttlMs: number): void;
-}
-
-/** Create an {@link ExpiringCache} bounded to {@link RESTORED_CACHE_SIZE} entries. */
-function createExpiringCache<T>(): ExpiringCache<T> {
-  const entries = new Map<string, { value: T; expiresAt: number }>();
-  return {
-    get: key => {
-      const entry = entries.get(key);
-      if (entry && entry.expiresAt > Date.now()) return { value: entry.value };
-      entries.delete(key);
-      return undefined;
-    },
-    set: (key, value, ttlMs) => {
-      entries.delete(key);
-      // Map order is insertion order, so the first key is the oldest entry.
-      if (entries.size >= RESTORED_CACHE_SIZE) entries.delete(entries.keys().next().value!);
-      entries.set(key, { value, expiresAt: Date.now() + ttlMs });
-    },
-  };
-}
-
-/**
- * Wrap the row lookup for rebuilt sessions only. Core rebuilds the session on
- * every step of a run, and each uncached read fans out across source-control
- * providers. The org, project and repository on a row are written once when
- * the row is created, so a short window cannot serve stale facts to a run in
- * flight. A miss is kept for a shorter window and an error is never kept. The
- * create path keeps reading storage directly.
- */
-function createRestoredRowLookup(
-  lookup: Pick<SourceControlSessionLookup, 'getBySessionId'>,
-): Pick<SourceControlSessionLookup, 'getBySessionId'> {
-  const rows = createExpiringCache<SourceControlSession | null>();
-  return {
-    getBySessionId: async sessionId => {
-      const cached = rows.get(sessionId);
-      if (cached) return cached.value;
-      const row = await lookup.getBySessionId(sessionId);
-      rows.set(sessionId, row, row ? RESTORED_TTL_MS : RESTORED_MISS_TTL_MS);
-      return row;
-    },
-  };
 }
