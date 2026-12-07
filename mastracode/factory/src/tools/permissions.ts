@@ -30,6 +30,7 @@ export const FACTORY_TOOLS_WITHOUT_APPROVAL: readonly string[] = [
   'factory_switch_session_model',
   'factory_recreate_sandbox',
   'factory_sandbox_port_url',
+  'factory_show_image',
 ];
 
 export interface FactoryToolPermissionsSession {

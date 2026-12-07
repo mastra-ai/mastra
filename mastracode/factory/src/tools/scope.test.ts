@@ -259,7 +259,10 @@ describe('resolveFactoryToolScope', () => {
       workItems,
     });
     expect(scope?.kind).toBe('worker');
-    expect(Object.keys(createFactoryTools({ scope: scope!, deps: {} as never }))).toEqual(['factory_message_origin']);
+    expect(Object.keys(createFactoryTools({ scope: scope!, deps: {} as never }))).toEqual([
+      'factory_message_origin',
+      'factory_show_image',
+    ]);
   });
 
   it('resolves an active binding on another thread of the session as a worker', async () => {
@@ -383,9 +386,10 @@ describe('createFactoryTools', () => {
     interactive: true,
   };
 
-  it('gives worker sessions only the reply tool', () => {
+  it('gives worker sessions only the reply and image tools', () => {
     expect(Object.keys(createFactoryTools({ scope: { ...scope, kind: 'worker' }, deps: {} as never }))).toEqual([
       'factory_message_origin',
+      'factory_show_image',
     ]);
   });
 });

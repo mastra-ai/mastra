@@ -10,6 +10,7 @@ import type { FactoryReadToolDependencies } from './read-tools.js';
 import type { FactoryToolScope } from './scope.js';
 import { createFactorySessionTools } from './session-tools.js';
 import type { FactorySessionToolDependencies } from './session-tools.js';
+import { SHOW_IMAGE_TOOL_NAME, createShowImageTool } from './show-image-tool.js';
 import { createFactoryWorkItemTools } from './work-item-tools.js';
 import type { FactoryWorkItemToolDependencies } from './work-item-tools.js';
 
@@ -35,7 +36,7 @@ export interface CreateFactoryToolsOptions {
  * closure and never read the request context, so a non-session transport
  * (an MCP server) can mount the same set with a scope it resolved itself.
  *
- * Worker and side sessions only answer messages. User sessions get every tool
+ * Worker and side sessions only answer messages and show images. User sessions get every tool
  * on every turn. Turns nobody signed in started (notification wakes, webhooks,
  * dispatcher notices) carry text other people wrote, so each tool limits what
  * it does on them itself: approvals, proposals and muting
@@ -43,12 +44,15 @@ export interface CreateFactoryToolsOptions {
  * only this session and its side sessions, and starts are side sessions only.
  */
 export function createFactoryTools({ scope, deps }: CreateFactoryToolsOptions): IntegrationTools {
-  const messagingTools = createFactoryMessagingTools(scope, deps);
-  if (scope.kind !== 'user') return messagingTools;
+  const everySessionTools = {
+    ...createFactoryMessagingTools(scope, deps),
+    [SHOW_IMAGE_TOOL_NAME]: createShowImageTool(),
+  };
+  if (scope.kind !== 'user') return everySessionTools;
   return {
     ...createFactoryReadTools(scope, deps),
     factory_list_audit_events: createAuditEventsTool(scope, deps),
-    ...messagingTools,
+    ...everySessionTools,
     ...createFactoryWorkItemTools(scope, deps),
     ...createFactorySessionTools(scope, deps),
     ...createFactoryApprovalTools(scope, deps),

@@ -962,7 +962,7 @@ describe('the side session it starts', () => {
     });
 
     const tools = createFactoryTools({ scope: childScope!, deps: {} as unknown as FactoryToolDependencies });
-    expect(Object.keys(tools)).toEqual(['factory_message_origin']);
+    expect(Object.keys(tools)).toEqual(['factory_message_origin', 'factory_show_image']);
     expect((tools.factory_message_origin as { requireApproval?: boolean }).requireApproval).toBeFalsy();
   });
 
