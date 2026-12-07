@@ -600,12 +600,13 @@ export interface FactoryDecisionDispatcherOptions {
     decision: Extract<FactoryCommitDecision, { type: 'invokeSkill' }>;
   }) => Promise<void>;
   /**
-   * Starts every pending kickoff, Factory agent included, without an OSS session. The dispatcher
-   * first clears a stop requested before the pending start was created; a stop requested since then
-   * settles the kickoff as stopped without calling this. It skips credential priming, recording the
-   * run start (audit and open runs) and reporting the run end (phase-outcome application or the
-   * run-incomplete check), so the host owns those. Must be idempotent per `record.kickoffKey`: the
-   * dispatcher may call it again after a lease loss and does not store the receipt.
+   * Starts every pending kickoff, Factory agent included, without an OSS session. Before the first
+   * attempt the dispatcher clears the binding's stop request. On a later attempt it keeps a stop,
+   * since an earlier call may have started the run it is about, and settles the kickoff as stopped
+   * without calling this. It skips credential priming, recording the run start (audit and open runs)
+   * and reporting the run end (phase-outcome application or the run-incomplete check), so the host
+   * owns those. Must be idempotent per `record.kickoffKey`: the dispatcher may call it again after a
+   * lease loss and does not store the receipt.
    */
   executePhaseKickoff?: (input: {
     record: FactoryPendingStartRecord;
@@ -3816,13 +3817,16 @@ export class FactoryDecisionDispatcher {
           const startedBy = item?.sessions[binding.role]?.startedBy;
           if (!item || !startedBy) throw new Error(`Factory binding ${binding.id} has no authenticated session owner.`);
           if (this.#executePhaseKickoff) {
-            // A replay after a lease loss must not wipe a stop asked for after an earlier call started the run.
-            const stopped = await this.#storage.clearStaleRunBindingStopRequest({
-              orgId: record.orgId,
-              bindingId: binding.id,
-              since: record.createdAt,
-            });
-            if (stopped) throw new FactoryRunStopped();
+            // Every claim counts an attempt, so past the first one an earlier attempt may have called the
+            // executor and a stop on the binding can be about that run; clearing it would undo the stop.
+            if (record.attempts <= 1) {
+              await this.#storage.clearRunBindingStopRequest({ orgId: record.orgId, bindingId: binding.id });
+            } else if (await this.#storage.runBindingStopRequested({ orgId: record.orgId, bindingId: binding.id })) {
+              console.warn(
+                `[factory] not replaying kickoff ${record.kickoffKey} on binding ${binding.id}: a stop was requested after an earlier attempt.`,
+              );
+              throw new FactoryRunStopped();
+            }
             const receipt = await this.#executePhaseKickoff({ record, binding, item, startedBy });
             if (!('runId' in receipt ? receipt.runId : receipt.notificationId)) {
               throw new Error('Factory phase executor did not return a durable receipt.');
@@ -3910,7 +3914,7 @@ export class FactoryDecisionDispatcher {
       const completed = await this.#storage.completePendingStart(leaseIdentity(record, this.#ownerId), new Date());
       if (!completed) throw new Error('Factory kickoff lease was lost before completion.');
     } catch (error) {
-      // The kickoff started its run; retrying would undo the stop.
+      // The stop is about a run this kickoff started, on this attempt or an earlier one; retrying would undo it.
       if (error instanceof FactoryRunStopped) {
         await this.#storage.completePendingStart(leaseIdentity(record, this.#ownerId), new Date());
         return;

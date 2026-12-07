@@ -9324,12 +9324,8 @@ describe('FactoryDecisionDispatcher', () => {
     const { transitionService } = await preparePromptKickoff(storage);
     const controller = { getSession: vi.fn(), listActiveThreadRuns: vi.fn(() => []) };
     const [pending] = await storage.listPendingStarts('org-1', PROJECT_ID);
-    // A stop stamped before the pending start existed is about an earlier run.
-    await storage.requestRunBindingStop({
-      orgId: 'org-1',
-      sessionId: 'session-1',
-      at: new Date(pending!.createdAt.getTime() - 1_000),
-    });
+    // A Stop sent for the previous run can land on the new binding after the next phase was queued.
+    await storage.requestRunBindingStop({ orgId: 'org-1', sessionId: 'session-1', at: new Date() });
     expect(await storage.runBindingStopRequested({ orgId: 'org-1', bindingId: pending!.bindingId })).toBe(true);
     let stopRequestedAtExecution: boolean | undefined;
     const executePhaseKickoff = vi.fn(async ({ binding }: { binding: { id: string } }) => {
@@ -9363,6 +9359,8 @@ describe('FactoryDecisionDispatcher', () => {
       throw new Error('Factory kickoff lease was lost before completion.');
     });
     const dispatcher = new FactoryDecisionDispatcher({ controller, transitionService, storage, executePhaseKickoff });
+    const warn = vi.spyOn(console, 'warn').mockImplementation(() => {});
+    onTestFinished(() => warn.mockRestore());
 
     await dispatcher.runOnce(new Date('2030-01-01T00:00:00Z'));
     expect((await storage.listPendingStarts('org-1', PROJECT_ID))[0]?.status).toBe('retry');
@@ -9372,6 +9370,7 @@ describe('FactoryDecisionDispatcher', () => {
     expect(executePhaseKickoff).toHaveBeenCalledOnce();
     expect(pending?.status).toBe('sent');
     expect(await storage.runBindingStopRequested({ orgId: 'org-1', bindingId: pending!.bindingId })).toBe(true);
+    expect(warn).toHaveBeenCalledWith(expect.stringMatching(new RegExp(`kickoff-1 on binding ${pending!.bindingId}`)));
   });
 
   it('redelivers a kickoff notification across consecutive ending runs until the session wakes', async () => {

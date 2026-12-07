@@ -3726,28 +3726,6 @@ export class WorkItemsStorage extends FactoryStorageDomain {
     );
   }
 
-  /**
-   * Before a kickoff that may be a replay: a stop requested before `since` is about an earlier run
-   * and is cleared, while one requested at or after it is about this kickoff and is kept. Returns
-   * whether a stop for this kickoff stands.
-   */
-  async clearStaleRunBindingStopRequest(input: { orgId: string; bindingId: string; since: Date }): Promise<boolean> {
-    let standing = false;
-    await this.#db.updateAtomic<GovernanceDbRow>(
-      'factory_run_bindings',
-      { id: input.bindingId, org_id: input.orgId },
-      current => {
-        if (current.stop_requested_at == null) return null;
-        if (new Date(current.stop_requested_at as Date).getTime() < input.since.getTime()) {
-          return { stop_requested_at: null };
-        }
-        standing = true;
-        return null;
-      },
-    );
-    return standing;
-  }
-
   async runBindingStopRequested(input: { orgId: string; bindingId: string }): Promise<boolean> {
     const row = await this.#db.findOne<GovernanceDbRow>('factory_run_bindings', {
       id: input.bindingId,
