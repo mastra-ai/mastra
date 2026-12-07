@@ -349,6 +349,40 @@ describe('preview registry config', () => {
     expect(await fs.readFile(npmrcPath, 'utf8')).toBe('engine-strict=true\n');
   });
 
+  it('refuses a symlinked .npmrc and leaves the file it points to untouched', async () => {
+    const projectPath = await createInvocationDirectory();
+    const outside = path.join(await createInvocationDirectory(), 'user.npmrc');
+    await fs.writeFile(outside, '//registry.npmjs.org/:_authToken=secret\n', 'utf8');
+    await fs.symlink(outside, path.join(projectPath, '.npmrc'));
+
+    await expect(writePreviewRegistryConfig(projectPath, previewRegistry)).rejects.toThrow(/not a regular file/);
+
+    expect(await fs.readFile(outside, 'utf8')).toBe('//registry.npmjs.org/:_authToken=secret\n');
+    expect((await fs.lstat(path.join(projectPath, '.npmrc'))).isSymbolicLink()).toBe(true);
+  });
+
+  it('refuses a symlink swapped in after the check instead of writing through it', async () => {
+    const projectPath = await createInvocationDirectory();
+    const npmrcPath = path.join(projectPath, '.npmrc');
+    const outside = path.join(await createInvocationDirectory(), 'user.npmrc');
+    await fs.writeFile(outside, 'kept=true\n', 'utf8');
+    const realLstat = fs.lstat;
+    const lstat = vi.spyOn(fs, 'lstat').mockImplementationOnce(async target => {
+      const result = await realLstat(target).catch(() => undefined);
+      await fs.symlink(outside, npmrcPath);
+      if (!result) throw Object.assign(new Error('missing'), { code: 'ENOENT' });
+      return result;
+    });
+
+    try {
+      await expect(writePreviewRegistryConfig(projectPath, previewRegistry)).rejects.toMatchObject({ code: 'ELOOP' });
+    } finally {
+      lstat.mockRestore();
+    }
+
+    expect(await fs.readFile(outside, 'utf8')).toBe('kept=true\n');
+  });
+
   describe('when no registry is passed', () => {
     const names = ['npm_config_registry', 'NPM_CONFIG_REGISTRY'] as const;
     const saved = new Map<string, string | undefined>();
