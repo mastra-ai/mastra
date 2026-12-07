@@ -2070,6 +2070,35 @@ describe.each(['libsql', ...(postgresUrl ? ['postgres'] : [])])(
       expect(await h.cards()).toEqual([expect.objectContaining({ id: issue.id, stages: ['pr-review'] })]);
     });
 
+    it.each(['the default close rule', 'no close rule'])(
+      "sends issue 42's card back to Intake when a maintainer's linked merge request closes and the first commit is stale, under %s",
+      async rules => {
+        const h = await harness();
+        if (rules === 'no close rule') {
+          const scope = { orgId: 'org-1', factoryProjectId: h.project.id };
+          for (const route of await h.seeded.boards.listIntakeRoutes(scope)) {
+            if (route.on.includes('pull_request.closed')) {
+              await h.seeded.boards.deleteIntakeRoute(scope, route.id, { expectedRevision: route.revision });
+            }
+          }
+        }
+        const issue = await h.issueCard('intake');
+        await h.ingest(mergeRequest(17, 'Closes #42'));
+        expect(await h.cards()).toEqual([expect.objectContaining({ id: issue.id, stages: ['pr-review'] })]);
+
+        // The close loses its first revision race, so it is evaluated again on a re-read card whose
+        // merge request source is already settled closed.
+        const commit = h.seeded.workItems.commitRuleEvaluation.bind(h.seeded.workItems);
+        const spy = vi
+          .spyOn(h.seeded.workItems, 'commitRuleEvaluation')
+          .mockImplementationOnce(async () => ({ status: 'stale' }) as Awaited<ReturnType<typeof commit>>);
+        await h.ingest(mergeRequest(17, 'Closes #42', { deliveryId: 'd-close-17', action: 'close' }));
+
+        expect(spy.mock.calls.length).toBeGreaterThan(1);
+        expect(await h.cards()).toEqual([expect.objectContaining({ id: issue.id, stages: ['intake'] })]);
+      },
+    );
+
     it("treats an outsider's fork merge request from a card's session branch as the outsider's, not Factory's", async () => {
       const h = await harness(10);
       const issue = await h.issueCard('intake');
