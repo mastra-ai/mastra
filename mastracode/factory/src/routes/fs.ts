@@ -97,6 +97,14 @@ empty_tree=$(git -C "$workdir" hash-object -t tree /dev/null)
 git -C "$workdir" -c core.quotePath=false diff --cached --no-ext-diff --no-textconv "$@" "$empty_tree"
 `;
 const NUMSTAT_FORMAT = ['--numstat', '-z'];
+/**
+ * For every git command the session read routes run in a real checkout. `git
+ * status` and `git diff` refresh the index under `index.lock` when they can,
+ * and a read must never make the agent's own git command fail on that lock;
+ * a reader on another replica can run beside the agent. Only optional locks
+ * are skipped, so the diff script still locks its throwaway index.
+ */
+const READ_ONLY_GIT_ENV = { GIT_OPTIONAL_LOCKS: '0' };
 const PATCH_FORMAT = ['--patch', '--no-color', '--unified=3', '--src-prefix=a/', '--dst-prefix=b/'];
 /** Keeps the first `$1` bytes of the command in the remaining arguments; being cut short is not a failure. */
 const BOUNDED_OUTPUT_SCRIPT = `
@@ -589,7 +597,7 @@ async function ignoredPaths(sandbox: ExecutableSandbox, repoDir: string, paths: 
   const result = await sandbox.executeCommand(
     'sh',
     ['-c', 'cd "$1" && shift && printf \'%s\\0\' "$@" | git check-ignore -z --stdin', 'sh', repoDir, ...paths],
-    { timeout: 30_000, maxRetainedBytes: Infinity },
+    { timeout: 30_000, maxRetainedBytes: Infinity, env: READ_ONLY_GIT_ENV },
   );
   // 0: some paths are ignored, 1: none are.
   if (result.exitCode === 1) return new Set();
@@ -794,7 +802,7 @@ async function checkoutFiles(
   layout: SessionLayout,
   repo: SessionLayoutRepository,
 ): Promise<{ paths: string[]; truncated: boolean }> {
-  const options = { timeout: 30_000, maxRetainedBytes: Infinity };
+  const options = { timeout: 30_000, maxRetainedBytes: Infinity, env: READ_ONLY_GIT_ENV };
   const [listed, deleted, special] = await Promise.all([
     sandbox.executeCommand(
       'sh',
@@ -1107,6 +1115,7 @@ async function resolveSessionComparisonBase(
   if (scope === 'uncommitted') return 'HEAD';
   const result = await sandbox.executeCommand('git', ['-C', workdir, 'merge-base', 'HEAD', `origin/${baseBranch}`], {
     timeout: 30_000,
+    env: READ_ONLY_GIT_ENV,
   });
   const sha = result.stdout.trim();
   return result.exitCode === 0 && /^[0-9a-f]{40,64}$/i.test(sha) ? sha : 'HEAD';
@@ -1126,15 +1135,17 @@ async function listRepositoryChanges(
     sandbox.executeCommand('git', ['-C', workdir, 'status', '--porcelain=v1', '-z', '--untracked-files=all'], {
       timeout: 30_000,
       maxRetainedBytes: Infinity,
+      env: READ_ONLY_GIT_ENV,
     }),
     sandbox.executeCommand('git', ['-C', workdir, 'diff', '--name-status', '-z', '--find-renames', comparisonBase], {
       timeout: 30_000,
       maxRetainedBytes: Infinity,
+      env: READ_ONLY_GIT_ENV,
     }),
     sandbox.executeCommand(
       'sh',
       ['-c', WORKSPACE_DIFF_SCRIPT, 'mastracode-numstat', workdir, comparisonBase, ...NUMSTAT_FORMAT],
-      { timeout: 30_000, maxRetainedBytes: Infinity },
+      { timeout: 30_000, maxRetainedBytes: Infinity, env: READ_ONLY_GIT_ENV },
     ),
   ]);
   if (statusResult.exitCode !== 0) return { available: false, changes: [] };
@@ -1339,7 +1350,7 @@ export async function listSessionWorkspacePatches(
             comparisonBase,
             ...PATCH_FORMAT,
           ],
-          { timeout: 30_000, maxRetainedBytes: Infinity },
+          { timeout: 30_000, maxRetainedBytes: Infinity, env: READ_ONLY_GIT_ENV },
         ),
       ]);
       if (patch.exitCode !== 0 && changes.changes.length > 0) {

@@ -1365,6 +1365,7 @@ describe('workspace changes', () => {
     });
     expect(executeCommand).toHaveBeenCalledWith('git', ['-C', WORKDIR, 'merge-base', 'HEAD', 'origin/main'], {
       timeout: 30_000,
+      env: { GIT_OPTIONAL_LOCKS: '0' },
     });
   });
 
@@ -1706,6 +1707,7 @@ describe('workspace changes across environment repositories', () => {
     // The boot has not recorded `acme/site` yet: it compares against its own HEAD.
     expect(executeCommand).toHaveBeenCalledWith('git', ['-C', DIRS['acme/site'], 'merge-base', 'HEAD', 'origin/HEAD'], {
       timeout: 30_000,
+      env: { GIT_OPTIONAL_LOCKS: '0' },
     });
   });
 
@@ -1803,7 +1805,10 @@ describe('session reads from a process that never opened the workspace', () => {
       }
       return new Response('{}', { status: 500 });
     });
-    const e2bExecRunner: PlatformFactorySandboxOptions['e2bExecRunner'] = async (_lease, { command }) => {
+    // What reached the VM: each command line with the environment it ran under.
+    const commands: Array<{ command: string; env?: Record<string, string> }> = [];
+    const e2bExecRunner: PlatformFactorySandboxOptions['e2bExecRunner'] = async (_lease, { command, env }) => {
+      commands.push({ command, ...(env ? { env } : {}) });
       if ((command === 'pwd' && dieAfterProbe) || dieWhen?.(command)) gone = true;
       const stdout =
         command === 'pwd'
@@ -1842,16 +1847,22 @@ describe('session reads from a process that never opened the workspace', () => {
         e2bExecRunner,
       }),
     };
-    return { deps, session, requests };
+    return { deps, session, requests, commands };
   }
 
   // A restarted server, another replica or an idle unload holds no instance
   // for the session; the Changes tab used to say the sandbox was not running.
   it('lists the changes of a running VM by attaching to it, and never provisions', async () => {
-    const { deps, session, requests } = platformSessionFs();
+    const { deps, session, requests, commands } = platformSessionFs();
 
     const changes = await requestSessionRoute('/web/workspace/changes', deps);
     const response = await changes(`?workspacePath=${session.sessionId}`);
+
+    // The reader runs beside the session's agent, so its git status and diff
+    // must not take the checkout's optional index lock.
+    const git = commands.filter(({ command }) => /--porcelain=v1|--name-status|mastracode-numstat/.test(command));
+    expect(git).toHaveLength(3);
+    for (const { command, env } of git) expect(env, command).toMatchObject({ GIT_OPTIONAL_LOCKS: '0' });
 
     expect(response.status).toBe(200);
     expect(await response.json()).toEqual({
