@@ -475,10 +475,12 @@ These routes aren't registered by default. Add them with `KNOWLEDGE_ROUTES` from
 | `pages/:pageId` | `noteCursor`, `noteLimit` (1 to 100) |
 | `link-counts` | `pageId`, repeated once per page, 1 to 200 |
 | `pages/:pageId/links` | `direction`: `in`, `out` or `both` (default) |
-| `pages/:pageId/item-links` | `itemId`, repeated once per item, 1 to 20; `limit` (1 to 100, default 100) links per direction, shared equally between the items |
+| `pages/:pageId/item-links` | `itemId`, repeated once per item, 1 to 20; `limit` (1 to 100, default 100) links per direction, split between the items with at least 1 each, so 20 items with `limit=1` can return 20 links per direction |
 | `graph` | `rootId` (omit to walk every root scope), `maxPages` (1 to 500) |
 | `search` | `q` (1 to 200 characters), `scopeId` (repeat for up to 20 scopes), `limit` (1 to 100) |
 | `activity` | `scopeId`, `pageId`, `cursor`, `limit` (1 to 100) |
+
+The `item-links` response lists, for each item, `in` and `out` with `edges` and `more`. `more: true` means the item has links past its share of `limit`; this route has no cursor, so a repeated request returns the same window. `endItems` gives the title and type of at most 40 items at the other ends, and leaves out items on the requested page whose IDs were requested, since the response already holds them. An end without an `endItems` entry has no title to show.
 
 ### Knowledge access and errors
 

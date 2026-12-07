@@ -14102,7 +14102,7 @@ export type GetKnowledgeKnowledgeKeyPagesPageIdItemLinks_PathParams = GetKnowled
 export type GetKnowledgeKnowledgeKeyPagesPageIdItemLinks_QueryParams = {
   /** Items on the timeline whose links to read; repeat the param for each, at most 20 */
   itemId: string | string[];
-  /** Links per direction, shared equally between the items (default and most 100) */
+  /** Links per direction, split between the items with at least 1 each (default and most 100) */
   limit?: number | undefined;
 };
 
