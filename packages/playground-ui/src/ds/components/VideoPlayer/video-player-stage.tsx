@@ -84,7 +84,7 @@ export function VideoPlayerStage({
   const [bufferedEnd, setBufferedEnd] = useState(0);
   const [muted, setMuted] = useState(false);
   const [rate, setRate] = useState(1);
-  // The exact time of the last seek. Browsers can report currentTime on a coarse clock (Firefox
+  // The exact time of the last seek made while paused. Browsers can report currentTime on a coarse clock (Firefox
   // rounds it to a few ms), so marker jumps start from here instead, until playback moves on.
   const pausedAtRef = useRef<number>(undefined);
   const fullscreenEnabled = useSyncExternalStore(subscribeToNothing, isFullscreenEnabled, () => false);
@@ -110,7 +110,7 @@ export function VideoPlayerStage({
     if (!video || duration === undefined) return;
     const next = Math.min(Math.max(0, to), duration);
     video.currentTime = next;
-    pausedAtRef.current = next;
+    pausedAtRef.current = video.paused ? next : undefined;
     setTime(next);
   }
 

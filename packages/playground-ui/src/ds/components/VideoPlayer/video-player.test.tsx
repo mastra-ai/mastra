@@ -504,6 +504,20 @@ describe('VideoPlayer', () => {
       expect(getVideo().currentTime).toBe(12);
     });
 
+    it('jumps back to a marker it sought to during playback after playing past it', async () => {
+      const { user } = renderWithMarkers();
+      getPlayer().focus();
+
+      await user.keyboard('k');
+      await user.keyboard('{Shift>}{ArrowRight}{/Shift}');
+      engine(getVideo()).currentTime = 20;
+      fireEvent.timeUpdate(getVideo());
+      await user.keyboard('k');
+      await user.keyboard('{Shift>}{ArrowLeft}{/Shift}');
+
+      expect(getVideo().currentTime).toBe(12);
+    });
+
     it('stays put when there is no marker in that direction', async () => {
       const { user } = renderWithMarkers();
       getPlayer().focus();
