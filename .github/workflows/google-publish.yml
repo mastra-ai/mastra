@@ -7,9 +7,13 @@ run-name: GAR publish ${{ inputs.publish_type }} on ${{ github.ref_name }}
 # npmjs.org can give.
 #
 # Artifact Registry makes a version installable within seconds of the upload;
-# npm takes 1-25 minutes. It needs no npm trusted publishing (OIDC on a
-# GitHub-hosted runner), so each publish is one StarSling job: build, version,
-# publish, without handing the build to a second runner.
+# npm takes 1-25 minutes.
+#
+# The build job runs the branch's code and has no Google access: it builds,
+# versions and packs. The upload runs google-publish-tarballs.yml from main,
+# the only workflow Google accepts for the write credential, which checks the
+# tarballs before uploading them. A branch that edits this file can change
+# what gets packed, not what may be uploaded.
 #
 # Install from it with an .npmrc like:
 #   @mastra:registry=https://us-central1-npm.pkg.dev/mastra-cloud/mastra-npm-virtual/
@@ -41,19 +45,15 @@ on:
 
 concurrency: ${{ github.workflow }}-${{ github.ref }}
 
-env:
-  # Where packages are published. Installs go through mastra-npm-virtual.
-  GAR_NPM_REGISTRY: https://us-central1-npm.pkg.dev/mastra-cloud/mastra-npm/
-  GCP_SERVICE_ACCOUNT: npm-publisher@mastra-cloud.iam.gserviceaccount.com
-
 jobs:
-  publish:
+  build:
     if: github.repository == 'mastra-ai/mastra' && github.ref != 'refs/heads/main'
     runs-on: starsling-ubuntu-26.04
     timeout-minutes: 45
     permissions:
       contents: read
-      id-token: write
+    outputs:
+      tag: ${{ steps.tag.outputs.tag }}
     env:
       PUBLISH_TYPE: ${{ inputs.publish_type }}
       TURBO_CACHE: local:rw
@@ -87,6 +87,7 @@ jobs:
           package-manager-cache: false
 
       - name: Determine dist-tag
+        id: tag
         env:
           REQUESTED_TAG: ${{ inputs.tag }}
         run: |
@@ -97,6 +98,7 @@ jobs:
             exit 1
           fi
           echo "TAG=$TAG" >> "$GITHUB_ENV"
+          echo "tag=$TAG" >> "$GITHUB_OUTPUT"
 
       - name: Install dependencies
         run: pnpm install
@@ -146,10 +148,10 @@ jobs:
               const deps = pkg[section];
               if (!deps) continue;
               for (const [name, range] of Object.entries(deps)) {
-                if (range === 'workspace:^') deps[name] = 'workspace:*';
-                if (!name.startsWith('@mastra/') || !workspacePackages.has(name)) continue;
                 if (section === 'peerDependencies' && !installed.has(name)) continue;
-                deps[name] = 'workspace:*';
+                if (range === 'workspace:^' || (name.startsWith('@mastra/') && workspacePackages.has(name))) {
+                  deps[name] = 'workspace:*';
+                }
               }
             }
             const updated = JSON.stringify(pkg, null, 2) + '\n';
@@ -205,50 +207,61 @@ jobs:
           }
           NODE
 
-      # ===========================================
-      # PUBLISH
-      # ===========================================
-      # Workload Identity Federation: GitHub's OIDC token for this run is
-      # exchanged for a short-lived token of a service account that can only
-      # write to the mastra-npm repository. No stored credentials. The
-      # gar-npm-publish pool only accepts tokens from this workflow file in
-      # mastra-ai/mastra.
-      - name: Authenticate to Google Cloud
-        id: gcp
-        uses: google-github-actions/auth@7c6bc770dae815cd3e89ee6cdf493a5fab2cc093 # v3.0.0
-        with:
-          # projects/<project number>/locations/global/workloadIdentityPools/gar-npm-publish/providers/github
-          # A secret only to keep the project number out of the repo.
-          workload_identity_provider: ${{ secrets.GCP_WORKLOAD_IDENTITY_PROVIDER }}
-          service_account: ${{ env.GCP_SERVICE_ACCOUNT }}
-          token_format: access_token
-          create_credentials_file: false
-
-      - name: Publish packages
-        env:
-          DRY_RUN: ${{ inputs.dry_run }}
-          PUBLISH_REGISTRY_TOKEN: ${{ steps.gcp.outputs.access_token }}
-          NPM_CONFIG_USERCONFIG: ${{ runner.temp }}/gar.npmrc
-          # With id-token: write, `pnpm publish` first tries an npm OIDC token
-          # exchange for every package; Artifact Registry takes no such token.
-          ACTIONS_ID_TOKEN_REQUEST_URL: ''
-          ACTIONS_ID_TOKEN_REQUEST_TOKEN: ''
+      # Only this run's snapshot versions. Packages it left at their npm
+      # version stay npm-only; installs get them through the virtual repo's
+      # npmjs.org proxy. pnpm pack turns workspace:* into the snapshot version.
+      - name: Pack snapshot packages
         run: |
-          echo "${GAR_NPM_REGISTRY#https:}:_authToken=${PUBLISH_REGISTRY_TOKEN}" > "$NPM_CONFIG_USERCONFIG"
-          # Only this run's snapshot versions. Packages it left at their npm
-          # version stay npm-only; installs get them through the virtual
-          # repo's npmjs.org proxy.
-          args=(--registry "$GAR_NPM_REGISTRY" --tag "$TAG" --only-prerelease "$TAG")
-          if [[ "$PUBLISH_TYPE" == 'playground-snapshot' ]]; then
-            args+=(--pnpm-filter-prod '@mastra/playground-ui...' --pnpm-filter-prod '@mastra/observability...' --pnpm-filter-prod '@mastra/mcp-apps-components...')
+          mkdir -p "$RUNNER_TEMP/tarballs"
+          pnpm m ls --depth -1 --json > "$RUNNER_TEMP/workspace-packages.json"
+          node > "$RUNNER_TEMP/snapshot-packages.txt" <<'NODE'
+          const fs = require('node:fs');
+          const packages = JSON.parse(fs.readFileSync(`${process.env.RUNNER_TEMP}/workspace-packages.json`, 'utf8'));
+          for (const { path } of packages) {
+            const manifest = JSON.parse(fs.readFileSync(`${path}/package.json`, 'utf8'));
+            if (!manifest.private && manifest.version?.startsWith(`0.0.0-${process.env.TAG}-`)) console.log(path);
+          }
+          NODE
+          if [[ ! -s "$RUNNER_TEMP/snapshot-packages.txt" ]]; then
+            echo "::error::No package got a $TAG snapshot version."
+            exit 1
           fi
-          if [[ "$DRY_RUN" == 'true' ]]; then
-            args+=(--dry-run)
-          fi
-          node .github/scripts/publish-packages.mjs "${args[@]}"
+          xargs -P 8 -I{} pnpm --dir {} pack --pack-destination "$RUNNER_TEMP/tarballs" < "$RUNNER_TEMP/snapshot-packages.txt" > /dev/null
+          ls "$RUNNER_TEMP/tarballs"
 
+      - name: Save tarballs
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
+        with:
+          name: gar-snapshot-tarballs
+          path: ${{ runner.temp }}/tarballs/*.tgz
+          if-no-files-found: error
+          compression-level: 0
+          retention-days: 1
+
+  # Always main's copy: see the comment at the top of this file.
+  upload:
+    needs: build
+    permissions:
+      contents: read
+      id-token: write
+    uses: mastra-ai/mastra/.github/workflows/google-publish-tarballs.yml@main
+    with:
+      artifact: gar-snapshot-tarballs
+      tag: ${{ needs.build.outputs.tag }}
+      dry_run: ${{ inputs.dry_run }}
+    secrets:
+      GCP_WORKLOAD_IDENTITY_PROVIDER: ${{ secrets.GCP_WORKLOAD_IDENTITY_PROVIDER }}
+
+  summary:
+    needs: [build, upload]
+    if: ${{ !inputs.dry_run }}
+    runs-on: ubuntu-latest
+    permissions: {}
+    env:
+      PUBLISH_TYPE: ${{ inputs.publish_type }}
+      TAG: ${{ needs.build.outputs.tag }}
+    steps:
       - name: Summary
-        if: ${{ !inputs.dry_run }}
         run: |
           {
             echo "### Published to Google Artifact Registry under \`$TAG\`"
