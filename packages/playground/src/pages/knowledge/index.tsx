@@ -7,11 +7,17 @@ import { KnowledgeGraphLoader } from '@mastra/playground-ui/domains/knowledge/co
 import { KnowledgePageExplorer } from '@mastra/playground-ui/domains/knowledge/components/KnowledgePageExplorer';
 import type {
   KnowledgeExplorerSource,
+  KnowledgeExplorerTimelinePage,
+  KnowledgeExplorerTimelineRequest,
   KnowledgeExplorerView,
 } from '@mastra/playground-ui/domains/knowledge/components/KnowledgePageExplorer';
 import { SEQUENCE_PREVIEW_LIMIT } from '@mastra/playground-ui/domains/knowledge/lib/sequencePreview';
 import { is401UnauthorizedError, is403ForbiddenError, is404NotFoundError } from '@mastra/playground-ui/utils/errors';
-import { useKnowledgeSequencePreviews } from '@mastra/react/hooks/knowledge';
+import {
+  useKnowledgeItemLinks,
+  useKnowledgeSequence,
+  useKnowledgeSequencePreviews,
+} from '@mastra/react/hooks/knowledge';
 import { useEffect, useMemo, useRef, useState } from 'react';
 import { useSearchParams } from 'react-router';
 import { KnowledgeSetup } from './knowledge-setup';
@@ -86,6 +92,7 @@ function Explorer({
     states: new Map(previewIds.map((id, index) => [id, previewResults[index]])),
     onIdsChange: setPreviewIds,
   };
+  const timelineCard = useTimelineCard(knowledgeKey);
   // Chat cards link pages by the reference a tool named them with (`site:mastra#pricing`); the server reads
   // the page by it, and the URL then switches to the page's id so the tree and graph can mark it.
   const selectedPageById = useKnowledgePage(knowledgeKey, live, selectedPageId).data?.page.id;
@@ -127,8 +134,70 @@ function Explorer({
       view={view}
       onViewChange={next => update('view', next)}
       sequencePreviews={sequencePreviews}
+      timelineCard={timelineCard}
     />
   );
+}
+
+/** Rows on the graph's timeline card. */
+const TIMELINE_CARD_ITEMS = 5;
+
+/** Reads the page of the selected timeline the explorer asks for, then the links of exactly those items. */
+function useTimelineCard(knowledgeKey: string) {
+  const [request, setRequest] = useState<KnowledgeExplorerTimelineRequest | null>(null);
+  const [items] = useKnowledgeSequence({
+    knowledgeKey,
+    pageId: request?.pageId ?? '',
+    requests: request
+      ? [{ limit: TIMELINE_CARD_ITEMS, includeDeleted: false, ...(request.cursor ? { cursor: request.cursor } : {}) }]
+      : [],
+  });
+  const itemIds = useMemo(() => items?.data?.items.map(item => item.id) ?? [], [items?.data]);
+  const links = useKnowledgeItemLinks({ knowledgeKey, pageId: request?.pageId, itemIds });
+  const data = useMemo<KnowledgeExplorerTimelinePage | undefined>(() => {
+    if (!request || !items?.data) return undefined;
+    const titles = new Map(links.data?.endItems.map(end => [`${end.pageId}@${end.itemId}`, end.title]));
+    const title = (pageId: string, itemId: string | null) =>
+      itemId ? (titles.get(`${pageId}@${itemId}`) ?? null) : null;
+    return {
+      pageId: request.pageId,
+      items: items.data.items.map(item => ({
+        id: item.id,
+        title: item.title,
+        type: item.type,
+        occurredAt: item.occurredAt,
+      })),
+      nextCursor: items.data.nextCursor,
+      links: (links.data?.items ?? []).flatMap(item => [
+        ...item.out.edges.map(edge => ({
+          itemId: item.itemId,
+          direction: 'out' as const,
+          pageId: edge.to.pageId,
+          endItemId: edge.to.itemId,
+          endTitle: title(edge.to.pageId, edge.to.itemId),
+          count: edge.count,
+        })),
+        ...item.in.edges.map(edge => ({
+          itemId: item.itemId,
+          direction: 'in' as const,
+          pageId: edge.from.pageId,
+          endItemId: edge.from.itemId,
+          endTitle: title(edge.from.pageId, edge.from.itemId),
+          count: edge.count,
+        })),
+      ]),
+    };
+  }, [request, items?.data, links.data]);
+  return {
+    state: {
+      data,
+      isPending: !items || items.isPending || (itemIds.length > 0 && links.isPending),
+      // Only a failed item read fails the card; without links the items still list, with no lines drawn.
+      isError: !!items?.isError,
+      error: items?.error ?? null,
+    },
+    onRequestChange: setRequest,
+  };
 }
 
 export default function KnowledgePage() {

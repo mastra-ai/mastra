@@ -42,6 +42,11 @@ import { KnowledgeNotesSkeleton, KnowledgePageSkeleton } from './KnowledgePageSk
 import { KNOWLEDGE_TREE_ROOT, KnowledgePageTree } from './KnowledgePageTree';
 import { KnowledgeSequencePreviewCard, KnowledgeSequencePreviewList } from './KnowledgeSequencePreview';
 import { KnowledgeSourceIcon } from './KnowledgeSourceIcon';
+import type {
+  KnowledgeTimelineCardData,
+  KnowledgeTimelineCardItem,
+  KnowledgeTimelineCardLink,
+} from './KnowledgeTimelineCard';
 import { KnowledgeTooltip } from './KnowledgeTooltip';
 
 import { ActionRow } from '@/ds/components/ActionRow';
@@ -156,6 +161,21 @@ export interface KnowledgeExplorerActivity {
   events: KnowledgePageActivityPayload[];
 }
 
+/** One page of a timeline's items for its card in the graph, newest first, with the links of those items. */
+export interface KnowledgeExplorerTimelinePage {
+  pageId: string;
+  items: KnowledgeTimelineCardItem[];
+  /** Reads the next, older page; null on the oldest. */
+  nextCursor: string | null;
+  links: KnowledgeTimelineCardLink[];
+}
+
+/** Which page of which timeline the graph's card shows: `cursor` null is the newest. */
+export interface KnowledgeExplorerTimelineRequest {
+  pageId: string;
+  cursor: string | null;
+}
+
 export interface KnowledgeExplorerQueryState<T> {
   data?: T;
   isPending: boolean;
@@ -250,6 +270,16 @@ export interface KnowledgePageExplorerProps {
   sequencePreviews?: {
     states: ReadonlyMap<string, KnowledgeExplorerQueryState<KnowledgeExplorerSequence>>;
     onIdsChange: (pageIds: string[]) => void;
+  };
+  /**
+   * The selected timeline opens in the graph as a card of its items with a line from each row to what it
+   * links. The explorer asks for one page at a time through `onRequestChange` (null when no timeline is
+   * selected in the graph) and Newer/Older move between pages; the host reads that page and passes its
+   * state back. Without it a selected timeline stays a circle with its items docked below the graph.
+   */
+  timelineCard?: {
+    state?: KnowledgeExplorerQueryState<KnowledgeExplorerTimelinePage>;
+    onRequestChange: (request: KnowledgeExplorerTimelineRequest | null) => void;
   };
 }
 
@@ -1064,6 +1094,7 @@ export function KnowledgePageExplorer({
   fullBleedGraph = false,
   sequencePreviews: hostPreviews,
   selectedItemId,
+  timelineCard,
 }: KnowledgePageExplorerProps) {
   const narrow = useIsMobile(1024);
   const view = !narrow && requestedView === 'tree' ? 'graph' : requestedView;
@@ -1247,6 +1278,40 @@ export function KnowledgePageExplorer({
   // Sequences whose first items show: those open in the tree, and the one focused in the graph.
   const focusedSequence = view === 'graph' && selectedPageId ? pageLookup.get(selectedPageId) : undefined;
   const focusedSequenceId = focusedSequence?.sequence && !focusedSequence.isScope ? focusedSequence.id : undefined;
+  // The open timeline card's pages, newest first: the cursors read so far, the last one shown. Selecting
+  // another timeline starts it again from its newest items.
+  const timelineCardId = timelineCard && focusedSequenceId ? focusedSequenceId : null;
+  const [timelineCursors, setTimelineCursors] = useState<{ pageId: string | null; cursors: Array<string | null> }>({
+    pageId: null,
+    cursors: [null],
+  });
+  const cardCursors = timelineCursors.pageId === timelineCardId ? timelineCursors.cursors : [null];
+  const cardCursor = cardCursors[cardCursors.length - 1] ?? null;
+  const onTimelineRequest = timelineCard?.onRequestChange;
+  useEffect(() => {
+    onTimelineRequest?.(timelineCardId ? { pageId: timelineCardId, cursor: cardCursor } : null);
+  }, [onTimelineRequest, timelineCardId, cardCursor]);
+  const cardPage = timelineCard?.state?.data;
+  const timelineCardData: KnowledgeTimelineCardData | undefined =
+    timelineCardId && focusedSequence
+      ? {
+          pageId: timelineCardId,
+          items: cardPage?.pageId === timelineCardId ? cardPage.items : [],
+          links: cardPage?.pageId === timelineCardId ? cardPage.links : [],
+          total: focusedSequence.sequence?.itemCount ?? null,
+          hasNewer: cardCursors.length > 1,
+          hasOlder: cardPage?.pageId === timelineCardId && !!cardPage.nextCursor,
+          pending: timelineCard?.state?.isPending ?? true,
+          failed: !!timelineCard?.state?.isError,
+        }
+      : undefined;
+  const timelineOlder = () => {
+    const next = cardPage?.pageId === timelineCardId ? cardPage.nextCursor : null;
+    if (next) setTimelineCursors({ pageId: timelineCardId, cursors: [...cardCursors, next] });
+  };
+  const timelineNewer = () => {
+    if (cardCursors.length > 1) setTimelineCursors({ pageId: timelineCardId, cursors: cardCursors.slice(0, -1) });
+  };
   const previewIds = useMemo(() => {
     const ids = [...treeExpanded].filter(id => {
       const page = pageLookup.get(id);
@@ -1444,7 +1509,8 @@ export function KnowledgePageExplorer({
   const toolbar = useMeasuredAutoHeight();
   // A narrow graph has no page panel: a focused sequence's items dock along its bottom instead.
   const sequenceDock = useMeasuredAutoHeight<HTMLElement>();
-  const sequenceDocked = !overlay && graphShown && !!focusedSequence && !!focusedSequenceId && !!hostPreviews;
+  const sequenceDocked =
+    !overlay && graphShown && !!focusedSequence && !!focusedSequenceId && !!hostPreviews && !timelineCardData;
   const noticeSurface = floatingToolbar ? cn('w-fit rounded-lg px-2 py-1', overlaySurfaceStyle) : undefined;
   const drawerOpen = overlay && !showPage && !!selectedPageId && !isNotFound(selected.error);
   const drawerPageId = drawerOpen && selectedPageId ? selectedPageId : undefined;
@@ -1762,6 +1828,10 @@ export function KnowledgePageExplorer({
                     if (selectedPageId) onSelect(null);
                   }}
                   onMentionSelect={setMention}
+                  timeline={timelineCardData}
+                  onTimelineNewer={timelineNewer}
+                  onTimelineOlder={timelineOlder}
+                  onOpenItem={(pageId, itemId) => openAnywhere(pageId, itemId)}
                 />
               ) : null}
               {sequenceDocked && focusedSequence && focusedSequenceId ? (

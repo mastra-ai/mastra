@@ -459,6 +459,7 @@ These routes aren't registered by default. Add them with `KNOWLEDGE_ROUTES` from
 | `GET` | `/api/knowledge/:knowledgeKey/pages/:pageId` | Get a page with its ancestors, notes, pin and referenced pages |
 | `GET` | `/api/knowledge/:knowledgeKey/link-counts` | Count the links into and out of each page in `pageId` |
 | `GET` | `/api/knowledge/:knowledgeKey/pages/:pageId/links` | List the links into and out of one page |
+| `GET` | `/api/knowledge/:knowledgeKey/pages/:pageId/item-links` | List the links into and out of items on one timeline page, with the pages and items at the other ends |
 | `GET` | `/api/knowledge/:knowledgeKey/graph` | Get a bounded graph of pages with parent and mention edges and scope grants |
 | `GET` | `/api/knowledge/:knowledgeKey/search` | Search page names, descriptions, bodies and notes |
 | `GET` | `/api/knowledge/:knowledgeKey/activity` | List recent changes, optionally for one scope or page |
@@ -474,6 +475,7 @@ These routes aren't registered by default. Add them with `KNOWLEDGE_ROUTES` from
 | `pages/:pageId` | `noteCursor`, `noteLimit` (1 to 100) |
 | `link-counts` | `pageId`, repeated once per page, 1 to 200 |
 | `pages/:pageId/links` | `direction`: `in`, `out` or `both` (default) |
+| `pages/:pageId/item-links` | `itemId`, repeated once per item, 1 to 20; `limit` (1 to 100, default 100) links per direction, shared equally between the items |
 | `graph` | `rootId` (omit to walk every root scope), `maxPages` (1 to 500) |
 | `search` | `q` (1 to 200 characters), `scopeId` (repeat for up to 20 scopes), `limit` (1 to 100) |
 | `activity` | `scopeId`, `pageId`, `cursor`, `limit` (1 to 100) |
