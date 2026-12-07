@@ -1,6 +1,9 @@
+import { randomUUID } from 'node:crypto';
 import type { Agent, MastraDBMessage } from '@mastra/core/agent';
+import type { WaitUntilFn } from '@mastra/core/channels';
 import type { Mastra } from '@mastra/core/mastra';
 import { stripClientAuthoredTurnMarks } from '@mastra/core/memory';
+import type { MastraMemory } from '@mastra/core/memory';
 import type { RequestContext } from '@mastra/core/request-context';
 import type { MemoryStorage } from '@mastra/core/storage';
 import { MastraFGAPermissions } from '../fga-permissions';
@@ -33,6 +36,7 @@ import {
   findResponseTurnRecord,
   findResponseTurnRecordAcrossAgents,
   getAgentMemoryStore,
+  listReachableMessageIds,
   persistResponseTurnRecord,
   resolveResponseTurnMessagesForStorage,
 } from './responses.storage';
@@ -43,7 +47,15 @@ import type {
   ThreadExecutionContext,
   UsageLike,
 } from './responses.storage';
-import { enforceThreadAccess, getEffectiveResourceId, getEffectiveThreadId } from './utils';
+import {
+  authorizeMemoryThreadAccess,
+  authorizeThreadBranchTree,
+  createMemoryThreadIfAbsent,
+  inspectVisibleMemoryThread,
+  throwThreadBranchNotFound,
+} from './thread-branching';
+import { createThreadBranchError } from './thread-branching-compat';
+import { enforceThreadAccess, getEffectiveResourceId, getEffectiveThreadId, getServerlessOptions } from './utils';
 
 type AgentExecutionInput = Parameters<Agent['generate']>[0];
 type ResolvedAgentModel = Awaited<ReturnType<Agent['getModel']>>;
@@ -95,6 +107,7 @@ type FinalizedResponse = {
 
 type PreparedCreateResponseRequest = {
   agent: Agent<any, any, any, any>;
+  agentMemory: MastraMemory | null;
   agentMemoryStore: MemoryStorage | null;
   configuredTools: ReturnType<typeof mapMastraToolsToResponseTools>;
   createdAt: number;
@@ -154,6 +167,37 @@ function getStreamedMessageOutputItem(response: ResponseObject, responseId: stri
   );
 }
 
+async function authorizeResponseTurnRecord({
+  mastra,
+  requestContext,
+  record,
+  permission,
+}: {
+  mastra: Mastra;
+  requestContext: RequestContext;
+  record: ResponseTurnRecord;
+  permission: string;
+}): Promise<void> {
+  const authorize =
+    permission === MastraFGAPermissions.MEMORY_READ ? authorizeMemoryThreadAccess : authorizeThreadBranchTree;
+  await authorize({
+    mastra,
+    requestContext,
+    memory: record.memory,
+    thread: record.thread,
+    effectiveResourceId: getEffectiveResourceId(requestContext, undefined),
+    permission,
+  });
+  const reachableIds = await listReachableMessageIds({
+    memory: record.memory,
+    thread: record.thread,
+    messages: [record.message],
+  });
+  if (!reachableIds.has(record.message.id)) {
+    throwThreadBranchNotFound();
+  }
+}
+
 /**
  * Resolves the memory thread that should back the current response request.
  *
@@ -174,14 +218,15 @@ async function resolveThreadExecutionContext({
   previousResponseTurnRecord: ResponseTurnRecord | null;
   requestContext: RequestContext;
 }): Promise<ThreadExecutionContext | null> {
-  if (conversationId && previousResponseTurnRecord && previousResponseTurnRecord.thread.id !== conversationId) {
-    throw new HTTPException(400, {
-      message:
-        'conversation_id and previous_response_id must reference the same conversation thread when both are provided',
+  if (previousResponseTurnRecord && !conversationId) {
+    await authorizeThreadBranchTree({
+      mastra: agent.getMastraInstance(),
+      requestContext,
+      memory: previousResponseTurnRecord.memory,
+      thread: previousResponseTurnRecord.thread,
+      effectiveResourceId: getEffectiveResourceId(requestContext, undefined),
+      permission: MastraFGAPermissions.MEMORY_WRITE,
     });
-  }
-
-  if (previousResponseTurnRecord) {
     return {
       threadId: previousResponseTurnRecord.thread.id,
       resourceId: previousResponseTurnRecord.thread.resourceId,
@@ -207,18 +252,28 @@ async function resolveThreadExecutionContext({
   }
 
   if (conversationId) {
+    await inspectVisibleMemoryThread(memory, conversationId);
     const existingThread = await memory.getThreadById({ threadId: conversationId });
-    if (!existingThread) {
-      throw new HTTPException(404, { message: `Conversation ${conversationId} was not found` });
-    }
+    if (!existingThread) throwThreadBranchNotFound();
 
-    await enforceThreadAccess({
+    await authorizeThreadBranchTree({
       mastra: agent.getMastraInstance(),
       requestContext,
-      threadId: conversationId,
+      memory,
       thread: existingThread,
       effectiveResourceId,
+      permission: MastraFGAPermissions.MEMORY_WRITE,
     });
+    if (previousResponseTurnRecord) {
+      const reachableIds = await listReachableMessageIds({
+        memory,
+        thread: existingThread,
+        messages: [previousResponseTurnRecord.message],
+      });
+      if (!reachableIds.has(previousResponseTurnRecord.message.id)) {
+        throwThreadBranchNotFound();
+      }
+    }
     return {
       threadId: existingThread.id,
       resourceId: effectiveResourceId ?? existingThread.resourceId,
@@ -230,27 +285,47 @@ async function resolveThreadExecutionContext({
       return null;
     }
 
-    const threadId = globalThis.crypto.randomUUID();
-    const createdThread = await memory.createThread({
-      threadId,
-      resourceId: effectiveResourceId ?? threadId,
-    });
-
-    return {
-      threadId: createdThread.id,
-      resourceId: createdThread.resourceId,
-    };
+    for (let attempt = 0; attempt < 5; attempt += 1) {
+      const threadId = randomUUID();
+      const resourceId = effectiveResourceId ?? threadId;
+      await enforceThreadAccess({
+        mastra: agent.getMastraInstance(),
+        requestContext,
+        threadId,
+        effectiveResourceId: resourceId,
+        permission: MastraFGAPermissions.MEMORY_WRITE,
+      });
+      try {
+        const createdThread = await createMemoryThreadIfAbsent(memory, {
+          threadId,
+          resourceId,
+        });
+        return {
+          threadId: createdThread.id,
+          resourceId: createdThread.resourceId,
+        };
+      } catch (error) {
+        const code = error && typeof error === 'object' ? (error as { id?: unknown }).id : undefined;
+        if (code !== 'BRANCH_MUTATION_CONFLICT') throw error;
+      }
+    }
+    throw createThreadBranchError(
+      'BRANCH_MUTATION_CONFLICT',
+      'Unable to allocate a unique response thread ID after 5 attempts.',
+    );
   }
 
   const threadId = effectiveThreadId;
-  const existingThread = await memory.getThreadById({ threadId });
+  const threadState = await inspectVisibleMemoryThread(memory, threadId, { allowCreate: true });
+  const existingThread = threadState.state === 'absent' ? null : await memory.getThreadById({ threadId });
   if (existingThread) {
-    await enforceThreadAccess({
+    await authorizeThreadBranchTree({
       mastra: agent.getMastraInstance(),
       requestContext,
-      threadId,
+      memory,
       thread: existingThread,
       effectiveResourceId,
+      permission: MastraFGAPermissions.MEMORY_WRITE,
     });
     return {
       threadId: existingThread.id,
@@ -263,7 +338,14 @@ async function resolveThreadExecutionContext({
   }
 
   const resourceId = effectiveResourceId ?? threadId;
-  const createdThread = await memory.createThread({
+  await enforceThreadAccess({
+    mastra: agent.getMastraInstance(),
+    requestContext,
+    threadId,
+    effectiveResourceId: resourceId,
+    permission: MastraFGAPermissions.MEMORY_WRITE,
+  });
+  const createdThread = await createMemoryThreadIfAbsent(memory, {
     threadId,
     resourceId,
   });
@@ -342,6 +424,7 @@ async function executeGenerate({
   input,
   requestContext,
   abortSignal,
+  waitUntil,
   threadContext,
 }: {
   agent: Agent;
@@ -353,6 +436,7 @@ async function executeGenerate({
   input: AgentExecutionInput;
   requestContext: RequestContext;
   abortSignal: AbortSignal;
+  waitUntil?: WaitUntilFn;
   threadContext: ThreadExecutionContext | null;
 }) {
   const executionMemory = createExecutionMemory(threadContext);
@@ -367,6 +451,7 @@ async function executeGenerate({
     structuredOutput,
     providerOptions,
     ...(executionMemory ?? {}),
+    serverless: getServerlessOptions(waitUntil),
   };
 
   if (resolvedModel.specificationVersion === 'v1') {
@@ -409,6 +494,7 @@ async function executeStream({
   input,
   requestContext,
   abortSignal,
+  waitUntil,
   threadContext,
 }: {
   agent: Agent;
@@ -420,6 +506,7 @@ async function executeStream({
   input: AgentExecutionInput;
   requestContext: RequestContext;
   abortSignal: AbortSignal;
+  waitUntil?: WaitUntilFn;
   threadContext: ThreadExecutionContext | null;
 }) {
   const executionMemory = createExecutionMemory(threadContext);
@@ -434,6 +521,7 @@ async function executeStream({
     structuredOutput,
     providerOptions,
     ...(executionMemory ?? {}),
+    serverless: getServerlessOptions(waitUntil),
   };
 
   if (resolvedModel.specificationVersion === 'v1') {
@@ -506,6 +594,7 @@ async function resolveCompletedResponseState(
  * Stores the completed response when the request opted into memory-backed persistence.
  */
 async function storeCompletedResponse({
+  agentMemory,
   agentMemoryStore,
   didStore,
   threadContext,
@@ -515,6 +604,7 @@ async function storeCompletedResponse({
   messages,
   outputItems,
 }: {
+  agentMemory: MastraMemory | null;
   agentMemoryStore: MemoryStorage | null;
   didStore: boolean;
   threadContext: ThreadExecutionContext | null;
@@ -529,6 +619,7 @@ async function storeCompletedResponse({
   }
 
   await persistResponseTurnRecord({
+    memory: agentMemory,
     memoryStore: agentMemoryStore,
     responseId,
     metadata: {
@@ -549,6 +640,7 @@ async function storeCompletedResponse({
  * Resolves the final response object and persists the stored response turn when needed.
  */
 async function finalizeResponse({
+  agentMemory,
   agentMemoryStore,
   didStore,
   threadContext,
@@ -564,6 +656,7 @@ async function finalizeResponse({
   fallbackText,
   fallbackOutputItems,
 }: {
+  agentMemory: MastraMemory | null;
   agentMemoryStore: MemoryStorage | null;
   didStore: boolean;
   threadContext: ThreadExecutionContext | null;
@@ -612,6 +705,7 @@ async function finalizeResponse({
   });
 
   await storeCompletedResponse({
+    agentMemory,
     agentMemoryStore,
     didStore,
     threadContext,
@@ -650,6 +744,7 @@ async function prepareCreateResponseRequest({
         agent: resolvedAgent,
         responseId: body.previous_response_id,
         requestContext,
+        permission: MastraFGAPermissions.MEMORY_WRITE,
       });
 
       if (!previousResponseTurnRecord) {
@@ -657,20 +752,19 @@ async function prepareCreateResponseRequest({
           mastra,
           responseId: body.previous_response_id,
           requestContext,
+          permission: MastraFGAPermissions.MEMORY_WRITE,
         });
 
         if (owningResponseTurnRecord) {
           if (owningResponseTurnRecord.metadata.agentId === body.agent_id) {
             previousResponseTurnRecord = owningResponseTurnRecord;
           } else {
-            throw new HTTPException(400, {
-              message: `Stored response ${body.previous_response_id} belongs to agent ${owningResponseTurnRecord.metadata.agentId}, not ${body.agent_id}`,
-            });
+            throwThreadBranchNotFound();
           }
         }
 
         if (!previousResponseTurnRecord) {
-          throw new HTTPException(404, { message: `Stored response ${body.previous_response_id} was not found` });
+          throwThreadBranchNotFound();
         }
       }
     } else {
@@ -682,12 +776,26 @@ async function prepareCreateResponseRequest({
         mastra,
         responseId: body.previous_response_id,
         requestContext,
+        permission: MastraFGAPermissions.MEMORY_WRITE,
       });
 
       if (!previousResponseTurnRecord) {
-        throw new HTTPException(404, { message: `Stored response ${body.previous_response_id} was not found` });
+        throwThreadBranchNotFound();
       }
     }
+  }
+
+  if (previousResponseTurnRecord) {
+    const authorizationMastra = resolvedAgent?.getMastraInstance() ?? mastra;
+    if (!authorizationMastra) {
+      throwThreadBranchNotFound();
+    }
+    await authorizeResponseTurnRecord({
+      mastra: authorizationMastra,
+      requestContext,
+      record: previousResponseTurnRecord,
+      permission: MastraFGAPermissions.MEMORY_WRITE,
+    });
   }
 
   const agent =
@@ -721,6 +829,7 @@ async function prepareCreateResponseRequest({
     })();
   const shouldStore = body.store ?? false;
   const needsMemoryStore = shouldStore || Boolean(body.conversation_id) || Boolean(body.previous_response_id);
+  const agentMemory = needsMemoryStore ? ((await agent.getMemory({ requestContext })) ?? null) : null;
   const agentMemoryStore = needsMemoryStore
     ? await resolveAgentMemoryStore({
         agent,
@@ -756,6 +865,7 @@ async function prepareCreateResponseRequest({
 
   return {
     agent,
+    agentMemory,
     agentMemoryStore,
     configuredTools,
     createdAt,
@@ -784,6 +894,7 @@ async function prepareCreateResponseRequest({
  * the stored response-turn record when the stream finishes.
  */
 function createResponseEventStream({
+  agentMemory,
   agentMemoryStore,
   body,
   configuredTools,
@@ -796,6 +907,7 @@ function createResponseEventStream({
   streamResult,
   threadContext,
 }: {
+  agentMemory: MastraMemory | null;
   agentMemoryStore: MemoryStorage | null;
   body: CreateResponseBody;
   configuredTools: ReturnType<typeof mapMastraToolsToResponseTools>;
@@ -865,6 +977,7 @@ function createResponseEventStream({
         }
 
         const { completedState, response } = await finalizeResponse({
+          agentMemory,
           agentMemoryStore,
           didStore,
           threadContext,
@@ -925,10 +1038,11 @@ export const CREATE_RESPONSE_ROUTE = createRoute({
   tags: ['Responses'],
   requiresAuth: true,
   requiresPermission: MastraFGAPermissions.AGENTS_EXECUTE,
-  handler: async ({ mastra, requestContext, abortSignal, ...body }) => {
+  handler: async ({ mastra, requestContext, abortSignal, waitUntil, ...body }) => {
     try {
       const {
         agent,
+        agentMemory,
         agentMemoryStore,
         configuredTools,
         createdAt,
@@ -953,10 +1067,12 @@ export const CREATE_RESPONSE_ROUTE = createRoute({
           input: executionInput,
           requestContext,
           abortSignal,
+          waitUntil,
           threadContext,
         });
 
         const { response } = await finalizeResponse({
+          agentMemory,
           agentMemoryStore,
           didStore,
           threadContext,
@@ -985,10 +1101,12 @@ export const CREATE_RESPONSE_ROUTE = createRoute({
         input: executionInput,
         requestContext,
         abortSignal,
+        waitUntil,
         threadContext,
       });
 
       const stream = createResponseEventStream({
+        agentMemory,
         agentMemoryStore,
         body,
         configuredTools,
@@ -1031,9 +1149,15 @@ export const GET_RESPONSE_ROUTE = createRoute({
     try {
       const responseTurnRecord = await findResponseTurnRecordAcrossAgents({ mastra, responseId, requestContext });
       if (!responseTurnRecord) {
-        throw new HTTPException(404, { message: `Stored response ${responseId} was not found` });
+        throwThreadBranchNotFound();
       }
 
+      await authorizeResponseTurnRecord({
+        mastra,
+        requestContext,
+        record: responseTurnRecord,
+        permission: MastraFGAPermissions.MEMORY_READ,
+      });
       return mapResponseTurnRecordToResponse(responseTurnRecord);
     } catch (error) {
       return handleError(error, 'Error retrieving response');
@@ -1054,11 +1178,30 @@ export const DELETE_RESPONSE_ROUTE = createRoute({
   requiresPermission: MastraFGAPermissions.AGENTS_DELETE,
   handler: async ({ mastra, requestContext, responseId }) => {
     try {
-      const responseTurnRecord = await findResponseTurnRecordAcrossAgents({ mastra, responseId, requestContext });
+      const responseTurnRecord = await findResponseTurnRecordAcrossAgents({
+        mastra,
+        responseId,
+        requestContext,
+        permission: MastraFGAPermissions.MEMORY_DELETE,
+      });
       if (!responseTurnRecord) {
-        throw new HTTPException(404, { message: `Stored response ${responseId} was not found` });
+        throwThreadBranchNotFound();
       }
 
+      await authorizeResponseTurnRecord({
+        mastra,
+        requestContext,
+        record: responseTurnRecord,
+        permission: MastraFGAPermissions.MEMORY_DELETE,
+      });
+      await authorizeThreadBranchTree({
+        mastra,
+        requestContext,
+        memory: responseTurnRecord.memory,
+        thread: responseTurnRecord.thread,
+        effectiveResourceId: getEffectiveResourceId(requestContext, undefined),
+        permission: MastraFGAPermissions.MEMORY_DELETE,
+      });
       await deleteResponseTurnRecord({ responseTurnRecord });
 
       const response: DeleteResponse = {

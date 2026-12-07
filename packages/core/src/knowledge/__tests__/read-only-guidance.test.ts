@@ -99,7 +99,7 @@ async function seedPins(storage: InMemoryStore, pins: PinCase) {
 describe('Knowledge guidance for an agent without read tools', () => {
   it('gives a write-only agent pinned guidance that names only the tools it has', async () => {
     const { system, registered, named } = await probe('write-only', { write: true });
-    expect(registered).toEqual(['knowledge_note', 'knowledge_page', 'knowledge_pin']);
+    expect(registered).toEqual(['knowledge_note', 'knowledge_page', 'knowledge_pin', 'knowledge_sequence']);
     expect(system).toContain('To edit it, write from that body and pass that ref and version to knowledge_page');
     expect(system).not.toMatch(/knowledge_read|knowledge_search|knowledge_list/);
     expect(named.filter(name => !registered.includes(name))).toEqual([]);
@@ -256,7 +256,7 @@ describe('Knowledge guidance for an agent without write tools', () => {
     expect(sha(pinnedGuidance(new PinnedStateProcessor({ ...deps, read: true, write: true })))).toBe(preamble);
     const tools = knowledge.createTools();
     expect(sha(tools.knowledge_read!.description!)).toBe(
-      '1dfb1ea3d02185e07bbcb9fd9e1f9b3ed6afa0b92f0e83bc50f076434a4551b2',
+      '512ea5992e387392c3cf27d1220851397b98385a68b8c068e90622de16b3a9bf',
     );
     expect(sha(tools.knowledge_page!.description!)).toBe(
       '3967b4fb4cce10cccbb67254ab53cdeee32d558095fb359e9265052879c66a9f',

@@ -231,33 +231,34 @@ export function createStateSignalInput(
   return { stateId, signal, mode, cacheKey };
 }
 
-export async function applyStateSignal({
-  input,
-  memory,
-  thread,
-  resourceId,
-  threadId,
-  memoryConfig,
-  messageList,
-  activeStateSignals,
-  defaultId,
-  acceptedAt,
-  beforeAddSignal,
-  writeSignal,
-}: {
+type PublishStateSignalArgs = {
   input: AgentStateSignalInput | (Omit<AgentStateSignalInput, 'id'> & { id?: string });
-  memory: MastraMemory;
   thread: StorageThreadType;
-  resourceId: string;
   threadId: string;
-  memoryConfig?: MemoryConfigInternal;
   messageList?: MessageList;
   activeStateSignals?: ActiveStateSignal[];
   defaultId?: string;
   acceptedAt?: Date;
   beforeAddSignal?: () => void;
   writeSignal?: (signal: CreatedAgentSignal) => Promise<void> | void;
-}): Promise<ApplyStateSignalResult> {
+};
+
+/**
+ * Adds and publishes a state signal and returns its next tracking without saving the thread.
+ * The caller stores `tracking` under `metadata.mastra.stateSignals[stateId]`; {@link applyStateSignal}
+ * does that right away, the processor runner batches it per step.
+ */
+export async function publishStateSignal({
+  input,
+  thread,
+  threadId,
+  messageList,
+  activeStateSignals,
+  defaultId,
+  acceptedAt,
+  beforeAddSignal,
+  writeSignal,
+}: PublishStateSignalArgs): Promise<ApplyStateSignalResult> {
   const { stateId, signal, cacheKey, mode } = createStateSignalInput(input, { defaultId, acceptedAt });
   const activeSignals =
     activeStateSignals ?? (messageList ? getActiveStateSignals(messageList, stateId, threadId) : []);
@@ -319,17 +320,273 @@ export async function applyStateSignal({
     }),
   };
 
-  await memory.saveThread({
-    thread: {
-      ...thread,
-      id: threadId,
-      resourceId: thread.resourceId ?? resourceId,
-      createdAt: thread.createdAt ?? new Date(),
-      updatedAt: new Date(updatedAt),
-      metadata: setStateSignalMetadata(thread.metadata, stateId, nextTracking),
-    },
-    memoryConfig,
-  });
-
   return { skipped: false, signal: updatedSignal, stateId, version, tracking: nextTracking };
+}
+
+/**
+ * Publishes a state signal with {@link publishStateSignal}, then writes the signal's tracking into the
+ * stored thread's latest metadata through `memory.updateThreadMetadata`. Skipped signals write nothing.
+ *
+ * When storage has no such thread, nothing is written: a copy of the thread the run holds (read
+ * earlier, or from the request context) cannot show the thread was never stored, and saving it would
+ * bring back a thread someone deleted. Agent runs store their thread before processors run.
+ */
+export async function applyStateSignal({
+  memory,
+  memoryConfig,
+  ...args
+}: PublishStateSignalArgs & {
+  memory: MastraMemory;
+  resourceId: string;
+  memoryConfig?: MemoryConfigInternal;
+}): Promise<ApplyStateSignalResult> {
+  const result = await publishStateSignal(args);
+  if (result.skipped) return result;
+
+  // Merge the tracking into the stored thread's latest metadata. Saving the `thread` read before the
+  // signal was computed would write its stale title and metadata back over changes made since, such as
+  // a rename.
+  await memory.updateThreadMetadata({
+    threadId: args.threadId,
+    memoryConfig,
+    update: latest => ({
+      mastra: setStateSignalMetadata(latest.metadata, result.stateId, result.tracking).mastra,
+    }),
+  });
+  return result;
+}
+
+/**
+ * The batch of the step that is open on each thread of each memory in this process, until its flush
+ * settles. A signal sent after its own step ended joins it, so publications for one state id stay in
+ * order across steps instead of an older step's flush replacing a newer publication. Keyed by memory
+ * first: two memories may use the same thread id for different threads.
+ */
+const openBatches = new WeakMap<MastraMemory, Map<string, StateSignalStepBatch>>();
+
+/** Orders batch creation against flushes settling, to tell a consecutive step from an overlapping one. */
+let batchSequence = 0;
+
+/**
+ * How many state signal batches of `memory` are open, for tests that check none outlives its step.
+ *
+ * @internal
+ */
+export function countOpenStateSignalBatches(memory: MastraMemory): number {
+  return openBatches.get(memory)?.size ?? 0;
+}
+
+/**
+ * State-signal tracking of one processor step. The thread is read once, on first use, every signal
+ * of the step updates that in-memory copy, and {@link StateSignalStepBatch.flush} writes the
+ * changed tracking in one write.
+ *
+ * @internal Used by `ProcessorRunner.runProcessInputStep`.
+ */
+export class StateSignalStepBatch {
+  readonly #memory: MastraMemory;
+  readonly #threadId: string;
+  readonly #resourceId: string;
+  readonly #memoryConfig?: MemoryConfigInternal;
+  readonly #fallbackThread?: Partial<StorageThreadType> & { id: string };
+  #load?: Promise<StorageThreadType | null>;
+  #thread?: StorageThreadType;
+  readonly #changed = new Map<string, StateSignalTracking>();
+  #closed = false;
+  #lastWrite: Promise<void> = Promise.resolve();
+  #publishing: Promise<void> = Promise.resolve();
+  readonly #createdAt = ++batchSequence;
+  #settledAt?: number;
+
+  constructor({
+    memory,
+    threadId,
+    resourceId,
+    memoryConfig,
+    fallbackThread,
+  }: {
+    memory: MastraMemory;
+    threadId: string;
+    resourceId: string;
+    memoryConfig?: MemoryConfigInternal;
+    /** Published against when storage does not have the thread, as the unbatched path does; never saved. */
+    fallbackThread?: Partial<StorageThreadType> & { id: string };
+  }) {
+    this.#memory = memory;
+    this.#threadId = threadId;
+    this.#resourceId = resourceId;
+    this.#memoryConfig = memoryConfig;
+    this.#fallbackThread = fallbackThread;
+    let open = openBatches.get(memory);
+    if (!open) openBatches.set(memory, (open = new Map()));
+    open.set(threadId, this);
+  }
+
+  /**
+   * The step's thread, read once and shared by the step's processors. Resolves `null` when neither
+   * storage nor the request context has it. A failed or empty read is not cached, so the next
+   * caller reads again and finds a thread created later in the step.
+   */
+  getThread(): Promise<StorageThreadType | null> {
+    this.#load ??= this.#read().then(
+      thread => {
+        if (!thread) this.#load = undefined;
+        return thread;
+      },
+      error => {
+        this.#load = undefined;
+        throw error;
+      },
+    );
+    return this.#load;
+  }
+
+  async #read(): Promise<StorageThreadType | null> {
+    const stored = await this.#memory.getThreadById({ threadId: this.#threadId });
+    const loaded = stored ?? this.#fallbackThread;
+    if (!loaded) return null;
+    this.#thread = this.#normalize(loaded);
+    return this.#thread;
+  }
+
+  /** A full thread for this step's ids from a stored or request-context thread. */
+  #normalize(loaded: Partial<StorageThreadType> & { id: string }): StorageThreadType {
+    return {
+      ...loaded,
+      id: this.#threadId,
+      resourceId: loaded.resourceId ?? this.#resourceId,
+      createdAt: loaded.createdAt ?? new Date(),
+      updatedAt: loaded.updatedAt ?? new Date(),
+      metadata: loaded.metadata,
+    };
+  }
+
+  /**
+   * Publishes a signal against the step's thread and keeps its tracking for {@link flush}.
+   * Resolves `null` when no thread can be loaded.
+   *
+   * A signal sent after the step ended, by a processor that kept `sendStateSignal` for background
+   * work, joins the step open on the same thread with the same memory, if any: it is published
+   * against that step's pending tracking and written with it. Otherwise it runs as one task after
+   * the batch's previous write: it reads the thread again, publishes against the stored tracking
+   * (a later step may have changed it), and writes its own entry through the same merged write.
+   * Late signals stay in order and never drop each other's tracking.
+   */
+  async publish(args: Omit<PublishStateSignalArgs, 'thread' | 'threadId'>): Promise<ApplyStateSignalResult | null> {
+    if (this.#closed) {
+      const open = openBatches.get(this.#memory)?.get(this.#threadId);
+      // Only a step created after this one's write settled has read that write; an overlapping
+      // step may hold an older read, so the send takes the late path and reads again.
+      if (open && open !== this && this.#settledAt !== undefined && open.#createdAt > this.#settledAt) {
+        return open.publish(args);
+      }
+      return this.#publishLate(args);
+    }
+    // One publish at a time: each one reads the tracking, streams its signal and advances the
+    // tracking before the next starts, so overlapping sends for a state id never share a version.
+    const run = this.#publishing.then(() => this.#publishInStep(args));
+    this.#publishing = run.then(
+      () => {},
+      () => {},
+    );
+    return run;
+  }
+
+  /** {@link publish} inside the step, run one at a time. */
+  async #publishInStep(
+    args: Omit<PublishStateSignalArgs, 'thread' | 'threadId'>,
+  ): Promise<ApplyStateSignalResult | null> {
+    const thread = await this.getThread();
+    if (!thread) return null;
+    const result = await publishStateSignal({ ...args, thread, threadId: this.#threadId });
+    if (result.skipped) return result;
+
+    // Mutated in place: callers hold this object and later signals of the step must see this tracking.
+    thread.metadata = setStateSignalMetadata(thread.metadata, result.stateId, result.tracking);
+    this.#changed.set(result.stateId, result.tracking);
+    // The step ended while this signal was being published: write it now.
+    if (this.#closed) await this.flush();
+    return result;
+  }
+
+  /** {@link publish} for a signal sent after the step ended: read, publish and write as one queued task. */
+  #publishLate(args: Omit<PublishStateSignalArgs, 'thread' | 'threadId'>): Promise<ApplyStateSignalResult | null> {
+    const task = this.#lastWrite
+      .catch(() => {})
+      .then(async () => {
+        const stored = await this.#memory.getThreadById({ threadId: this.#threadId });
+        if (stored) {
+          this.#thread = this.#normalize(stored);
+        } else if (!this.#thread && this.#fallbackThread) {
+          this.#thread = this.#normalize(this.#fallbackThread);
+        }
+        // Not found again: publish against the step's copy; the write below finds no thread and
+        // writes nothing.
+        const thread = this.#thread;
+        if (!thread) return null;
+        const result = await publishStateSignal({ ...args, thread, threadId: this.#threadId });
+        if (result.skipped) return result;
+        const unsaved = thread.metadata;
+        thread.metadata = setStateSignalMetadata(thread.metadata, result.stateId, result.tracking);
+        this.#changed.set(result.stateId, result.tracking);
+        await this.#write().catch(error => {
+          // Not saved: a retry must not find this tracking and skip itself, as on the unbatched path.
+          thread.metadata = unsaved;
+          throw error;
+        });
+        return result;
+      });
+    // The caller gets the task's error; the chain only needs to know it settled.
+    this.#lastWrite = task.then(
+      () => {},
+      () => {},
+    );
+    return task;
+  }
+
+  /**
+   * Ends the step and writes the tracking changed since the last flush. No change, no write.
+   *
+   * The write goes through `memory.updateThreadMetadata`: only the changed `stateSignals` entries
+   * are merged into the latest metadata, so metadata another writer saved during the step survives.
+   * When the thread does not exist, nothing is written, as on the unbatched path: saving the step's
+   * copy would bring back a thread someone deleted.
+   *
+   * Writes run one after another: a late signal's write waits for the step's write to settle.
+   */
+  flush(): Promise<void> {
+    this.#closed = true;
+    const write = this.#lastWrite.catch(() => {}).then(() => this.#write());
+    this.#lastWrite = write;
+    // Every exit of the step flushes, so the entry goes once the step's tracking is written or failed.
+    const leave = () => {
+      this.#settledAt ??= ++batchSequence;
+      const open = openBatches.get(this.#memory);
+      if (open?.get(this.#threadId) === this) open.delete(this.#threadId);
+    };
+    write.then(leave, leave);
+    return write;
+  }
+
+  async #write(): Promise<void> {
+    const thread = this.#thread;
+    if (!thread || this.#changed.size === 0) return;
+    const changed = Object.fromEntries(this.#changed);
+    this.#changed.clear();
+
+    // The memory decides where its threads live and how to update them: its storage's atomic
+    // update for `Memory`, a read and a whole save for any other memory.
+    // No resourceId: a thread moved to another resource during the step keeps its new owner and
+    // still gets the tracking. A thread that no longer exists gets nothing.
+    await this.#memory.updateThreadMetadata({
+      threadId: thread.id,
+      memoryConfig: this.#memoryConfig,
+      update: latest => {
+        const mastra = isPlainObject(latest.metadata?.mastra) ? latest.metadata.mastra : {};
+        const stateSignals = isPlainObject(mastra.stateSignals) ? mastra.stateSignals : {};
+        // The patch is merged shallowly at the top level, so return the whole `mastra` key.
+        return { mastra: { ...mastra, stateSignals: { ...stateSignals, ...changed } } };
+      },
+    });
+  }
 }

@@ -8,6 +8,7 @@ import { PgFactoryStorage } from '@mastra/pg';
 import { Hono } from 'hono';
 import { describe, expect, it, onTestFinished, vi } from 'vitest';
 
+import { projectModelPacksOf } from '../boards/board-model-packs.js';
 import { compileBoardDefinition } from '../boards/define-board.js';
 import { ownReviewBoard, ProjectBoardCache } from '../boards/project-boards.js';
 import type { ProjectAgents } from '../boards/project-boards.js';
@@ -123,6 +124,8 @@ describe.each(['libsql', ...(postgresUrl ? ['postgres'] : [])])('board managemen
       reviewBoardInUse: scope => domains.workItems.reviewBoardInUse(scope),
       releaseReviewCards: (ops, scope) => domains.workItems.releaseReviewCards(ops, scope, { open: 'move' }),
       ...(options.agents ? { projectAgents: { list: options.agents } } : {}),
+      // As MastraFactory wires it: a phase names a pack of the set the project's runs route on.
+      projectModelPacks: projectModelPacksOf(domains.projects),
       recheckMs: RECHECK_MS,
       now: () => clock.now,
       warn: () => {},
@@ -918,6 +921,86 @@ describe.each(['libsql', ...(postgresUrl ? ['postgres'] : [])])('board managemen
       context: 'work',
       agentId: 'support-agent',
     });
+  });
+
+  it("lists the Factory's model packs and the pack each phase names, the same for every member", async () => {
+    const { a, orgId, scope, base, replicaA } = await setup();
+    const pack = (id: string, name: string, modelId: string) => ({
+      id,
+      name,
+      models: [{ modelId, thinkingLevel: 'medium' as const }],
+    });
+    const strong = pack('strong', 'Strong', 'anthropic/claude-opus-4-6');
+    const cheap = pack('cheap', 'Cheap', 'deepseek/deepseek-flash');
+    await a.projects.update({
+      orgId,
+      id: scope.factoryProjectId,
+      input: { modelPackSet: { modelPacks: [strong, cheap], defaultModelPackId: strong.id } },
+    });
+    const onModel = (model: Record<string, unknown>) => ({
+      ...bugsBoard,
+      phases: bugsBoard.phases.map(phase =>
+        phase.key === 'fixing' ? { ...phase, runner: { context: 'work', model } } : phase,
+      ),
+    });
+    const onPack = (packId: string) => onModel({ kind: 'pack', packId });
+
+    const refused = await replicaA.send('POST', base, onPack('retired'));
+    expect(refused.status).toBe(422);
+    expect(refused.body).toEqual({
+      error: 'unknown_model_pack',
+      message:
+        "Board 'bugs' phase 'fixing' names model pack 'retired', which this project doesn't have: its runs use the default pack.",
+    });
+
+    expect((await replicaA.send('POST', base, onPack(cheap.id))).status).toBe(201);
+    const catalog = (await replicaA.send('GET', base)).body;
+    expect(FACTORY_ROUTE_CONTRACTS.boardCatalog.responseSchema.parse(catalog)).toEqual(catalog);
+    // The packs carry their models, so the phase picker can show what each runs.
+    expect(catalog.modelPacks).toEqual([strong, cheap]);
+    expect(catalog.defaultModelPackId).toBe('strong');
+    const phases = (await catalogBoard(replicaA.send, base, 'bugs'))!.phases as Array<Record<string, unknown>>;
+    expect(phases.find(phase => phase.id === 'fixing')).toMatchObject({
+      model: { kind: 'pack', packId: 'cheap' },
+      context: 'work',
+    });
+    // A phase that names none runs on the default pack, and says nothing.
+    expect(phases.every(phase => phase.id === 'fixing' || !('model' in phase))).toBe(true);
+    expect((await getBoard(replicaA.send, base, 'bugs')).phases.find(phase => phase.key === 'fixing')?.runner).toEqual({
+      context: 'work',
+      model: { kind: 'pack', packId: 'cheap' },
+    });
+
+    // A phase on a single model keeps it and its thinking level, unchecked against the packs.
+    const flash = { kind: 'model', modelId: 'deepseek/deepseek-flash', thinkingLevel: 'low' };
+    const edit = (board: { name: string; phases: unknown[] }, expectedRevision: number) => ({
+      name: board.name,
+      phases: board.phases,
+      expectedRevision,
+    });
+    const flashed = await replicaA.send('PATCH', `${base}/bugs`, edit(onModel(flash), 1));
+    expect(flashed.status).toBe(200);
+    expect((await getBoard(replicaA.send, base, 'bugs')).phases.find(phase => phase.key === 'fixing')?.runner).toEqual({
+      context: 'work',
+      model: flash,
+    });
+    expect(
+      (await replicaA.send('POST', base, { ...onModel({ kind: 'model', modelId: 'flash' }), key: 'chores' })).body,
+    ).toMatchObject({ error: 'invalid_board', message: expect.stringContaining('runner.model') });
+    const packed = await replicaA.send('PATCH', `${base}/bugs`, edit(onPack(cheap.id), 2));
+    expect(packed.status).toBe(200);
+    expect((await replicaA.send('GET', base, undefined, MEMBER)).body).toEqual(catalog);
+
+    // Runs that use each person's own packs follow no phase pack: the board lists none and flags the phase.
+    await a.projects.update({ orgId, id: scope.factoryProjectId, input: { modelScope: 'user' } });
+    replicaA.clock.now += RECHECK_MS;
+    const personal = (await replicaA.send('GET', base)).body;
+    expect(FACTORY_ROUTE_CONTRACTS.boardCatalog.responseSchema.parse(personal)).toEqual(personal);
+    expect(personal.modelPacks).toEqual([]);
+    expect(personal.defaultModelPackId).toBeNull();
+    expect((personal.boards as Array<Record<string, any>>).find(board => board.id === 'bugs')?.problems).toEqual([
+      "Board 'bugs' phase 'fixing' names model pack 'cheap', which this project doesn't have: its runs use the default pack.",
+    ]);
   });
 
   it('refuses a runner skill that does not exist, and warns about a review skill outside review', async () => {

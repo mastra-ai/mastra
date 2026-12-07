@@ -3,7 +3,7 @@ import { fireEvent, render, screen, within } from '@testing-library/react';
 import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest';
 
 import type { SpanRecord } from '../../../types';
-import { SpanDataPanelView } from '../../span-data-panel-view';
+import { ComposedSpanPanel } from '../../__tests__/composed-span-panel';
 import type { TraceNavigation } from '../../trace-navigation';
 import { makeSpan, modelToolsSpan, processorToolsSpan } from './fixtures/span-payloads';
 import { registeredTools } from './fixtures/tools';
@@ -17,7 +17,7 @@ const LAYOUTS = [
     layout: 'data panel',
     // Tools sit in the Input tab, under the input they were offered with.
     renderSpan: (span: SpanRecord, navigation?: TraceNavigation) => (
-      <SpanDataPanelView
+      <ComposedSpanPanel
         traceId="t"
         spanId="s"
         span={span}

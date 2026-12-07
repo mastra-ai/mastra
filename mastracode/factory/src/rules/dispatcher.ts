@@ -52,12 +52,12 @@ import {
   resumeLandingPhase,
   projectIntakeEvaluator,
   ROUTE_AGAIN_KEY_PREFIX,
-  untrustedPullRequestEvent,
 } from '../boards/intake-routing.js';
 import type { IntakeRoutesReader, SkippedEventRoute } from '../boards/intake-routing.js';
 import { autoApprovedExitTool, startsInAutoPhase } from '../boards/phase-automation.js';
 import { toBoardSource } from '../boards/project-boards.js';
 import type { ProjectBoardSource } from '../boards/project-boards.js';
+import { BUILT_IN_PULL_REQUEST_ROUTES } from '../boards/work-routes.js';
 import {
   FACTORY_OPEN_RUN_STALE_MS,
   heartbeatSessionOpenRun,
@@ -226,7 +226,14 @@ function runErrorCode(error: unknown, message: string): FactoryDispatchFailureCo
   const status = httpStatus(error) ?? httpStatus(causeOf(error));
   if (status === 401 || status === 403) return 'run_credentials_unavailable';
   const providerCall = isProviderCallError(error) || isProviderCallError(causeOf(error));
-  return providerCall && classifyProviderError(error) === 'auth' ? 'run_credentials_unavailable' : 'run_failed';
+  if (!providerCall) return 'run_failed';
+  // Inner model-layer retry, fallback and routing have already run by the time the error reaches the
+  // dispatcher, so an exhausted rate limit or quota here is final: replaying the same run re-sends the
+  // same request and burns an attempt. Park it for a person instead of rescheduling the whole run.
+  const providerKind = classifyProviderError(error);
+  if (providerKind === 'auth') return 'run_credentials_unavailable';
+  if (providerKind === 'rate_limited' || providerKind === 'quota') return 'run_provider_limited';
+  return 'run_failed';
 }
 
 function runErrorFailure(label: string, error: unknown): RunEndedInError {
@@ -587,6 +594,12 @@ export interface FactoryDecisionDispatcherOptions {
   reconcileToolResults?: () => Promise<void>;
   reconcileRunBinding?: (binding: FactoryRunBindingRecord) => Promise<void>;
   prepareBinding?: (input: FactoryBindingPreparationInput) => Promise<void>;
+  /** Called before a skill run starts on a card's bound session, once the session is up. Failures are logged, never fatal. */
+  beforeSkillRun?: (input: {
+    item: Card;
+    binding: FactoryRunBindingRecord;
+    session: BoundDispatcherSession;
+  }) => Promise<void>;
   primeCredentials?: (tenant: { orgId: string; userId: string }) => Promise<void>;
   /**
    * Told when a run fails terminally at dispatch, so whoever follows the item
@@ -848,6 +861,7 @@ export class FactoryDecisionDispatcher {
   readonly #reconcileToolResults?: () => Promise<void>;
   readonly #reconcileRunBinding?: FactoryDecisionDispatcherOptions['reconcileRunBinding'];
   readonly #prepareBinding?: (input: FactoryBindingPreparationInput) => Promise<void>;
+  readonly #beforeSkillRun?: FactoryDecisionDispatcherOptions['beforeSkillRun'];
   readonly #primeCredentials?: (tenant: { orgId: string; userId: string }) => Promise<void>;
   readonly #reportRunEnd?: FactoryRunEndReporter;
   readonly #dismissStaleReviews?: FactoryDecisionDispatcherOptions['dismissStaleReviews'];
@@ -922,6 +936,7 @@ export class FactoryDecisionDispatcher {
     this.#reconcileToolResults = options.reconcileToolResults;
     this.#reconcileRunBinding = options.reconcileRunBinding;
     this.#prepareBinding = options.prepareBinding;
+    this.#beforeSkillRun = options.beforeSkillRun;
     this.#primeCredentials = options.primeCredentials;
     this.#reportRunEnd = options.reportRunEnd;
     this.#dismissStaleReviews = options.dismissStaleReviews;
@@ -1758,10 +1773,9 @@ export class FactoryDecisionDispatcher {
   // `autoStartWhen` matches). Anything else waits for a person.
   async #needsApproval(record: FactoryDeferredDecisionRecord, decision: FactoryCommitDecision): Promise<boolean> {
     if (record.approvedAt !== null) return false;
-    // A decision queued by a card move on an outside author's pull request event acts on that
-    // author's say-so — a run is compute and code execution, a wake holds a session for one.
-    // It waits for a person before the consent check (which lets messages through), past the
-    // card's armed autonomy and however its phase starts.
+    // Older releases stamped a run or wake queued by an outside author's pull request event; one
+    // still waiting keeps waiting for a person. Routes now decide such events with
+    // `actor.trusted`, so nothing new carries the stamp.
     if (
       (decision.type === 'invokeSkill' || decision.type === 'sendMessage') &&
       decision.untrustedPullRequestEvent === true
@@ -1925,6 +1939,16 @@ export class FactoryDecisionDispatcher {
               endedAt: coveredAt,
             });
             return;
+          }
+          // Only once a run is going to start: a replay of a kickoff that already landed starts none,
+          // and the hook must not report one (an alert thread would show a run that isn't there).
+          if (item && this.#beforeSkillRun) {
+            await this.#beforeSkillRun({ item, binding, session }).catch(error => {
+              console.warn('[factory] beforeSkillRun failed', {
+                workItemId: item.id,
+                error: error instanceof Error ? error.message : String(error),
+              });
+            });
           }
           // Safe under the replay guard above: it matches deliveryId, never prompt content.
           // Re-read: the description may have been edited while the open run drained.
@@ -2918,29 +2942,49 @@ export class FactoryDecisionDispatcher {
       const code = replay.code as FactoryRuleRejectionCode;
       throw new FactoryRuleRejectedError(code, String(replay.reason), code !== 'stale');
     }
-    const result = await this.#boardEngine.requestMove({
-      orgId: record.orgId,
-      factoryProjectId: record.factoryProjectId,
-      workItemId: item.id,
-      board: decision.board,
-      stage: decision.stage,
-      expectedRevision: item.revision,
-      actor: record.approvedBy
-        ? { type: 'human', id: record.approvedBy }
-        : { type: 'system', id: 'factory-rule-dispatcher' },
-      ingress: { type: 'rule', identity: `decision:${record.idempotencyKey}` },
-      cause: 'rule_decision',
-      causalChain: nextChain,
-      ...(decision.reenter ? { reenter: true } : {}),
-      // A default rule's own move (no stored rule handled the event, or none exists) answers the
-      // event too: when it is an outside author's pull request event, the run the destination
-      // queues waits for a person just as a rule's move does.
-      ...(decision.event && untrustedPullRequestEvent(decision.event) ? { untrustedPullRequestEvent: true } : {}),
-    });
-    // The refusal is recorded under this decision's fixed ingress, so a retry replays it
-    // unchanged; only a stale refusal is left unrecorded for a retry at the new revision.
-    if (result.status === 'rejected') {
-      throw new FactoryRuleRejectedError(result.code, result.reason, result.code !== 'stale');
+    // A move that waits out the card's run and finds the card already there (Factory's reviewer sent
+    // it back to the same phase first, say) only delivers its message, into whatever runs there now.
+    // A re-entry still moves: entering the phase again is what it asks for.
+    const arrived =
+      decision.afterRun === true &&
+      decision.reenter !== true &&
+      boardForWorkItem(item) === decision.board &&
+      item.stages.length === 1 &&
+      item.stages[0] === decision.stage;
+    // Checked again on the next claim: the run may still be going then.
+    if (
+      !replay &&
+      decision.afterRun &&
+      !arrived &&
+      (await this.hasRunInFlightOnCard({
+        orgId: record.orgId,
+        factoryProjectId: record.factoryProjectId,
+        workItemId: item.id,
+      }))
+    ) {
+      throw new FactoryDecisionPostponed();
+    }
+    if (!arrived) {
+      const result = await this.#boardEngine.requestMove({
+        orgId: record.orgId,
+        factoryProjectId: record.factoryProjectId,
+        workItemId: item.id,
+        board: decision.board,
+        stage: decision.stage,
+        expectedRevision: item.revision,
+        actor: record.approvedBy
+          ? { type: 'human', id: record.approvedBy }
+          : { type: 'system', id: 'factory-rule-dispatcher' },
+        ingress: { type: 'rule', identity: `decision:${record.idempotencyKey}` },
+        cause: 'rule_decision',
+        causalChain: nextChain,
+        ...(decision.reenter ? { reenter: true } : {}),
+      });
+      // The refusal is recorded under this decision's fixed ingress, so a retry replays it
+      // unchanged; only a stale refusal is left unrecorded for a retry at the new revision.
+      if (result.status === 'rejected') {
+        throw new FactoryRuleRejectedError(result.code, result.reason, result.code !== 'stale');
+      }
     }
     const transitionMessage = decision.message;
     if (!transitionMessage) return;
@@ -2967,10 +3011,7 @@ export class FactoryDecisionDispatcher {
           idempotencyKey: messageKey,
           message: transitionMessage.text,
           priority: 'high',
-          // The move's message always reaches the card's session, but an outside author's pull
-          // request event never wakes an idle one: the message persists in its notifications
-          // instead, read when a person (or an approved run) brings the session back.
-          idleBehavior: decision.event && untrustedPullRequestEvent(decision.event) ? 'persist' : 'wake',
+          idleBehavior: 'wake',
           ...(transitionMessage.role !== undefined ? { role: transitionMessage.role } : {}),
         },
       ],
@@ -3012,9 +3053,10 @@ export class FactoryDecisionDispatcher {
       const boards = await this.#boards.load(record);
       const board = boards.get(boardForWorkItem(item));
       if (!board) return undefined;
+      // Without stored routes, the Work board's default pull request moves still decide.
       const routes = this.#intakeRoutes
         ? await this.#intakeRoutes.listIntakeRoutes({ orgId: record.orgId, factoryProjectId: record.factoryProjectId })
-        : [];
+        : BUILT_IN_PULL_REQUEST_ROUTES;
       const skipped: SkippedEventRoute[] = [];
       const plan = planEventMove({
         routes,
@@ -3054,10 +3096,6 @@ export class FactoryDecisionDispatcher {
       cause: 'event_route',
       causalChain,
       eventRoute: { routeId: route.routeId },
-      // The rule owns the move; a run the destination queues on an outside author's pull
-      // request event still waits for a person, whether the card is the pull request's own
-      // or an issue's it links to.
-      ...(untrustedPullRequestEvent(event) ? { untrustedPullRequestEvent: true } : {}),
     });
     // A refusal is the card's answer (recorded on it); only a lost revision race is worth a retry.
     if (result.status === 'rejected' && result.code === 'stale')

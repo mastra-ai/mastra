@@ -11,6 +11,7 @@ import { primeTenantCredentialsForTenant } from '../routes/tenant-credentials.js
 import { fakeRouteAuth } from '../routes/test-utils.js';
 import { resolveFactoryCredentialTenant } from '../session/credential-policy.js';
 import { createSourceControlSessionLookup } from '../session/factory-session.js';
+import { slackPullRequestRequester } from '../session/pull-request-assignees.js';
 import { FACTORY_OPEN_RUNS_SETTING } from '../session/run-audit.js';
 import { AuditDomain } from '../storage/domains/audit/domain.js';
 import type { SourceControlSessionVisibility } from '../storage/domains/source-control/base.js';
@@ -639,6 +640,19 @@ describe('factory_start_session in side mode', () => {
     expect(kickoff.get(FACTORY_INTERACTIVE_KEY)).toBeUndefined();
     expect(kickoff.get('controller')).toBeUndefined();
     expect([...kickoff.keys()]).toEqual(['user']);
+  });
+
+  it.each([false, true])('carries verified Slack provenance through side-session kickoff (slack=%s)', async slack => {
+    const { tool, created } = await setup();
+    const requestContext = new RequestContext();
+    requestContext.set('user', { workosId: 'user-1', organizationId: 'org-1' });
+    if (slack) requestContext.set('mastra__factorySlackSender', { userId: 'user-1', orgId: 'org-1' });
+    await tool.execute!({ prompt: 'Go.' }, { requestContext });
+    const kickoff = created[0]!.session.sendSignal.mock.calls[0]![1].requestContext;
+    expect(slackPullRequestRequester(kickoff)).toEqual(slack ? { userId: 'user-1', orgId: 'org-1' } : undefined);
+    expect(kickoff.get('controller')).toBeUndefined();
+    expect(kickoff.get(FACTORY_INTERACTIVE_KEY)).toBeUndefined();
+    expect(created[0]!.session.state.get()).not.toHaveProperty('mastra__factorySlackSender');
   });
 
   it("primes the caller's tenant credentials with the project's model scope before the kickoff", async () => {

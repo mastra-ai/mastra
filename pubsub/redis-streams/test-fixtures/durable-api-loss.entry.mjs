@@ -39,7 +39,8 @@ const tool = createTool({
       `INSERT INTO "${schema}".tool_executions (run_id, tool_call_id) VALUES ($1, $2) RETURNING id`,
       [runId, callId],
     );
-    console.info(`tool-entered:${callId}`);
+    // The timestamp lets the test measure the tool window from when the timer starts below.
+    console.info(`tool-entered:${callId} at=${Date.now()}`);
     // One sibling finishes early; the others outlive both execution and thread leases.
     /** @type {Promise<void>} */
     const completion = new Promise((resolve, reject) => {

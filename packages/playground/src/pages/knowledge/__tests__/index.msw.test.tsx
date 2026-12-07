@@ -11,14 +11,17 @@ import {
   knowledgeGraph,
   knowledgeGraphWithGrants,
   knowledgeInstances,
+  noKnowledgeInstances,
   knowledgeTreeLevel,
   knowledgeTreeLevelWithChargebacks,
   paymentsActivity,
+  paymentsPage,
   paymentsPageMarkdownView,
   paymentsPageView,
   paymentsPageViewAfterEdit,
   paymentsUpdatedNotice,
   runbookSearch,
+  runbookPage,
   knowledgeGraphWithDisplayLabel,
 } from './fixtures/knowledge';
 import { Link } from '@/lib/link';
@@ -99,19 +102,31 @@ function withChangeStream() {
 }
 
 describe('Knowledge page', () => {
-  describe('when the server has no Knowledge instances', () => {
-    it('explains how to register one', async () => {
-      server.use(http.get(api, () => HttpResponse.json({ instances: [] })));
-      renderPage();
-      expect(await screen.findByText('No Knowledge instances')).toBeTruthy();
-    });
-  });
+  describe.each([
+    [
+      'does not register the Knowledge routes',
+      () => HttpResponse.json({ error: 'Not found' }, { status: 404 }),
+      'Set up Knowledge',
+    ],
+    [
+      'lists no Knowledge instances the caller can read',
+      () => HttpResponse.json(noKnowledgeInstances),
+      'No Knowledge instances',
+    ],
+  ])('when the server %s', (_condition, respond, title) => {
+    const withoutKnowledge = () => server.use(http.get(api, respond));
 
-  describe('when the server does not register the Knowledge routes', () => {
-    it('explains how to opt into them', async () => {
-      server.use(http.get(api, () => HttpResponse.json({ error: 'Not found' }, { status: 404 })));
+    it(`shows "${title}"`, async () => {
+      withoutKnowledge();
       renderPage();
-      expect(await screen.findByText('Knowledge browsing is not enabled')).toBeTruthy();
+      expect(await screen.findByText(title)).toBeTruthy();
+    });
+
+    it('links to the Knowledge docs', async () => {
+      withoutKnowledge();
+      renderPage();
+      const link = await screen.findByRole('link', { name: /Knowledge documentation/ });
+      expect(link.getAttribute('href')).toBe('https://mastra.ai/docs/knowledge/overview');
     });
   });
 
@@ -319,6 +334,93 @@ describe('Knowledge page', () => {
       fireEvent.click(screen.getByRole('tab', { name: 'Graph' }));
       expect(await screen.findByTestId('knowledge-graph-container')).toBeTruthy();
       expect(screen.queryByRole('region', { name: 'Selected page' })).toBeNull();
+    });
+  });
+
+  describe('when a page body links one item of a timeline', () => {
+    const withLinks = () => {
+      withInstance();
+      server.use(
+        http.get(`${api}/main/pages/page-payments`, () =>
+          HttpResponse.json({
+            ...paymentsPageView,
+            page: { ...paymentsPage, body: 'See [[Deploy Runbook@Item-7]] or [[Deploy Runbook]].' },
+          }),
+        ),
+        http.get(`${api}/main/pages/page-runbook`, () =>
+          HttpResponse.json({ ...paymentsPageView, page: runbookPage, notes: [] }),
+        ),
+      );
+    };
+    const search = () =>
+      Object.fromEntries(new URLSearchParams(screen.getByTestId('location-search').textContent ?? ''));
+
+    it('opens the timeline page with the item, in its case, in the URL', async () => {
+      withLinks();
+      renderPage('/knowledge?page=page-payments&view=page');
+      const detail = await screen.findByRole('region', { name: 'Selected page' });
+      const [itemLink] = await within(detail).findAllByRole('button', { name: 'Deploy Runbook' });
+      if (!itemLink) throw new Error('no item link');
+      fireEvent.click(itemLink);
+      await waitFor(() => expect(search()).toEqual({ page: 'page-runbook', view: 'page', item: 'Item-7' }));
+    });
+
+    it('drops the item from the URL when a plain page link opens', async () => {
+      withLinks();
+      renderPage('/knowledge?page=page-payments&view=page&item=old');
+      const detail = await screen.findByRole('region', { name: 'Selected page' });
+      const [, pageLink] = await within(detail).findAllByRole('button', { name: 'Deploy Runbook' });
+      if (!pageLink) throw new Error('no page link');
+      fireEvent.click(pageLink);
+      await waitFor(() => expect(search()).toEqual({ page: 'page-runbook', view: 'page' }));
+    });
+  });
+
+  describe('when a page body links one item of a timeline the explorer does not hold', () => {
+    const hiddenPage = { ...runbookPage, id: 'page-hidden', name: 'Hidden Runbook' };
+    const asked: string[] = [];
+    const withHiddenLink = () => {
+      asked.length = 0;
+      withInstance();
+      server.use(
+        http.get(`${api}/main/pages/:ref`, ({ params }) => {
+          const ref = String(params.ref);
+          asked.push(ref);
+          if (ref === 'page-payments') {
+            return HttpResponse.json({
+              ...paymentsPageView,
+              page: { ...paymentsPage, body: 'See [[scope:docs#hidden@E-1]].' },
+            });
+          }
+          return ref === 'scope:docs#hidden' || ref === 'page-hidden'
+            ? HttpResponse.json({ ...paymentsPageView, page: hiddenPage, notes: [] })
+            : HttpResponse.json({ error: 'Not found' }, { status: 404 });
+        }),
+      );
+    };
+
+    it('fetches the page part of the ref and opens that page at the item', async () => {
+      withHiddenLink();
+      renderPage('/knowledge?page=page-payments&view=page');
+      const detail = await screen.findByRole('region', { name: 'Selected page' });
+      const link = await within(detail).findByTestId('knowledge-body-link');
+      expect(link.textContent).toBe('Hidden Runbook');
+      expect(asked).toContain('scope:docs#hidden');
+      fireEvent.click(link);
+      await waitFor(() =>
+        expect(
+          Object.fromEntries(new URLSearchParams(screen.getByTestId('location-search').textContent ?? '')),
+        ).toEqual({ page: 'page-hidden', view: 'page', item: 'E-1' }),
+      );
+    });
+
+    it('lists the timeline page under Links to', async () => {
+      withHiddenLink();
+      renderPage('/knowledge?page=page-payments&view=page');
+      const detail = await screen.findByRole('region', { name: 'Selected page' });
+      await within(detail).findByTestId('knowledge-body-link');
+      const linksTo = await within(detail).findByRole('region', { name: 'Links to' });
+      expect(within(linksTo).queryByRole('button', { name: 'Hidden Runbook' })).not.toBeNull();
     });
   });
 

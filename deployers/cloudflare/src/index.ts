@@ -354,7 +354,21 @@ try {
     outputDirectory: string,
     { toolsPaths, projectRoot }: { toolsPaths: (string | string[])[]; projectRoot: string },
   ): Promise<void> {
-    return this._bundle(this.getEntry(), entryFile, { outputDirectory, projectRoot, enableEsmShim: false }, toolsPaths);
+    return this._bundle(
+      this.getEntry(),
+      entryFile,
+      {
+        outputDirectory,
+        projectRoot,
+        enableEsmShim: false,
+        // Workers forbid the code generation Ajv compiles schemas with. `@mastra/schema-compat` ships an
+        // interpreter-based runtime under the `workerd` export condition, which Wrangler resolves on its own.
+        // This build cannot enable that condition for every package (some `workerd` builds import `.wasm`
+        // files it does not load), so point at the runtime explicitly.
+        alias: { '@mastra/schema-compat/validation-runtime': '@mastra/schema-compat/validation-runtime/workerd' },
+      },
+      toolsPaths,
+    );
   }
 
   async deploy(): Promise<void> {

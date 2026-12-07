@@ -60,13 +60,13 @@
         "type": "toggle"
       }
     ],
-    "meta/muse-spark-1.2-contributor": [
+    "sakana/fugu-ultra": [
       {
         "type": "effort",
-        "values": ["minimal", "low", "medium", "high", "xhigh"]
+        "values": ["high", "xhigh"]
       }
     ],
-    "qwen/qwen3.6-flash": [
+    "qwen/qwen3.6-plus": [
       {
         "type": "toggle"
       },
@@ -74,7 +74,7 @@
         "type": "budget_tokens"
       }
     ],
-    "qwen/qwen-flash": [
+    "qwen/qwen3.7-plus": [
       {
         "type": "toggle"
       },
@@ -90,7 +90,15 @@
         "type": "budget_tokens"
       }
     ],
-    "qwen/qwen3.6-plus": [
+    "qwen/qwen-flash": [
+      {
+        "type": "toggle"
+      },
+      {
+        "type": "budget_tokens"
+      }
+    ],
+    "qwen/qwen3.6-flash": [
       {
         "type": "toggle"
       },
@@ -122,18 +130,10 @@
         "type": "budget_tokens"
       }
     ],
-    "qwen/qwen3.7-plus": [
-      {
-        "type": "toggle"
-      },
-      {
-        "type": "budget_tokens"
-      }
-    ],
-    "upstage/solar-pro4": [
+    "thinkingmachines/inkling": [
       {
         "type": "effort",
-        "values": ["none", "minimal", "low", "medium", "high", "xhigh", "max"]
+        "values": ["none", "minimal", "low", "medium", "high", "xhigh"]
       }
     ],
     "thinkingmachines/inkling-small": [
@@ -142,16 +142,16 @@
         "values": ["none", "minimal", "low", "medium", "high", "xhigh"]
       }
     ],
-    "thinkingmachines/inkling": [
+    "upstage/solar-pro4": [
       {
         "type": "effort",
-        "values": ["none", "minimal", "low", "medium", "high", "xhigh"]
+        "values": ["none", "minimal", "low", "medium", "high", "xhigh", "max"]
       }
     ],
-    "sakana/fugu-ultra": [
+    "meta/muse-spark-1.2-contributor": [
       {
         "type": "effort",
-        "values": ["high", "xhigh"]
+        "values": ["minimal", "low", "medium", "high", "xhigh"]
       }
     ]
   }

@@ -24,7 +24,7 @@
     "@mastra/core": "latest",
     "@mastra/factory": "latest",
     "@mastra/pg": "latest",
-    "zod": "^4.4.3"
+    "zod": "^4.5.0"
   },
   "devDependencies": {
     "@types/node": "latest",

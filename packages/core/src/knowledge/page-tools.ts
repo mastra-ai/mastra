@@ -8,20 +8,33 @@ import type {
   KnowledgePageSearchHit,
   KnowledgePinKind,
   KnowledgeStorage,
+  KnowledgeSequenceItemRecord,
+  KnowledgeSequencesStorage,
+  KnowledgeSequenceRecord,
 } from '../storage/domains/knowledge';
 import {
+  checkKnowledgeSchemaName,
+  createKnowledgeUlid,
+  KNOWLEDGE_SCHEMA_NAME,
+  KNOWLEDGE_SEQUENCE_ITEM_TYPE,
   KnowledgePageHasChildrenError,
   knowledgeScopeReadable,
+  knowledgeSequenceTypeFilter,
+  knowledgeSequenceTypeMatches,
   KnowledgeUnsupportedCapabilityError,
   MAX_KNOWLEDGE_PIN_LIST_DEPTH,
+  MAX_KNOWLEDGE_SEQUENCE_READ_LIMIT,
+  MAX_KNOWLEDGE_SEQUENCE_TYPE_FILTER,
+  parseKnowledgeSequenceTime,
 } from '../storage/domains/knowledge';
+import { KNOWLEDGE_SEQUENCE_TIME_PATTERN } from '../storage/domains/knowledge/json';
 import type { ToolAction } from '../tools';
 import { createTool } from '../tools';
 import { knowledgeRoleOn } from './access';
 import { knowledgeRoleAtLeast } from './declarations';
 import type { KnowledgeRole } from './declarations';
 import { moveKnowledgePageAndRelink } from './host-writes';
-import { refreshKnowledgeLinksTo, syncKnowledgePageBodyLinks, updateKnowledgeLinks } from './links';
+import { knowledgeSubtree, refreshKnowledgeLinksTo, syncKnowledgePageBodyLinks, updateKnowledgeLinks } from './links';
 import {
   KNOWLEDGE_READ_BODY_TOKENS,
   KNOWLEDGE_READ_INLINE_TOKENS,
@@ -37,8 +50,11 @@ import {
 import type { KnowledgeLinePosition, KnowledgeLineRange } from './page-body';
 import { knowledgePageRefs } from './page-refs';
 import type { KnowledgePageRefs } from './page-refs';
+import { deleteKnowledgePageTree, knowledgePageHasChildrenMessage } from './page-trees';
 import { KnowledgeNotFoundError, KnowledgeRun } from './run';
 import type { KnowledgeRunContext } from './run';
+import type { KnowledgeSchemaRuntime } from './schema-runtime';
+import { encodeKnowledgeScopeId } from './scope-address';
 import type { KnowledgeScopeRuntime } from './scope-runtime';
 import { knowledgeBodyHit, knowledgeSearchQuery } from './search-snippet';
 import { knowledgeEmbedFailedWarning } from './semantic';
@@ -50,6 +66,8 @@ export interface KnowledgePageToolHost {
   getStorage(): Promise<KnowledgeStorage>;
   /** Set when Knowledge has a vector store and embedder: search is hybrid and writes are embedded. */
   semantic?: KnowledgeSemanticIndex;
+  /** Resolves sequences' named item schemas; left out, no name resolves, so a sequence naming one takes no item writes. */
+  schemas?: KnowledgeSchemaRuntime;
   warn?: (message: string) => void;
   /** Most estimated tokens one read, match or list result returns; defaults to {@link KNOWLEDGE_READ_BODY_TOKENS}. */
   maxTokens?: number;
@@ -59,6 +77,8 @@ export interface KnowledgePageToolHost {
   author?: string;
   /** Refuse edits, moves, merges and deletes without `expectedVersion` (see `createTools({ requireExpectedVersion })`). */
   requireExpectedVersion?: boolean;
+  /** Let `knowledge_page` delete a page with its subtree (`tools.write.allowBulkEdits`). */
+  allowBulkEdits?: boolean;
 }
 
 function maxTokensOf(host: KnowledgePageToolHost): number {
@@ -81,6 +101,11 @@ async function embed(
   } catch (error) {
     host.warn?.(`${typeof failure === 'string' ? failure : await failure()}: ${String(error)}`);
   }
+}
+
+/** The embed-failure warning for a sequence item. */
+function itemEmbedFailed(item: KnowledgeSequenceItemRecord): string {
+  return `Knowledge couldn't embed sequence item ${item.id} after retrying; it is saved, but meaning matches may be missing or stale until it is rewritten`;
 }
 
 /** The embed-failure warning for `page`, naming its ref; only looked up when every try failed. */
@@ -157,6 +182,108 @@ function searchPageSummary(page: KnowledgePage, refs: KnowledgePageRefs, words: 
   const hit = knowledgeBodyHit(page.body, words);
   return { ...pageSummary(page, refs), ...(hit ?? {}) };
 }
+
+/** A sequence item's ref: its sequence page's ref, `@`, and the item's store id (a ULID). */
+const ITEM_REF = /^(.+)@([0-9A-HJKMNP-TV-Z]{26})$/;
+/** Items a whole read of a sequence page brings along. */
+const SEQUENCE_READ_ITEMS = 20;
+
+/**
+ * An item as the tools show it. `childRefs` holds the refs of the child pages behind page items
+ * the run can read; a page item whose page it can't read shows without one.
+ */
+function itemSummary(item: KnowledgeSequenceItemRecord, pageRef: string, childRefs?: Map<string, string>) {
+  const childRef = item.pageId ? childRefs?.get(item.pageId) : undefined;
+  return {
+    ref: `${pageRef}@${item.id}`,
+    externalId: item.externalId,
+    version: item.version,
+    ...(item.occurredAt ? { occurredAt: item.occurredAt.toISOString() } : {}),
+    ...(item.position !== null ? { position: item.position } : {}),
+    ...(item.editedAt ? { editedAt: item.editedAt.toISOString() } : {}),
+    ...(item.deletedAt ? { deleted: true as const } : {}),
+    ...(item.type !== null ? { type: item.type } : {}),
+    ...(item.title !== null ? { title: item.title } : {}),
+    ...(childRef ? { page: childRef } : {}),
+    ...(item.body !== null ? { body: item.body } : {}),
+    ...(item.links.length > 0 ? { links: item.links } : {}),
+    ...(item.properties !== null ? { properties: item.properties } : {}),
+  };
+}
+
+/** Refs of the readable child pages behind `items`' page items, for {@link itemSummary}. */
+async function childPageRefs(run: KnowledgeRun, items: KnowledgeSequenceItemRecord[]): Promise<Map<string, string>> {
+  const pages: KnowledgePage[] = [];
+  for (const id of new Set(items.flatMap(item => (item.pageId && !item.deletedAt ? [item.pageId] : [])))) {
+    const page = await run.storage.getPage({ id, read: run.read });
+    if (page && !page.deletedAt) pages.push(page);
+  }
+  if (pages.length === 0) return new Map();
+  const { refs } = await pageRefs(run, pages);
+  return new Map(pages.map(page => [page.id, refs.get(page.id) ?? page.id]));
+}
+
+function sequenceTime(tool: string, field: string, value: string | undefined): Date | undefined {
+  if (value === undefined) return undefined;
+  const time = parseKnowledgeSequenceTime(value);
+  if (!time) throw new Error(`${tool}: ${field} must be an ISO 8601 date-time with a zone, e.g. 2026-11-23T12:00:00Z.`);
+  return time;
+}
+
+/** Whether the page is a sequence: always false on a store without sequences. */
+async function isSequence(run: KnowledgeRun, page: KnowledgePage): Promise<boolean> {
+  return !!(await sequenceOf(run, page));
+}
+
+/** The page's sequence record, or null when it isn't one (or the store has no sequences). */
+async function sequenceOf(run: KnowledgeRun, page: KnowledgePage) {
+  return (await run.storage.sequences?.getSequence({ pageId: page.id })) ?? null;
+}
+
+/** How a read shows a sequence: its order and the item schema it names, resolved now. */
+async function sequenceInfo(host: KnowledgePageToolHost, sequence: KnowledgeSequenceRecord) {
+  const name = sequence.itemSchema;
+  if (name === null) return { orderBy: sequence.orderBy, itemSchema: null };
+  // A failed lookup leaves the items readable; writes still refuse (see itemWriteSchema).
+  const resolved = await Promise.resolve(host.schemas?.schema(name)).then(
+    found => found ?? null,
+    () => undefined,
+  );
+  return {
+    orderBy: sequence.orderBy,
+    itemSchema:
+      resolved === undefined
+        ? { name, resolved: null, schemaMissing: false, schemaUnavailable: true as const }
+        : { name, resolved, schemaMissing: resolved === null },
+  };
+}
+
+/**
+ * The schema an item write to `sequence` is checked against: null for free-form, else the one its
+ * `itemSchema` names. Refuses when Knowledge no longer has that schema, so no item skips its check.
+ */
+async function itemWriteSchema(host: KnowledgePageToolHost, sequence: KnowledgeSequenceRecord) {
+  if (sequence.itemSchema === null) return null;
+  const resolved = (await host.schemas?.schema(sequence.itemSchema)) ?? null;
+  if (!resolved) {
+    throw new Error(
+      `knowledge_sequence: this sequence's item schema "${sequence.itemSchema}" is no longer in Knowledge config, so its items can't be written until it is back.`,
+    );
+  }
+  return resolved;
+}
+
+const typesSchema = {
+  type: 'array',
+  items: { type: 'string', pattern: KNOWLEDGE_SEQUENCE_ITEM_TYPE.source },
+  minItems: 1,
+  maxItems: MAX_KNOWLEDGE_SEQUENCE_TYPE_FILTER,
+  description: 'Only items of these types, e.g. ["deploy"]. With `untyped`, untyped items as well.',
+} satisfies JSONSchema7;
+const untypedSchema = {
+  type: 'boolean',
+  description: 'Only items without a type (with `types`, those as well).',
+} satisfies JSONSchema7;
 
 function noteSummary(note: KnowledgeNote, mentions?: Record<string, string>) {
   return {
@@ -304,38 +431,155 @@ async function requireAudienceAuthority(run: KnowledgeRun, audience: string[]): 
   }
 }
 
+type SearchHit = KnowledgePageSearchHit | { type: 'item'; item: KnowledgeSequenceItemRecord; page: KnowledgePage };
+
+const hitKey = (hit: SearchHit) =>
+  hit.type === 'page' ? `page:${hit.page.id}` : hit.type === 'note' ? `note:${hit.note.id}` : `item:${hit.item.id}`;
+
+/** Reciprocal rank fusion of ranked lists, best `max` first. */
+function fuse(lists: SearchHit[][], max: number): SearchHit[] {
+  const fused = new Map<string, { hit: SearchHit; score: number }>();
+  for (const list of lists) {
+    list.forEach((hit, rank) => {
+      const key = hitKey(hit);
+      const item = fused.get(key) ?? { hit, score: 0 };
+      if (hit.type === 'item' && item.hit.type === 'item' && hit.item.version > item.hit.item.version) {
+        item.hit = hit;
+      }
+      item.score += 1 / (RRF_K + rank + 1);
+      fused.set(key, item);
+    });
+  }
+  return [...fused.values()]
+    .sort((a, b) => b.score - a.score)
+    .slice(0, max)
+    .map(item => item.hit);
+}
+
 function searchTool(host: KnowledgePageToolHost) {
   return createTool({
     id: 'knowledge_search',
     description:
-      'Search the knowledge this run can read: page names, descriptions, bodies and notes. A page hit whose body contains a matched word carries a short `snippet` around it, numbered line by line like knowledge_read (with the heading it sits under when that is out of view), the `line` the snippet is centred on and `matchingLines`, how many lines match; read from that line, or with `match`, before relying on a snippet. Optional `scope` narrows to pages in those scopes.',
+      'Search the knowledge this run can read: page names, descriptions, bodies, notes and sequence items (dated entries, e.g. events or messages). A page hit whose body contains a matched word carries a short `snippet` around it, numbered line by line like knowledge_read (with the heading it sits under when that is out of view), the `line` the snippet is centred on and `matchingLines`, how many lines match; read from that line, or with `match`, before relying on a snippet. Optional `scope` narrows to pages in those scopes. ' +
+      (host.semantic ? 'Items match by keyword and by meaning. ' : 'Items match by keyword only, not by meaning. ') +
+      '`in` (a sequence page), `since`, `until`, `types` or `untyped` search items alone. ' +
+      'Results are the best matches up to `limit`; more may match, so narrow the query or raise `limit` when a list looks short.',
     inputSchema: {
       type: 'object',
       properties: {
         query: { type: 'string', minLength: 1, description: 'What to look for.' },
         scope: { ...scopeListSchema, description: 'Only search pages in these scopes (addresses).' },
         limit: { ...limitSchema, description: 'Maximum results. Defaults to 10.' },
+        in: { type: 'string', minLength: 1, description: 'Only items of this sequence page (a page ref).' },
+        since: {
+          type: 'string',
+          pattern: KNOWLEDGE_SEQUENCE_TIME_PATTERN,
+          description:
+            'Only items that happened at or after this ISO 8601 date-time with a zone, e.g. 2026-11-23T12:00:00Z.',
+        },
+        until: {
+          type: 'string',
+          pattern: KNOWLEDGE_SEQUENCE_TIME_PATTERN,
+          description:
+            'Only items that happened before this ISO 8601 date-time with a zone, e.g. 2026-11-23T12:00:00Z.',
+        },
+        types: typesSchema,
+        untyped: untypedSchema,
       },
       required: ['query'],
       additionalProperties: false,
     } satisfies JSONSchema7,
     execute: async (input, context) => {
-      const { query, scope, limit } = input as { query: string; scope?: string[]; limit?: number };
+      const {
+        query,
+        scope,
+        limit,
+        in: inRef,
+        since: sinceInput,
+        until: untilInput,
+        types,
+        untyped,
+      } = input as {
+        query: string;
+        scope?: string[];
+        limit?: number;
+        in?: string;
+        since?: string;
+        until?: string;
+        types?: string[];
+        untyped?: boolean;
+      };
+      const since = sequenceTime('knowledge_search', 'since', sinceInput);
+      const until = sequenceTime('knowledge_search', 'until', untilInput);
       const run = await start(host, context);
       const scopeIds = scope ? (await readableScopes(run, scope)).map(page => page.id) : undefined;
       const max = limitOf(limit);
+      const itemsOnly = !!(inRef || since || until || types || untyped);
+      let sequenceIds: string[] | undefined;
+      if (inRef) {
+        const page = await run.pageOrCloseMatches(inRef);
+        if (!(await isSequence(run, page))) throw new Error(`knowledge_search: "${inRef}" is not a sequence.`);
+        sequenceIds = [page.id];
+      }
       // Keyword search has no quoting: a quote mark would be matched as a literal character, so
       // `"api" "responses"` would find nothing. Search the quoted words instead.
       const words = knowledgeSearchQuery(query);
-      const lexical = words
-        ? await run.storage.searchPages({ query: words, read: run.read, scopeIds, limit: max })
-        : [];
+      const sequences = run.storage.sequences;
+      const itemRecords =
+        words && sequences
+          ? await sequences.searchItems({
+              query: words,
+              read: run.read,
+              sequenceIds,
+              scopeIds,
+              since,
+              until,
+              ...(types ? { types } : {}),
+              ...(untyped ? { untyped: true } : {}),
+              limit: max,
+            })
+          : [];
+      const sequencePages = new Map<string, KnowledgePage>();
+      for (const id of new Set(itemRecords.map(item => item.sequenceId))) {
+        const page = await run.storage.getPage({ id, read: run.read });
+        if (page) sequencePages.set(id, page);
+      }
+      const itemHits: SearchHit[] = itemRecords.flatMap(item => {
+        const page = sequencePages.get(item.sequenceId);
+        return page ? [{ type: 'item' as const, item, page }] : [];
+      });
+      const lexical: SearchHit[] =
+        words && !itemsOnly
+          ? await run.storage.searchPages({ query: words, read: run.read, scopeIds, limit: max })
+          : [];
       let hits = lexical;
+      let itemList = itemHits;
       if (host.semantic) {
         const inScope = (page: KnowledgePage) => !scopeIds || scopeIds.includes(page.scopeId);
+        // Built here, outside the vector callback, so a malformed type key throws to the caller.
+        const typeFilter = knowledgeSequenceTypeFilter({ types, untyped });
+        // An item hit passes the same filters keyword item search applies.
+        const itemPasses = (item: KnowledgeSequenceItemRecord) =>
+          !item.deletedAt &&
+          (!sequenceIds || sequenceIds.includes(item.sequenceId)) &&
+          (!since || (!!item.occurredAt && item.occurredAt >= since)) &&
+          (!until || (!!item.occurredAt && item.occurredAt < until)) &&
+          knowledgeSequenceTypeMatches(typeFilter, item.type);
         // Every vector hit is re-read under the run's read scope before it can take a slot.
         const semantic = await host.semantic
-          .search<KnowledgePageSearchHit>(query, max, async candidate => {
+          .search<SearchHit>(query, max, async candidate => {
+            if (candidate.kind === 'item') {
+              if (!sequences) return null;
+              const item = await sequences.getItem({
+                sequenceId: candidate.sequenceId,
+                id: candidate.id,
+                read: run.read,
+              });
+              if (!item || !itemPasses(item)) return null;
+              const page = await run.storage.getPage({ id: item.sequenceId, read: run.read });
+              return page && !page.deletedAt && inScope(page) ? { type: 'item', item, page } : null;
+            }
+            if (itemsOnly) return null;
             if (candidate.kind === 'page') {
               const page = await run.storage.getPage({ id: candidate.id, read: run.read });
               return page && !page.deletedAt && !page.isScope && inScope(page) ? { type: 'page', page } : null;
@@ -348,36 +592,38 @@ function searchTool(host: KnowledgePageToolHost) {
           // Keyword results still answer when the embedder or vector store is down.
           .catch(error => {
             host.warn?.(`Knowledge semantic search failed; returning keyword results only: ${String(error)}`);
-            return [];
+            return [] as SearchHit[];
           });
-        const fused = new Map<string, { hit: KnowledgePageSearchHit; score: number }>();
-        for (const list of [lexical, semantic]) {
-          list.forEach((hit, rank) => {
-            const key = hit.type === 'page' ? `page:${hit.page.id}` : `note:${hit.note.id}`;
-            const entry = fused.get(key) ?? { hit, score: 0 };
-            entry.score += 1 / (RRF_K + rank + 1);
-            fused.set(key, entry);
-          });
-        }
-        hits = [...fused.values()]
-          .sort((a, b) => b.score - a.score)
-          .slice(0, max)
-          .map(entry => entry.hit);
+        hits = fuse([lexical, semantic.filter(hit => hit.type !== 'item')], max);
+        itemList = fuse([itemHits, semantic.filter(hit => hit.type === 'item')], max);
       }
+      // Items join as one more ranked list.
+      if (itemsOnly) hits = itemList;
+      else if (itemList.length) hits = fuse([hits, itemList], max);
       const addresses = await pageRefs(
         run,
         hits.map(hit => hit.page),
       );
       const mentionCache: MentionCache = new Map();
+      const childRefs = await childPageRefs(
+        run,
+        hits.flatMap(hit => (hit.type === 'item' ? [hit.item] : [])),
+      );
       const results = await Promise.all(
         hits.map(async hit =>
           hit.type === 'page'
             ? { type: 'page' as const, page: searchPageSummary(hit.page, addresses, words) }
-            : {
-                type: 'note' as const,
-                page: pageSummary(hit.page, addresses),
-                note: noteSummary(hit.note, await noteMentions(run, hit.note, mentionCache)),
-              },
+            : hit.type === 'item'
+              ? {
+                  type: 'item' as const,
+                  page: pageSummary(hit.page, addresses),
+                  item: itemSummary(hit.item, addresses.refs.get(hit.page.id) ?? hit.page.id, childRefs),
+                }
+              : {
+                  type: 'note' as const,
+                  page: pageSummary(hit.page, addresses),
+                  note: noteSummary(hit.note, await noteMentions(run, hit.note, mentionCache)),
+                },
         ),
       );
       const matched = results.some(result => result.type === 'page' && 'line' in result.page);
@@ -583,8 +829,10 @@ function readTool(host: KnowledgePageToolHost, canEdit: boolean) {
       `When a page's notes, or the notes mentioning it, come to more than ${KNOWLEDGE_READ_INLINE_TOKENS.toLocaleString('en-US')} tokens, a whole read leaves them out and counts them in \`more\`; read them on their own with \`notes\` or \`mentionedIn\`. ` +
       `A body returns at most ${maxTokensOf(host).toLocaleString('en-US')} tokens at a time. A body that fits comes whole as \`body\`; a longer one comes as numbered \`lines\` (\`12│text\`) with the \`range\` they cover, and \`more\` says where to read on; a first read of a long page shows every heading with its line number and the first lines under it, so you can pick the part to read. ` +
       'For a long page, ask for its `outline` of headings with their line numbers, read one `section`, or `match` terms to see only the lines that contain them, with `context` lines around each. ' +
-      'Those part reads return just that part of the body.' +
-      (canEdit ? ' To edit part of a long body, pass the `range` a read gave you to knowledge_page.' : ''),
+      'Those part reads return just that part of the body. ' +
+      (canEdit ? 'To edit part of a long body, pass the `range` a read gave you to knowledge_page. ' : '') +
+      `A sequence page (ordered items: dated ones such as events or messages, or ones in a set order such as runbook steps) comes with its first ${SEQUENCE_READ_ITEMS} items: newest first when dated, first by position otherwise. Its child pages are items too. Read more of them with \`sequence\`: a \`cursor\`, a time range (dated sequences), the other order, or some types. ` +
+      'An item ref (`<page ref>@<item id>`, from a read or a search) reads that one item.',
     inputSchema: {
       type: 'object',
       properties: {
@@ -641,6 +889,44 @@ function readTool(host: KnowledgePageToolHost, canEdit: boolean) {
           description:
             'Maximum notes, children and mentioning notes. Defaults to 10. Not a line count: how much of the body comes back is set by the token cap.',
         },
+        sequence: {
+          type: 'object',
+          description:
+            "Read a sequence page's items instead of the page: returns them with a nextCursor when more remain.",
+          properties: {
+            since: {
+              type: 'string',
+              pattern: KNOWLEDGE_SEQUENCE_TIME_PATTERN,
+              description:
+                'Items that happened at or after this ISO 8601 date-time with a zone, e.g. 2026-11-23T12:00:00Z.',
+            },
+            until: {
+              type: 'string',
+              pattern: KNOWLEDGE_SEQUENCE_TIME_PATTERN,
+              description: 'Items that happened before this ISO 8601 date-time with a zone, e.g. 2026-11-23T12:00:00Z.',
+            },
+            order: {
+              type: 'string',
+              enum: ['desc', 'asc'],
+              description:
+                'desc or asc. Dated sequences default to desc (newest first), position sequences to asc (first first).',
+            },
+            types: typesSchema,
+            untyped: untypedSchema,
+            cursor: {
+              type: 'string',
+              minLength: 1,
+              description: "The previous sequence read's nextCursor, with the same other arguments.",
+            },
+            limit: {
+              type: 'integer',
+              minimum: 1,
+              maximum: MAX_KNOWLEDGE_SEQUENCE_READ_LIMIT,
+              description: `Maximum items. Defaults to ${SEQUENCE_READ_ITEMS}.`,
+            },
+          },
+          additionalProperties: false,
+        },
       },
       additionalProperties: false,
     } satisfies JSONSchema7,
@@ -657,6 +943,7 @@ function readTool(host: KnowledgePageToolHost, canEdit: boolean) {
         context: matchContext = KNOWLEDGE_READ_MATCH_CONTEXT,
         from,
         limit: requested,
+        sequence: sequenceArgs,
       } = input as {
         page?: string;
         notes?: boolean;
@@ -669,6 +956,16 @@ function readTool(host: KnowledgePageToolHost, canEdit: boolean) {
         context?: number;
         from?: KnowledgeLinePosition;
         limit?: number;
+        sequence?: {
+          since?: string;
+          until?: string;
+          order?: 'asc' | 'desc';
+          parent?: string;
+          types?: string[];
+          untyped?: boolean;
+          cursor?: string;
+          limit?: number;
+        };
       };
       const match = matchInput === undefined ? undefined : typeof matchInput === 'string' ? [matchInput] : matchInput;
       if ([outline, section, match].filter(Boolean).length > 1) {
@@ -682,6 +979,13 @@ function readTool(host: KnowledgePageToolHost, canEdit: boolean) {
         );
       }
       if (outline && from) throw new Error('knowledge_read: an outline covers the whole body; pass it without from.');
+      if (sequenceArgs && (outline || section || match || from || wantNotes || wantMentions)) {
+        throw new Error(
+          'knowledge_read: read a sequence on its own, without outline, section, match, from, notes or mentionedIn.',
+        );
+      }
+      const sequenceSince = sequenceTime('knowledge_read', 'sequence.since', sequenceArgs?.since);
+      const sequenceUntil = sequenceTime('knowledge_read', 'sequence.until', sequenceArgs?.until);
       const run = await start(host, context);
       const limit = limitOf(requested);
       if (!ref) {
@@ -697,7 +1001,67 @@ function readTool(host: KnowledgePageToolHost, canEdit: boolean) {
         };
       }
 
+      const itemRef = ITEM_REF.exec(ref);
+      if (itemRef && run.storage.sequences && !sequenceArgs) {
+        const sequencePage = await run.page(itemRef[1]!).catch(error => {
+          if (error instanceof KnowledgeNotFoundError) return null;
+          throw error;
+        });
+        if (sequencePage && (await isSequence(run, sequencePage))) {
+          const item = await run.storage.sequences.getItem({
+            sequenceId: sequencePage.id,
+            id: itemRef[2]!,
+            read: run.read,
+          });
+          // No such item: the whole ref may still name a page, so it resolves as one below.
+          if (item) {
+            const addresses = await pageRefs(run, [sequencePage]);
+            return {
+              page: pageSummary(sequencePage, addresses),
+              item: itemSummary(
+                item,
+                addresses.refs.get(sequencePage.id) ?? sequencePage.id,
+                await childPageRefs(run, [item]),
+              ),
+            };
+          }
+        }
+      }
+
       const page = await run.pageOrCloseMatches(ref);
+      const sequence = await sequenceOf(run, page);
+      const readItems = (args: NonNullable<typeof sequenceArgs>, items: number) =>
+        run.storage.sequences!.listItems({
+          sequenceId: page.id,
+          read: run.read,
+          since: sequenceSince,
+          until: sequenceUntil,
+          order: args.order,
+          ...(args.types ? { types: args.types } : {}),
+          ...(args.untyped ? { untyped: true } : {}),
+          cursor: args.cursor,
+          limit: items,
+        });
+      if (sequenceArgs) {
+        if (!sequence) throw new Error(`knowledge_read: "${ref}" is not a sequence.`);
+        if (sequence.orderBy === 'position' && (sequenceSince || sequenceUntil)) {
+          throw new Error(
+            `knowledge_read: "${ref}" orders its items by position, not time; read it without since or until.`,
+          );
+        }
+        const read = await readItems(sequenceArgs, sequenceArgs.limit ?? SEQUENCE_READ_ITEMS);
+        const addresses = await pageRefs(run, [page]);
+        const ownRef = addresses.refs.get(page.id) ?? page.id;
+        const childRefs = await childPageRefs(run, read.items);
+        return {
+          page: pageSummary(page, addresses),
+          sequence: {
+            ...(sequenceArgs.cursor ? { orderBy: sequence.orderBy } : await sequenceInfo(host, sequence)),
+            items: read.items.map(item => itemSummary(item, ownRef, childRefs)),
+            ...(read.nextCursor ? { nextCursor: read.nextCursor } : {}),
+          },
+        };
+      }
       // A part of the body (outline, section, matches, or a later window) comes alone: the notes,
       // children and mentions came with the first read and would only repeat.
       if (outline || section || match || from) {
@@ -755,11 +1119,13 @@ function readTool(host: KnowledgePageToolHost, canEdit: boolean) {
           ...(more.length ? { more } : {}),
         };
       }
-      const [notes, children, mentioning] = await Promise.all([
+      const [notes, children, mentioning, latest] = await Promise.all([
         run.storage.listNotes({ pageId: page.id, read: run.read, limit }),
         run.storage.listChildPages({ parentId: page.id, read: run.read, limit }),
         run.storage.listNotesMentioning({ pageId: page.id, read: run.read, limit }),
+        sequence ? readItems({}, SEQUENCE_READ_ITEMS) : undefined,
       ]);
+      const latestChildRefs = latest ? await childPageRefs(run, latest.items) : undefined;
       let childScopesCut = false;
       let childScopes: Array<{ address?: string; name: string; description?: string; restricted?: true }> = [];
       if (page.isScope) {
@@ -821,12 +1187,31 @@ function readTool(host: KnowledgePageToolHost, canEdit: boolean) {
       } else if (mentioning.nextCursor) {
         more.push(`mentionedIn: more than ${limit}. Read again with mentionedInCursor: "${mentioning.nextCursor}".`);
       }
+      if (latest) {
+        const dated = sequence!.orderBy === 'timeline';
+        const narrow = dated ? 'sequence: { since, until, order, types }' : 'sequence: { order, types }';
+        const first = dated ? `latest ${SEQUENCE_READ_ITEMS}` : `first ${SEQUENCE_READ_ITEMS}, by position,`;
+        more.push(
+          latest.nextCursor
+            ? `sequence: this page is a sequence; these are its ${first} items. Read ${dated ? 'older' : 'later'} ones with sequence: { cursor: "${latest.nextCursor}" }, or narrow with ${narrow}.`
+            : `sequence: this page is a sequence; these are all its items${dated ? '' : ', by position'}. Narrow with ${narrow}.`,
+        );
+      }
       return {
         page: {
           ...pageSummary(page, addresses),
           version: page.version,
           ...view,
         },
+        ...(latest
+          ? {
+              sequence: {
+                ...(await sequenceInfo(host, sequence!)),
+                items: latest.items.map(item => itemSummary(item, ownRef, latestChildRefs)),
+                ...(latest.nextCursor ? { nextCursor: latest.nextCursor } : {}),
+              },
+            }
+          : {}),
         ...(notesInline
           ? { notes: noteList, ...(notes.nextCursor ? { nextCursor: notes.nextCursor } : {}) }
           : { notesLeftOut: noteList.length }),
@@ -1234,6 +1619,10 @@ type PageInput = {
   description?: string;
   body?: string;
   expectedVersion?: number;
+  /** Create only. `itemSchema` names a property schema from Knowledge config; schemas themselves live in config. */
+  sequence?: { orderBy: 'timeline' | 'position'; itemSchema?: string };
+  withChildren?: boolean;
+  expectedPages?: number;
 };
 
 function pageTool(host: KnowledgePageToolHost, canRead: boolean) {
@@ -1243,7 +1632,9 @@ function pageTool(host: KnowledgePageToolHost, canRead: boolean) {
       'Write, move, merge or delete pages. A page body is the curated summary of its topic (needs editor to change); discrete attributed details belong in notes (knowledge_note). ' +
       'op "write": with `page`, edits that page (name, description, body; a scope page takes body only); without `page`, creates a page named `name` in `scope`. ' +
       'op "move": moves `page` under `parent` or to the top of `scope`. op "merge": merges `page` into `into`, keeping both pages\' notes. ' +
-      'op "delete": deletes `page` (needs owner on its scope); a page with child pages, a scope page and a page declared in config can\'t be deleted. ' +
+      (host.allowBulkEdits
+        ? 'op "delete": deletes `page` (needs owner on its scope); a page with child pages needs `withChildren` and `expectedPages`, and a scope page or a page declared in config can\'t be deleted. '
+        : 'op "delete": deletes `page` (needs owner on its scope); a page with child pages, a scope page and a page declared in config can\'t be deleted. ') +
       '`scope` is only for where content lands (create, move destination); edits and merges take none. ' +
       'Pages declared in config can be edited and merged into, but not moved, merged away or deleted.',
     inputSchema: {
@@ -1285,6 +1676,32 @@ function pageTool(host: KnowledgePageToolHost, canRead: boolean) {
             ? 'The version you read or saw pinned; the write is refused if the page changed since. Required to edit, move, merge or delete a page; creating one needs none.'
             : 'The version you read or saw pinned; the write is refused if the page changed since.',
         },
+        sequence: {
+          type: 'object',
+          description:
+            'Create only: make the new page a sequence, written with knowledge_sequence. orderBy "timeline" (by time, newest first) or "position" (an ordered list); it can\'t change later. itemSchema names a property schema from Knowledge config that its items\' properties must meet; left out, properties are free-form.',
+          properties: {
+            orderBy: { type: 'string', enum: ['timeline', 'position'] },
+            itemSchema: { type: 'string', pattern: KNOWLEDGE_SCHEMA_NAME.source },
+          },
+          required: ['orderBy'],
+          additionalProperties: false,
+        },
+        ...(host.allowBulkEdits
+          ? {
+              withChildren: {
+                type: 'boolean',
+                description:
+                  'Delete: also delete every page under `page`. Needs expectedPages. Refused when any of them is declared in config.',
+              },
+              expectedPages: {
+                type: 'integer',
+                minimum: 1,
+                description:
+                  'Delete with withChildren: how many pages you expect to delete, the page itself included, at most 10,000. A refused delete says the count; a different count deletes nothing.',
+              },
+            }
+          : {}),
       },
       required: ['op'],
       additionalProperties: false,
@@ -1294,6 +1711,18 @@ function pageTool(host: KnowledgePageToolHost, canRead: boolean) {
       if (host.requireExpectedVersion && (args.page || args.op !== 'write') && args.expectedVersion === undefined) {
         throw new Error(
           `op "${args.op}" on an existing page needs expectedVersion: read the page first and pass the version you read.`,
+        );
+      }
+      if (args.sequence && (args.op !== 'write' || args.page)) {
+        throw new Error('knowledge_page: sequence is taken only when creating a page.');
+      }
+      if (!host.allowBulkEdits && (args.withChildren !== undefined || args.expectedPages !== undefined)) {
+        throw new Error('withChildren and expectedPages need tools.write.allowBulkEdits in the Knowledge config.');
+      }
+      if (args.withChildren && args.op !== 'delete') throw new Error('withChildren only applies to op "delete".');
+      if (args.withChildren && args.expectedPages === undefined) {
+        throw new Error(
+          'withChildren needs expectedPages: how many pages you expect to delete, the page itself included.',
         );
       }
       const run = await start(host, context, true);
@@ -1339,14 +1768,35 @@ function pageTool(host: KnowledgePageToolHost, canRead: boolean) {
         if (parent.id !== scope.id && parent.scopeId !== scope.id) {
           throw new Error(`Parent "${args.parent}" is not in scope "${args.scope}".`);
         }
-        const created = await storage.createPage({
+        const pageInput = {
           parentId: parent.id,
           key: args.key,
           name: args.name,
           description: args.description,
           body: args.body,
           provenance,
-        });
+        };
+        const orderBy = args.sequence?.orderBy;
+        if (orderBy && (!storage.sequences || !storage.getCapabilities().supportsTransactions))
+          throw new KnowledgeUnsupportedCapabilityError('sequences');
+        const itemSchema = args.sequence?.itemSchema ?? null;
+        if (itemSchema !== null) {
+          checkKnowledgeSchemaName(itemSchema, 'sequence itemSchema');
+          if (!(await host.schemas?.schema(itemSchema))) {
+            const known = (await host.schemas?.names()) ?? [];
+            throw new Error(
+              `knowledge_page: no property schema is named "${itemSchema}"; ${known.length ? `Knowledge config has ${known.map(name => `"${name}"`).join(', ')}` : 'Knowledge config has none'}.`,
+            );
+          }
+        }
+        // The page and its sequence mark commit together.
+        const created = orderBy
+          ? await storage.transaction(async tx => {
+              const page = await tx.createPage(pageInput);
+              await tx.sequences!.markSequence({ pageId: page.id, orderBy, itemSchema });
+              return page;
+            })
+          : await storage.createPage(pageInput);
         await embed(host, index => index.indexPage(created), pageEmbedFailed(storage, created));
         await updateKnowledgeLinks(host.warn, async () => {
           await syncKnowledgePageBodyLinks(storage, created);
@@ -1369,6 +1819,22 @@ function pageTool(host: KnowledgePageToolHost, canRead: boolean) {
 
       if (args.op === 'delete') {
         await run.require(home, 'owner', 'Deleting a page');
+        if (args.withChildren) {
+          const pages = await deleteKnowledgePageTree(
+            { runtime: host.runtime, getStorage: async () => storage, semantic: host.semantic, warn: host.warn },
+            {
+              page,
+              expectedVersion: args.expectedVersion ?? page.version,
+              expectedPages: args.expectedPages!,
+              deletedBy: provenance.author,
+            },
+          );
+          const root = pages.find(candidate => candidate.id === page.id)!;
+          return {
+            ...(await done(root)),
+            deleted: pages.map(gone => ({ id: gone.id, name: gone.name })),
+          };
+        }
         let deleted: KnowledgePage;
         try {
           deleted = await storage.deletePage({
@@ -1378,7 +1844,11 @@ function pageTool(host: KnowledgePageToolHost, canRead: boolean) {
           });
         } catch (error) {
           if (error instanceof KnowledgePageHasChildrenError) {
-            throw new Error(`"${page.name}" has child pages; move or delete them first.`);
+            throw new Error(
+              host.allowBulkEdits
+                ? await knowledgePageHasChildrenMessage(storage, page)
+                : `"${page.name}" has child pages; move or delete them first.`,
+            );
           }
           throw error;
         }
@@ -1420,6 +1890,8 @@ function pageTool(host: KnowledgePageToolHost, canRead: boolean) {
         targetHome.id === home.id ? 'editor' : 'owner',
         targetHome.id === home.id ? 'Merging into a page' : 'Merging a page across scopes',
       );
+      // Only the pages the merge carries change paths; the target's own subtree stays where it was.
+      const carried = (await knowledgeSubtree(storage, page)).slice(1).map(child => child.id);
       const merged = await storage.mergePages({
         sourceId: page.id,
         sourceVersion: args.expectedVersion ?? page.version,
@@ -1431,7 +1903,8 @@ function pageTool(host: KnowledgePageToolHost, canRead: boolean) {
       await updateKnowledgeLinks(host.warn, async () => {
         const source = { ...page, deletedAt: merged.updatedAt, mergedInto: merged.id };
         await syncKnowledgePageBodyLinks(storage, source);
-        await refreshKnowledgeLinksTo(storage, [source, merged], { withDescendants: true });
+        const moved = carried.length ? await storage.getPages({ ids: carried, read: 'all' }) : [];
+        await refreshKnowledgeLinksTo(storage, [source, merged, ...moved]);
       });
       return done(merged);
     },
@@ -1927,6 +2400,281 @@ function activityTool(host: KnowledgePageToolHost) {
   });
 }
 
+/** How far ahead of now, and back from it, an agent may date an item. */
+const AGENT_ITEM_AHEAD_MS = 60_000;
+const AGENT_ITEM_BACK_MS = 24 * 60 * 60_000;
+
+type SequenceWriteInput = {
+  op: 'append' | 'edit' | 'remove';
+  in?: string;
+  item?: string;
+  version?: number;
+  title?: string;
+  body?: string;
+  links?: { url: string; title?: string }[];
+  properties?: Record<string, unknown>;
+  type?: string;
+  occurredAt?: string;
+  position?: string;
+  after?: string;
+  before?: string;
+};
+
+const sequenceLinksSchema = {
+  type: 'array',
+  items: {
+    type: 'object',
+    properties: { url: { type: 'string', minLength: 1 }, title: { type: 'string' } },
+    required: ['url'],
+    additionalProperties: false,
+  },
+  description: 'Append or edit: up to 10 http(s) links.',
+} satisfies JSONSchema7;
+
+function sequenceTool(host: KnowledgePageToolHost, canRead: boolean) {
+  return createTool({
+    id: 'knowledge_sequence',
+    description:
+      'Write items on a sequence page (a time-ordered log, or an ordered list). You edit and remove only items your agent id wrote, in any run that can still write the scope; an owner of the scope may remove any item. ' +
+      'op "append": adds an item to the sequence `in` (needs contributor): any of `title`, `body`, `links`, `properties`, and optionally `type`, ' +
+      '`occurredAt` (ISO date-time, defaults to now on a timeline, at most a minute ahead and a day back), and on an ordered list `position`, `after` or `before` (an item ref). ' +
+      'op "edit": replaces the content of your `item` (its ref) at `version`, the version you last read. op "remove": removes your `item` at `version`. ' +
+      (canRead ? 'Read items and their refs with knowledge_read.' : 'Item refs come back from append.'),
+    inputSchema: {
+      type: 'object',
+      properties: {
+        op: { type: 'string', enum: ['append', 'edit', 'remove'] },
+        in: { type: 'string', minLength: 1, description: `Append: the sequence page. ${pageRefDescription}` },
+        item: { type: 'string', minLength: 1, description: 'Edit or remove: the item ref (`<page ref>@<id>`).' },
+        version: { type: 'integer', minimum: 1, description: 'Edit or remove: the version you last read.' },
+        title: { type: 'string', description: 'One line.' },
+        body: { type: 'string', description: 'Markdown.' },
+        links: sequenceLinksSchema,
+        properties: { type: 'object', description: 'A JSON object of structured fields.' },
+        type: { type: 'string', description: 'The item kind, e.g. "deploy".' },
+        occurredAt: {
+          type: 'string',
+          pattern: KNOWLEDGE_SEQUENCE_TIME_PATTERN,
+          description: 'Append: when it happened, an ISO 8601 date-time with a zone.',
+        },
+        position: { type: 'string', description: 'Append or edit, ordered lists: an explicit position key.' },
+        after: { type: 'string', description: 'Append or edit, ordered lists: place after this item ref.' },
+        before: { type: 'string', description: 'Append or edit, ordered lists: place before this item ref.' },
+      },
+      required: ['op'],
+      additionalProperties: false,
+    } satisfies JSONSchema7,
+    execute: async (input, context) => {
+      const args = input as SequenceWriteInput;
+      const agentId = (context as KnowledgeRunContext | undefined)?.agent?.agentId;
+      if (!agentId)
+        throw new Error("knowledge_sequence needs the run's agent id: items belong to the agent that wrote them.");
+      // Checked before the run starts, so a malformed call materializes no scope.
+      if (args.op === 'append' && !args.in) throw new Error('Appending an item needs in: the sequence page.');
+      if (args.op !== 'append' && (!args.item || args.version === undefined))
+        throw new Error(`op "${args.op}" needs item and version.`);
+      if ([args.position, args.after, args.before].filter(field => field !== undefined).length > 1)
+        throw new Error('knowledge_sequence: give at most one of position, after and before.');
+      let occurredAt = sequenceTime('knowledge_sequence', 'occurredAt', args.occurredAt);
+      const run = await start(host, context, true);
+      const sequences = run.storage.sequences;
+      if (!sequences || !run.storage.getCapabilities().supportsTransactions)
+        throw new KnowledgeUnsupportedCapabilityError('sequences');
+      const writer = `agent:${agentId}`;
+      const activity = { ...run.provenance, author: writer };
+
+      // Best effort across processes: recheck each write, but bound repairs under continuous edits.
+      const embedItem = async (sequenceId: string, item: KnowledgeSequenceItemRecord) => {
+        if (!host.semantic) return;
+        await embed(host, index => index.indexItems(sequenceId, [item]), itemEmbedFailed(item));
+        let indexed = item;
+        for (let repairs = 0; repairs <= 3; repairs++) {
+          let now: KnowledgeSequenceItemRecord | undefined;
+          try {
+            now = (await sequences.getItemsByExternalId({ sequenceId, externalIds: [item.externalId] })).get(
+              item.externalId,
+            );
+          } catch (error) {
+            host.warn?.(`Knowledge semantic index recheck failed for sequence item ${item.id}: ${String(error)}`);
+            return;
+          }
+          if (!now || now.deletedAt) {
+            await embed(host, index => index.removeItems(sequenceId, [item.id]), UNEMBED_FAILED);
+            return;
+          }
+          if (now.version <= indexed.version) return;
+          if (repairs === 3) {
+            host.warn?.(
+              `Knowledge semantic index reconciliation exhausted 3 repairs for sequence item ${item.id}; search ranking may be stale`,
+            );
+            return;
+          }
+          indexed = now;
+          await embed(host, index => index.indexItems(sequenceId, [indexed]), itemEmbedFailed(indexed));
+        }
+      };
+
+      // The sequence page a ref names, refusing one that isn't a sequence.
+      const sequencePage = async (ref: string) => {
+        const page = await run.page(ref);
+        const sequence = await sequenceOf(run, page);
+        if (!sequence) throw new Error(`Knowledge page "${ref}" is not a sequence.`);
+        return { page, sequence };
+      };
+      // An item by its ref, on `page` when given; unknown and unreadable read the same.
+      const itemAt = async (ref: string, on?: KnowledgePage) => {
+        const match = ITEM_REF.exec(ref);
+        if (!match) throw new Error(`"${ref}" is not an item ref (\`<page ref>@<id>\`).`);
+        const { page, sequence } = on
+          ? { page: on, sequence: (await sequenceOf(run, on))! }
+          : await sequencePage(match[1]!);
+        if (on && (await run.page(match[1]!)).id !== on.id) throw new Error(`Item "${ref}" is on another sequence.`);
+        const item = await sequences.getItem({ sequenceId: page.id, id: match[2]!, read: run.read });
+        if (!item) throw new KnowledgeNotFoundError(ref);
+        return { page, sequence, item };
+      };
+      const anchor = async (ref: string | undefined, page: KnowledgePage) =>
+        ref === undefined ? undefined : (await itemAt(ref, page)).item.externalId;
+      // Writes only while the page still sits in the scope the run was authorized on: a move between
+      // the check and the write refuses it instead of writing under the old scope's role. The
+      // sequence lock, taken after the page lock, holds off every other item writer (importers take
+      // only that one), so `write` rechecks its preconditions on items no one can change before it
+      // commits. The ref comes back from the same transaction, so a committed write always returns a
+      // ref that names where the page is now.
+      const bound = <T>(
+        page: KnowledgePage,
+        write: (tx: KnowledgeSequencesStorage, locked: KnowledgeSequenceRecord) => Promise<T>,
+      ): Promise<{ result: T; ref: string }> =>
+        run.storage.transaction(async tx => {
+          await tx.lockPages([page.id]);
+          const now = await tx.getPage({ id: page.id, read: run.read });
+          const locked = await tx.sequences!.lockSequence({ sequenceId: page.id });
+          if (!now || now.deletedAt || now.scopeId !== page.scopeId || !locked) {
+            throw new Error(`Knowledge page "${page.id}" moved or was removed while writing to it; read it again.`);
+          }
+          const result = await write(tx.sequences!, locked);
+          const { refs } = await knowledgePageRefs(tx, run.read, [now]);
+          return { result, ref: refs.get(now.id) ?? now.id };
+        });
+      // The item schema the write was checked against is still the sequence's.
+      const sameSchema = (locked: KnowledgeSequenceRecord, sequence: KnowledgeSequenceRecord) => {
+        if (locked.itemSchema !== sequence.itemSchema) {
+          throw new Error(
+            "knowledge_sequence: this sequence's item schema changed while writing to it; read it again.",
+          );
+        }
+      };
+      // The stored item, read under the lock, or null when it is gone.
+      const liveItem = async (tx: KnowledgeSequencesStorage, sequenceId: string, externalId: string) => {
+        const now = (await tx.getItemsByExternalId({ sequenceId, externalIds: [externalId] })).get(externalId);
+        return now && !now.deletedAt ? now : null;
+      };
+      const content = () => ({
+        title: args.title ?? null,
+        body: args.body ?? null,
+        links: args.links ?? null,
+        properties: args.properties ?? null,
+        type: args.type ?? null,
+      });
+
+      if (args.op === 'append') {
+        const { page, sequence } = await sequencePage(args.in!);
+        await run.require(await run.scopeOf(page), 'contributor', 'Appending an item');
+        const resolvedSchema = await itemWriteSchema(host, sequence);
+        if (occurredAt) {
+          const now = Date.now();
+          if (occurredAt.getTime() > now + AGENT_ITEM_AHEAD_MS || occurredAt.getTime() < now - AGENT_ITEM_BACK_MS)
+            throw new Error('knowledge_sequence: occurredAt must be at most a minute ahead of now and a day back.');
+        } else if (sequence.orderBy === 'timeline') occurredAt = new Date();
+        const after = args.after !== undefined ? await anchor(args.after, page) : undefined;
+        const before = args.before !== undefined ? await anchor(args.before, page) : undefined;
+        const { result, ref } = await bound(page, async (tx, locked) => {
+          sameSchema(locked, sequence);
+          const [one] = await tx.upsertItems({
+            sequenceId: page.id,
+            items: [
+              {
+                externalId: `agent:${encodeKnowledgeScopeId(agentId)}/${createKnowledgeUlid()}`,
+                occurredAt: occurredAt ?? null,
+                ...content(),
+                ...(args.position !== undefined ? { position: args.position } : {}),
+                ...(after !== undefined ? { after } : {}),
+                ...(before !== undefined ? { before } : {}),
+                writtenBy: writer,
+                resolvedSchema,
+              },
+            ],
+            activity,
+          });
+          return one!;
+        });
+        await embedItem(page.id, result.item);
+        return { item: itemSummary(result.item, ref) };
+      }
+
+      const itemRef = args.item!;
+      const { page, sequence, item } = await itemAt(itemRef);
+      const home = await run.scopeOf(page);
+      const own = item.writtenBy === writer && item.externalId.startsWith(`agent:${encodeKnowledgeScopeId(agentId)}/`);
+      // An owner of the scope may remove anyone's item.
+      const moderating = args.op === 'remove' && knowledgeRoleAtLeast(await run.roleOn(home), 'owner');
+      // Not yours (and, to remove, not an owner here): reads as if it weren't there.
+      if (!own && !moderating) throw new KnowledgeNotFoundError(itemRef);
+      await run.require(home, 'contributor', args.op === 'edit' ? 'Editing an item' : 'Removing an item');
+      if (item.deletedAt) throw new KnowledgeNotFoundError(itemRef);
+      // Ownership again on the locked record: the write must change the item the check passed.
+      const stillYours = async (tx: KnowledgeSequencesStorage) => {
+        const now = await liveItem(tx, page.id, item.externalId);
+        if (!now || (now.writtenBy !== writer && !moderating)) throw new KnowledgeNotFoundError(itemRef);
+        return now;
+      };
+
+      if (args.op === 'remove') {
+        const { ref } = await bound(page, async tx => {
+          await stillYours(tx);
+          return tx.removeItems({
+            sequenceId: page.id,
+            items: [{ externalId: item.externalId, writtenBy: writer, expectedVersion: args.version }],
+            activity,
+          });
+        });
+        await embed(host, index => index.removeItems(page.id, [item.id]), UNEMBED_FAILED);
+        return { removed: `${ref}@${item.id}` };
+      }
+      const resolvedSchema = await itemWriteSchema(host, sequence);
+      const after = args.after !== undefined ? await anchor(args.after, page) : undefined;
+      const before = args.before !== undefined ? await anchor(args.before, page) : undefined;
+      const { result, ref } = await bound(page, async (tx, locked) => {
+        const now = await stillYours(tx);
+        sameSchema(locked, sequence);
+        const [one] = await tx.upsertItems({
+          sequenceId: page.id,
+          items: [
+            {
+              externalId: item.externalId,
+              occurredAt: now.occurredAt,
+              editedAt: new Date(),
+              ...content(),
+              ...(args.position !== undefined ? { position: args.position } : {}),
+              ...(after !== undefined ? { after } : {}),
+              ...(before !== undefined ? { before } : {}),
+              writtenBy: writer,
+              expectedVersion: args.version,
+              resolvedSchema,
+            },
+          ],
+          activity,
+        });
+        return one!;
+      });
+      // A version-checked edit is never ignored as stale (see the planner); one that raced a removal is.
+      if (result.status === 'ignored') throw new KnowledgeNotFoundError(itemRef);
+      await embedItem(page.id, result.item);
+      return { item: itemSummary(result.item, ref) };
+    },
+  });
+}
+
 /** The schema-4 Knowledge tools. @internal */
 export function buildKnowledgePageTools(
   host: KnowledgePageToolHost,
@@ -1943,6 +2691,7 @@ export function buildKnowledgePageTools(
   if (groups.write) {
     tools.knowledge_page = pageTool(host, groups.read);
     tools.knowledge_note = noteTool(host);
+    tools.knowledge_sequence = sequenceTool(host, groups.read);
   }
   if (groups.pins) tools.knowledge_pin = pinTool(host, groups.read, onPinChange);
   return tools;

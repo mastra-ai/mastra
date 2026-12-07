@@ -14,6 +14,9 @@
     --markdown-leading: 1.7;
     --markdown-quote-rule: 2px solid var(--border-strong);
     --markdown-quote-inset: 0.9em;
+    /* Titles take Mona Sans's wider cut, from the width axis the shipped variable font already carries, so a
+       heading reads as one by its face and not by its size alone. A host font without a width axis ignores it. */
+    --markdown-heading-stretch: 112.5%;
   }
 
   .mastra-markdown {
@@ -45,10 +48,13 @@
   .mastra-markdown :is(h1, h2, h3, h4, h5, h6),
   .cm-md-heading {
     color: var(--foreground);
+    font-family: var(--font-display);
+    font-stretch: var(--markdown-heading-stretch);
     font-weight: var(--font-weight-medium);
     letter-spacing: -0.012em;
   }
 
+  /* The editor wears the renderer's scale, so what is written reads the way it will be read. */
   .mastra-markdown h1,
   .cm-md-h1 {
     font-size: var(--text-title);

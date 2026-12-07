@@ -2,16 +2,28 @@ import type {
   KnowledgeGraphScopeGrant,
   KnowledgePageGraph,
   KnowledgePageView,
+  KnowledgeResolvedItemSchema,
   KnowledgeTreeChildren,
 } from '@mastra/core/knowledge';
-import type { KnowledgePageActivityEvent, KnowledgePageSearchHit } from '@mastra/core/storage';
+import type {
+  KnowledgePageActivityEvent,
+  KnowledgePageSearchHit,
+  KnowledgeSequenceItemRecord,
+  KnowledgeSequenceRecord,
+} from '@mastra/core/storage';
 import type { ClientOptions, Serialized } from '../types';
 import { createSseJsonTransform } from '../utils/stream-transforms';
 
 import { BaseResource } from './base';
 
 export type KnowledgeTreeResponse = Serialized<KnowledgeTreeChildren>;
-export type KnowledgePageResponse = Serialized<KnowledgePageView>;
+export type KnowledgePageResponse = Serialized<KnowledgePageView> & {
+  /**
+   * Set when the page is a sequence: how it orders its items and the named item schema, resolved from Knowledge
+   * config at read time. Read its items with `sequence()`. Absent from older servers.
+   */
+  sequence?: Pick<KnowledgeSequenceRecord, 'orderBy'> & { itemSchema: KnowledgeResolvedItemSchema | null };
+};
 export type KnowledgeGraphResponse = Serialized<KnowledgePageGraph> & {
   /** Declared access grants onto the scopes shown; absent from servers on an older core. */
   grants?: Array<KnowledgeGraphScopeGrant & { principalLabel?: string }>;
@@ -33,10 +45,15 @@ export interface KnowledgeActivityResponse {
   events: Serialized<KnowledgePageActivityEvent>[];
   nextCursor?: string;
 }
+export interface KnowledgeSequenceResponse {
+  items: Serialized<KnowledgeSequenceItemRecord>[];
+  /** Null when there are no more items, and always null for a keyword search. */
+  nextCursor: string | null;
+}
 
 /** One committed write the caller can read. Ids they can't read are left out; re-read what changed. */
 export interface KnowledgeChangeNotice {
-  kind: 'scope' | 'page' | 'note' | 'pin';
+  kind: 'scope' | 'page' | 'note' | 'pin' | 'item';
   op: string;
   pageId?: string;
   scopeId?: string;
@@ -113,6 +130,38 @@ export class Knowledge extends BaseResource {
     params: { scopeId?: string; pageId?: string; cursor?: string; limit?: number } = {},
   ): Promise<KnowledgeActivityResponse> {
     return this.request(`${this.base}/activity${query(params)}`);
+  }
+
+  /**
+   * A sequence page's items in the sequence's order (newest first on a timeline, first position first on a
+   * position sequence), paged with `cursor`, narrowed to `since`/`until` (ISO date-times, timeline sequences
+   * only), or item `types` and `untyped`. With `q`, the items matching those keywords
+   * instead, best first and not paged. List results include tombstones unless `includeDeleted: false`.
+   * Rejects with 400 for a date range on a position sequence, 404 when the
+   * page is not a sequence, and 501 where the store has no sequences.
+   */
+  sequence(
+    pageId: string,
+    params: {
+      since?: string;
+      until?: string;
+      order?: 'desc' | 'asc';
+      types?: string[];
+      untyped?: boolean;
+      includeDeleted?: boolean;
+      q?: string;
+      cursor?: string;
+      limit?: number;
+    } = {},
+  ): Promise<KnowledgeSequenceResponse> {
+    const { types, untyped, includeDeleted, ...rest } = params;
+    const search = query({
+      ...rest,
+      type: types,
+      untyped: untyped === undefined ? undefined : String(untyped),
+      includeDeleted: includeDeleted === undefined ? undefined : String(includeDeleted),
+    });
+    return this.request(`${this.base}/pages/${encodeURIComponent(pageId)}/sequence${search}`);
   }
 
   /**

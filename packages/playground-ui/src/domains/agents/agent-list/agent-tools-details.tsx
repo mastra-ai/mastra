@@ -57,11 +57,11 @@ export function AgentToolsDetails({ agentName, tools }: AgentToolsDetailsProps) 
           >
             {toolEntries.map(([toolKey, tool]) => (
               <li key={toolKey} className="grid gap-1">
-                <Txt as="span" variant="column" tone="ink" className="overflow-wrap-anywhere">
+                <Txt as="span" variant="column" tone="ink" className="wrap-anywhere">
                   {tool.id || toolKey}
                 </Txt>
                 {tool.description ? (
-                  <CardDescription className="overflow-wrap-anywhere">{tool.description}</CardDescription>
+                  <CardDescription className="wrap-anywhere">{tool.description}</CardDescription>
                 ) : null}
               </li>
             ))}

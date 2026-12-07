@@ -17,7 +17,7 @@ import { TrashIcon } from '@/ds/icons/TrashIcon';
 import { cn } from '@/lib/utils';
 
 const meta: Meta<typeof ContextMenu> = {
-  title: 'Elements/ContextMenu',
+  title: 'Design System/Elements/ContextMenu',
   component: ContextMenu,
   parameters: {
     layout: 'centered',

@@ -20,11 +20,6 @@
         "values": ["low", "high", "max"]
       }
     ],
-    "qwen3-235b:web": [
-      {
-        "type": "toggle"
-      }
-    ],
     "gpt-5-6-luna": [
       {
         "type": "effort",
@@ -35,6 +30,11 @@
       {
         "type": "effort",
         "values": ["low", "high", "max"]
+      }
+    ],
+    "qwen3-235b:web": [
+      {
+        "type": "toggle"
       }
     ]
   }

@@ -1,5 +1,5 @@
 /**
- * The board catalog: each board a project has, its phases, and the agents a phase may name. Split
+ * The board catalog: each board a project has, its phases, and the agents and model packs a phase may name. Split
  * from the work-item routes so a host that serves the catalog alone needs only auth, the projects
  * domain, and the project's boards.
  */
@@ -62,6 +62,7 @@ export class BoardCatalogRoutes extends Route<BoardCatalogRoutesDeps> {
                 details: undefined,
                 problems: [],
                 agents: FACTORY_AGENTS,
+                modelPacks: null,
               };
           return c.json({
             boards: [...project.registry].map(([id, board]) => ({
@@ -84,6 +85,7 @@ export class BoardCatalogRoutes extends Route<BoardCatalogRoutesDeps> {
                       role: phase.runner.context,
                       context: phase.runner.context,
                       agentId: phase.runner.agentId,
+                      ...(phase.runner.model ? { model: { ...phase.runner.model } } : {}),
                       ...(phase.runner.skill ? { skill: phase.runner.skill } : {}),
                       ...(phase.runner.goal ? { goal: { ...phase.runner.goal } } : {}),
                       autoStart: phase.autoStart === true,
@@ -108,6 +110,15 @@ export class BoardCatalogRoutes extends Route<BoardCatalogRoutesDeps> {
             })),
             ...(project.problems.length > 0 ? { problems: [...project.problems] } : {}),
             agents: [...project.agents],
+            ...(project.modelPacks
+              ? {
+                  modelPacks: project.modelPacks.modelPacks.map(pack => ({
+                    ...pack,
+                    models: pack.models.map(model => ({ ...model })),
+                  })),
+                  defaultModelPackId: project.modelPacks.defaultModelPackId,
+                }
+              : {}),
           });
         },
       }),

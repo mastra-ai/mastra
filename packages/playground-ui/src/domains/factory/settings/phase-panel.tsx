@@ -1,4 +1,3 @@
-import { useBoardAgents } from '@mastra/react/hooks/factory';
 import {
   PhaseSettingsPanel,
   DEFAULT_SESSION,
@@ -20,6 +19,8 @@ import type { StoredPhaseInfo, RuleField } from '..';
 import type { BoardSettingsSkill } from './board-settings-host';
 import { useBoardSettingsHost } from './board-settings-host';
 import { ConditionCells } from './condition-cells';
+import { phaseOffersModels } from './phase-runners';
+import type { PhaseRunners } from './phase-runners';
 import { skillBadges } from './skill-badge-labels';
 
 type Runner = NonNullable<StoredPhaseInfo['runner']>;
@@ -35,7 +36,7 @@ export function PhasePanel({
   kindLocked,
   skills,
   skillsEditable,
-  factoryId,
+  runners,
   boardId,
   disabled,
   total,
@@ -55,7 +56,8 @@ export function PhasePanel({
   skills: BoardSettingsSkill[] | undefined;
   /** Whether the user may edit the factory's skills, which is separate from editing the board. */
   skillsEditable: boolean;
-  factoryId: string;
+  /** What the phase can run on: agents, model packs, and the models when the phase offers them. */
+  runners: PhaseRunners;
   boardId: string;
   disabled: boolean;
   /** Cards in the phase now; undefined while loading. */
@@ -70,7 +72,8 @@ export function PhasePanel({
   onClose: () => void;
 }) {
   const host = useBoardSettingsHost();
-  const agents = useBoardAgents(factoryId).data;
+  const { agents, modelPacks } = runners;
+  const models = phaseOffersModels(phase, runners) ? runners.models : undefined;
   const sources = host.sourceSuggestions;
   const exitToolId = phase.exitTool?.id ?? '';
   const skillName = phase.runner?.skill;
@@ -93,6 +96,9 @@ export function PhasePanel({
       requiredNextPhases={requiredNextPhases}
       kindLocked={kindLocked}
       agents={agents}
+      modelPacks={modelPacks}
+      models={models}
+      modelPacksHref={host.modelPacksHref?.()}
       skills={skills}
       skillsEditable={skillsEditable}
       skillHref={skillName ? host.skillHref(skillName) : undefined}

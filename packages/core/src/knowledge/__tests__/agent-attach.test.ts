@@ -206,7 +206,7 @@ describe('Knowledge attached to an Agent without Memory', () => {
     expect(systemText(prompts[0]!)).not.toContain(KNOWLEDGE_READ_INSTRUCTIONS);
   });
 
-  it('gives no tools by default; { read: true } the four read tools; true all six; pinnedContext adds knowledge_pin', () => {
+  it('gives no tools by default; { read: true } the four read tools; true all seven; pinnedContext adds knowledge_pin', () => {
     const names = (config: Omit<ConstructorParameters<typeof Knowledge>[0], 'scopes'>) =>
       Object.keys(new Knowledge({ ...config, scopes }).createTools()).sort();
     expect(names({})).toEqual([]);
@@ -217,7 +217,7 @@ describe('Knowledge attached to an Agent without Memory', () => {
       'knowledge_read',
       'knowledge_search',
     ]);
-    expect(names({ tools: { write: true } })).toEqual(['knowledge_note', 'knowledge_page']);
+    expect(names({ tools: { write: true } })).toEqual(['knowledge_note', 'knowledge_page', 'knowledge_sequence']);
     expect(names({ tools: true })).toEqual([
       'knowledge_activity',
       'knowledge_list',
@@ -225,6 +225,7 @@ describe('Knowledge attached to an Agent without Memory', () => {
       'knowledge_page',
       'knowledge_read',
       'knowledge_search',
+      'knowledge_sequence',
     ]);
     expect(names({ tools: true, pinnedContext: true })).toEqual([
       'knowledge_activity',
@@ -234,6 +235,7 @@ describe('Knowledge attached to an Agent without Memory', () => {
       'knowledge_pin',
       'knowledge_read',
       'knowledge_search',
+      'knowledge_sequence',
     ]);
   });
 
