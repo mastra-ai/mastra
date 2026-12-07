@@ -31,6 +31,7 @@ import { WorkflowInformation } from '@mastra/playground-ui/domains/workflows/com
 import { WorkflowRecentRuns } from '@mastra/playground-ui/domains/workflows/runs/workflow-recent-runs';
 import { WorkflowTrigger } from '@mastra/playground-ui/domains/workflows/workflow/workflow-trigger';
 import { useWorkflowRunResourceId } from '@mastra/playground-ui/domains/workflows/workflow/workflow-run-resource-id';
+import { toast } from '@mastra/playground-ui/utils/toast';
 import { useDeleteWorkflowRun, useWorkflowRuns } from '@mastra/react/hooks/workflows';
 
 function RunActions() {
@@ -38,9 +39,18 @@ function RunActions() {
   return <ResourceIdField value={resourceId} onChange={setResourceId} />;
 }
 
-function RecentRuns({ workflowId, canDelete }) {
+function RecentRuns({ workflowId, canDelete }: { workflowId: string; canDelete: boolean }) {
   const { data: runs, isPending, error, hasNextPage, setEndOfListElement } = useWorkflowRuns({ workflowId });
-  const deleteRun = useDeleteWorkflowRun({ workflowId });
+  const { mutateAsync: deleteRun } = useDeleteWorkflowRun({ workflowId });
+
+  // Each deletion awaits its own request, so each failure is reported. The run stays listed to try again.
+  const deleteOrReport = async (runId: string) => {
+    try {
+      await deleteRun({ runId });
+    } catch {
+      toast.error('Failed to delete workflow run');
+    }
+  };
 
   if (isPending)
     return (
@@ -69,7 +79,7 @@ function RecentRuns({ workflowId, canDelete }) {
             key={run.runId}
             workflowId={workflowId}
             run={run}
-            onDelete={canDelete ? () => deleteRun.mutate({ runId: run.runId }) : undefined}
+            onDelete={canDelete ? () => void deleteOrReport(run.runId) : undefined}
           />
         ))}
         <WorkflowRecentRuns.EndOfList ref={setEndOfListElement} />
@@ -78,9 +88,13 @@ function RecentRuns({ workflowId, canDelete }) {
   );
 }
 
+// `result`, `runId` and `clearData` come from the run state (`WorkflowRunContext`).
 <WorkflowInformation
   runPanel={
-    <WorkflowInformation.RunPanel status={result?.status}>
+    <WorkflowInformation.RunPanel
+      status={result?.status}
+      actions={runId ? <WorkflowInformation.NewRunButton workflowId={workflowId} onClick={clearData} /> : undefined}
+    >
       <WorkflowTrigger {...triggerProps} runActions={<RunActions />} />
     </WorkflowInformation.RunPanel>
   }
