@@ -3,6 +3,13 @@ import { fireEvent, screen } from '@testing-library/react';
 import { beforeAll, describe, expect, it } from 'vitest';
 
 import { renderWithProviders } from '../../../../test/render';
+import {
+  TIMELINE_CARD_BORDER,
+  TIMELINE_CARD_WIDTH,
+  TIMELINE_PORT_RING,
+  TIMELINE_PORT_SIZE,
+  timelineCardRowY,
+} from '../../lib/timelineCard';
 import type { KnowledgePageEdge, KnowledgePagePayload } from '../../pageTypes';
 import { KnowledgePageGraph } from '../KnowledgePageGraph';
 import type { KnowledgeTimelineCardData } from '../KnowledgeTimelineCard';
@@ -196,5 +203,104 @@ describe('KnowledgePageGraph timeline card rows and their lines', () => {
     fireEvent.pointerDown(row('i1'), { pointerType: 'mouse' });
     fireEvent.click(row('i1'));
     expect(opened).toEqual(['i3', 'i1']);
+  });
+  // r437: Tyler's screenshots showed gray counts, a dot half on the card border, a thin dark line and arrowhead,
+  // and lines that ended at a page with no marker.
+  it('colours each row count by direction and names it in words', () => {
+    renderGraph();
+    const outs = screen.getByLabelText('2 outgoing links');
+    expect(outs.textContent).toBe('2→');
+    expect(outs.style.color).toBe('var(--chart-green)');
+    expect(row('i3').contains(outs)).toBe(true);
+    const ins = screen.getByLabelText('1 incoming link');
+    expect(ins.textContent).toBe('→1');
+    expect(ins.style.color).toBe('var(--chart-orange)');
+    expect(row('i2').contains(ins)).toBe(true);
+  });
+
+  it('puts the row dot fully outside the card border, with a ring in the canvas colour', () => {
+    renderGraph();
+    const box = node('log');
+    const [, x = '0'] = /translate\((-?[\d.]+)px/.exec(box.style.transform) ?? [];
+    const left = Number(x);
+    const right = left + TIMELINE_CARD_WIDTH;
+    for (const port of screen.getAllByTestId('knowledge-timeline-port')) {
+      const side = found(port.dataset.side, 'side') as 'left' | 'right';
+      expect(Number.parseFloat(port.style.width)).toBe(TIMELINE_PORT_SIZE);
+      expect(TIMELINE_PORT_SIZE).toBeGreaterThanOrEqual(10);
+      // The row sits inside the border; the dot and its ring sit wholly past the border's outer edge.
+      expect(Number.parseFloat(port.style[side])).toBe(
+        -(TIMELINE_CARD_BORDER + TIMELINE_PORT_RING + TIMELINE_PORT_SIZE),
+      );
+      expect(port.style.boxShadow).toContain('var(--background)');
+    }
+    // Each line meets its row's dot at the dot's outer edge, never the border under it.
+    const [, , y = '0'] = /translate\((-?[\d.]+)px,\s*(-?[\d.]+)px/.exec(box.style.transform) ?? [];
+    for (const drawn of itemLines()) {
+      const id = found(drawn.dataset.id, 'line id');
+      const [, direction, itemId] = id.split(':');
+      const d = found(drawn.querySelector('path.react-flow__edge-path'), 'line').getAttribute('d') ?? '';
+      const n = d.match(/-?[\d.]+(?:e-?\d+)?/g)?.map(Number) ?? [];
+      const [px = 0, py = 0] = direction === 'out' ? [n[0], n[1]] : [n[n.length - 2], n[n.length - 1]];
+      const onLeft = px < left;
+      expect(onLeft || px > right, `${id} starts outside the card`).toBe(true);
+      const dot = {
+        x: onLeft
+          ? left - TIMELINE_PORT_RING - TIMELINE_PORT_SIZE / 2
+          : right + TIMELINE_PORT_RING + TIMELINE_PORT_SIZE / 2,
+        y: Number(y) + timelineCardRowY(card.items.findIndex(item => item.id === itemId)),
+      };
+      expect(Math.abs(Math.hypot(px - dot.x, py - dot.y) - (TIMELINE_PORT_SIZE / 2 + TIMELINE_PORT_RING))).toBeLessThan(
+        0.5,
+      );
+    }
+  });
+
+  it('draws each line thicker where it leaves the row, with a bigger arrowhead', () => {
+    renderGraph();
+    for (const drawn of itemLines()) {
+      const stub = found(drawn.querySelector('[data-testid="knowledge-timeline-line-stub"]'), 'stub');
+      expect(Number(stub.getAttribute('stroke-width'))).toBeGreaterThanOrEqual(3);
+      const main = found(drawn.querySelector<SVGPathElement>('path.react-flow__edge-path'), 'line');
+      expect(Number.parseFloat(main.style.strokeWidth)).toBeGreaterThanOrEqual(2);
+    }
+  });
+
+  it('ends each line on a dot in its colour on the edge of the page it reaches, shared per page and direction', () => {
+    renderGraph();
+    const centres = new Map<string, string>();
+    for (const drawn of itemLines()) {
+      const id = found(drawn.dataset.id, 'line id');
+      const [, direction, , end = ''] = id.split(':');
+      const dot = found(
+        drawn.querySelector<SVGCircleElement>('[data-testid="knowledge-timeline-end-port"]'),
+        `${id} end dot`,
+      );
+      expect(dot.getAttribute('fill')).toBe(direction === 'out' ? 'var(--chart-green)' : 'var(--chart-orange)');
+      expect(dot.getAttribute('stroke')).toBe('var(--background)');
+      const cx = Number(dot.getAttribute('cx'));
+      const cy = Number(dot.getAttribute('cy'));
+      // The dot sits just outside the page circle's rim, like the row dot sits just outside the card.
+      const target = node(end);
+      const [, tx = '0', ty = '0'] = /translate\((-?[\d.]+)px,\s*(-?[\d.]+)px/.exec(target.style.transform) ?? [];
+      const r = Number.parseFloat(target.style.width) / 2;
+      const distance = Math.hypot(cx - (Number(tx) + r), cy - (Number(ty) + r));
+      expect(
+        Math.abs(distance - (r + TIMELINE_PORT_RING + TIMELINE_PORT_SIZE / 2)),
+        `${id} dot on ${end}'s rim`,
+      ).toBeLessThan(1);
+      // The line meets the dot's outer edge.
+      const d = found(drawn.querySelector('path.react-flow__edge-path'), 'line').getAttribute('d') ?? '';
+      const n = d.match(/-?[\d.]+(?:e-?\d+)?/g)?.map(Number) ?? [];
+      const [px, py] = direction === 'out' ? [n[n.length - 2], n[n.length - 1]] : [n[0], n[1]];
+      expect(
+        Math.abs(Math.hypot(Number(px) - cx, Number(py) - cy) - (TIMELINE_PORT_SIZE / 2 + TIMELINE_PORT_RING)),
+      ).toBeLessThan(0.5);
+      const key = `${end}:${direction}`;
+      const at = `${cx.toFixed(2)},${cy.toFixed(2)}`;
+      expect(centres.get(key) ?? at, `${key} lines share one dot`).toBe(at);
+      centres.set(key, at);
+    }
+    expect(centres.get('runbook:out')).toBeDefined();
   });
 });

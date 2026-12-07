@@ -154,6 +154,6 @@ describe('KnowledgeTimelineCard link counts', () => {
     const row = within(card)
       .getAllByTestId('knowledge-timeline-row')
       .find(element => element.getAttribute('data-item-id') === 'r1');
-    expect(within(row as HTMLElement).getByLabelText('1 in, 0 out').textContent).toBe('→1');
+    expect(within(row as HTMLElement).getByLabelText('1 incoming link').textContent).toBe('→1');
   });
 });

@@ -47,7 +47,13 @@ import type { PageFlowEdge, PageFlowNode } from '../lib/pageGraph';
 import { KNOWLEDGE_PAGE_SIZE, grantGraph, pageGraphEdges, pageNeighbourIds, toPageFlow } from '../lib/pageGraph';
 import { pageKindLabel, sequenceItemCountLabel } from '../lib/pageKind';
 import { childCountLabel } from '../lib/pageTree';
-import { TIMELINE_CARD_WIDTH, timelineCardHeight, timelineCardRowY } from '../lib/timelineCard';
+import {
+  TIMELINE_CARD_WIDTH,
+  TIMELINE_PORT_RING,
+  TIMELINE_PORT_SIZE,
+  timelineCardHeight,
+  timelineCardRowY,
+} from '../lib/timelineCard';
 import { chooseTooltipSide } from '../lib/tooltipSide';
 import type { Box, TooltipPlacementInput, TooltipSide } from '../lib/tooltipSide';
 import { KNOWLEDGE_GRAPH_TRANSITION_MS, prefersMotion, useLeavingNodes } from '../lib/useLeavingNodes';
@@ -122,13 +128,20 @@ const LINK_EDGE_COLOR = 'var(--chart-green)';
 const LINK_EDGE_STYLE = { stroke: LINK_EDGE_COLOR, strokeWidth: 1.25 };
 const LINK_ARROW = { type: MarkerType.ArrowClosed, color: LINK_EDGE_COLOR, width: 12, height: 12 };
 // Links of the selected page, by direction: green out of it, orange and dashed into it.
+const IN_EDGE_COLOR = 'var(--chart-orange)';
 const DIRECTION_EDGE_STYLE = {
   out: { stroke: LINK_EDGE_COLOR },
-  in: { stroke: 'var(--chart-orange)', strokeDasharray: '6 3' },
+  in: { stroke: IN_EDGE_COLOR, strokeDasharray: '6 3' },
 } as const;
 const DIRECTION_ARROW = {
   out: LINK_ARROW,
-  in: { type: MarkerType.ArrowClosed, color: 'var(--chart-orange)', width: 12, height: 12 },
+  in: { type: MarkerType.ArrowClosed, color: IN_EDGE_COLOR, width: 12, height: 12 },
+};
+// The open card's lines draw wider; the arrowhead scales with the stroke, so a slightly bigger marker on top
+// makes it read on a dark canvas.
+const ITEM_ARROW = {
+  out: { ...LINK_ARROW, width: 11, height: 11 },
+  in: { ...DIRECTION_ARROW.in, width: 11, height: 11 },
 };
 // A parent line out to a dot: thin and faint, with no head, so rings of dots don't turn into a thicket.
 const DOT_PARENT_EDGE_STYLE = { stroke: 'var(--foreground)', strokeOpacity: 0.2, strokeWidth: 1 };
@@ -668,17 +681,58 @@ type ItemEdgeData = {
   /** The item whose row the line leaves, and the card side it leaves from. */
   itemId: string;
   side: 'left' | 'right';
-  /** Where the line meets the row: the row's middle, on the card side that faces the other end. */
+  /** The middle of the row's dot, just outside the card side that faces the other end. */
   row: { x: number; y: number };
-  /** Where it meets the other end, on that circle's rim or that tag's side. */
+  /** The middle of the dot at the other end, just outside that circle's rim or that tag's side. */
   end: { x: number; y: number };
 };
 
+// How far from a dot's middle a line stops: the dot's edge plus its ring, so the line meets the dot, not its middle.
+const PORT_REACH = TIMELINE_PORT_SIZE / 2 + TIMELINE_PORT_RING;
+// Where a line leaves its row, it draws thicker for this long, so it reads as coming out of the dot.
+const ITEM_STUB_LENGTH = 14;
+const ITEM_LINE_WIDTH = 2;
+const ITEM_STUB_WIDTH = 3.5;
+
 function ItemEdgeComponent({ id, data, style, markerEnd }: EdgeProps<Edge<ItemEdgeData>>) {
   if (!data) return null;
+  const { row, end } = data;
+  const length = Math.hypot(end.x - row.x, end.y - row.y) || 1;
+  const ux = (end.x - row.x) / length;
+  const uy = (end.y - row.y) / length;
+  // Each end stops at its dot's edge.
+  const atRow = { x: row.x + ux * PORT_REACH, y: row.y + uy * PORT_REACH };
+  const atEnd = { x: end.x - ux * PORT_REACH, y: end.y - uy * PORT_REACH };
+  const stub = Math.min(ITEM_STUB_LENGTH, Math.max(0, length - 2 * PORT_REACH));
   // Out of the item, the line runs from the row to the other end; into it, from the other end to the row.
-  const [from, to] = data.direction === 'out' ? [data.row, data.end] : [data.end, data.row];
-  return <BaseEdge id={id} path={`M ${from.x} ${from.y} L ${to.x} ${to.y}`} style={style} markerEnd={markerEnd} />;
+  const [from, to] = data.direction === 'out' ? [atRow, atEnd] : [atEnd, atRow];
+  const color = data.direction === 'out' ? LINK_EDGE_COLOR : IN_EDGE_COLOR;
+  return (
+    <>
+      <BaseEdge id={id} path={`M ${from.x} ${from.y} L ${to.x} ${to.y}`} style={style} markerEnd={markerEnd} />
+      <path
+        data-testid="knowledge-timeline-line-stub"
+        d={`M ${atRow.x} ${atRow.y} L ${atRow.x + ux * stub} ${atRow.y + uy * stub}`}
+        fill="none"
+        stroke={color}
+        strokeWidth={ITEM_STUB_WIDTH}
+        strokeLinecap="round"
+        className="pointer-events-none"
+      />
+      <circle
+        data-testid="knowledge-timeline-end-port"
+        data-direction={data.direction}
+        cx={end.x}
+        cy={end.y}
+        // The stroke is the ring: it covers from the dot's edge out to the ring's edge.
+        r={TIMELINE_PORT_SIZE / 2 + TIMELINE_PORT_RING / 2}
+        fill={color}
+        stroke="var(--background)"
+        strokeWidth={TIMELINE_PORT_RING}
+        className="pointer-events-none"
+      />
+    </>
+  );
 }
 
 const edgeTypes = { rim: memo(RimEdgeComponent), item: memo(ItemEdgeComponent) };
@@ -1561,34 +1615,68 @@ function KnowledgePageGraphInner({
     [laidOut, selectedPageId, pinned, childrenUndrawn, pageById, hiddenLinks, linkCounts, showCounts, focusParentId],
   );
   // Lines from the open card's rows: green out of the item, orange and dashed into it, as for the selected page.
+  // Each line runs from its row's dot just outside the card to a dot just outside the page or tag it reaches.
   const itemEdges = useMemo(() => {
     if (!openTimeline || !timeline) return [];
     const center = laidOut.positions.get(openTimeline.id) ?? { x: 0, y: 0 };
     const top = center.y - timelineCardHeight(timeline.items.length) / 2;
     const sizes = new Map(laidOut.nodes.map(node => [node.id, node.data.size]));
-    return itemView.lines.map((line): Edge<ItemEdgeData> => {
+    // A row's dot sits past the outline by its ring, its middle half a dot further.
+    const rowOut = TIMELINE_CARD_WIDTH / 2 + TIMELINE_PORT_RING + TIMELINE_PORT_SIZE / 2;
+    const placed = itemView.lines.map(line => {
       const tag = tagBoxes.get(line.end);
-      const y = top + timelineCardRowY(line.row);
       const endCenter = tag
         ? { x: tag.x + ITEM_TAG_WIDTH / 2, y: tag.y + ITEM_TAG_HEIGHT / 2 }
         : (laidOut.positions.get(line.end) ?? center);
       const left = endCenter.x < center.x;
-      const side = left ? 'left' : 'right';
-      const row = { x: center.x + ((left ? -1 : 1) * TIMELINE_CARD_WIDTH) / 2, y };
-      let end: { x: number; y: number };
-      if (tag) end = { x: tag.x + (left ? ITEM_TAG_WIDTH : 0), y: endCenter.y };
-      else {
-        const { x2, y2 } = rimToRim({ ...row, r: 0 }, { ...endCenter, r: (sizes.get(line.end) ?? 0) / 2 });
-        end = { x: x2, y: y2 };
+      const row = { x: center.x + (left ? -1 : 1) * rowOut, y: top + timelineCardRowY(line.row) };
+      return { line, tag, endCenter, left, row };
+    });
+    // Lines that reach the same page the same way share one dot there, facing the rows they come from. When
+    // lines reach it both ways, the two dots sit side by side so neither hides the other.
+    const groups = new Map<string, typeof placed>();
+    for (const one of placed) {
+      const key = `${one.line.end}:${one.line.direction}`;
+      groups.set(key, [...(groups.get(key) ?? []), one]);
+    }
+    const apart = TIMELINE_PORT_SIZE / 2 + TIMELINE_PORT_RING + 1;
+    const ends = new Map<string, { x: number; y: number }>();
+    for (const [key, group] of groups) {
+      const first = group[0];
+      if (!first) continue;
+      const { line, tag, endCenter, left } = first;
+      const twoWay = groups.has(`${line.end}:${line.direction === 'out' ? 'in' : 'out'}`);
+      const shift = twoWay ? (line.direction === 'out' ? -apart : apart) : 0;
+      if (tag) {
+        ends.set(key, { x: tag.x + (left ? ITEM_TAG_WIDTH + PORT_REACH : -PORT_REACH), y: endCenter.y + shift });
+        continue;
       }
+      const toward = {
+        x: group.reduce((sum, one) => sum + one.row.x, 0) / group.length - endCenter.x,
+        y: group.reduce((sum, one) => sum + one.row.y, 0) / group.length - endCenter.y,
+      };
+      const out = (sizes.get(line.end) ?? 0) / 2 + PORT_REACH;
+      const angle = Math.atan2(toward.y, toward.x) + shift / out;
+      ends.set(key, { x: endCenter.x + Math.cos(angle) * out, y: endCenter.y + Math.sin(angle) * out });
+    }
+    return placed.map(({ line, left, row }): Edge<ItemEdgeData> => {
+      const end = ends.get(`${line.end}:${line.direction}`) ?? row;
       return {
         id: line.id,
         source: openTimeline.id,
         target: line.end,
         type: 'item',
-        data: { kind: 'item', direction: line.direction, count: line.count, itemId: line.itemId, side, row, end },
-        style: { ...DIRECTION_EDGE_STYLE[line.direction], strokeWidth: 1.5 },
-        markerEnd: DIRECTION_ARROW[line.direction],
+        data: {
+          kind: 'item',
+          direction: line.direction,
+          count: line.count,
+          itemId: line.itemId,
+          side: left ? 'left' : 'right',
+          row,
+          end,
+        },
+        style: { ...DIRECTION_EDGE_STYLE[line.direction], strokeWidth: ITEM_LINE_WIDTH },
+        markerEnd: ITEM_ARROW[line.direction],
       };
     });
   }, [openTimeline, timeline, laidOut, itemView, tagBoxes]);

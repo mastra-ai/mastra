@@ -3,6 +3,8 @@ import type { CSSProperties, MouseEvent } from 'react';
 
 import {
   TIMELINE_CARD_BORDER,
+  TIMELINE_PORT_RING,
+  TIMELINE_PORT_SIZE,
   TIMELINE_CARD_FOOTER,
   TIMELINE_CARD_HEADER,
   TIMELINE_CARD_ROW,
@@ -62,9 +64,8 @@ export type KnowledgeTimelineCardPorts = ReadonlyMap<
 
 // The graph draws links out of an item green and links into it orange; a port takes its line's colour.
 const PORT_COLOR = { out: 'var(--chart-green)', in: 'var(--chart-orange)' } as const;
-const PORT_SIZE = 8;
 
-/** A dot on the card's outline at a row's middle, where that row's lines leave the card. */
+/** A dot just outside the card's outline at a row's middle, where that row's lines leave the card. */
 function RowPort({
   itemId,
   side,
@@ -84,12 +85,15 @@ function RowPort({
       data-direction={direction}
       className="pointer-events-none absolute top-1/2 rounded-full"
       style={{
-        width: PORT_SIZE,
-        height: PORT_SIZE,
+        width: TIMELINE_PORT_SIZE,
+        height: TIMELINE_PORT_SIZE,
         background: fill,
-        // Both ways: green dot in an orange ring. One way: a ring the card's colour keeps it apart from the outline.
-        boxShadow: `0 0 0 2px ${direction === 'both' ? PORT_COLOR.in : 'var(--card)'}`,
-        [side]: -(TIMELINE_CARD_BORDER + PORT_SIZE / 2),
+        // A ring in the canvas colour keeps the dot apart from the outline; both ways adds an orange ring past it.
+        boxShadow: `0 0 0 ${TIMELINE_PORT_RING}px var(--background)${
+          direction === 'both' ? `, 0 0 0 ${2 * TIMELINE_PORT_RING}px ${PORT_COLOR.in}` : ''
+        }`,
+        // The row sits inside the border: the dot and its ring sit wholly past the border's outer edge.
+        [side]: -(TIMELINE_CARD_BORDER + TIMELINE_PORT_RING + TIMELINE_PORT_SIZE),
         transform: 'translateY(-50%)',
       }}
     />
@@ -143,6 +147,26 @@ export interface KnowledgeTimelineCardProps {
 /** Link counts written as the graph's circles write them: `→in` first, then `out→`. */
 function linkGlyphs(links: { in: number; out: number }) {
   return [links.in > 0 ? `→${links.in}` : '', links.out > 0 ? `${links.out}→` : ''].filter(Boolean).join(' ');
+}
+
+const linkWord = (n: number) => (n === 1 ? 'link' : 'links');
+
+/** A row's link counts in the colours of its lines: orange `→in`, then green `out→`. */
+function RowLinkCounts({ links }: { links: { in: number; out: number } }) {
+  return (
+    <span className="flex shrink-0 gap-1 text-caption tabular-nums">
+      {links.in > 0 ? (
+        <span aria-label={`${links.in} incoming ${linkWord(links.in)}`} style={{ color: PORT_COLOR.in }}>
+          →{links.in}
+        </span>
+      ) : null}
+      {links.out > 0 ? (
+        <span aria-label={`${links.out} outgoing ${linkWord(links.out)}`} style={{ color: PORT_COLOR.out }}>
+          {links.out}→
+        </span>
+      ) : null}
+    </span>
+  );
 }
 
 /**
@@ -266,14 +290,7 @@ export function KnowledgeTimelineCard({
                     </Badge>
                   ) : null}
                   <span className="min-w-0 flex-1 truncate">{item.title ?? 'Untitled'}</span>
-                  {links && links.in + links.out > 0 ? (
-                    <span
-                      aria-label={`${links.in} in, ${links.out} out`}
-                      className="shrink-0 text-caption text-muted-foreground tabular-nums"
-                    >
-                      {linkGlyphs(links)}
-                    </span>
-                  ) : null}
+                  {links && links.in + links.out > 0 ? <RowLinkCounts links={links} /> : null}
                   {hidden > 0 ? (
                     <span
                       data-testid="knowledge-timeline-row-hidden"
