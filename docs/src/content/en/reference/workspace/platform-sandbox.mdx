@@ -174,14 +174,26 @@ await sandbox.start()
 A failed build stays failed until the definition changes. To try the same definition again, pass `rebuild: true`:
 
 ```typescript
-const result = await template.build({ rebuild: true })
+const connection = {
+  environmentId: 'env_abc',
+  projectId: 'proj_abc',
+  accessToken: process.env.MASTRA_PLATFORM_ACCESS_TOKEN,
+  sandboxProvider: 'e2b',
+} as const
+
+const result = await template.build({ ...connection, rebuild: true })
 ```
+
+`template.build()` and `Template.getBuildStatus()` don't read the `PlatformSandbox` constructor's options. Pass the same connection options to each call, or set `MASTRA_ENVIRONMENT_ID`, `MASTRA_PROJECT_ID`, `MASTRA_PLATFORM_ACCESS_TOKEN`, and `SANDBOX_PROVIDER`, which they use for any option you leave out.
 
 Read a build's status without starting one with `Template.getBuildStatus({ templateId }, options)`. It resolves to `undefined` when the environment has no build for that template ID. Pass `logsOffset` to also receive the build's log as `logEntries`, each with a `timestamp`, `level`, and `message`. Without `logsOffset`, only the status and any error come back. To read only newer lines, pass `logsOffset` plus the number of entries returned:
 
 ```typescript
 let logsOffset = 0
-const status = await Template.getBuildStatus({ templateId: result.templateId }, { logsOffset })
+const status = await Template.getBuildStatus(
+  { templateId: result.templateId },
+  { ...connection, logsOffset },
+)
 for (const entry of status?.logEntries ?? []) console.log(entry.message)
 logsOffset += status?.logEntries?.length ?? 0
 ```
