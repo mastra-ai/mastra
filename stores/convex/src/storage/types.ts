@@ -121,6 +121,15 @@ export type StorageRequest =
       ids: string[];
     }
   | {
+      /** Reads one thread's messages in `createdAt` order through the by_thread_created index. */
+      op: 'listMessagesWindow';
+      tableName: TABLE_NAMES | string;
+      threadId: string;
+      resourceId?: string;
+      direction: 'asc' | 'desc';
+      limit: number;
+    }
+  | {
       op: 'clearTable' | 'dropTable';
       tableName: TABLE_NAMES | string;
     }

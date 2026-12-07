@@ -634,6 +634,20 @@ export async function handleTypedOperation(
       return { ok: true, result: { ...existing, ...patchRecord } };
     }
 
+    case 'listMessagesWindow': {
+      if (convexTable !== 'mastra_messages') {
+        return { ok: false, error: `Unsupported operation ${request.op} for table ${request.tableName}` };
+      }
+      let query = ctx.db
+        .query(convexTable)
+        .withIndex('by_thread_created', (q: any) => q.eq('thread_id', request.threadId))
+        .order(request.direction);
+      if (request.resourceId !== undefined) {
+        query = query.filter((q: any) => q.eq(q.field('resourceId'), request.resourceId));
+      }
+      return { ok: true, result: await query.take(Math.min(request.limit, 10000)) };
+    }
+
     case 'patch': {
       const patchRecord = stripPatchKeys(request.record, ['id']);
       // Treat a missing field as `null` before comparing: rows written before a

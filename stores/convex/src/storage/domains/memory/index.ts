@@ -56,6 +56,9 @@ import type { RunFenceCheck } from '../../run-fencing';
 import { TABLE_OBSERVATIONAL_MEMORY } from '../../types';
 import type { SerializedOMChunk, SerializedOMCurrentRecord } from '../../types';
 
+/** The server caps one read at this many documents. */
+const MESSAGE_WINDOW_MAX_ROWS = 10000;
+
 type StoredMessage = {
   id: string;
   thread_id: string;
@@ -255,6 +258,37 @@ export class MemoryConvex extends MemoryStorage {
   /** The store to write through: fenced when the write carries or inherits a fence. */
   #dbFor(fence: RunFence | undefined, operation: string): ConvexDB {
     return this.#db.fenced(this.#runFenceCheck(fence, operation));
+  }
+
+  /** False once the deployed Convex functions are known to predate the listMessagesWindow op. */
+  #messageWindowSupported = true;
+
+  /**
+   * Reads the first `limit` rows of one thread in `createdAt` order through the
+   * by_thread_created index. Returns undefined when the deployed Convex functions are
+   * older than this package, so the caller falls back to the full read.
+   */
+  async #readMessageWindow(
+    threadId: string,
+    resourceId: string | undefined,
+    direction: 'ASC' | 'DESC',
+    limit: number,
+  ): Promise<StoredMessage[] | undefined> {
+    if (!this.#messageWindowSupported) return undefined;
+    try {
+      return await this.#db.listMessagesWindow<StoredMessage>({
+        threadId,
+        ...(resourceId ? { resourceId } : {}),
+        direction: direction === 'ASC' ? 'asc' : 'desc',
+        limit,
+      });
+    } catch (error) {
+      if (error instanceof Error && error.message.startsWith('Unsupported operation listMessagesWindow')) {
+        this.#messageWindowSupported = false;
+        return undefined;
+      }
+      throw error;
+    }
   }
 
   async init(): Promise<void> {
@@ -473,6 +507,34 @@ export class MemoryConvex extends MemoryStorage {
     }
 
     // Fetch messages from all threads
+    if (
+      args.includeTotal === false &&
+      perPageInput !== false &&
+      threadIds.length === 1 &&
+      field === 'createdAt' &&
+      !include?.length &&
+      !filter?.dateRange &&
+      !metadataFilter &&
+      offset + perPage + 1 <= MESSAGE_WINDOW_MAX_ROWS
+    ) {
+      const windowRows = await this.#readMessageWindow(threadIds[0]!, resourceId, direction, offset + perPage + 1);
+      if (windowRows) {
+        const pageRows = windowRows.slice(offset, offset + perPage);
+        const hasMore = windowRows.length > offset + perPage;
+        return {
+          messages: this._sortMessages(
+            pageRows.map(row => this.parseStoredMessage(row)),
+            field,
+            direction,
+          ),
+          total: offset + pageRows.length + (hasMore ? 1 : 0),
+          page,
+          perPage: perPageForResponse,
+          hasMore,
+        };
+      }
+    }
+
     let rows: StoredMessage[] = [];
     for (const tid of threadIds) {
       const threadRows = await this.#db.queryTable<StoredMessage>(TABLE_MESSAGES, [{ field: 'thread_id', value: tid }]);
