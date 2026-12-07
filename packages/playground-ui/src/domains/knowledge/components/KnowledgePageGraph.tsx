@@ -82,6 +82,8 @@ const SCOPE_STYLE: CircleStyle = {
 };
 const PAGE_STYLE: CircleStyle = { '--knowledge-color': 'var(--border-strong)' };
 /** The two copies behind a sequence's circle, up and to the right, each a lighter grey; never the focus blue. */
+/** The least zoom an opened timeline card is shown at to bring its line ends on screen; below it rows can't be read. */
+const CARD_MIN_ZOOM = 0.5;
 const SEQUENCE_STACK = [
   { offset: 22, opacity: 0.35 },
   { offset: 11, opacity: 0.65 },
@@ -598,6 +600,16 @@ interface Circle {
   x: number;
   y: number;
   r: number;
+  /** An open timeline card: the line stops on this box's outline instead of a rim. */
+  box?: { width: number; height: number };
+}
+
+/** How far from its centre a line leaving in direction (ux, uy) meets the shape's outline. */
+function reach(shape: Circle, ux: number, uy: number) {
+  if (!shape.box) return shape.r;
+  const across = Math.abs(ux) > 1e-9 ? shape.box.width / 2 / Math.abs(ux) : Infinity;
+  const down = Math.abs(uy) > 1e-9 ? shape.box.height / 2 / Math.abs(uy) : Infinity;
+  return Math.min(across, down);
 }
 
 /** A straight line from one circle's rim to the other's, so lines never loop or hide behind circles. */
@@ -607,11 +619,13 @@ function rimToRim(from: Circle, to: Circle, gap = 3) {
   const length = Math.hypot(dx, dy) || 1;
   const ux = dx / length;
   const uy = dy / length;
+  const fromReach = reach(from, ux, uy) + gap;
+  const toReach = reach(to, ux, uy) + gap;
   return {
-    x1: from.x + ux * (from.r + gap),
-    y1: from.y + uy * (from.r + gap),
-    x2: to.x - ux * (to.r + gap),
-    y2: to.y - uy * (to.r + gap),
+    x1: from.x + ux * fromReach,
+    y1: from.y + uy * fromReach,
+    x2: to.x - ux * toReach,
+    y2: to.y - uy * toReach,
   };
 }
 
@@ -1405,6 +1419,7 @@ function KnowledgePageGraphInner({
       itemId: string;
       row: number;
       direction: 'in' | 'out';
+      pageId: string;
       end: string;
       count: number;
     }> = [];
@@ -1437,6 +1452,7 @@ function KnowledgePageGraphInner({
         itemId: link.itemId,
         row,
         direction: link.direction,
+        pageId: link.pageId,
         end,
         count: link.count,
       });
@@ -1451,13 +1467,17 @@ function KnowledgePageGraphInner({
     for (const line of itemView.lines) near.add(line.end);
     return near;
   }, [pageNeighbours, openTimeline, emphasisId, itemView]);
-  // Where each item tag sits: stacked down the right of its timeline's circle, from its upper rim.
+  // Where each item tag sits: stacked under its timeline's circle, clear of the circle and of the stacked
+  // copies drawn up and to its right.
   const tagBoxes = useMemo(() => {
     const boxes = new Map<string, { x: number; y: number }>();
     for (const [id, tag] of itemView.tags) {
       const center = laidOut.positions.get(tag.pageId) ?? { x: 0, y: 0 };
       const r = (laidOut.nodes.find(node => node.id === tag.pageId)?.data.size ?? 0) / 2;
-      boxes.set(id, { x: center.x + r * 0.6, y: center.y - r * 0.8 + tag.slot * (ITEM_TAG_HEIGHT + ITEM_TAG_GAP) });
+      boxes.set(id, {
+        x: center.x - ITEM_TAG_WIDTH / 2,
+        y: center.y + r + ITEM_TAG_GAP * 2 + tag.slot * (ITEM_TAG_HEIGHT + ITEM_TAG_GAP),
+      });
     }
     return boxes;
   }, [itemView, laidOut]);
@@ -1574,72 +1594,85 @@ function KnowledgePageGraphInner({
   const { flowEdges: builtEdges, drawnEdgeStyles } = useMemo(() => {
     const drawn = new Set<EdgeStyleKey>();
     const sizes = new Map(laidOut.nodes.map(node => [node.id, node.data.size]));
+    const cardShownId = openTimeline && timeline ? openTimeline.id : null;
+    const card = cardShownId
+      ? { width: TIMELINE_CARD_WIDTH, height: timelineCardHeight(timeline?.items.length ?? 0) }
+      : null;
     const circle = (id: string): Circle => {
       const center = laidOut.positions.get(id) ?? { x: 0, y: 0 };
+      if (card && id === cardShownId) return { ...center, r: 0, box: card };
       return { ...center, r: (sizes.get(id) ?? 0) / 2 };
     };
-    const flowEdges = [...laidOut.edges, ...hoverExtra].map((edge): Edge<RimEdgeData> => {
-      const mention = edge.data?.kind === 'mention';
-      const grant = edge.data?.kind === 'grant';
-      const link = edge.data?.kind === 'link';
-      const toDot = laidOut.shape.form.get(edge.target) === 'dot';
-      // A link touching the selected page reads by direction: out of it or into it.
-      const direction =
-        (mention || link) && emphasisId
-          ? edge.source === emphasisId
-            ? 'out'
-            : edge.target === emphasisId
-              ? 'in'
-              : undefined
-          : undefined;
-      const up = !mention && !grant && !link && edge.source === focusParentId && edge.target === laidOut.shape.center;
-      drawn.add(
-        direction ??
-          (up ? 'up' : mention ? 'mention' : grant ? 'grant' : link ? 'link' : toDot ? 'dot-parent' : 'parent'),
-      );
-      return {
-        ...edge,
-        type: 'rim',
-        data: {
-          kind: edge.data?.kind ?? 'parent',
-          count: edge.data?.count ?? 1,
-          ...(edge.data?.role ? { role: edge.data.role } : {}),
-          from: circle(edge.source),
-          to: circle(edge.target),
-        },
-        // Into the focus is dashed: drawn over the solid way out, so the green shows between the dashes.
-        ...(direction === 'in' ? { zIndex: 1 } : {}),
-        ...(mention && onMentionSelect ? { className: 'cursor-pointer' } : {}),
-        style: direction
-          ? { ...DIRECTION_EDGE_STYLE[direction], strokeWidth: mention ? 2 : 1.5 }
-          : mention
-            ? { stroke: MENTION_EDGE_COLOR, strokeWidth: Math.min(1.5 + (edge.data?.count ?? 1) * 0.5, 4) }
-            : up
-              ? UP_EDGE_STYLE
-              : grant
-                ? GRANT_EDGE_STYLE
-                : link
-                  ? LINK_EDGE_STYLE
-                  : toDot
-                    ? DOT_PARENT_EDGE_STYLE
-                    : PARENT_EDGE_STYLE,
-        markerEnd: direction
-          ? DIRECTION_ARROW[direction]
-          : up
-            ? UP_ARROW
+    // A page the open card's item lines already reach needs no page line of its own beside them.
+    const throughItems = new Set(cardShownId ? itemView.lines.map(line => line.pageId) : []);
+    const coveredByItems = (edge: { source: string; target: string; data?: { kind?: string } }) =>
+      (edge.data?.kind === 'link' || edge.data?.kind === 'mention') &&
+      ((edge.source === cardShownId && throughItems.has(edge.target)) ||
+        (edge.target === cardShownId && throughItems.has(edge.source)));
+    const flowEdges = [...laidOut.edges, ...hoverExtra]
+      .filter(edge => !coveredByItems(edge))
+      .map((edge): Edge<RimEdgeData> => {
+        const mention = edge.data?.kind === 'mention';
+        const grant = edge.data?.kind === 'grant';
+        const link = edge.data?.kind === 'link';
+        const toDot = laidOut.shape.form.get(edge.target) === 'dot';
+        // A link touching the selected page reads by direction: out of it or into it.
+        const direction =
+          (mention || link) && emphasisId
+            ? edge.source === emphasisId
+              ? 'out'
+              : edge.target === emphasisId
+                ? 'in'
+                : undefined
+            : undefined;
+        const up = !mention && !grant && !link && edge.source === focusParentId && edge.target === laidOut.shape.center;
+        drawn.add(
+          direction ??
+            (up ? 'up' : mention ? 'mention' : grant ? 'grant' : link ? 'link' : toDot ? 'dot-parent' : 'parent'),
+        );
+        return {
+          ...edge,
+          type: 'rim',
+          data: {
+            kind: edge.data?.kind ?? 'parent',
+            count: edge.data?.count ?? 1,
+            ...(edge.data?.role ? { role: edge.data.role } : {}),
+            from: circle(edge.source),
+            to: circle(edge.target),
+          },
+          // Into the focus is dashed: drawn over the solid way out, so the green shows between the dashes.
+          ...(direction === 'in' ? { zIndex: 1 } : {}),
+          ...(mention && onMentionSelect ? { className: 'cursor-pointer' } : {}),
+          style: direction
+            ? { ...DIRECTION_EDGE_STYLE[direction], strokeWidth: mention ? 2 : 1.5 }
             : mention
-              ? { type: MarkerType.ArrowClosed, color: MENTION_EDGE_COLOR, width: 14, height: 14 }
-              : grant
-                ? GRANT_ARROW
-                : link
-                  ? LINK_ARROW
-                  : toDot
-                    ? undefined
-                    : PARENT_ARROW,
-      };
-    });
+              ? { stroke: MENTION_EDGE_COLOR, strokeWidth: Math.min(1.5 + (edge.data?.count ?? 1) * 0.5, 4) }
+              : up
+                ? UP_EDGE_STYLE
+                : grant
+                  ? GRANT_EDGE_STYLE
+                  : link
+                    ? LINK_EDGE_STYLE
+                    : toDot
+                      ? DOT_PARENT_EDGE_STYLE
+                      : PARENT_EDGE_STYLE,
+          markerEnd: direction
+            ? DIRECTION_ARROW[direction]
+            : up
+              ? UP_ARROW
+              : mention
+                ? { type: MarkerType.ArrowClosed, color: MENTION_EDGE_COLOR, width: 14, height: 14 }
+                : grant
+                  ? GRANT_ARROW
+                  : link
+                    ? LINK_ARROW
+                    : toDot
+                      ? undefined
+                      : PARENT_ARROW,
+        };
+      });
     return { flowEdges, drawnEdgeStyles: drawn };
-  }, [laidOut, hoverExtra, onMentionSelect, emphasisId, focusParentId]);
+  }, [laidOut, hoverExtra, onMentionSelect, emphasisId, focusParentId, openTimeline, timeline, itemView]);
   // Lines from the open card's rows: green out of the item, orange and dashed into it, as for the selected page.
   const itemEdges = useMemo(() => {
     if (!openTimeline || !timeline) return [];
@@ -1818,10 +1851,20 @@ function KnowledgePageGraphInner({
         right: Math.max(...all.map(b => b.right)),
         bottom: Math.max(...all.map(b => b.bottom)),
       };
-      const fits =
-        (union.right - union.left) * view.zoom + NUDGE_PADDING * 2 <= width - covered.left - covered.right &&
-        (union.bottom - union.top) * view.zoom + NUDGE_PADDING * 2 <= height - top - bottom;
-      if (fits) box = union;
+      // The zoom at which the card and its line ends just fit; on a phone this is below the current zoom.
+      const fitZoom = Math.min(
+        (width - covered.left - covered.right - NUDGE_PADDING * 2) / (union.right - union.left),
+        (height - top - bottom - NUDGE_PADDING * 2) / (union.bottom - union.top),
+      );
+      if (fitZoom >= view.zoom) box = union;
+      else if (fitZoom >= CARD_MIN_ZOOM) {
+        // Zoom out just enough, centring the card and its ends in the uncovered pane.
+        const x =
+          covered.left + (width - covered.left - covered.right) / 2 - ((union.left + union.right) / 2) * fitZoom;
+        const y = top + (height - top - bottom) / 2 - ((union.top + union.bottom) / 2) * fitZoom;
+        void flow.setViewport({ zoom: fitZoom, x, y }, duration ? { duration } : undefined);
+        return;
+      }
     }
     const dx = nudgeAxis(
       box.left * view.zoom + view.x - covered.left,
@@ -1902,12 +1945,14 @@ function KnowledgePageGraphInner({
     if (fromGraph) return;
     nudgeToSelection(fitDuration(prefersMotion()));
   }, [selectedPageId, selectedIsLoaded, nudgeToSelection]);
-  // A timeline card is far bigger than its circle, so when it opens the view moves just enough to show it.
-  // Paging Newer or Older keeps the same card, so the view stays put.
+  // A timeline card is far bigger than its circle, so when it opens the view moves just enough to show it,
+  // and again once its item links arrive (read after the items), to bring in the pages they reach.
+  // Paging Newer or Older keeps the same card and its lines, so the view stays put.
   const cardShown = !!openTimeline && !!timeline;
+  const cardHasLines = itemView.lines.length > 0;
   useEffect(() => {
     if (initialized.current && cardShown) nudgeToSelection(fitDuration(prefersMotion()));
-  }, [cardShown, openTimelineId, nudgeToSelection]);
+  }, [cardShown, cardHasLines, openTimelineId, nudgeToSelection]);
 
   // First click selects; a click on the page that is already selected opens it. A double-click is the two.
   const activate = (page: KnowledgePagePayload) => {
