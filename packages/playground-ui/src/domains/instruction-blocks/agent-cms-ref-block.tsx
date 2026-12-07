@@ -1,124 +1,83 @@
-import type { DraggableProvidedDragHandleProps } from '@hello-pangea/dnd';
-import { useStoredAgents } from '@mastra/react/hooks/agents';
-import { useStoredPromptBlock, useStoredPromptBlockMutations } from '@mastra/react/hooks/prompt-blocks';
-import { useState, useEffect, useRef, useCallback, useMemo } from 'react';
+import type { StoredAgentResponse, StoredPromptBlockResponse } from '@mastra/client-js';
+import { useEffect, useState } from 'react';
 import { useDebouncedCallback } from 'use-debounce';
-import { BlockShell } from './block-shell';
+import { useAgentCMSBlocksContext } from './agent-cms-blocks-context';
 import { DisplayConditionsDialog } from './display-conditions-dialog';
-import type { InstructionBlock, RefInstructionBlock } from './types';
+import { blockIndex, blockLabel, removeBlock, replaceBlock } from './instruction-block-list';
+import { RefBlockFrame } from './ref-block-frame';
+import type { RefInstructionBlock } from './types';
+import { createInstructionBlock } from './types';
 import { Badge } from '@/ds/components/Badge';
-import { ContentBlock } from '@/ds/components/ContentBlocks';
 import { DropdownMenu } from '@/ds/components/DropdownMenu';
 import { MarkdownEditor } from '@/ds/components/MarkdownEditor';
-import { Spinner } from '@/ds/components/Spinner';
 import { Txt } from '@/ds/components/Txt';
 import { IconCrossMedium } from '@/ds/icons/central/IconCrossMedium';
 import { IconDotGrid1x3Horizontal } from '@/ds/icons/central/IconDotGrid1x3Horizontal';
 import { IconExclamationTriangle } from '@/ds/icons/central/IconExclamationTriangle';
-
 import { IconFileText } from '@/ds/icons/central/IconFileText';
 import { IconSquareArrowTopRight } from '@/ds/icons/central/IconSquareArrowTopRight';
 import { IconSquareBehindSquare1 } from '@/ds/icons/central/IconSquareBehindSquare1';
 import { useLinkComponent } from '@/lib/framework';
-import { cn } from '@/utils/cn';
 import type { JsonSchema } from '@/utils/json-schema';
-import type { RuleGroup } from '@/utils/rule-engine';
 
 export interface AgentCMSRefBlockProps {
-  index: number;
   block: RefInstructionBlock;
-  onBlockChange?: (block: InstructionBlock) => void;
-  onDelete?: (index: number) => void;
-  onDereference?: (index: number, content: string) => void;
-  className?: string;
-  schema?: JsonSchema;
-  readOnly?: boolean;
-}
-
-interface RefBlockContentProps {
-  index: number;
-  block: RefInstructionBlock;
-  onRulesChange?: (rules: RuleGroup | undefined) => void;
-  dragHandleProps?: DraggableProvidedDragHandleProps | null;
-  onDelete?: () => void;
-  onDereference?: (content: string) => void;
-  schema?: JsonSchema;
-  readOnly?: boolean;
+  /** The shared prompt the block references, loaded by the host. Its text seeds the editor. */
+  promptBlock: StoredPromptBlockResponse;
+  /** The agents whose instructions reference the prompt; see `agentsUsingPromptBlock`. */
+  usedBy?: Array<Pick<StoredAgentResponse, 'id' | 'name'>>;
+  /** Saves the shared prompt's text. Called 500ms after the last keystroke, and on unmount for a pending edit. */
+  onSaveContent: (content: string) => void;
 }
 
 // An empty schema still highlights {{name}} variables when the host declares none.
 const ANY_VARIABLES: JsonSchema = { type: 'object', properties: {} };
 
-const RefBlockContent = ({
-  index,
-  block,
-  onRulesChange,
-  dragHandleProps,
-  onDelete,
-  onDereference,
-  schema,
-  readOnly = false,
-}: RefBlockContentProps) => {
-  const { data: promptBlock, isLoading } = useStoredPromptBlock({
-    blockId: block.promptBlockId,
-    queryOptions: { enabled: Boolean(block.promptBlockId) },
-  });
-  const isDraft = promptBlock && !promptBlock.activeVersionId;
-  const hasUnpublishedEdits = promptBlock && !!promptBlock.activeVersionId && !!promptBlock.hasDraft;
-  const { updateStoredPromptBlock } = useStoredPromptBlockMutations({ blockId: block.promptBlockId });
+const SAVE_DELAY_MS = 500;
+
+/**
+ * A reference to a shared prompt: its text, edited in place for every agent that uses it. Its display conditions
+ * belong to this reference alone.
+ */
+export function AgentCMSRefBlock({ block, promptBlock, usedBy = [], onSaveContent }: AgentCMSRefBlockProps) {
+  const { items, onChange, schema, readOnly } = useAgentCMSBlocksContext();
   const { navigate, paths } = useLinkComponent();
-  // Local state for the editor so edits aren't lost on query refetch
-  const [localContent, setLocalContent] = useState('');
-  const hasInitialized = useRef(false);
-  const hasUserEdited = useRef(false);
+  // The editor keeps its own text, so a refetch of the prompt doesn't undo what the person is typing.
+  const [content, setContent] = useState(promptBlock.content);
+  const save = useDebouncedCallback(onSaveContent, SAVE_DELAY_MS);
 
-  // Reset sync flags when the referenced block changes
-  useEffect(() => {
-    hasInitialized.current = false;
-    hasUserEdited.current = false;
-  }, [block.promptBlockId]);
+  // An exception to firing writes from events only (`rerender-no-actions-in-effects`): the person already typed the
+  // edit, and the debounce only holds it back. Leaving the page or removing the block has no event of its own to send
+  // it from, so the cleanup sends what is still held, or the last keystrokes are lost. With nothing held it does
+  // nothing, so StrictMode's extra unmount sends nothing.
+  useEffect(() => () => save.flush(), [save]);
 
-  // Sync from server on first load (or when promptBlockId changes)
-  useEffect(() => {
-    if (promptBlock?.content != null && !hasInitialized.current && !hasUserEdited.current) {
-      setLocalContent(promptBlock.content);
-      hasInitialized.current = true;
-    }
-  }, [promptBlock?.content]);
+  const handleContentChange = (next: string) => {
+    setContent(next);
+    save(next);
+  };
 
-  // Debounce persisting to the server (500ms after last keystroke)
-  const debouncedSave = useDebouncedCallback((content: string) => {
-    updateStoredPromptBlock.mutate({ content });
-  }, 500);
+  // Copying the text in keeps this reference's display conditions on the text block that replaces it.
+  const copyIntoInstructions = () => {
+    save.flush();
+    onChange(replaceBlock(items, block.id, createInstructionBlock(content, block.rules)));
+  };
 
-  // Flush pending save on unmount so the last edit isn't lost
-  useEffect(() => () => debouncedSave.flush(), [debouncedSave]);
+  const label = blockLabel(blockIndex(items, block.id));
+  const canEdit = !readOnly;
+  // Runtime skips a prompt until it is published, and uses its published version until newer edits are.
+  const isDraft = !promptBlock.activeVersionId;
+  const hasUnpublishedEdits = !isDraft && Boolean(promptBlock.hasDraft);
 
-  const handleContentChange = useCallback(
-    (content: string) => {
-      hasUserEdited.current = true;
-      setLocalContent(content);
-      debouncedSave(content);
-    },
-    [debouncedSave],
-  );
-
-  // "Used by" — find agents that reference this prompt block
-  const { data: storedAgentsData } = useStoredAgents();
-  const usedByAgents = useMemo(() => {
-    if (!storedAgentsData?.agents) return [];
-    return storedAgentsData.agents.filter(agent => {
-      const instructions = agent.instructions;
-      if (!Array.isArray(instructions)) return false;
-      return instructions.some((instr: any) => instr.type === 'prompt_block_ref' && instr.id === block.promptBlockId);
-    });
-  }, [storedAgentsData?.agents, block.promptBlockId]);
-
-  const label = `Block ${index + 1}`;
-  const actions = promptBlock ? (
+  const actions = (
     <>
-      {onRulesChange && (
-        <DisplayConditionsDialog entityName={label} schema={schema} rules={block.rules} onRulesChange={onRulesChange} />
+      {canEdit && (
+        <DisplayConditionsDialog
+          entityName={label}
+          schema={schema}
+          rules={block.rules}
+          onRulesChange={rules => onChange(replaceBlock(items, block.id, { ...block, rules }))}
+        />
       )}
       <DropdownMenu>
         <DropdownMenu.Trigger variant="ghost" size="icon-sm" aria-label={`Open actions for ${promptBlock.name}`}>
@@ -140,115 +99,69 @@ const RefBlockContent = ({
             <IconSquareArrowTopRight />
             Open prompt
           </DropdownMenu.Item>
-          {onDereference && (
-            <DropdownMenu.Item
-              onSelect={() => {
-                debouncedSave.flush();
-                onDereference(localContent);
-              }}
-            >
+          {canEdit && (
+            <DropdownMenu.Item onSelect={copyIntoInstructions}>
               <IconSquareBehindSquare1 />
               Copy text into instructions
             </DropdownMenu.Item>
           )}
-          {onDelete && (
-            <DropdownMenu.Item variant="destructive" onSelect={onDelete}>
+          {canEdit && (
+            <DropdownMenu.Item variant="destructive" onSelect={() => onChange(removeBlock(items, block.id))}>
               <IconCrossMedium />
               Remove from instructions
             </DropdownMenu.Item>
           )}
-          {usedByAgents.length > 0 && (
+          {usedBy.length > 0 && (
             <>
               <DropdownMenu.Separator />
-              <DropdownMenu.Label>Used by {usedByAgents.map(agent => agent.name).join(', ')}</DropdownMenu.Label>
+              <DropdownMenu.Label>Used by {usedBy.map(agent => agent.name).join(', ')}</DropdownMenu.Label>
             </>
           )}
         </DropdownMenu.Content>
       </DropdownMenu>
     </>
-  ) : undefined;
+  );
 
   return (
-    <BlockShell label={label} dragHandleProps={dragHandleProps} inset readOnly={readOnly} actions={actions}>
-      {isLoading ? (
-        <div className="flex items-center gap-2 text-muted-foreground">
-          <Spinner className="size-4" />
-          <Txt variant="caption">Loading prompt block...</Txt>
-        </div>
-      ) : promptBlock ? (
-        <>
-          <div className="flex items-center gap-1.5 pb-1 text-muted-foreground">
-            <IconFileText className="size-icon-sm shrink-0" aria-label="Shared prompt" />
-            <Txt as="span" variant="meta" tone="muted" truncate>
-              {promptBlock.name}
-            </Txt>
-            {isDraft && (
-              <Badge size="xs" variant="warning" aria-label="Draft prompt block">
-                Draft
-              </Badge>
-            )}
-            {hasUnpublishedEdits && (
-              <Badge size="xs" variant="warning" aria-label="Unpublished prompt block edits">
-                Unpublished edits
-              </Badge>
-            )}
-          </div>
-
-          {(isDraft || hasUnpublishedEdits) && (
-            <div className="flex items-start gap-1.5 pb-1 text-warning-foreground">
-              <IconExclamationTriangle className="mt-0.5 size-icon-sm shrink-0" aria-hidden="true" />
-              <Txt as="span" variant="meta">
-                {isDraft
-                  ? 'This block is skipped at runtime until it is published.'
-                  : 'Runtime uses the last published version until these edits are published.'}
-              </Txt>
-            </div>
-          )}
-
-          <MarkdownEditor
-            variant="inline"
-            minLines={1}
-            aria-label={promptBlock.name}
-            value={localContent}
-            onChange={handleContentChange}
-            placeholder="Referenced block is empty"
-            variables={schema ?? ANY_VARIABLES}
-            editable={!readOnly}
-          />
-        </>
-      ) : (
-        <Txt variant="caption" tone="warning">
-          Prompt block not found (ID: {block.promptBlockId})
+    <RefBlockFrame block={block} actions={actions}>
+      <div className="flex items-center gap-1.5 pb-1 text-muted-foreground">
+        <IconFileText className="size-icon-sm shrink-0" aria-label="Shared prompt" />
+        <Txt as="span" variant="meta" tone="muted" truncate>
+          {promptBlock.name}
         </Txt>
-      )}
-    </BlockShell>
-  );
-};
+        {isDraft && (
+          <Badge size="xs" variant="warning" aria-label="Draft prompt block">
+            Draft
+          </Badge>
+        )}
+        {hasUnpublishedEdits && (
+          <Badge size="xs" variant="warning" aria-label="Unpublished prompt block edits">
+            Unpublished edits
+          </Badge>
+        )}
+      </div>
 
-export const AgentCMSRefBlock = ({
-  index,
-  block,
-  onBlockChange,
-  onDelete,
-  onDereference,
-  className,
-  schema,
-  readOnly = false,
-}: AgentCMSRefBlockProps) => {
-  return (
-    <ContentBlock index={index} draggableId={block.id} className={cn('group/block mb-2', className)}>
-      {(dragHandleProps: DraggableProvidedDragHandleProps | null) => (
-        <RefBlockContent
-          index={index}
-          block={block}
-          onRulesChange={readOnly || !onBlockChange ? undefined : rules => onBlockChange({ ...block, rules })}
-          dragHandleProps={dragHandleProps}
-          onDelete={readOnly || !onDelete ? undefined : () => onDelete(index)}
-          onDereference={readOnly || !onDereference ? undefined : (content: string) => onDereference(index, content)}
-          schema={schema}
-          readOnly={readOnly}
-        />
+      {(isDraft || hasUnpublishedEdits) && (
+        <div className="flex items-start gap-1.5 pb-1 text-warning-foreground">
+          <IconExclamationTriangle className="mt-0.5 size-icon-sm shrink-0" aria-hidden="true" />
+          <Txt as="span" variant="meta">
+            {isDraft
+              ? 'This block is skipped at runtime until it is published.'
+              : 'Runtime uses the last published version until these edits are published.'}
+          </Txt>
+        </div>
       )}
-    </ContentBlock>
+
+      <MarkdownEditor
+        variant="inline"
+        minLines={1}
+        aria-label={promptBlock.name}
+        value={content}
+        onChange={handleContentChange}
+        placeholder="Referenced block is empty"
+        variables={schema ?? ANY_VARIABLES}
+        editable={canEdit}
+      />
+    </RefBlockFrame>
   );
-};
+}
