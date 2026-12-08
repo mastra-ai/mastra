@@ -176,7 +176,11 @@ jobs:
             echo '@mastra:registry=https://us-central1-npm.pkg.dev/mastra-cloud/mastra-npm-virtual/'
             echo 'registry=https://us-central1-npm.pkg.dev/mastra-cloud/mastra-npm-virtual/'
             echo '```'
-            echo "Then: \`pnpm add @mastra/core@$VERSION\`"
+            if [[ "$PUBLISH_TYPE" == 'playground-snapshot' ]]; then
+              echo "Then: \`pnpm add @mastra/playground-ui@$VERSION\`"
+            else
+              echo "Then: \`pnpm add @mastra/core@$VERSION\`"
+            fi
             echo
             echo "> Use the exact version \`$VERSION\` (or set \`pnpm_config_minimum_release_age=0\` with \`@$TAG\`): pnpm 12's default release-age cooldown rejects freshly published dist-tags and silently falls back to an older unrelated snapshot."
             # Playground snapshots don't publish create-mastra.
