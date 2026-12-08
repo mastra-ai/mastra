@@ -21,6 +21,7 @@ export type RepositoryProviders = Record<string, 'github' | 'gitlab'>;
 
 export function RepositoriesBlock({
   factoryId,
+  buildLogs,
   repositories,
   providers,
   disabled,
@@ -30,6 +31,8 @@ export function RepositoriesBlock({
   removeError,
 }: {
   factoryId: string;
+  /** The sandbox builds templates, so a failure has a build log to link to. */
+  buildLogs: boolean;
   repositories: FactoryEnvironmentRepository[];
   providers: RepositoryProviders;
   disabled: boolean;
@@ -54,11 +57,12 @@ export function RepositoriesBlock({
         teardownCommand: repository.teardownCommand,
         lastBuildFailed: repository.lastBuildStatus === 'failed',
         lastBuildError: repository.lastBuildError,
-        lastBuildErrorLink: repository.slug ? (
-          <Notice.Button render={<Link to={buildLogPath(factoryId, repository.slug)} />}>
-            View in build log
-          </Notice.Button>
-        ) : undefined,
+        lastBuildErrorLink:
+          buildLogs && repository.slug ? (
+            <Notice.Button render={<Link to={buildLogPath(factoryId, repository.slug)} />}>
+              View in build log
+            </Notice.Button>
+          ) : undefined,
       }))}
       disabled={disabled}
       onReorder={ids => void onSave({ repositories: reorderPatch(ids.flatMap(id => byId.get(id) ?? [])) })}

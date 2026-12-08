@@ -103,6 +103,7 @@ export function ConnectRepositoriesPanel({ factory }: { factory: FactoryProject 
         {environmentQuery.data && (
           <RepositoriesBlock
             factoryId={factory.id}
+            buildLogs={environmentQuery.data.sandbox.capabilities.builds.available}
             repositories={environmentQuery.data.repositories}
             providers={providers}
             disabled={mutationPending || environmentQuery.isError || adding}
