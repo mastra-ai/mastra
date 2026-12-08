@@ -212,6 +212,18 @@ describe('KnowledgePageGraph timeline card rows and their lines', () => {
     });
   });
 
+  it('a real touch tap lights the row even when pointerleave fires before click', () => {
+    const opened: string[] = [];
+    renderGraph((_pageId, itemId) => opened.push(itemId));
+    // Browser order for a touch tap: pointerdown, pointerup, pointerleave, click.
+    fireEvent.pointerDown(row('i1'), { pointerType: 'touch' });
+    fireEvent.pointerUp(row('i1'), { pointerType: 'touch' });
+    fireEvent.pointerLeave(row('i1'), { pointerType: 'touch' });
+    fireEvent.click(row('i1'), { detail: 1 });
+    expect(opened).toEqual([]);
+    expect(row('i1').dataset.active).toBe('true');
+  });
+
   it('a tap on a row keeps its lines bright after the finger lifts, until a tap on empty canvas', () => {
     const opened: string[] = [];
     renderGraph((_pageId, itemId) => opened.push(itemId));

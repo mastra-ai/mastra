@@ -283,7 +283,6 @@ export function KnowledgeTimelineCard({
                     pointer.current = null;
                   }}
                   onPointerLeave={event => {
-                    pointer.current = null;
                     if (event.pointerType === 'mouse') onPointItem?.(null);
                   }}
                   onClick={event => {
