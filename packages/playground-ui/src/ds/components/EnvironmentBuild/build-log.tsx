@@ -225,7 +225,12 @@ function StepContent({
       {repoStep ? (
         <>
           <RepoBadge dir={repoStep.repo ?? ''} repo={repo} />
-          <span>{ACTIONS[repoStep.action]?.[status]}</span>
+          <span>
+            {/* A step the build died in never reported, so say what it was doing rather than that it failed. */}
+            {stopped && !outcome
+              ? `Stopped while ${ACTIONS[repoStep.action]?.running.toLowerCase()}`
+              : ACTIONS[repoStep.action]?.[status]}
+          </span>
           {repoStep.action === 'clone' && outcome?.path && <span>&nbsp;into {outcome.path}</span>}
           {repoStep.action === 'checkout' && <span>&nbsp;@ {shortSha(repoStep.args[1])}</span>}
           {repoStep.action === 'setup' && repoStep.args[0] && (

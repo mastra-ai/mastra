@@ -429,6 +429,41 @@ describe('Environment builds', () => {
     ).toBeNull();
   });
 
+  it('says a repository step was stopped, not that it failed, when the build died in it', async () => {
+    const holder = {
+      environment: environmentPayload({ build: { buildId: 'bld-1', attemptedAt: '2026-10-08T10:00:00Z' } }),
+    };
+    useFactory();
+    useEnvironment(holder);
+    const log = [
+      "[2026-10-08T10:00:00.000Z] [info] [builder 5/14] RUN sh .mastra-sandbox/mastra-repo clone hello 'https://github.com/octocat/hello'",
+      '[2026-10-08T10:00:01.000Z] [error] Build failed: An internal error occurred.',
+    ];
+    server.use(
+      http.get(`${ENVIRONMENT_URL}/builds/:buildId`, ({ params, request }) => {
+        const offset = new URL(request.url).searchParams.get('logsOffset');
+        const logs = offset === null ? undefined : log.slice(Number(offset));
+        return HttpResponse.json({
+          build: {
+            buildId: params.buildId,
+            status: 'failed',
+            error: 'An internal error occurred.',
+            ...(logs ? { logs } : {}),
+          },
+        });
+      }),
+    );
+
+    renderEnvironmentSettings();
+
+    const view = await screen.findByRole('region', { name: 'Build log' });
+    await waitFor(() => expect(logMessages(view)).toContain('5/14 hello Stopped while cloning'));
+    expect(view).not.toHaveTextContent('Failed to clone');
+    expect(
+      within(logRow(view, 'hello Stopped') as HTMLElement).getByLabelText('The build stopped during this step'),
+    ).toBeInTheDocument();
+  });
+
   it('streams a running build log by reading from where the last read ended', async () => {
     const holder = {
       environment: environmentPayload({ build: { buildId: 'bld-1', attemptedAt: '2026-10-08T10:00:00Z' } }),
