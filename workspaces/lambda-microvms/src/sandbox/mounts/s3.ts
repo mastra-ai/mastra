@@ -182,6 +182,11 @@ export async function mountS3(mountPath: string, config: LambdaMicrovmS3MountCon
   // buckets in other regions or S3-compatible services that validate the region.
   mountOptions.push(`endpoint=${config.region}`);
 
+  // s3fs looks for a `prefix/` folder object at startup and exits when there is none, which is how an empty prefix
+  // looks, and one that @mastra/s3 or the AWS CLI wrote to (they write no folder objects). compat_dir lets it find the
+  // directory by listing instead.
+  if (config.prefix) mountOptions.push('compat_dir');
+
   if (config.readOnly) {
     mountOptions.push('ro');
     logger.debug(`${LOG_PREFIX} Mounting as read-only`);

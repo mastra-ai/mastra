@@ -68,6 +68,18 @@ describe('mountS3', () => {
     expect(cmd).not.toContain('amazonaws');
   });
 
+  it('mounts a prefix with compat_dir, so one with no folder marker mounts, and the whole bucket without it', async () => {
+    // s3fs 1.95 exits at startup when it finds no `prefix/` object: an empty prefix, or one @mastra/s3 wrote to.
+    const prefixed = ctx();
+    await mountS3('/data', { type: 's3', bucket: 'my-bucket', region: 'eu-west-1', prefix: '/team/a/' }, prefixed);
+    const cmd = prefixed.runs.find(r => r.command.startsWith('s3fs'))!.command;
+    expect(cmd).toMatch(/^s3fs my-bucket:\/team\/a \/data /);
+    expect(cmd).toContain('-o compat_dir');
+    const whole = ctx();
+    await mountS3('/data', { type: 's3', bucket: 'my-bucket', region: 'eu-west-1' }, whole);
+    expect(whole.runs.find(r => r.command.startsWith('s3fs'))!.command).not.toContain('compat_dir');
+  });
+
   it('fails when s3fs exits 0 but nothing was mounted', async () => {
     const c = ctx(cmd => (cmd.includes('/proc/self/mountinfo') ? { exitCode: 1 } : {}));
     await expect(mountS3('/data', { type: 's3', bucket: 'my-bucket', region: 'eu-west-1' }, c)).rejects.toThrow(
