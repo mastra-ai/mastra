@@ -314,11 +314,14 @@ describe('Composer on a lazy user-session draft', () => {
 
   it('takes typing while the draft waits on its Factory, and sends nothing until the Factory loads', async () => {
     stubPreparingSession();
-    const factoryLoaded = Promise.withResolvers<void>();
+    let loadFactory = () => {};
+    const factoryLoaded = new Promise<void>(resolve => {
+      loadFactory = resolve;
+    });
     let sessionPosts = 0;
     server.use(
       http.get(`${TEST_BASE_URL}/web/factory/projects/${FACTORY_ID}`, async () => {
-        await factoryLoaded.promise;
+        await factoryLoaded;
         return HttpResponse.json({
           project: {
             id: FACTORY_ID,
@@ -343,6 +346,6 @@ describe('Composer on a lazy user-session draft', () => {
     expect(message).toHaveValue('typed early');
     expect(screen.getByRole('button', { name: 'Send message' })).toBeDisabled();
     expect(sessionPosts).toBe(0);
-    factoryLoaded.resolve();
+    loadFactory();
   });
 });
