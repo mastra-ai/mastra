@@ -374,8 +374,7 @@ describe('Environment builds', () => {
     expect(ready).toHaveAttribute('aria-expanded', 'false');
     expect(await screen.findByText('Step 3 failed: failed to run command: exit status 1')).toBeInTheDocument();
     const log = screen.getByRole('region', { name: 'Build log' });
-    await waitFor(() => expect(log).toHaveTextContent('ERR_PNPM_FETCH 404'));
-    expect(log).not.toHaveTextContent('[stderr]');
+    await waitFor(() => expect(logMessages(log)).toContain('[stderr] ERR_PNPM_FETCH 404'));
     expect(logMessages(log)).toContain('3/7 RUN pnpm install');
     expect(
       within(logRow(log, 'RUN pnpm install') as HTMLElement).getByLabelText('The build stopped during this step'),
@@ -462,6 +461,45 @@ describe('Environment builds', () => {
     expect(
       within(logRow(view, 'hello Stopped') as HTMLElement).getByLabelText('The build stopped during this step'),
     ).toBeInTheDocument();
+  });
+
+  it("shows E2B phases by icon, with a phase's later lines under its first", async () => {
+    const holder = {
+      environment: environmentPayload({ build: { buildId: 'bld-1', attemptedAt: '2026-10-08T10:00:00Z' } }),
+    };
+    useFactory();
+    useEnvironment(holder);
+    const log = [
+      '[2026-10-08T10:00:01.000Z] [info] [resize-disk] Resizing disk.',
+      '[2026-10-08T10:00:02.000Z] [info] [resize-disk] resize-disk: free 18967 -> 20510 MiB',
+      '[2026-10-08T10:00:03.000Z] [info] [finalize] Finalizing template build',
+      `[2026-10-08T10:00:04.000Z] [info] [optimize] Optimizing template [${'a'.repeat(64)}]`,
+    ];
+    server.use(
+      http.get(`${ENVIRONMENT_URL}/builds/:buildId`, ({ params, request }) => {
+        const offset = new URL(request.url).searchParams.get('logsOffset');
+        const logs = offset === null ? undefined : log.slice(Number(offset));
+        return HttpResponse.json({ build: { buildId: params.buildId, status: 'ready', ...(logs ? { logs } : {}) } });
+      }),
+    );
+
+    renderEnvironmentSettings();
+    const user = userEvent.setup();
+    await user.click(await screen.findByRole('button', { name: 'Build bld-1' }));
+
+    const view = await screen.findByRole('region', { name: 'Build log' });
+    await waitFor(() =>
+      expect(logMessages(view)).toEqual([
+        'Resizing disk.',
+        'resize-disk: free 18967 -> 20510 MiB',
+        'Finalizing template build',
+        'Optimizing template',
+      ]),
+    );
+    expect(within(logRow(view, 'Resizing disk.') as HTMLElement).getByLabelText('Resize disk')).toBeInTheDocument();
+    expect(within(logRow(view, 'resize-disk: free') as HTMLElement).queryByLabelText('Resize disk')).toBeNull();
+    expect(within(logRow(view, 'Finalizing') as HTMLElement).getByLabelText('Finalize')).toBeInTheDocument();
+    expect(within(logRow(view, 'Optimizing') as HTMLElement).getByLabelText('Optimize')).toBeInTheDocument();
   });
 
   it('streams a running build log by reading from where the last read ended', async () => {
@@ -616,7 +654,7 @@ describe('Environment builds', () => {
     expect(logMessages(view)).toEqual([
       '4/9 hello Cloned into /home/user/hello',
       '5/9 hello Ran setup pnpm i && pnpm build',
-      'built',
+      '[stdout] built',
       '6/9 docs Failed to clone into /home/user/docs',
       'fatal: repository not found',
       '7/9 Setup pnpm -r build',
@@ -694,12 +732,16 @@ describe('Environment builds', () => {
   it('hides DEBUG by default, shows it when turned on, and copies the whole log', async () => {
     serveLevelLog();
     const { user, view } = await openLogShowing(undefined);
-    await waitFor(() => expect(logMessages(view)).toEqual(['1/2 RUN pnpm install', 'deprecated package']));
+    await waitFor(() => expect(logMessages(view)).toEqual(['1/2 RUN pnpm install', '[stderr] deprecated package']));
     expect(levelToggle('Debug')).toHaveAttribute('aria-pressed', 'false');
 
     await user.click(levelToggle('Debug'));
     await waitFor(() =>
-      expect(logMessages(view)).toEqual(['1/2 RUN pnpm install', 'Uploading layer: c4d0e9eb', 'deprecated package']),
+      expect(logMessages(view)).toEqual([
+        '1/2 RUN pnpm install',
+        'Uploading layer: c4d0e9eb',
+        '[stderr] deprecated package',
+      ]),
     );
     // Times count from the log's first line.
     expect(logRow(view, 'Uploading layer')).toHaveTextContent('4.3s');
@@ -713,10 +755,10 @@ describe('Environment builds', () => {
   it('hides a level when its toggle is turned off, and brings it back when turned on', async () => {
     serveLevelLog();
     const { user, view } = await openLogShowing(['warn']);
-    await waitFor(() => expect(logMessages(view)).toEqual(['deprecated package']));
+    await waitFor(() => expect(logMessages(view)).toEqual(['[stderr] deprecated package']));
 
     await user.click(levelToggle('Info'));
-    await waitFor(() => expect(logMessages(view)).toEqual(['1/2 RUN pnpm install', 'deprecated package']));
+    await waitFor(() => expect(logMessages(view)).toEqual(['1/2 RUN pnpm install', '[stderr] deprecated package']));
     await user.click(levelToggle('Warn'));
     await waitFor(() => expect(logMessages(view)).toEqual(['1/2 RUN pnpm install']));
   });

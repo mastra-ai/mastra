@@ -1,4 +1,4 @@
-import { Check, CircleAlert, FolderGit2, X } from 'lucide-react';
+import { Check, FolderGit2, Gauge, HardDrive, PackageCheck, ScrollText, ShieldCheck, X } from 'lucide-react';
 import { useEffect, useMemo, useRef, useState } from 'react';
 import type { ReactNode } from 'react';
 import { z } from 'zod/v4';
@@ -99,6 +99,15 @@ const ACTIONS: Record<string, Record<StepState, string>> = {
   done: { running: 'Finish', ok: 'Finish', failed: 'Finish', none: 'Finish' },
 };
 
+/** Icons for E2B's own build phases, shown in the status slot in place of the phase's name. */
+const PHASES: Record<string, { name: string; icon: ReactNode }> = {
+  config: { name: 'Configure', icon: <ScrollText className="size-icon-sm" /> },
+  certs: { name: 'Certificates', icon: <ShieldCheck className="size-icon-sm" /> },
+  'resize-disk': { name: 'Resize disk', icon: <HardDrive className="size-icon-sm" /> },
+  finalize: { name: 'Finalize', icon: <PackageCheck className="size-icon-sm" /> },
+  optimize: { name: 'Optimize', icon: <Gauge className="size-icon-sm" /> },
+};
+
 type RepoInfo = { name: string; icon: ReactNode };
 
 /** The repository as a badge: its host's icon and folder name, with its full name on hover. */
@@ -179,6 +188,7 @@ function StepContent({
   repo,
   text,
   at,
+  phase,
 }: {
   label: string | undefined;
   cached: boolean;
@@ -190,6 +200,8 @@ function StepContent({
   repo: RepoInfo | undefined;
   text: string;
   at: number | undefined;
+  /** A named E2B phase (`resize-disk`, `finalize`, …) with an icon, shown instead of its name. */
+  phase?: { name: string; icon: ReactNode };
 }) {
   const repoStep = step && step.action in ACTIONS ? step : undefined;
   const status = outcome?.status === 'failed' || stopped ? 'failed' : outcome ? 'ok' : running ? 'running' : 'none';
@@ -211,17 +223,23 @@ function StepContent({
               ? 'Cached'
               : setupStep && status === 'none'
                 ? 'Setup command'
-                : statusLabel(status, step, outcome)
+                : phase && status === 'none'
+                  ? phase.name
+                  : statusLabel(status, step, outcome)
         }
         idle={
           cached ? (
             <IconZap aria-label="Cached" className="size-icon-sm text-badge-green-foreground" />
           ) : setupStep ? (
             <WorkspacesIcon aria-label="Setup command" className="size-icon-sm" />
+          ) : phase ? (
+            <span aria-label={phase.name} className="inline-flex text-muted-foreground">
+              {phase.icon}
+            </span>
           ) : undefined
         }
       />
-      {label && <span className="mr-2 text-muted-foreground">{label}</span>}
+      {label && !phase && <span className="mr-2 text-muted-foreground">{label}</span>}
       {repoStep ? (
         <>
           <RepoBadge dir={repoStep.repo ?? ''} repo={repo} />
@@ -291,6 +309,8 @@ function toViewLine(
   repos: Map<string, RepoInfo>,
   stepFailed: boolean,
   stopped: boolean,
+  /** A later line of the same named phase, which reads as output under the phase's first line. */
+  continues: boolean,
 ): BuildLogViewLine {
   const level = (LEVELS as readonly string[]).includes(line.level ?? '') ? (line.level as LogLevel) : undefined;
   const base = {
@@ -317,33 +337,42 @@ function toViewLine(
       message: `${stepMark(line.result)}${words}${line.result.error ? `: ${line.result.error}` : ''}`,
     };
   }
-  // A step's output lines up under the step's number, the status slot left open. Tools also write progress to
-  // stderr, so stderr reads as a warning unless its step failed, and its icon says where the line came from.
+  // A step's output lines up under the step's number, beside a guide line in the status slot, and keeps its
+  // `[stdout]` / `[stderr]` tag. Tools also write progress to stderr, so stderr reads as a warning unless its
+  // step failed.
   if (line.kind === 'stdout' || line.kind === 'stderr') {
     const stderr = line.kind === 'stderr';
     const tone = stepFailed ? 'text-destructive-indicator' : 'text-warning-indicator';
     return {
       ...base,
-      message: line.text,
+      message: `[${line.kind}] ${line.text}`,
       content: (
         <span className="inline-flex items-center self-stretch">
           <span className="mr-2 inline-flex w-4 shrink-0 justify-center self-stretch">
-            {!stderr && <span aria-hidden className="border-l border-border" />}
-            {stderr && (
-              <Tooltip>
-                <TooltipTrigger
-                  render={<CircleAlert aria-label="Written to stderr" className={cn('size-icon-sm', tone)} />}
-                />
-                <TooltipContent side="top">Written to stderr</TooltipContent>
-              </Tooltip>
-            )}
+            <span aria-hidden className="border-l border-border" />
           </span>
+          <span className="mr-2 text-muted-foreground">{`[${line.kind}]`}</span>
           <span className={cn(stderr && tone)}>{line.text}</span>
         </span>
       ),
     };
   }
   if (!header) return { ...base, message: line.text };
+  if (continues) {
+    return {
+      ...base,
+      message: withPrefix(line.text),
+      content: (
+        <span className="inline-flex items-center self-stretch">
+          <span className="mr-2 inline-flex w-4 shrink-0 justify-center self-stretch">
+            <span aria-hidden className="border-l border-border" />
+          </span>
+          <span>{line.text}</span>
+        </span>
+      ),
+    };
+  }
+  const phase = !line.step && line.label ? PHASES[line.label.toLowerCase()] : undefined;
   const stepRunning = running && !line.outcome;
   const words = line.repoStep ? repoStepWords(line.repoStep, line.outcome, stepRunning) : line.text;
   return {
@@ -361,6 +390,7 @@ function toViewLine(
         repo={line.repoStep?.repo ? repos.get(line.repoStep.repo) : undefined}
         text={line.repoStep ? stripAnsi(words) : line.text}
         at={line.at}
+        phase={phase}
       />
     ),
   };
@@ -421,10 +451,27 @@ export function EnvironmentBuildLog({
       if (line.kind === 'step') step = line;
       return step?.outcome?.status === 'failed';
     });
+    // Later lines of a named phase (`[resize-disk] resize-disk: free …`) sit under its first line.
+    const continues = parsed.map(
+      (line, index) =>
+        line.kind === 'step' &&
+        !line.step &&
+        line.label !== undefined &&
+        line.label.toLowerCase() in PHASES &&
+        parsed.slice(0, index).findLast(previous => previous.kind === 'step')?.label === line.label,
+    );
     return parsed
       .map((line, index) => ({
         line,
-        view: toViewLine(line, index + 1, line === running, repos, failedStep[index] === true, line === stopped),
+        view: toViewLine(
+          line,
+          index + 1,
+          line === running,
+          repos,
+          failedStep[index] === true,
+          line === stopped,
+          continues[index] === true,
+        ),
       }))
       .filter(({ line }) => !line.paired || (line.result?.status === 'failed' && line.result.error))
       .map(({ view }) => view);
