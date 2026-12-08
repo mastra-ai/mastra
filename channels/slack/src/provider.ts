@@ -168,9 +168,6 @@ export class SlackProvider implements ChannelProvider {
   #storageResolved = false;
   #manifestClient?: SlackManifestClient;
 
-  /** Slash command configs keyed by webhookId (restored from installation data) */
-  readonly #slashCommands = new Map<string, StoredSlashCommand[]>();
-
   /** SlackAdapter instances keyed by installation ID */
   readonly #adapters = new Map<string, SlackAdapter>();
 
@@ -762,11 +759,6 @@ export class SlackProvider implements ChannelProvider {
 
     this.#adapters.set(installation.id, adapter);
 
-    // Restore slash commands from installation data
-    if (installation.slashCommands?.length) {
-      this.#slashCommands.set(installation.webhookId, installation.slashCommands);
-    }
-
     // Create/get channels and register the adapter. Controllers route inbound
     // messages into controller sessions via AgentControllerChannels; plain
     // agents route into the agent via AgentChannels.
@@ -837,7 +829,6 @@ export class SlackProvider implements ChannelProvider {
         );
         // Clean up local state
         this.#adapters.delete(installation.id);
-        this.#slashCommands.delete(installation.webhookId);
         await this.#deleteInstallation(installation.id);
       } else {
         console.error(`[Slack] Failed to update manifest for "${installation.agentId}":`, err);
@@ -1236,11 +1227,6 @@ export class SlackProvider implements ChannelProvider {
     });
     await this.#savePendingInstallation(pendingInstallation);
 
-    // Store slash command configs for this webhook
-    if (normalizedCommands.length) {
-      this.#slashCommands.set(webhookId, normalizedCommands);
-    }
-
     return {
       type: 'oauth' as const,
       installationId,
@@ -1273,9 +1259,8 @@ export class SlackProvider implements ChannelProvider {
           console.warn(`[Slack] Failed to delete Slack app ${installation.appId}:`, err);
         }
 
-        // Remove adapter and command handlers
+        // Remove adapter
         this.#adapters.delete(installation.id);
-        this.#slashCommands.delete(installation.webhookId);
       } else if (record.status === 'pending') {
         // A pending installation already minted a real Slack app via the
         // manifest API (OAuth was just never completed). Delete that app too,
@@ -1565,11 +1550,6 @@ export class SlackProvider implements ChannelProvider {
       });
       this.#adapters.set(installation.id, adapter);
 
-      // Load slash commands into memory
-      if (installation.slashCommands?.length) {
-        this.#slashCommands.set(installation.webhookId, installation.slashCommands);
-      }
-
       // Notify callback
       if (this.#channelConfig.onInstall) {
         await this.#channelConfig.onInstall(installation);
@@ -1735,8 +1715,9 @@ export class SlackProvider implements ChannelProvider {
     const params = parseSlackFormBody(rawBody);
     const command = params.command;
 
-    const commands = this.#slashCommands.get(webhookId);
-    const commandConfig = commands?.find(cmd => cmd.command === command);
+    // Read commands from the stored installation, not process memory: another worker
+    // may have completed the install after this one started.
+    const commandConfig = installation.slashCommands?.find(cmd => cmd.command === command);
 
     if (!commandConfig) {
       return c.json({ response_type: 'ephemeral', text: `Unknown command: ${command}` });

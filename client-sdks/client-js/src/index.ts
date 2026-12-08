@@ -21,6 +21,7 @@ export type {
   KnowledgeChangeNotice,
   KnowledgeGraphResponse,
   KnowledgeInstanceSummary,
+  KnowledgeItemLinksResponse,
   KnowledgeLinkCountsResponse,
   KnowledgePageLinksResponse,
   KnowledgePageResponse,

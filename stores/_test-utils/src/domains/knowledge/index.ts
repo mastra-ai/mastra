@@ -138,6 +138,7 @@ export function createKnowledgeLegacyUpgradeTests(fixture: KnowledgeLegacyUpgrad
 }
 
 export { createKnowledgeHeldScopeTests } from './held-scopes';
+export { createKnowledgeItemTypeTests } from './item-types';
 export { createKnowledgePersonaScopeTests } from './persona-scopes';
 export { createKnowledgeHostWriteTests } from './host-writes';
 export { createKnowledgePageStoreTests, createKnowledgeUnicodeCaseSearchTests } from './pages';

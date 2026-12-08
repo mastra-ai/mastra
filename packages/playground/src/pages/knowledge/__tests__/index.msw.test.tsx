@@ -1,20 +1,23 @@
-import type { KnowledgeLinkCountsResponse } from '@mastra/client-js';
+import type { KnowledgeItemLinksResponse, KnowledgeLinkCountsResponse } from '@mastra/client-js';
 import { TooltipProvider } from '@mastra/playground-ui/components/Tooltip';
 import { LinkComponentProvider } from '@mastra/playground-ui/lib/framework';
 import { fireEvent, screen, waitFor, within } from '@testing-library/react';
 import { http, HttpResponse } from 'msw';
 import { Route, Routes, useLocation } from 'react-router';
-import { afterEach, describe, expect, it } from 'vitest';
+import { afterEach, beforeAll, describe, expect, it } from 'vitest';
 import KnowledgePage from '..';
 import {
   emptyKnowledgeGraph,
   knowledgeGraph,
   knowledgeGraphWithGrants,
+  knowledgeGraphWithTimeline,
+  knowledgeTreeLevelWithTimeline,
   knowledgeInstances,
   noKnowledgeInstances,
   knowledgeTreeLevel,
   knowledgeTreeLevelWithChargebacks,
   paymentsActivity,
+  runbookTimelineItems,
   paymentsPage,
   paymentsPageMarkdownView,
   paymentsPageView,
@@ -22,6 +25,9 @@ import {
   paymentsUpdatedNotice,
   runbookSearch,
   runbookPage,
+  runbookPageView,
+  runbookOldItem,
+  noPageLinks,
   knowledgeGraphWithDisplayLabel,
 } from './fixtures/knowledge';
 import { Link } from '@/lib/link';
@@ -334,6 +340,128 @@ describe('Knowledge page', () => {
       fireEvent.click(screen.getByRole('tab', { name: 'Graph' }));
       expect(await screen.findByTestId('knowledge-graph-container')).toBeTruthy();
       expect(screen.queryByRole('region', { name: 'Selected page' })).toBeNull();
+    });
+  });
+
+  describe('when an older timeline item is opened by its link', () => {
+    it('loads the selected item directly without replacing the normal list', async () => {
+      withInstance(knowledgeGraphWithTimeline);
+      let directReads = 0;
+      server.use(
+        http.get(`${api}/main/pages/page-runbook`, () => HttpResponse.json(runbookPageView)),
+        http.get(`${api}/main/pages/page-runbook/links`, () => HttpResponse.json(noPageLinks)),
+        http.get(`${api}/main/pages/page-runbook/sequence`, ({ request }) => {
+          if (new URL(request.url).searchParams.get('itemId') === 'old') {
+            directReads++;
+            return HttpResponse.json(runbookOldItem);
+          }
+          return HttpResponse.json(runbookTimelineItems);
+        }),
+      );
+      renderPage('/knowledge?view=page&page=page-runbook&item=old');
+      expect(await screen.findByText('First rollout months ago')).toBeTruthy();
+      expect(await screen.findByText('Paused rollout')).toBeTruthy();
+      expect(directReads).toBe(1);
+    });
+  });
+
+  describe('when a timeline is selected in the graph', () => {
+    beforeAll(() => {
+      // React Flow re-measures a node whose type changes (circle to card) and reads the pane zoom from this.
+      window.DOMMatrixReadOnly ??= class {
+        m22 = 1;
+      } as unknown as typeof DOMMatrixReadOnly;
+    });
+    const openCard = (sequence: () => Response, itemLinks: () => Response) => {
+      withInstance(knowledgeGraphWithTimeline);
+      server.use(
+        http.get(`${api}/main/link-counts`, () =>
+          HttpResponse.json({ counts: {} } satisfies KnowledgeLinkCountsResponse),
+        ),
+        http.get(`${api}/main/pages/page-runbook`, () => HttpResponse.json(runbookPageView)),
+        http.get(`${api}/main/tree`, ({ request }) =>
+          HttpResponse.json(knowledgeTreeLevelWithTimeline(new URL(request.url).searchParams.get('parentId'))),
+        ),
+        http.get(`${api}/main/pages/page-runbook/links`, () => HttpResponse.json(noPageLinks)),
+        http.get(`${api}/main/pages/page-runbook/sequence`, sequence),
+        http.get(`${api}/main/pages/page-runbook/item-links`, itemLinks),
+      );
+      renderPage('/knowledge?view=graph&page=page-runbook');
+    };
+    // The card node is drawn again as its data arrives, so each check reads the one on screen now.
+    const cardText = () => screen.getByTestId('knowledge-timeline-card').textContent ?? '';
+
+    it('polls the card items and links when the server cannot stream changes', async () => {
+      let itemReads = 0;
+      let linkReads = 0;
+      openCard(
+        () => {
+          itemReads++;
+          return HttpResponse.json(runbookTimelineItems);
+        },
+        () => {
+          linkReads++;
+          return HttpResponse.json({ items: [], pages: [], endItems: [] } satisfies KnowledgeItemLinksResponse);
+        },
+      );
+      await waitFor(() => expect(linkReads).toBe(1));
+      await waitFor(
+        () => {
+          expect(itemReads).toBeGreaterThan(1);
+          expect(linkReads).toBeGreaterThan(1);
+        },
+        { timeout: 7_000 },
+      );
+    }, 10_000);
+
+    it('says the items could not load when the timeline read fails, not that it has none', async () => {
+      openCard(
+        () => HttpResponse.json({ error: 'boom' }, { status: 500 }),
+        () => HttpResponse.json({ error: 'unused' }, { status: 500 }),
+      );
+      await waitFor(() => expect(cardText()).toContain('Couldn’t load items.'));
+      expect(cardText()).not.toContain('No items yet.');
+    });
+
+    it('still lists the items when only their links fail to load', async () => {
+      openCard(
+        () => HttpResponse.json(runbookTimelineItems),
+        () => HttpResponse.json({ error: 'Not implemented' }, { status: 501 }),
+      );
+      await waitFor(() => expect(cardText()).toContain('Rolled out'));
+      expect(cardText()).toContain('Paused rollout');
+      expect(cardText()).not.toContain('Couldn’t load items.');
+    });
+
+    it('says the links could not load when only their read fails, not that the items have none', async () => {
+      openCard(
+        () => HttpResponse.json(runbookTimelineItems),
+        () => HttpResponse.json({ error: 'boom' }, { status: 500 }),
+      );
+      await waitFor(() => expect(cardText()).toContain('Couldn’t load links.'), { timeout: 7_000 });
+      expect(cardText()).toContain('Rolled out');
+    }, 10_000);
+
+    it('marks a row count as a lower bound when the read cut its links short', async () => {
+      const edge = {
+        from: { pageId: 'page-payments', itemId: null },
+        to: { pageId: 'page-runbook', itemId: 'item-1' },
+        count: 1,
+      };
+      openCard(
+        () => HttpResponse.json(runbookTimelineItems),
+        () =>
+          HttpResponse.json({
+            items: [
+              { itemId: 'item-1', in: { edges: [edge], more: true }, out: { edges: [], more: false } },
+              { itemId: 'item-2', in: { edges: [], more: false }, out: { edges: [], more: false } },
+            ],
+            pages: [],
+            endItems: [],
+          } satisfies KnowledgeItemLinksResponse),
+      );
+      const count = await screen.findByLabelText('1 or more incoming links');
+      expect(count.textContent).toBe('→1+');
     });
   });
 

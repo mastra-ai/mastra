@@ -2,7 +2,12 @@ import * as coreKnowledge from '@mastra/core/knowledge';
 import type { Knowledge, KnowledgeChangeEvent } from '@mastra/core/knowledge';
 import type { Mastra } from '@mastra/core/mastra';
 import type { RequestContext } from '@mastra/core/request-context';
-import type { KnowledgeReadScope, KnowledgeSequenceItemRecord, KnowledgeStorage } from '@mastra/core/storage';
+import type {
+  KnowledgeNote,
+  KnowledgeReadScope,
+  KnowledgeSequenceItemRecord,
+  KnowledgeStorage,
+} from '@mastra/core/storage';
 import { MASTRA_KNOWLEDGE_PRINCIPALS_KEY } from '../constants';
 import { MastraFGAPermissions } from '../fga-permissions';
 import { HTTPException } from '../http-exception';
@@ -12,6 +17,8 @@ import {
   knowledgeEventsResponseSchema,
   knowledgeGraphQuerySchema,
   knowledgeGraphResponseSchema,
+  knowledgeItemLinksQuerySchema,
+  knowledgeItemLinksResponseSchema,
   knowledgePagePathParams,
   knowledgePageQuerySchema,
   knowledgePageResponseSchema,
@@ -256,6 +263,36 @@ export const GET_KNOWLEDGE_TREE_ROUTE = createRoute({
   },
 });
 
+/**
+ * A caller sees a stamped note or item when it can read one of its stamp scopes, and is shown only
+ * those. Reads which of `stamped` the caller can read once, and returns the filter to apply.
+ */
+async function readableStampFilter(
+  store: KnowledgeStorage,
+  stamped: Array<string[] | null | undefined>,
+  read: KnowledgeReadScope,
+): Promise<(ids: string[]) => string[]> {
+  if (read === 'all') return ids => ids;
+  const ids = [...new Set(stamped.flatMap(list => list ?? []))];
+  const readable = new Set((await store.getPages({ ids, read })).map(page => page.id));
+  return ids => ids.filter(id => readable.has(id));
+}
+
+async function withReadableStamps<T extends { notes: KnowledgeNote[]; mentionedBy: KnowledgeNote[] }>(
+  store: KnowledgeStorage,
+  view: T,
+  read: KnowledgeReadScope,
+): Promise<T> {
+  const notes = [...view.notes, ...view.mentionedBy];
+  const keep = await readableStampFilter(
+    store,
+    notes.map(note => note.stampScopeIds),
+    read,
+  );
+  const project = (note: KnowledgeNote) => ({ ...note, stampScopeIds: keep(note.stampScopeIds) });
+  return { ...view, notes: view.notes.map(project), mentionedBy: view.mentionedBy.map(project) };
+}
+
 export const GET_KNOWLEDGE_PAGE_ROUTE = createRoute({
   method: 'GET',
   path: '/knowledge/:knowledgeKey/pages/:pageId',
@@ -271,8 +308,9 @@ export const GET_KNOWLEDGE_PAGE_ROUTE = createRoute({
   handler: async ({ mastra, requestContext, knowledgeKey, pageId, noteCursor, noteLimit }) => {
     try {
       const { instance, store, read, readers } = await resolveStore(mastra, requestContext, knowledgeKey);
-      const view = await readers.readKnowledgePage(store, { pageId, read, noteCursor, noteLimit });
-      if (!view) throw new HTTPException(404, { message: 'Knowledge page not found' });
+      const found = await readers.readKnowledgePage(store, { pageId, read, noteCursor, noteLimit });
+      if (!found) throw new HTTPException(404, { message: 'Knowledge page not found' });
+      const view = await withReadableStamps(store, found, read);
       const label = <T extends { isScope: boolean; declaration?: string }>(page: T) => withDisplayLabel(instance, page);
       // Stores without sequences (and older cores) send none, and the explorer shows a plain page.
       const record = await store.sequences?.getSequence({ pageId: view.page.id });
@@ -406,22 +444,32 @@ export const SEARCH_KNOWLEDGE_ROUTE = createRoute({
         ...(scopeId?.length ? { scopeIds: scopeId } : {}),
         limit,
       });
-      return { results: results.map(hit => ({ ...hit, page: withDisplayLabel(instance, hit.page) })) };
+      const notes = results.flatMap(hit => (hit.type === 'note' ? [hit.note] : []));
+      const keep = await readableStampFilter(
+        store,
+        notes.map(note => note.stampScopeIds),
+        read,
+      );
+      return {
+        results: results.map(hit => ({
+          ...hit,
+          ...(hit.type === 'note' ? { note: { ...hit.note, stampScopeIds: keep(hit.note.stampScopeIds) } } : {}),
+          page: withDisplayLabel(instance, hit.page),
+        })),
+      };
     } catch (error) {
       return handleError(error, 'Error searching Knowledge');
     }
   },
 });
 
-/** A caller sees an item when it can read one of its stamp scopes; it is shown only those. */
 async function readableStamps(store: KnowledgeStorage, items: KnowledgeSequenceItemRecord[], read: KnowledgeReadScope) {
-  if (read === 'all') return items.map(item => ({ ...item }));
-  const stamped = [...new Set(items.flatMap(item => item.stampScopeIds ?? []))];
-  const readable = new Set((await store.getPages({ ids: stamped, read })).map(page => page.id));
-  return items.map(item => ({
-    ...item,
-    stampScopeIds: item.stampScopeIds && item.stampScopeIds.filter(id => readable.has(id)),
-  }));
+  const keep = await readableStampFilter(
+    store,
+    items.map(item => item.stampScopeIds),
+    read,
+  );
+  return items.map(item => ({ ...item, stampScopeIds: item.stampScopeIds && keep(item.stampScopeIds) }));
 }
 
 export const GET_KNOWLEDGE_SEQUENCE_ROUTE = createRoute({
@@ -447,6 +495,7 @@ export const GET_KNOWLEDGE_SEQUENCE_ROUTE = createRoute({
     type,
     untyped,
     includeDeleted,
+    itemId,
     q,
     cursor,
     limit,
@@ -458,6 +507,11 @@ export const GET_KNOWLEDGE_SEQUENCE_ROUTE = createRoute({
       const page = await store.getPage({ id: pageId, read });
       const sequence = page ? await sequences.getSequence({ pageId: page.id }) : null;
       if (!page || !sequence) throw new HTTPException(404, { message: 'Knowledge sequence not found' });
+      if (itemId) {
+        const item = await sequences.getItem({ sequenceId: page.id, id: itemId, read });
+        if (!item || item.deletedAt) throw new HTTPException(404, { message: 'Knowledge item not found' });
+        return { items: await readableStamps(store, [item], read), nextCursor: null };
+      }
       if (sequence.orderBy === 'position' && (since || until)) {
         throw new HTTPException(400, { message: 'A position sequence has no date range; leave out since and until.' });
       }
@@ -490,6 +544,61 @@ export const GET_KNOWLEDGE_SEQUENCE_ROUTE = createRoute({
       return { items: await readableStamps(store, result.items, read), nextCursor: result.nextCursor };
     } catch (error) {
       return handleError(error, 'Error reading Knowledge sequence');
+    }
+  },
+});
+
+/** At most this many other-end items get a title in one item-links read, so the read stays bounded. */
+const MAX_ITEM_LINK_END_TITLES = 40;
+
+export const GET_KNOWLEDGE_ITEM_LINKS_ROUTE = createRoute({
+  method: 'GET',
+  path: '/knowledge/:knowledgeKey/pages/:pageId/item-links',
+  responseType: 'json',
+  pathParamSchema: knowledgePagePathParams,
+  queryParamSchema: knowledgeItemLinksQuerySchema,
+  responseSchema: knowledgeItemLinksResponseSchema,
+  summary: "Read the links in and out of a timeline's items",
+  description:
+    "Returns, for up to 20 items on one timeline page, the [[page@item]] and [[page]] links into and out of each item, the limit split between the items per direction with at least 1 each, with more set when an item has more (this route has no cursor). A link counts only while the caller can read both ends, item stamps included; an item the caller can't see is left out. pages are the readable pages at the other ends; endItems give the title and type of up to 40 items at the other ends. 404 when the page is not a timeline the caller can read; 501 when the store has no link index.",
+  tags: ['Knowledge'],
+  requiresAuth: true,
+  handler: async ({ mastra, requestContext, knowledgeKey, pageId, itemId, limit }) => {
+    try {
+      const { instance, store, read } = await resolveStore(mastra, requestContext, knowledgeKey);
+      const readItemLinks = (coreKnowledge as Partial<typeof coreKnowledge>).readKnowledgeItemLinks;
+      const sequences = store.sequences;
+      if (!readItemLinks || !sequences) {
+        throw new HTTPException(501, { message: 'This Knowledge store has no item link index.' });
+      }
+      const page = await store.getPage({ id: pageId, read });
+      const sequence = page ? await sequences.getSequence({ pageId: page.id }) : null;
+      if (!page || !sequence) throw new HTTPException(404, { message: 'Knowledge sequence not found' });
+      const links = await readItemLinks(store, { pageId: page.id, itemIds: itemId, read, limit });
+      if (!links) throw new HTTPException(501, { message: 'This Knowledge store has no item link index.' });
+      const asked = new Set(itemId);
+      const endKeys = new Map<string, { pageId: string; itemId: string }>();
+      for (const item of links.items) {
+        for (const end of [...item.in.edges.map(edge => edge.from), ...item.out.edges.map(edge => edge.to)]) {
+          if (!end.itemId || (end.pageId === page.id && asked.has(end.itemId))) continue;
+          endKeys.set(`${end.pageId}\u0000${end.itemId}`, { pageId: end.pageId, itemId: end.itemId });
+        }
+      }
+      const endItems = (
+        await Promise.all(
+          [...endKeys.values()].slice(0, MAX_ITEM_LINK_END_TITLES).map(async end => {
+            const item = await sequences.getItem({ sequenceId: end.pageId, id: end.itemId, read });
+            return item && !item.deletedAt ? { ...end, title: item.title, type: item.type } : null;
+          }),
+        )
+      ).filter(end => end !== null);
+      return {
+        items: links.items,
+        pages: links.pages.map(other => ({ ...withDisplayLabel(instance, other) })),
+        endItems,
+      };
+    } catch (error) {
+      return handleError(error, 'Error reading Knowledge item links');
     }
   },
 });
