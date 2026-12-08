@@ -6,6 +6,7 @@ import type { SourceControlSessionLookup } from '../session/factory-session.js';
 import { isFactoryPrincipalId } from '../storage/domains/projects/base.js';
 import type { FactoryProjectsStorage } from '../storage/domains/projects/base.js';
 import type { SourceControlSession } from '../storage/domains/source-control/base.js';
+import { FACTORY_SESSION_NOTIFICATION_SOURCE } from '../tools/deliver.js';
 import { UUID_PATTERN } from './contracts.js';
 import type { RouteAuth } from './route.js';
 
@@ -65,6 +66,7 @@ const ACTIVE_RUNS_PATH = /\/agent-controller\/[^/]+\/active-runs\/?$/;
 const SWITCH_MODEL_PATH = /\/agent-controller\/[^/]+\/sessions\/[^/]+\/model\/?$/;
 const SET_STATE_PATH = /\/agent-controller\/[^/]+\/sessions\/[^/]+\/state\/?$/;
 const SESSION_MODEL_PATH = /^\/web\/config\/session-model\/?$/;
+const SESSION_NOTIFICATIONS_PATH = /\/agent-controller\/[^/]+\/sessions\/[^/]+\/notifications\/?$/;
 
 /** A form field as the server adapter reads it: JSON when it parses, else the raw text. */
 function parseFormField(value: string): unknown {
@@ -250,6 +252,27 @@ export function createSessionAccessGuard({
     if (!isActiveRuns) return next();
     await next();
     await filterActiveRuns(ctx, resourceId => canReachResource(resourceId, viewer));
+  };
+}
+
+/**
+ * Keeps `factory-session` notifications to Factory's messaging tools. The rate
+ * check and the reply tool trust the sender attributes and rate slots on those
+ * records, and the agent controller's notifications route would otherwise let
+ * anyone who can reach a session write them with any values. That route takes
+ * `source` as sent, without trimming or case folding, and the stores match it
+ * exactly, so an exact comparison refuses every record the rate check would
+ * read. Installed with and without auth: the source is reserved either way.
+ */
+export function createReservedNotificationSourceGuard(): MiddlewareHandler {
+  return async (c, next) => {
+    const ctx = c as unknown as Context;
+    if (ctx.req.method !== 'POST' || !SESSION_NOTIFICATIONS_PATH.test(ctx.req.path)) return next();
+    if ((await bodyValue(ctx, 'source')) !== FACTORY_SESSION_NOTIFICATION_SOURCE) return next();
+    return c.json(
+      { error: `Only Factory's messaging tools can send ${FACTORY_SESSION_NOTIFICATION_SOURCE} notifications` },
+      403,
+    );
   };
 }
 

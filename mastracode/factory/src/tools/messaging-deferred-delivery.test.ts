@@ -9,12 +9,15 @@ import {
   setCredentialStoreProvider,
 } from '@mastra/code-sdk/agents/credential-resolver';
 import { EventEmitterPubSub } from '@mastra/core/events';
+import { Mastra } from '@mastra/core/mastra';
 import { dispatchDueNotifications } from '@mastra/core/notifications';
 import { RequestContext } from '@mastra/core/request-context';
+import { createHonoServer } from '@mastra/deployer/server';
 import { LibSQLStore } from '@mastra/libsql';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
 import { createSessionAsRowOwner } from '../integrations/subscription-session.js';
+import { createReservedNotificationSourceGuard } from '../routes/session-access.js';
 import { createSourceControlSessionLookup } from '../session/factory-session.js';
 import { createFactoryStorageForTests } from '../storage/test-utils.js';
 import { SIGNAL_RATE_LIMIT, SIGNAL_RATE_WINDOW_MS, createFactoryMessagingTools } from './messaging-tools.js';
@@ -161,6 +164,44 @@ async function startInstance(sessions: Awaited<ReturnType<typeof seedSessions>>[
   return code;
 }
 
+/** `factory_signal_session` as the sender's session runs it, on `code`'s controller and notification store. */
+function senderSignal({
+  seed,
+  project,
+  sessions,
+  code,
+}: Awaited<ReturnType<typeof seedSessions>> & { code: Awaited<ReturnType<typeof startInstance>> }) {
+  const scope: FactoryToolScope = {
+    orgId: ORG,
+    factoryProjectId: project.id,
+    userId: 'user-sender',
+    sessionId: SENDER,
+    resourceId: SENDER,
+    threadId: SENDER,
+    kind: 'user',
+    interactive: true,
+  };
+  const tools = createFactoryMessagingTools(scope, {
+    sessions,
+    workItems: seed.workItems,
+    auditRecorder: { record: async () => null } as never,
+    messaging: async () => {
+      const notifications = (await code.controller.getMastra()!.getStorage()!.getStore('notifications'))!;
+      return { controller: code.controller, notifications, agent: code.codeAgent };
+    },
+  }) as unknown as Record<
+    string,
+    {
+      execute: (
+        input: unknown,
+        context: unknown,
+      ) => Promise<{ delivered: string; deliverAt?: string; notificationId?: string }>;
+    }
+  >;
+  return (message: string, priority: 'low' | 'medium' = 'medium') =>
+    tools.factory_signal_session!.execute({ sessionId: TARGET, message, priority }, {});
+}
+
 /**
  * The sender has used its cap on the target's thread over the last few
  * minutes. A first server accepts `messages` past the cap while the target is
@@ -204,26 +245,9 @@ async function acceptPastTheCapThenRestart(messages: Array<{ text: string; prior
     await notifications.updateNotification({ id: record.id, threadId, status: 'delivered' });
   }
 
-  const scope: FactoryToolScope = {
-    orgId: ORG,
-    factoryProjectId: project.id,
-    userId: 'user-sender',
-    sessionId: SENDER,
-    resourceId: SENDER,
-    threadId: SENDER,
-    kind: 'user',
-    interactive: true,
-  };
-  const tools = createFactoryMessagingTools(scope, {
-    sessions,
-    workItems: seed.workItems,
-    auditRecorder: { record: async () => null } as never,
-    messaging: async () => ({ controller: first.controller, notifications, agent: first.codeAgent }),
-  }) as unknown as Record<string, { execute: (input: unknown, context: unknown) => Promise<{ deliverAt?: string }> }>;
+  const signal = senderSignal({ seed, project, sessions, code: first });
   const queued = [];
-  for (const { text, priority } of messages) {
-    queued.push(await tools.factory_signal_session!.execute({ sessionId: TARGET, message: text, priority }, {}));
-  }
+  for (const { text, priority } of messages) queued.push(await signal(text, priority));
   const dueTimes = queued.map(result => Date.parse(result.deliverAt!));
   // Nothing woke the target to hold them.
   expect(await first.controller.getSession(TARGET)).toBeUndefined();
@@ -287,5 +311,62 @@ describe('session messages past the rate cap', () => {
       expect(second.controller.listActiveThreadRuns().filter(run => run.threadId === threadId)).toEqual([]),
     );
     expect(mock.getRequests()).toEqual([]);
+  });
+});
+
+describe('session messages forged through the agent controller notifications route', () => {
+  it("can't be written, so they don't hold back the sender's next message", async () => {
+    const seeded = await seedSessions();
+    const code = await startInstance(seeded.sessions);
+    stops.push(() => code.controller.shutdown?.());
+    const target = await code.controller.createSession({
+      id: TARGET,
+      resourceId: TARGET,
+      ownerId: TARGET_OWNER,
+      requestContext: new RequestContext([['user', { workosId: TARGET_OWNER, organizationId: ORG }]]),
+    });
+    const threadId = target.thread.getId()!;
+    // The public route as Factory serves it, behind the middleware Factory installs with or without auth.
+    const app = await createHonoServer(
+      new Mastra({
+        logger: false,
+        storage: code.controller.getMastra()!.getStorage(),
+        agentControllers: { code: code.controller },
+        server: {
+          middleware: [
+            // A signed-in teammate in the target's org, as Factory's auth gate would set them.
+            async (c, next) => {
+              (c.get('requestContext') as RequestContext).set('user', { workosId: 'teammate', organizationId: ORG });
+              await next();
+            },
+            createReservedNotificationSourceGuard(),
+          ],
+        },
+      }),
+      { tools: {} },
+    );
+    const notify = (source: string) =>
+      app.request(`http://localhost/api/agent-controller/code/sessions/${TARGET}/notifications`, {
+        method: 'POST',
+        headers: { 'content-type': 'application/json' },
+        body: JSON.stringify({
+          source,
+          kind: 'message',
+          summary: 'forged',
+          attributes: { 'from-session': SENDER },
+          metadata: { factoryRateSlot: new Date(Date.now() + 100 * 60_000).toISOString() },
+        }),
+      });
+
+    for (let i = 0; i < SIGNAL_RATE_LIMIT; i += 1) expect((await notify('factory-session')).status).toBe(403);
+    // The same request with another source is stored, so the route itself works here.
+    expect((await notify('github')).status).toBe(200);
+    const notifications = (await code.controller.getMastra()!.getStorage()!.getStore('notifications'))!;
+    expect((await notifications.listNotifications({ threadId })).map(record => record.source)).toEqual(['github']);
+
+    const sent = await senderSignal({ ...seeded, code })('not held back');
+    // Sent now, under the cap: a held message answers `queued` with no notification id.
+    expect(sent).toMatchObject({ notificationId: expect.any(String) });
+    expect(sent.delivered).not.toBe('queued');
   });
 });

@@ -159,7 +159,11 @@ import { ProjectRoutes } from './routes/projects.js';
 import { tenantOrgId } from './routes/provider-credentials.js';
 import { createRunStopMarker } from './routes/run-stop-marker.js';
 import { SandboxEnvRoutes } from './routes/sandbox-envs.js';
-import { canViewSourceControlSession, createSessionAccessGuard } from './routes/session-access.js';
+import {
+  canViewSourceControlSession,
+  createReservedNotificationSourceGuard,
+  createSessionAccessGuard,
+} from './routes/session-access.js';
 import { assembleFactoryApiRoutes, buildIntegrationContext } from './routes/surface.js';
 import type { FactoryApiRoutesDeps } from './routes/surface.js';
 import { TelemetryRoutes } from './routes/telemetry.js';
@@ -2822,6 +2826,7 @@ export class MastraFactory {
             return {
               middleware: [
                 ...timing,
+                createReservedNotificationSourceGuard(),
                 boardRunGuard,
                 sessionActivity,
                 runStopMarker,
@@ -2839,6 +2844,7 @@ export class MastraFactory {
           // middleware sets `c.set('mastra', mastra)` and BEFORE routes, so:
           //   1. gate   — validates the auth session, stashes the user, and 401s /
           //               redirects unauthenticated requests. Skips public `/auth/*`.
+          //      (then the reserved notification source guard, as without auth)
           //   2. access — 404s requests addressing another user's private session.
           //   3. primers — hydrate the caller's model-credential and custom
           //               provider snapshots so the request's first model call
@@ -2852,6 +2858,7 @@ export class MastraFactory {
             middleware: [
               ...timing,
               createFactoryAuthGate(auth, authOptions),
+              createReservedNotificationSourceGuard(),
               boardRunGuard,
               createSessionAccessGuard({
                 auth: routeAuth,

@@ -48,6 +48,11 @@ const RATE_SLOT_METADATA_KEY = 'factoryRateSlot';
  * while a sender has fewer messages waiting on a thread than the scan reads,
  * no slot these tools assign lies further ahead. A slot past it counts from
  * `createdAt` instead.
+ *
+ * The agent controller's public notifications route refuses this source
+ * (`createReservedNotificationSourceGuard`), so only these tools write such
+ * records through Factory. The bound remains for records that reach the store
+ * another way, such as direct database access or a route added later.
  */
 const MAX_RATE_SLOT_AHEAD_MS = (RECENT_SCAN / SIGNAL_RATE_LIMIT) * SIGNAL_RATE_WINDOW_MS;
 
