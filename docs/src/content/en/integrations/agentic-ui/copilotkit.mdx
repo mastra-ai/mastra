@@ -42,18 +42,18 @@ Run Mastra as a standalone server and connect your Next.js frontend (with Copilo
         └── package.json
     ```
 
-    Bootstrap your Mastra server:
+    Bootstrap your Mastra server. Replace `<provider>` with your model provider (e.g. `openai`):
 
     ```bash npm2yarn
-    npx create-mastra@latest
+    npm create mastra@latest mastra-server -- --llm <provider>
     ```
 
-    This command opens an interactive wizard that scaffolds a new Mastra project. Follow the prompts to create your server project.
+    Without `--llm`, the command opens an interactive wizard that asks for the project settings.
 
-    Navigate to your newly created Mastra server directory:
+    Navigate to the Mastra server directory:
 
     ```bash
-    cd mastra-server # Replace with the actual directory name you provided
+    cd mastra-server
     ```
 
     You now have a basic Mastra server project ready.
@@ -120,7 +120,7 @@ Run Mastra as a standalone server and connect your Next.js frontend (with Copilo
     Create a new Next.js project with the name `my-copilot-app`:
 
     ```bash npm2yarn
-    npx create-next-app@latest my-copilot-app
+    npx create-next-app@latest my-copilot-app --yes
     ```
 
     Navigate to your newly created Next.js project directory:
@@ -160,19 +160,17 @@ Run Mastra as a standalone server and connect your Next.js frontend (with Copilo
 
     The `agent` prop names the Mastra agent to route to. It must match a key in your Mastra instance's `agents` map.
   </StepItem>
-
-  <StepItem>
-    Ensure both the Mastra server and the CopilotKit frontend are running. Start the Next.js development server:
-
-    ```bash npm2yarn
-    npm run dev
-    ```
-
-    Open the app in your browser and chat with your agent.
-  </StepItem>
 </Steps>
 
-Your CopilotKit frontend now communicates with a standalone Mastra agent server.
+## Test the integration
+
+Keep the Mastra server running and start the Next.js development server:
+
+```bash npm2yarn
+npm run dev
+```
+
+Open the app in your browser (by default `http://localhost:3000`) and ask "What's the weather in Paris?". The **Weather Agent** chat shows the agent's streamed answer. If the chat shows an error, confirm the Mastra server is running on `http://localhost:4111` and that the `agent` prop matches a key in your Mastra instance's `agents` map.
 
 ## Chat UI options
 

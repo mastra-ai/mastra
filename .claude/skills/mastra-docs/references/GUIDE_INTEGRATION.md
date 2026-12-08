@@ -53,7 +53,7 @@ Compare new and edited pages against the gold standard for their category.
 
 | Category      | Gold-standard page                                         | Status    |
 | ------------- | ---------------------------------------------------------- | --------- |
-| frameworks    | `express.mdx` (server adapter), `vite-react.mdx` (UI)      | proposed  |
+| frameworks    | `express.mdx` (server adapter), `vite-react.mdx` (UI)      | confirmed |
 | databases     | `libsql.mdx`                                               | confirmed |
 | vectors       | `libsql.mdx`                                               | confirmed |
 | voice         | `gladia.mdx`                                               | confirmed |
@@ -61,11 +61,11 @@ Compare new and edited pages against the gold standard for their category.
 | auth          | `neon.mdx`                                                 | confirmed |
 | deploy        | `vercel.mdx` (deployer), `kubernetes.mdx` (infrastructure) | confirmed |
 | channels      | `telegram.mdx`                                             | confirmed |
-| sandboxes     | `e2b.mdx`                                                  | proposed  |
+| sandboxes     | `e2b.mdx`                                                  | confirmed |
 | file-storage  | `amazon-s3.mdx`                                            | confirmed |
-| browsers      | `stagehand.mdx`                                            | proposed  |
-| tools         | `firecrawl.mdx`                                            | proposed  |
-| agentic-ui    | `ai-sdk-ui.mdx`                                            | proposed  |
+| browsers      | `stagehand.mdx`                                            | confirmed |
+| tools         | `firecrawl.mdx`                                            | confirmed |
+| agentic-ui    | `ai-sdk-ui.mdx`                                            | confirmed |
 
 ## Setup prompt
 

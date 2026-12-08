@@ -212,7 +212,7 @@ describe('buildSetupPrompt', () => {
         "2. Install the packages the guide lists with the project's package manager, skipping any that are already installed.",
         "3. Add any environment variables the guide lists that aren't set yet, and the model provider API key if it isn't set, to .env. Ask me for the values. Never invent credentials.",
         "4. Add E2B to the agent or workspace as the guide shows.",
-        "5. Verify the setup as the guide's verification section describes. Run the guide's verification step, usually a short script or Studio action that performs one minimal operation, such as writing and reading back a test file, and confirm it succeeds.",
+        "5. Verify the setup as the guide's verification section describes. Run the guide's verification step, usually a short script or Studio action that performs one minimal operation, such as running a command in the sandbox, opening a page in the browser, or writing and reading back a test file, and confirm it succeeds.",
         "Only make the changes the guide describes. When you're done, list the files you changed and tell me how to check the result.",
       ]
     `)

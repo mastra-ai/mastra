@@ -45,7 +45,7 @@ Run [`mastra init`](/reference/cli/mastra#mastra-init). When prompted, choose a 
 npx mastra@latest init
 ```
 
-To skip the prompts, for example when a coding agent runs the setup, pass the options as flags. Replace `<provider>` with your model provider (e.g. `openai`), then add its API key to `.env`:
+The interactive command also asks whether to enable Mastra Observability, which opens a browser sign-in if you choose yes. To skip the prompts, for example when a coding agent runs the setup, pass the options as flags, which skips the sign-in. Replace `<provider>` with your model provider (e.g. `openai`). The command writes a placeholder key to `.env.example`. Add that variable to `.env` with your API key:
 
 ```bash npm2yarn
 npx mastra@latest init --dir src/ --components agents,tools,workflows --llm <provider> --example

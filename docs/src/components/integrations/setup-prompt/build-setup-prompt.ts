@@ -100,7 +100,7 @@ function familyLines(family: Family, product: string): FamilyLines {
       return {
         register: `Add ${product} to the agent or workspace as the guide shows.`,
         verify:
-          "Run the guide's verification step, usually a short script or Studio action that performs one minimal operation, such as writing and reading back a test file, and confirm it succeeds.",
+          "Run the guide's verification step, usually a short script or Studio action that performs one minimal operation, such as running a command in the sandbox, opening a page in the browser, or writing and reading back a test file, and confirm it succeeds.",
       }
     case 'tool':
       return {

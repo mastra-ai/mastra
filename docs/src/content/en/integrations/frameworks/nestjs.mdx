@@ -25,7 +25,7 @@ If you already have a NestJS app, skip to the next step.
 Run the following command to create a new NestJS app:
 
 ```bash npm2yarn
-npx @nestjs/cli new mastra-nest
+npx @nestjs/cli new mastra-nest --package-manager npm
 ```
 
 This creates a project called `mastra-nest`, but you can replace it with any name you want.
@@ -42,6 +42,12 @@ Run [`mastra init`](/reference/cli/mastra#mastra-init). When prompted, choose a 
 
 ```bash npm2yarn
 npx mastra@latest init
+```
+
+The interactive command also asks whether to enable Mastra Observability, which opens a browser sign-in if you choose yes. To skip the prompts, for example when a coding agent runs the setup, pass the options as flags, which skips the sign-in. Replace `<provider>` with your model provider (e.g. `openai`). The command writes a placeholder key to `.env.example`. Add that variable to `.env` with your API key:
+
+```bash npm2yarn
+npx mastra@latest init --dir src/ --components agents,tools,workflows --llm <provider> --example
 ```
 
 This creates a `src/mastra` folder with an example weather agent and the following files:

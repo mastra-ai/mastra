@@ -15,7 +15,11 @@ The `@mastra/parallel` package exposes [Parallel Search](https://docs.parallel.a
 npm install @mastra/parallel parallel-web zod
 ```
 
-Set `PARALLEL_API_KEY` in your environment. You can also pass an API key directly to any factory.
+Add your API key to `.env`:
+
+```bash title=".env"
+PARALLEL_API_KEY=your-api-key
+```
 
 ## Quick start
 
@@ -415,6 +419,33 @@ export const researchAgent = new Agent({
   tools: createParallelTools(),
 })
 ```
+
+Register the agent on the Mastra instance:
+
+```typescript title="src/mastra/index.ts"
+import { Mastra } from '@mastra/core'
+import { researchAgent } from './agents/research-agent'
+
+export const mastra = new Mastra({
+  agents: { researchAgent },
+})
+```
+
+## Test in Studio
+
+Run the dev server and open [Studio](/docs/studio/overview):
+
+```bash
+mastra dev
+```
+
+Open **Research Agent** and send:
+
+```text
+Find the latest Mastra release notes and summarize them.
+```
+
+Studio shows a `parallelSearch` tool call, usually followed by `parallelExtract`, and the agent answers with the sources it found.
 
 ## Related
 

@@ -60,6 +60,33 @@ When interacting with pages:
 
 If `apiKey` is omitted, the provider reads `FIRECRAWL_API_KEY` from the environment.
 
+Register the agent on the Mastra instance:
+
+```typescript title="src/mastra/index.ts"
+import { Mastra } from '@mastra/core'
+import { firecrawlAgent } from './agents/firecrawl-agent'
+
+export const mastra = new Mastra({
+  agents: { firecrawlAgent },
+})
+```
+
+## Verify the setup
+
+Start the dev server:
+
+```bash
+mastra dev
+```
+
+Open **Firecrawl Agent** in [Studio](/docs/studio/overview) and send:
+
+```text
+Go to https://example.com and tell me the main heading on the page.
+```
+
+The agent calls `browser_goto` and `browser_snapshot` against a Firecrawl browser session, then replies that the heading is "Example Domain".
+
 ## Session scope
 
 `FirecrawlBrowser` follows the same `scope` option as `AgentBrowser`:

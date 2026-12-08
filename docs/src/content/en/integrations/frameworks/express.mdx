@@ -47,8 +47,14 @@ Inside your Express project directory, run [`mastra init`](/reference/cli/mastra
 
 When prompted, choose a provider (e.g. OpenAI) and enter your key:
 
-```bash
+```bash npm2yarn
 npx mastra@latest init
+```
+
+The interactive command also asks whether to enable Mastra Observability, which opens a browser sign-in if you choose yes. To skip the prompts, for example when a coding agent runs the setup, pass the options as flags, which skips the sign-in. Replace `<provider>` with your model provider (e.g. `openai`). The command writes a placeholder key to `.env.example`. Add that variable to `.env` with your API key:
+
+```bash npm2yarn
+npx mastra@latest init --dir src/ --components agents,tools,workflows --llm <provider> --example
 ```
 
 This creates a `src/mastra` folder with an example weather agent and the following files:
