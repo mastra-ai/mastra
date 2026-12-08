@@ -354,9 +354,10 @@ export function createRepoTemplate(options: PlatformRepoTemplateOptions): Platfo
       // shell expansion.
       template = template.runCmd(`mkdir -p "${workingDirectory}"`).setWorkdir(workingDirectory);
     }
-    // Public repositories first so their layers sit below the credential
-    // layer once the platform positions ephemeral envs; caller order within
-    // each group.
+    // Public repositories first, caller order within each group, so their
+    // clones sit below the credential layer once the platform positions
+    // ephemeral envs. Checkouts and setups run after every clone, so they sit
+    // below it either way.
     const ordered = [...repos.filter(repo => !repo.token), ...repos.filter(repo => repo.token)];
     // The guarded steps call the build helper, installed once before them.
     if (continueOnFailure && ordered.length > 0) template = template.runCmd(repoHelperInstallCommand());
