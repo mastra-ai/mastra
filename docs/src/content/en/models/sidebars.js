@@ -596,6 +596,11 @@ const sidebars = {
         },
         {
           type: 'doc',
+          id: 'providers/gnani',
+          label: 'Gnani AI',
+        },
+        {
+          type: 'doc',
           id: 'providers/google-vertex',
           label: 'Google Vertex AI',
         },
@@ -1263,6 +1268,11 @@ const sidebars = {
           type: 'doc',
           id: 'providers/sarvam',
           label: 'Sarvam AI',
+        },
+        {
+          type: 'doc',
+          id: 'providers/saygm',
+          label: 'SayGM',
         },
         {
           type: 'doc',
