@@ -3046,13 +3046,20 @@ describe('MastraFactory.prepare', () => {
     expect(await elsewhere.json()).toEqual({ error: 'forbidden' });
   });
 
-  it("keeps the Factory's settings to admins and a factory:write key, and its work to everyone who writes", async () => {
+  it("keeps the Factory's settings to admins and their factory:write keys, and its work to everyone who writes", async () => {
     const users: Record<string, object> = {
       member: { id: 'user_m', organizationId: 'org_1', role: 'member' },
       admin: { id: 'user_a', organizationId: 'org_1', role: 'admin' },
       owner: { id: 'user_o', organizationId: 'org_1', role: 'owner' },
-      writer: {
-        id: 'key_w',
+      // A key can't do more than the person who made it.
+      adminKey: {
+        id: 'key_a',
+        organizationId: 'org_1',
+        role: 'admin',
+        apiKey: { scope: { permissions: ['factory:write'] } },
+      },
+      memberKey: {
+        id: 'key_m',
         organizationId: 'org_1',
         role: 'member',
         apiKey: { scope: { permissions: ['factory:write'] } },
@@ -3082,18 +3089,22 @@ describe('MastraFactory.prepare', () => {
     ];
 
     for (const [method, path, body] of settings) {
-      const refused = await call('member', method, path, body);
-      expect(refused.status, `${method} ${path}`).toBe(403);
-      expect(await refused.json()).toEqual({
-        error: 'organization_admin_required',
-        message: "Only an organization admin can change this Factory's settings.",
-      });
-      for (const token of ['admin', 'owner', 'writer']) {
+      for (const token of ['member', 'memberKey']) {
+        const refused = await call(token, method, path, body);
+        expect(refused.status, `${token} ${method} ${path}`).toBe(403);
+        expect(await refused.json()).toEqual({
+          error: 'organization_admin_required',
+          message: "Only an organization admin can change this Factory's settings.",
+        });
+      }
+      for (const token of ['admin', 'owner', 'adminKey']) {
         expect((await call(token, method, path, body)).status, `${token} ${method} ${path}`).not.toBe(403);
       }
     }
     // Working in the Factory needs no admin.
-    expect((await call('member', 'POST', '/web/factory/projects/p1/work-items', { title: 'x' })).status).not.toBe(403);
+    for (const token of ['member', 'memberKey']) {
+      expect((await call(token, 'POST', '/web/factory/projects/p1/work-items', { title: 'x' })).status).not.toBe(403);
+    }
   });
 
   it("keeps read-only callers off the built-in MCP server, integration connects, and the Factory's config", async () => {
@@ -3248,8 +3259,8 @@ describe('MastraFactory.prepare', () => {
       authStorage: {},
     });
     const app = await createHonoServer(new Mastra({ server: { ...server, apiRoutes } }), { tools: {} });
-    const sign = (audience?: string) => {
-      const jwt = new SignJWT({ sub: 'user_1', org_id: 'org_1' })
+    const sign = (audience?: string, claims: Record<string, string> = { org_id: 'org_1' }) => {
+      const jwt = new SignJWT({ sub: 'user_1', ...claims })
         .setProtectedHeader({ alg: 'RS256', kid: 'key-1' })
         .setIssuer('https://api.workos.com')
         .setExpirationTime('5m');
@@ -3266,6 +3277,14 @@ describe('MastraFactory.prepare', () => {
     // Without the role, the caller gets nothing rather than a guess.
     memberships.mockRejectedValue(new Error('WorkOS is down'));
     expect(await status(await sign())).toBe(403);
+
+    // A caller naming no org whose memberships couldn't be listed isn't taken
+    // for the owner of having none, nor of the org they're then given (one they view).
+    expect(await status(await sign(undefined, {}))).toBe(403);
+    memberships.mockRejectedValueOnce(new Error('WorkOS is down')).mockResolvedValue({
+      autoPagination: async () => [{ organizationId: 'org_2', role: { slug: 'viewer' } }],
+    } as never);
+    expect(await status(await sign(undefined, {}))).toBe(403);
   });
 
   it('registers the per-tenant credential resolver when auth is configured', async () => {

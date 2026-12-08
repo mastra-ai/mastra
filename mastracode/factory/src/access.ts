@@ -35,8 +35,10 @@ const ADMIN_ROLES = new Set(['admin', 'owner']);
 export function factoryAccess(subject: FactoryAccessSubject): FactoryAccess | null {
   const key = subject.apiKeyPermissions;
   if (key) {
-    if (grantsAny(key, ['factory:write'])) return 'admin';
-    if (grantsAny(key, ['factory:read', 'factory:write'])) return 'read';
+    // A key can't do more than the person who made it: `factory:write` administers only for an admin.
+    if (grantsAny(key, ['factory:write']))
+      return subject.roles?.some(role => ADMIN_ROLES.has(role)) ? 'admin' : 'write';
+    if (grantsAny(key, ['factory:read'])) return 'read';
     return null;
   }
   const roles = subject.roles;

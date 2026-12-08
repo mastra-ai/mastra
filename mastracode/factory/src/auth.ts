@@ -70,6 +70,8 @@ export interface FactoryAuthUser {
   organizationId?: string;
   /** Organization ids proven by the provider's authenticated membership response. */
   organizationMembershipIds?: string[];
+  /** Whether the sign-in listed the user's memberships, so one it doesn't list isn't theirs. */
+  membershipsListed?: boolean;
   /** Role slugs per organization id, for the organizations the provider reported them for. */
   organizationRoles?: Record<string, string[]>;
   /** Whether the sign-in reports roles, so a missing one means it couldn't tell. */
@@ -293,6 +295,7 @@ function toFactoryAuthUser(result: unknown): FactoryAuthUser | null {
     avatarUrl: typeof flat.avatarUrl === 'string' ? flat.avatarUrl : undefined,
     organizationId,
     organizationMembershipIds,
+    ...(Array.isArray(flat.memberships) || Array.isArray(flat.memberOrgIds) ? { membershipsListed: true } : {}),
     ...(organizationRoles ? { organizationRoles } : {}),
     ...(apiKeyPermissions ? { apiKeyPermissions } : {}),
   };
@@ -331,8 +334,13 @@ function userOrganizationRoles(
 export function factoryAccessSubject(user: FactoryAuthUser): FactoryAccessSubject {
   // Only the roles for this org count: a Platform user's role comes for the org
   // they signed in on, so one acting in another org has none here.
-  // Someone without an org works in their own personal space, which is theirs.
-  const roles = user.organizationId ? user.organizationRoles?.[user.organizationId] : ['owner'];
+  // Someone without an org works in their own personal space, which is theirs,
+  // but only a sign-in that listed its memberships shows it has no org.
+  const roles = user.organizationId
+    ? user.organizationRoles?.[user.organizationId]
+    : user.membershipsListed
+      ? ['owner']
+      : undefined;
   return {
     ...(roles ? { roles } : {}),
     // A sign-in that named a role anywhere reports roles, so it has none in an org it didn't name one for.
@@ -371,7 +379,9 @@ async function isAdminInCurrentOrg(provider: IMastraAuthProvider | undefined, us
   const subject = factoryAccessSubject(user);
   const access = factoryAccess(subject);
   if (access === 'admin') return true;
-  if (access !== 'write' || subject.rolesReported || subject.apiKeyPermissions) return false;
+  // A person whose sign-in reports roles has none higher; a writing key or a
+  // sign-in without roles is an admin only when the provider says its owner is.
+  if (access !== 'write' || (subject.rolesReported && !subject.apiKeyPermissions)) return false;
   const organizationId = user.organizationId;
   const userId = getFactoryAuthUserId(user);
   if (!organizationId || !userId || !provider || !isOrganizationsProvider(provider)) return false;
@@ -536,8 +546,13 @@ async function ensureUserOrg(provider: IMastraAuthProvider, user: FactoryAuthUse
   try {
     const orgId = await provider.ensureOrganization(userId);
     if (!orgId) return;
-    // An org the sign-in didn't know of is the personal one just made for the user, who owns it.
-    if (!user.organizationMembershipIds?.includes(orgId) && !user.organizationRoles?.[orgId]) {
+    // An org the sign-in didn't list is the personal one just made for the user,
+    // who owns it. When it listed none, the org may be one they only view.
+    if (
+      user.membershipsListed &&
+      !user.organizationMembershipIds?.includes(orgId) &&
+      !user.organizationRoles?.[orgId]
+    ) {
       user.organizationRoles = { ...user.organizationRoles, [orgId]: ['owner'] };
     }
     user.organizationId = orgId;
