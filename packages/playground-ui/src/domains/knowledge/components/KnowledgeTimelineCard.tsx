@@ -53,6 +53,8 @@ export interface KnowledgeTimelineCardData {
   pending?: boolean;
   /** The items failed to load: the card says so instead of claiming the timeline is empty. */
   failed?: boolean;
+  /** The items loaded but their links did not: the card says so instead of drawing them as unlinked. */
+  linksFailed?: boolean;
 }
 
 /** A row's link counts; `inMore`/`outMore` mark a count the read cut short. */
@@ -228,7 +230,11 @@ export function KnowledgeTimelineCard({
           <Txt as="span" variant="label" tone="ink" truncate className="min-w-0 flex-1">
             {name}
           </Txt>
-          {pageLinks && pageLinks.in + pageLinks.out > 0 ? (
+          {data.linksFailed && shown > 0 ? (
+            <Txt as="span" variant="meta" tone="muted" className="shrink-0">
+              Couldn’t load links.
+            </Txt>
+          ) : pageLinks && pageLinks.in + pageLinks.out > 0 ? (
             <Txt as="span" variant="meta" numeric className="shrink-0">
               <LinkCounts links={pageLinks} />
             </Txt>

@@ -461,6 +461,15 @@ describe('Knowledge page', () => {
       expect(cardText()).not.toContain('Couldn’t load items.');
     });
 
+    it('says the links could not load when only their read fails, not that the items have none', async () => {
+      openCard(
+        () => HttpResponse.json(runbookTimelineItems),
+        () => HttpResponse.json({ error: 'boom' }, { status: 500 }),
+      );
+      await waitFor(() => expect(cardText()).toContain('Couldn’t load links.'), { timeout: 7_000 });
+      expect(cardText()).toContain('Rolled out');
+    }, 10_000);
+
     it('marks a row count as a lower bound when the read cut its links short', async () => {
       const edge = {
         from: { pageId: 'page-payments', itemId: null },
