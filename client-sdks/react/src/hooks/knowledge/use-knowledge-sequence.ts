@@ -1,6 +1,6 @@
-import type { KnowledgeSequenceResponse, MastraClient } from '@mastra/client-js';
+import type { KnowledgeItemLinksResponse, KnowledgeSequenceResponse, MastraClient } from '@mastra/client-js';
 import type { UseQueryResult } from '@tanstack/react-query';
-import { skipToken, useQueries } from '@tanstack/react-query';
+import { skipToken, useQueries, useQuery } from '@tanstack/react-query';
 import { useMastraClient } from '../../mastra-client-context';
 
 /** One read of a sequence page's items: filters, plus `cursor` for a later page. */
@@ -61,5 +61,36 @@ export function useKnowledgeSequencePreviews({
         staleTime: 30_000,
       };
     }),
+  });
+}
+
+/**
+ * The links of the given items on one timeline, in and out, from the item-links window. Reads nothing
+ * until there are items to ask about.
+ */
+export function useKnowledgeItemLinks({
+  knowledgeKey,
+  pageId,
+  itemIds,
+  refetchInterval = false,
+}: {
+  knowledgeKey: string | undefined;
+  pageId: string | undefined;
+  itemIds: string[];
+  refetchInterval?: number | false;
+}): UseQueryResult<KnowledgeItemLinksResponse, Error> {
+  const client = useMastraClient();
+  return useQuery({
+    queryKey: ['knowledge', knowledgeKey, 'item-links', pageId, itemIds] as const,
+    queryFn:
+      knowledgeKey && pageId && itemIds.length > 0
+        ? () => client.getKnowledge(knowledgeKey).itemLinks(pageId, { itemIds })
+        : skipToken,
+    staleTime: 30_000,
+    placeholderData: (previousData, previousQuery) =>
+      itemIds.length > 0 && previousQuery?.queryKey[1] === knowledgeKey && previousQuery?.queryKey[3] === pageId
+        ? previousData
+        : undefined,
+    refetchInterval,
   });
 }

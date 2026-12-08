@@ -71,6 +71,82 @@ const call = (route: { handler: (args: any) => Promise<any> }, args: Record<stri
 const ids = (result: { items: Array<{ externalId: string }> }) => result.items.map(item => item.externalId);
 
 describe('Knowledge sequence route', () => {
+  it('loads one item directly beyond the first list page', async () => {
+    const { mastra, channel } = await setup();
+    const args = { mastra, knowledgeKey: 'main', pageId: channel.id };
+    const first = await call(GET_KNOWLEDGE_SEQUENCE_ROUTE, { ...args, limit: 1 });
+    const rest = await call(GET_KNOWLEDGE_SEQUENCE_ROUTE, { ...args, cursor: first.nextCursor });
+    const target = rest.items[rest.items.length - 1];
+    const direct = await call(GET_KNOWLEDGE_SEQUENCE_ROUTE, { ...args, itemId: target.id });
+    expect(direct.items.map((item: { id: string }) => item.id)).toEqual([target.id]);
+    expect(direct.nextCursor).toBeNull();
+  });
+
+  it('hides missing, deleted, wrong-sequence and unreadable directly requested items', async () => {
+    const { mastra, knowledge, channel, engChannel, eng, support } = await setup();
+    const sequences = (await knowledge.getStorage()).sequences!;
+    const otherSequence = await sequences.upsertItem({
+      sequenceId: engChannel.id,
+      externalId: 'other',
+      occurredAt: new Date(),
+      body: 'other timeline',
+      writtenBy,
+      resolvedSchema: null,
+    });
+    const hidden = await sequences.upsertItem({
+      sequenceId: channel.id,
+      externalId: 'hidden',
+      occurredAt: new Date(),
+      body: 'private',
+      stampScopeIds: [eng.id],
+      writtenBy,
+      resolvedSchema: null,
+    });
+    const visible = await sequences.upsertItem({
+      sequenceId: channel.id,
+      externalId: 'visible',
+      occurredAt: new Date(),
+      body: 'shared',
+      stampScopeIds: [support.id, eng.id],
+      writtenBy,
+      resolvedSchema: null,
+    });
+    const removed = await sequences.upsertItem({
+      sequenceId: channel.id,
+      externalId: 'removed',
+      occurredAt: new Date(),
+      body: 'removed',
+      writtenBy,
+      resolvedSchema: null,
+    });
+    await sequences.removeItem({ sequenceId: channel.id, externalId: 'removed', writtenBy });
+    vi.spyOn(knowledge, 'readScopeFor').mockResolvedValue({
+      addresses: ['team:acme:support'],
+      prefixes: [],
+      children: [],
+    });
+    vi.spyOn(mastra, 'getServer').mockReturnValue({ auth: { authenticateToken: async () => ({ id: 'u1' }) } });
+    const requestContext = new RequestContext();
+    requestContext.set('user', { id: 'u1' });
+    requestContext.set(MASTRA_KNOWLEDGE_PRINCIPALS_KEY, ['team:acme:support']);
+    const args = { mastra, requestContext, knowledgeKey: 'main', pageId: channel.id };
+    for (const itemId of ['missing', hidden.item.id, removed.item.id, otherSequence.item.id]) {
+      await expect(call(GET_KNOWLEDGE_SEQUENCE_ROUTE, { ...args, itemId })).rejects.toMatchObject({ status: 404 });
+    }
+    await expect(
+      call(GET_KNOWLEDGE_SEQUENCE_ROUTE, { ...args, pageId: engChannel.id, itemId: visible.item.id }),
+    ).rejects.toMatchObject({ status: 404 });
+    const direct = await call(GET_KNOWLEDGE_SEQUENCE_ROUTE, { ...args, itemId: visible.item.id });
+    expect(direct.items).toHaveLength(1);
+    expect(direct.items[0].stampScopeIds).toEqual([support.id]);
+  });
+
+  it('rejects direct item reads combined with list filters', () => {
+    expect(knowledgeSequenceQuerySchema.safeParse({ itemId: 'item', cursor: 't0_other' }).success).toBe(false);
+    expect(knowledgeSequenceQuerySchema.safeParse({ itemId: 'item', q: 'refund' }).success).toBe(false);
+    expect(knowledgeSequenceQuerySchema.safeParse({ itemId: 'item' }).success).toBe(true);
+  });
+
   it('reads newest first and pages with nextCursor', async () => {
     const { mastra, channel } = await setup();
     const args = { mastra, knowledgeKey: 'main', pageId: channel.id };
