@@ -5500,7 +5500,7 @@ Notes:
     }
     // With `stateSignals`, the OM processor leaves extracted values out of its context, so a state processor
     // must deliver them whether Memory added the OM processor or the user configured it.
-    await this.attachOMStateDelivery(om, configuredProcessors, processors);
+    await this.attachOMStateDelivery(om, configuredProcessors, processors, context);
 
     const wm = await this.createWorkingMemoryStateProcessor(configuredProcessors, context);
     if (wm) {
@@ -5560,13 +5560,24 @@ Notes:
    * Pairs the OM processor whose engine uses `stateSignals` with a state processor for that engine: the one Memory
    * added, or one the user configured directly in the list. A user-configured state processor is trusted to cover it.
    * An OM processor inside a processor workflow hides its engine, so it stays unpaired and refuses to run with
-   * `stateSignals` rather than drop the extracted values.
+   * `stateSignals` rather than drop the extracted values. The pairing is recorded for this request's context only:
+   * the run uses the same context, and a pairing made for another request's processors does not carry over. When
+   * the list hides an OM processor in a workflow, earlier pairings on this context are dropped too, so a reused
+   * context cannot authorize that processor; an affected chain refuses rather than lose the values.
    */
   private async attachOMStateDelivery(
     om: InputProcessor | null,
     configuredProcessors: InputProcessorOrWorkflow[],
     processors: InputProcessor[],
+    context: RequestContext | undefined,
   ): Promise<void> {
+    const hidesOM = configuredProcessors.some(
+      p => isProcessorWorkflow(p) && hasConfiguredProcessorId([p], 'observational-memory'),
+    );
+    if (context && hidesOM) {
+      (await import('./processors/observational-memory/state-processor')).clearOMStateDelivery(context);
+    }
+
     let omProcessor: InputProcessor | undefined;
     let engine: ObservationalMemory | null = null;
     if (om) {
@@ -5582,12 +5593,13 @@ Notes:
     }
     if (!omProcessor || !engine?.stateSignals) return;
 
-    const { OBSERVATIONAL_MEMORY_STATE_PROCESSOR_ID, ObservationalMemoryStateProcessor, markOMStateDelivery } =
-      await import('./processors/observational-memory/state-processor');
-    if (!hasConfiguredProcessorId(configuredProcessors, OBSERVATIONAL_MEMORY_STATE_PROCESSOR_ID)) {
-      processors.push(new ObservationalMemoryStateProcessor(engine));
+    const stateDelivery = await import('./processors/observational-memory/state-processor');
+    if (!hasConfiguredProcessorId(configuredProcessors, stateDelivery.OBSERVATIONAL_MEMORY_STATE_PROCESSOR_ID)) {
+      processors.push(new stateDelivery.ObservationalMemoryStateProcessor(engine));
     }
-    markOMStateDelivery(omProcessor);
+    if (context) {
+      stateDelivery.markOMStateDelivery(omProcessor, context);
+    }
   }
 
   /**

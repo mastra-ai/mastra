@@ -3,6 +3,7 @@ import { Agent, MessageList } from '@mastra/core/agent';
 import { setThreadOMMetadata } from '@mastra/core/memory';
 import { ProcessorStepSchema } from '@mastra/core/processors';
 import type { ProcessorWorkflow } from '@mastra/core/processors';
+import { RequestContext } from '@mastra/core/request-context';
 import { InMemoryStore } from '@mastra/core/storage';
 import { createStep, createWorkflow } from '@mastra/core/workflows';
 import { describe, expect, it } from 'vitest';
@@ -220,6 +221,77 @@ describe('observationalMemory.stateSignals', () => {
       if (stream.error) throw stream.error;
     };
     await expect(runOnce()).rejects.toThrow('`stateSignals` needs Memory to deliver the extracted values');
+    expect(prompts).toHaveLength(0);
+  });
+
+  it('refuses a workflow-wrapped OM processor even after the same instance was paired for another request', async () => {
+    const storage = new InMemoryStore();
+    const memory = new Memory({ storage });
+    await memory.createThread({ threadId, resourceId });
+    const engine = new ObservationalMemory({
+      storage: (await storage.getStore('memory'))!,
+      memory,
+      model: createCapturingModel([]) as any,
+      stateSignals: true,
+    });
+    const omProcessor = new ObservationalMemoryProcessor(engine, memory);
+
+    // A direct run pairs this instance with a state processor for that run's request.
+    const directPrompts: PromptMessage[][] = [];
+    const direct = new Agent({
+      id: 'direct-agent',
+      name: 'direct-agent',
+      instructions: 'Static instructions',
+      model: createCapturingModel(directPrompts) as any,
+      memory,
+      inputProcessors: [omProcessor],
+    });
+    await (await direct.stream('hello', { memory: { thread: threadId, resource: resourceId } })).consumeStream();
+    expect(directPrompts).toHaveLength(1);
+    await memory.getInputProcessors([omProcessor]);
+    await memory.getInputProcessors([omProcessor], new RequestContext());
+
+    const workflow = createWorkflow({
+      id: 'om-workflow-reuse',
+      type: 'processor',
+      inputSchema: ProcessorStepSchema,
+      outputSchema: ProcessorStepSchema,
+      options: { validateInputs: false },
+    })
+      .then(createStep(omProcessor))
+      .commit() as ProcessorWorkflow;
+    const prompts: PromptMessage[][] = [];
+    const wrapped = new Agent({
+      id: 'workflow-agent',
+      name: 'workflow-agent',
+      instructions: 'Static instructions',
+      model: createCapturingModel(prompts) as any,
+      memory,
+      inputProcessors: [workflow],
+    });
+    const runOnce = async () => {
+      const stream = await wrapped.stream('hello', { memory: { thread: threadId, resource: resourceId } });
+      await stream.consumeStream();
+      if (stream.error) throw stream.error;
+    };
+    await expect(runOnce()).rejects.toThrow('`stateSignals` needs Memory to deliver the extracted values');
+    expect(prompts).toHaveLength(0);
+
+    // A request context reused from the direct run must not authorize the workflow chain either.
+    const shared = new RequestContext();
+    await (
+      await direct.stream('again', { memory: { thread: threadId, resource: resourceId }, requestContext: shared })
+    ).consumeStream();
+    expect(directPrompts).toHaveLength(2);
+    const runShared = async () => {
+      const stream = await wrapped.stream('hello', {
+        memory: { thread: threadId, resource: resourceId },
+        requestContext: shared,
+      });
+      await stream.consumeStream();
+      if (stream.error) throw stream.error;
+    };
+    await expect(runShared()).rejects.toThrow('`stateSignals` needs Memory to deliver the extracted values');
     expect(prompts).toHaveLength(0);
   });
 

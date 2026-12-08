@@ -8,16 +8,28 @@ import type { ObservationalMemory } from './observational-memory';
 export const OBSERVATIONAL_MEMORY_STATE_ID = 'observational-memory';
 export const OBSERVATIONAL_MEMORY_STATE_PROCESSOR_ID = 'observational-memory-state';
 
-const omProcessorsWithStateDelivery = new WeakSet<object>();
+// Keyed by the request context that Memory resolved the processors for and the run then uses, so a pairing made
+// for one request never authorizes the same OM processor in another request's chain.
+const omStateDeliveryByRequest = new WeakMap<object, WeakSet<object>>();
 
-/** Records that a state processor delivers the extracted values of this OM processor's engine. */
-export function markOMStateDelivery(omProcessor: object): void {
-  omProcessorsWithStateDelivery.add(omProcessor);
+/** Records that this request's processors include a state processor for this OM processor's engine. */
+export function markOMStateDelivery(omProcessor: object, requestContext: object): void {
+  let paired = omStateDeliveryByRequest.get(requestContext);
+  if (!paired) {
+    paired = new WeakSet();
+    omStateDeliveryByRequest.set(requestContext, paired);
+  }
+  paired.add(omProcessor);
 }
 
-/** Whether Memory paired this OM processor with a state processor for its engine. */
-export function hasOMStateDelivery(omProcessor: object): boolean {
-  return omProcessorsWithStateDelivery.has(omProcessor);
+/** Drops this request's pairings, for a list where Memory cannot see which OM processor runs. */
+export function clearOMStateDelivery(requestContext: object): void {
+  omStateDeliveryByRequest.delete(requestContext);
+}
+
+/** Whether Memory paired this OM processor with a state processor when it resolved this request's processors. */
+export function hasOMStateDelivery(omProcessor: object, requestContext: object | undefined): boolean {
+  return requestContext ? (omStateDeliveryByRequest.get(requestContext)?.has(omProcessor) ?? false) : false;
 }
 
 /**
