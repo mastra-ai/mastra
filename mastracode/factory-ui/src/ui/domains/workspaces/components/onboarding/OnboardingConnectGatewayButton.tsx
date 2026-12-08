@@ -47,7 +47,7 @@ export function OnboardingConnectGatewayButton({
       </Button>
       {lane.connectsOnCreate && lane.modelId && (
         <Txt variant="meta" tone="muted">
-          {`Or just create your factory: Mastra Gateway connects then, starting on ${formatModelName(lane.modelId)}.`}
+          {`Or just create your factory: Mastra Gateway connects then, starting on ${formatModelName(lane.modelId)} if it offers it, or else its first available model.`}
         </Txt>
       )}
       {!allowed && (

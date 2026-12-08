@@ -411,7 +411,9 @@ describe('Model provider onboarding', () => {
         expect(await lane.findByRole('radio', { name: 'Mastra Gateway' })).toBeChecked();
         expect(lane.getByRole('button', { name: 'Connect Mastra Gateway' })).toBeEnabled();
         expect(
-          lane.getByText('Or just create your factory: Mastra Gateway connects then, starting on Claude Opus 5.5.'),
+          lane.getByText(
+            'Or just create your factory: Mastra Gateway connects then, starting on Claude Opus 5.5 if it offers it, or else its first available model.',
+          ),
         ).toBeVisible();
         const create = screen.getByRole('button', { name: 'Create factory' });
         await waitFor(() => expect(create).toBeEnabled());
