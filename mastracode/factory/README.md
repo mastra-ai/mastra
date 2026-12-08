@@ -1485,7 +1485,21 @@ Every tool that takes `workItem` accepts the card's id, its `#number`, or the is
 
 `factory_signal_session` messages any other session in the same Factory that the caller can see: a work item's role session, or a teammate's session that isn't private. The message arrives as a `factory-session` notification on that session's own thread. Factory brings an offline session back online first, and the turn it wakes runs as that session's owner, with the owner's credentials, never as the sender.
 
-How a message is delivered depends on its priority. `urgent` always delivers, even into a running turn. `high` and `medium` wake an idle session; while it is busy, `high` arrives as a summary and then in full, and `medium` waits for the current step. `low` arrives as a summary. Agents can read the full text of any notification with `notification_inbox`. A session can have at most 10 messages, replies and reports, together, delivered to the same session thread in 10 minutes. Past that, the tools queue the message and say when it will be delivered, so the sender does not send it again; it goes out, oldest first, once the window has a slot. `progress` reports don't count, since they replace each other.
+How a message is delivered depends on its priority. `urgent` always delivers, even into a running turn. `high` and `medium` wake an idle session; while it is busy, `high` arrives as a summary and then in full, and `medium` waits for the current step. `low` arrives as a summary. Agents can read the full text of any notification with `notification_inbox`.
+
+A session gets 10 delivery slots in any 10 minutes for its messages, replies and reports, together, to the same session thread; `progress` reports don't count, since they replace each other. Past the cap, the tools store the message as a deferred notification at the next free slot and say when it will be delivered, so the sender does not send it again. The notification dispatcher delivers it at about that time from whichever server process runs the dispatch, so a restart or a deploy doesn't drop it.
+
+Limits of held messages:
+
+- Delivery is usually about a minute late. Without a configured pubsub, a message for a session that isn't loaded also waits for this process's next 10-second dispatcher tick after the once-a-minute pass brings the session back.
+- A slot counts from when the message was sent, or for a held message from its scheduled time. After the dispatcher has been down, overdue messages go out together, so more than 10 can reach one thread in 10 minutes.
+- Within each batch of due messages the dispatcher reads, a thread's messages go out by priority, then age, so a sender's `high` reply can overtake its earlier `medium` message.
+- A late message reaches a busy session in full, where a `high` message under the cap would first arrive as a summary. A late `low` message never wakes an idle session.
+- A message can arrive twice, since two dispatch passes can pick it up. A failed delivery is retried on each pass, and after five failed attempts it is marked failed and Factory stops retrying it.
+- Bringing back a session that isn't loaded needs `auth`. Without it, the message waits until something else loads the session (see [Unloading idle sessions](#unloading-idle-sessions)).
+- Delivery needs a storage with the schedules domain, which every bundled storage has. Without it and without a pubsub, a message reaches its session only once that session is loaded in this process. Without it and with a pubsub, the message is never delivered, and Factory logs a warning at startup.
+- If the recipient lists or searches its inbox with `notification_inbox` before the message is due, it sees the full text and the message is marked seen. That ends the scheduled delivery: the message is not delivered again and does not wake the session. Dismissing or archiving it also ends the delivery, and reading it while it is still pending delivers it at once.
+- Only the messaging tools can write `factory-session` notifications. The agent controller notifications route (`POST /api/agent-controller/:controllerId/sessions/:sessionId/notifications`) answers 403 to that source.
 
 `factory_message_origin` with `inReplyTo` answers a message. `inReplyTo` must name a `factory-session` message that reached the answering session's own thread, and the reply goes to the session and thread that sent it, never to an address the agent supplies. Each message can be answered once, and replies, reports and other notifications can't be answered, so two agents can't ping-pong. Replies arrive at `high` priority and carry an `in-reply-to` attribute. Messages and replies are recorded in the audit trail as `factory.agent.signaled`.
 
@@ -1644,6 +1658,20 @@ Clients that can't sign in with OAuth can send any token the rest of the Factory
 claude mcp add --transport http factory https://<your-factory>/api/mcp \
   --header "Authorization: Bearer $MASTRA_API_KEY"
 ```
+
+#### Access levels
+
+Every caller gets one of three levels, in the web UI and over this endpoint alike:
+
+- **Read**: look at the Factory.
+- **Write**: also work in it: start sessions, move cards, answer approvals, and change their own settings (their default model, model packs, memory settings, personal keys).
+- **Admin**: also change the Factory's settings: the project, its environment, sandbox variables and source control, intake routes, boards, organization-wide model keys and integration settings. Anyone else gets `403 { "error": "organization_admin_required" }` for these.
+
+**People** get the level of their role in the organization they act in: `viewer` reads, `admin` and `owner` administer, and any other role writes. Someone without an organization works in a personal one they own; a sign-in whose memberships couldn't be listed isn't taken for that owner. Platform and WorkOS sign-ins report roles, so when one can't say a caller's role in the organization they act in (a Platform user switching organizations with `X-Mastra-Organization-Id`, a pinned Factory whose role lookup failed, or a WorkOS membership lookup that failed), the caller is refused with `403 { "error": "forbidden" }` rather than given a guess. A custom provider that reports no roles gives everyone write, and decides who's an admin. When you sign in to this endpoint with OAuth, it acts as you.
+
+**Platform API keys** need a scope for the Factory: `factory:read` reads, and `factory:write` writes (wildcards count: `*` and `factory:*` grant `factory:write`, which wins over `factory:read`). A key can't do more than its owner, and Platform reports a key's owner as a member, so no key changes the Factory's settings: use an admin's sign-in for those. A key without a scope, or whose scope grants neither (`org:read` and `org:write` included), is refused with `403 { "error": "forbidden" }`, `GET /auth/me` included.
+
+A reader can make `GET` requests, mark their own attention items read, archived or restored, mark them all read, dry-run intake, and send the web UI's activity telemetry. A person who reads can open a session to watch it. A `factory:read` key can't open one, since opening can start a session or a thread; it watches through the session's `GET` routes. Readers can't connect GitHub or Linear. Anything else answers `403 { "error": "read_only" }`. Over this endpoint they get the lookup tools alone (`factory_list_work_items`, `factory_inspect_work_item`, `factory_list_attention`, `factory_list_audit_events`, `search`, `fetch`). With the Factory's MCP endpoint off, they can't use Mastra's built-in MCP server at `/api/mcp`. `GET /auth/me` reports `user.access` as `read`, `write` or `admin`.
 
 To connect a client:
 

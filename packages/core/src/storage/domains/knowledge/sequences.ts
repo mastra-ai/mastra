@@ -1,7 +1,7 @@
 import { createKnowledgeUlid } from './base';
 import { isJsonValue, parseKnowledgeSequenceTime } from './json';
 import { knowledgePositionBetween } from './pages';
-import type { KnowledgeProvenance, KnowledgeReadScope } from './pages';
+import type { KnowledgePageBodyLink, KnowledgeProvenance, KnowledgeReadScope } from './pages';
 import {
   checkKnowledgeProperties,
   checkKnowledgeSchemaName,
@@ -157,6 +157,14 @@ export interface UpsertKnowledgeSequenceItemInput {
   body?: string | null;
   /** At most {@link MAX_KNOWLEDGE_SEQUENCE_ITEM_LINKS}. */
   links?: KnowledgeSequenceItemLink[] | null;
+  /**
+   * The `[[ref]]`s in `body` as core resolved them, rows as {@link KnowledgePageBodyLink} (one per ref
+   * key, refs at most `MAX_KNOWLEDGE_PAGE_LINK_REF_LENGTH` long). Not the item's own `links`. Written in
+   * the item's transaction when the upsert creates or updates the item; an unchanged, ignored or refused
+   * item writes none. Left out, the item's rows stay as they are; `[]` clears them. Rewriting a stored
+   * item's rows bumps its link revision, as {@link KnowledgeSequencesStorage.replaceItemLinks} does.
+   */
+  bodyLinks?: KnowledgePageBodyLink[];
   /** A JSON object of at most {@link MAX_KNOWLEDGE_SEQUENCE_ITEM_PROPERTIES_BYTES} bytes. */
   properties?: Record<string, unknown> | null;
   /**
@@ -215,6 +223,13 @@ export type KnowledgeSequenceItemUpsertResult =
 export type KnowledgeSequenceItemBatchResult =
   | KnowledgeSequenceItemUpsertResult
   | { status: 'refused'; error: KnowledgeSequenceItemRefusal };
+
+/** An item whose body links a page, as {@link KnowledgeSequencesStorage.listItemLinkSources} lists it. */
+export interface KnowledgeSequenceItemLinkSource {
+  sequenceId: string;
+  /** The item's store `id`. */
+  itemId: string;
+}
 
 /** The errors that refuse one item for what it says, not for the call as a whole. */
 export type KnowledgeSequenceItemRefusal = TypeError | KnowledgeSequencePageItemError;
@@ -565,6 +580,41 @@ export abstract class KnowledgeSequencesStorage {
    * limit, so a hidden sequence can't take a slot.
    */
   abstract searchItems(input: SearchKnowledgeSequenceItemsInput): Promise<KnowledgeSequenceItemRecord[]>;
+  /**
+   * Replaces the body-link rows of one item (an empty list clears them), as core re-resolves them
+   * after pages are created, moved, renamed or deleted. Rows are keyed by (`sequenceId`, `itemId`,
+   * `ref`), as {@link UpsertKnowledgeSequenceItemInput.bodyLinks}. Bumps no version and logs nothing,
+   * but bumps the item's link revision ({@link getItemLinkRevisions}). When `expectedVersion` is
+   * supplied, a missing or changed item leaves its links untouched; when `expectedLinkRevision` is,
+   * so does a link revision that moved on. Returns whether it wrote.
+   */
+  abstract replaceItemLinks(input: {
+    sequenceId: string;
+    itemId: string;
+    expectedVersion?: number;
+    expectedLinkRevision?: number;
+    bodyLinks: KnowledgePageBodyLink[];
+  }): Promise<boolean>;
+  /**
+   * The link revision of each stored item in `itemIds` (missing ones are left out): a counter that
+   * every rewrite of a stored item's body-link rows bumps. Core reads it before it re-resolves an
+   * item's links and passes it back as `expectedLinkRevision`, so a re-resolution that read the store
+   * before a newer one wrote can't overwrite it.
+   */
+  abstract getItemLinkRevisions(input: { sequenceId: string; itemIds: string[] }): Promise<Map<string, number>>;
+  /**
+   * Items (distinct, unfiltered: core-internal) with a body link whose `ref` is in `refs`
+   * (resolved or not), starts with a ref followed by `@`, resolved to a page in `toPageIds`, or that has any
+   * body link and sits on a sequence in `sequenceIds`: ordered by `sequenceId` then `itemId`, after `after`
+   * when given, at most `limit` when given.
+   */
+  abstract listItemLinkSources(input: {
+    refs?: string[];
+    toPageIds?: string[];
+    sequenceIds?: string[];
+    after?: KnowledgeSequenceItemLinkSource;
+    limit?: number;
+  }): Promise<KnowledgeSequenceItemLinkSource[]>;
   /**
    * Deletes up to `limit` items of a sequence whose page was deleted before `deletedBefore`, and
    * the sequence mark with the last batch (`done`). Refuses a live page, or one deleted since.
@@ -978,6 +1028,8 @@ export interface KnowledgeSequenceHolder {
 export interface KnowledgeSequenceItemWrite {
   item: KnowledgeSequenceItemRecord;
   stored: boolean;
+  /** The item's body-link rows to write in its transaction, replacing its old ones; left out, they stay. */
+  bodyLinks?: KnowledgePageBodyLink[];
 }
 
 /** A deep copy that goes through JSON for properties, which may nest deeper than `structuredClone` reaches. */
@@ -1212,6 +1264,8 @@ export async function planKnowledgeSequenceItemUpserts(
     },
   };
   const changed = new Set<string>();
+  // The last body links given by an input that wrote its item, per externalId.
+  const bodyLinks = new Map<string, KnowledgePageBodyLink[]>();
   for (const [index, input] of items.entries()) {
     if (early.has(index)) {
       results.push({ status: 'refused', error: refuse(early.get(index)) });
@@ -1289,11 +1343,19 @@ export async function planKnowledgeSequenceItemUpserts(
     }
     setNow(item);
     changed.add(input.externalId);
+    if (input.bodyLinks)
+      bodyLinks.set(
+        input.externalId,
+        input.bodyLinks.map(link => ({ ...link })),
+      );
     results.push({ status, item: copyKnowledgeSequenceItem(item) });
   }
   return {
     results: planned,
-    writes: [...changed].map(externalId => ({ item: now.get(externalId)!, stored: before.has(externalId) })),
+    writes: [...changed].map(externalId => {
+      const links = bodyLinks.get(externalId);
+      return { item: now.get(externalId)!, stored: before.has(externalId), ...(links ? { bodyLinks: links } : {}) };
+    }),
   };
 }
 

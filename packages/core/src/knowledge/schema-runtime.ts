@@ -46,6 +46,16 @@ export class KnowledgeSchemaRuntime {
     return [...new Set([...Object.keys(this.#config), ...Object.keys(stored)])];
   }
 
+  /** Every item type a config or store schema marks `sensitive`. */
+  async sensitiveItemTypes(): Promise<string[]> {
+    const stored = await this.#readStored().schemas;
+    const types = new Set<string>();
+    for (const schema of [...Object.values(this.#config), ...Object.values(stored)]) {
+      for (const [type, declared] of Object.entries(schema.types ?? {})) if (declared.sensitive) types.add(type);
+    }
+    return [...types];
+  }
+
   /** A sequence's stored `itemSchema` name as reads return it; null when it names none. */
   async itemSchema(name: string | null): Promise<KnowledgeResolvedItemSchema | null> {
     if (name === null) return null;

@@ -450,12 +450,17 @@ it("names the abort's reason when a sync observation is cancelled", async () => 
     abortSignal: controller.signal,
     memory: { thread: threadId, resource: 'lease-lost-resource' },
   });
-  const consumed = result.consumeStream().catch(() => undefined);
+  const chunks: { type: string; payload?: { reason?: string } }[] = [];
+  const consumed = (async () => {
+    for await (const chunk of result.fullStream) chunks.push(chunk as (typeof chunks)[number]);
+  })().catch(() => undefined);
   try {
     await observer.started;
     controller.abort(new Error('Thread run run-1 lost its lease before publishing a terminal event'));
     await consumed;
-    expect(result.tripwire?.reason).toBe(
+    // The run ends aborted, not as a tripwire (#32324); the abort chunk carries the reason.
+    expect(result.tripwire).toBeUndefined();
+    expect(chunks.find(chunk => chunk.type === 'abort')?.payload?.reason).toBe(
       'Agent execution was aborted: Thread run run-1 lost its lease before publishing a terminal event',
     );
   } finally {

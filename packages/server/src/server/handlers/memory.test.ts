@@ -4,9 +4,11 @@ import type { MastraMessageV1, MastraDBMessage, StorageThreadType } from '@mastr
 import { MASTRA_THREAD_BRANCH_STATE_METADATA_KEY, MockMemory, createThreadBranchError } from '@mastra/core/memory';
 import { MASTRA_RESOURCE_ID_KEY, MASTRA_THREAD_ID_KEY, RequestContext } from '@mastra/core/request-context';
 import { InMemoryStore } from '@mastra/core/storage';
+import { Memory } from '@mastra/memory';
 import { describe, it, expect, vi, beforeEach } from 'vitest';
 import { MASTRA_AUTH_MODE_KEY } from '../constants';
 import { HTTPException } from '../http-exception';
+import { parseRouteQueryParams } from '../server-adapter';
 import {
   GET_MEMORY_STATUS_ROUTE,
   GET_MEMORY_CONFIG_ROUTE,
@@ -2061,6 +2063,62 @@ describe('Memory Handlers', () => {
   });
 
   describe('listMessagesHandler', () => {
+    // A caller allowed to read one thread must not read another thread of the same resource
+    // by naming its message in `include`, even when the agent's semantic recall spans the resource.
+    it('returns included messages from the listed thread only', async () => {
+      const writer = new Memory({ storage });
+      for (const id of ['listed', 'other']) {
+        await writer.saveThread({
+          thread: {
+            id,
+            resourceId: 'include-user',
+            title: id,
+            metadata: {},
+            createdAt: new Date(),
+            updatedAt: new Date(),
+          },
+        });
+      }
+      await writer.saveMessages({
+        messages: [
+          ['m1', 'listed', 1],
+          ['m2', 'listed', 2],
+          ['m3', 'listed', 3],
+          ['o1', 'other', 1],
+        ].map(([id, threadId, minute]) => ({
+          id,
+          role: 'user',
+          threadId,
+          resourceId: 'include-user',
+          createdAt: new Date(Date.UTC(2026, 0, 1, 0, minute as number)),
+          content: { format: 2, parts: [{ type: 'text', text: id }] },
+        })) as MastraDBMessage[],
+      });
+      const memory = new Memory({
+        storage,
+        vector: {} as any,
+        embedder: {} as any,
+        options: { semanticRecall: { scope: 'resource' } },
+      });
+      const agent = new Agent({ id: 'include-agent', name: 'include', instructions: 'x', model: {} as any, memory });
+      const mastra = new Mastra({ logger: false, storage, agents: { 'include-agent': agent } });
+
+      const query = await parseRouteQueryParams(LIST_MESSAGES_ROUTE as any, {
+        perPage: '1',
+        orderBy: JSON.stringify({ field: 'createdAt', direction: 'DESC' }),
+        include: JSON.stringify([{ id: 'o1' }, { id: 'm1' }]),
+      });
+      const result = (await LIST_MESSAGES_ROUTE.handler({
+        ...createTestServerContext({ mastra }),
+        ...query,
+        agentId: 'include-agent',
+        threadId: 'listed',
+        resourceId: 'include-user',
+      })) as { messages: MastraDBMessage[] };
+
+      expect(result.messages.map(message => message.id)).toEqual(['m1', 'm3']);
+    });
+
     it('does not list shared storage messages for a v2 Gateway agent without memory', async () => {
       vi.stubEnv('MASTRA_GATEWAY_VERSION', 'v2');
       try {

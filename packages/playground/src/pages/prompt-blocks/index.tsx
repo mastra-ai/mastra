@@ -89,10 +89,9 @@ export default function PromptBlocks() {
       <PromptsList
         promptBlocks={data.promptBlocks}
         search={search}
-        currentPage={page}
-        hasMore={data.hasMore}
-        onNextPage={() => turnPage(page + 1)}
-        onPrevPage={() => turnPage(page - 1)}
+        page={page}
+        pageCount={Math.ceil(data.total / PROMPT_BLOCKS_PER_PAGE)}
+        onPageChange={turnPage}
         updatedSort={sort?.direction}
         onSortChange={(direction, key) => {
           onSortChange(direction, key);

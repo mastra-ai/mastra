@@ -322,6 +322,7 @@ import {
   buildThreadMetadataFromExtractedValues,
   getPriorExtractedValues,
 } from './extracted-values';
+import { readNewestWindow, readThreadWindow, trimToNewestWindow } from './history-window';
 import { createBufferingStartMarker, createActivationMarker } from './markers';
 import {
   findLastCompletedObservationBoundary,
@@ -1093,7 +1094,14 @@ export class ObservationalMemory {
         requestContext: options.requestContext,
       })) as ResolvedInvocationModel;
     }
-    const mainModelId = mainModel ? getModelId(mainModel) : getCurrentModel(options?.currentModel);
+    // A router without an id can't be rebuilt from its id alone, so it is kept as is, unless the
+    // host resolves picks itself: then its provider and model name are enough to choose a sibling.
+    const mainModelId = mainModel
+      ? (getModelId(mainModel) ??
+        (this.resolveAutoModelHook && typeof mainModel === 'object' && !Array.isArray(mainModel)
+          ? getCurrentModel(mainModel as { provider?: string; modelId?: string })
+          : undefined))
+      : getCurrentModel(options?.currentModel);
     const pick = resolveAutoModelId(mainModelId, this.autoModelOptions(options?.requestContext));
 
     // No cheaper sibling is known: reuse the main model exactly as configured.
@@ -1451,6 +1459,19 @@ export class ObservationalMemory {
    */
   private getEffectiveObservationBlockAfter(record: ObservationalMemoryRecord): number | undefined {
     return resolveBlockAfter(this.observationBlockAfterSetting, this.getEffectiveMessageTokens(record));
+  }
+
+  /**
+   * Token budget for the first read of a never-observed history. It covers the largest amount
+   * of unobserved history any observe/buffer decision distinguishes (blockAfter when async
+   * buffering is on, else the threshold), so the decisions match a full read.
+   * @internal
+   */
+  getHistoryWindowTokens(record: ObservationalMemoryRecord): number {
+    return Math.max(
+      getMaxThreshold(this.getEffectiveMessageTokens(record)),
+      this.getEffectiveObservationBlockAfter(record) ?? 0,
+    );
   }
 
   /**
@@ -2352,17 +2373,29 @@ export class ObservationalMemory {
    * Load messages from storage that haven't been observed yet.
    * Uses cursor-based query with lastObservedAt timestamp for efficiency.
    *
+   * A record that has never been observed has no cursor. Instead of reading the whole
+   * history, read backwards only until the newest messages reach the observation
+   * threshold; older history stays out of OM.
+   *
    * Resource scope loads non-branch threads across the resource. A branch participant
    * loads only its reachable path so parent and sibling tails cannot leak into OM.
    */
   private async loadMessagesFromStorage(
     threadId: string,
     resourceId: string | undefined,
-    lastObservedAt?: Date,
+    record?: ObservationalMemoryRecord,
   ): Promise<MastraDBMessage[]> {
     // Reload the cursor timestamp inclusively, then use observed message IDs to remove
     // processed rows. This avoids losing distinct messages with the same timestamp.
-    const startDate = lastObservedAt;
+    const startDate = record?.lastObservedAt ? new Date(record.lastObservedAt) : undefined;
+    const historyWindow =
+      record && !startDate
+        ? {
+            tokenCounter: this.tokenCounter,
+            windowTokens: this.getHistoryWindowTokens(record),
+            skip: (msg: MastraDBMessage) => msg.role === 'system' || isWorkingMemoryStateSignal(msg),
+          }
+        : undefined;
 
     const participation = await getThreadBranchParticipation(this.storage, threadId);
     let messages: MastraDBMessage[];
@@ -2386,14 +2419,25 @@ export class ObservationalMemory {
         (await resourceHasBranch(this.storage, resourceId, 'ready')) ||
         (await resourceHasBranch(this.storage, resourceId, 'pending'));
       if (!hasBranch) {
-        const result = await this.storage.listMessagesByResourceId({
-          resourceId,
-          perPage: false,
-          includeTotal: false,
-          orderBy: { field: 'createdAt', direction: 'ASC' },
-          filter: startDate ? { dateRange: { start: startDate } } : undefined,
-        });
-        messages = result.messages;
+        messages = historyWindow
+          ? await readNewestWindow(historyWindow, (page, perPage) =>
+              this.storage.listMessagesByResourceId({
+                resourceId,
+                page,
+                perPage,
+                includeTotal: false,
+                orderBy: { field: 'createdAt', direction: 'DESC' },
+              }),
+            )
+          : (
+              await this.storage.listMessagesByResourceId({
+                resourceId,
+                perPage: false,
+                includeTotal: false,
+                orderBy: { field: 'createdAt', direction: 'ASC' },
+                filter: startDate ? { dateRange: { start: startDate } } : undefined,
+              })
+            ).messages;
       } else {
         const { threads } = await this.storage.listThreads({ filter: { resourceId } });
         const currentThread = participation.thread;
@@ -2404,18 +2448,27 @@ export class ObservationalMemory {
         const safeThreads = pageThreads.filter(thread => !thread.metadata?.[MASTRA_THREAD_BRANCH_METADATA_KEY]);
         const results = await Promise.all(
           safeThreads.map(thread =>
-            this.storage.listMessages({
-              threadId: thread.id,
-              resourceId,
-              perPage: false,
-              includeTotal: false,
-              orderBy: { field: 'createdAt', direction: 'ASC' },
-              filter: startDate ? { dateRange: { start: startDate } } : undefined,
-            }),
+            historyWindow
+              ? readThreadWindow(this.storage, thread.id, resourceId, historyWindow)
+              : this.storage
+                  .listMessages({
+                    threadId: thread.id,
+                    resourceId,
+                    perPage: false,
+                    includeTotal: false,
+                    orderBy: { field: 'createdAt', direction: 'ASC' },
+                    filter: startDate ? { dateRange: { start: startDate } } : undefined,
+                  })
+                  .then(result => result.messages),
           ),
         );
-        messages = results.flatMap(result => result.messages).sort(compareMessageTuples);
+        messages = results.flat().sort(compareMessageTuples);
+        // Each thread's window fits the budget on its own; keep only the newest messages
+        // across all of them.
+        if (historyWindow) messages = await trimToNewestWindow(messages, historyWindow);
       }
+    } else if (historyWindow) {
+      messages = await readThreadWindow(this.storage, threadId, undefined, historyWindow);
     } else {
       const result = await this.storage.listMessages({
         threadId,
@@ -3341,14 +3394,24 @@ ${formattedMessages}
       const threadLastObservedAt = omMetadata?.lastObservedAt ?? recordLastObservedAt;
       const startDate = threadLastObservedAt ? new Date(threadLastObservedAt) : undefined;
 
-      const result = await this.storage.listMessages({
-        threadId: thread.id,
-        perPage: false,
-        orderBy: { field: 'createdAt', direction: 'ASC' },
-        filter: startDate ? { dateRange: { start: startDate } } : undefined,
-      });
+      // With no cursor at all, show only the thread's newest window, not its whole history.
+      const threadMessages =
+        startDate || !record
+          ? (
+              await this.storage.listMessages({
+                threadId: thread.id,
+                perPage: false,
+                orderBy: { field: 'createdAt', direction: 'ASC' },
+                filter: startDate ? { dateRange: { start: startDate } } : undefined,
+              })
+            ).messages
+          : await readThreadWindow(this.storage, thread.id, undefined, {
+              tokenCounter: this.tokenCounter,
+              windowTokens: this.getHistoryWindowTokens(record),
+              skip: message => message.role === 'system' || isWorkingMemoryStateSignal(message),
+            });
 
-      const filtered = result.messages.filter(
+      const filtered = threadMessages.filter(
         message => !persistedObservedMessageIds.has(message.id) && !isWorkingMemoryStateSignal(message),
       );
 
@@ -3528,11 +3591,7 @@ ${formattedMessages}
     if (messages) {
       unobservedMessages = this.getUnobservedMessages(messages, record);
     } else {
-      const rawMessages = await this.loadMessagesFromStorage(
-        threadId,
-        resourceId,
-        record.lastObservedAt ? new Date(record.lastObservedAt) : undefined,
-      );
+      const rawMessages = await this.loadMessagesFromStorage(threadId, resourceId, record);
       unobservedMessages = this.getUnobservedMessages(rawMessages, record);
     }
 
@@ -3706,11 +3765,7 @@ ${formattedMessages}
   async loadUnobservedMessages(opts: { threadId: string; resourceId?: string }): Promise<MastraDBMessage[]> {
     const { threadId, resourceId } = opts;
     const record = await this.getOrCreateRecord(threadId, resourceId);
-    const rawMessages = await this.loadMessagesFromStorage(
-      threadId,
-      resourceId,
-      record.lastObservedAt ? new Date(record.lastObservedAt) : undefined,
-    );
+    const rawMessages = await this.loadMessagesFromStorage(threadId, resourceId, record);
     return this.getUnobservedMessages(rawMessages, record);
   }
 
@@ -3850,11 +3905,7 @@ ${formattedMessages}
       if (opts.messages) {
         candidateMessages = this.getUnobservedMessages(opts.messages, record, { excludeBuffered: true });
       } else {
-        const rawMessages = await this.loadMessagesFromStorage(
-          threadId,
-          resourceId,
-          record.lastObservedAt ? new Date(record.lastObservedAt) : undefined,
-        );
+        const rawMessages = await this.loadMessagesFromStorage(threadId, resourceId, record);
         candidateMessages = this.getUnobservedMessages(rawMessages, record, { excludeBuffered: true });
       }
 
@@ -4113,13 +4164,7 @@ ${formattedMessages}
 
     // Optional threshold guard — skip activation if pending tokens are below threshold
     if (opts.checkThreshold) {
-      const thresholdMessages =
-        opts.messages ??
-        (await this.loadMessagesFromStorage(
-          threadId,
-          resourceId,
-          record.lastObservedAt ? new Date(record.lastObservedAt) : undefined,
-        ));
+      const thresholdMessages = opts.messages ?? (await this.loadMessagesFromStorage(threadId, resourceId, record));
 
       const activateAfterIdle = resolveActivationTTL(this.observationConfig.activateAfterIdle, opts.currentModel);
       const lastActivityAt = getLastActivityFromMessages(thresholdMessages);
@@ -4501,11 +4546,7 @@ ${formattedMessages}
 
           const unobservedMessages = messages
             ? this.getUnobservedMessages(messages, freshRecord)
-            : await this.loadMessagesFromStorage(
-                threadId,
-                resourceId,
-                freshRecord.lastObservedAt ? new Date(freshRecord.lastObservedAt) : undefined,
-              );
+            : await this.loadMessagesFromStorage(threadId, resourceId, freshRecord);
 
           if (opts.force) {
             if (unobservedMessages.length === 0) return;

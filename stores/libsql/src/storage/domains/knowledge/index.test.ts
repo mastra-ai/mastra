@@ -13,6 +13,7 @@ import {
   createKnowledgeLegacyUpgradeTests,
   createKnowledgeSchemaResetTests,
   createKnowledgeHeldScopeTests,
+  createKnowledgeItemTypeTests,
   createKnowledgePersonaScopeTests,
   createKnowledgeHostWriteTests,
   createKnowledgePageStoreTests,
@@ -22,6 +23,9 @@ import {
   knowledgeStoreThroughTransactions,
 } from '@internal/storage-test-utils';
 import { createClient } from '@libsql/client';
+import { Knowledge, KnowledgeImporter } from '@mastra/core/knowledge';
+import type { KnowledgeImporterContext } from '@mastra/core/knowledge';
+import { ConsoleLogger } from '@mastra/core/logger';
 import {
   KNOWLEDGE_TABLE_NAMES,
   KnowledgeSchemaResetRequiredError,
@@ -29,7 +33,8 @@ import {
   TABLE_KNOWLEDGE_RECORDS,
 } from '@mastra/core/storage';
 import * as coreStorage from '@mastra/core/storage';
-import { afterAll, describe, expect, it } from 'vitest';
+import type { MastraCompositeStore } from '@mastra/core/storage';
+import { afterAll, describe, expect, it, vi } from 'vitest';
 
 import { withClientWriteLock } from '../../db/write-lock';
 import { LibSQLStore } from '../../index';
@@ -365,6 +370,27 @@ createKnowledgeImporterExportDDLTests(async () => {
 });
 
 describe('KnowledgeLibSQL before sequence tables', () => {
+  it('creates, renames and imports pages when the sequence tables are missing and init is disabled', async () => {
+    const dir = mkdtempSync(join(tmpdir(), 'knowledge-pre-sequence-host-'));
+    const url = `file:${join(dir, 'knowledge.db')}`;
+    const seeded = new LibSQLStore({ id: 'pre-sequence-host-seed', url });
+    await seeded.getStore('knowledge');
+    await seeded.init();
+    await seeded.close?.();
+    const client = createClient({ url });
+    await client.execute('DROP TABLE IF EXISTS "mastra_knowledge_sequence_item_links"');
+    await client.execute('DROP TABLE IF EXISTS "mastra_knowledge_sequence_items"');
+    await client.execute('DROP TABLE IF EXISTS "mastra_knowledge_sequences"');
+    client.close();
+    const storage = new LibSQLStore({ id: 'pre-sequence-host', url, disableInit: true });
+    try {
+      await hostWritesWithoutSequenceTables(storage);
+    } finally {
+      await storage.close?.();
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
   it('reads every page as a plain page when the sequence tables are missing and init is disabled', async () => {
     const dir = mkdtempSync(join(tmpdir(), 'knowledge-pre-sequence-'));
     const url = `file:${join(dir, 'knowledge.db')}`;
@@ -378,9 +404,15 @@ describe('KnowledgeLibSQL before sequence tables', () => {
       provenance: host,
     });
     const page = await seedKnowledge.createPage({ parentId: scope.id, name: 'Plain', provenance: host });
+    const source = await seedKnowledge.createPage({ parentId: scope.id, name: 'Source', provenance: host });
+    await seedKnowledge.replacePageBodyLinks({
+      pageId: source.id,
+      links: [{ ref: 'Plain', toPageId: page.id, count: 1 }],
+    });
     await seeded.close?.();
     // A database from before sequences has no sequence tables.
     const client = createClient({ url });
+    await client.execute('DROP TABLE IF EXISTS "mastra_knowledge_sequence_item_links"');
     await client.execute('DROP TABLE IF EXISTS "mastra_knowledge_sequence_items"');
     await client.execute('DROP TABLE IF EXISTS "mastra_knowledge_sequences"');
     client.close();
@@ -389,6 +421,21 @@ describe('KnowledgeLibSQL before sequence tables', () => {
       const knowledge = (await storage.getStore('knowledge'))!;
       expect(await knowledge.sequences!.getSequence({ pageId: page.id })).toBeNull();
       expect(await knowledge.sequences!.listSequenceSummaries({ read: 'all', pageIds: [page.id] })).toEqual([]);
+      expect(await knowledge.listPageLinks({ pageIds: [page.id], read: 'all' })).toEqual([
+        { fromPageId: source.id, toPageId: page.id, kind: 'body', count: 1 },
+      ]);
+      expect(await knowledge.countPageLinks({ pageIds: [page.id], read: 'all' })).toEqual({
+        [page.id]: { in: 1, out: 0 },
+      });
+      expect(await knowledge.listItemLinkWindow({ pageId: page.id, itemIds: ['missing'], read: 'all' })).toEqual([]);
+      // Page writes refresh the items linking a page; with no item tables none link it.
+      expect(
+        await knowledge.sequences!.listItemLinkSources({
+          refs: ['plain'],
+          toPageIds: [page.id],
+          sequenceIds: [page.id],
+        }),
+      ).toEqual([]);
     } finally {
       await storage.close?.();
       rmSync(dir, { recursive: true, force: true });
@@ -436,7 +483,7 @@ describe('KnowledgeLibSQL clear-all', () => {
 });
 
 describe('KnowledgeLibSQL stamp scope lifecycle', () => {
-  it('counts only items stamped to live scopes', async () => {
+  it('counts and links only items stamped to live scopes', async () => {
     const client = createClient({ url: 'file::memory:' });
     try {
       const knowledge = new KnowledgeLibSQL({ client });
@@ -457,26 +504,103 @@ describe('KnowledgeLibSQL stamp scope lifecycle', () => {
       const page = await knowledge.createPage({ parentId: scope.id, name: 'Timeline', provenance });
       const sequences = knowledge.sequences!;
       await sequences.markSequence({ pageId: page.id });
+      const target = await sequences.upsertItem({
+        sequenceId: page.id,
+        externalId: 'target',
+        title: 'Linked item',
+        occurredAt: new Date(0),
+        stampScopeIds: [scope.id],
+        resolvedSchema: null,
+        writtenBy: 'importer:test',
+      });
       await sequences.upsertItem({
         sequenceId: page.id,
         externalId: 'one',
         title: 'Stamped item',
         occurredAt: new Date(0),
         stampScopeIds: [stamp.id],
+        bodyLinks: [{ ref: `#timeline@${target.item.id}`, toPageId: page.id, toItemId: target.item.id, count: 1 }],
         resolvedSchema: null,
         writtenBy: 'importer:test',
       });
       const read = { addresses: ['org:summary', 'team:summary'], prefixes: [], children: [] };
       const count = async () => (await sequences.listSequenceSummaries({ pageIds: [page.id], read }))[0]!.itemCount;
-      expect(await count()).toBe(1);
+      const linkers = async () =>
+        (await knowledge.listItemLinkWindow({ pageId: page.id, itemIds: [target.item.id], read }))[0]!.in.edges.map(
+          link => link.from.itemId,
+        );
+      expect(await count()).toBe(2);
+      expect(await linkers()).toHaveLength(1);
       // Model a tombstoned scope retained by the host.
       await client.execute({
         sql: 'UPDATE mastra_knowledge_pages SET deletedAt = ? WHERE id = ?',
         args: [new Date().toISOString(), stamp.id],
       });
-      expect(await count()).toBe(0);
+      expect(await count()).toBe(1);
+      expect(await linkers()).toEqual([]);
     } finally {
       client.close();
+    }
+  });
+});
+
+describe('KnowledgeLibSQL item link window', () => {
+  it('returns no links of an item hidden between the visibility read and the edge reads', async () => {
+    const raw = createClient({ url: 'file::memory:' });
+    let hideAfterCheck: (() => Promise<unknown>) | undefined;
+    // Runs the hide right after the window confirms the item is visible, before it reads the edges.
+    const client = new Proxy(raw, {
+      get(target, key) {
+        if (key !== 'execute') {
+          const value = Reflect.get(target, key, target);
+          return typeof value === 'function' ? value.bind(target) : value;
+        }
+        return async (...args: Parameters<typeof raw.execute>) => {
+          const result = await raw.execute(...args);
+          const sql = typeof args[0] === 'string' ? args[0] : args[0].sql;
+          if (hideAfterCheck && sql.includes('AS ok')) {
+            const hide = hideAfterCheck;
+            hideAfterCheck = undefined;
+            await hide();
+          }
+          return result;
+        };
+      },
+    });
+    try {
+      const knowledge = new KnowledgeLibSQL({ client });
+      await knowledge.init();
+      const provenance = { author: 'host' };
+      const { scope } = await knowledge.materializeScope({
+        address: 'org:window',
+        declaration: 'org:$orgId',
+        name: 'Window',
+        provenance,
+      });
+      const page = await knowledge.createPage({ parentId: scope.id, name: 'Timeline', provenance });
+      const runbook = await knowledge.createPage({ parentId: scope.id, name: 'Runbook', provenance });
+      const sequences = knowledge.sequences!;
+      await sequences.markSequence({ pageId: page.id });
+      const { item } = await sequences.upsertItem({
+        sequenceId: page.id,
+        externalId: 'src',
+        title: 'Links out',
+        occurredAt: new Date(0),
+        bodyLinks: [{ ref: 'Runbook', toPageId: runbook.id, toItemId: null, count: 1 }],
+        resolvedSchema: null,
+        writtenBy: 'importer:test',
+      });
+      const window = async () =>
+        (await knowledge.listItemLinkWindow({ pageId: page.id, itemIds: [item.id], read: 'all' }))[0]?.out.edges ?? [];
+      expect(await window()).toHaveLength(1);
+      hideAfterCheck = () =>
+        raw.execute({
+          sql: 'UPDATE mastra_knowledge_sequence_items SET deletedAt = ? WHERE id = ?',
+          args: [new Date().toISOString(), item.id],
+        });
+      expect(await window()).toEqual([]);
+    } finally {
+      raw.close();
     }
   });
 });
@@ -559,3 +683,34 @@ describe('KnowledgeLibSQL stored sequence item count', () => {
     }
   });
 });
+createKnowledgeItemTypeTests(() => new KnowledgeLibSQL({ url: 'file::memory:?cache=shared' }));
+
+/**
+ * The host writes a pre-sequence database still takes: a page create, a rename, and an importer flush.
+ * Each asks for the timeline items linking the page; with no item tables none do, and nothing warns.
+ */
+async function hostWritesWithoutSequenceTables(storage: MastraCompositeStore) {
+  const warn = vi.spyOn(ConsoleLogger.prototype, 'warn');
+  try {
+    class Notes extends KnowledgeImporter({ id: 'notes', label: 'Notes' }) {
+      async import(ctx: KnowledgeImporterContext<Record<string, never>, never>) {
+        await ctx.items.upsert({ sourceId: 'n1', title: 'Note', body: 'see [[Guide v2]]' });
+      }
+    }
+    const knowledge = new Knowledge({
+      scopes: { 'docs:$orgId': {} },
+      storage,
+      importers: [new Notes({ id: 'b1', target: 'docs:acme#notes' })],
+    });
+    expect(await knowledge.upsertPage({ scope: 'docs:acme', path: 'guide', name: 'Guide' })).toMatchObject({
+      status: 'created',
+    });
+    expect(await knowledge.upsertPage({ scope: 'docs:acme', path: 'guide', name: 'Guide v2' })).toMatchObject({
+      status: 'updated',
+    });
+    expect(await knowledge.importers!.run('b1')).toMatchObject({ outcome: 'succeeded', counts: { created: 1 } });
+    expect(warn).not.toHaveBeenCalled();
+  } finally {
+    warn.mockRestore();
+  }
+}

@@ -6613,6 +6613,9 @@ importers:
       '@mastra/mcp':
         specifier: workspace:^
         version: link:../mcp
+      '@mastra/memory':
+        specifier: workspace:*
+        version: link:../memory
       '@types/node':
         specifier: 22.19.15
         version: 22.19.15

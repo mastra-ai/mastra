@@ -9,6 +9,7 @@ import type { KnowledgeReadScope } from '../storage/domains/knowledge/pages';
 import {
   bindKnowledgePattern,
   knowledgePatternPrefix,
+  knowledgeRoleAtLeast,
   matchKnowledgePattern,
   strongerKnowledgeRole,
 } from './declarations';
@@ -32,9 +33,7 @@ function bindDeclaration(compiled: CompiledKnowledgeDeclaration, params: Record<
 }
 
 /** Every declaration's rules, plus the extra rules of concrete addresses of declared types. */
-function* ruleSources(
-  compiled: CompiledKnowledgeScopes,
-): Generator<{ declaration: CompiledKnowledgeDeclaration; rules: CompiledKnowledgeRule[]; address?: string }> {
+function* ruleSources(compiled: CompiledKnowledgeScopes): Generator<KnowledgeRuleSource> {
   for (const declaration of compiled.declarations.values()) yield { declaration, rules: declaration.rules };
   for (const [address, entry] of compiled.concrete) {
     const match = compiled.match(address);
@@ -53,6 +52,26 @@ export async function knowledgeReadScopeFor(
   compiled: CompiledKnowledgeScopes,
   principals: readonly string[],
   lookupScopes: KnowledgeScopeLookup,
+  minRole: KnowledgeRole = 'viewer',
+): Promise<Exclude<KnowledgeReadScope, 'all'>> {
+  return knowledgeReach(compiled, principals, [...ruleSources(compiled)], lookupScopes, minRole);
+}
+
+/** A set of rules on one declaration, or on one concrete address of it. */
+export interface KnowledgeRuleSource {
+  declaration: CompiledKnowledgeDeclaration;
+  rules: CompiledKnowledgeRule[];
+  /** Set when the rules apply to this one address only. */
+  address?: string;
+}
+
+/** The scopes `sources` give one of `principals` at least `minRole` on, as a read scope. */
+export async function knowledgeReach(
+  compiled: CompiledKnowledgeScopes,
+  principals: readonly string[],
+  sources: KnowledgeRuleSource[],
+  lookupScopes: KnowledgeScopeLookup,
+  minRole: KnowledgeRole = 'viewer',
 ): Promise<Exclude<KnowledgeReadScope, 'all'>> {
   const addresses = new Set<string>();
   const prefixes = new Map<string, { declaration: string; prefix: string }>();
@@ -60,8 +79,9 @@ export async function knowledgeReadScopeFor(
 
   for (const principal of new Set(principals)) {
     const held = compiled.match(principal);
-    for (const { declaration, rules, address } of ruleSources(compiled)) {
+    for (const { declaration, rules, address } of sources) {
       for (const rule of rules) {
+        if (!knowledgeRoleAtLeast(rule.role, minRole)) continue;
         if (rule.reach.kind === 'self') {
           if (held && held.compiled === declaration && (!address || address === principal)) addresses.add(principal);
           continue;
@@ -99,6 +119,15 @@ export async function knowledgeReadScopeFor(
   return { addresses: [...addresses], prefixes: [...prefixes.values()], children };
 }
 
+/**
+ * Rules to use in place of a scope's own: its declaration's and its concrete address's. Item type
+ * access passes the rules of one type here.
+ */
+export interface KnowledgeScopeRules {
+  rules: CompiledKnowledgeRule[];
+  concreteRules: CompiledKnowledgeRule[];
+}
+
 /** One rule giving a held principal a role on a scope. @experimental */
 export interface KnowledgeAccessGrant {
   /** The held principal the rule names (the scope itself for `self`). */
@@ -121,6 +150,7 @@ export function knowledgeAccessGrants(
   compiled: CompiledKnowledgeScopes,
   principals: readonly string[] | 'any',
   scope: { address: string; parentAddress?: string | null },
+  rules?: KnowledgeScopeRules,
 ): KnowledgeAccessGrant[] {
   const match = compiled.match(scope.address);
   if (!match) return [];
@@ -132,8 +162,8 @@ export function knowledgeAccessGrants(
 
   const grants: KnowledgeAccessGrant[] = [];
   const sources = [
-    { rules: match.compiled.rules, label: match.compiled.key },
-    { rules: match.concreteRules, label: scope.address },
+    { rules: rules?.rules ?? match.compiled.rules, label: match.compiled.key },
+    { rules: rules?.concreteRules ?? match.concreteRules, label: scope.address },
   ];
   for (const { rules, label } of sources) {
     for (const rule of rules) {
@@ -166,9 +196,10 @@ export function knowledgeRoleOn(
   compiled: CompiledKnowledgeScopes,
   principals: readonly string[],
   scope: { address: string; parentAddress?: string | null },
+  rules?: KnowledgeScopeRules,
 ): KnowledgeRole | null {
   let role: KnowledgeRole | null = null;
-  for (const grant of knowledgeAccessGrants(compiled, principals, scope))
+  for (const grant of knowledgeAccessGrants(compiled, principals, scope, rules))
     role = strongerKnowledgeRole(role, grant.role);
   return role;
 }

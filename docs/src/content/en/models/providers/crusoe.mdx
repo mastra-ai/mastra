@@ -7,7 +7,7 @@ description: "Browse Crusoe model IDs, capabilities, context windows, and pricin
 
 # <img src="https://models.dev/logos/crusoe.svg" alt="Crusoe logo" className="inline w-8 h-8 mr-2 align-middle dark:invert dark:brightness-0 dark:contrast-200" />Crusoe
 
-Access 14 Crusoe models through Mastra's model router. Authentication is handled automatically using the `CRUSOE_API_KEY` environment variable.
+Access 17 Crusoe models through Mastra's model router. Authentication is handled automatically using the `CRUSOE_API_KEY` environment variable.
 
 Learn more in the [Crusoe documentation](https://docs.crusoe.ai/serverless-inference/overview/index.html).
 
@@ -82,7 +82,7 @@ Mastra uses the OpenAI-compatible `/chat/completions` endpoint. Some provider-sp
     "outputCost": 1.83
   },
   {
-    "model": "crusoe/nvidia/NVIDIA-Nemotron-3-Nano-30B-A3B",
+    "model": "crusoe/nvidia/Nemotron-3.5-Lightning-30B-A3B",
     "imageInput": false,
     "audioInput": false,
     "videoInput": false,
@@ -92,18 +92,6 @@ Mastra uses the OpenAI-compatible `/chat/completions` endpoint. Some provider-sp
     "maxOutput": 262144,
     "inputCost": 0.05,
     "outputCost": 0.2
-  },
-  {
-    "model": "crusoe/nvidia/NVIDIA-Nemotron-3-Super-120B-A12B",
-    "imageInput": false,
-    "audioInput": false,
-    "videoInput": false,
-    "toolUsage": true,
-    "reasoning": true,
-    "contextWindow": 262144,
-    "maxOutput": 262144,
-    "inputCost": 0.3,
-    "outputCost": 2.4
   },
   {
     "model": "crusoe/nvidia/NVIDIA-Nemotron-3.5-Super-VL",
@@ -130,6 +118,18 @@ Mastra uses the OpenAI-compatible `/chat/completions` endpoint. Some provider-sp
     "outputCost": 0.25
   },
   {
+    "model": "crusoe/Qwen/Qwen3.8-27B",
+    "imageInput": true,
+    "audioInput": false,
+    "videoInput": false,
+    "toolUsage": true,
+    "reasoning": true,
+    "contextWindow": 262144,
+    "maxOutput": 131072,
+    "inputCost": 0.25,
+    "outputCost": 2
+  },
+  {
     "model": "crusoe/zai-org/GLM-5.3",
     "imageInput": false,
     "audioInput": false,
@@ -140,6 +140,18 @@ Mastra uses the OpenAI-compatible `/chat/completions` endpoint. Some provider-sp
     "maxOutput": 131072,
     "inputCost": 1.4,
     "outputCost": 4.4
+  },
+  {
+    "model": "crusoe/zai-org/GLM-5.3-Flash",
+    "imageInput": true,
+    "audioInput": false,
+    "videoInput": false,
+    "toolUsage": true,
+    "reasoning": true,
+    "contextWindow": 1048576,
+    "maxOutput": 131072,
+    "inputCost": 0.15,
+    "outputCost": 0.5
   }
 ]}
 />
