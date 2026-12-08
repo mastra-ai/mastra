@@ -6,6 +6,7 @@ import { RunFenceConflictError } from '../storage/run-fencing';
 import { CHAT_CHANNEL_RENDER_CONTEXT_KEY } from './output-processor';
 import { ChannelReplyStreamProcessor, createChannelReplyTool, partialStringField, REPLY_TOOL_NAME } from './reply-tool';
 import type { ChannelReplyOptions } from './reply-tool';
+import { MastraStateAdapter } from './state-adapter';
 import { markNewChannelThread } from './thread-link-processor';
 
 const SESSION_URL = '${SESSION_URL}';
@@ -238,6 +239,33 @@ describe('reply_in_thread run again for the same call', () => {
     ).resolves.toEqual({ posted: true });
 
     expect(post).toHaveBeenCalledTimes(1);
+  });
+
+  it('posts once when the bot subscribes to the Slack thread while the call is being recorded', async () => {
+    const { memory, call } = await sharedThread();
+    await memory.patchThread({
+      id: 'thread-1',
+      metadata: { channel_platform: 'slack', channel_externalThreadId: 'slack:C1:1' },
+    });
+    const state = new MastraStateAdapter(memory);
+    const { requestContext, post } = channelRun({ streaming: false });
+    const tool = await replyTool(requestContext);
+    await tool.execute({ text: 'On it.' }, call('call-0'));
+
+    // The reply lands between the adapter finding the thread and updating its subscription.
+    const listThreads = memory.listThreads.bind(memory);
+    vi.spyOn(memory, 'listThreads').mockImplementationOnce(async args => {
+      const found = await listThreads(args);
+      await tool.execute({ text: 'Done.' }, call('call-1'));
+      return found;
+    });
+    await state.subscribe('slack:C1:1');
+    // A retry of the same call, as another worker runs it.
+    const elsewhere = channelRun({ streaming: false, post });
+    await (await replyTool(elsewhere.requestContext)).execute({ text: 'Done.' }, call('call-1'));
+
+    expect(post.mock.calls).toEqual([[{ markdown: 'On it.' }], [{ markdown: 'Done.' }]]);
+    expect(await state.isSubscribed('slack:C1:1')).toBe(true);
   });
 
   it('posts again when the first attempt failed to post', async () => {

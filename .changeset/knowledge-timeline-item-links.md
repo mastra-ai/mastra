@@ -6,7 +6,7 @@
 
 `[[Page]]` links in timeline item text now resolve like links in a page body. They count toward the linked page's backlinks and link counts, and draw as edges from the timeline page. Links to a page that does not exist yet resolve once it is created, and a rename updates them. Importers repair these links in bounded steps after each run, so large imports stay within their per-flush statement budget.
 
-`[[page@itemId]]` points at that one item, never at its page. A page whose name is the whole `page@itemId` text still wins, so existing links to such a page keep working. It counts only while the item is live and readable: a link to a removed item drops out, with no fallback to the timeline page.
+`[[page@itemId]]` points at that one item, never at its page. A page whose name is the whole `page@itemId` text wins when the link is resolved. If a page-body link already points at an item before that whole-name page is created, it keeps its old target until `knowledge.reindexLinks()` runs. A link to an item counts only while the item is live and readable: a link to a removed item drops out, with no fallback to the timeline page.
 
 `readKnowledgeItemLinks(await knowledge.getStorage(), { pageId, itemIds, read })` reads the links in and out of up to 20 items of a timeline at once. The window holds up to 100 links per direction, split between the items with at least one each, so many items with a small limit can return more than the limit; each item and direction has a `more` flag and a cursor for the rest.
 

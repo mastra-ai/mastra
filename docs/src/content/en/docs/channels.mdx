@@ -525,6 +525,10 @@ The default in-memory pub/sub can't cross instance boundaries, so on serverless 
 
 Without a shared pub/sub, that instance can't reach the active run and starts its own, leaving the original run untouched and the thread processed twice.
 
+The same applies to duplicate deliveries. Slack sends both `app_mention` and `message.channels` for one mention, and a load balancer can route them to different instances. A pub/sub that every instance shares and that supports leases, such as Redis Streams, lets instances agree that only one of them handles each message. The default in-memory pub/sub leases only inside one process. Each instance then deduplicates on its own, and Mastra logs no warning. With a pub/sub that can't lease at all, Mastra logs a warning at startup.
+
+Interactions that span two requests need the server cache too. A modal opened on one instance can be submitted to another, and thread state set while handling one message can be read while handling the next. With a shared server cache, every instance reads the same modal context, thread and channel state, and button callbacks. Pair it with the shared pub/sub above. Each button callback fires at most once while the pub/sub is reachable: the lock that enforces this goes through the pub/sub, and if the pub/sub fails, Mastra logs a warning and falls back to a lock on each instance, so a callback could fire twice. With the default in-memory cache, each instance keeps its own, so a submit handler on another instance doesn't receive the thread the modal was opened from.
+
 Configure a shared pub/sub backed by Redis Streams on the `Mastra` instance so leases and signals coordinate across instances, and a server cache on the same Redis so every instance reads the same agent run streams:
 
 ```typescript title="src/mastra/index.ts"

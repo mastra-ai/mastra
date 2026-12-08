@@ -32,6 +32,7 @@ it('finds the items linking a page through the ref and target indexes', async ()
     provenance: host,
   });
   const page = await store.createPage({ parentId: scope.id, name: 'Releases', provenance: host });
+  const target = await store.createPage({ parentId: scope.id, name: 'Target', provenance: host });
   const sequences = store.sequences as KnowledgeSequencesStorage;
   await sequences.markSequence({ pageId: page.id });
   // Only live items link a page, so each link row belongs to a stored item.
@@ -53,17 +54,18 @@ it('finds the items linking a page through the ref and target indexes', async ()
     await sequences.replaceItemLinks({
       sequenceId: page.id,
       itemId: item.id,
-      bodyLinks: [{ ref, toPageId: null, count: 1 }],
+      bodyLinks: [{ ref, toPageId: externalId === 'c' ? target.id : null, count: 1 }],
     });
   }
 
   const query = vi.spyOn(pool, 'query');
-  const sources = await sequences.listItemLinkSources({ refs: ['runbook'], toPageIds: ['p9'], limit: 101 });
+  const sources = await sequences.listItemLinkSources({ refs: ['runbook'], toPageIds: [target.id], limit: 101 });
   const call = query.mock.calls.find(([text]) => typeof text === 'string' && text.includes('_item_links'));
   query.mockRestore();
   expect(sources).toEqual([
     { sequenceId: page.id, itemId: ids[0] },
     { sequenceId: page.id, itemId: ids[1] },
+    { sequenceId: page.id, itemId: ids[2] },
   ]);
 
   const [text, values] = call as unknown as [string, unknown[]];
@@ -79,7 +81,9 @@ it('finds the items linking a page through the ref and target indexes', async ()
     client.release();
   }
   expect(plan).toContain('mastra_knowledge_sequence_item_links_by_ref_c');
-  expect(plan).toContain('mastra_knowledge_sequence_item_links_to');
+  expect(plan).toMatch(
+    /(?:Index Scan|Index Only Scan|Bitmap Index Scan)[^\n]*mastra_knowledge_sequence_item_links_to(?:_from)?(?:\s|$)[^\n]*\n\s+Index Cond:.*"toPageId"/,
+  );
   expect(plan).toMatch(/Index Cond:.*ref.*>=.*ref.*</);
 });
 

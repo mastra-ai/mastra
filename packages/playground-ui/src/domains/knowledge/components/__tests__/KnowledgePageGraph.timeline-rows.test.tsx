@@ -198,11 +198,37 @@ describe('KnowledgePageGraph timeline card rows and their lines', () => {
     }
   });
 
+  describe('when a touch gesture does not produce a click', () => {
+    it.each(['cancel', 'leave', 'neither'])('opens the row on the first keyboard activation after %s', end => {
+      const opened: string[] = [];
+      renderGraph((_pageId, itemId) => opened.push(itemId));
+      fireEvent.pointerDown(row('i1'), { pointerType: 'touch' });
+      if (end === 'cancel') fireEvent.pointerCancel(row('i1'), { pointerType: 'touch' });
+      if (end === 'leave') fireEvent.pointerLeave(row('i1'), { pointerType: 'touch' });
+      row('i1').focus();
+      // Native button keyboard activation dispatches a click with detail 0.
+      fireEvent.click(row('i1'), { detail: 0 });
+      expect(opened).toEqual(['i1']);
+    });
+  });
+
+  it('a real touch tap lights the row even when pointerleave fires before click', () => {
+    const opened: string[] = [];
+    renderGraph((_pageId, itemId) => opened.push(itemId));
+    // Browser order for a touch tap: pointerdown, pointerup, pointerleave, click.
+    fireEvent.pointerDown(row('i1'), { pointerType: 'touch' });
+    fireEvent.pointerUp(row('i1'), { pointerType: 'touch' });
+    fireEvent.pointerLeave(row('i1'), { pointerType: 'touch' });
+    fireEvent.click(row('i1'), { detail: 1 });
+    expect(opened).toEqual([]);
+    expect(row('i1').dataset.active).toBe('true');
+  });
+
   it('a tap on a row keeps its lines bright after the finger lifts, until a tap on empty canvas', () => {
     const opened: string[] = [];
     renderGraph((_pageId, itemId) => opened.push(itemId));
     fireEvent.pointerDown(row('i1'), { pointerType: 'touch' });
-    fireEvent.click(row('i1'));
+    fireEvent.click(row('i1'), { detail: 1 });
     fireEvent.pointerLeave(row('i1'), { pointerType: 'touch' });
     expect(opened).toEqual([]);
     expect(row('i1').dataset.active).toBe('true');
@@ -217,7 +243,7 @@ describe('KnowledgePageGraph timeline card rows and their lines', () => {
     renderGraph((_pageId, itemId) => opened.push(itemId));
     const tap = (itemId: string) => {
       fireEvent.pointerDown(row(itemId), { pointerType: 'touch' });
-      fireEvent.click(row(itemId));
+      fireEvent.click(row(itemId), { detail: 1 });
     };
     tap('i3');
     expect(opened).toEqual([]);

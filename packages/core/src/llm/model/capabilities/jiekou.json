@@ -95,24 +95,6 @@
         "values": ["high"]
       }
     ],
-    "gpt-5.1-codex": [
-      {
-        "type": "effort",
-        "values": ["low", "medium", "high"]
-      }
-    ],
-    "gpt-5.2-pro": [
-      {
-        "type": "effort",
-        "values": ["medium", "high", "xhigh"]
-      }
-    ],
-    "gpt-5.2": [
-      {
-        "type": "effort",
-        "values": ["none", "low", "medium", "high", "xhigh"]
-      }
-    ],
     "o3": [
       {
         "type": "effort",
@@ -125,22 +107,10 @@
         "min": 1024
       }
     ],
-    "claude-sonnet-4-5-20250929": [
-      {
-        "type": "budget_tokens",
-        "min": 1024
-      }
-    ],
-    "gpt-5-nano": [
+    "gpt-5.2": [
       {
         "type": "effort",
-        "values": ["minimal", "low", "medium", "high"]
-      }
-    ],
-    "gpt-5.1": [
-      {
-        "type": "effort",
-        "values": ["none", "low", "medium", "high"]
+        "values": ["none", "low", "medium", "high", "xhigh"]
       }
     ],
     "gpt-5.2-codex": [
@@ -149,7 +119,35 @@
         "values": ["low", "medium", "high", "xhigh"]
       }
     ],
-    "gemini-3-flash-preview": [
+    "claude-opus-4-5-20251101": [
+      {
+        "type": "effort",
+        "values": ["low", "medium", "high"]
+      },
+      {
+        "type": "budget_tokens",
+        "min": 1024
+      }
+    ],
+    "gpt-5.1": [
+      {
+        "type": "effort",
+        "values": ["none", "low", "medium", "high"]
+      }
+    ],
+    "gpt-5-nano": [
+      {
+        "type": "effort",
+        "values": ["minimal", "low", "medium", "high"]
+      }
+    ],
+    "gpt-5.2-pro": [
+      {
+        "type": "effort",
+        "values": ["medium", "high", "xhigh"]
+      }
+    ],
+    "gpt-5.1-codex-mini": [
       {
         "type": "effort",
         "values": ["low", "medium", "high"]
@@ -171,17 +169,19 @@
         "min": 1024
       }
     ],
-    "claude-opus-4-5-20251101": [
+    "gpt-5.1-codex": [
       {
         "type": "effort",
         "values": ["low", "medium", "high"]
-      },
+      }
+    ],
+    "claude-sonnet-4-5-20250929": [
       {
         "type": "budget_tokens",
         "min": 1024
       }
     ],
-    "gpt-5.1-codex-mini": [
+    "gemini-3-flash-preview": [
       {
         "type": "effort",
         "values": ["low", "medium", "high"]
