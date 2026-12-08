@@ -11,7 +11,13 @@ import { resolveCurrentSpan } from '../../observability/utils';
 import { getTransformedToolPayload, hasTransformedToolPayload } from '../../tools/payload-transform';
 import type { IdGeneratorContext } from '../../types';
 import { safeStringify } from '../../utils/safe-stringify';
-import { createSignal, isCreatedAgentSignal, isTransientSignalMessage, mastraDBMessageToSignal } from '../signals';
+import {
+  createSignal,
+  isCreatedAgentSignal,
+  isTransientSignalMessage,
+  isUserAuthoredMessage,
+  mastraDBMessageToSignal,
+} from '../signals';
 import type { CreatedAgentSignal } from '../signals';
 import { AIV4Adapter, AIV5Adapter, AIV6Adapter } from './adapters';
 import { CacheKeyGenerator } from './cache/CacheKeyGenerator';
@@ -474,14 +480,62 @@ export class MessageList {
   }
 
   public addSignal(signal: CreatedAgentSignal, options?: { source?: MessageSource }): CreatedAgentSignal {
-    const source = options?.source ?? 'input';
+    return this.addSignalAt(signal, options?.source ?? 'input');
+  }
+
+  /**
+   * Adds the signals a run takes before a model request. A user message that was sent before input the model has
+   * not answered yet goes before that input instead of after it: two replicas can each hold a message queued for
+   * one thread, and the replica that starts the next turn starts it with its own, whichever was sent first.
+   * Every other signal, and a user message with no free millisecond before that input, is added as `addSignal`
+   * adds it. Returns the transcript signals in the order given.
+   * @internal
+   */
+  public addSignalsInSendOrder(signals: CreatedAgentSignal[]): CreatedAgentSignal[] {
+    const added = new Array<CreatedAgentSignal | undefined>(signals.length);
+    // Latest first, so each takes the millisecond before the message sent after it.
+    const early = signals
+      .map((signal, index) => ({ signal, index }))
+      .filter(({ signal }) => this.createdAtBeforeLaterInput(signal))
+      .sort((a, b) => b.signal.acceptedAt!.getTime() - a.signal.acceptedAt!.getTime());
+    for (const { signal, index } of early) {
+      added[index] = this.addSignalAt(signal, 'input', this.createdAtBeforeLaterInput(signal));
+    }
+    return signals.map((signal, index) => added[index] ?? this.addSignalAt(signal, 'input'));
+  }
+
+  /**
+   * The time that puts a user message right before the earliest input sent after it that the model has not
+   * answered yet. `undefined` when there is no such input, and when another message holds that millisecond: the
+   * signal then keeps its arrival order, since input that may already be saved is never moved to make room.
+   */
+  private createdAtBeforeLaterInput(signal: CreatedAgentSignal): Date | undefined {
+    if (signal.type !== 'user' || signal.transient || !signal.acceptedAt) return undefined;
+    if (!this.getMessageIndex().sorted) this.sortMessages();
+    const acceptedAt = signal.acceptedAt.getTime();
+    let later: number | undefined;
+    for (let index = this.messages.length - 1; index >= 0; index--) {
+      const message = this.messages[index]!;
+      // What the model answered, or read in an earlier turn, keeps its place.
+      if (message.role === 'assistant' || this.memoryMessages.has(message)) break;
+      if (message.role !== 'signal' || !isUserAuthoredMessage(message)) continue;
+      const accepted = (message.content.metadata?.signal as { acceptedAt?: unknown } | undefined)?.acceptedAt;
+      if (typeof accepted === 'string' && Date.parse(accepted) > acceptedAt) later = index;
+    }
+    if (later === undefined) return undefined;
+    const time = this.messages[later]!.createdAt.getTime() - 1;
+    const previous = this.messages[later - 1];
+    return !previous || previous.createdAt.getTime() < time ? new Date(time) : undefined;
+  }
+
+  private addSignalAt(signal: CreatedAgentSignal, source: MessageSource, placedAt?: Date): CreatedAgentSignal {
     // A signal that names the message it precedes (e.g. memory's temporal-gap reminder)
     // sorts just before that message instead of being stamped at arrival time.
     const precedesMessageId = signal.metadata?.precedesMessageId;
     const precededMessage = typeof precedesMessageId === 'string' ? this.getMessageById(precedesMessageId) : undefined;
     const createdAt = precededMessage
       ? new Date(precededMessage.createdAt.getTime() - 1)
-      : this.generateCreatedAt(source, new Date());
+      : (placedAt ?? this.generateCreatedAt(source, new Date()));
     const acceptedAt = signal.acceptedAt ?? signal.createdAt;
     const signalInput = {
       id: signal.id,
