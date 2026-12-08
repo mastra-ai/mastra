@@ -4,7 +4,7 @@ import { createTool } from '@mastra/core/tools';
 import { z } from 'zod';
 
 import type { BoardDefinition, BoardPhase } from '../boards/index.js';
-import { phaseOutcomes } from '../boards/phase-outcomes.js';
+import { exitResultOutcome, phaseOutcomes } from '../boards/phase-outcomes.js';
 import type { IntegrationTools } from '../integrations/base.js';
 import type { Card, FactoryRunBindingRecord } from '../storage/domains/work-items/base.js';
 import { exitApproved, exitRefused } from './exit-result.js';
@@ -130,6 +130,10 @@ export function createSelfReviewTool(options: {
         ...(input.details !== undefined ? { details: input.details } : {}),
       };
       if (input.verdict === 'needs-work') {
+        const approvedKey = exitResultOutcome(board, stage, 'approved')?.key;
+        if (input.outcome !== undefined && input.outcome === approvedKey) {
+          throw new Error(`${phase.name} reports ${approvedKey} only when approve opens the change request.`);
+        }
         if (
           input.outcome !== undefined &&
           !phaseOutcomes(board, stage).some(outcome => outcome.key === input.outcome)
