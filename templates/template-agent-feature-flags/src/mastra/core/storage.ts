@@ -81,20 +81,11 @@ export function createDatabaseStorage(env: NodeJS.ProcessEnv = process.env): Lib
   return createLibSQLStorage(localUrl, 'MASTRA_STORAGE_URL');
 }
 
-function isDatabaseUrl(value: string | undefined, protocols: readonly string[]): boolean {
-  if (!value) return false;
-  try {
-    const url = new URL(value);
-    return Boolean(url.hostname) && protocols.includes(url.protocol);
-  } catch {
-    return false;
-  }
-}
-
 function preparePostgresConnectionString(url: string | undefined): string | undefined {
-  if (!url || !isDatabaseUrl(url, POSTGRES_PROTOCOLS)) return undefined;
+  if (!url) return undefined;
   try {
     const connection = new URL(url);
+    if (!POSTGRES_PROTOCOLS.includes(connection.protocol)) return undefined;
     for (const option of ['connectionTimeoutMillis', 'statement_timeout', 'query_timeout']) {
       const value = connection.searchParams.getAll(option).at(-1);
       if (value === undefined) {
@@ -106,7 +97,8 @@ function preparePostgresConnectionString(url: string | undefined): string | unde
         connection.searchParams.delete(option);
       }
     }
-    const { port } = parsePostgresConnectionString(connection.href);
+    const { host, port } = parsePostgresConnectionString(connection.href);
+    if (!host?.trim()) return undefined;
     if (port) {
       const portNumber = Number(port);
       if (!/^\d+$/.test(port) || portNumber < 1 || portNumber > 65_535) return undefined;
@@ -121,8 +113,10 @@ function validateTursoConfiguration(
   url: string | undefined,
   authToken: string | undefined,
 ): 'valid' | 'invalid' | 'url-token' {
-  if (!url || !isDatabaseUrl(url, TURSO_PROTOCOLS)) return 'invalid';
+  if (!url) return 'invalid';
   try {
+    const { hostname, protocol } = new URL(url);
+    if (!hostname || !TURSO_PROTOCOLS.includes(protocol)) return 'invalid';
     // Use the driver's URL parsing without opening a connection to an unselected database.
     if (parseUri(url).query?.pairs.some(({ key }) => key === 'authToken')) return 'url-token';
     if (!authToken) return 'invalid';

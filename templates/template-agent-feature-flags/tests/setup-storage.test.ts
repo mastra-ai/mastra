@@ -135,6 +135,10 @@ test('storage_selects_configured_driver_or_rejects_managed_configuration', async
     { env: { ...platform, ...turso, ...postgres, DATABASE_PROVIDER: 'neon' }, driver: PostgresStore },
     { env: { ...platform, ...turso, ...postgres, DATABASE_PROVIDER: 'turso' }, driver: LibSQLStore },
     { env: { ...platform, ...postgres, DATABASE_PROVIDER: 'postgres' }, driver: PostgresStore },
+    {
+      env: { ...platform, DATABASE_PROVIDER: 'postgres', DATABASE_URL: 'postgresql:///mydb?host=/var/run/postgresql' },
+      driver: PostgresStore,
+    },
   ];
   for (const { env, driver } of supported) {
     const store = createDatabaseStorage(env);
@@ -167,6 +171,7 @@ test('storage_selects_configured_driver_or_rejects_managed_configuration', async
     },
     { env: { ...platform, DATABASE_URL: 'https://test-credential@example.invalid' }, message: /Invalid PostgreSQL/ },
     { env: { ...platform, ...invalidPostgres }, message: /Invalid PostgreSQL/ },
+    { env: { ...platform, DATABASE_URL: 'postgresql:///mydb' }, message: /Invalid PostgreSQL/ },
     ...invalidPostgresPorts.map(env => ({
       env: { ...platform, ...env, DATABASE_PROVIDER: 'postgres' },
       message: /Invalid PostgreSQL/,
