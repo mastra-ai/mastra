@@ -117,18 +117,37 @@ function RepoBadge({ dir, repo }: { dir: string; repo: RepoInfo | undefined }) {
 }
 
 /** How a step went, in a fixed-width slot at the start of every step line so the step numbers line up. */
-function StepStatus({ status }: { status: StepState }) {
+function StepStatus({ status, label }: { status: StepState; label: string | undefined }) {
+  const icon =
+    status === 'running' ? (
+      <Spinner size="sm" aria-label={label} />
+    ) : status === 'ok' ? (
+      <Check aria-label={label} className="size-icon-sm text-badge-green-foreground" strokeWidth={3} />
+    ) : status === 'failed' ? (
+      <X aria-label={label} className="size-icon-sm text-destructive-indicator" strokeWidth={3} />
+    ) : undefined;
   return (
     <span className="mr-2 inline-flex w-4 shrink-0 justify-center">
-      {status === 'running' && <Spinner size="sm" aria-label="Running" />}
-      {status === 'ok' && (
-        <Check aria-label="Succeeded" className="size-icon-sm text-badge-green-foreground" strokeWidth={3} />
-      )}
-      {status === 'failed' && (
-        <X aria-label="Failed" className="size-icon-sm text-destructive-indicator" strokeWidth={3} />
+      {icon && label && (
+        <Tooltip>
+          <TooltipTrigger render={<span className="inline-flex">{icon}</span>} />
+          <TooltipContent side="top">{label}</TooltipContent>
+        </Tooltip>
       )}
     </span>
   );
+}
+
+/** The tooltip on a step's status icon: what happened, with a failed setup's exit code. */
+function statusLabel(status: StepState, step: BuildLogLine['repoStep'], outcome: BuildLogLine['outcome']) {
+  const words = step ? ACTIONS[step.action]?.[status] : undefined;
+  if (status === 'running') return words ?? 'Running';
+  if (status === 'ok') return words ?? 'Succeeded';
+  if (status === 'failed') {
+    const code = outcome?.exitCode !== undefined ? ` with exit code ${outcome.exitCode}` : '';
+    return `${words ?? 'Failed'}${code}`;
+  }
+  return undefined;
 }
 
 /** A build step line: how it went, its number, and for a repository step the repository's badge before what it did. */
@@ -159,7 +178,7 @@ function StepContent({
         status === 'failed' && 'text-destructive-indicator',
       )}
     >
-      <StepStatus status={status} />
+      <StepStatus status={status} label={statusLabel(status, step, outcome)} />
       {label && <span className="mr-2 text-muted-foreground">{label}</span>}
       {cached && <span className="mr-2 font-semibold text-badge-green-foreground">CACHED</span>}
       {repoStep ? (
