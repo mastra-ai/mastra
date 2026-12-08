@@ -32,7 +32,7 @@ The nightly sync failed after a token rotation.
 - [x] Confirm the service is reachable.
 ```
 
-Bob's trace should show an `analyzeDocument` call with `Sync incident` as the heading and `Verify the rotated token.` as the only unchecked item. Charlie's trace should show no document tool call.
+Bob's reply should list `Sync incident` as the heading and `Verify the rotated token.` as the only unchecked item. In Bob's trace, look for the `support-protected-action` span with `release_checkpoint=document-analysis` to confirm the tool ran. Charlie's trace should show no document tool call.
 
 ## Call the HTTP endpoint
 
