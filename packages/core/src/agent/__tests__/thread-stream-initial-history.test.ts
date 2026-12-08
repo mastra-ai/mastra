@@ -801,6 +801,51 @@ describe('subscribeToThread withInitialHistory', () => {
     }
   });
 
+  // A resume's first part can arrive after a later resume registered. It retires only the segments it follows, so the
+  // later resume's output and outcome still reach the subscriber. (#32529)
+  it('keeps a later resume when an earlier one shows it ran late (#32529)', async () => {
+    const { emit, pubsub, runtime, agent } = setup(() => []);
+    pubsub.owners.set([resourceId, threadId].join('\u0000'), runId);
+    const subscription = await runtime.subscribeToThread(agent, { threadId, resourceId, withRunStatus: true }, pubsub);
+    const text = (id: string) => ({ type: 'text-delta', payload: { id, text: id } });
+    const collected: any[] = [];
+    const consumed = (async () => {
+      for await (const part of subscription.stream) collected.push(part);
+    })();
+    try {
+      await emit({ type: 'run-registered', runId, streamId: 'a-2', streamSeq: 2, sourceId: 'a', generation: 2 });
+      await emit({
+        type: 'run-registered',
+        runId,
+        streamId: 'b-1',
+        streamSeq: 1,
+        sourceId: 'b',
+        generation: 3,
+        discardable: true,
+      });
+      await emit({
+        type: 'run-registered',
+        runId,
+        streamId: 'c-1',
+        streamSeq: 1,
+        sourceId: 'c',
+        generation: 4,
+        discardable: true,
+      });
+      await emit({ type: 'stream-part', runId, streamId: 'b-1', sourceId: 'b', part: text('b') });
+      await emit({ type: 'run-suspended', runId, streamId: 'b-1' });
+      await emit({ type: 'stream-part', runId, streamId: 'c-1', sourceId: 'c', part: text('c') });
+      await emit({ type: 'run-completed', runId, streamId: 'c-1', status: 'success' });
+      await vi.waitFor(() =>
+        expect(collected.filter(p => p.type === 'thread-run-status').map(p => p.payload.status)).toContain('success'),
+      );
+      expect(collected.some(p => p.type === 'text-delta' && p.payload.id === 'c')).toBe(true);
+    } finally {
+      subscription.unsubscribe();
+      await consumed;
+    }
+  });
+
   // A restored prompt is a shown prompt: if its run is then aborted, a subscriber without run statuses still gets the
   // abort that closes it. (#32529)
   it('closes a restored prompt when its run is aborted (#32529)', async () => {

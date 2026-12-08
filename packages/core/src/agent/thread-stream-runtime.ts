@@ -9461,9 +9461,13 @@ export class AgentThreadStreamRuntime {
       }
     };
 
-    const retireEarlierSegments = (runId: string, streamId: string) => {
-      for (const staleStreamId of registeredSeqsByRunId.get(runId)?.keys() ?? []) {
+    // `olderOnly` keeps segments ordered after the given one: a resume's output can arrive after a later resume registered.
+    const retireEarlierSegments = (runId: string, streamId: string, olderOnly = false) => {
+      const registered = registeredSeqsByRunId.get(runId);
+      const half = registered?.get(streamId);
+      for (const [staleStreamId, staleHalf] of registered ?? []) {
         if (staleStreamId === streamId || terminalEventStreamIds.has(staleStreamId)) continue;
+        if (olderOnly && (half === undefined || !isLaterHalf(half, staleHalf))) continue;
         const staleRun = remoteRuns.get(staleStreamId);
         if (!staleRun || staleRun.done) continue;
         supersededStreamIds.add(staleStreamId);
@@ -9505,7 +9509,7 @@ export class AgentThreadStreamRuntime {
       ) {
         registeredSeqsByRunId.get(data.runId)!.get(data.streamId)!.tentative = false;
         noteRunHalf(data.runId);
-        retireEarlierSegments(data.runId, data.streamId);
+        retireEarlierSegments(data.runId, data.streamId, true);
       }
       if (
         (data.type === 'run-completed' || data.type === 'run-aborted') &&
