@@ -79,7 +79,6 @@ export function createLifecycleTestRegistry(
     id: 'work',
     title: 'Work lifecycle fixture',
     initialPhase: 'intake',
-    sourceClosed: workBoard.sourceClosed,
     phases: Object.fromEntries(
       Object.entries(selfReviewWorkBoard.phases).map(([stage, phase]) => {
         return [
@@ -104,7 +103,6 @@ export function createToolRuleTestRegistry(tools: BoardDefinition<string, string
     initialPhase: 'intake',
     phases: workBoard.phases,
     transitionPolicy: workBoard.transitionPolicy,
-    sourceClosed: workBoard.sourceClosed,
     tools: { ...tools },
   });
   return new Map<string, BoardDefinition<string, string>>([[board.id, board]]);

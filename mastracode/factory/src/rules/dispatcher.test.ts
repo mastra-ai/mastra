@@ -538,7 +538,6 @@ function plansAutoApprovedBoards(): BoardRegistry {
     id: 'work',
     name: 'Work',
     initialPhase: 'intake',
-    sourceClosed: workBoard.sourceClosed,
     tools: workBoard.tools,
     phases: {
       ...workBoard.phases,
@@ -6939,7 +6938,6 @@ describe('FactoryDecisionDispatcher', () => {
         id: 'work',
         name: 'Work',
         initialPhase: 'intake',
-        sourceClosed: workBoard.sourceClosed,
         phases: { ...selfReviewWorkBoard.phases, review: { ...review, autoStart: false } },
       });
       const boards: BoardRegistry = new Map([[board.id, board]]);
@@ -11513,7 +11511,6 @@ describe('board phase automation', () => {
       id: 'work',
       name: 'Work',
       initialPhase: 'intake',
-      sourceClosed: workBoard.sourceClosed,
       transitionPolicy: workBoard.transitionPolicy,
       phases: {
         ...workBoard.phases,
@@ -12591,7 +12588,6 @@ describe('phase goals', () => {
       id: 'work',
       name: 'Work',
       initialPhase: 'intake',
-      sourceClosed: workBoard.sourceClosed,
       transitionPolicy: workBoard.transitionPolicy,
       phases: {
         ...workBoard.phases,

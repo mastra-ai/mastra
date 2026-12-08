@@ -59,7 +59,7 @@ import { autoApprovedExitTool, startsInAutoPhase } from '../boards/phase-automat
 import { changeRequestReview } from '../boards/phase-outcomes.js';
 import { toBoardSource } from '../boards/project-boards.js';
 import type { ProjectBoardSource } from '../boards/project-boards.js';
-import { BUILT_IN_PULL_REQUEST_ROUTES } from '../boards/work-routes.js';
+import { BUILT_IN_EVENT_ROUTES } from '../boards/work-routes.js';
 import {
   FACTORY_OPEN_RUN_STALE_MS,
   heartbeatSessionOpenRun,
@@ -3111,9 +3111,8 @@ export class FactoryDecisionDispatcher {
    * working or resting phase waits for the run in flight on the card to end, going back to the
    * queue without holding a dispatch slot until it has; a move into a
    * terminal phase does not, so terminal cleanup stops that run at once, as a close always has.
-   * A close moves only an unfinished card and a reopen only a finished one. When no route on the
-   * card's board handles the event at all, the rule's own move (a board's `sourceClosed` phase)
-   * applies instead; when one does but none matches, the card stays. A route's move is a system
+   * A close moves only an unfinished card and a reopen only a finished one. When no route takes
+   * the card, it stays. A route's move is a system
    * move by the route: recorded in the card's history and audit, keyed so a replayed delivery
    * moves nothing twice.
    */
@@ -3131,10 +3130,10 @@ export class FactoryDecisionDispatcher {
       const boards = await this.#boards.load(record);
       const board = boards.get(boardForWorkItem(item));
       if (!board) return undefined;
-      // Without stored routes, the Work board's default pull request moves still decide.
+      // Without stored routes, the Work board's default event moves still decide.
       const routes = this.#intakeRoutes
         ? await this.#intakeRoutes.listIntakeRoutes({ orgId: record.orgId, factoryProjectId: record.factoryProjectId })
-        : BUILT_IN_PULL_REQUEST_ROUTES;
+        : BUILT_IN_EVENT_ROUTES;
       const skipped: SkippedEventRoute[] = [];
       const plan = planEventMove({
         routes,

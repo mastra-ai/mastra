@@ -18,7 +18,6 @@ export type {
   BoardPhaseOutcome,
   BoardPhaseRunner,
   BoardRegistry,
-  BoardSourceClosed,
   BoardTransition,
   BoardTransitionPolicy,
   BoardTransitionPolicyContext,

@@ -12,7 +12,6 @@ import {
 } from '@internal/factory-contract';
 import type {
   BoardPhaseKind,
-  FactoryRuleBoardClosure,
   FactoryRuleIntakeTarget,
   FactoryRulePhaseContext,
   FactoryRulePullRequestLoop,
@@ -140,15 +139,15 @@ export function triagePhase(board: InstalledBoard | undefined): string | undefin
 }
 
 /**
- * Where a source's close ends a card: the board's `sourceClosed` mapping, else its first terminal
- * phase for completed work and the next one for canceled work.
+ * Which terminal phases read as finished work and which as dropped work: the board's first terminal
+ * phase is completed, and the next one canceled.
  */
 export function closingPhases(board: InstalledBoard): { completed?: string; canceled?: string } {
   const terminals = phaseEntries(board)
     .filter(([, phase]) => phase.kind === 'terminal')
     .map(([key]) => key);
-  const completed = board.sourceClosed?.completed ?? terminals[0];
-  const canceled = board.sourceClosed?.canceled ?? terminals.find(key => key !== completed) ?? completed;
+  const completed = terminals[0];
+  const canceled = terminals.find(key => key !== completed) ?? completed;
   return { ...(completed ? { completed } : {}), ...(canceled ? { canceled } : {}) };
 }
 
@@ -173,15 +172,11 @@ function boardPullRequestLoop(board: InstalledBoard): Omit<FactoryRulePullReques
           return target !== undefined && authors(to, target) !== false;
         })?.to
       : undefined;
-  const { completed, canceled } = closingPhases(board);
-  const ref = (phase: string) => Object.freeze({ phase, title: board.phases[phase]!.name });
   const loop = Object.freeze({
     initialPhase: board.initialPhase,
     ...(pullRequestReview ? { pullRequestReview } : {}),
     ...(authorPhases.length ? { authorPhases: Object.freeze(authorPhases) } : {}),
     ...(sendBack ? { sendBack } : {}),
-    ...(completed ? { completed: ref(completed) } : {}),
-    ...(canceled ? { canceled: ref(canceled) } : {}),
   });
   loops.set(board, loop);
   return loop;
@@ -525,38 +520,8 @@ export function boardPhaseOutcomes(boards: Pick<BoardRegistry, 'get'>): MetricsP
     const kind = board?.phaseKind(stage);
     if (!board || kind === undefined || kind === 'working') return 'pipeline';
     if (kind === 'resting') return 'queued';
-    const completed = board.sourceClosed?.completed ?? Object.keys(board.phases).find(key => board.isTerminal(key));
-    return stage === completed ? 'completed' : 'canceled';
+    return stage === closingPhases(board).completed ? 'completed' : 'canceled';
   };
-}
-
-/**
- * Where source-closed rules send a persisted card: the `sourceClosed` mapping its installed
- * board declares, plus whether the card already sits in a terminal phase. Undefined when the
- * board is not installed or declares no mapping, so closing the source leaves the card alone.
- */
-export function resolveBoardClosure(
-  boards: BoardRegistry,
-  item: Pick<Card, 'board' | 'externalSource' | 'stages'>,
-): FactoryRuleBoardClosure | undefined {
-  const board = boards.get(boardForWorkItem(item));
-  if (!board?.sourceClosed) return undefined;
-  const { completed, canceled } = board.sourceClosed;
-  return {
-    boardTitle: board.name,
-    completed: { phase: completed, title: board.phases[completed]!.name },
-    canceled: { phase: canceled, title: board.phases[canceled]!.name },
-    itemTerminal: item.stages.some(stage => board.isTerminal(stage)),
-  };
-}
-
-/** Rule-context fragment carrying the card's `boardClosure`, empty when the board declares none. */
-export function withBoardClosure(
-  boards: BoardRegistry,
-  item: Pick<Card, 'board' | 'externalSource' | 'stages'>,
-): { boardClosure?: FactoryRuleBoardClosure } {
-  const boardClosure = resolveBoardClosure(boards, item);
-  return boardClosure ? { boardClosure } : {};
 }
 
 /** `{ phase }` for spreading into an integration rule context, or `{}` when the phase is unknown. */

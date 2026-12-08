@@ -20,7 +20,7 @@ import {
   changeRequestAuthorContext,
   isTerminalWorkItem,
   pullRequestReviewPhase,
-  resolveBoardClosure,
+  closingPhases,
   resolveBoardToolRule,
   resolvePhaseSemantics,
   reviewedChangeRequest,
@@ -30,6 +30,7 @@ import {
   withPullRequestLoop,
 } from './semantics.js';
 import { createTestBoard } from './test-utils.js';
+import { workBoard } from './work.js';
 
 describe('boardForWorkItem', () => {
   it('prefers the persisted board', () => {
@@ -217,8 +218,6 @@ describe("a card's pull request loop", () => {
       authorPhases: ['make'],
       sendBack: 'make',
       authorContext: 'dev',
-      completed: { phase: 'done', title: 'Done' },
-      canceled: { phase: 'done', title: 'Done' },
     });
   });
 
@@ -357,51 +356,28 @@ describe('isTerminalWorkItem', () => {
   });
 });
 
-describe('resolveBoardClosure', () => {
-  const release = createTestBoard();
-  const closingRelease = defineBoard({
-    id: 'closing',
-    title: 'Closing release',
-    initialPhase: 'queued',
-    sourceClosed: { completed: 'shipped', canceled: 'dropped' },
-    phases: {
-      queued: { title: 'Queued', kind: 'resting', outcomes: { ship: 'shipped', drop: 'dropped' } },
-      shipped: { title: 'Shipped', kind: 'terminal' },
-      dropped: { title: 'Dropped', kind: 'terminal' },
-    },
-  });
-  const boards = createBoardRegistry({ boards: [release, closingRelease] });
+describe('closingPhases', () => {
+  const board = (terminals: string[]) =>
+    defineBoard({
+      id: 'release',
+      name: 'Release',
+      initialPhase: 'queued',
+      phases: {
+        queued: { name: 'Queued', kind: 'resting', nextPhases: terminals },
+        ...Object.fromEntries(terminals.map(key => [key, { name: key, kind: 'terminal' as const }])),
+      },
+    } as never);
 
-  it('reads Work’s mapping for legacy and persisted Work rows', () => {
-    expect(resolveBoardClosure(boards, { board: null, externalSource: null, stages: ['execute'] })).toEqual({
-      boardTitle: 'Work',
-      completed: { phase: 'done', title: 'Done' },
-      canceled: { phase: 'canceled', title: 'Canceled' },
-      itemTerminal: false,
-    });
-    expect(resolveBoardClosure(boards, { board: 'work', externalSource: null, stages: ['canceled'] })).toEqual({
-      boardTitle: 'Work',
-      completed: { phase: 'done', title: 'Done' },
-      canceled: { phase: 'canceled', title: 'Canceled' },
-      itemTerminal: true,
+  it("reads the board's first terminal phase as completed and the next as canceled", () => {
+    expect(closingPhases(workBoard)).toEqual({ completed: 'done', canceled: 'canceled' });
+    expect(closingPhases(board(['shipped', 'dropped', 'archived']))).toEqual({
+      completed: 'shipped',
+      canceled: 'dropped',
     });
   });
 
-  it('reads a custom board’s mapping and judges terminal phases by kind', () => {
-    expect(resolveBoardClosure(boards, { board: 'closing', externalSource: null, stages: ['queued'] })).toEqual({
-      boardTitle: 'Closing release',
-      completed: { phase: 'shipped', title: 'Shipped' },
-      canceled: { phase: 'dropped', title: 'Dropped' },
-      itemTerminal: false,
-    });
-    expect(
-      resolveBoardClosure(boards, { board: 'closing', externalSource: null, stages: ['dropped'] })?.itemTerminal,
-    ).toBe(true);
-  });
-
-  it('is undefined for boards that declare no mapping or are not installed', () => {
-    expect(resolveBoardClosure(boards, { board: 'release', externalSource: null, stages: ['queued'] })).toBeUndefined();
-    expect(resolveBoardClosure(boards, { board: 'gone', externalSource: null, stages: ['queued'] })).toBeUndefined();
+  it('reads a single terminal phase as both', () => {
+    expect(closingPhases(board(['shipped']))).toEqual({ completed: 'shipped', canceled: 'shipped' });
   });
 });
 

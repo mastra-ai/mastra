@@ -338,6 +338,38 @@ async function harness(
       },
       'admin',
     );
+    // Merges and closes move a card only where a route sends it: Ship's own settle its cards.
+    await seeded.boards.createIntakeRoute(
+      scope,
+      { name: 'Merged pull requests ship', on: ['pull_request.merged'], when: null, target: { boardKey: 'ship', phaseKey: 'shipped' } },
+      'admin',
+    );
+    await seeded.boards.createIntakeRoute(
+      scope,
+      {
+        name: "Ship's pull requests closed unmerged drop",
+        on: ['pull_request.closed'],
+        when: { operator: 'AND', conditions: [{ field: 'source.kind', operator: 'equals', value: 'pull_request' }] },
+        target: { boardKey: 'ship', phaseKey: 'dropped' },
+      },
+      'admin',
+    );
+    await seeded.boards.createIntakeRoute(
+      scope,
+      {
+        name: "Ship's issues whose pull request closed unmerged go back to the inbox",
+        on: ['pull_request.closed'],
+        when: {
+          operator: 'AND',
+          conditions: [
+            { field: 'source.kind', operator: 'not_equals', value: 'pull_request' },
+            { field: 'pullRequest.working', operator: 'equals', value: true },
+          ],
+        },
+        target: { boardKey: 'ship', phaseKey: 'inbox' },
+      },
+      'admin',
+    );
     const routes = await seeded.boards.listIntakeRoutes(scope);
     await seeded.boards.reorderIntakeRoutes(
       scope,
