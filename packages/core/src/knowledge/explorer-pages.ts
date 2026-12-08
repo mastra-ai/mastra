@@ -305,7 +305,7 @@ export async function readKnowledgePage(
     for (const id of [...note.mentions, ...note.stampScopeIds, note.pageId]) if (!known.has(id)) wanted.add(id);
   }
   if (!known.has(page.scopeId)) wanted.add(page.scopeId);
-  const related = (await Promise.all([...wanted].map(id => store.getPage({ id, read })))).filter(
+  const related = (await Promise.all([...wanted].map(id => livePage(store, id, read)))).filter(
     (candidate): candidate is KnowledgePage => candidate !== null,
   );
   return {

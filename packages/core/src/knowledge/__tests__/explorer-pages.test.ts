@@ -234,6 +234,17 @@ describe('readKnowledgePage', () => {
     expect((await listKnowledgeTreeChildren(store, { parentId: policy.id, read: 'all' })).pages).toEqual([]);
   });
 
+  it('leaves a deleted page out of the pages a live page relates to or links to', async () => {
+    const { store, billing, roadmap } = await seed();
+    await store.deletePage({ id: roadmap.id, expectedVersion: roadmap.version, deletedBy: 'host' });
+    const view = await readKnowledgePage(store, { pageId: billing.id, read: 'all' });
+    expect(names(view?.related ?? [])).not.toContain('Roadmap');
+    const links = await readKnowledgePageLinks(store, { pageId: billing.id, read: 'all' });
+    expect(names(links.pages)).not.toContain('Roadmap');
+    const graph = await readKnowledgePageGraph(store, { rootId: billing.id, read: 'all' });
+    expect(JSON.stringify(graph)).not.toContain(roadmap.id);
+  });
+
   it('hides a note that mentions a page the caller cannot read', async () => {
     const { store, billing } = await seed();
     const owner = await readKnowledgePage(store, { pageId: billing.id, read: 'all' });
