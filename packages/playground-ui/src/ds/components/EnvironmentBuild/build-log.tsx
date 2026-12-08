@@ -9,6 +9,7 @@ import { LogView } from '@/domains/logs/components/log-view';
 import type { LogViewListHandle } from '@/domains/logs/components/log-view';
 import type { LogLevel, LogViewLine } from '@/domains/logs/types';
 import { Badge } from '@/ds/components/Badge';
+import { stripAnsi } from '@/ds/components/LogStream';
 import { Notice } from '@/ds/components/Notice';
 import { Spinner } from '@/ds/components/Spinner';
 import { Tooltip, TooltipContent, TooltipTrigger } from '@/ds/components/Tooltip';
@@ -85,19 +86,15 @@ function repoStepWords(
   return `${text[status]}${command}`;
 }
 
-const VERBS: Record<string, { running: string; ok: string; failed: string; plain: string }> = {
-  clone: { running: 'Cloning', ok: 'Cloned', failed: 'Failed to clone', plain: 'Clone' },
-  checkout: { running: 'Checking out', ok: 'Checked out', failed: 'Failed to check out', plain: 'Check out' },
-  setup: { running: 'Setting up', ok: 'Set up', failed: 'Failed to set up', plain: 'Set up' },
-  done: { running: 'Finish', ok: 'Finish', failed: 'Finish', plain: 'Finish' },
-};
+/** What a repository step does, written after the repository's badge. */
+const ACTIONS: Record<string, string> = { clone: 'Clone', checkout: 'Check out', setup: 'Repo setup', done: 'Finish' };
 
 type RepoInfo = { name: string; icon: ReactNode };
 
 /** The repository as a badge: its host's icon and folder name, with its full name on hover. */
 function RepoBadge({ dir, repo }: { dir: string; repo: RepoInfo | undefined }) {
   const badge = (
-    <Badge size="xs" emphasis="subtle" icon={repo?.icon ?? <FolderGit2 />} className="mx-1 align-middle font-sans">
+    <Badge size="xs" emphasis="subtle" icon={repo?.icon ?? <FolderGit2 />} className="mr-2 align-middle font-sans">
       {dir}
     </Badge>
   );
@@ -110,42 +107,67 @@ function RepoBadge({ dir, repo }: { dir: string; repo: RepoInfo | undefined }) {
   );
 }
 
-/** A repository step: its label, how it went, and the repository as a badge. */
-function RepoStepContent({
+/** How a step went, in a fixed-width slot at the start of every step line so the step numbers line up. */
+function StepStatus({ status }: { status: 'running' | 'ok' | 'failed' | 'none' }) {
+  return (
+    <span className="mr-2 inline-flex w-4 shrink-0 justify-center">
+      {status === 'running' && <Spinner size="sm" aria-label="Running" />}
+      {status === 'ok' && (
+        <Check aria-label="Succeeded" className="size-icon-sm text-badge-green-foreground" strokeWidth={3} />
+      )}
+      {status === 'failed' && (
+        <X aria-label="Failed" className="size-icon-sm text-destructive-indicator" strokeWidth={3} />
+      )}
+    </span>
+  );
+}
+
+/** A build step line: how it went, its number, and for a repository step the repository's badge before what it did. */
+function StepContent({
   label,
   cached,
   step,
   outcome,
   running,
   repo,
+  text,
 }: {
   label: string | undefined;
   cached: boolean;
-  step: NonNullable<BuildLogLine['repoStep']>;
+  step: BuildLogLine['repoStep'];
   outcome: BuildLogLine['outcome'];
   running: boolean;
   repo: RepoInfo | undefined;
+  text: string;
 }) {
-  const verbs = VERBS[step.action];
-  const dir = step.repo ?? '';
-  const status = outcome?.status === 'failed' ? 'failed' : outcome ? 'ok' : running ? 'running' : 'plain';
-  const done = step.action === 'done';
+  const repoStep = step && step.action in ACTIONS ? step : undefined;
+  const status = outcome?.status === 'failed' ? 'failed' : outcome ? 'ok' : running ? 'running' : 'none';
   return (
-    <span className={cn('inline-flex flex-wrap items-center', done && 'text-muted-foreground')}>
+    <span
+      className={cn(
+        'inline-flex items-center',
+        repoStep?.action === 'done' && 'text-muted-foreground',
+        status === 'failed' && 'text-destructive-indicator',
+      )}
+    >
+      <StepStatus status={status} />
       {label && <span className="mr-2 text-muted-foreground">{label}</span>}
       {cached && <span className="mr-2 font-semibold text-badge-green-foreground">CACHED</span>}
-      {status === 'running' && <Spinner size="sm" aria-label="Running" className="mr-2" />}
-      {status === 'ok' && !done && (
-        <Check aria-label="Succeeded" className="mr-2 size-icon-sm text-badge-green-foreground" strokeWidth={3} />
+      {repoStep ? (
+        <>
+          <RepoBadge dir={repoStep.repo ?? ''} repo={repo} />
+          <span>{ACTIONS[repoStep.action]}</span>
+          {repoStep.action === 'clone' && outcome?.path && <span>&nbsp;into {outcome.path}</span>}
+          {repoStep.action === 'checkout' && <span>&nbsp;@ {shortSha(repoStep.args[1])}</span>}
+          {repoStep.action === 'setup' && repoStep.args[0] && (
+            <Badge size="xs" emphasis="outline" className="ml-2 font-mono">
+              {repoStep.args[0]}
+            </Badge>
+          )}
+        </>
+      ) : (
+        <span>{text}</span>
       )}
-      {status === 'failed' && (
-        <X aria-label="Failed" className="mr-2 size-icon-sm text-destructive-indicator" strokeWidth={3} />
-      )}
-      <span className={cn(status === 'failed' && 'text-destructive-indicator')}>{verbs?.[status] ?? step.action}</span>
-      <RepoBadge dir={dir} repo={repo} />
-      {step.action === 'clone' && outcome?.path && <span>into {outcome.path}</span>}
-      {step.action === 'checkout' && <span>@ {shortSha(step.args[1])}</span>}
-      {step.action === 'setup' && step.args[0] && <span className="text-muted-foreground">{step.args[0]}</span>}
     </span>
   );
 }
@@ -202,28 +224,25 @@ function toViewLine(
       message: `${stepMark(line.result)}${words}${line.result.error ? `: ${line.result.error}` : ''}`,
     };
   }
-  if (header && line.repoStep) {
-    const stepRunning = running && !line.outcome;
-    const words = repoStepWords(line.repoStep, line.outcome, stepRunning);
-    if (!(line.repoStep.action in VERBS))
-      return { ...base, ...(stepId ? { step: stepId } : {}), message: withPrefix(words) };
-    return {
-      ...base,
-      ...(stepId ? { step: stepId } : {}),
-      message: `${label ?? ''} ${words}`,
-      content: (
-        <RepoStepContent
-          label={label}
-          cached={line.cached === true}
-          step={line.repoStep}
-          outcome={line.outcome}
-          running={stepRunning}
-          repo={line.repoStep.repo ? repos.get(line.repoStep.repo) : undefined}
-        />
-      ),
-    };
-  }
-  return { ...base, ...(header && stepId ? { step: stepId } : {}), message: withPrefix(line.text) };
+  if (!header) return { ...base, message: line.text };
+  const stepRunning = running && !line.outcome;
+  const words = line.repoStep ? repoStepWords(line.repoStep, line.outcome, stepRunning) : line.text;
+  return {
+    ...base,
+    ...(stepId ? { step: stepId } : {}),
+    message: withPrefix(words),
+    content: (
+      <StepContent
+        label={label}
+        cached={line.cached === true}
+        step={line.repoStep}
+        outcome={line.outcome}
+        running={stepRunning}
+        repo={line.repoStep?.repo ? repos.get(line.repoStep.repo) : undefined}
+        text={line.repoStep ? stripAnsi(words) : line.text}
+      />
+    ),
+  };
 }
 
 /**
