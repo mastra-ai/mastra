@@ -187,6 +187,7 @@ import type { FactoryRuleActor } from './rules/index.js';
 import { createPhaseGoalEnder } from './rules/phase-goal.js';
 import { observeSessionPhaseOutcome } from './rules/phase-outcome-move.js';
 import { FactoryPhaseStateProcessor, reportMemorySettingsUnavailable } from './rules/processor.js';
+import { openChangeRequestWith } from './rules/self-review-tool.js';
 import { createTerminalStageCleanup } from './rules/terminal-cleanup.js';
 import { createFactoryOutcomeTools } from './rules/tools.js';
 import { FactoryTransitionService } from './rules/transition-service.js';
@@ -2425,6 +2426,10 @@ export class MastraFactory {
                 // throwing lookup would abort recovery's catch block and also
                 // skip the metadata baseRef fallback.
                 ...(storage.isDomainReady('source-control') ? { sessions: sourceControlSessions } : {}),
+                // factory_self_review opens the change request it approves the way the session's own tool does.
+                ...(tools.source_control_create_change_request
+                  ? { openChangeRequest: openChangeRequestWith(tools.source_control_create_change_request) }
+                  : {}),
               }),
             );
             if (storage.isDomainReady('source-control')) {

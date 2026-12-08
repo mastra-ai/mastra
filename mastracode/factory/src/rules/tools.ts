@@ -20,6 +20,8 @@ import type { Card, FactoryRunBindingRecord, WorkItemsStorage } from '../storage
 import type { FactorySessionSourceLookup } from './binding-context.js';
 import { resolveFactorySessionAddress, setFactoryToolsRole } from './binding-context.js';
 import { recordPhaseOutcome } from './outcome-writer.js';
+import { createSelfReviewTool } from './self-review-tool.js';
+import type { BoundPhase, OpenChangeRequest, ToolExecution } from './self-review-tool.js';
 
 const MAX_REASON_LENGTH = 1_000;
 const MAX_DETAILS_LENGTH = 20_000;
@@ -72,6 +74,8 @@ export async function createFactoryOutcomeTools(options: {
     binding: FactoryRunBindingRecord;
     phase: string;
   } | null>;
+  /** Opens the session's change request for factory_self_review's approval; without it, approving fails. */
+  openChangeRequest?: OpenChangeRequest;
 }): Promise<IntegrationTools> {
   const boundRun = await options.resolveBoundRun?.(options.requestContext);
   if (options.resolveBoundRun && !boundRun) return {};
@@ -105,6 +109,51 @@ export async function createFactoryOutcomeTools(options: {
     return {};
   }
   setFactoryToolsRole(options.requestContext, availableBinding.role);
+  /** The card this session works and the phase it works it in, checked again at every call. */
+  const boundPhase = async (execution: ToolExecution): Promise<BoundPhase> => {
+    const currentBoundRun = await options.resolveBoundRun?.(execution.requestContext);
+    const currentResolution = options.resolveBoundRun
+      ? currentBoundRun && { address: currentBoundRun.binding }
+      : await resolveFactorySessionAddress({
+          requestContext: execution.requestContext,
+          storage: options.storage,
+          sessions: options.sessions,
+        });
+    const currentAddress = currentResolution?.address ?? null;
+    if (!currentAddress || !execution.agent?.toolCallId) {
+      throw new Error('Factory outcomes require an authenticated bound agent tool call.');
+    }
+    const binding = await options.storage.findActiveRunBinding(currentAddress);
+    // For OSS sessions, authority is the work item this session is bound to, not the binding
+    // row: handing the next role its turn rotates the binding while this turn's tools stay
+    // live. Re-pointing a session at a different item is the hijack this guards against.
+    // Hosted runs are fixed to the binding and phase they were built for and checked below
+    // against both the build-time and the current resolution.
+    if (!binding || binding.workItemId !== availableBinding.workItemId) {
+      throw new Error('Factory agent binding is unavailable, revoked, or no longer matches this session.');
+    }
+    const boards = await toBoardSource(options.boards).load(binding);
+    const item = await options.storage.get({ orgId: binding.orgId, id: binding.workItemId });
+    if (!item) throw new Error('Bound Factory work item not found.');
+    const stage = item.stages.length === 1 ? item.stages[0]! : undefined;
+    if (
+      currentBoundRun &&
+      (binding.id !== boundRun?.binding.id ||
+        binding.id !== currentBoundRun.binding.id ||
+        stage !== currentBoundRun.phase ||
+        stage !== boundRun?.phase)
+    ) {
+      throw new Error('Factory outcome no longer matches the bound run and phase.');
+    }
+    const board = boards.get(boardForWorkItem(item));
+    const phase = stage === undefined ? undefined : board?.phases[stage];
+    if (!board || stage === undefined || phase?.kind !== 'working' || phase.runner.context !== binding.role) {
+      throw new Error(
+        `This session does not work the card in its current phase (${item.stages.join(', ')}), so it has no outcome to report.`,
+      );
+    }
+    return { binding, item, board, stage, phase };
+  };
   return {
     factory_report_outcome: createTool({
       id: 'factory_report_outcome',
@@ -113,48 +162,8 @@ export async function createFactoryOutcomeTools(options: {
       inputSchema: reportOutcomeInputSchema,
       requireApproval: false,
       execute: async ({ outcome, reason, details, headSha }, execution) => {
-        const currentBoundRun = await options.resolveBoundRun?.(execution.requestContext);
-        const currentResolution = options.resolveBoundRun
-          ? currentBoundRun && { address: currentBoundRun.binding }
-          : await resolveFactorySessionAddress({
-              requestContext: execution.requestContext,
-              storage: options.storage,
-              sessions: options.sessions,
-            });
-        const currentAddress = currentResolution?.address ?? null;
-        if (!currentAddress || !execution.agent?.toolCallId) {
-          throw new Error('Factory outcomes require an authenticated bound agent tool call.');
-        }
         for (let attempt = 1; ; attempt++) {
-          const binding = await options.storage.findActiveRunBinding(currentAddress);
-          // For OSS sessions, authority is the work item this session is bound to, not the binding
-          // row: handing the next role its turn rotates the binding while this turn's tools stay
-          // live. Re-pointing a session at a different item is the hijack this guards against.
-          // Hosted runs are fixed to the binding and phase they were built for and checked below
-          // against both the build-time and the current resolution.
-          if (!binding || binding.workItemId !== availableBinding.workItemId) {
-            throw new Error('Factory agent binding is unavailable, revoked, or no longer matches this session.');
-          }
-          const boards = await toBoardSource(options.boards).load(binding);
-          const item = await options.storage.get({ orgId: binding.orgId, id: binding.workItemId });
-          if (!item) throw new Error('Bound Factory work item not found.');
-          const stage = item.stages.length === 1 ? item.stages[0]! : undefined;
-          if (
-            currentBoundRun &&
-            (binding.id !== boundRun?.binding.id ||
-              binding.id !== currentBoundRun.binding.id ||
-              stage !== currentBoundRun.phase ||
-              stage !== boundRun?.phase)
-          ) {
-            throw new Error('Factory outcome no longer matches the bound run and phase.');
-          }
-          const board = boards.get(boardForWorkItem(item));
-          const phase = stage === undefined ? undefined : board?.phases[stage];
-          if (!board || stage === undefined || phase?.kind !== 'working' || phase.runner.context !== binding.role) {
-            throw new Error(
-              `This session does not work the card in its current phase (${item.stages.join(', ')}), so it has no outcome to report.`,
-            );
-          }
+          const { binding, item, board, stage, phase } = await boundPhase(execution);
           const allowed = phaseOutcomes(board, stage);
           const declared = allowed.find(candidate => candidate.key === outcome);
           if (!declared) {
@@ -210,6 +219,10 @@ export async function createFactoryOutcomeTools(options: {
           };
         }
       },
+    }),
+    factory_self_review: createSelfReviewTool({
+      boundPhase,
+      ...(options.openChangeRequest ? { openChangeRequest: options.openChangeRequest } : {}),
     }),
   };
 }
