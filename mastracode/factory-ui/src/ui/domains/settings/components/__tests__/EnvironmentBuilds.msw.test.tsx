@@ -463,6 +463,45 @@ describe('Environment builds', () => {
     ).toBeInTheDocument();
   });
 
+  it("shows E2B phases by icon, with a phase's later lines under its first", async () => {
+    const holder = {
+      environment: environmentPayload({ build: { buildId: 'bld-1', attemptedAt: '2026-10-08T10:00:00Z' } }),
+    };
+    useFactory();
+    useEnvironment(holder);
+    const log = [
+      '[2026-10-08T10:00:01.000Z] [info] [resize-disk] Resizing disk.',
+      '[2026-10-08T10:00:02.000Z] [info] [resize-disk] resize-disk: free 18967 -> 20510 MiB',
+      '[2026-10-08T10:00:03.000Z] [info] [finalize] Finalizing template build',
+      `[2026-10-08T10:00:04.000Z] [info] [optimize] Optimizing template [${'a'.repeat(64)}]`,
+    ];
+    server.use(
+      http.get(`${ENVIRONMENT_URL}/builds/:buildId`, ({ params, request }) => {
+        const offset = new URL(request.url).searchParams.get('logsOffset');
+        const logs = offset === null ? undefined : log.slice(Number(offset));
+        return HttpResponse.json({ build: { buildId: params.buildId, status: 'ready', ...(logs ? { logs } : {}) } });
+      }),
+    );
+
+    renderEnvironmentSettings();
+    const user = userEvent.setup();
+    await user.click(await screen.findByRole('button', { name: 'Build bld-1' }));
+
+    const view = await screen.findByRole('region', { name: 'Build log' });
+    await waitFor(() =>
+      expect(logMessages(view)).toEqual([
+        'Resizing disk.',
+        'resize-disk: free 18967 -> 20510 MiB',
+        'Finalizing template build',
+        'Optimizing template',
+      ]),
+    );
+    expect(within(logRow(view, 'Resizing disk.') as HTMLElement).getByLabelText('Resize disk')).toBeInTheDocument();
+    expect(within(logRow(view, 'resize-disk: free') as HTMLElement).queryByLabelText('Resize disk')).toBeNull();
+    expect(within(logRow(view, 'Finalizing') as HTMLElement).getByLabelText('Finalize')).toBeInTheDocument();
+    expect(within(logRow(view, 'Optimizing') as HTMLElement).getByLabelText('Optimize')).toBeInTheDocument();
+  });
+
   it('streams a running build log by reading from where the last read ended', async () => {
     const holder = {
       environment: environmentPayload({ build: { buildId: 'bld-1', attemptedAt: '2026-10-08T10:00:00Z' } }),
