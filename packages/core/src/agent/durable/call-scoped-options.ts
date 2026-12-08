@@ -262,9 +262,8 @@ export function checkCallScopedOptions(check: {
   let seen = warned.get(check.agent);
   if (!seen) warned.set(check.agent, (seen = new Set()));
   for (const { label, source } of flagged) {
-    const key = `${source}:${label}`;
-    if (seen.has(key)) continue;
-    seen.add(key);
+    if (seen.has(label)) continue;
+    seen.add(label);
     check.logger?.warn(`Agent "${check.agentId}": ${explain(label, source)}`);
   }
   return fromCall;

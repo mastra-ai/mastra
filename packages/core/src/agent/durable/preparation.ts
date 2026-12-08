@@ -378,6 +378,10 @@ async function prepareInScope<OUTPUT>(
         (rawExecOptions ?? {}) as Record<string, unknown>,
       ) as PreparationExecutionOptions<OUTPUT>);
 
+  if (execOptions.eagerToolExecution) {
+    throw new Error('eagerToolExecution is not supported by durable agents');
+  }
+
   // Functions and instances the call passed exist only in this process. Flag them before the run
   // writes anything, and record them so steps on other processes leave them out.
   const callOnlyOptions = checkCallScopedOptions({
@@ -423,10 +427,6 @@ async function prepareInScope<OUTPUT>(
   openScope(requestContext);
 
   validateModelTimeoutSettings(execOptions.modelSettings?.timeout);
-
-  if (execOptions.eagerToolExecution) {
-    throw new Error('eagerToolExecution is not supported by durable agents');
-  }
 
   // 3. Merge version overrides (Mastra defaults < requestContext < call-site)
   const requestVersions = requestContext.get(MASTRA_VERSIONS_KEY) as VersionOverrides | undefined;

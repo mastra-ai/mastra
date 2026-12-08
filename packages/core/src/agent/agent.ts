@@ -2243,18 +2243,12 @@ export class Agent<
     this.logger.warn(`Agent "${this.id}": ${message}`);
   }
 
-  #warnInheritedExecutionOptions(options: { eagerToolExecution?: boolean; stopWhen?: unknown }): void {
+  #warnInheritedExecutionOptions(options: object): void {
     if (!this.#executionEnginePolicy.inherited) return;
-    if (options.eagerToolExecution === true) {
+    if ('eagerToolExecution' in options && options.eagerToolExecution === true) {
       this.#warnExecutionPolicy(
         'eager',
         'Mastra-inherited execution engine policy does not support eagerToolExecution.',
-      );
-    }
-    if (this.#executionEnginePolicy.engine === 'evented' && options.stopWhen !== undefined) {
-      this.#warnExecutionPolicy(
-        'stopWhen',
-        'Mastra-inherited evented execution does not carry stopWhen to another process. Set maxSteps to bound the run across processes.',
       );
     }
   }
