@@ -4,7 +4,7 @@ import { knowledgePositionBetween } from './pages';
 import type { KnowledgePageBodyLink, KnowledgeProvenance, KnowledgeReadScope } from './pages';
 import {
   checkKnowledgeProperties,
-  checkKnowledgeSchemaName,
+  checkKnowledgeSchemaRef,
   KNOWLEDGE_SEQUENCE_ITEM_TYPE,
   KnowledgeSchemaRequiredError,
   KnowledgeSequenceItemInvalidError,
@@ -74,7 +74,7 @@ export interface MarkKnowledgeSequenceInput {
   /** Default `timeline`. Fixed once marked. */
   orderBy?: KnowledgeSequenceOrderBy;
   /**
-   * A property schema name (`KNOWLEDGE_SCHEMA_NAME`). Storage checks the name, not that config
+   * A property schema name, or `<importer id>/<name>` (`KNOWLEDGE_SCHEMA_REF`). Storage checks the name, not that config
    * declares it. Left out means none.
    */
   itemSchema?: string | null;
@@ -636,7 +636,7 @@ export function checkKnowledgeSequenceMark(input: Pick<MarkKnowledgeSequenceInpu
   itemSchema: string | null;
 } {
   const itemSchema = input.itemSchema ?? null;
-  if (itemSchema !== null) checkKnowledgeSchemaName(itemSchema);
+  if (itemSchema !== null) checkKnowledgeSchemaRef(itemSchema);
   return { itemSchema };
 }
 

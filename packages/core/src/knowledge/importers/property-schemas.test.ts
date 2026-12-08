@@ -1,8 +1,8 @@
 import { describe, expect, it } from 'vitest';
 import { InMemoryStore } from '../../storage';
-import { KnowledgeSequenceSchemaInvalidError } from '../../storage/domains/knowledge';
+import { checkKnowledgeSchemaRef, KnowledgeSequenceSchemaInvalidError } from '../../storage/domains/knowledge';
 import { Knowledge } from '../index';
-import { KnowledgeImporter, KnowledgeImporterDefinitionError } from './define';
+import { KnowledgeImporter } from './define';
 import type { KnowledgeImporterContext } from './define';
 
 /** Importers that bring their own property schemas, so a sequence importer needs no config entry. */
@@ -47,17 +47,27 @@ const feedbackImporter = (propertySchemas: Record<string, unknown> = { feedback 
     }
   };
 
-async function storedItems(knowledge: Knowledge) {
+async function storedSequence(knowledge: Knowledge) {
   const storage = await knowledge.getStorage();
   const [scope] = await storage.getScopesByAddress(['docs:acme']);
   const page = await storage.getPageByPath({ scopeId: scope!.id, path: ['crm', 'feedback'], read: 'all' });
-  if (!page) return [];
+  if (!page) return { itemSchema: undefined, items: [] };
+  const sequence = await storage.sequences!.getSequence({ pageId: page.id });
   const { items } = await storage.sequences!.listItems({ sequenceId: page.id, read: 'all' as never, limit: 10 });
-  return items.map(item => item.externalId);
+  return { itemSchema: sequence?.itemSchema, items: items.map(item => item.externalId).sort() };
 }
 
+const other = { description: 'Something else.' };
+const otherImporter = class extends KnowledgeImporter({
+  id: 'other',
+  label: 'Other',
+  propertySchemas: { feedback: other },
+}) {
+  async import() {}
+};
+
 describe('importer property schemas', () => {
-  it('puts declared schemas on the definition and the manifest', () => {
+  it('puts declared schemas on the definition and the manifest under their own names', () => {
     const Importer = feedbackImporter();
     expect(Importer.definition.propertySchemas).toEqual({ feedback });
     expect(Importer.toManifest().propertySchemas).toEqual({ feedback });
@@ -74,26 +84,28 @@ describe('importer property schemas', () => {
       /Importer "feedback".*propertySchemas\.feedback\.types\.Bad Key/,
     );
     expect(() => feedbackImporter({ 'Bad Name': feedback })).toThrow(/propertySchemas\.Bad Name/);
+    expect(() => feedbackImporter({ 'slack/feedback': feedback })).toThrow(/propertySchemas\.slack\/feedback/);
   });
 
-  it('writes typed items with no config schema, and refuses items that break it', async () => {
+  it('stores an importer schema as <importer id>/<name> and writes typed items with no config', async () => {
     const Importer = feedbackImporter();
     const knowledge = new Knowledge({
       storage: new InMemoryStore(),
       scopes: { 'docs:$orgId': {} },
       importers: [new Importer({ id: 'b1', target: 'docs:acme#crm' })],
     });
-    expect(await knowledge.schema('feedback')).toEqual(feedback);
+    expect(await knowledge.schema('feedback/feedback')).toEqual(feedback);
+    expect(await knowledge.schema('feedback')).toBeNull();
     const run = await knowledge.importers!.run('b1');
     expect(run).toMatchObject({
       outcome: 'succeeded',
       counts: { items: { created: 1, refused: 1 } },
       refused: [{ sourceId: 'feedback', externalId: 'f2', reason: 'invalid' }],
     });
-    expect(await storedItems(knowledge)).toEqual(['f1']);
+    expect(await storedSequence(knowledge)).toEqual({ itemSchema: 'feedback/feedback', items: ['f1'] });
   });
 
-  it('lets config win over an importer schema of the same name', async () => {
+  it('keeps a config schema of the same name apart from the importer one', async () => {
     const loose = { description: 'Anything goes.' };
     const Importer = feedbackImporter();
     const knowledge = new Knowledge({
@@ -103,50 +115,44 @@ describe('importer property schemas', () => {
       importers: [new Importer({ id: 'b1', target: 'docs:acme#crm' })],
     });
     expect(await knowledge.schema('feedback')).toEqual(loose);
+    expect(await knowledge.schema('feedback/feedback')).toEqual(feedback);
     await knowledge.importers!.run('b1');
-    expect((await storedItems(knowledge)).sort()).toEqual(['f1', 'f2']);
+    expect(await storedSequence(knowledge)).toEqual({ itemSchema: 'feedback/feedback', items: ['f1'] });
   });
 
-  it('takes the same schema from two importers, and refuses two that differ', () => {
+  it('keeps two importers that declare one name apart', async () => {
     const First = feedbackImporter();
-    const Same = class extends KnowledgeImporter({ id: 'same', label: 'Same', propertySchemas: { feedback } }) {
-      async import() {}
-    };
-    const Other = class extends KnowledgeImporter({
-      id: 'other',
-      label: 'Other',
-      propertySchemas: { feedback: { description: 'Something else.' } },
-    }) {
-      async import() {}
-    };
-    const make = (second: typeof Same) => () =>
-      new Knowledge({
-        storage: new InMemoryStore(),
-        scopes: { 'docs:$orgId': {} },
-        importers: [new First({ id: 'b1', target: 'docs:acme#crm' }), new second({ id: 'b2', target: 'docs:acme#x' })],
-      });
-    expect(make(Same)).not.toThrow();
-    expect(make(Other)).toThrow(KnowledgeImporterDefinitionError);
-    expect(make(Other)).toThrow(/Importers "feedback" and "other" declare different property schemas named "feedback"/);
+    const knowledge = new Knowledge({
+      storage: new InMemoryStore(),
+      scopes: { 'docs:$orgId': {} },
+      importers: [
+        new First({ id: 'b1', target: 'docs:acme#crm' }),
+        new otherImporter({ id: 'b2', target: 'docs:acme#x' }),
+      ],
+    });
+    expect(await knowledge.schema('feedback/feedback')).toEqual(feedback);
+    expect(await knowledge.schema('other/feedback')).toEqual(other);
   });
 
-  it('lets config settle a clash between two importers', () => {
-    const First = feedbackImporter();
-    const Other = class extends KnowledgeImporter({
-      id: 'other',
-      label: 'Other',
-      propertySchemas: { feedback: { description: 'Something else.' } },
-    }) {
-      async import() {}
-    };
+  it('lets an importer name a flat config schema it does not declare', async () => {
+    const Importer = feedbackImporter({});
+    const knowledge = new Knowledge({
+      storage: new InMemoryStore(),
+      scopes: { 'docs:$orgId': {} },
+      propertySchemas: { feedback },
+      importers: [new Importer({ id: 'b1', target: 'docs:acme#crm' })],
+    });
+    await knowledge.importers!.run('b1');
+    expect(await storedSequence(knowledge)).toEqual({ itemSchema: 'feedback', items: ['f1'] });
+  });
+
+  it('takes <importer id>/<name> as a sequence itemSchema, but not as a config name', () => {
+    for (const name of ['message', 'slack/message', 'slack-2/msg_1'])
+      expect(() => checkKnowledgeSchemaRef(name)).not.toThrow();
+    for (const name of ['slack/', '/message', 'a/b/c', 'Slack/message', '1slack/message'])
+      expect(() => checkKnowledgeSchemaRef(name)).toThrow(KnowledgeSequenceSchemaInvalidError);
     expect(
-      () =>
-        new Knowledge({
-          storage: new InMemoryStore(),
-          scopes: { 'docs:$orgId': {} },
-          propertySchemas: { feedback },
-          importers: [new First({ id: 'b1', target: 'docs:acme#crm' }), new Other({ id: 'b2', target: 'docs:acme#x' })],
-        }),
-    ).not.toThrow();
+      () => new Knowledge({ storage: new InMemoryStore(), scopes: {}, propertySchemas: { 'slack/message': feedback } }),
+    ).toThrow(/propertySchemas\.slack\/message/);
   });
 });

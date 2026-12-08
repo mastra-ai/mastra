@@ -33,6 +33,8 @@ export interface KnowledgeImportSequenceSinkInput {
   storage: KnowledgeStorage;
   importers: KnowledgeImportersStorage;
   bindingId: string;
+  /** The binding's importer id: an `itemSchema` it declares is stored as `<importer id>/<name>`. */
+  importer: string;
   /** Page ops of the flush that carry a sequence declaration and weren't refused, in flush order. */
   declarations: KnowledgeImportDeclaration[];
   ops: KnowledgeImporterSequenceOp[];
@@ -123,7 +125,10 @@ export async function applyKnowledgeImportSequenceOps(
     if (!pageId) continue;
     try {
       // The host parsed the declaration; markSequence checks the name's form, this its existence.
-      const marked = declaration.sequence as Omit<MarkKnowledgeSequenceInput, 'pageId'>;
+      const marked = { ...declaration.sequence } as Omit<MarkKnowledgeSequenceInput, 'pageId'>;
+      // A schema the importer declares wins over a config schema of the same short name.
+      const own = marked.itemSchema ? `${input.importer}/${marked.itemSchema}` : undefined;
+      if (own && (await schemaOf(own))) marked.itemSchema = own;
       if (marked.itemSchema && !(await schemaOf(marked.itemSchema))) {
         throw new KnowledgeSequenceSchemaInvalidError(
           'sequence itemSchema',

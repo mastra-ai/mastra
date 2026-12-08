@@ -816,6 +816,7 @@ export function createLocalKnowledgeImporterHost(
                 storage: tx,
                 importers,
                 bindingId: binding.id,
+                importer: binding.importer,
                 // From the op that wins for each page, as the page sink applies them.
                 declarations: coalesceKnowledgeImportOps(pageOps).flatMap(op =>
                   op.op !== 'remove' && op.item.sequence && !refusedPages.has(op.item.sourceId) ? [op.item] : [],

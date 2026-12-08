@@ -185,14 +185,12 @@ export class Knowledge extends MastraBase {
     if (config.vector && config.embedder) {
       this.#semantic = new KnowledgeSemanticIndex(config.vector, config.embedder, config.embedderOptions);
     }
-    const configured = config.propertySchemas === undefined ? {} : checkKnowledgeSchemas(config.propertySchemas);
     this.#schemas = new KnowledgeSchemaRuntime(
       {
+        ...(config.propertySchemas === undefined ? {} : checkKnowledgeSchemas(config.propertySchemas)),
         ...knowledgeImporterPropertySchemas(
           (config.importers ?? []).map(importer => importer.constructor as KnowledgeImporterClass),
-          configured,
         ),
-        ...configured,
       },
       () => this.getStorage(),
       message => this.logger.warn(message),

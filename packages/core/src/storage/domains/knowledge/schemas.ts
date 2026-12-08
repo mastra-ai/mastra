@@ -5,6 +5,11 @@ import { isJsonValue, parseKnowledgeSequenceTime } from './json';
  * lowercase letters, digits, `_` and `-`, starting with a letter or digit, at most 64 characters.
  */
 export const KNOWLEDGE_SCHEMA_NAME = /^[a-z0-9][a-z0-9_-]{0,63}$/;
+/**
+ * A property schema as a sequence's `itemSchema` names it: a config schema's name, or
+ * `<importer id>/<name>` for a schema an importer declares.
+ */
+export const KNOWLEDGE_SCHEMA_REF = /^(?:[a-z][a-z0-9_-]{0,63}\/)?[a-z0-9][a-z0-9_-]{0,63}$/;
 /** At most this many property schemas in one Knowledge. */
 export const MAX_KNOWLEDGE_PROPERTY_SCHEMAS = 50;
 /** At most this many characters in a property schema's `description`. */
@@ -303,6 +308,16 @@ export function checkKnowledgeSchemaName(name: unknown, path = 'itemSchema'): as
     schemaInvalid(
       path,
       'must be a schema name: lowercase letters, digits, "_" or "-", starting with a letter or digit, at most 64.',
+    );
+  }
+}
+
+/** Refuses an `itemSchema` that is neither a schema name nor `<importer id>/<name>` ({@link KNOWLEDGE_SCHEMA_REF}). */
+export function checkKnowledgeSchemaRef(name: unknown, path = 'itemSchema'): asserts name is string {
+  if (typeof name !== 'string' || !KNOWLEDGE_SCHEMA_REF.test(name)) {
+    schemaInvalid(
+      path,
+      'must be a schema name (lowercase letters, digits, "_" or "-", starting with a letter or digit, at most 64), or "<importer id>/<name>" for a schema an importer declares.',
     );
   }
 }

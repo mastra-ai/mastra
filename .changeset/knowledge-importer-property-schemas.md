@@ -16,4 +16,4 @@ class FeedbackImporter extends KnowledgeImporter({
 }
 ```
 
-The schemas are checked when the importer is defined and appear in its manifest as `propertySchemas`. A schema of the same name in Knowledge config `propertySchemas` wins. Two importers may declare the same name only with the same schema.
+The schemas are checked when the importer is defined and appear in its manifest as `propertySchemas`. Knowledge keeps each one as `<importer id>/<name>` (here `feedback/feedback`), so importer schemas never clash with config schemas or with each other. A sequence the importer declares stores that full name as its `itemSchema`, and agents can name it too. An `itemSchema` the importer doesn't declare still names a schema from Knowledge config `propertySchemas`.

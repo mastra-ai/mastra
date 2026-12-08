@@ -4,7 +4,6 @@ import type { InferPublicSchema, PublicSchema, StandardSchemaWithJSON } from '..
 import { checkKnowledgeSchemas, KnowledgeSequenceSchemaInvalidError } from '../../storage/domains/knowledge/schemas';
 import type { KnowledgePropertySchema } from '../../storage/domains/knowledge/schemas';
 import { createStandardSchemaIssuesError } from '../../tools/validation';
-import { canonicalJson } from './host';
 import type { KnowledgeImporterRunBinding } from './host';
 import { EMPTY_KNOWLEDGE_IMPORTER_SETTINGS_SCHEMA, jsonSchemaRefs } from './manifest';
 import type { KnowledgeImporterManifest } from './manifest';
@@ -100,9 +99,10 @@ export interface KnowledgeImporterDefinitionInput<TSchema, TSlot extends string>
   settings?: TSchema;
   credentials?: Record<TSlot, KnowledgeImporterCredentialSlot>;
   /**
-   * Property schemas the importer's sequences name in `itemSchema`, by name, so a binding needs no
-   * config entry for them. Knowledge config `propertySchemas` wins over an importer's schema of the
-   * same name; two importers may declare the same name only with the same schema.
+   * Property schemas the importer's sequences name in `itemSchema`, so a binding needs no config
+   * entry for them. Knowledge keeps each as `<importer id>/<name>`, apart from config schemas and
+   * other importers'; a sequence that names one stores that full name. An `itemSchema` the importer
+   * doesn't declare names a config schema.
    */
   propertySchemas?: Record<string, KnowledgePropertySchema>;
 }
@@ -439,31 +439,19 @@ function isPlainObject(value: unknown): value is Record<string, unknown> {
  * @experimental
  */
 /**
- * The property schemas a set of importer classes declares, merged by name, leaving out names
- * `configured` declares (config wins). Two importers may declare one name only with the same schema.
- * @internal
+ * The property schemas a set of importer classes declares, each under `<importer id>/<name>`, so
+ * importers and config never claim the same name. @internal
  */
 export function knowledgeImporterPropertySchemas(
   importers: readonly KnowledgeImporterClass[],
-  configured: Readonly<Record<string, unknown>> = {},
 ): Record<string, KnowledgePropertySchema> {
-  const merged: Record<string, KnowledgePropertySchema> = {};
-  const declaredBy = new Map<string, string>();
+  const out: Record<string, KnowledgePropertySchema> = {};
   for (const importer of importers) {
-    for (const [name, schema] of Object.entries(importer.definition.propertySchemas ?? {})) {
-      if (Object.hasOwn(configured, name)) continue;
-      const first = declaredBy.get(name);
-      if (first === undefined) {
-        merged[name] = schema;
-        declaredBy.set(name, importer.id);
-      } else if (canonicalJson(merged[name]) !== canonicalJson(schema)) {
-        throw new KnowledgeImporterDefinitionError(
-          `Importers "${first}" and "${importer.id}" declare different property schemas named "${name}". Rename one, or declare "${name}" in Knowledge config \`propertySchemas\` to choose.`,
-        );
-      }
+    for (const [name, schema] of Object.entries(importer.definition.propertySchemas)) {
+      out[`${importer.id}/${name}`] = schema;
     }
   }
-  return merged;
+  return out;
 }
 
 export function knowledgeImporterRegistry(

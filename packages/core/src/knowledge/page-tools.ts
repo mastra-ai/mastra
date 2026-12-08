@@ -16,9 +16,9 @@ import type {
 } from '../storage/domains/knowledge';
 import {
   assertKnowledgePageDescriptionWithinBound,
-  checkKnowledgeSchemaName,
+  checkKnowledgeSchemaRef,
   createKnowledgeUlid,
-  KNOWLEDGE_SCHEMA_NAME,
+  KNOWLEDGE_SCHEMA_REF,
   KNOWLEDGE_SEQUENCE_ITEM_TYPE,
   KnowledgePageHasChildrenError,
   knowledgeScopeReadable,
@@ -2079,10 +2079,10 @@ function pageTool(host: KnowledgePageToolHost, canRead: boolean) {
         sequence: {
           type: 'object',
           description:
-            'Create only: make the new page a sequence, written with knowledge_sequence. orderBy "timeline" (by time, newest first) or "position" (an ordered list); it can\'t change later. itemSchema names a property schema from Knowledge config that its items\' properties must meet; left out, properties are free-form.',
+            'Create only: make the new page a sequence, written with knowledge_sequence. orderBy "timeline" (by time, newest first) or "position" (an ordered list); it can\'t change later. itemSchema names a property schema from Knowledge config, or "<importer id>/<name>" for one an importer declares, that its items\' properties must meet; left out, properties are free-form.',
           properties: {
             orderBy: { type: 'string', enum: ['timeline', 'position'] },
-            itemSchema: { type: 'string', pattern: KNOWLEDGE_SCHEMA_NAME.source },
+            itemSchema: { type: 'string', pattern: KNOWLEDGE_SCHEMA_REF.source },
           },
           required: ['orderBy'],
           additionalProperties: false,
@@ -2226,7 +2226,7 @@ function pageTool(host: KnowledgePageToolHost, canRead: boolean) {
           throw new KnowledgeUnsupportedCapabilityError('sequences');
         const itemSchema = args.sequence?.itemSchema ?? null;
         if (itemSchema !== null) {
-          checkKnowledgeSchemaName(itemSchema, 'sequence itemSchema');
+          checkKnowledgeSchemaRef(itemSchema, 'sequence itemSchema');
           if (!(await host.schemas?.schema(itemSchema))) {
             const known = (await host.schemas?.names()) ?? [];
             throw new Error(
