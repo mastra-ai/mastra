@@ -374,8 +374,7 @@ describe('Environment builds', () => {
     expect(ready).toHaveAttribute('aria-expanded', 'false');
     expect(await screen.findByText('Step 3 failed: failed to run command: exit status 1')).toBeInTheDocument();
     const log = screen.getByRole('region', { name: 'Build log' });
-    await waitFor(() => expect(log).toHaveTextContent('ERR_PNPM_FETCH 404'));
-    expect(log).not.toHaveTextContent('[stderr]');
+    await waitFor(() => expect(logMessages(log)).toContain('[stderr] ERR_PNPM_FETCH 404'));
     expect(logMessages(log)).toContain('3/7 RUN pnpm install');
     expect(
       within(logRow(log, 'RUN pnpm install') as HTMLElement).getByLabelText('The build stopped during this step'),
@@ -616,7 +615,7 @@ describe('Environment builds', () => {
     expect(logMessages(view)).toEqual([
       '4/9 hello Cloned into /home/user/hello',
       '5/9 hello Ran setup pnpm i && pnpm build',
-      'built',
+      '[stdout] built',
       '6/9 docs Failed to clone into /home/user/docs',
       'fatal: repository not found',
       '7/9 Setup pnpm -r build',
@@ -694,12 +693,16 @@ describe('Environment builds', () => {
   it('hides DEBUG by default, shows it when turned on, and copies the whole log', async () => {
     serveLevelLog();
     const { user, view } = await openLogShowing(undefined);
-    await waitFor(() => expect(logMessages(view)).toEqual(['1/2 RUN pnpm install', 'deprecated package']));
+    await waitFor(() => expect(logMessages(view)).toEqual(['1/2 RUN pnpm install', '[stderr] deprecated package']));
     expect(levelToggle('Debug')).toHaveAttribute('aria-pressed', 'false');
 
     await user.click(levelToggle('Debug'));
     await waitFor(() =>
-      expect(logMessages(view)).toEqual(['1/2 RUN pnpm install', 'Uploading layer: c4d0e9eb', 'deprecated package']),
+      expect(logMessages(view)).toEqual([
+        '1/2 RUN pnpm install',
+        'Uploading layer: c4d0e9eb',
+        '[stderr] deprecated package',
+      ]),
     );
     // Times count from the log's first line.
     expect(logRow(view, 'Uploading layer')).toHaveTextContent('4.3s');
@@ -713,10 +716,10 @@ describe('Environment builds', () => {
   it('hides a level when its toggle is turned off, and brings it back when turned on', async () => {
     serveLevelLog();
     const { user, view } = await openLogShowing(['warn']);
-    await waitFor(() => expect(logMessages(view)).toEqual(['deprecated package']));
+    await waitFor(() => expect(logMessages(view)).toEqual(['[stderr] deprecated package']));
 
     await user.click(levelToggle('Info'));
-    await waitFor(() => expect(logMessages(view)).toEqual(['1/2 RUN pnpm install', 'deprecated package']));
+    await waitFor(() => expect(logMessages(view)).toEqual(['1/2 RUN pnpm install', '[stderr] deprecated package']));
     await user.click(levelToggle('Warn'));
     await waitFor(() => expect(logMessages(view)).toEqual(['1/2 RUN pnpm install']));
   });
