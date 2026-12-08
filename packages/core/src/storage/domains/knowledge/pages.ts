@@ -309,14 +309,23 @@ export interface KnowledgePageLinkCounts {
 /**
  * The key a `[[ref]]` is matched by when core looks for links a new or moved page now resolves:
  * `scope#key/key` refs as written (trimmed), every other ref (id, address, name) by
- * {@link canonicalKnowledgeName}. Core computes both sides with this function; a key collision only
- * makes core re-resolve a source page, never links it wrongly.
+ * {@link canonicalKnowledgeName}. A `<page>@<item>` ref keeps its item id exactly as written, since item
+ * ids are case-sensitive: `Runbook@abc` and `Runbook@ABC` are two links. Core computes both sides with
+ * this function; a key collision only makes core re-resolve a source page, never links it wrongly.
  *
  * @experimental
  */
 export function knowledgeLinkRefKey(ref: string): string {
   const trimmed = ref.trim();
-  return trimmed.includes('#') ? trimmed : canonicalKnowledgeName(trimmed);
+  if (trimmed.includes('#')) return trimmed;
+  // Same split as item-ref resolution: last `@`, nothing padding it.
+  const at = trimmed.lastIndexOf('@');
+  if (at > 0 && at < trimmed.length - 1) {
+    const page = trimmed.slice(0, at);
+    const item = trimmed.slice(at + 1);
+    if (page === page.trimEnd() && item === item.trimStart()) return `${canonicalKnowledgeName(page)}@${item}`;
+  }
+  return canonicalKnowledgeName(trimmed);
 }
 
 /** A pin as listed, with its page's name. */

@@ -451,6 +451,28 @@ describe('timeline item body links', () => {
     expect(await edges(named.id)).toEqual([[source.id, 'body', 1]]);
   });
 
+  it('keeps a valid item link when the same body also names the item id in another case', async () => {
+    const { storage, scope, timeline, write } = await setup();
+    const item = await write('m1', 'the decision');
+    const renamed = await storage.updatePage({
+      id: timeline.id,
+      expectedVersion: timeline.version,
+      name: 'Incidents',
+      provenance,
+    });
+    expect(item.id).not.toEqual(item.id.toLowerCase());
+    const notes = await storage.createPage({
+      parentId: scope.id,
+      key: 'notes',
+      name: 'Notes',
+      body: `[[Incidents@${item.id.toLowerCase()}]] then [[incidents@${item.id}]]`,
+      provenance,
+    });
+    await syncKnowledgePageBodyLinks(storage, notes);
+    const [window] = await storage.listItemLinkWindow({ pageId: renamed.id, itemIds: [item.id], read: 'all' });
+    expect(window!.in.edges.map(edge => edge.from.pageId)).toEqual([notes.id]);
+  });
+
   it('resolves <page>@<item> to the timeline page, unless a page has that whole name', async () => {
     const { storage, scope, timeline, write, edges } = await setup();
     const first = await write('m1', 'the decision');
