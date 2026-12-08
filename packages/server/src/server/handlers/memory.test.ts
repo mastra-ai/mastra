@@ -3376,6 +3376,24 @@ describe('Memory Handlers', () => {
         });
       });
 
+      it('drops client Auto-approve and smart editing values and keeps the stored ones', async () => {
+        const mastra = new Mastra({ logger: false, agents: { 'test-agent': mockAgent } });
+        await mockMemory.createThread({
+          threadId: 'yolo-thread',
+          resourceId: 'user-1',
+          metadata: { yolo: false },
+        });
+
+        const result = await UPDATE_THREAD_ROUTE.handler({
+          ...createTestContextWithReservedKeys({ mastra, resourceId: 'user-1' }),
+          agentId: 'test-agent',
+          threadId: 'yolo-thread',
+          metadata: { tag: 'x', yolo: true, smartEditing: false },
+        });
+
+        expect(result.metadata).toEqual({ tag: 'x', yolo: false });
+      });
+
       it('drops client permissionRules when the thread has none stored', async () => {
         const mastra = new Mastra({ logger: false, agents: { 'test-agent': mockAgent } });
         await mockMemory.createThread({ threadId: 'perm-thread-2', resourceId: 'user-1' });
