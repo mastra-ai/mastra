@@ -45,3 +45,12 @@ check: {
   nextPhases: ['build', 'inbox', 'pr'],
 },
 ```
+
+A board defined in code no longer gets an `approved` outcome picked for its exit tool. Name it, or the session reports the outcome with `factory_report_outcome` once the call is approved (stored boards get the old pick written down when they load):
+
+```typescript
+// Before: an approved plan moved the card to Build without saying so
+exitTool: { id: 'submit_plan', autoApprove: true },
+// After
+exitTool: { id: 'submit_plan', approved: 'build', autoApprove: true },
+```

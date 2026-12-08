@@ -806,7 +806,8 @@ const releaseBoard = defineBoard({
       runner: { context: 'build', skill: 'factory-plan' },
       autoStart: true,
       autoStartWhen: LOW_EFFORT,
-      exitTool: { id: 'submit_plan', autoApprove: true, autoApproveWhen: LOW_EFFORT },
+      // An approved plan reports `build`, the move Plan's outcome into Build.
+      exitTool: { id: 'submit_plan', approved: 'build', autoApprove: true, autoApproveWhen: LOW_EFFORT },
       nextPhases: ['build', 'canceled'],
     },
     build: { name: 'Build', kind: 'working', runner: { context: 'build' }, nextPhases: ['done'] },

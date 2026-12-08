@@ -95,6 +95,24 @@ const release = defineBoard({
   },
 });
 
+/** Release, with an exit tool whose approval reports no outcome: the agent reports one after it. */
+const unmappedRelease = defineBoard({
+  ...release,
+  phases: { ...release.phases, build: { ...release.phases.build, exitTool: { id: 'task_check' } } },
+});
+
+/** Approves the phase's exit tool, then reports the outcome its approval names none for. */
+function reportingPublisher(): (text: string) => ToolCall | undefined {
+  let step = 0;
+  return text => {
+    if (!text.includes(PUBLISH) || !text.includes('quick fix')) return undefined;
+    step += 1;
+    if (step === 1) return { name: 'task_check', args: {} };
+    if (step === 2) return { name: 'factory_report_outcome', args: { outcome: 'done', reason: 'Published.' } };
+    return undefined;
+  };
+}
+
 function sse(events: unknown[]): Response {
   return new Response(
     events.map(event => `event: ${(event as { type: string }).type}\ndata: ${JSON.stringify(event)}\n\n`).join(''),
@@ -1034,6 +1052,24 @@ describe.each([
       );
       expect(await workItems.listRunBindings(ORG, project.id, large.id)).toEqual([]);
       expect(requests.some(text => text.includes('large rewrite'))).toBe(false);
+    } finally {
+      await runtime.close();
+    }
+  }, 60_000);
+  it('moves the card on the outcome the agent reports after its exit tool approves, where the approval names none', async () => {
+    const requests: string[] = [];
+    fakeModel(requests, reportingPublisher());
+    const runtime = await startFactory(unmappedRelease, 'build', [publishSkill], { boardEngine });
+    try {
+      const { card, read } = runtime;
+      const quick = await card('quick fix', ['effort:low']);
+
+      await vi.waitFor(async () => expect((await read(quick)).stages).toEqual(['done']), { timeout: 15_000 });
+      // The signal tells the agent to report the outcome itself once the call is approved.
+      expect(requests.find(text => text.includes(PUBLISH) && text.includes('quick fix'))).toContain(
+        'an approved call that names none lets you report one with factory_report_outcome',
+      );
+      expect((await read(quick)).metadata?.phaseOutcome).toMatchObject({ outcome: 'done', reason: 'Published.' });
     } finally {
       await runtime.close();
     }
