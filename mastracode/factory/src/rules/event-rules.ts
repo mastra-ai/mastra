@@ -317,9 +317,13 @@ export interface NotRoutedLookup {
 /** A pull or merge request's own card on a board with no pull request loop: Factory doesn't review it there. */
 export function unreviewedPullRequestCard(context: {
   item?: { readonly source: string };
-  flow?: { pullRequestReview?: string };
+  pullRequestLoop?: { pullRequestReview?: string };
 }): boolean {
-  return context.item !== undefined && isPullRequestCard(context.item) && context.flow?.pullRequestReview === undefined;
+  return (
+    context.item !== undefined &&
+    isPullRequestCard(context.item) &&
+    context.pullRequestLoop?.pullRequestReview === undefined
+  );
 }
 
 /**

@@ -62,7 +62,7 @@ function lifecycleOptions({
           title: stage,
           kind: selfReviewWorkBoard.phaseKind(stage),
           ...(selfReviewWorkBoard.isWorking(stage)
-            ? { runner: runners[stage] ?? { context: selfReviewWorkBoard.roleForPhase(stage) } }
+            ? { runner: runners[stage] ?? { context: selfReviewWorkBoard.contextForPhase(stage) } }
             : {}),
           nextPhases: stages.filter(next => next !== stage),
         },
@@ -329,6 +329,29 @@ describe('installed board transition policies', () => {
     expect(await service.transition(input)).toMatchObject({ status: 'accepted' });
     await vi.waitFor(() => expect(onAccepted).toHaveBeenCalledOnce());
     expect(await storage.get({ orgId: 'org-1', id: item.id })).toMatchObject({ acceptedAt: null });
+  });
+
+  it("doesn't take a person's move into triage as accepting the work, only the move on to planning", async () => {
+    const storage = (await createFactoryStorageForTests()).workItems;
+    const item = await createItem(storage);
+    const onAccepted = vi.fn();
+    const service = new FactoryTransitionService({
+      storage,
+      configVersion: 'policy-test',
+      boards: createTriageWorkRegistry(),
+      onAccepted,
+    });
+    expect(await service.transition(request(item, { stage: 'triage' }))).toMatchObject({ status: 'accepted' });
+    expect(onAccepted).not.toHaveBeenCalled();
+    // Triage finishes its run, then a person moves the card on to planning.
+    await finishQueuedRunsForTests(storage);
+    const triaged = await storage.get({ orgId: 'org-1', id: item.id });
+    assert(triaged);
+    expect(triaged.stages).toEqual(['triage']);
+    expect(await service.transition(request(triaged, { stage: 'planning', identity: 'request-2' }))).toMatchObject({
+      status: 'accepted',
+    });
+    await vi.waitFor(() => expect(onAccepted).toHaveBeenCalledOnce());
   });
 
   it('lets a retry commit under the identity that lost a revision race', async () => {
@@ -850,6 +873,39 @@ describe('FactoryTransitionService', () => {
     expect(moved).toMatchObject({ status: 'accepted', stage: 'execute' });
     expect(onAccepted).toHaveBeenCalledTimes(1);
     warn.mockRestore();
+  });
+
+  it("accepts a person's move into a custom board's working phase outside review, never into its review", async () => {
+    const storage = (await createFactoryStorageForTests()).workItems;
+    const board = defineBoard({
+      id: 'delivery',
+      name: 'Delivery',
+      initialPhase: 'todo',
+      phases: {
+        todo: { name: 'To do', kind: 'resting', nextPhases: ['make', 'qa'] },
+        make: { name: 'Make', kind: 'working', runner: { context: 'dev' }, nextPhases: ['qa', 'todo'] },
+        qa: { name: 'QA', kind: 'working', runner: { context: 'review' }, nextPhases: ['make', 'todo'] },
+      },
+    });
+    const onAccepted = vi.fn();
+    const service = new FactoryTransitionService({
+      storage,
+      configVersion: 'rules-v1',
+      boards: createBoardRegistry({ boards: [board] }),
+      onAccepted,
+    });
+    const move = async (stage: string) => {
+      const item = (await storage.list({ orgId: 'org-1', factoryProjectId: PROJECT_ID }))[0]!;
+      await finishQueuedRunsForTests(storage);
+      return service.transition({ ...request(item, { stage, identity: `to-${stage}` }), cause: 'board_drag' });
+    };
+    await createItem(storage, { board: 'delivery', stages: ['todo'], metadata: { authorTrusted: true } });
+
+    expect(await move('qa')).toMatchObject({ status: 'accepted', stage: 'qa' });
+    expect(await move('todo')).toMatchObject({ status: 'accepted', stage: 'todo' });
+    expect(onAccepted).not.toHaveBeenCalled();
+    expect(await move('make')).toMatchObject({ status: 'accepted', stage: 'make' });
+    await vi.waitFor(() => expect(onAccepted).toHaveBeenCalledTimes(1));
   });
 
   it('isolates a synchronous acceptance-hook failure after the transition commits', async () => {

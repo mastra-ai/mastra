@@ -78,7 +78,7 @@ A working phase with an `exitTool` ends through that tool, called in the session
 
 ## Configure board phase semantics
 
-Every phase in `defineBoard()` requires `kind: 'resting' | 'working' | 'terminal'`; working phases also require `role`. Read `src/boards/define-board.ts` for validation and the derived helpers (`phaseKind`, `isWorking`, `isTerminal`, `roleForPhase`, `phaseForRole`) and `src/boards/semantics.ts` for how runtime resolves an item's board and phase. Work's declaration, including its Review phase (`pr-review`), lives in `src/boards/work.ts`.
+Every phase in `defineBoard()` requires `kind: 'resting' | 'working' | 'terminal'`; working phases also require `role`. Read `src/boards/define-board.ts` for validation and the derived helpers (`phaseKind`, `isWorking`, `isTerminal`, `contextForPhase`, `phaseForContext`) and `src/boards/semantics.ts` for how runtime resolves an item's board and phase. Work's declaration, including its Review phase (`pr-review`), lives in `src/boards/work.ts`.
 
 Runtime reads the installed board's declarations for consent arming, the external-author guard, kickoff seating, run-start lanes, terminal cleanup, and sweeps; nothing name-matches phases, and custom boards inherit nothing from Work. `initialPhase` must be resting. Unknown board or phase fails closed: consent is requested, nothing is cleaned up, no seat is started or revoked.
 

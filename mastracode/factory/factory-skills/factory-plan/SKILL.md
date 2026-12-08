@@ -5,7 +5,7 @@ description: Produce a phased implementation plan for a Factory work item, submi
 
 # Factory Plan
 
-Produce a phased, verifiable implementation plan for this Factory work item, then submit it with `submit_plan`. Once the plan is approved, Factory moves the card on to the board's build phase (the `build` phase in the `factory-phase` signal's `Board phases by part:` line; Building on the default board) when your run ends; the approved plan is the builder's handoff. You never move the card yourself.
+Produce a phased, verifiable implementation plan for this Factory work item, then submit it with `submit_plan`. Once the plan is approved, Factory moves the card on to the phase the approval's outcome goes to (Building on the default board) when your run ends; the approved plan is the builder's handoff. You never move the card yourself.
 
 You are working in a bound Factory session. The `factory-work-item` signal describes the card: its sources, labels, author and whether that author is trusted, the provider tool to fetch the issue with, and the card's Factory state. Complete the full planning pass in one run, then make `submit_plan` your terminal step. Never wait for or solicit human input mid-run; every design decision is yours to resolve.
 

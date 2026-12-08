@@ -1606,58 +1606,94 @@ describe('FactoryPhaseStateProcessor', () => {
     expect(resting?.contents).not.toContain('Outcomes:');
   });
 
-  it("names each phase by its part in the loop, from the card's own board, so skills never assume Work's keys", async () => {
-    const ship = defineBoard({
-      id: 'ship',
-      name: 'Ship',
-      initialPhase: 'inbox',
-      phases: {
-        inbox: { name: 'Inbox', kind: 'resting', nextPhases: ['think', 'pr', 'dropped'] },
-        think: { name: 'Think', kind: 'working', runner: { context: 'triage' }, nextPhases: ['inbox', 'make'] },
-        make: {
-          name: 'Make',
-          kind: 'working',
-          runner: { context: 'work' },
-          nextPhases: ['check', 'pr'],
+  it("names where each outcome goes and which phase opens change requests, from the card's own board, so skills never assume Work's keys", async () => {
+    // `makeGrants` lets Make open change requests too.
+    const shipBoard = (makeGrants = false) =>
+      defineBoard({
+        id: 'ship',
+        name: 'Ship',
+        initialPhase: 'inbox',
+        phases: {
+          inbox: { name: 'Inbox', kind: 'resting', nextPhases: ['think', 'pr', 'dropped'] },
+          think: { name: 'Think', kind: 'working', runner: { context: 'triage' }, nextPhases: ['inbox', 'make'] },
+          make: {
+            name: 'Make',
+            kind: 'working',
+            runner: { context: 'work' },
+            nextPhases: ['check', 'pr'],
+            ...(makeGrants ? { tools: ['source_control_create_change_request'] as const } : {}),
+          },
+          check: {
+            tools: ['source_control_create_change_request'],
+            exitTool: { id: 'source_control_create_change_request', approved: 'pass' },
+            name: 'Check',
+            kind: 'working',
+            runner: { context: 'review' },
+            outcomes: [
+              { key: 'pass', label: 'Passed', to: 'pr' },
+              { key: 'fix', label: 'Needs fixes', to: 'make' },
+            ],
+            nextPhases: ['make', 'pr', 'inbox'],
+          },
+          pr: {
+            name: 'PR',
+            kind: 'working',
+            runner: { context: 'review' },
+            outcomes: [
+              { key: 'approve', label: 'Approved', to: 'pr' },
+              { key: 'drop', label: 'Dropped', to: 'dropped' },
+            ],
+            nextPhases: ['shipped', 'dropped'],
+          },
+          shipped: { name: 'Shipped', kind: 'terminal' },
+          dropped: { name: 'Dropped', kind: 'terminal' },
         },
-        check: {
-          tools: ['source_control_create_change_request'],
-          exitTool: { id: 'source_control_create_change_request', approved: 'pass' },
-          name: 'Check',
-          kind: 'working',
-          runner: { context: 'review' },
-          outcomes: [
-            { key: 'pass', label: 'Passed', to: 'pr' },
-            { key: 'fix', label: 'Needs fixes', to: 'make' },
-          ],
-          nextPhases: ['make', 'pr', 'inbox'],
-        },
-        pr: {
-          name: 'PR',
-          kind: 'working',
-          runner: { context: 'review' },
-          outcomes: [
-            { key: 'approve', label: 'Approved', to: 'pr' },
-            { key: 'drop', label: 'Dropped', to: 'dropped' },
-          ],
-          nextPhases: ['shipped', 'dropped'],
-        },
-        shipped: { name: 'Shipped', kind: 'terminal' },
-        dropped: { name: 'Dropped', kind: 'terminal' },
-      },
-    });
-    const storage = (await createFactoryStorageForTests()).workItems;
-    await prepare(storage, 'work', 'issue', { id: 'ship', stage: 'make' });
-    const processor = new FactoryPhaseStateProcessor({
-      configVersion: 'rules-v1',
-      boards: createBoardRegistry({ boards: [ship] }),
-      storage,
-    });
+      });
+    const ship = shipBoard();
+    const signalAt = async (role: string, stage: string, board: InstalledBoard = ship) => {
+      const storage = (await createFactoryStorageForTests()).workItems;
+      await prepare(storage, role, 'issue', { id: 'ship', stage });
+      const processor = new FactoryPhaseStateProcessor({
+        configVersion: 'rules-v1',
+        boards: createBoardRegistry({ boards: [board] }),
+        storage,
+      });
+      return processor.computeStateSignal(stateArgs(requestContext()));
+    };
 
-    const signal = await processor.computeStateSignal(stateArgs(requestContext()));
-
+    const signal = await signalAt('work', 'make');
     expect(signal?.contents).toContain(
-      'Board phases by part: rest: Inbox (inbox); triage: Think (think); build: Make (make); self-review: Check (check); pull request review: PR (pr); completed: Shipped (shipped); canceled: Dropped (dropped)',
+      'Outcomes: check: Check → Check (check, working, review context); pr: PR → PR (pr, working, review context, pull request review)\n',
+    );
+    expect(signal?.contents).toContain(
+      'Opening change requests: only Check (check, working, review context) opens them; Factory refuses source_control_create_change_request from this phase unless the card already has a change request or it targets another repository.\n',
+    );
+    expect(signal?.contents).not.toContain('phases by part');
+
+    const check = await signalAt('review', 'check');
+    expect(check?.contents).toContain(
+      'Outcomes: pass: Passed → PR (pr, working, review context, pull request review) [source_control_create_change_request approved]; fix: Needs fixes → Make (make, working, work context)\n',
+    );
+    expect(check?.contents).toContain('End this phase with source_control_create_change_request.');
+    expect(check?.contents).not.toContain("Report one with factory_report_outcome when this phase's work ends.");
+    expect(check?.contents).toContain(
+      'Opening change requests: this phase opens them with source_control_create_change_request.\n',
+    );
+    expect(check?.contents).toContain(
+      'This phase ends with source_control_create_change_request. An approved call reports pass (Passed) → PR;',
+    );
+
+    const pr = await signalAt('review', 'pr');
+    expect(pr?.contents).toContain(
+      'Outcomes: approve: Approved → PR (pr, working, review context, pull request review); drop: Dropped → Dropped (dropped, canceled)\n',
+    );
+    expect(pr?.contents).toContain("Report one with factory_report_outcome when this phase's work ends.");
+    expect(pr?.contents).toContain('Opening change requests: only Check (check, working, review context) opens them;');
+
+    // A phase that grants it still learns which other phases do, so a skill never takes it for the only one.
+    const make = await signalAt('work', 'make', shipBoard(true));
+    expect(make?.contents).toContain(
+      'Opening change requests: this phase opens them with source_control_create_change_request, and so does Check (check, working, review context).\n',
     );
   });
 
@@ -1859,7 +1895,7 @@ describe('FactoryPhaseStateProcessor', () => {
       'This phase ends with submit_plan. An approved call reports advance (Plan approved) → Building; a refused one keeps the card here: address the refusal and call it again.',
     );
     expect(signal?.contents).toContain(
-      'Outcomes: advance: Plan approved → Building; rest: Needs a person before planning can go on → Intake; done: Already done; nothing to build → Done; cancel: Not worth doing → Canceled',
+      'Outcomes: advance: Plan approved → Building (execute, working, work context) [submit_plan approved]; rest: Needs a person before planning can go on → Intake (intake, resting); done: Already done; nothing to build → Done (done, completed); cancel: Not worth doing → Canceled (canceled, canceled)',
     );
     expect(signal?.contents).not.toContain('factory_transition_work_item');
     expect(signal?.contents).not.toContain('Its result moves the card on.');

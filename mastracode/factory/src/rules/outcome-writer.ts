@@ -1,6 +1,6 @@
 import { workItemSource } from '@internal/factory-contract';
 
-import { boardFlow, hasPullRequest, reviewedChangeRequest, REVIEW_CONTEXT } from '../boards/index.js';
+import { hasPullRequest, reviewedChangeRequest, REVIEW_CONTEXT } from '../boards/index.js';
 import type { BoardDefinition, BoardPhaseOutcome } from '../boards/index.js';
 import {
   countOutcome,
@@ -13,6 +13,7 @@ import {
   storedOutcomeRecords,
 } from '../boards/phase-outcomes.js';
 import type { OutcomeRecord, ReportedPhaseOutcome } from '../boards/phase-outcomes.js';
+import { selfReviewPhase } from '../boards/semantics.js';
 import { legacyOutcomeCounts } from '../boards/work-migrations.js';
 import type { Card, FactoryRunBindingRecord, WorkItemsStorage } from '../storage/domains/work-items/base.js';
 
@@ -70,7 +71,7 @@ export async function recordPhaseOutcome(report: PhaseOutcomeReport): Promise<Ou
   // Reporting again in the same visit replaces the earlier report, so it counts once.
   const replaced = reportedPhaseOutcome(item, stage)?.outcome;
   const counts = countOutcome(
-    storedOutcomeCounts(item.metadata) ?? legacyOutcomeCounts(item.metadata, boardFlow(board).selfReview) ?? {},
+    storedOutcomeCounts(item.metadata) ?? legacyOutcomeCounts(item.metadata, selfReviewPhase(board)) ?? {},
     stage,
     outcome.key,
     replaced,

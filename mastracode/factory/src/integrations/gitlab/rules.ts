@@ -18,7 +18,7 @@ import type {
 import {
   boardEventHandlers,
   boardForWorkItem,
-  cardBoardFlow,
+  pullRequestReviewPhase,
   eventBoardId,
   isTerminalWorkItem,
   cardOwnsBranch,
@@ -30,7 +30,7 @@ import {
   trustedPullRequestSource,
   rulePhaseField,
   withBoardClosure,
-  withBoardFlow,
+  withPullRequestLoop,
   workingPullRequest,
 } from '../../boards/index.js';
 import type { BoardRegistry } from '../../boards/index.js';
@@ -649,7 +649,7 @@ export class GitLabRules {
         authoringItem &&
         (actorTrusted || mergeRequestAuthorTrusted) &&
         eligibleHome(authoringItem) &&
-        cardBoardFlow(this.#boards(authoringItem), authoringItem).pullRequestReview !== undefined
+        pullRequestReviewPhase(this.#boards(authoringItem).get(boardForWorkItem(authoringItem))) !== undefined
       ) {
         home = { card: authoringItem, reason: 'authored' };
       } else if (closed[0]) {
@@ -994,7 +994,7 @@ export class GitLabRules {
             itemRevision: input.item.revision,
             ...withBoardClosure(this.#boards(input), input.item),
             ...rulePhaseField(this.#boards(input), input.item),
-            ...withBoardFlow(this.#boards(input), input.item),
+            ...withPullRequestLoop(this.#boards(input), input.item),
           }
         : {}),
       ...(input.board ? { intake: input.board } : {}),

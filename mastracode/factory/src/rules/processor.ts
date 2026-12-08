@@ -1,4 +1,4 @@
-import { workItemSource } from '@internal/factory-contract';
+import { CREATE_CHANGE_REQUEST_TOOL, workItemSource } from '@internal/factory-contract';
 import type {
   FactoryCommitDecision,
   FactoryRuleDecision,
@@ -21,7 +21,8 @@ import type {
 } from '@mastra/core/processors';
 import type { FactoryBoardEngine } from '../board-engine/engine.js';
 import {
-  boardFlow,
+  closingPhases,
+  pullRequestReviewPhase,
   boardForWorkItem,
   resolveBoardToolRule,
   reviewsPullRequest,
@@ -37,7 +38,7 @@ import {
 } from '../boards/phase-outcomes.js';
 import { toBoardSource } from '../boards/project-boards.js';
 import type { ProjectBoardSource } from '../boards/project-boards.js';
-import { roleWorksPhase } from '../boards/semantics.js';
+import { grantsTool, roleWorksPhase } from '../boards/semantics.js';
 import { FactoryRunBindingRevokedError, WorkItemUpdateConflictError } from '../storage/domains/work-items/base.js';
 import type { FactoryRunBindingRecord, WorkItemsStorage, Card } from '../storage/domains/work-items/base.js';
 import { findSessionRunBinding, getFactorySessionCoordinates, getFactoryToolsRole } from './binding-context.js';
@@ -556,9 +557,8 @@ export class FactoryPhaseStateProcessor implements Processor<'factory-phase'> {
       role: runRole,
       configVersion: this.options.configVersion,
     };
-    const flow = boardFlow(boards.get(board));
     const value: ActivePhaseSnapshotValue = reviewsPullRequest({
-      flow,
+      pullRequestLoop: { pullRequestReview: pullRequestReviewPhase(boards.get(board)) },
       item: { source: workItemSource(item.externalSource), workItem: item.workItem },
     })
       ? {
@@ -611,30 +611,54 @@ export class FactoryPhaseStateProcessor implements Processor<'factory-phase'> {
           }${approvedOutcome || refusedOutcome ? ' Never report those outcomes with factory_report_outcome;' : ''} A call that fails reports nothing.\n`
       : '';
     const pending = definition && outcomes.length ? pendingPhaseOutcome(definition, item) : undefined;
+    // Skills route by where an outcome goes, never by phase key: each arrow names the phase's kind
+    // (with a working phase's context, so a review phase reads as one).
+    const closing = definition ? closingPhases(definition) : {};
+    // The pull request review phase is named, since a review-context phase before it may not be one.
+    const pullRequestReview = pullRequestReviewPhase(definition);
+    const kindOf = (key: string) => {
+      const target = definition?.phases[key];
+      if (target?.kind === 'working') {
+        return `working, ${escapeText(target.runner.context)} context${key === pullRequestReview ? ', pull request review' : ''}`;
+      }
+      if (target?.kind !== 'terminal') return target?.kind ?? 'unknown';
+      return key === closing.completed ? 'completed' : key === closing.canceled ? 'canceled' : 'terminal';
+    };
+    const target = (key: string) => `${phaseName(key)} (${escapeText(key)}, ${kindOf(key)})`;
     const outcomeText = outcomes.length
       ? `Outcomes: ${outcomes
-          .map(outcome => `${escapeText(outcome.key)}: ${escapeText(outcome.label)} → ${phaseName(outcome.to)}`)
+          .map(
+            outcome =>
+              `${escapeText(outcome.key)}: ${escapeText(outcome.label)} → ${target(outcome.to)}${
+                outcome.key === approvedOutcome?.key
+                  ? ` [${escapeText(exitTool!.id)} approved]`
+                  : outcome.key === refusedOutcome?.key
+                    ? ` [${escapeText(exitTool!.id)} refused]`
+                    : ''
+              }`,
+          )
           .join('; ')}\n` +
-        "Report one with factory_report_outcome when this phase's work ends. Factory moves the card once your run ends; you never move it yourself.\n" +
+        (exitTool
+          ? `End this phase with ${escapeText(exitTool.id)}. Report another outcome with factory_report_outcome only when the skill says to. Factory moves the card once your run ends; you never move it yourself.\n`
+          : "Report one with factory_report_outcome when this phase's work ends. Factory moves the card once your run ends; you never move it yourself.\n") +
         (pending
           ? `Reported outcome: ${escapeText(pending.outcome)} (${escapeText(pending.label)}) → ${phaseName(pending.to)}. Report again to change it.\n`
           : '')
       : '';
-    // Skills name phases by role in the pull request loop, never by key: this line maps them.
-    const flowPhase = (key: string | undefined) =>
-      key ? `${escapeText(definition?.phases[key]?.name ?? key)} (${escapeText(key)})` : undefined;
-    const completed = flow.completed?.phase;
-    const canceled = flow.canceled?.phase === completed ? undefined : flow.canceled?.phase;
-    const flowParts = [
-      definition ? `rest: ${flowPhase(definition.initialPhase)}` : undefined,
-      flow.triage ? `triage: ${flowPhase(flow.triage)}` : undefined,
-      flow.build ? `build: ${flowPhase(flow.build)}` : undefined,
-      flow.selfReview ? `self-review: ${flowPhase(flow.selfReview)}` : undefined,
-      flow.pullRequestReview ? `pull request review: ${flowPhase(flow.pullRequestReview)}` : undefined,
-      completed ? `completed: ${flowPhase(completed)}` : undefined,
-      canceled ? `canceled: ${flowPhase(canceled)}` : undefined,
-    ].filter(part => part !== undefined);
-    const flowText = flowParts.length ? `Board phases by part: ${flowParts.join('; ')}\n` : '';
+    // Where change requests may open from, once a phase of the board restricts opening them.
+    const granting = definition
+      ? Object.entries(definition.phases).flatMap(([key, candidate]) =>
+          grantsTool(candidate, CREATE_CHANGE_REQUEST_TOOL) ? [key] : [],
+        )
+      : [];
+    const others = granting.filter(key => key !== stage);
+    const gateText = !granting.length
+      ? ''
+      : granting.includes(stage)
+        ? `Opening change requests: this phase opens them with ${CREATE_CHANGE_REQUEST_TOOL}${
+            others.length ? `, and so does ${others.map(target).join('; ')}` : ''
+          }.\n`
+        : `Opening change requests: only ${granting.map(target).join('; ')} opens them; Factory refuses ${CREATE_CHANGE_REQUEST_TOOL} from this phase unless the card already has a change request or it targets another repository.\n`;
     // The card moved to a phase another context works; this session's tools for it are gone.
     const handedOnText =
       phase?.kind === 'working' && !roleWorksPhase(definition, stage, runRole)
@@ -654,7 +678,7 @@ export class FactoryPhaseStateProcessor implements Processor<'factory-phase'> {
         ? `This card rests in ${escapeText(phaseLabel)}: its work is paused. Answer questions; a person moves it on from the Factory board when the work should resume.\n`
         : '') +
       nextText +
-      flowText +
+      gateText +
       changeRequestText +
       outcomeText +
       exitText +

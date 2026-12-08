@@ -1,4 +1,4 @@
-import { boardFlow, workBoard as workBoardDefinition } from '@mastra/factory/boards';
+import { workBoard as workBoardDefinition } from '@mastra/factory/boards';
 import type { InstalledBoard } from '@mastra/factory/boards';
 import { compileStoredBoard } from '@mastra/factory/boards/stored-board';
 import { withReviewOutcomes, workSeedWithSelfReview } from '@mastra/factory/boards/work-migrations';
@@ -51,20 +51,31 @@ export const shipBoard: InstalledBoardInfo = {
   name: 'Ship',
   title: 'Ship',
   initialPhase: 'inbox',
-  flow: {
-    triage: 'think',
-    build: 'make',
-    selfReview: 'check',
-    pullRequestReview: 'pr',
-    completed: 'shipped',
-    canceled: 'dropped',
-  },
+  // Its loop parts come from the phases: Check alone may open a pull request, which approves it, so
+  // Check is its self-review, and PR keeps a card it approves, so it reviews pull requests.
   phases: [
     phase('inbox', 'resting', ['think', 'make', 'pr', 'dropped']),
     phase('think', 'working', ['inbox', 'make', 'dropped'], 'triage'),
-    phase('make', 'working', ['check', 'pr', 'dropped'], 'work'),
-    phase('check', 'working', ['make', 'pr', 'inbox'], 'review'),
-    phase('pr', 'working', ['shipped', 'dropped', 'inbox'], 'review'),
+    {
+      ...phase('make', 'working', ['check', 'pr', 'dropped'], 'work'),
+    },
+    {
+      ...phase('check', 'working', ['make', 'pr', 'inbox'], 'review'),
+      tools: ['source_control_create_change_request'],
+      exitTool: { id: 'factory_self_review', autoApprove: true },
+      outcomes: [
+        { key: 'approve', label: 'Approve', to: 'pr' },
+        { key: 'request-changes', label: 'Request changes', to: 'make' },
+        { key: 'park', label: 'Park', to: 'inbox' },
+      ],
+    },
+    {
+      ...phase('pr', 'working', ['shipped', 'dropped', 'inbox'], 'review'),
+      outcomes: [
+        { key: 'approve', label: 'Approve', to: 'pr' },
+        { key: 'request-changes', label: 'Request changes', to: 'make' },
+      ],
+    },
     phase('shipped', 'terminal', ['pr']),
     phase('dropped', 'terminal', ['inbox']),
   ],
@@ -77,7 +88,6 @@ export function catalogInfo(board: InstalledBoard, extra: Partial<InstalledBoard
     name: board.name,
     title: board.name,
     initialPhase: board.initialPhase,
-    flow: catalogFlow(boardFlow(board)),
     phases: Object.entries(board.phases).map(([id, phase]) => ({
       id,
       name: phase.name,
@@ -90,6 +100,10 @@ export function catalogInfo(board: InstalledBoard, extra: Partial<InstalledBoard
             role: phase.runner.context,
             ...(phase.runner.skill ? { skill: phase.runner.skill } : {}),
             ...(phase.runner.goal ? { goal: { ...phase.runner.goal } } : {}),
+            ...(phase.outcomes?.length
+              ? { outcomes: phase.outcomes.map(({ key, label, to }) => ({ key, label, to })) }
+              : {}),
+            ...(phase.tools ? { tools: [...phase.tools] } : {}),
           }
         : {}),
       transitions: (board.transitions[id] ?? []).map(({ outcome, to }) => ({ outcome, to })),
@@ -120,17 +134,6 @@ export const selfReviewWorkBoardInfo: InstalledBoardInfo = catalogInfo(
 /** A stored Work seed as the server serves it once the review-outcomes migration ran on load. */
 function migrated(seed: ReturnType<typeof workSeedWithSelfReview>): ReturnType<typeof workSeedWithSelfReview> {
   return { ...seed, phases: withReviewOutcomes(seed.phases) ?? seed.phases };
-}
-
-function catalogFlow(flow: ReturnType<typeof boardFlow>): NonNullable<InstalledBoardInfo['flow']> {
-  return {
-    ...(flow.triage ? { triage: flow.triage } : {}),
-    ...(flow.build ? { build: flow.build } : {}),
-    ...(flow.selfReview ? { selfReview: flow.selfReview } : {}),
-    ...(flow.pullRequestReview ? { pullRequestReview: flow.pullRequestReview } : {}),
-    ...(flow.completed ? { completed: flow.completed.phase } : {}),
-    ...(flow.canceled ? { canceled: flow.canceled.phase } : {}),
-  };
 }
 
 export const builtinBoardCatalog: BoardCatalogResponse = { boards: [workBoardInfo] };
@@ -200,7 +203,6 @@ export const keptReviewBoard: InstalledBoardInfo = {
   title: 'Review',
   name: 'Review',
   initialPhase: 'intake',
-  flow: { pullRequestReview: 'review', completed: 'done', canceled: 'canceled' },
   phases: [
     {
       id: 'intake',
@@ -220,6 +222,11 @@ export const keptReviewBoard: InstalledBoardInfo = {
       context: 'review',
       role: 'review',
       nextPhases: ['intake', 'done', 'canceled'],
+      // Both outcomes keep the card: that makes this phase the board's pull request review.
+      outcomes: [
+        { key: 'approve', label: 'Approve', to: 'review' },
+        { key: 'request-changes', label: 'Request changes', to: 'review' },
+      ],
       transitions: [
         { outcome: null, to: 'intake' },
         { outcome: null, to: 'done' },

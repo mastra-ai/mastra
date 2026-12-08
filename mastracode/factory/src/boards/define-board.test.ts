@@ -166,11 +166,11 @@ describe('defineBoard', () => {
       expect(board.isTerminal('shipped')).toBe(true);
       expect(board.isTerminal('shipping')).toBe(false);
       expect(board.isTerminal('unknown')).toBe(false);
-      expect(board.roleForPhase('shipping')).toBe('release');
-      expect(board.roleForPhase('queued')).toBeUndefined();
-      expect(board.roleForPhase('shipped')).toBeUndefined();
-      expect(board.phaseForRole('release')).toBe('shipping');
-      expect(board.phaseForRole('work')).toBeUndefined();
+      expect(board.contextForPhase('shipping')).toBe('release');
+      expect(board.contextForPhase('queued')).toBeUndefined();
+      expect(board.contextForPhase('shipped')).toBeUndefined();
+      expect(board.phaseForContext('release')).toBe('shipping');
+      expect(board.phaseForContext('work')).toBeUndefined();
       expect(board.phases.shipping.kind === 'working' && board.phases.shipping.runner.context).toBe('release');
       expect('runner' in board.phases.queued).toBe(false);
     });
@@ -181,8 +181,8 @@ describe('defineBoard', () => {
         phases: { queued: { title: 'Queued', kind: 'resting' } },
       });
       expect(board.phaseKind('constructor')).toBeUndefined();
-      expect(board.roleForPhase('toString')).toBeUndefined();
-      expect(board.phaseForRole('hasOwnProperty')).toBeUndefined();
+      expect(board.contextForPhase('toString')).toBeUndefined();
+      expect(board.phaseForContext('hasOwnProperty')).toBeUndefined();
     });
 
     it('rejects phases without a kind', () => {
@@ -275,25 +275,25 @@ describe('defineBoard', () => {
     });
     expect(workBoard.phaseKind('intake')).toBe('resting');
     expect(triageWorkBoard.phases.triage).toMatchObject({ runner: { skill: 'factory-triage', context: 'triage' } });
-    expect(workBoard.roleForPhase('planning')).toBe('work');
-    expect(workBoard.roleForPhase('execute')).toBe('work');
+    expect(workBoard.contextForPhase('planning')).toBe('work');
+    expect(workBoard.contextForPhase('execute')).toBe('work');
     // The independent reviewer works the card in Review.
-    expect(workBoard.roleForPhase('pr-review')).toBe('review');
+    expect(workBoard.contextForPhase('pr-review')).toBe('review');
     // The first phase of the `work` context; a run started on a resting Work card uses its role's lane instead.
-    expect(workBoard.phaseForRole('work')).toBe('planning');
+    expect(workBoard.phaseForContext('work')).toBe('planning');
     expect(workBoard.isTerminal('done')).toBe(true);
     expect(workBoard.isTerminal('canceled')).toBe(true);
   });
 
   it('declares a working lane for each Work role, and Planning in the work context', () => {
-    expect(['planning', 'execute', 'pr-review'].map(stage => workBoard.roleForPhase(stage))).toEqual([
+    expect(['planning', 'execute', 'pr-review'].map(stage => workBoard.contextForPhase(stage))).toEqual([
       'work',
       'work',
       'review',
     ]);
     // Only projects whose Work kept Triage have a triage lane.
-    expect(workBoard.roleForPhase('triage')).toBeUndefined();
-    expect(triageWorkBoard.roleForPhase('triage')).toBe('triage');
+    expect(workBoard.contextForPhase('triage')).toBeUndefined();
+    expect(triageWorkBoard.contextForPhase('triage')).toBe('triage');
   });
 
   it('rejects inherited property names as phases', () => {
