@@ -487,8 +487,8 @@ export function EnvironmentBuildLog({
     defaultValue: ['info', 'warn', 'error'],
     schema: z.array(z.enum(LEVELS)),
   });
-  const { viewLines, focusId } = useMemo(() => {
-    if (!lines) return { viewLines: undefined, focusId: undefined };
+  const { viewLines, focusId, focusFailed } = useMemo(() => {
+    if (!lines) return { viewLines: undefined, focusId: undefined, focusFailed: false };
     const parsed = pairRepoResults(lines.map(parseBuildLogLine));
     const lastStep = parsed.findLast(line => line.kind === 'step');
     const running = live ? lastStep : undefined;
@@ -549,7 +549,7 @@ export function EnvironmentBuildLog({
           (line.result?.status === 'failed' && (line.result.error || line.result.exitCode !== undefined)),
       )
       .map(({ view }) => view);
-    return { viewLines: view, focusId: focus?.id };
+    return { viewLines: view, focusId: focus?.id, focusFailed: focus?.line.outcome?.status === 'failed' };
   }, [lines, live, buildFailed, reportedStep, focusRepo]);
   // Times read as seconds since the log's first line, like the build's own clock.
   const startedAt = useMemo(() => {
@@ -564,9 +564,12 @@ export function EnvironmentBuildLog({
 
   const failedStep = build?.status === 'failed' ? build.failedStep : undefined;
   // A finished log opens at the repository it was asked for, or else a failed build's failed step.
+  const canLoadMore = !live && !caughtUp && lines !== undefined;
+  // A repository's later steps may be on a later page: read on until its failure turns up or the log ends.
+  const readingForRepo = focusRepo !== undefined && !focusFailed && canLoadMore;
   const scrolledToFailure = useRef(false);
   useEffect(() => {
-    if (live || scrolledToFailure.current) return;
+    if (live || readingForRepo || scrolledToFailure.current) return;
     const line = focusId
       ? shown?.find(candidate => candidate.id === focusId)
       : failedStep
@@ -575,12 +578,10 @@ export function EnvironmentBuildLog({
     if (!line) return;
     scrolledToFailure.current = true;
     listRef.current?.scrollToLog(line.id);
-  }, [shown, live, failedStep, focusId]);
-  const canLoadMore = !live && !caughtUp && lines !== undefined;
-  // The asked-for repository's steps may be on a later page: keep reading until they turn up.
+  }, [shown, live, readingForRepo, failedStep, focusId]);
   useEffect(() => {
-    if (focusRepo && !focusId && canLoadMore) onLoadMore();
-  }, [focusRepo, focusId, canLoadMore, lines?.length, onLoadMore]);
+    if (readingForRepo) onLoadMore();
+  }, [readingForRepo, lines?.length, onLoadMore]);
 
   const failure =
     build?.status === 'failed' && build.error

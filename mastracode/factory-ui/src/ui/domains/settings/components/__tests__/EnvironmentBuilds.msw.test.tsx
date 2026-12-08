@@ -595,6 +595,67 @@ describe('Environment builds', () => {
     delete (HTMLElement.prototype as { scrollIntoView?: unknown }).scrollIntoView;
   });
 
+  it("scrolls to a repository's failure on a later page, not to its first step", async () => {
+    const holder = {
+      environment: environmentPayload({ build: { buildId: 'bld-1', attemptedAt: '2026-10-08T10:00:00Z' } }),
+    };
+    useFactory();
+    useEnvironment(holder);
+    const filler = (from: number, count: number) =>
+      Array.from({ length: count }, (_, index) => `[2026-10-08T10:00:02.000Z] [info] filler ${from + index}`);
+    // The repository's clone is on the first page; its failed setup sits mid-way through the second, well above the end.
+    const second = [
+      ...filler(0, 27),
+      "[2026-10-08T10:00:03.000Z] [info] [builder 11/14] RUN sh .mastra-sandbox/mastra-repo setup site 'cat site.json'",
+      '[2026-10-08T10:00:03.200Z] [info] [builder 11/14] [stderr]: cat: site.json: No such file or directory',
+      '[2026-10-08T10:00:03.300Z] [info] [builder 11/14] [stdout]: ::mastra-repo-result {"repo":"site","step":"setup","status":"failed","path":"/workspace/site","exitCode":1}',
+      ...filler(27, 170),
+    ];
+    const pages: Record<string, string[]> = {
+      '0': [
+        "[2026-10-08T10:00:00.000Z] [info] [builder 6/14] RUN sh .mastra-sandbox/mastra-repo clone site 'https://github.com/acme/site.git'",
+        '[2026-10-08T10:00:01.000Z] [info] [builder 6/14] [stdout]: ::mastra-repo-result {"repo":"site","step":"clone","status":"ok","path":"/workspace/site"}',
+      ],
+      '2': second,
+    };
+    server.use(
+      http.get(`${ENVIRONMENT_URL}/builds/:buildId`, ({ params, request }) => {
+        const offset = new URL(request.url).searchParams.get('logsOffset');
+        const logs = offset === null ? undefined : (pages[offset] ?? []);
+        return HttpResponse.json({ build: { buildId: params.buildId, status: 'ready', ...(logs ? { logs } : {}) } });
+      }),
+    );
+    vi.stubGlobal(
+      'IntersectionObserver',
+      class {
+        observe() {}
+        unobserve() {}
+        disconnect() {}
+      },
+    );
+    const scrolls: number[] = [];
+    Object.defineProperty(HTMLElement.prototype, 'scrollIntoView', { configurable: true, value: () => {} });
+    // jsdom has no layout, so give the list the height of its rows or every scroll clamps to the top.
+    Object.defineProperty(HTMLElement.prototype, 'scrollHeight', { configurable: true, get: () => 200 * 24 });
+    Object.defineProperty(HTMLElement.prototype, 'scrollTo', {
+      configurable: true,
+      value(options: ScrollToOptions) {
+        if (typeof options?.top === 'number') scrolls.push(options.top);
+      },
+    });
+
+    renderEnvironmentSettings('?repo=site');
+
+    const view = await screen.findByRole('region', { name: 'Build log' });
+    // Finding the clone on the first page isn't enough: the second page, with the failure, has to be read too.
+    await waitFor(() => expect(logMessages(view).join('\n')).toContain('filler 0'));
+    // ...and the list moves off its top to reach it, where the clone already was.
+    await waitFor(() => expect(scrolls.some(top => top > 0)).toBe(true));
+    delete (HTMLElement.prototype as { scrollIntoView?: unknown }).scrollIntoView;
+    delete (HTMLElement.prototype as { scrollTo?: unknown }).scrollTo;
+    delete (HTMLElement.prototype as { scrollHeight?: unknown }).scrollHeight;
+  });
+
   it('streams a running build log by reading from where the last read ended', async () => {
     const holder = {
       environment: environmentPayload({ build: { buildId: 'bld-1', attemptedAt: '2026-10-08T10:00:00Z' } }),
