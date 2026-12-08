@@ -705,6 +705,56 @@ describe('environment setup hook', () => {
   });
 });
 
+describe('sandbox commands a start costs', () => {
+  /** A remote sandbox that answers every probe as `done` or not and counts what it runs. */
+  const countingSandbox = (done: boolean) => {
+    const commands: string[] = [];
+    const sandbox = {
+      id: 'sb',
+      provider: 'e2b',
+      workingDirectory: '/home/user',
+      executeCommand: vi.fn(async (command: string) => {
+        commands.push(command);
+        return { exitCode: done || !command.startsWith('test ') ? 0 : 1, stdout: '', stderr: '' };
+      }),
+    } as unknown as WorkspaceSandbox;
+    return { sandbox, commands };
+  };
+  /** Runs setup whenever the gates say so, and every setup command passes. */
+  const runSetup = async (_sb: WorkspaceSandbox, _workdir: string, gate: SessionSetupGate) => {
+    if (!gate.setupDone) await gate.markSetupDone();
+  };
+  const runEnvironmentSetup = async (_sb: WorkspaceSandbox, env: SessionEnvironmentGate) => {
+    for (const repo of env.repos) if (!repo.gate.setupDone) await repo.gate.markSetupDone();
+    if (!env.workspace.setupDone) await env.workspace.markSetupDone();
+  };
+
+  it.each([
+    [true, 1],
+    [false, 3],
+  ])('a single-repository start with setup done %s runs %i commands', async (done, expected) => {
+    const { sandbox, commands } = countingSandbox(done);
+    await createSessionSetupHook(runSetup, 'sess-count', 'acme/repo', 'pnpm install')({ sandbox });
+    expect(commands).toHaveLength(expected);
+  });
+
+  it.each([
+    [true, 4],
+    [false, 7],
+  ])('an environment start with setup done %s runs %i commands', async (done, expected) => {
+    const { sandbox, commands } = countingSandbox(done);
+    const hook = createEnvironmentSetupHook(runEnvironmentSetup, 'sess-count', 'acme/api', {
+      repos: [
+        { slug: 'acme/api', setupCommand: 'pnpm install' },
+        { slug: 'acme/docs', setupCommand: 'npm ci' },
+      ],
+      workspaceSetupCommand: 'touch .workspace-ready',
+    });
+    await hook({ sandbox, outcome: 'connected' });
+    expect(commands).toHaveLength(expected);
+  });
+});
+
 describe('failure marker probes that fail', () => {
   const SETUP = 'pnpm install';
   // Output that names the command's marker in both probe formats: a failed

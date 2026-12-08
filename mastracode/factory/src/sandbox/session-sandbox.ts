@@ -388,20 +388,20 @@ async function writeFailedSetupMarker(sandbox: WorkspaceSandbox, root: string, k
 }
 
 /**
- * Forget a failure once its command succeeded. The marker can exist without
- * the in-memory record, when a failed probe could not read it back, so it is
- * removed unconditionally. Best-effort, like `writeMarker`.
+ * The shell step that forgets a failure on disk once its command succeeded,
+ * appended to the done-marker write so success costs one command. It runs
+ * after the write whatever the write did, and the write's callers ignore the
+ * exit code, so a failed removal never makes the done marker count as
+ * unwritten. The marker can exist without the in-memory record, when a failed
+ * probe could not read it back, so it is removed unconditionally.
  */
-async function removeFailedSetupMarker(
-  sandbox: WorkspaceSandbox,
-  sessionId: string,
-  root: string,
-  key: string,
-): Promise<void> {
+function failedSetupMarkerRemoval(root: string, key: string): string {
+  return `; rm -f ${shellQuote(`${root}/${SESSION_FAILED_MARKER_DIR}/${failedSetupMarkerName(key)}`)}`;
+}
+
+/** Forget a failure in memory once its command succeeded. */
+function forgetFailedSetupCommand(sessionId: string, key: string): void {
   failedSetupCommands.get(sessionId)?.delete(key);
-  await sandbox.executeCommand!(
-    `rm -f ${shellQuote(`${root}/${SESSION_FAILED_MARKER_DIR}/${failedSetupMarkerName(key)}`)}`,
-  ).catch(() => {});
 }
 
 /** Record every key whose marker is among `names`, the files listed in the marker directory. */
@@ -481,12 +481,19 @@ async function markerMatches(sandbox: WorkspaceSandbox, workdir: string, content
   return probe.exitCode === 0;
 }
 
-async function writeMarker(sandbox: WorkspaceSandbox, workdir: string, content: string): Promise<void> {
+/** Write the done marker and remove the command's failure marker, in one command. */
+async function writeMarker(
+  sandbox: WorkspaceSandbox,
+  workdir: string,
+  content: string,
+  failedKey: string,
+): Promise<void> {
   // Best-effort: a missing marker only re-runs the idempotent setup later.
   const marker = markerShellPath(workdir);
-  await sandbox.executeCommand!(`mkdir -p "$(dirname "${marker}")" && printf '%s' '${content}' > "${marker}"`).catch(
-    () => {},
-  );
+  await sandbox.executeCommand!(
+    `mkdir -p "$(dirname "${marker}")" && printf '%s' '${content}' > "${marker}"` +
+      failedSetupMarkerRemoval(path.posix.dirname(workdir), failedKey),
+  ).catch(() => {});
 }
 
 /**
@@ -532,8 +539,8 @@ export function createSessionSetupHook(
       setupDone,
       markSetupDone: async () => {
         if (!marker) return;
-        await writeMarker(sandbox, workdir, marker);
-        await removeFailedSetupMarker(sandbox, sessionId, root, setupCommand!);
+        forgetFailedSetupCommand(sessionId, setupCommand!);
+        await writeMarker(sandbox, workdir, marker, setupCommand!);
       },
       markSetupFailed: () => (marker ? writeFailedSetupMarker(sandbox, root, setupCommand!) : Promise.resolve()),
     });
@@ -645,17 +652,22 @@ async function probeCloneFailures(
   return { cloneFailures, failedSetups };
 }
 
-/** Write a repository's marker and drop it from `setup-failed`. Best-effort, like `writeMarker`. */
+/**
+ * Write a repository's marker, drop it from `setup-failed` and remove the
+ * command's failure marker, in one command. Best-effort, like `writeMarker`.
+ */
 async function writeRepoMarker(
   sandbox: WorkspaceSandbox,
   root: string,
   repoDir: string,
   content: string,
+  failedKey: string,
 ): Promise<void> {
   const marker = `${root}/${repoSetupMarkerPath(repoDir)}`;
   const failed = `${root}/${SETUP_FAILED_MARKER_PATH}`;
   await sandbox.executeCommand!(
-    `mkdir -p "$(dirname "${marker}")" && printf '%s' ${shellQuote(content)} > "${marker}" && { test -f "${failed}" && { grep -vxF -- ${shellQuote(repoDir)} "${failed}" > "${failed}.tmp" || true; } && mv "${failed}.tmp" "${failed}" || true; }`,
+    `mkdir -p "$(dirname "${marker}")" && printf '%s' ${shellQuote(content)} > "${marker}" && { test -f "${failed}" && { grep -vxF -- ${shellQuote(repoDir)} "${failed}" > "${failed}.tmp" || true; } && mv "${failed}.tmp" "${failed}" || true; }` +
+      failedSetupMarkerRemoval(root, failedKey),
   ).catch(() => {});
 }
 
@@ -667,10 +679,17 @@ async function workspaceMarkerMatches(sandbox: WorkspaceSandbox, root: string, c
   return probe.exitCode === 0;
 }
 
-async function writeWorkspaceMarker(sandbox: WorkspaceSandbox, root: string, content: string): Promise<void> {
+/** Write the workspace marker and remove the command's failure marker, in one command. */
+async function writeWorkspaceMarker(
+  sandbox: WorkspaceSandbox,
+  root: string,
+  content: string,
+  failedKey: string,
+): Promise<void> {
   const marker = `${root}/${WORKSPACE_SETUP_MARKER_PATH}`;
   await sandbox.executeCommand!(
-    `mkdir -p "$(dirname "${marker}")" && printf '%s' ${shellQuote(content)} > "${marker}"`,
+    `mkdir -p "$(dirname "${marker}")" && printf '%s' ${shellQuote(content)} > "${marker}"` +
+      failedSetupMarkerRemoval(root, failedKey),
   ).catch(() => {});
 }
 
@@ -767,8 +786,8 @@ export function createEnvironmentSetupHook(
           ...(startCommit ? { startCommit } : {}),
           markSetupDone: async () => {
             if (!marker) return;
-            await writeRepoMarker(sandbox, root, repoDir, marker);
-            await removeFailedSetupMarker(sandbox, sessionId, root, failedSetupKey(repo));
+            forgetFailedSetupCommand(sessionId, failedSetupKey(repo));
+            await writeRepoMarker(sandbox, root, repoDir, marker, failedSetupKey(repo));
           },
           markSetupFailed: () =>
             marker ? writeFailedSetupMarker(sandbox, root, failedSetupKey(repo)) : Promise.resolve(),
@@ -789,8 +808,8 @@ export function createEnvironmentSetupHook(
         ...(!workspaceDone && options.setupOnlyInBuild ? { notBuilt: true } : {}),
         markSetupDone: async () => {
           if (!workspaceMarker) return;
-          await writeWorkspaceMarker(sandbox, root, workspaceMarker);
-          await removeFailedSetupMarker(sandbox, sessionId, root, `workspace:${workspaceCommand}`);
+          forgetFailedSetupCommand(sessionId, `workspace:${workspaceCommand}`);
+          await writeWorkspaceMarker(sandbox, root, workspaceMarker, `workspace:${workspaceCommand}`);
         },
         markSetupFailed: () =>
           workspaceCommand ? writeFailedSetupMarker(sandbox, root, `workspace:${workspaceCommand}`) : Promise.resolve(),
