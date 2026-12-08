@@ -207,6 +207,38 @@ describe('IntakeSection jira', () => {
     expect(screen.queryByText(/Not routed. This project's issues won't be picked up\./)).not.toBeInTheDocument();
   });
 
+  it('routes a project added before the routes finish loading once they load', async () => {
+    seedFactories();
+    const { savedBindings } = useJiraHandlers({
+      config: { ...baseConfig(), jira: { enabled: true, sourceIds: null } },
+    });
+    let release!: () => void;
+    const gate = new Promise<void>(resolve => {
+      release = resolve;
+    });
+    server.use(
+      http.get(BINDINGS_URL, async () => {
+        await gate;
+        return HttpResponse.json({ bindings: [] });
+      }),
+    );
+
+    renderIntakeSection(`/factories/${FACTORY_B}/settings/intake`);
+    await openSource('Jira');
+    await openSourcePicker('Jira projects');
+    const projects = await screen.findByRole('group', { name: 'Jira projects' });
+    await userEvent.click(within(projects).getByRole('button', { name: 'Add ENG: Engineering' }));
+    expect(savedBindings).toEqual([]);
+
+    release();
+
+    await waitFor(() =>
+      expect(savedBindings).toEqual([
+        { integrationId: 'jira', sourceId: '10001', factoryProjectId: FACTORY_B, labels: null },
+      ]),
+    );
+  });
+
   it('leaves a newly added project unrouted when no factory is open and several exist', async () => {
     seedFactories();
     const { saved, savedBindings } = useJiraHandlers({

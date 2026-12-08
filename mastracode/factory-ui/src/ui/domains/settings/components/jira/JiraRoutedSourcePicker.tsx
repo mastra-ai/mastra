@@ -5,7 +5,7 @@ import { useAddIntakeBindingMutation, useIntakeBindingsQuery } from '../../../..
 import type { IntakeSourceBinding } from '../../../factory/services/intake';
 import { SourcePicker, sourcePickerItemText } from '../IntakeSourcePicker';
 import type { SourcePickerProps } from '../IntakeSourcePicker';
-import { useDefaultIntakeFactoryId } from '../IntakeSourceRouting';
+import { useDefaultIntakeFactoryId, usePendingAutoRoutes } from '../IntakeSourceRouting';
 import { JiraSourceRoutes } from './JiraSourceRoutes';
 import { jiraBindingsFor, routingErrorMessage } from './routing';
 import type { Factory } from './routing';
@@ -30,6 +30,17 @@ export function JiraRoutedSourcePicker({ factories, ...picker }: SourcePickerPro
     onSaved: () => toast.success('Jira routing updated', { id: 'jira-routing-saved' }),
     onFailed: error => toast.error(routingErrorMessage(error, factories), { id: 'jira-routing-failed' }),
   });
+  const routeNewProject = (sourceId: string) => {
+    if (!bindings || !defaultFactoryId) return;
+    const routed = jiraBindingsFor(bindings, sourceId).some(binding =>
+      factories.some(factory => factory.id === binding.factoryProjectId),
+    );
+    if (routed) return;
+    addBinding.mutate({ integrationId: 'jira', sourceId, factoryProjectId: defaultFactoryId, labels: null });
+  };
+  const queueRoute = usePendingAutoRoutes(Boolean(bindings && defaultFactoryId), sourceId => {
+    if ((picker.selectedIds ?? []).includes(sourceId)) routeNewProject(sourceId);
+  });
 
   return (
     <>
@@ -38,12 +49,9 @@ export function JiraRoutedSourcePicker({ factories, ...picker }: SourcePickerPro
         onToggleItem={sourceId => {
           const adding = !(picker.selectedIds ?? []).includes(sourceId);
           picker.onToggleItem(sourceId);
-          if (!adding || !bindings || !defaultFactoryId) return;
-          const routed = jiraBindingsFor(bindings, sourceId).some(binding =>
-            factories.some(factory => factory.id === binding.factoryProjectId),
-          );
-          if (routed) return;
-          addBinding.mutate({ integrationId: 'jira', sourceId, factoryProjectId: defaultFactoryId, labels: null });
+          if (!adding) return;
+          if (bindings && defaultFactoryId) routeNewProject(sourceId);
+          else queueRoute(sourceId);
         }}
         itemDescription={sourceId => bindings && projectNote(jiraBindingsFor(bindings, sourceId))}
         itemDetails={item =>

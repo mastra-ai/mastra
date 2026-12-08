@@ -122,6 +122,63 @@ describe('RoutedSourcePicker auto-routing', () => {
     expect(saved).toEqual([]);
   });
 
+  it('routes a source added before the routes finish loading once they load', async () => {
+    const saved = stub([]);
+    let release!: () => void;
+    const gate = new Promise<void>(resolve => {
+      release = resolve;
+    });
+    server.use(
+      http.get(`${TEST_BASE_URL}/web/intake/bindings`, async () => {
+        await gate;
+        return HttpResponse.json({ bindings: [] });
+      }),
+    );
+    const user = userEvent.setup();
+    renderAddable([factories[0]]);
+
+    await user.click(await screen.findByRole('button', { name: 'Add project or team to Linear projects and teams' }));
+    await user.click(await screen.findByRole('button', { name: 'Add Releases' }));
+    await user.keyboard('{Escape}');
+    expect(saved).toEqual([]);
+
+    release();
+
+    await waitFor(() =>
+      expect(saved).toEqual([{ integrationId: 'linear', sourceId: 'proj-1', factoryProjectId: 'fp-1' }]),
+    );
+    await waitFor(() =>
+      expect(screen.getByRole('combobox', { name: 'Factory for Releases' })).toHaveTextContent('Acme'),
+    );
+  });
+
+  it('leaves a source removed before the routes finish loading unrouted', async () => {
+    const saved = stub([]);
+    let release!: () => void;
+    const gate = new Promise<void>(resolve => {
+      release = resolve;
+    });
+    server.use(
+      http.get(`${TEST_BASE_URL}/web/intake/bindings`, async () => {
+        await gate;
+        return HttpResponse.json({ bindings: [] });
+      }),
+    );
+    const user = userEvent.setup();
+    renderAddable([factories[0]]);
+
+    await user.click(await screen.findByRole('button', { name: 'Add project or team to Linear projects and teams' }));
+    await user.click(await screen.findByRole('button', { name: 'Add Releases' }));
+    await user.click(await screen.findByRole('button', { name: 'Remove Releases' }));
+    await user.keyboard('{Escape}');
+
+    release();
+
+    await waitFor(() => expect(screen.queryByRole('button', { name: 'Remove Releases' })).not.toBeInTheDocument());
+    await new Promise(resolve => setTimeout(resolve, 50));
+    expect(saved).toEqual([]);
+  });
+
   it('keeps the route a re-added source already has', async () => {
     const saved = stub([{ integrationId: 'linear', sourceId: 'proj-1', factoryProjectId: 'fp-1' }]);
     const user = userEvent.setup();
