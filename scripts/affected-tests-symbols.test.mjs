@@ -275,7 +275,7 @@ test('removed exports in a changed file still select tests importing the removed
   assert.deepEqual([...fallback.affected].sort(), ['src/other.test.ts', 'src/removed.test.ts']);
 });
 
-test('dynamic import() and require() alongside a static named import treat the module as all-symbol', () => {
+test('dynamic import(), require(), and vi.mock() alongside a static named import treat the module as all-symbol', () => {
   const files = {
     'src/a.ts': 'export const Alpha = 1;',
     'src/b.ts': 'export const Beta = 2;',
@@ -284,6 +284,7 @@ test('dynamic import() and require() alongside a static named import treat the m
       "import { Beta } from './barrel';\nexport async function run() { const m = await import('./barrel'); return [Beta, m.Alpha]; }",
     'src/mixed-require.test.ts':
       "import { Beta } from './barrel';\nexport function run() { const m = require('./barrel'); return [Beta, m.Alpha]; }",
+    'src/mixed-vimock.test.ts': "import { Beta } from './barrel';\nvi.mock('./barrel', () => ({ Alpha: 9, Beta }));",
     'src/static-only.test.ts': "import { Beta } from './barrel';",
   };
   const graph = {
@@ -292,10 +293,16 @@ test('dynamic import() and require() alongside a static named import treat the m
     'src/barrel.ts': ['src/a.ts', 'src/b.ts'],
     'src/mixed-import.test.ts': ['src/barrel.ts'],
     'src/mixed-require.test.ts': ['src/barrel.ts'],
+    'src/mixed-vimock.test.ts': ['src/barrel.ts'],
     'src/static-only.test.ts': ['src/barrel.ts'],
   };
   const { reverseIndex, symbolIndex } = buildFixture(files, graph);
-  const testSet = new Set(['src/mixed-import.test.ts', 'src/mixed-require.test.ts', 'src/static-only.test.ts']);
+  const testSet = new Set([
+    'src/mixed-import.test.ts',
+    'src/mixed-require.test.ts',
+    'src/mixed-vimock.test.ts',
+    'src/static-only.test.ts',
+  ]);
 
   const { affected } = collectSymbolAwareAffected({
     symbolIndex,
@@ -304,7 +311,11 @@ test('dynamic import() and require() alongside a static named import treat the m
     testSet,
   });
 
-  assert.deepEqual([...affected].sort(), ['src/mixed-import.test.ts', 'src/mixed-require.test.ts']);
+  assert.deepEqual([...affected].sort(), [
+    'src/mixed-import.test.ts',
+    'src/mixed-require.test.ts',
+    'src/mixed-vimock.test.ts',
+  ]);
 });
 
 test('top-level side effects in a star-reexported module broaden propagation through barrels', () => {

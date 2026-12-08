@@ -187,21 +187,27 @@ export function parseFileText(fullPath, file, text) {
     addNamedEdge(moduleEdges, moduleName, 'import-named', typeNames, true);
   }
 
-  // Record dynamic `import('./x')` and `require('./x')` calls with string-literal specifiers
-  // as all-symbol edges so a file that mixes static named imports with dynamic imports of the
-  // same module still treats the dynamic load as depending on every export.
+  const DYNAMIC_MODULE_CALLS = new Set(['mock', 'doMock', 'unmock', 'doUnmock', 'importActual', 'importMock']);
+
+  // Record dynamic `import('./x')`, `require('./x')`, and `vi.mock('./x')` / `jest.mock('./x')`
+  // calls with string-literal specifiers as all-symbol edges so a file that mixes static named
+  // imports with dynamic loads or module mocks of the same module still depends on every export.
   function visitDynamicImports(node) {
-    if (
-      ts.isCallExpression(node) &&
-      node.arguments.length >= 1 &&
-      ts.isStringLiteralLike(node.arguments[0]) &&
-      (node.expression.kind === ts.SyntaxKind.ImportKeyword ||
-        (ts.isIdentifier(node.expression) && node.expression.text === 'require'))
-    ) {
-      const moduleName = node.arguments[0].text;
-      if (!dynamicAllModules.has(moduleName)) {
-        dynamicAllModules.add(moduleName);
-        moduleEdges.push({ moduleName, kind: 'all', typeOnly: false });
+    if (ts.isCallExpression(node) && node.arguments.length >= 1 && ts.isStringLiteralLike(node.arguments[0])) {
+      const expr = node.expression;
+      const isDynamicModuleCall =
+        expr.kind === ts.SyntaxKind.ImportKeyword ||
+        (ts.isIdentifier(expr) && expr.text === 'require') ||
+        (ts.isPropertyAccessExpression(expr) &&
+          ts.isIdentifier(expr.expression) &&
+          (expr.expression.text === 'vi' || expr.expression.text === 'jest') &&
+          DYNAMIC_MODULE_CALLS.has(expr.name.text));
+      if (isDynamicModuleCall) {
+        const moduleName = node.arguments[0].text;
+        if (!dynamicAllModules.has(moduleName)) {
+          dynamicAllModules.add(moduleName);
+          moduleEdges.push({ moduleName, kind: 'all', typeOnly: false });
+        }
       }
     }
     ts.forEachChild(node, visitDynamicImports);
