@@ -1,6 +1,8 @@
 # Deploy to Mastra Platform
 
-Use **Deploy to Mastra Platform** in the published README, or deploy from the template directory with the CLI.
+Use the button below to deploy to Mastra Platform, or use the CLI from the template directory.
+
+<a class="inline-block mt-3" href="https://projects.mastra.ai/~/projects/create/https:/github.com/mastra-ai/template-agent-feature-flags" aria-label="Deploy to Mastra Platform"><img src="https://svgbutton.com/v1/button.svg?paddingX=2&paddingY=2" alt="Deploy to Mastra Platform" width="114" height="38" /></a>
 
 ## Configure the target environment
 
