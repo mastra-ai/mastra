@@ -259,7 +259,10 @@ function toViewLine(
       ...base,
       message: line.text,
       content: (
-        <span className={stepFailed ? 'text-destructive-indicator' : 'text-warning-indicator'}>{line.text}</span>
+        <span>
+          <span className="mr-2 text-muted-foreground">stderr</span>
+          <span className={stepFailed ? 'text-destructive-indicator' : 'text-warning-indicator'}>{line.text}</span>
+        </span>
       ),
     };
   }
