@@ -3363,6 +3363,24 @@ export const API_ROUTE_METADATA = {
       "kind": "single"
     }
   },
+  "GET /knowledge/:knowledgeKey/pages/:pageId/item-links": {
+    "method": "GET",
+    "path": "/knowledge/:knowledgeKey/pages/:pageId/item-links",
+    "pathParams": [
+      "knowledgeKey",
+      "pageId"
+    ],
+    "queryParams": [
+      "itemId",
+      "limit"
+    ],
+    "bodyParams": [],
+    "hasQuery": true,
+    "hasBody": false,
+    "responseShape": {
+      "kind": "single"
+    }
+  },
   "GET /knowledge/:knowledgeKey/search": {
     "method": "GET",
     "path": "/knowledge/:knowledgeKey/search",
@@ -3411,6 +3429,7 @@ export const API_ROUTE_METADATA = {
     "queryParams": [
       "cursor",
       "includeDeleted",
+      "itemId",
       "limit",
       "order",
       "q",

@@ -54,6 +54,7 @@ jobs:
       contents: read
     outputs:
       tag: ${{ steps.tag.outputs.tag }}
+      version: ${{ steps.pack.outputs.version }}
     env:
       PUBLISH_TYPE: ${{ inputs.publish_type }}
       TURBO_CACHE: local:rw
@@ -106,15 +107,23 @@ jobs:
       # version stay npm-only; installs get them through the virtual repo's
       # npmjs.org proxy. pnpm pack turns workspace:* into the snapshot version.
       - name: Pack snapshot packages
+        id: pack
         run: |
           mkdir -p "$RUNNER_TEMP/tarballs"
           pnpm m ls --depth -1 --json > "$RUNNER_TEMP/workspace-packages.json"
           node > "$RUNNER_TEMP/snapshot-packages.txt" <<'NODE'
           const fs = require('node:fs');
           const packages = JSON.parse(fs.readFileSync(`${process.env.RUNNER_TEMP}/workspace-packages.json`, 'utf8'));
+          let snapshotVersion = '';
           for (const { path } of packages) {
             const manifest = JSON.parse(fs.readFileSync(`${path}/package.json`, 'utf8'));
-            if (!manifest.private && manifest.version?.startsWith(`0.0.0-${process.env.TAG}-`)) console.log(path);
+            if (!manifest.private && manifest.version?.startsWith(`0.0.0-${process.env.TAG}-`)) {
+              if (!snapshotVersion) snapshotVersion = manifest.version;
+              console.log(path);
+            }
+          }
+          if (snapshotVersion) {
+            fs.appendFileSync(process.env.GITHUB_OUTPUT, `version=${snapshotVersion}\n`);
           }
           NODE
           if [[ ! -s "$RUNNER_TEMP/snapshot-packages.txt" ]]; then
@@ -155,24 +164,31 @@ jobs:
     env:
       PUBLISH_TYPE: ${{ inputs.publish_type }}
       TAG: ${{ needs.build.outputs.tag }}
+      VERSION: ${{ needs.build.outputs.version }}
     steps:
       - name: Summary
         run: |
           {
-            echo "### Published to Google Artifact Registry under \`$TAG\`"
+            echo "### Published to Google Artifact Registry under \`$TAG\` (\`$VERSION\`)"
             echo
             echo 'Add to .npmrc. The first line covers `@mastra/*`; the second covers unscoped packages such as `mastra` and `create-mastra` (the registry proxies npmjs.org for everything else):'
             echo '```'
             echo '@mastra:registry=https://us-central1-npm.pkg.dev/mastra-cloud/mastra-npm-virtual/'
             echo 'registry=https://us-central1-npm.pkg.dev/mastra-cloud/mastra-npm-virtual/'
             echo '```'
-            echo "Then: \`pnpm add @mastra/core@$TAG\`"
+            if [[ "$PUBLISH_TYPE" == 'playground-snapshot' ]]; then
+              echo "Then: \`pnpm add @mastra/playground-ui@$VERSION\`"
+            else
+              echo "Then: \`pnpm add @mastra/core@$VERSION\`"
+            fi
+            echo
+            echo "> Use the exact version \`$VERSION\` (or set \`pnpm_config_minimum_release_age=0\` with \`@$TAG\`): pnpm 12's default release-age cooldown rejects freshly published dist-tags and silently falls back to an older unrelated snapshot."
             # Playground snapshots don't publish create-mastra.
             if [[ "$PUBLISH_TYPE" == 'snapshot' ]]; then
               echo
-              echo 'Or start a new project from it, then add the same .npmrc to the project before installing more snapshot packages:'
+              echo 'Or start a new project from it (`pnpm_config_minimum_release_age=0` bypasses pnpm 12 release-age cooldown on fresh dist-tags; `pnpm_config_registry` is required on pnpm 11+ and `npm_config_registry` covers pnpm 10 and npm):'
               echo '```'
-              echo "npm_config_registry=https://us-central1-npm.pkg.dev/mastra-cloud/mastra-npm-virtual/ pnpm dlx create-mastra@$TAG"
+              echo "pnpm_config_minimum_release_age=0 pnpm_config_registry=https://us-central1-npm.pkg.dev/mastra-cloud/mastra-npm-virtual/ npm_config_registry=https://us-central1-npm.pkg.dev/mastra-cloud/mastra-npm-virtual/ pnpm dlx create-mastra@$TAG"
               echo '```'
             fi
           } >> "$GITHUB_STEP_SUMMARY"

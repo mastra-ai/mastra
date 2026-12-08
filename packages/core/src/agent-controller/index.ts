@@ -50,6 +50,7 @@ export type {
   AgentControllerRequestState,
   AgentControllerRequestStateUpdater,
   AgentControllerRequestStateUpdateResult,
+  AgentControllerSessionCreatedInfo,
   AgentControllerSessionDeletedListener,
   AgentControllerStateSchema,
   AgentControllerSubagent,

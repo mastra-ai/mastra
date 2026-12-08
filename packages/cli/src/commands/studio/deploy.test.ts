@@ -771,7 +771,7 @@ describe('deployAction', () => {
     const { deployAction } = await import('./deploy.js');
 
     await expect(deployAction(undefined, {})).rejects.toThrow(
-      'MASTRA_ORG_ID and MASTRA_PROJECT_ID are required when MASTRA_API_TOKEN is set',
+      'MASTRA_ORG_ID and MASTRA_PROJECT_ID are required when MASTRA_API_TOKEN is set.',
     );
   });
 
@@ -783,9 +783,10 @@ describe('deployAction', () => {
 
     const { deployAction } = await import('./deploy.js');
 
-    await expect(deployAction(undefined, {})).rejects.toThrow(
-      'MASTRA_ORG_ID and MASTRA_PROJECT_ID are required when MASTRA_API_TOKEN is set',
-    );
+    const error = await deployAction(undefined, {}).catch((e: Error) => e);
+    expect(error).toBeInstanceOf(Error);
+    expect((error as Error).message.split('\n')[0]).toBe('MASTRA_PROJECT_ID is required when MASTRA_API_TOKEN is set.');
+    expect((error as Error).message).toContain('https://mastra.ai/reference/cli/mastra#cicd-usage');
   });
 });
 

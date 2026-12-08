@@ -7,11 +7,13 @@ import { MockMemory } from '@mastra/core/memory';
 import { RequestContext } from '@mastra/core/request-context';
 import { InMemoryStore } from '@mastra/core/storage';
 import { Workspace } from '@mastra/core/workspace';
+import { Memory } from '@mastra/memory';
 import { describe, it, expect, beforeEach, vi } from 'vitest';
 import { z } from 'zod';
 
 import { MASTRA_USER_KEY } from '../constants';
 import { HTTPException } from '../http-exception';
+import { parseRouteQueryParams } from '../server-adapter';
 import { redactStreamChunk } from '../server-adapter/redact';
 import { serializeStreamChunk } from '../server-adapter/serialize';
 import {
@@ -370,6 +372,40 @@ describe('agent-controller routes', () => {
         expect.objectContaining({ resourceId: 'lost-resource', resumeOnly: true, requestContext: undefined }),
       );
       expect(state.threadId).toBe('lost-thread');
+    });
+
+    it('rebuilds a session named after its first thread with the settings it changed on another thread', async () => {
+      const storage = new InMemoryStore();
+      const before = makeControllerOn(storage);
+      await before.init();
+      // Many sessions share one resource; each starts on a thread named after itself.
+      const other = await before.createSession({
+        resourceId: 'shared',
+        id: 'other',
+        ownerId: before.id,
+        threadId: 'other',
+      });
+      const session = await before.createSession({
+        resourceId: 'shared',
+        id: 'sess',
+        ownerId: before.id,
+        threadId: 'sess',
+      });
+      await session.thread.create();
+      await session.state.set({ yolo: false } as any);
+      await other.thread.create();
+
+      const controller = makeControllerOn(storage);
+      const restarted = new Mastra({ agentControllers: { code: controller }, storage });
+      const state = (await GET_AGENT_CONTROLLER_SESSION_STATE_ROUTE.handler({
+        mastra: restarted,
+        controllerId: 'code',
+        sessionId: 'sess',
+      } as any)) as { threadId: string };
+
+      // It resumes on its own thread, as before; that thread holds the session's settings.
+      expect(state.threadId).toBe('sess');
+      expect((await controller.getSession('sess'))?.state.get()).toMatchObject({ yolo: false });
     });
 
     it('returns 404 instead of starting a session that was never created', async () => {
@@ -2501,6 +2537,247 @@ describe('agent-controller routes', () => {
       expect(message).toBeDefined();
       expect(message.role).toBe('signal');
       expect(message.content.parts[0].type).toBe('data-signal');
+    });
+  });
+
+  // A thread opened in the Factory UI drew newest-first once the route read through
+  // `Memory.recall`, which returns oldest-first whatever `orderBy` asked for and hides
+  // system-reminder signals, so a full page came back short and read as the top of history.
+  describe('LIST_AGENT_CONTROLLER_THREAD_MESSAGES_ROUTE order and paging', () => {
+    const resourceId = 'order-user';
+    const threadId = 'order-thread';
+    const ids = ['m1', 'm2', 'm3-reminder', 'm4', 'm5', 'm6a', 'm6b'];
+    const minute = (n: number) => new Date(Date.UTC(2026, 0, 1, 0, n));
+
+    type ListedPage = { messages: string[]; total: number; page: number; perPage: number | false; hasMore: boolean };
+
+    /**
+     * Lists a thread's messages the way an HTTP request does: the query arrives as strings
+     * and goes through the route's query schema before the handler sees it.
+     */
+    function lister(mastra: Mastra, listedThreadId: string) {
+      return async (query: Record<string, string>): Promise<ListedPage> => {
+        const parsed = await parseRouteQueryParams(LIST_AGENT_CONTROLLER_THREAD_MESSAGES_ROUTE as any, query);
+        const res = (await LIST_AGENT_CONTROLLER_THREAD_MESSAGES_ROUTE.handler({
+          ...parsed,
+          mastra,
+          controllerId: 'code',
+          sessionId: resourceId,
+          threadId: listedThreadId,
+          requestContext: new RequestContext(),
+        } as any)) as Omit<ListedPage, 'messages'> & { messages: { id: string }[] };
+        return { ...res, messages: res.messages.map(message => message.id) };
+      };
+    }
+
+    const json = (value: unknown) => JSON.stringify(value);
+
+    /**
+     * Seeds messages a minute apart, the third a temporal-gap system reminder and the last two
+     * sharing a `createdAt`, on a controller that either reads through a real `Memory` or reads
+     * its store directly.
+     */
+    async function setup(withMemory: boolean) {
+      const storage = new InMemoryStore();
+      const controller = makeControllerOn(storage, withMemory ? new Memory({ storage }) : undefined);
+      const mastra = new Mastra({ agentControllers: { code: controller }, storage });
+      const store = await storage.getStore('memory');
+      await store!.saveThread({
+        thread: {
+          id: threadId,
+          resourceId,
+          title: 'order',
+          metadata: {},
+          createdAt: new Date('2026-01-01T00:00:00.000Z'),
+          updatedAt: new Date('2026-01-01T00:00:00.000Z'),
+        },
+      });
+      await store!.saveMessages({
+        messages: ids.map((id, index) => {
+          const createdAt = minute(Math.min(index + 1, 6));
+          if (id === 'm3-reminder') {
+            return {
+              id,
+              role: 'signal',
+              threadId,
+              resourceId,
+              createdAt,
+              content: {
+                format: 2,
+                parts: [
+                  {
+                    type: 'data-signal',
+                    data: { id, type: 'reactive', tagName: 'system-reminder', contents: '2 hours later' },
+                  },
+                ],
+                metadata: { signal: { id, type: 'reactive', tagName: 'system-reminder' } },
+              },
+            };
+          }
+          return {
+            id,
+            role: index % 2 === 0 ? 'user' : 'assistant',
+            threadId,
+            resourceId,
+            createdAt,
+            content: { format: 2, parts: [{ type: 'text', text: id }] },
+          };
+        }) as any,
+      });
+      return mastra;
+    }
+
+    it.each([
+      { name: 'memory', withMemory: true },
+      { name: 'direct store read', withMemory: false },
+    ])('returns the same pages and order as before branching ($name)', async ({ withMemory }) => {
+      const list = lister(await setup(withMemory), threadId);
+      const asc = json({ field: 'createdAt', direction: 'ASC' });
+      const desc = json({ field: 'createdAt', direction: 'DESC' });
+      // InMemoryStore keeps insertion order inside a `createdAt` tie in both directions.
+      const newestFirst = ['m6a', 'm6b', 'm5', 'm4', 'm3-reminder', 'm2', 'm1'];
+
+      // `listMessages(threadId, 3)` sends `limit=3`: the newest three, oldest first, signals
+      // included. The tie group comes back reversed, as the store read always returned it.
+      expect(await list({ limit: '3' })).toEqual({
+        messages: ['m5', 'm6b', 'm6a'],
+        total: 7,
+        page: 0,
+        perPage: 3,
+        hasMore: true,
+      });
+      expect(await list({ limit: '3', page: '1' })).toEqual({
+        messages: ['m2', 'm3-reminder', 'm4'],
+        total: 7,
+        page: 1,
+        perPage: 3,
+        hasMore: true,
+      });
+
+      // Explicit orderBy is honored in both directions, ties included.
+      expect(await list({ perPage: 'false', orderBy: asc })).toEqual({
+        messages: ['m1', 'm2', 'm3-reminder', 'm4', 'm5', 'm6a', 'm6b'],
+        total: 7,
+        page: 0,
+        perPage: false,
+        hasMore: false,
+      });
+      expect(await list({ perPage: '2', page: '0', orderBy: desc })).toEqual({
+        messages: ['m6a', 'm6b'],
+        total: 7,
+        page: 0,
+        perPage: 2,
+        hasMore: true,
+      });
+      expect(await list({ perPage: '2', page: '2', orderBy: desc })).toEqual({
+        messages: ['m3-reminder', 'm2'],
+        total: 7,
+        page: 2,
+        perPage: 2,
+        hasMore: true,
+      });
+
+      // A date range narrows the page and the count.
+      const range = json({ dateRange: { start: minute(2).toISOString(), end: minute(4).toISOString() } });
+      expect(await list({ perPage: '2', orderBy: desc, filter: range })).toEqual({
+        messages: ['m4', 'm3-reminder'],
+        total: 3,
+        page: 0,
+        perPage: 2,
+        hasMore: true,
+      });
+
+      // Included messages, with their context, join the page.
+      const include = json([{ id: 'm2', withPreviousMessages: 1 }]);
+      expect(await list({ perPage: '1', orderBy: desc, include })).toMatchObject({
+        messages: ['m6a', 'm2', 'm1'],
+        total: 7,
+        page: 0,
+        perPage: 1,
+      });
+
+      // Without orderBy the route has always returned newest first. `listMessages(threadId)`
+      // sends `perPage=false`; a request with no `perPage` gets the store's page of 40.
+      expect(await list({ perPage: '2' })).toMatchObject({ messages: ['m6a', 'm6b'], total: 7, hasMore: true });
+      expect(await list({ perPage: 'false' })).toEqual({
+        messages: newestFirst,
+        total: 7,
+        page: 0,
+        perPage: false,
+        hasMore: false,
+      });
+      expect(await list({})).toEqual({ messages: newestFirst, total: 7, page: 0, perPage: 40, hasMore: false });
+    });
+
+    // Memory only: without a memory the route refuses branch threads, since the direct store
+    // read cannot see the history a branch inherits.
+    it('pages a branch thread through the history it inherits, in the same order', async () => {
+      const storage = new InMemoryStore();
+      const memory = new Memory({ storage });
+      const controller = makeControllerOn(storage, memory);
+      const mastra = new Mastra({ agentControllers: { code: controller }, storage });
+      await memory.saveThread({
+        thread: {
+          id: threadId,
+          resourceId,
+          title: 'order',
+          metadata: {},
+          createdAt: new Date('2026-01-01T00:00:00.000Z'),
+          updatedAt: new Date('2026-01-01T00:00:00.000Z'),
+        },
+      });
+      await memory.saveMessages({
+        messages: ['m1', 'm2', 'm3'].map((id, index) => ({
+          id,
+          role: index % 2 === 0 ? 'user' : 'assistant',
+          threadId,
+          resourceId,
+          createdAt: new Date(Date.UTC(2026, 0, 1, 0, index + 1)),
+          content: { format: 2, parts: [{ type: 'text', text: id }] },
+        })) as any,
+      });
+      const { thread: branch } = await memory.branchThread({ threadId, branchPointMessageId: 'm2' });
+      await memory.saveMessages({
+        messages: [
+          {
+            id: 'b3',
+            role: 'user',
+            threadId: branch.id,
+            resourceId,
+            createdAt: new Date(Date.UTC(2026, 0, 1, 0, 10)),
+            content: { format: 2, parts: [{ type: 'text', text: 'b3' }] },
+          },
+        ] as any,
+      });
+
+      const list = lister(mastra, branch.id);
+      const desc = json({ field: 'createdAt', direction: 'DESC' });
+
+      expect(await list({ limit: '2' })).toEqual({
+        messages: ['m2', 'b3'],
+        total: 3,
+        page: 0,
+        perPage: 2,
+        hasMore: true,
+      });
+      expect(await list({ perPage: '2', page: '1', orderBy: desc })).toEqual({
+        messages: ['m1'],
+        total: 3,
+        page: 1,
+        perPage: 2,
+        hasMore: false,
+      });
+      expect(await list({ perPage: 'false', orderBy: json({ field: 'createdAt', direction: 'ASC' }) })).toEqual({
+        messages: ['m1', 'm2', 'b3'],
+        total: 3,
+        page: 0,
+        perPage: false,
+        hasMore: false,
+      });
+      // An inherited message can be included; one past the branch point is not on this branch.
+      expect(
+        (await list({ perPage: '1', orderBy: desc, include: json([{ id: 'm1' }, { id: 'm3' }]) })).messages,
+      ).toEqual(['b3', 'm1']);
     });
   });
 

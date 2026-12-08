@@ -326,7 +326,7 @@ The client speaks the MCP `2026-07-28` revision. On connect it asks the server w
     type: 'boolean | MCPClientTasksOptions',
     isOptional: true,
     description:
-      'Experimental. Lets this server answer tool calls with an MCP task, which the client waits for. `pollIntervalMs` (default `5000`) is used when the server suggests no interval. The client waits at least 100 ms and at most 1 hour between polls, whatever the server suggests. Both values must be at most `2147483647` (about 24.8 days), the longest delay a timer allows. `maxWaitMs` stops waiting and cancels the task after that long; by default only the server TTL applies. See the `tasks` property below.',
+      'Experimental. Lets this server answer tool calls with an MCP task, which the client waits for. `pollIntervalMs` (default `5000`) is used when the server suggests no interval. The client waits at least 100 ms and at most 1 hour between polls, whatever the server suggests. Both values must be at most `2147483647` (about 24.8 days), the longest delay a timer allows. `maxWaitMs` stops waiting and cancels the task after that long; by default only the server TTL applies. `suspendOnInput: false` makes an agent or workflow tool call fail instead of suspending when its task needs input. See the `tasks` property below.',
   },
   {
     name: 'authProvider',
@@ -1669,6 +1669,8 @@ await agent.resumeStream(
 On resume the client sends the answers to the same task with `tasks/update` and keeps polling it. It never sends `tools/call` again. If the server asks again, the call suspends again with the new requests. If the task ended meanwhile, the call fails with the usual task error, such as `MCP_CLIENT_TOOL_TASK_CANCELLED`, or `MCP_CLIENT_TOOL_TASK_POLL_FAILED` when the server no longer knows the task. Resume data that isn't `{ inputResponses: { [key]: { action: 'accept' | 'decline' | 'cancel', content? } } }`, or that leaves a request unanswered, fails with `MCP_CLIENT_TOOL_TASK_RESUME_INVALID` without contacting the server.
 
 A configured `inputRequests` handler takes precedence: the call then never suspends.
+
+If your app can't resume a suspended tool call, set `tasks: { suspendOnInput: false }`. A task that needs input then fails the call with `MCP_CLIENT_TOOL_TASK_INPUT_UNHANDLED`, as a direct `tool.execute()` call does, and the task stays open on the server until its TTL ends.
 
 The payload holds the MCP task id, which grants access to the task. It's stored with the suspended tool call, so treat it like the rest of the thread's data.
 

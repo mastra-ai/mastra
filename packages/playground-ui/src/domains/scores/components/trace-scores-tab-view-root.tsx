@@ -2,8 +2,8 @@ import type { ClientScoreRowData, ListScoresResponse } from '@mastra/client-js';
 import { useState } from 'react';
 import { TraceScoresTabViewEmpty } from './trace-scores-tab-view-empty';
 import { Card, CardContent } from '@/ds/components/Card';
-import { DataList } from '@/ds/components/DataList';
 import { Metadata } from '@/ds/components/Metadata';
+import { TablePagination } from '@/ds/components/Table/table-pagination';
 import { getShortId } from '@/ds/components/Text';
 import { Txt } from '@/ds/components/Txt';
 import { controlStateColorTransition } from '@/ds/primitives/transitions';
@@ -22,10 +22,12 @@ export type TraceScoresTabViewProps = {
 };
 
 export function TraceScoresTabViewRoot({ scores, onScoreSelect, onPageChange }: TraceScoresTabViewProps) {
-  if (scores.scores.length === 0) return <TraceScoresTabViewEmpty />;
+  const isEmpty = scores.scores.length === 0;
+  if (isEmpty && !scores.pagination?.page) return <TraceScoresTabViewEmpty />;
 
   return (
     <div className="grid content-start gap-3">
+      {isEmpty && <TraceScoresTabViewEmpty />}
       {scores.scores.map(score => (
         <TraceScoreCard key={score.id} score={score} onSelect={() => onScoreSelect(score.id)} />
       ))}
@@ -106,15 +108,16 @@ function TraceScoresPagination({
   pagination?: ListScoresResponse['pagination'];
   onPageChange: (page: number) => void;
 }) {
-  const currentPage = pagination?.page ?? 0;
-  if (currentPage === 0 && !pagination?.hasMore) return null;
+  const pageCount = pagination?.perPage ? Math.ceil(pagination.total / pagination.perPage) : 1;
+  if (!pagination) return null;
 
   return (
-    <DataList.Pagination
-      currentPage={currentPage}
-      hasMore={pagination?.hasMore}
-      onNextPage={() => onPageChange(currentPage + 1)}
-      onPrevPage={() => onPageChange(currentPage - 1)}
+    <TablePagination
+      aria-label="Score pages"
+      numbers={false}
+      page={pagination.page}
+      pageCount={pageCount}
+      onPageChange={onPageChange}
     />
   );
 }

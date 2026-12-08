@@ -28,12 +28,18 @@ const endpoint = `${TEST_BASE_URL}/api/knowledge/main/pages/:pageId/sequence`;
 type Respond = (
   query: URLSearchParams,
 ) => KnowledgeSequenceResponse | Response | Promise<KnowledgeSequenceResponse | Response>;
-const defaultResponse: Respond = query =>
-  query.get('q')
+const defaultResponse: Respond = query => {
+  const itemId = query.get('itemId');
+  if (itemId) {
+    const selected = [reply, root, older].find(item => item.id === itemId);
+    return selected ? sequenceResponse([selected], null) : HttpResponse.json({ error: 'Not found' }, { status: 404 });
+  }
+  return query.get('q')
     ? sequenceResponse([reply, root], null)
     : query.get('cursor')
       ? sequenceResponse([older], null)
       : sequenceResponse([removed, reply, root], 'older');
+};
 
 function setup({
   info = timeline,

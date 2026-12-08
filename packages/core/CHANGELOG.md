@@ -1,5 +1,166 @@
 # @mastra/core
 
+## 1.88.0-alpha.9
+
+### Minor Changes
+
+- Fixed Slack and other chat replies failing with "Tool not found" when an evented agent runs its tool calls on a different server than the model step. Register the reply tool on the agent so every server can rebuild it; reply mode now uses the agent's tool instead of adding its own. ([#32729](https://github.com/mastra-ai/mastra/pull/32729))
+
+  ```ts
+  import { createChannelReplyTool, resolveChannelRenderContext } from '@mastra/core/channels';
+
+  const agent = new Agent({
+    // ...
+    tools: ({ requestContext }) => ({
+      ...createChannelReplyTool(requestContext, {
+        resolveRender: ctx => resolveChannelRenderContext(ctx, () => agent.getChannels()),
+      }),
+    }),
+  });
+  ```
+
+  Fixed a chat reply being posted twice when its tool step is retried after the post went through, for example when a server dies before saving the result. The reply tool now records each call on the memory thread before posting and skips calls it has already posted. The records are cleared when the run ends.
+
+- Fixed tool hooks reading default session state on evented agent runs. When a durable step rebuilds an `AgentController` session, `beforeToolCall` and `afterToolCall` only saw `initialState`, so state the app set after `createSession()` was missing. ([#32748](https://github.com/mastra-ai/mastra/pull/32748))
+
+  `onSessionCreated` now accepts `workerRestore: true`. The listener then also runs for a rebuilt session, so the app can restore that state from storage before the step reads it. Listeners receive `{ restored }` as a second argument, which is `true` for a rebuilt session.
+
+  ```ts
+  controller.onSessionCreated(
+    async (session, { restored }) => {
+      // `restored` is true when a durable step rebuilt the session.
+      const project = await loadProject(session.identity.getId());
+      if (project) await session.state.set({ projectId: project.id });
+    },
+    { blocking: true, workerRestore: true },
+  );
+  ```
+
+- Added `itemTypeAccess` to Knowledge scope declarations: access rules per sequence item type, in the same shape as the scope's `access`. Use it when everyone should read an item type but only one team should write it, or when a type should be sealed to a few principals. ([#32655](https://github.com/mastra-ai/mastra/pull/32655))
+
+  ```ts
+  const knowledge = new Knowledge({
+    scopes: {
+      'org:$orgId': {
+        access: [{ principal: 'self', role: 'contributor' }],
+        itemTypeAccess: {
+          // Everyone in the org reads refunds; only finance writes them.
+          refund: {
+            access: [
+              { principal: 'self', role: 'viewer' },
+              { principal: 'team:$orgId:finance', role: 'contributor' },
+            ],
+          },
+          // Only admins see or write admin notes.
+          admin_note: { inheritAccess: false, access: [{ principal: 'team:$orgId:admins', role: 'contributor' }] },
+        },
+      },
+      'team:$orgId:$teamId': { access: [{ principal: 'self', role: 'contributor' }] },
+    },
+  });
+  ```
+
+  A type starts from the scope's rules, and a type rule replaces the scope's rule for the principal it names. `inheritAccess: false` starts the type empty. A type rule can raise a role for that type's items only, but reading or writing any item still needs read on the sequence page's scope. Types not listed keep the scope's rules. Items of a type a run has no role on are left out of lists, search, counts and item links, and a direct read of one returns not found.
+
+  Item types can also be marked `sensitive: true` in a property schema. A sensitive type no scope lists is visible only to owners of the scope. The Knowledge scopes state signal shows item types a run reads but can't write, and types it can write on a scope it only reads.
+
+- `[[Page]]` links in timeline item text now resolve like links in a page body. They count toward the linked page's backlinks and link counts, and draw as edges from the timeline page. Links to a page that does not exist yet resolve once it is created, and a rename updates them. Importers repair these links in bounded steps after each run, so large imports stay within their per-flush statement budget. ([#32592](https://github.com/mastra-ai/mastra/pull/32592))
+
+  `[[page@itemId]]` points at that one item, never at its page. A page whose name is the whole `page@itemId` text wins when the link is resolved. If a page-body link already points at an item before that whole-name page is created, it keeps its old target until `knowledge.reindexLinks()` runs. A link to an item counts only while the item is live and readable: a link to a removed item drops out, with no fallback to the timeline page.
+
+  `readKnowledgeItemLinks(await knowledge.getStorage(), { pageId, itemIds, read })` reads the links in and out of up to 20 items of a timeline at once. The window holds up to 100 links per direction, split between the items with at least one each, so many items with a small limit can return more than the limit; each item and direction has a `more` flag and a cursor for the rest.
+
+  `knowledge_read` shows agents the links in and out of an item when they read `<page>@<itemId>`, and the timeline items linking a page when they read the page, 20 at a time with a `linksCursor` for more.
+
+  When a page moves, the timeline items linking it are re-resolved one chunk of 100 at a time, as on a rename; the page keeps its id, so links left for later still point at it. When a timeline moves to another scope, up to 100 of its items that hold links are re-resolved there; past that the move warns, and `knowledge.reindexLinks()` repairs the rest.
+
+  A stamped item's links count only for readers who can read one of its stamp scopes.
+
+  For example, read one item's links with the caller's held scopes:
+
+  ```ts
+  import { readKnowledgeItemLinks } from '@mastra/core/knowledge';
+
+  const links = await readKnowledgeItemLinks(await knowledge.getStorage(), {
+    pageId: timelinePageId,
+    itemIds: [itemId],
+    read: await knowledge.readScopeFor(principals),
+  });
+  ```
+
+  Agent sequence writes return a `warning` alongside the saved item if link repair fails. The item stays saved; `knowledge.reindexLinks()` repairs its links.
+
+### Patch Changes
+
+- Fixed agent runs on a thread being stopped when the lease backend loses their thread lease while it is still live, for example when Redis evicts keys under memory pressure. The run now tries to take its lease back, and keeps going when it succeeds. It logs a warning so the eviction stays visible. A run still stops when another run holds the thread, or when the lease can't be taken back. ([#32741](https://github.com/mastra-ai/mastra/pull/32741))
+
+- Fixed duplicate replies from channel agents running on several servers behind a load balancer. When Slack sends two events for the same message and they reach different servers, only one server now runs the agent. This needs a pubsub every server shares that supports leases, such as `@mastra/redis-streams`. With the default in-memory pubsub, each server keeps deduplicating on its own; a pubsub that can't lease at all also logs a warning at startup. Fixes #18877. ([#32732](https://github.com/mastra-ai/mastra/pull/32732))
+
+  Channel agents on several servers also share modal context, thread and channel state, and button callbacks through the Mastra server cache, so a modal opened on one server can be submitted on another. Set `cache` on Mastra to a shared cache such as `RedisServerCache`, together with a shared pubsub so one-time button callbacks can't fire twice; with the default in-memory cache, each server keeps its own.
+
+  Subscribing to or unsubscribing from a channel thread no longer rolls back thread metadata written at the same time, such as the records `reply_in_thread` keeps to avoid posting a reply twice.
+
+- Agents on the evented engine now publish much less to the pubsub. In a turn of six model steps on a 300 KB thread, the workflow events went from 129 MB to 37 MB. A model step with 20 parallel tool calls went from 49 MB to 9 MB. Tracing exports are unchanged. ([#32736](https://github.com/mastra-ai/mastra/pull/32736))
+
+  - Only the agent's own run announces its end on the `workflows-finish` topic. Before, every model step also published its full result there, and every process read it and dropped it.
+  - Tool calls no longer carry a copy of the model step's span, which holds the whole prompt.
+  - On storage v2, step events no longer repeat the previous step's input or the values a step passed to `setState()`.
+
+  Part of #27245 and #30236.
+
+- Knowledge page links written by agents now resolve when they use a page key. When an agent writes `[[observational-memory]]` and no page has that name, `knowledge_page` looks for a nearby page with that key and rewrites the link to its full ref, for example `[[docs:acme#concepts/observational-memory]]`. Links that still point at no page, or at several pages found at the same ancestor, are returned in `unresolvedLinks` so the agent can fix them in the same run. A link to a page the agent cannot read is reported the same way as a link to no page. A link counts as resolved only when the agent and the link index find the same page for it, so a name the agent can resolve but the index finds ambiguous is rewritten too. When an agent creates or edits a page, a bare link to its own key is rewritten to its full ref, and a link by name is checked against the names pages will have once the write lands (so a rename that frees a name leaves the link for the page left with it). A match under a key holding `]` or a backtick, or whose full ref is longer than the 512 characters the link index keeps, is listed, not rewritten. A range edit rewrites only links in the text it brings; links elsewhere in the body stay as written. A page created with a path in its name (`runbooks/deploy`) gets no key rewrite; its links are only checked. The search spends at most 200 lookups per write; refs it could not finish are marked `incomplete`. ([#32548](https://github.com/mastra-ai/mastra/pull/32548))
+
+  Knowledge link indexing now treats a code fence closed by a longer fence (for example `~~~` closed by `~~~~`) as closed, so links written after it are indexed; before, the rest of the body was read as code.
+
+- Knowledge write instructions, the `knowledge_page` body description and the `knowledge_note` description now give agents the same link rule in one shared sentence: link a page with the `ref` a Knowledge result or pinned page shows, never an invented scope address or a bare `[[a/b]]` path. ([#32548](https://github.com/mastra-ai/mastra/pull/32548))
+
+- Knowledge search now finds Chinese, Japanese and Korean pages from sentences written without spaces. Before, a query such as `发票为什么被退单了` was searched as one long word and matched nothing. Now each run of Chinese, Japanese or Korean characters is split into overlapping two-character words (`发票`, `票为`, …), so a page that contains `发票` and `退单` ranks first. A single character stays one word, punctuation such as `，`, `。` and `（）` is dropped, also where it touches a Latin word, and Latin words and numbers inside or around those runs stay whole, so `API设计 v2` searches `api`, `设计` and `v2`, and `设计（v2）` searches `设计` and `v2`. Queries without these characters are split exactly as before. The 16-word limit applies to the split words, and the 128-character word limit still applies to each space-separated part of the query. ([#32735](https://github.com/mastra-ai/mastra/pull/32735))
+
+- Agents on the durable and evented engines now keep their system messages, tool metadata and agent run span once per run. Before, every step of a turn carried a copy, in what the step published and in what it stored. In a turn of six model steps on a 300 KB thread, the workflow events went from 37 MB to 31 MB. Runs started before this change finish as before. ([#32738](https://github.com/mastra-ai/mastra/pull/32738))
+
+  Part of #26684.
+
+- `AgentController.createSession({ resumeOnly: true })` no longer creates the thread it resumes onto when that thread was deleted after the resume was checked, or when a live session is asked to resume onto a thread that doesn't exist. It throws `SessionNotStartedError` instead, as it does for a session that was never started. ([#32695](https://github.com/mastra-ai/mastra/pull/32695))
+
+- Added an optional `requestContext` parameter to `AgentController.resolveSessionMemory`, so a dynamic memory factory sees the caller's user. The caller's context is copied, not changed. ([#32744](https://github.com/mastra-ai/mastra/pull/32744))
+
+## 1.88.0-alpha.8
+
+### Patch Changes
+
+- A durable agent run on an agent controller worker keeps the controller's tools (such as `task_write` and `ask_user`) when a resume moves it to a new run segment. Before, those tools went missing on that worker and the next call failed with "tool not found". ([#31705](https://github.com/mastra-ai/mastra/pull/31705))
+
+- Agents now ignore a per-call `observationalMemory` opt-in when the `Memory` instance does not run observational memory (requires the matching `@mastra/memory` release): ([#30557](https://github.com/mastra-ai/mastra/pull/30557))
+
+  - Durable agents flush the turn through the normal finalize step. A failing output processor is logged without failing the completed turn, and thread-title permission is checked before finalize completes, as for any other run.
+  - `savePerStep` keeps saving after each step.
+  - `agent.network()` runs instead of throwing `AGENT_NETWORK_OBSERVATIONAL_MEMORY_UNSUPPORTED`.
+
+- Fixed a TypeScript error when the observability `sampling.type` is a string such as `'ratio'`, as shown in the docs. Both the string and the `SamplingStrategyType` enum now type-check. Fixes #32661. ([#32677](https://github.com/mastra-ai/mastra/pull/32677))
+
+- Fixed an approved tool call running with the starting caller's tools when a different caller resumes the run. Durable, evented, and Inngest agents now run the approved call with tools built for the resuming caller, on the same server, on another server or worker, and after crash recovery. A plain `Agent` resume does the same. If the resuming caller's tools do not include the pending tool, the call fails with a tool error instead of running as the starting caller. ([#31705](https://github.com/mastra-ai/mastra/pull/31705))
+
+  For a toolset supplied at call time, pass it again when approving in the same process. If the approving caller doesn't have the tool, the pending call now fails instead of using the starter's tool.
+
+  ```ts
+  // Before: the approval could reuse the starter's call-time tools.
+  await agent.approveToolCall({ runId, toolCallId });
+
+  // After: pass the toolsets available to the approving caller.
+  await agent.approveToolCall({ runId, toolCallId, toolsets: approverToolsets });
+  ```
+
+  `RunRegistryEntry.requestTools` is deprecated but remains populated for older adapters. Core no longer uses it to select tools during resume.
+
+- Fixed tools on the evented engine reading the wrong conversation when they run on a different worker than the model step that called them. `getMessages` was missing on a worker that had no copy of the run, and returned an out-of-date copy on a worker that had run an earlier step; sub-agents could get an out-of-date prompt the same way. Tools and sub-agents now see the same conversation as on the default engine. ([#32670](https://github.com/mastra-ai/mastra/pull/32670))
+
+- Fixed channel runs whose plain-text answer never reached the chat thread. When a run ends with its answer as plain text instead of posting it with `reply_in_thread`, Mastra posts that text for it. This now also works when: ([#32709](https://github.com/mastra-ai/mastra/pull/32709))
+
+  - the agent runs on the evented engine and its steps run on workers
+  - the run's reply was refused by the tool or failed to post
+
+  A run that posted its answer with the channel's `postMessage` tool into its own thread no longer gets the same answer posted a second time.
+
 ## 1.88.0-alpha.7
 
 ### Patch Changes

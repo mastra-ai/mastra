@@ -3039,6 +3039,31 @@ describe('createMastraCode', () => {
     expect(decision.streamOptions).toBeUndefined();
   });
 
+  it("defers a notification until the sender's not-before time without resuming its owner", async () => {
+    // A rate-limited Factory message to a session that is not live: resuming it now would start it for nothing.
+    const resumeWakeSession = vi.fn();
+    const metadata = { mastracodeNotBefore: '2026-10-01T00:05:00.000Z' };
+    const decision = await decideDelivery(
+      { unixSocketPubSub: true, resumeWakeSession },
+      { ownedHere: false, metadata },
+    );
+
+    expect(decision).toEqual({
+      action: 'defer',
+      deliverAt: new Date('2026-10-01T00:05:00.000Z'),
+      reason: 'not-before',
+    });
+    expect(resumeWakeSession).not.toHaveBeenCalled();
+  });
+
+  it('decides as usual once the not-before time has passed', async () => {
+    const metadata = { mastracodeNotBefore: '2026-09-30T23:55:00.000Z' };
+    const decision = await decideDelivery({ unixSocketPubSub: true }, { ownedHere: true, metadata });
+
+    expect(decision).toMatchObject({ action: 'deliver', hold: true });
+    expect(decision.streamOptions).toBeDefined();
+  });
+
   it("holds another project's thread on a shared resource, and runs it as that project's session once one is live here", async () => {
     const prepareWakeRequestContext = vi.fn();
     const { createMastraCode } = await import('../index.js');

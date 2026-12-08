@@ -154,6 +154,47 @@ describe('RemoteSession', () => {
     await expect(session.thread.listBranches({ perPage: false })).rejects.toThrow(unavailable);
   });
 
+  // The route returns a thread newest first unless asked otherwise, while a session's thread
+  // reads return it oldest first. A resumed thread rendered from the newest-first list showed
+  // its history upside down.
+  it('reads a whole thread oldest first and a limited window as the route returns it', async () => {
+    const requests: URL[] = [];
+    const message = (id: string, minute: number) => ({
+      id,
+      role: 'user',
+      threadId: 'thread-1',
+      createdAt: new Date(Date.UTC(2026, 0, 1, 0, minute)).toISOString(),
+      content: { format: 2, parts: [{ type: 'text', text: id }] },
+    });
+    vi.stubGlobal(
+      'fetch',
+      vi.fn(async (input: RequestInfo | URL) => {
+        const url = new URL(input instanceof Request ? input.url : String(input));
+        requests.push(url);
+        const messages = url.searchParams.has('limit') ? [message('m2', 2), message('m3', 3)] : [message('m1', 1)];
+        return new Response(JSON.stringify({ messages, total: 3, page: 0, perPage: false, hasMore: false }), {
+          headers: { 'content-type': 'application/json' },
+        });
+      }),
+    );
+    try {
+      const session = new RemoteSession(address, 'res-1');
+
+      const whole = await session.thread.listMessages({ threadId: 'thread-1' });
+      expect(whole.map(m => m.id)).toEqual(['m1']);
+      expect(Object.fromEntries(requests[0]!.searchParams)).toEqual({
+        perPage: 'false',
+        orderBy: JSON.stringify({ field: 'createdAt', direction: 'ASC' }),
+      });
+
+      const window = await session.thread.listMessages({ threadId: 'thread-1', limit: 2 });
+      expect(window.map(m => m.id)).toEqual(['m2', 'm3']);
+      expect(Object.fromEntries(requests[1]!.searchParams)).toEqual({ limit: '2' });
+    } finally {
+      vi.unstubAllGlobals();
+    }
+  });
+
   it('mirrors stream events and forwards them to listeners', async () => {
     const { session, emit } = await connected();
     const listener = vi.fn();

@@ -162,6 +162,7 @@ export class E2BFactorySandbox extends FactorySandbox<E2BFactorySandboxSettings>
       ...(env ? { env: typeof env === 'function' ? env(ctx) : env } : {}),
       id: ctx.sessionId,
       sandboxId: ctx.sandboxId,
+      reattach: ctx.reattach ?? options.reattach,
       template: this.template(ctx, settings),
       ...(ctx.workingDirectory ? { workingDirectory: ctx.workingDirectory } : {}),
       timeout: this.#timeout(settings),

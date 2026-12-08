@@ -16,6 +16,7 @@ import type {
   MarkKnowledgeSequenceInput,
   UpsertKnowledgeSequenceItemInput,
 } from '../../storage/domains/knowledge/sequences';
+import { knowledgeItemBodyLinks } from '../links';
 import type {
   KnowledgeImportDeclaration,
   KnowledgeImportRefusal,
@@ -193,9 +194,22 @@ export async function applyKnowledgeImportSequenceOps(
     }
     if (upserts.length > 0) {
       try {
+        // Bodies with no `[[` have no links: skip the timeline read and the resolver's reads.
+        const linking = upserts.some(item => item.body?.includes('[['));
+        const timeline = linking ? await storage.getPage({ id: pageId, read: 'all' }) : null;
+        const bodyLinks = timeline
+          ? await knowledgeItemBodyLinks(
+              storage,
+              timeline,
+              upserts.map(item => item.body),
+            )
+          : upserts.map(() => []);
         const results = await sequences.upsertItems({
           sequenceId: pageId,
-          items: upserts.map(item => toInput(item, writtenBy, resolvedSchema)),
+          items: upserts.map((item, i) => ({
+            ...toInput(item, writtenBy, resolvedSchema),
+            ...(bodyLinks[i] ? { bodyLinks: bodyLinks[i] } : {}),
+          })),
           refusals: 'report',
         });
         results.forEach((written, i) => {

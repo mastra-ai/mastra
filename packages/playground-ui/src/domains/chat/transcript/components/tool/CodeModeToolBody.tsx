@@ -1,7 +1,9 @@
 import { CodeModeCalls } from '@/domains/chat/tools/badges/code-mode-calls';
+import { CodeModeProgram } from '@/domains/chat/tools/badges/code-mode-program';
+import { CodeModeResultValue } from '@/domains/chat/tools/badges/code-mode-result-value';
 import { codeModeCallRows } from '@/domains/chat/tools/code-mode';
 import type { CodeModeCall, CodeModeResult } from '@/domains/chat/tools/code-mode';
-import { stringifyToolValue, ToolCallMono, ToolCallOutput } from '@/ds/components/ai/tool-call';
+import { ToolCallOutput } from '@/ds/components/ai/tool-call';
 
 function errorText({ name, message, line }: NonNullable<CodeModeResult['error']>): string {
   return `${name ? `${name}: ` : ''}${message}${typeof line === 'number' ? ` (line ${line})` : ''}`;
@@ -32,13 +34,11 @@ export function CodeModeToolBody({
 
   return (
     <>
-      <ToolCallMono copyText={call.code} tone="ink" data-testid="code-mode-program">
-        {call.code}
-      </ToolCallMono>
+      <CodeModeProgram code={call.code} />
       <CodeModeCalls calls={calls} live={running} omitted={omitted} />
       {logs.length > 0 && <ToolCallOutput text={logs.join('\n')} data-testid="code-mode-logs" />}
       {error && <ToolCallOutput text={errorText(error)} error data-testid="code-mode-error" />}
-      {value !== undefined && <ToolCallOutput text={stringifyToolValue(value)} data-testid="code-mode-result" />}
+      {value !== undefined && <CodeModeResultValue value={value} />}
     </>
   );
 }
