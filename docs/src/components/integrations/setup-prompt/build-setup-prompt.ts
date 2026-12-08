@@ -77,7 +77,7 @@ function familyLines(family: Family, product: string): FamilyLines {
       return {
         register: `Make the build, deployment, or worker changes the guide describes for ${product}. Don't deploy or create paid infrastructure without asking me first.`,
         verify:
-          "If this needs a running deployment, wait until I confirm it's deployed. Typically: call the endpoint, open the Studio route, or run the workflow the guide names and confirm it works.",
+          "If this needs a running deployment, wait until I confirm it's deployed. Then run the checks in the guide's verification section, for example calling the deployed server's health and agents endpoints or running the workflow the guide names, and confirm the expected result.",
       }
     case 'framework':
       return {

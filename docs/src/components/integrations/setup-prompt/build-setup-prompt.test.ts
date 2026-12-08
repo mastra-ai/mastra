@@ -180,7 +180,7 @@ describe('buildSetupPrompt', () => {
         "2. Install the packages the guide lists with the project's package manager, skipping any that are already installed.",
         "3. Add any environment variables the guide lists that aren't set yet, and the model provider API key if it isn't set, to .env. Ask me for the values. Never invent credentials.",
         "4. Make the build, deployment, or worker changes the guide describes for Vercel. Don't deploy or create paid infrastructure without asking me first.",
-        "5. Verify the setup as the guide's verification section describes. If this needs a running deployment, wait until I confirm it's deployed. Typically: call the endpoint, open the Studio route, or run the workflow the guide names and confirm it works.",
+        "5. Verify the setup as the guide's verification section describes. If this needs a running deployment, wait until I confirm it's deployed. Then run the checks in the guide's verification section, for example calling the deployed server's health and agents endpoints or running the workflow the guide names, and confirm the expected result.",
         "Only make the changes the guide describes. When you're done, list the files you changed and tell me how to check the result.",
       ]
     `)

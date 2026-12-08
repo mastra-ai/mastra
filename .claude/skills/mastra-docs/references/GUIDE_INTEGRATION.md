@@ -59,7 +59,7 @@ Compare new and edited pages against the gold standard for their category.
 | voice         | `gladia.mdx`                                               | confirmed |
 | observability | `langfuse.mdx`                                             | proposed  |
 | auth          | `neon.mdx`                                                 | proposed  |
-| deploy        | `vercel.mdx` (deployer), `kubernetes.mdx` (infrastructure) | proposed  |
+| deploy        | `vercel.mdx` (deployer), `kubernetes.mdx` (infrastructure) | confirmed |
 | channels      | `telegram.mdx`                                             | proposed  |
 | sandboxes     | `e2b.mdx`                                                  | proposed  |
 | file-storage  | `amazon-s3.mdx`                                            | confirmed |
