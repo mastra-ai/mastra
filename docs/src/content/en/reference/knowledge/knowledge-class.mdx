@@ -212,11 +212,12 @@ await knowledge.explainAccess(['org:acme'], { page: 'team:acme:support#refunds' 
 // {
 //   role: 'viewer',
 //   reasons: [{ principal: 'org:acme', role: 'viewer', rule: 'team:$orgId:$teamId', via: 'rule' }],
+//   denials: [],
 //   page: { id: '…', scope: 'team:acme:support' },
 // }
 
 await knowledge.explainAccess(['org:globex'], { page: 'team:acme:support#refunds' })
-// { role: null, reasons: [], page: { id: '…', scope: 'team:acme:support' }, reason: 'hidden' }
+// { role: null, reasons: [], denials: [], page: { id: '…', scope: 'team:acme:support' }, reason: 'hidden' }
 ```
 
 <PropertiesTable
@@ -233,6 +234,12 @@ await knowledge.explainAccess(['org:globex'], { page: 'team:acme:support#refunds
       "Every rule that gives one of the run's scopes a role there: the held scope, the role, the declaration key or concrete address, and how the rule bound.",
   },
   {
+    name: 'denials',
+    type: 'Array<{ principal: string; rule: string; declaredOn: string }>',
+    description:
+      "Every `none` rule that hides the target scope from one of the run's scopes: the held scope, the rule's principal as declared, and the declaration it sits on (the parent's, for an inherited rule). When it isn't empty, `role` is `null`.",
+  },
+  {
     name: 'page',
     type: '{ id: string; scope: string }',
     description: 'The resolved page and its home scope, for page targets that exist.',
@@ -240,15 +247,15 @@ await knowledge.explainAccess(['org:globex'], { page: 'team:acme:support#refunds
   },
   {
     name: 'reason',
-    type: "'missing' | 'hidden' | 'no-rule'",
+    type: "'missing' | 'hidden' | 'no-rule' | 'denied'",
     description:
-      "`missing`: no such page. `hidden`: the page exists but the run can't read its scope. `no-rule`: no rule gives the run a role on the scope.",
+      "`missing`: no such page. `hidden`: the page exists but the run can't read its scope. `no-rule`: no rule gives the run a role on the scope. `denied`: a `none` rule hides the scope from the run.",
     isOptional: true,
   },
 ]}
 />
 
-A run scope with no declaration throws, as it does at run start:
+Run scopes that reach two scopes of one [exclusive group](/reference/knowledge/scope-declarations#exclusive-scopes) throw `KnowledgeExclusiveScopeError`, as they do at run start. A run scope with no declaration also throws:
 
 ```text
 Knowledge run scope "project:x" does not match a declared scope type. Declare it in Knowledge `scopes` (for Memory's resource:/thread: scopes, spread `...knowledgeMemoryScopes()`).
@@ -277,6 +284,14 @@ scopeGrants(scope: { address: string; parentAddress?: string | null }): Knowledg
 ```
 
 The roles the declarations give other scopes on this one, as `{ principal, role }` with the strongest role per principal and `self` rules left out. It reads no storage. `parentAddress` supplies the tree parent that rules binding through `belongsTo` need. Use it for a browsing UI that draws access between scopes. Use `explainAccess()` for one run's view.
+
+#### `scopeDenials()`
+
+```typescript oxfmt:false
+scopeDenials(scope: { address: string; parentAddress?: string | null }): KnowledgeScopeDenial[]
+```
+
+The `none` rules on this scope, as `{ principal, declaredOn }`. `principal` is bound for this scope's params, and a param the rule leaves open stays as `$name`, such as `agent:$agentId`. `declaredOn` is the scope's own declaration, or its parent's for a rule a child inherits. It reads no storage. Use it with `scopeGrants()` for a browsing UI.
 
 #### `scopeDeclaration()`
 
