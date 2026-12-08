@@ -67,6 +67,8 @@ type StoredMessage = {
   type: string;
   createdAt: string;
   resourceId: string | null;
+  /** Set by Convex on every document. */
+  _creationTime?: number;
 };
 
 type StoredMetadata = Record<string, unknown> | string | null | undefined;
@@ -278,7 +280,9 @@ export class MemoryConvex extends MemoryStorage {
     try {
       return await this.#db.listMessagesWindow<StoredMessage>({
         ...(scope.threadId !== undefined ? { threadId: scope.threadId } : {}),
-        ...(scope.resourceId ? { resourceId: scope.resourceId } : {}),
+        // A resource-only read pages that resource, even an empty id; on a thread read an empty
+        // resource id means no resource filter, as in the full read.
+        ...(scope.threadId === undefined || scope.resourceId ? { resourceId: scope.resourceId } : {}),
         direction: direction === 'ASC' ? 'asc' : 'desc',
         limit,
       });
@@ -909,12 +913,14 @@ export class MemoryConvex extends MemoryStorage {
         field === 'createdAt' || field === 'updatedAt'
           ? new Date((b as Record<string, any>)[field]).getTime()
           : (b as Record<string, any>)[field];
-      if (typeof aValue === 'number' && typeof bValue === 'number') {
-        return direction === 'ASC' ? aValue - bValue : bValue - aValue;
-      }
-      return direction === 'ASC'
-        ? String(aValue).localeCompare(String(bValue))
-        : String(bValue).localeCompare(String(aValue));
+      const order =
+        typeof aValue === 'number' && typeof bValue === 'number'
+          ? aValue - bValue
+          : String(aValue).localeCompare(String(bValue));
+      // Break ties by creation time, as Convex indexes do, so this read and the indexed window
+      // read return equal timestamps in the same order in both directions.
+      const tied = order || (a._creationTime ?? 0) - (b._creationTime ?? 0);
+      return direction === 'ASC' ? tied : -tied;
     });
   }
 

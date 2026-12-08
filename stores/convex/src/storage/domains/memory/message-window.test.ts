@@ -312,4 +312,50 @@ describe('MemoryConvex bounded resource message pages', () => {
     expect(result.total).toBe(1000);
     expect(requests.map(request => request.op)).toEqual(['queryTable']);
   });
+
+  it('orders messages with the same createdAt the same way in both reads', async () => {
+    // Three messages written in the same millisecond, in creation order A, B, C.
+    const tied = ['a', 'b', 'c'].map((name, index) => ({
+      ...messageRow('thread-t', index),
+      id: `tied-${name}`,
+      resourceId: 'resource-3',
+      createdAt: new Date(Date.UTC(2026, 0, 2)).toISOString(),
+    }));
+    for (const direction of ['ASC', 'DESC'] as const) {
+      const windowed = createMemory(tied);
+      const full = createMemory(tied, { oldServer: true });
+      const pages = async (memory: MemoryConvex) => {
+        const ids: string[] = [];
+        for (let page = 0; page < 3; page++) {
+          const result = await memory.listMessagesByResourceId({
+            resourceId: 'resource-3',
+            page,
+            perPage: 1,
+            includeTotal: false,
+            orderBy: { field: 'createdAt', direction },
+          });
+          ids.push(...result.messages.map(message => message.id));
+        }
+        return ids;
+      };
+      const expected = direction === 'ASC' ? ['tied-a', 'tied-b', 'tied-c'] : ['tied-c', 'tied-b', 'tied-a'];
+      expect(await pages(windowed.memory)).toEqual(expected);
+      expect(await pages(full.memory)).toEqual(expected);
+    }
+  });
+
+  it('pages an empty resource id instead of failing', async () => {
+    const { memory } = createMemory(rows);
+
+    const result = await memory.listMessagesByResourceId({
+      resourceId: '',
+      page: 0,
+      perPage: PER_PAGE,
+      includeTotal: false,
+      orderBy: { field: 'createdAt', direction: 'DESC' },
+    });
+
+    expect(result.messages).toEqual([]);
+    expect(result.hasMore).toBe(false);
+  });
 });
