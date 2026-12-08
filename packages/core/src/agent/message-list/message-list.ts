@@ -499,7 +499,9 @@ export class MessageList {
       .filter(({ signal }) => this.createdAtBeforeLaterInput(signal))
       .sort((a, b) => b.signal.acceptedAt!.getTime() - a.signal.acceptedAt!.getTime());
     for (const { signal, index } of early) {
-      added[index] = this.addSignalAt(signal, 'input', this.createdAtBeforeLaterInput(signal));
+      // One an earlier placement left no room for is added below, in the order given.
+      const placedAt = this.createdAtBeforeLaterInput(signal);
+      if (placedAt) added[index] = this.addSignalAt(signal, 'input', placedAt);
     }
     return signals.map((signal, index) => added[index] ?? this.addSignalAt(signal, 'input'));
   }

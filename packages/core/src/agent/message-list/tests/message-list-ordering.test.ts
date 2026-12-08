@@ -883,12 +883,13 @@ describe('addSignalsInSendOrder', () => {
     expect(idsOf(list)).toEqual(['reply', 'input', 'answer', 'early']);
   });
 
-  it('keeps arrival order when no millisecond is free before the input, so no two messages share a time', () => {
-    const list = turnWithUnansweredInput(1);
+  it('keeps arrival order for the messages no millisecond is free for, so no two messages share a time', () => {
+    // One millisecond is free between the stored reply and the input.
+    const list = turnWithUnansweredInput(2);
 
-    list.addSignalsInSendOrder([userMessage('early', 50)]);
+    list.addSignalsInSendOrder([userMessage('first', 50), userMessage('second', 60), userMessage('third', 70)]);
 
-    expect(idsOf(list)).toEqual(['reply', 'input', 'early']);
+    expect(idsOf(list)).toEqual(['reply', 'third', 'input', 'first', 'second']);
     expectSavedInListOrder(list);
   });
 
