@@ -34,12 +34,27 @@ it('finds the items linking a page through the ref and target indexes', async ()
   const page = await store.createPage({ parentId: scope.id, name: 'Releases', provenance: host });
   const sequences = store.sequences as KnowledgeSequencesStorage;
   await sequences.markSequence({ pageId: page.id });
-  for (const [itemId, ref] of [
+  // Only live items link a page, so each link row belongs to a stored item.
+  const ids: string[] = [];
+  for (const [externalId, ref] of [
     ['a', 'runbook'],
     ['b', 'runbook@i1'],
     ['c', 'postmortem'],
-  ]) {
-    await sequences.replaceItemLinks({ sequenceId: page.id, itemId, bodyLinks: [{ ref, toPageId: null, count: 1 }] });
+  ] as const) {
+    const { item } = await sequences.upsertItem({
+      resolvedSchema: null,
+      sequenceId: page.id,
+      externalId,
+      occurredAt: new Date(Date.UTC(2026, 0, 1, 0, ids.length)),
+      body: `message ${externalId}`,
+      writtenBy: 'importer:test',
+    });
+    ids.push(item.id);
+    await sequences.replaceItemLinks({
+      sequenceId: page.id,
+      itemId: item.id,
+      bodyLinks: [{ ref, toPageId: null, count: 1 }],
+    });
   }
 
   const query = vi.spyOn(pool, 'query');
@@ -47,23 +62,25 @@ it('finds the items linking a page through the ref and target indexes', async ()
   const call = query.mock.calls.find(([text]) => typeof text === 'string' && text.includes('_item_links'));
   query.mockRestore();
   expect(sources).toEqual([
-    { sequenceId: page.id, itemId: 'a' },
-    { sequenceId: page.id, itemId: 'b' },
+    { sequenceId: page.id, itemId: ids[0] },
+    { sequenceId: page.id, itemId: ids[1] },
   ]);
 
   const [text, values] = call as unknown as [string, unknown[]];
   const client = await pool.connect();
+  let plan: string;
   try {
     await client.query('BEGIN');
     await client.query('SET LOCAL enable_seqscan = off');
-    const plan = (await client.query(`EXPLAIN ${text}`, values)).rows.map(row => row['QUERY PLAN']).join('\n');
-    await client.query('ROLLBACK');
-    expect(plan).toContain('mastra_knowledge_sequence_item_links_by_ref_c');
-    expect(plan).toContain('mastra_knowledge_sequence_item_links_to');
-    expect(plan).toMatch(/Index Cond:.*ref.*>=.*ref.*</);
+    plan = (await client.query(`EXPLAIN ${text}`, values)).rows.map(row => row['QUERY PLAN']).join('\n');
   } finally {
+    // A failed EXPLAIN must not hand the pool a connection still inside the aborted transaction.
+    await client.query('ROLLBACK').catch(() => undefined);
     client.release();
   }
+  expect(plan).toContain('mastra_knowledge_sequence_item_links_by_ref_c');
+  expect(plan).toContain('mastra_knowledge_sequence_item_links_to');
+  expect(plan).toMatch(/Index Cond:.*ref.*>=.*ref.*</);
 });
 
 it('serializes link replacement without a version against the sequence lock', async () => {

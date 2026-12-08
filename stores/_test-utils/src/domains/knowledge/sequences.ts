@@ -2242,6 +2242,21 @@ export function createKnowledgeSequenceTests(createStore: () => Promise<Knowledg
         expect(await sequences.listItemLinkSources({ toPageIds: [target.id], after: all[4]! })).toEqual([]);
       });
 
+      it('leaves removed items out of the items that link a target, so they take no repair slot', async () => {
+        const { sequences, page, item, target } = await linked();
+        // Created first, so its id sorts first and would take the only slot of a limit of 1.
+        await item('gone', 1, { body: '[[Runbook]]', bodyLinks: [link(target.id, 'runbook')] });
+        const kept = await item('kept', 2, { body: '[[Runbook]]', bodyLinks: [link(target.id, 'runbook')] });
+        await sequences.removeItem({ sequenceId: page.id, externalId: 'gone', writtenBy: importer });
+        const live = [[page.id, kept.item.id]];
+        expect(await sources(sequences, { toPageIds: [target.id] })).toEqual(live);
+        expect(await sources(sequences, { refs: ['runbook'] })).toEqual(live);
+        expect(await sources(sequences, { sequenceIds: [page.id] })).toEqual(live);
+        expect(await sequences.listItemLinkSources({ toPageIds: [target.id], limit: 1 })).toEqual([
+          { sequenceId: page.id, itemId: kept.item.id },
+        ]);
+      });
+
       it('lists the items of a sequence that hold body links, skipping items without any, with bounded continuation', async () => {
         const { sequences, page, item, target, rota } = await linked();
         const first = await item('a', 1, { body: '[[Runbook]]', bodyLinks: [link(target.id, 'runbook')] });

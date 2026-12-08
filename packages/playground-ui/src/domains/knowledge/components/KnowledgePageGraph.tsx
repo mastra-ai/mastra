@@ -48,6 +48,7 @@ import { KNOWLEDGE_PAGE_SIZE, grantGraph, pageGraphEdges, pageNeighbourIds, toPa
 import { pageKindLabel, sequenceItemCountLabel } from '../lib/pageKind';
 import { childCountLabel } from '../lib/pageTree';
 import {
+  TIMELINE_CARD_BORDER,
   TIMELINE_CARD_WIDTH,
   TIMELINE_PORT_RING,
   TIMELINE_PORT_SIZE,
@@ -682,7 +683,7 @@ type ItemEdgeData = {
   /** The item whose row the line leaves, and the card side it leaves from. */
   itemId: string;
   side: 'left' | 'right';
-  /** The middle of the row's dot, just outside the card side that faces the other end. */
+  /** The middle of the row's dot, on the card side that faces the other end. */
   row: { x: number; y: number };
   /** The middle of the dot at the other end, just outside that circle's rim or that tag's side. */
   end: { x: number; y: number };
@@ -690,10 +691,7 @@ type ItemEdgeData = {
 
 // How far from a dot's middle a line stops: the dot's edge plus its ring, so the line meets the dot, not its middle.
 const PORT_REACH = TIMELINE_PORT_SIZE / 2 + TIMELINE_PORT_RING;
-// Where a line leaves its row, it draws thicker for this long, so it reads as coming out of the dot.
-const ITEM_STUB_LENGTH = 14;
 const ITEM_LINE_WIDTH = 2;
-const ITEM_STUB_WIDTH = 3.5;
 
 function ItemEdgeComponent({ id, data, style, markerEnd }: EdgeProps<Edge<ItemEdgeData>>) {
   if (!data) return null;
@@ -704,22 +702,12 @@ function ItemEdgeComponent({ id, data, style, markerEnd }: EdgeProps<Edge<ItemEd
   // Each end stops at its dot's edge.
   const atRow = { x: row.x + ux * PORT_REACH, y: row.y + uy * PORT_REACH };
   const atEnd = { x: end.x - ux * PORT_REACH, y: end.y - uy * PORT_REACH };
-  const stub = Math.min(ITEM_STUB_LENGTH, Math.max(0, length - 2 * PORT_REACH));
   // Out of the item, the line runs from the row to the other end; into it, from the other end to the row.
   const [from, to] = data.direction === 'out' ? [atRow, atEnd] : [atEnd, atRow];
   const color = data.direction === 'out' ? LINK_EDGE_COLOR : IN_EDGE_COLOR;
   return (
     <>
       <BaseEdge id={id} path={`M ${from.x} ${from.y} L ${to.x} ${to.y}`} style={style} markerEnd={markerEnd} />
-      <path
-        data-testid="knowledge-timeline-line-stub"
-        d={`M ${atRow.x} ${atRow.y} L ${atRow.x + ux * stub} ${atRow.y + uy * stub}`}
-        fill="none"
-        stroke={color}
-        strokeWidth={ITEM_STUB_WIDTH}
-        strokeLinecap="round"
-        className="pointer-events-none"
-      />
       <circle
         data-testid="knowledge-timeline-end-port"
         data-direction={data.direction}
@@ -1622,14 +1610,14 @@ function KnowledgePageGraphInner({
     [laidOut, selectedPageId, pinned, childrenUndrawn, pageById, hiddenLinks, linkCounts, showCounts, focusParentId],
   );
   // Lines from the open card's rows: green out of the item, orange and dashed into it, as for the selected page.
-  // Each line runs from its row's dot just outside the card to a dot just outside the page or tag it reaches.
+  // Each line runs from its row's dot on the card's outline to a dot just outside the page or tag it reaches.
   const itemEdges = useMemo(() => {
     if (!openTimeline || !timeline) return [];
     const center = laidOut.positions.get(openTimeline.id) ?? { x: 0, y: 0 };
     const top = center.y - timelineCardHeight(timeline.items.length) / 2;
     const sizes = new Map(laidOut.nodes.map(node => [node.id, node.data.size]));
-    // A row's dot sits past the outline by its ring, its middle half a dot further.
-    const rowOut = TIMELINE_CARD_WIDTH / 2 + TIMELINE_PORT_RING + TIMELINE_PORT_SIZE / 2;
+    // A row's dot is centred on the card's outline.
+    const rowOut = TIMELINE_CARD_WIDTH / 2 - TIMELINE_CARD_BORDER / 2;
     const placed = itemView.lines.map(line => {
       const tag = tagBoxes.get(line.end);
       const endCenter = tag

@@ -466,6 +466,12 @@ export class LibSQLKnowledgeSequences implements KnowledgeSequencesStorage {
       })
     ).rows[0];
     if (!page) return;
+    // A database provisioned before sequences (init disabled) has no sequence to place the page in.
+    const provisioned = await tx.execute({
+      sql: `SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = ?`,
+      args: [T.sequences],
+    });
+    if (provisioned.rows.length === 0) return;
     const { knowledgeSequencePageItemId } = await loadCore();
     const externalId = knowledgeSequencePageItemId(pageId);
     const parentId = page.parentId === null ? null : String(page.parentId);
@@ -1016,23 +1022,27 @@ export class LibSQLKnowledgeSequences implements KnowledgeSequencesStorage {
     let after = '';
     if (input.after) {
       args.push(input.after.sequenceId, input.after.sequenceId, input.after.itemId);
-      after = ' AND (sequenceId > ? OR (sequenceId = ? AND itemId > ?))';
+      after = ' AND (h.sequenceId > ? OR (h.sequenceId = ? AND h.itemId > ?))';
     }
     let limit = '';
     if (input.limit !== undefined) {
       args.push(input.limit);
       limit = ' LIMIT ?';
     }
-    const { rows } = await this.#read.execute({
-      sql: `WITH r AS (SELECT value AS v FROM json_each(?)), hits AS (
+    // A removed item keeps its link rows but is never re-resolved, so it must not take a repair slot.
+    return withoutSequenceTables(async () => {
+      const { rows } = await this.#read.execute({
+        sql: `WITH r AS (SELECT value AS v FROM json_each(?)), hits AS (
         SELECT l.sequenceId, l.itemId FROM r CROSS JOIN "${T.itemLinks}" l WHERE l.ref = r.v
         UNION SELECT l.sequenceId, l.itemId FROM r CROSS JOIN "${T.itemLinks}" l WHERE l.ref >= r.v || '@' AND l.ref < r.v || 'A'
         UNION SELECT sequenceId, itemId FROM "${T.itemLinks}" WHERE toPageId IN (SELECT value FROM json_each(?))
         UNION SELECT sequenceId, itemId FROM "${T.itemLinks}" WHERE sequenceId IN (SELECT value FROM json_each(?))
-      ) SELECT sequenceId, itemId FROM hits WHERE 1 = 1${after} ORDER BY sequenceId, itemId${limit}`,
-      args,
-    });
-    return rows.map(row => ({ sequenceId: String(row.sequenceId), itemId: String(row.itemId) }));
+      ) SELECT h.sequenceId, h.itemId FROM hits h JOIN "${T.items}" i ON i.id = h.itemId AND i.sequenceId = h.sequenceId AND i.deletedAt IS NULL
+        WHERE 1 = 1${after} ORDER BY h.sequenceId, h.itemId${limit}`,
+        args,
+      });
+      return rows.map(row => ({ sequenceId: String(row.sequenceId), itemId: String(row.itemId) }));
+    }, []);
   }
 }
 

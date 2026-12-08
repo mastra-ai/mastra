@@ -1,8 +1,4 @@
-import type {
-  KnowledgeItemLinksResponse,
-  KnowledgeLinkCountsResponse,
-  KnowledgePageLinksResponse,
-} from '@mastra/client-js';
+import type { KnowledgeItemLinksResponse, KnowledgeLinkCountsResponse } from '@mastra/client-js';
 import { TooltipProvider } from '@mastra/playground-ui/components/Tooltip';
 import { LinkComponentProvider } from '@mastra/playground-ui/lib/framework';
 import { fireEvent, screen, waitFor, within } from '@testing-library/react';
@@ -29,6 +25,9 @@ import {
   paymentsUpdatedNotice,
   runbookSearch,
   runbookPage,
+  runbookPageView,
+  runbookOldItem,
+  noPageLinks,
   knowledgeGraphWithDisplayLabel,
 } from './fixtures/knowledge';
 import { Link } from '@/lib/link';
@@ -349,30 +348,12 @@ describe('Knowledge page', () => {
       withInstance(knowledgeGraphWithTimeline);
       let directReads = 0;
       server.use(
-        http.get(`${api}/main/pages/page-runbook`, () =>
-          HttpResponse.json({
-            ...paymentsPageView,
-            page: runbookPage,
-            notes: [],
-            sequence: { orderBy: 'timeline', itemSchema: null },
-          }),
-        ),
-        http.get(`${api}/main/pages/page-runbook/links`, () =>
-          HttpResponse.json({ pages: [], edges: [], truncated: false } satisfies KnowledgePageLinksResponse),
-        ),
+        http.get(`${api}/main/pages/page-runbook`, () => HttpResponse.json(runbookPageView)),
+        http.get(`${api}/main/pages/page-runbook/links`, () => HttpResponse.json(noPageLinks)),
         http.get(`${api}/main/pages/page-runbook/sequence`, ({ request }) => {
           if (new URL(request.url).searchParams.get('itemId') === 'old') {
             directReads++;
-            return HttpResponse.json({
-              ...runbookTimelineItems,
-              items: runbookTimelineItems.items.slice(0, 1).map(item => ({
-                ...item,
-                id: 'old',
-                title: 'First rollout months ago',
-                body: 'First rollout months ago',
-              })),
-              nextCursor: null,
-            });
+            return HttpResponse.json(runbookOldItem);
           }
           return HttpResponse.json(runbookTimelineItems);
         }),
@@ -397,20 +378,11 @@ describe('Knowledge page', () => {
         http.get(`${api}/main/link-counts`, () =>
           HttpResponse.json({ counts: {} } satisfies KnowledgeLinkCountsResponse),
         ),
-        http.get(`${api}/main/pages/page-runbook`, () =>
-          HttpResponse.json({
-            ...paymentsPageView,
-            page: runbookPage,
-            notes: [],
-            sequence: { orderBy: 'timeline', itemSchema: null },
-          }),
-        ),
+        http.get(`${api}/main/pages/page-runbook`, () => HttpResponse.json(runbookPageView)),
         http.get(`${api}/main/tree`, ({ request }) =>
           HttpResponse.json(knowledgeTreeLevelWithTimeline(new URL(request.url).searchParams.get('parentId'))),
         ),
-        http.get(`${api}/main/pages/page-runbook/links`, () =>
-          HttpResponse.json({ pages: [], edges: [], truncated: false } satisfies KnowledgePageLinksResponse),
-        ),
+        http.get(`${api}/main/pages/page-runbook/links`, () => HttpResponse.json(noPageLinks)),
         http.get(`${api}/main/pages/page-runbook/sequence`, sequence),
         http.get(`${api}/main/pages/page-runbook/item-links`, itemLinks),
       );
@@ -460,6 +432,15 @@ describe('Knowledge page', () => {
       expect(cardText()).toContain('Paused rollout');
       expect(cardText()).not.toContain('Couldn’t load items.');
     });
+
+    it('says the links could not load when only their read fails, not that the items have none', async () => {
+      openCard(
+        () => HttpResponse.json(runbookTimelineItems),
+        () => HttpResponse.json({ error: 'boom' }, { status: 500 }),
+      );
+      await waitFor(() => expect(cardText()).toContain('Couldn’t load links.'), { timeout: 7_000 });
+      expect(cardText()).toContain('Rolled out');
+    }, 10_000);
 
     it('marks a row count as a lower bound when the read cut its links short', async () => {
       const edge = {

@@ -198,13 +198,15 @@ function useTimelineCard(knowledgeKey: string, live: boolean) {
         ...(item.in.more ? [{ itemId: item.itemId, direction: 'in' as const }] : []),
         ...(item.out.more ? [{ itemId: item.itemId, direction: 'out' as const }] : []),
       ]),
+      // A failed refetch keeps the links it already has; only links never read are unavailable.
+      linksFailed: links.isError && !links.data,
     };
-  }, [request, items?.data, links.data]);
+  }, [request, items?.data, links.data, links.isError]);
   return {
     state: {
       data,
       isPending: !items || items.isPending || (itemIds.length > 0 && links.isPending),
-      // Only a failed item read fails the card; without links the items still list, with no lines drawn.
+      // Only a failed item read fails the card; without links the items still list and the card says links failed.
       isError: !!items?.isError,
       error: items?.error ?? null,
     },

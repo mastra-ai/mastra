@@ -19,12 +19,27 @@ it('looks up exact and item refs through indexes instead of scanning all item li
     const page = await store.createPage({ parentId: scope.id, name: 'Releases', provenance });
     const sequences = store.sequences as KnowledgeSequencesStorage;
     await sequences.markSequence({ pageId: page.id });
-    for (const [itemId, ref] of [
+    // Only live items link a page, so each link row belongs to a stored item.
+    const ids: string[] = [];
+    for (const [externalId, ref] of [
       ['a', 'runbook'],
       ['b', 'runbook@i1'],
       ['c', 'unrelated'],
-    ]) {
-      await sequences.replaceItemLinks({ sequenceId: page.id, itemId, bodyLinks: [{ ref, toPageId: null, count: 1 }] });
+    ] as const) {
+      const { item } = await sequences.upsertItem({
+        resolvedSchema: null,
+        sequenceId: page.id,
+        externalId,
+        occurredAt: new Date(Date.UTC(2026, 0, 1, 0, ids.length)),
+        body: `message ${externalId}`,
+        writtenBy: 'importer:test',
+      });
+      ids.push(item.id);
+      await sequences.replaceItemLinks({
+        sequenceId: page.id,
+        itemId: item.id,
+        bodyLinks: [{ ref, toPageId: null, count: 1 }],
+      });
     }
     const execute = vi.spyOn(client, 'execute');
     const sources = await sequences.listItemLinkSources({ refs: ['runbook'], toPageIds: ['p9'], limit: 101 });
@@ -34,8 +49,8 @@ it('looks up exact and item refs through indexes instead of scanning all item li
     );
     execute.mockRestore();
     expect(sources).toEqual([
-      { sequenceId: page.id, itemId: 'a' },
-      { sequenceId: page.id, itemId: 'b' },
+      { sequenceId: page.id, itemId: ids[0] },
+      { sequenceId: page.id, itemId: ids[1] },
     ]);
     expect(call).toBeDefined();
     const statement = call![0];

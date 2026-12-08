@@ -170,6 +170,8 @@ export interface KnowledgeExplorerTimelinePage {
   links: KnowledgeTimelineCardLink[];
   /** Items whose links one way the read cut short. */
   moreLinks?: KnowledgeTimelineCardData['moreLinks'];
+  /** The links of these items failed to load. */
+  linksFailed?: boolean;
 }
 
 /** Which page of which timeline the graph's card shows: `cursor` null is the newest. */
@@ -1317,6 +1319,7 @@ export function KnowledgePageExplorer({
           hasOlder: cardPage?.pageId === timelineCardId && !!cardPage.nextCursor,
           pending: timelineCard?.state?.isPending ?? true,
           failed: !!timelineCard?.state?.isError,
+          linksFailed: cardPage?.pageId === timelineCardId && !!cardPage.linksFailed,
         }
       : undefined;
   const timelineOlder = () => {

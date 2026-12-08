@@ -576,7 +576,11 @@ export class InMemoryKnowledgeSequencesStorage extends KnowledgeSequencesStorage
     const sequenceIds = new Set(input.sequenceIds ?? []);
     const after = input.after;
     const sources: KnowledgeSequenceItemLinkSource[] = [];
+    // A removed item keeps its link rows but is never re-resolved, so it must not take a repair slot.
+    const live = new Set<string>();
+    for (const item of this.#s.items.values()) if (!item.deletedAt) live.add(keyOf(item.sequenceId, item.id));
     for (const [key, links] of this.#s.itemLinks) {
+      if (!live.has(key)) continue;
       if (
         (links.length > 0 && sequenceIds.has((JSON.parse(key) as [string, string])[0])) ||
         links.some(

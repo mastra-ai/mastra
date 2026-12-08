@@ -1,5 +1,5 @@
 // @vitest-environment jsdom
-import { fireEvent, screen } from '@testing-library/react';
+import { fireEvent, screen, within } from '@testing-library/react';
 import { beforeAll, describe, expect, it } from 'vitest';
 
 import { renderWithProviders } from '../../../../test/render';
@@ -236,11 +236,11 @@ describe('KnowledgePageGraph timeline card rows and their lines', () => {
   // and lines that ended at a page with no marker.
   it('colours each row count by direction and names it in words', () => {
     renderGraph();
-    const outs = screen.getByLabelText('2 outgoing links');
+    const outs = within(row('i3')).getByLabelText('2 outgoing links');
     expect(outs.textContent).toBe('2→');
     expect(outs.style.color).toBe('var(--chart-green)');
     expect(row('i3').contains(outs)).toBe(true);
-    const ins = screen.getByLabelText('1 incoming link');
+    const ins = within(row('i2')).getByLabelText('1 incoming link');
     expect(ins.textContent).toBe('→1');
     expect(ins.style.color).toBe('var(--chart-orange)');
     expect(row('i2').contains(ins)).toBe(true);
@@ -248,13 +248,14 @@ describe('KnowledgePageGraph timeline card rows and their lines', () => {
 
   it('marks a row count as a lower bound when the read cut its links short', () => {
     renderGraph(undefined, { timeline: { ...card, moreLinks: [{ itemId: 'i2', direction: 'in' }] } });
-    const ins = screen.getByLabelText('1 or more incoming links');
+    const ins = within(row('i2')).getByLabelText('1 or more incoming links');
     expect(ins.textContent).toBe('→1+');
     expect(row('i2').contains(ins)).toBe(true);
-    expect(screen.getByLabelText('2 outgoing links').textContent).toBe('2→');
+    expect(within(row('i3')).getByLabelText('2 outgoing links').textContent).toBe('2→');
   });
 
-  it('puts the row dot fully outside the card border, with a ring in the canvas colour', () => {
+  // r620: Tyler's screenshots showed the dots floating past the card edge and a thicker stub where a line met its dot.
+  it('centres the row dot on the card border, with a ring in the canvas colour', () => {
     renderGraph();
     const box = node('log');
     const [, x = '0'] = /translate\((-?[\d.]+)px/.exec(box.style.transform) ?? [];
@@ -264,10 +265,8 @@ describe('KnowledgePageGraph timeline card rows and their lines', () => {
       const side = found(port.dataset.side, 'side') as 'left' | 'right';
       expect(Number.parseFloat(port.style.width)).toBe(TIMELINE_PORT_SIZE);
       expect(TIMELINE_PORT_SIZE).toBeGreaterThanOrEqual(10);
-      // The row sits inside the border; the dot and its ring sit wholly past the border's outer edge.
-      expect(Number.parseFloat(port.style[side])).toBe(
-        -(TIMELINE_CARD_BORDER + TIMELINE_PORT_RING + TIMELINE_PORT_SIZE),
-      );
+      // The row sits inside the border; the dot's middle sits on the border, half in and half out.
+      expect(Number.parseFloat(port.style[side])).toBe(-(TIMELINE_CARD_BORDER / 2 + TIMELINE_PORT_SIZE / 2));
       expect(port.style.boxShadow).toContain('var(--background)');
     }
     // Each line meets its row's dot at the dot's outer edge, never the border under it.
@@ -278,12 +277,9 @@ describe('KnowledgePageGraph timeline card rows and their lines', () => {
       const d = found(drawn.querySelector('path.react-flow__edge-path'), 'line').getAttribute('d') ?? '';
       const n = d.match(/-?[\d.]+(?:e-?\d+)?/g)?.map(Number) ?? [];
       const [px = 0, py = 0] = direction === 'out' ? [n[0], n[1]] : [n[n.length - 2], n[n.length - 1]];
-      const onLeft = px < left;
-      expect(onLeft || px > right, `${id} starts outside the card`).toBe(true);
+      const onLeft = px < (left + right) / 2;
       const dot = {
-        x: onLeft
-          ? left - TIMELINE_PORT_RING - TIMELINE_PORT_SIZE / 2
-          : right + TIMELINE_PORT_RING + TIMELINE_PORT_SIZE / 2,
+        x: onLeft ? left + TIMELINE_CARD_BORDER / 2 : right - TIMELINE_CARD_BORDER / 2,
         y: Number(y) + timelineCardRowY(card.items.findIndex(item => item.id === itemId)),
       };
       expect(Math.abs(Math.hypot(px - dot.x, py - dot.y) - (TIMELINE_PORT_SIZE / 2 + TIMELINE_PORT_RING))).toBeLessThan(
@@ -292,13 +288,13 @@ describe('KnowledgePageGraph timeline card rows and their lines', () => {
     }
   });
 
-  it('draws each line thicker where it leaves the row, with a bigger arrowhead', () => {
+  it('draws each line at one width all the way into its dots', () => {
     renderGraph();
     for (const drawn of itemLines()) {
-      const stub = found(drawn.querySelector('[data-testid="knowledge-timeline-line-stub"]'), 'stub');
-      expect(Number(stub.getAttribute('stroke-width'))).toBeGreaterThanOrEqual(3);
       const main = found(drawn.querySelector<SVGPathElement>('path.react-flow__edge-path'), 'line');
-      expect(Number.parseFloat(main.style.strokeWidth)).toBeGreaterThanOrEqual(2);
+      expect(Number.parseFloat(main.style.strokeWidth)).toBe(2);
+      // Only the line itself is drawn: no second, wider path near either dot.
+      expect(drawn.querySelectorAll('path:not(.react-flow__edge-interaction)').length).toBe(1);
     }
   });
 

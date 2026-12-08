@@ -246,6 +246,7 @@ export class KnowledgePG extends KnowledgeStorage {
             schemaName: this.#schemaName,
             storageIsolationKey: this.getStorageIsolationKey(),
           });
+          if (this.#sequences) view.#sequences?.sharesTablesWith(this.#sequences);
           transactionClients.set(view, tx);
           return operation(view);
         },
@@ -273,7 +274,7 @@ export class KnowledgePG extends KnowledgeStorage {
       const client = new TransactionDbClient(tx);
       if (this.#importers) await new PgKnowledgeImporters({ client, schemaName: this.#schemaName }).clearOnReset();
       const sequences = this.#sequences
-        ? new PgKnowledgeSequences({ client, schemaName: this.#schemaName })
+        ? new PgKnowledgeSequences({ client, schemaName: this.#schemaName }).sharesTablesWith(this.#sequences)
         : undefined;
       await sequences?.dropOnReset();
       await resetPgKnowledgePagesSchema(client, this.#schemaName);

@@ -3,6 +3,7 @@ import type {
   KnowledgeActivityResponse,
   KnowledgeGraphResponse,
   KnowledgeInstanceSummary,
+  KnowledgePageLinksResponse,
   KnowledgePageResponse,
   KnowledgeSearchResponse,
   KnowledgeSequenceResponse,
@@ -211,4 +212,25 @@ export const paymentsUpdatedNotice: KnowledgeChangeNotice = {
 export const knowledgeGraphWithGrants: KnowledgeGraphResponse = {
   ...knowledgeGraph,
   grants: [{ principal: 'role:acme:admin', principalLabel: 'acme admin', target: 'scope-acme', role: 'owner' }],
+};
+
+export const runbookPageView: KnowledgePageResponse = {
+  ...paymentsPageView,
+  page: runbookPage,
+  notes: [],
+  sequence: { orderBy: 'timeline', itemSchema: null },
+};
+
+export const noPageLinks: KnowledgePageLinksResponse = { pages: [], edges: [], truncated: false };
+
+/** An item older than the first page of the runbook timeline, read directly by its id. */
+export const runbookOldItem: KnowledgeSequenceResponse = {
+  ...runbookTimelineItems,
+  items: runbookTimelineItems.items.slice(0, 1).map(item => ({
+    ...item,
+    id: 'old',
+    title: 'First rollout months ago',
+    body: 'First rollout months ago',
+  })),
+  nextCursor: null,
 };
