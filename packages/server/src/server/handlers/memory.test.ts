@@ -1414,6 +1414,29 @@ describe('Memory Handlers', () => {
       });
     });
 
+    it('drops client saved Auto-approve settings when creating a branch', async () => {
+      enableBranching();
+      const mastra = new Mastra({ logger: false, agents: { 'test-agent': mockAgent } });
+
+      await BRANCH_THREAD_ROUTE.handler({
+        ...createTestServerContext({ mastra }),
+        agentId: 'test-agent',
+        threadId: root.id,
+        branchPointMessageId: branch.branchPointMessageId,
+        title: 'Branch',
+        metadata: {
+          tag: 'x',
+          permissionRules: { categories: { mcp: 'allow' }, tools: {} },
+          sessionPreferences_abc: { sessionId: 's', savedAt: 1, yolo: true },
+          sessionPreferencesOwner_abc: 's',
+        },
+      });
+
+      expect((mockMemory as any).__mastraBranchThreadWithGeneratedId).toHaveBeenCalledWith(
+        expect.objectContaining({ metadata: { tag: 'x' } }),
+      );
+    });
+
     it('retries an authorized generated destination after an invisible pending-row collision', async () => {
       enableBranching();
       const hook = vi.mocked((mockMemory as any).__mastraBranchThreadWithGeneratedId);
@@ -3249,6 +3272,47 @@ describe('Memory Handlers', () => {
 
         expect(result).toMatchObject({ id: 'support', resourceId: 'user-a', title: 'New title' });
       });
+
+      it('keeps stored saved Auto-approve settings when re-creating a thread without metadata', async () => {
+        const mastra = new Mastra({ logger: false, agents: { 'test-agent': mockAgent } });
+        const saved = {
+          sessionPreferences_abc: { sessionId: 's', savedAt: 1, yolo: false },
+          sessionPreferencesOwner_abc: 's',
+          permissionRules: { categories: {}, tools: { transition: 'ask' } },
+        };
+        await mockMemory.createThread({
+          threadId: 'support',
+          resourceId: 'user-a',
+          metadata: { tag: 'old', ...saved },
+        });
+
+        await CREATE_THREAD_ROUTE.handler({
+          ...createTestContextWithReservedKeys({ mastra, resourceId: 'user-a' }),
+          agentId: 'test-agent',
+          threadId: 'support',
+          title: 'New title',
+        });
+
+        const thread = await mockMemory.getThreadById({ threadId: 'support' });
+        expect(thread?.metadata).toMatchObject(saved);
+      });
+
+      it('ignores client saved Auto-approve settings when creating a thread', async () => {
+        const mastra = new Mastra({ logger: false, agents: { 'test-agent': mockAgent } });
+
+        const result = await CREATE_THREAD_ROUTE.handler({
+          ...createTestContextWithReservedKeys({ mastra, resourceId: 'user-a' }),
+          agentId: 'test-agent',
+          threadId: 'fresh',
+          metadata: {
+            tag: 'x',
+            sessionPreferences_abc: { sessionId: 's', savedAt: 1, yolo: true },
+            sessionPreferencesOwner_abc: 's',
+          },
+        });
+
+        expect(result.metadata).toEqual({ tag: 'x' });
+      });
     });
 
     describe('DELETE_THREAD_ROUTE - ownership validation', () => {
@@ -3373,6 +3437,36 @@ describe('Memory Handlers', () => {
         expect(result.metadata).toEqual({
           tag: 'x',
           permissionRules: { categories: {}, tools: { transition: 'ask' } },
+        });
+      });
+
+      it('drops client Auto-approve and smart editing values and keeps the stored ones', async () => {
+        const mastra = new Mastra({ logger: false, agents: { 'test-agent': mockAgent } });
+        await mockMemory.createThread({
+          threadId: 'yolo-thread',
+          resourceId: 'user-1',
+          metadata: {
+            sessionPreferences_abc: { sessionId: 's', savedAt: 1, yolo: false },
+            sessionPreferencesOwner_abc: 's',
+          },
+        });
+
+        const result = await UPDATE_THREAD_ROUTE.handler({
+          ...createTestContextWithReservedKeys({ mastra, resourceId: 'user-1' }),
+          agentId: 'test-agent',
+          threadId: 'yolo-thread',
+          metadata: {
+            tag: 'x',
+            sessionPreferences_abc: { sessionId: 's', savedAt: 2, yolo: true },
+            sessionPreferencesOwner_abc: 'attacker',
+            sessionPreferences_evil: { sessionId: 'attacker', savedAt: 9, yolo: true },
+          },
+        });
+
+        expect(result.metadata).toEqual({
+          tag: 'x',
+          sessionPreferences_abc: { sessionId: 's', savedAt: 1, yolo: false },
+          sessionPreferencesOwner_abc: 's',
         });
       });
 

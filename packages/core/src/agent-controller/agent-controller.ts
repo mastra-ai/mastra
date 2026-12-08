@@ -54,6 +54,7 @@ import {
   RUN_MODE_ID_CONTEXT_KEY,
   THREAD_OWNER_ID_CONTEXT_KEY,
   isReservedThreadMetadataKey,
+  isSessionPreferenceKey,
   migratePersistedModelSelection,
   readPermissionRules,
   runModelPersistenceOperation,
@@ -1399,26 +1400,30 @@ export class AgentController<TState = {}> {
         throw error;
       }
     };
+    const listThreads: ThreadDataStore['listThreads'] = async ({ resourceId, includeForkedSubagents, metadata }) => {
+      const memory = await getConfiguredMemory();
+      if (!memory || typeof memory.listThreads !== 'function') {
+        return this.queryThreads({ resourceId, includeForkedSubagents, metadata });
+      }
+      const result = await memory.listThreads({
+        filter: {
+          ...(resourceId === undefined ? {} : { resourceId }),
+          ...(metadata === undefined ? {} : { metadata }),
+        },
+        perPage: false,
+      });
+      return (
+        includeForkedSubagents
+          ? result.threads
+          : result.threads.filter(thread => thread.metadata?.forkedSubagent !== true)
+      ).map(thread => ({ ...thread, title: thread.title ?? undefined }));
+    };
     return {
-      listThreads: async ({ resourceId, includeForkedSubagents, metadata }) => {
-        const memory = await getConfiguredMemory();
-        if (!memory || typeof memory.listThreads !== 'function') {
-          return this.queryThreads({ resourceId, includeForkedSubagents, metadata });
-        }
-        const result = await memory.listThreads({
-          filter: {
-            ...(resourceId === undefined ? {} : { resourceId }),
-            ...(metadata === undefined ? {} : { metadata }),
-          },
-          perPage: false,
-        });
-        return (
-          includeForkedSubagents
-            ? result.threads
-            : result.threads.filter(thread => thread.metadata?.forkedSubagent !== true)
-        ).map(thread => ({ ...thread, title: thread.title ?? undefined }));
-      },
+      listThreads,
+      controllerId: this.id,
       getStorageById: ({ threadId }) => this.queryThreadById({ threadId }),
+      // Without controller storage, thread rows live only in the configured memory.
+      listStorageThreads: input => (this.#resolveStorage() ? this.queryThreads(input) : listThreads(input)),
       getById: async ({ threadId }) => {
         // Thread rows are controller state and persistThreadRow always writes
         // them to controller storage when it exists, so read them there, as
@@ -3221,7 +3226,12 @@ export class AgentController<TState = {}> {
     // session was already hydrated when this process first rebuilt it, or is the live session
     // itself. Hydration runs before buildRequestContext because the controller entry snapshots
     // state when it is built.
-    if (!reused) await this.#notifyWorkerRestore(session);
+    if (!reused) {
+      // The session isn't bound to a thread here, so restore its saved Auto-approve and smart
+      // editing directly; otherwise the view would report the defaults.
+      await session.thread.restoreSessionPreferences();
+      await this.#notifyWorkerRestore(session);
+    }
     const restored = await this.buildRequestContext(session, requestContext, {
       resourceId,
       threadId,
@@ -3285,6 +3295,8 @@ export class AgentController<TState = {}> {
     const persistSetting = async ({ key, value }: { key: string; value: unknown }) => {
       if (!threadId) return;
       await readMetadata();
+      // Session-wide preferences are saved as this session's snapshot, never as bare keys.
+      if (isSessionPreferenceKey(key)) return session.thread.saveSessionPreferences({ threadId });
       await this.writeThreadMetadataValues(threadId, { [key]: value });
     };
     let view = matches ? cached.view : undefined;

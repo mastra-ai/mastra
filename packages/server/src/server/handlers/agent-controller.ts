@@ -88,7 +88,8 @@ function isReservedThreadMetadataKey(key: string): boolean {
   return (
     key === '__mastra_thread_branch' ||
     Object.hasOwn(RESERVED_THREAD_METADATA_KEYS, key) ||
-    key.startsWith('modeModelId_')
+    key.startsWith('modeModelId_') ||
+    key.startsWith('sessionPreferences')
   );
 }
 
