@@ -64,6 +64,11 @@ export interface CreateFactoryWorkItemArgs {
   intakeRoutes?: IntakeRoutesReader;
   /** Where a browser request came from; a session's tool call carries none. */
   origin?: Pick<FactoryTransitionRequest, 'actorProfile' | 'context'>;
+  /**
+   * What an upsert does to a card already filed under the same source: `non-stage` rewrites its
+   * title, description and metadata; `preserve` returns it untouched.
+   */
+  reuse?: 'non-stage' | 'preserve';
 }
 
 /**
@@ -82,6 +87,7 @@ export async function createFactoryWorkItem({
   input,
   intakeRoutes,
   origin,
+  reuse = 'non-stage',
 }: CreateFactoryWorkItemArgs): Promise<CreateFactoryWorkItemResult> {
   // A card filed without a board goes where intake says; one that names a board went where the
   // person chose.
@@ -153,7 +159,7 @@ export async function createFactoryWorkItem({
       board: boardId,
       stages: initialStages,
     },
-    reuseMode: 'non-stage',
+    reuseMode: reuse,
   });
   // A reused card keeps its own placement, so only a card this call created records the route.
   if (!result.created) return { status: 'reused', item: result.item };

@@ -446,7 +446,7 @@ const ITEM_URL =
   /^https?:\/\/(?:www\.)?([^/]+)\/(.+?)\/(-\/)?(issues|pull|pulls|merge_requests|work_items)\/(\d+)(?:[/?#]|$)/i;
 
 /** Whether two URLs name the same item. GitHub numbers issues and pull requests together; GitLab doesn't. */
-function sameUrl(left: string, right: string): boolean {
+export function sameUrl(left: string, right: string): boolean {
   const identity = (url: string) => {
     const match = ITEM_URL.exec(url.trim());
     if (!match) return url.trim().replace(/\/+$/, '').toLowerCase();

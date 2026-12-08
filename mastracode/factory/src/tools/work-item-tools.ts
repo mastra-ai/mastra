@@ -5,27 +5,21 @@
  */
 
 import { randomUUID } from 'node:crypto';
-import { externalSourceForWorkItem } from '@internal/factory-contract';
 import { createTool } from '@mastra/core/tools';
 import { z } from 'zod';
 import type { FactoryBoardEngine } from '../board-engine/engine.js';
 import { boardForWorkItem, isTerminalWorkItem } from '../boards/index.js';
 
 import type { BoardRegistry } from '../boards/index.js';
+import { lookupIntakeItem } from '../boards/intake-lookup.js';
+import type { IntakeItemLookup, IntakeLookupResult } from '../boards/intake-lookup.js';
 import type { IntakeRoutesReader } from '../boards/intake-routing.js';
 import { toBoardSource } from '../boards/project-boards.js';
 import type { ProjectBoardSource } from '../boards/project-boards.js';
 import type { IntegrationTools } from '../integrations/base.js';
-import { issueToIngress } from '../integrations/linear/intake-discovery.js';
-import {
-  findLinearIssueCard,
-  linearIssueCardMetadata,
-  linearIssueCardTitle,
-  linearIssueSourceKey,
-} from '../integrations/linear/issue-card.js';
-import type { LinearIssueLookup } from '../integrations/linear/issue-card.js';
 import { factoryWorkItemUrl } from '../links.js';
 import { transitionBodySchema } from '../routes/contracts.js';
+import { sameUrl } from '../routes/intake-check.js';
 import type { SourceControlSessionLookup } from '../session/factory-session.js';
 import { resolveWorkItemRepository } from '../session/work-item-repository.js';
 import type { AuditRecorder } from '../storage/domains/audit/domain.js';
@@ -64,8 +58,8 @@ export interface FactoryWorkItemToolDependencies {
   auditRecorder: AuditRecorder;
   /** Finds the caller session's source-control provider, whose linked repositories a card can name. */
   sessions: Pick<SourceControlSessionLookup, 'getSourceControlBySessionId'>;
-  /** Reads Linear issues through the project's Linear integration; absent when none is installed. */
-  linearIssues?: LinearIssueLookup;
+  /** Read an issue linked with `issue` the way its provider's intake would file it (GitHub, GitLab, Linear). */
+  intakeLookups?: readonly IntakeItemLookup[];
 }
 
 const repositorySchema = z
@@ -78,35 +72,9 @@ const repositorySchema = z
 
 /** The longest description a person can give a card, and the most of an issue's description it takes. */
 const MAX_DESCRIPTION = 8000;
+const MAX_TITLE = 512;
 
-/**
- * What `issue` asks for: the key or UUID as given, or the key from a linear.app
- * link along with the workspace the link names.
- */
-function parseLinearIssueRef(issue: string): { ref: string; workspace?: string } {
-  if (!/^https?:\/\//i.test(issue)) return { ref: issue };
-  let url: URL;
-  try {
-    url = new URL(issue);
-  } catch {
-    throw new Error(`Not a Linear issue link: ${issue}.`);
-  }
-  const [workspace, kind, identifier] = url.pathname.split('/').filter(Boolean);
-  if (url.hostname !== 'linear.app' || kind !== 'issue' || !workspace || !identifier) {
-    throw new Error(`Not a Linear issue link: ${issue}.`);
-  }
-  return { ref: identifier, workspace };
-}
-
-function linearWorkspaceOf(url: string): string | undefined {
-  try {
-    return new URL(url).pathname.split('/').filter(Boolean)[0];
-  } catch {
-    return undefined;
-  }
-}
-
-const TITLE_OR_ISSUE = 'Give a title and description, or a Linear issue to take them from.';
+const TITLE_OR_ISSUE = 'Give a title and description, or an issue to take them from.';
 
 const decisionId = z.string().trim().uuid().describe('Decision id, from factory_list_attention or inspect.');
 
@@ -225,30 +193,56 @@ export function createFactoryWorkItemTools(
     }
   };
 
-  /** The Linear issue `issue` names, read through the project's Linear connection. */
-  const readLinearIssue = async (issue: string) => {
-    const { ref, workspace } = parseLinearIssueRef(issue);
-    if (!deps.linearIssues) {
-      throw new Error(
-        "Linear isn't set up on this Factory, so it can't link Linear issues. Connect Linear in Settings, or file the card without `issue`.",
-      );
-    }
-    let result: Awaited<ReturnType<LinearIssueLookup['getIssue']>>;
+  /** The issue `issue` links, read the way its provider's intake would file it; refuses before anything is filed. */
+  const readLinkedIssue = async (issue: string): Promise<Extract<IntakeLookupResult, { status: 'found' }>> => {
+    let result: Awaited<ReturnType<typeof lookupIntakeItem>>;
     try {
-      result = await deps.linearIssues.getIssue(scope.orgId, ref);
+      result = await lookupIntakeItem(deps.intakeLookups ?? [], project, issue);
     } catch (error) {
-      throw new Error(`Couldn't read Linear issue ${issue}: ${error instanceof Error ? error.message : String(error)}`);
+      throw new Error(`Couldn't read ${issue}: ${error instanceof Error ? error.message : String(error)}`);
     }
-    if (result.status === 'not_connected') {
-      throw new Error(
-        `No Linear connection for this Factory can read ${issue}. Connect Linear in Settings, then try again.`,
-      );
+    switch (result.status) {
+      case 'unsupported':
+        throw new Error(
+          `${issue} isn't an issue this Factory can link. Pass a GitHub, GitLab or Linear issue link (a Linear key or UUID also works).`,
+        );
+      case 'not_linked':
+        throw new Error(
+          `${issue} belongs to a repository or Linear workspace this project isn't connected to. Link it in Settings, or file the card without \`issue\`.`,
+        );
+      case 'not_found':
+        throw new Error(`Couldn't find ${issue}, or this Factory can't read it.`);
+      case 'refused':
+        throw new Error(result.message);
     }
-    // A key repeats across workspaces: a link only matches the issue in the workspace it names.
-    if (result.status !== 'found' || (workspace !== undefined && linearWorkspaceOf(result.issue.url) !== workspace)) {
-      throw new Error(`Linear issue ${issue} was not found in the connected Linear workspace(s).`);
+    if (result.kind !== 'issue') {
+      throw new Error(`${issue} is a pull request. Link an issue; Factory files pull requests on their own.`);
     }
-    return result.issue;
+    return result;
+  };
+  /** The card that already tracks a linked issue, by its provider's rules, or else by source or link. */
+  const trackingCard = async (linked: Extract<IntakeLookupResult, { status: 'found' }>, boards: BoardRegistry) => {
+    const sources = linked.filing.candidateSources ?? [linked.filing.externalSource];
+    // A finished card may still be only in the legacy table; copy it so the issue finds it.
+    await deps.workItems.copyLegacyCards({ ...project, sources: [...sources] });
+    const cards = await deps.workItems.listShared(project);
+    const isTerminal = (card: Card) => isTerminalWorkItem(boards, card);
+    if (linked.matchCard) {
+      const match = linked.matchCard(cards, isTerminal);
+      if (match?.status === 'conflict') throw new Error(match.message);
+      return match?.card;
+    }
+    return cards.find(
+      card =>
+        !isTerminal(card) &&
+        ((card.externalSource !== null &&
+          sources.some(
+            source =>
+              source.integrationId === card.externalSource!.integrationId &&
+              source.externalId === card.externalSource!.externalId,
+          )) ||
+          card.workItem.sources.some(source => source.url !== null && sameUrl(source.url, linked.url))),
+    );
   };
   /** An issue that already has its card: hand that card back, unchanged, and follow it. */
   const alreadyTracked = async (item: Card) => {
@@ -268,7 +262,7 @@ export function createFactoryWorkItemTools(
     factory_create_work_item: createTool({
       id: 'factory_create_work_item',
       description:
-        'File a new work item on this Factory for the person you are working with, on the board the project\'s intake rules pick (or the board named). It enters its board\'s first phase, or the phase an intake rule names, and this session follows it. Check factory_list_work_items for an existing item first. To file a card for a Linear issue, pass `issue` (key, UUID or link); title and description default to the issue\'s, and an issue that already has a card returns that card instead. When no intake rule takes it, the call is refused: ask the person which board it belongs on and call again with that board. Name the repository when you know it; a run on a card that names none determines it from the card. Filing a card does not do the work. When the person asked for the work to be done now ("fix it", "build this", "lets do it", "go for it"), start the card in the same turn with factory_transition_work_item, or start a side session for it when that is where the work belongs, then report only what the result confirms: the stage the card moved to, the side session you started, or the refusal or approval the move is waiting on. Say its work is running only once factory_inspect_work_item shows a session mid-run on it. Leave a card unstarted only when they asked for it to be filed or tracked for later. Someone who asked in this conversation for side sessions, or not to use the board, wants their later work in side sessions too, and so does work that follows from a side session: use a side session for it instead of filing a card. When they now ask for a card ("put this on the board"), file it and start it as usual; that request ends the side-session preference for their later work, until they ask for side sessions again.',
+        'File a new work item on this Factory for the person you are working with, on the board the project\'s intake rules pick (or the board named). It enters its board\'s first phase, or the phase an intake rule names, and this session follows it. Check factory_list_work_items for an existing item first. To file a card for an existing GitHub, GitLab or Linear issue, pass `issue` (its link; a Linear key or UUID also works); title and description default to the issue\'s, and an issue that already has a card returns that card, unchanged, instead. When no intake rule takes it, the call is refused: ask the person which board it belongs on and call again with that board. Name the repository when you know it; a run on a card that names none determines it from the card. Filing a card does not do the work. When the person asked for the work to be done now ("fix it", "build this", "lets do it", "go for it"), start the card in the same turn with factory_transition_work_item, or start a side session for it when that is where the work belongs, then report only what the result confirms: the stage the card moved to, the side session you started, or the refusal or approval the move is waiting on. Say its work is running only once factory_inspect_work_item shows a session mid-run on it. Leave a card unstarted only when they asked for it to be filed or tracked for later. Someone who asked in this conversation for side sessions, or not to use the board, wants their later work in side sessions too, and so does work that follows from a side session: use a side session for it instead of filing a card. When they now ask for a card ("put this on the board"), file it and start it as usual; that request ends the side-session preference for their later work, until they ask for side sessions again.',
       inputSchema: z
         .object({
           title: z
@@ -304,7 +298,7 @@ export function createFactoryWorkItemTools(
             .max(500)
             .optional()
             .describe(
-              'A Linear issue to link the card to: its key (ENG-123), UUID or linear.app link. The card tracks that issue, so Linear sync updates it instead of filing another; if a card already tracks it, that card is returned.',
+              "Link to the GitHub, GitLab or Linear issue the card tracks (a Linear key like ENG-123 or UUID also works). The card is filed the way that provider's intake files it, so its sync updates this card instead of filing another; if a card already tracks the issue, that card is returned unchanged. Pull requests are not linked.",
             ),
         })
         .strict()
@@ -313,16 +307,14 @@ export function createFactoryWorkItemTools(
         }),
       execute: async ({ title, description, repository, board: boardRef, issue: issueInput }) => {
         // Read the issue before anything is filed, so a bad link files nothing.
-        const linked = issueInput === undefined ? undefined : await readLinearIssue(issueInput);
+        const linked = issueInput === undefined ? undefined : await readLinkedIssue(issueInput);
         if (repository) await requireRepository(repository);
         const boards = await toBoardSource(deps.boards).load(project);
         const board = boardRef === undefined ? undefined : resolveBoardRef(boards, boardRef);
         if (!linked && (title === undefined || description === undefined)) throw new Error(TITLE_OR_ISSUE);
-        const ingress = linked && issueToIngress(linked);
-        if (ingress) {
-          // The card Linear sync would match is the issue's card already.
-          const items = await deps.workItems.listShared(project);
-          const existing = findLinearIssueCard(items, ingress, card => isTerminalWorkItem(boards, card));
+        if (linked) {
+          // The card the provider's sync would match is the issue's card already.
+          const existing = await trackingCard(linked, boards);
           if (existing) return alreadyTracked(existing);
         }
         const created = await createFactoryWorkItem({
@@ -334,30 +326,28 @@ export function createFactoryWorkItemTools(
           ...project,
           userId: scope.userId,
           ...(scope.actorProfile ? { origin: { actorProfile: scope.actorProfile } } : {}),
-          input:
-            linked && ingress
-              ? {
-                  title: title ?? linearIssueCardTitle(ingress),
-                  description: description ?? truncate(linked.description?.trim() || linked.title, MAX_DESCRIPTION),
-                  externalSource: externalSourceForWorkItem(
-                    'linear-issue',
-                    linearIssueSourceKey(ingress.identifier),
-                    ingress.url,
-                  ),
-                  metadata: { ...linearIssueCardMetadata(ingress), ...(repository ? { repository } : {}) },
-                  ...(board ? { board } : {}),
-                }
-              : {
-                  title: title ?? '',
-                  description: description ?? null,
-                  ...(board ? { board } : {}),
-                  ...(repository ? { metadata: { repository } } : {}),
-                },
+          input: linked
+            ? {
+                title: title ?? truncate(linked.title, MAX_TITLE),
+                description:
+                  description ?? truncate(linked.filing.description?.trim() || linked.title, MAX_DESCRIPTION),
+                externalSource: linked.filing.externalSource,
+                metadata: { ...linked.filing.metadata, ...(repository ? { repository } : {}) },
+                ...(board ? { board } : {}),
+              }
+            : {
+                title: title ?? '',
+                description: description ?? null,
+                ...(board ? { board } : {}),
+                ...(repository ? { metadata: { repository } } : {}),
+              },
+          // A card filed under the issue's source since the check stays as it is.
+          ...(linked ? { reuse: 'preserve' as const } : {}),
         });
         if (created.status === 'refused') throw new Error(created.message);
         if (created.status === 'rejected') throw new Error(`The board refused the new item: ${created.reason}`);
-        // Linear sync filed the issue's card between the check and the upsert.
-        if (created.status === 'reused' && ingress) return alreadyTracked(created.item);
+        // The provider's sync filed the issue's card between the check and the upsert.
+        if (created.status === 'reused' && linked) return alreadyTracked(created.item);
         const { item } = created;
         // The card exists from here on: report follow-up failures alongside it
         // rather than failing the call, so the agent doesn't file it twice.

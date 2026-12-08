@@ -42,6 +42,7 @@ import { KeptCards } from '../kept-cards.js';
 import { GithubAppIdentity } from './app-identity.js';
 import { defaultGithubRules } from './default-rules.js';
 import type { GithubEventRules } from './default-rules.js';
+import { githubIntakeLookup } from './intake-lookup.js';
 import { linkedGithubProjectRepositoryIds, linkedGithubSlugsByOrg } from './issue-intake.js';
 import {
   createGithubPullRequestDiscovery,
@@ -395,203 +396,200 @@ describe.each(['libsql', ...(postgresUrl ? ['postgres'] : [])])('GitHub provider
   });
 });
 
-describe.each(['libsql', ...(postgresUrl ? ['postgres'] : [])])(
-  "Factory's commented review verdict on %s",
-  backend => {
-    // GitHub will not let Factory's app request changes on a pull request it
-    // authored, so the reviewer's verdict lands as a COMMENTED review whose first
-    // line (after the proxy's attribution) asks for changes. That review is the
-    // only hand-off the builder gets.
-    const requestChanges = '> Opened by @someone\n\nVerdict: request changes\nReviewed head: ' + 'a'.repeat(40);
+describe.each(['libsql', ...(postgresUrl ? ['postgres'] : [])])("Factory's commented review verdict on %s", backend => {
+  // GitHub will not let Factory's app request changes on a pull request it
+  // authored, so the reviewer's verdict lands as a COMMENTED review whose first
+  // line (after the proxy's attribution) asks for changes. That review is the
+  // only hand-off the builder gets.
+  const requestChanges = '> Opened by @someone\n\nVerdict: request changes\nReviewed head: ' + 'a'.repeat(40);
 
-    async function ingestReview(input: {
-      body: string;
-      sender?: string;
-      state?: string;
-      factoryPullRequest?: boolean;
-      pullRequest?: { state?: string; merged?: boolean };
-      deliveries?: number;
-      stage?: string;
-    }) {
-      const { github, sourceControl, integrationStorage, workItems, projects, intake, project } = await setup(
-        'read',
-        undefined,
-        backend === 'postgres'
-          ? await createIsolatedFactoryPostgresForTests(postgresUrl!)
-          : new LibSQLFactoryStorage({ id: 'github-commented-verdict', url: ':memory:' }),
-      );
-      const work = await workItems.upsert({
+  async function ingestReview(input: {
+    body: string;
+    sender?: string;
+    state?: string;
+    factoryPullRequest?: boolean;
+    pullRequest?: { state?: string; merged?: boolean };
+    deliveries?: number;
+    stage?: string;
+  }) {
+    const { github, sourceControl, integrationStorage, workItems, projects, intake, project } = await setup(
+      'read',
+      undefined,
+      backend === 'postgres'
+        ? await createIsolatedFactoryPostgresForTests(postgresUrl!)
+        : new LibSQLFactoryStorage({ id: 'github-commented-verdict', url: ':memory:' }),
+    );
+    const work = await workItems.upsert({
+      orgId: 'org-1',
+      userId: 'user-1',
+      factoryProjectId: project.id,
+      input: {
+        externalSource: {
+          integrationId: 'github',
+          type: 'issue',
+          externalId: 'github:10:issue:42',
+          url: 'https://github.com/acme/repo/issues/42',
+        },
+        title: 'Issue 42',
+        stages: [input.stage ?? 'execute'],
+        sessions: {},
+        metadata: {},
+      },
+    });
+    if (input.factoryPullRequest === false) {
+      // Not Factory's pull request: no provenance, a person's login, and a PR
+      // card that names the issue card as its author.
+      await workItems.upsert({
         orgId: 'org-1',
         userId: 'user-1',
         factoryProjectId: project.id,
         input: {
           externalSource: {
             integrationId: 'github',
-            type: 'issue',
-            externalId: 'github:10:issue:42',
-            url: 'https://github.com/acme/repo/issues/42',
+            type: 'pull-request',
+            externalId: 'github:10:pull-request:17',
+            url: 'https://github.com/acme/repo/pull/17',
           },
-          title: 'Issue 42',
-          stages: [input.stage ?? 'execute'],
+          parentWorkItemId: work.item.id,
+          title: 'PR 17',
+          stages: ['review'],
           sessions: {},
           metadata: {},
         },
       });
-      if (input.factoryPullRequest === false) {
-        // Not Factory's pull request: no provenance, a person's login, and a PR
-        // card that names the issue card as its author.
-        await workItems.upsert({
-          orgId: 'org-1',
-          userId: 'user-1',
-          factoryProjectId: project.id,
-          input: {
-            externalSource: {
-              integrationId: 'github',
-              type: 'pull-request',
-              externalId: 'github:10:pull-request:17',
-              url: 'https://github.com/acme/repo/pull/17',
-            },
-            parentWorkItemId: work.item.id,
-            title: 'PR 17',
-            stages: ['review'],
-            sessions: {},
-            metadata: {},
-          },
-        });
-      } else {
-        await integrationStorage.subscriptions.create({
-          orgId: 'org-1',
-          targetKey: 'factory-pr-provenance:10:17',
-          threadId: 'thread-1',
-          status: 'active',
-          data: { kind: 'factory-pr-provenance', factoryProjectId: project.id, workItemId: work.item.id },
-        });
-      }
-      const service = new GithubRules({
-        github,
-        sourceControl,
-        integrationStorage,
-        projects,
-        intake,
-        storage: workItems,
-        boards: createTriageWorkRegistry(),
-        configVersion: 'factory-config-v1',
+    } else {
+      await integrationStorage.subscriptions.create({
+        orgId: 'org-1',
+        targetKey: 'factory-pr-provenance:10:17',
+        threadId: 'thread-1',
+        status: 'active',
+        data: { kind: 'factory-pr-provenance', factoryProjectId: project.id, workItemId: work.item.id },
       });
-      const sender = input.sender ?? 'factory-app[bot]';
-      const delivery = {
-        event: 'pull_request_review',
-        deliveryId: 'delivery-commented-verdict',
-        payload: {
-          action: 'submitted',
-          installation: { id: 7 },
-          repository: { id: 10, full_name: 'acme/repo' },
-          sender: { login: sender },
-          review: {
-            id: 99,
-            state: input.state ?? 'commented',
-            body: input.body,
-            html_url: 'https://github.com/acme/repo/pull/17#pullrequestreview-99',
-            user: { login: sender },
-          },
-          pull_request: {
-            number: 17,
-            title: 'PR 17',
-            html_url: 'https://github.com/acme/repo/pull/17',
-            state: input.pullRequest?.state ?? 'open',
-            merged: input.pullRequest?.merged ?? false,
-            user: { login: input.factoryPullRequest === false ? 'contributor' : 'factory-app[bot]' },
-            head: { ref: 'feature' },
-            base: { ref: 'main' },
-          },
-        },
-      };
-      const results = [];
-      for (let delivered = 0; delivered < (input.deliveries ?? 1); delivered++) {
-        results.push(await service.ingest(delivery));
-      }
-      const decisions = await workItems.listDeferredDecisions('org-1', project.id);
-      const messages = decisions.filter(record => record.decision.type === 'sendMessage');
-      return { results, decisions, messages, workItemId: work.item.id };
     }
+    const service = new GithubRules({
+      github,
+      sourceControl,
+      integrationStorage,
+      projects,
+      intake,
+      storage: workItems,
+      boards: createTriageWorkRegistry(),
+      configVersion: 'factory-config-v1',
+    });
+    const sender = input.sender ?? 'factory-app[bot]';
+    const delivery = {
+      event: 'pull_request_review',
+      deliveryId: 'delivery-commented-verdict',
+      payload: {
+        action: 'submitted',
+        installation: { id: 7 },
+        repository: { id: 10, full_name: 'acme/repo' },
+        sender: { login: sender },
+        review: {
+          id: 99,
+          state: input.state ?? 'commented',
+          body: input.body,
+          html_url: 'https://github.com/acme/repo/pull/17#pullrequestreview-99',
+          user: { login: sender },
+        },
+        pull_request: {
+          number: 17,
+          title: 'PR 17',
+          html_url: 'https://github.com/acme/repo/pull/17',
+          state: input.pullRequest?.state ?? 'open',
+          merged: input.pullRequest?.merged ?? false,
+          user: { login: input.factoryPullRequest === false ? 'contributor' : 'factory-app[bot]' },
+          head: { ref: 'feature' },
+          base: { ref: 'main' },
+        },
+      },
+    };
+    const results = [];
+    for (let delivered = 0; delivered < (input.deliveries ?? 1); delivered++) {
+      results.push(await service.ingest(delivery));
+    }
+    const decisions = await workItems.listDeferredDecisions('org-1', project.id);
+    const messages = decisions.filter(record => record.decision.type === 'sendMessage');
+    return { results, decisions, messages, workItemId: work.item.id };
+  }
 
-    it('wakes the builder on a Factory-sent commented review that requests changes on its pull request', async () => {
-      const { messages, workItemId } = await ingestReview({ body: requestChanges });
+  it('wakes the builder on a Factory-sent commented review that requests changes on its pull request', async () => {
+    const { messages, workItemId } = await ingestReview({ body: requestChanges });
+    expect(messages).toEqual([
+      expect.objectContaining({
+        workItemId,
+        decision: expect.objectContaining({
+          type: 'sendMessage',
+          role: 'work',
+          priority: 'high',
+          idempotencyKey: expect.stringMatching(/:address-review-feedback$/),
+          message: expect.stringContaining('#pullrequestreview-99'),
+        }),
+      }),
+    ]);
+  });
+
+  it('sends a card resting in Review back to Building only once no run is in flight on it', async () => {
+    // The reviewer that posted this review still records its verdict before the card moves.
+    const { decisions } = await ingestReview({ body: requestChanges, stage: 'pr-review' });
+    expect(decisions).toEqual([
+      expect.objectContaining({
+        decision: expect.objectContaining({ type: 'transition', stage: 'execute', afterRun: true }),
+      }),
+    ]);
+  });
+
+  it('wakes the builder once when the same review is delivered twice', async () => {
+    const { results, messages } = await ingestReview({ body: requestChanges, deliveries: 2 });
+    expect(results.at(-1)).toEqual({ status: 'replayed' });
+    expect(messages).toHaveLength(1);
+  });
+
+  it("ignores the same commented review from a person: a person's notes do not block", async () => {
+    const { messages } = await ingestReview({ body: requestChanges, sender: 'maintainer' });
+    expect(messages).toEqual([]);
+  });
+
+  it.each([
+    ['an approval', 'Verdict: approve\nReviewed head: ' + 'a'.repeat(40)],
+    ['plain notes', '> Opened by @someone\n\nA few notes on naming.'],
+    ['a verdict quoted on a later line', 'Some notes first.\n\nVerdict: request changes'],
+  ])('ignores a Factory-sent commented review carrying %s', async (_label, body) => {
+    const { messages } = await ingestReview({ body });
+    expect(messages).toEqual([]);
+  });
+
+  it('ignores a Factory-sent commented verdict on a pull request Factory did not author', async () => {
+    const { messages } = await ingestReview({ body: requestChanges, factoryPullRequest: false });
+    expect(messages).toEqual([]);
+  });
+
+  it.each([{ state: 'closed' }, { state: 'closed', merged: true }])(
+    'ignores a Factory-sent commented verdict on a %o pull request',
+    async pullRequest => {
+      const { messages } = await ingestReview({ body: requestChanges, pullRequest });
+      expect(messages).toEqual([]);
+    },
+  );
+
+  it('still wakes the builder on a native changes-requested review, from a person or on any pull request', async () => {
+    for (const input of [
+      { body: 'Please rename this.', sender: 'maintainer', state: 'changes_requested' },
+      { body: 'Please rename this.', sender: 'maintainer', state: 'changes_requested', factoryPullRequest: false },
+    ]) {
+      const { messages } = await ingestReview(input);
       expect(messages).toEqual([
         expect.objectContaining({
-          workItemId,
           decision: expect.objectContaining({
             type: 'sendMessage',
             role: 'work',
-            priority: 'high',
             idempotencyKey: expect.stringMatching(/:address-review-feedback$/),
-            message: expect.stringContaining('#pullrequestreview-99'),
           }),
         }),
       ]);
-    });
-
-    it('sends a card resting in Review back to Building only once no run is in flight on it', async () => {
-      // The reviewer that posted this review still records its verdict before the card moves.
-      const { decisions } = await ingestReview({ body: requestChanges, stage: 'pr-review' });
-      expect(decisions).toEqual([
-        expect.objectContaining({
-          decision: expect.objectContaining({ type: 'transition', stage: 'execute', afterRun: true }),
-        }),
-      ]);
-    });
-
-    it('wakes the builder once when the same review is delivered twice', async () => {
-      const { results, messages } = await ingestReview({ body: requestChanges, deliveries: 2 });
-      expect(results.at(-1)).toEqual({ status: 'replayed' });
-      expect(messages).toHaveLength(1);
-    });
-
-    it("ignores the same commented review from a person: a person's notes do not block", async () => {
-      const { messages } = await ingestReview({ body: requestChanges, sender: 'maintainer' });
-      expect(messages).toEqual([]);
-    });
-
-    it.each([
-      ['an approval', 'Verdict: approve\nReviewed head: ' + 'a'.repeat(40)],
-      ['plain notes', '> Opened by @someone\n\nA few notes on naming.'],
-      ['a verdict quoted on a later line', 'Some notes first.\n\nVerdict: request changes'],
-    ])('ignores a Factory-sent commented review carrying %s', async (_label, body) => {
-      const { messages } = await ingestReview({ body });
-      expect(messages).toEqual([]);
-    });
-
-    it("ignores a Factory-sent commented verdict on a pull request Factory did not author", async () => {
-      const { messages } = await ingestReview({ body: requestChanges, factoryPullRequest: false });
-      expect(messages).toEqual([]);
-    });
-
-    it.each([{ state: 'closed' }, { state: 'closed', merged: true }])(
-      'ignores a Factory-sent commented verdict on a %o pull request',
-      async pullRequest => {
-        const { messages } = await ingestReview({ body: requestChanges, pullRequest });
-        expect(messages).toEqual([]);
-      },
-    );
-
-    it('still wakes the builder on a native changes-requested review, from a person or on any pull request', async () => {
-      for (const input of [
-        { body: 'Please rename this.', sender: 'maintainer', state: 'changes_requested' },
-        { body: 'Please rename this.', sender: 'maintainer', state: 'changes_requested', factoryPullRequest: false },
-      ]) {
-        const { messages } = await ingestReview(input);
-        expect(messages).toEqual([
-          expect.objectContaining({
-            decision: expect.objectContaining({
-              type: 'sendMessage',
-              role: 'work',
-              idempotencyKey: expect.stringMatching(/:address-review-feedback$/),
-            }),
-          }),
-        ]);
-      }
-    });
-  },
-);
+    }
+  });
+});
 
 describe('GithubRules', () => {
   it('accepts a linked target on another installed board and preserves committed ingress after uninstall', async () => {
@@ -1305,7 +1303,16 @@ describe('GithubRules', () => {
     { permission: 'read', createdAt: '2030-01-01T00:00:00Z' },
     { permission: 'write', createdAt: '2000-01-01T00:00:00Z' },
   ])('keeps noncandidate arrivals at Intake ($permission, $createdAt)', async ({ permission, createdAt }) => {
-    const { boards: storedBoards, github, sourceControl, integrationStorage, workItems, projects, intake, project } = await setup(permission);
+    const {
+      boards: storedBoards,
+      github,
+      sourceControl,
+      integrationStorage,
+      workItems,
+      projects,
+      intake,
+      project,
+    } = await setup(permission);
     const configVersion = 'guarded-intake';
     const transitionService = new FactoryTransitionService({
       storage: workItems,
@@ -1344,7 +1351,16 @@ describe('GithubRules', () => {
   });
 
   it('keeps a trusted post-Factory issue in Intake without queueing a run', async () => {
-    const { boards: storedBoards, github, sourceControl, integrationStorage, workItems, projects, intake, project } = await setup('write');
+    const {
+      boards: storedBoards,
+      github,
+      sourceControl,
+      integrationStorage,
+      workItems,
+      projects,
+      intake,
+      project,
+    } = await setup('write');
     const configVersion = 'trusted-arrival-intake';
     const boards = createTriageWorkRegistry();
     const service = new GithubRules({
@@ -1378,8 +1394,17 @@ describe('GithubRules', () => {
   });
 
   it('moves a trusted issue through Intake to Triage with one investigation and rematerializes it after deletion', async () => {
-    const { boards: storedBoards, github, sourceControl, integrationStorage, workItems, projects, intake, project, projectRepository } =
-      await setup('write');
+    const {
+      boards: storedBoards,
+      github,
+      sourceControl,
+      integrationStorage,
+      workItems,
+      projects,
+      intake,
+      project,
+      projectRepository,
+    } = await setup('write');
     const configVersion = 'test-web-policy';
     const transitionService = new FactoryTransitionService({
       storage: workItems,
@@ -1676,6 +1701,62 @@ describe('GithubRules', () => {
         }),
       ]),
     );
+  });
+
+  it('matches a card filed by hand from the issue lookup instead of filing a second one', async () => {
+    const { github, sourceControl, integrationStorage, workItems, projects, intake, project } = await setup('write');
+    const lookup = githubIntakeLookup({
+      sourceControl: () => sourceControl,
+      getRepositoryCollaboratorPermission: github.getRepositoryCollaboratorPermission,
+      fetchIssueState: async () => ({
+        title: 'Issue 42',
+        url: 'https://github.com/acme/repo/issues/42',
+        state: 'open',
+        labels: [],
+        assignees: [],
+        author: 'maintainer',
+      }),
+      fetchPullRequestState: async () => undefined,
+    });
+    const found = await lookup.lookup(
+      { orgId: 'org-1', factoryProjectId: project.id },
+      'https://github.com/acme/repo/issues/42',
+    );
+    if (found?.status !== 'found') throw new Error('expected the issue');
+    // What factory_create_work_item files for a linked issue.
+    const filed = await workItems.upsert({
+      orgId: 'org-1',
+      userId: 'user-1',
+      factoryProjectId: project.id,
+      input: {
+        externalSource: found.filing.externalSource,
+        title: found.title,
+        stages: ['intake'],
+        metadata: found.filing.metadata,
+      },
+    });
+    const service = new GithubRules({
+      github,
+      sourceControl,
+      integrationStorage,
+      projects,
+      intake,
+      storage: workItems,
+      boards: createTriageWorkRegistry(),
+      configVersion: 'factory-config-v1',
+    });
+
+    await service.ingest(issueOpened('delivery-hand-filed-issue'));
+
+    expect((await workItems.list({ orgId: 'org-1', factoryProjectId: project.id })).map(card => card.id)).toEqual([
+      filed.item.id,
+    ]);
+    expect(await workItems.listDeferredDecisions('org-1', project.id)).toEqual([
+      expect.objectContaining({
+        workItemId: filed.item.id,
+        decision: expect.objectContaining({ source: 'github-issue' }),
+      }),
+    ]);
   });
 
   it('materializes and starts the first Review pass when a trusted maintainer requests Factory', async () => {
@@ -7706,7 +7787,12 @@ describe.each(['libsql', ...(postgresUrl ? ['postgres'] : [])])('GitHub close an
     };
   }
 
-  async function harness(input: { board?: string; stages: string[]; rules?: Partial<GithubEventRules>; pullRequest?: true }) {
+  async function harness(input: {
+    board?: string;
+    stages: string[];
+    rules?: Partial<GithubEventRules>;
+    pullRequest?: true;
+  }) {
     const seeded = await setup(
       'write',
       input.rules,
@@ -8137,7 +8223,7 @@ describe.each(['libsql', ...(postgresUrl ? ['postgres'] : [])])(
     // An older project's close rule sent any issue card back to Intake, and the close handler skipped
     // an outsider's linked pull request nobody picked. The skip is the rule's condition now; the
     // project's next read writes it into the stored rule.
-    const projects = ['a new project', "an older project whose close rule predates it"] as const;
+    const projects = ['a new project', 'an older project whose close rule predates it'] as const;
     async function closeRuleOf(h: Awaited<ReturnType<typeof harness>>, project: (typeof projects)[number]) {
       const scope = { orgId: 'org-1', factoryProjectId: h.project.id };
       const where = { org_id: scope.orgId, factory_project_id: scope.factoryProjectId };
@@ -9278,33 +9364,30 @@ describe.each(['libsql', ...(postgresUrl ? ['postgres'] : [])])(
     it.each([
       ['Factory recorded opening it from the card', true],
       ["it is on the card's own branch", false],
-    ])(
-      "keeps a pull request off another repository's Dependabot alert card, though %s",
-      async (_why, recorded) => {
-        const h = await harness('read');
-        const work = await h.card(
-          {
-            ...dependabotAlert,
-            externalSource: {
-              ...dependabotAlert.externalSource,
-              externalId: 'acme/other#dependabot-5',
-              url: 'https://github.com/acme/other/security/dependabot/5',
-            },
-            metadata: { ...dependabotAlert.metadata, identifier: 'acme/other#dependabot-5', repository: 'acme/other' },
+    ])("keeps a pull request off another repository's Dependabot alert card, though %s", async (_why, recorded) => {
+      const h = await harness('read');
+      const work = await h.card(
+        {
+          ...dependabotAlert,
+          externalSource: {
+            ...dependabotAlert.externalSource,
+            externalId: 'acme/other#dependabot-5',
+            url: 'https://github.com/acme/other/security/dependabot/5',
           },
-          'execute',
-        );
-        if (recorded) await h.provenance(work.id);
+          metadata: { ...dependabotAlert.metadata, identifier: 'acme/other#dependabot-5', repository: 'acme/other' },
+        },
+        'execute',
+      );
+      if (recorded) await h.provenance(work.id);
 
-        await h.open(FACTORY_LOGIN, branchOf(work));
+      await h.open(FACTORY_LOGIN, branchOf(work));
 
-        const cards = await h.cards();
-        expect(cards).toHaveLength(2);
-        const alert = cards.find(card => card.id === work.id)!;
-        expect(alert).toMatchObject({ stages: ['execute'] });
-        expect(sourceTypes(alert)).toEqual(['dependabot-alert']);
-      },
-    );
+      const cards = await h.cards();
+      expect(cards).toHaveLength(2);
+      const alert = cards.find(card => card.id === work.id)!;
+      expect(alert).toMatchObject({ stages: ['execute'] });
+      expect(sourceTypes(alert)).toEqual(['dependabot-alert']);
+    });
 
     it("gives Factory's pull request a card of its own when the card that wrote it is already Done", async () => {
       const h = await harness('read');
