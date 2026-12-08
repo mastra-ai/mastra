@@ -1,4 +1,4 @@
-import { Check, CircleAlert, FolderGit2, X } from 'lucide-react';
+import { Check, CircleAlert, FolderGit2, X, Zap } from 'lucide-react';
 import { useEffect, useMemo, useRef, useState } from 'react';
 import type { ReactNode } from 'react';
 import { z } from 'zod/v4';
@@ -59,8 +59,8 @@ function repoStepWords(
   const sha = shortSha(step.args[1]);
   const command = step.action === 'setup' && step.args[0] ? `: ${step.args[0]}` : '';
   if (step.action === 'install') return 'Install build helpers';
-  if (step.action === 'workspace-done') return muted('Finish workspace setup');
-  if (step.action === 'workspace-setup') return `Workspace setup: ${step.args[0] ?? ''}`;
+  if (step.action === 'workspace-done') return muted('Finish');
+  if (step.action === 'workspace-setup') return `Setup ${step.args[0] ?? ''}`;
   if (step.action === 'done') return muted(`Finish ${repo}`);
   const words: Record<string, { running: string; ok: string; failed: string; plain: string }> = {
     clone: {
@@ -116,8 +116,11 @@ function RepoBadge({ dir, repo }: { dir: string; repo: RepoInfo | undefined }) {
   );
 }
 
-/** How a step went, in a fixed-width slot at the start of every step line so the step numbers line up. */
-function StepStatus({ status, label }: { status: StepState; label: string | undefined }) {
+/**
+ * How a step went, in a fixed-width slot at the start of every step line so the step numbers line up.
+ * A step with no outcome to show can put its own `idle` icon there instead.
+ */
+function StepStatus({ status, label, idle }: { status: StepState; label: string | undefined; idle?: ReactNode }) {
   const icon =
     status === 'running' ? (
       <Spinner size="sm" aria-label={label} />
@@ -125,7 +128,9 @@ function StepStatus({ status, label }: { status: StepState; label: string | unde
       <Check aria-label={label} className="size-icon-sm text-badge-green-foreground" strokeWidth={3} />
     ) : status === 'failed' ? (
       <X aria-label={label} className="size-icon-sm text-destructive-indicator" strokeWidth={3} />
-    ) : undefined;
+    ) : (
+      idle
+    );
   return (
     <span className="mr-2 inline-flex w-4 shrink-0 justify-center">
       {icon && label && (
@@ -184,6 +189,7 @@ function StepContent({
 }) {
   const repoStep = step && step.action in ACTIONS ? step : undefined;
   const status = outcome?.status === 'failed' ? 'failed' : outcome ? 'ok' : running ? 'running' : 'none';
+  const setupStep = step?.action === 'workspace-setup' || step?.action === 'workspace-done';
   return (
     <span
       className={cn(
@@ -192,9 +198,27 @@ function StepContent({
         status === 'failed' && 'text-destructive-indicator',
       )}
     >
-      <StepStatus status={status} label={statusLabel(status, step, outcome)} />
+      <StepStatus
+        status={status}
+        label={setupStep && status === 'none' ? 'Setup command' : statusLabel(status, step, outcome)}
+        idle={setupStep ? <WorkspacesIcon aria-label="Setup command" className="size-icon-sm" /> : undefined}
+      />
       {label && <span className="mr-2 text-muted-foreground">{label}</span>}
-      {cached && <span className="mr-2 font-semibold text-badge-green-foreground">CACHED</span>}
+      {cached && (
+        <Tooltip>
+          <TooltipTrigger
+            render={
+              <Zap
+                aria-label="Cached"
+                className="mr-2 size-icon-sm shrink-0 fill-current text-badge-green-foreground"
+              />
+            }
+          />
+          <TooltipContent side="top">
+            Loaded from cache: nothing this step uses changed since an earlier build
+          </TooltipContent>
+        </Tooltip>
+      )}
       {repoStep ? (
         <>
           <RepoBadge dir={repoStep.repo ?? ''} repo={repo} />
@@ -210,11 +234,8 @@ function StepContent({
             <span className="ml-2">exit code {outcome.exitCode}</span>
           )}
         </>
-      ) : step?.action === 'workspace-setup' || step?.action === 'workspace-done' ? (
+      ) : setupStep ? (
         <span className={cn('inline-flex items-center', step.action === 'workspace-done' && 'text-muted-foreground')}>
-          <Badge size="xs" emphasis="subtle" icon={<WorkspacesIcon />} className="mr-2 align-middle font-sans">
-            workspace
-          </Badge>
           {step.action === 'workspace-done' ? (
             <span>Finish</span>
           ) : (
@@ -241,7 +262,6 @@ function stepMark(outcome: BuildLogLine['outcome']): string {
   return '';
 }
 
-/** One parsed build log line as a LogView line: its step label, CACHED mark, and repository steps in words. */
 /** The icon for a repository hosted at `url`: GitHub, GitLab, or a plain git folder for any other host. */
 function hostIcon(url: string): ReactNode {
   let host = '';
@@ -255,6 +275,7 @@ function hostIcon(url: string): ReactNode {
   return <FolderGit2 />;
 }
 
+/** One parsed build log line as a LogView line: its step label, CACHED mark, and repository steps in words. */
 function toViewLine(
   line: BuildLogLine,
   number: number,
