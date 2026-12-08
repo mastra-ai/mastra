@@ -1493,7 +1493,7 @@ Limits of held messages:
 
 - Delivery is usually about a minute late. Without a configured pubsub, a message for a session that isn't loaded also waits for this process's next 10-second dispatcher tick after the once-a-minute pass brings the session back.
 - A slot counts from when the message was sent, or for a held message from its scheduled time. After the dispatcher has been down, overdue messages go out together, so more than 10 can reach one thread in 10 minutes.
-- Within one dispatch pass, due messages go out by priority, then age, so a sender's `high` reply can overtake its earlier `medium` message.
+- Within each batch of due messages the dispatcher reads, a thread's messages go out by priority, then age, so a sender's `high` reply can overtake its earlier `medium` message.
 - A late message reaches a busy session in full, where a `high` message under the cap would first arrive as a summary. A late `low` message never wakes an idle session.
 - A message can arrive twice, since two dispatch passes can pick it up. A failed delivery is retried on each pass, and after five failed attempts it is marked failed and Factory stops retrying it.
 - Bringing back a session that isn't loaded needs `auth`. Without it, the message waits until something else loads the session (see [Unloading idle sessions](#unloading-idle-sessions)).
