@@ -910,8 +910,9 @@ type AgentThreadRuntimeState = {
    * Streams this process registered on a thread. A retained backend replays a registration to every later
    * subscription, including one opened after the run ended here and its record was dropped, and the ending process
    * of a produced run may not have published the run's end yet. Such a replay names a run nothing consumes: it is
-   * still shown, but never becomes the thread's active run again. The suspended-run sweep drops a record without
-   * ending its run, so it removes the stream from this set.
+   * still shown, but never becomes the thread's active run again. A stream is listed again when its run ends here, so
+   * newer registrations can't push it out before then. The suspended-run sweep drops a record without ending its run,
+   * so it removes the stream from this set.
    */
   registeredStreamIds: ReturnType<typeof createRecentRequests<true>>;
   claimedThreadOwners: Map<string, ClaimedThreadOwner<any>>;
@@ -7634,6 +7635,10 @@ export class AgentThreadStreamRuntime {
       record.lifecycle = 'completed';
       this.#clearSuspendedRun(state, record.runId);
       state.threadRunsByStreamId.delete(record.streamId);
+      // The list keeps only the newest streams, so newer runs can push out a long run's stream before it ends. Listing
+      // it again as it ends means it only has to stay listed until the worker puts the end on the thread.
+      state.registeredStreamIds.delete(record.streamId);
+      state.registeredStreamIds.set(record.streamId, true);
       // A same-instance resume leaves the run's suspended half registered under
       // its older streamId. Once the run ends both halves are saved, so drop it,
       // or a later subscriber is handed that half again as if it were new.

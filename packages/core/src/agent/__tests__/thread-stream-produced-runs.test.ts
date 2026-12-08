@@ -2787,4 +2787,56 @@ describe('a message sent right after a produced run answered, from a chat that s
     },
     60_000,
   );
+
+  it('starts a run for the message when newer runs pushed the run that answered off the process list', async () => {
+    // A process lists the streams it registered, keeping only the newest, so newer runs can push out a long run's
+    // stream before that run ends.
+    const lists: { get(id: string): unknown; delete(id: string): void }[] = [];
+    vi.doMock('../recent-requests', async importOriginal => {
+      const actual = await importOriginal<typeof import('../recent-requests')>();
+      return {
+        ...actual,
+        createRecentRequests: <T>(max?: number) => {
+          const list = actual.createRecentRequests<T>(max);
+          lists.push(list);
+          return list;
+        },
+      };
+    });
+    onTestFinished(() => vi.doUnmock('../recent-requests'));
+    const c = await cluster({ toolCalls: 1 });
+    const api = await c.boot('api', { workers: false });
+    const worker = await c.boot('worker', { workers: true });
+    api.connection.backlog = c.keptEvents;
+    const runEnd = Promise.withResolvers<void>();
+    worker.connection.holdPublish = (topic, event) =>
+      topic === c.threadTopic && (event.data as { type?: string }).type === 'run-completed'
+        ? runEnd.promise
+        : undefined;
+    onTestFinished(() => runEnd.resolve());
+    const target = { resourceId: RESOURCE, threadId: c.threadId };
+
+    const chat = await follow(api.agent, c.threadId);
+    await api.agent.sendMessage('first message', target).accepted;
+    await waitFor(() => expect(chat.toolCalls()).toHaveLength(1));
+    const registration = c
+      .keptEvents(c.threadTopic)
+      .find(event => (event.data as { type?: string }).type === 'run-registered');
+    const streamId = (registration?.data as { streamId?: string } | undefined)?.streamId;
+    const listing = lists.filter(list => streamId !== undefined && list.get(streamId) === true);
+    expect(listing).toHaveLength(1);
+    for (const list of listing) list.delete(streamId!);
+    c.openTools();
+    await waitFor(() => expect(chat.types()).toContain('finish'));
+    await waitFor(() => expect(api.activeRunId()).toBeUndefined());
+    chat.unsubscribe();
+
+    const again = await follow(api.agent, c.threadId);
+    await waitFor(() => expect(again.types()).toContain('finish'));
+    await api.agent.sendMessage('second message', target).accepted;
+    again.unsubscribe();
+    runEnd.resolve();
+
+    await waitFor(() => expect(c.runsStarted).toEqual(['first message', 'second message']));
+  }, 60_000);
 });
