@@ -216,8 +216,8 @@ export function createSessionAccessGuard({
 
   /**
    * A reader may open a running session on the thread it's on, or bring a
-   * stopped one back onto one of its stored threads: neither starts anything
-   * or changes what others see.
+   * stopped one back onto its own stored thread (the one sharing its id):
+   * neither starts anything, moves the session, or changes what others see.
    */
   const readerMayOpen = async (
     target: { sessionIds: string[]; resourceIds: string[] },
@@ -226,11 +226,15 @@ export function createSessionAccessGuard({
     const sessionId = target.sessionIds[0];
     const lookup = controller();
     if (!sessionId || !lookup) return false;
+    const named = target.resourceIds[0];
     const live = await lookup.getSession(sessionId);
-    if (live) return !threadId || threadId === live.thread.getId();
-    if (!threadId) return false;
+    if (live) {
+      if (named && named !== live.identity.getResourceId()) return false;
+      return !threadId || threadId === live.thread.getId();
+    }
+    if (threadId !== sessionId) return false;
     const stored = await lookup.queryThreadById({ threadId });
-    return stored !== null && stored.resourceId === (target.resourceIds[0] ?? (await sessionResourceId(sessionId)));
+    return stored !== null && (!named || named === stored.resourceId);
   };
 
   return async (c, next) => {

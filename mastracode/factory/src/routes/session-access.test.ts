@@ -43,6 +43,8 @@ const threadResources = new Map([
   [FACTORY_OWNED_ID, FACTORY_ID],
   // A thread the owner opened from a session, addressed directly as if it were a session.
   ['owner-side-thread', 'owner'],
+  // A thread on the teammate's own resource.
+  ['teammate-thread', 'teammate'],
 ]);
 
 const controller: SessionResourceLookup = {
@@ -224,6 +226,7 @@ describe('createSessionAccessGuard', () => {
       { sessionId: SHARED_ID, threadId: 'newer-thread' },
       // A stopped session comes back onto its own stored thread.
       { sessionId: FACTORY_OWNED_ID, threadId: FACTORY_OWNED_ID },
+      { sessionId: FACTORY_OWNED_ID, threadId: FACTORY_OWNED_ID, resourceId: FACTORY_ID },
     ]) {
       expect((await open(viewer, body)).status, JSON.stringify(body)).toBe(200);
     }
@@ -235,8 +238,12 @@ describe('createSessionAccessGuard', () => {
       // Would start a thread, or bind whichever the session picks.
       { sessionId: FACTORY_OWNED_ID, threadId: 'another-thread' },
       { sessionId: FACTORY_OWNED_ID },
-      // Another resource's thread.
+      // Another session's thread, even on the same resource, or one on a resource the body names.
+      { sessionId: FACTORY_OWNED_ID, threadId: SHARED_ID },
       { sessionId: FACTORY_OWNED_ID, threadId: PRIVATE_ID },
+      { sessionId: FACTORY_OWNED_ID, threadId: 'teammate-thread', resourceId: 'teammate' },
+      { sessionId: FACTORY_OWNED_ID, threadId: FACTORY_OWNED_ID, resourceId: 'teammate' },
+      { sessionId: SHARED_ID, resourceId: 'teammate' },
       // Would start a session.
       { sessionId: '00000000-0000-4000-8000-0000000000b1' },
       { resourceId: FACTORY_ID },
