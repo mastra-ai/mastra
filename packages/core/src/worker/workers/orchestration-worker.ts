@@ -25,6 +25,20 @@ export interface OrchestrationWorkerConfig {
    * A rejection redelivers it. Without this, every event runs on the worker's own Mastra.
    */
   resolveMastra?: (event: Event) => Promise<ResolvedMastra | undefined>;
+  /**
+   * For terminal events handled by this worker's processor, awaited before publishing
+   * the terminal result or deleting the snapshot. Must be idempotent.
+   * A rejection withholds finish publication and asks the transport to redeliver.
+   * Callback and finish publication failures, and failures after the finish was published,
+   * retry without the delivery attempt cap; other failures handling the terminal event keep
+   * the normal delivery budget, counted per process and reset when the process restarts.
+   * Only Redis Streams and Valkey Streams bypass their transport delivery cap;
+   * local-only deliveries retry in memory and do not survive process restart.
+   * Delegated events are handled by the run owner's processor, not this worker's.
+   * To observe delegated runs, all processors that can own those runs
+   * must configure it; the in-process Mastra handler does not invoke it.
+   */
+  onWorkflowTerminal?: (event: Pick<Event, 'type' | 'runId' | 'data'>) => Promise<void>;
 }
 
 interface ResolvedProcessor {
@@ -59,6 +73,7 @@ export class OrchestrationWorker extends MastraWorker {
   #processors = new WeakMap<Mastra, WorkflowEventProcessor>();
   #strategy?: StepExecutionStrategy;
   #running = false;
+  #starting?: Promise<void>;
   #releaseConsumer?: () => void;
 
   constructor(config: OrchestrationWorkerConfig = {}) {
@@ -106,7 +121,11 @@ export class OrchestrationWorker extends MastraWorker {
   #processorFor(mastra: Mastra): WorkflowEventProcessor {
     let processor = this.#processors.get(mastra);
     if (!processor) {
-      processor = new WorkflowEventProcessor({ mastra, stepExecutionStrategy: this.#strategy });
+      processor = new WorkflowEventProcessor({
+        mastra,
+        stepExecutionStrategy: this.#strategy,
+        onWorkflowTerminal: this.#config.onWorkflowTerminal,
+      });
       this.#processors.set(mastra, processor);
     }
     return processor;
@@ -129,15 +148,33 @@ export class OrchestrationWorker extends MastraWorker {
 
   async start(): Promise<void> {
     if (this.#running) return;
+    // Concurrent callers share one in-flight start so only one transport subscribes.
+    this.#starting ??= this.#start().finally(() => {
+      this.#starting = undefined;
+    });
+    return this.#starting;
+  }
+
+  override whenStarted(): Promise<void> {
+    return this.#starting ?? Promise.resolve();
+  }
+
+  async #start(): Promise<void> {
     if (!this.deps) throw new Error('OrchestrationWorker: call init() before start()');
 
     const group = this.#config.group ?? ORCHESTRATION_GROUP;
-    this.#transport = new PullTransport({ pubsub: this.deps.pubsub, group, logger: this.deps.logger });
+    const transport = new PullTransport({
+      pubsub: this.deps.pubsub,
+      group,
+      logger: this.deps.logger,
+      uncappedEventTypes: this.#config.onWorkflowTerminal ? ['workflow.end', 'workflow.fail'] : undefined,
+    });
 
-    await this.#transport.start({
+    await transport.start({
       route: (event, ack, nack, extend) => this.#processEvent(event, ack, nack, extend),
     });
 
+    this.#transport = transport;
     this.#running = true;
     const processor = this.#processor;
     if (processor) {
@@ -146,6 +183,7 @@ export class OrchestrationWorker extends MastraWorker {
   }
 
   async stop(options?: WorkerStopOptions): Promise<void> {
+    await this.#starting?.catch(() => {});
     if (!this.#running) return;
 
     this.#releaseConsumer?.();
@@ -160,7 +198,12 @@ export class OrchestrationWorker extends MastraWorker {
     }
   }
 
+  /** True once started, and while a start is in flight, so callers that gate stop() on it don't skip a starting worker. */
   get isRunning(): boolean {
+    return this.#running || this.#starting !== undefined;
+  }
+
+  override get isStarted(): boolean {
     return this.#running;
   }
 

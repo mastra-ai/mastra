@@ -60,10 +60,10 @@ describe('web OM config routes', () => {
 
     // Intent stays `auto`; the effective model follows the factory default's
     // provider through the shared low-cost OM pack.
-    expect(config.observer).toMatchObject({ model: 'auto', effectiveModelId: 'anthropic/claude-haiku-4-5' });
-    expect(config.reflector).toMatchObject({ model: 'auto', effectiveModelId: 'anthropic/claude-haiku-4-5' });
+    expect(config.observer).toMatchObject({ model: 'auto', effectiveModelId: 'anthropic/claude-haiku-5-5' });
+    expect(config.reflector).toMatchObject({ model: 'auto', effectiveModelId: 'anthropic/claude-haiku-5-5' });
     // Deprecated flat aliases mirror the effective model, never the intent.
-    expect(config.observerModelId).toBe('anthropic/claude-haiku-4-5');
+    expect(config.observerModelId).toBe('anthropic/claude-haiku-5-5');
     expect(config.observationThreshold).toBe(30_000);
     expect(config.observeAttachments).toBe('auto');
   });

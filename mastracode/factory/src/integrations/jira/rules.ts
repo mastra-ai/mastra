@@ -176,9 +176,7 @@ export class JiraRules {
     const boardEvent = boardEventFor(context);
     if (boardEvent) context.boardEvent = boardEvent;
 
-    const ownedByDeployment = deploymentOwnsEvent(
-      this.options.jiraRules,
-      boardEventHandlers(this.#boards(input), eventBoardId(context), 'jira'),
+    const ownedByDeployment = deploymentOwnsEvent(boardEventHandlers(this.#boards(input), eventBoardId(context), 'jira'),
       context.event,
     );
     const rule = selectEventRule(

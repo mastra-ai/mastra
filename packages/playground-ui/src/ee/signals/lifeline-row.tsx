@@ -6,9 +6,6 @@ import { lifelineConnectors, lifelineSegments } from './theme-lifelines-data';
 import type { ThemeLifeline, ThemeLifelinePoint } from './theme-lifelines-data';
 import type { ThemeSnapshot, TraceSignalName } from './types';
 import { Txt } from '@/ds/components/Txt';
-import { controlStateColorTransition } from '@/ds/primitives/transitions';
-import { quietTextHoverInGroup } from '@/ds/primitives/typography';
-import { cn } from '@/lib/utils';
 
 const TRACK_HEIGHT = 28;
 const MAX_BAR_HEIGHT = 22;
@@ -61,12 +58,7 @@ export function LifelineRow({
       aria-label={`${row.label}: present in ${row.points.length} of ${snapshots.length} landmarks`}
       className={`group flex items-center gap-3 rounded-md hover:bg-fill-subtle ${isPersistent ? '' : 'opacity-55 hover:opacity-100'}`}
     >
-      <Txt
-        as="span"
-        variant="caption"
-        className={cn(quietTextHoverInGroup, controlStateColorTransition, 'w-52 shrink-0 truncate text-right')}
-        title={row.label}
-      >
+      <Txt as="span" variant="caption" truncate align="end" quiet="group" className="w-52 shrink-0" title={row.label}>
         {row.label}
       </Txt>
       <div className="relative mx-2 h-7 min-w-0 flex-1 border-b border-border">
@@ -117,7 +109,7 @@ export function LifelineRow({
           );
         })}
       </div>
-      <Txt as="span" variant="caption" tone="muted" className="w-9 shrink-0 tabular-nums">
+      <Txt as="span" variant="caption" tone="muted" numeric className="w-9 shrink-0">
         {row.points.length}/{snapshots.length}
       </Txt>
     </li>

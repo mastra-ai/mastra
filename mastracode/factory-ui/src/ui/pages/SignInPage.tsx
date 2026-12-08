@@ -89,7 +89,7 @@ function CredentialSignInForm({ returnTo, signUpDisabled }: { returnTo: string; 
   };
 
   return (
-    <Form onSubmit={handleSubmit} className="w-full gap-5">
+    <Form onSubmit={handleSubmit} className="w-full gap-4">
       {mode === 'sign-up' ? (
         <Field>
           <FieldLabel>Name</FieldLabel>
@@ -190,8 +190,8 @@ export function SignInPage() {
 
   return (
     <main className="bg-background text-foreground min-h-dvh">
-      <div className="mx-auto grid min-h-dvh w-full max-w-7xl grid-cols-1 px-6 sm:px-10 lg:grid-cols-[minmax(380px,0.82fr)_minmax(540px,1.18fr)]">
-        <section className="relative z-3 flex max-w-xl flex-col justify-center py-11 lg:py-17">
+      <div className="mx-auto grid min-h-dvh w-full max-w-7xl grid-cols-1 px-6 sm:px-12 lg:grid-cols-[minmax(380px,0.82fr)_minmax(540px,1.18fr)]">
+        <section className="relative z-3 flex max-w-xl flex-col justify-center py-12 lg:py-16">
           <Txt as="h1" variant="hero" className="max-w-xl text-balance">
             Build with an agent factory
           </Txt>
@@ -200,7 +200,7 @@ export function SignInPage() {
             review.
           </Txt>
 
-          <section aria-label="Authentication" className="mt-10 w-full max-w-md lg:mt-12">
+          <section aria-label="Authentication" className="mt-8 w-full max-w-md lg:mt-12">
             {authError && !customDomainBlocked ? (
               <Notice
                 variant="destructive"

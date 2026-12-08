@@ -20,7 +20,8 @@ import { SettingsContainer } from '@/ds/new/settings';
 import { cn } from '@/utils/cn';
 
 export const DEFAULTS_HEADER_CLASS = 'flex flex-wrap items-center gap-x-3 gap-y-2';
-export const DEFAULTS_CONTENT_CLASS = 'flex flex-col gap-3 pt-3';
+/** Stacks the packs and providers under a defaults header. The space above it comes from the parent. */
+export const DEFAULTS_BODY_CLASS = 'flex flex-col gap-3';
 
 export function DefaultsIdentity({ defaults, className }: { defaults: ModelDefaults; className?: string }) {
   return (
@@ -73,10 +74,12 @@ export function DefaultsCard({
               )}
             </div>
           </header>
-          <CollapsibleContent className={DEFAULTS_CONTENT_CLASS}>
-            {packs}
-            <hr className="h-px border-0 bg-border" />
-            {providers}
+          <CollapsibleContent gap="list">
+            <div className={DEFAULTS_BODY_CLASS}>
+              {packs}
+              <hr className="h-px border-0 bg-border" />
+              {providers}
+            </div>
           </CollapsibleContent>
         </Collapsible>
       </section>

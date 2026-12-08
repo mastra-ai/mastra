@@ -1929,6 +1929,48 @@ describe('audit trail', () => {
     expect(events).toEqual([expect.objectContaining({ actorId: 'agent:binding-7', actorType: 'agent' })]);
   });
 
+  it('reenters the selected held phase for a multi-stage board card', async () => {
+    const seed = await createFactoryStorageForTests();
+    const item = await createItem(seed.workItems, { stages: ['planning', 'execute'] });
+    const service = new FactoryTransitionService({ storage: seed.workItems, configVersion: 'retry-test' });
+
+    const retry = {
+      ...request(item, { stage: 'execute', identity: 'board-retry' }),
+      cause: 'card_action' as const,
+      reenter: true,
+    };
+    const attention = { state: 'needs_attention', board: retry.board, phase: 'execute' } as const;
+    const result = await service.transition(retry, attention);
+
+    expect(result).toMatchObject({ status: 'accepted', stage: 'execute' });
+    const updated = await seed.workItems.get({ orgId: 'org-1', id: item.id });
+    expect(updated?.stages).toEqual(['execute']);
+  });
+
+  it.each([
+    { stage: 'execute', phase: undefined, code: 'invalid_transition' },
+    { stage: 'execute', phase: 'planning', code: 'invalid_transition' },
+    { stage: 'execute', phase: 'execute', running: true, code: 'invalid_transition' },
+    { stage: 'planning', phase: 'planning', notHeld: true, code: 'invalid_transition' },
+    { stage: 'done', phase: 'done', code: 'invalid_transition' },
+    { stage: 'execute', phase: 'execute', stale: true, code: 'stale' },
+  ])('rejects multi-stage Retry with invalid evidence or revision (%j)', async scenario => {
+    const seed = await createFactoryStorageForTests();
+    const item = await createItem(seed.workItems, {
+      stages: scenario.notHeld ? ['done', 'execute'] : ['planning', 'execute', 'done'],
+    });
+    const service = new FactoryTransitionService({ storage: seed.workItems, configVersion: 'retry-test' });
+    const retry = request(item, { stage: scenario.stage, identity: 'board-retry' });
+    const result = await service.transition(
+      { ...retry, cause: 'card_action', reenter: true, expectedRevision: item.revision + Number(!!scenario.stale) },
+      scenario.phase
+        ? { state: scenario.running ? 'running' : 'needs_attention', board: retry.board, phase: scenario.phase }
+        : undefined,
+    );
+    expect(result).toMatchObject({ status: 'rejected', code: scenario.code });
+    expect((await seed.workItems.get({ orgId: 'org-1', id: item.id }))?.stages).toEqual(item.stages);
+  });
+
   it('records a re-entry onto the stage the card already holds', async () => {
     const seed = await createFactoryStorageForTests();
     const item = await createItem(seed.workItems, { stages: ['planning'] });

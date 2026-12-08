@@ -39,7 +39,7 @@ import { IconTag } from '@/ds/icons/central/IconTag';
  */
 
 const meta: Meta = {
-  title: 'Composite/Toolbar audit',
+  title: 'Design System/Composite/Toolbar audit',
   parameters: { layout: 'fullscreen' },
 };
 export default meta;
@@ -144,7 +144,7 @@ function ColumnsMenu() {
 function SourceSelect() {
   return (
     <Select defaultValue="all">
-      <SelectTrigger aria-label="Source" size="sm" className="w-auto whitespace-nowrap">
+      <SelectTrigger aria-label="Source" size="sm" className="w-auto">
         <SelectValue placeholder="Select an option" />
       </SelectTrigger>
       <SelectContent>
@@ -200,7 +200,7 @@ function StandalonePicker() {
 
 function Case({ name, source, children }: { name: string; source: string; children: ReactNode }) {
   return (
-    <section className="grid gap-2 border-b border-border py-5">
+    <section className="grid gap-2 border-b border-border py-4">
       <div className="flex items-baseline gap-3">
         <Txt variant="label">{name}</Txt>
         <Txt variant="caption" tone="muted" font="mono">
@@ -215,7 +215,7 @@ function Case({ name, source, children }: { name: string; source: string; childr
 function Group({ title, children }: { title: string; children: ReactNode }) {
   return (
     <div className="grid">
-      <Txt variant="heading" className="pt-6">
+      <Txt variant="heading" className="mt-6">
         {title}
       </Txt>
       {children}

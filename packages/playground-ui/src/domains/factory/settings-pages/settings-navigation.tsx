@@ -99,7 +99,7 @@ export function SettingsNavigation({
           );
         })
       ) : (
-        <Txt as="p" variant="caption" role="status" className="px-3 py-2">
+        <Txt as="p" variant="caption" role="status" className="mx-3 my-2">
           No settings found.
         </Txt>
       )}

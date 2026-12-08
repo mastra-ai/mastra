@@ -1,6 +1,7 @@
 import { USER_SESSION_BRANCH_PREFIX } from '@internal/factory-contract';
 import type { AuthStorage } from '@mastra/code-sdk/auth/storage';
 import { RequestContext } from '@mastra/core/request-context';
+import type { ToolExecutionContext } from '@mastra/core/tools';
 import { createTool } from '@mastra/core/tools';
 
 import { z } from 'zod';
@@ -17,6 +18,7 @@ import {
   hydrateFactorySession,
   resolveFactorySessionModel,
 } from '../session/factory-session.js';
+import { slackPullRequestRequester } from '../session/pull-request-assignees.js';
 import type { ModelCredentialsStorage } from '../storage/domains/credentials/base.js';
 import type { CustomProvidersStorage } from '../storage/domains/custom-providers/base.js';
 import type { ModelDefaultsStorage } from '../storage/domains/model-defaults/base.js';
@@ -24,6 +26,7 @@ import type { FactoryProjectsStorage } from '../storage/domains/projects/base.js
 import type { WorkItemsStorage } from '../storage/domains/work-items/base.js';
 import { resolveSessionThread } from './deliver.js';
 import type { FactoryMessaging } from './messaging-tools.js';
+import { FACTORY_SLACK_SENDER_KEY } from './scope.js';
 import type { FactoryToolScope } from './scope.js';
 import { sessionModel } from './side-sessions.js';
 
@@ -223,7 +226,8 @@ export function createFactorySessionTools(
           ),
       })
       .strict(),
-    execute: async ({ prompt, title, model }) => {
+    execute: async ({ prompt, title, model }, context: ToolExecutionContext) => {
+      const requestContext = context?.requestContext;
       const parent = await deps.sessions.getBySessionId(scope.sessionId);
       const sourceControl = await deps.sessions.getSourceControlBySessionId(scope.sessionId);
       if (!parent || !sourceControl) throw new Error('This session has no Factory session row to start from.');
@@ -276,10 +280,11 @@ export function createFactorySessionTools(
         context: 'session',
       });
 
-      // Only the new row's owner as `user`. The tool call's context carries the
-      // interactive marker and the parent's controller entry; neither may reach the child.
+      // Keep the verified caller and Slack provenance, never the parent's controller or interactive marker.
       const kickoffContext = new RequestContext();
       kickoffContext.set('user', { workosId: scope.userId, organizationId: scope.orgId });
+      const slackRequester = requestContext && slackPullRequestRequester(requestContext);
+      if (slackRequester) kickoffContext.set(FACTORY_SLACK_SENDER_KEY, slackRequester);
 
       const tags = { factoryProjectId: scope.factoryProjectId, projectRepositoryId: ensured.projectRepositoryId };
       const session = await messaging.controller.createSession({

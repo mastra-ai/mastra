@@ -18,6 +18,7 @@ import type {
 import { MASTRA_AUTH_TOKEN_KEY, RequestContext, withoutLiveRequestKeys } from '../../../request-context';
 import { getNeedsApprovalFn, isApprovalExempt } from '../../../tools/toolchecks';
 import type { CoreTool, RequireToolApproval, ToolApprovalContext } from '../../../tools/types';
+import { refreshStepToolsForCaller } from '../../../utils';
 import type { Workspace } from '../../../workspace';
 import type { Agent } from '../../agent';
 import type { MessageList } from '../../message-list';
@@ -38,6 +39,7 @@ import type {
   DurableAgenticWorkflowInput,
   RegistryModelListEntry,
 } from '../types';
+import { leavesOutputProcessorsToCaller } from './call-output-processors';
 import { createRunMessageList } from './run-message-list';
 
 async function restoreWorkerToolsets(
@@ -131,33 +133,52 @@ export interface ResolveRuntimeOptions {
 
 export { restoreRequestContext };
 
-/** Rebuild a hydrated entry's starting tools for the caller of the segment now running. */
-async function rebuildToolsForSegment(
+/**
+ * Rebuild an entry's tools for the caller of the segment now running: the suspended step's tools,
+ * so an approved call runs with this caller, and the tools later steps start from.
+ */
+export async function rebuildToolsForSegment(
   mastra: Mastra,
   entry: RunRegistryEntry,
   {
     runId,
     agentId,
-    input,
+    agentVersionId,
+    state,
+    options,
     requestContext,
-  }: { runId: string; agentId: string; input: DurableAgenticWorkflowInput; requestContext: RequestContext },
+  }: {
+    runId: string;
+    agentId: string;
+    agentVersionId?: string;
+    state: Pick<DurableAgenticWorkflowInput['state'], 'threadId' | 'resourceId' | 'memoryConfig'>;
+    options?: DurableAgenticWorkflowInput['options'];
+    requestContext: RequestContext;
+  },
 ): Promise<Record<string, CoreTool>> {
-  const resolved = await resolveRunAgent(mastra, agentId, runId, input.agentVersionId);
+  const resolved = await resolveRunAgent(mastra, agentId, runId, agentVersionId);
   const agent = isDurableAgentLike(resolved) && resolved.agent !== resolved ? resolved.agent : resolved;
-  entry.baseTools = await agent.getToolsForExecution({
+  const callerTools = await agent.getToolsForExecution({
     runId,
-    threadId: input.state.threadId,
-    resourceId: input.state.resourceId,
+    threadId: state.threadId,
+    resourceId: state.resourceId,
     requestContext,
-    memoryConfig: input.state.memoryConfig,
-    autoResumeSuspendedTools: input.options?.autoResumeSuspendedTools,
-    clientTools: input.options?.clientTools as ToolsInput | undefined,
+    memoryConfig: state.memoryConfig,
+    autoResumeSuspendedTools: options?.autoResumeSuspendedTools,
+    clientTools: options?.clientTools as ToolsInput | undefined,
+    // A controller worker rebuilds its controller's toolsets, as the cold rebuilds below do.
+    toolsets: await restoreWorkerToolsets(mastra, requestContext, options?.toolsetToolNames),
     delegation: entry.delegation,
     methodType: entry.methodType ?? 'stream',
     backgroundTaskEnabled: Boolean(entry.backgroundTaskManager),
-    backgroundTaskPolicy: input.options?.backgroundTaskPolicy,
+    backgroundTaskPolicy: options?.backgroundTaskPolicy,
     model: entry.model,
   });
+  entry.tools = refreshStepToolsForCaller(entry.tools ?? {}, callerTools, requestContext);
+  entry.baseTools = callerTools;
+  entry.requestTools = callerTools;
+  // The rebuilt tools close over this context and write to it (e.g. the delegation bail flag).
+  entry.toolsRequestContext = requestContext;
   return entry.baseTools;
 }
 
@@ -208,7 +229,11 @@ export class DurableAgentNotFoundError extends Error {
   }
 }
 
-async function resolveRunAgent(
+/**
+ * The run's agent as this process registers it, pinned to the version the run started on.
+ * @throws DurableAgentNotFoundError when this process has no such agent or version
+ */
+export async function resolveRunAgent(
   mastra: Mastra,
   agentId: string,
   runId: string,
@@ -242,13 +267,16 @@ async function rebuildProcessorPipeline(options: {
   requestContext: RequestContext;
   emptyErrorProcessorOverride?: boolean;
   processorStates?: Map<string, ProcessorState>;
+  /** Set for a run whose call replaced the output processors: the agent's own are neither listed nor used. */
+  skipOutputProcessors?: boolean;
   logger?: { error?: (...args: any[]) => void };
 }) {
-  const { agent, agentId, requestContext, emptyErrorProcessorOverride, processorStates, logger } = options;
+  const { agent, agentId, requestContext, emptyErrorProcessorOverride, processorStates, skipOutputProcessors, logger } =
+    options;
 
   try {
     const inputProcessors = await agent.listInputProcessors?.(requestContext);
-    const outputProcessors = await agent.listOutputProcessors?.(requestContext);
+    const outputProcessors = skipOutputProcessors ? undefined : await agent.listOutputProcessors?.(requestContext);
     const errorProcessorOverride = emptyErrorProcessorOverride ? [] : undefined;
     const errorProcessors = (await agent.__resolveRunErrorProcessors?.(requestContext, errorProcessorOverride))
       ?.errorProcessors;
@@ -275,7 +303,9 @@ async function rebuildProcessorPipeline(options: {
 export async function resolveRunMemory(options: {
   mastra: Mastra;
   runId: string;
-  input: Pick<DurableAgenticWorkflowInput, 'agentId' | 'agentVersionId' | 'requestContextEntries'>;
+  input: Pick<DurableAgenticWorkflowInput, 'agentId' | 'agentVersionId' | 'requestContextEntries'> & {
+    state?: Pick<SerializableDurableState, 'scopeGrant'>;
+  };
   requestContext?: RequestContext;
 }): Promise<MastraMemory | undefined> {
   const { mastra, runId, input } = options;
@@ -283,7 +313,12 @@ export async function resolveRunMemory(options: {
   if (entry?.memory) return entry.memory;
   const agent = await resolveRunAgent(mastra, input.agentId, runId, input.agentVersionId);
   return agent.getMemory({
-    requestContext: restoreRequestContext(input.requestContextEntries, options.requestContext),
+    requestContext: restoreRequestContext(
+      input.requestContextEntries,
+      options.requestContext,
+      undefined,
+      input.state?.scopeGrant,
+    ),
   });
 }
 
@@ -358,6 +393,33 @@ function resolveBackgroundTasks(
     backgroundTaskManager: dispatchDisabled ? undefined : mastra.backgroundTaskManager,
     backgroundTasksConfig: agent.getBackgroundTasksConfig?.(),
   };
+}
+
+/**
+ * Called when a cold rebuild failed after the agent resolved. With a model list the step would still
+ * resolve a real model and run, but with no output processors, publishing model output a redaction
+ * processor exists to hide. So for an agent that has output processors the failure fails the step and
+ * the run. An agent without them keeps running without the dependency that failed, as before.
+ *
+ * @throws DurableProcessorRebuildError when the agent has output processors, or when listing them fails
+ */
+async function assertNoOutputProcessorsLost(
+  agent: Agent<any, any, any, any>,
+  agentId: string,
+  input: Pick<DurableAgenticWorkflowInput, 'requestContextEntries'>,
+  requestContext: RequestContext | undefined,
+  cause: unknown,
+): Promise<void> {
+  let outputProcessors: unknown[] | undefined;
+  try {
+    outputProcessors = await agent.listOutputProcessors(
+      restoreRequestContext(input.requestContextEntries, requestContext),
+    );
+  } catch {
+    // The same lookup the rebuild needs failed again, so the processors are unknown: fail closed.
+    throw new DurableProcessorRebuildError(agentId, cause);
+  }
+  if (outputProcessors?.length) throw new DurableProcessorRebuildError(agentId, cause);
 }
 
 /**
@@ -445,8 +507,15 @@ export async function resolveRuntimeDependencies(options: ResolveRuntimeOptions)
       tools = await rebuildToolsForSegment(mastra, globalEntry, {
         runId,
         agentId,
-        input,
-        requestContext: restoreRequestContext(input.requestContextEntries, options.requestContext),
+        agentVersionId: input.agentVersionId,
+        state: input.state,
+        options: input.options,
+        requestContext: restoreRequestContext(
+          input.requestContextEntries,
+          options.requestContext,
+          undefined,
+          input.state?.scopeGrant,
+        ),
       });
       globalEntry.toolsSegment = stepSegment;
     }
@@ -459,7 +528,12 @@ export async function resolveRuntimeDependencies(options: ResolveRuntimeOptions)
       // the workflow input (mirrors durable-agent.ts resume handling), so
       // request-scoped tools / workspace / memory / processors resolve with
       // the same configuration as the original call site.
-      const resolveRequestContext = restoreRequestContext(input.requestContextEntries, options.requestContext);
+      const resolveRequestContext = restoreRequestContext(
+        input.requestContextEntries,
+        options.requestContext,
+        undefined,
+        input.state?.scopeGrant,
+      );
       backgroundTasks = resolveBackgroundTasks(mastra, agent, input.options);
 
       tools = await agent.getToolsForExecution({
@@ -505,6 +579,9 @@ export async function resolveRuntimeDependencies(options: ResolveRuntimeOptions)
         requestContext: resolveRequestContext,
         emptyErrorProcessorOverride: input.options?.emptyErrorProcessorOverride,
         processorStates: globalEntry?.processorStates,
+        // A run whose call replaced the output processors runs none here, so a failure to list the
+        // agent's own must not fail it (the tool-call step skips them the same way).
+        skipOutputProcessors: leavesOutputProcessorsToCaller(input.options, globalEntry, options.requestContext, runId),
         logger,
       });
       inputProcessors = rebuiltProcessors.inputProcessors;
@@ -518,6 +595,16 @@ export async function resolveRuntimeDependencies(options: ResolveRuntimeOptions)
     } catch (error) {
       if (error instanceof DurableProcessorRebuildError || error instanceof DurableAgentNotFoundError) throw error;
       if ((input.options?.toolsetToolNames?.length ?? 0) > 0) throw error;
+      // A run whose call replaced the output processors runs none here, so losing the agent's own costs
+      // nothing. An entry an earlier step in this process filled with the processors and their states
+      // (the tool-call step's rebuild) still hands them to this step, so nothing is lost either.
+      const processorsKept = !!globalEntry?.outputProcessors && !!globalEntry.processorStates;
+      if (
+        rebuiltAgent &&
+        !processorsKept &&
+        !leavesOutputProcessorsToCaller(input.options, globalEntry, options.requestContext, runId)
+      )
+        await assertNoOutputProcessorsLost(rebuiltAgent, agentId, input, options.requestContext, error);
       logger?.debug?.(`[DurableAgent:${agentId}] Failed to get agent from Mastra: ${error}`);
       model = resolveModel(input.modelConfig, mastra);
     }
@@ -672,7 +759,12 @@ export async function rebuildRunToolsFromMastra(options: {
     const processorAgent = isDurableAgentLike(agent) && agent.agent !== agent ? agent.agent : agent;
     // Restore the caller's request context so request-scoped tools, workspace
     // and memory resolve with the same configuration as the original call.
-    const resolveRequestContext = restoreRequestContext(requestContextEntries, requestContext);
+    const resolveRequestContext = restoreRequestContext(
+      requestContextEntries,
+      requestContext,
+      undefined,
+      state.scopeGrant,
+    );
     const backgroundTasks = resolveBackgroundTasks(mastra, agent, execOptions);
 
     const tools = await agent.getToolsForExecution({

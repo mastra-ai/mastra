@@ -31,7 +31,7 @@ function ControlledMarkdownEditor(props: MarkdownEditorProps) {
 }
 
 const meta: Meta<typeof MarkdownEditor> = {
-  title: 'Composite/MarkdownEditor',
+  title: 'Design System/Composite/MarkdownEditor',
   component: MarkdownEditor,
   render: args => <ControlledMarkdownEditor {...args} />,
   decorators: [
@@ -50,6 +50,9 @@ const meta: Meta<typeof MarkdownEditor> = {
       options: ['default', 'inline'],
     },
     editable: {
+      control: { type: 'boolean' },
+    },
+    revealMarkupOnActiveLine: {
       control: { type: 'boolean' },
     },
   },
@@ -121,10 +124,67 @@ export const EmptyLineCue: Story = {
 
 export const SlashMenu: Story = {
   args: Default.args,
+  parameters: {
+    docs: {
+      description: {
+        story: 'The arrow keys move the highlight; Enter or Tab picks the highlighted block.',
+      },
+    },
+  },
   play: async ({ canvasElement }) => {
     putCaretOnEmptyLine(canvasElement);
     await user.keyboard('/');
-    await expect(await within(document.body).findByRole('listbox')).toBeVisible();
+    const menu = within(document.body);
+    await expect(await menu.findByRole('listbox')).toBeVisible();
+    // The menu ignores keys for its first 75ms, so a fast typist can't pick by accident.
+    await new Promise(resolve => setTimeout(resolve, 100));
+    await user.keyboard('{ArrowDown}{ArrowDown}');
+    await waitFor(() =>
+      expect(menu.getByRole('option', { name: /Heading 2/ })).toHaveAttribute('aria-selected', 'true'),
+    );
+  },
+};
+
+function putCaretAfter(canvasElement: HTMLElement, text: string) {
+  const view = editorIn(canvasElement);
+  view.focus();
+  view.dispatch({ selection: { anchor: view.state.doc.toString().indexOf(text) + text.length } });
+}
+
+const showsLine = (canvasElement: HTMLElement, text: string) =>
+  [...canvasElement.querySelectorAll('.cm-line')].some(line => line.textContent === text);
+
+export const MarkupOnActiveLine: Story = {
+  args: Default.args,
+  parameters: {
+    docs: {
+      description: {
+        story:
+          'The line being edited shows its markdown, here `## ` before the heading; the other lines stay rendered.',
+      },
+    },
+  },
+  play: async ({ canvasElement }) => {
+    putCaretAfter(canvasElement, '## Steps');
+    await waitFor(() => expect(showsLine(canvasElement, '## Steps')).toBe(true));
+  },
+};
+
+export const MarkupHiddenOnActiveLine: Story = {
+  args: {
+    ...Default.args,
+    revealMarkupOnActiveLine: false,
+  },
+  parameters: {
+    docs: {
+      description: {
+        story: 'With `revealMarkupOnActiveLine` off, the line being edited stays rendered like the others.',
+      },
+    },
+  },
+  play: async ({ canvasElement }) => {
+    putCaretAfter(canvasElement, '## Steps');
+    await waitFor(() => expect(showsLine(canvasElement, 'Steps')).toBe(true));
   },
 };
 

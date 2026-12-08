@@ -1,42 +1,24 @@
 {
-  "attachment": [
-    "Qwen/Qwen3.8-27B",
-    "ornith-ai/Ornith-1.5-35B-A3B",
-    "stepfun-ai/Step-5-Preview",
-    "zai-org/GLM-5.3-Flash"
-  ],
+  "attachment": ["Qwen/Qwen3.8-27B", "ornith-ai/Ornith-1.5-35B-A3B", "zai-org/GLM-5.3-Flash"],
   "temperature": [
-    "Inferact/Qwen3.8-2.4T-A95B-NVFP4",
     "Qwen/Qwen3.8-27B",
-    "deepseek-ai/DeepSeek-V4-Flash-0731",
-    "deepseek-ai/DeepSeek-V4-Pro-0813",
     "nvidia/NVIDIA-Nemotron-3.5-Lightning-30B-A3B-BF16",
     "ornith-ai/Ornith-1.5-35B-A3B",
-    "stepfun-ai/Step-5-Preview",
     "zai-org/GLM-5.3",
     "zai-org/GLM-5.3-Flash"
   ],
   "structuredOutput": [
-    "Inferact/Qwen3.8-2.4T-A95B-NVFP4",
     "Qwen/Qwen3.8-27B",
-    "deepseek-ai/DeepSeek-V4-Flash-0731",
-    "deepseek-ai/DeepSeek-V4-Pro-0813",
     "nvidia/NVIDIA-Nemotron-3.5-Lightning-30B-A3B-BF16",
     "ornith-ai/Ornith-1.5-35B-A3B",
-    "stepfun-ai/Step-5-Preview",
     "zai-org/GLM-5.3",
     "zai-org/GLM-5.3-Flash"
   ],
   "reasoning": {
-    "Inferact/Qwen3.8-2.4T-A95B-NVFP4": [
+    "zai-org/GLM-5.3-Flash": [
       {
         "type": "effort",
-        "values": ["low", "medium", "xhigh"]
-      }
-    ],
-    "nvidia/NVIDIA-Nemotron-3.5-Lightning-30B-A3B-BF16": [
-      {
-        "type": "toggle"
+        "values": ["low", "high", "max"]
       }
     ],
     "zai-org/GLM-5.3": [
@@ -45,26 +27,9 @@
         "values": ["low", "high", "max"]
       }
     ],
-    "zai-org/GLM-5.3-Flash": [
-      {
-        "type": "effort",
-        "values": ["low", "high", "max"]
-      }
-    ],
-    "ornith-ai/Ornith-1.5-35B-A3B": [
+    "nvidia/NVIDIA-Nemotron-3.5-Lightning-30B-A3B-BF16": [
       {
         "type": "toggle"
-      }
-    ],
-    "deepseek-ai/DeepSeek-V4-Pro-0813": [
-      {
-        "type": "toggle"
-      }
-    ],
-    "deepseek-ai/DeepSeek-V4-Flash-0731": [
-      {
-        "type": "effort",
-        "values": ["none", "low", "max"]
       }
     ],
     "Qwen/Qwen3.8-27B": [
@@ -73,10 +38,9 @@
         "values": ["none", "low", "medium", "xhigh"]
       }
     ],
-    "stepfun-ai/Step-5-Preview": [
+    "ornith-ai/Ornith-1.5-35B-A3B": [
       {
-        "type": "effort",
-        "values": ["low", "medium", "high"]
+        "type": "toggle"
       }
     ]
   }

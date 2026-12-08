@@ -164,7 +164,6 @@ describe('Template', () => {
         accessToken: 'sk_test',
         projectId: 'proj_123',
         environmentId: 'env_123',
-        sandboxProvider: 'e2b',
         fetch: fetchMock,
       });
 
