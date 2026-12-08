@@ -7,8 +7,8 @@ import { exitResultOutcome } from '../boards/phase-outcomes.js';
 import type { WorkItemsStorage } from '../storage/domains/work-items/base.js';
 import { createFactoryStorageForTests } from '../storage/test-utils.js';
 import { readExitResult } from './exit-result.js';
-import { FactoryPhaseStateProcessor } from './processor.js';
 import type { OpenChangeRequest } from './self-review-tool.js';
+import { ingestToolResult } from './test-utils.js';
 import { createFactoryOutcomeTools } from './tools.js';
 
 const PROJECT_ID = '11111111-2222-4333-8444-555555555555';
@@ -97,42 +97,14 @@ async function setup(
     tool.execute(input, { requestContext: context, agent: { toolCallId: 'tool-call-1', ...agent } });
   /** Feeds the call's result to the session's processor, the way a finished tool call reaches it. */
   const ingest = async (result: unknown) => {
-    const processor = new FactoryPhaseStateProcessor({ configVersion: 'rules-v1', boards, storage });
-    await processor.processInputStep({
+    await ingestToolResult({
+      storage,
+      boards,
       requestContext: context,
-      messages: [
-        {
-          id: 'assistant-1',
-          role: 'assistant',
-          createdAt: new Date(),
-          threadId: 'thread-1',
-          resourceId: 'resource-1',
-          content: {
-            format: 2,
-            parts: [
-              {
-                type: 'tool-invocation',
-                toolInvocation: {
-                  toolCallId: 'tool-call-1',
-                  toolName: 'factory_self_review',
-                  args: {},
-                  state: 'result',
-                  result,
-                },
-              },
-            ],
-          },
-        },
-      ],
-      messageList: {},
-      steps: [{ toolResults: [{ toolCallId: 'tool-call-1' }] }],
-      stepNumber: 1,
-      state: {},
-      retryCount: 0,
-      abort: () => {
-        throw new Error('abort');
-      },
-    } as never);
+      toolCallId: 'tool-call-1',
+      toolName: 'factory_self_review',
+      result,
+    });
     return (await storage.get({ orgId: 'org-1', id: prepared.item.id }))!;
   };
   return { tool, call, ingest, boards, storage, item: prepared.item };
@@ -246,6 +218,10 @@ describe('factory_self_review', () => {
     );
     expect(tool.inputSchema.safeParse({ ...approve, changeRequest: undefined }).success).toBe(false);
     expect(tool.inputSchema.safeParse({ ...approve, headSha: 'abc123' }).success).toBe(false);
+    expect(
+      tool.inputSchema.safeParse({ ...approve, changeRequest: { ...approve.changeRequest, repository: 'acme/api' } })
+        .success,
+    ).toBe(true);
     expect(exitResultOutcome(boards.get('delivery')!, 'qa', 'refused')?.key).toBe('fix');
   });
 });

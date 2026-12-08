@@ -462,6 +462,9 @@ const LEGACY_SELF_REVIEW_PARK = 'park';
 /** The retired verdict parked the card after this many requested changes; the self-review skill now decides. */
 const LEGACY_SELF_REVIEW_ROUND_LIMIT = 3;
 
+/** The exit tool a migrated self-review ends with. */
+const SELF_REVIEW_TOOL = 'factory_self_review';
+
 /**
  * A card's self-review verdict from before reviews ended with outcomes, as the outcome its migrated
  * self-review phase would have reported; undefined when it has none.
@@ -501,9 +504,11 @@ export function legacyOutcomeCounts(
 /**
  * A board's review phases as outcomes and tool grants, the way the retired verdict tool behaved,
  * without the retired phase tools:
- * - self-review: `request-changes` goes back to the build phase, `approve` on to the pull request
- *   review, `park` to the board's first phase for a person. It alone opens change requests: it
- *   grants `source_control_create_change_request` and ends with it, reporting `approve`.
+ * - self-review: `request-changes` goes back to the build phase, `approve` keeps the card until
+ *   its change request is seen, `park` goes to the board's first phase for a person. It ends with
+ *   `factory_self_review`, approving on its own: approval opens the change request and reports
+ *   `approve`, needs-work reports `request-changes`. It alone opens change requests: it grants
+ *   `source_control_create_change_request`, which the build phase no longer does.
  * - pull request review: `approve` keeps the card where it is, `request-changes` sends it back to
  *   the build phase (a pull request's own card stays: it follows its pull request).
  * Outcomes a phase already declares, or whose phase is not one of its moves, are left out.
@@ -522,8 +527,8 @@ export function withReviewOutcomes(phases: readonly StoredPhaseInput[]): StoredP
   };
   if (selfReview && build) {
     add(selfReview, [
-      // Without a pull request review phase, approval kept the card where it was.
-      { key: LEGACY_SELF_REVIEW_APPROVE, label: 'Approved', to: pullRequestReview?.key ?? selfReview.key },
+      // Approval opens the change request; the pull request intake rule moves the card on once it is seen.
+      { key: LEGACY_SELF_REVIEW_APPROVE, label: 'Approved', to: selfReview.key },
       { key: LEGACY_SELF_REVIEW_REQUEST_CHANGES, label: 'Changes requested', to: build.key },
       { key: LEGACY_SELF_REVIEW_PARK, label: 'Needs a person', to: phases[0]?.key },
     ]);
@@ -550,7 +555,13 @@ export function withReviewOutcomes(phases: readonly StoredPhaseInput[]): StoredP
     if (phase === selfReview) {
       if (!tools.includes(CREATE_CHANGE_REQUEST_TOOL)) tools.push(CREATE_CHANGE_REQUEST_TOOL);
       if (approves && !phase.exitTool) {
-        next.exitTool = { id: CREATE_CHANGE_REQUEST_TOOL, approved: LEGACY_SELF_REVIEW_APPROVE };
+        const keys = new Set([...(phase.outcomes ?? []), ...(added.get(phase) ?? [])].map(({ key }) => key));
+        next.exitTool = {
+          id: SELF_REVIEW_TOOL,
+          autoApprove: true,
+          approved: LEGACY_SELF_REVIEW_APPROVE,
+          ...(keys.has(LEGACY_SELF_REVIEW_REQUEST_CHANGES) ? { refused: LEGACY_SELF_REVIEW_REQUEST_CHANGES } : {}),
+        };
       }
     }
     if (tools.length) next.tools = tools;
@@ -559,7 +570,31 @@ export function withReviewOutcomes(phases: readonly StoredPhaseInput[]): StoredP
     if (outcomes) next.outcomes = [...(phase.outcomes ?? []), ...outcomes];
     return next;
   });
-  return JSON.stringify(migrated) === JSON.stringify(phases) ? undefined : migrated;
+  const filled = withApprovedExits(migrated);
+  return JSON.stringify(filled) === JSON.stringify(phases) ? undefined : filled;
+}
+
+/**
+ * Writes down the outcome each exit tool's approval reports where a phase leaves it to the
+ * default compile picks (its `advance` outcome, else its only outcome into a working phase, else
+ * its only outcome), so the board says it. A phase with no such outcome is left as it is.
+ */
+function withApprovedExits(phases: StoredPhaseInput[]): StoredPhaseInput[] {
+  const kinds = new Map(phases.map(phase => [phase.key, phase.kind]));
+  return phases.map(phase => {
+    if (!phase.exitTool || phase.exitTool.approved !== undefined) return phase;
+    const outcomes =
+      phase.outcomes ?? (phase.nextPhases ?? []).filter(to => to !== phase.key).map(to => ({ key: to, to }));
+    const intoWorking = outcomes.filter(({ to }) => kinds.get(to) === 'working');
+    const approved = outcomes.some(({ key }) => key === 'advance')
+      ? 'advance'
+      : intoWorking.length === 1
+        ? intoWorking[0]!.key
+        : outcomes.length === 1
+          ? outcomes[0]!.key
+          : undefined;
+    return approved === undefined ? phase : { ...phase, exitTool: { ...phase.exitTool, approved } };
+  });
 }
 
 /**
@@ -574,7 +609,7 @@ export function migrateReviewOutcomes(
   if (!phases) return undefined;
   return {
     board: { name: board.name, description: board.description, phases },
-    filled: ['review outcomes', 'self-review change requests', 'retired phase tools'],
+    filled: ['review outcomes', 'self-review exit tool', 'exit tool approvals', 'retired phase tools'],
   };
 }
 

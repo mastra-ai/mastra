@@ -1936,7 +1936,10 @@ export const FACTORY_API_ROUTE_SCHEMAS = {
                         "autoApproveWhen": {
                           "$ref": "#/$defs/__schema1"
                         },
-                        "outcome": {
+                        "approved": {
+                          "type": "string"
+                        },
+                        "refused": {
                           "type": "string"
                         }
                       },
@@ -2462,7 +2465,10 @@ export const FACTORY_API_ROUTE_SCHEMAS = {
                           "autoApproveWhen": {
                             "$ref": "#/$defs/__schema0"
                           },
-                          "outcome": {
+                          "approved": {
+                            "type": "string"
+                          },
+                          "refused": {
                             "type": "string"
                           }
                         },
@@ -6586,7 +6592,10 @@ export const FACTORY_API_ROUTE_SCHEMAS = {
                     "autoApproveWhen": {
                       "$ref": "#/$defs/__schema1"
                     },
-                    "outcome": {
+                    "approved": {
+                      "type": "string"
+                    },
+                    "refused": {
                       "type": "string"
                     }
                   },
@@ -7001,7 +7010,10 @@ export const FACTORY_API_ROUTE_SCHEMAS = {
                           "autoApproveWhen": {
                             "$ref": "#/$defs/__schema0"
                           },
-                          "outcome": {
+                          "approved": {
+                            "type": "string"
+                          },
+                          "refused": {
                             "type": "string"
                           }
                         },
@@ -9170,7 +9182,10 @@ export const FACTORY_API_ROUTE_SCHEMAS = {
                     "autoApproveWhen": {
                       "$ref": "#/$defs/__schema5"
                     },
-                    "outcome": {
+                    "approved": {
+                      "type": "string"
+                    },
+                    "refused": {
                       "type": "string"
                     }
                   },
@@ -9585,7 +9600,10 @@ export const FACTORY_API_ROUTE_SCHEMAS = {
                           "autoApproveWhen": {
                             "$ref": "#/$defs/__schema0"
                           },
-                          "outcome": {
+                          "approved": {
+                            "type": "string"
+                          },
+                          "refused": {
                             "type": "string"
                           }
                         },
@@ -10112,7 +10130,10 @@ export const FACTORY_API_ROUTE_SCHEMAS = {
                           "autoApproveWhen": {
                             "$ref": "#/$defs/__schema0"
                           },
-                          "outcome": {
+                          "approved": {
+                            "type": "string"
+                          },
+                          "refused": {
                             "type": "string"
                           }
                         },

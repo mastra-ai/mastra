@@ -14,6 +14,7 @@ import { workSeedWithSelfReview } from '../../boards/work-migrations.js';
 import { assembleFactoryApiRoutes } from '../../routes/surface.js';
 import { fakeRouteAuth, mountApiRoutes } from '../../routes/test-utils.js';
 import { FactoryDecisionDispatcher } from '../../rules/dispatcher.js';
+import { ingestToolResult } from '../../rules/test-utils.js';
 import { createFactoryOutcomeTools } from '../../rules/tools.js';
 import { FactoryTransitionService } from '../../rules/transition-service.js';
 import { LiveSessions } from '../../session/live-sessions.js';
@@ -61,12 +62,12 @@ const shipBoard: StoredBoardInput = {
       kind: 'working',
       runner: { context: 'review', skill: 'factory-self-review' },
       outcomes: [
-        { key: 'approve', label: 'Approved', to: 'pr' },
+        { key: 'approve', label: 'Approved', to: 'check' },
         { key: 'request-changes', label: 'Changes requested', to: 'make' },
         { key: 'park', label: 'Needs a person', to: 'inbox' },
       ],
       tools: ['source_control_create_change_request'],
-      exitTool: { id: 'source_control_create_change_request', approved: 'approve' },
+      exitTool: { id: 'factory_self_review', autoApprove: true, approved: 'approve', refused: 'request-changes' },
       nextPhases: ['make', 'pr', 'inbox'],
     },
     {
@@ -467,6 +468,23 @@ async function harness(
         const engine = new DispatcherBoardEngine({ transitionService, workItems, boards });
         return engine.runEnded(await binding(), engine);
       },
+      /** A self-reviewer ends its pass with the phase's exit tool, whose result the session's processor records. */
+      selfReview: async (input: { verdict: 'needs-work'; details?: string }) => {
+        const toolCallId = `self-review-${session}`;
+        const result = await (tools.factory_self_review as unknown as typeof report).execute(
+          { ...input, reason: `Self-review: ${input.verdict}.`, headSha: SHA },
+          { requestContext, agent: { toolCallId } },
+        );
+        await ingestToolResult({
+          storage: workItems,
+          boards,
+          requestContext,
+          toolCallId,
+          toolName: 'factory_self_review',
+          result,
+        });
+        return result;
+      },
       /** A reviewer ends its pass the way the review skills do: with the review phase's outcome. */
       verdict: ({ verdict, findings }: { verdict: 'approve' | 'request changes'; findings?: string }) =>
         report.execute(
@@ -600,9 +618,9 @@ describe.each(['libsql', ...(postgresUrl ? ['postgres'] : [])])('the pull reques
         await h.move(id, loop.selfReview);
         const selfReviewer = await h.agent(id, 'review');
         await expect(
-          selfReviewer.verdict({ verdict: 'request changes', findings: 'Missing test.' }),
-        ).resolves.toMatchObject({ status: 'reported', outcome: 'request-changes' });
-        // The verdict is the phase's outcome; the card moves once the reviewer's run ends.
+          selfReviewer.selfReview({ verdict: 'needs-work', details: 'Missing test.' }),
+        ).resolves.toMatchObject({ factoryExit: 'refused' });
+        // The refusal reports the phase's outcome; the card moves once the reviewer's run ends.
         expect(await h.card(id)).toMatchObject({ stages: [loop.selfReview] });
         await expect(selfReviewer.runEnds()).resolves.toBe(true);
         expect(await h.card(id)).toMatchObject({

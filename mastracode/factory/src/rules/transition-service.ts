@@ -762,17 +762,14 @@ export class FactoryTransitionService {
         (async () => {
           // Plans are approved without a person only where the card's phase auto-approves submit_plan.
           const plansAutoApproved = autoApprovedExitTool(boards, item) === 'submit_plan';
-          // A phase with an exit tool holds the moves its approved and refused results report
-          // until the tool's result is in (for submit_plan, the plan's answer; autoApprove only
-          // decides who answers). Then the agent, or the board's own rule for the tool, moves the
-          // card. The phase's other outcomes are reported in words. A person can move it any time.
+          // A phase with an exit tool holds the move its approved result reports until the tool
+          // approved (for submit_plan, the plan's answer; autoApprove only decides who answers).
+          // Then the agent, or the board's own rule for the tool, moves the card. Sending the card
+          // back, where a refusal goes, is never held. A person can move it any time.
           const fromPhase = fromBoard.phases[fromStage];
           const exitTool = fromPhase?.kind === 'working' ? fromPhase.exitTool : undefined;
-          const heldMoves = (['approved', 'refused'] as const).map(
-            result => exitResultOutcome(fromBoard, fromStage, result)?.to,
-          );
           if (
-            heldMoves.includes(request.stage) &&
+            exitResultOutcome(fromBoard, fromStage, 'approved')?.to === request.stage &&
             request.actor.type !== 'human' &&
             // A start lands the card where its run already is; it is not the agent leaving a phase.
             request.cause !== 'run_start' &&

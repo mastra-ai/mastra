@@ -367,17 +367,23 @@ describe('review outcomes migration', () => {
   const phaseOf = (phases: readonly StoredPhaseInput[] | undefined, key: string) =>
     phases?.find(phase => phase.key === key);
 
-  it("ends an older Work's self-review with the outcomes its verdict stood for, and lets it alone open the change request", () => {
+  it("ends an older Work's self-review with factory_self_review, and lets it alone open the change request", () => {
     const phases = withReviewOutcomes(SEED.phases);
 
+    // Approval keeps the card until the pull request intake rule sees its change request.
     expect(phaseOf(phases, 'review')?.outcomes).toEqual([
-      { key: 'approve', label: 'Approved', to: 'pr-review' },
+      { key: 'approve', label: 'Approved', to: 'review' },
       { key: 'request-changes', label: 'Changes requested', to: 'execute' },
       { key: 'park', label: 'Needs a person', to: 'intake' },
     ]);
     expect(phaseOf(phases, 'review')).toMatchObject({
       tools: ['source_control_create_change_request'],
-      exitTool: { id: 'source_control_create_change_request', approved: 'approve' },
+      exitTool: {
+        id: 'factory_self_review',
+        autoApprove: true,
+        approved: 'approve',
+        refused: 'request-changes',
+      },
     });
     expect(phaseOf(phases, 'execute')?.tools).toBeUndefined();
     // Pull request review keeps the card on approval and sends requested changes back to Building.
@@ -387,7 +393,7 @@ describe('review outcomes migration', () => {
     ]);
     // No phase keeps the retired tools, and every other phase is left as it was.
     expect(phases?.filter(phase => phase.tools !== undefined).map(phase => phase.key)).toEqual(['review']);
-    for (const key of ['intake', 'triage', 'planning', 'done', 'canceled']) {
+    for (const key of ['intake', 'triage', 'done', 'canceled']) {
       expect(phaseOf(phases, key), key).toEqual(phaseOf(SEED.phases, key));
     }
   });
@@ -418,7 +424,7 @@ describe('review outcomes migration', () => {
     const migrated = withReviewOutcomes(ship);
 
     expect(phaseOf(migrated, 'check')?.outcomes).toEqual([
-      { key: 'approve', label: 'Approved', to: 'pr' },
+      { key: 'approve', label: 'Approved', to: 'check' },
       { key: 'request-changes', label: 'Changes requested', to: 'build' },
       { key: 'park', label: 'Needs a person', to: 'inbox' },
     ]);
@@ -444,10 +450,13 @@ describe('review outcomes migration', () => {
       { key: 'request-changes', label: 'Changes requested', to: 'execute' },
       { key: 'park', label: 'Needs a person', to: 'intake' },
     ]);
+    // Two working phases to approve into: the exit tool stays as the person left it.
     expect(phaseOf(phases, 'execute')).toEqual(phaseOf(edited, 'execute'));
     expect(phaseOf(phases, 'review')?.exitTool).toEqual({
-      id: 'source_control_create_change_request',
+      id: 'factory_self_review',
+      autoApprove: true,
       approved: 'approve',
+      refused: 'request-changes',
     });
   });
 
@@ -472,10 +481,42 @@ describe('review outcomes migration', () => {
       { key: 'park', label: 'Needs a person', to: 'inbox' },
     ]);
     expect(phaseOf(phases, 'check')?.exitTool).toEqual({
-      id: 'source_control_create_change_request',
+      id: 'factory_self_review',
+      autoApprove: true,
       approved: 'approve',
+      refused: 'request-changes',
     });
     expect(phaseOf(phases, 'build')?.tools).toBeUndefined();
+  });
+
+  it('writes down the outcome an exit tool left to the default reports when approved', () => {
+    const phases = withReviewOutcomes([
+      { key: 'todo', name: 'Todo', kind: 'resting', nextPhases: ['spec'] },
+      {
+        key: 'spec',
+        name: 'Spec',
+        kind: 'working',
+        runner: { context: 'work' },
+        exitTool: { id: 'submit_plan' },
+        nextPhases: ['make', 'todo'],
+      },
+      {
+        key: 'make',
+        name: 'Make',
+        kind: 'working',
+        runner: { context: 'work' },
+        exitTool: { id: 'submit_plan', autoApprove: true },
+        outcomes: [
+          { key: 'advance', label: 'Made', to: 'done' },
+          { key: 'redo', label: 'Redo', to: 'spec' },
+        ],
+      },
+      { key: 'done', name: 'Done', kind: 'terminal' },
+    ]);
+
+    expect(phaseOf(phases, 'spec')?.exitTool).toEqual({ id: 'submit_plan', approved: 'make' });
+    expect(phaseOf(phases, 'make')?.exitTool).toEqual({ id: 'submit_plan', autoApprove: true, approved: 'advance' });
+    expect(withReviewOutcomes(phases!)).toBeUndefined();
   });
 
   it('gives a board without a self-review phase pull request review outcomes, and no grant', () => {
