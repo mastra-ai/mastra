@@ -1126,12 +1126,20 @@ export function createDurableToolCallStep(options?: { publishSuspensionAfterSave
             }
           : {};
       // A background task's tool suspends after this step has returned. Its prompt waits for
-      // the task to be stored as suspended, then goes out from the task's suspend hook.
-      let capturingBackgroundSuspension = false;
-      const backgroundSuspensionPublishes: CapturedPublish[] = [];
-      const publishBackgroundSuspension = async () => {
+      // the task to be stored as suspended, then goes out from the task's suspend hook. Each
+      // suspension's prompt is a batch: the hook for the suspension stored at `suspendedAt` publishes
+      // the last batch captured before then. A resumed tool can suspend again while that hook runs,
+      // and its batch waits for its own save.
+      let capturingBackgroundSuspension: CapturedPublish[] | undefined;
+      const backgroundSuspensionBatches: { capturedAt: number; publishes: CapturedPublish[] }[] = [];
+      const publishBackgroundSuspension = async (suspendedAt: Date | string | number) => {
+        const storedAt = new Date(suspendedAt).getTime();
+        const due = backgroundSuspensionBatches.filter(batch => batch.capturedAt <= storedAt);
+        if (due.length === 0) return;
+        backgroundSuspensionBatches.splice(0, due.length);
+        // Earlier batches belong to suspensions answered before their hooks ran.
         if (!pubsub) return;
-        for (const { topic, event } of backgroundSuspensionPublishes.splice(0)) {
+        for (const { topic, event } of due[due.length - 1]!.publishes) {
           await pubsub.publish(topic, event as any);
         }
       };
@@ -1148,7 +1156,7 @@ export function createDurableToolCallStep(options?: { publishSuspensionAfterSave
         // The native evented engine saves the suspension after this step returns, maybe in another
         // process, which then publishes what is captured here (see onSuspendPersisted).
         if (capturingBackgroundSuspension && pubsub) {
-          await clearAndPublish(capturingPubSub(pubsub, backgroundSuspensionPublishes));
+          await clearAndPublish(capturingPubSub(pubsub, capturingBackgroundSuspension));
           return;
         }
         if (options?.publishSuspensionAfterSave && pubsub) {
@@ -2504,14 +2512,17 @@ export function createDurableToolCallStep(options?: { publishSuspensionAfterSave
                       // The run may have settled and stopped fencing its writes. The suspension's
                       // memory save carries the run's claim, so storage rejects it once a successor
                       // raised the memory fence, even when it lands after the ownership check (#30182).
-                      capturingBackgroundSuspension = true;
+                      const publishes: CapturedPublish[] = [];
+                      capturingBackgroundSuspension = publishes;
                       try {
                         await runFencedToClaim(claimFenceArgs, () =>
                           suspendToolCall(data, options, assertSuspensionNotSuperseded),
                         );
                       } finally {
-                        capturingBackgroundSuspension = false;
+                        capturingBackgroundSuspension = undefined;
                       }
+                      // Captured before the task is stored as suspended, which happens once the tool returns.
+                      backgroundSuspensionBatches.push({ capturedAt: Date.now(), publishes });
                       return taskContext?.suspend?.(data, options);
                     },
                     outputWriter: async (chunk: any) => {
@@ -2750,7 +2761,7 @@ export function createDurableToolCallStep(options?: { publishSuspensionAfterSave
           onExecution: async (params: any) => {
             // Called with `suspendedAt` once the task is stored as suspended.
             if (!messageList) {
-              if (params.suspendedAt) await publishBackgroundSuspension();
+              if (params.suspendedAt) await publishBackgroundSuspension(params.suspendedAt);
               return;
             }
 
@@ -2789,7 +2800,7 @@ export function createDurableToolCallStep(options?: { publishSuspensionAfterSave
                 });
               }
             }
-            if (params.suspendedAt) await publishBackgroundSuspension();
+            if (params.suspendedAt) await publishBackgroundSuspension(params.suspendedAt);
           },
 
           onComplete: toolBgConfig?.onComplete ?? bgConfig?.onTaskComplete,
