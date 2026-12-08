@@ -12503,6 +12503,27 @@ describe('review status comment lifecycle', () => {
 
       expect(session.sendSignal).toHaveBeenCalledTimes(passes);
     });
+
+    it("reviews the pushed commit when only the builder's self-review reported on it", async () => {
+      const { session, events } = await queuedReReview('re-review-self-review', requestedAt => ({
+        outcomeRecords: {
+          review: {
+            outcome: 'approve',
+            label: 'Approved',
+            to: 'review',
+            reason: 'Ready for review.',
+            at: new Date(requestedAt.getTime() + 60_000).toISOString(),
+            context: 'review',
+            sentBack: false,
+            headSha: HEAD,
+            changeRequestNumber: 7,
+          },
+        },
+      }));
+
+      expect(session.sendSignal).toHaveBeenCalledTimes(1);
+      expect(events.map(event => event.phase)).toEqual(['queued', 'reviewing', 'completed']);
+    });
   });
 });
 

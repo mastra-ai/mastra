@@ -137,13 +137,26 @@ await factory.upsertBoard(
         // opens the change request and reports `pass`, needs-work reports `fix`.
         tools: ['source_control_create_change_request'],
         exitTool: { id: 'factory_self_review', autoApprove: true, approved: 'pass', refused: 'fix' },
-        // `pass` keeps the card here while its change request is open, and the merge moves it to Done.
+        // `pass` keeps the card here until Factory sees its change request and moves it to Reviewing.
         outcomes: [
           { key: 'pass', label: 'Passed', to: 'checking' },
           { key: 'fix', label: 'Needs fixes', to: 'building' },
           { key: 'park', label: 'Needs a person', to: 'queued' },
         ],
-        nextPhases: ['done', 'building', 'queued'],
+        nextPhases: ['reviewing', 'building', 'queued'],
+      },
+      {
+        key: 'reviewing',
+        name: 'Reviewing',
+        kind: 'working',
+        runner: { skill: 'factory-review', context: 'review' },
+        // A review phase with an outcome that keeps the card reviews its pull request. The merge
+        // moves the card to Done.
+        outcomes: [
+          { key: 'approve', label: 'Approved', to: 'reviewing' },
+          { key: 'request-changes', label: 'Changes requested', to: 'building' },
+        ],
+        nextPhases: ['building', 'done'],
       },
       { key: 'done', name: 'Done', kind: 'terminal' },
     ],

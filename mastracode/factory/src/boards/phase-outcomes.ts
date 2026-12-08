@@ -61,12 +61,13 @@ export function storedOutcomeCounts(metadata: Record<string, unknown> | null | u
 /** `counts` with one more `outcome` on `phase`, less the `replaced` report this one supersedes. */
 export function countOutcome(counts: OutcomeCounts, phase: string, outcome: string, replaced?: string): OutcomeCounts {
   const phaseCounts = { ...counts[phase] };
-  const earlier = replaced === undefined ? 0 : (phaseCounts[replaced] ?? 0);
+  const countOf = (key: string) => (Object.hasOwn(phaseCounts, key) ? phaseCounts[key]! : 0);
+  const earlier = replaced === undefined ? 0 : countOf(replaced);
   if (replaced !== undefined && earlier > 0) {
     if (earlier === 1) delete phaseCounts[replaced];
     else phaseCounts[replaced] = earlier - 1;
   }
-  phaseCounts[outcome] = (phaseCounts[outcome] ?? 0) + 1;
+  phaseCounts[outcome] = countOf(outcome) + 1;
   return { ...counts, [phase]: phaseCounts };
 }
 
@@ -107,7 +108,16 @@ export function storedOutcomeRecords(
     if (['outcome', 'label', 'to', 'reason', 'at', 'context'].some(field => typeof fields[field] !== 'string'))
       continue;
     if (typeof fields.sentBack !== 'boolean') continue;
-    records[phase] = fields as unknown as OutcomeRecord;
+    // Optional fields of the wrong type are dropped, so a reader can trust the ones it gets.
+    const { details, headSha, changeRequestNumber, ...required } = fields;
+    records[phase] = {
+      ...(required as unknown as OutcomeRecord),
+      ...(typeof details === 'string' ? { details } : {}),
+      ...(typeof headSha === 'string' ? { headSha } : {}),
+      ...(typeof changeRequestNumber === 'number' && Number.isInteger(changeRequestNumber)
+        ? { changeRequestNumber }
+        : {}),
+    };
   }
   return records;
 }
@@ -166,15 +176,18 @@ export interface ChangeRequestReview {
  * phase reported on it, or the verdict a card recorded before reviews ended with outcomes. An
  * issue card can carry several change requests, so a review of another one doesn't count. Only
  * outcomes reported on a change request count; a verdict stamped before verdicts named their
- * change request covers the card.
+ * change request covers the card. Given `phases`, only outcomes those phases reported count.
  */
 export function changeRequestReview(
   metadata: Record<string, unknown> | null | undefined,
   change: { number?: number } | undefined,
+  phases?: readonly string[],
 ): ChangeRequestReview | undefined {
   const covers = (number: unknown) =>
     typeof number !== 'number' || change?.number === undefined || number === change.number;
-  const candidates: ChangeRequestReview[] = Object.values(storedOutcomeRecords(metadata))
+  const candidates: ChangeRequestReview[] = Object.entries(storedOutcomeRecords(metadata))
+    .filter(([phase]) => phases === undefined || phases.includes(phase))
+    .map(([, record]) => record)
     .filter(record => record.context === REVIEW_CONTEXT && record.changeRequestNumber !== undefined)
     .filter(record => covers(record.changeRequestNumber))
     .map(record => ({

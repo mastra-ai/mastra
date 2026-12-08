@@ -157,6 +157,16 @@ describe('opening a change request from a card', () => {
     expect(await refusal(storage)).toBeUndefined();
   });
 
+  it('is refused to a session from an earlier phase once the card reaches the phase that grants it', async () => {
+    const storage = (await createFactoryStorageForTests()).workItems;
+    const id = await boundCard(storage, 'make');
+    await storage.update({ orgId: 'org-1', id, userId: 'user-1', patch: { stages: ['qa'] } });
+
+    expect(await refusal(storage)).toBe(
+      `QA grants ${OPEN} only to the session working it; this session works the card in another phase.`,
+    );
+  });
+
   it('is left to every phase on a board that grants it in none', async () => {
     const storage = (await createFactoryStorageForTests()).workItems;
     await boundCard(storage, 'make');

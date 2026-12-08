@@ -12,7 +12,7 @@ import type { StoredBoardInput, StoredBoardScope, StoredPhaseInput } from '../st
 import { defineBoard } from './define-board.js';
 import { ProjectBoardCache } from './project-boards.js';
 import { boardRegistryOf, createBoardRegistry } from './registry.js';
-import { boardDefinitionOf } from './stored-board.js';
+import { boardDefinitionOf, compileStoredBoard } from './stored-board.js';
 import {
   BOARD_MIGRATIONS,
   WORK_PHASE_RUNNERS_MIGRATION,
@@ -432,6 +432,53 @@ describe('review outcomes migration', () => {
     expect(phaseOf(migrated, 'pr')?.tools).toBeUndefined();
     expect(phaseOf(migrated, 'build')?.tools).toBeUndefined();
     expect(withReviewOutcomes(migrated!)).toBeUndefined();
+  });
+
+  it('finds the build phase through moves it leaves unset, which allow every other phase', () => {
+    const ship: StoredPhaseInput[] = [
+      { key: 'inbox', name: 'Inbox', kind: 'resting', nextPhases: ['build'] },
+      { key: 'build', name: 'Build', kind: 'working', runner: { context: 'work' } },
+      {
+        key: 'check',
+        name: 'Check',
+        kind: 'working',
+        runner: { skill: 'factory-self-review', context: 'review' },
+        tools: ['factory_record_review_verdict'],
+        nextPhases: ['build', 'inbox'],
+      },
+      { key: 'shipped', name: 'Shipped', kind: 'terminal' },
+    ];
+
+    expect(phaseOf(withReviewOutcomes(ship), 'check')?.outcomes).toEqual([
+      { key: 'approve', label: 'Approved', to: 'check' },
+      { key: 'request-changes', label: 'Changes requested', to: 'build' },
+      { key: 'park', label: 'Needs a person', to: 'inbox' },
+    ]);
+  });
+
+  it('adds only as many review outcomes as the outcome limit leaves room for, so the board still loads', () => {
+    const own = Array.from({ length: 19 }, (_, index) => ({ key: `own-${index}`, label: `Own ${index}`, to: 'inbox' }));
+    const ship: StoredPhaseInput[] = [
+      { key: 'inbox', name: 'Inbox', kind: 'resting', nextPhases: ['build'] },
+      { key: 'build', name: 'Build', kind: 'working', runner: { context: 'work' }, nextPhases: ['check'] },
+      {
+        key: 'check',
+        name: 'Check',
+        kind: 'working',
+        runner: { skill: 'factory-self-review', context: 'review' },
+        tools: ['factory_record_review_verdict'],
+        outcomes: own,
+        nextPhases: ['build', 'inbox'],
+      },
+      { key: 'shipped', name: 'Shipped', kind: 'terminal' },
+    ];
+
+    const migrated = withReviewOutcomes(ship)!;
+
+    expect(phaseOf(migrated, 'check')?.outcomes).toEqual([...own, { key: 'approve', label: 'Approved', to: 'check' }]);
+    const board = compileStoredBoard({ key: 'ship', name: 'Ship', phases: migrated });
+    const check = board.phases.check;
+    expect(check?.kind === 'working' && check.outcomes).toHaveLength(20);
   });
 
   it('keeps outcomes and an exit tool a person already declared, and adds only what is missing', () => {

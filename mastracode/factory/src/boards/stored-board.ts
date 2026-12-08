@@ -33,7 +33,7 @@ export const storedBoardInputSchema = z
   });
 
 /** Phases a stored phase may move to: unset on a resting or working phase means every other phase. */
-function storedNextPhases(phase: StoredPhaseInput, phases: readonly StoredPhaseInput[]): string[] {
+export function storedNextPhases(phase: StoredPhaseInput, phases: readonly StoredPhaseInput[]): string[] {
   if (phase.nextPhases != null) return phase.nextPhases;
   if (phase.kind === 'terminal') return [];
   return phases.filter(other => other.key !== phase.key).map(other => other.key);

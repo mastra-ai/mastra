@@ -283,6 +283,7 @@ export interface ReviewedChangeRequest {
  */
 export function reviewedChangeRequest(item: {
   readonly source: string;
+  readonly externalSource?: { readonly externalId?: string } | null;
   readonly url?: string | null;
   readonly metadata?: Record<string, unknown> | null;
   readonly workItem: {
@@ -295,9 +296,12 @@ export function reviewedChangeRequest(item: {
     const metadata = item.workItem.metadata ?? {};
     const gitlab = item.source === 'gitlab-pr';
     const value = (gitlab ? metadata.gitlabMergeRequestIid : metadata.githubPullRequestNumber) ?? metadata.number;
+    // A GitHub key ends in its number (`github-pr:34`); a GitLab key is encoded, so its digits mean nothing.
+    const keyed = gitlab ? undefined : Number(trailingDigits(item.externalSource?.externalId ?? '') ?? Number.NaN);
+    const number = typeof value === 'number' ? value : keyed;
     return {
       provider: gitlab ? 'gitlab' : 'github',
-      number: typeof value === 'number' && Number.isInteger(value) && value > 0 ? value : undefined,
+      number: number !== undefined && Number.isInteger(number) && number > 0 ? number : undefined,
       url: item.url ?? item.workItem.url ?? null,
       headBranch: typeof metadata.headBranch === 'string' ? metadata.headBranch : undefined,
       standalone: true,
@@ -504,10 +508,14 @@ export function boundChangeRequestNumber(boards: Pick<BoardRegistry, 'get'>, ite
   if (!own && (item.stages.length !== 1 || cardBoardFlow(boards, item).pullRequestReview !== item.stages[0])) {
     return undefined;
   }
+  // The key's own digits first, as the provider names the pull request (`github-pr:007`).
+  if (source === 'github-pr') {
+    const keyed = trailingDigits(item.externalSource?.externalId ?? '');
+    const facts = item.workItem.metadata?.githubPullRequestNumber ?? item.workItem.metadata?.number;
+    if (keyed !== undefined && typeof facts !== 'number') return keyed;
+  }
   const number = reviewedChangeRequest({ ...item, source })?.number;
-  if (number !== undefined) return String(number);
-  // A GitHub key ends in its number (`github-pr:34`); a GitLab key is encoded, so its digits mean nothing.
-  return source === 'github-pr' ? trailingDigits(item.externalSource?.externalId ?? '') : undefined;
+  return number === undefined ? undefined : String(number);
 }
 
 /** The run of digits ending `value`, scanned from the end so it stays linear (unlike an unanchored `/(\d+)$/`). */

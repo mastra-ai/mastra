@@ -344,7 +344,7 @@ describe('Work pull request review', () => {
             const card = (await storage.get({ orgId: 'org-1', id }))!;
             return {
               ...card,
-              workItem: { ...card.workItem, metadata: { githubRepositoryId: 42, githubPullRequestNumber: 7 } },
+              workItem: { ...card.workItem, metadata: { ...card.workItem.metadata, githubRepositoryId: 42 } },
             } as never;
           },
         },
