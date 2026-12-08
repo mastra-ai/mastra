@@ -1619,6 +1619,55 @@ describe('GitHub session workspace preparation', () => {
     expect(mocks.runSetupCommand).toHaveBeenCalledTimes(before + 1);
   });
 
+  it('runs a setup command again after a Reset that overlapped its failing run', async () => {
+    const root = await fs.mkdtemp(path.join(os.tmpdir(), 'factory-reset-overlap-'));
+    tempDirs.push(root);
+    addProject({ setupCommand: 'pnpm i' });
+    addSession({ id: 'session-a' });
+    let failSetup: ((error: Error) => void) | undefined;
+    mocks.runSetupCommand.mockImplementationOnce(
+      () =>
+        new Promise<void>((_, reject) => {
+          failSetup = reject;
+        }),
+    );
+    await createWorkspaceFactory({
+      sandbox: new CallbackFactorySandbox(
+        ctx => new LocalSandbox({ workingDirectory: path.join(root, ctx.sessionId) }),
+      ),
+      github: fakeGithubIntegration() as any,
+    })({ requestContext: createGithubRequestContext('project-1', 'session-a') });
+    const sandbox = peekSessionSandbox('session-a')!.sandbox as LocalSandbox;
+    const destroy = sandbox.destroy.bind(sandbox);
+    let destroyed!: () => void;
+    const vmDestroyed = new Promise<void>(resolve => {
+      destroyed = resolve;
+    });
+    sandbox.destroy = async () => {
+      await destroy();
+      destroyed();
+    };
+    const starting = sandbox.start().catch(error => error);
+    await vi.waitFor(() => expect(failSetup).toBeDefined());
+
+    // Reset removes the markers while setup runs, then waits for that start;
+    // the setup fails during the wait and records its marker again.
+    const resetting = new SessionRetirementCoordinator().resetSessionSandbox({
+      sourceControl: fakeGithubIntegration().sourceControlStorage as any,
+      orgId: 'org-1',
+      sessionId: 'session-a',
+    });
+    await vmDestroyed;
+    failSetup!(new SetupCommandError('Setup command failed (exit 1)', 'setup-failed'));
+    await expect(starting).resolves.toBeInstanceOf(Error);
+    await expect(resetting).resolves.toBe('reset');
+
+    const before = mocks.runSetupCommand.mock.calls.length;
+    await sandbox.start();
+
+    expect(mocks.runSetupCommand).toHaveBeenCalledTimes(before + 1);
+  });
+
   it('retries a failed marker removal after a Recreate on the next start', async () => {
     const root = await fs.mkdtemp(path.join(os.tmpdir(), 'factory-recreate-retry-'));
     tempDirs.push(root);

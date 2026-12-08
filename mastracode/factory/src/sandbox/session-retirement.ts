@@ -388,7 +388,7 @@ export class SessionRetirementCoordinator {
 
   /**
    * Replace this process's VM for the session. Removes the failure markers of
-   * a local sandbox first, or on its next start when it is not running, then
+   * a local sandbox first, and has its next start drop them again, then
    * forgets the failed setup commands, the VM id recorded against the old VM
    * and the replaced-VM note.
    */
@@ -407,6 +407,10 @@ export class SessionRetirementCoordinator {
     // still reads `running` and would hold an `rm` until the bound.
     if (sandbox.provider === 'local') await this.#removeFailedSetupMarkers(session, entry);
     await resettable._reset({ timeoutMs: this.#destroyTimeoutMs });
+    // `_reset` waits for a start still in flight, and its failing setup can
+    // write a marker after the removal above, so the next start drops the
+    // markers again whether or not that removal worked.
+    if (sandbox.provider === 'local') dropFailedSetupMarkersOnNextStart(session.id);
     // The new VM runs setup from scratch, including commands that failed on the old one.
     clearFailedSetupCommands(session.id);
     // The user asked for the new VM, so its first start is not news to the agent.
