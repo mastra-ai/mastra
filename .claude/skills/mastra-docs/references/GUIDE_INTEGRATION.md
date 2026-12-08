@@ -51,21 +51,21 @@ Vector store and voice provider pages lead with the guide and keep their API ref
 
 Compare new and edited pages against the gold standard for their category.
 
-| Category      | Gold-standard page                                         | Status   |
-| ------------- | ---------------------------------------------------------- | -------- |
-| frameworks    | `express.mdx` (server adapter), `vite-react.mdx` (UI)      | proposed |
-| databases     | `libsql.mdx`                                               | proposed |
-| vectors       | `libsql.mdx`                                               | proposed |
-| voice         | `openai.mdx` voice section or `gladia.mdx`                 | proposed |
-| observability | `langfuse.mdx`                                             | proposed |
-| auth          | `neon.mdx`                                                 | proposed |
-| deploy        | `vercel.mdx` (deployer), `kubernetes.mdx` (infrastructure) | proposed |
-| channels      | `telegram.mdx`                                             | proposed |
-| sandboxes     | `e2b.mdx`                                                  | proposed |
-| file-storage  | `amazon-s3.mdx`                                            | proposed |
-| browsers      | `stagehand.mdx`                                            | proposed |
-| tools         | `firecrawl.mdx`                                            | proposed |
-| agentic-ui    | `ai-sdk-ui.mdx`                                            | proposed |
+| Category      | Gold-standard page                                         | Status    |
+| ------------- | ---------------------------------------------------------- | --------- |
+| frameworks    | `express.mdx` (server adapter), `vite-react.mdx` (UI)      | proposed  |
+| databases     | `libsql.mdx`                                               | proposed  |
+| vectors       | `libsql.mdx`                                               | confirmed |
+| voice         | `openai.mdx` voice section or `gladia.mdx`                 | proposed  |
+| observability | `langfuse.mdx`                                             | proposed  |
+| auth          | `neon.mdx`                                                 | proposed  |
+| deploy        | `vercel.mdx` (deployer), `kubernetes.mdx` (infrastructure) | proposed  |
+| channels      | `telegram.mdx`                                             | proposed  |
+| sandboxes     | `e2b.mdx`                                                  | proposed  |
+| file-storage  | `amazon-s3.mdx`                                            | proposed  |
+| browsers      | `stagehand.mdx`                                            | proposed  |
+| tools         | `firecrawl.mdx`                                            | proposed  |
+| agentic-ui    | `ai-sdk-ui.mdx`                                            | proposed  |
 
 ## Setup prompt
 

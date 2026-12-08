@@ -52,7 +52,8 @@ function familyLines(family: Family, product: string): FamilyLines {
       return {
         register:
           'Create the vector store as the guide shows and register it under `vectors` on the `Mastra` instance (or pass it to `Memory` for semantic recall).',
-        verify: 'Typically: a short script that creates an index, upserts one embedding, and queries it back.',
+        verify:
+          "Typically: run the guide's verification script, which upserts one vector into a test index, queries it back, and prints `Vector store works`.",
       }
     case 'voice':
       return {

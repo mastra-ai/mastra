@@ -116,7 +116,7 @@ describe('buildSetupPrompt', () => {
         "2. Install the packages the guide lists with the project's package manager, skipping any that are already installed.",
         "3. Add any environment variables the guide lists that aren't set yet, and the model provider API key if it isn't set, to .env. Ask me for the values. Never invent credentials.",
         "4. Create the vector store as the guide shows and register it under \`vectors\` on the \`Mastra\` instance (or pass it to \`Memory\` for semantic recall).",
-        "5. Verify the setup as the guide's verification section describes. Typically: a short script that creates an index, upserts one embedding, and queries it back.",
+        "5. Verify the setup as the guide's verification section describes. Typically: run the guide's verification script, which upserts one vector into a test index, queries it back, and prints \`Vector store works\`.",
         "Only make the changes the guide describes. When you're done, list the files you changed and tell me how to check the result.",
       ]
     `)

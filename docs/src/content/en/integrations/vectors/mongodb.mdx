@@ -8,7 +8,7 @@ packages:
 
 # MongoDB vector store
 
-The `MongoDBVector` class provides vector search using [MongoDB Vector Search](https://www.mongodb.com/docs/atlas/atlas-vector-search/). It enables efficient similarity search and metadata filtering within your MongoDB collections.
+`MongoDBVector` stores embeddings in MongoDB collections and searches them with [MongoDB Vector Search](https://www.mongodb.com/docs/atlas/atlas-vector-search/). Register it with Mastra to search your own documents, or pass it to `Memory` to give an agent semantic recall. It's part of the `@mastra/mongodb` package and supports metadata filtering.
 
 ## Installation
 
@@ -16,17 +16,68 @@ The `MongoDBVector` class provides vector search using [MongoDB Vector Search](h
 npm install @mastra/mongodb@latest
 ```
 
-## Usage example
+## Usage
 
-```typescript
+### Configure the connection
+
+You need a MongoDB deployment with Vector Search: a MongoDB Atlas cluster, or a [local Atlas deployment](https://www.mongodb.com/docs/atlas/cli/current/atlas-cli-deploy-local/) created with the Atlas CLI. Copy its connection string and choose a database name. `MongoDBVector` takes them as constructor options and doesn't read environment variables itself. This guide reads them from `.env`:
+
+```bash title=".env"
+MONGODB_URI=mongodb+srv://user:password@your-cluster.mongodb.net
+MONGODB_DB_NAME=mastra
+```
+
+### Register the vector store
+
+Create the store and register it under `vectors` on the `Mastra` instance:
+
+```typescript title="src/mastra/index.ts"
+import { Mastra } from '@mastra/core'
 import { MongoDBVector } from '@mastra/mongodb'
 
-const store = new MongoDBVector({
-  id: 'mongodb-vector',
-  uri: process.env.MONGODB_URI,
-  dbName: process.env.MONGODB_DB_NAME,
+export const mastra = new Mastra({
+  vectors: {
+    mongodbVector: new MongoDBVector({
+      id: 'mongodb-vector',
+      uri: process.env.MONGODB_URI!,
+      dbName: process.env.MONGODB_DB_NAME!,
+    }),
+  },
 })
 ```
+
+Get the store anywhere you have the `Mastra` instance with `mastra.getVector('mongodbVector')`.
+
+### Store and query vectors
+
+Create an index whose dimension matches your embedding model, upsert vectors with metadata, and query by similarity:
+
+```typescript
+const store = mastra.getVector('mongodbVector')
+
+await store.createIndex({
+  indexName: 'my_collection',
+  dimension: 1536,
+})
+
+await store.upsert({
+  indexName: 'my_collection',
+  vectors: embeddings, // number[][] from your embedding model
+  metadata: [
+    { text: 'first document', category: 'A' },
+    { text: 'second document', category: 'B' },
+  ],
+})
+
+const results = await store.query({
+  indexName: 'my_collection',
+  queryVector, // number[] from the same embedding model
+  topK: 10,
+  filter: { category: 'A' }, // optional metadata filter
+})
+```
+
+`createIndex()` creates the collection and an Atlas Vector Search index on it. Atlas builds the search index in the background, so it can take a short time before queries return results.
 
 ### Custom embedding field path
 
@@ -42,6 +93,86 @@ const store = new MongoDBVector({
   embeddingFieldPath: 'text.contentEmbedding', // Store embeddings at text.contentEmbedding
 })
 ```
+
+### Use it for semantic recall
+
+To let an agent recall earlier messages by meaning, pass the store to `Memory` together with an embedder. Memory also needs a storage adapter. Without a `storage` option, it uses the `Mastra` instance's storage once you register the agent under `agents` on that instance. If the instance has no `storage`, register one such as [libSQL](/integrations/databases/libsql) there, or pass `storage` to `Memory`. For complete agents that use MongoDB for both storage and vectors, see [Semantic recall examples](#semantic-recall-examples).
+
+```bash npm2yarn
+npm install @mastra/memory@latest
+```
+
+```typescript title="src/mastra/agents/mongodb-agent.ts"
+import { Agent } from '@mastra/core/agent'
+import { ModelRouterEmbeddingModel } from '@mastra/core/llm'
+import { Memory } from '@mastra/memory'
+import { MongoDBVector } from '@mastra/mongodb'
+
+export const memoryAgent = new Agent({
+  id: 'memory-agent',
+  name: 'Memory Agent',
+  instructions: 'You are a helpful assistant.',
+  model: '__GATEWAY_OPENAI_MODEL__',
+  memory: new Memory({
+    vector: new MongoDBVector({
+      id: 'mongodb-vector',
+      uri: process.env.MONGODB_URI!,
+      dbName: process.env.MONGODB_DB_NAME!,
+    }),
+    embedder: new ModelRouterEmbeddingModel('__GATEWAY_OPENAI_EMBEDDING_MODEL__'),
+    options: {
+      semanticRecall: true,
+    },
+  }),
+})
+```
+
+## Verify the setup
+
+Run a short script that creates a small index, upserts one vector, queries it back, and deletes the index. It uses a three-dimensional vector, so it doesn't need an embedding model:
+
+```typescript title="src/verify-vector.ts"
+import type { QueryResult } from '@mastra/core/vector'
+import { mastra } from './mastra'
+
+async function main() {
+  const store = mastra.getVector('mongodbVector')
+  const indexName = 'verify_setup'
+
+  await store.createIndex({ indexName, dimension: 3 })
+  // Atlas builds search indexes in the background; wait up to 60 seconds for it to be queryable
+  await store.waitForIndexReady({ indexName })
+  const [id] = await store.upsert({
+    indexName,
+    vectors: [[0.1, 0.2, 0.3]],
+    metadata: [{ text: 'hello' }],
+  })
+
+  // New vectors become searchable after a short delay, so retry for up to 30 seconds
+  let results: QueryResult[] = []
+  let lastError: unknown
+  for (let attempt = 0; attempt < 30 && results.length === 0; attempt++) {
+    if (attempt > 0) await new Promise(resolve => setTimeout(resolve, 1000))
+    try {
+      results = await store.query({ indexName, queryVector: [0.1, 0.2, 0.3], topK: 1 })
+    } catch (error) {
+      lastError = error
+    }
+  }
+  if (results.length === 0 && lastError) throw lastError
+  console.log(results[0]?.id === id ? 'Vector store works' : 'Vector not found', results[0])
+
+  await store.deleteIndex({ indexName })
+}
+
+main()
+```
+
+```bash
+npx tsx --env-file=.env src/verify-vector.ts
+```
+
+The script prints `Vector store works` followed by the matching result. If it throws, check `MONGODB_URI` and `MONGODB_DB_NAME`, and that the cluster supports Vector Search.
 
 ## Constructor options
 
@@ -1249,7 +1380,7 @@ The diagram shows what `MongoDBVector` reads, writes, and drops in a bring-your-
 - Monitor index and collection statistics to ensure efficient search.
 - When indexing existing collections, ensure all documents have the required `embedding` field.
 
-## Usage example
+## Semantic recall examples
 
 ### Vector embeddings with `MongoDB`
 
