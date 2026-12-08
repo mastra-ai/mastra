@@ -19,7 +19,7 @@ export function TraceErrorCell({ errorPreview, details }: TraceErrorCellProps) {
     <HoverCard>
       <HoverCardTrigger
         render={
-          <DataList.TextCell font="mono" className="text-destructive-foreground">
+          <DataList.TextCell font="mono" tone="destructive">
             {errorPreview}
           </DataList.TextCell>
         }
@@ -28,7 +28,8 @@ export function TraceErrorCell({ errorPreview, details }: TraceErrorCellProps) {
         side="bottom"
         align="start"
         showArrow={false}
-        className="w-100 p-0"
+        padding="flush"
+        className="w-100"
         // The card is portaled, but React still bubbles its clicks to the row button.
         onClick={event => event.stopPropagation()}
       >

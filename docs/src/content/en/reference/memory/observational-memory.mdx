@@ -205,6 +205,14 @@ By default, live date hints follow the observation block rather than changing it
             defaultValue: "['image/*', 'application/pdf']",
           },
           {
+            name: 'observeReasoning',
+            type: 'boolean',
+            description:
+              "Whether assistant reasoning parts are sent to the Observer model. Reasoning appears as a `Reasoning:` line in the conversation history the Observer reads, so the Observer can record the assistant's own thinking as something the user said. On long tool-calling runs, reasoning can also be most of the Observer's input. Set to `false` to leave reasoning out of the Observer's input and out of the context other threads of the same resource show to the agent. In v2 this option will be removed and reasoning will always be left out of the Observer's input.",
+            isOptional: true,
+            defaultValue: 'true',
+          },
+          {
             name: 'maxRetries',
             type: 'number',
             description:

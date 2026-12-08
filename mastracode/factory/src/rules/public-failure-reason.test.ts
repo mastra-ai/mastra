@@ -81,6 +81,18 @@ describe('publicFailureReason', () => {
     expect(publicFailureReason('unknown', new Error('query timed out after 30s'))).toBe('Factory automation failed');
   });
 
+  it('shows a provider-limit failure as fixed wording, never the provider’s own text', () => {
+    const limited = providerError("This request would exceed your account's rate limit. req_01ABC for org-123", {
+      statusCode: 429,
+      requestBodyValues: { model: 'claude-opus-4-5' },
+    });
+    const reason = publicFailureReason('run_provider_limited', limited);
+    expect(reason).toBe('Provider rate limit or quota reached (the model provider rate-limited the run, HTTP 429)');
+    expect(reason).not.toContain('req_01ABC');
+    expect(reason).not.toContain('org-123');
+    expect(reason).not.toContain('claude-opus-4-5');
+  });
+
   it('describes a board rule rejection by its code, not its reason', () => {
     const rejected = new FactoryRuleRejectedError(
       'rule_error',

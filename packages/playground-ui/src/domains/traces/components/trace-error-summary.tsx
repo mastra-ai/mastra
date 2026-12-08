@@ -13,24 +13,22 @@ export function TraceErrorSummary({ name, message, notice }: TraceErrorSummaryPr
   return (
     <>
       <div className="flex items-center justify-between gap-2 border-b border-border py-1 pr-1.5 pl-3">
-        <Txt as="span" variant="column" className="truncate text-destructive-foreground">
+        <Txt as="span" variant="column" tone="destructive" truncate>
           {name}
         </Txt>
         <CopyButton content={message} tooltip="Copy error" />
       </div>
-      <Txt
-        as="p"
-        variant="body-sm"
-        font="mono"
-        tone="ink"
-        className="max-h-64 overflow-y-auto px-3 py-2.5 wrap-break-word whitespace-pre-wrap"
-      >
-        {message}
-      </Txt>
-      {notice && (
-        <Txt as="p" variant="caption" tone="muted" className="px-3 pb-2.5">
-          {notice}
+      <div className="max-h-64 overflow-y-auto p-3">
+        <Txt as="p" variant="body-sm" font="mono" tone="ink" wrap="pre">
+          {message}
         </Txt>
+      </div>
+      {notice && (
+        <div className="px-3 pb-3">
+          <Txt as="p" variant="caption" tone="muted">
+            {notice}
+          </Txt>
+        </div>
       )}
     </>
   );

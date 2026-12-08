@@ -7,7 +7,7 @@ import type { VirtualTreeRow } from './virtual-tree';
 import { FileIcon, FolderIcon } from '@/ds/icons';
 
 const meta: Meta<typeof VirtualTree> = {
-  title: 'DataDisplay/VirtualTree',
+  title: 'Design System/DataDisplay/VirtualTree',
   component: VirtualTree,
   parameters: { layout: 'fullscreen' },
 };

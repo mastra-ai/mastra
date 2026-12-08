@@ -1,36 +1,55 @@
-import type { InstalledBoardInfo, StoredBoardResponse, FactoryRequestError } from '@mastra/client-js';
+import { FactoryRequestError } from '@mastra/client-js';
+import type { InstalledBoardInfo } from '@mastra/client-js';
+import { useState } from 'react';
 
-import { useDeleteBoardMutation, useResetBoardMutation } from '@mastra/react/hooks/factory';
-import type { UseMutationResult } from '@tanstack/react-query';
 import { orderedBoards } from '..';
-import { useBoardSettingsHost } from './board-settings-host';
+import { usePendingAction } from '@/hooks/use-pending-action';
+
+/** Why a board write was refused: the server's code, and its reasons in words. */
+export interface BoardWriteRefusal {
+  code: string | undefined;
+  reasons: string;
+}
+
+/** A board write the canvas sends and follows: whether one is on its way, and why the last one was refused. */
+export interface BoardWrite<Arg> {
+  send: (arg: Arg) => void;
+  running: boolean;
+  refusal: BoardWriteRefusal | undefined;
+}
+
+function refusalOf(error: unknown): BoardWriteRefusal {
+  if (error instanceof FactoryRequestError) return { code: error.code, reasons: error.reasons };
+  return { code: undefined, reasons: error instanceof Error ? error.message : 'The board could not be saved.' };
+}
+
+/** Sends a board write through the host's callback and keeps its state: on its way, or refused and why. */
+export function useBoardWrite<Arg>(write: (arg: Arg) => Promise<unknown>): BoardWrite<Arg> {
+  const [refusal, setRefusal] = useState<BoardWriteRefusal>();
+  const { run, isRunning } = usePendingAction(write, { onError: error => setRefusal(refusalOf(error)) });
+  return {
+    send: arg => {
+      setRefusal(undefined);
+      void run(arg);
+    },
+    running: isRunning,
+    refusal,
+  };
+}
 
 /** The board's reset and delete, each sent with the revision it was read at. */
 export interface BoardActionWrites {
-  reset: UseMutationResult<StoredBoardResponse, FactoryRequestError, number>;
-  remove: UseMutationResult<void, FactoryRequestError, number>;
+  reset: BoardWrite<number>;
+  remove: BoardWrite<number>;
 }
 
-/** Resetting and deleting the board. A deleted board's page moves on to the first board left, or to Work. */
-export function useBoardActions({
-  factoryId,
-  boardId,
-  boards,
-  onDeleted,
-}: {
-  factoryId: string;
-  boardId: string;
-  boards: readonly InstalledBoardInfo[];
-  /** Drops the draft before a deleted board's canvas goes away. */
-  onDeleted: () => void;
-}): BoardActionWrites {
-  const host = useBoardSettingsHost();
-  const reset = useResetBoardMutation(factoryId, boardId);
-  const remove = useDeleteBoardMutation(factoryId, boardId, () => {
-    onDeleted();
-    // The deleted board is gone from the catalog by now; Work, or the first board left, shows next.
-    const next = orderedBoards(boards).find(other => other.id !== boardId);
-    host.navigate(next ? host.boardHref(next.id) : host.homeHref(), { replace: true });
-  });
-  return { reset, remove };
+/**
+ * The board a deleted board's page moves on to: Work, or the first board left. Undefined when no other board is left,
+ * so the page goes home.
+ */
+export function boardAfterDelete(
+  boards: readonly InstalledBoardInfo[],
+  deletedBoardId: string,
+): InstalledBoardInfo | undefined {
+  return orderedBoards(boards).find(other => other.id !== deletedBoardId);
 }

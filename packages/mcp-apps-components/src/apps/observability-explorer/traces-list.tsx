@@ -1,11 +1,17 @@
+import { SessionExpired } from '@mastra/playground-ui/domains/auth/components/session-expired';
 import { TracesExplorer } from '@mastra/playground-ui/domains/traces/components/traces-explorer';
 import type { TracesExplorerState, TracesSort } from '@mastra/playground-ui/domains/traces/components/traces-explorer';
 import type { TracesListErrorRow } from '@mastra/playground-ui/domains/traces/components/traces-list';
 import { TracesPageSkeleton } from '@mastra/playground-ui/domains/traces/components/traces-page-skeleton';
 import { useTraceColumnPreferences } from '@mastra/playground-ui/domains/traces/hooks/use-trace-column-preferences';
-import { useTracesCapabilities } from '@mastra/playground-ui/domains/traces/hooks/use-traces-capabilities';
-import { useTracesDiscoveryQuery } from '@mastra/playground-ui/domains/traces/hooks/use-traces-discovery-query';
-import { useTracesListQuery } from '@mastra/playground-ui/domains/traces/hooks/use-traces-list-query';
+import { useTracesDiscoveryRequest } from '@mastra/playground-ui/domains/traces/hooks/use-traces-discovery-request';
+import { useTracesListRequest } from '@mastra/playground-ui/domains/traces/hooks/use-traces-list-request';
+import {
+  useTraceColumnPreferencesStorageKey,
+  useTraceMetadataFilterFields,
+  useTracesCapabilities,
+  useTracesListSource,
+} from '@mastra/react/hooks/traces';
 import { FEATURES, NO_METRICS } from './explorer-features';
 import { TraceErrorHoverDetails } from './trace-error-hover-details';
 import { TracesFilterBar } from './traces-filter-bar';
@@ -13,7 +19,7 @@ import { TracesHistogram } from './traces-histogram';
 
 /**
  * The traces explorer, fed through the built-in MCP server's tools: the app's client calls them through
- * `createMcpFetch`, the Studio data hooks load the records with it, and the explorer's parts draw them. The
+ * `createMcpFetch`, the data hooks of `@mastra/react` load the records with it, and the explorer's parts draw them. The
  * parts never fetch: this app picks each one's skeleton or error until its records arrive.
  */
 
@@ -32,19 +38,19 @@ export function TracesList({
 }) {
   // A server that can't report its capabilities lists through the legacy endpoint.
   const capabilities = useTracesCapabilities();
-  const columns = useTraceColumnPreferences();
-  const list = useTracesListQuery({
-    filters: state.filters,
-    sort,
-    columns: columns.preferences,
-    capabilities: capabilities.data,
-    features: FEATURES,
-  });
-  const discovery = useTracesDiscoveryQuery({
-    filters: state.filters,
-    capabilities: capabilities.data,
-    features: FEATURES,
-  });
+  const columns = useTraceColumnPreferences({ storageKey: useTraceColumnPreferencesStorageKey() });
+  const list = useTracesListSource(
+    useTracesListRequest({
+      filters: state.filters,
+      sort,
+      columns: columns.preferences,
+      capabilities: capabilities.data,
+      features: FEATURES,
+    }),
+  );
+  const discovery = useTraceMetadataFilterFields(
+    useTracesDiscoveryRequest({ filters: state.filters, capabilities: capabilities.data, features: FEATURES }),
+  );
   if (capabilities.isLoading) return <TracesPageSkeleton columnPreferences={columns.preferences} />;
 
   // A failed page waits for the reader's retry, instead of asking again on every scroll.
@@ -82,8 +88,8 @@ export function TracesList({
       columns={columns.preferences}
       onColumnsChange={columns.setPreferences}
       capabilities={capabilities.data}
-      rows={list.rows}
-      discovery={discovery.data}
+      traces={list.data}
+      discovery={discovery}
       features={FEATURES}
     >
       {/* The toolbar waits for the filter fields, so the filter bar never shows without the fields it offers. */}
@@ -100,7 +106,9 @@ export function TracesList({
           chart={<TracesHistogram filters={state.filters} capabilities={capabilities.data} />}
           fallback={
             list.error &&
-            !list.isFetchNextPageError && <TracesExplorer.ListError error={list.error} onRetry={list.refetch} />
+            !list.isFetchNextPageError && (
+              <TracesExplorer.ListError sessionExpired={<SessionExpired />} error={list.error} onRetry={list.refetch} />
+            )
           }
         >
           {listSlot}

@@ -1,0 +1,178 @@
+name: Publish to Google Artifact Registry
+run-name: GAR publish ${{ inputs.publish_type }} on ${{ github.ref_name }}
+
+# Publishes branch snapshots and Playground UI snapshots to Google Artifact
+# Registry. Alphas and stable releases stay on npm (npm-publish.yml): users
+# install those with trusted-publisher and provenance checks that only
+# npmjs.org can give.
+#
+# Artifact Registry makes a version installable within seconds of the upload;
+# npm takes 1-25 minutes.
+#
+# The build job runs the branch's code and has no Google access: it builds,
+# versions and packs. The upload runs google-publish-tarballs.yml from main,
+# the only workflow Google accepts for the write credential, which checks the
+# tarballs before uploading them. A branch that edits this file can change
+# what gets packed, not what may be uploaded.
+#
+# Install from it with an .npmrc like:
+#   @mastra:registry=https://us-central1-npm.pkg.dev/mastra-cloud/mastra-npm-virtual/
+# The virtual repository serves these versions ahead of its npmjs.org proxy.
+
+permissions:
+  contents: read
+
+on:
+  workflow_dispatch:
+    inputs:
+      publish_type:
+        description: 'What to publish'
+        required: true
+        type: choice
+        options:
+          - snapshot
+          - playground-snapshot
+        default: snapshot
+      tag:
+        description: 'Dist-tag for snapshots (default: the branch name)'
+        required: false
+        type: string
+      dry_run:
+        description: 'Dry run (pack and check, upload nothing)'
+        required: false
+        type: boolean
+        default: false
+
+concurrency: ${{ github.workflow }}-${{ github.ref }}
+
+jobs:
+  build:
+    if: github.repository == 'mastra-ai/mastra' && github.ref != 'refs/heads/main'
+    runs-on: starsling-ubuntu-26.04
+    timeout-minutes: 45
+    permissions:
+      contents: read
+    outputs:
+      tag: ${{ steps.tag.outputs.tag }}
+    env:
+      PUBLISH_TYPE: ${{ inputs.publish_type }}
+      TURBO_CACHE: local:rw
+      NODE_OPTIONS: --max-old-space-size=8192
+      # Docusaurus starts one page-rendering thread per CPU and each holds its
+      # own copy of the site: 12 threads peaked at 7 GB, 4 at 5 GB, in the same
+      # build time.
+      DOCUSAURUS_SSG_WORKER_THREAD_COUNT: '4'
+    steps:
+      - name: Checkout repo
+        uses: actions/checkout@e8d4307400f9427dba7cb98e488d6ab85f1cec5f
+        timeout-minutes: 20
+        with:
+          # Changesets looks up the commit that added each changeset to write
+          # changelog links. Partial clone: full history without every
+          # historical file version.
+          fetch-depth: 0
+          filter: blob:none
+          persist-credentials: false
+
+      - name: Setup pnpm and Node.js
+        uses: ./.github/actions/setup-pnpm-node
+
+      - name: Determine dist-tag
+        id: tag
+        env:
+          REQUESTED_TAG: ${{ inputs.tag }}
+        run: |
+          TAG=$(node .github/scripts/resolve-snapshot-tag.mjs)
+          echo "TAG=$TAG" >> "$GITHUB_ENV"
+          echo "tag=$TAG" >> "$GITHUB_OUTPUT"
+
+      - name: Build
+        run: |
+          case "$PUBLISH_TYPE" in
+            snapshot) pnpm turbo --filter "!./examples/**/*" --filter "!./docs/" build ;;
+            playground-snapshot) pnpm turbo build --filter '@mastra/playground-ui...' --filter '@mastra/observability...' --filter '@mastra/mcp-apps-components...' ;;
+          esac
+
+      - name: Version snapshot packages
+        run: |
+          if [[ "$PUBLISH_TYPE" == 'playground-snapshot' ]]; then
+            node .github/scripts/version-snapshot.mjs --mode playground --tag "$TAG"
+          else
+            node .github/scripts/version-snapshot.mjs --mode full --tag "$TAG" \
+              --force-packages '@mastra/observability,@mastra/auth-studio,@mastra/core,mastra,create-mastra'
+          fi
+
+      # Only this run's snapshot versions. Packages it left at their npm
+      # version stay npm-only; installs get them through the virtual repo's
+      # npmjs.org proxy. pnpm pack turns workspace:* into the snapshot version.
+      - name: Pack snapshot packages
+        run: |
+          mkdir -p "$RUNNER_TEMP/tarballs"
+          pnpm m ls --depth -1 --json > "$RUNNER_TEMP/workspace-packages.json"
+          node > "$RUNNER_TEMP/snapshot-packages.txt" <<'NODE'
+          const fs = require('node:fs');
+          const packages = JSON.parse(fs.readFileSync(`${process.env.RUNNER_TEMP}/workspace-packages.json`, 'utf8'));
+          for (const { path } of packages) {
+            const manifest = JSON.parse(fs.readFileSync(`${path}/package.json`, 'utf8'));
+            if (!manifest.private && manifest.version?.startsWith(`0.0.0-${process.env.TAG}-`)) console.log(path);
+          }
+          NODE
+          if [[ ! -s "$RUNNER_TEMP/snapshot-packages.txt" ]]; then
+            echo "::error::No package got a $TAG snapshot version."
+            exit 1
+          fi
+          xargs -P 8 -I{} pnpm --dir {} pack --pack-destination "$RUNNER_TEMP/tarballs" < "$RUNNER_TEMP/snapshot-packages.txt" > /dev/null
+          ls "$RUNNER_TEMP/tarballs"
+
+      - name: Save tarballs
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
+        with:
+          name: gar-snapshot-tarballs
+          path: ${{ runner.temp }}/tarballs/*.tgz
+          if-no-files-found: error
+          compression-level: 0
+          retention-days: 1
+
+  # Always main's copy: see the comment at the top of this file.
+  upload:
+    needs: build
+    permissions:
+      contents: read
+      id-token: write
+    uses: mastra-ai/mastra/.github/workflows/google-publish-tarballs.yml@main
+    with:
+      artifact: gar-snapshot-tarballs
+      tag: ${{ needs.build.outputs.tag }}
+      dry_run: ${{ inputs.dry_run }}
+    secrets:
+      GCP_WORKLOAD_IDENTITY_PROVIDER: ${{ secrets.GCP_WORKLOAD_IDENTITY_PROVIDER }}
+
+  summary:
+    needs: [build, upload]
+    if: ${{ !inputs.dry_run }}
+    runs-on: ubuntu-latest
+    permissions: {}
+    env:
+      PUBLISH_TYPE: ${{ inputs.publish_type }}
+      TAG: ${{ needs.build.outputs.tag }}
+    steps:
+      - name: Summary
+        run: |
+          {
+            echo "### Published to Google Artifact Registry under \`$TAG\`"
+            echo
+            echo 'Add to .npmrc. The first line covers `@mastra/*`; the second covers unscoped packages such as `mastra` and `create-mastra` (the registry proxies npmjs.org for everything else):'
+            echo '```'
+            echo '@mastra:registry=https://us-central1-npm.pkg.dev/mastra-cloud/mastra-npm-virtual/'
+            echo 'registry=https://us-central1-npm.pkg.dev/mastra-cloud/mastra-npm-virtual/'
+            echo '```'
+            echo "Then: \`pnpm add @mastra/core@$TAG\`"
+            # Playground snapshots don't publish create-mastra.
+            if [[ "$PUBLISH_TYPE" == 'snapshot' ]]; then
+              echo
+              echo 'Or start a new project from it, then add the same .npmrc to the project before installing more snapshot packages:'
+              echo '```'
+              echo "npm_config_registry=https://us-central1-npm.pkg.dev/mastra-cloud/mastra-npm-virtual/ pnpm dlx create-mastra@$TAG"
+              echo '```'
+            fi
+          } >> "$GITHUB_STEP_SUMMARY"

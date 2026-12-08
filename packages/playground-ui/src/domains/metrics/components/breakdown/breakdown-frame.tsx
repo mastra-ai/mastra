@@ -1,5 +1,4 @@
 import type { ReactNode } from 'react';
-import type { DrilldownScope } from '../../drilldown';
 import type { BreakdownTab } from '../../lib/breakdown';
 import { ChartCard } from '../chart-card';
 
@@ -15,22 +14,20 @@ const TAB_TITLE: Record<BreakdownTab, string> = {
   environments: 'Breakdown by environment',
 };
 
-/** What every tab passes down: the tab list, and what a tab change or row click does. */
+/** The open tab, picked from the title among `tabs` (`breakdownTabs`). */
 export type BreakdownFrameProps = {
+  tab: BreakdownTab;
   tabs: BreakdownTab[];
   onTabChange: (tab: BreakdownTab) => void;
-  onRowClick?: (scope: DrilldownScope) => void;
-  byProject: boolean;
 };
 
-/** The card shell around every tab's state, so loading, errors and rows share one layout. */
-export function BreakdownFrame({
-  tab,
-  tabs,
-  onTabChange,
-  isUpdating,
-  children,
-}: BreakdownFrameProps & { tab: BreakdownTab; isUpdating?: boolean; children: ReactNode }) {
+/**
+ * The Breakdown card around the open tab. The host renders this one frame in every state of the tab,
+ * so its tab menu stays put while the tab loads, and fills it: `BreakdownTable` once the tab's answers
+ * arrive, `BreakdownTableSkeleton` while they load, a `ChartCardError` with Retry on failure, and
+ * `BreakdownUnsupportedFilter` when a page filter doesn't apply.
+ */
+export function BreakdownFrame({ tab, tabs, onTabChange, children }: BreakdownFrameProps & { children: ReactNode }) {
   return (
     <ChartCard
       title={TAB_TITLE[tab]}
@@ -43,7 +40,6 @@ export function BreakdownFrame({
             }
           : undefined
       }
-      isUpdating={isUpdating}
       bodyHeight="fit"
     >
       {children}

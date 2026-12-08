@@ -1,13 +1,16 @@
 import { useEffect } from 'react';
 
-const DEFAULT_TITLE = 'Mastra Factory';
+const DEFAULT_APP_TITLE = 'Mastra Factory';
 
-/** Unmount restores the default, so leaving a session never strands its headline on the board. */
-export function useDocumentTitle(title: string | undefined): void {
+/** Titles the tab `title | appTitle` while mounted; unmount gives the host its own title back. */
+export function useDocumentTitle(title: string | undefined, appTitle = DEFAULT_APP_TITLE): void {
   useEffect(() => {
-    document.title = title ? `${title} | ${DEFAULT_TITLE}` : DEFAULT_TITLE;
+    const hostTitle = document.title;
     return () => {
-      document.title = DEFAULT_TITLE;
+      document.title = hostTitle;
     };
-  }, [title]);
+  }, []);
+  useEffect(() => {
+    document.title = title ? `${title} | ${appTitle}` : appTitle;
+  }, [title, appTitle]);
 }

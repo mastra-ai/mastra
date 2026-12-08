@@ -22,6 +22,7 @@
     "accounts/fireworks/routers/deepseek-v4p1-flash-spot",
     "accounts/fireworks/routers/deepseek-v4p1-flash-us",
     "accounts/fireworks/routers/glm-5p3-flash-flex",
+    "accounts/fireworks/routers/glm-5p3-flash-us",
     "accounts/fireworks/routers/glm-flash-latest",
     "accounts/fireworks/routers/kimi-fast-latest",
     "accounts/fireworks/routers/kimi-k3-fast",
@@ -59,6 +60,7 @@
     "accounts/fireworks/routers/deepseek-v4p1-flash-us",
     "accounts/fireworks/routers/glm-5p3-fast",
     "accounts/fireworks/routers/glm-5p3-flash-flex",
+    "accounts/fireworks/routers/glm-5p3-flash-us",
     "accounts/fireworks/routers/glm-5p3-flex",
     "accounts/fireworks/routers/glm-5p3-spot",
     "accounts/fireworks/routers/glm-5p3-us",
@@ -96,6 +98,7 @@
     "accounts/fireworks/routers/deepseek-v4p1-flash-us",
     "accounts/fireworks/routers/glm-5p3-fast",
     "accounts/fireworks/routers/glm-5p3-flash-flex",
+    "accounts/fireworks/routers/glm-5p3-flash-us",
     "accounts/fireworks/routers/glm-5p3-flex",
     "accounts/fireworks/routers/glm-5p3-spot",
     "accounts/fireworks/routers/glm-5p3-us",
@@ -113,28 +116,13 @@
     "accounts/fireworks/routers/qwen-max-latest"
   ],
   "reasoning": {
-    "accounts/fireworks/routers/glm-5p3-flex": [
+    "accounts/fireworks/routers/deepseek-v4p1-flash-1017-spot": [
+      {
+        "type": "toggle"
+      },
       {
         "type": "effort",
         "values": ["low", "high", "max"]
-      }
-    ],
-    "accounts/fireworks/routers/glm-fast-latest": [
-      {
-        "type": "effort",
-        "values": ["low", "high", "max"]
-      }
-    ],
-    "accounts/fireworks/routers/glm-5p3-fast": [
-      {
-        "type": "effort",
-        "values": ["low", "high", "max"]
-      }
-    ],
-    "accounts/fireworks/routers/qwen-max-latest": [
-      {
-        "type": "effort",
-        "values": ["none", "low", "medium", "xhigh"]
       }
     ],
     "accounts/fireworks/routers/glm-latest": [
@@ -143,10 +131,28 @@
         "values": ["low", "high", "max"]
       }
     ],
-    "accounts/fireworks/routers/deepseek-v4p1-flash-us": [
+    "accounts/fireworks/routers/glm-flash-latest": [
+      {
+        "type": "effort",
+        "values": ["low", "high", "max"]
+      }
+    ],
+    "accounts/fireworks/routers/glm-5p3-flash-us": [
+      {
+        "type": "effort",
+        "values": ["low", "high", "max"]
+      }
+    ],
+    "accounts/fireworks/routers/kimi-latest": [
       {
         "type": "toggle"
       },
+      {
+        "type": "effort",
+        "values": ["low", "medium", "high", "max"]
+      }
+    ],
+    "accounts/fireworks/routers/glm-5p3-us": [
       {
         "type": "effort",
         "values": ["low", "high", "max"]
@@ -161,31 +167,40 @@
         "values": ["low", "high", "max"]
       }
     ],
-    "accounts/fireworks/routers/deepseek-v4p1-flash-1017-flex": [
+    "accounts/fireworks/routers/qwen-max-latest": [
+      {
+        "type": "effort",
+        "values": ["none", "low", "medium", "xhigh"]
+      }
+    ],
+    "accounts/fireworks/routers/minimax-latest": [
+      {
+        "type": "effort",
+        "values": ["low", "medium", "high"]
+      }
+    ],
+    "accounts/fireworks/routers/glm-5p3-fast": [
+      {
+        "type": "effort",
+        "values": ["low", "high", "max"]
+      }
+    ],
+    "accounts/fireworks/routers/kimi-k3-us": [
       {
         "type": "toggle"
       },
       {
         "type": "effort",
-        "values": ["low", "high", "max"]
+        "values": ["low", "medium", "high", "max"]
       }
     ],
-    "accounts/fireworks/routers/glm-5p3-us": [
+    "accounts/fireworks/routers/glm-5p3-flash-flex": [
       {
         "type": "effort",
         "values": ["low", "high", "max"]
       }
     ],
-    "accounts/fireworks/routers/deepseek-v4p1-flash-1017-spot": [
-      {
-        "type": "toggle"
-      },
-      {
-        "type": "effort",
-        "values": ["low", "high", "max"]
-      }
-    ],
-    "accounts/fireworks/routers/kimi-latest": [
+    "accounts/fireworks/routers/kimi-k3p1-pro-us": [
       {
         "type": "toggle"
       },
@@ -203,46 +218,7 @@
         "values": ["low", "medium", "high", "max"]
       }
     ],
-    "accounts/fireworks/routers/deepseek-v4p1-flash-1017-ultrafast": [
-      {
-        "type": "toggle"
-      },
-      {
-        "type": "effort",
-        "values": ["low", "high", "max"]
-      }
-    ],
-    "accounts/fireworks/routers/glm-5p3-flash-flex": [
-      {
-        "type": "effort",
-        "values": ["low", "high", "max"]
-      }
-    ],
-    "accounts/fireworks/routers/kimi-k3-us": [
-      {
-        "type": "toggle"
-      },
-      {
-        "type": "effort",
-        "values": ["low", "medium", "high", "max"]
-      }
-    ],
-    "accounts/fireworks/routers/glm-flash-latest": [
-      {
-        "type": "effort",
-        "values": ["low", "high", "max"]
-      }
-    ],
-    "accounts/fireworks/routers/kimi-k3p1-pro-us": [
-      {
-        "type": "toggle"
-      },
-      {
-        "type": "effort",
-        "values": ["low", "medium", "high", "max"]
-      }
-    ],
-    "accounts/fireworks/routers/deepseek-v4p1-flash-1017-us": [
+    "accounts/fireworks/routers/deepseek-flash-latest": [
       {
         "type": "toggle"
       },
@@ -257,7 +233,25 @@
         "values": ["low", "high", "max"]
       }
     ],
-    "accounts/fireworks/routers/deepseek-flash-latest": [
+    "accounts/fireworks/routers/deepseek-v4p1-flash-1017-flex": [
+      {
+        "type": "toggle"
+      },
+      {
+        "type": "effort",
+        "values": ["low", "high", "max"]
+      }
+    ],
+    "accounts/fireworks/routers/deepseek-v4p1-flash-us": [
+      {
+        "type": "toggle"
+      },
+      {
+        "type": "effort",
+        "values": ["low", "high", "max"]
+      }
+    ],
+    "accounts/fireworks/routers/deepseek-v4p1-flash-1017-ultrafast": [
       {
         "type": "toggle"
       },
@@ -275,19 +269,10 @@
         "values": ["low", "medium", "high", "max"]
       }
     ],
-    "accounts/fireworks/routers/kimi-k3-fast": [
-      {
-        "type": "toggle"
-      },
+    "accounts/fireworks/routers/glm-fast-latest": [
       {
         "type": "effort",
-        "values": ["low", "medium", "high", "max"]
-      }
-    ],
-    "accounts/fireworks/routers/minimax-latest": [
-      {
-        "type": "effort",
-        "values": ["low", "medium", "high"]
+        "values": ["low", "high", "max"]
       }
     ],
     "accounts/fireworks/routers/kimi-fast-latest": [
@@ -299,18 +284,7 @@
         "values": ["low", "medium", "high", "max"]
       }
     ],
-    "accounts/fireworks/models/nemotron-lightning-3p5-30b-a3b": [
-      {
-        "type": "toggle"
-      }
-    ],
-    "accounts/fireworks/models/qwen4-max": [
-      {
-        "type": "effort",
-        "values": ["none", "low", "high", "xhigh"]
-      }
-    ],
-    "accounts/fireworks/models/deepseek-v4p1-flash": [
+    "accounts/fireworks/routers/deepseek-v4p1-flash-1017-us": [
       {
         "type": "toggle"
       },
@@ -319,13 +293,16 @@
         "values": ["low", "high", "max"]
       }
     ],
-    "accounts/fireworks/models/qwen3p8-2p4t-a95b": [
+    "accounts/fireworks/routers/kimi-k3-fast": [
+      {
+        "type": "toggle"
+      },
       {
         "type": "effort",
-        "values": ["none", "low", "medium", "xhigh"]
+        "values": ["low", "medium", "high", "max"]
       }
     ],
-    "accounts/fireworks/models/glm-5p3-flash": [
+    "accounts/fireworks/routers/glm-5p3-flex": [
       {
         "type": "effort",
         "values": ["low", "high", "max"]
@@ -343,10 +320,25 @@
         "values": ["none", "medium", "high"]
       }
     ],
-    "accounts/fireworks/models/qwen3p8-max": [
+    "accounts/fireworks/models/minimax-m3p1-flash": [
+      {
+        "type": "effort",
+        "values": ["low", "medium", "high", "xhigh", "max"]
+      }
+    ],
+    "accounts/fireworks/models/qwen3p8-2p4t-a95b": [
       {
         "type": "effort",
         "values": ["none", "low", "medium", "xhigh"]
+      }
+    ],
+    "accounts/fireworks/models/deepseek-v4p1-flash": [
+      {
+        "type": "toggle"
+      },
+      {
+        "type": "effort",
+        "values": ["low", "high", "max"]
       }
     ],
     "accounts/fireworks/models/deepseek-v4p1-flash-1017": [
@@ -358,31 +350,16 @@
         "values": ["low", "high", "max"]
       }
     ],
-    "accounts/fireworks/models/minimax-m3": [
+    "accounts/fireworks/models/qwen3p8-max": [
       {
         "type": "effort",
-        "values": ["low", "medium", "high"]
+        "values": ["none", "low", "medium", "xhigh"]
       }
     ],
-    "accounts/fireworks/models/kimi-k3p1-pro": [
-      {
-        "type": "toggle"
-      },
+    "accounts/fireworks/models/ultramarine-1-flash-us": [
       {
         "type": "effort",
-        "values": ["low", "medium", "high", "max"]
-      }
-    ],
-    "accounts/fireworks/models/minimax-m3p1-flash": [
-      {
-        "type": "effort",
-        "values": ["low", "medium", "high", "xhigh", "max"]
-      }
-    ],
-    "accounts/fireworks/models/inkling-2-mini": [
-      {
-        "type": "effort",
-        "values": ["minimal", "low", "medium", "high", "xhigh", "max"]
+        "values": ["low", "high", "max"]
       }
     ],
     "accounts/fireworks/models/kimi-k3": [
@@ -394,27 +371,6 @@
         "values": ["low", "medium", "high", "max"]
       }
     ],
-    "accounts/fireworks/models/hy4-flash": [
-      {
-        "type": "effort",
-        "values": ["none", "high"]
-      },
-      {
-        "type": "budget_tokens"
-      }
-    ],
-    "accounts/fireworks/models/inkling-2-small": [
-      {
-        "type": "effort",
-        "values": ["none", "minimal", "low", "medium", "high", "xhigh", "max"]
-      }
-    ],
-    "accounts/fireworks/models/glm-5p3": [
-      {
-        "type": "effort",
-        "values": ["low", "high", "max"]
-      }
-    ],
     "accounts/fireworks/models/ember-1": [
       {
         "type": "toggle"
@@ -424,10 +380,63 @@
         "values": ["low", "medium", "high", "max"]
       }
     ],
-    "accounts/fireworks/models/ultramarine-1-flash-us": [
+    "accounts/fireworks/models/inkling-2-mini": [
+      {
+        "type": "effort",
+        "values": ["minimal", "low", "medium", "high", "xhigh", "max"]
+      }
+    ],
+    "accounts/fireworks/models/kimi-k3p1-pro": [
+      {
+        "type": "toggle"
+      },
+      {
+        "type": "effort",
+        "values": ["low", "medium", "high", "max"]
+      }
+    ],
+    "accounts/fireworks/models/inkling-2-small": [
+      {
+        "type": "effort",
+        "values": ["none", "minimal", "low", "medium", "high", "xhigh", "max"]
+      }
+    ],
+    "accounts/fireworks/models/hy4-flash": [
+      {
+        "type": "effort",
+        "values": ["none", "high"]
+      },
+      {
+        "type": "budget_tokens"
+      }
+    ],
+    "accounts/fireworks/models/glm-5p3": [
       {
         "type": "effort",
         "values": ["low", "high", "max"]
+      }
+    ],
+    "accounts/fireworks/models/qwen4-max": [
+      {
+        "type": "effort",
+        "values": ["none", "low", "high", "xhigh"]
+      }
+    ],
+    "accounts/fireworks/models/glm-5p3-flash": [
+      {
+        "type": "effort",
+        "values": ["low", "high", "max"]
+      }
+    ],
+    "accounts/fireworks/models/nemotron-lightning-3p5-30b-a3b": [
+      {
+        "type": "toggle"
+      }
+    ],
+    "accounts/fireworks/models/minimax-m3": [
+      {
+        "type": "effort",
+        "values": ["low", "medium", "high"]
       }
     ]
   }
