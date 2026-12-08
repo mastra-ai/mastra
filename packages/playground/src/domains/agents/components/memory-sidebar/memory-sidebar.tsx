@@ -3,8 +3,7 @@ import { Button } from '@mastra/playground-ui/components/Button';
 import { EmptyState } from '@mastra/playground-ui/components/EmptyState';
 import { Skeleton } from '@mastra/playground-ui/components/Skeleton';
 import { getObservationWindowTokens } from '@mastra/playground-ui/domains/agents/chat/memory-sidebar/lib/observation-window';
-import type { OmAgentConfig } from '@mastra/playground-ui/domains/agents/chat/memory-sidebar/lib/observation-window';
-import { useMemoryFeatureFlags } from '@mastra/playground-ui/domains/agents/chat/memory-sidebar/use-memory-feature-flags';
+import { getMemoryFeatureFlags } from '@mastra/playground-ui/domains/agents/chat/memory-sidebar/memory-feature-flags';
 import { useMemorySidebarTab } from '@mastra/playground-ui/domains/agents/chat/memory-sidebar/use-memory-sidebar-tab';
 import { SidebarPanel } from '@mastra/playground-ui/domains/agents/chat/sidebar-panel';
 import { MemorySidebarView } from '@mastra/playground-ui/domains/memory/components/memory-sidebar-view';
@@ -74,10 +73,7 @@ export function MemorySidebarBody({
   const { selectedTab, handleTabChange } = useMemorySidebarTab();
   const { isPanelOpen } = useMemoryTimeline();
   const { streamProgress } = useObservationalMemoryContext();
-  const { recentMessages, semanticRecallOn, workingMemoryOn, observationalOn } = useMemoryFeatureFlags(agentId);
-
   const showMemory = selectedTab === 'memory';
-  const showMemoryDetail = observationalOn && isPanelOpen;
 
   // streamProgress is intentionally retained across thread switches (for reload
   // display), so only trust it for the thread this card belongs to — otherwise the
@@ -97,17 +93,19 @@ export function MemorySidebarBody({
     requestContext: useEntityRequestContext('agent', agentId)[0],
     queryOptions: { enabled: Boolean(agentId) },
   });
+  const { recentMessages, semanticRecallOn, workingMemoryOn, observationalOn } = getMemoryFeatureFlags(
+    memoryConfigData?.config,
+  );
+  const showMemoryDetail = observationalOn && isPanelOpen;
   const { data: omData } = useObservationalMemory({
     agentId: observationalOn ? agentId : undefined,
     threadId: observationalOn ? threadId : undefined,
     resourceId: thread?.resourceId ?? agentId,
   });
-  const omAgentConfig = (memoryConfigData?.config as { observationalMemory?: OmAgentConfig } | undefined)
-    ?.observationalMemory;
   const { messageTokens, messageThreshold } = getObservationWindowTokens({
     record: omData?.record,
     liveProgress,
-    agentConfig: omAgentConfig,
+    agentConfig: memoryConfigData?.config?.observationalMemory,
   });
   const hasObservationWindow = Boolean(liveProgress) || Boolean(omData?.record);
   const observationPercent =

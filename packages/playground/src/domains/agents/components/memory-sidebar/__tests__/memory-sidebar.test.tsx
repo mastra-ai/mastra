@@ -144,9 +144,11 @@ function renderSidebar(threads: StorageThreadType[], hasMemory = true) {
 // Exposes the OM context's `signalObservationsUpdated` so a test can simulate a
 // stream-finish freshness signal, mirroring how the chat provider pokes the panel.
 let signalObservationsUpdated: () => void = () => {};
+let setIsObservingFromStream: (value: boolean) => void = () => {};
 function SignalProbe() {
   const ctx = useObservationalMemoryContext();
   signalObservationsUpdated = ctx.signalObservationsUpdated;
+  setIsObservingFromStream = ctx.setIsObservingFromStream;
   return null;
 }
 
@@ -409,6 +411,61 @@ describe('MemorySidebar', () => {
 
     await waitFor(() => expect(onOM).toHaveBeenCalledTimes(2));
     await waitFor(() => expect(onMessages).toHaveBeenCalledTimes(2));
+  });
+
+  it('polls the open OM subpanel while the stream reports observing', async () => {
+    const onMessages = vi.fn<() => void>();
+
+    server.use(
+      http.get(`${BASE_URL}/api/memory/config`, () => HttpResponse.json(observationalMemoryConfig)),
+      http.get(`${BASE_URL}/api/memory/observational-memory`, () => HttpResponse.json(observationalMemory)),
+      http.get(`${BASE_URL}/api/memory/threads/${THREAD_ID}/messages`, () => {
+        onMessages();
+        return HttpResponse.json(threadMessages);
+      }),
+    );
+
+    renderSidebarWithOM([thread({ id: THREAD_ID, title: 'My first chat' })]);
+
+    fireEvent.click(await screen.findByTestId('memory-sidebar-card'));
+    act(() => openPanel());
+    await screen.findByTestId('memory-sidebar-om-detail-subpanel');
+    await waitFor(() => expect(onMessages).toHaveBeenCalledTimes(1));
+
+    act(() => setIsObservingFromStream(true));
+
+    await waitFor(() => expect(onMessages).toHaveBeenCalledTimes(2), { timeout: 3000 });
+  });
+
+  it('says the OM subpanel could not load its data, and loads it again on Retry', async () => {
+    let failing = true;
+
+    server.use(
+      http.get(`${BASE_URL}/api/memory/config`, () => HttpResponse.json(observationalMemoryConfigWithThresholds)),
+      http.get(`${BASE_URL}/api/memory/observational-memory`, () => HttpResponse.json(observationalMemoryWithRecord)),
+      http.get(`${BASE_URL}/api/memory/threads/${THREAD_ID}/messages`, () =>
+        failing
+          ? HttpResponse.json({ error: 'Storage unavailable' }, { status: 500 })
+          : HttpResponse.json(threadMessages),
+      ),
+    );
+
+    renderSidebarWithOM([thread({ id: THREAD_ID, title: 'My first chat' })]);
+
+    fireEvent.click(await screen.findByTestId('memory-sidebar-card'));
+    act(() => openPanel());
+
+    const subpanel = await screen.findByTestId('memory-sidebar-om-detail-subpanel');
+    const alert = await within(subpanel).findByRole('alert');
+    expect(within(alert).getByText('Unable to load observational memory')).not.toBeNull();
+    // The way back stays while the data is missing.
+    expect(within(subpanel).getByRole('button', { name: 'Back to memory' })).not.toBeNull();
+
+    failing = false;
+    fireEvent.click(within(alert).getByRole('button', { name: 'Retry' }));
+
+    expect(await within(subpanel).findByText('14.2/30k')).not.toBeNull();
+    expect(within(subpanel).queryByRole('alert')).toBeNull();
   });
 
   it('renders both Messages and Observations progress bars in the open OM panel', async () => {

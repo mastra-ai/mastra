@@ -10,6 +10,37 @@ export const memoryEnabledStatus: GetMemoryStatusResponse = {
   memoryType: 'local',
 };
 
+export const observationalMemoryOnStatus: GetMemoryStatusResponse = {
+  result: true,
+  memoryType: 'local',
+  observationalMemory: { enabled: true, hasRecord: true },
+};
+
+export const observationalMemoryOffStatus: GetMemoryStatusResponse = {
+  result: true,
+  memoryType: 'local',
+  observationalMemory: { enabled: false },
+};
+
+// Observational memory routed across models by input size, so the OM section's
+// settings tooltips list each tier.
+export const routedObservationalMemoryConfig: GetMemoryConfigResponse = {
+  memoryType: 'local',
+  config: {
+    lastMessages: 10,
+    observationalMemory: {
+      enabled: true,
+      messageTokens: 30000,
+      observationTokens: 6000,
+      observationModelRouting: [
+        { upTo: 10000, model: 'openai/gpt-4o-mini' },
+        { upTo: 100000, model: 'openai/gpt-4o' },
+      ],
+      reflectionModel: 'openai/gpt-4o',
+    },
+  },
+};
+
 export const memoryDisabledStatus: GetMemoryStatusResponse = {
   result: false,
 };

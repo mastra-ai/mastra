@@ -1,8 +1,8 @@
-import { useMemory } from '@mastra/react/hooks/memory';
+import { useMemory, useMemoryConfig } from '@mastra/react/hooks/memory';
 import type { LucideIcon } from 'lucide-react';
 import { useLayoutEffect, useRef, useState } from 'react';
 import type { ReactNode } from 'react';
-import { useMemoryFeatureFlags } from './use-memory-feature-flags';
+import { getMemoryFeatureFlags } from './memory-feature-flags';
 import { useMemorySidebarTab } from './use-memory-sidebar-tab';
 import { useEntityRequestContext } from '@/domains/request-context/hooks/use-entity-request-context';
 import { Button } from '@/ds/components/Button';
@@ -108,7 +108,14 @@ export function AgentThreadSidebar({
   });
   const hasMemory = Boolean(memory?.result);
   const { selectedTab, handleTabChange } = useMemorySidebarTab();
-  const { recentMessages, semanticRecallOn, workingMemoryOn, observationalOn } = useMemoryFeatureFlags(agentId);
+  const { data: memoryConfig } = useMemoryConfig({
+    agentId,
+    requestContext,
+    queryOptions: { enabled: Boolean(agentId) },
+  });
+  const { recentMessages, semanticRecallOn, workingMemoryOn, observationalOn } = getMemoryFeatureFlags(
+    memoryConfig?.config,
+  );
 
   const canExpand = memoryContent !== undefined;
   const showMemory = canExpand && selectedTab === 'memory';

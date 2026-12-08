@@ -1,12 +1,15 @@
-import { MemoryStudioPanel } from './memory-studio-panel';
-import type { MemoryStudioPanelProps } from './memory-studio-panel';
+import type { ReactNode } from 'react';
 
-export type MemoryDetailPanelProps = MemoryStudioPanelProps;
+export interface MemoryDetailPanelProps {
+  /** Usually a `MemoryStudioPanel`. */
+  children: ReactNode;
+}
 
-export function MemoryDetailPanel(props: MemoryDetailPanelProps) {
+/** Fills the memory sidebar with a detail panel, replacing its regular content while open. */
+export function MemoryDetailPanel({ children }: MemoryDetailPanelProps) {
   return (
     <div data-testid="memory-sidebar-om-detail-subpanel" className="h-full min-h-0 min-w-0 overflow-hidden bg-card">
-      <MemoryStudioPanel {...props} />
+      {children}
     </div>
   );
 }
