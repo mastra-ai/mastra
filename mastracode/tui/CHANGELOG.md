@@ -1,5 +1,33 @@
 # mastracode
 
+## 0.52.0-alpha.9
+
+### Minor Changes
+
+- Added an opt-in `tasks` option to MCP server entries in `mcp.json`, so long-running tools on servers that support MCP Tasks (SEP-2663) can return a task that Mastra Code polls until it finishes. Set `true` or `{ "pollIntervalMs": 5000, "maxWaitMs": 1800000 }`. Tasks stay off by default, a tool call whose task needs user input fails instead of waiting for an answer Mastra Code can't give, and a server with an invalid `tasks` value is skipped with a reason. ([#32470](https://github.com/mastra-ai/mastra/pull/32470))
+
+  ```json
+  {
+    "mcpServers": {
+      "reports": {
+        "url": "https://reports.example.com/mcp",
+        "tasks": { "maxWaitMs": 1800000 }
+      }
+    }
+  }
+  ```
+
+### Patch Changes
+
+- Updated dependencies [[`0bb5a7b`](https://github.com/mastra-ai/mastra/commit/0bb5a7bec594f5061c6b94889641145a70da6283), [`fe3c5e5`](https://github.com/mastra-ai/mastra/commit/fe3c5e5706454d9e0dc168f9a2d160f4d7add13a), [`775b68c`](https://github.com/mastra-ai/mastra/commit/775b68ced9b9ff7faae9a0699fedb4b629cbe827), [`cf7c2cb`](https://github.com/mastra-ai/mastra/commit/cf7c2cb944f27e2cb345fcfde216b5daff511f7d), [`b591ba5`](https://github.com/mastra-ai/mastra/commit/b591ba5849d950f917fa2bcb8e262b698bc4d86a), [`79e3ba4`](https://github.com/mastra-ai/mastra/commit/79e3ba4e563ae28bade0f2a02d88c4d74660146d), [`007a1b0`](https://github.com/mastra-ai/mastra/commit/007a1b0b07adb339fd56432792bd9d666541ea0f), [`24b3f40`](https://github.com/mastra-ai/mastra/commit/24b3f40a8d4bf6faedcdf76871aa8c3b58055099), [`24b3f40`](https://github.com/mastra-ai/mastra/commit/24b3f40a8d4bf6faedcdf76871aa8c3b58055099), [`55be849`](https://github.com/mastra-ai/mastra/commit/55be8494dd5dbbcc38c192bad4d8bad4434eac2b), [`55be849`](https://github.com/mastra-ai/mastra/commit/55be8494dd5dbbcc38c192bad4d8bad4434eac2b), [`5d154bc`](https://github.com/mastra-ai/mastra/commit/5d154bc6b3b9cc323b2890bcd7bbf76e5de1f145), [`f41b669`](https://github.com/mastra-ai/mastra/commit/f41b6698de2c7a2df2153e469617f2857925e3c2), [`f41b669`](https://github.com/mastra-ai/mastra/commit/f41b6698de2c7a2df2153e469617f2857925e3c2), [`b41952c`](https://github.com/mastra-ai/mastra/commit/b41952c79f119b62af1f3ac7d8d9d8915675b4b1), [`b41952c`](https://github.com/mastra-ai/mastra/commit/b41952c79f119b62af1f3ac7d8d9d8915675b4b1), [`94e3f71`](https://github.com/mastra-ai/mastra/commit/94e3f71dda184451e5f3581dbe6408f211574e63), [`9bab78a`](https://github.com/mastra-ai/mastra/commit/9bab78af4e9766197d4c0d5f6d672e5d2e48e64b), [`9bab78a`](https://github.com/mastra-ai/mastra/commit/9bab78af4e9766197d4c0d5f6d672e5d2e48e64b), [`3922edf`](https://github.com/mastra-ai/mastra/commit/3922edf1c4ae0747b260180f41fc55af8182fcb4), [`5dea390`](https://github.com/mastra-ai/mastra/commit/5dea39087e5355437e2eee965b23ba2c66463004), [`74ed8ec`](https://github.com/mastra-ai/mastra/commit/74ed8ecec16a589d2adcee19ca7f886e97fc0b8e)]:
+  - @mastra/core@1.88.0-alpha.9
+  - @mastra/code-sdk@1.23.0-alpha.9
+  - @mastra/observability@1.25.0-alpha.4
+  - @mastra/pg@1.40.0-alpha.4
+  - @mastra/libsql@1.34.0-alpha.4
+  - @mastra/mcp@2.13.0-alpha.1
+  - @mastra/memory@1.43.0-alpha.6
+
 ## 0.52.0-alpha.8
 
 ### Patch Changes

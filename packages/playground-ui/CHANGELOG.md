@@ -1,5 +1,271 @@
 # @mastra/playground-ui
 
+## 73.0.0-alpha.9
+
+### Minor Changes
+
+- Added an in-graph timeline card to the Knowledge graph. When you select a timeline page, it opens in place as a card that lists 5 items, with Newer and Older buttons to page through the rest. Each item's links leave from a dot just outside the card at the middle of its row, on the side nearest the page at the other end, and end on a dot of the same colour beside that page. Each row shows its incoming count in orange and its outgoing count in green. Hover a row, or tap it on a touch screen, to bring its lines and their pages forward; a second tap opens the item. A link to an item on another timeline ends on a small tag named for that item. The graph pans just enough to show the whole card. ([#32592](https://github.com/mastra-ai/mastra/pull/32592))
+
+  Added `useKnowledgeItemLinks({ knowledgeKey, pageId, itemIds })` to `@mastra/react` to read the links of the items a timeline card shows.
+
+- Every list pages with `TablePagination` (`Table.Pagination`), passed as the `footer` of its `Table` or `DataList`, which places it 16px under the list. It hides itself on a single page. Without a total, pass `hasMore` instead of `pageCount`: the pages run to the current one, plus the next. `numbers={false}` and `align="start"` are for short lists in a panel. ([#32543](https://github.com/mastra-ai/mastra/pull/32543))
+
+  ```tsx
+  <DataList columns={columns} footer={<TablePagination page={page} hasMore={hasMore} onPageChange={setPage} />}>
+    {rows}
+  </DataList>
+  ```
+
+  `DataList.Pagination`, `FeedbackThread.Pagination` and `FeedbackThreadPaginationProps` are removed: render `TablePagination` instead (after `FeedbackThread.Items` in a feedback thread). `PromptsList` takes `page`, `pageCount` and `onPageChange` in place of `currentPage`, `hasMore`, `onNextPage` and `onPrevPage`.
+
+- Every project now files new items by its intake order. The older `route-list` evaluator, which filed an item no intake rule took on the default board's first phase, is removed, and `FACTORY_INTAKE_EVALUATOR` is no longer read (Factory logs a warning when it is set). ([#32697](https://github.com/mastra-ai/mastra/pull/32697))
+
+  **What changes on upgrade:** a project that was still on `route-list` now leaves an item no rule takes Not routed instead of filing it on the default board. Before upgrading, check each such project with `GET /web/factory/projects/:id/intake-order` and its rules, and keep a catch-all rule (such as `Everything else goes to Work › Intake`) where unmatched items should still get a card. Not routed items show in the decision log, where Route again files them once a rule takes them.
+
+  **API:** `GET .../intake-order` no longer returns `evaluator`, `evaluatorSource`, `projectEvaluator` or `comparison`, and `PUT .../intake-order` requires `boardKeys` and refuses the `evaluator` field with `invalid_intake_route` (422). Dry-run and test responses no longer carry `evaluator`. Recorded intake decisions keep their `evaluator` so older `route-list` decisions still read.
+
+  **Studio:** the routing page drops the route-list notices, comparison line and the `routeList` prop.
+
+- The workflow components no longer load anything themselves. Your app loads workflows and runs with the hooks from `@mastra/react/hooks/workflows` and passes them in, and the bigger components are now compound components whose parts you place. ([#32722](https://github.com/mastra-ai/mastra/pull/32722))
+
+  **Why:** each part of a workflow page loads on its own, any app can host these components, and nothing is passed down through several components.
+
+  - `WorkflowCombobox` takes the `workflows` to pick from instead of `requestContext`. Show `WorkflowComboboxSkeleton` or `WorkflowComboboxError` while they load or when they fail.
+  - `WorkflowsList` takes `runCounts` (from `useWorkflowsRunCounts`) and no `isLoading` or `requestContext`. Place `WorkflowsList.Header`, `WorkflowsList.Rows` and `WorkflowsList.NoMatch` in it, and show `WorkflowsList.Skeleton` while the workflows load.
+  - `WorkflowEntityHeader` takes the `workflow` instead of `requestContext`. Show `WorkflowEntityHeader.Skeleton` until it has loaded.
+  - `WorkflowInformation` lays out a `runPanel` over `recentRuns`. Put the run form or the open run in `WorkflowInformation.RunPanel`, and pass `WorkflowInformation.NewRunButton` as its `actions` to start a new run.
+  - New `WorkflowRecentRuns` lists a workflow's runs: `Run` draws a run and asks for confirmation before calling `onDelete`. Pass `onDelete` only to people allowed to delete runs: without it, the run offers no delete. `Skeleton`, `Error`, `Empty`, `Count`, `LoadingMore` and `EndOfList` cover the rest. It replaces the `WorkflowRecentRuns` from `runs/workflow-run-list`, which is removed.
+  - `WorkflowTrigger` takes `runActions`, a node shown beside the run button, instead of the `runActionsSlot` render prop. Inside it, `useWorkflowRunResourceId()` reads and sets the resource ID the run is created with. Removed `WorkflowRunActionsContext`.
+
+  ```tsx
+  // Before
+  <WorkflowInformation
+    workflowId={workflowId}
+    initialRunId={runId}
+    requestContext={requestContext}
+    canExecute={canExecute('workflows')}
+    canDelete={canDelete('workflows')}
+    runActionsSlot={({ resourceId, setResourceId }) => (
+      <RunActions resourceId={resourceId} onResourceIdChange={setResourceId} />
+    )}
+  />;
+
+  // After
+  import { WorkflowInformation } from '@mastra/playground-ui/domains/workflows/components/workflow-information';
+  import { WorkflowRecentRuns } from '@mastra/playground-ui/domains/workflows/runs/workflow-recent-runs';
+  import { WorkflowTrigger } from '@mastra/playground-ui/domains/workflows/workflow/workflow-trigger';
+  import { useWorkflowRunResourceId } from '@mastra/playground-ui/domains/workflows/workflow/workflow-run-resource-id';
+  import { useLinkComponent } from '@mastra/playground-ui/lib/framework';
+  import { toast } from '@mastra/playground-ui/utils/toast';
+  import { useDeleteWorkflowRun, useWorkflowRuns } from '@mastra/react/hooks/workflows';
+
+  function RunActions() {
+    const { resourceId, setResourceId } = useWorkflowRunResourceId();
+    return <ResourceIdField value={resourceId} onChange={setResourceId} />;
+  }
+
+  function RecentRuns({ workflowId, canDelete }: { workflowId: string; canDelete: boolean }) {
+    const { data: runs, isPending, error, hasNextPage, setEndOfListElement } = useWorkflowRuns({ workflowId });
+    const { mutateAsync: deleteRun } = useDeleteWorkflowRun({ workflowId });
+    // `navigate` and `paths` come from the host's `LinkComponentProvider`, which the run links already need.
+    const { navigate, paths } = useLinkComponent();
+
+    // Each deletion awaits its own request, so each outcome is reported. A run that failed stays listed to try again;
+    // a deleted run goes back to the workflow, so a deleted open run does not stay on screen.
+    const deleteOrReport = async (runId: string) => {
+      try {
+        await deleteRun({ runId });
+      } catch {
+        toast.error('Failed to delete workflow run');
+        return;
+      }
+      toast.success('Workflow run deleted successfully');
+      navigate(paths.workflowLink(workflowId));
+    };
+
+    if (isPending)
+      return (
+        <WorkflowRecentRuns>
+          <WorkflowRecentRuns.Skeleton />
+        </WorkflowRecentRuns>
+      );
+    if (error && !runs)
+      return (
+        <WorkflowRecentRuns>
+          <WorkflowRecentRuns.Error />
+        </WorkflowRecentRuns>
+      );
+    if (!runs?.length)
+      return (
+        <WorkflowRecentRuns count={<WorkflowRecentRuns.Count count={0} />}>
+          <WorkflowRecentRuns.Empty />
+        </WorkflowRecentRuns>
+      );
+
+    return (
+      <WorkflowRecentRuns count={<WorkflowRecentRuns.Count count={runs.length} hasMore={hasNextPage} />}>
+        <WorkflowRecentRuns.List>
+          {runs.map(run => (
+            <WorkflowRecentRuns.Run
+              key={run.runId}
+              workflowId={workflowId}
+              run={run}
+              onDelete={canDelete ? () => void deleteOrReport(run.runId) : undefined}
+            />
+          ))}
+          <WorkflowRecentRuns.EndOfList ref={setEndOfListElement} />
+        </WorkflowRecentRuns.List>
+      </WorkflowRecentRuns>
+    );
+  }
+
+  // `result`, `runId` and `clearData` come from the run state (`WorkflowRunContext`).
+  <WorkflowInformation
+    runPanel={
+      <WorkflowInformation.RunPanel
+        status={result?.status}
+        actions={runId ? <WorkflowInformation.NewRunButton workflowId={workflowId} onClick={clearData} /> : undefined}
+      >
+        <WorkflowTrigger {...triggerProps} runActions={<RunActions />} />
+      </WorkflowInformation.RunPanel>
+    }
+    recentRuns={<RecentRuns workflowId={workflowId} canDelete={canDelete('workflows')} />}
+  />;
+  ```
+
+- The workspace browser and two agent components no longer load anything themselves. Your app loads the data with the hooks from `@mastra/react/hooks/workspace`, `@mastra/react/hooks/agents` and `@mastra/react/hooks/memory`, and passes it in. The workspace browser is now a `Workspace` compound component whose parts you place. ([#32780](https://github.com/mastra-ai/mastra/pull/32780))
+
+  **Why:** any app can host these components, each part loads on its own, and nothing is passed down through several components.
+
+  - Removed `WorkspaceTreeView` and its `renderPreview` option. Compose `Workspace.Root` with `Workspace.Panes`, `Workspace.Aside`, `Workspace.Tree` and `Workspace.ActiveFile` instead. `Workspace.Tree` takes the top-level entries as `root` and the `listings` of the open folders, which `useWorkspaceContext().expandedFolders` names. `Workspace.FilePreview` takes the open file. `Workspace.Empty`, `Workspace.TreeSkeleton`, `Workspace.TreeError`, `Workspace.FileSkeleton`, `Workspace.FileError`, `Workspace.SearchResults`, `Workspace.SearchEmpty`, `Workspace.SearchError` and `Workspace.SearchResultsSkeleton` cover the other states.
+  - `Workspace.CreateDirectory` takes `onCreateDirectory`, and `Workspace.Tree` takes `onDelete` and `onCreateDirectory`, instead of reading them from `Workspace.Root`. The tree's `onCreateDirectory` also gets the folder the user typed the name in, which is the listing to reload: a name can hold slashes.
+  - Images a markdown file links inside the workspace are drawn by the component you pass to `Workspace.FilePreview` as `workspaceImage`. It gets the image's workspace `path`; draw it with `Workspace.Image`.
+  - `WorkspaceAddSkill` takes `onQueryChange`, plus the `skills` to pick from and the `preview` of the picked skill as nodes. Build them with `WorkspaceAddSkillList`, `WorkspaceAddSkillPreview` and their skeletons. `useWorkspaceAddSkillContext()` gives the picked skill and whether the query searches skills.sh.
+  - `AgentCombobox` takes the `agents` to pick from. Show `AgentComboboxSkeleton` or `AgentComboboxError` while they load or when they fail. When a reload fails but you still have the agents, render `AgentComboboxReloadError` and disable `AgentCombobox`.
+  - `AgentMemoryConfig` takes the agent's memory `config` instead of `agentId`. Show `AgentMemoryConfigSkeleton`, `AgentMemoryConfigError` or `AgentMemoryConfigEmpty` while it loads, when it fails, or when the agent has no memory.
+
+  ```tsx
+  // Before
+  <WorkspaceTreeView workspaceId={workspaceId} activeFilePath={file} onActiveFileChange={setFile} onDelete={remove} />;
+
+  // After
+  import { Workspace, useWorkspaceContext } from '@mastra/playground-ui/domains/workspace';
+  import type { WorkspaceDeleteHandler, WorkspaceFolderListing } from '@mastra/playground-ui/domains/workspace';
+  import { ROOT_PATH } from '@mastra/playground-ui/domains/workspace/path';
+  import {
+    useWorkspaceDirectories,
+    useWorkspaceDirectory,
+    useWorkspaceFileContent,
+  } from '@mastra/react/hooks/workspace';
+
+  // `remove` deletes the entry, then closes it with `useWorkspaceContext().forgetEntry` and lists its folder again.
+  function Tree({ workspaceId, remove }: { workspaceId: string; remove: WorkspaceDeleteHandler }) {
+    const { expandedFolders } = useWorkspaceContext();
+    const root = useWorkspaceDirectory({ workspaceId, path: ROOT_PATH });
+    const folders = useWorkspaceDirectories({ workspaceId, paths: expandedFolders });
+
+    if (root.isPending) return <Workspace.TreeSkeleton />;
+    if (root.isLoadingError) return <Workspace.TreeError error={root.error} />;
+    const listings = new Map(
+      expandedFolders.map((path, index): [string, WorkspaceFolderListing] => {
+        const folder = folders[index];
+        if (!folder || folder.isPending) return [path, { status: 'pending' }];
+        if (folder.isLoadingError) return [path, { status: 'error', error: folder.error }];
+        return [path, { status: 'loaded', entries: folder.data }];
+      }),
+    );
+    return <Workspace.Tree root={root.data} listings={listings} onDelete={remove} />;
+  }
+
+  function OpenFile({ workspaceId, path }: { workspaceId: string; path: string }) {
+    const { data, isPending, isLoadingError, error } = useWorkspaceFileContent({ workspaceId, path });
+    if (isPending) return <Workspace.FileSkeleton />;
+    if (isLoadingError) return <Workspace.FileError error={error} />;
+    return <Workspace.FilePreview file={{ path, content: data.content, mimeType: data.mimeType }} />;
+  }
+
+  <Workspace.Root activeFilePath={file} onActiveFileChange={setFile}>
+    <Workspace.Panes>
+      <Workspace.Aside>
+        <Workspace.AsideHeader>
+          <Workspace.AsideTitle />
+        </Workspace.AsideHeader>
+        <Tree workspaceId={workspaceId} remove={remove} />
+      </Workspace.Aside>
+      <Workspace.ActiveFile>
+        <Workspace.ActiveFileHeader>
+          <Workspace.FilePath />
+        </Workspace.ActiveFileHeader>
+        <Workspace.ActiveFileContent>
+          {file ? <OpenFile workspaceId={workspaceId} path={file} /> : null}
+        </Workspace.ActiveFileContent>
+      </Workspace.ActiveFile>
+    </Workspace.Panes>
+  </Workspace.Root>;
+  ```
+
+  ```tsx
+  // Before
+  <AgentCombobox value={agentId} />;
+  <AgentMemoryConfig agentId={agentId} />;
+
+  // After
+  import { AgentCombobox } from '@mastra/playground-ui/domains/agents/agent-combobox';
+  import { AgentComboboxError } from '@mastra/playground-ui/domains/agents/agent-combobox-error';
+  import { AgentComboboxReloadError } from '@mastra/playground-ui/domains/agents/agent-combobox-reload-error';
+  import { AgentComboboxSkeleton } from '@mastra/playground-ui/domains/agents/agent-combobox-skeleton';
+  import { AgentMemoryConfig } from '@mastra/playground-ui/domains/agents/config/agent-memory-config';
+  import { AgentMemoryConfigEmpty } from '@mastra/playground-ui/domains/agents/config/agent-memory-config-empty';
+  import { AgentMemoryConfigError } from '@mastra/playground-ui/domains/agents/config/agent-memory-config-error';
+  import { AgentMemoryConfigSkeleton } from '@mastra/playground-ui/domains/agents/config/agent-memory-config-skeleton';
+  import { useAgents } from '@mastra/react/hooks/agents';
+  import { useMemoryConfig } from '@mastra/react/hooks/memory';
+
+  const { data: agents, isPending, isLoadingError, error } = useAgents();
+  if (isPending) return <AgentComboboxSkeleton />;
+  if (isLoadingError) return <AgentComboboxError error={error} />;
+  return (
+    <>
+      {error ? <AgentComboboxReloadError error={error} /> : null}
+      <AgentCombobox agents={agents} value={agentId} disabled={Boolean(error)} />
+    </>
+  );
+
+  const memory = useMemoryConfig({ agentId });
+  if (memory.isPending) return <AgentMemoryConfigSkeleton />;
+  if (memory.isLoadingError) return <AgentMemoryConfigError onRetry={() => memory.refetch()} />;
+  if (!memory.data.config) return <AgentMemoryConfigEmpty />;
+  return <AgentMemoryConfig config={memory.data.config} />;
+  ```
+
+### Patch Changes
+
+- Factory now shows a Code Mode call's program as highlighted, formatted code, and an object it returns in the JSON viewer, as Studio does. ([#32767](https://github.com/mastra-ai/mastra/pull/32767))
+
+- Removed the retired `joinClosedIssue` field from intake rules. The intake rules API no longer returns it and refuses it on create and update (`422 invalid_intake_route`). Rules that joined a pull request to the card of the issue it closes are switched off once and lose the join, so they read as the plain pull request rule they otherwise are; pull requests already link to that card on their own. Each one an admin had changed and still had switched on is named in the project's intake decision log. ([#32687](https://github.com/mastra-ai/mastra/pull/32687))
+
+  Drop the field from intake rule requests. To move the issue's card when its pull request opens, add a card-move rule on `pull_request.opened` instead:
+
+  ```diff
+   POST /web/factory/projects/:id/intake-routes
+   {
+     "name": "Pull requests take their issue to Review",
+  -  "target": { "boardKey": "work", "phaseKey": null, "joinClosedIssue": true }
+  +  "target": { "boardKey": "work", "phaseKey": "pr-review" },
+  +  "on": ["pull_request.opened"],
+  +  "pullRequestOpenedMovesOnly": true
+   }
+  ```
+
+- Keep timeline link counts visible while polling changes the shown items, without carrying links between timelines or Knowledge instances. Reset cancelled touch gestures so the next keyboard activation opens the timeline item. ([#32592](https://github.com/mastra-ai/mastra/pull/32592))
+
+- Updated dependencies [[`0bb5a7b`](https://github.com/mastra-ai/mastra/commit/0bb5a7bec594f5061c6b94889641145a70da6283), [`775b68c`](https://github.com/mastra-ai/mastra/commit/775b68ced9b9ff7faae9a0699fedb4b629cbe827), [`b591ba5`](https://github.com/mastra-ai/mastra/commit/b591ba5849d950f917fa2bcb8e262b698bc4d86a), [`79e3ba4`](https://github.com/mastra-ai/mastra/commit/79e3ba4e563ae28bade0f2a02d88c4d74660146d), [`007a1b0`](https://github.com/mastra-ai/mastra/commit/007a1b0b07adb339fd56432792bd9d666541ea0f), [`f41b669`](https://github.com/mastra-ai/mastra/commit/f41b6698de2c7a2df2153e469617f2857925e3c2), [`24b3f40`](https://github.com/mastra-ai/mastra/commit/24b3f40a8d4bf6faedcdf76871aa8c3b58055099), [`55be849`](https://github.com/mastra-ai/mastra/commit/55be8494dd5dbbcc38c192bad4d8bad4434eac2b), [`55be849`](https://github.com/mastra-ai/mastra/commit/55be8494dd5dbbcc38c192bad4d8bad4434eac2b), [`5d154bc`](https://github.com/mastra-ai/mastra/commit/5d154bc6b3b9cc323b2890bcd7bbf76e5de1f145), [`f41b669`](https://github.com/mastra-ai/mastra/commit/f41b6698de2c7a2df2153e469617f2857925e3c2), [`f41b669`](https://github.com/mastra-ai/mastra/commit/f41b6698de2c7a2df2153e469617f2857925e3c2), [`94e3f71`](https://github.com/mastra-ai/mastra/commit/94e3f71dda184451e5f3581dbe6408f211574e63), [`9bab78a`](https://github.com/mastra-ai/mastra/commit/9bab78af4e9766197d4c0d5f6d672e5d2e48e64b), [`9bab78a`](https://github.com/mastra-ai/mastra/commit/9bab78af4e9766197d4c0d5f6d672e5d2e48e64b), [`8959528`](https://github.com/mastra-ai/mastra/commit/8959528b5c97a7dd9153eab682f7590f3b93d61e), [`3922edf`](https://github.com/mastra-ai/mastra/commit/3922edf1c4ae0747b260180f41fc55af8182fcb4), [`5dea390`](https://github.com/mastra-ai/mastra/commit/5dea39087e5355437e2eee965b23ba2c66463004), [`74ed8ec`](https://github.com/mastra-ai/mastra/commit/74ed8ecec16a589d2adcee19ca7f886e97fc0b8e), [`f41b669`](https://github.com/mastra-ai/mastra/commit/f41b6698de2c7a2df2153e469617f2857925e3c2)]:
+  - @mastra/core@1.88.0-alpha.9
+  - @mastra/client-js@1.64.0-alpha.9
+  - @mastra/react@1.18.0-alpha.9
+  - @mastra/memory@1.43.0-alpha.6
+  - @mastra/ai-sdk@1.12.3-alpha.0
+
 ## 73.0.0-alpha.8
 
 ### Minor Changes
