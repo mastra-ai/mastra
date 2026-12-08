@@ -46,7 +46,7 @@ const sentThinking = (model: MockLanguageModelV2) =>
 
 describe('Gemini thinking defaults', () => {
   it('sends a thinking level, not a budget, to Gemini 3', async () => {
-    const model = createModel('gemini-3.8-flash');
+    const model = createModel('gemini-3.5-flash-lite');
     await run('observation', model);
     expect(sentThinking(model)).toEqual({ thinkingLevel: 'low' });
   });
@@ -69,7 +69,7 @@ describe('Gemini thinking defaults', () => {
 
   it('uses the model of each fallback attempt', async () => {
     const gemini2 = createModel('gemini-2.5-flash', { fail: true });
-    const gemini3 = createModel('gemini-3.8-flash');
+    const gemini3 = createModel('gemini-3.5-flash-lite');
     await run('reflection', [
       { model: gemini2, maxRetries: 0 },
       { model: gemini3, maxRetries: 0 },
@@ -79,7 +79,7 @@ describe('Gemini thinking defaults', () => {
   });
 
   it('lets a budget set on a fallback entry replace the default level', async () => {
-    const model = createModel('gemini-3.8-flash');
+    const model = createModel('gemini-3.5-flash-lite');
     await run('observation', [
       { model, maxRetries: 0, providerOptions: { google: { thinkingConfig: { thinkingBudget: 512 } } } },
     ]);

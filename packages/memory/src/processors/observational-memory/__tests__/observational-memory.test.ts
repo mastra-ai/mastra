@@ -4175,7 +4175,7 @@ describe('Observer Agent Helpers', () => {
         (om as any).resolveObservationModel(1, {
           currentModel: { provider: 'openai', modelId: 'gpt-5.5', model: 'openai/gpt-5.5' },
         }),
-      ).resolves.toMatchObject({ model: 'google/gemini-3.8-flash' });
+      ).resolves.toMatchObject({ model: 'google/gemini-3.5-flash-lite' });
     });
 
     it.each([
