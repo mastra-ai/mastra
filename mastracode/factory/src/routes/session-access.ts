@@ -2,6 +2,8 @@ import { MASTRA_RESOURCE_ID_KEY } from '@mastra/core/request-context';
 import type { RequestContext } from '@mastra/core/request-context';
 import type { Context, MiddlewareHandler } from 'hono';
 
+import { factoryAccess } from '../access.js';
+import { READ_ONLY_REFUSAL, factoryAccessSubject, getFactoryAuthUser } from '../auth.js';
 import type { SourceControlSessionLookup } from '../session/factory-session.js';
 import { isFactoryPrincipalId } from '../storage/domains/projects/base.js';
 import type { FactoryProjectsStorage } from '../storage/domains/projects/base.js';
@@ -217,7 +219,9 @@ export function createSessionAccessGuard({
     if (!target) return c.json({ error: 'The query and body must name the same session' }, 400);
     const isMemory = MEMORY_PATH.test(ctx.req.path);
     const isActiveRuns = ctx.req.method === 'GET' && ACTIVE_RUNS_PATH.test(ctx.req.path);
-    if (!target.sessionIds.length && !target.resourceIds.length && !isMemory && !isActiveRuns) return next();
+    const readKeyOpens = ctx.req.method === 'POST' && CREATE_SESSION_PATH.test(ctx.req.path) && isReadScopedKey(ctx);
+    if (!target.sessionIds.length && !target.resourceIds.length && !isMemory && !isActiveRuns && !readKeyOpens)
+      return next();
 
     await auth.ensureUser(ctx);
     const viewer = auth.tenant(ctx);
@@ -227,6 +231,18 @@ export function createSessionAccessGuard({
     }
     for (const resourceId of target.resourceIds) {
       if (!(await canReachResource(resourceId, viewer))) return c.json({ error: 'Session not found' }, 404);
+    }
+    if (readKeyOpens) {
+      // Opening a session is how a read-only caller watches one. A read-scoped
+      // key may only attach to a session that exists, on the thread it's on:
+      // naming a thread switches (or creates) the shared session's thread.
+      const exists = async (sessionId: string) =>
+        Boolean((await controller()?.getSession(sessionId)) ?? (await sessions.getBySessionId(sessionId)));
+      const opensExisting =
+        target.sessionIds.length > 0 && (await Promise.all(target.sessionIds.map(exists))).every(Boolean);
+      if ((await bodyValue(ctx, 'threadId')) !== undefined || !opensExisting) {
+        return c.json(READ_ONLY_REFUSAL, 403);
+      }
     }
     if (await switchesModel(ctx)) {
       for (const sessionId of target.sessionIds) {
@@ -251,6 +267,13 @@ export function createSessionAccessGuard({
     await next();
     await filterActiveRuns(ctx, resourceId => canReachResource(resourceId, viewer));
   };
+}
+
+/** A Platform API key whose scope lets it read the Factory but not change it. */
+function isReadScopedKey(c: Context): boolean {
+  const user = getFactoryAuthUser(c);
+  if (!user?.scopedPermissions) return false;
+  return factoryAccess(factoryAccessSubject(user)) === 'read';
 }
 
 /** Drops runs on resources the caller cannot reach from the controller-wide active-runs list. */

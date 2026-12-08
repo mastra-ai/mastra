@@ -338,7 +338,7 @@ export function factoryAccessSubject(user: FactoryAuthUser): FactoryAccessSubjec
   };
 }
 
-const READ_ONLY_REFUSAL = { error: 'read_only', message: 'Your access to this Factory is read-only.' } as const;
+export const READ_ONLY_REFUSAL = { error: 'read_only', message: 'Your access to this Factory is read-only.' } as const;
 
 /** The 403 body refusing `user` this request, or `undefined` when their access allows it. */
 function accessRefusal(user: FactoryAuthUser, method: string, path: string, options: FactoryAuthOptions) {

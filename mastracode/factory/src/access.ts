@@ -47,7 +47,8 @@ function grantsAny(granted: string[], wanted: string[]): boolean {
 
 /**
  * Requests that don't change shared Factory state even though they aren't
- * GETs: opening a session to watch it, a caller's own attention inbox, intake
+ * GETs: opening a session to watch it (the session guard holds read-scoped keys
+ * to existing sessions on their current thread), a caller's own attention inbox, intake
  * dry runs and UI telemetry.
  */
 const READ_ONLY_WRITES: RegExp[] = [
