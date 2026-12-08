@@ -185,7 +185,10 @@ const opsBoard: StoredBoardInput = {
       name: 'Review',
       kind: 'working',
       runner: { context: 'review', skill: 'factory-review' },
-      tools: ['factory_review_source', 'factory_record_review_verdict'],
+      outcomes: [
+        { key: 'approve', label: 'Approved', to: 'review' },
+        { key: 'request-changes', label: 'Changes requested', to: 'fix' },
+      ],
       nextPhases: ['fix', 'inbox', 'closed'],
     },
     { key: 'closed', name: 'Closed', kind: 'terminal' },

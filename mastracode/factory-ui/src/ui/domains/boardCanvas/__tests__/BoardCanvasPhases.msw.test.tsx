@@ -21,9 +21,9 @@ import { storedWorkBoard } from '../../boardConfig/__tests__/fixtures/work-board
 
 const BUGS_CONFIG = `/factories/${FACTORY_ID}/boards/bugs/config`;
 
-/** Opens the instructions, goal, session and tools of the phase whose panel is open. */
+/** Opens the instructions, goal and session of the phase whose panel is open. */
 async function openRuns(name: string, user: UserEvent) {
-  await user.click(screen.getByRole('button', { name: 'Instructions, goal, session, tools' }));
+  await user.click(screen.getByRole('button', { name: 'Instructions, goal, session' }));
   return within(await screen.findByRole('complementary', { name: `${name} agent runs` }));
 }
 
@@ -146,7 +146,7 @@ describe("Editing a board's phases", () => {
     expect(reported.queryByRole('button', { name: 'Remove Reported' })).not.toBeInTheDocument();
   });
 
-  it("saves a phase's skill, goal and Factory tools", async () => {
+  it("saves a phase's skill and goal", async () => {
     serveProject();
     const saved = serveSaves(BOARD_URL, body => storedWorkBoard({ ...body, revision: 2 }));
     const user = userEvent.setup();
@@ -163,11 +163,6 @@ describe("Editing a board's phases", () => {
     await user.clear(runs);
     await user.type(runs, '5');
 
-    await openPhase('Review', user);
-    const verdict = (await openRuns('Review', user)).getByRole('switch', { name: 'Review: Record a review verdict' });
-    expect(verdict).toBeChecked();
-    await user.click(verdict);
-
     const triage = await openPhase('Triage', user);
     await user.click(triage.getByRole('combobox', { name: 'Triage skill' }));
     await user.click(await screen.findByRole('option', { name: 'No skill' }));
@@ -176,7 +171,7 @@ describe("Editing a board's phases", () => {
     await waitForMutationsIdle(client);
     const phases = new Map(saved.mock.calls[0]?.[0].phases.map(phase => [phase.key, phase]));
     expect(phases.get('execute')?.runner?.goal).toEqual({ objective: 'Every test passes.', maxRuns: 5 });
-    expect(phases.get('pr-review')?.tools).toEqual(['factory_review_source']);
+    expect(phases.get('pr-review')).not.toHaveProperty('tools');
     expect(phases.get('triage')?.runner).toEqual({ context: 'triage' });
   });
 

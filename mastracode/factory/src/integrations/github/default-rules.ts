@@ -1,4 +1,4 @@
-import { CLOSES_WORK_ITEM_IDS_KEY } from '@internal/factory-contract';
+import { CLOSES_WORK_ITEM_IDS_KEY, CREATE_CHANGE_REQUEST_TOOL } from '@internal/factory-contract';
 import type {
   FactoryGithubEventName,
   FactoryGithubRuleContext,
@@ -14,7 +14,7 @@ import {
   reviewedPullRequest,
   reviewsPullRequest,
 } from '../../boards/index.js';
-import { hasRecordedVerdict } from '../../boards/semantics.js';
+import { hasRecordedReview } from '../../boards/semantics.js';
 import { requestsChangesVerdict } from '../../review-verdict.js';
 import {
   closedByRoutes,
@@ -47,19 +47,9 @@ function authoringCard(context: FactoryGithubRuleContext): boolean {
   );
 }
 
-/** Whether the card sits in `selfReview` with an approve verdict on the head its pull request opened with. */
-function selfReviewApprovedHead(context: FactoryGithubRuleContext, selfReview: string): boolean {
-  const { item, pullRequest } = context;
-  const metadata = item?.metadata;
-  const approvedHead = metadata?.selfReviewedHeadSha;
-  return (
-    item?.stages.length === 1 &&
-    item.stages[0] === selfReview &&
-    metadata?.selfReviewVerdict === 'approve' &&
-    typeof approvedHead === 'string' &&
-    pullRequest?.headSha !== undefined &&
-    approvedHead.toLowerCase() === pullRequest.headSha
-  );
+/** Whether the card sits in a phase that grants opening the pull request, such as self-review. */
+function opensChangeRequests(context: FactoryGithubRuleContext): boolean {
+  return context.phase?.tools?.includes(CREATE_CHANGE_REQUEST_TOOL) === true;
 }
 
 /** Whether the card sits in its board's pull request review phase, alone. */
@@ -212,17 +202,17 @@ function pullRequestOpened(context: FactoryGithubRuleContext) {
   // evaluation carrying `pullRequestIntake` — so the authoring card's own
   // evaluation only moves it out for review: from its build phase (a board
   // without self-review, or a pull request opened before self-review ran), or
-  // from self-review once it approved the very head the pull request opens
-  // with. Opening the pull request writes it onto the card, so the agent's own
+  // from a phase that grants opening it, such as the self-review that opens it
+  // once it approves. Opening the pull request writes it onto the card, so the agent's own
   // move at its pre-PR revision always loses that race; the event moves the
   // card instead. It rests in the board's pull request review phase until the
   // merge closes it, except when Factory's reviewer requests changes: its
   // verdict sends the card back to the build phase once the review run ends.
   if (context.item && context.pullRequestIntake !== true) {
     if (!authoringCard(context) || context.pullRequest.state !== 'open') return;
-    const { build, selfReview, pullRequestReview } = context.flow ?? {};
+    const { build, pullRequestReview } = context.flow ?? {};
     if (!context.board || !build || !pullRequestReview) return;
-    if (!context.item.stages.includes(build) && !(selfReview && selfReviewApprovedHead(context, selfReview))) return;
+    if (!context.item.stages.includes(build) && !opensChangeRequests(context)) return;
     // Resolution can match a card by branch alone; the project's routes decide whether a fork's
     // pull request moves it (`actor.trusted`, `pullRequest.working`).
     return pullRequestMoveByRoutes('pull_request.opened', {
@@ -466,7 +456,7 @@ function reReviewRequestedPullRequest(context: FactoryGithubRuleContext) {
   // On an issue card the pass reviews one pull request at a time; a request for another
   // waits until that one is reviewed or settled.
   if (reviewing && !reviewsThisPullRequest(context)) return;
-  if (reviewing && !hasRecordedVerdict(context.item)) return;
+  if (reviewing && !hasRecordedReview(context.item)) return;
   return pullRequestMoveByRoutes('pull_request.review_requested', {
     idempotencyKey: `${context.ingress.id}:re-review-requested`,
     board: context.board,

@@ -98,6 +98,7 @@ export class BoardCatalogRoutes extends Route<BoardCatalogRoutesDeps> {
                               ...(phase.exitTool.autoApproveWhen
                                 ? { autoApproveWhen: phase.exitTool.autoApproveWhen }
                                 : {}),
+                              ...(phase.exitTool.outcome !== undefined ? { outcome: phase.exitTool.outcome } : {}),
                             },
                           }
                         : {}),

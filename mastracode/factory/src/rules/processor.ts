@@ -36,6 +36,7 @@ import { roleWorksPhase } from '../boards/semantics.js';
 import { WorkItemUpdateConflictError } from '../storage/domains/work-items/base.js';
 import type { FactoryRunBindingRecord, WorkItemsStorage, Card } from '../storage/domains/work-items/base.js';
 import { findSessionRunBinding, getFactorySessionCoordinates, getFactoryToolsRole } from './binding-context.js';
+import { changeRequestFacts, changeRequestFactsText } from './change-request-facts.js';
 import {
   assertFactoryDecisionTarget,
   normalizeFactoryRuleJsonValue,
@@ -387,6 +388,8 @@ export class FactoryPhaseStateProcessor implements Processor<'factory-phase'> {
       isThreadRunning?: (threadId: string) => boolean;
       boardEngine?: Pick<FactoryBoardEngine, 'requestMove'>;
       messageReader?: PersistedMessageReader;
+      /** Browser-facing UI origin for the session link on a change request card; none when unset. */
+      uiOrigin?: string | null;
       recordPullRequestProvenance?: (input: {
         binding: FactoryRunBindingRecord;
         item: Card;
@@ -573,16 +576,19 @@ export class FactoryPhaseStateProcessor implements Processor<'factory-phase'> {
       : '';
     const phaseName = (key: string) => escapeText(definition?.phases[key]?.name ?? key);
     const exitOutcome = definition && phase?.kind === 'working' ? exitToolOutcome(definition, stage) : undefined;
+    const exitTool = phase?.kind === 'working' ? phase.exitTool : undefined;
     const exitText =
-      phase?.kind === 'working' && phase.exitTool
-        ? `This phase ends when ${escapeText(phase.exitTool.id)} succeeds${phase.exitTool.id === 'submit_plan' ? ' with an approved plan' : ''}; until then the card stays here. ${
-            definition?.tools[phase.exitTool.id]
-              ? 'Its result moves the card on.'
-              : exitOutcome
-                ? `Its success reports ${escapeText(exitOutcome.key)} (${escapeText(exitOutcome.label)}); Factory moves the card to ${phaseName(exitOutcome.to)} once your run ends.`
-                : 'Then report an outcome with factory_report_outcome.'
-          }\n`
-        : '';
+      exitTool?.outcome !== undefined && exitOutcome
+        ? `This phase reports ${escapeText(exitOutcome.key)} (${escapeText(exitOutcome.label)}) only by calling ${escapeText(exitTool.id)}: its success reports it, and Factory moves the card to ${phaseName(exitOutcome.to)} once your run ends. Report any other outcome with factory_report_outcome.\n`
+        : phase?.kind === 'working' && phase.exitTool
+          ? `This phase ends when ${escapeText(phase.exitTool.id)} succeeds${phase.exitTool.id === 'submit_plan' ? ' with an approved plan' : ''}; until then the card stays here. ${
+              definition?.tools[phase.exitTool.id]
+                ? 'Its result moves the card on.'
+                : exitOutcome
+                  ? `Its success reports ${escapeText(exitOutcome.key)} (${escapeText(exitOutcome.label)}); Factory moves the card to ${phaseName(exitOutcome.to)} once your run ends.`
+                  : 'Then report an outcome with factory_report_outcome.'
+            }\n`
+          : '';
     const pending = definition && outcomes.length ? pendingPhaseOutcome(definition, item) : undefined;
     const outcomeText = outcomes.length
       ? `Outcomes: ${outcomes
@@ -613,6 +619,8 @@ export class FactoryPhaseStateProcessor implements Processor<'factory-phase'> {
       phase?.kind === 'working' && !roleWorksPhase(definition, stage, runRole)
         ? `This card is now in ${escapeText(phaseLabel)}, which runs in the ${escapeText(phase.runner.context)} context in another session. Your part is done: do not continue its work here. Answer questions only.\n`
         : '';
+    const facts = changeRequestFacts(item, { ...binding, uiOrigin: this.options.uiOrigin ?? null });
+    const changeRequestText = facts ? changeRequestFactsText(facts, escapeText) : '';
     const runtime =
       value.modelId && value.thinkingLevel ? { modelId: value.modelId, thinkingLevel: value.thinkingLevel } : null;
     const snapshotContents =
@@ -627,6 +635,7 @@ export class FactoryPhaseStateProcessor implements Processor<'factory-phase'> {
         : '') +
       nextText +
       flowText +
+      changeRequestText +
       outcomeText +
       exitText +
       handedOnText +

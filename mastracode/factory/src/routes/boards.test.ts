@@ -869,7 +869,8 @@ describe.each(['libsql', ...(postgresUrl ? ['postgres'] : [])])('board managemen
       status: 422,
       body: {
         error: 'invalid_board',
-        message: 'Phase "build" outcome "ship" goes to "backlog", which is not one of its nextPhases (done).',
+        message:
+          'Phase "build" outcome "ship" goes to "backlog", which is neither the phase itself nor one of its nextPhases (done).',
       },
     });
     expect(await catalogBoard(replicaA.send, base, 'shipping')).toBeUndefined();

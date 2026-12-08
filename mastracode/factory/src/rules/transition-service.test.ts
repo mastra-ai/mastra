@@ -3661,3 +3661,59 @@ describe('a person moving a busy card', () => {
     ).resolves.toMatchObject({ status: 'accepted', stage: 'execute' });
   });
 });
+
+describe('outcome counts', () => {
+  const counted = { review: { 'request-changes': 2 }, execute: { review: 1 } };
+
+  async function reviewing(storage: WorkItemsStorage, metadata: Record<string, unknown>) {
+    return createItem(storage, { stages: ['review'], metadata: { authorTrusted: true, ...metadata } });
+  }
+
+  it("start over when a person moves the card, whoever's outcomes they counted", async () => {
+    const storage = (await createFactoryStorageForTests()).workItems;
+    const service = new FactoryTransitionService({ storage, configVersion: 'rules-v1', boards: olderWork() });
+    const item = await reviewing(storage, { outcomeCounts: counted });
+
+    await expect(service.transition(request(item, { stage: 'intake' }))).resolves.toMatchObject({
+      status: 'accepted',
+    });
+
+    expect((await storage.get({ orgId: 'org-1', id: item.id }))?.metadata?.outcomeCounts).toEqual({});
+  });
+
+  it('start over from the self-review rounds a card counted before outcome counts', async () => {
+    const storage = (await createFactoryStorageForTests()).workItems;
+    const service = new FactoryTransitionService({ storage, configVersion: 'rules-v1', boards: olderWork() });
+    const item = await reviewing(storage, { selfReviewRounds: 2 });
+
+    await service.transition(request(item, { stage: 'intake' }));
+
+    expect((await storage.get({ orgId: 'org-1', id: item.id }))?.metadata?.outcomeCounts).toEqual({});
+  });
+
+  it('keep counting through an agent’s move, which is the loop the counts measure', async () => {
+    const storage = (await createFactoryStorageForTests()).workItems;
+    const service = new FactoryTransitionService({ storage, configVersion: 'rules-v1', boards: olderWork() });
+    const item = await reviewing(storage, { outcomeCounts: counted });
+
+    await expect(
+      service.transition({
+        ...request(item, { stage: 'intake' }),
+        actor: { type: 'agent', bindingId: 'review-agent', role: 'review' },
+        ingress: { type: 'agent', identity: 'review-outcome' },
+      }),
+    ).resolves.toMatchObject({ status: 'accepted' });
+
+    expect((await storage.get({ orgId: 'org-1', id: item.id }))?.metadata?.outcomeCounts).toEqual(counted);
+  });
+
+  it('leave a card without counts as it was', async () => {
+    const storage = (await createFactoryStorageForTests()).workItems;
+    const service = new FactoryTransitionService({ storage, configVersion: 'rules-v1', boards: olderWork() });
+    const item = await reviewing(storage, {});
+
+    await service.transition(request(item, { stage: 'intake' }));
+
+    expect((await storage.get({ orgId: 'org-1', id: item.id }))?.metadata).not.toHaveProperty('outcomeCounts');
+  });
+});

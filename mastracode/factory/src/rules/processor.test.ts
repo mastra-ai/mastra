@@ -1409,19 +1409,32 @@ describe('FactoryPhaseStateProcessor', () => {
       phases: {
         inbox: { name: 'Inbox', kind: 'resting', nextPhases: ['think', 'pr', 'dropped'] },
         think: { name: 'Think', kind: 'working', runner: { context: 'triage' }, nextPhases: ['inbox', 'make'] },
-        make: { name: 'Make', kind: 'working', runner: { context: 'work' }, nextPhases: ['check', 'pr'] },
+        make: {
+          name: 'Make',
+          kind: 'working',
+          runner: { context: 'work' },
+          nextPhases: ['check', 'pr'],
+        },
         check: {
+          tools: ['source_control_create_change_request'],
+          exitTool: { id: 'source_control_create_change_request', outcome: 'pass' },
           name: 'Check',
           kind: 'working',
           runner: { context: 'review' },
-          tools: ['factory_record_review_verdict'],
+          outcomes: [
+            { key: 'pass', label: 'Passed', to: 'pr' },
+            { key: 'fix', label: 'Needs fixes', to: 'make' },
+          ],
           nextPhases: ['make', 'pr', 'inbox'],
         },
         pr: {
           name: 'PR',
           kind: 'working',
           runner: { context: 'review' },
-          tools: ['factory_record_review_verdict', 'factory_review_source'],
+          outcomes: [
+            { key: 'approve', label: 'Approved', to: 'pr' },
+            { key: 'drop', label: 'Dropped', to: 'dropped' },
+          ],
           nextPhases: ['shipped', 'dropped'],
         },
         shipped: { name: 'Shipped', kind: 'terminal' },
@@ -1532,6 +1545,49 @@ describe('FactoryPhaseStateProcessor', () => {
       storage: issueStorage,
     }).computeStateSignal(stateArgs(requestContext({ modelId: 'openai/gpt-5.5' })));
     expect(issueSignal?.attributes).not.toHaveProperty('modelId');
+  });
+
+  it('names the change request a card is linked to, its author and repository, and links the session when the UI has a public origin', async () => {
+    const storage = (await createFactoryStorageForTests()).workItems;
+    const prepared = await prepare(storage, 'review', 'pull-request', { id: 'work', stage: 'pr-review' });
+    await storage.update({
+      orgId: 'org-1',
+      userId: 'user-1',
+      id: prepared.item.id,
+      patch: { metadata: { author: 'octocat', githubRepositoryId: 12345 } },
+    });
+    const boards = createTriageWorkRegistry();
+    const signal = (uiOrigin?: string | null) =>
+      new FactoryPhaseStateProcessor({
+        configVersion: 'rules-v1',
+        boards,
+        storage,
+        ...(uiOrigin === undefined ? {} : { uiOrigin }),
+      }).computeStateSignal(stateArgs(requestContext()));
+
+    const linked = (await signal('https://factory.example'))?.contents;
+
+    expect(linked).toContain(
+      'Change request: github pull-request github-pr:1, https://example.test/pull/1\n' +
+        'Change request author: octocat\n' +
+        'Change request repository: GitHub repository id 12345\n' +
+        `Factory session link: https://factory.example/factories/${PROJECT_ID}/workspaces/resource-1/threads/thread-1\n`,
+    );
+    for (const unset of [null, undefined]) {
+      const contents = (await signal(unset))?.contents;
+      expect(contents).toContain('Change request author: octocat\n');
+      expect(contents).not.toContain('Factory session link');
+    }
+
+    const issueStorage = (await createFactoryStorageForTests()).workItems;
+    await prepare(issueStorage, 'work', 'issue', { id: 'work', stage: 'execute' });
+    const issue = await new FactoryPhaseStateProcessor({
+      configVersion: 'rules-v1',
+      boards,
+      storage: issueStorage,
+      uiOrigin: 'https://factory.example',
+    }).computeStateSignal(stateArgs(requestContext()));
+    expect(issue?.contents).not.toMatch(/^Change request/m);
   });
 
   it('rejects review phase state without a selected model', async () => {

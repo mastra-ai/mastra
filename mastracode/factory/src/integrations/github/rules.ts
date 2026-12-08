@@ -41,6 +41,7 @@ import {
   workItemPhaseSemantics,
 } from '../../boards/index.js';
 import type { BoardRegistry } from '../../boards/index.js';
+import { OUTCOME_RECORDS_METADATA_KEY, settledOutcomeRecords } from '../../boards/phase-outcomes.js';
 import { toBoardSource } from '../../boards/project-boards.js';
 import type { ProjectBoardSource } from '../../boards/project-boards.js';
 import { cardLabels } from '../../boards/relocate.js';
@@ -1669,9 +1670,13 @@ export class GithubRules {
           // merging must not clear a verdict that belongs to its successor.
           const recorded = card.metadata?.openPullRequestNumber;
           const ownsCard = typeof recorded !== 'number' || recorded === pullRequestNumber;
+          const settledReviews = settledOutcomeRecords(card.metadata, pullRequestNumber);
           const settled = {
             ...(ownsCard && event === 'pullRequestMerged' && typeof card.metadata?.reviewVerdict === 'string'
               ? { reviewVerdict: null }
+              : {}),
+            ...(ownsCard && event === 'pullRequestMerged' && settledReviews
+              ? { [OUTCOME_RECORDS_METADATA_KEY]: settledReviews }
               : {}),
             // With several pull requests on the card, the newest one its sessions opened is out next;
             // someone else's pull request never becomes the card's own.

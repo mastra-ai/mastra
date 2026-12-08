@@ -118,20 +118,36 @@ describe('boardFlow', () => {
           name: 'PR',
           kind: 'working',
           runner: { context: 'review' },
-          tools: ['factory_record_review_verdict', 'factory_review_source'],
+          outcomes: [{ key: 'approve', label: 'Approved', to: 'pr' }],
           nextPhases: ['recheck', 'shipped'],
         },
         recheck: {
           name: 'Recheck',
           kind: 'working',
           runner: { context: 'review' },
-          tools: ['factory_record_review_verdict', 'factory_review_source'],
+          outcomes: [{ key: 'approve', label: 'Approved', to: 'recheck' }],
           nextPhases: ['shipped'],
         },
         shipped: { name: 'Shipped', kind: 'terminal' },
       },
     });
     expect(boardFlow(board)).toMatchObject({ pullRequestReview: 'pr', build: 'make' });
+    expect(boardFlow(board).selfReview).toBeUndefined();
+  });
+
+  it('takes a review phase whose outcomes never keep the card as a step, not a pull request review', () => {
+    const board = defineBoard({
+      id: 'qa',
+      name: 'QA',
+      initialPhase: 'inbox',
+      phases: {
+        inbox: { name: 'Inbox', kind: 'resting', nextPhases: ['make'] },
+        make: { name: 'Make', kind: 'working', runner: { context: 'work' }, nextPhases: ['check'] },
+        check: { name: 'Check', kind: 'working', runner: { context: 'review' }, nextPhases: ['make', 'shipped'] },
+        shipped: { name: 'Shipped', kind: 'terminal' },
+      },
+    });
+    expect(boardFlow(board).pullRequestReview).toBeUndefined();
     expect(boardFlow(board).selfReview).toBeUndefined();
   });
 

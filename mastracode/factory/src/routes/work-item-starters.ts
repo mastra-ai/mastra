@@ -10,6 +10,8 @@ import type { FactoryRuleBoardFlow } from '@internal/factory-contract';
 import type { z } from 'zod';
 import type { InstalledBoard } from '../boards/index.js';
 import { boardFlow, boardForWorkItem, isPullRequestCard } from '../boards/index.js';
+import { changeRequestReview } from '../boards/phase-outcomes.js';
+import type { ChangeRequestReview } from '../boards/phase-outcomes.js';
 import type { Card, FactoryDeferredDecisionRecord } from '../storage/domains/work-items/base.js';
 import { sourceMetadata } from '../work-items/card-facts.js';
 import type { workItemStartersResponseSchema } from './contracts.js';
@@ -85,12 +87,12 @@ function openedAt(card: Card, { sourceCreatedAt }: Record<string, unknown>): num
   return Number.isNaN(opened) ? card.createdAt.getTime() : opened;
 }
 
-/** A review verdict given on an earlier head no longer speaks for the pull request. */
-function verdictOutdated({ reviewedHeadSha, pullRequestHeadSha }: Record<string, unknown>): boolean {
+/** A review given on an earlier head no longer speaks for the pull request. */
+function reviewOutdated(review: ChangeRequestReview, { pullRequestHeadSha }: Record<string, unknown>): boolean {
   return (
-    typeof reviewedHeadSha === 'string' &&
+    review.headSha !== undefined &&
     typeof pullRequestHeadSha === 'string' &&
-    reviewedHeadSha.toLowerCase() !== pullRequestHeadSha.toLowerCase()
+    review.headSha.toLowerCase() !== pullRequestHeadSha.toLowerCase()
   );
 }
 
@@ -188,13 +190,10 @@ export function workItemStarters({
     if (isPullRequest(card)) {
       const facts = sourceMetadata(card);
       if (!isOpenPullRequest(facts, finished)) continue;
-      // Factory's verdict sits on the card, over what the source reports.
-      const verdict = { ...card.workItem.metadata, ...card.metadata };
-      if (
-        verdict.factoryAuthored === true &&
-        verdict.reviewVerdict === 'request changes' &&
-        !verdictOutdated(verdict)
-      ) {
+      // Factory's review sits on the card, over what the source reports.
+      const metadata = { ...card.workItem.metadata, ...card.metadata };
+      const review = changeRequestReview(metadata, undefined);
+      if (metadata.factoryAuthored === true && review?.sentBack && !reviewOutdated(review, metadata)) {
         starters.changesRequested += 1;
       }
       if (!resting) continue;
