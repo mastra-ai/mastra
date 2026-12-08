@@ -3205,9 +3205,16 @@ export function createKnowledgeImporterHostTests(createFixture: () => Promise<Kn
 
   describe('sequence pages', () => {
     type Op = KnowledgeImporterOp;
-    function sequenceSetup(propertySchemas?: KnowledgeConfig['propertySchemas']) {
+    function sequenceSetup(
+      propertySchemas?: KnowledgeConfig['propertySchemas'],
+      importerSchemas?: KnowledgeConfig['propertySchemas'],
+    ) {
       let ops: Op[] = [];
-      class Feed extends KnowledgeImporter({ id: 'feed', label: 'Feed' }) {
+      class Feed extends KnowledgeImporter({
+        id: 'feed',
+        label: 'Feed',
+        ...(importerSchemas ? { propertySchemas: importerSchemas } : {}),
+      }) {
         async import(ctx: KnowledgeImporterContext<Record<string, never>, never>) {
           for (const op of ops) {
             if (op.op === 'upsert') await ctx.items.upsert(op.item);
@@ -3466,6 +3473,45 @@ export function createKnowledgeImporterHostTests(createFixture: () => Promise<Kn
           ],
         });
         expect((await sequencePage('feed/general')).sequence).toMatchObject({ itemSchema: 'slack' });
+      });
+    });
+
+    describe('with property schemas the importer declares', () => {
+      const slack: NonNullable<KnowledgeConfig['propertySchemas']>[string] = {
+        types: {
+          deploy: {
+            label: 'Deploy',
+            propertiesSchema: { type: 'object', properties: { env: { type: 'string' } }, required: ['env'] },
+          },
+        },
+      };
+      const deploy = (externalId: string, properties: Record<string, unknown>) =>
+        message(externalId, { type: 'deploy', properties });
+
+      it('stores the schema as <importer id>/<name> and checks items against it, with no config schema', async () => {
+        const { run, sequencePage } = sequenceSetup(undefined, { slack });
+        const receipt = await run([
+          channel({ orderBy: 'timeline', itemSchema: 'slack' }),
+          deploy('m1', { env: 'prod' }),
+          deploy('m2', {}),
+        ]);
+        expect(receipt).toMatchObject({
+          outcome: 'succeeded',
+          counts: { items: { created: 1, refused: 1 } },
+          refused: [{ sourceId: 'general', externalId: 'm2', reason: 'invalid' }],
+        });
+        const { sequence, items } = await sequencePage('feed/general');
+        expect(sequence).toMatchObject({ orderBy: 'timeline', itemSchema: 'feed/slack' });
+        expect(items.map(i => i.externalId)).toEqual(['m1']);
+      });
+
+      it("keeps a config schema of the same name apart from the importer's own", async () => {
+        const loose: NonNullable<KnowledgeConfig['propertySchemas']>[string] = { description: 'free-form' };
+        const { knowledge, run, sequencePage } = sequenceSetup({ slack: loose }, { slack });
+        const receipt = await run([channel({ orderBy: 'timeline', itemSchema: 'slack' }), deploy('m1', {})]);
+        expect(receipt).toMatchObject({ refused: [{ sourceId: 'general', externalId: 'm1', reason: 'invalid' }] });
+        expect((await sequencePage('feed/general')).sequence).toMatchObject({ itemSchema: 'feed/slack' });
+        expect(await knowledge.itemSchema('slack')).toMatchObject({ resolved: loose, schemaMissing: false });
       });
     });
 
