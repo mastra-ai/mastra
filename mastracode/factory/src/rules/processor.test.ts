@@ -14,7 +14,7 @@ import type { WorkItemsStorage } from '../storage/domains/work-items/base.js';
 import { createFactoryStorageForTests, finishQueuedRunsForTests } from '../storage/test-utils.js';
 import { setFactoryToolsRole } from './binding-context.js';
 import { FactoryDecisionDispatcher } from './dispatcher.js';
-import { exitRefused } from './exit-result.js';
+import { exitOutcome, exitRefused } from './exit-result.js';
 import { FactoryPhaseStateProcessor } from './processor.js';
 import { FactoryTransitionService } from './transition-service.js';
 
@@ -499,7 +499,7 @@ describe('FactoryPhaseStateProcessor', () => {
   });
 
   describe("an exit tool's result", () => {
-    const deliveryBoard = (exitTool: { id: string; approved: string; refused?: string }) =>
+    const deliveryBoard = (exitTool: { id: string; approved?: string; refused?: string }) =>
       defineBoard({
         id: 'delivery',
         title: 'Delivery',
@@ -557,11 +557,28 @@ describe('FactoryPhaseStateProcessor', () => {
       expect(card.metadata).not.toHaveProperty('phaseExit');
     });
 
-    it('reports the declared outcome a refusal names in place of the refused mapping', async () => {
+    it('reports the outcome a result names, ahead of the mapping', async () => {
+      const head = 'c'.repeat(40);
       const card = await ingest(
-        toolMessage({ toolName: 'task_check', result: exitRefused({ reason: 'Third round.', outcome: 'park' }) }),
+        toolMessage({
+          toolName: 'task_check',
+          result: exitOutcome({ outcome: 'park', reason: 'Third round.', headSha: head, details: 'Rounds: 3' }),
+        }),
       );
-      expect(card.metadata).toMatchObject({ phaseOutcome: { outcome: 'park', to: 'todo' } });
+      expect(card.metadata).toMatchObject({
+        phaseOutcome: { outcome: 'park', to: 'todo', exitTool: 'task_check', headSha: head },
+        outcomeRecords: { qa: { outcome: 'park', details: 'Rounds: 3' } },
+      });
+      // Naming an outcome is no approval: the call doesn't lift what waits on one.
+      expect(card.metadata).not.toHaveProperty('phaseExit');
+    });
+
+    it("records nothing for a result naming an outcome the phase doesn't declare", async () => {
+      const card = await ingest(
+        toolMessage({ toolName: 'task_check', result: exitOutcome({ outcome: 'shelve', reason: 'No.' }) }),
+      );
+      expect(card.metadata).not.toHaveProperty('phaseOutcome');
+      expect(card.stages).toEqual(['qa']);
     });
 
     it('reports nothing for a call that failed, so the agent may call it again', async () => {

@@ -750,21 +750,21 @@ describe('FactoryTransitionService', () => {
   });
 
   it.each([
-    ['execute', 'accepted'],
-    ['planning', 'rejected'],
+    ['execute', 'approval_required'],
+    ['planning', 'invalid_transition'],
   ] as const)(
-    "sends a card from an older Work's self-review back into %s only to Building: %s",
-    async (stage, status) => {
+    "refuses an agent's own move from an older Work's self-review into %s: factory_self_review names where it goes",
+    async (stage, code) => {
       const storage = (await createFactoryStorageForTests()).workItems;
       const item = await createItem(storage, { stages: ['review'], metadata: { authorTrusted: true } });
       const service = new FactoryTransitionService({ configVersion: 'rules-v1', storage, boards: olderWork() });
-      // Self-review requesting changes sends the builder back from Review; a new plan starts from Intake.
+      // Self-review requesting changes sends the builder back by naming that outcome, not by moving the card.
       const result = await service.transition({
         ...request(item, { stage }),
         actor: { type: 'agent', bindingId: 'agent', role: 'work' },
         ingress: { type: 'agent', identity: `review-${stage}` },
       });
-      expect(result).toMatchObject({ status, ...(status === 'accepted' ? { stage } : { code: 'invalid_transition' }) });
+      expect(result).toMatchObject({ status: 'rejected', code });
     },
   );
 

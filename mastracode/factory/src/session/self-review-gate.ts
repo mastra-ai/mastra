@@ -71,7 +71,7 @@ export async function phaseToolRefusal(options: {
     // A phase ending with factory_self_review opens its change request only once that call is approved.
     const current = board.phases[stage];
     if (current?.kind === 'working' && current.exitTool?.id === SELF_REVIEW_TOOL && !openingForSelfReview()) {
-      return `${here} opens its change request through ${SELF_REVIEW_TOOL}: call it with verdict approve.`;
+      return `${here} opens its change request through ${SELF_REVIEW_TOOL}: call it with the change request.`;
     }
     return undefined;
   }

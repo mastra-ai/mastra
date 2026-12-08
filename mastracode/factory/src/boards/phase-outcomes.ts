@@ -277,7 +277,7 @@ export interface PendingPhaseOutcome {
   reason: string;
   /** When it was reported: with the card, it names this report among every other. */
   at: string;
-  /** The exit tool whose success reported it, when it was not reported in words. */
+  /** The exit tool whose result reported it, when it was not reported in words. */
   exitTool?: string;
 }
 
@@ -314,7 +314,14 @@ export function pendingPhaseOutcome(
       };
     }
     return declared
-      ? { outcome: declared.key, label: declared.label, to: declared.to, reason: reported.reason, at: reported.at }
+      ? {
+          outcome: declared.key,
+          label: declared.label,
+          to: declared.to,
+          reason: reported.reason,
+          at: reported.at,
+          ...(reported.exitTool !== undefined ? { exitTool: reported.exitTool } : {}),
+        }
       : undefined;
   }
   if (exitStamp === undefined) return undefined;

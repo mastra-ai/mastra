@@ -667,7 +667,7 @@ describe.each(['libsql', ...(postgresUrl ? ['postgres'] : [])])(
                 runner: { ...phase.runner, instructions: PLAN_NOTE },
                 autoStart: true,
                 autoStartWhen: EFFORT_LOW,
-                exitTool: { id: 'submit_plan', autoApprove: true, autoApproveWhen: EFFORT_LOW },
+                exitTool: { id: 'submit_plan', autoApprove: true, autoApproveWhen: EFFORT_LOW, approved: 'advance' },
               } as StoredPhase;
             case 'pr-review':
               return { ...phase, autoStart: true };

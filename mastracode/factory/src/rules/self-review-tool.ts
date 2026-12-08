@@ -6,10 +6,10 @@ import { createTool } from '@mastra/core/tools';
 import { z } from 'zod';
 
 import type { BoardDefinition, BoardPhase } from '../boards/index.js';
-import { exitResultOutcome, phaseOutcomes } from '../boards/phase-outcomes.js';
+import { phaseOutcomes } from '../boards/phase-outcomes.js';
 import type { IntegrationTools } from '../integrations/base.js';
 import type { Card, FactoryRunBindingRecord } from '../storage/domains/work-items/base.js';
-import { exitApproved, exitRefused } from './exit-result.js';
+import { exitOutcome } from './exit-result.js';
 
 export const SELF_REVIEW_TOOL = 'factory_self_review';
 
@@ -46,26 +46,20 @@ const clamped = (max: number) =>
 
 const inputSchema = z
   .object({
-    verdict: z
-      .enum(['approve', 'needs-work'])
-      .describe('approve opens the change request; needs-work sends the branch back without one.'),
+    outcome: z
+      .string()
+      .max(MAX_BOARD_IDENTIFIER_LENGTH)
+      .regex(BOARD_IDENTIFIER_RE)
+      .describe("The outcome this review reports: one of this phase's outcomes, as the signal lists them."),
     headSha: z
       .string()
       .regex(/^(?:[0-9a-f]{40}|[0-9a-f]{64})$/i, 'Use the full commit SHA.')
       .transform(value => value.toLowerCase())
       .describe('The full SHA of the commit you reviewed: the head of the pushed branch.'),
-    reason: clamped(MAX_REASON_LENGTH).describe('One or two sentences on the verdict.'),
+    reason: clamped(MAX_REASON_LENGTH).describe('One or two sentences on the outcome.'),
     details: clamped(MAX_DETAILS_LENGTH)
       .optional()
       .describe('Markdown the next phase needs: the review report, its required changes and test results.'),
-    outcome: z
-      .string()
-      .max(MAX_BOARD_IDENTIFIER_LENGTH)
-      .regex(BOARD_IDENTIFIER_RE)
-      .optional()
-      .describe(
-        "With needs-work: one of this phase's outcomes to report in place of the one its refusal maps to, such as parking the card for a person.",
-      ),
     changeRequest: z
       .object({
         title: z.string().trim().min(1).max(256),
@@ -79,21 +73,13 @@ const inputSchema = z
       })
       .strict()
       .optional()
-      .describe('With approve: the title and body of the change request to open.'),
+      .describe('The change request to open from the reviewed commit before the outcome is reported.'),
   })
-  .strict()
-  .superRefine((input, ctx) => {
-    if (input.verdict === 'approve' && !input.changeRequest) {
-      ctx.addIssue({ code: 'custom', path: ['changeRequest'], message: 'approve needs the change request to open.' });
-    }
-    if (input.verdict === 'approve' && input.outcome !== undefined) {
-      ctx.addIssue({ code: 'custom', path: ['outcome'], message: 'Only needs-work names an outcome.' });
-    }
-  });
+  .strict();
 
 const suspendSchema = z.object({
   toolId: z.literal(SELF_REVIEW_TOOL),
-  verdict: z.literal('approve'),
+  outcome: z.string(),
   headSha: z.string(),
   reason: z.string(),
 });
@@ -104,9 +90,10 @@ const resumeSchema = z.object({
 });
 
 /**
- * The self-review phase's exit tool. Its verdict ends the phase: approve opens the change request
- * once the call is approved (on its own when the board says so, else by a person) and reports the
- * outcome the board maps approval to; needs-work, or a person declining, reports the refusal's.
+ * The self-review phase's exit tool. It reports the outcome the review names, as
+ * factory_report_outcome would. With a change request to open, it first asks for approval (on
+ * its own when the board says so, else from a person) and opens it from the reviewed commit; a
+ * declined approval fails the call, so nothing is reported and the agent calls again.
  */
 export function createSelfReviewTool(options: {
   boundPhase: (execution: ToolExecution) => Promise<BoundPhase>;
@@ -115,7 +102,7 @@ export function createSelfReviewTool(options: {
   return createTool({
     id: SELF_REVIEW_TOOL,
     description:
-      'End this self-review with your verdict on the pushed branch. approve opens the change request from it once the call is approved; needs-work sends the card back with your findings in details. Only a phase that ends with factory_self_review takes it.',
+      "End this self-review with the outcome it reports, one of this phase's outcomes, and your findings in details. With changeRequest, it opens the change request from the reviewed commit once the call is approved, then reports the outcome. Only a phase that ends with factory_self_review takes it.",
     inputSchema,
     suspendSchema,
     resumeSchema,
@@ -125,53 +112,40 @@ export function createSelfReviewTool(options: {
       if (phase.exitTool?.id !== SELF_REVIEW_TOOL) {
         throw new Error(`${phase.name} does not end with ${SELF_REVIEW_TOOL}; report its outcome as the signal says.`);
       }
+      const outcomes = phaseOutcomes(board, stage);
+      if (!outcomes.some(outcome => outcome.key === input.outcome)) {
+        throw new Error(
+          `${phase.name} has no outcome "${input.outcome}"; name one of: ${outcomes.map(outcome => outcome.key).join(', ')}.`,
+        );
+      }
       // A resumed call re-runs on the arguments as the model wrote them, so normalize here too.
       const headSha = input.headSha.toLowerCase();
-      const findings = {
+      const result = exitOutcome({
+        outcome: input.outcome,
+        reason: input.reason,
         headSha,
         ...(input.details !== undefined ? { details: input.details } : {}),
-      };
-      if (input.verdict === 'needs-work') {
-        const approvedKey = exitResultOutcome(board, stage, 'approved')?.key;
-        if (input.outcome !== undefined && input.outcome === approvedKey) {
-          throw new Error(`${phase.name} reports ${approvedKey} only when approve opens the change request.`);
-        }
-        if (
-          input.outcome !== undefined &&
-          !phaseOutcomes(board, stage).some(outcome => outcome.key === input.outcome)
-        ) {
-          const keys = phaseOutcomes(board, stage).map(outcome => outcome.key);
-          throw new Error(`${phase.name} has no outcome "${input.outcome}"; name one of: ${keys.join(', ')}.`);
-        }
-        return exitRefused({
-          reason: input.reason,
-          ...findings,
-          ...(input.outcome !== undefined ? { outcome: input.outcome } : {}),
-        });
-      }
+      });
+      if (!input.changeRequest) return result;
       const resume = resumeSchema.safeParse(context.agent?.resumeData);
       if (!resume.success) {
         if (!context.agent?.suspend) throw new Error(`${SELF_REVIEW_TOOL} needs an agent run to ask for approval.`);
         await context.agent.suspend({
           toolId: SELF_REVIEW_TOOL,
-          verdict: 'approve',
+          outcome: input.outcome,
           headSha,
           reason: input.reason,
         });
         return undefined;
       }
       if (resume.data.action !== 'approved') {
-        return exitRefused({
-          reason: resume.data.feedback?.trim() || 'A person declined opening the change request.',
-          ...findings,
-        });
+        throw new Error(
+          `Opening the change request was declined${resume.data.feedback?.trim() ? `: ${resume.data.feedback.trim()}` : '.'} Nothing was reported; address it and call ${SELF_REVIEW_TOOL} again.`,
+        );
       }
-      if (!options.openChangeRequest) {
-        throw new Error('This Factory runtime cannot open change requests, so self-review cannot approve here.');
-      }
-      if (!input.changeRequest) throw new Error('approve needs the change request to open.');
+      if (!options.openChangeRequest) throw new Error('This Factory runtime cannot open change requests.');
       const changeRequest = await options.openChangeRequest({ ...input.changeRequest, headSha }, context);
-      return { ...exitApproved({ reason: input.reason, ...findings }), changeRequest };
+      return { ...result, changeRequest };
     },
   });
 }

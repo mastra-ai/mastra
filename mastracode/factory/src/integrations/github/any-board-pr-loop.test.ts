@@ -67,7 +67,7 @@ const shipBoard: StoredBoardInput = {
         { key: 'park', label: 'Needs a person', to: 'inbox' },
       ],
       tools: ['source_control_create_change_request'],
-      exitTool: { id: 'factory_self_review', autoApprove: true, approved: 'approve', refused: 'request-changes' },
+      exitTool: { id: 'factory_self_review', autoApprove: true },
       nextPhases: ['make', 'pr', 'inbox'],
     },
     {
@@ -469,10 +469,10 @@ async function harness(
         return engine.runEnded(await binding(), engine);
       },
       /** A self-reviewer ends its pass with the phase's exit tool, whose result the session's processor records. */
-      selfReview: async (input: { verdict: 'needs-work'; details?: string }) => {
+      selfReview: async (input: { outcome: string; details?: string }) => {
         const toolCallId = `self-review-${session}`;
         const result = await (tools.factory_self_review as unknown as typeof report).execute(
-          { ...input, reason: `Self-review: ${input.verdict}.`, headSha: SHA },
+          { ...input, reason: `Self-review: ${input.outcome}.`, headSha: SHA },
           { requestContext, agent: { toolCallId } },
         );
         await ingestToolResult({
@@ -618,9 +618,9 @@ describe.each(['libsql', ...(postgresUrl ? ['postgres'] : [])])('the pull reques
         await h.move(id, loop.selfReview);
         const selfReviewer = await h.agent(id, 'review');
         await expect(
-          selfReviewer.selfReview({ verdict: 'needs-work', details: 'Missing test.' }),
-        ).resolves.toMatchObject({ factoryExit: 'refused' });
-        // The refusal reports the phase's outcome; the card moves once the reviewer's run ends.
+          selfReviewer.selfReview({ outcome: 'request-changes', details: 'Missing test.' }),
+        ).resolves.toMatchObject({ factoryExit: 'outcome', outcome: 'request-changes' });
+        // The result reports the outcome it names; the card moves once the reviewer's run ends.
         expect(await h.card(id)).toMatchObject({ stages: [loop.selfReview] });
         await expect(selfReviewer.runEnds()).resolves.toBe(true);
         expect(await h.card(id)).toMatchObject({

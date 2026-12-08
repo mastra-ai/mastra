@@ -3,10 +3,9 @@ import { describe, expect, it, vi } from 'vitest';
 
 import { boardRegistryOf, defineBoard } from '../boards/index.js';
 import { autoApprovedExitTool } from '../boards/phase-automation.js';
-import { exitResultOutcome } from '../boards/phase-outcomes.js';
 import type { WorkItemsStorage } from '../storage/domains/work-items/base.js';
 import { createFactoryStorageForTests } from '../storage/test-utils.js';
-import { exitRefused, readExitResult } from './exit-result.js';
+import { readExitResult } from './exit-result.js';
 import type { OpenChangeRequest } from './self-review-tool.js';
 import { ingestToolResult } from './test-utils.js';
 import { createFactoryOutcomeTools } from './tools.js';
@@ -19,7 +18,7 @@ type SuspendingTool = {
   inputSchema: { safeParse: (input: unknown) => { success: boolean } };
 };
 
-/** Todo → Make → QA, whose agent ends it with factory_self_review: approved ships, refused goes back to Make. */
+/** Todo → Make → QA, whose agent ends it with factory_self_review, naming the outcome: ship, fix or park. */
 function deliveryBoard(exitTool: Record<string, unknown> = {}) {
   return defineBoard({
     id: 'delivery',
@@ -39,7 +38,7 @@ function deliveryBoard(exitTool: Record<string, unknown> = {}) {
           { key: 'park', label: 'Park', to: 'todo' },
         ],
         tools: ['source_control_create_change_request'],
-        exitTool: { id: 'factory_self_review', autoApprove: true, approved: 'ship', refused: 'fix', ...exitTool },
+        exitTool: { id: 'factory_self_review', autoApprove: true, ...exitTool },
       },
       done: { title: 'Done', kind: 'terminal' },
     },
@@ -110,8 +109,8 @@ async function setup(
   return { tool, call, ingest, boards, storage, item: prepared.item };
 }
 
-const approve = {
-  verdict: 'approve',
+const ship = {
+  outcome: 'ship',
   headSha: HEAD.toUpperCase(),
   reason: 'Every check passes.',
   details: '| Check | Result |\n| --- | --- |\n| tests | pass |',
@@ -124,10 +123,10 @@ describe('factory_self_review', () => {
     const { call } = await setup({ openChangeRequest });
     const suspend = vi.fn(async () => undefined);
 
-    await expect(call(approve, { suspend })).resolves.toBeUndefined();
+    await expect(call(ship, { suspend })).resolves.toBeUndefined();
     expect(suspend.mock.calls[0]?.[0]).toEqual({
       toolId: 'factory_self_review',
-      verdict: 'approve',
+      outcome: 'ship',
       headSha: HEAD,
       reason: 'Every check passes.',
     });
@@ -139,17 +138,18 @@ describe('factory_self_review', () => {
     expect(autoApprovedExitTool(boards, item)).toBe('factory_self_review');
   });
 
-  it('opens the change request once approved, and reports the outcome approval maps to at the reviewed head', async () => {
+  it('opens the change request once approved, then reports the outcome it names at the reviewed head', async () => {
     const openChangeRequest = vi.fn<OpenChangeRequest>(async () => ({ id: 7, url: 'https://example.test/pull/7' }));
     const { call, ingest } = await setup({ openChangeRequest });
 
-    const result = await call(approve, { resumeData: { action: 'approved' } });
+    const result = await call(ship, { resumeData: { action: 'approved' } });
     expect(openChangeRequest).toHaveBeenCalledWith(
       { title: 'Ship the thing', body: 'Closes #1', headSha: HEAD },
       expect.anything(),
     );
     expect(result).toMatchObject({
-      factoryExit: 'approved',
+      factoryExit: 'outcome',
+      outcome: 'ship',
       headSha: HEAD,
       changeRequest: { id: 7, url: 'https://example.test/pull/7' },
     });
@@ -157,17 +157,17 @@ describe('factory_self_review', () => {
     const card = await ingest(result);
     expect(card.metadata).toMatchObject({
       phaseOutcome: { phase: 'qa', outcome: 'ship', to: 'done', exitTool: 'factory_self_review' },
-      outcomeRecords: { qa: { outcome: 'ship', headSha: HEAD, details: approve.details } },
+      outcomeRecords: { qa: { outcome: 'ship', headSha: HEAD, details: ship.details } },
       outcomeCounts: { qa: { ship: 1 } },
     });
   });
 
-  it('reports the refused outcome, with its findings, when the review needs work', async () => {
+  it('reports the outcome it names, with its findings, without opening a change request when given none', async () => {
     const openChangeRequest = vi.fn<OpenChangeRequest>();
     const { call, ingest } = await setup({ openChangeRequest });
 
     const result = await call({
-      verdict: 'needs-work',
+      outcome: 'fix',
       headSha: HEAD,
       reason: 'Two checks fail.',
       details: '## Required changes\n- fix the parser',
@@ -180,36 +180,24 @@ describe('factory_self_review', () => {
     });
   });
 
-  it('reports the declared outcome needs-work names, such as parking the card for a person', async () => {
+  it("reports any outcome the phase declares, such as parking the card, and refuses one it doesn't", async () => {
     const { call, ingest } = await setup();
-    const result = await call({ verdict: 'needs-work', headSha: HEAD, reason: 'Third round.', outcome: 'park' });
+    const result = await call({ outcome: 'park', headSha: HEAD, reason: 'Third round.' });
     expect((await ingest(result)).metadata).toMatchObject({ phaseOutcome: { outcome: 'park', to: 'todo' } });
-    await expect(
-      call({ verdict: 'needs-work', headSha: HEAD, reason: 'Third round.', outcome: 'shelve' }),
-    ).rejects.toThrow('QA has no outcome "shelve"; name one of: fix, ship, park.');
+    await expect(call({ outcome: 'shelve', headSha: HEAD, reason: 'Third round.' })).rejects.toThrow(
+      'QA has no outcome "shelve"; name one of: fix, ship, park.',
+    );
   });
 
-  it('never lets needs-work report the outcome approval reports, which only opening the change request may', async () => {
-    const { call, ingest } = await setup();
-    await expect(
-      call({ verdict: 'needs-work', headSha: HEAD, reason: 'Looks done.', outcome: 'ship' }),
-    ).rejects.toThrow('QA reports ship only when approve opens the change request.');
-    // A refusal naming it anyway, from any exit tool, records nothing.
-    const item = await ingest(exitRefused({ reason: 'Looks done.', outcome: 'ship' }));
-    expect(item.metadata?.phaseOutcome).toBeUndefined();
-    expect(item.stages).toEqual(['qa']);
-  });
-
-  it("reports the refused outcome with the person's words when a person declines opening the change request", async () => {
+  it("fails, reporting nothing, when a person declines opening the change request, and passes on the person's words", async () => {
     const openChangeRequest = vi.fn<OpenChangeRequest>();
-    const { call } = await setup({ openChangeRequest });
+    const { call, ingest } = await setup({ openChangeRequest });
 
-    const result = await call(approve, { resumeData: { action: 'rejected', feedback: 'Split it in two first.' } });
+    await expect(
+      call(ship, { resumeData: { action: 'rejected', feedback: 'Split it in two first.' } }),
+    ).rejects.toThrow('Opening the change request was declined: Split it in two first.');
     expect(openChangeRequest).not.toHaveBeenCalled();
-    expect(readExitResult('factory_self_review', 'success', result)).toMatchObject({
-      factoryExit: 'refused',
-      reason: 'Split it in two first.',
-    });
+    expect((await ingest({ isError: true, content: 'declined' })).metadata).not.toHaveProperty('phaseOutcome');
   });
 
   it('reports nothing when opening the change request fails, so the agent may call it again', async () => {
@@ -218,24 +206,23 @@ describe('factory_self_review', () => {
         throw new Error('The branch has no commits ahead of main.');
       },
     });
-    await expect(call(approve, { resumeData: { action: 'approved' } })).rejects.toThrow(
+    await expect(call(ship, { resumeData: { action: 'approved' } })).rejects.toThrow(
       'The branch has no commits ahead of main.',
     );
     expect(readExitResult('factory_self_review', 'error', 'The branch has no commits ahead of main.')).toBeUndefined();
     expect((await ingest({ isError: true, content: 'failed' })).metadata).not.toHaveProperty('phaseOutcome');
   });
 
-  it('takes a verdict only in a phase that ends with it, and approve only with the change request to open', async () => {
-    const { call, tool, boards } = await setup({ stage: 'make' });
-    await expect(call({ verdict: 'needs-work', headSha: HEAD, reason: 'No.' })).rejects.toThrow(
+  it('runs only in a phase that ends with it, and takes an outcome and the full reviewed commit', async () => {
+    const { call, tool } = await setup({ stage: 'make' });
+    await expect(call({ outcome: 'fix', headSha: HEAD, reason: 'No.' })).rejects.toThrow(
       /does not work the card in its current phase|Make does not end with factory_self_review/,
     );
-    expect(tool.inputSchema.safeParse({ ...approve, changeRequest: undefined }).success).toBe(false);
-    expect(tool.inputSchema.safeParse({ ...approve, headSha: 'abc123' }).success).toBe(false);
+    expect(tool.inputSchema.safeParse({ ...ship, outcome: undefined }).success).toBe(false);
+    expect(tool.inputSchema.safeParse({ ...ship, headSha: 'abc123' }).success).toBe(false);
+    expect(tool.inputSchema.safeParse({ ...ship, changeRequest: undefined }).success).toBe(true);
     expect(
-      tool.inputSchema.safeParse({ ...approve, changeRequest: { ...approve.changeRequest, repository: 'acme/api' } })
-        .success,
+      tool.inputSchema.safeParse({ ...ship, changeRequest: { ...ship.changeRequest, repository: 'acme/api' } }).success,
     ).toBe(true);
-    expect(exitResultOutcome(boards.get('delivery')!, 'qa', 'refused')?.key).toBe('fix');
   });
 });

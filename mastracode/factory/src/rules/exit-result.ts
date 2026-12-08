@@ -1,31 +1,41 @@
 /**
- * How a phase's exit tool call ended. An exit tool approves or refuses; a call that throws (or
- * returns an error) is neither and reports nothing, so the agent may call it again.
+ * How a phase's exit tool call ended. An exit tool approves, refuses, or names the outcome itself;
+ * a call that throws (or returns an error) is none of them and reports nothing, so the agent may
+ * call it again.
  */
 
 /** The result an exit tool returns to say how its call ended. */
-export interface FactoryExitResult {
-  factoryExit: 'approved' | 'refused';
+export type FactoryExitResult =
+  | (ExitFindings & { factoryExit: 'approved' | 'refused' })
+  | (ExitFindings & { factoryExit: 'outcome'; outcome: string });
+
+interface ExitFindings {
   reason: string;
   /** Markdown the next phase's session needs, such as review findings. */
   details?: string;
   /** The full SHA of the commit the call was made at. */
   headSha?: string;
-  /** On a refusal, the outcome it reports in place of the phase's `exitTool.refused`. */
-  outcome?: string;
 }
 
-/** An exit tool's result: the call approved what the phase was waiting for. */
-export function exitApproved(result: Omit<FactoryExitResult, 'factoryExit' | 'outcome'>): FactoryExitResult {
+/** An exit tool's result: the call approved. The phase reports its `exitTool.approved` outcome. */
+export function exitApproved(result: ExitFindings): FactoryExitResult {
   return { factoryExit: 'approved', ...result };
 }
 
 /**
- * An exit tool's result: the call refused. The phase reports its `exitTool.refused` outcome, or
- * `outcome` when given; with neither, the card stays and the agent goes on.
+ * An exit tool's result: the call refused. The phase reports its `exitTool.refused` outcome; with
+ * none, the card stays and the agent goes on.
  */
-export function exitRefused(result: Omit<FactoryExitResult, 'factoryExit'>): FactoryExitResult {
+export function exitRefused(result: ExitFindings): FactoryExitResult {
   return { factoryExit: 'refused', ...result };
+}
+
+/**
+ * An exit tool's result naming the outcome it reports, as factory_report_outcome would: one of the
+ * phase's outcomes. An outcome into the phase itself moves nothing.
+ */
+export function exitOutcome(result: ExitFindings & { outcome: string }): FactoryExitResult {
+  return { factoryExit: 'outcome', ...result };
 }
 
 const PLAN_APPROVED = 'Plan approved.';
@@ -48,16 +58,20 @@ function failed(value: unknown): boolean {
 function isExitResult(value: unknown): value is FactoryExitResult {
   if (!value || typeof value !== 'object' || Array.isArray(value)) return false;
   const result = value as Record<string, unknown>;
+  const answered =
+    result.factoryExit === 'approved' ||
+    result.factoryExit === 'refused' ||
+    (result.factoryExit === 'outcome' && typeof result.outcome === 'string');
   return (
-    (result.factoryExit === 'approved' || result.factoryExit === 'refused') &&
+    answered &&
     typeof result.reason === 'string' &&
-    ['details', 'headSha', 'outcome'].every(field => result[field] === undefined || typeof result[field] === 'string')
+    ['details', 'headSha'].every(field => result[field] === undefined || typeof result[field] === 'string')
   );
 }
 
 /**
  * How an exit tool's completed call ended, or undefined for a call that failed. A tool that says
- * so with {@link exitApproved} or {@link exitRefused} is taken at its word; `submit_plan` approves
+ * so with {@link exitApproved}, {@link exitRefused} or {@link exitOutcome} is taken at its word; `submit_plan` approves
  * with an approved plan and refuses with one sent back; any other successful result approves,
  * unless it says it failed (`isError`, or an `error`).
  */

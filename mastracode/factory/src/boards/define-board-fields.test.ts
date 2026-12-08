@@ -314,14 +314,13 @@ describe('defineBoard phase fields', () => {
       },
       done: { name: 'Done', kind: 'terminal' },
     });
+    // With no approved named, nothing is picked for it: the call names its outcome, or the session reports one.
     expect(board.phases.planning.exitTool).toEqual({
       id: 'submit_plan',
       autoApprove: true,
       autoApproveWhen: LOW_EFFORT,
-      approved: 'building',
     });
-    // With no approved named, an approved call reports the phase's only outcome.
-    expect(board.phases.building.exitTool).toEqual({ id: 'ship_it', autoApprove: false, approved: 'done' });
+    expect(board.phases.building.exitTool).toEqual({ id: 'ship_it', autoApprove: false });
 
     // The exit tool adds no rule that moves the card: its success is the phase's outcome, applied when the run ends.
     expect(board.tools).toEqual({});

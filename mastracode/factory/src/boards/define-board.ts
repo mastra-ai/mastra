@@ -146,8 +146,9 @@ export interface BoardPhaseOutcome<PhaseId extends string = string> {
 }
 
 /**
- * The tool whose call ends a working phase. An approved call reports `approved`, a refused one
- * `refused`; a call that throws reports nothing. Factory moves the card once the run ends.
+ * The tool whose call ends a working phase. A call naming one of the phase's outcomes reports it;
+ * otherwise an approved call reports `approved` and a refused one `refused`. A call that throws
+ * reports nothing. Factory moves the card once the run ends.
  */
 export interface BoardPhaseExitTool {
   readonly id: string;
@@ -160,9 +161,8 @@ export interface BoardPhaseExitTool {
   readonly autoApproveWhen?: RuleGroup;
   /**
    * The outcome the phase reports when the tool's call is approved: it ran and did not refuse.
-   * Defaults to the phase's `advance` outcome, else its only outcome into a working phase, else its
-   * only outcome. With none of those, an approval reports nothing and the session reports the
-   * outcome with `factory_report_outcome`.
+   * Without one, the call reports the outcome it names (`exitOutcome`), or an approval reports
+   * nothing and the session reports the outcome with `factory_report_outcome`.
    */
   readonly approved?: string;
   /**
@@ -857,19 +857,7 @@ function buildBoard<
             );
           }
         }
-        const intoWorking = declaredOutcomes.filter(({ to }) => config.phases[to as PhaseId]?.kind === 'working');
-        const approved =
-          declaredExit.approved ??
-          (keys.includes('advance')
-            ? 'advance'
-            : intoWorking.length === 1
-              ? intoWorking[0]!.key
-              : keys.length === 1
-                ? keys[0]
-                : undefined);
-        // With no outcome to default to, an approval only lifts the hold; the session then reports
-        // the outcome with factory_report_outcome, as phases did before exit tools mapped one.
-        exitTool = Object.freeze({ ...declaredExit, ...(approved !== undefined ? { approved } : {}) });
+        exitTool = Object.freeze({ ...declaredExit });
       }
       const tools = resolvePhaseTools(label, working?.tools);
       const name = resolveName(phase.name, phase.title, label);

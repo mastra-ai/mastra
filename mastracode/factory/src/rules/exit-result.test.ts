@@ -1,7 +1,7 @@
 import { submitPlanTool } from '@mastra/core/tools';
 import { describe, expect, it } from 'vitest';
 
-import { exitApproved, exitRefused, readExitResult } from './exit-result.js';
+import { exitApproved, exitOutcome, exitRefused, readExitResult } from './exit-result.js';
 
 /** What core's submit_plan returns once a person (or the auto-approve loop) answers it. */
 async function answeredPlan(resumeData: { action: 'approved' | 'rejected'; feedback?: string }) {
@@ -41,6 +41,12 @@ describe('readExitResult', () => {
       factoryExit: 'approved',
     });
     expect(readExitResult('task_check', 'success', { done: true })).toMatchObject({ factoryExit: 'approved' });
+    const named = exitOutcome({ outcome: 'park', reason: 'Third round.' });
+    expect(readExitResult('task_check', 'success', JSON.parse(JSON.stringify(named)))).toEqual(named);
+    // A result naming no outcome isn't one: the call reads as a plain success.
+    expect(readExitResult('task_check', 'success', { factoryExit: 'outcome', reason: 'x' })).toMatchObject({
+      factoryExit: 'approved',
+    });
   });
 
   it('reads no result from a call that failed, however it says so', () => {
