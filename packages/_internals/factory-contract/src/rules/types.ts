@@ -466,6 +466,11 @@ export interface FactoryGitLabRuleContext extends FactoryRuleContextBase {
   /** What the card's current phase means on its board; absent without a card or when the board does not declare the phase. */
   phase?: FactoryRulePhaseContext;
   intake?: FactoryRuleIntakeTarget;
+  /**
+   * Set on the one evaluation per merge request opening that files the merge request's own card.
+   * The card whose session authored it gets its own evaluation without the flag.
+   */
+  mergeRequestIntake?: boolean;
   /** Set on a merge request's first sighting when it is filed on an existing card instead of its own. */
   pullRequestHome?: FactoryPullRequestHome;
   event: FactoryGitLabEventName;

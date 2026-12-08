@@ -50,8 +50,9 @@ export const workBoard = compileBoardDefinition<'work', Record<WorkBoardPhase, B
       runner: { skill: 'factory-plan', context: 'work' },
       nextPhases: ['execute', 'intake', 'done', 'canceled'],
       // The card stays in Planning until submit_plan comes back approved; that reports `advance`,
-      // and Factory moves the card to Building once the run ends.
-      exitTool: { id: 'submit_plan', autoApprove: false },
+      // and Factory moves the card to Building once the run ends. A rejected plan keeps the card
+      // here while the agent revises it.
+      exitTool: { id: 'submit_plan', autoApprove: false, approved: 'advance' },
       outcomes: [
         { key: 'advance', label: 'Plan approved', to: 'execute' },
         { key: 'rest', label: 'Needs a person before planning can go on', to: 'intake' },

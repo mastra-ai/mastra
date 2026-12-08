@@ -533,7 +533,10 @@ function plansAutoApprovedBoards(): BoardRegistry {
     phases: {
       ...workBoard.phases,
       planning: { ...workBoard.phases.planning, exitTool: { id: 'submit_plan', autoApprove: true } },
-      execute: { ...workBoard.phases.execute, exitTool: { id: 'submit_plan', autoApprove: true } },
+      execute: {
+        ...workBoard.phases.execute,
+        exitTool: { id: 'submit_plan', autoApprove: true, approved: 'review' },
+      },
     },
   });
   return new Map([[board.id, board]]);
@@ -11461,7 +11464,15 @@ describe('board phase automation', () => {
       initialPhase: 'intake',
       sourceClosed: workBoard.sourceClosed,
       transitionPolicy: workBoard.transitionPolicy,
-      phases: { ...workBoard.phases, execute: { ...workBoard.phases.execute, ...fields } },
+      phases: {
+        ...workBoard.phases,
+        execute: {
+          ...workBoard.phases.execute,
+          ...fields,
+          // An approved exit tool sends Building's change request to review.
+          ...(typeof fields.exitTool === 'object' ? { exitTool: { approved: 'review', ...fields.exitTool } } : {}),
+        },
+      },
     });
     return new Map([[board.id, board]]);
   }
@@ -11966,7 +11977,7 @@ describe('review status comment lifecycle', () => {
         },
         check: {
           tools: ['source_control_create_change_request'],
-          exitTool: { id: 'source_control_create_change_request', outcome: 'pass' },
+          exitTool: { id: 'source_control_create_change_request', approved: 'pass' },
           name: 'Check',
           kind: 'working',
           runner: { context: 'review', skill: 'ship-check' },

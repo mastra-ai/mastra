@@ -104,16 +104,14 @@ describe('factory_report_outcome', () => {
     const tool = (await createFactoryOutcomeTools({ requestContext: context, storage, resolveBoundRun }))
       .factory_report_outcome as ExecutableTool;
     await storage.update({ orgId: binding.orgId, id: item.id, userId: 'user-1', patch: { title: 'Edited' } });
-    await execute(tool, context, { outcome: 'advance', reason: 'Ready.' });
+    await execute(tool, context, { outcome: 'done', reason: 'Ready.' });
     await execute(tool, context, { outcome: 'rest', reason: 'Wait.' });
     expect((await storage.get({ orgId: binding.orgId, id: item.id }))?.metadata?.phaseOutcome).toMatchObject({
       outcome: 'rest',
       bindingId: binding.id,
     });
     resolveBoundRun.mockResolvedValue({ binding: { ...binding, id: 'foreign' }, phase: 'planning' });
-    await expect(execute(tool, context, { outcome: 'advance', reason: 'Ready.' })).rejects.toThrow(
-      'bound run and phase',
-    );
+    await expect(execute(tool, context, { outcome: 'done', reason: 'Ready.' })).rejects.toThrow('bound run and phase');
   });
 
   it('rejects a report when a replacement binding is installed immediately before the write', async () => {
@@ -153,7 +151,7 @@ describe('factory_report_outcome', () => {
       return update({ ...input, expectedRevision: replacement.item.revision });
     });
 
-    await expect(execute(tool, context, { outcome: 'advance', reason: 'Ready.' })).rejects.toThrow(
+    await expect(execute(tool, context, { outcome: 'done', reason: 'Ready.' })).rejects.toThrow(
       FactoryRunBindingRevokedError,
     );
     expect((await storage.get({ orgId: binding.orgId, id: item.id }))?.metadata?.phaseOutcome).toBeUndefined();
@@ -169,22 +167,22 @@ describe('factory_report_outcome', () => {
     expect(tool.description).toContain('factory-phase signal');
     expect(tool.description).toContain('you never move the card yourself');
 
-    await expect(
-      execute(tool, context, { outcome: 'advance', reason: 'The plan is approved.' }, 'report-1'),
-    ).resolves.toEqual({
-      status: 'reported',
-      outcome: 'advance',
-      label: 'Plan approved',
-      to: 'Building',
-      note: 'Factory moves the card once this run ends. Finish your reply, then stop.',
-    });
+    await expect(execute(tool, context, { outcome: 'done', reason: 'Nothing to build.' }, 'report-1')).resolves.toEqual(
+      {
+        status: 'reported',
+        outcome: 'done',
+        label: 'Already done; nothing to build',
+        to: 'Done',
+        note: 'Factory moves the card once this run ends. Finish your reply, then stop.',
+      },
+    );
     const reported = (await storage.get({ orgId: 'org-1', id: prepared.item.id }))!;
     expect(reported.stages).toEqual(['planning']);
     expect(reported.metadata?.phaseOutcome).toEqual({
       phase: 'planning',
-      outcome: 'advance',
-      to: 'execute',
-      reason: 'The plan is approved.',
+      outcome: 'done',
+      to: 'done',
+      reason: 'Nothing to build.',
       source: 'reported',
       at: expect.any(String),
       bindingId: prepared.binding.id,
@@ -200,6 +198,14 @@ describe('factory_report_outcome', () => {
     await expect(execute(tool, context, { outcome: 'ship', reason: 'Ship it.' }, 'report-3')).rejects.toThrow(
       'Planning has no outcome "ship"; report one of: advance, rest, done, cancel.',
     );
+
+    // The outcome an approved plan reports comes only from submit_plan, Planning's exit tool.
+    await expect(
+      execute(tool, context, { outcome: 'advance', reason: 'The plan is approved.' }, 'report-4'),
+    ).rejects.toThrow('Planning reports advance only through submit_plan; call it to finish this phase.');
+    expect((await storage.get({ orgId: 'org-1', id: prepared.item.id }))!.metadata?.phaseOutcome).toMatchObject({
+      outcome: 'rest',
+    });
   });
 
   describe('records the commit and counts the outcome', () => {
@@ -223,10 +229,10 @@ describe('factory_report_outcome', () => {
       await inPhase(storage, item.id, 'planning');
       const { report } = await tool(storage);
 
-      await report({ outcome: 'advance', reason: 'Planned.', headSha: SESSION_HEAD }, 'report-1');
+      await report({ outcome: 'done', reason: 'Planned.', headSha: SESSION_HEAD }, 'report-1');
       expect((await card(storage, item.id)).metadata).toMatchObject({
-        phaseOutcome: { outcome: 'advance', headSha: SESSION_HEAD.toLowerCase() },
-        outcomeCounts: { planning: { advance: 1 } },
+        phaseOutcome: { outcome: 'done', headSha: SESSION_HEAD.toLowerCase() },
+        outcomeCounts: { planning: { done: 1 } },
       });
       expect((await card(storage, item.id)).metadata?.phaseOutcome).not.toHaveProperty('changeRequestNumber');
 
@@ -239,8 +245,8 @@ describe('factory_report_outcome', () => {
       // A later visit to the phase counts again, next to what earlier visits counted.
       await inPhase(storage, item.id, 'intake');
       await inPhase(storage, item.id, 'planning');
-      await report({ outcome: 'advance', reason: 'Planned again.' }, 'report-3');
-      expect((await card(storage, item.id)).metadata?.outcomeCounts).toEqual({ planning: { rest: 1, advance: 1 } });
+      await report({ outcome: 'done', reason: 'Planned again.' }, 'report-3');
+      expect((await card(storage, item.id)).metadata?.outcomeCounts).toEqual({ planning: { rest: 1, done: 1 } });
     });
 
     it('records the commit a pull request review covered, and makes the review name it', async () => {
@@ -329,7 +335,7 @@ describe('factory_report_outcome', () => {
       const { report } = await tool(storage);
 
       await expect(
-        report({ outcome: 'advance', reason: 'Planned.', headSha: 'abc1234' }, 'report-1'),
+        report({ outcome: 'done', reason: 'Planned.', headSha: 'abc1234' }, 'report-1'),
       ).resolves.toMatchObject({
         error: true,
       });
@@ -505,7 +511,7 @@ describe('factory_report_outcome', () => {
     const tool = (await createFactoryOutcomeTools({ requestContext: context, storage }))
       .factory_report_outcome as ExecutableTool;
     await expect(
-      execute(tool, requestContext({ threadId: 'other-thread' }), { outcome: 'advance', reason: 'Continue.' }),
+      execute(tool, requestContext({ threadId: 'other-thread' }), { outcome: 'done', reason: 'Continue.' }),
     ).rejects.toThrow(/binding is unavailable, revoked, or no longer matches/);
 
     await storage.revokeRunBinding({
@@ -515,7 +521,7 @@ describe('factory_report_outcome', () => {
       revokedAt: new Date(),
     });
 
-    await expect(execute(tool, context, { outcome: 'advance', reason: 'Continue.' })).rejects.toThrow(
+    await expect(execute(tool, context, { outcome: 'done', reason: 'Continue.' })).rejects.toThrow(
       /binding is unavailable, revoked, or no longer matches/,
     );
   });
@@ -598,7 +604,7 @@ describe('factory_report_outcome', () => {
       kickoffMessage: null,
     });
 
-    await expect(execute(tool, context, { outcome: 'advance', reason: 'Continue.' })).rejects.toThrow(
+    await expect(execute(tool, context, { outcome: 'done', reason: 'Continue.' })).rejects.toThrow(
       /binding is unavailable, revoked, or no longer matches/,
     );
     expect((await storage.get({ orgId: 'org-1', id: other.item.id }))!.metadata).not.toHaveProperty('phaseOutcome');
@@ -634,8 +640,23 @@ describe('factory_report_outcome', () => {
       return prepared.item.id;
     }
 
+    it("refuses a self-review approve in words: only the self-review's exit tool reports it", async () => {
+      const storage = (await createFactoryStorageForTests()).workItems;
+      const id = await selfReviewingItem(storage);
+      const context = requestContext();
+      const tools = await createFactoryOutcomeTools({ requestContext: context, storage, boards: olderWork });
+
+      await expect(
+        execute(tools.factory_report_outcome as ExecutableTool, context, {
+          outcome: 'approve',
+          reason: 'Result: done',
+          headSha: HEAD,
+        }),
+      ).rejects.toThrow(/^Review reports approve only through \S+; call it to finish this phase\.$/);
+      expect((await storage.get({ orgId: 'org-1', id }))!.metadata?.phaseOutcome).toBeUndefined();
+    });
+
     it.each([
-      ['approve', 'pr-review', false],
       ['request-changes', 'execute', true],
       ['park', 'intake', false],
     ] as const)(

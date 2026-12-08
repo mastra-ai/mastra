@@ -21,11 +21,22 @@ import type { FactoryCardRunRecord } from '../board-engine/board-workflow.js';
 import { DEFAULT_BOARD_ID, REVIEW_CONTEXT } from '../boards/index.js';
 import type { BoardRegistry, InstalledBoard } from '../boards/index.js';
 import { autoApprovedExitTool, exitToolSucceeded } from '../boards/phase-automation.js';
-import { exitToolOutcome, OUTCOME_COUNTS_METADATA_KEY, storedOutcomeCounts } from '../boards/phase-outcomes.js';
+import {
+  exitResultOutcome,
+  OUTCOME_COUNTS_METADATA_KEY,
+  reportedPhaseOutcome,
+  storedOutcomeCounts,
+} from '../boards/phase-outcomes.js';
 import { phaseRunDecision } from '../boards/phase-runner.js';
 import { toBoardSource } from '../boards/project-boards.js';
 import type { ProjectBoardSource } from '../boards/project-boards.js';
-import { boardFlow, boardForWorkItem, hasPullRequest, pullRequestCardRejection } from '../boards/semantics.js';
+import {
+  boardFlow,
+  boardForWorkItem,
+  grantsTool,
+  hasPullRequest,
+  pullRequestCardRejection,
+} from '../boards/semantics.js';
 import { boardTransitionPolicyResultSchema, immutablePolicySnapshot } from '../boards/transition-policy.js';
 import type { AuditActorProfileInput, AuditActorType } from '../storage/domains/audit/base.js';
 import type { AuditRecorder } from '../storage/domains/audit/domain.js';
@@ -751,16 +762,17 @@ export class FactoryTransitionService {
         (async () => {
           // Plans are approved without a person only where the card's phase auto-approves submit_plan.
           const plansAutoApproved = autoApprovedExitTool(boards, item) === 'submit_plan';
-          // A phase with an exit tool holds the card until the tool succeeds (for submit_plan, with
-          // an approved plan; autoApprove only decides whether it approves itself). Then the agent,
-          // or the board's own rule for the tool, moves the card. A person can move it any time.
-          // An exit tool that names its outcome holds only that outcome's move; the phase's other
-          // outcomes are reported in words.
+          // A phase with an exit tool holds the moves its approved and refused results report
+          // until the tool's result is in (for submit_plan, the plan's answer; autoApprove only
+          // decides who answers). Then the agent, or the board's own rule for the tool, moves the
+          // card. The phase's other outcomes are reported in words. A person can move it any time.
           const fromPhase = fromBoard.phases[fromStage];
           const exitTool = fromPhase?.kind === 'working' ? fromPhase.exitTool : undefined;
-          const heldMove = exitTool?.outcome === undefined ? undefined : exitToolOutcome(fromBoard, fromStage)?.to;
+          const heldMoves = (['approved', 'refused'] as const).map(
+            result => exitResultOutcome(fromBoard, fromStage, result)?.to,
+          );
           if (
-            (heldMove === undefined || heldMove === request.stage) &&
+            heldMoves.includes(request.stage) &&
             request.actor.type !== 'human' &&
             // A start lands the card where its run already is; it is not the agent leaving a phase.
             request.cause !== 'run_start' &&
@@ -770,10 +782,11 @@ export class FactoryTransitionService {
             entersWorking &&
             !(exitTool.id === 'submit_plan' ? request.planApproved === true : request.completedTool === exitTool.id) &&
             !exitToolSucceeded(item, fromStage, exitTool.id) &&
-            // The change request the tool opens is on the card: its event moves it, as the
-            // session's own report of the tool's success may not have landed yet.
+            reportedPhaseOutcome(item, fromStage)?.to !== request.stage &&
+            // A change request from a phase that opens them is on the card: its event moves it, as
+            // the session's own report of the tool's result may not have landed yet.
             !(
-              exitTool.id === CREATE_CHANGE_REQUEST_TOOL &&
+              grantsTool(fromPhase, CREATE_CHANGE_REQUEST_TOOL) &&
               hasPullRequest({ workItem: item.workItem, source: itemSource })
             )
           ) {

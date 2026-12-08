@@ -334,7 +334,8 @@ function storedPhase(key: string, phase: BoardPhase<string>): StoredPhaseInput {
                 id: phase.exitTool.id,
                 autoApprove: phase.exitTool.autoApprove,
                 autoApproveWhen: phase.exitTool.autoApproveWhen,
-                outcome: phase.exitTool.outcome,
+                approved: phase.exitTool.approved,
+                refused: phase.exitTool.refused,
               })
             : undefined,
           tools: phase.tools ? [...phase.tools] : undefined,

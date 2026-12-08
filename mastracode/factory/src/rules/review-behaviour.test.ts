@@ -8,7 +8,7 @@ vi.mock('../integrations/github/acceptance-labels.js', () => ({
 import { DispatcherBoardEngine } from '../board-engine/engine.js';
 import { createBoardRegistry } from '../boards/index.js';
 import type { BoardRegistry } from '../boards/index.js';
-import { exitToolOutcome, storedOutcomeCounts } from '../boards/phase-outcomes.js';
+import { exitResultOutcome, storedOutcomeCounts } from '../boards/phase-outcomes.js';
 import { selfReviewWorkBoard } from '../boards/test-utils.js';
 import { createGithubReviewStatusReporter } from '../integrations/github/review-status-reporter.js';
 import { workItemStarters } from '../routes/work-item-starters.js';
@@ -200,7 +200,7 @@ describe('Work self-review', () => {
     const { id } = await reviewedCard(storage, { source: 'issue', stage: 'review' });
 
     expect(await mayOpen(storage, boards)).toBe(true);
-    expect(exitToolOutcome(boards.get('work')!, 'review')?.key).toBe('approve');
+    expect(exitResultOutcome(boards.get('work')!, 'review', 'approved')?.key).toBe('approve');
 
     await storage.update({ orgId: 'org-1', id, userId: 'user-1', patch: { stages: ['execute'] } });
     expect(await mayOpen(storage, boards)).toBe(false);

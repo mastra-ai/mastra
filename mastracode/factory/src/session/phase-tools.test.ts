@@ -3,7 +3,7 @@ import { describe, expect, it } from 'vitest';
 
 import { BoardDefinitionError, compileBoardDefinition } from '../boards/define-board.js';
 import type { BoardRegistry } from '../boards/index.js';
-import { exitToolOutcome } from '../boards/phase-outcomes.js';
+import { exitResultOutcome } from '../boards/phase-outcomes.js';
 import type { WorkItemsStorage } from '../storage/domains/work-items/base.js';
 import { createFactoryStorageForTests } from '../storage/test-utils.js';
 import { phaseToolRefusal } from './self-review-gate.js';
@@ -17,7 +17,9 @@ const PROJECT_ID = '11111111-2222-4333-8444-555555555555';
 const OPEN = 'source_control_create_change_request';
 
 /** The delivery board; QA grants opening change requests unless `qa` overrides it. */
-function deliveryBoard(qa: Record<string, unknown> = { tools: [OPEN], exitTool: { id: OPEN, outcome: 'ship' } }) {
+function deliveryBoard(
+  qa: Record<string, unknown> = { tools: [OPEN], exitTool: { id: OPEN, approved: 'ship', refused: 'fix' } },
+) {
   return compileBoardDefinition({
     id: 'delivery',
     name: 'Delivery',
@@ -42,20 +44,38 @@ function deliveryBoard(qa: Record<string, unknown> = { tools: [OPEN], exitTool: 
 }
 
 describe('phase tools on a board definition', () => {
-  it('grants a restricted tool, and ends the phase with the outcome its exit tool names', () => {
+  it('grants a restricted tool, and ends the phase with the outcomes its exit tool maps', () => {
     const board = deliveryBoard();
-    expect(board.phases.qa).toMatchObject({ tools: [OPEN], exitTool: { id: OPEN, outcome: 'ship' } });
+    expect(board.phases.qa).toMatchObject({ tools: [OPEN], exitTool: { id: OPEN, approved: 'ship', refused: 'fix' } });
     expect(board.phases.make).not.toHaveProperty('tools');
-    expect(exitToolOutcome(board, 'qa')?.key).toBe('ship');
+    expect(exitResultOutcome(board, 'qa', 'approved')?.key).toBe('ship');
+    expect(exitResultOutcome(board, 'qa', 'refused')?.key).toBe('fix');
+  });
+
+  it('keeps the card in the phase on a refusal the board maps to no outcome', () => {
+    const board = deliveryBoard({ exitTool: { id: OPEN, approved: 'ship' } });
+    expect(exitResultOutcome(board, 'qa', 'refused')).toBeUndefined();
+  });
+
+  it('names the outcomes an exit tool may report when no approved outcome follows from the phase', () => {
+    expect(() => deliveryBoard({ exitTool: { id: OPEN } })).toThrow(
+      'Phase "qa" exitTool needs approved: the outcome an approved source_control_create_change_request reports (fix, ship).',
+    );
   });
 
   it.each([
     ['a tool phases never grant', { tools: ['factory_record_review_verdict'] }, 'is not a tool a phase grants'],
     [
-      'an exit outcome the phase does not report',
-      { exitTool: { id: OPEN, outcome: 'approve' } },
-      'is not one of its outcomes',
+      'an approved outcome the phase does not report',
+      { exitTool: { id: OPEN, approved: 'approve' } },
+      'exitTool.approved "approve" is not one of its outcomes (fix, ship)',
     ],
+    [
+      'a refused outcome the phase does not report',
+      { exitTool: { id: OPEN, approved: 'ship', refused: 'reject' } },
+      'exitTool.refused "reject" is not one of its outcomes (fix, ship)',
+    ],
+    ['the retired exit outcome field', { exitTool: { id: OPEN, outcome: 'ship' } }, 'exitTool must be a tool name'],
   ])('rejects %s', (_case, qa, message) => {
     expect(() => deliveryBoard(qa)).toThrow(BoardDefinitionError);
     expect(() => deliveryBoard(qa)).toThrow(message);

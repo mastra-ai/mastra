@@ -66,7 +66,7 @@ const shipBoard: StoredBoardInput = {
         { key: 'park', label: 'Needs a person', to: 'inbox' },
       ],
       tools: ['source_control_create_change_request'],
-      exitTool: { id: 'source_control_create_change_request', outcome: 'approve' },
+      exitTool: { id: 'source_control_create_change_request', approved: 'approve' },
       nextPhases: ['make', 'pr', 'inbox'],
     },
     {
