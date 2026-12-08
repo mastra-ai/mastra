@@ -16,6 +16,7 @@ import { Tooltip, TooltipContent, TooltipTrigger } from '@/ds/components/Tooltip
 import { Txt } from '@/ds/components/Txt';
 import { GithubIcon } from '@/ds/icons/GithubIcon';
 import { GitlabIcon } from '@/ds/icons/GitlabIcon';
+import { WorkspacesIcon } from '@/ds/icons/WorkspacesIcon';
 import { useLocalStorageState } from '@/hooks/use-local-storage-state';
 import { cn } from '@/lib/utils';
 
@@ -166,13 +167,22 @@ function StepContent({
             </Badge>
           )}
         </>
-      ) : step?.action === 'workspace-setup' ? (
-        <>
-          <span>Workspace setup</span>
-          <Badge size="xs" emphasis="outline" className="ml-2 font-mono">
-            {step.args[0]}
+      ) : step?.action === 'workspace-setup' || step?.action === 'workspace-done' ? (
+        <span className={cn('inline-flex items-center', step.action === 'workspace-done' && 'text-muted-foreground')}>
+          <Badge size="xs" emphasis="subtle" icon={<WorkspacesIcon />} className="mr-2 align-middle font-sans">
+            workspace
           </Badge>
-        </>
+          {step.action === 'workspace-done' ? (
+            <span>Finish</span>
+          ) : (
+            <>
+              <span>Setup</span>
+              <Badge size="xs" emphasis="outline" className="ml-2 font-mono">
+                {step.args[0]}
+              </Badge>
+            </>
+          )}
+        </span>
       ) : (
         <span>{text}</span>
       )}
