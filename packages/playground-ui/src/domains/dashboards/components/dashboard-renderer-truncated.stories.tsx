@@ -1,17 +1,36 @@
+import type { AggregateTracesResponse } from '@mastra/client-js';
 import { MastraReactProvider } from '@mastra/react';
 import type { Meta, StoryObj } from '@storybook/react-vite';
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
 import { getResponse, http, HttpResponse } from 'msw';
+import type { ComponentProps } from 'react';
 import { useState } from 'react';
+import { z } from 'zod';
 import { STORY_BASE_URL } from '../../../../.storybook/fixtures/dashboards';
 import { MetricsProvider } from '../../metrics/hooks/use-metrics';
 import { DashboardHostWidget } from '../__tests__/fixtures/dashboard-host-widget';
 import { DashboardRenderer } from './dashboard-renderer';
 
 const HOUR = 3_600_000;
+const STEP = 6 * HOUR;
 const AGENTS = ['Code Agent', 'Explore Subagent', 'Reflector', 'Planner', 'Reviewer'];
 
-/** Hourly cost per agent for the asked range, answered as the server does when more agents exist than `limit`. */
+const askedRange = z.object({ timeRange: z.object({ from: z.string(), to: z.string() }) });
+
+/** Cost per agent every six hours over `from`..`to`, as the server answers when more agents exist than `limit`. */
+function costByAgent(from: number, to: number, truncated: boolean): AggregateTracesResponse {
+  const first = Math.ceil(from / HOUR) * HOUR;
+  const starts = Array.from({ length: Math.ceil((to - first) / STEP) }, (_, i) => first + i * STEP);
+  const rows = starts.flatMap((start, i) =>
+    AGENTS.map((entityName, rank) => ({
+      bucket: new Date(start).toISOString(),
+      dimensions: { entityName },
+      measures: { 'cost.sum': (AGENTS.length - rank) * (0.4 + Math.abs(Math.sin((i + rank) / 3))) },
+    })),
+  );
+  return { rows, truncated };
+}
+
 const handlers = (truncated: boolean) => [
   http.get(`${STORY_BASE_URL}/api/observability/capabilities`, () =>
     HttpResponse.json({
@@ -20,41 +39,27 @@ const handlers = (truncated: boolean) => [
     }),
   ),
   http.post(`${STORY_BASE_URL}/api/observability/traces/aggregate`, async ({ request }) => {
-    const { timeRange } = (await request.json()) as { timeRange: { from: string; to: string } };
-    const from = Math.ceil(Date.parse(timeRange.from) / HOUR) * HOUR;
-    const to = Date.parse(timeRange.to);
-    const rows = [];
-    for (let t = from, i = 0; t < to; t += 6 * HOUR, i++)
-      for (const [a, entityName] of AGENTS.entries())
-        rows.push({
-          bucket: new Date(t).toISOString(),
-          dimensions: { entityName },
-          measures: { 'cost.sum': (AGENTS.length - a) * (0.4 + Math.abs(Math.sin((i + a) / 3))) },
-        });
-    return HttpResponse.json({ rows, truncated });
+    const { timeRange } = askedRange.parse(await request.json());
+    return HttpResponse.json(costByAgent(Date.parse(timeRange.from), Date.parse(timeRange.to), truncated));
   }),
 ];
 
-const definition = {
-  schemaVersion: 1 as const,
+type Definition = ComponentProps<typeof DashboardRenderer>['definition'];
+
+const definition: Definition = {
+  schemaVersion: 1,
   rows: [
     {
       widgets: [
         {
           id: 'cost',
-          span: 6 as const,
+          span: 6,
           kind: 'timeseries',
           title: 'Cost by agent',
           views: [
             {
               queries: [
-                {
-                  id: 'cost',
-                  source: 'traceAggregate' as const,
-                  measures: ['cost.sum' as const],
-                  groupBy: ['entityName' as const],
-                  limit: 100,
-                },
+                { id: 'cost', source: 'traceAggregate', measures: ['cost.sum'], groupBy: ['entityName'], limit: 100 },
               ],
               options: {
                 chart: 'stackedBar',

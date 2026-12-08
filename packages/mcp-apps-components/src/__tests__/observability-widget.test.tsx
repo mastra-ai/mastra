@@ -1,14 +1,18 @@
 /**
  * @vitest-environment jsdom
  */
-import type { TraceAggregateInterval } from '@mastra/core/storage';
 import type { DashboardWidget } from '@mastra/core/storage/dashboards';
-import { countTraceAggregateBuckets, TRACE_AGGREGATE_MAX_ROWS } from '@mastra/core/storage/trace-aggregate-limits';
+import {
+  countTraceAggregateBuckets,
+  TRACE_AGGREGATE_INTERVALS,
+  TRACE_AGGREGATE_MAX_ROWS,
+} from '@mastra/core/storage/trace-aggregate-limits';
 import type { DashboardRequest } from '@mastra/playground-ui/domains/dashboards';
 import type { Client, Transport } from '@modelcontextprotocol/client';
 import { AppBridge } from '@modelcontextprotocol/ext-apps/app-bridge';
 import { fireEvent, render, screen, waitFor } from '@testing-library/react';
 import { afterEach, expect, expectTypeOf, it } from 'vitest';
+import { z } from 'zod';
 import { ObservabilityWidget } from '../apps/observability-widget/observability-widget';
 import type { ObservabilityReadAction } from '../apps/observability-widget/tool';
 import {
@@ -190,13 +194,16 @@ const costByAgent: ObservabilityDashboardInput['dashboard'] = {
   ],
 };
 
+/** The arguments of a bucketed trace read. */
+const seriesArgs = z.object({
+  limit: z.number(),
+  interval: z.enum(TRACE_AGGREGATE_INTERVALS),
+  timeRange: z.object({ from: z.string(), to: z.string() }),
+});
+
 /** The rows `call` can return: its `limit` times the buckets of its window. */
 const rowsAsked = (call: { args: Record<string, unknown> } | undefined) => {
-  const { limit, interval, timeRange } = call!.args as {
-    limit: number;
-    interval: TraceAggregateInterval;
-    timeRange: { from: string; to: string };
-  };
+  const { limit, interval, timeRange } = seriesArgs.parse(call?.args);
   return limit * countTraceAggregateBuckets(Date.parse(timeRange.from), Date.parse(timeRange.to), interval);
 };
 
@@ -220,7 +227,7 @@ it('says how many groups a chart drew when its read left some out', async () => 
   await openWidget(mcp, { dashboard: costByAgent, datePreset: '7d' });
 
   await waitFor(() => expect(mcp.calls).toHaveLength(1));
-  const { limit } = mcp.calls[0]!.args as { limit: number };
+  const { limit } = seriesArgs.parse(mcp.calls[0]?.args);
   expect(limit).toBeLessThan(100);
   expect(await screen.findByText(`Showing the top ${limit}; the rest aren't drawn.`)).toBeTruthy();
 });
