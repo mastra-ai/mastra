@@ -75,7 +75,7 @@ export type KnowledgeTimelineCardPorts = ReadonlyMap<
 // The graph draws links out of an item green and links into it orange; a port takes its line's colour.
 const PORT_COLOR = { out: 'var(--chart-green)', in: 'var(--chart-orange)' } as const;
 
-/** A dot just outside the card's outline at a row's middle, where that row's lines leave the card. */
+/** A dot centred on the card's outline at a row's middle, where that row's lines leave the card. */
 function RowPort({
   itemId,
   side,
@@ -102,8 +102,8 @@ function RowPort({
         boxShadow: `0 0 0 ${TIMELINE_PORT_RING}px var(--background)${
           direction === 'both' ? `, 0 0 0 ${2 * TIMELINE_PORT_RING}px ${PORT_COLOR.in}` : ''
         }`,
-        // The row sits inside the border: the dot and its ring sit wholly past the border's outer edge.
-        [side]: -(TIMELINE_CARD_BORDER + TIMELINE_PORT_RING + TIMELINE_PORT_SIZE),
+        // The row sits inside the border: the dot's middle sits on the border, half in and half out.
+        [side]: -(TIMELINE_CARD_BORDER / 2 + TIMELINE_PORT_SIZE / 2),
         transform: 'translateY(-50%)',
       }}
     />
@@ -155,18 +155,14 @@ export interface KnowledgeTimelineCardProps {
 }
 
 /** Link counts written as the graph's circles write them: `→in` first, then `out→`. */
-function linkGlyphs(links: { in: number; out: number }) {
-  return [links.in > 0 ? `→${links.in}` : '', links.out > 0 ? `${links.out}→` : ''].filter(Boolean).join(' ');
-}
-
 const linkWord = (n: number, more?: boolean) => (n === 1 && !more ? 'link' : 'links');
 const countWords = (n: number, more: boolean | undefined, way: string) =>
   `${n}${more ? ' or more' : ''} ${way} ${linkWord(n, more)}`;
 
-/** A row's link counts in the colours of its lines: orange `→in`, then green `out→`. */
-function RowLinkCounts({ links }: { links: KnowledgeTimelineRowLinks }) {
+/** Link counts in the colours of their lines: orange `→in`, then green `out→`. */
+function LinkCounts({ links, className }: { links: KnowledgeTimelineRowLinks; className?: string }) {
   return (
-    <span className="flex shrink-0 gap-1 text-caption tabular-nums">
+    <span className={cn('flex shrink-0 gap-1 tabular-nums', className)}>
       {links.in > 0 ? (
         <span aria-label={countWords(links.in, links.inMore, 'incoming')} style={{ color: PORT_COLOR.in }}>
           →{links.in}
@@ -233,15 +229,8 @@ export function KnowledgeTimelineCard({
             {name}
           </Txt>
           {pageLinks && pageLinks.in + pageLinks.out > 0 ? (
-            <Txt
-              as="span"
-              variant="meta"
-              tone="muted"
-              numeric
-              aria-label={`Links: ${pageLinks.in} in, ${pageLinks.out} out`}
-              className="shrink-0"
-            >
-              {linkGlyphs(pageLinks)}
+            <Txt as="span" variant="meta" numeric className="shrink-0">
+              <LinkCounts links={pageLinks} />
             </Txt>
           ) : null}
         </div>
@@ -305,7 +294,7 @@ export function KnowledgeTimelineCard({
                     </Badge>
                   ) : null}
                   <span className="min-w-0 flex-1 truncate">{item.title ?? 'Untitled'}</span>
-                  {links && links.in + links.out > 0 ? <RowLinkCounts links={links} /> : null}
+                  {links && links.in + links.out > 0 ? <LinkCounts links={links} className="text-caption" /> : null}
                   {hidden > 0 ? (
                     <span
                       data-testid="knowledge-timeline-row-hidden"

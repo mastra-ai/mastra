@@ -147,7 +147,7 @@ describe('KnowledgeTimelineCard link counts', () => {
       <KnowledgeTimelineCard
         name="Rollout plan"
         data={rolloutCard}
-        pageLinks={{ in: 1, out: 0 }}
+        pageLinks={{ in: 1, out: 4 }}
         itemLinks={new Map([['r1', { in: 1, out: 0 }]])}
         onNewer={() => {}}
         onOlder={() => {}}
@@ -155,8 +155,14 @@ describe('KnowledgeTimelineCard link counts', () => {
       />,
     );
     const card = screen.getByTestId('knowledge-timeline-card');
-    const total = within(card).getByLabelText('Links: 1 in, 0 out');
-    expect(total.textContent).toBe('→1');
+    // r620: the header totals take the row counts' colours and words, not gray glyphs.
+    const header = within(card).getByText('Rollout plan').parentElement as HTMLElement;
+    const totalIn = within(header).getByLabelText('1 incoming link');
+    expect(totalIn.textContent).toBe('→1');
+    expect(totalIn.style.color).toBe('var(--chart-orange)');
+    const totalOut = within(header).getByLabelText('4 outgoing links');
+    expect(totalOut.textContent).toBe('4→');
+    expect(totalOut.style.color).toBe('var(--chart-green)');
     const row = within(card)
       .getAllByTestId('knowledge-timeline-row')
       .find(element => element.getAttribute('data-item-id') === 'r1');
