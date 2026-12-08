@@ -422,7 +422,12 @@ async function supportServices(
   const env = {
     ...demoTokens,
     DATABASE_PROVIDER: 'local',
+    MASTRA_ENVIRONMENT_ID: '',
+    MASTRA_ENVIRONMENT_NAME: '',
+    MASTRA_PLATFORM_REGION: '',
     MASTRA_STORAGE_URL: pathToFileURL(join(directory, 'support.db')).href,
+    CRITICAL_REQUEST_TIMEOUT_MS: '1000',
+    CRITICAL_MAX_AGE_MS: '1500',
     OPENAI_BASE_URL: `${url}/v1`,
     OPENAI_API_KEY: 'support-test-key',
     POSTHOG_HOST: url,
@@ -1945,14 +1950,9 @@ for (const key of ['supportAgent', 'supportAgentV2']) {
     NODE_ENV: 'test',
     MASTRA_DEV: 'false',
     MASTRA_TELEMETRY_DISABLED: 'true',
-    MASTRA_ENVIRONMENT_ID: '',
-    MASTRA_ENVIRONMENT_NAME: '',
-    MASTRA_PLATFORM_REGION: '',
     TURSO_DATABASE_URL: '',
     TURSO_AUTH_TOKEN: '',
     DATABASE_URL: '',
-    BETA_CRITICAL_REQUEST_TIMEOUT_MS: '1000',
-    BETA_CRITICAL_MAX_AGE_MS: '1500',
   };
   const command = (...args: string[]) =>
     promisify(execFile)(
@@ -2447,11 +2447,10 @@ test('stops_protected_tool_and_workflow_actions_without_changing_assignment', { 
     const modelCalls = services.requests.length;
     mode = 'cancel';
     services.failCriticalObserver();
-    const stopped = await checkpointProcess(
-      { ...services.env, BETA_CRITICAL_REQUEST_TIMEOUT_MS: '5000' },
-      'resume-cancel',
-      { runId: saved.runId, criticalCount: services.criticalEvaluations.length + 1 },
-    );
+    const stopped = await checkpointProcess({ ...services.env, CRITICAL_REQUEST_TIMEOUT_MS: '5000' }, 'resume-cancel', {
+      runId: saved.runId,
+      criticalCount: services.criticalEvaluations.length + 1,
+    });
     assert.match(stopped.error, /503 !== 204/);
     assert.equal(stopped.snapshot.status, 'canceled');
     assert.deepEqual(stopped.snapshot.value.checkpoint, saved.snapshot.value.checkpoint);
@@ -2711,7 +2710,7 @@ test('keeps_stable_support_available_when_the_critical_check_fails', { timeout: 
   );
   const server = await startSupportServer(
     t,
-    { ...services.env, BETA_CRITICAL_REQUEST_TIMEOUT_MS: '100', BETA_CRITICAL_MAX_AGE_MS: '150' },
+    { ...services.env, CRITICAL_REQUEST_TIMEOUT_MS: '100', CRITICAL_MAX_AGE_MS: '150' },
     'studio',
   );
   await executeSupportEntry(server, services, 'http', 'bob', betaDecision, 'support-agent-v2');
