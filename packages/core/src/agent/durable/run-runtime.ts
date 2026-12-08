@@ -35,7 +35,8 @@ import {
 } from './execution-fence';
 import { getExecutionStreamOwner } from './execution-stream-publisher';
 import { persistDurableRunInput } from './persist-run-input';
-import { ExtendedRunRegistry, endRunSpansWithError, getRunRegistryEntry } from './run-registry';
+import { endRunSpansWithError, getRunRegistryEntry } from './run-registry';
+import type { ExtendedRunRegistry } from './run-registry';
 import { CONSUMED_SIGNAL_IDS_KEY, closeStoredSignalRun } from './stored-signal-drain';
 import { createRunGenerationFilter, emitAbortEvent, emitErrorEvent } from './stream-adapter';
 import type { DurableStreamAdapterOptions } from './stream-adapter';
@@ -54,6 +55,8 @@ export type DurableRunAgent = Pick<
 
 export interface DurableRunRuntimeOptions {
   agent: DurableRunAgent;
+  /** The agent's local run registry; a subclass may redeclare it. */
+  registry: ExtendedRunRegistry;
   getMastra: () => Mastra | undefined;
   engine: () => DefaultAgentExecutionEngine;
   streamBus: () => AgentStreamBus;
@@ -87,7 +90,7 @@ export interface DurableRunHooks {
 export class DurableRunRuntime {
   readonly #agent: DurableRunAgent;
   /** The agent's local run registry. */
-  readonly registry = new ExtendedRunRegistry();
+  readonly registry: ExtendedRunRegistry;
   readonly #options: DurableRunRuntimeOptions;
   readonly #hooks: DurableRunHooks;
   /** The stream segment that currently owns each run's shared state. */
@@ -101,6 +104,7 @@ export class DurableRunRuntime {
   constructor(options: DurableRunRuntimeOptions) {
     this.#options = options;
     this.#agent = options.agent;
+    this.registry = options.registry;
     this.#hooks = options.hooks;
   }
 

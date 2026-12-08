@@ -266,11 +266,11 @@ import { createRunCleanup } from './durable/run-cleanup';
 import { recordRunSavedMessages } from './durable/run-message-refs';
 import {
   getRunRegistryEntry,
+  ExtendedRunRegistry,
   markResumeInFlight,
   deleteRunRegistryEntry,
   setRunRegistryEntry,
 } from './durable/run-registry';
-import type { ExtendedRunRegistry } from './durable/run-registry';
 import { DurableRunRuntime } from './durable/run-runtime';
 import {
   carrySegmentAutoResume,
@@ -2171,7 +2171,7 @@ export class Agent<
    * @internal
    */
   __getRunOwner(runId: string): AgentRunOwner | undefined {
-    return this.#engine().getRunOwner(runId, this.#runtime?.registry);
+    return this.#engine().getRunOwner(runId, this.executionRunRegistry);
   }
 
   /**
@@ -10952,7 +10952,7 @@ export class Agent<
     if (aborted && runId && !options.localOnly && !parkedProduced) {
       const engine = this.#engine();
       if (engine.abortsRemoteExecutors) {
-        engine.abortLocalExecution(runId, this.#runtime?.registry, this.#mastra);
+        engine.abortLocalExecution(runId, this.executionRunRegistry, this.#mastra);
         if (this.#producesThreadStream(false)) void this.#stopRunOnWorkers(runId);
         else void this.requestRemoteAbort(runId);
       }
@@ -11085,7 +11085,7 @@ export class Agent<
     void this.requestRemoteAbort(runId);
     return (
       this.#engine().abortsRemoteExecutors &&
-      (this.#runtime?.registry.has(runId) ||
+      (this.executionRunRegistry.has(runId) ||
         getRunRegistryEntry(runId, this.#mastra) !== undefined ||
         agentThreadStreamRuntime.hasThreadRun(runId, this.getPubSub()))
     );
@@ -11106,7 +11106,7 @@ export class Agent<
       else void this.#deleteAbortedSuspendedRun(runId, closing);
     }
     const engine = this.#engine();
-    const heldController = engine.abortLocalExecution(runId, this.#runtime?.registry, this.#mastra);
+    const heldController = engine.abortLocalExecution(runId, this.executionRunRegistry, this.#mastra);
     return aborted || (engine.confirmsLocalAbort(this.logger) && heldController);
   }
 
@@ -11144,7 +11144,7 @@ export class Agent<
       closeStoredRun: () => (parkedCancel = this.#cancelAndCloseParkedRun(runId)).then(() => undefined),
     });
     if (held) {
-      engine.abortLocalExecution(runId, this.#runtime?.registry, this.#mastra);
+      engine.abortLocalExecution(runId, this.executionRunRegistry, this.#mastra);
       void this.requestRemoteAbort(runId);
       // The runtime closes only a storage-backed parked run, through `closeStoredRun`.
       if (parkedCancel ? await parkedCancel : await engine.cancelParkedRun(runId)) {
@@ -11164,7 +11164,7 @@ export class Agent<
       if (canceled) await releaseRemoteAbortListener(runId, this.#mastra);
       return acknowledged || canceled;
     } finally {
-      engine.abortLocalExecution(runId, this.#runtime?.registry, this.#mastra);
+      engine.abortLocalExecution(runId, this.executionRunRegistry, this.#mastra);
     }
   }
 
@@ -13100,12 +13100,15 @@ export class Agent<
     });
   }
 
+  protected readonly executionRunRegistry = new ExtendedRunRegistry();
+
   #runtime?: DurableRunRuntime;
 
   /** The durable runs this agent drives. Creating it resolves nothing, so it never freezes the execution policy. */
   get #durableRuntime(): DurableRunRuntime {
     return (this.#runtime ??= new DurableRunRuntime({
       agent: this,
+      registry: this.executionRunRegistry,
       getMastra: () => this.#mastra,
       engine: () => this.executionEngine,
       streamBus: () => this.#executionStreamBus,
@@ -13118,11 +13121,6 @@ export class Agent<
         deleteRunSnapshots: runId => this.deleteRunSnapshots(runId),
       },
     }));
-  }
-
-  /** The local run registry of the durable runs this agent drives. @internal */
-  protected get executionRunRegistry(): ExtendedRunRegistry {
-    return this.#durableRuntime.registry;
   }
 
   /**
