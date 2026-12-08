@@ -281,8 +281,9 @@ function toViewLine(
       ...base,
       message: line.text,
       content: (
-        <span className="inline-flex items-center">
-          <span className="mr-2 inline-flex w-4 shrink-0 justify-center">
+        <span className="inline-flex items-center self-stretch">
+          <span className="mr-2 inline-flex w-4 shrink-0 justify-center self-stretch">
+            {!stderr && <span aria-hidden className="border-l border-border" />}
             {stderr && (
               <Tooltip>
                 <TooltipTrigger
