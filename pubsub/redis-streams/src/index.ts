@@ -65,6 +65,13 @@ const EXTEND_IF_OWNED_SCRIPT = `
 `;
 
 /**
+ * Lua pattern for the private group a fan-out subscription creates
+ * (`__fanout-<uuid>`). A caller's own `group` that only shares the prefix is a
+ * named group, and keeps its entries from being trimmed.
+ */
+const FANOUT_GROUP_LUA_PATTERN = `^__fanout%-${[8, 4, 4, 4, 12].map(n => '%x'.repeat(n)).join('%-')}$`;
+
+/**
  * Lua helpers. Stream id parts can exceed 2^53, so they are compared as digit
  * strings (Redis never writes leading zeros): shorter is smaller, else
  * lexicographic.
@@ -118,7 +125,7 @@ const STREAM_LUA = `
         if info[i] == "name" then name = info[i + 1]
         elseif info[i] == "last-delivered-id" then last = info[i + 1] end
       end
-      if not named_only or string.sub(name, 1, 9) ~= "__fanout-" then
+      if not named_only or not string.match(name, "${FANOUT_GROUP_LUA_PATTERN}") then
         local needed = redis.call("XPENDING", key, name)[2]
         if not needed then
           -- The entry after the last one delivered. A sequence too large to add to exactly keeps that entry.

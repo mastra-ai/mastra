@@ -142,12 +142,16 @@ describe('trimming the workflow queue topics', () => {
   // Past one stream node (at most 100 entries), so `MAXLEN ~` can drop the first node.
   const LATER = 149;
 
-  it.each(['published', 'nacked'] as const)(
-    'keeps an event a worker is still handling while %s later events pass the cap, so another worker gets it after the first stops',
-    async mode => {
+  it.each([
+    ['published', 'mastra-orchestration'],
+    ['nacked', 'mastra-orchestration'],
+    // A caller's own group keeps its entries even when its name starts like a fan-out group's.
+    ['published', '__fanout-jobs'],
+  ] as const)(
+    'keeps an event a worker is still handling while %s later events pass the cap, so another worker gets it after the first stops (group %s)',
+    async (mode, group) => {
       const keyPrefix = `trim-held-${randomUUID()}`;
       const key = `${keyPrefix}:workflows`;
-      const group = 'mastra-orchestration';
       const holder = makePubSub(keyPrefix);
       let release!: () => void;
       const gate = new Promise<void>(r => (release = r));
