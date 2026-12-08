@@ -9461,6 +9461,25 @@ export class AgentThreadStreamRuntime {
       }
     };
 
+    const retireEarlierSegments = (runId: string, streamId: string) => {
+      for (const staleStreamId of registeredSeqsByRunId.get(runId)?.keys() ?? []) {
+        if (staleStreamId === streamId || terminalEventStreamIds.has(staleStreamId)) continue;
+        const staleRun = remoteRuns.get(staleStreamId);
+        if (!staleRun || staleRun.done) continue;
+        supersededStreamIds.add(staleStreamId);
+        if (deferredRunsByStreamId.has(staleStreamId)) {
+          discardDeferredRun(staleStreamId);
+          continue;
+        }
+        stopRemoteRunLeaseWatch(staleStreamId);
+        remoteRunSuspensionPrompts.delete(staleStreamId);
+        staleRun.done = true;
+        while (staleRun.waiters.length) staleRun.waiters.shift()?.();
+        while (staleRun.finishWaiters.length) staleRun.finishWaiters.shift()?.();
+        remoteRuns.delete(staleStreamId);
+      }
+    };
+
     const handleEvent = async (event: Parameters<EventCallback>[0]) => {
       if (done) return;
       const data = event.data as AgentThreadStreamRuntimeEvent | undefined;
@@ -9486,6 +9505,7 @@ export class AgentThreadStreamRuntime {
       ) {
         registeredSeqsByRunId.get(data.runId)!.get(data.streamId)!.tentative = false;
         noteRunHalf(data.runId);
+        retireEarlierSegments(data.runId, data.streamId);
       }
       if (
         (data.type === 'run-completed' || data.type === 'run-aborted') &&
@@ -9588,23 +9608,8 @@ export class AgentThreadStreamRuntime {
           // streamSeq: sequences restart at 1 in a recovering process, and
           // redeliveries of a segment never retire others. A discardable registration resumes a parked segment, which
           // did not die and may still be delivering its suspension; that segment stays if the resume is discarded.
-          const retiresStale = firstRegistration && !data.discardable;
-          for (const staleStreamId of retiresStale ? (registeredSeqsByRunId.get(data.runId)?.keys() ?? []) : []) {
-            if (staleStreamId === data.streamId || terminalEventStreamIds.has(staleStreamId)) continue;
-            const staleRun = remoteRuns.get(staleStreamId);
-            if (!staleRun || staleRun.done) continue;
-            supersededStreamIds.add(staleStreamId);
-            if (deferredRunsByStreamId.has(staleStreamId)) {
-              discardDeferredRun(staleStreamId);
-              continue;
-            }
-            stopRemoteRunLeaseWatch(staleStreamId);
-            remoteRunSuspensionPrompts.delete(staleStreamId);
-            staleRun.done = true;
-            while (staleRun.waiters.length) staleRun.waiters.shift()?.();
-            while (staleRun.finishWaiters.length) staleRun.finishWaiters.shift()?.();
-            remoteRuns.delete(staleStreamId);
-          }
+          // It retires them once its own output shows it ran.
+          if (firstRegistration && !data.discardable) retireEarlierSegments(data.runId, data.streamId);
         }
         // A stream-part that arrived first may have found the run live and enqueued its proxy already, and a broker
         // redelivers a registration of a stream still running. This subscriber already reads the stream: a new proxy

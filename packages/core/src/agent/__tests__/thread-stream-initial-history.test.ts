@@ -764,6 +764,43 @@ describe('subscribeToThread withInitialHistory', () => {
     }
   });
 
+  // The parked half's `run-suspended` may never reach this follower. Once the resume shows it ran, the half it answered
+  // must not keep the follower from reading the resume's output. (#32529)
+  it('reads a resume once it runs even if the parked half never ended here (#32529)', async () => {
+    const { emit, pubsub, runtime, agent } = setup(() => []);
+    pubsub.owners.set([resourceId, threadId].join('\u0000'), runId);
+    const subscription = await runtime.subscribeToThread(agent, { threadId, resourceId, withRunStatus: true }, pubsub);
+    const approval = { type: 'tool-call-approval', payload: { toolCallId: 'call-1', toolName: 'deploy', args: {} } };
+    const collected: any[] = [];
+    const consumed = (async () => {
+      for await (const part of subscription.stream) collected.push(part);
+    })();
+    try {
+      await emit({ type: 'run-registered', runId, streamId: 'a-2', streamSeq: 2, sourceId: 'a', generation: 2 });
+      await emit({ type: 'stream-part', runId, streamId: 'a-2', sourceId: 'a', part: approval });
+      await emit({
+        type: 'run-registered',
+        runId,
+        streamId: 'b-1',
+        streamSeq: 1,
+        sourceId: 'b',
+        generation: 3,
+        discardable: true,
+      });
+      await emit({
+        type: 'stream-part',
+        runId,
+        streamId: 'b-1',
+        sourceId: 'b',
+        part: { type: 'text-delta', payload: { id: 't', text: 'deployed' } },
+      });
+      await vi.waitFor(() => expect(collected.some(p => p.type === 'text-delta')).toBe(true));
+    } finally {
+      subscription.unsubscribe();
+      await consumed;
+    }
+  });
+
   // A restored prompt is a shown prompt: if its run is then aborted, a subscriber without run statuses still gets the
   // abort that closes it. (#32529)
   it('closes a restored prompt when its run is aborted (#32529)', async () => {
