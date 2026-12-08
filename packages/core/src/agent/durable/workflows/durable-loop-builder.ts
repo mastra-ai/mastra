@@ -30,6 +30,7 @@ import type { ShouldPersistSnapshotFn } from '../../../workflows/types';
 import { createStep } from '../../../workflows/workflow';
 import type { SerializedMessageListState } from '../../message-list/state';
 import { normalizeToolOutput } from '../../message-list/utils/unwrap-legacy-tool-output';
+import { restoreRequestContext } from '../../request-context-snapshot';
 import { readDurableRunScopeGrant } from '../../scopes';
 import type { CreatedAgentSignal } from '../../signals';
 import { diffResponseMessages } from '../../streams/response-messages';
@@ -69,6 +70,7 @@ import type {
   RunRegistryEntry,
 } from '../types';
 import { leavesOutputProcessorsToCaller } from '../utils/call-output-processors';
+import { resolveRunDecisionCallbacks } from '../utils/restore-decision-callbacks';
 import { createRunMessageList } from '../utils/run-message-list';
 import { runDurableFinishSideEffects } from './finalize-run';
 import {
@@ -842,6 +844,24 @@ export class DurableAgenticLoopBuilder extends BaseAgenticLoopBuilder {
       const steps = await loadAccumulatedSteps(params, state);
       const initData = params.getInitData() as DurableAgenticWorkflowInput;
       const rt = this.resolveRuntime(params);
+      // A process that did not prepare the run restores the callbacks the run took from the Agent's defaults.
+      const decisionCallbacks = await resolveRunDecisionCallbacks({
+        mastra: rt.mastra,
+        runId: rt.runId,
+        agentId: rt.agentId,
+        agentVersionId: state.agentVersionId ?? initData.agentVersionId,
+        fromDefaults: state.options?.callbacksFromDefaults ?? initData.options?.callbacksFromDefaults,
+        requestContext: () =>
+          restoreRequestContext(
+            state.requestContextEntries ?? initData.requestContextEntries,
+            params.requestContext,
+            undefined,
+            state.state?.scopeGrant,
+          ),
+        logger: rt.logger,
+      });
+      rt.stopWhen = decisionCallbacks.stopWhen;
+      rt.onIterationComplete = decisionCallbacks.onIterationComplete;
 
       // Opened once per step; the abort exits below emit before it is opened.
       let transcript: Awaited<ReturnType<typeof openMessageListState>> | undefined;

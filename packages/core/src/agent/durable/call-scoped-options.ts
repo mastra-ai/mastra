@@ -107,8 +107,28 @@ const FALLBACK: Record<string, string> = {
   mcp: 'run tools without this MCP context',
 };
 
+/** What a step on a process that did not start the run does in place of `option`. */
+export function fallbackFor(option: string): string {
+  return FALLBACK[option] ?? 'skip it';
+}
+
 /** Options that decide how the run executes; the Agent's `defaultOptions` apply them on every process. */
-const DECIDING = new Set(['stopWhen', 'prepareStep', 'requireToolApproval', 'onIterationComplete']);
+export const DECISION_CALLBACKS = ['stopWhen', 'prepareStep', 'requireToolApproval', 'onIterationComplete'] as const;
+const DECIDING = new Set<string>(DECISION_CALLBACKS);
+
+/**
+ * The decision callbacks the run's options took from the Agent's defaults, unchanged. Steps on
+ * other processes resolve the defaults again and apply these.
+ */
+export function decisionCallbacksFromDefaults(
+  options: Record<string, unknown> | undefined,
+  defaults: Record<string, unknown> | undefined,
+): string[] {
+  return DECISION_CALLBACKS.filter(key => {
+    const value = options?.[key];
+    return (typeof value === 'function' || (typeof value === 'object' && value !== null)) && value === defaults?.[key];
+  });
+}
 
 const CALL_ONLY_KEYS = [
   ...(Object.keys(OPTION_REACH) as (keyof typeof OPTION_REACH)[]).filter(key =>
@@ -168,7 +188,7 @@ function explain(label: string, source: string): string {
   const where = DECIDING.has(key) ? "in the Agent's defaultOptions" : 'on the Agent';
   return (
     `${label} ${source} exists only in the process that started the run. Steps that run on another process ` +
-    `${FALLBACK[key] ?? 'skip it'}. Set it ${where}, reading per-call values from requestContext, to apply it on every process.`
+    `${fallbackFor(key)}. Set it ${where}, reading per-call values from requestContext, to apply it on every process.`
   );
 }
 

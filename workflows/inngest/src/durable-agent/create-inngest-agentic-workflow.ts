@@ -28,6 +28,8 @@ import {
   takeRunScorerInstances,
   pruneAgentLoopSnapshot,
   readRunDeadline,
+  resolveRunDecisionCallbacks,
+  restoreRequestContext,
 } from '@mastra/core/agent/durable';
 import type {
   DurableAgenticExecutionOutput,
@@ -584,8 +586,10 @@ function createAgenticLoopWorkflow(options: InngestDurableAgenticWorkflowOptions
           return false;
         }
 
-        // stopWhen is a closure parked on the in-process run registry; on a
-        // cross-worker resume the entry is absent and we fall back to maxSteps.
+        // stopWhen is a closure parked on the in-process run registry. A worker
+        // that did not prepare the run restores it from the Agent's defaultOptions
+        // when the run took it from there; one passed to the call that started the
+        // run exists only in that process, so this worker falls back to maxSteps.
         // The lookup happens inside a memoized step so Inngest replays reuse the
         // recorded decision (even on a worker without the registry entry) instead
         // of re-invoking (possibly stateful) user predicates. The `stop-when-`
@@ -593,7 +597,20 @@ function createAgenticLoopWorkflow(options: InngestDurableAgenticWorkflowOptions
         // StepError serialization drops the MastraError id/details; keep it in sync
         // with durableAgentWorkflowError in workflow.ts.
         const stopped = await step.run(`stop-when-${state.runId}-${state.iterationCount}`, async () => {
-          const stopWhen = getRunRegistryEntry(state.runId, mastra)?.stopWhen;
+          const { stopWhen } = await resolveRunDecisionCallbacks({
+            mastra,
+            runId: state.runId,
+            agentId: state.agentId,
+            fromDefaults: state.options?.callbacksFromDefaults,
+            requestContext: () =>
+              restoreRequestContext(
+                state.requestContextEntries,
+                params.requestContext,
+                undefined,
+                state.state?.scopeGrant,
+              ),
+            logger: mastra?.getLogger?.(),
+          });
           if (!stopWhen || state.accumulatedSteps.length === 0) {
             return false;
           }

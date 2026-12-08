@@ -143,6 +143,7 @@ import {
   restoreRequestContext,
   toolRequiresApproval,
 } from '../../utils/resolve-runtime';
+import { resolveRunDecisionCallbacks } from '../../utils/restore-decision-callbacks';
 import { createRunMessageList } from '../../utils/run-message-list';
 import { serializeError } from '../../utils/serialize-state';
 import {
@@ -1309,13 +1310,10 @@ export function createDurableToolCallStep(options?: { publishSuspensionAfterSave
         }
       };
 
-      // 2. Check if tool requires approval. Prefer the live policy on the
-      //    in-process registry (which preserves the function form with real
-      //    toolName/args); fall back to the JSON-safe boolean shadow on the
-      //    serialized workflow input for cross-process engines.
-      const registryRequireToolApproval = registryEntry?.requireToolApproval;
-      const effectiveRequireToolApproval =
-        registryRequireToolApproval !== undefined ? registryRequireToolApproval : agentOptions.requireToolApproval;
+      // 2. Check if tool requires approval. Prefer the live policy (which keeps the function form
+      //    with real toolName/args): parked on the registry by preparation, or restored from the
+      //    Agent's defaultOptions in a process that did not prepare the run. Fall back to the
+      //    JSON-safe boolean shadow on the serialized workflow input.
       // Prefer the live in-process request context. On a cross-process worker
       // (or a resume after restart) the registry is empty, so fall back to the
       // persisted `requestContextEntries` snapshot — the same source the tool
@@ -1327,6 +1325,17 @@ export function createDurableToolCallStep(options?: { publishSuspensionAfterSave
         getLiveRunRequestContext(registryEntry, runId, requestContext),
         effectiveScopeGrant(),
       );
+      const { requireToolApproval: liveRequireToolApproval } = await resolveRunDecisionCallbacks({
+        mastra: mastra as Mastra | undefined,
+        runId,
+        agentId: initData.agentId,
+        agentVersionId: initData.agentVersionId,
+        fromDefaults: agentOptions.callbacksFromDefaults,
+        requestContext: () => approvalRequestContext,
+        logger,
+      });
+      const effectiveRequireToolApproval =
+        liveRequireToolApproval !== undefined ? liveRequireToolApproval : agentOptions.requireToolApproval;
       const requiresApproval = await toolRequiresApproval(tool, effectiveRequireToolApproval, args, {
         toolName,
         requestContext: Object.fromEntries(

@@ -321,6 +321,7 @@ export function serializeDurableOptions(options: {
   emptyErrorProcessorOverride?: boolean;
   callOutputProcessors?: boolean;
   callOnlyOptions?: string[];
+  callbacksFromDefaults?: string[];
   providerOptions?: SerializableDurableOptions['providerOptions'];
   structuredOutput?: SerializableDurableOptions['structuredOutput'];
   skipBgTaskWait?: boolean;
@@ -365,6 +366,7 @@ export function serializeDurableOptions(options: {
     emptyErrorProcessorOverride: options.emptyErrorProcessorOverride,
     callOutputProcessors: options.callOutputProcessors,
     callOnlyOptions: options.callOnlyOptions,
+    callbacksFromDefaults: options.callbacksFromDefaults,
     providerOptions: options.providerOptions,
     structuredOutput: options.structuredOutput,
     skipBgTaskWait: options.skipBgTaskWait,

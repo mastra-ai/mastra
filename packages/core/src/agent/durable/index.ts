@@ -228,7 +228,9 @@ export {
   type ResolvedRuntimeDependencies,
   type ResolveRuntimeOptions,
   type RebuiltRunTools,
+  restoreRequestContext,
 } from './utils/resolve-runtime';
+export { resolveRunDecisionCallbacks, type DecisionCallbacks } from './utils/restore-decision-callbacks';
 
 // Workflow creation
 export {

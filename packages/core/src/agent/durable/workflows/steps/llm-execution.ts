@@ -110,7 +110,12 @@ import type {
   SerializableDurableState,
 } from '../../types';
 import { leavesOutputProcessorsToCaller } from '../../utils/call-output-processors';
-import { resolveRuntimeDependencies, resolveModelFromListEntry } from '../../utils/resolve-runtime';
+import {
+  resolveRuntimeDependencies,
+  resolveModelFromListEntry,
+  restoreRequestContext,
+} from '../../utils/resolve-runtime';
+import { resolveRunDecisionCallbacks } from '../../utils/restore-decision-callbacks';
 import { createRunMessageList } from '../../utils/run-message-list';
 import { loadAccumulatedSteps } from '../shared/accumulated-steps';
 import { carriedSpanClocks } from '../shared/iteration-state';
@@ -361,6 +366,21 @@ export function createDurableLLMExecutionStep(_options?: DurableLLMExecutionStep
         input: { ...typedInput, messageListState: await readMessageListState(params, typedInput) },
         requestContext,
         stepSegment: getStepSegment(runId, params.requestContext),
+        logger,
+      });
+      const decisionCallbacks = await resolveRunDecisionCallbacks({
+        mastra: mastra as Mastra | undefined,
+        runId,
+        agentId,
+        agentVersionId: typedInput.agentVersionId,
+        fromDefaults: execOptions?.callbacksFromDefaults,
+        requestContext: () =>
+          restoreRequestContext(
+            typedInput.requestContextEntries,
+            params.requestContext,
+            liveRequestContext,
+            scopeGrant,
+          ),
         logger,
       });
 
@@ -1265,8 +1285,9 @@ export function createDurableLLMExecutionStep(_options?: DurableLLMExecutionStep
             const effectiveOutputProcessors = leavesOutputToCaller
               ? []
               : (registryEntry?.outputProcessors ?? resolvedOutputProcessors ?? []);
-            const stepInputProcessors = registryEntry?.prepareStep
-              ? [...baseInputProcessors, new PrepareStepProcessor({ prepareStep: registryEntry.prepareStep })]
+            const { prepareStep } = decisionCallbacks;
+            const stepInputProcessors = prepareStep
+              ? [...baseInputProcessors, new PrepareStepProcessor({ prepareStep })]
               : baseInputProcessors;
             // Whether this step can make its chunks final. Processors without their states happen only
             // when the entry was evicted mid-step; the reader then runs them on unmarked chunks.

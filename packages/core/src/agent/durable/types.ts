@@ -307,6 +307,12 @@ export interface SerializableDurableOptions {
    * worker that did not prepare the run never substitutes the Agent's own value for these.
    */
   callOnlyOptions?: string[];
+  /**
+   * Decision callbacks (`stopWhen`, `prepareStep`, `requireToolApproval`, `onIterationComplete`)
+   * the run took from the Agent's `defaultOptions`. A worker that did not prepare the run resolves
+   * the defaults again, with the run's request context, and applies these.
+   */
+  callbacksFromDefaults?: string[];
   /** Provider-specific options passed to the language model */
   providerOptions?: SharedProviderOptions;
   /** Structured output configuration */

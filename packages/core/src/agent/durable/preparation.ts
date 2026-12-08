@@ -65,7 +65,11 @@ import {
   applyClientToolModelOutput,
   fireClientToolOutputHooks,
 } from '../workflows/prepare-stream/client-tool-output-hooks';
-import { checkCallScopedOptions, resolveCallScopedOptionsPolicy } from './call-scoped-options';
+import {
+  checkCallScopedOptions,
+  decisionCallbacksFromDefaults,
+  resolveCallScopedOptionsPolicy,
+} from './call-scoped-options';
 import type { CallScopedOptionsPolicy } from './call-scoped-options';
 import { authorizeDurableMemory } from './memory-fga';
 import { recordRunSavedMessages } from './run-message-refs';
@@ -386,6 +390,11 @@ async function prepareInScope<OUTPUT>(
     method: methodType,
     logger: logger ?? typedAgent.__getLogger?.() ?? mastra?.getLogger?.(),
   });
+  // Steps on other processes resolve the Agent's defaults again and apply these.
+  const callbacksFromDefaults = decisionCallbacksFromDefaults(
+    execOptions as Record<string, unknown>,
+    (await loadDefaultOptions()) as Record<string, unknown>,
+  );
 
   // An explicit `callScopes`, even undefined, means `options` already carry the Agent defaults.
   const callScopes = 'callScopes' in options ? options.callScopes : rawExecOptions?.scopes;
@@ -1028,6 +1037,7 @@ async function prepareInScope<OUTPUT>(
       // to its text, in the reader, so it must not build structured output from it.
       callOutputProcessors: execOptions?.outputProcessors ? true : undefined,
       callOnlyOptions: callOnlyOptions.length ? callOnlyOptions : undefined,
+      callbacksFromDefaults: callbacksFromDefaults.length ? callbacksFromDefaults : undefined,
       providerOptions: execOptions?.providerOptions,
       structuredOutput: serializedStructuredOutput,
       skipBgTaskWait: (execOptions as any)?._skipBgTaskWait,
