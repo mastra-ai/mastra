@@ -4,6 +4,7 @@ import { EnvironmentBuildTime } from './build-time';
 import { ENVIRONMENT_BUILD_STATUS, isEnvironmentBuildActive } from './environment-build';
 import type { EnvironmentBuild } from './environment-build';
 import { Badge } from '@/ds/components/Badge';
+import { CopyButton } from '@/ds/components/CopyButton';
 import { DisclosureChevron } from '@/ds/components/DisclosureChevron';
 import { Notice } from '@/ds/components/Notice';
 import { Txt } from '@/ds/components/Txt';
@@ -70,31 +71,34 @@ function BuildHistoryRows({
         const expanded = toggled[build.buildId] ?? (index === 0 && opensByDefault(build));
         return (
           <div key={build.buildId} role="listitem" className="flex flex-col gap-3">
-            <button
-              type="button"
-              className={cn('flex w-full items-center gap-3 rounded-sm text-left', focusRing)}
-              aria-expanded={expanded}
-              aria-label={`Build ${build.buildId}`}
-              onClick={() => setToggled(previous => ({ ...previous, [build.buildId]: !expanded }))}
-            >
-              <DisclosureChevron direction="right" className="size-icon-sm" />
-              <Badge size="sm" variant={status.variant}>
-                {status.label}
-              </Badge>
-              {(build.finishedAt ?? build.startedAt) && (
-                <EnvironmentBuildTime iso={build.finishedAt ?? build.startedAt ?? ''} />
-              )}
-              <Txt
-                as="span"
-                font="mono"
-                variant="meta"
-                tone="muted"
-                className="ml-auto max-w-48 truncate"
-                title={build.templateId ?? build.buildId}
+            <div className="flex items-center gap-1">
+              <button
+                type="button"
+                className={cn('flex min-w-0 flex-1 items-center gap-3 rounded-sm text-left', focusRing)}
+                aria-expanded={expanded}
+                aria-label={`Build ${build.buildId}`}
+                onClick={() => setToggled(previous => ({ ...previous, [build.buildId]: !expanded }))}
               >
-                {build.templateId ?? build.buildId}
-              </Txt>
-            </button>
+                <DisclosureChevron direction="right" className="size-icon-sm" />
+                <Badge size="sm" variant={status.variant}>
+                  {status.label}
+                </Badge>
+                {(build.finishedAt ?? build.startedAt) && (
+                  <EnvironmentBuildTime iso={build.finishedAt ?? build.startedAt ?? ''} />
+                )}
+                <Txt
+                  as="span"
+                  font="mono"
+                  variant="meta"
+                  tone="muted"
+                  className="ml-auto max-w-48 min-w-0 truncate"
+                  title={build.templateId ?? build.buildId}
+                >
+                  {build.templateId ?? build.buildId}
+                </Txt>
+              </button>
+              <CopyButton content={build.templateId ?? build.buildId} tooltip="Copy ID" />
+            </div>
             {expanded && renderDetail(build)}
           </div>
         );
