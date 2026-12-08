@@ -766,6 +766,26 @@ describe('FactoryTransitionService', () => {
     },
   );
 
+  it("refuses an agent's move from self-review, whose approval keeps the card there, into review without a change request", async () => {
+    const storage = (await createFactoryStorageForTests()).workItems;
+    const service = new FactoryTransitionService({ configVersion: 'rules-v1', storage, boards: olderWork() });
+    const agent = { type: 'agent', bindingId: 'agent', role: 'review' } as const;
+    const item = await createItem(storage, { stages: ['review'], metadata: { authorTrusted: true } });
+    // Approval keeps the card here, so no exit hold covers this move: review itself takes only a
+    // card with a change request, which only factory_self_review's approval opens.
+    await expect(
+      service.transition({
+        ...request(item, { stage: 'pr-review' }),
+        actor: agent,
+        ingress: { type: 'agent', identity: 'agent-pr-review' },
+      }),
+    ).resolves.toMatchObject({
+      status: 'rejected',
+      reason:
+        'Review holds only cards with a pull request; this work item enters it once a pull request is attached to it.',
+    });
+  });
+
   it('neither opens nor closes the plan gate on a legacy acceptance stamp', async () => {
     const seed = await createFactoryStorageForTests();
     const storage = seed.workItems;

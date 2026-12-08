@@ -3,6 +3,8 @@ import { mkdtempSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 
+import { CREATE_CHANGE_REQUEST_TOOL } from '@internal/factory-contract';
+import type { WorkItemSourceRow } from '@internal/factory-contract';
 import type { AgentControllerEvent } from '@mastra/core/agent-controller';
 import { Mastra } from '@mastra/core/mastra';
 import { LibSQLStore } from '@mastra/libsql';
@@ -510,6 +512,68 @@ describe.each([1, 2] as const)('the workflow board engine (workflow storage v%s)
       lastOutcome: 'approve',
     });
     expect((await storage.get({ orgId: ORG, id: item.id }))!.stages).toEqual(['planning']);
+  });
+
+  it('asks a person to take over when the change request an approved exit tool opened is not on the card once its run ends', async () => {
+    const board = defineBoard({
+      id: 'work',
+      title: 'Self-reviewing work',
+      initialPhase: 'intake',
+      phases: {
+        intake: { title: 'Intake', kind: 'resting', nextPhases: ['planning'] },
+        planning: {
+          title: 'Self-review',
+          kind: 'working',
+          runner: { skill: 'factory-self-review', context: 'work' },
+          nextPhases: ['intake'],
+          tools: [CREATE_CHANGE_REQUEST_TOOL],
+          outcomes: [
+            { key: 'approve', label: 'Approve', to: 'planning' },
+            { key: 'fix', label: 'Fix', to: 'intake' },
+          ],
+          exitTool: { id: 'factory_self_review', approved: 'approve', refused: 'fix' },
+        },
+      },
+    });
+    const { storage, engine, item, binding } = await setup({ boards: new Map([['work', board]]) });
+    await storage.update({
+      orgId: ORG,
+      id: item.id,
+      userId: 'agent:binding',
+      patch: {
+        metadata: {
+          [PHASE_EXIT_METADATA_KEY]: { phase: 'planning', tool: 'factory_self_review', at: new Date().toISOString() },
+        },
+      },
+    });
+
+    await engine.runEnded({ ...binding, runEnd: 'run-1' }, engine);
+    await expect(engine.describe({ workItemId: item.id })).resolves.toMatchObject({
+      state: 'needs_attention',
+      lastOutcome: 'approve',
+      reason:
+        "factory_self_review opened the change request, but it isn't on this card yet. Factory moves the card once it sees it; if it doesn't, move the card on yourself.",
+    });
+
+    // Once Factory attached it, the card just waits for the change request's event to move it.
+    const get = storage.get.bind(storage);
+    vi.spyOn(storage, 'get').mockImplementation(async input => {
+      const card = await get(input);
+      return (
+        card && {
+          ...card,
+          workItem: {
+            ...card.workItem,
+            sources: [{ sourceType: 'pull-request', externalId: 'github-pr:7' } as WorkItemSourceRow],
+          },
+        }
+      );
+    });
+    await engine.runEnded({ ...binding, runEnd: 'run-2' }, engine);
+    await expect(engine.describe({ workItemId: item.id })).resolves.toMatchObject({
+      state: 'awaiting_start',
+      lastOutcome: 'approve',
+    });
   });
 
   it("counts no probe for a run end nobody follows with another run, like a person's chat turn", async () => {

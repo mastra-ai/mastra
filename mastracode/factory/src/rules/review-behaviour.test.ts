@@ -1,4 +1,5 @@
 import { RequestContext } from '@mastra/core/request-context';
+import { createTool } from '@mastra/core/tools';
 import { describe, expect, it, vi } from 'vitest';
 
 vi.mock('../integrations/github/acceptance-labels.js', () => ({
@@ -189,7 +190,10 @@ async function personMoves(storage: WorkItemsStorage, boards: BoardRegistry, id:
   expect(result).toMatchObject({ status: 'accepted' });
 }
 
-/** Whether the bound session may open the card's change request from the card's phase now. */
+/**
+ * Whether the bound session may open the card's change request from the card's phase now: by
+ * calling the tool itself, or through factory_self_review's approval.
+ */
 async function mayOpen(storage: WorkItemsStorage, boards: BoardRegistry, throughSelfReview = false) {
   const check = () =>
     phaseToolRefusal({
@@ -199,15 +203,24 @@ async function mayOpen(storage: WorkItemsStorage, boards: BoardRegistry, through
       tool: 'source_control_create_change_request',
       target: { slug: 'acme/app', ownRepository: true },
     });
-  // factory_self_review opens through the session's tool; this tool stands in for it.
-  const tool = { execute: async () => ((await check()) === undefined ? { id: 1, url: 'u' } : undefined) };
-  const refusal = throughSelfReview
-    ? await openChangeRequestWith(tool as never)({ title: 't', headSha: 'a'.repeat(40) }, {} as never).then(
-        () => undefined,
-        () => 'refused',
-      )
-    : await check();
-  return refusal === undefined;
+  if (!throughSelfReview) return (await check()) === undefined;
+  // The session's tool, refusing as the real one does, opened the way factory_self_review opens it.
+  const tool = createTool({
+    id: 'source_control_create_change_request',
+    description: 'Opens the change request.',
+    execute: async () => {
+      const refusal = await check();
+      if (refusal) throw new Error(refusal);
+      return { id: 1, url: 'https://github.test/acme/app/pull/1' };
+    },
+  });
+  return openChangeRequestWith(tool)(
+    { title: 'Ship it', headSha: 'a'.repeat(40) },
+    { requestContext: requestContext() },
+  ).then(
+    () => true,
+    () => false,
+  );
 }
 
 describe('Work self-review', () => {

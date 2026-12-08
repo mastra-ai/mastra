@@ -38,6 +38,13 @@ function resultText(value: unknown): string | undefined {
   return typeof content === 'string' ? content : undefined;
 }
 
+/** A result that says the call failed: flagged `isError`, or carrying an `error`. */
+function failed(value: unknown): boolean {
+  if (!value || typeof value !== 'object' || Array.isArray(value)) return false;
+  const { isError, error } = value as { isError?: unknown; error?: unknown };
+  return isError === true || (error !== undefined && error !== null && error !== false && error !== '');
+}
+
 function isExitResult(value: unknown): value is FactoryExitResult {
   if (!value || typeof value !== 'object' || Array.isArray(value)) return false;
   const result = value as Record<string, unknown>;
@@ -51,7 +58,8 @@ function isExitResult(value: unknown): value is FactoryExitResult {
 /**
  * How an exit tool's completed call ended, or undefined for a call that failed. A tool that says
  * so with {@link exitApproved} or {@link exitRefused} is taken at its word; `submit_plan` approves
- * with an approved plan and refuses with one sent back; any other successful result approves.
+ * with an approved plan and refuses with one sent back; any other successful result approves,
+ * unless it says it failed (`isError`, or an `error`).
  */
 export function readExitResult(
   toolName: string,
@@ -60,12 +68,16 @@ export function readExitResult(
 ): FactoryExitResult | undefined {
   if (status !== 'success') return undefined;
   if (isExitResult(value)) return value;
-  if (value && typeof value === 'object' && (value as { isError?: unknown }).isError === true) return undefined;
+  if (failed(value)) return undefined;
   if (toolName === 'submit_plan') {
     const text = resultText(value);
-    if (text?.startsWith(PLAN_APPROVED)) return exitApproved({ reason: 'The plan was approved.' });
-    if (text?.startsWith(PLAN_REFUSED)) {
-      return exitRefused({ reason: text.slice(0, 1_000) });
+    // The plan's answer, as core's submit_plan states it; its text for results stored before it did.
+    const action = (value as { submittedPlan?: { action?: unknown } } | undefined)?.submittedPlan?.action;
+    if (action === 'approved' || (action === undefined && text?.startsWith(PLAN_APPROVED))) {
+      return exitApproved({ reason: 'The plan was approved.' });
+    }
+    if (action === 'rejected' || (action === undefined && text?.startsWith(PLAN_REFUSED))) {
+      return exitRefused({ reason: (text ?? 'The plan was not approved.').slice(0, 1_000) });
     }
     return undefined;
   }
