@@ -677,6 +677,86 @@ describe('subscribeToThread withInitialHistory', () => {
     });
   }
 
+  // A third resume can register after a discard queued the parked half's prompts again but before the follower read
+  // all of them. What it had not read is answered once more, so it stays hidden, and comes back if that resume is
+  // discarded too. (#32529)
+  it('rechecks a restored prompt against a resume that registered before it was read (#32529)', async () => {
+    const { emit, pubsub, runtime, agent } = setup(() => []);
+    pubsub.owners.set([resourceId, threadId].join('\u0000'), runId);
+    const subscription = await runtime.subscribeToThread(agent, { threadId, resourceId, withRunStatus: true }, pubsub);
+    const approval = (toolCallId: string) => ({
+      type: 'tool-call-approval',
+      payload: { toolCallId, toolName: 'deploy', args: {} },
+    });
+    const collected: any[] = [];
+    // The follower reads only while pulled, so events can land while it is paused.
+    const iterator = subscription.stream[Symbol.asyncIterator]();
+    let next: Promise<IteratorResult<any>> | undefined;
+    const pull = async () => {
+      while (true) {
+        next ??= iterator.next();
+        const result = await Promise.race([next, nextTicks(10).then(() => undefined)]);
+        if (!result) return;
+        next = undefined;
+        if (result.done) return;
+        collected.push(result.value);
+      }
+    };
+    const shown = () => ({
+      prompts: collected.filter(p => p.type === 'tool-call-approval').map(p => p.payload.toolCallId),
+      statuses: collected.filter(p => p.type === 'thread-run-status').map(p => p.payload.status),
+    });
+    try {
+      await emit({ type: 'run-registered', runId, streamId: 'a-2', streamSeq: 2, sourceId: 'a', generation: 2 });
+      await emit({ type: 'stream-part', runId, streamId: 'a-2', sourceId: 'a', part: approval('call-1') });
+      await emit({ type: 'stream-part', runId, streamId: 'a-2', sourceId: 'a', part: approval('call-2') });
+      await emit({ type: 'run-suspended', runId, streamId: 'a-2' });
+      await emit({ type: 'run-registered', runId, streamId: 'b-1', streamSeq: 1, sourceId: 'b', generation: 3 });
+      await pull();
+      expect(shown()).toEqual({ prompts: [], statuses: [] });
+      // B's discard restores both prompts. The waiting follower takes the first; C registers before it asks again.
+      await emit({ type: 'run-discarded', runId, streamId: 'b-1' });
+      await emit({ type: 'run-registered', runId, streamId: 'c-1', streamSeq: 1, sourceId: 'c', generation: 4 });
+      await pull();
+      expect(shown()).toEqual({ prompts: ['call-1'], statuses: [] });
+      await emit({ type: 'run-discarded', runId, streamId: 'c-1' });
+      await pull();
+      expect(shown()).toEqual({ prompts: ['call-1', 'call-2'], statuses: ['suspended'] });
+    } finally {
+      subscription.unsubscribe();
+      await iterator.return?.();
+    }
+  });
+
+  // A restored prompt is a shown prompt: if its run is then aborted, a subscriber without run statuses still gets the
+  // abort that closes it. (#32529)
+  it('closes a restored prompt when its run is aborted (#32529)', async () => {
+    const { emit, pubsub, runtime, agent } = setup(() => []);
+    pubsub.owners.set([resourceId, threadId].join('\u0000'), runId);
+    const subscription = await runtime.subscribeToThread(agent, { threadId, resourceId }, pubsub);
+    const approval = { type: 'tool-call-approval', payload: { toolCallId: 'call-1', toolName: 'deploy', args: {} } };
+    const collected: any[] = [];
+    let consumed: Promise<void> | undefined;
+    try {
+      await emit({ type: 'run-registered', runId, streamId: 'a-2', streamSeq: 2, sourceId: 'a', generation: 2 });
+      await emit({ type: 'stream-part', runId, streamId: 'a-2', sourceId: 'a', part: approval });
+      await emit({ type: 'run-suspended', runId, streamId: 'a-2' });
+      await emit({ type: 'run-registered', runId, streamId: 'b-1', streamSeq: 1, sourceId: 'b', generation: 3 });
+      consumed = (async () => {
+        for await (const part of subscription.stream) collected.push(part);
+      })();
+      await nextTicks(10);
+      await emit({ type: 'run-discarded', runId, streamId: 'b-1' });
+      await nextTicks(10);
+      expect(collected.map(p => p.type)).toEqual(['tool-call-approval']);
+      await emit({ type: 'run-aborted', runId, streamId: 'a-2' });
+      await vi.waitFor(() => expect(collected.map(p => p.type)).toEqual(['tool-call-approval', 'abort']));
+    } finally {
+      subscription.unsubscribe();
+      await consumed;
+    }
+  });
+
   // A resume that does run answers the prompt: it stays hidden. (#32529)
   it('keeps a parked prompt hidden when another process resumes the run (#32529)', async () => {
     const { prompts, statuses } = await parkedPromptCase(true, {

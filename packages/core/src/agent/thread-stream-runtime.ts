@@ -9017,8 +9017,11 @@ export class AgentThreadStreamRuntime {
     const reportedSuspensions = new Set<string>();
     const reportedInterruptions = new Set<string>();
     const presentations: Array<UserMessagePendingChunk | UserMessageCancelledChunk> = [];
-    /** Prompts and suspensions withheld from a parked half whose resume was discarded, shown again. */
-    const restoredParts: unknown[] = [];
+    /**
+     * Prompts (and `suspension` markers) withheld from a parked half whose resume was discarded, shown again. Each is
+     * rechecked when yielded: another resume may have registered since.
+     */
+    const restoredParts: Array<{ runId: string; streamId: string; prompt?: unknown }> = [];
     const presentedSignalIds = new Set<string>();
     const settledSignalIds = new Set<string>();
     const waiters: Array<() => void> = [];
@@ -9944,16 +9947,8 @@ export class AgentThreadStreamRuntime {
       }
       // Otherwise the half was read here already. The reader may still be on a stream that stays open across the
       // suspension, so these are yielded beside it rather than queued as a run.
-      restoredParts.push(...withheld.prompts);
-      if (withheld.suspension && options.withRunStatus) {
-        reportedSuspensions.add(streamId);
-        restoredParts.push({
-          type: 'thread-run-status',
-          runId,
-          from: ChunkFrom.AGENT,
-          payload: { status: 'suspended' },
-        });
-      }
+      restoredParts.push(...withheld.prompts.map(prompt => ({ runId, streamId, prompt })));
+      if (withheld.suspension && options.withRunStatus) restoredParts.push({ runId, streamId });
       wake();
     };
     // A run registering a later stream means its suspension was answered. A
@@ -10228,7 +10223,29 @@ export class AgentThreadStreamRuntime {
     };
 
     function* takePresentations() {
-      while (restoredParts.length) yield restoredParts.shift() as ChunkType<OUTPUT>;
+      while (restoredParts.length) {
+        const { runId, streamId, prompt } = restoredParts.shift()!;
+        if (supersededStreamIds.has(streamId) || settledRunIds.has(runId)) continue;
+        // Answered again meanwhile: hold it back once more, for a later discard.
+        if (isAnsweredHalf(runId, streamId)) {
+          withholdAnswered(runId, streamId, prompt);
+          continue;
+        }
+        if (prompt !== undefined) {
+          parkedPromptRunIds.add(runId);
+          yield prompt as ChunkType<OUTPUT>;
+          continue;
+        }
+        // Withheld, so never shown: no `reportedSuspensions` check.
+        reportedSuspensions.add(streamId);
+        const suspended: ThreadRunStatusChunk = {
+          type: 'thread-run-status',
+          runId,
+          from: ChunkFrom.AGENT,
+          payload: { status: 'suspended' },
+        };
+        yield suspended;
+      }
       while (presentations.length) {
         const chunk = presentations.shift()!;
         if (chunk.type === 'data-user-message-pending' && settledSignalIds.has(chunk.data.id)) continue;
