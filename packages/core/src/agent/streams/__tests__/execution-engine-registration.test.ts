@@ -214,9 +214,8 @@ describe('native Agent stored-registration policy', () => {
       host.addAgent(agent);
       const messages = warn.mock.calls.map(([message]) => String(message));
       expect(messages.filter(message => message.includes('does not support eagerToolExecution'))).toHaveLength(1);
-      expect(messages.filter(message => message.includes('does not carry stopWhen to another process'))).toHaveLength(
-        executionEngine === 'evented' ? 1 : 0,
-      );
+      // Every process that runs a step applies stopWhen from defaultOptions.
+      expect(messages.filter(message => message.includes('stopWhen'))).toHaveLength(0);
       expect(messages.every(message => !message.includes('activation is deferred'))).toBe(true);
     },
   );
@@ -236,9 +235,8 @@ describe('native Agent stored-registration policy', () => {
 
       const messages = warn.mock.calls.map(([message]) => String(message));
       expect(messages.filter(message => message.includes('does not support eagerToolExecution'))).toHaveLength(1);
-      expect(
-        messages.filter(message => message.includes('stopWhen') && message.includes('another process')),
-      ).toHaveLength(executionEngine === 'evented' ? 1 : 0);
+      // A call the engine rejects is not checked for options that exist only in this process.
+      expect(messages.filter(message => message.includes('stopWhen'))).toHaveLength(0);
     },
   );
 
@@ -270,9 +268,7 @@ describe('native Agent stored-registration policy', () => {
       await expect(agent.stream('hello', { requestContext })).rejects.toThrow('Request context validation failed');
       const messages = warn.mock.calls.map(([message]) => String(message));
       expect(messages.filter(message => message.includes('does not support eagerToolExecution'))).toHaveLength(0);
-      expect(messages.filter(message => message.includes('does not carry stopWhen to another process'))).toHaveLength(
-        0,
-      );
+      expect(messages.filter(message => message.includes('stopWhen'))).toHaveLength(0);
     },
   );
 });
