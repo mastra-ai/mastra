@@ -561,6 +561,7 @@ describe('Environment builds', () => {
       "[2026-10-08T10:00:01.700Z] [info] [builder 6/9] RUN sh .mastra-sandbox/mastra-repo clone docs 'https://github.com/octocat/docs'",
       `[2026-10-08T10:00:02.000Z] [info] [builder 6/9] ${result('"repo":"docs","step":"clone","status":"failed","path":"/home/user/docs","error":"fatal: repository not found"')}`,
       '[2026-10-08T10:00:02.100Z] [info] CACHED [builder 7/9] RUN pnpm -r build',
+      '[2026-10-08T10:00:02.200Z] [info] [builder 8/9] RUN pnpm test',
     ];
     server.use(
       http.get(`${ENVIRONMENT_URL}/builds/:buildId`, ({ params, request }) => {
@@ -576,7 +577,7 @@ describe('Environment builds', () => {
     await user.click(await screen.findByRole('button', { name: 'Build bld-1' }));
     const view = await screen.findByRole('region', { name: 'Build log' });
     // Successful results only show on their step; a failure's error shows under it.
-    await waitFor(() => expect(view.querySelectorAll('[data-index]')).toHaveLength(6));
+    await waitFor(() => expect(view.querySelectorAll('[data-index]')).toHaveLength(7));
     expect(logMessages(view)).toEqual([
       '4/9 hello Cloned into /home/user/hello',
       '5/9 hello Ran setup pnpm i && pnpm build',
@@ -584,9 +585,13 @@ describe('Environment builds', () => {
       '6/9 docs Failed to clone into /home/user/docs',
       'fatal: repository not found',
       '7/9 Setup pnpm -r build',
+      '8/9 Setup pnpm test',
     ]);
-    expect(within(logRow(view, 'Setup pnpm') as HTMLElement).getByLabelText('Setup command')).toBeInTheDocument();
-    expect(within(logRow(view, 'Setup pnpm') as HTMLElement).getByLabelText('Cached')).toBeInTheDocument();
+    // A cached step shows the cached mark where its status goes, in place of the setup icon.
+    const cachedSetup = within(logRow(view, 'Setup pnpm -r') as HTMLElement);
+    expect(cachedSetup.getByLabelText('Cached')).toBeInTheDocument();
+    expect(cachedSetup.queryByLabelText('Setup command')).not.toBeInTheDocument();
+    expect(within(logRow(view, 'Setup pnpm test') as HTMLElement).getByLabelText('Setup command')).toBeInTheDocument();
     expect(view).not.toHaveTextContent('CACHED');
     expect(within(logRow(view, 'hello Cloned') as HTMLElement).getByLabelText('Cloned')).toBeInTheDocument();
     expect(
