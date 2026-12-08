@@ -27,10 +27,12 @@ import {
   KNOWLEDGE_PAGE_TABLES,
   LibSQLKnowledgePages,
   upgradeKnowledgeActivityFeed,
+  upgradeKnowledgeLinkItemTargets,
   upgradeKnowledgePinKinds,
 } from './pages';
 import {
   KNOWLEDGE_SEQUENCE_DDL,
+  LIBSQL_KNOWLEDGE_SEQUENCE_TABLES,
   LibSQLKnowledgeSequences,
   upgradeKnowledgeSequenceItemColumns,
   upgradeKnowledgeSequenceItemCount,
@@ -124,6 +126,15 @@ export class KnowledgeLibSQL extends KnowledgeStorage {
       transaction: operation => this.#transaction(operation),
       placed: (tx, pageId, from, options) =>
         this.#sequences?.pagePlaced(tx, pageId, from, options) ?? Promise.resolve(),
+      ...(coreFeatures.has('knowledge-sequences')
+        ? {
+            itemLinks: {
+              links: LIBSQL_KNOWLEDGE_SEQUENCE_TABLES.itemLinks,
+              items: LIBSQL_KNOWLEDGE_SEQUENCE_TABLES.items,
+              sequences: LIBSQL_KNOWLEDGE_SEQUENCE_TABLES.sequences,
+            },
+          }
+        : {}),
     });
     if (coreFeatures.has('knowledge-importers')) {
       this.#importers = new LibSQLKnowledgeImporters({
@@ -216,6 +227,15 @@ export class KnowledgeLibSQL extends KnowledgeStorage {
         for (const statement of KNOWLEDGE_SEQUENCE_DDL) await tx.execute(statement);
         await upgradeKnowledgeSequenceItemColumns(tx);
         await upgradeKnowledgeSequenceItemCount(tx);
+      }
+      await upgradeKnowledgeLinkItemTargets(tx, KNOWLEDGE_PAGE_TABLES.links);
+      if (this.#sequences) {
+        const itemLinks = LIBSQL_KNOWLEDGE_SEQUENCE_TABLES.itemLinks;
+        await upgradeKnowledgeLinkItemTargets(tx, itemLinks);
+        // The items linking one page itself, in the order a page read lists them.
+        await tx.execute(
+          `CREATE INDEX IF NOT EXISTS "idx_${itemLinks}_to_page" ON "${itemLinks}" (toPageId, sequenceId, itemId) WHERE toItemId IS NULL`,
+        );
       }
       await upgradeKnowledgePinKinds(tx);
       await tx.execute({
@@ -439,6 +459,18 @@ export class KnowledgeLibSQL extends KnowledgeStorage {
     input: Parameters<KnowledgePageStore['listPageLinks']>[0],
   ): ReturnType<KnowledgePageStore['listPageLinks']> {
     return this.#pages.listPageLinks(input);
+  }
+
+  override listItemLinkWindow(
+    input: Parameters<KnowledgePageStore['listItemLinkWindow']>[0],
+  ): ReturnType<KnowledgePageStore['listItemLinkWindow']> {
+    return this.#pages.listItemLinkWindow(input);
+  }
+
+  override listItemLinksTo(
+    input: Parameters<KnowledgePageStore['listItemLinksTo']>[0],
+  ): ReturnType<KnowledgePageStore['listItemLinksTo']> {
+    return this.#pages.listItemLinksTo(input);
   }
 
   override countNotes(

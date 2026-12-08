@@ -51,7 +51,9 @@ export interface PlatformSandboxOptions extends Omit<MastraSandboxOptions, 'proc
    *
    * - `'best-effort'` (default): provision a replacement sandbox.
    * - `'required'`: throw a `SandboxError` with code `SANDBOX_REATTACH_FAILED`
-   *   instead of provisioning, so the caller can surface the lost VM.
+   *   instead of provisioning, so the caller can surface the lost VM. An exec
+   *   or file operation that finds the sandbox gone (410) throws the same
+   *   error and keeps `sandboxId`, so no later `start()` provisions either.
    */
   reattach?: 'best-effort' | 'required';
   /** Boot-only fallback checkpoint for a fresh sandbox whose primary recovery key has no state. */
@@ -457,7 +459,8 @@ export class PlatformSandbox extends MastraSandbox {
       return { url: `${new URL(url).origin}/`, cookie };
     } catch (error) {
       if (error instanceof PlatformApiError && error.status === 410) {
-        // Destroyed upstream: stop pointing at it, unless a new sandbox replaced it meanwhile.
+        // Destroyed upstream: drop its state, unless a new sandbox replaced it
+        // meanwhile. Under reattach 'required' the id is kept (see _clearDestroyedState).
         if (this._sandboxId === sandboxId) this._clearDestroyedState();
         return null;
       }
@@ -838,9 +841,11 @@ export class PlatformSandbox extends MastraSandbox {
    *    discriminant matches the pre-flight case. Local state
    *    (`_sandboxId`, `_lease`) is cleared as a side
    *    effect so the next `start()` provisions fresh instead of reattaching
-   *    to a dead id. The diagnostic distinction (pre-flight vs post-hoc)
-   *    is preserved in log level: debug for the expected pre-flight skip,
-   *    warn for the surprise upstream destroy.
+   *    to a dead id; under `reattach: 'required'` the id is kept and that
+   *    `start()` throws instead (see `_clearDestroyedState`). The diagnostic
+   *    distinction (pre-flight vs post-hoc) is preserved in log level: debug
+   *    for the expected pre-flight skip, warn for the surprise upstream
+   *    destroy.
    *
    * Concurrent callers on the same instance coalesce onto a single in-flight
    * `POST /checkpoint` so N simultaneous turn-end fires (e.g. several tabs)
@@ -902,7 +907,7 @@ export class PlatformSandbox extends MastraSandbox {
     if (json.status === 'skipped') {
       // Proxy's own `skipped` means the upstream sandbox is already
       // destroyed — same actionable outcome as a 410, so normalize to
-      // the same discriminant + clear local state.
+      // the same discriminant and drop the same local state.
       this.logger.warn(
         `captureCheckpoint skipped: sandbox destroyed upstream (proxy reported skipped, sandboxId=${sandboxId})`,
       );
@@ -913,17 +918,19 @@ export class PlatformSandbox extends MastraSandbox {
   }
 
   /**
-   * Clear local state that would otherwise let the caller keep exec'ing
-   * against a sandbox the upstream has already destroyed. Mirrors what
-   * `destroy()` does minus the outbound DELETE — the sandbox is already
-   * gone, so all that remains is to stop pointing at it.
+   * Drop the local state tied to a sandbox the upstream has already
+   * destroyed: its lease and creation time. With `reattach: 'best-effort'`
+   * the id goes too, like `destroy()` minus the outbound DELETE, so the next
+   * `_start()` provisions a fresh sandbox. With `reattach: 'required'` the id
+   * is kept, because forgetting it is what would let that `_start()`
+   * provision; it checks the same id again and throws `SANDBOX_REATTACH_FAILED`.
    *
    * Also resets `status` to `'pending'` so a subsequent `_start()` on this
-   * reused instance re-runs provisioning instead of short-circuiting on
-   * the cached `'running'` state (see `MastraSandbox._start`).
+   * reused instance runs again instead of short-circuiting on the cached
+   * `'running'` state (see `MastraSandbox._start`).
    */
   private _clearDestroyedState(): void {
-    this._sandboxId = undefined;
+    if (this._reattach !== 'required') this._sandboxId = undefined;
     this._createdAt = null;
     this._lease = null;
     this.status = 'pending';
@@ -1012,6 +1019,8 @@ export class PlatformSandbox extends MastraSandbox {
    *   Nulls the cached `_lease` and `_sandboxId` and throws
    *   {@link SandboxDestroyedError}. Callers (typically `SandboxFleet`) must
    *   catch this, clear the stale binding, and reprovision + replay.
+   *   Under `reattach: 'required'` it keeps `_sandboxId` and throws a
+   *   `SandboxError` with code `SANDBOX_REATTACH_FAILED` instead.
    * - **Persistent transport failure** (both attempts end without an exit
    *   code against a live sandbox) → {@link SandboxExecTransportError}.
    * - **Other `PlatformApiError`s** (404/500/501) propagate directly.
@@ -1066,12 +1075,14 @@ export class PlatformSandbox extends MastraSandbox {
         // a "reprovision me" signal.
         if (error instanceof PlatformApiError && error.status === 410) {
           this._lease = null;
-          const priorSandboxId = this._sandboxId;
-          this._sandboxId = undefined;
           // Reset lifecycle status too: the next `ensureRunning()` must re-run
           // the full start lifecycle (acquisition + `onStart` hook) so a
           // replacement VM is set up, not just leased.
           this.status = 'stopped';
+          // Under 'required' the id stays, so the next start rechecks it and fails instead of provisioning.
+          this._failIfReattachRequired('410', error);
+          const priorSandboxId = this._sandboxId;
+          this._sandboxId = undefined;
           throw new SandboxDestroyedError(
             `Sandbox ${priorSandboxId ?? '(unknown)'} was destroyed; /exec-lease returned 410`,
             {
@@ -1299,16 +1310,21 @@ export class PlatformSandbox extends MastraSandbox {
     return this._e2bCommands;
   }
 
-  /** `_ensureLease`, with a 410 handled the same way `_runDirectExec` handles it. */
+  /**
+   * `_ensureLease`, with a 410 handled the same way `_runDirectExec` handles it,
+   * including throwing `SANDBOX_REATTACH_FAILED` and keeping the id under
+   * `reattach: 'required'`.
+   */
   private async _fileLease(operation: string, attempts: number, prefix = 'filesystem.'): Promise<CachedExecLease> {
     try {
       return await this._ensureLease();
     } catch (error) {
       if (error instanceof PlatformApiError && error.status === 410) {
         this._lease = null;
+        this.status = 'stopped';
+        this._failIfReattachRequired('410', error);
         const priorSandboxId = this._sandboxId;
         this._sandboxId = undefined;
-        this.status = 'stopped';
         throw new SandboxDestroyedError(
           `Sandbox ${priorSandboxId ?? '(unknown)'} was destroyed; /exec-lease returned 410`,
           { ...(priorSandboxId && { sandboxId: priorSandboxId }), command: `${prefix}${operation}`, attempts },

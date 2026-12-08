@@ -201,19 +201,28 @@ export function resolveModel(
       },
     ]);
   };
-  let currentModel = createRequestModel();
-  return new Proxy(currentModel, {
+  // Each model call and each control call (provider lookups, memory-ownership checks) gets its own
+  // router and context clone, so no call prepares credentials on a clone another call is using.
+  // Only the stream transport is read back from the latest streamed call, which set it.
+  const baseModel = createRequestModel();
+  let lastCallModel = baseModel;
+  return new Proxy(baseModel, {
     get(_target, property) {
       if (property === 'supportedUrls') return createRequestModel().supportedUrls;
       if (property === 'doStream' || property === 'doGenerate') {
         return async (...args: unknown[]) => {
           const refreshed = createRequestModel();
-          currentModel = refreshed;
+          lastCallModel = refreshed;
           return Reflect.apply(Reflect.get(refreshed, property), refreshed, args);
         };
       }
-      const value = Reflect.get(currentModel, property, currentModel);
-      return typeof value === 'function' ? value.bind(currentModel) : value;
+      if (property === '_getStreamTransport') return lastCallModel._getStreamTransport.bind(lastCallModel);
+      const value = Reflect.get(baseModel, property, baseModel);
+      if (typeof value !== 'function' || property === 'constructor') return value;
+      return (...args: unknown[]) => {
+        const model = createRequestModel();
+        return Reflect.apply(Reflect.get(model, property), model, args);
+      };
     },
   });
 }

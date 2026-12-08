@@ -1,0 +1,49 @@
+{
+  "name": "template-agent-feature-flags",
+  "version": "1.0.0",
+  "description": "Release agent and workflow changes progressively with Mastra and PostHog.",
+  "private": true,
+  "type": "module",
+  "engines": {
+    "node": "^22.22.0 || ^24.11.0"
+  },
+  "scripts": {
+    "setup": "node scripts/setup.mjs",
+    "predev": "node scripts/prepare-studio-presets.mjs",
+    "dev": "node scripts/dev.mjs",
+    "build": "mastra build",
+    "start": "mastra start",
+    "test": "node --experimental-strip-types --test tests/*.test.ts",
+    "typecheck": "tsc --noEmit",
+    "format": "oxfmt .",
+    "format:check": "oxfmt --check ."
+  },
+  "dependencies": {
+    "@libsql/core": "^0.18.0",
+    "@mastra/core": "latest",
+    "@mastra/libsql": "latest",
+    "@mastra/observability": "latest",
+    "@mastra/pg": "latest",
+    "@mastra/posthog": "latest",
+    "@mastra/server": "latest",
+    "mdast-util-from-markdown": "^2.1.0",
+    "mdast-util-gfm-task-list-item": "^2.0.1",
+    "micromark-extension-gfm-task-list-item": "^2.1.0",
+    "pg-connection-string": "^2.14.1",
+    "posthog-node": "^6.4.0",
+    "zod": "^4.6.7"
+  },
+  "devDependencies": {
+    "@mastra/deployer": "latest",
+    "@types/node": "^22.0.0",
+    "mastra": "latest",
+    "oxfmt": "latest",
+    "typescript": "^5.9.0"
+  },
+  "license": "Apache-2.0",
+  "overrides": {
+    "readdir-glob": {
+      "minimatch": "11.0.9"
+    }
+  }
+}

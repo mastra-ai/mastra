@@ -11,6 +11,7 @@ import {
   knowledgePagesResetMessage,
   legacyKnowledgeTablesToDrop,
   KnowledgeInvalidCursorError,
+  knowledgeItemLinkLimit,
 } from '@internal/core/knowledge-compat';
 import type { KnowledgePagesSchemaInspection, KnowledgeSearchRank } from '@internal/core/knowledge-compat';
 import { coreFeatures } from '@mastra/core/features';
@@ -1456,6 +1457,27 @@ export class MongoKnowledgePages implements KnowledgePageStore {
       linked.get(edge.toPageId)?.in.add(edge.fromPageId);
     }
     return Object.fromEntries([...linked].map(([id, sets]) => [id, { in: sets.in.size, out: sets.out.size }]));
+  }
+
+  // This store keeps no sequences, so no link can name a timeline item.
+  async listItemLinkWindow(input: {
+    pageId: string;
+    itemIds: string[];
+    read: KnowledgeReadScope;
+    limit?: number;
+  }): Promise<never[]> {
+    knowledgeItemLinkLimit(input.limit);
+    return [];
+  }
+
+  // No sequences here either, so no item links a page.
+  async listItemLinksTo(input: {
+    pageId: string;
+    read: KnowledgeReadScope;
+    limit?: number;
+  }): Promise<{ edges: never[]; more: false }> {
+    knowledgeItemLinkLimit(input.limit);
+    return { edges: [], more: false };
   }
 
   async listPageLinks(input: {

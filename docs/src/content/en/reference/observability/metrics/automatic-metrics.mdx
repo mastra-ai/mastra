@@ -69,6 +69,8 @@ The detailed breakdown metrics (everything except `total_input` and `total_outpu
 
 ## Cost-related context
 
+To price token usage in your own code with the same prices and rules, use [`estimateModelCost()`](/reference/observability/metrics/estimate-model-cost).
+
 ### When cost context is attached
 
 Cost context is attached to token metrics when the provider reports a valid cost for every completed model step or when the pricing registry has a matching entry for the provider and model. Mastra sums the per-step provider costs into one query total. If any completed step lacks a valid reported cost, Mastra uses the pricing registry instead of reporting a partial total. If neither source is available, token metrics are still emitted without cost fields.

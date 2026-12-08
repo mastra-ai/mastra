@@ -1,6 +1,6 @@
 {
   "name": "@mastra/psychoscript",
-  "version": "0.1.0-alpha.0",
+  "version": "0.1.0-alpha.1",
   "description": "Code Mode for Mastra agents on psychoscript, a confined and resumable JavaScript interpreter written in JavaScript",
   "type": "module",
   "main": "dist/index.js",

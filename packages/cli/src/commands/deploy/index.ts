@@ -33,7 +33,12 @@ import { abortableDelay, isRetryablePollingError, withPollingRetries } from '../
 import { runBuild } from '../../utils/run-build.js';
 import { checkBuildStaleness } from '../../utils/source-hash.js';
 import { fetchOrgs } from '../auth/api.js';
-import { MASTRA_PLATFORM_API_URL, MASTRA_STUDIO_URL } from '../auth/client.js';
+import {
+  API_TOKEN_REJECTED_MESSAGE,
+  isEnvApiToken,
+  MASTRA_PLATFORM_API_URL,
+  MASTRA_STUDIO_URL,
+} from '../auth/client.js';
 import { getToken, getCurrentOrgId, loadCredentials } from '../auth/credentials.js';
 import { fetchDatabases } from '../db/platform-api.js';
 import type { ProjectDatabase } from '../db/platform-api.js';
@@ -54,6 +59,7 @@ import { createProject, fetchProjects as fetchStudioProjects } from '../studio/p
 import { getProjectConfigToSave, loadProjectConfig, saveProjectConfig } from '../studio/project-config.js';
 import { maybeAutoProvisionDatabases } from './auto-provision-database.js';
 import { getOverwrittenEnvKeys } from './env-vars.js';
+import { missingHeadlessIdsError } from './headless-ids.js';
 import { assertDeployDir } from './validate-dir.js';
 
 /**
@@ -1177,6 +1183,7 @@ export async function uploadToEnvironment(
     });
 
     if (!workersResp.ok) {
+      if (workersResp.status === 401 && isEnvApiToken(token)) throw new Error(API_TOKEN_REJECTED_MESSAGE);
       const err = await workersResp.json().catch(() => ({}));
       throw new Error(
         `Failed to enable dedicated workers: ${(err as { detail?: string }).detail || workersResp.statusText}`,
@@ -1215,6 +1222,7 @@ export async function uploadToEnvironment(
   });
 
   if (!createResp.ok) {
+    if (createResp.status === 401 && isEnvApiToken(token)) throw new Error(API_TOKEN_REJECTED_MESSAGE);
     const err = await createResp.json().catch(() => ({}));
     const detail = (err as { detail?: string }).detail;
     // 413 = bundle over the platform limit; its detail already names the size and the fix.
@@ -1240,6 +1248,7 @@ export async function uploadToEnvironment(
   );
 
   if (!completeResp.ok) {
+    if (completeResp.status === 401 && isEnvApiToken(token)) throw new Error(API_TOKEN_REJECTED_MESSAGE);
     const err = await completeResp.json().catch(() => ({}));
     throw new Error(`Failed to complete upload: ${(err as { detail?: string }).detail || completeResp.statusText}`);
   }
@@ -1399,6 +1408,7 @@ export async function pollEnvironmentDeploy(
             clearTimeout(requestTimeout);
           }
 
+          if (resp.status === 401 && isEnvApiToken(currentToken)) throw new Error(API_TOKEN_REJECTED_MESSAGE);
           if (!resp.ok && resp.status !== 401) {
             let detail: string | undefined;
             try {
@@ -1546,7 +1556,7 @@ async function runUnifiedDeploy(dir: string | undefined, opts: DeployOptions) {
 
   const isHeadless = Boolean(process.env.MASTRA_API_TOKEN);
   if (isHeadless && (!process.env.MASTRA_ORG_ID || !process.env.MASTRA_PROJECT_ID)) {
-    throw new Error('MASTRA_ORG_ID and MASTRA_PROJECT_ID are required when MASTRA_API_TOKEN is set');
+    throw missingHeadlessIdsError({ org: !process.env.MASTRA_ORG_ID, project: !process.env.MASTRA_PROJECT_ID });
   }
 
   const autoAccept = opts.yes ?? isHeadless;

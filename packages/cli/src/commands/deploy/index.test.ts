@@ -6,7 +6,7 @@ import fastStringWidth from 'fast-string-width';
 import pc from 'picocolors';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
-import { MASTRA_PROJECTS_URL } from '../auth/client.js';
+import { API_TOKEN_REJECTED_MESSAGE, MASTRA_PROJECTS_URL } from '../auth/client.js';
 import * as credentials from '../auth/credentials.js';
 import type { ProjectDatabase } from '../db/platform-api.js';
 import { getProjectConfigToSave } from '../studio/project-config.js';
@@ -205,6 +205,46 @@ describe('deploy option validation', () => {
   });
 });
 
+describe('headless deploy without org or project ID', () => {
+  let projectDir: string;
+
+  beforeEach(() => {
+    projectDir = mkdtempSync(join(tmpdir(), 'mastra-headless-ids-test-'));
+    vi.stubEnv('MASTRA_API_TOKEN', 'sk_env_token');
+    vi.stubEnv('MASTRA_ORG_ID', undefined);
+    vi.stubEnv('MASTRA_PROJECT_ID', undefined);
+  });
+
+  afterEach(() => {
+    vi.unstubAllEnvs();
+    rmSync(projectDir, { recursive: true, force: true });
+  });
+
+  it('names both IDs, says where to find each, and links the docs', async () => {
+    const error = await unifiedDeployAction(projectDir, {}).catch((e: Error) => e);
+
+    expect(error).toBeInstanceOf(Error);
+    const message = (error as Error).message;
+    expect(message.split('\n')[0]).toBe(
+      'MASTRA_ORG_ID and MASTRA_PROJECT_ID are required when MASTRA_API_TOKEN is set.',
+    );
+    expect(message).toContain('mastra auth orgs');
+    expect(message).toContain('mastra projects list');
+    expect(message).toContain('https://mastra.ai/reference/cli/mastra#cicd-usage');
+  });
+
+  it('names only the org ID when the project ID is set', async () => {
+    vi.stubEnv('MASTRA_PROJECT_ID', 'project-1');
+
+    const error = await unifiedDeployAction(projectDir, {}).catch((e: Error) => e);
+
+    expect(error).toBeInstanceOf(Error);
+    const message = (error as Error).message;
+    expect(message.split('\n')[0]).toBe('MASTRA_ORG_ID is required when MASTRA_API_TOKEN is set.');
+    expect(message).not.toContain('MASTRA_PROJECT_ID');
+  });
+});
+
 describe('project creation', () => {
   beforeEach(() => {
     createProjectMock.mockReset();
@@ -379,6 +419,37 @@ describe('environment deploy upload', () => {
       uploadToEnvironment('token', 'org-1', 'project-1', 'environment-1', Buffer.from('zip'), { projectName: 'App' }),
     ).rejects.toThrow(new Error(detail));
     expect(fetchMock).toHaveBeenCalledTimes(1);
+  });
+
+  it.each([
+    ['enabling workers', true],
+    ['creating the deploy', false],
+  ])('reports a rejected MASTRA_API_TOKEN when %s returns 401', async (_step, dedicatedWorkersEnabled) => {
+    vi.stubEnv('MASTRA_API_TOKEN', 'sk_env_token');
+    fetchMock.mockResolvedValueOnce(new Response(JSON.stringify({ detail: 'Unauthorized' }), { status: 401 }));
+
+    const error = await uploadToEnvironment('sk_env_token', 'org-1', 'project-1', 'environment-1', Buffer.from('zip'), {
+      projectName: 'App',
+      dedicatedWorkersEnabled,
+    }).catch(e => e as Error);
+
+    expect(error.message).toBe(API_TOKEN_REJECTED_MESSAGE);
+    expect(fetchMock).toHaveBeenCalledTimes(1);
+    vi.unstubAllEnvs();
+  });
+
+  it('keeps the existing message for a 401 with a login session token', async () => {
+    vi.stubEnv('MASTRA_API_TOKEN', 'sk_env_token');
+    fetchMock.mockResolvedValueOnce(
+      new Response(JSON.stringify({ detail: 'Unauthorized' }), { status: 401, statusText: 'Unauthorized' }),
+    );
+
+    await expect(
+      uploadToEnvironment('session-token', 'org-1', 'project-1', 'environment-1', Buffer.from('zip'), {
+        projectName: 'App',
+      }),
+    ).rejects.toThrow('Failed to create deploy: Unauthorized');
+    vi.unstubAllEnvs();
   });
 });
 
@@ -1335,6 +1406,21 @@ describe('pollEnvironmentDeploy', () => {
       }),
     );
     expect(vi.getTimerCount()).toBe(0);
+  });
+
+  it('stops with token guidance when MASTRA_API_TOKEN is rejected', async () => {
+    vi.stubEnv('MASTRA_API_TOKEN', 'sk_env_token');
+    statusResponses.push(() => errorResponse(401, 'Unauthorized'));
+
+    const promise = pollEnvironmentDeploy('sk_env_token', 'org-1', 'proj-1', 'env-1', 'dep-1');
+    const assertion = expect(promise).rejects.toThrow(
+      /Unable to confirm deployment status.*MASTRA_API_TOKEN was rejected \(401\)/,
+    );
+    await vi.advanceTimersByTimeAsync(0);
+    await assertion;
+    expect(credentials.getToken).not.toHaveBeenCalled();
+    expect(pollCount()).toBe(1);
+    vi.unstubAllEnvs();
   });
 
   it('cancels pending authentication at the polling deadline', async () => {

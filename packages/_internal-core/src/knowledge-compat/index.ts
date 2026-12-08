@@ -631,3 +631,65 @@ export function knowledgePageWriteActivity(write: KnowledgeBatchWrite): {
       return null;
   }
 }
+
+/** Most items one Knowledge item link window read covers. */
+export const MAX_KNOWLEDGE_ITEM_LINK_WINDOW_ITEMS = 20;
+/** Most edges one Knowledge item link window read returns per direction, over all its items. */
+export const MAX_KNOWLEDGE_ITEM_LINK_WINDOW_EDGES = 100;
+
+/** Checks a Knowledge item link read's limit, defaulting to the most a read returns per direction. */
+export function knowledgeItemLinkLimit(limit: number | undefined): number {
+  const checked = limit ?? MAX_KNOWLEDGE_ITEM_LINK_WINDOW_EDGES;
+  if (!Number.isInteger(checked) || checked < 1 || checked > MAX_KNOWLEDGE_ITEM_LINK_WINDOW_EDGES) {
+    throw new RangeError(
+      `Knowledge item link limit must be a positive integer up to ${MAX_KNOWLEDGE_ITEM_LINK_WINDOW_EDGES}`,
+    );
+  }
+  return checked;
+}
+
+/**
+ * Checks a Knowledge item link window input and returns the distinct item ids with each one's share of the limit per direction. Adapters call it so they refuse and share alike.
+ */
+export function knowledgeItemLinkWindowShare(input: { itemIds: string[]; limit?: number }): {
+  itemIds: string[];
+  share: number;
+} {
+  const limit = knowledgeItemLinkLimit(input.limit);
+  const itemIds = [...new Set(input.itemIds)];
+  if (!itemIds.length || itemIds.length > MAX_KNOWLEDGE_ITEM_LINK_WINDOW_ITEMS) {
+    throw new RangeError(`Knowledge item link reads take 1 to ${MAX_KNOWLEDGE_ITEM_LINK_WINDOW_ITEMS} items`);
+  }
+  return { itemIds, share: Math.max(1, Math.floor(limit / itemIds.length)) };
+}
+
+/**
+ * Orders strings by code point, as SQLite BINARY and Postgres COLLATE "C" do. Plain `<` compares UTF-16
+ * units, which puts a surrogate pair (U+10000 and up) before U+E000–U+FFFF.
+ */
+function byCodePoint(x: string, y: string): number {
+  const length = Math.min(x.length, y.length);
+  for (let i = 0; i < length; i++) {
+    let a = x.charCodeAt(i);
+    let b = y.charCodeAt(i);
+    if (a === b) continue;
+    if (a >= 0xd800 && b >= 0xd800) {
+      // Lift surrogates above U+E000–U+FFFF and lower that range under them.
+      a = a >= 0xe000 ? a - 0x800 : a + 0x2000;
+      b = b >= 0xe000 ? b - 0x800 : b + 0x2000;
+    }
+    return a - b;
+  }
+  return x.length - y.length;
+}
+
+/** Orders link ends as a Knowledge item link window does: by page id, then item id, page first. */
+export function compareKnowledgeItemLinkEnds(
+  a: { pageId: string; itemId: string | null },
+  b: { pageId: string; itemId: string | null },
+): number {
+  return (
+    byCodePoint(a.pageId, b.pageId) ||
+    (a.itemId === null ? (b.itemId === null ? 0 : -1) : b.itemId === null ? 1 : byCodePoint(a.itemId, b.itemId))
+  );
+}

@@ -1,6 +1,6 @@
 {
   "name": "@mastra/server",
-  "version": "1.88.0-alpha.7",
+  "version": "1.88.0-alpha.9",
   "description": "",
   "type": "module",
   "files": [
@@ -136,6 +136,7 @@
     "@mastra/agent-builder": "workspace:*",
     "@mastra/core": "workspace:*",
     "@mastra/mcp": "workspace:^",
+    "@mastra/memory": "workspace:*",
     "@types/node": "22.19.15",
     "@vitest/coverage-v8": "catalog:",
     "@vitest/ui": "catalog:",

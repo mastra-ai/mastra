@@ -29,7 +29,22 @@
     "umans-kimi-k3.1-pro"
   ],
   "reasoning": {
-    "umans-deepseek-v4.1-flash-1017": [
+    "umans-kimi-k3": [
+      {
+        "type": "toggle"
+      },
+      {
+        "type": "effort",
+        "values": ["low", "high", "max"]
+      }
+    ],
+    "umans-glm-5.3-flash": [
+      {
+        "type": "effort",
+        "values": ["low", "high", "max"]
+      }
+    ],
+    "umans-coder": [
       {
         "type": "toggle"
       },
@@ -65,7 +80,7 @@
         "values": ["low", "high", "max"]
       }
     ],
-    "umans-kimi-k3": [
+    "umans-kimi-k3.1-pro": [
       {
         "type": "toggle"
       },
@@ -80,25 +95,10 @@
         "values": ["low", "high", "max"]
       }
     ],
-    "umans-coder": [
+    "umans-deepseek-v4.1-flash-1017": [
       {
         "type": "toggle"
       },
-      {
-        "type": "effort",
-        "values": ["low", "high", "max"]
-      }
-    ],
-    "umans-kimi-k3.1-pro": [
-      {
-        "type": "toggle"
-      },
-      {
-        "type": "effort",
-        "values": ["low", "high", "max"]
-      }
-    ],
-    "umans-glm-5.3-flash": [
       {
         "type": "effort",
         "values": ["low", "high", "max"]
