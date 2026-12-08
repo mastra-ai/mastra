@@ -898,6 +898,7 @@ export class Memory extends MastraMemory {
       hideSignals,
       filter,
       includeTotal,
+      include: callerInclude,
     } = args;
     const config = this.getMergedThreadConfig(threadConfig || {});
     const semanticRecallEnabled = Boolean(config.semanticRecall);
@@ -993,8 +994,9 @@ export class Memory extends MastraMemory {
       }
 
       const memoryStore = await this.getMemoryStore();
+      // The caller's includes are checked against the same branch path as vector hits.
       const semanticBranchSegments =
-        config.semanticRecall && vectorSearchString
+        (config.semanticRecall && vectorSearchString) || callerInclude?.length
           ? await this.resolveSemanticBranchSegments(memoryStore, threadId, resourceScope ? resourceId : undefined)
           : undefined;
 
@@ -1158,6 +1160,7 @@ export class Memory extends MastraMemory {
         // When history is disabled by config, use perPage: 0 so only semantic recall
         // include results are returned (not the full message history)
         const effectivePerPage = historyDisabledByConfig ? 0 : perPage;
+        const queryInclude = [...(callerInclude ?? []), ...include];
         const paginatedResult = await queryThreadMessages(memoryStore, {
           threadId,
           resourceId,
@@ -1166,7 +1169,7 @@ export class Memory extends MastraMemory {
           orderBy: effectiveOrderBy,
           filter,
           ...(includeTotal !== undefined ? { includeTotal } : {}),
-          ...(include.length ? { include } : {}),
+          ...(queryInclude.length ? { include: queryInclude } : {}),
         });
         // Reverse to restore chronological order if we queried DESC to get newest messages
         rawMessages = shouldGetNewestAndReverse ? paginatedResult.messages.reverse() : paginatedResult.messages;
@@ -1175,7 +1178,8 @@ export class Memory extends MastraMemory {
 
       // The stored message is the authority on where it lives: drop any recalled message, or
       // context neighbour, that the vector hit's metadata placed in scope but storage does not.
-      if (include.length) {
+      // A caller's include names messages by id alone, so it gets the same check.
+      if (include.length || callerInclude?.length) {
         rawMessages = rawMessages.filter(
           message =>
             message.threadId === threadId ||
