@@ -231,6 +231,12 @@ export {
   restoreRequestContext,
 } from './utils/resolve-runtime';
 export { resolveRunDecisionCallbacks, type DecisionCallbacks } from './utils/restore-decision-callbacks';
+export {
+  fireDurableErrorHooks,
+  fireDurableFinishHooks,
+  fireDurableStepFinishHooks,
+  type DurableRunHookRun,
+} from './utils/fire-run-hooks';
 
 // Workflow creation
 export {

@@ -2680,6 +2680,47 @@ describe('InngestAgent parity surface', () => {
     expect(durableAgent.generate).not.toBe((durableAgent.agent as any).generate);
   });
 
+  it("reports a run whose start event can't be sent to the Agent's and Mastra's run hooks", async () => {
+    // The run never reaches a worker, so the calling process is the only one that can report it.
+    const reports: { level: string; event: any }[] = [];
+    const agent = new Agent({
+      id: 'dispatch-failure-hooks',
+      name: 'dispatch-failure-hooks',
+      instructions: 'Test',
+      model: createMockModel() as any,
+      runHooks: { onError: event => void reports.push({ level: 'agent', event }) },
+    });
+    const durableAgent = createInngestAgent({ agent, inngest });
+    (durableAgent.pubsub as any).inner = new EventEmitterPubSub();
+    (durableAgent as any).__setMastra({
+      __getRunHooks: () => ({ onError: (event: any) => void reports.push({ level: 'mastra', event }) }),
+    });
+    const sendSpy = vi.spyOn(inngest as any, 'send').mockRejectedValue(new Error('inngest unavailable'));
+
+    const result = await durableAgent.stream([{ role: 'user', content: 'hi' }], {
+      memory: { thread: 'thread-dispatch', resource: 'user-1' },
+      requestContext: new RequestContext([['tenant', 'acme']]),
+    });
+    try {
+      await vi.waitFor(() => expect(reports).toHaveLength(2));
+      expect(reports.map(report => report.level)).toEqual(['mastra', 'agent']);
+      for (const { event } of reports) {
+        expect(event).toMatchObject({
+          eventId: `${result.runId}:error`,
+          agentId: 'dispatch-failure-hooks',
+          runId: result.runId,
+          threadId: 'thread-dispatch',
+          resourceId: 'user-1',
+          error: { message: 'inngest unavailable' },
+        });
+        expect(event.requestContext.get('tenant')).toBe('acme');
+      }
+    } finally {
+      result.cleanup();
+      sendSpy.mockRestore();
+    }
+  });
+
   describe('structuredOutput (issue #25148)', () => {
     const citySchema = z.object({ city: z.string(), country: z.string() });
 

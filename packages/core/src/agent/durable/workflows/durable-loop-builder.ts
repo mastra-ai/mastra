@@ -31,7 +31,6 @@ import { createStep } from '../../../workflows/workflow';
 import type { SerializedMessageListState } from '../../message-list/state';
 import { normalizeToolOutput } from '../../message-list/utils/unwrap-legacy-tool-output';
 import { restoreRequestContext } from '../../request-context-snapshot';
-import { runHookEventId, runHookUsage } from '../../run-hooks';
 import { readDurableRunScopeGrant } from '../../scopes';
 import type { CreatedAgentSignal } from '../../signals';
 import { diffResponseMessages } from '../../streams/response-messages';
@@ -71,7 +70,7 @@ import type {
   RunRegistryEntry,
 } from '../types';
 import { leavesOutputProcessorsToCaller } from '../utils/call-output-processors';
-import { durableRunHookToolCalls, durableRunHookToolResults, fireDurableRunHooks } from '../utils/fire-run-hooks';
+import { fireDurableFinishHooks, fireDurableStepFinishHooks } from '../utils/fire-run-hooks';
 import type { DurableRunHookRun } from '../utils/fire-run-hooks';
 import { resolveRunDecisionCallbacks } from '../utils/restore-decision-callbacks';
 import { createRunMessageList } from '../utils/run-message-list';
@@ -102,7 +101,6 @@ import {
   expandDurableSteps,
   carriedSpanClocks,
 } from './shared';
-import type { StepRecord } from './shared';
 import { awaitCompletionPublishes, markRunEnded } from './shared/background-results';
 import {
   createDurableBackgroundTaskCheckStep,
@@ -892,19 +890,12 @@ export class DurableAgenticLoopBuilder extends BaseAgenticLoopBuilder {
 
         // Before the chunk, so run hooks finish before the caller's onStepFinish, as on the regular loop.
         // A failed step is reported by onError.
-        const finishReason: string = deferredChunk.payload?.stepResult?.reason ?? 'unknown';
-        if (finishReason !== 'error') {
-          const step = steps.at(-1) as StepRecord | undefined;
-          await fireDurableRunHooks(hookRun, 'onStepFinish', runHookEventId(rt.runId, 'step', steps.length), () => ({
-            finishReason,
-            text: step?.tripwire || finishReason === 'retry' ? '' : (step?.text ?? ''),
-            toolCalls: durableRunHookToolCalls(step?.toolCalls),
-            toolResults: durableRunHookToolResults(step?.toolResults),
-            usage: runHookUsage(step?.usage),
-            totalUsage: runHookUsage(state.accumulatedUsage),
-            ...(state.lastResponse?.servedBy ? { model: state.lastResponse.servedBy } : {}),
-          }));
-        }
+        await fireDurableStepFinishHooks(hookRun, {
+          finishReason: deferredChunk.payload?.stepResult?.reason ?? 'unknown',
+          steps,
+          accumulatedUsage: state.accumulatedUsage,
+          servedBy: state.lastResponse?.servedBy,
+        });
 
         // Carry the step's response messages so `onStepFinish(event).response.messages` and
         // `output.steps[i].response.messages` match the regular loop (#26780). Only the part that
@@ -1519,34 +1510,29 @@ export class DurableAgenticLoopBuilder extends BaseAgenticLoopBuilder {
 
             // After the messages are saved and before FINISH, so run hooks finish before the caller's
             // onFinish, as on the regular loop. A failed run is reported by onError, where it failed.
-            const runFinishReason: string = finalOutput.stepResult?.reason ?? 'unknown';
-            if (runFinishReason !== 'error' && runFinishReason !== 'abort') {
-              await fireDurableRunHooks(
-                {
-                  mastra: mastra as Mastra | undefined,
-                  runId: state.runId,
-                  agentId: state.agentId,
-                  agentVersionId: state.agentVersionId ?? initData.agentVersionId,
-                  threadId: initData.state?.threadId,
-                  resourceId: initData.state?.resourceId,
-                  requestContext: () =>
-                    restoreRequestContext(
-                      state.requestContextEntries ?? initData.requestContextEntries,
-                      requestContext,
-                      undefined,
-                      state.state?.scopeGrant,
-                    ),
-                  logger,
-                },
-                'onFinish',
-                runHookEventId(state.runId, 'finish'),
-                () => ({
-                  finishReason: runFinishReason,
-                  text: finalText ?? '',
-                  totalUsage: runHookUsage(state.accumulatedUsage),
-                }),
-              );
-            }
+            await fireDurableFinishHooks(
+              {
+                mastra: mastra as Mastra | undefined,
+                runId: state.runId,
+                agentId: state.agentId,
+                agentVersionId: state.agentVersionId ?? initData.agentVersionId,
+                threadId: initData.state?.threadId,
+                resourceId: initData.state?.resourceId,
+                requestContext: () =>
+                  restoreRequestContext(
+                    state.requestContextEntries ?? initData.requestContextEntries,
+                    requestContext,
+                    undefined,
+                    state.state?.scopeGrant,
+                  ),
+                logger,
+              },
+              {
+                finishReason: finalOutput.stepResult?.reason ?? 'unknown',
+                text: finalText ?? '',
+                accumulatedUsage: state.accumulatedUsage,
+              },
+            );
 
             if (pubsub) {
               await emitFinishEvent(pubsub, state.runId, {

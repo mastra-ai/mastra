@@ -77,7 +77,7 @@ import type { ExecuteFunctionParams } from '../../../../workflows/step';
 import type { DefaultEngineType } from '../../../../workflows/types';
 import { createStep } from '../../../../workflows/workflow';
 import { isDownloadAssetsError } from '../../../message-list/prompt/download-assets';
-import { addRunHookUsage, runHookError, runHookEventId, runHookUsage } from '../../../run-hooks';
+import { addRunHookUsage, runHookUsage } from '../../../run-hooks';
 import { startRunStep } from '../../../run-lease-fence';
 import { narrowDurableRunScopeGrant, restoreRunAgentScopes } from '../../../scopes';
 import { createSignal } from '../../../signals';
@@ -111,7 +111,7 @@ import type {
   SerializableDurableState,
 } from '../../types';
 import { leavesOutputProcessorsToCaller } from '../../utils/call-output-processors';
-import { fireDurableRunHooks } from '../../utils/fire-run-hooks';
+import { fireDurableErrorHooks } from '../../utils/fire-run-hooks';
 import {
   resolveRuntimeDependencies,
   resolveModelFromListEntry,
@@ -665,7 +665,7 @@ export function createDurableLLMExecutionStep(_options?: DurableLLMExecutionStep
 
         // The run ends here, before its FINISH reports the failure to the caller. The failed attempt's own
         // usage is added to the run's usage so far.
-        await fireDurableRunHooks(
+        await fireDurableErrorHooks(
           {
             mastra: mastra as Mastra | undefined,
             runId,
@@ -676,12 +676,8 @@ export function createDurableLLMExecutionStep(_options?: DurableLLMExecutionStep
             requestContext: runRequestContext,
             logger,
           },
-          'onError',
-          runHookEventId(runId, 'error'),
-          () => ({
-            error: runHookError(reportedError),
-            totalUsage: addRunHookUsage(runHookUsage(typedInput.accumulatedUsage), runHookUsage(attemptUsage)),
-          }),
+          reportedError,
+          addRunHookUsage(runHookUsage(typedInput.accumulatedUsage), runHookUsage(attemptUsage)),
         );
 
         return {

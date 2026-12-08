@@ -63,90 +63,85 @@ function toolThenAnswer(llm: any) {
 
 describeForAllEngines('Run hooks on the Agent and on Mastra', engine => {
   const getMock = useLoopScenarioAimock();
-  // Inngest runs its own continuation, finish and failure steps, which don't fire run hooks yet.
-  const itFailsOnInngest = engine === 'inngest' ? it.fails : it;
 
-  itFailsOnInngest(
-    'report every step and the finish with token totals, Mastra hooks first, before the call callbacks',
-    async () => {
-      const log: Logged[] = [];
-      const callbacks: string[] = [];
-      const requestContext = new RequestContext([['tenant', 'acme']]);
+  it('report every step and the finish with token totals, Mastra hooks first, before the call callbacks', async () => {
+    const log: Logged[] = [];
+    const callbacks: string[] = [];
+    const requestContext = new RequestContext([['tenant', 'acme']]);
 
-      const { output, mastra } = await runLoopScenario({
-        engine,
-        llm: getMock(),
-        prompt: 'What is the status of alpha?',
-        tools: { lookup: lookupTool() },
-        stopWhen: stepCountIs(5),
-        memory: new MockMemory(),
+    const { output, mastra } = await runLoopScenario({
+      engine,
+      llm: getMock(),
+      prompt: 'What is the status of alpha?',
+      tools: { lookup: lookupTool() },
+      stopWhen: stepCountIs(5),
+      memory: new MockMemory(),
+      threadId: 'thread-hooks',
+      resourceId: 'user-1',
+      requestContext,
+      runHooks: recordingHooks('agent', log),
+      mastraRunHooks: recordingHooks('mastra', log),
+      onStepFinish: () => {
+        callbacks.push(`call:onStepFinish after ${log.length} hook events`);
+      },
+      onFinish: () => {
+        callbacks.push(`call:onFinish after ${log.length} hook events`);
+      },
+      fixtures: toolThenAnswer,
+    });
+
+    expect(await output.text).toBe(ANSWER);
+    expect(sequence(log)).toEqual([
+      'mastra:onStepFinish',
+      'agent:onStepFinish',
+      'mastra:onStepFinish',
+      'agent:onStepFinish',
+      'mastra:onFinish',
+      'agent:onFinish',
+    ]);
+    expect(callbacks).toEqual([
+      'call:onStepFinish after 2 hook events',
+      'call:onStepFinish after 4 hook events',
+      'call:onFinish after 6 hook events',
+    ]);
+
+    const [toolStep, , answerStep, , finish] = log.map(entry => entry.event);
+    for (const event of log.map(entry => entry.event)) {
+      expect(event).toMatchObject({
+        mastra,
+        agentId: expect.any(String),
+        runId: output.runId,
         threadId: 'thread-hooks',
         resourceId: 'user-1',
-        requestContext,
-        runHooks: recordingHooks('agent', log),
-        mastraRunHooks: recordingHooks('mastra', log),
-        onStepFinish: () => {
-          callbacks.push(`call:onStepFinish after ${log.length} hook events`);
-        },
-        onFinish: () => {
-          callbacks.push(`call:onFinish after ${log.length} hook events`);
-        },
-        fixtures: toolThenAnswer,
       });
+      expect(event.requestContext.get('tenant')).toBe('acme');
+    }
+    // Both levels receive the same event; distinct events never share an id.
+    expect(new Set(log.map(entry => entry.event.eventId)).size).toBe(3);
 
-      expect(await output.text).toBe(ANSWER);
-      expect(sequence(log)).toEqual([
-        'mastra:onStepFinish',
-        'agent:onStepFinish',
-        'mastra:onStepFinish',
-        'agent:onStepFinish',
-        'mastra:onFinish',
-        'agent:onFinish',
-      ]);
-      expect(callbacks).toEqual([
-        'call:onStepFinish after 2 hook events',
-        'call:onStepFinish after 4 hook events',
-        'call:onFinish after 6 hook events',
-      ]);
+    expect(toolStep).toMatchObject({
+      finishReason: 'tool-calls',
+      toolCalls: [{ toolCallId: 'call_lookup', toolName: 'lookup', args: { query: 'alpha' } }],
+      toolResults: [{ toolCallId: 'call_lookup', toolName: 'lookup', result: { status: 'ok:alpha' } }],
+      usage: { inputTokens: 3, outputTokens: 5, totalTokens: 8 },
+      totalUsage: { inputTokens: 3, outputTokens: 5, totalTokens: 8 },
+      model: { modelId: expect.any(String), provider: expect.any(String) },
+    });
+    expect(answerStep).toMatchObject({
+      finishReason: 'stop',
+      text: ANSWER,
+      toolCalls: [],
+      usage: { inputTokens: 4, outputTokens: 6, totalTokens: 10 },
+      totalUsage: { inputTokens: 7, outputTokens: 11, totalTokens: 18 },
+    });
+    expect(finish).toMatchObject({
+      finishReason: 'stop',
+      text: ANSWER,
+      totalUsage: { inputTokens: 7, outputTokens: 11, totalTokens: 18 },
+    });
+  });
 
-      const [toolStep, , answerStep, , finish] = log.map(entry => entry.event);
-      for (const event of log.map(entry => entry.event)) {
-        expect(event).toMatchObject({
-          mastra,
-          agentId: expect.any(String),
-          runId: output.runId,
-          threadId: 'thread-hooks',
-          resourceId: 'user-1',
-        });
-        expect(event.requestContext.get('tenant')).toBe('acme');
-      }
-      // Both levels receive the same event; distinct events never share an id.
-      expect(new Set(log.map(entry => entry.event.eventId)).size).toBe(3);
-
-      expect(toolStep).toMatchObject({
-        finishReason: 'tool-calls',
-        toolCalls: [{ toolCallId: 'call_lookup', toolName: 'lookup', args: { query: 'alpha' } }],
-        toolResults: [{ toolCallId: 'call_lookup', toolName: 'lookup', result: { status: 'ok:alpha' } }],
-        usage: { inputTokens: 3, outputTokens: 5, totalTokens: 8 },
-        totalUsage: { inputTokens: 3, outputTokens: 5, totalTokens: 8 },
-        model: { modelId: expect.any(String), provider: expect.any(String) },
-      });
-      expect(answerStep).toMatchObject({
-        finishReason: 'stop',
-        text: ANSWER,
-        toolCalls: [],
-        usage: { inputTokens: 4, outputTokens: 6, totalTokens: 10 },
-        totalUsage: { inputTokens: 7, outputTokens: 11, totalTokens: 18 },
-      });
-      expect(finish).toMatchObject({
-        finishReason: 'stop',
-        text: ANSWER,
-        totalUsage: { inputTokens: 7, outputTokens: 11, totalTokens: 18 },
-      });
-    },
-  );
-
-  itFailsOnInngest('fire for generate() too', async () => {
+  it('fire for generate() too', async () => {
     const log: Logged[] = [];
     const llm = getMock();
     toolThenAnswer(llm);
@@ -188,7 +183,7 @@ describeForAllEngines('Run hooks on the Agent and on Mastra', engine => {
     expect(Object.values(log[0]!.event.totalUsage).every(tokens => tokens === 0)).toBe(true);
   });
 
-  itFailsOnInngest('report a run that fails outside a model call once, with the error', async () => {
+  it('report a run that fails outside a model call once, with the error', async () => {
     const log: Logged[] = [];
     const onError = vi.fn();
 
@@ -213,7 +208,48 @@ describeForAllEngines('Run hooks on the Agent and on Mastra', engine => {
     expect(onError.mock.calls[0]![0].error.message).toContain('stop condition broke');
   });
 
-  itFailsOnInngest('report a tool call waiting for approval, then the steps after it is approved', async () => {
+  it('report a run that outlives its deadline as a failure, without a finish', async () => {
+    const deadlineMs = engine === 'inngest' ? 2_500 : 500;
+    const log: Logged[] = [];
+
+    const { output } = await runLoopScenario({
+      engine,
+      llm: getMock(),
+      prompt: 'Call the hanging tool.',
+      runHooks: recordingHooks('agent', log),
+      onError: () => {},
+      collectChunks: true,
+      modelSettings: { timeout: { totalMs: deadlineMs } },
+      tools: {
+        hanging: createTool({
+          id: 'hanging',
+          description: 'A tool that never returns.',
+          inputSchema: z.object({}),
+          execute: () => new Promise<never>(() => {}),
+        }),
+      },
+      fixtures: llm => {
+        llm.on(
+          { endpoint: 'chat', hasToolResult: false },
+          { toolCalls: [{ id: 'call_hanging', name: 'hanging', arguments: {} }] },
+        );
+        llm.on({ endpoint: 'chat', hasToolResult: true }, { content: 'Must not reach the model again.' });
+      },
+    });
+
+    await vi.waitFor(() => expect(sequence(log)).toContain('agent:onError'), { timeout: 10_000 });
+    // Some engines finish the turn on their worker once the tool's abort grace passes; that must not
+    // report a finish. Absence can't be polled for, so give it time to land.
+    await new Promise(resolve => setTimeout(resolve, engine === 'inngest' ? 2_000 : 500));
+    const reports = log.filter(entry => entry.hook !== 'onStepFinish');
+    expect(reports.map(entry => entry.hook)).toEqual(reports.map(() => 'onError'));
+    for (const { event } of reports) {
+      expect(event.eventId.startsWith(`${output.runId}:error`)).toBe(true);
+      expect(event.error).toMatchObject({ name: 'MastraTimeoutError' });
+    }
+  }, 20_000);
+
+  it('report a tool call waiting for approval, then the steps after it is approved', async () => {
     const log: Logged[] = [];
 
     const { output } = await runApprovalScenario({
@@ -270,7 +306,7 @@ describeForAllEngines('Run hooks on the Agent and on Mastra', engine => {
     expect(titleEvents).toMatchObject([{ threadId: 'thread-title', title: 'Weather Today' }]);
   });
 
-  itFailsOnInngest('retry a failing hook, log it, and finish the run without it', async () => {
+  it('retry a failing hook, log it, and finish the run without it', async () => {
     const errors = [vi.spyOn(noopLogger, 'error'), vi.spyOn(ConsoleLogger.prototype, 'error')];
     const log: Logged[] = [];
     const failingFinish = vi.fn(() => {

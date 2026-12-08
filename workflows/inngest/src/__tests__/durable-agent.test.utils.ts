@@ -224,8 +224,10 @@ export async function setupSharedTestInfrastructure({
   retries,
   fastRetries = false,
   workflows,
+  runHooks,
 }: {
   workflows?: NonNullable<ConstructorParameters<typeof Mastra>[0]>['workflows'];
+  runHooks?: NonNullable<ConstructorParameters<typeof Mastra>[0]>['runHooks'];
   observability?: NonNullable<ConstructorParameters<typeof Mastra>[0]>['observability'];
   backgroundTasks?: NonNullable<ConstructorParameters<typeof Mastra>[0]>['backgroundTasks'];
   retries?: InngestFlowControlConfig['retries'];
@@ -275,6 +277,7 @@ export async function setupSharedTestInfrastructure({
     },
     ...(observability ? { observability } : {}),
     ...(backgroundTasks ? { backgroundTasks } : {}),
+    ...(runHooks ? { runHooks } : {}),
     server: {
       apiRoutes: [
         {
