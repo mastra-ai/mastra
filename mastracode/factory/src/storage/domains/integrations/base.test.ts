@@ -216,92 +216,53 @@ describe.each(['libsql', ...(postgresUrl ? ['postgres'] : [])])('IntegrationStor
     ]);
 
     /**
-     * Insert one GitHub subscription row on `target` and return its id. The thread is the session,
-     * as for Factory sessions, so a null session also leaves the thread null like provenance rows.
-     * `data` holds payload fields besides `source`.
+     * Insert one open GitHub subscription row on `target` and return its id. The thread is the
+     * session, as for Factory sessions, so a null session also leaves the thread null like
+     * provenance rows.
      */
-    const insert = async (row: {
-      session: string | null;
-      status: string;
-      createdAt: number;
-      orgId?: string;
-      source?: string;
-      data?: Record<string, unknown>;
-    }) =>
+    const insert = async (session: string | null) =>
       (
         await legacy.ops.insertOne<{ id: string }>('integration_subscriptions', {
           integration_id: 'github',
-          org_id: row.orgId ?? 'org-1',
+          org_id: 'org-1',
           target_key: target,
-          session_id: row.session,
+          session_id: session,
           resource_id: 'resource-1',
-          thread_id: row.session,
-          status: row.status,
-          data: { ...row.data, ...(row.source ? { source: row.source } : {}) },
-          created_at: new Date(row.createdAt),
-          updated_at: new Date(row.createdAt),
+          thread_id: session,
+          status: 'open',
+          data: {},
+          created_at: new Date(),
+          updated_at: new Date(),
         })
       ).id;
     return { open, insert };
   }
 
-  it('boots over duplicate session rows, keeping the open, then managed, then newest row and any managed source, and then enforces one row', async () => {
+  it('adds the index to a database from before it and then allows one row per session', async () => {
     const { open, insert } = await legacyDatabase();
-    const openRow = await insert({ session: 'session-1', status: 'open', createdAt: 1_000 });
-    await insert({ session: 'session-1', status: 'closed', createdAt: 2_000 });
-    await insert({ session: 'session-1', status: 'closed', createdAt: 3_000 });
-    await insert({ session: 'session-2', status: 'closed', createdAt: 1_000 });
-    const newestRow = await insert({ session: 'session-2', status: 'merged', createdAt: 2_000 });
-    const managedRow = await insert({
-      session: 'session-3',
-      status: 'open',
-      createdAt: 1_000,
-      source: 'auto-gh-pr-create',
-    });
-    await insert({ session: 'session-3', status: 'open', createdAt: 2_000, source: 'explicit-tool' });
-    await insert({ session: 'session-4', status: 'closed', createdAt: 1_000, source: 'factory-pr-create' });
-    const explicitRow = await insert({
-      session: 'session-4',
-      status: 'open',
-      createdAt: 2_000,
-      source: 'explicit-tool',
-      data: { repositorySlug: 'octo/hello', subscribedByUserId: 'user-4' },
-    });
-    const provenanceRows = [
-      await insert({ session: null, status: 'open', createdAt: 1_000 }),
-      await insert({ session: null, status: 'open', createdAt: 2_000 }),
-    ];
+    const existing = [await insert('session-1'), await insert(null), await insert(null)];
 
-    // Replicas of one deployment start together and race each other on the same duplicates.
-    const replicas = [open(), open()];
-    const domains = replicas.map(replica => replica.registerDomain(new IntegrationStorage()));
-    await Promise.all(replicas.map(replica => replica.init()));
+    const storage = open();
+    const github = storage.registerDomain(new IntegrationStorage()).forIntegration('github');
+    await storage.init();
 
-    expect(replicas.map(replica => replica.isDomainReady('integrations'))).toEqual([true, true]);
-    const github = domains[0]!.forIntegration('github');
-    const kept = await github.subscriptions.listByTarget(target);
-    expect(kept.map(row => row.id).sort()).toEqual(
-      [openRow, newestRow, managedRow, explicitRow, ...provenanceRows].sort(),
-    );
-    // The open row wins over a closed managed one, but must keep the managed handling of reviews.
-    expect(kept.find(row => row.id === explicitRow)).toMatchObject({
-      status: 'open',
-      data: { source: 'factory-pr-create', repositorySlug: 'octo/hello', subscribedByUserId: 'user-4' },
-    });
-
+    expect(storage.isDomainReady('integrations')).toBe(true);
     await expect(
       github.subscriptions.create({ orgId: 'org-1', targetKey: target, sessionId: 'session-1', threadId: 'session-1' }),
     ).rejects.toBeInstanceOf(UniqueViolationError);
+    // Rows without a session, such as provenance rows, share a target and stay allowed.
     await github.subscriptions.create({ orgId: 'org-1', targetKey: target });
-    expect(await github.subscriptions.listByTarget(target)).toHaveLength(7);
+    expect((await github.subscriptions.listByTarget(target)).map(row => row.id)).toEqual(
+      expect.arrayContaining(existing),
+    );
+    expect(await github.subscriptions.listByTarget(target)).toHaveLength(4);
   });
 
-  it('keeps integrations available without the index when duplicates span organizations', async () => {
+  // A unique index covers rows written before it, so duplicates from an older release make the
+  // DDL fail. They are left in place, and a failed init would take every integration down.
+  it('starts without the index, leaving the rows alone, when older rows hold duplicates', async () => {
     const { open, insert } = await legacyDatabase();
-    const crossOrganization = [
-      await insert({ session: 'session-1', status: 'open', createdAt: 1_000, orgId: 'org-1' }),
-      await insert({ session: 'session-1', status: 'open', createdAt: 2_000, orgId: 'org-2' }),
-    ];
+    const duplicates = [await insert('session-1'), await insert('session-1')];
     const warn = vi.spyOn(console, 'warn').mockImplementation(() => {});
     onTestFinished(() => warn.mockRestore());
 
@@ -310,16 +271,8 @@ describe.each(['libsql', ...(postgresUrl ? ['postgres'] : [])])('IntegrationStor
     await storage.init();
 
     expect(storage.isDomainReady('integrations')).toBe(true);
-    expect((await github.subscriptions.listByTarget(target)).map(row => row.id).sort()).toEqual(
-      [...crossOrganization].sort(),
-    );
-    await github.subscriptions.create({
-      orgId: 'org-1',
-      targetKey: target,
-      sessionId: 'session-1',
-      threadId: 'session-1',
-    });
-    expect(await github.subscriptions.listByTarget(target)).toHaveLength(3);
+    expect((await github.subscriptions.listByTarget(target)).map(row => row.id).sort()).toEqual([...duplicates].sort());
+    // The log line is the only sign an operator gets that the index is missing.
     expect(warn).toHaveBeenCalledWith(expect.stringContaining('without their unique index'));
   });
 });

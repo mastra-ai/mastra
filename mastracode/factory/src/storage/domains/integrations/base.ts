@@ -40,10 +40,7 @@ export const INTEGRATION_CONNECTIONS_SCHEMA: CollectionSchema = {
   uniqueIndexes: [{ name: 'integration_connections_integration_org_unique', columns: ['integration_id', 'org_id'] }],
 };
 
-/**
- * The subscriptions collection without its unique index: the shape registered while init removes
- * duplicate rows the index would reject, and the fallback when the index cannot be created.
- */
+/** The subscriptions collection without its unique index: the fallback when the index cannot be created. */
 const INTEGRATION_SUBSCRIPTIONS_TABLE: CollectionSchema = {
   name: 'integration_subscriptions',
   columns: {
@@ -81,27 +78,6 @@ export const INTEGRATION_SUBSCRIPTIONS_SCHEMA: CollectionSchema = {
   ...INTEGRATION_SUBSCRIPTIONS_TABLE,
   uniqueIndexes: [SUBSCRIPTION_SESSION_UNIQUE_INDEX],
 };
-
-/** How many times init tries to create the per-session unique index before booting without it. */
-const SUBSCRIPTION_INDEX_ATTEMPTS = 3;
-
-/**
- * `data.source` values of subscriptions Factory creates for a change request the session opened.
- * Mirrors `isFactoryManagedAuthoringSubscription` in `integrations/github/webhook.ts`, which wakes
- * only these sessions on inline reviewer comments, plus GitLab's `auto-create-change-request`
- * (`integrations/gitlab/subscriptions.ts`). Kept here because storage must not import integrations.
- */
-const MANAGED_AUTHORING_SOURCES: ReadonlySet<unknown> = new Set([
-  'auto-gh-pr-create',
-  'factory-pr-create',
-  'auto-create-change-request',
-]);
-
-/** Whether a subscription row was created by Factory for a change request its session authored. */
-function isManagedAuthoring(row: { data: unknown }): boolean {
-  const data = row.data as { source?: unknown } | null;
-  return MANAGED_AUTHORING_SOURCES.has(data?.source);
-}
 
 export const INTEGRATION_SETTINGS_SCHEMA: CollectionSchema = {
   name: 'integration_settings',
@@ -254,111 +230,23 @@ export class IntegrationStorage extends FactoryStorageDomain {
   }
 
   /**
-   * Create the subscriptions collection with its per-session unique index. Databases written
-   * before the index may hold duplicate rows, which make the index DDL throw on both adapters.
-   * Duplicates are removed, and the index retried, only after the DDL fails, so a database without
-   * duplicates pays one DDL round trip and no table scan. A retry also covers a server from before
-   * the index inserting a duplicate during a deploy overlap, and replicas booting at once. When every
-   * attempt fails, the collection is registered without the index so integrations keep working,
-   * and the next boot tries again.
+   * Create the subscriptions collection with its per-session unique index. A unique index covers
+   * every row, so a database that already holds duplicate rows from before the index rejects the
+   * DDL on both adapters. Those rows are left alone: the collection is then registered without
+   * the index so integrations keep working, and each start tries again until the duplicates are
+   * removed by hand. Replicas starting together can also fail one another's DDL; the index the
+   * other replica created still applies, because the database enforces it.
    */
   async #ensureSubscriptions(): Promise<void> {
-    let lastError: unknown;
-    for (let attempt = 0; attempt < SUBSCRIPTION_INDEX_ATTEMPTS; attempt++) {
-      try {
-        await this.ensureCollections([INTEGRATION_SUBSCRIPTIONS_SCHEMA]);
-        return;
-      } catch (error) {
-        lastError = error;
-      }
-      if (attempt === SUBSCRIPTION_INDEX_ATTEMPTS - 1) break;
-      try {
-        // The failed DDL left the collection unregistered, and ops refuse unregistered collections.
-        await this.ensureCollections([INTEGRATION_SUBSCRIPTIONS_TABLE]);
-        const removed = await this.#removeDuplicateSubscriptions();
-        if (removed > 0) {
-          console.warn(`[factory] removed ${removed} duplicate integration subscriptions before indexing them`);
-        }
-      } catch (error) {
-        lastError = error;
-      }
+    try {
+      await this.ensureCollections([INTEGRATION_SUBSCRIPTIONS_SCHEMA]);
+    } catch (error) {
+      // The failed DDL left the collection unregistered, and ops refuse unregistered collections.
+      await this.ensureCollections([INTEGRATION_SUBSCRIPTIONS_TABLE]);
+      console.warn(
+        `[factory] integration subscriptions stay without their unique index until a later start creates it: ${error instanceof Error ? error.message : error}`,
+      );
     }
-    await this.ensureCollections([INTEGRATION_SUBSCRIPTIONS_TABLE]);
-    console.warn(
-      `[factory] integration subscriptions stay without their unique index until a later start creates it: ${lastError instanceof Error ? lastError.message : lastError}`,
-    );
-  }
-
-  /**
-   * Delete all but one row per `(integration_id, target_key, session_id, thread_id)`. The row kept
-   * is an `open` one first, then one Factory manages for a change request the session authored,
-   * then the newest. When the kept row is not managed but a deleted one is, the kept row takes the
-   * `data.source` of the best-ranked managed row, so the session still gets the managed handling of
-   * inline reviewer comments in `integrations/github/webhook.ts`. The rest of its `data` stays.
-   * Rows without a session or thread are left alone, as the index ignores them. A group spanning
-   * several organizations is skipped and logged: deleting another organization's row is never
-   * correct, so the index stays uncreated and init falls back to booting without it.
-   *
-   * Safe on every boot and from several replicas at once because the read, the source copies and
-   * the deletes run in one transaction. On Postgres it is serializable, so a replica that raced
-   * another one retries against the committed result and finds nothing left to delete. libSQL
-   * ignores the isolation option; its transaction holds the client's single write lock, which
-   * serializes it against every other writer on that client. Returns the number deleted.
-   */
-  async #removeDuplicateSubscriptions(): Promise<number> {
-    return this.storage.withTransaction(
-      async ops => {
-        const rows = await ops.findMany<SubscriptionRow>('integration_subscriptions', {});
-        const groups = new Map<string, SubscriptionRow[]>();
-        for (const row of rows) {
-          if (row.session_id === null || row.thread_id === null) continue;
-          const key = JSON.stringify([row.integration_id, row.target_key, row.session_id, row.thread_id]);
-          const group = groups.get(key);
-          if (group) group.push(row);
-          else groups.set(key, [row]);
-        }
-        const crossOrganization: Array<{ integration: string; target: string; session: string | null }> = [];
-        const sourceFixes: Array<{ kept: SubscriptionRow; from: SubscriptionRow }> = [];
-        const losers = [...groups.values()].flatMap(group => {
-          if (group.length < 2) return [];
-          if (new Set(group.map(row => row.org_id)).size > 1) {
-            const [first] = group;
-            crossOrganization.push({
-              integration: first!.integration_id,
-              target: first!.target_key,
-              session: first!.session_id,
-            });
-            return [];
-          }
-          const [kept, ...rest] = [...group].sort(
-            (a, b) =>
-              Number(b.status === 'open') - Number(a.status === 'open') ||
-              Number(isManagedAuthoring(b)) - Number(isManagedAuthoring(a)) ||
-              b.created_at.getTime() - a.created_at.getTime() ||
-              (a.id < b.id ? 1 : a.id > b.id ? -1 : 0),
-          );
-          const managed = rest.find(isManagedAuthoring);
-          if (!isManagedAuthoring(kept!) && managed) sourceFixes.push({ kept: kept!, from: managed });
-          return rest.map(row => row.id);
-        });
-        for (const { kept, from } of sourceFixes) {
-          const data = (kept.data ?? {}) as Record<string, unknown>;
-          const { source } = from.data as { source: unknown };
-          await ops.updateMany('integration_subscriptions', { id: kept.id }, { data: { ...data, source } });
-        }
-        if (crossOrganization.length > 0) {
-          // The rows are named so an operator can find and resolve them by hand: until then the
-          // unique index cannot be created. Capped so one bad import cannot flood the log.
-          console.warn(
-            `[factory] ${crossOrganization.length} integration subscription groups share a session across organizations and keep their duplicates`,
-            crossOrganization.slice(0, 20),
-          );
-        }
-        if (losers.length === 0) return 0;
-        return ops.deleteMany('integration_subscriptions', { id: { in: losers } });
-      },
-      { isolationLevel: 'serializable' },
-    );
   }
 
   /**
