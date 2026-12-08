@@ -53,25 +53,53 @@ export interface SessionEnvironmentTeardown {
   command: string;
 }
 
+// Change request URLs set in this process since the session's state was last
+// recorded, by repository slug in lower case. A boot builds its state from
+// rows it read earlier, so `recordSessionEnvironment` merges these over it and
+// a change request opened during the boot is not lost. Only the URL is kept:
+// the boot reads the branch from the checkout itself.
+const unrecordedChangeRequests = new Map<string, Map<string, string>>();
+
+/**
+ * Record the state a boot materialized, replacing the previous one. Change
+ * request URLs set in this process since the last record are merged over it.
+ */
 export function recordSessionEnvironment(
   sessionId: string,
   state: SessionEnvironmentState,
   teardown: SessionEnvironmentTeardown[] = [],
 ): void {
-  environments.set(sessionId, { state, teardown });
+  const urls = unrecordedChangeRequests.get(sessionId);
+  unrecordedChangeRequests.delete(sessionId);
+  // A URL set here wins over the stored row the boot applied: it was set by
+  // this process after the boot read the rows, so it is the newer one.
+  const repositories = urls
+    ? state.repositories.map(repo => {
+        const changeRequestUrl = urls.get(repo.slug.toLowerCase());
+        return changeRequestUrl ? { ...repo, changeRequestUrl } : repo;
+      })
+    : state.repositories;
+  environments.set(sessionId, { state: urls ? { ...state, repositories } : state, teardown });
 }
 
 /**
  * Record what a source-control tool did in one environment repository (the
  * branch it pushed, the change request it opened) so the next signal snapshot
- * tells the agent. A no-op when the session's environment is not recorded in
- * this process or the slug is not part of it.
+ * tells the agent. A change request URL is also kept until the next
+ * `recordSessionEnvironment`, which a boot in progress would otherwise
+ * replace it with. Otherwise a no-op when the session's environment is not
+ * recorded in this process or the slug is not part of it.
  */
 export function updateSessionEnvironmentRepository(
   sessionId: string,
   slug: string,
   patch: { branch?: string; changeRequestUrl?: string },
 ): void {
+  if (patch.changeRequestUrl !== undefined) {
+    const urls = unrecordedChangeRequests.get(sessionId) ?? new Map<string, string>();
+    urls.set(slug.toLowerCase(), patch.changeRequestUrl);
+    unrecordedChangeRequests.set(sessionId, urls);
+  }
   const entry = environments.get(sessionId);
   if (!entry) return;
   const wanted = slug.toLowerCase();
@@ -135,10 +163,15 @@ export function clearSessionSandboxNote(sessionId: string): void {
   sentSandboxNotes.delete(sessionId);
 }
 
-/** Forget the session's environment state, its teardown commands and its build note. */
+/**
+ * Forget the session's environment state, its teardown commands, its build
+ * note and the change request URLs not yet recorded; the next boot reads
+ * those back from storage.
+ */
 export function clearSessionEnvironment(sessionId: string): void {
   environments.delete(sessionId);
   buildNotes.delete(sessionId);
+  unrecordedChangeRequests.delete(sessionId);
 }
 
 export function peekSessionEnvironment(sessionId: string): SessionEnvironmentState | undefined {
@@ -153,6 +186,7 @@ export function peekSessionEnvironmentTeardown(sessionId: string): SessionEnviro
 export function __clearSessionEnvironmentsForTests(): void {
   environments.clear();
   buildNotes.clear();
+  unrecordedChangeRequests.clear();
   sandboxNotes.clear();
   sentSandboxNotes.clear();
 }

@@ -169,6 +169,7 @@ import {
   FactoryEnvironmentStateProcessor,
   peekSessionEnvironment,
   peekSessionEnvironmentTeardown,
+  updateSessionEnvironmentRepository,
 } from './session/environment-state-processor.js';
 import type { SkillOverridesStorage } from './storage/domains/skill-overrides/base.js';
 import { createFactoryStorageForTests } from './storage/test-utils.js';
@@ -5293,6 +5294,33 @@ describe('factory environment sandbox context', () => {
       });
       expect(docs).toMatchObject({ slug: 'octocat/docs' });
       expect(docs).not.toHaveProperty('changeRequestUrl');
+    });
+
+    it('keeps a pull request opened while the boot runs in what the agent sees', async () => {
+      const { resolver } = environmentFixture({ links: twoLinks });
+      addProject({ setupCommand: 'pnpm i' });
+      addSession({ id: 'session-a', factoryProjectId: 'factory-1', branch: 'factory/issue-7' });
+      // The row the boot reads still names the earlier pull request.
+      mocks.sessionRepositories.push({
+        sessionId: 'session-a',
+        projectRepositoryId: 'link-2',
+        branch: 'factory/issue-7',
+        changeRequestUrl: 'https://github.com/octocat/docs/pull/4',
+      });
+      // The agent opens a pull request in `docs` after the boot read the stored rows.
+      mocks.syncEnvironmentRepository.mockImplementationOnce(async () => {
+        updateSessionEnvironmentRepository('session-a', 'octocat/docs', {
+          changeRequestUrl: 'https://github.com/octocat/docs/pull/5',
+        });
+        return { outcome: 'created' as const, branch: 'factory/issue-7' };
+      });
+
+      await boot(resolver);
+
+      expect(peekSessionEnvironment('session-a')?.repositories[1]).toMatchObject({
+        slug: 'octocat/docs',
+        changeRequestUrl: 'https://github.com/octocat/docs/pull/5',
+      });
     });
 
     it('still records the environment when the change requests cannot be read', async () => {
