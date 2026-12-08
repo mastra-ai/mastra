@@ -1,6 +1,6 @@
 import { knowledgeSearchWords } from '@internal/core/knowledge-compat';
 import { createKnowledgeUlid, KnowledgeNotFoundError } from './base';
-import { knowledgePositionBetween } from './pages';
+import { knowledgeItemTypeHidden, knowledgePositionBetween } from './pages';
 import type { KnowledgePage, KnowledgePageBodyLink, KnowledgeProvenance, KnowledgeReadScope } from './pages';
 import {
   checkKnowledgeSequenceLightItem,
@@ -279,9 +279,17 @@ export class InMemoryKnowledgeSequencesStorage extends KnowledgeSequencesStorage
     return this.getSequence({ pageId: sequenceId });
   }
 
-  /** Unstamped, or a stamp scope is live and readable under `read`. */
+  /**
+   * Its type isn't hidden in its sequence's home scope, and it is unstamped or a stamp scope is live
+   * and readable under `read`.
+   */
   #stampVisible(item: KnowledgeSequenceItemRecord, read: KnowledgeReadScope): boolean {
-    if (read === 'all' || item.stampScopeIds === null) return true;
+    if (read === 'all') return true;
+    if (item.type && read.hiddenItemTypes?.length) {
+      const home = this.lookup(this.lookup(item.sequenceId)?.page.scopeId ?? '')?.page;
+      if (!home || knowledgeItemTypeHidden(home, item.type, read)) return false;
+    }
+    if (item.stampScopeIds === null) return true;
     return item.stampScopeIds.some(id => {
       const found = this.lookup(id, read);
       return !!found?.readable && found.page.isScope && !found.page.deletedAt;

@@ -3052,7 +3052,8 @@ function sequenceTool(host: KnowledgePageToolHost, canRead: boolean) {
 
       if (args.op === 'append') {
         const { page, sequence } = await sequencePage(args.in!);
-        await run.require(await run.scopeOf(page), 'contributor', 'Appending an item');
+        const home = await run.scopeOf(page);
+        await run.requireItemWrite(home, args.type, 'Appending');
         const resolvedSchema = await itemWriteSchema(host, sequence);
         if (occurredAt) {
           const now = Date.now();
@@ -3102,16 +3103,20 @@ function sequenceTool(host: KnowledgePageToolHost, canRead: boolean) {
       const { page, sequence, item } = await itemAt(itemRef);
       const home = await run.scopeOf(page);
       const own = item.writtenBy === writer && item.externalId.startsWith(`agent:${encodeKnowledgeScopeId(agentId)}/`);
-      // An owner of the scope may remove anyone's item.
-      const moderating = args.op === 'remove' && knowledgeRoleAtLeast(await run.roleOn(home), 'owner');
+      const verb = args.op === 'edit' ? 'Editing' : 'Removing';
+      // An owner of the scope, or of the item's type where `itemTypeAccess` lists it, may remove anyone's item.
+      const moderating =
+        args.op === 'remove' && knowledgeRoleAtLeast((await run.itemRole(home, item.type)).role, 'owner');
       // Not yours (and, to remove, not an owner here): reads as if it weren't there.
       if (!own && !moderating) throw new KnowledgeNotFoundError(itemRef);
-      await run.require(home, 'contributor', args.op === 'edit' ? 'Editing an item' : 'Removing an item');
       if (item.deletedAt) throw new KnowledgeNotFoundError(itemRef);
-      // Ownership again on the locked record: the write must change the item the check passed.
+      if (!moderating) await run.requireItemWrite(home, item.type, verb);
+      if (args.op === 'edit' && (args.type ?? null) !== item.type) await run.requireItemWrite(home, args.type, verb);
+      // Ownership and type again on the locked record: the write must change the item the checks passed.
       const stillYours = async (tx: KnowledgeSequencesStorage) => {
         const now = await liveItem(tx, page.id, item.externalId);
         if (!now || (now.writtenBy !== writer && !moderating)) throw new KnowledgeNotFoundError(itemRef);
+        if (now.type !== item.type) throw new KnowledgeNotFoundError(itemRef);
         return now;
       };
 
