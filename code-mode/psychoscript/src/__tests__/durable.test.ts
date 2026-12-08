@@ -328,6 +328,13 @@ describe('nested approval', () => {
     // The repeated call starts over and asks for approval of its own refund.
     expect(afterDecline.filter(c => c.type === 'tool-call-approval').map(c => c.payload.toolName)).toEqual(['refund']);
     expect(ran.getOrder).toBe(2);
+
+    // One approval runs the repeated call's refund: its checkpoint counts it as the second
+    // invocation, not the declined one's (#32731).
+    const approved = await collect(await agent.approveToolCall({ runId: first.runId, toolCallId: 'call-exec' }));
+    expect(approved.some(c => c.type === 'tool-call-approval')).toBe(false);
+    expect(executeResult(approved)).toMatchObject({ success: true, result: { refunded: 'a', amount: 100 } });
+    expect(ran).toMatchObject({ getOrder: 2, refund: 1 });
   });
 
   it('asks again when a rerun finds the approval request was never handed to the agent run', async () => {
@@ -456,6 +463,49 @@ describe('nested approval', () => {
     const result = await tool.execute!({ code: DELEGATING_PROGRAM }, context);
     expect(result).toMatchObject({ success: true, result: { delegated: { approved: true } } });
     expect(ran.delegating.map(call => call.resumeData)).toEqual([undefined, { approved: true }]);
+  });
+
+  // #32731: the sub-agent's program parked before its step's message joined the sub-agent's
+  // conversation, so the first approval was refused and asked again.
+  it("runs a sub-agent's gated nested call on the supervisor's first approval", async () => {
+    const { tools, ran } = shopTools();
+    const storage = new InMemoryStore();
+    const shop = new Agent({
+      id: 'shop',
+      name: 'shop',
+      description: 'Refunds orders',
+      instructions: 'Help with orders.',
+      model: programModel(REFUND_PROGRAM).model,
+      tools,
+      memory: new MockMemory({ storage }),
+      inputProcessors: [new PsychoscriptCodeModeProcessor()],
+    });
+    const supervisor = new Agent({
+      id: 'supervisor',
+      name: 'supervisor',
+      instructions: 'Delegate order work to shop.',
+      model: scriptedModel((prompt, index) =>
+        index === 0
+          ? { toolCall: { id: 'call-sub', name: 'agent-shop', input: { prompt: 'Refund order a' } } }
+          : { text: 'Refunded.' },
+      ).model,
+      agents: { shop },
+      memory: new MockMemory({ storage }),
+    });
+    new Mastra({ agents: { supervisor, shop }, storage, cache: new SharedTestCache(), logger: false });
+    const memory = { thread: 'thread-sub', resource: 'user-1' };
+
+    const first = await supervisor.stream('Refund order a', { memory });
+    const approval = (await collect(first)).find(c => c.type === 'tool-call-approval');
+    expect(approval?.payload).toMatchObject({ toolName: 'refund' });
+    expect(ran).toMatchObject({ getOrder: 1, refund: 0 });
+
+    const resumed = await collect(
+      await supervisor.approveToolCall({ runId: first.runId, toolCallId: approval!.payload.toolCallId, memory }),
+    );
+
+    expect(resumed.some(c => c.type === 'tool-call-approval')).toBe(false);
+    expect(ran).toMatchObject({ getOrder: 1, refund: 1 });
   });
 });
 
@@ -1017,6 +1067,33 @@ describe('approval evidence', () => {
       { code: REFUND_PROGRAM },
       agentContext({ getMessages: () => [...earlier, ...conversation({ state: 'call', pendingApproval: false })] }),
     );
+    expect(result).toMatchObject({ success: true, result: { refunded: 'a', amount: 100 } });
+    expect(ran).toMatchObject({ getOrder: 1, refund: 1 });
+  });
+
+  it.each([
+    ['an empty conversation', () => []],
+    ['one missing the earlier invocation', () => conversation({ state: 'call', pendingApproval: false })],
+  ])("doesn't rerun finished calls after a run that read %s", async (_name, partial) => {
+    // A run that reads fewer invocations counts a lower one; saving that count would make the next
+    // full read discard the checkpoint as an earlier invocation's and start the program over.
+    const earlier = conversation({ state: 'output-denied', pendingApproval: false }).map(message => ({
+      ...message,
+      id: 'assistant-0',
+      createdAt: new Date(500),
+    }));
+    const full = () => [...earlier, ...conversation({ state: 'call', pendingApproval: false })];
+    const { tools, ran } = shopTools();
+    const tool = createPsychoscriptTool({ tools, cache: new SharedTestCache() });
+    const suspends: unknown[] = [];
+
+    await tool.execute!({ code: REFUND_PROGRAM }, agentContext({ suspends, getMessages: full }));
+    // Counts don't match on a partial read, so it asks again from the checkpoint.
+    await tool.execute!({ code: REFUND_PROGRAM }, agentContext({ suspends, getMessages: partial }));
+    expect(suspends).toHaveLength(2);
+    expect(ran).toMatchObject({ getOrder: 1, refund: 0 });
+
+    const result = await tool.execute!({ code: REFUND_PROGRAM }, agentContext({ getMessages: full }));
     expect(result).toMatchObject({ success: true, result: { refunded: 'a', amount: 100 } });
     expect(ran).toMatchObject({ getOrder: 1, refund: 1 });
   });
