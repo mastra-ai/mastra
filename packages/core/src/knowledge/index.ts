@@ -44,6 +44,7 @@ import type {
   RunKnowledgeImportOptions,
   RunKnowledgeImportResult,
 } from './importers';
+import { knowledgeImporterPropertySchemas } from './importers/define';
 import { createLocalKnowledgeImporterHost } from './importers/local-host';
 import type { KnowledgeImporterServiceHost, LocalKnowledgeImporterHostOptions } from './importers/local-host';
 export type { KnowledgeImporterServiceHost, KnowledgeImporterServiceStartOptions } from './importers/local-host';
@@ -184,8 +185,15 @@ export class Knowledge extends MastraBase {
     if (config.vector && config.embedder) {
       this.#semantic = new KnowledgeSemanticIndex(config.vector, config.embedder, config.embedderOptions);
     }
+    const configured = config.propertySchemas === undefined ? {} : checkKnowledgeSchemas(config.propertySchemas);
     this.#schemas = new KnowledgeSchemaRuntime(
-      config.propertySchemas === undefined ? {} : checkKnowledgeSchemas(config.propertySchemas),
+      {
+        ...knowledgeImporterPropertySchemas(
+          (config.importers ?? []).map(importer => importer.constructor as KnowledgeImporterClass),
+          configured,
+        ),
+        ...configured,
+      },
       () => this.getStorage(),
       message => this.logger.warn(message),
     );

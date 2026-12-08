@@ -1,7 +1,10 @@
 import type { JSONSchema7 } from 'json-schema';
 import { standardSchemaToJSONSchema, toStandardSchema } from '../../schema';
 import type { InferPublicSchema, PublicSchema, StandardSchemaWithJSON } from '../../schema';
+import { checkKnowledgeSchemas, KnowledgeSequenceSchemaInvalidError } from '../../storage/domains/knowledge/schemas';
+import type { KnowledgePropertySchema } from '../../storage/domains/knowledge/schemas';
 import { createStandardSchemaIssuesError } from '../../tools/validation';
+import { canonicalJson } from './host';
 import type { KnowledgeImporterRunBinding } from './host';
 import { EMPTY_KNOWLEDGE_IMPORTER_SETTINGS_SCHEMA, jsonSchemaRefs } from './manifest';
 import type { KnowledgeImporterManifest } from './manifest';
@@ -96,6 +99,12 @@ export interface KnowledgeImporterDefinitionInput<TSchema, TSlot extends string>
   iconUrl?: string;
   settings?: TSchema;
   credentials?: Record<TSlot, KnowledgeImporterCredentialSlot>;
+  /**
+   * Property schemas the importer's sequences name in `itemSchema`, by name, so a binding needs no
+   * config entry for them. Knowledge config `propertySchemas` wins over an importer's schema of the
+   * same name; two importers may declare the same name only with the same schema.
+   */
+  propertySchemas?: Record<string, KnowledgePropertySchema>;
 }
 
 /** The checked definition an importer class carries, read without constructing it. @experimental */
@@ -105,6 +114,8 @@ export interface KnowledgeImporterDefinition<TSettings = unknown, TSlot extends 
   readonly description?: string;
   readonly iconUrl?: string;
   readonly credentials: Readonly<Record<TSlot, Required<KnowledgeImporterCredentialSlot>>>;
+  /** The checked `propertySchemas` the importer declares; `{}` when it declares none. */
+  readonly propertySchemas: Readonly<Record<string, KnowledgePropertySchema>>;
   /** Validates a binding's settings against the definition's schema. */
   parseSettings(value: unknown): Promise<TSettings>;
   /** Checks a binding supplies exactly the declared slots, each a non-empty string. */
@@ -340,6 +351,17 @@ function defineImporter<TSchema extends PublicSchema<any, any> | undefined, TSlo
     }
   }
 
+  let propertySchemas: Record<string, KnowledgePropertySchema> = {};
+  if (input.propertySchemas !== undefined) {
+    try {
+      propertySchemas = checkKnowledgeSchemas(structuredClone(input.propertySchemas));
+    } catch (error) {
+      if (error instanceof KnowledgeSequenceSchemaInvalidError) error.message = `Importer "${id}": ${error.message}`;
+      throw error;
+    }
+  }
+  const hasPropertySchemas = Object.keys(propertySchemas).length > 0;
+
   const manifest: KnowledgeImporterManifest = {
     id,
     label,
@@ -352,7 +374,9 @@ function defineImporter<TSchema extends PublicSchema<any, any> | undefined, TSlo
         { ...declared },
       ]),
     ),
+    ...(hasPropertySchemas && { propertySchemas: structuredClone(propertySchemas) }),
   };
+  Object.freeze(propertySchemas);
 
   return Object.freeze({
     id,
@@ -360,6 +384,7 @@ function defineImporter<TSchema extends PublicSchema<any, any> | undefined, TSlo
     description,
     iconUrl,
     credentials,
+    propertySchemas,
     async parseSettings(value: unknown): Promise<SettingsOf<TSchema>> {
       if (!settingsSchema) {
         const empty = value === undefined || (isPlainObject(value) && Object.keys(value).length === 0);
@@ -413,6 +438,34 @@ function isPlainObject(value: unknown): value is Record<string, unknown> {
  *
  * @experimental
  */
+/**
+ * The property schemas a set of importer classes declares, merged by name, leaving out names
+ * `configured` declares (config wins). Two importers may declare one name only with the same schema.
+ * @internal
+ */
+export function knowledgeImporterPropertySchemas(
+  importers: readonly KnowledgeImporterClass[],
+  configured: Readonly<Record<string, unknown>> = {},
+): Record<string, KnowledgePropertySchema> {
+  const merged: Record<string, KnowledgePropertySchema> = {};
+  const declaredBy = new Map<string, string>();
+  for (const importer of importers) {
+    for (const [name, schema] of Object.entries(importer.definition.propertySchemas ?? {})) {
+      if (Object.hasOwn(configured, name)) continue;
+      const first = declaredBy.get(name);
+      if (first === undefined) {
+        merged[name] = schema;
+        declaredBy.set(name, importer.id);
+      } else if (canonicalJson(merged[name]) !== canonicalJson(schema)) {
+        throw new KnowledgeImporterDefinitionError(
+          `Importers "${first}" and "${importer.id}" declare different property schemas named "${name}". Rename one, or declare "${name}" in Knowledge config \`propertySchemas\` to choose.`,
+        );
+      }
+    }
+  }
+  return merged;
+}
+
 export function knowledgeImporterRegistry(
   importers: readonly KnowledgeImporterClass[],
 ): ReadonlyMap<string, KnowledgeImporterClass> {
