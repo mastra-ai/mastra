@@ -220,6 +220,20 @@ describe('readKnowledgePage', () => {
     expect(await readKnowledgePage(store, { pageId: roadmap.id, read: supportOnly })).toBeNull();
   });
 
+  it('returns null for a deleted page, by id or by ref, as for one that never existed', async () => {
+    const { store, policy } = await seed();
+    await store.deletePage({ id: policy.id, expectedVersion: policy.version, deletedBy: 'host' });
+    expect(await readKnowledgePage(store, { pageId: policy.id, read: 'all' })).toBeNull();
+    expect(await readKnowledgePage(store, { pageId: policy.id, read: supportOnly })).toBeNull();
+    expect(await readKnowledgePageGraph(store, { rootId: policy.id, read: 'all' })).toBeNull();
+    expect(await readKnowledgePageLinks(store, { pageId: policy.id, read: 'all' })).toEqual({
+      edges: [],
+      pages: [],
+      truncated: false,
+    });
+    expect((await listKnowledgeTreeChildren(store, { parentId: policy.id, read: 'all' })).pages).toEqual([]);
+  });
+
   it('hides a note that mentions a page the caller cannot read', async () => {
     const { store, billing } = await seed();
     const owner = await readKnowledgePage(store, { pageId: billing.id, read: 'all' });

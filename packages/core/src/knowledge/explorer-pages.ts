@@ -164,7 +164,7 @@ export async function listKnowledgeTreeChildren(
   input: { parentId: string | null; read: KnowledgeReadScope; cursor?: string; limit?: number },
 ): Promise<KnowledgeTreeChildren> {
   const { parentId, read, cursor, limit } = input;
-  if (parentId !== null && !(await store.getPage({ id: parentId, read }))) {
+  if (parentId !== null && !(await livePage(store, parentId, read))) {
     return { pages: [], truncated: false };
   }
   const scopes =
@@ -255,12 +255,21 @@ export interface KnowledgePageView {
 }
 
 /**
+ * The page with this id when `read` can see it and it is live. The store's id lookup also returns deleted
+ * and merged-away pages, for structure walks; explorer reads treat those as not found.
+ */
+async function livePage(store: Pick<KnowledgePageStore, 'getPage'>, id: string, read: KnowledgeReadScope) {
+  const page = await store.getPage({ id, read });
+  return page && !page.deletedAt && !page.mergedInto ? page : null;
+}
+
+/**
  * A page by id, or by the reference a tool result names it with: a scope address (`site:mastra`) or
  * `<scope>#<key>[/<key>…]`. Read-gated like the id lookup: an unreadable scope or page is not found.
  * Scope addresses and refs always hold a `:`, which page ids never do, so an id never takes the ref path.
  */
 async function pageByIdOrRef(store: KnowledgePageStore, ref: string, read: KnowledgeReadScope) {
-  const byId = await store.getPage({ id: ref, read });
+  const byId = await livePage(store, ref, read);
   if (byId || !ref.includes(':')) return byId;
   const parsed = ref.includes('#') ? parseKnowledgePageRef(ref) : { scope: ref, path: [] };
   if (!parsed) return null;
@@ -427,7 +436,7 @@ export async function readKnowledgePageGraph(
   if (rootId === null) {
     queue = [null];
   } else {
-    const root = await store.getPage({ id: rootId, read });
+    const root = await livePage(store, rootId, read);
     if (!root) return null;
     add(root);
     queue = [root.id];
@@ -651,7 +660,7 @@ export async function readKnowledgePageLinks(
   store: KnowledgePageStore,
   input: { pageId: string; read: KnowledgeReadScope; direction?: 'in' | 'out' | 'both' },
 ): Promise<KnowledgePageLinks | null> {
-  if (!(await store.getPage({ id: input.pageId, read: input.read }))) return { edges: [], pages: [], truncated: false };
+  if (!(await livePage(store, input.pageId, input.read))) return { edges: [], pages: [], truncated: false };
   let listed: KnowledgePageLinkEdge[];
   try {
     listed = await store.listPageLinks({
