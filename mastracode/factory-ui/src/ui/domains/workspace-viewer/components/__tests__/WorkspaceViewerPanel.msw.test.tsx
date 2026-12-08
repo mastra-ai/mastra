@@ -4,7 +4,7 @@ import type { UserEvent } from '@testing-library/user-event';
 import { http, HttpResponse } from 'msw';
 import { describe, expect, it } from 'vitest';
 
-import type { WorkspaceChangePatches, WorkspaceChangesScope } from '@internal/factory-contract';
+import type { WorkspaceChangePatches, WorkspaceChanges, WorkspaceChangesScope } from '@internal/factory-contract';
 import { server } from '../../../../../../e2e/ui/msw-server';
 import { openPropertiesMenu, openPropertySubmenu } from '../../../../../../e2e/ui/properties-menu';
 import { TEST_BASE_URL, renderWithProviders, waitForMutationsIdle } from '../../../../../../e2e/ui/render';
@@ -442,7 +442,7 @@ describe('WorkspaceViewerPanel', () => {
                   available: true,
                   entries: [{ name: 'README.md', path: 'README.md', type: 'file' }],
                 }
-              : { workspacePath: WORKSPACE, path: '', available: false, entries: [] },
+              : { workspacePath: WORKSPACE, path: '', available: false, reason: 'unsupported', entries: [] },
           ),
         ),
         http.post(`${TEST_BASE_URL}/web/user-sessions/:sessionId/sandbox/start`, ({ params }) => {
@@ -456,7 +456,9 @@ describe('WorkspaceViewerPanel', () => {
       renderWithProviders(<WorkspaceViewerPanel workspacePath={WORKSPACE} />);
       await openFiles(user);
 
-      expect(await screen.findByText(/The sandbox isn.t running/)).toBeInTheDocument();
+      expect(
+        await screen.findByText("This server can't read the sandbox until the workspace is opened here."),
+      ).toBeInTheDocument();
       expect(starts).toEqual([]);
 
       await user.click(screen.getByRole('button', { name: 'Wake sandbox' }));
@@ -747,23 +749,29 @@ describe('WorkspaceViewerPanel', () => {
     });
   });
 
-  describe('when the session sandbox is not running', () => {
-    it('offers to wake the sandbox instead of pretending changes are pending', async () => {
+  describe('when the session workspace cannot be read', () => {
+    it.each([
+      // A server that predates `reason` meant the sandbox wasn't running.
+      [undefined, /The sandbox isn.t running/, true],
+      ['gone', 'The sandbox no longer exists.', true],
+      ['not-started', "This workspace isn't open right now.", true],
+      // The sandbox is up and git failed, so waking it can't help.
+      ['unreadable', /Git couldn.t read this checkout/, false],
+    ] as const)('says why changes are unavailable (%s)', async (reason, message, offersWake) => {
       installHandlers();
       // Changes are the live-VM-backed surface: the server reports
-      // `available: false` when no session sandbox is running (nothing is
-      // ever provisioned by browsing).
+      // `available: false` when it can't read the session's checkout without
+      // starting its sandbox (nothing is ever provisioned by browsing).
+      const unavailable = { workspacePath: WORKSPACE, available: false, ...(reason ? { reason } : {}), changes: [] };
       server.use(
-        http.get(CHANGES_URL, () => HttpResponse.json({ workspacePath: WORKSPACE, available: false, changes: [] })),
+        http.get(CHANGES_URL, () => HttpResponse.json(unavailable satisfies WorkspaceChanges)),
         http.get(PATCHES_URL, () =>
           HttpResponse.json({
-            workspacePath: WORKSPACE,
-            available: false,
-            changes: [],
+            ...unavailable,
             scope: 'branch',
             patches: {},
             omittedPatches: {},
-          }),
+          } satisfies WorkspaceChangePatches),
         ),
       );
       const user = userEvent.setup();
@@ -772,8 +780,8 @@ describe('WorkspaceViewerPanel', () => {
 
       await user.click(await screen.findByRole('button', { name: 'Changes, unavailable' }));
 
-      expect(await screen.findByText(/The sandbox isn.t running/)).toBeInTheDocument();
-      expect(screen.getByRole('button', { name: 'Wake sandbox' })).toBeInTheDocument();
+      expect(await screen.findByText(message)).toBeInTheDocument();
+      expect(screen.queryByRole('button', { name: 'Wake sandbox' }) !== null).toBe(offersWake);
     });
   });
 });

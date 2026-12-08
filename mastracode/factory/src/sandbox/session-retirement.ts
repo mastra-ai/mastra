@@ -16,9 +16,11 @@ import type {
 import type { WorkItemsStorage } from '../storage/domains/work-items/base.js';
 import { requireExec } from './materialization.js';
 import {
+  boundedError,
   clearFailedSetupCommands,
   clearFailedSetupMarkers,
   dropFailedSetupMarkersOnNextStart,
+  dropSessionSandboxAttachment,
   evictSessionSandbox,
   forgetSessionSandboxVmId,
   peekSessionSandbox,
@@ -72,12 +74,6 @@ export interface RetireSessionInput {
   orgId: string;
   sessionId: string;
   deleteSession: boolean;
-}
-
-function boundedError(error: unknown): string {
-  const detail = error instanceof Error ? error.message : String(error);
-  if (detail.length <= 2000) return detail;
-  return `${detail.slice(0, 200)}...${detail.slice(-1797)}`;
 }
 
 /**
@@ -149,7 +145,8 @@ export class SessionRetirementCoordinator {
    * its work-item refs, so the session's next start resumes the same sandbox.
    * Unlike retirement no teardown command runs, because a resume does not
    * run setup again. Reaches the VM by identity when this process never
-   * attached to it.
+   * attached to it, and drops any read-only attachment so the next read
+   * attaches to the VM as it is after the stop.
    */
   async stopSessionSandbox(input: Omit<RetireSessionInput, 'deleteSession' | 'workItems'>): Promise<void> {
     await this.#withSessionLock(input.sessionId, async () => {
@@ -159,6 +156,7 @@ export class SessionRetirementCoordinator {
         if (peekSessionSandbox(session.id)) await releaseSessionSandbox({ sessionId: session.id });
         else await this.#releaseDetachedSandbox({ ...input, deleteSession: false }, session);
       } finally {
+        dropSessionSandboxAttachment(session.id);
         await this.#invalidate(session);
         await this.#unload(session);
       }
@@ -221,7 +219,9 @@ export class SessionRetirementCoordinator {
 
   /**
    * Resolves `true` when the session had a sandbox and releasing it
-   * succeeded. Drops the session's replaced-VM note either way.
+   * succeeded. Either way, drops the session's replaced-VM note and evicts
+   * its instances in this process, including a read-only attachment the
+   * detached release path would otherwise leave.
    */
   async #retireSession(input: RetireSessionInput): Promise<boolean> {
     const session = await input.sourceControl.sessions.getBySessionId(input.sessionId);
@@ -231,6 +231,7 @@ export class SessionRetirementCoordinator {
     try {
       released = await this.#teardownSessionSandbox(input, session);
     } finally {
+      evictSessionSandbox(session.id);
       await this.#invalidate(session);
       await this.#unload(session);
       // The idle unload keeps the note; a retired session has no use for it.
@@ -389,8 +390,8 @@ export class SessionRetirementCoordinator {
   /**
    * Replace this process's VM for the session. Removes the failure markers of
    * a local sandbox first, and has its next start drop them again, then
-   * forgets the failed setup commands, the VM id recorded against the old VM
-   * and the replaced-VM note.
+   * forgets the failed setup commands, the VM id recorded against the old VM,
+   * the replaced-VM note and any read-only attachment to the old VM.
    */
   async #resetSessionSandbox(input: RecreateSessionSandboxInput): Promise<'reset' | 'not-found' | 'not-here'> {
     const session = await input.sourceControl.sessions.getBySessionId(input.sessionId);
@@ -416,6 +417,10 @@ export class SessionRetirementCoordinator {
     // The user asked for the new VM, so its first start is not news to the agent.
     forgetSessionSandboxVmId(session.id);
     clearSessionSandboxNote(session.sessionId);
+    // A read-only attachment would still point at the destroyed VM.
+    // Constructing the session's instance dropped any earlier one; this
+    // covers one made since.
+    dropSessionSandboxAttachment(session.id);
     // Re-read: a start that settled while this reset waited may have stored a newer workdir.
     const latest = await input.sourceControl.sessions.getBySessionId(input.sessionId);
     await input.sourceControl.sessions.setSandbox({
