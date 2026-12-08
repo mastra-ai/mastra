@@ -115,6 +115,13 @@ await factory.upsertBoard(
         key: 'queued',
         name: 'Queued',
         kind: 'resting',
+        nextPhases: ['building'],
+      },
+      {
+        key: 'building',
+        name: 'Building',
+        kind: 'working',
+        runner: { skill: 'factory-build', context: 'work' },
         nextPhases: ['checking'],
       },
       {
@@ -122,13 +129,20 @@ await factory.upsertBoard(
         name: 'Checking',
         kind: 'working',
         runner: {
-          skill: 'factory-review',
-          context: 'quality-checker',
-          instructions: 'Review the card against the repository, then record a verdict.',
+          skill: 'factory-self-review',
+          context: 'review',
+          instructions: 'Review the branch against the card, then report an outcome.',
         },
-        tools: ['factory_record_review_verdict'],
-        exitTool: 'factory_record_review_verdict',
-        nextPhases: ['done', 'queued'],
+        // Only Checking may open a change request, and opening it reports `pass`.
+        tools: ['source_control_create_change_request'],
+        exitTool: { id: 'source_control_create_change_request', outcome: 'pass' },
+        // `pass` keeps the card here while its change request is open, and the merge moves it to Done.
+        outcomes: [
+          { key: 'pass', label: 'Passed', to: 'checking' },
+          { key: 'fix', label: 'Needs fixes', to: 'building' },
+          { key: 'park', label: 'Needs a person', to: 'queued' },
+        ],
+        nextPhases: ['done', 'building', 'queued'],
       },
       { key: 'done', name: 'Done', kind: 'terminal' },
     ],
@@ -149,7 +163,7 @@ The deprecated ways to install boards still load, so older projects keep working
 - `defineBoard()` and the constructor's `boards` array seed a project only when it stores no boards yet.
 - `includeDefaultBoards` is ignored. A project with no boards gets the Work board.
 - Phase `onEnter` and `onExit` handlers are ignored. A phase starts its run from `runner.skill`.
-- `role` is replaced by `runner.context`, `title` by `name`, and `next` by `nextPhases`. `outcomes` is replaced by `nextPhases`. `transitionPolicy` still runs when a board sets one, but phase `nextPhases` and `exitTool` express the same rules.
+- `role` is replaced by `runner.context`, `title` by `name`, and `next` by `nextPhases`. An `outcomes` object that maps keys to phases is replaced by the `outcomes` list or `nextPhases`. `transitionPolicy` still runs when a board sets one, but phase `nextPhases` and `exitTool` express the same rules.
 
 ## React to tool results
 

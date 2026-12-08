@@ -49,6 +49,8 @@ export const BOARD_METADATA_KEYS = [
   'pullRequestHeadDeliveryId',
   'mergeRequestEvents',
   // Review state.
+  'outcomeCounts',
+  'outcomeRecords',
   'reviewVerdict',
   'reviewedAt',
   'reviewedHeadSha',

@@ -1,10 +1,11 @@
 import { isPullRequestCard, workItemSource } from '@internal/factory-contract';
+import type { FactoryPhaseTool } from '@internal/factory-contract';
 
 import type { RequestContext } from '@mastra/core/request-context';
 import { toBoardSource } from '../boards/project-boards.js';
 import type { ProjectBoardSource } from '../boards/project-boards.js';
 import type { BoardRegistry } from '../boards/registry.js';
-import { cardBoardFlow } from '../boards/semantics.js';
+import { boardForWorkItem, grantsTool } from '../boards/semantics.js';
 import { resolveFactorySessionAddress } from '../rules/binding-context.js';
 import type { IntakeStorage } from '../storage/domains/intake/base.js';
 import type { SourceControlStorageHandle } from '../storage/domains/source-control/base.js';
@@ -29,32 +30,39 @@ async function boundCard(requestContext: RequestContext | undefined, workItems: 
 }
 
 /**
- * The head self-review approved for the session's card, which a change request must open at.
- * `undefined` leaves the change request ungated (the card's board has no self-review phase, or
- * the change request is in a repository other than the card's); `null` blocks it until
- * self-review approves.
+ * Why the session's card may not call `tool` for `target`, or `undefined` when it may: the card's
+ * current phase grants it, no phase of its board does, the session works no card, the call
+ * targets a repository other than the card's, the card is a pull request's own card, or its change
+ * request is already open.
  */
-export async function selfReviewApprovedHead(options: {
+export async function phaseToolRefusal(options: {
   requestContext: RequestContext | undefined;
   workItems: WorkItemsStorage;
   boards: BoardRegistry | ProjectBoardSource;
+  tool: FactoryPhaseTool;
   target: ChangeTarget;
-}): Promise<string | null | undefined> {
+}): Promise<string | undefined> {
   const bound = await boundCard(options.requestContext, options.workItems);
   if (!bound) return undefined;
   const { binding, item } = bound;
-  // Self-review covers the card's repository: the one it names, else the session's own.
+  // The grant covers the card's repository: the one it names, else the session's own.
   const cardRepository = typeof item.metadata?.repository === 'string' ? item.metadata.repository : undefined;
   if (cardRepository !== undefined ? cardRepository !== options.target.slug : !options.target.ownRepository) {
     return undefined;
   }
-  const boards = await toBoardSource(options.boards).load(binding);
-  if (cardBoardFlow(boards, item).selfReview === undefined) return undefined;
-  // A pull request's own card is reviewed, never self-reviewed.
   if (isPullRequestCard({ source: workItemSource(item.externalSource) })) return undefined;
   if (typeof item.metadata?.openPullRequestNumber === 'number') return undefined;
-  const sha = item.metadata?.selfReviewedHeadSha;
-  return item.metadata?.selfReviewVerdict === 'approve' && typeof sha === 'string' ? sha : null;
+  const boards = await toBoardSource(options.boards).load(binding);
+  const board = boards.get(boardForWorkItem(item));
+  if (!board || item.stages.length !== 1) return undefined;
+  const stage = item.stages[0]!;
+  // A board that grants the tool in no phase leaves it to every phase.
+  const granting = Object.values(board.phases)
+    .filter(phase => grantsTool(phase, options.tool))
+    .map(phase => phase.name);
+  if (granting.length === 0 || grantsTool(board.phases[stage], options.tool)) return undefined;
+  const here = board.phases[stage]?.name ?? stage;
+  return `${here} does not grant ${options.tool}; only ${granting.join(', ')} may call it. Report this phase's outcome instead.`;
 }
 
 /**

@@ -180,13 +180,13 @@ import {
   resolveFactorySessionAddress,
   restorePromptCheckoutTrust,
 } from './rules/binding-context.js';
+import { resolveSessionUiOrigin } from './rules/change-request-facts.js';
 import { FactoryDecisionDispatcher } from './rules/dispatcher.js';
 import { assertNoRuleOverrides } from './rules/event-rules.js';
 import type { FactoryRuleActor } from './rules/index.js';
 import { createPhaseGoalEnder } from './rules/phase-goal.js';
 import { observeSessionPhaseOutcome } from './rules/phase-outcome-move.js';
 import { FactoryPhaseStateProcessor, reportMemorySettingsUnavailable } from './rules/processor.js';
-import { createReviewSourceTool, resolveReviewSourceUiOrigin } from './rules/review-source-tool.js';
 import { createTerminalStageCleanup } from './rules/terminal-cleanup.js';
 import { createFactoryOutcomeTools } from './rules/tools.js';
 import { FactoryTransitionService } from './rules/transition-service.js';
@@ -219,7 +219,7 @@ import { FactoryReplyCredentialProcessor } from './session/reply-credential-proc
 import { migrateSessionResources, privatizeOwnerResourceSessions } from './session/resource-migration.js';
 import { resolveRoutedModelDefaults, resolveSessionModelRoute } from './session/routed-model-defaults.js';
 import { observeSessionRunEnd, waitForSessionRunAudit } from './session/run-audit.js';
-import { recordRunRepositoryChoice, selfReviewApprovedHead } from './session/self-review-gate.js';
+import { phaseToolRefusal, recordRunRepositoryChoice } from './session/self-review-gate.js';
 import { registerSessionHydration } from './session/session-hydration.js';
 import { sessionMemoryResourceId, sessionStampCounts } from './session/session-threads.js';
 import { createSessionActivityMiddleware, SessionUnloader } from './session/session-unloader.js';
@@ -2013,6 +2013,12 @@ export class MastraFactory {
           configVersion,
           storage: workItemsStorage,
           boards: boards,
+          // The phase signal links the session so a published review can be traced back to the
+          // run that produced it. A person opens that link from a GitHub/GitLab comment, so it needs
+          // the UI host (as Slack's session deep-links do): in a separate-SPA deployment the public
+          // origin is the API host. Unset or blank (`.env.schema` ships `MASTRACODE_PUBLIC_URL=`)
+          // leaves the link out rather than publish an API or localhost origin.
+          uiOrigin: resolveSessionUiOrigin(process.env.MASTRACODE_PUBLIC_URL),
           loadMemorySettings,
           defaultThinkingLevel: async requestContext => (await resolveRoutedDefaults(requestContext)).thinkingLevel,
           onBoundThreadRun: () => this.#dispatcher?.noteBoundThreadRun(),
@@ -2364,8 +2370,8 @@ export class MastraFactory {
                 ...(workItemsStorage
                   ? {
                       workItem: {
-                        selfReviewApprovedHead: target =>
-                          selfReviewApprovedHead({ requestContext, workItems: workItemsStorage, boards, target }),
+                        phaseToolRefusal: (tool, target) =>
+                          phaseToolRefusal({ requestContext, workItems: workItemsStorage, boards, tool, target }),
                         recordRepository: (sourceControl, target) =>
                           recordRunRepositoryChoice({
                             requestContext,
@@ -2418,36 +2424,6 @@ export class MastraFactory {
                 // Only offered while the source-control domain is ready — a
                 // throwing lookup would abort recovery's catch block and also
                 // skip the metadata baseRef fallback.
-                ...(storage.isDomainReady('source-control') ? { sessions: sourceControlSessions } : {}),
-              }),
-            );
-            // Review-role sessions get `factory_review_source` so the
-            // published review can carry the session URL that produced it
-            // — the affordance that lets a suspicious review (e.g. one
-            // that lands on the wrong PR) be traced back to its run.
-            //
-            // The session URL is browser-facing (a human opens it from a
-            // GitHub/GitLab review comment), so it needs the UI host —
-            // the same origin Slack session deep-links resolve against
-            // (`integrations/slack/slack.ts:168-171`, `:809-812`). In a
-            // separate-SPA deployment `publicUrl` (i.e. `publicOrigin`)
-            // is the API host, so we read `MASTRACODE_PUBLIC_URL` and
-            // mirror Slack's behavior: when it is unset, pass `null` so
-            // the tool is omitted from the toolset rather than fall back
-            // to the API/localhost origin and publish that URL into a
-            // public review body. The skill's tool-not-available branch
-            // handles the absence as stop-don't-publish. Blank counts as
-            // unset: `.env.schema` ships `MASTRACODE_PUBLIC_URL=`, so an
-            // empty/whitespace value must not register the tool with a
-            // hostless `sessionUrl`.
-            const reviewSourceUiOrigin = resolveReviewSourceUiOrigin(process.env.MASTRACODE_PUBLIC_URL);
-            mergeTools(
-              'factory-review-source',
-              await createReviewSourceTool({
-                requestContext,
-                storage: workItemsStorage,
-                uiOrigin: reviewSourceUiOrigin,
-                boards,
                 ...(storage.isDomainReady('source-control') ? { sessions: sourceControlSessions } : {}),
               }),
             );

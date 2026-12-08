@@ -119,7 +119,7 @@ describe('withKind', () => {
     kind: 'working',
     runner: { skill: 'factory-plan', context: 'work' },
     exitTool: { id: 'submit_plan', autoApprove: true },
-    tools: ['factory_review_source'],
+    tools: ['source_control_create_change_request'],
     autoStart: true,
     nextPhases: ['done'],
   };

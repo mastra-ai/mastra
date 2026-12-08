@@ -1,7 +1,7 @@
 import { boardFlow, workBoard as workBoardDefinition } from '@mastra/factory/boards';
 import type { InstalledBoard } from '@mastra/factory/boards';
 import { compileStoredBoard } from '@mastra/factory/boards/stored-board';
-import { workSeedWithSelfReview } from '@mastra/factory/boards/work-migrations';
+import { withReviewOutcomes, workSeedWithSelfReview } from '@mastra/factory/boards/work-migrations';
 import { workSeedWithTriage } from '@mastra/factory/boards/work-seeds';
 
 import type { BoardCatalogResponse, InstalledBoardInfo } from '../../src/api/types';
@@ -103,7 +103,7 @@ export function catalogInfo(board: InstalledBoard, extra: Partial<InstalledBoard
  * Work dropped Triage, read off the real seed: most projects hold this one.
  */
 export const workBoardInfo: InstalledBoardInfo = catalogInfo(
-  compileStoredBoard(workSeedWithTriage(), workBoardDefinition),
+  compileStoredBoard(migrated(workSeedWithTriage()), workBoardDefinition),
 );
 
 /** Work as a project created now holds it, read off the real declaration: no Triage. */
@@ -114,8 +114,13 @@ export const newProjectWorkBoardInfo: InstalledBoardInfo = catalogInfo(workBoard
  * board, so it keeps `review` between Building and PR review.
  */
 export const selfReviewWorkBoardInfo: InstalledBoardInfo = catalogInfo(
-  compileStoredBoard(workSeedWithSelfReview(), workBoardDefinition),
+  compileStoredBoard(migrated(workSeedWithSelfReview()), workBoardDefinition),
 );
+
+/** A stored Work seed as the server serves it once the review-outcomes migration ran on load. */
+function migrated(seed: ReturnType<typeof workSeedWithSelfReview>): ReturnType<typeof workSeedWithSelfReview> {
+  return { ...seed, phases: withReviewOutcomes(seed.phases) ?? seed.phases };
+}
 
 function catalogFlow(flow: ReturnType<typeof boardFlow>): NonNullable<InstalledBoardInfo['flow']> {
   return {

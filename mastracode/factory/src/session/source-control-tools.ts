@@ -1,10 +1,12 @@
 import {
+  CREATE_CHANGE_REQUEST_TOOL,
   isPullRequestCard,
   legacyGithubWorkItemBranch,
   mergeRequestNumberFromBranch,
   workItemBranch,
   workItemBranchSource,
 } from '@internal/factory-contract';
+import type { FactoryPhaseTool } from '@internal/factory-contract';
 import type { AgentControllerRequestContext } from '@mastra/core/agent-controller';
 import type { RequestContext } from '@mastra/core/request-context';
 import { createTool } from '@mastra/core/tools';
@@ -304,12 +306,10 @@ export async function createSourceControlTools({
   /** The session's card, when it is bound to one. */
   workItem?: {
     /**
-     * Self-review gate for opening a change request in `target`. `undefined` means
-     * it is not gated (no Work item, another repository than the card's, or its
-     * change request predates Self-review); `null` means Self-review has not
-     * approved; a SHA is the approved head.
+     * Why the card's phase refuses `tool` for `target`; `undefined` when the call may go ahead
+     * (the phase grants it, another repository than the card's, or its change request is already open).
      */
-    selfReviewApprovedHead(target: ChangeTarget): Promise<string | null | undefined>;
+    phaseToolRefusal(tool: FactoryPhaseTool, target: ChangeTarget): Promise<string | undefined>;
     /** Records `target` as the card's repository when the card names none. */
     recordRepository(sourceControl: SourceControlStorageHandle, target: ChangeTarget): Promise<void>;
     /**
@@ -563,12 +563,8 @@ export async function createSourceControlTools({
       }),
       execute: async (input, execution) => {
         const target = await targetFor(input);
-        const approvedHead = await workItem?.selfReviewApprovedHead(changeTarget(target));
-        if (approvedHead === null) {
-          throw new Error(
-            'Self-review has not approved this branch. Move the work item to Self-review; the change request opens after it approves.',
-          );
-        }
+        const refusal = await workItem?.phaseToolRefusal(CREATE_CHANGE_REQUEST_TOOL, changeTarget(target));
+        if (refusal) throw new Error(refusal);
         const baseBranch = target.ownRepository
           ? target.session.baseBranch
           : (target.projectRepository.branch ?? target.repository.defaultBranch);
@@ -582,15 +578,6 @@ export async function createSourceControlTools({
           headBranch: target.session.branch,
           ...(input.draft !== undefined ? { draft: input.draft } : {}),
         });
-        if (approvedHead !== undefined && created.headSha.toLowerCase() !== approvedHead.toLowerCase()) {
-          await target.provider.versionControl.closePullRequest({
-            ...(await reference(target)),
-            pullRequestId: created.id,
-          });
-          throw new Error(
-            `Self-review approved ${approvedHead}, but the pushed branch is at ${created.headSha}; the change request was closed. Push the approved head, or move the work item back to Self-review to review the new commits.`,
-          );
-        }
         await target.provider.storage.sessionRepositories.upsert({
           sessionId: target.session.sessionId,
           projectRepositoryId: target.projectRepository.id,

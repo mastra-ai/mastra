@@ -13,7 +13,7 @@ import type { VersionControl } from '../capabilities/version-control.js';
 import type { AuditAgentEmitter } from '../storage/domains/audit/domain.js';
 import { SourceControlStorageInMemory } from '../storage/domains/source-control/inmemory.js';
 import { createFactoryStorageForTests } from '../storage/test-utils.js';
-import { selfReviewApprovedHead } from './self-review-gate.js';
+import { phaseToolRefusal } from './self-review-gate.js';
 import { createSourceControlTools, resolveReviewedChangeRequest } from './source-control-tools.js';
 
 function requestContext({ orgId = 'org-1', userId = 'user-1' } = {}) {
@@ -453,50 +453,49 @@ describe('createSourceControlTools', () => {
     },
   );
 
-  describe('self-review gate', () => {
-    const approved = 'a'.repeat(40);
-    const gated = async (approvedHead: string | null, pushedHead = approved) => {
+  describe('phase grant', () => {
+    const granted = async (refusal: string | undefined) => {
       const setup = await fixture();
-      const original = setup.createPullRequest.getMockImplementation()!;
-      setup.createPullRequest.mockImplementation(async (input: any) => ({
-        ...(await original(input)),
-        headSha: pushedHead,
-      }));
+      const asked: unknown[] = [];
       const tools = await createSourceControlTools({
         requestContext: requestContext(),
         providers: [{ id: 'gitlab', storage: setup.storage, versionControl: setup.versionControl }],
         audit: setup.audit,
-        workItem: { selfReviewApprovedHead: async () => approvedHead, recordRepository: async () => {} },
+        workItem: {
+          phaseToolRefusal: async (tool, target) => {
+            asked.push({ tool, target });
+            return refusal;
+          },
+          recordRepository: async () => {},
+        },
       });
       const run = () => (tools.source_control_create_change_request!.execute as any)({ title: 'Ship it' });
-      return { setup, run };
+      return { setup, run, asked };
     };
 
-    it('refuses to open a change request before self-review approves', async () => {
-      const { setup, run } = await gated(null);
-      await expect(run()).rejects.toThrow('Self-review has not approved');
+    it("refuses to open a change request from a phase that doesn't grant it", async () => {
+      const { setup, run, asked } = await granted('Building does not grant source_control_create_change_request.');
+      await expect(run()).rejects.toThrow('Building does not grant source_control_create_change_request.');
+      expect(asked).toEqual([
+        { tool: 'source_control_create_change_request', target: expect.objectContaining({ ownRepository: true }) },
+      ]);
       expect(setup.createPullRequest).not.toHaveBeenCalled();
     });
 
-    it('closes the change request when the pushed head differs from the approved head', async () => {
-      const { setup, run } = await gated(approved, 'b'.repeat(40));
-      await expect(run()).rejects.toThrow('the change request was closed');
-      expect(setup.closePullRequest).toHaveBeenCalledWith(expect.objectContaining({ pullRequestId: '17' }));
-    });
-
-    it('opens the change request when the pushed head matches the approved head', async () => {
-      const { setup, run } = await gated(approved, approved.toUpperCase());
+    it('opens the change request from a phase that grants it', async () => {
+      const { setup, run } = await granted(undefined);
       await expect(run()).resolves.toMatchObject({ id: '17' });
-      expect(setup.closePullRequest).not.toHaveBeenCalled();
+      expect(setup.createPullRequest).toHaveBeenCalled();
     });
 
-    // The gate as the Factory wires it, reading the bound card and its board from real storage.
+    // The grant as the Factory wires it, reading the bound card and its board from real storage.
     // `olderWork`: the project's Work was stored while Work still had its `review` self-review phase.
     const boundTo = async (
       source: 'github-issue' | 'github-pr',
       role: 'work' | 'review',
       olderWork = true,
       cardRepository?: string,
+      stage = olderWork && role === 'review' ? 'review' : 'execute',
     ) => {
       const seeded = await createFactoryStorageForTests();
       const project = await seeded.projects.create({ orgId: 'org-1', userId: 'user-1', input: { name: 'Shipyard' } });
@@ -513,7 +512,7 @@ describe('createSourceControlTools', () => {
               externalId: `${source}:1`,
             },
             title: 'Factory item',
-            stages: [olderWork ? 'review' : 'execute'],
+            stages: [stage],
             sessions: {},
             metadata: { authorTrusted: true, ...(cardRepository ? { repository: cardRepository } : {}) },
           },
@@ -538,11 +537,12 @@ describe('createSourceControlTools', () => {
         providers: [{ id: 'gitlab', storage: setup.storage, versionControl: setup.versionControl }],
         audit: setup.audit,
         workItem: {
-          selfReviewApprovedHead: target =>
-            selfReviewApprovedHead({
+          phaseToolRefusal: (tool, target) =>
+            phaseToolRefusal({
               requestContext: context,
               workItems: seeded.workItems,
               boards: olderWork ? new Map([['work', selfReviewWorkBoard]]) : createBoardRegistry(),
+              tool,
               target,
             }),
           recordRepository: async () => {},
@@ -564,15 +564,21 @@ describe('createSourceControlTools', () => {
       expect(setup.createPullRequest).toHaveBeenCalled();
     });
 
-    it("still holds an older Work's issue card to self-review in the same project", async () => {
+    it("leaves opening an older Work's change request to its self-review phase", async () => {
       const { setup, run } = await boundTo('github-issue', 'work');
-      await expect(run()).rejects.toThrow('Self-review has not approved');
+      await expect(run()).rejects.toThrow(
+        'Building does not grant source_control_create_change_request; only Review may call it.',
+      );
       expect(setup.createPullRequest).not.toHaveBeenCalled();
+
+      const review = await boundTo('github-issue', 'review');
+      await expect(review.run()).resolves.toMatchObject({ id: '17' });
+      expect(review.setup.createPullRequest).toHaveBeenCalled();
     });
 
     it('holds a change request in the repository the card names to self-review, even outside the session repository', async () => {
       const { setup, run } = await boundTo('github-issue', 'work', true, 'acme/other');
-      await expect(run('acme/other')).rejects.toThrow('Self-review has not approved');
+      await expect(run('acme/other')).rejects.toThrow('Building does not grant source_control_create_change_request');
       expect(setup.createPullRequest).not.toHaveBeenCalled();
     });
 
@@ -1242,7 +1248,7 @@ describe('createSourceControlTools', () => {
     const repositoryConnection = { type: 'oauth', accessToken: 'server-opaque-connection' };
     const reviewerConnection = { type: 'oauth', accessToken: 'ghp_reviewer' };
     const workItemWithoutReview: Parameters<typeof createSourceControlTools>[0]['workItem'] = {
-      selfReviewApprovedHead: async () => undefined,
+      phaseToolRefusal: async () => undefined,
       recordRepository: async () => undefined,
     };
 

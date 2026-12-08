@@ -11958,19 +11958,29 @@ describe('review status comment lifecycle', () => {
       initialPhase: 'inbox',
       phases: {
         inbox: { name: 'Inbox', kind: 'resting', nextPhases: ['make'] },
-        make: { name: 'Make', kind: 'working', runner: { context: 'work' }, nextPhases: ['check', 'pr'] },
+        make: {
+          name: 'Make',
+          kind: 'working',
+          runner: { context: 'work' },
+          nextPhases: ['check', 'pr'],
+        },
         check: {
+          tools: ['source_control_create_change_request'],
+          exitTool: { id: 'source_control_create_change_request', outcome: 'pass' },
           name: 'Check',
           kind: 'working',
           runner: { context: 'review', skill: 'ship-check' },
-          tools: ['factory_record_review_verdict'],
+          outcomes: [
+            { key: 'pass', label: 'Passed', to: 'pr' },
+            { key: 'fix', label: 'Needs fixes', to: 'make' },
+          ],
           nextPhases: ['make', 'pr'],
         },
         pr: {
           name: 'PR',
           kind: 'working',
           runner: { context: 'review', skill: 'factory-review' },
-          tools: ['factory_record_review_verdict', 'factory_review_source'],
+          outcomes: [{ key: 'approve', label: 'Approved', to: 'pr' }],
           nextPhases: ['shipped'],
         },
         shipped: { name: 'Shipped', kind: 'terminal' },
@@ -12457,6 +12467,30 @@ describe('review status comment lifecycle', () => {
 
       expect(session.sendSignal).toHaveBeenCalledTimes(1);
       expect(events.map(event => event.phase)).toEqual(['queued', 'reviewing', 'completed']);
+    });
+
+    it.each([
+      ['covered the pushed commit', HEAD, 60_000, 0],
+      ['ended on the commit before the push', EARLIER_HEAD, 60_000, 1],
+      ['came before a person asked again', HEAD, -60_000, 1],
+    ])('reads the review an outcome recorded the same way, when it %s', async (_case, headSha, after, passes) => {
+      const { session } = await queuedReReview(`re-review-outcome-${passes}-${after}`, requestedAt => ({
+        outcomeRecords: {
+          'pr-review': {
+            outcome: 'request-changes',
+            label: 'Changes requested',
+            to: 'execute',
+            reason: 'Needs work.',
+            at: new Date(requestedAt.getTime() + after).toISOString(),
+            context: 'review',
+            sentBack: true,
+            headSha,
+            changeRequestNumber: 7,
+          },
+        },
+      }));
+
+      expect(session.sendSignal).toHaveBeenCalledTimes(passes);
     });
   });
 });

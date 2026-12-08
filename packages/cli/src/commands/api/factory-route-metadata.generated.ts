@@ -1933,6 +1933,9 @@ export const FACTORY_API_ROUTE_SCHEMAS = {
                         },
                         "autoApproveWhen": {
                           "$ref": "#/$defs/__schema1"
+                        },
+                        "outcome": {
+                          "type": "string"
                         }
                       },
                       "required": [
@@ -2456,6 +2459,9 @@ export const FACTORY_API_ROUTE_SCHEMAS = {
                           },
                           "autoApproveWhen": {
                             "$ref": "#/$defs/__schema0"
+                          },
+                          "outcome": {
+                            "type": "string"
                           }
                         },
                         "required": [
@@ -2475,8 +2481,7 @@ export const FACTORY_API_ROUTE_SCHEMAS = {
                         "items": {
                           "type": "string",
                           "enum": [
-                            "factory_record_review_verdict",
-                            "factory_review_source"
+                            "source_control_create_change_request"
                           ]
                         }
                       },
@@ -6561,6 +6566,9 @@ export const FACTORY_API_ROUTE_SCHEMAS = {
                     },
                     "autoApproveWhen": {
                       "$ref": "#/$defs/__schema1"
+                    },
+                    "outcome": {
+                      "type": "string"
                     }
                   },
                   "required": [
@@ -6580,8 +6588,7 @@ export const FACTORY_API_ROUTE_SCHEMAS = {
                   "items": {
                     "type": "string",
                     "enum": [
-                      "factory_record_review_verdict",
-                      "factory_review_source"
+                      "source_control_create_change_request"
                     ]
                   }
                 },
@@ -6974,6 +6981,9 @@ export const FACTORY_API_ROUTE_SCHEMAS = {
                           },
                           "autoApproveWhen": {
                             "$ref": "#/$defs/__schema0"
+                          },
+                          "outcome": {
+                            "type": "string"
                           }
                         },
                         "required": [
@@ -6993,8 +7003,7 @@ export const FACTORY_API_ROUTE_SCHEMAS = {
                         "items": {
                           "type": "string",
                           "enum": [
-                            "factory_record_review_verdict",
-                            "factory_review_source"
+                            "source_control_create_change_request"
                           ]
                         }
                       },
@@ -9141,6 +9150,9 @@ export const FACTORY_API_ROUTE_SCHEMAS = {
                     },
                     "autoApproveWhen": {
                       "$ref": "#/$defs/__schema5"
+                    },
+                    "outcome": {
+                      "type": "string"
                     }
                   },
                   "required": [
@@ -9160,8 +9172,7 @@ export const FACTORY_API_ROUTE_SCHEMAS = {
                   "items": {
                     "type": "string",
                     "enum": [
-                      "factory_record_review_verdict",
-                      "factory_review_source"
+                      "source_control_create_change_request"
                     ]
                   }
                 },
@@ -9554,6 +9565,9 @@ export const FACTORY_API_ROUTE_SCHEMAS = {
                           },
                           "autoApproveWhen": {
                             "$ref": "#/$defs/__schema0"
+                          },
+                          "outcome": {
+                            "type": "string"
                           }
                         },
                         "required": [
@@ -9573,8 +9587,7 @@ export const FACTORY_API_ROUTE_SCHEMAS = {
                         "items": {
                           "type": "string",
                           "enum": [
-                            "factory_record_review_verdict",
-                            "factory_review_source"
+                            "source_control_create_change_request"
                           ]
                         }
                       },
@@ -10079,6 +10092,9 @@ export const FACTORY_API_ROUTE_SCHEMAS = {
                           },
                           "autoApproveWhen": {
                             "$ref": "#/$defs/__schema0"
+                          },
+                          "outcome": {
+                            "type": "string"
                           }
                         },
                         "required": [
@@ -10098,8 +10114,7 @@ export const FACTORY_API_ROUTE_SCHEMAS = {
                         "items": {
                           "type": "string",
                           "enum": [
-                            "factory_record_review_verdict",
-                            "factory_review_source"
+                            "source_control_create_change_request"
                           ]
                         }
                       },

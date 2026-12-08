@@ -1,4 +1,5 @@
 import {
+  CREATE_CHANGE_REQUEST_TOOL,
   DEFAULT_BOARD_ID,
   isOpenPullRequestSource,
   isPullRequestCard,
@@ -24,6 +25,7 @@ import type { MetricsPhaseOutcomes } from '../storage/domains/work-items/metrics
 import { REVIEW_CONTEXT } from './define-board.js';
 import type { BoardEventIntegration, BoardEventRules, BoardPhase, BoardToolResultRuleHandler } from './define-board.js';
 import { workStageCarries } from './legacy-plan-role.js';
+import { changeRequestReview } from './phase-outcomes.js';
 import type { BoardRegistry, InstalledBoard } from './registry.js';
 import { reviewBoard } from './review.js';
 import { workBoard } from './work.js';
@@ -54,6 +56,11 @@ export function roleWorksPhase(board: InstalledBoard | undefined, stage: string,
   return phase.runner.context === role || workStageCarries(board, stage, role, undefined) === true;
 }
 
+/** Whether a working phase grants a restricted tool to the session working its cards. */
+export function grantsTool(phase: BoardPhase<string> | undefined, tool: string): boolean {
+  return phase?.kind === 'working' && phase.tools?.some(granted => granted === tool) === true;
+}
+
 /** The phase a run in `role` works the card in; none while the card rests or another context works it. */
 export function phaseWorkedBy(
   boards: Pick<BoardRegistry, 'get'>,
@@ -72,14 +79,15 @@ const flows = new WeakMap<object, FactoryRuleBoardFlow>();
  * The phases a board's pull request loop runs through, read from what each phase declares
  * rather than from its key:
  *
- * Only phases running in the {@link REVIEW_CONTEXT} seat count as reviews: it is the only seat
- * that records verdicts.
+ * Only phases running in the {@link REVIEW_CONTEXT} seat count as reviews.
  *
- * - `pullRequestReview`: the first phase that grants `factory_review_source`. It takes pull
+ * - `selfReview`: the first review phase that grants opening a change request
+ *   ({@link CREATE_CHANGE_REQUEST_TOOL}): an independent review of the builder's branch that opens
+ *   the change request once it approves.
+ * - `pullRequestReview`: the first other review phase with an outcome that keeps the card in it: a
+ *   change request's review follows the change request rather than moving the card. It takes pull
  *   requests: a pull request's own card is reviewed there, an attached pull request is reviewed
- *   there, verdicts on pull requests are recorded there, and a push or review request re-enters it.
- * - `selfReview`: the first working phase that grants `factory_record_review_verdict` without
- *   `factory_review_source`: an independent review of the builder's branch before a pull request.
+ *   there, and a push or review request re-enters it. Any other review phase is just a step.
  * - `triage`: on a board with a `build` phase, the first working phase that neither builds (runs
  *   in `buildRole`) nor reviews: it sorts new cards before anyone accepts them. A board that
  *   builds nothing has no triage phase.
@@ -87,23 +95,20 @@ const flows = new WeakMap<object, FactoryRuleBoardFlow>();
  *   into the review that follows it (`selfReview`, else `pullRequestReview`). Self-review sends
  *   requested changes back here, and its seat (`buildRole`) is woken by pull request feedback.
  *
- * A board without a `factory_review_source` phase has no pull request loop.
+ * A board without such a review phase has no pull request loop.
  */
 export function boardFlow(board: InstalledBoard | undefined): FactoryRuleBoardFlow {
   if (!board) return Object.freeze({});
   const cached = flows.get(board);
   if (cached) return cached;
   const entries = Object.entries(board.phases) as [string, BoardPhase<string>][];
-  const grants = (phase: BoardPhase<string>, tool: string) =>
-    phase.kind === 'working' &&
-    phase.runner.context === REVIEW_CONTEXT &&
-    (phase.tools ?? []).some(granted => granted === tool);
-  const pullRequestReview = entries.find(([, phase]) => grants(phase, 'factory_review_source'))?.[0];
-  const selfReview = entries.find(
+  const reviews = (phase: BoardPhase<string>) => phase.kind === 'working' && phase.runner.context === REVIEW_CONTEXT;
+  // Self-review is the review that opens the change request; the pull request review is the first
+  // other review phase whose outcomes can keep the card where it is.
+  const selfReview = entries.find(([, phase]) => reviews(phase) && grantsTool(phase, CREATE_CHANGE_REQUEST_TOOL))?.[0];
+  const pullRequestReview = entries.find(
     ([key, phase]) =>
-      key !== pullRequestReview &&
-      grants(phase, 'factory_record_review_verdict') &&
-      !grants(phase, 'factory_review_source'),
+      reviews(phase) && key !== selfReview && phase.kind === 'working' && phase.outcomes?.some(({ to }) => to === key),
   )?.[0];
   const handoff = selfReview ?? pullRequestReview;
   const build = handoff
@@ -309,19 +314,12 @@ export function reviewedChangeRequest(item: {
   };
 }
 
-/**
- * Whether a pass already recorded a verdict on `change`. An issue card can carry
- * several pull requests, so a verdict stamped for another one doesn't count; a
- * verdict with no number (a standalone card, or one stamped before verdicts named
- * their pull request) covers the card.
- */
-export function hasRecordedVerdict(
+/** Whether a review already recorded an outcome on `change` ({@link changeRequestReview}). */
+export function hasRecordedReview(
   item: Parameters<typeof reviewedChangeRequest>[0],
   change: Pick<ReviewedChangeRequest, 'number'> | undefined = reviewedChangeRequest(item),
 ): boolean {
-  const covered = item.metadata?.reviewedPullRequestNumber;
-  const reviewedAnother = typeof covered === 'number' && change?.number !== undefined && covered !== change.number;
-  return typeof item.metadata?.reviewVerdict === 'string' && !reviewedAnother;
+  return changeRequestReview(item.metadata, change) !== undefined;
 }
 
 /**
@@ -402,11 +400,13 @@ export function rulePhaseContext(
   if (!board || !kind) return undefined;
   const context = board.roleForPhase(stage);
   const phase = board.phases[stage];
+  const tools = phase?.kind === 'working' ? phase.tools : undefined;
   return Object.freeze({
     id: stage,
     kind,
     ...(context === undefined ? {} : { context, role: context }),
     nextPhases: Object.freeze([...(phase?.nextPhases ?? [])]),
+    ...(tools?.length ? { tools: Object.freeze([...tools]) } : {}),
   });
 }
 

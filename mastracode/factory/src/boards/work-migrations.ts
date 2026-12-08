@@ -1,13 +1,16 @@
-import type { FactoryPhaseTool } from '@internal/factory-contract';
+import { CREATE_CHANGE_REQUEST_TOOL } from '@internal/factory-contract';
+
 import type {
   BoardMigrationContext,
   StoredBoardInput,
   StoredBoardMigration,
   StoredBoardRecord,
   StoredPhaseInput,
+  StoredPhaseOutcome,
   StoredPhaseRecord,
 } from '../storage/domains/boards/base.js';
 import { REVIEW_CONTEXT } from './define-board.js';
+import type { OutcomeCounts } from './phase-outcomes.js';
 import { boardDefinitionOf } from './stored-board.js';
 import { workSeedWithTriage } from './work-seeds.js';
 import { BUILD_OBJECTIVE, OWN_CARD_HAND_OFF, workBoard } from './work.js';
@@ -113,11 +116,16 @@ const MOVE_TOOL_BUILD_OBJECTIVES: ReadonlyMap<string, string> = new Map([
 export function workSeedWithSelfReview(): StoredBoardInput {
   const seed = workSeedWithTriage();
   const phases = seed.phases.flatMap((phase): StoredPhaseInput[] => {
+    if (phase.key === 'pr-review') {
+      // Pull request review still ended with the retired verdict tool, which it was granted.
+      const { outcomes: _outcomes, ...review } = phase;
+      return [{ ...review, tools: ['factory_record_review_verdict', 'factory_review_source'] }];
+    }
     if (phase.key !== 'execute') return [phase];
     const goal = phase.runner?.goal && { ...phase.runner.goal, objective: SELF_REVIEW_BUILD_OBJECTIVE };
     // Building's outcomes send the change request straight to PR review; with self-review its
-    // session reports one outcome per next phase instead.
-    const { outcomes: _outcomes, ...building } = phase;
+    // session reports one outcome per next phase instead, and self-review opens the change request.
+    const { outcomes: _outcomes, tools: _tools, ...building } = phase;
     return [
       {
         ...building,
@@ -229,6 +237,9 @@ export function migrateWorkPhaseRunners(
     }
     for (const field of MIGRATED_FIELDS) {
       if (field === 'runner') continue;
+      // Retired tools only mark a review phase that still ends with a verdict; one that declares
+      // outcomes already ends the way they would have.
+      if (field === 'tools' && phase.outcomes?.length) continue;
       const value = target[field] ?? null;
       if (canonical(field, value) === canonical(field, phase[field])) continue;
       if (!stillOldDefault(phase.key, field, phase[field])) continue;
@@ -273,32 +284,42 @@ export const WORK_PHASE_RUNNERS_MIGRATION: StoredBoardMigration = {
   migrate: board => migrateWorkPhaseRunners(board),
 };
 
+/** The review tools phases granted before reviews ended with outcomes. */
+const RETIRED_PHASE_TOOLS: ReadonlySet<string> = new Set(['factory_record_review_verdict', 'factory_review_source']);
+
 /**
- * The board's review phases as {@link boardFlow} finds them: `pullRequestReview` is the first
- * review-seat phase granting `factory_review_source`; `selfReview` the first other one granting
- * `factory_record_review_verdict` and not `factory_review_source`; `build` the last other working
- * phase that moves into self-review.
+ * A stored board's review phases. On a board stored before `review-outcomes-v1`, as the retired
+ * phase tools marked them: `pullRequestReview` is the first review-seat phase granting
+ * `factory_review_source`; `selfReview` the first other one granting `factory_record_review_verdict`
+ * and not `factory_review_source`. On any other board, `selfReview` is the first review phase that
+ * grants opening a change request and `pullRequestReview` the first other review phase. `build` is
+ * the last other working phase that moves into self-review, else into the pull request review.
  */
-function reviewPhases(board: StoredBoardRecord) {
-  const grants = (phase: StoredPhaseRecord, tool: FactoryPhaseTool) =>
-    phase.kind === 'working' && phase.runner?.context === REVIEW_CONTEXT && (phase.tools ?? []).includes(tool);
-  const pullRequestReview = board.phases.find(phase => grants(phase, 'factory_review_source'));
-  const selfReview = board.phases.find(
-    phase =>
-      phase !== pullRequestReview &&
-      grants(phase, 'factory_record_review_verdict') &&
-      !grants(phase, 'factory_review_source'),
+function reviewPhases<Phase extends StoredPhaseInput>(board: { phases: readonly Phase[] }) {
+  const reviews = (phase: Phase) => phase.kind === 'working' && phase.runner?.context === REVIEW_CONTEXT;
+  const grants = (phase: Phase, tool: string) => reviews(phase) && (phase.tools ?? []).includes(tool);
+  const retired = board.phases.some(phase => phase.tools?.some(tool => RETIRED_PHASE_TOOLS.has(tool)));
+  const pullRequestReview = retired
+    ? board.phases.find(phase => grants(phase, 'factory_review_source'))
+    : board.phases.find(phase => reviews(phase) && !grants(phase, CREATE_CHANGE_REQUEST_TOOL));
+  const selfReview = board.phases.find(phase =>
+    retired
+      ? phase !== pullRequestReview &&
+        grants(phase, 'factory_record_review_verdict') &&
+        !grants(phase, 'factory_review_source')
+      : grants(phase, CREATE_CHANGE_REQUEST_TOOL),
   );
-  const build = selfReview
+  const handoff = selfReview ?? pullRequestReview;
+  const build = handoff
     ? board.phases.findLast(
         phase =>
           phase.kind === 'working' &&
           phase !== pullRequestReview &&
           phase !== selfReview &&
-          (phase.nextPhases ?? []).includes(selfReview.key),
+          (phase.nextPhases ?? []).includes(handoff.key),
       )
     : undefined;
-  return { pullRequestReview, selfReview, build };
+  return { pullRequestReview, selfReview, build, retired };
 }
 
 /**
@@ -335,13 +356,15 @@ export function migrateSelfReviewSwitch(
     record => record.key !== phase && record.nextPhases?.length && record.nextPhases.every(key => key === phase),
   );
   if (stranded) return keep(`it is the only move out of "${stranded.key}", give that phase another move first`);
-  const phases = board.phases
+  const remaining = board.phases
     .filter(record => record.key !== phase)
     .map(record => {
       const next = toInput(record);
       if (next.nextPhases) next.nextPhases = next.nextPhases.filter(key => key !== phase);
       return next;
     });
+  // Without self-review no phase grants opening change requests, so every phase may, as before.
+  const phases = remaining;
   return { board: { name: board.name, description: board.description, phases }, filled: [`${phase} removed`] };
 }
 
@@ -427,10 +450,145 @@ export const WORK_PHASE_OUTCOMES_MIGRATION: StoredBoardMigration = {
   migrate: board => migrateWorkPhaseOutcomes(board),
 };
 
+/**
+ * The outcome the retired self-review verdict stamped when it requested changes. A card that
+ * self-reviewed under it counted its rounds in `selfReviewRounds` instead of outcome counts.
+ */
+const LEGACY_SELF_REVIEW_REQUEST_CHANGES = 'request-changes';
+/** The outcome the migrated self-review phase reports for the retired verdict's approval. */
+const LEGACY_SELF_REVIEW_APPROVE = 'approve';
+/** The outcome the retired verdict stamped when self-review parked the card for a person. */
+const LEGACY_SELF_REVIEW_PARK = 'park';
+/** The retired verdict parked the card after this many requested changes; the self-review skill now decides. */
+const LEGACY_SELF_REVIEW_ROUND_LIMIT = 3;
+
+/**
+ * A card's self-review verdict from before reviews ended with outcomes, as the outcome its migrated
+ * self-review phase would have reported; undefined when it has none.
+ */
+export function legacyGateRecord(
+  metadata: Record<string, unknown> | null | undefined,
+): { outcome: string; at?: string; headSha?: string } | undefined {
+  const verdict = metadata?.selfReviewVerdict;
+  if (verdict !== 'approve' && verdict !== 'request changes') return undefined;
+  const at = metadata?.selfReviewedAt;
+  const headSha = metadata?.selfReviewedHeadSha;
+  return {
+    outcome: verdict === 'approve' ? LEGACY_SELF_REVIEW_APPROVE : LEGACY_SELF_REVIEW_REQUEST_CHANGES,
+    ...(typeof at === 'string' ? { at } : {}),
+    ...(typeof headSha === 'string' ? { headSha: headSha.toLowerCase() } : {}),
+  };
+}
+
+/**
+ * Outcome counts for a card that has none yet but counted self-review rounds the old way: the
+ * rounds of its current set (the count only ever grew; every LEGACY_SELF_REVIEW_ROUND_LIMIT-th round
+ * parked the card and began a new set) become requested changes on its self-review phase.
+ * Undefined when there is nothing to carry.
+ */
+export function legacyOutcomeCounts(
+  metadata: Record<string, unknown> | null | undefined,
+  selfReviewPhase: string | undefined,
+): OutcomeCounts | undefined {
+  const rounds = metadata?.selfReviewRounds;
+  if (selfReviewPhase === undefined || typeof rounds !== 'number' || !Number.isInteger(rounds) || rounds <= 0) {
+    return undefined;
+  }
+  const current = rounds % LEGACY_SELF_REVIEW_ROUND_LIMIT;
+  return current === 0 ? undefined : { [selfReviewPhase]: { [LEGACY_SELF_REVIEW_REQUEST_CHANGES]: current } };
+}
+
+/**
+ * A board's review phases as outcomes and tool grants, the way the retired verdict tool behaved,
+ * without the retired phase tools:
+ * - self-review: `request-changes` goes back to the build phase, `approve` on to the pull request
+ *   review, `park` to the board's first phase for a person. It alone opens change requests: it
+ *   grants `source_control_create_change_request` and ends with it, reporting `approve`.
+ * - pull request review: `approve` keeps the card where it is, `request-changes` sends it back to
+ *   the build phase (a pull request's own card stays: it follows its pull request).
+ * Outcomes a phase already declares, or whose phase is not one of its moves, are left out.
+ * Undefined when nothing changes.
+ */
+export function withReviewOutcomes(phases: readonly StoredPhaseInput[]): StoredPhaseInput[] | undefined {
+  const { pullRequestReview, selfReview, build, retired } = reviewPhases({ phases });
+  const added = new Map<StoredPhaseInput, StoredPhaseOutcome[]>();
+  const add = (phase: StoredPhaseInput, outcomes: { key: string; label: string; to: string | undefined }[]) => {
+    const moves = phase.nextPhases ?? phases.map(other => other.key).filter(key => key !== phase.key);
+    const declared = new Set((phase.outcomes ?? []).map(({ key }) => key));
+    const missing = outcomes.flatMap(({ key, label, to }) =>
+      to !== undefined && !declared.has(key) && (to === phase.key || moves.includes(to)) ? [{ key, label, to }] : [],
+    );
+    if (missing.length) added.set(phase, missing);
+  };
+  if (selfReview && build) {
+    add(selfReview, [
+      // Without a pull request review phase, approval kept the card where it was.
+      { key: LEGACY_SELF_REVIEW_APPROVE, label: 'Approved', to: pullRequestReview?.key ?? selfReview.key },
+      { key: LEGACY_SELF_REVIEW_REQUEST_CHANGES, label: 'Changes requested', to: build.key },
+      { key: LEGACY_SELF_REVIEW_PARK, label: 'Needs a person', to: phases[0]?.key },
+    ]);
+  }
+  if (pullRequestReview) {
+    const back = build && (pullRequestReview.nextPhases ?? []).includes(build.key) ? build : pullRequestReview;
+    add(pullRequestReview, [
+      { key: LEGACY_SELF_REVIEW_APPROVE, label: 'Approved', to: pullRequestReview.key },
+      { key: LEGACY_SELF_REVIEW_REQUEST_CHANGES, label: 'Changes requested', to: back.key },
+    ]);
+  }
+  const approves =
+    selfReview !== undefined &&
+    [...(selfReview.outcomes ?? []), ...(added.get(selfReview) ?? [])].some(
+      ({ key }) => key === LEGACY_SELF_REVIEW_APPROVE,
+    );
+  const migrated = phases.map(phase => {
+    const next: StoredPhaseInput = { ...phase };
+    // Under self-review, the build phase never opened change requests, even where Work's seed
+    // since gave it the grant.
+    const revoked = (tool: string) =>
+      RETIRED_PHASE_TOOLS.has(tool) || (retired && phase === build && tool === CREATE_CHANGE_REQUEST_TOOL);
+    const tools = phase.tools?.filter(tool => !revoked(tool)) ?? [];
+    if (phase === selfReview) {
+      if (!tools.includes(CREATE_CHANGE_REQUEST_TOOL)) tools.push(CREATE_CHANGE_REQUEST_TOOL);
+      if (approves && !phase.exitTool) {
+        next.exitTool = { id: CREATE_CHANGE_REQUEST_TOOL, outcome: LEGACY_SELF_REVIEW_APPROVE };
+      }
+    }
+    if (tools.length) next.tools = tools;
+    else if (phase.tools?.length) delete next.tools;
+    const outcomes = added.get(phase);
+    if (outcomes) next.outcomes = [...(phase.outcomes ?? []), ...outcomes];
+    return next;
+  });
+  return JSON.stringify(migrated) === JSON.stringify(phases) ? undefined : migrated;
+}
+
+/**
+ * Ends reviews with outcomes on every stored board: its review phases get the outcomes the retired
+ * verdict tool stood for, a self-review phase opens change requests in place of its build phase, and no phase keeps
+ * the retired phase tools.
+ */
+export function migrateReviewOutcomes(
+  board: StoredBoardRecord,
+): { board: Omit<StoredBoardInput, 'key'>; filled: string[] } | undefined {
+  const phases = withReviewOutcomes(board.phases.map(toInput));
+  if (!phases) return undefined;
+  return {
+    board: { name: board.name, description: board.description, phases },
+    filled: ['review outcomes', 'self-review change requests', 'retired phase tools'],
+  };
+}
+
+export const REVIEW_OUTCOMES_MIGRATION: StoredBoardMigration = {
+  key: 'review-outcomes-v1',
+  boardKey: null,
+  migrate: board => migrateReviewOutcomes(board),
+};
+
 /** The board migrations each project gets once, in order. */
 export const BOARD_MIGRATIONS: readonly StoredBoardMigration[] = [
   WORK_PHASE_RUNNERS_MIGRATION,
   SELF_REVIEW_MIGRATION,
   AUTO_RUN_MIGRATION,
   WORK_PHASE_OUTCOMES_MIGRATION,
+  REVIEW_OUTCOMES_MIGRATION,
 ];

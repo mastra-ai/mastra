@@ -2,7 +2,6 @@ import {
   PhaseSettingsPanel,
   DEFAULT_SESSION,
   MAX_OUTCOMES,
-  PHASE_TOOLS,
   cardRuleProblem,
   defaultOutcomes,
   exitToolOutcome,
@@ -113,7 +112,6 @@ export function PhasePanel({
         max: MAX_OUTCOMES,
       }}
       defaultSession={DEFAULT_SESSION}
-      phaseTools={PHASE_TOOLS}
       boardId={boardId}
       disabled={disabled}
       total={total}
@@ -162,7 +160,6 @@ export function PhasePanel({
       onKind={kind => onChange(withKind(phase, kind, phases))}
       onAutoStart={checked => onChange(withAutoStart(phase, checked))}
       onRunner={setRunner}
-      onTools={tools => onChange({ ...phase, tools })}
       onExitTool={value => onChange({ ...phase, exitTool: value ? { ...phase.exitTool, id: value } : null })}
       onAutoApprove={checked =>
         onChange({

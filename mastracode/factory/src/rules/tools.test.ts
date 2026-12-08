@@ -202,6 +202,141 @@ describe('factory_report_outcome', () => {
     );
   });
 
+  describe('records the commit and counts the outcome', () => {
+    const SESSION_HEAD = 'ABCDEF0123456789ABCDEF0123456789ABCDEF01';
+    const PULL_REQUEST_HEAD = '1234567890abcdef1234567890abcdef12345678';
+
+    async function tool(storage: WorkItemsStorage, boards?: Parameters<typeof createFactoryOutcomeTools>[0]['boards']) {
+      const context = requestContext();
+      const outcomes = await createFactoryOutcomeTools({ requestContext: context, storage, boards });
+      return {
+        report: (input: Record<string, unknown>, call: string) =>
+          execute(outcomes.factory_report_outcome as ExecutableTool, context, input, call),
+      };
+    }
+
+    const card = async (storage: WorkItemsStorage, id: string) => (await storage.get({ orgId: 'org-1', id }))!;
+
+    it('takes the commit the session names on a card without a change request, and counts each visit once', async () => {
+      const storage = (await createFactoryStorageForTests()).workItems;
+      const { item } = await prepareBoundItem(storage);
+      await inPhase(storage, item.id, 'planning');
+      const { report } = await tool(storage);
+
+      await report({ outcome: 'advance', reason: 'Planned.', headSha: SESSION_HEAD }, 'report-1');
+      expect((await card(storage, item.id)).metadata).toMatchObject({
+        phaseOutcome: { outcome: 'advance', headSha: SESSION_HEAD.toLowerCase() },
+        outcomeCounts: { planning: { advance: 1 } },
+      });
+      expect((await card(storage, item.id)).metadata?.phaseOutcome).not.toHaveProperty('changeRequestNumber');
+
+      // Reporting again in the same visit replaces the report; it still counts once.
+      await report({ outcome: 'rest', reason: 'Needs a maintainer.' }, 'report-2');
+      const replaced = await card(storage, item.id);
+      expect(replaced.metadata?.outcomeCounts).toEqual({ planning: { rest: 1 } });
+      expect(replaced.metadata?.phaseOutcome).not.toHaveProperty('headSha');
+
+      // A later visit to the phase counts again, next to what earlier visits counted.
+      await inPhase(storage, item.id, 'intake');
+      await inPhase(storage, item.id, 'planning');
+      await report({ outcome: 'advance', reason: 'Planned again.' }, 'report-3');
+      expect((await card(storage, item.id)).metadata?.outcomeCounts).toEqual({ planning: { rest: 1, advance: 1 } });
+    });
+
+    it('records the commit a pull request review covered, and makes the review name it', async () => {
+      const storage = (await createFactoryStorageForTests()).workItems;
+      const { item } = await prepareBoundItem(storage, 'github-pr');
+      await storage.update({
+        orgId: 'org-1',
+        id: item.id,
+        userId: 'user-1',
+        patch: {
+          stages: ['pr-review'],
+          metadata: { githubPullRequestNumber: 34, pullRequestHeadSha: PULL_REQUEST_HEAD.toUpperCase() },
+        },
+      });
+      const { report } = await tool(storage);
+
+      // A push landed while the review ran: the record names the commit the reviewer checked.
+      await report({ outcome: 'approve', reason: 'Reviewed.', headSha: SESSION_HEAD }, 'report-1');
+      expect((await card(storage, item.id)).metadata).toMatchObject({
+        phaseOutcome: {
+          phase: 'pr-review',
+          outcome: 'approve',
+          headSha: SESSION_HEAD.toLowerCase(),
+          changeRequestNumber: 34,
+        },
+        outcomeCounts: { 'pr-review': { approve: 1 } },
+      });
+
+      // Without the head it checked, a review could pass a push it never saw for reviewed.
+      await expect(report({ outcome: 'approve', reason: 'Reviewed.' }, 'report-2')).rejects.toThrow(
+        /Report headSha, the full SHA of the change request head you reviewed/,
+      );
+      expect((await card(storage, item.id)).metadata).toMatchObject({
+        phaseOutcome: { headSha: SESSION_HEAD.toLowerCase() },
+      });
+    });
+
+    it("records any other phase on a card with a change request at the request's synced head", async () => {
+      const storage = (await createFactoryStorageForTests()).workItems;
+      const { item } = await prepareBoundItem(storage, 'github-pr', 'work');
+      await storage.update({
+        orgId: 'org-1',
+        id: item.id,
+        userId: 'user-1',
+        patch: {
+          stages: ['execute'],
+          metadata: { githubPullRequestNumber: 34, pullRequestHeadSha: PULL_REQUEST_HEAD.toUpperCase() },
+        },
+      });
+      const { report } = await tool(storage);
+
+      await report({ outcome: 'review', reason: 'Built.' }, 'report-1');
+      expect((await card(storage, item.id)).metadata).toMatchObject({
+        phaseOutcome: { phase: 'execute', outcome: 'review', headSha: PULL_REQUEST_HEAD, changeRequestNumber: 34 },
+      });
+    });
+
+    it('carries the self-review rounds of the current set into the counts of a card that has none', async () => {
+      const boards = new Map([['work', selfReviewWorkBoard]]);
+      for (const [rounds, counts] of [
+        [2, { review: { 'request-changes': 2, park: 1 } }],
+        // The third round parked the card and began a new set.
+        [3, { review: { park: 1 } }],
+        [4, { review: { 'request-changes': 1, park: 1 } }],
+      ] as const) {
+        const storage = (await createFactoryStorageForTests()).workItems;
+        const { item } = await prepareBoundItem(storage, 'github-issue', 'review');
+        await storage.update({
+          orgId: 'org-1',
+          id: item.id,
+          userId: 'user-1',
+          patch: { stages: ['review'], metadata: { selfReviewRounds: rounds } },
+        });
+        const { report } = await tool(storage, boards);
+
+        await report({ outcome: 'park', reason: 'A person decides.' }, `report-${rounds}`);
+
+        expect((await card(storage, item.id)).metadata?.outcomeCounts, `${rounds} rounds`).toEqual(counts);
+      }
+    });
+
+    it('turns down a commit that is not a full SHA', async () => {
+      const storage = (await createFactoryStorageForTests()).workItems;
+      const { item } = await prepareBoundItem(storage);
+      await inPhase(storage, item.id, 'planning');
+      const { report } = await tool(storage);
+
+      await expect(
+        report({ outcome: 'advance', reason: 'Planned.', headSha: 'abc1234' }, 'report-1'),
+      ).resolves.toMatchObject({
+        error: true,
+      });
+      expect((await card(storage, item.id)).metadata).not.toHaveProperty('phaseOutcome');
+    });
+  });
+
   it('offers one outcome per next phase on a board that declares none, and follows live role rotations', async () => {
     const storage = (await createFactoryStorageForTests()).workItems;
     const board = defineBoard({
@@ -469,9 +604,10 @@ describe('factory_report_outcome', () => {
     expect((await storage.get({ orgId: 'org-1', id: other.item.id }))!.metadata).not.toHaveProperty('phaseOutcome');
   });
 
-  describe('factory_record_review_verdict', () => {
+  describe('review outcomes', () => {
     // Work's seed has no self-review phase; a project stored before still holds one.
     const olderWork = new Map([['work', selfReviewWorkBoard]]);
+    const HEAD = 'abc1234def000000000000000000000000000000';
 
     async function selfReviewingItem(storage: WorkItemsStorage, metadata: Record<string, unknown> = {}) {
       const prepared = await prepareBoundItem(storage, 'github-issue', 'review');
@@ -484,144 +620,124 @@ describe('factory_report_outcome', () => {
       return prepared.item.id;
     }
 
-    it('reports parking the card in Intake for a person once self-review hits the round limit', async () => {
-      const storage = (await createFactoryStorageForTests()).workItems;
-      const id = await selfReviewingItem(storage, { selfReviewRounds: 2 });
-      const context = requestContext();
-      const tools = await createFactoryOutcomeTools({ requestContext: context, storage, boards: olderWork });
-
-      await expect(
-        execute(tools.factory_record_review_verdict as ExecutableTool, context, {
-          verdict: 'request changes',
-          reviewedHeadSha: 'abc1234def000000000000000000000000000000',
-          findings: 'Result: changes requested',
-        }),
-      ).resolves.toMatchObject({ selfReviewRounds: 3 });
-      const item = (await storage.get({ orgId: 'org-1', id }))!;
-      expect(item.stages).toEqual(['review']);
-      expect(item.metadata?.phaseOutcome).toMatchObject({
-        phase: 'review',
-        outcome: 'park',
-        to: 'intake',
-        source: 'verdict',
-      });
-    });
-
-    it.each([
-      ['approve', undefined, 1],
-      ['request changes', 'execute', 2],
-    ] as const)('records a self-review %s on the Work card (outcome to %s)', async (verdict, stage, rounds) => {
-      const storage = (await createFactoryStorageForTests()).workItems;
-      const id = await selfReviewingItem(storage, { selfReviewRounds: 1 });
-      const context = requestContext();
-      const tools = await createFactoryOutcomeTools({ requestContext: context, storage, boards: olderWork });
-
-      await expect(
-        execute(tools.factory_record_review_verdict as ExecutableTool, context, {
-          verdict,
-          reviewedHeadSha: 'ABC1234DEF000000000000000000000000000000',
-          findings: 'Result: done',
-        }),
-      ).resolves.toMatchObject({ status: 'recorded', verdict, selfReviewRounds: rounds });
-
-      const item = (await storage.get({ orgId: 'org-1', id }))!;
-      // The verdict never moves the card itself: Factory moves it once the reviewer's run ends.
-      expect(item.stages).toEqual(['review']);
-      if (stage) {
-        expect(item.metadata?.phaseOutcome).toMatchObject({
-          phase: 'review',
-          outcome: 'request-changes',
-          to: stage,
-          source: 'verdict',
-          reason: 'Self-review requested changes on abc1234def000000000000000000000000000000 (round 2).',
-        });
-      } else {
-        // An approval leaves the outcome to the reviewer, which reports it once the change request is open.
-        expect(item.metadata).not.toHaveProperty('phaseOutcome');
-      }
-      expect(item.metadata).toMatchObject({
-        selfReviewVerdict: verdict,
-        selfReviewedHeadSha: 'abc1234def000000000000000000000000000000',
-        selfReviewFindings: 'Result: done',
-        selfReviewRounds: rounds,
-      });
-    });
-
-    async function reviewingItem(storage: WorkItemsStorage, stage = 'pr-review') {
+    async function reviewingItem(storage: WorkItemsStorage, metadata: Record<string, unknown> = {}) {
       const prepared = await prepareBoundItem(storage, 'github-pr');
       await storage.update({
         orgId: 'org-1',
         id: prepared.item.id,
         userId: 'user-1',
-        patch: { stages: [stage], metadata: { authorTrusted: true, factoryAuthored: true } },
+        patch: {
+          stages: ['pr-review'],
+          metadata: { authorTrusted: true, factoryAuthored: true, githubPullRequestNumber: 34, ...metadata },
+        },
       });
       return prepared.item.id;
     }
 
-    describe("follows the card's phase, not the session's role", () => {
-      const verdict = { verdict: 'approve', reviewedHeadSha: 'abc1234def000000000000000000000000000000' };
-      const build = (storage: WorkItemsStorage, boards?: Parameters<typeof createFactoryOutcomeTools>[0]['boards']) =>
-        createFactoryOutcomeTools({
-          requestContext: requestContext(),
-          storage,
-          ...(boards ? { boards } : {}),
+    it.each([
+      ['approve', 'pr-review', false],
+      ['request-changes', 'execute', true],
+      ['park', 'intake', false],
+    ] as const)(
+      'records a self-review %s with the commit it covers, and leaves the move to the end of the run',
+      async (outcome, to, sentBack) => {
+        const storage = (await createFactoryStorageForTests()).workItems;
+        const id = await selfReviewingItem(storage);
+        const context = requestContext();
+        const tools = await createFactoryOutcomeTools({ requestContext: context, storage, boards: olderWork });
+
+        await execute(tools.factory_report_outcome as ExecutableTool, context, {
+          outcome,
+          reason: 'Result: done',
+          details: '| Check | Result |\n| --- | --- |',
+          headSha: HEAD.toUpperCase(),
         });
 
-      it('grants the verdict tool to the session reviewing the card in PR review, not to its builder', async () => {
+        const item = (await storage.get({ orgId: 'org-1', id }))!;
+        expect(item.stages).toEqual(['review']);
+        expect(item.metadata?.phaseOutcome).toMatchObject({ phase: 'review', outcome, to, headSha: HEAD });
+        expect(item.metadata?.outcomeRecords).toMatchObject({
+          review: {
+            outcome,
+            to,
+            context: 'review',
+            sentBack,
+            headSha: HEAD,
+            details: '| Check | Result |\n| --- | --- |',
+          },
+        });
+        expect(item.metadata?.outcomeCounts).toEqual({ review: { [outcome]: 1 } });
+      },
+    );
+
+    it('counts each round of requested changes, which the self-review skill reads to park the card', async () => {
+      const storage = (await createFactoryStorageForTests()).workItems;
+      const id = await selfReviewingItem(storage, { outcomeCounts: { review: { 'request-changes': 2 } } });
+      const context = requestContext();
+      const tools = await createFactoryOutcomeTools({ requestContext: context, storage, boards: olderWork });
+
+      await execute(tools.factory_report_outcome as ExecutableTool, context, {
+        outcome: 'park',
+        reason: 'Self-review requested changes three times.',
+        headSha: HEAD,
+      });
+
+      const item = (await storage.get({ orgId: 'org-1', id }))!;
+      expect(item.metadata?.outcomeCounts).toEqual({ review: { 'request-changes': 2, park: 1 } });
+      expect(item.metadata?.phaseOutcome).toMatchObject({ outcome: 'park', to: 'intake' });
+    });
+
+    describe("follows the card's phase, not the session's role", () => {
+      it('lets the session reviewing the card in PR review report, not its builder', async () => {
         const reviewer = (await createFactoryStorageForTests()).workItems;
         await reviewingItem(reviewer);
-        expect(await build(reviewer)).toHaveProperty('factory_record_review_verdict');
+        const reviewing = requestContext();
+        const reviewerTool = (await createFactoryOutcomeTools({ requestContext: reviewing, storage: reviewer }))
+          .factory_report_outcome as ExecutableTool;
+        await expect(
+          execute(reviewerTool, reviewing, { outcome: 'approve', reason: 'Looks good.', headSha: HEAD }),
+        ).resolves.toMatchObject({ status: 'reported', outcome: 'approve' });
 
         const builder = (await createFactoryStorageForTests()).workItems;
         const prepared = await prepareBoundItem(builder, 'github-pr', 'work');
-        await builder.update({
-          orgId: 'org-1',
-          id: prepared.item.id,
-          userId: 'user-1',
-          patch: { stages: ['pr-review'] },
-        });
-        expect(await build(builder)).not.toHaveProperty('factory_record_review_verdict');
+        await inPhase(builder, prepared.item.id, 'pr-review');
+        const building = requestContext();
+        const builderTool = (await createFactoryOutcomeTools({ requestContext: building, storage: builder }))
+          .factory_report_outcome as ExecutableTool;
+        await expect(execute(builderTool, building, { outcome: 'approve', reason: 'Mine.' })).rejects.toThrow(
+          'does not work the card in its current phase (pr-review)',
+        );
       });
 
-      it('takes the verdict tool away on the next turn once the card moves to a phase without it', async () => {
-        const storage = (await createFactoryStorageForTests()).workItems;
-        const id = await reviewingItem(storage);
-        expect(await build(storage)).toHaveProperty('factory_record_review_verdict');
-
-        await storage.update({ orgId: 'org-1', id, userId: 'user-1', patch: { stages: ['intake'] } });
-        expect(await build(storage)).not.toHaveProperty('factory_record_review_verdict');
-      });
-
-      it('refuses a verdict when the card moved between building the tools and the call', async () => {
+      it('refuses a review outcome when the card moved between building the tools and the call', async () => {
         const storage = (await createFactoryStorageForTests()).workItems;
         const id = await reviewingItem(storage);
         const context = requestContext();
-        const tools = await createFactoryOutcomeTools({
-          requestContext: context,
-          storage,
-        });
-        await storage.update({ orgId: 'org-1', id, userId: 'user-1', patch: { stages: ['intake'] } });
+        const tools = await createFactoryOutcomeTools({ requestContext: context, storage });
+        await inPhase(storage, id, 'intake');
 
-        await expect(execute(tools.factory_record_review_verdict as ExecutableTool, context, verdict)).rejects.toThrow(
-          'does not review the card in its current phase (intake)',
-        );
-        expect((await storage.get({ orgId: 'org-1', id }))?.metadata).not.toHaveProperty('reviewVerdict');
+        await expect(
+          execute(tools.factory_report_outcome as ExecutableTool, context, { outcome: 'approve', reason: 'Late.' }),
+        ).rejects.toThrow('does not work the card in its current phase (intake)');
+        expect((await storage.get({ orgId: 'org-1', id }))?.metadata).not.toHaveProperty('outcomeRecords');
       });
 
-      it('grants nothing to a review session in a review phase that does not list the tool', async () => {
+      it("offers a custom review phase's own outcomes, whatever its keys", async () => {
         const board = defineBoard({
           id: 'release',
           name: 'Release',
           initialPhase: 'queued',
           phases: {
-            queued: { name: 'Queued', kind: 'resting', nextPhases: ['checking', 'approving'] },
-            checking: { name: 'Checking', kind: 'working', runner: { context: 'review' }, nextPhases: ['shipped'] },
-            approving: {
-              name: 'Approving',
+            queued: { name: 'Queued', kind: 'resting', nextPhases: ['checking'] },
+            checking: {
+              name: 'Checking',
               kind: 'working',
               runner: { context: 'review' },
-              tools: ['factory_record_review_verdict'],
-              nextPhases: ['shipped'],
+              nextPhases: ['queued', 'shipped'],
+              outcomes: [
+                { key: 'fix', label: 'Needs fixes', to: 'queued' },
+                { key: 'ship', label: 'Ship it', to: 'shipped' },
+              ],
             },
             shipped: { name: 'Shipped', kind: 'terminal' },
           },
@@ -647,237 +763,98 @@ describe('factory_report_outcome', () => {
           kickoffKey: 'release-1',
           kickoffMessage: null,
         });
-        expect(await build(storage, boards)).not.toHaveProperty('factory_record_review_verdict');
+        const context = requestContext();
+        const tool = (await createFactoryOutcomeTools({ requestContext: context, storage, boards }))
+          .factory_report_outcome as ExecutableTool;
 
-        await storage.update({
-          orgId: 'org-1',
-          id: prepared.item.id,
-          userId: 'user-1',
-          patch: { stages: ['approving'] },
+        await expect(execute(tool, context, { outcome: 'approve', reason: 'Fine.' })).rejects.toThrow(
+          'Checking has no outcome "approve"; report one of: fix, ship.',
+        );
+        await execute(tool, context, { outcome: 'ship', reason: 'Fine.', headSha: HEAD });
+        expect((await storage.get({ orgId: 'org-1', id: prepared.item.id }))!.metadata?.outcomeRecords).toMatchObject({
+          checking: { outcome: 'ship', label: 'Ship it', to: 'shipped', headSha: HEAD },
         });
-        expect(await build(storage, boards)).toHaveProperty('factory_record_review_verdict');
       });
     });
 
-    it('records the verdict on a card in PR review and leaves it there', async () => {
+    it('records requested changes on a card in PR review, which stays there', async () => {
       const storage = (await createFactoryStorageForTests()).workItems;
-      const id = await reviewingItem(storage);
+      const id = await reviewingItem(storage, { pullRequestHeadSha: HEAD.toUpperCase() });
       const context = requestContext();
-      const tools = await createFactoryOutcomeTools({
-        requestContext: context,
-        storage,
-      });
+      const tools = await createFactoryOutcomeTools({ requestContext: context, storage });
 
       await expect(
-        execute(tools.factory_record_review_verdict as ExecutableTool, context, {
-          verdict: 'request changes',
-          reviewedHeadSha: 'ABC1234DEF000000000000000000000000000000',
+        execute(tools.factory_report_outcome as ExecutableTool, context, {
+          outcome: 'request-changes',
+          reason: 'Needs work.',
+          headSha: HEAD,
         }),
-      ).resolves.toMatchObject({ status: 'recorded', verdict: 'request changes' });
+      ).resolves.toMatchObject({ status: 'reported', note: expect.stringContaining('stays in this phase') });
 
       const item = await storage.get({ orgId: 'org-1', id });
       expect(item?.stages).toEqual(['pr-review']);
-      expect(item?.metadata).toMatchObject({
-        factoryAuthored: true,
-        reviewVerdict: 'request changes',
-        reviewedHeadSha: 'abc1234def000000000000000000000000000000',
-        reviewedAt: expect.any(String),
+      expect(item?.metadata?.outcomeRecords).toMatchObject({
+        'pr-review': {
+          outcome: 'request-changes',
+          label: 'Changes requested',
+          sentBack: true,
+          headSha: HEAD,
+          changeRequestNumber: 34,
+        },
       });
     });
 
-    it('mirrors the verdict onto the Work item that authored the pull request', async () => {
+    it.each([
+      ['request-changes', true],
+      ['approve', false],
+    ] as const)(
+      'copies a %s review onto the Work item that authored the pull request, naming the pull request',
+      async (outcome, sentBack) => {
+        const storage = (await createFactoryStorageForTests()).workItems;
+        const id = await reviewingItem(storage, { pullRequestHeadSha: HEAD });
+        const parent = await storage.upsert({
+          orgId: 'org-1',
+          userId: 'user-1',
+          factoryProjectId: PROJECT_ID,
+          input: { board: 'work', title: 'Authoring work', stages: ['review'], metadata: { note: 'kept' } },
+        });
+        await storage.update({ orgId: 'org-1', id, userId: 'user-1', patch: { parentWorkItemId: parent.item.id } });
+        const context = requestContext();
+        const tools = await createFactoryOutcomeTools({ requestContext: context, storage });
+
+        await execute(tools.factory_report_outcome as ExecutableTool, context, {
+          outcome,
+          reason: 'Reviewed.',
+          headSha: HEAD,
+        });
+
+        const work = await storage.get({ orgId: 'org-1', id: parent.item.id });
+        expect(work?.stages).toEqual(['review']);
+        expect(work?.metadata).toMatchObject({
+          note: 'kept',
+          outcomeRecords: { 'pr-review': { outcome, sentBack, headSha: HEAD, changeRequestNumber: 34 } },
+        });
+        // A pull request review is not a self-review: it counts nothing on the authoring card.
+        expect(work?.metadata).not.toHaveProperty('outcomeCounts');
+      },
+    );
+
+    it('takes a commit only as a full SHA, and cuts details at their limit', async () => {
       const storage = (await createFactoryStorageForTests()).workItems;
-      const id = await reviewingItem(storage);
-      const parent = await storage.upsert({
-        orgId: 'org-1',
-        userId: 'user-1',
-        factoryProjectId: PROJECT_ID,
-        input: { title: 'Authoring work', stages: ['review'], metadata: { note: 'kept' } },
-      });
-      const reviewing = await storage.get({ orgId: 'org-1', id });
-      await storage.update({
-        orgId: 'org-1',
-        id,
-        userId: 'user-1',
-        patch: { parentWorkItemId: parent.item.id, metadata: { ...reviewing?.metadata, githubPullRequestNumber: 34 } },
-      });
-      const context = requestContext();
-      const tools = await createFactoryOutcomeTools({
-        requestContext: context,
-        storage,
-      });
+      await selfReviewingItem(storage);
+      const schema = (
+        (await createFactoryOutcomeTools({ requestContext: requestContext(), storage, boards: olderWork }))
+          .factory_report_outcome as ExecutableTool
+      ).inputSchema;
 
-      await execute(tools.factory_record_review_verdict as ExecutableTool, context, {
-        verdict: 'request changes',
-        reviewedHeadSha: 'abc1234def000000000000000000000000000000',
-      });
-
-      const work = await storage.get({ orgId: 'org-1', id: parent.item.id });
-      expect(work?.stages).toEqual(['review']);
-      expect(work?.metadata).toMatchObject({
-        note: 'kept',
-        reviewVerdict: 'request changes',
-        reviewedHeadSha: 'abc1234def000000000000000000000000000000',
-      });
-      const reviewed = await storage.get({ orgId: 'org-1', id });
-      // The mirror names the pull request it covers, so the Work card's next pass is scoped the same way.
-      expect(reviewed?.metadata?.reviewedPullRequestNumber).toBe(34);
-      expect(work?.metadata?.reviewedPullRequestNumber).toBe(34);
-    });
-
-    it('records the published PR verdict on a pull request card reviewed on the Work board', async () => {
-      const storage = (await createFactoryStorageForTests()).workItems;
-      const id = await reviewingItem(storage, 'pr-review');
-      const parent = await storage.upsert({
-        orgId: 'org-1',
-        userId: 'user-1',
-        factoryProjectId: PROJECT_ID,
-        input: { board: 'work', title: 'Authoring work', stages: ['review'], metadata: { openPullRequestNumber: 1 } },
-      });
-      await storage.update({
-        orgId: 'org-1',
-        id,
-        userId: 'user-1',
-        patch: { board: 'work', parentWorkItemId: parent.item.id },
-      });
-      const context = requestContext();
-      const tools = await createFactoryOutcomeTools({
-        requestContext: context,
-        storage,
-      });
-
-      await expect(
-        execute(tools.factory_record_review_verdict as ExecutableTool, context, {
-          verdict: 'approve',
-          reviewedHeadSha: 'ABC1234DEF000000000000000000000000000000',
-          findings: 'Looks good',
-        }),
-      ).resolves.toMatchObject({ status: 'recorded', verdict: 'approve' });
-
-      const item = await storage.get({ orgId: 'org-1', id });
-      expect(item?.board).toBe('work');
-      expect(item?.stages).toEqual(['pr-review']);
-      expect(item?.metadata).toMatchObject({
-        reviewVerdict: 'approve',
-        reviewedHeadSha: 'abc1234def000000000000000000000000000000',
-      });
-      // A PR verdict is not a self-review: no self-review rounds, no builder wake-up.
-      expect(item?.metadata).not.toHaveProperty('selfReviewVerdict');
-      expect(item?.metadata).not.toHaveProperty('selfReviewRounds');
-      expect((await storage.get({ orgId: 'org-1', id: parent.item.id }))?.metadata).toMatchObject({
-        openPullRequestNumber: 1,
-        reviewVerdict: 'approve',
-      });
-      const onResult = workBoard.tools.factory_record_review_verdict?.onResult;
-      expect(
-        onResult?.({
-          tenant: { orgId: 'org-1', projectId: PROJECT_ID },
-          actor: { type: 'agent', id: 'binding-1', role: 'review' },
-          ingress: { type: 'rule', id: 'ingress-1' },
-          cause: 'test',
-          causalChain: [],
-          configVersion: 'rules-v1',
-          item: {
-            id,
-            source: 'github-pr',
-            sourceKey: null,
-            parentWorkItemId: parent.item.id,
-            title: item!.title,
-            url: null,
-            stages: item!.stages,
-            acceptedAt: null,
-            metadata: item!.metadata,
-          },
-          board: 'work',
-          itemRevision: item!.revision,
-          toolName: 'factory_record_review_verdict',
-          threadId: 'thread-1',
-          assistantMessageId: 'message-1',
-          toolCallId: 'call-1',
-          result: { status: 'success', value: { status: 'recorded' } },
-        }),
-      ).toBeUndefined();
-    });
-
-    it('offers no verdict tool for a card that is no longer in PR review', async () => {
-      const storage = (await createFactoryStorageForTests()).workItems;
-      await reviewingItem(storage, 'done');
-      const tools = await createFactoryOutcomeTools({
-        requestContext: requestContext(),
-        storage,
-      });
-
-      // Done grants no tools, so the reviewer's session loses the verdict tool with the move.
-      expect(tools).not.toHaveProperty('factory_record_review_verdict');
-      expect(tools).toHaveProperty('factory_report_outcome');
-    });
-
-    it('is offered only to review bindings and bounds its input', async () => {
-      const storage = (await createFactoryStorageForTests()).workItems;
-      await prepareBoundItem(storage, 'github-issue');
-      const workTools = await createFactoryOutcomeTools({
-        requestContext: requestContext(),
-        storage,
-      });
-      expect(workTools).not.toHaveProperty('factory_record_review_verdict');
-
-      const reviewStorage = (await createFactoryStorageForTests()).workItems;
-      await reviewingItem(reviewStorage);
-      const tools = await createFactoryOutcomeTools({
-        requestContext: requestContext(),
-        storage: reviewStorage,
-      });
-      const schema = (tools.factory_record_review_verdict as ExecutableTool).inputSchema;
-      expect(
-        schema.safeParse({ verdict: 'approve', reviewedHeadSha: 'abc1234def000000000000000000000000000000' }).success,
-      ).toBe(true);
-      expect(
-        schema.safeParse({ verdict: 'merge', reviewedHeadSha: 'abc1234def000000000000000000000000000000' }).success,
-      ).toBe(false);
-      expect(schema.safeParse({ verdict: 'approve', reviewedHeadSha: 'HEAD; rm' }).success).toBe(false);
-      expect(schema.safeParse({ verdict: 'approve', reviewedHeadSha: 'abc1234' }).success).toBe(false);
+      expect(schema.safeParse({ outcome: 'approve', reason: 'Fine.', headSha: HEAD }).success).toBe(true);
+      expect(schema.safeParse({ outcome: 'approve', reason: 'Fine.', headSha: 'HEAD; rm' }).success).toBe(false);
+      expect(schema.safeParse({ outcome: 'approve', reason: 'Fine.', headSha: 'abc1234' }).success).toBe(false);
+      // Overlong details are cut rather than refused, so a model never loops on a rejected report.
+      const parsed = schema.safeParse({ outcome: 'approve', reason: 'Fine.', details: 'x'.repeat(20_001) });
+      expect(parsed.success && (parsed.data as { details: string }).details).toHaveLength(20_000);
     });
   });
-
-  it.each(['github-pr', 'gitlab-pr'] as const)(
-    'recovers a %s review binding after crash-resume wipes session state and heals the security posture',
-    async source => {
-      const storage = (await createFactoryStorageForTests()).workItems;
-      const prepared = await prepareBoundItem(storage, source);
-      const setState = vi.fn(async () => {});
-      const context = crashResumedContext(setState);
-      const sessions = {
-        getBySessionId: vi.fn(async () => ({ orgId: 'org-1', projectRepositoryId: 'repo-1', baseBranch: 'main' })),
-      };
-
-      const tools = await createFactoryOutcomeTools({
-        requestContext: context,
-        storage,
-        sessions,
-      });
-
-      expect(tools).toHaveProperty('factory_report_outcome');
-      expect(sessions.getBySessionId).toHaveBeenCalledWith('resource-1');
-      expect(setState).toHaveBeenCalledWith({
-        factoryProjectId: PROJECT_ID,
-        factoryOrgId: 'org-1',
-        projectRepositoryId: 'repo-1',
-        untrustedCheckout: true,
-        baseRef: 'main',
-      });
-
-      await inPhase(storage, prepared.item.id, 'pr-review');
-      await execute(tools.factory_report_outcome as ExecutableTool, context, {
-        outcome: 'done',
-        reason: 'Review complete.',
-      });
-      expect((await storage.get({ orgId: 'org-1', id: prepared.item.id }))!.metadata?.phaseOutcome).toMatchObject({
-        phase: 'pr-review',
-        outcome: 'done',
-        bindingId: prepared.binding.id,
-      });
-    },
-  );
 
   it('keeps untrustedCheckout on recovered review bindings when enrichment lookups fail', async () => {
     const storage = (await createFactoryStorageForTests()).workItems;

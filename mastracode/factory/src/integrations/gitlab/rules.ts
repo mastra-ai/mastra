@@ -34,6 +34,7 @@ import {
   workingPullRequest,
 } from '../../boards/index.js';
 import type { BoardRegistry } from '../../boards/index.js';
+import { OUTCOME_RECORDS_METADATA_KEY, settledOutcomeRecords } from '../../boards/phase-outcomes.js';
 import { toBoardSource } from '../../boards/project-boards.js';
 import type { ProjectBoardSource } from '../../boards/project-boards.js';
 import {
@@ -871,6 +872,11 @@ export class GitLabRules {
         if (input.event === 'mergeRequestMerged' && typeof item.metadata?.reviewVerdict === 'string') {
           patch.reviewVerdict = null;
         }
+        const settledReviews =
+          input.event === 'mergeRequestMerged'
+            ? settledOutcomeRecords(item.metadata, input.mergeRequestIid)
+            : undefined;
+        if (settledReviews) patch[OUTCOME_RECORDS_METADATA_KEY] = settledReviews;
       }
       try {
         await this.options.storage.update({

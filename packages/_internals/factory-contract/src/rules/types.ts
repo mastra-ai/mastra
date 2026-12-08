@@ -51,8 +51,6 @@ export function externalSourceForWorkItem(
 /** The source label that holds an issue at rest until a maintainer decides; compared lowercased. */
 export const NEEDS_APPROVAL_LABEL = 'status: needs approval';
 
-/** Request-changes rounds from self-review before the card parks in Intake for a person. */
-export const SELF_REVIEW_ROUND_LIMIT = 3;
 export const AUTO_TRIAGED_LABEL = 'status: auto-triaged';
 
 // The label only holds a card nobody accepted yet (`awaitsAcceptance`, see the boards'
@@ -277,6 +275,8 @@ export interface FactoryRulePhaseContext {
   role?: string;
   /** Phases the card may move to from here. */
   nextPhases: readonly string[];
+  /** The restricted tools (`FACTORY_PHASE_TOOLS`) the phase grants; absent when it grants none. */
+  tools?: readonly string[];
 }
 
 export interface FactoryRuleContextBase {

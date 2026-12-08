@@ -4,7 +4,7 @@ import type { FactoryTransitionResult } from '@internal/factory-contract';
 import { isRunFenceConflictError, runOutsideRunFenceScope } from '@mastra/core/storage';
 import { boardForWorkItem } from '../boards/index.js';
 import { startsInAutoPhase } from '../boards/phase-automation.js';
-import { pendingPhaseOutcome } from '../boards/phase-outcomes.js';
+import { outcomeStays, pendingPhaseOutcome } from '../boards/phase-outcomes.js';
 import { toBoardSource } from '../boards/project-boards.js';
 import { moveCardToBoard } from '../boards/relocate.js';
 import { FactoryRuleRejectedError } from '../rules/dispatch-errors.js';
@@ -681,7 +681,9 @@ export class WorkflowBoardEngine implements FactoryBoardEngine {
           : {}),
     };
     const outcome = pendingPhaseOutcome(board, item);
-    if (outcome) return { state: 'running', ...at, probes, lastOutcome: outcome.outcome, ...counted };
+    // An outcome that keeps the card in place ends the run like no outcome at all.
+    if (outcome && !outcomeStays(board, item, outcome))
+      return { state: 'running', ...at, probes, lastOutcome: outcome.outcome, ...counted };
     // An end already counted, even on the phase the card has since left, and an end of a session
     // that doesn't work this phase, say nothing about how the phase is going.
     if (binding.runEnd !== undefined && heard.includes(binding.runEnd)) return undefined;
