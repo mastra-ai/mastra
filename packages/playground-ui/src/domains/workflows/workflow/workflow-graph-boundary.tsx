@@ -18,9 +18,11 @@ export function WorkflowGraphBoundary({
 }) {
   if (stepGraph.length === 0) {
     return (
-      <Txt variant="caption" tone="muted" role="status" className="p-4">
-        This workflow has no steps to display.
-      </Txt>
+      <div className="p-4">
+        <Txt variant="caption" tone="muted" role="status">
+          This workflow has no steps to display.
+        </Txt>
+      </div>
     );
   }
   return (
@@ -37,7 +39,7 @@ export function WorkflowGraphBoundary({
               <Txt variant="caption" tone="muted">
                 Studio could not display this workflow graph.
               </Txt>
-              <Txt variant="meta" tone="muted" className="break-words">
+              <Txt variant="meta" tone="muted" wrap="anywhere">
                 {error.message}
               </Txt>
               <Button onClick={reset}>Try again</Button>
@@ -48,10 +50,7 @@ export function WorkflowGraphBoundary({
                   </Txt>
                 </summary>
                 <CopyButton content={definition} tooltip="Copy workflow definition" />
-                <Code
-                  className="mt-2 max-h-64 overflow-auto text-meta break-words whitespace-pre-wrap"
-                  code={definition}
-                />
+                <Code size="meta" overflow="wrap" className="mt-2 max-h-64" code={definition} />
               </details>
             </div>
           </div>

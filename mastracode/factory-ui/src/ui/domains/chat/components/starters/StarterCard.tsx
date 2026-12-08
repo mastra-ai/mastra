@@ -23,17 +23,17 @@ export function StarterCard({ starter, index, count }: { starter: StarterPrompt;
   return (
     <li
       className={cn(
-        'starter-enter group/starter bg-card dark:bg-muted shadow-raised hover:shadow-overlay duration-fast ease-out-custom relative flex min-w-0 flex-col overflow-hidden p-3.5 transition-shadow hover:z-10 hover:[--surface-rim:var(--border-hover)] motion-reduce:transition-none sm:p-4',
+        'starter-enter group/starter bg-card dark:bg-muted shadow-raised hover:shadow-overlay duration-fast ease-out-custom relative flex min-w-0 flex-col overflow-hidden p-3 transition-shadow hover:z-10 hover:[--surface-rim:var(--border-hover)] motion-reduce:transition-none sm:p-4',
         'has-[:focus-visible]:outline-border-focus has-[:focus-visible]:z-10 has-[:focus-visible]:outline-2 has-[:focus-visible]:outline-offset-2 has-[:focus-visible]:outline-solid',
         starterCellClasses(index, count),
       )}
       style={stagger}
     >
       <StarterArt kind={starter.kind} />
-      <Txt as="span" id={labelId} variant="body-sm" tone="muted" className="truncate sm:pr-18">
+      <Txt as="span" id={labelId} variant="body-sm" tone="muted" className="truncate sm:pr-16">
         {starter.label}
       </Txt>
-      <span id={valueId} className="mt-1 flex min-w-0 items-baseline gap-1.5 sm:pr-18">
+      <span id={valueId} className="mt-1 flex min-w-0 items-baseline gap-1.5 sm:pr-16">
         <Txt
           as="span"
           variant="display"
@@ -55,7 +55,7 @@ export function StarterCard({ starter, index, count }: { starter: StarterPrompt;
         {...promptButton}
         className={cn(
           textStyle({ variant: 'body-sm', tone: 'ink' }),
-          "mt-auto flex cursor-pointer items-center gap-1 pt-2.5 text-left font-medium after:absolute after:inset-0 after:content-[''] focus-visible:outline-none",
+          "mt-auto flex cursor-pointer items-center gap-1 pt-2 text-left font-medium after:absolute after:inset-0 after:content-[''] focus-visible:outline-none",
         )}
       >
         {starter.action}

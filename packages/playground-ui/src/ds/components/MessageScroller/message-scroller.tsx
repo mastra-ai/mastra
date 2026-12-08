@@ -753,7 +753,9 @@ export const MessageScrollerViewport = React.forwardRef<HTMLDivElement, MessageS
         data-slot="message-scroller-viewport"
         className={cn(
           // Size container so consumers can size the room under a live turn in cqh.
-          '[container-type:size] size-full min-h-0 min-w-0 overflow-y-auto overscroll-y-contain',
+          // Never scrolls sideways: wide content scrolls in its own box, and the items' focus-ring bleed
+          // (`-m-1 p-1`) must not open a horizontal scrollbar.
+          '[container-type:size] size-full min-h-0 min-w-0 overflow-x-hidden overflow-y-auto overscroll-y-contain',
           'data-autoscrolling:scrollbar-thumb-transparent data-autoscrolling:scrollbar-track-transparent',
           className,
         )}
@@ -770,10 +772,24 @@ MessageScrollerViewport.displayName = 'MessageScrollerViewport';
 
 export type MessageScrollerContentProps = React.HTMLAttributes<HTMLDivElement> & {
   spacerClassName?: string;
+  /** No gap between the items, for items that space themselves (turns with their own dividers). By default
+   * items sit 24px apart. */
+  flush?: boolean;
 };
 
 export const MessageScrollerContent = React.forwardRef<HTMLDivElement, MessageScrollerContentProps>(
-  ({ children, className, spacerClassName, role, 'aria-relevant': ariaRelevant = 'additions', ...props }, ref) => {
+  (
+    {
+      children,
+      className,
+      spacerClassName,
+      flush = false,
+      role,
+      'aria-relevant': ariaRelevant = 'additions',
+      ...props
+    },
+    ref,
+  ) => {
     const { setContentElement, notifyContentResize, syncAfterScroll } =
       useRequiredMessageScrollerActionsContext('MessageScrollerContent');
     const [contentElement, setLocalContentElement] = React.useState<HTMLDivElement | null>(null);
@@ -807,7 +823,7 @@ export const MessageScrollerContent = React.forwardRef<HTMLDivElement, MessageSc
         role={role ?? 'log'}
         aria-relevant={ariaRelevant}
         data-slot="message-scroller-content"
-        className={cn('flex h-max min-h-full flex-col gap-6', className)}
+        className={cn('flex h-max min-h-full flex-col', flush ? 'gap-0' : 'gap-6', className)}
         {...props}
       >
         {children}
@@ -821,10 +837,14 @@ MessageScrollerContent.displayName = 'MessageScrollerContent';
 export type MessageScrollerItemProps = React.HTMLAttributes<HTMLDivElement> & {
   messageId?: string;
   scrollAnchor?: boolean;
+  /** Keeps the item rendered while it is off screen, so it has its real height: a transcript that keeps the
+   * reading position when older turns are prepended, or a row that measures its own columns. By default an
+   * off-screen item skips its rendering (`content-visibility: auto`) and stands in at an estimated height. */
+  renderOffscreen?: boolean;
 };
 
 export const MessageScrollerItem = React.forwardRef<HTMLDivElement, MessageScrollerItemProps>(
-  ({ className, messageId, scrollAnchor = false, ...props }, ref) => {
+  ({ className, messageId, scrollAnchor = false, renderOffscreen = false, ...props }, ref) => {
     // Optional, unlike the other slots: the same row renderer is reused outside a
     // scroller (draft pages, previews), where there is simply nothing to register.
     const registerItem = React.useContext(MessageScrollerActionsContext)?.registerItem;
@@ -850,7 +870,8 @@ export const MessageScrollerItem = React.forwardRef<HTMLDivElement, MessageScrol
         // content-visibility contains painting. Reserve room for a 2px outline + 2px offset,
         // and compensate with negative margins so message alignment and spacing stay unchanged.
         className={cn(
-          '-m-1 min-w-0 shrink-0 p-1 [contain-intrinsic-size:auto_10rem] [content-visibility:auto]',
+          '-m-1 min-w-0 shrink-0 p-1 [contain-intrinsic-size:auto_10rem]',
+          renderOffscreen ? '[content-visibility:visible]' : '[content-visibility:auto]',
           className,
         )}
         {...props}

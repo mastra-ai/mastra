@@ -20,13 +20,26 @@ type ElementTxtProps<T extends TextElement> = TextStyleProps & {
 } & Omit<ComponentPropsWithoutRef<T>, keyof TextStyleProps | 'as' | 'ref'>;
 
 /** Typography for text elements. Controls and layout containers own their markup. */
-export function Txt<T extends TextElement = 'p'>({ as, className, variant, tone, font, ...props }: ElementTxtProps<T>) {
+export function Txt<T extends TextElement = 'p'>({
+  as,
+  className,
+  variant,
+  tone,
+  font,
+  truncate,
+  lines,
+  numeric,
+  align,
+  wrap,
+  quiet,
+  ...props
+}: ElementTxtProps<T>) {
   return useRender({
     defaultTagName: as ?? 'p',
     props: {
       ...props,
       className: cn(
-        textStyle({ variant: variant ?? 'body', tone, font }),
+        textStyle({ variant: variant ?? 'body', tone, font, truncate, lines, numeric, align, wrap, quiet }),
         variant === undefined && (as === 'strong' || as === 'b') && 'font-bold',
         className,
       ),

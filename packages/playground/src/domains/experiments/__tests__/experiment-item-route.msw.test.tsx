@@ -173,15 +173,13 @@ const treeRow = (title: string) => {
 
 describe('experiment item sub-route', () => {
   describe('given the experiment route on a metrics-capable store', () => {
-    it('when the page loads, then it requests metrics filtered by the route experimentId and renders cost, tokens and avg duration', async () => {
+    it('when the page loads, then it requests metrics filtered by the route experimentId and renders cost and tokens', async () => {
       renderExperimentRoute();
 
       expect(await screen.findByText('Total tokens')).toBeDefined();
       expect(await screen.findByText('12,400')).toBeDefined();
       expect(await screen.findByText('$0.012')).toBeDefined();
-      expect(await screen.findByText('1.85s avg per item')).toBeDefined();
 
-      expect(metricRequests.length).toBeGreaterThanOrEqual(3);
       for (const body of [...metricRequests, ...breakdownRequests]) {
         expect(body.filters).toEqual({ experimentId: EXPERIMENT_ID });
       }

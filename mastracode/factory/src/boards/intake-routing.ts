@@ -2,7 +2,6 @@ import {
   arrivalKind,
   arrivalKinds,
   deriveIntakeOrder,
-  evaluateRuleGroup,
   eventMovesCard,
   eventRuleFacts,
   explainRuleGroup,
@@ -20,20 +19,20 @@ import type {
   RuleFacts,
   RuleGroup,
 } from '@internal/factory-contract';
-import type { IntakeEvaluator, StoredBoardsStorage, StoredIntakeRouteRecord } from '../storage/domains/boards/base.js';
+import type { StoredBoardsStorage, StoredIntakeRouteRecord } from '../storage/domains/boards/base.js';
 import type { Card } from '../storage/domains/work-items/base.js';
 import { cardRuleFacts } from './card-facts.js';
 import type { BoardRegistry, InstalledBoard } from './registry.js';
-import { boardFlow, boardForWorkItem, hasPullRequest, intakeTarget, isTerminalWorkItem } from './semantics.js';
+import { boardFlow, boardForWorkItem, hasPullRequest, isTerminalWorkItem } from './semantics.js';
 
 /** Reads a project's intake routes and intake order, and logs how intake decided each arrival. */
 export type IntakeRoutesReader = Pick<
   StoredBoardsStorage,
-  'listIntakeRoutes' | 'readIntakeOrder' | 'recordIntakeDecision' | 'resolveNotRouted' | 'intakeEvaluator'
+  'listIntakeRoutes' | 'readIntakeOrder' | 'recordIntakeDecision' | 'resolveNotRouted'
 >;
 
 type IntakeRoute = Pick<StoredIntakeRouteRecord, 'id' | 'enabled' | 'when' | 'on' | 'pullRequestOpenedMovesOnly'> & {
-  target: Pick<StoredIntakeRouteRecord['target'], 'boardKey' | 'phaseKey' | 'joinClosedIssue'> & {
+  target: Pick<StoredIntakeRouteRecord['target'], 'boardKey' | 'phaseKey'> & {
     moveToBoardKey?: string | null;
   };
 } & Partial<Pick<StoredIntakeRouteRecord, 'name'>>;
@@ -75,7 +74,7 @@ export function placedByIntakeRoute(item: Pick<Card, 'metadata'>): boolean {
 }
 
 export type IntakeTargetProblem = {
-  code: 'unknown_board' | 'unknown_phase' | 'terminal_phase' | 'join_on_event' | 'move_on_arrival';
+  code: 'unknown_board' | 'unknown_phase' | 'terminal_phase' | 'move_on_arrival';
   message: string;
 };
 
@@ -87,7 +86,7 @@ export type IntakeTargetProblem = {
 export function intakeTargetProblem(
   registry: BoardRegistry,
   route: RouteArrivals & {
-    target: { boardKey: string; phaseKey?: string | null; joinClosedIssue?: boolean; moveToBoardKey?: string | null };
+    target: { boardKey: string; phaseKey?: string | null; moveToBoardKey?: string | null };
   },
 ): IntakeTargetProblem | undefined {
   const { target } = route;
@@ -95,7 +94,7 @@ export function intakeTargetProblem(
   if (!owner) {
     return { code: 'unknown_board', message: `Board "${target.boardKey}" is not installed in this project.` };
   }
-  if (target.moveToBoardKey && (target.joinClosedIssue || placesNewCards(route))) {
+  if (target.moveToBoardKey && placesNewCards(route)) {
     return {
       code: 'move_on_arrival',
       message:
@@ -106,28 +105,7 @@ export function intakeTargetProblem(
   if (!board) {
     return { code: 'unknown_board', message: `Board "${target.moveToBoardKey}" is not installed in this project.` };
   }
-  if (
-    target.joinClosedIssue &&
-    route.on.some(event => event !== 'pull_request.opened' && event !== LEGACY_ARRIVAL_EVENT)
-  ) {
-    return {
-      code: 'join_on_event',
-      message:
-        'A route that joins a pull request to the card of the issue it closes handles only pull requests arriving: its `on` must be `pull_request.opened` alone.',
-    };
-  }
   if (!target.phaseKey) return undefined;
-  if (target.joinClosedIssue && board.phaseKind(target.phaseKey) === 'terminal') {
-    return {
-      code: 'terminal_phase',
-      message: `Phase "${target.phaseKey}" on board "${board.id}" is terminal; a card a pull request joins can't move there.`,
-    };
-  }
-  if (target.joinClosedIssue) {
-    return board.phaseKind(target.phaseKey)
-      ? undefined
-      : { code: 'unknown_phase', message: `Board "${board.id}" has no phase "${target.phaseKey}".` };
-  }
   const kind = board.phaseKind(target.phaseKey);
   if (!kind) {
     return { code: 'unknown_phase', message: `Board "${board.id}" has no phase "${target.phaseKey}".` };
@@ -180,39 +158,14 @@ export function closedIssueRuleFacts(closedIssue: Pick<Card, 'stages' | 'workIte
   };
 }
 
-/**
- * Where a new card lands: the first enabled route that places new cards, whose condition matches
- * it and whose target can take it, on an installed board; a route without a phase, or whose phase
- * has since gone, lands it in the board's initial phase. Routes that once joined a pull request to
- * the card of the issue it closes place nothing: pull requests link to that card on their own.
- * Undefined leaves today's placement alone.
- */
-export function resolveIntakePlacement(
-  routes: readonly IntakeRoute[],
-  facts: RuleFacts,
-  registry: BoardRegistry,
-): { board: string; phase: string; routeId: string } | undefined {
-  for (const route of routes) {
-    if (!route.enabled || route.target.joinClosedIssue || !placesArrival(route, facts)) continue;
-    if (!evaluateRuleGroup(route.when, facts)) continue;
-    const board = registry.get(route.target.boardKey);
-    if (!board) continue;
-    const phase = landingPhase(board, route.target.phaseKey);
-    if (!placementTakesCard(board, phase, facts)) continue;
-    return { board: board.id, phase, routeId: route.id };
-  }
-  return undefined;
-}
-
 /** Where intake sends an arrival: placed on a board, or Not routed with the reason. */
 export type IntakeResolution =
   | { outcome: 'placed'; board: string; phase: string; routeId: string | null }
   | { outcome: 'not_routed'; reason: string };
 
 export interface IntakeQuery {
-  evaluator: IntakeEvaluator;
   routes: readonly IntakeRoute[];
-  /** Board keys in intake order; only the `intake-order` evaluator reads it. */
+  /** Board keys in intake order. */
   order: readonly string[];
   facts: RuleFacts;
   registry: BoardRegistry;
@@ -241,78 +194,8 @@ export async function arrivalRuleFacts(
   return { ...facts, ...closedIssueRuleFacts(open) };
 }
 
-/**
- * Prefixes the decision an admin's Route again commits. Such an arrival is resolved by intake order
- * whatever this replica's evaluator: only that evaluator leaves an item Not routed.
- */
-export const ROUTE_AGAIN_KEY_PREFIX = 'intake-route-again:';
-
-/** The env var that forces an evaluator on every project, for deployments with projects from before intake order. */
-export const INTAKE_EVALUATOR_ENV = 'FACTORY_INTAKE_EVALUATOR';
-
-/**
- * The evaluator this process forces on every project: a valid `FACTORY_INTAKE_EVALUATOR`.
- * Undefined when it isn't set: each project uses its own.
- */
-export function intakeEvaluatorFrom(
-  env: Record<string, string | undefined> = process.env,
-): IntakeEvaluator | undefined {
-  const value = env[INTAKE_EVALUATOR_ENV];
-  return value === 'intake-order' || value === 'route-list' ? value : undefined;
-}
-
-/**
- * The evaluator that decides a project's arrivals: the forced one, else the project's setting
- * (`intake-order` for a project created since it shipped), else `route-list`.
- */
-export async function projectIntakeEvaluator(
-  forced: IntakeEvaluator | undefined,
-  storage: Pick<StoredBoardsStorage, 'intakeEvaluator'>,
-  scope: { orgId: string; factoryProjectId: string },
-): Promise<IntakeEvaluator> {
-  return forced ?? (await storage.intakeEvaluator(scope)) ?? 'route-list';
-}
-
-/** Where intake sends an arrival, by the evaluator `query` names. Join routes never place here. */
-export function resolveIntake(query: IntakeQuery): IntakeResolution {
-  return query.evaluator === 'intake-order' ? resolveByIntakeOrder(query) : resolveByRouteList(query);
-}
-
-/** How many of a project's newest cards {@link compareIntakeOrder} reads. */
+/** How many of a project's newest items intake's dry runs read. */
 export const INTAKE_ORDER_SAMPLE = 200;
-
-export interface IntakeOrderComparison {
-  /** Cards compared: the project's newest, at most {@link INTAKE_ORDER_SAMPLE}. */
-  compared: number;
-  /** Of those, how many the intake order would place on another board than the route list does. */
-  differing: number;
-  /** Of those, how many no board's rules take under the intake order. */
-  notRouted: number;
-}
-
-/**
- * Runs both evaluators over `cards` (newest first) as if each arrived now, so an admin sees what
- * switching to `order` changes before switching.
- */
-export function compareIntakeOrder(
-  query: Pick<IntakeQuery, 'routes' | 'order' | 'registry'> & { cards: readonly Card[] },
-): IntakeOrderComparison {
-  const sample = query.cards.slice(0, INTAKE_ORDER_SAMPLE);
-  let differing = 0;
-  let notRouted = 0;
-  for (const card of sample) {
-    const base = { routes: query.routes, order: query.order, registry: query.registry, facts: cardRuleFacts(card) };
-    const old = resolveIntake({ ...base, evaluator: 'route-list' });
-    const next = resolveIntake({ ...base, evaluator: 'intake-order' });
-    if (next.outcome === 'not_routed') notRouted += 1;
-    if (placedOn(old) !== placedOn(next)) differing += 1;
-  }
-  return { compared: sample.length, differing, notRouted };
-}
-
-function placedOn(resolution: IntakeResolution): string | null {
-  return resolution.outcome === 'placed' ? resolution.board : null;
-}
 
 /** How one intake rule answered an item, in the order intake asked it. */
 export type IntakeRuleVerdict =
@@ -355,7 +238,7 @@ export interface IntakeTrace {
  * matched but lost. Both read the same verdicts, so what they show is what filing does.
  */
 export function traceIntakeOrder(
-  { routes, order, facts, registry }: Omit<IntakeQuery, 'evaluator'>,
+  { routes, order, facts, registry }: IntakeQuery,
   options: { full?: boolean } = {},
 ): IntakeTrace {
   const boards: IntakeBoardTrace[] = [];
@@ -370,7 +253,7 @@ export function traceIntakeOrder(
     const trace: IntakeBoardTrace = { boardKey: board.id, name: board.name, rules: [] };
     boards.push(trace);
     for (const route of routes) {
-      if (route.target.boardKey !== boardKey || route.target.joinClosedIssue || !placesNewCards(route)) continue;
+      if (route.target.boardKey !== boardKey || !placesNewCards(route)) continue;
       const phase = landingPhase(board, route.target.phaseKey);
       const rule = { routeId: route.id, name: route.name ?? null, phase };
       if (!route.enabled) {
@@ -415,22 +298,13 @@ export function traceIntakeOrder(
   };
 }
 
-function resolveByIntakeOrder(query: IntakeQuery): IntakeResolution {
-  return traceIntakeOrder(query).resolution;
-}
-
 /**
- * The old evaluator, kept behind the flag until every replica runs the new one: the first
- * matching route of the whole list, else the default board's first phase, else the first board.
- * The only place intake still names a default board; delete it with the flag.
+ * Where intake sends an arrival: the boards are asked in intake order, each rule of a board in
+ * turn, and the first rule that matches and whose phase takes the item files it. No board's rule
+ * taking it leaves it Not routed.
  */
-function resolveByRouteList({ routes, facts, registry }: IntakeQuery): IntakeResolution {
-  const placement = resolveIntakePlacement(routes, facts, registry);
-  if (placement) return { outcome: 'placed', ...placement };
-  const fallback = intakeTarget(registry);
-  return fallback
-    ? { outcome: 'placed', board: fallback.board, phase: fallback.initialPhase, routeId: null }
-    : { outcome: 'not_routed', reason: 'The project has no board to take it.' };
+export function resolveIntake(query: IntakeQuery): IntakeResolution {
+  return traceIntakeOrder(query).resolution;
 }
 
 /** The phase a route's card lands in: its named phase while it exists and isn't terminal, else the board's first. */
@@ -618,12 +492,19 @@ export function planEventMove(
   }
   // Only routes move a card on a pull request event that doesn't settle the pull request (opened,
   // pushed to, review requested): the rule's own move just carries its message and re-entry when a
-  // route agrees with it. Merging and closing keep the rule's move when no route takes the card, so
-  // disabling or narrowing a route never strands a merged card in review.
+  // route agrees with it. Merging, and closing a pull request's own card, keep the rule's move when
+  // no route takes the card, so disabling or narrowing a route never strands a merged card in
+  // review. A close of a pull request linked to an issue's card moves it only where a route says
+  // (the default asks for `pullRequest.working`), or, on a board with no route on the close, when
+  // the card works on that pull request: an outsider's linked pull request settles nothing.
   const settling = isPullRequestEvent(event.type) && SETTLING_PULL_REQUEST_EVENTS.has(event.type);
+  const keepsRuleMove =
+    settling && (event.type === 'pull_request.merged' || cardRuleFacts(item)['source.kind'] === 'pull_request');
   const defaulted = { outcome: 'rule_default' as const, phase: fallback?.stage ?? null };
   if (!routesHandleEvent(routes, event, board)) {
-    return isPullRequestEvent(event.type) && !settling ? { outcome: 'stays', rules: [] } : { ...defaulted, rules: [] };
+    if (!isPullRequestEvent(event.type)) return { ...defaulted, rules: [] };
+    const fallsBack = keepsRuleMove || (settling && event.pullRequestWorking === true);
+    return fallsBack ? { ...defaulted, rules: [] } : { outcome: 'stays', rules: [] };
   }
   const facts = { ...cardRuleFacts(item), ...(stage !== undefined ? { 'card.phase': stage } : {}) };
   const { move, rules } = traceEventRoute(
@@ -639,7 +520,7 @@ export function planEventMove(
     },
     options,
   );
-  if (!move) return fallback && settling ? { ...defaulted, rules } : { outcome: 'stays', rules };
+  if (!move) return fallback && keepsRuleMove ? { ...defaulted, rules } : { outcome: 'stays', rules };
   const crossesBoards = move.board !== board.id;
   // A route that agrees with the rule's own pull request move keeps it whole: its message, and
   // the re-entry that restarts a review in the phase the card already sits in.

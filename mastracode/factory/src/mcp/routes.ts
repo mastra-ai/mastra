@@ -21,9 +21,11 @@ import { cardFacts } from '../work-items/card-facts.js';
 import { matchesSearch, searchTerms } from '../work-items/search-terms.js';
 import { propagateClientDisconnect } from './disconnect.js';
 import { factoryActivityEvent } from './events.js';
-import type { McpTokenVerifier } from './token.js';
+import type { McpCaller, McpTokenVerifier } from './token.js';
 
-export const FACTORY_MCP_PATH = '/mcp';
+export const FACTORY_MCP_PATH = '/api/mcp';
+/** Where the endpoint was served before `/api/mcp`. It redirects there, so connected clients keep working. */
+export const LEGACY_FACTORY_MCP_PATH = '/mcp';
 const PROTECTED_RESOURCE_PREFIX = '/.well-known/oauth-protected-resource';
 
 /**
@@ -43,7 +45,7 @@ export interface FactoryMcpConfig {
    * without one, since clients would have nowhere to sign in.
    *
    * Each server must issue JWT access tokens bound to this endpoint with RFC 8707
-   * Resource Indicators: `aud` set to `<publicUrl>/mcp`. Tokens without that
+   * Resource Indicators: `aud` set to `<publicUrl>/api/mcp`. Tokens without that
    * audience are refused. Signing keys come from the `jwks_uri` in the server's
    * `/.well-known/oauth-authorization-server` metadata (RFC 8414), or its
    * `/.well-known/openid-configuration` when that answers 404.
@@ -83,6 +85,11 @@ export function resolveMcpAuthorizationServers(
 export interface FactoryMcpRoutesDeps {
   /** Resolves a bearer token issued for this endpoint to its caller; `null` when it isn't one. */
   verifyAccessToken: McpTokenVerifier;
+  /**
+   * Resolves a token the Factory's other routes accept, such as a Platform API
+   * key, for clients set up with a static `Authorization` header instead of OAuth.
+   */
+  authenticateBearer?: (token: string, request: Request) => Promise<McpCaller | null>;
   publicOrigin: string;
   authorizationServers: string[];
   /**
@@ -218,6 +225,22 @@ export function factoryMcpResource(publicOrigin: string): string {
   return `${publicOrigin}${FACTORY_MCP_PATH}`;
 }
 
+/**
+ * Every audience the endpoint accepts: its URL, and the `/mcp` URL it had
+ * before, whose tokens clients that signed in then still hold.
+ */
+export function factoryMcpResources(publicOrigin: string): string[] {
+  return [factoryMcpResource(publicOrigin), `${publicOrigin}${LEGACY_FACTORY_MCP_PATH}`];
+}
+
+/** A permanent redirect that keeps the method, body and query, so MCP clients follow it. */
+function redirectTo(path: string) {
+  return (c: unknown) => {
+    const url = new URL((c as Context).req.url);
+    return new Response(null, { status: 308, headers: { Location: `${path}${url.search}` } });
+  };
+}
+
 function unauthorized(deps: FactoryMcpRoutesDeps, invalidToken: boolean): Response {
   const metadata = `resource_metadata="${deps.publicOrigin}${PROTECTED_RESOURCE_PREFIX}${FACTORY_MCP_PATH}"`;
   return new Response(JSON.stringify({ error: invalidToken ? 'invalid_token' : 'unauthorized' }), {
@@ -233,7 +256,9 @@ async function handleMcp(deps: FactoryMcpRoutesDeps, c: Context): Promise<Respon
   const mcpPath = new URL(c.req.url).pathname;
 
   const token = /^Bearer\s+(.+)$/i.exec(c.req.header('Authorization') ?? '')?.[1]?.trim();
-  const tenant = token ? await deps.verifyAccessToken(token) : null;
+  const tenant = token
+    ? ((await deps.verifyAccessToken(token)) ?? (await deps.authenticateBearer?.(token, c.req.raw)) ?? null)
+    : null;
   if (!tenant) return unauthorized(deps, Boolean(token));
   if (!tenant.orgId) return c.json({ error: 'organization_required' }, 403);
   if (deps.organizationId && tenant.orgId !== deps.organizationId) {
@@ -310,10 +335,11 @@ async function handleMcp(deps: FactoryMcpRoutesDeps, c: Context): Promise<Respon
 }
 
 /**
- * The Factory's MCP endpoint: Streamable HTTP at `/mcp`, plus its RFC 9728
- * protected-resource metadata at the path-suffixed well-known URL (the root one
- * belongs to the framework's built-in `/api/mcp`). Callers sign in with OAuth and
- * present a token issued for this URL; they get the tools a web UI session would.
+ * The Factory's MCP endpoint: Streamable HTTP at `/api/mcp`, in place of the
+ * framework's built-in server, plus its RFC 9728 protected-resource metadata at
+ * the path-suffixed well-known URL. The old `/mcp` URLs redirect here. Callers
+ * sign in with OAuth and present a token issued for this URL; they get the
+ * tools a web UI session would.
  */
 export function buildFactoryMcpRoutes(deps: FactoryMcpRoutesDeps): ApiRoute[] {
   const handler = (c: unknown) => handleMcp(deps, c as Context);
@@ -324,13 +350,27 @@ export function buildFactoryMcpRoutes(deps: FactoryMcpRoutesDeps): ApiRoute[] {
     resource_name: 'Mastra Factory',
   };
   return [
-    ...(['POST', 'GET', 'DELETE'] as const).map(method =>
-      registerApiRoute(FACTORY_MCP_PATH, { method, requiresAuth: false, handler }),
-    ),
+    // Under the framework's reserved `/api` prefix: Factory serves this in place of the built-in MCP server.
+    ...(['POST', 'GET', 'DELETE'] as const).map(method => ({
+      ...registerApiRoute(FACTORY_MCP_PATH, { method, requiresAuth: false, handler }),
+      _mastraInternal: true as const,
+    })),
     registerApiRoute(`${PROTECTED_RESOURCE_PREFIX}${FACTORY_MCP_PATH}`, {
       method: 'GET',
       requiresAuth: false,
       handler: c => c.json(metadata),
+    }),
+    ...(['POST', 'GET', 'DELETE'] as const).map(method =>
+      registerApiRoute(LEGACY_FACTORY_MCP_PATH, {
+        method,
+        requiresAuth: false,
+        handler: redirectTo(FACTORY_MCP_PATH),
+      }),
+    ),
+    registerApiRoute(`${PROTECTED_RESOURCE_PREFIX}${LEGACY_FACTORY_MCP_PATH}`, {
+      method: 'GET',
+      requiresAuth: false,
+      handler: redirectTo(`${PROTECTED_RESOURCE_PREFIX}${FACTORY_MCP_PATH}`),
     }),
   ];
 }

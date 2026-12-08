@@ -1,5 +1,5 @@
 import type { ListLogsResponse } from '@mastra/client-js';
-import { fireEvent, screen, waitFor, within } from '@testing-library/react';
+import { act, fireEvent, screen, waitFor, within } from '@testing-library/react';
 import { http, HttpResponse } from 'msw';
 import { useLocation } from 'react-router';
 import { afterAll, afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
@@ -14,13 +14,13 @@ import {
   emptyServiceNames,
   emptyTags,
 } from '@/pages/traces/__tests__/fixtures/traces';
+import { useMockIntersectionObserver } from '@/test/intersection-observer';
 import { server } from '@/test/msw-server';
 import { renderWithProviders, TEST_BASE_URL } from '@/test/render';
 
-// The logs list dispatches a synthetic scroll event once logs load, which
-// starts the virtualizer's 150ms "is scrolling" debounce. Let it fire while
-// jsdom is still alive so it doesn't throw "window is not defined" after
-// teardown.
+// Scrolling the logs list starts the virtualizer's 150ms "is scrolling"
+// debounce. Let it fire while jsdom is still alive so it doesn't throw
+// "window is not defined" after teardown.
 afterAll(() => new Promise(resolve => setTimeout(resolve, 200)));
 
 const oneLog: ListLogsResponse = {
@@ -201,5 +201,68 @@ describe('LogsPage log drawer', () => {
       await waitFor(() => expect(screen.queryByRole('dialog', { name: /^Log / })).toBeNull());
       expect(screen.getByTestId('location').textContent).not.toContain('logId');
     });
+  });
+});
+
+const pageOfLogs = (page: number, hasMore: boolean): ListLogsResponse => ({
+  logs: [
+    {
+      logId: `log-page-${page}`,
+      timestamp: '2026-06-01T10:00:00.000Z',
+      level: 'info',
+      message: `a log line on page ${page}`,
+    } as ListLogsResponse['logs'][number],
+  ],
+  pagination: { total: 2, page, perPage: 50, hasMore },
+});
+
+describe('when the logs span more than one page', () => {
+  const { intersect } = useMockIntersectionObserver();
+  let releaseSecondPage = () => {};
+
+  beforeEach(() => {
+    useHandlers([]);
+    const secondPage = new Promise<void>(resolve => {
+      releaseSecondPage = resolve;
+    });
+    server.use(
+      http.get(`${TEST_BASE_URL}/api/observability/logs`, async ({ request }) => {
+        const page = Number(new URL(request.url).searchParams.get('page') ?? 0);
+        if (page === 0) return HttpResponse.json(pageOfLogs(0, true));
+        await secondPage;
+        return HttpResponse.json(pageOfLogs(1, false));
+      }),
+    );
+    // jsdom has no layout; give the list viewport a size so the virtualizer renders rows.
+    vi.spyOn(HTMLElement.prototype, 'offsetHeight', 'get').mockReturnValue(800);
+    vi.spyOn(HTMLElement.prototype, 'offsetWidth', 'get').mockReturnValue(1200);
+    vi.spyOn(HTMLElement.prototype, 'clientHeight', 'get').mockReturnValue(800);
+    vi.spyOn(HTMLElement.prototype, 'clientWidth', 'get').mockReturnValue(1200);
+  });
+
+  afterEach(() => {
+    releaseSecondPage();
+    vi.restoreAllMocks();
+  });
+
+  it('shows that more logs are loading once the end of the list scrolls into view', async () => {
+    renderPage();
+    await screen.findByRole('button', { name: /a log line on page 0/ });
+
+    act(() => intersect(true));
+
+    expect(await screen.findByText('Loading more data...')).toBeTruthy();
+  });
+
+  it('adds the next page under the first one once it loads', async () => {
+    renderPage();
+    await screen.findByRole('button', { name: /a log line on page 0/ });
+
+    act(() => intersect(true));
+    releaseSecondPage();
+
+    expect(await screen.findByRole('button', { name: /a log line on page 1/ })).toBeTruthy();
+    expect(screen.getByRole('button', { name: /a log line on page 0/ })).toBeTruthy();
+    expect(screen.queryByText('Loading more data...')).toBeNull();
   });
 });
