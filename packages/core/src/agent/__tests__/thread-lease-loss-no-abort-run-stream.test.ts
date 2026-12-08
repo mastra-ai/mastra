@@ -71,6 +71,8 @@ describe('thread lease loss for an agent without abortRunStream', () => {
 
     await expect(verifyRunLease(runId)).resolves.toBeUndefined();
     pubsub.lost = true;
+    // Another run holds it now; a lease nobody holds would be taken back.
+    await pubsub.transferLease(['stub-user', 'stub-thread'].join('\u0000'), runId, 'successor-run', 60_000);
     await vi.waitFor(() => expect(verifyRunLease(runId)).rejects.toBeInstanceOf(AgentThreadLeaseLostError), {
       timeout: 2_000,
     });
@@ -119,6 +121,7 @@ describe('thread lease loss for an agent without abortRunStream', () => {
         pubsub,
       );
       pubsub.lost = true;
+      await pubsub.transferLease(['throwing-user', 'throwing-thread'].join('\u0000'), runId, 'successor-run', 60_000);
       // No step is running, so the run is stopped as soon as the lease is lost.
       await vi.waitFor(() => expect(abortRunStream).toHaveBeenCalledWith(runId), { timeout: 2_000 });
       await new Promise(resolve => setTimeout(resolve, 50));

@@ -1009,8 +1009,6 @@ async function prepareInScope<OUTPUT>(
       backgroundTaskPolicy: execOptions?.backgroundTaskPolicy,
       tracingOptions: execOptions?.tracingOptions,
       actor: execOptions?.actor,
-      instructionsOverride: execOptions?.instructions,
-      systemMessage: execOptions?.system,
       transform: toolPayloadTransform?.targets ? { targets: toolPayloadTransform.targets } : undefined,
       isTaskComplete: execOptions?.isTaskComplete
         ? {

@@ -5,7 +5,7 @@ import type { ObservationalMemoryRecord } from '@mastra/core/storage';
 import type { ProviderMetadata } from '@mastra/core/stream';
 
 import { createThreadBranchError } from '../../../branching/core-compat';
-import { parseThreadBranchMetadata } from '../../../branching/lineage';
+import { compareMessageTuples, parseThreadBranchMetadata } from '../../../branching/lineage';
 import { OBSERVATIONAL_MEMORY_DEFAULTS } from '../constants';
 import {
   applyExtractorHooks,
@@ -13,6 +13,7 @@ import {
   getPriorExtractedValues,
 } from '../extracted-values';
 import type { Extractor } from '../extractor';
+import { readThreadWindow, trimToNewestWindow } from '../history-window';
 import {
   createObservationEndMarker,
   createObservationFailedMarker,
@@ -143,6 +144,15 @@ export class ResourceScopedObservationStrategy extends ObservationStrategy {
       const coversEqualTimestamps =
         (Array.isArray(record.observedMessageIds) ? record.observedMessageIds.length : 0) > 0 ||
         getDurableObservedMessageIds(record).length > 0;
+      // A thread with no cursor yet is read newest-first up to the window, not in full. When the
+      // whole resource has never been observed, the window also bounds all threads together.
+      const historyWindow = {
+        tokenCounter: this.tokenCounter,
+        windowTokens: this.deps.historyWindowTokens(record),
+        skip: (msg: MastraDBMessage) => msg.role === 'system',
+      };
+      const threadMessages: MastraDBMessage[] = [];
+      const threadOf = new Map<MastraDBMessage, string>();
       for (const thread of allThreads) {
         const threadLastObservedAt = threadMetadataMap.get(thread.id)?.lastObservedAt;
         const startDate = threadLastObservedAt
@@ -152,16 +162,32 @@ export class ResourceScopedObservationStrategy extends ObservationStrategy {
                 : new Date(new Date(threadLastObservedAt).getTime() + 1),
             )
           : undefined;
-        const result = await this.storage.listMessages({
-          threadId: thread.id,
-          resourceId: this.resourceId,
-          perPage: false,
-          orderBy: { field: 'createdAt', direction: 'ASC' },
-          filter: startDate ? { dateRange: { start: startDate } } : undefined,
-        });
+        const messages = !startDate
+          ? await readThreadWindow(this.storage, thread.id, this.resourceId, historyWindow)
+          : (
+              await this.storage.listMessages({
+                threadId: thread.id,
+                resourceId: this.resourceId,
+                perPage: false,
+                orderBy: { field: 'createdAt', direction: 'ASC' },
+                filter: startDate ? { dateRange: { start: startDate } } : undefined,
+              })
+            ).messages;
+        for (const msg of messages) {
+          if (msg.role === 'system') continue;
+          threadMessages.push(msg);
+          threadOf.set(msg, thread.id);
+        }
+      }
 
-        const messages = result.messages.filter(msg => msg.role !== 'system');
-        if (messages.length > 0) this.messagesByThread.set(thread.id, messages);
+      const kept = !record.lastObservedAt
+        ? await trimToNewestWindow(threadMessages.sort(compareMessageTuples), historyWindow)
+        : threadMessages;
+      for (const msg of kept) {
+        const msgThreadId = threadOf.get(msg)!;
+        const threadMsgs = this.messagesByThread.get(msgThreadId) ?? [];
+        threadMsgs.push(msg);
+        this.messagesByThread.set(msgThreadId, threadMsgs);
       }
     }
 
@@ -489,7 +515,7 @@ export class ResourceScopedObservationStrategy extends ObservationStrategy {
     const observedMessages = this.observationResults.flatMap(r => r.threadMessages);
     const lastObservedAt = this.getMaxMessageTimestamp(observedMessages);
     const newMessageIds = observedMessages.map(m => m.id);
-    const existingIds = baseRecord.observedMessageIds ?? [];
+    const existingIds = Array.isArray(baseRecord.observedMessageIds) ? baseRecord.observedMessageIds : [];
     const observedMessageIds = [...new Set([...existingIds, ...newMessageIds])];
     const observationTokens = this.tokenCounter.countObservations(currentObservations);
 

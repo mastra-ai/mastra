@@ -30,6 +30,7 @@ import type {
 } from '../../types';
 import { rebuildRunToolsFromMastra } from '../../utils/resolve-runtime';
 import { readMessageListState, storeMessageListState } from '../shared/message-list-state';
+import { loadRunConstants } from '../shared/run-constants';
 import { responseRecordSchema } from '../shared/schemas';
 import { toolCallsRunSideBySide } from '../shared/tool-call-concurrency';
 
@@ -242,7 +243,7 @@ export function createDurableLLMMappingStep() {
             // A suspension ended the step. It reported no usage when the tool calls ran side by side.
             suspensionReportedUsage = !toolCallsRunSideBySide({
               options: initData.options,
-              toolsMetadata: initData.toolsMetadata,
+              toolsMetadata: (await loadRunConstants(params, initData)).toolsMetadata,
               toolCalls: llmOutput.toolCalls,
             });
           }
