@@ -2424,6 +2424,43 @@ describe('ModelSpanTracker', () => {
       modelSpan.end();
     });
 
+    describe('Anthropic fast mode costs', () => {
+      function outputCost(
+        stepProviderMetadata: NonNullable<Parameters<ModelSpanTracker['endGeneration']>[0]>['stepProviderMetadata'],
+      ) {
+        onTestFinished(() => vi.restoreAllMocks());
+        vi.spyOn(PricingRegistry, 'getGlobal').mockReturnValue(
+          PricingRegistry.fromModelsDev({
+            anthropic: {
+              models: {
+                'claude-opus-5-5': {
+                  cost: { input: 4, output: 20 },
+                  experimental: { modes: { fast: { cost: { input: 8, output: 40 } } } },
+                },
+              },
+            },
+          }),
+        );
+        const modelSpan = tracing.startSpan({ type: SpanType.MODEL_GENERATION, name: 'test-generation' });
+        new ModelSpanTracker(modelSpan).endGeneration({
+          attributes: { model: 'claude-opus-5-5', provider: 'anthropic' },
+          usage: { inputTokens: 1_000, outputTokens: 100 },
+          stepProviderMetadata,
+        });
+        return testExporter.getMetricsByName('mastra_model_total_output_tokens')[0]?.costContext?.estimatedCost;
+      }
+
+      it('prices the generation at the fast price when every call ran in fast mode', () => {
+        const fast = { anthropic: { usage: { speed: 'fast' } } };
+        expect(outputCost([fast, fast])).toBeCloseTo(100 * 40e-6, 12);
+      });
+
+      it('keeps the standard price when only some calls ran in fast mode', () => {
+        const speeds = [{ anthropic: { usage: { speed: 'fast' } } }, { anthropic: { usage: { speed: 'standard' } } }];
+        expect(outputCost(speeds)).toBeCloseTo(100 * 20e-6, 12);
+      });
+    });
+
     describe('Gateway provider costs', () => {
       function endGeneration(options: Parameters<ModelSpanTracker['endGeneration']>[0]) {
         const modelSpan = tracing.startSpan({
