@@ -1,4 +1,4 @@
-import type { KnowledgeScopeDeclarations, CompiledKnowledgeScopes } from './declarations';
+import type { KnowledgeExclusiveGroup, KnowledgeScopeDeclarations, CompiledKnowledgeScopes } from './declarations';
 import { bindKnowledgePattern } from './declarations';
 import { decodeKnowledgeScopeValue } from './scope-address';
 
@@ -9,28 +9,22 @@ import { decodeKnowledgeScopeValue } from './scope-address';
  * @experimental
  */
 export function knowledgeAgentScopes(): KnowledgeScopeDeclarations {
-  const byAgent = { by: '$agentId' };
-  const byUser = { by: '$resourceId' };
-  return Object.fromEntries(
-    (
-      [
-        ['agent:$agentId', byAgent],
-        ['agent:$agentId:org:$orgId', byAgent],
-        ['agent:$agentId:user:$resourceId', [byAgent, byUser]],
-        ['agent:persona:role:$role', undefined],
-        ['agent:persona:role:$role:org:$orgId', undefined],
-        ['agent:persona:role:$role:user:$resourceId', byUser],
-        ['agent:persona:team:$teamId', undefined],
-      ] as const
-    ).map(([key, exclusive]) => [
-      key,
-      {
-        mint: 'run-identity',
-        access: [],
-        ...(exclusive ? { exclusive: Array.isArray(exclusive) ? [...exclusive] : exclusive } : {}),
-      },
-    ]),
-  );
+  const byAgent: KnowledgeExclusiveGroup = { by: '$agentId' };
+  const byUser: KnowledgeExclusiveGroup = { by: '$resourceId' };
+  const forms: Array<[string, KnowledgeExclusiveGroup | KnowledgeExclusiveGroup[] | undefined]> = [
+    ['agent:$agentId', byAgent],
+    ['agent:$agentId:org:$orgId', byAgent],
+    ['agent:$agentId:user:$resourceId', [byAgent, byUser]],
+    ['agent:persona:role:$role', undefined],
+    ['agent:persona:role:$role:org:$orgId', undefined],
+    ['agent:persona:role:$role:user:$resourceId', byUser],
+    ['agent:persona:team:$teamId', undefined],
+  ];
+  const scopes: KnowledgeScopeDeclarations = {};
+  for (const [key, exclusive] of forms) {
+    scopes[key] = { mint: 'run-identity', access: [], ...(exclusive ? { exclusive } : {}) };
+  }
+  return scopes;
 }
 
 /**

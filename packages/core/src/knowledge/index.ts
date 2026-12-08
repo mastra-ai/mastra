@@ -754,6 +754,7 @@ export {
   readKnowledgePageActivity,
   readKnowledgePageGraph,
   readKnowledgeScopeGrants,
+  readKnowledgeScopeDenials,
   searchKnowledgeExplorerPages,
 } from './explorer-pages';
 export type {
@@ -761,6 +762,7 @@ export type {
   KnowledgeExplorerSequence,
   KnowledgeExplorerStore,
   KnowledgeGraphScopeGrant,
+  KnowledgeGraphScopeDenial,
   KnowledgeItemLinks,
   KnowledgePageGraph,
   KnowledgePageGraphEdge,
