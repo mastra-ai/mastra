@@ -7,7 +7,8 @@ import { MemoryRouter, Route, Routes } from 'react-router';
 import { describe, expect, it } from 'vitest';
 
 import { server } from '../../../../../../e2e/ui/msw-server';
-import { TEST_BASE_URL, renderWithProviders } from '../../../../../../e2e/ui/render';
+import { TEST_BASE_URL, renderWithProviders, waitForMutationsIdle } from '../../../../../../e2e/ui/render';
+import { queryKeys } from '../../../../../api/keys';
 import type { IntakeSourceBinding } from '../../../factory/services/intake';
 import { RoutedSourcePicker } from '../IntakeSourceRouting';
 
@@ -165,7 +166,7 @@ describe('RoutedSourcePicker auto-routing', () => {
       }),
     );
     const user = userEvent.setup();
-    renderAddable([factories[0]]);
+    const { client } = renderAddable([factories[0]]);
 
     await user.click(await screen.findByRole('button', { name: 'Add project or team to Linear projects and teams' }));
     await user.click(await screen.findByRole('button', { name: 'Add Releases' }));
@@ -174,8 +175,8 @@ describe('RoutedSourcePicker auto-routing', () => {
 
     release();
 
-    await waitFor(() => expect(screen.queryByRole('button', { name: 'Remove Releases' })).not.toBeInTheDocument());
-    await new Promise(resolve => setTimeout(resolve, 50));
+    await waitFor(() => expect(client.getQueryState(queryKeys.intakeBindings())?.status).toBe('success'));
+    await waitForMutationsIdle(client);
     expect(saved).toEqual([]);
   });
 
