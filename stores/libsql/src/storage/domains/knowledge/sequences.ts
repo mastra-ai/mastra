@@ -22,7 +22,7 @@ import type {
 } from '@mastra/core/storage';
 
 import type { SqliteInValue as InValue, SqliteResultSet as ResultSet } from '../../db/client';
-import { escapeLike, KNOWLEDGE_PAGE_TABLES, pageReadable, readableScopes, stampReadable } from './pages';
+import { escapeLike, itemReadable, KNOWLEDGE_PAGE_TABLES, pageReadable, typeHidden } from './pages';
 
 interface Executor {
   execute(statement: string | { sql: string; args?: InValue[] }): Promise<ResultSet>;
@@ -120,6 +120,11 @@ export async function upgradeKnowledgeSequenceItemCount(tx: Executor): Promise<v
   // Built here, after the item columns upgrade, since tables from earlier builds lack stampScopeIds.
   await tx.execute(
     `CREATE INDEX IF NOT EXISTS idx_kseq_items_stamped ON "${T.items}" (sequenceId) WHERE stampScopeIds IS NOT NULL AND deletedAt IS NULL`,
+  );
+  // Summaries subtract the live unstamped items of types a reader can't see (scope `itemTypeAccess`)
+  // from the stored count by type.
+  await tx.execute(
+    `CREATE INDEX IF NOT EXISTS idx_kseq_items_type ON "${T.items}" (sequenceId, type) WHERE deletedAt IS NULL AND stampScopeIds IS NULL`,
   );
   const columns = await tx.execute(`SELECT name FROM pragma_table_info('${T.sequences}')`);
   if (!columns.rows.some(row => String(row.name) === 'unstampedItemCount')) {
@@ -602,16 +607,21 @@ export class LibSQLKnowledgeSequences implements KnowledgeSequencesStorage {
     read: KnowledgeReadScope;
   }): Promise<KnowledgeSequenceSummary[]> {
     if (pageIds.length === 0) return [];
-    const stamped = stampReadable('i', read);
+    const stamped = itemReadable('i', read);
     const readable = read === 'all' ? { sql: '', args: [] } : readableSequence('s', read);
+    // Hidden unstamped items are in the stored count; take them back out through the type index.
+    const hidden = typeHidden('u', read, 's.pageId');
+    const unstamped = hidden
+      ? `s.unstampedItemCount - (SELECT COUNT(*) FROM "${T.items}" u WHERE u.sequenceId = s.pageId AND u.deletedAt IS NULL AND u.type IS NOT NULL AND u.stampScopeIds IS NULL AND ${hidden.sql})`
+      : 's.unstampedItemCount';
     const rows = await withoutSequenceTables(
       async () =>
         (
           await this.#read.execute({
             sql: `SELECT s.pageId, s.orderBy,
-        s.unstampedItemCount + (SELECT COUNT(*) FROM "${T.items}" i WHERE i.sequenceId = s.pageId AND i.stampScopeIds IS NOT NULL AND i.deletedAt IS NULL AND ${stamped.sql}) AS itemCount
+        ${unstamped} + (SELECT COUNT(*) FROM "${T.items}" i WHERE i.sequenceId = s.pageId AND i.stampScopeIds IS NOT NULL AND i.deletedAt IS NULL AND ${stamped.sql}) AS itemCount
       FROM "${T.sequences}" s ${readable.sql} WHERE s.pageId IN (SELECT value FROM json_each(?))`,
-            args: [...stamped.args, ...readable.args, JSON.stringify(pageIds)],
+            args: [...(hidden?.args ?? []), ...stamped.args, ...readable.args, JSON.stringify(pageIds)],
           })
         ).rows,
       [],
@@ -835,7 +845,7 @@ export class LibSQLKnowledgeSequences implements KnowledgeSequencesStorage {
     read: KnowledgeReadScope;
   }): Promise<KnowledgeSequenceItemRecord | null> {
     const readable = readableSequence('t', input.read);
-    const stamped = stampReadable('e', input.read);
+    const stamped = itemReadable('e', input.read);
     const { rows } = await this.#read.execute({
       sql: `SELECT e.* FROM "${T.items}" e JOIN "${T.sequences}" t ON t.pageId = e.sequenceId ${readable.sql} WHERE e.sequenceId = ? AND e.id = ? AND ${stamped.sql}`,
       args: [...readable.args, input.sequenceId, input.id, ...stamped.args],
@@ -868,7 +878,7 @@ export class LibSQLKnowledgeSequences implements KnowledgeSequencesStorage {
     const where = ['e.sequenceId = ?'];
     const args: InValue[] = [...readable.args, input.sequenceId];
     if (!input.includeDeleted) where.push('e.deletedAt IS NULL');
-    const stamped = stampReadable('e', input.read);
+    const stamped = itemReadable('e', input.read);
     where.push(stamped.sql);
     args.push(...stamped.args);
     if (input.since) {
@@ -918,7 +928,7 @@ export class LibSQLKnowledgeSequences implements KnowledgeSequencesStorage {
       `(${words.map(() => has).join(' OR ')})`,
     ];
     const args: InValue[] = [...readable.args, ...likes];
-    const stamped = stampReadable('e', input.read);
+    const stamped = itemReadable('e', input.read);
     where.push(stamped.sql);
     args.push(...stamped.args);
     if (input.sequenceIds) {
