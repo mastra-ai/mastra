@@ -56,9 +56,13 @@ export function CardStageBar({
   onMove,
 }: CardStageBarProps) {
   const elapsed = useClock(now => (enteredAt === undefined ? undefined : formatElapsed(enteredAt, now)));
-  const [confirming, setConfirming] = useState<CardStagePhase>();
+  const [pending, setPending] = useState<{ from: string; to: CardStagePhase }>();
+  // A move asked about from one phase means nothing once the card is in another:
+  // confirming it then would re-enter the new phase and stop its run.
+  if (pending && pending.from !== current.id) setPending(undefined);
+  const confirming = pending?.from === current.id ? pending.to : undefined;
   const requestMove = (phase: CardStagePhase) => {
-    if (phase.confirmMove) setConfirming(phase);
+    if (phase.confirmMove) setPending({ from: current.id, to: phase });
     else onMove(phase.id);
   };
   const icon = (phase: CardStagePhase) => <BoardStageIcon stage={phase.id} kind={phase.kind} decorative />;
@@ -126,7 +130,7 @@ export function CardStageBar({
       <AlertDialog
         open={confirming !== undefined}
         onOpenChange={open => {
-          if (!open) setConfirming(undefined);
+          if (!open) setPending(undefined);
         }}
       >
         {confirming ? (
@@ -141,7 +145,13 @@ export function CardStageBar({
             </AlertDialog.Header>
             <AlertDialog.Footer>
               <AlertDialog.Cancel>Cancel</AlertDialog.Cancel>
-              <AlertDialog.Action onClick={() => onMove(confirming.id)}>Move to {confirming.name}</AlertDialog.Action>
+              <AlertDialog.Action
+                onClick={() => {
+                  if (confirming.id !== current.id) onMove(confirming.id);
+                }}
+              >
+                Move to {confirming.name}
+              </AlertDialog.Action>
             </AlertDialog.Footer>
           </AlertDialog.Content>
         ) : null}
