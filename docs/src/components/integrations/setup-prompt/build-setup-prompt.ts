@@ -57,9 +57,10 @@ function familyLines(family: Family, product: string): FamilyLines {
       }
     case 'voice':
       return {
-        register: 'Create the voice provider and connect it to your agent or app as the guide shows.',
+        register:
+          'Create the voice provider and connect it to your agent or app as the guide shows. If the guide documents more than one voice setup, such as batch speech and realtime, ask me which one I want and set up only that voice setup.',
         verify:
-          'Typically a short script that calls the speech or transcription method the provider supports and confirms audio or a transcript comes back.',
+          "Run the guide's verification step, usually a short script that calls the speech, transcription, or realtime method the provider supports, and confirm audio or a transcript comes back.",
       }
     case 'observability':
       return {

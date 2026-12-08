@@ -56,7 +56,7 @@ Compare new and edited pages against the gold standard for their category.
 | frameworks    | `express.mdx` (server adapter), `vite-react.mdx` (UI)      | proposed  |
 | databases     | `libsql.mdx`                                               | proposed  |
 | vectors       | `libsql.mdx`                                               | confirmed |
-| voice         | `openai.mdx` voice section or `gladia.mdx`                 | proposed  |
+| voice         | `gladia.mdx`                                               | confirmed |
 | observability | `langfuse.mdx`                                             | proposed  |
 | auth          | `neon.mdx`                                                 | proposed  |
 | deploy        | `vercel.mdx` (deployer), `kubernetes.mdx` (infrastructure) | proposed  |

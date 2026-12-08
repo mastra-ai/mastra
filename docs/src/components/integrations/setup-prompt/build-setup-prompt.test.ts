@@ -131,8 +131,8 @@ describe('buildSetupPrompt', () => {
         "1. Find the Mastra project: look for a package.json with Mastra dependencies and a mastra/index.ts (usually src/mastra/index.ts). If there isn't one, ask me whether to create a new project or add Mastra to the current app, and which model provider to use. For a new project run \`npm create mastra@latest <project-name> -- --llm <provider>\`; for an existing app run \`npx mastra@latest init --dir src/ --components agents,tools,workflows --llm <provider> --example\`. Don't run either without the flags, because they prompt interactively.",
         "2. Install the packages the guide lists with the project's package manager, skipping any that are already installed.",
         "3. Add any environment variables the guide lists that aren't set yet, and the model provider API key if it isn't set, to .env. Ask me for the values. Never invent credentials.",
-        "4. Create the voice provider and connect it to your agent or app as the guide shows.",
-        "5. Verify the setup as the guide's verification section describes. Typically a short script that calls the speech or transcription method the provider supports and confirms audio or a transcript comes back.",
+        "4. Create the voice provider and connect it to your agent or app as the guide shows. If the guide documents more than one voice setup, such as batch speech and realtime, ask me which one I want and set up only that voice setup.",
+        "5. Verify the setup as the guide's verification section describes. Run the guide's verification step, usually a short script that calls the speech, transcription, or realtime method the provider supports, and confirm audio or a transcript comes back.",
         "Only make the changes the guide describes. When you're done, list the files you changed and tell me how to check the result.",
       ]
     `)
