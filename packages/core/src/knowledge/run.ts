@@ -5,7 +5,12 @@ import type {
   KnowledgeReadScope,
   KnowledgeStorage,
 } from '../storage/domains/knowledge';
-import { canonicalKnowledgeName, knowledgeScopeReadable, parseKnowledgePageRef } from '../storage/domains/knowledge';
+import {
+  canonicalKnowledgeName,
+  knowledgeItemTypeHidden,
+  knowledgeScopeReadable,
+  parseKnowledgePageRef,
+} from '../storage/domains/knowledge';
 import { knowledgeRoleOn } from './access';
 import { mintKnowledgeAgentScopes } from './agent-scopes';
 import {
@@ -126,6 +131,38 @@ export class KnowledgeRun {
     if (!knowledgeRoleAtLeast(role, min)) {
       throw new Error(`${action} needs ${min} on "${scope.address}"; this run has ${role ? role : 'no role'} there.`);
     }
+  }
+
+  /**
+   * The run's role on items of `type` in a sequence whose home scope is `home`: by the type's
+   * `itemTypeAccess` rules where the scope lists it (`listed`), else the scope's own role. Null wherever
+   * the run's read filter hides the type, so writes never go where reads can't.
+   */
+  async itemRole(
+    home: KnowledgePage,
+    type: string | null | undefined,
+  ): Promise<{ listed: boolean; role: KnowledgeRole | null }> {
+    if (type && home.address) {
+      if (knowledgeItemTypeHidden(home, type, this.read)) return { listed: true, role: null };
+      const role = await this.runtime.itemTypeRoleOn(this.principals, home, type);
+      if (role !== undefined) return { listed: true, role };
+    }
+    return { listed: false, role: await this.roleOn(home) };
+  }
+
+  /**
+   * Throws unless the run may write an item of `type` in a sequence whose home scope is `home`:
+   * contributor on the scope, or on the type where `itemTypeAccess` lists it. Never names a role on a type
+   * the run can't read. `verb` starts the refusal, e.g. "Appending".
+   */
+  async requireItemWrite(home: KnowledgePage, type: string | null | undefined, verb: string): Promise<void> {
+    const { listed, role } = await this.itemRole(home, type);
+    if (!listed) return this.require(home, 'contributor', `${verb} an item`);
+    if (knowledgeRoleAtLeast(role, 'contributor')) return;
+    if (!role) throw new Error(`${verb} a "${type}" item isn't allowed in "${home.address}" for this run.`);
+    throw new Error(
+      `${verb} a "${type}" item needs contributor on "${type}" items in "${home.address}"; this run has ${role} there.`,
+    );
   }
 
   /**

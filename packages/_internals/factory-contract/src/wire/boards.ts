@@ -225,7 +225,6 @@ export const intakeRouteSchema = z.object({
   target: z.object({
     boardKey: z.string(),
     phaseKey: z.string().nullable(),
-    joinClosedIssue: z.boolean(),
     moveToBoardKey: z.string().nullable(),
   }),
   on: z.array(z.enum(ROUTE_EVENTS)),

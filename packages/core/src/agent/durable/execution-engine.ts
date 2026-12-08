@@ -9,6 +9,8 @@ import type { MemoryStorage, WorkflowsStorage } from '../../storage';
 import { isUndispatched } from '../../workflows/evented/helpers';
 import { warnProcessLocalServerCache, warnUnsupportedEventedSetup } from '../../workflows/evented/setup-warning';
 import type { ShouldPersistSnapshotFn, WorkflowRunState, WorkflowRunStatus } from '../../workflows/types';
+import type { DurableRunScopeGrant } from '../scopes';
+import { intersectDurableRunScopeGrants } from '../scopes';
 import { agentThreadStreamRuntime } from '../thread-stream-runtime';
 import {
   AGENT_STREAM_TOPIC,
@@ -247,6 +249,55 @@ export class DefaultAgentExecutionEngine {
       return newest >= 0 ? newest + 1 : 'latest';
     } catch {
       return 'latest';
+    }
+  }
+
+  async loadCheckpointScopeGrant(
+    workflowsStore: WorkflowsStorage | undefined,
+    parent: WorkflowRunState | undefined,
+  ): Promise<DurableRunScopeGrant> {
+    if (!parent) return intersectDurableRunScopeGrants(undefined);
+    const ceiling = parent.context?.input?.state?.scopeGrant;
+    const iteration = parent.context?.[DurableStepIds.AGENTIC_EXECUTION];
+    if (!iteration) {
+      // Before the first iteration, only the committed initializer can seed scopes.
+      const initialized = parent.context?.['init-iteration-state'];
+      return intersectDurableRunScopeGrants(
+        ceiling,
+        initialized?.status === 'success' ? initialized.output?.state?.scopeGrant : undefined,
+      );
+    }
+    try {
+      const run = await workflowsStore?.getWorkflowRunById({
+        runId: iteration.metadata?.nestedRunId ?? parent.runId,
+        workflowName: DurableStepIds.AGENTIC_EXECUTION,
+      });
+      const snapshot: WorkflowRunState | undefined =
+        typeof run?.snapshot === 'string' ? JSON.parse(run.snapshot) : run?.snapshot;
+      const checkpoints = [snapshot?.context?.input?.state?.scopeGrant];
+      const llm = snapshot?.context?.[DurableStepIds.LLM_EXECUTION];
+      if (llm?.status === 'success') checkpoints.push(llm.output?.state?.scopeGrant);
+      const tool = snapshot?.context?.[DurableStepIds.TOOL_CALL];
+      if (tool?.status === 'suspended') {
+        const perCall =
+          tool.suspendPayload?.__workflow_meta?.foreachOutput ?? ('output' in tool ? tool.output : undefined);
+        if (Array.isArray(perCall)) {
+          if (!perCall.some(call => call?.status === 'suspended')) checkpoints.push(undefined);
+          for (const call of perCall) {
+            if (call?.status === 'suspended') checkpoints.push(call.suspendPayload?.scopeGrant);
+            if (call?.status === 'success') checkpoints.push(call.output?.scopeGrant);
+          }
+        } else {
+          checkpoints.push(tool.suspendPayload?.scopeGrant);
+        }
+      } else if (tool?.status === 'success') {
+        const results = tool.output;
+        if (Array.isArray(results)) checkpoints.push(...results.map(result => result?.scopeGrant));
+        else checkpoints.push(undefined);
+      }
+      return intersectDurableRunScopeGrants(ceiling, ...checkpoints);
+    } catch {
+      return intersectDurableRunScopeGrants(undefined);
     }
   }
 

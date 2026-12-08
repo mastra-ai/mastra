@@ -13,7 +13,6 @@ import {
   pullRequestSources,
   reviewedPullRequest,
   reviewsPullRequest,
-  trustedPullRequestSource,
 } from '../../boards/index.js';
 import { hasRecordedVerdict } from '../../boards/semantics.js';
 import { requestsChangesVerdict } from '../../review-verdict.js';
@@ -84,18 +83,6 @@ function isEventPullRequest(context: FactoryGithubRuleContext, source: WorkItemS
   );
 }
 
-/**
- * Whether the event's pull request is an outside author's, linked to the card, that no person
- * has made the card's working pull request: nothing on the card may run its code.
- */
-function unpickedOutsiderPullRequest(context: FactoryGithubRuleContext): boolean {
-  const { item } = context;
-  if (!item || !attachedPullRequest(context) || context.pullRequest?.factoryAuthored) return false;
-  const source = pullRequestSources(item).find(candidate => isEventPullRequest(context, candidate))!;
-  if (trustedPullRequestSource(item, source)) return false;
-  const working = workingPullRequest(item);
-  return working === undefined || !isEventPullRequest(context, working);
-}
 
 /** Whether the card's PR review covers the event's pull request: its own, or the attached one it reviews. */
 function reviewsThisPullRequest(context: FactoryGithubRuleContext): boolean {
@@ -105,12 +92,6 @@ function reviewsThisPullRequest(context: FactoryGithubRuleContext): boolean {
   return reviewed !== undefined && isEventPullRequest(context, reviewed);
 }
 
-function createdAfterFactory(createdAt: string | undefined, factoryCreatedAt: string): boolean {
-  if (!createdAt) return false;
-  const sourceCreatedAt = Date.parse(createdAt);
-  const projectCreatedAt = Date.parse(factoryCreatedAt);
-  return Number.isFinite(sourceCreatedAt) && Number.isFinite(projectCreatedAt) && sourceCreatedAt > projectCreatedAt;
-}
 
 /**
  * Issue and pull request numbers repeat across repositories, so new cards are
@@ -150,8 +131,6 @@ function issueOpened(context: FactoryGithubRuleContext) {
         : {}),
       state: context.issue.state ?? 'open',
       authorTrusted: trustedGithubActor(context),
-      autoStartCandidate:
-        trustedGithubActor(context) && createdAfterFactory(context.issue.createdAt, context.factory.createdAt),
       assignees: context.issue.assignees ?? [],
       labels: context.issue.labels ?? [],
     },
@@ -185,7 +164,7 @@ function issueClosed(context: FactoryGithubRuleContext) {
 
 function materializePullRequestIntake(
   context: FactoryGithubRuleContext,
-  { idempotencyKey, autoStartCandidate }: { idempotencyKey: string; autoStartCandidate: boolean },
+  { idempotencyKey }: { idempotencyKey: string },
 ) {
   const { intake } = context;
   if (!context.pullRequest || !intake) return;
@@ -213,7 +192,6 @@ function materializePullRequestIntake(
       factoryAuthored: context.pullRequest.factoryAuthored,
       authorTrusted: trustedGithubActor(context),
       ...(home?.alsoCloses ? { [CLOSES_WORK_ITEM_IDS_KEY]: home.alsoCloses } : {}),
-      autoStartCandidate,
       state: context.pullRequest.state,
       draft: context.pullRequest.draft,
       merged: context.pullRequest.merged,
@@ -245,8 +223,6 @@ function pullRequestOpened(context: FactoryGithubRuleContext) {
     const { build, selfReview, pullRequestReview } = context.flow ?? {};
     if (!context.board || !build || !pullRequestReview) return;
     if (!context.item.stages.includes(build) && !(selfReview && selfReviewApprovedHead(context, selfReview))) return;
-    // Someone else's pull request attached to the issue does not mean this card's build is out.
-    if (attachedPullRequest(context) && !context.pullRequest.factoryAuthored) return;
     // Resolution can match a card by branch alone; the project's routes decide whether a fork's
     // pull request moves it (`actor.trusted`, `pullRequest.working`).
     return pullRequestMoveByRoutes('pull_request.opened', {
@@ -255,14 +231,8 @@ function pullRequestOpened(context: FactoryGithubRuleContext) {
       stage: pullRequestReview,
     });
   }
-  // A GitHub App bot is never a collaborator, so Factory's own PRs score
-  // untrusted; their authorship is the trust signal.
-  const autoStartCandidate =
-    (trustedGithubActor(context) || context.pullRequest.factoryAuthored) &&
-    createdAfterFactory(context.pullRequest.createdAt, context.factory.createdAt);
   return materializePullRequestIntake(context, {
     idempotencyKey: `${context.ingress.id}:pull-request-intake`,
-    autoStartCandidate,
   });
 }
 
@@ -444,8 +414,6 @@ function pullRequestClosed(context: FactoryGithubRuleContext) {
     // review going.
     const initialPhase = context.flow?.initialPhase;
     if (!initialPhase || !attachedPullRequest(context) || !inPullRequestReview(context)) return;
-    // An outsider closing a pull request nobody picked for the card settles nothing about it.
-    if (unpickedOutsiderPullRequest(context)) return;
     const other = workingPullRequest(context.item, context.pullRequest.number);
     if (other && isOpenPullRequestSource(other)) return;
     return pullRequestMoveByRoutes('pull_request.closed', {
@@ -487,7 +455,6 @@ function reReviewRequestedPullRequest(context: FactoryGithubRuleContext) {
     // for the PR, and the project's intake routes place the card by that stamp.
     return materializePullRequestIntake(context, {
       idempotencyKey: `${context.ingress.id}:pull-request-review-requested-intake`,
-      autoStartCandidate: trustedGithubActor(context),
     });
   }
   // Already in review with no verdict yet: a pass is pending or running.

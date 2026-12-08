@@ -42,10 +42,6 @@ function order(fields: Partial<IntakeOrderResponse> = {}): IntakeOrderResponse {
       { boardKey: 'release', name: 'Release Preview' },
     ],
     origin: 'explicit',
-    evaluator: 'intake-order',
-    evaluatorSource: 'project',
-    projectEvaluator: 'intake-order',
-    comparison: { compared: 0, differing: 0, notRouted: 0 },
     canEdit: true,
     ...fields,
   };
@@ -76,7 +72,6 @@ function serveDryRun(boards: IntakeDryRunResponse['boards'] = []) {
   server.use(
     http.post(`${PROJECT_URL}/intake/dry-run`, () =>
       HttpResponse.json({
-        evaluator: 'intake-order',
         sampled: 200,
         boards,
         notRouted: [],
@@ -157,7 +152,7 @@ describe('Routing page: the intake order', () => {
     const pulls = rule({ name: 'Pull requests', on: ['pull_request.opened'] });
     const releases = rule({
       name: 'Releases',
-      target: { boardKey: 'release', phaseKey: null, joinClosedIssue: false, moveToBoardKey: null },
+      target: { boardKey: 'release', phaseKey: null, moveToBoardKey: null },
     });
     serveRules({ rules: [bugs, everything, pulls, releases] });
     serveDryRun([
@@ -269,7 +264,7 @@ describe('Routing page: the intake order', () => {
       await moveWorkLater();
 
       expect(boardNames()).toEqual(['Release Preview', 'Work']);
-      expect(screen.getByText('Not saved yet. The comparison is for the saved order.')).toBeVisible();
+      expect(screen.getByText('Not saved yet.')).toBeVisible();
       expect(screen.getByText('Order not saved')).toBeVisible();
     });
 
@@ -418,20 +413,15 @@ describe('Routing page: the intake order', () => {
     expect(screen.queryByRole('button', { name: 'Route again' })).not.toBeInTheDocument();
   });
 
-  it('given an order still worked out from the old route list, then the page says so and how many cards it would move', async () => {
+  it('given an order still worked out from the rules, then the page says so', async () => {
     serveRules({ rules: [] });
-    serveOrder(
-      order({ origin: 'derived', evaluator: 'route-list', comparison: { compared: 50, differing: 4, notRouted: 1 } }),
-    );
+    serveOrder(order({ origin: 'derived' }));
     renderRouting();
 
-    expect(await screen.findByText('Worked out from the old route list until someone saves an order.')).toBeVisible();
     expect(
-      screen.getByText(
-        'Of the last 50 cards, 4 would land on another board than with the old route list, 1 of them Not routed.',
-      ),
+      await screen.findByText('Worked out from the order of the rules until someone saves an order.'),
     ).toBeVisible();
-    expect(screen.getByText('Intake still files cards by the old route list.')).toBeVisible();
+    expect(screen.queryByText(/old route list/)).not.toBeInTheDocument();
   });
 
   it('when + Rule is clicked, then a new rule for the open board opens through the URL', async () => {

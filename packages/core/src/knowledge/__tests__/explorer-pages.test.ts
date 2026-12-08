@@ -472,6 +472,51 @@ describe('page link readers', () => {
     });
   });
 
+  it('lists a timeline whose items link the page, but not through items the reader cannot see', async () => {
+    const storage = new InMemoryKnowledgeStorage();
+    const { scope: acme } = await storage.materializeScope({
+      address: 'org:acme',
+      declaration: 'org:$orgId',
+      name: 'Acme',
+      provenance: host,
+    });
+    const { scope: eng } = await storage.materializeScope({
+      address: 'team:acme:eng',
+      declaration: 'team:$orgId:$teamId',
+      name: 'Engineering',
+      parentId: acme.id,
+      provenance: host,
+    });
+    const incidents = await storage.createPage({ parentId: acme.id, name: 'Incidents', provenance: host });
+    const runbook = await storage.createPage({ parentId: acme.id, name: 'Runbook', provenance: host });
+    const plan = await storage.createPage({ parentId: acme.id, name: 'Plan', provenance: host });
+    await storage.sequences.markSequence({ pageId: incidents.id });
+    const item = (externalId: string, toPageId: string, ref: string, stampScopeIds?: string[]) =>
+      storage.sequences.upsertItem({
+        resolvedSchema: null,
+        sequenceId: incidents.id,
+        externalId,
+        occurredAt: new Date('2026-12-01T09:00:00Z'),
+        body: `see [[${ref}]]`,
+        writtenBy: 'importer:slack',
+        bodyLinks: [{ ref, toPageId, count: 1 }],
+        ...(stampScopeIds ? { stampScopeIds } : {}),
+      });
+    await item('open', runbook.id, 'Runbook');
+    await item('eng-only', plan.id, 'Plan', [eng.id]);
+    const orgReader: KnowledgeReadScope = { addresses: ['org:acme'], prefixes: [], children: [] };
+    const engReader: KnowledgeReadScope = { addresses: ['org:acme', 'team:acme:eng'], prefixes: [], children: [] };
+
+    const toRunbook = await readKnowledgePageLinks(storage, { pageId: runbook.id, read: orgReader });
+    expect(toRunbook?.edges).toEqual([{ fromPageId: incidents.id, toPageId: runbook.id, kind: 'body', count: 1 }]);
+    expect(toRunbook?.pages.map(page => page.id)).toEqual([incidents.id]);
+
+    const fromIncidents = async (read: KnowledgeReadScope) =>
+      (await readKnowledgePageLinks(storage, { pageId: incidents.id, read }))?.edges.map(edge => edge.toPageId).sort();
+    expect(await fromIncidents(orgReader)).toEqual([runbook.id]);
+    expect(await fromIncidents(engReader)).toEqual([runbook.id, plan.id].sort());
+  });
+
   it('answers null when the store has no link index', async () => {
     const { store, a } = await linked();
     const unsupported = Object.assign(store, {
