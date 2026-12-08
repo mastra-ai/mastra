@@ -600,13 +600,31 @@ const workspace = new Workspace({
 | - | - | - |
 | S3 and S3-compatible (R2, MinIO) | `s3` | `s3fs` |
 
-The provider doesn't install the tools at mount time, since a VM's image is fixed. Install them in the image. On a Debian-based image:
+The provider doesn't install the tools at mount time, since a VM's image is fixed. Install them in the image. Amazon Linux 2023 has no `s3fs` package, so build it from source in a separate stage and copy the binary into the image. The `Dockerfile` from [Building the image](#building-the-image) with s3fs 1.95 added:
+
+```dockerfile title="sandbox-image/Dockerfile"
+# Build s3fs: Amazon Linux 2023 has no s3fs package.
+FROM public.ecr.aws/lambda/microvms:al2023-minimal AS s3fs
+RUN dnf install -y gcc-c++ make automake autoconf git tar fuse-devel libcurl-devel libxml2-devel openssl-devel && dnf clean all
+RUN git clone --depth 1 --branch v1.95 https://github.com/s3fs-fuse/s3fs-fuse.git /src \
+    && cd /src && ./autogen.sh && ./configure --prefix=/usr && make -j"$(nproc)" && make install DESTDIR=/out
+
+FROM public.ecr.aws/lambda/microvms:al2023-minimal
+# fuse provides fusermount and the FUSE library. libcurl-minimal, already in the image, provides libcurl.
+RUN dnf install -y nodejs24 fuse fuse-libs libxml2 && dnf clean all
+COPY --from=s3fs /out/usr/bin/s3fs /usr/bin/s3fs
+RUN mkdir -p /workspace
+COPY sandboxd.mjs /opt/sandboxd/sandboxd.mjs
+ENTRYPOINT ["node", "/opt/sandboxd/sandboxd.mjs"]
+```
+
+Only the `s3fs` binary reaches the image, not the compiler and headers. Don't install `libcurl` in the final stage: it conflicts with `libcurl-minimal`, which the minimal base image already has. On a Debian-based image, install the package instead:
 
 ```dockerfile
 RUN apt-get update && apt-get install -y --no-install-recommends s3fs && rm -rf /var/lib/apt/lists/*
 ```
 
-S3 mounts on AWS go to the bucket's regional endpoint, so set `region` to the bucket's region. A mount without credentials is read-only and works only for a public bucket.
+S3 mounts on AWS go to the bucket's regional endpoint, so set `region` to the bucket's region. A mount without credentials is read-only and works only for a public bucket. A `prefix` mounts with s3fs's `compat_dir` option, so it mounts whether or not the bucket has a `prefix/` folder object: an empty prefix, or one that `@mastra/s3` or the AWS CLI wrote to, has none. Before it reports a mount as mounted, the provider lists it, so a mount whose `s3fs` exited during its startup check fails with that error rather than at the first command.
 
 A mount whose tool is missing is marked `unavailable`, with an error that names the tool, and the sandbox starts without it. Files written to that path then go to the VM's own disk and are lost with the VM, so install `s3fs` in any image whose sandboxes use workspace mounts. Each mount keeps a marker of its config, so a start that finds the same mount already in place leaves it alone, and one whose config changed or whose mount was lost mounts it again. The provider refuses to mount over a directory that isn't empty. After a call resumes a VM that the idle policy suspended, the sandbox checks its mounts before the call goes on. A mount it can't restore makes that call fail with a `MOUNT_LOST` error, and later calls fail the same way while the mount stays lost, so no call writes to the VM's own directory where the bucket should be. A process already running in the VM, such as one started in the background before the suspend, isn't stopped by that error, and can write there in the meantime: those writes stay on the VM's disk. Each later call tries the mount again first, and goes on once it's back. A `start()`, or `unmount()` of that path, also clears it. Mounts with temporary credentials (`sessionToken`) don't renew them: give the filesystem credentials that last as long as the VM, or use an S3 Files volume.
 

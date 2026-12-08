@@ -77,7 +77,7 @@ stateDiagram-v2
   Suspended --> [*]: destroy(), or AWS ends the VM
 ```
 
-A VM lives at most 8 hours, suspended time included. When AWS ends it, its processes and local disk are gone, and the sandbox starts a new VM on its next call. Keep files that must outlast a VM on `volumes` ([Amazon S3 Files](https://docs.aws.amazon.com/AmazonS3/latest/userguide/s3-files.html)) or workspace `mounts` (S3 and S3-compatible buckets), which are mounted again at every start and resume. A workspace mount needs `s3fs` in the image: without it the mount is `unavailable`, the sandbox starts anyway, and what is written to that path goes to the VM's disk and is lost with the VM.
+A VM lives at most 8 hours, suspended time included. When AWS ends it, its processes and local disk are gone, and the sandbox starts a new VM on its next call. Keep files that must outlast a VM on `volumes` ([Amazon S3 Files](https://docs.aws.amazon.com/AmazonS3/latest/userguide/s3-files.html)) or workspace `mounts` (S3 and S3-compatible buckets), which are mounted again at every start and resume. A workspace mount needs `s3fs` in the image: without it the mount is `unavailable`, the sandbox starts anyway, and what is written to that path goes to the VM's disk and is lost with the VM. Amazon Linux 2023 has no `s3fs` package: the guide's Workspace mounts section builds it from source in a separate `Dockerfile` stage.
 
 ### Options
 
