@@ -1080,6 +1080,8 @@ export type ProducedThreadPart = {
 /** A registered stream of a run, as one subscription knows it. */
 type RunHalfRegistration = {
   streamSeq: number;
+  /** A registration that can still be discarded. It answers nothing until its stream shows it ran. */
+  tentative?: boolean;
   sourceId?: string;
   generation?: number;
   order: number;
@@ -1104,6 +1106,8 @@ type AgentThreadStreamRuntimeEvent =
       signalsStored?: boolean;
       /** The stream's producers write it to the thread (see {@link AgentThreadRunRecord.produced}). Absent: relayed. */
       mode?: 'produced';
+      /** The registration can still be discarded: the stream answers the run's suspension only once it runs. */
+      discardable?: boolean;
     }
   | {
       type: 'stream-part';
@@ -7265,6 +7269,7 @@ export class AgentThreadStreamRuntime {
         generation: registrationOptions?.generation,
         ...(this.#isStorageBacked(record) ? { signalsStored: true } : {}),
         ...(record.produced ? { mode: 'produced' as const } : {}),
+        ...(registrationOptions?.discardIfUnregistered ? { discardable: true } : {}),
       });
       // Registered: the resume answers the run's suspension now (see #attachInvocationOutput).
       if (registrationOptions?.discardIfUnregistered) this.#clearResumedSuspension(state, output.runId, runOptions);
@@ -9017,11 +9022,6 @@ export class AgentThreadStreamRuntime {
     const reportedSuspensions = new Set<string>();
     const reportedInterruptions = new Set<string>();
     const presentations: Array<UserMessagePendingChunk | UserMessageCancelledChunk> = [];
-    /**
-     * Prompts (and `suspension` markers) withheld from a parked half whose resume was discarded, shown again. Each is
-     * rechecked when yielded: another resume may have registered since.
-     */
-    const restoredParts: Array<{ runId: string; streamId: string; prompt?: unknown }> = [];
     const presentedSignalIds = new Set<string>();
     const settledSignalIds = new Set<string>();
     const waiters: Array<() => void> = [];
@@ -9058,7 +9058,6 @@ export class AgentThreadStreamRuntime {
       failurePartsByStreamId.delete(streamId);
       if (supersededStreamIds.has(streamId) || isAnsweredHalf(runId, streamId) || settledRunIds.has(runId)) {
         failureYieldedStreamIds.delete(streamId);
-        if (status === 'suspended' && !supersededStreamIds.has(streamId)) withholdAnswered(runId, streamId);
         return;
       }
       if (status === 'suspended') {
@@ -9069,9 +9068,6 @@ export class AgentThreadStreamRuntime {
         reportedInterruptions.add(streamId);
       } else {
         settledRunIds.set(runId, streamId);
-        for (const [withheldStreamId, withheld] of withheldByStreamId) {
-          if (withheld.runId === runId) withheldByStreamId.delete(withheldStreamId);
-        }
       }
       if (!options.withRunStatus) return;
       statuses.push({
@@ -9478,6 +9474,19 @@ export class AgentThreadStreamRuntime {
         return;
       }
       if ('streamId' in data && data.streamId !== undefined && supersededStreamIds.has(data.streamId)) return;
+      // Output or an end from a discardable registration's stream shows it ran: it answers the run's suspension now.
+      if (
+        (data.type === 'stream-part' ||
+          data.type === 'run-completed' ||
+          data.type === 'run-suspended' ||
+          data.type === 'run-aborted' ||
+          data.type === 'run-failed') &&
+        data.streamId !== undefined &&
+        registeredSeqsByRunId.get(data.runId)?.get(data.streamId)?.tentative
+      ) {
+        registeredSeqsByRunId.get(data.runId)!.get(data.streamId)!.tentative = false;
+        noteRunHalf(data.runId);
+      }
       if (
         (data.type === 'run-completed' || data.type === 'run-aborted') &&
         data.superseded &&
@@ -9498,6 +9507,7 @@ export class AgentThreadStreamRuntime {
           streamSeq: data.streamSeq,
           sourceId: data.sourceId,
           generation: data.generation,
+          tentative: data.discardable,
         });
         // A redelivered registration for a stream that already ended must not
         // restore the finished run as the thread's active run.
@@ -9741,8 +9751,6 @@ export class AgentThreadStreamRuntime {
           localStreamIds.add(parked.streamId);
           enqueueRun(parked);
         }
-        const suspendedStreamId = suspendedStreamIdsByRunId.get(data.runId);
-        if (suspendedStreamId !== undefined) restoreWithheld(data.runId, suspendedStreamId);
         // The control-channel drain ran before discardStream released the run, so it found the thread busy.
         await this.#drainPendingIdleSignals(state, resolvedPubSub, key, data.runId);
         return;
@@ -9922,35 +9930,6 @@ export class AgentThreadStreamRuntime {
     const answeredStreamIds = new Set<string>();
     /** Suspensions storage reports as ended; a discard must not revive their prompt. */
     const storedEndedStreamIds = new Set<string>();
-    /**
-     * What this subscription held back from suspended halves it judged answered. A resume can still be discarded
-     * before it runs, which leaves the half parked: its prompts and suspension are shown then. Dropped once the
-     * run settles.
-     */
-    const withheldByStreamId = new Map<string, { runId: string; prompts: unknown[]; suspension: boolean }>();
-    function withholdAnswered(runId: string, streamId: string, prompt?: unknown) {
-      if (storedEndedStreamIds.has(streamId) || settledRunIds.has(runId)) return;
-      const withheld = withheldByStreamId.get(streamId) ?? { runId, prompts: [], suspension: false };
-      if (prompt === undefined) withheld.suspension = true;
-      else withheld.prompts.push(prompt);
-      withheldByStreamId.set(streamId, withheld);
-    }
-    // A discard that leaves a half parked again shows what this subscription withheld from it.
-    const restoreWithheld = (runId: string, streamId: string) => {
-      const withheld = withheldByStreamId.get(streamId);
-      if (!withheld || isAnsweredHalf(runId, streamId) || supersededStreamIds.has(streamId)) return;
-      withheldByStreamId.delete(streamId);
-      // The parked record may have just been queued again whole, prompts and suspension included.
-      if (pendingRuns.some(run => run.streamId === streamId)) {
-        if (withheld.suspension && options.withRunStatus) enqueueStatus(runId, streamId, 'suspended');
-        return;
-      }
-      // Otherwise the half was read here already. The reader may still be on a stream that stays open across the
-      // suspension, so these are yielded beside it rather than queued as a run.
-      restoredParts.push(...withheld.prompts.map(prompt => ({ runId, streamId, prompt })));
-      if (withheld.suspension && options.withRunStatus) restoredParts.push({ runId, streamId });
-      wake();
-    };
     // A run registering a later stream means its suspension was answered. A
     // lagging publisher can deliver that registration before the suspended
     // half's `run-suspended`, so check whichever arrives second. Only a later
@@ -9963,11 +9942,12 @@ export class AgentThreadStreamRuntime {
         sourceId?: string;
         generation?: number;
         provisional?: boolean;
+        tentative?: boolean;
       },
     ) {
       const registered = registeredSeqsByRunId.get(runId) ?? new Map<string, RunHalfRegistration>();
       if (registration) {
-        const { streamId, streamSeq, sourceId, generation, provisional } = registration;
+        const { streamId, streamSeq, sourceId, generation, provisional, tentative } = registration;
         // A stream's sequence never changes; a later sighting only fills in what an earlier one lacked,
         // and a registration replaces a placeholder sequence.
         const known = registered.get(streamId);
@@ -9981,8 +9961,9 @@ export class AgentThreadStreamRuntime {
                 sourceId: known.sourceId ?? sourceId,
                 generation: known.generation ?? generation,
                 provisional: known.provisional && provisional,
+                tentative: known.tentative && tentative,
               }
-            : { streamSeq, sourceId, generation, order: ++registrationOrder, provisional },
+            : { streamSeq, sourceId, generation, order: ++registrationOrder, provisional, tentative },
         );
         const settledStreamId = settledRunIds.get(runId);
         if (settledStreamId && settledStreamId !== registration.streamId) settledRunIds.delete(runId);
@@ -9992,7 +9973,7 @@ export class AgentThreadStreamRuntime {
       if (suspendedStreamId === undefined) return;
       const suspendedHalf = registered.get(suspendedStreamId);
       for (const [streamId, half] of registered) {
-        if (streamId === suspendedStreamId) continue;
+        if (streamId === suspendedStreamId || half.tentative) continue;
         if (suspendedHalf === undefined || isLaterHalf(half, suspendedHalf)) answeredStreamIds.add(suspendedStreamId);
       }
     }
@@ -10005,8 +9986,12 @@ export class AgentThreadStreamRuntime {
       // prompts were answered even if `run-suspended` hasn't arrived yet.
       const registered = registeredSeqsByRunId.get(runId);
       const half = registered?.get(streamId);
-      if (half !== undefined && [...registered!.values()].some(other => isLaterHalf(other, half))) return true;
+      if (half !== undefined && [...registered!.values()].some(other => !other.tentative && isLaterHalf(other, half))) {
+        return true;
+      }
       const current = state.threadRunsById.get(runId);
+      // A local resume whose registration is still pending can be discarded, leaving this half parked.
+      if (current?.replacedParkedRecord?.streamId === streamId) return false;
       return current !== undefined && current.streamId !== streamId && current.lifecycle !== 'suspended';
     };
 
@@ -10223,29 +10208,6 @@ export class AgentThreadStreamRuntime {
     };
 
     function* takePresentations() {
-      while (restoredParts.length) {
-        const { runId, streamId, prompt } = restoredParts.shift()!;
-        if (supersededStreamIds.has(streamId) || settledRunIds.has(runId)) continue;
-        // Answered again meanwhile: hold it back once more, for a later discard.
-        if (isAnsweredHalf(runId, streamId)) {
-          withholdAnswered(runId, streamId, prompt);
-          continue;
-        }
-        if (prompt !== undefined) {
-          parkedPromptRunIds.add(runId);
-          yield prompt as ChunkType<OUTPUT>;
-          continue;
-        }
-        // Withheld, so never shown: no `reportedSuspensions` check.
-        reportedSuspensions.add(streamId);
-        const suspended: ThreadRunStatusChunk = {
-          type: 'thread-run-status',
-          runId,
-          from: ChunkFrom.AGENT,
-          payload: { status: 'suspended' },
-        };
-        yield suspended;
-      }
       while (presentations.length) {
         const chunk = presentations.shift()!;
         if (chunk.type === 'data-user-message-pending' && settledSignalIds.has(chunk.data.id)) continue;
@@ -10274,13 +10236,7 @@ export class AgentThreadStreamRuntime {
       stream: (async function* () {
         try {
           if (historyChunk) yield historyChunk;
-          while (
-            !done ||
-            pendingRuns.length > 0 ||
-            presentations.length > 0 ||
-            restoredParts.length > 0 ||
-            statuses.length > 0
-          ) {
+          while (!done || pendingRuns.length > 0 || presentations.length > 0 || statuses.length > 0) {
             for (let i = 0; i < statuses.length;) {
               const status = statuses[i]!;
               if (pendingRuns.some(run => run.streamId === status.streamId)) {
@@ -10290,10 +10246,8 @@ export class AgentThreadStreamRuntime {
               statuses.splice(i, 1);
               const failureYielded = failureYieldedStreamIds.delete(status.streamId);
               if (supersededStreamIds.has(status.streamId)) continue;
-              if (status.chunk.payload.status === 'suspended' && isAnsweredHalf(status.chunk.runId, status.streamId)) {
-                withholdAnswered(status.chunk.runId, status.streamId);
+              if (status.chunk.payload.status === 'suspended' && isAnsweredHalf(status.chunk.runId, status.streamId))
                 continue;
-              }
               if (status.failure && !failureYielded) yield status.failure as ChunkType<OUTPUT>;
               yield status.chunk;
             }
@@ -10330,6 +10284,8 @@ export class AgentThreadStreamRuntime {
               generation: run.generation,
               // A remote run seen before its registration carries a placeholder sequence.
               provisional: !run.createSubscriberStream,
+              // A local resume whose registration is still pending can be discarded.
+              tentative: run.replacedParkedRecord !== undefined,
             });
             // Local registered runs expose createSubscriberStream, while remote runs are
             // already per-subscription streams. Do not silently skip locked streams here:
@@ -10386,14 +10342,15 @@ export class AgentThreadStreamRuntime {
                   typedPart && typeof typedPart === 'object' && !('runId' in typedPart)
                     ? { ...typedPart, runId: run.runId }
                     : typedPart;
-                const answeredPrompt =
-                  (typedPart?.type === 'tool-call-approval' || typedPart?.type === 'tool-call-suspended') &&
-                  isAnsweredHalf(run.runId, run.streamId);
-                const shown =
-                  !isSignalChunkExcluded(partWithRunId, options.hideSignals) && !storedStreamIds.has(run.streamId);
-                if (shown && answeredPrompt) {
-                  withholdAnswered(run.runId, run.streamId, partWithRunId);
-                } else if (shown && (!historyFilter || historyFilter(typedPart, run.runId))) {
+                if (
+                  !isSignalChunkExcluded(partWithRunId, options.hideSignals) &&
+                  !storedStreamIds.has(run.streamId) &&
+                  !(
+                    (typedPart?.type === 'tool-call-approval' || typedPart?.type === 'tool-call-suspended') &&
+                    isAnsweredHalf(run.runId, run.streamId)
+                  ) &&
+                  (!historyFilter || historyFilter(typedPart, run.runId))
+                ) {
                   const isPrompt =
                     typedPart?.type === 'tool-call-approval' || typedPart?.type === 'tool-call-suspended';
                   if (heldStart !== undefined && typedPart?.type !== 'start' && !isPrompt) {

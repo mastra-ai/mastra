@@ -80,7 +80,18 @@ describe('durable thread continuation', () => {
         streamSeq: 1,
         sourceId: 'b',
         generation: 3,
+        discardable: true,
       });
+      // A resume that runs starts its stream as soon as its registration is published.
+      if (outcome !== 'discarded') {
+        await emit({
+          type: 'stream-part',
+          runId: h.runId,
+          streamId: 'b-1',
+          sourceId: 'b',
+          part: { type: 'start', payload: {} },
+        });
+      }
       await new Promise(resolve => setTimeout(resolve, 0));
       // The subscriber reads only now, after the other process registered but before its outcome.
       const parts: any[] = [];
