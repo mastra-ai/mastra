@@ -11,14 +11,16 @@ import { describe, expect, it, vi } from 'vitest';
 import { defineBoard } from '../boards/define-board.js';
 import { phaseRunDecision } from '../boards/phase-runner.js';
 import { createBoardRegistry } from '../boards/registry.js';
-import { intakeTarget, rulePhaseField, withBoardClosure, withPullRequestLoop } from '../boards/semantics.js';
+import { intakeTarget, rulePhaseField, withPullRequestLoop } from '../boards/semantics.js';
 import { selfReviewWorkBoard, createTriageWorkRegistry, triageWorkBoard } from '../boards/test-utils.js';
 import { BUILD_OBJECTIVE, workBoard } from '../boards/work.js';
+import { defaultDependabotRules } from '../integrations/dependabot/default-rules.js';
 import { defaultGithubRules } from '../integrations/github/default-rules.js';
 import { defaultGitLabRules } from '../integrations/gitlab/default-rules.js';
 import { defaultIncidentioRules } from '../integrations/incidentio/default-rules.js';
 import { defaultJiraRules } from '../integrations/jira/default-rules.js';
 import { defaultLinearRules } from '../integrations/linear/default-rules.js';
+import { defaultVantaRules } from '../integrations/vanta/default-rules.js';
 import type { Card } from '../storage/domains/work-items/base.js';
 import { createProviderWorkItemForTests } from '../storage/test-utils.js';
 import { splitCardMetadata, workItemProviderAdapter } from '../work-items/providers/index.js';
@@ -74,7 +76,6 @@ const releaseBoard = defineBoard({
   id: 'release',
   title: 'Release',
   initialPhase: 'queued',
-  sourceClosed: { completed: 'shipped', canceled: 'dropped' },
   phases: {
     queued: { title: 'Queued', kind: 'resting', outcomes: { ship: 'shipped', drop: 'dropped' } },
     shipped: { title: 'Shipped', kind: 'terminal' },
@@ -90,22 +91,9 @@ const plainBoard = defineBoard({
     finished: { title: 'Finished', kind: 'terminal' },
   },
 });
-const closureBoards = createBoardRegistry({ boards: [releaseBoard, plainBoard] });
-
-/** Bound card fields a rule runner passes, including the board-declared closure targets. */
-function onBoard(board: string, stages: string[], source: string = item.source) {
-  const card = ruleItem({ ...item, source, stages }) as typeof item;
-  return {
-    item: card,
-    board,
-    itemRevision: 4,
-    ...withBoardClosure(closureBoards, { board, externalSource: null, stages }),
-  };
-}
-
 const allBoards = createBoardRegistry({ boards: [releaseBoard, plainBoard] });
 
-/** Binds `context` to `card` on `board` the way a rule runner does: closure, phase and pull request loop included. */
+/** Binds `context` to `card` on `board` the way a rule runner does: phase and pull request loop included. */
 function bind<T extends FactoryGithubRuleContext>(context: T, card: FactoryRuleItemContext, board = 'work'): T {
   const row = {
     board,
@@ -120,7 +108,6 @@ function bind<T extends FactoryGithubRuleContext>(context: T, card: FactoryRuleI
     item: card,
     board,
     itemRevision: 5,
-    ...withBoardClosure(allBoards, row),
     ...rulePhaseField(allBoards, row),
     ...withPullRequestLoop(allBoards, row),
   };
@@ -242,217 +229,14 @@ describe('built-in board and integration handlers', () => {
     ).toBeUndefined();
   });
 
-  it('transitions linked GitHub issue cards deterministically on closure', async () => {
-    const rule = defaultGithubRules.issueClosed;
-    const github = githubContext('issueClosed');
-    const done = await rule?.({ ...github, ...onBoard('work', ['planning']) });
-    const canceled = await rule?.({
-      ...github,
-      ingress: { type: 'github', id: 'delivery-not-planned' },
-      ...onBoard('work', ['planning']),
-      issue: {
-        number: 42,
-        title: 'Issue 42',
-        url: 'https://github.test/acme/repo/issues/42',
-        createdAt: '2026-07-01T00:00:00Z',
-        stateReason: 'not_planned',
-      },
-    });
-
-    expect(done).toMatchObject({
-      type: 'transition',
-      board: 'work',
-      stage: 'done',
-      idempotencyKey: 'delivery-1:issue-closed',
-      message: { text: 'GitHub issue #42 was closed; this Work card was moved to Done.' },
-    });
-    expect(canceled).toMatchObject({
-      type: 'transition',
-      stage: 'canceled',
-      idempotencyKey: 'delivery-not-planned:issue-closed',
-      message: { text: 'GitHub issue #42 was closed (not_planned); this Work card was moved to Canceled.' },
-    });
-  });
-
-  it('only closes non-terminal linked work-board issue cards', async () => {
-    const githubRule = defaultGithubRules.issueClosed;
-    const linearRule = defaultLinearRules.issueClosed;
-    const github = githubContext('issueClosed');
-    const linear = linearContext();
-
-    expect(
-      githubRule?.({ ...github, item: ruleItem({ ...item, source: 'github-pr' }), board: 'work', itemRevision: 1 }),
-    ).toBeUndefined();
-    expect(githubRule?.({ ...github, ...onBoard('work', ['done']) })).toBeUndefined();
-    expect(
-      linearRule?.({
-        ...linear,
-        event: 'issueClosed',
-        ...onBoard('work', ['planning'], 'linear-issue'),
-        issue: { ...linear.issue, stateType: 'completed' },
-      }),
-    ).toMatchObject({
-      type: 'transition',
-      stage: 'done',
-      idempotencyKey: 'linear:issue-1:2026-07-02T00:00:00Z:issue-closed',
-    });
-    expect(
-      linearRule?.({
-        ...linear,
-        event: 'issueClosed',
-        ...onBoard('work', ['canceled'], 'linear-issue'),
-        issue: { ...linear.issue, stateType: 'canceled' },
-      }),
-    ).toBeUndefined();
-  });
-
-  describe('source-closed rules follow the board the card is on', () => {
-    const trackerIssue = (stateType: string) => ({
-      id: 'issue-1',
-      identifier: 'ENG-42',
-      title: 'Issue',
-      url: 'https://tracker.test/ENG-42',
-      state: stateType,
-      stateType,
-      priorityLabel: 'High',
-      assignee: null,
-      author: null,
-      labels: [],
-      createdAt: '2026-07-01T00:00:00Z',
-      updatedAt: '2026-07-02T00:00:00Z',
-    });
-    const gitlab = (): FactoryGitLabRuleContext => {
-      return {
-        ...base,
-        actor: { type: 'gitlab', username: 'author', trusted: true, factoryAuthored: false },
-        event: 'issueClosed',
-        deliveryId: 'delivery-1',
-        factory: { createdAt: '2026-06-01T00:00:00Z' },
-        repository: { id: 10, fullName: 'acme/repo', host: 'gitlab.test' },
-        issue: {
-          number: 42,
-          sourceKey: 'gitlab:10:issue:42',
-          title: 'Issue 42',
-          url: 'https://gitlab.test/acme/repo/-/issues/42',
-          state: 'closed',
-          authorTrusted: true,
-        },
-      } as FactoryGitLabRuleContext;
-    };
-    const cases = [
-      {
-        name: 'GitHub',
-        source: 'github-issue',
-        label: 'GitHub issue #42 was closed',
-        cancelSuffix: ' (not_planned)',
-        run: (canceled: boolean, card: ReturnType<typeof onBoard>) =>
-          defaultGithubRules.issueClosed?.({
-            ...githubContext('issueClosed'),
-            ...card,
-            issue: {
-              number: 42,
-              title: 'Issue 42',
-              url: 'https://github.test/acme/repo/issues/42',
-              createdAt: '2026-07-01T00:00:00Z',
-              ...(canceled ? { stateReason: 'not_planned' as const } : {}),
-            },
-          }),
-      },
-      {
-        name: 'GitLab',
-        source: 'gitlab-issue',
-        label: 'GitLab issue #42 was closed',
-        cancelSuffix: undefined,
-        run: (_canceled: boolean, card: ReturnType<typeof onBoard>) =>
-          defaultGitLabRules.issueClosed?.({ ...gitlab(), ...card }),
-      },
-      {
-        name: 'Linear',
-        source: 'linear-issue',
-        label: 'Linear issue ENG-42 was',
-        cancelSuffix: ' canceled',
-        run: (canceled: boolean, card: ReturnType<typeof onBoard>) =>
-          defaultLinearRules.issueClosed?.({
-            ...linearContext(),
-            event: 'issueClosed',
-            ...card,
-            issue: { ...linearContext().issue, stateType: canceled ? 'canceled' : 'completed' },
-          }),
-      },
-      {
-        name: 'Jira',
-        source: 'jira-issue',
-        label: 'Jira issue ENG-42 was',
-        cancelSuffix: ' canceled',
-        run: (canceled: boolean, card: ReturnType<typeof onBoard>) =>
-          defaultJiraRules.issueClosed?.({
-            ...base,
-            actor: { type: 'human', id: 'user-1' },
-            event: 'issueClosed',
-            ...card,
-            issue: { ...trackerIssue(canceled ? 'canceled' : 'completed'), project: 'ENG', site: null },
-          } as FactoryJiraRuleContext),
-      },
-      {
-        name: 'incident.io',
-        source: 'incidentio-follow-up',
-        label: 'incident.io follow-up ENG-42 was',
-        cancelSuffix: ' canceled',
-        run: (canceled: boolean, card: ReturnType<typeof onBoard>) =>
-          defaultIncidentioRules.followUpClosed?.({
-            ...base,
-            actor: { type: 'human', id: 'user-1' },
-            event: 'followUpClosed',
-            ...card,
-            issue: { ...trackerIssue(canceled ? 'canceled' : 'completed'), incident: null },
-          } as FactoryIncidentioRuleContext),
-      },
-    ];
-
-    it.each(cases)('$name keeps closing Work cards into Done and Canceled', async ({ source, run, cancelSuffix }) => {
-      // The board's move, which the project's close routes replace when they handle closes.
-      expect(await run(false, onBoard('work', ['execute'], source))).toMatchObject({
-        type: 'transition',
-        board: 'work',
-        stage: 'done',
-        message: { text: expect.stringMatching(/; this Work card was moved to Done\.$/) },
-        event: { type: 'work_item.closed', reason: 'completed' },
-      });
-      if (cancelSuffix === undefined) return;
-      expect(await run(true, onBoard('work', ['execute'], source))).toMatchObject({
-        board: 'work',
-        stage: 'canceled',
-        message: { text: expect.stringMatching(/; this Work card was moved to Canceled\.$/) },
-        event: { type: 'work_item.closed', reason: 'canceled' },
-      });
-    });
-
-    it.each(cases)(
-      '$name closes a custom-board card into the phase its board declares',
-      async ({ source, run, label, cancelSuffix }) => {
-        const completed = await run(false, onBoard('release', ['queued'], source));
-        expect(completed).toMatchObject({ type: 'transition', board: 'release', stage: 'shipped' });
-        const text = (completed as { message: { text: string } }).message.text;
-        expect(text.startsWith(label)).toBe(true);
-        expect(text.endsWith('; this Release card was moved to Shipped.')).toBe(true);
-        if (cancelSuffix === undefined) return;
-        expect(await run(true, onBoard('release', ['queued'], source))).toMatchObject({
-          type: 'transition',
-          board: 'release',
-          stage: 'dropped',
-          message: { text: expect.stringContaining(cancelSuffix + '; this Release card was moved to Dropped.') },
-        });
-      },
-    );
-
-    it.each(cases)(
-      '$name leaves cards alone when the board declares no mapping or the card is finished',
-      async ({ source, run }) => {
-        expect(await run(false, onBoard('plain', ['queued'], source))).toBeUndefined();
-        expect(await run(false, onBoard('release', ['shipped'], source))).toBeUndefined();
-        expect(await run(true, onBoard('work', ['done'], source))).toBeUndefined();
-      },
-    );
+  it("hands every source's close to the project's routes: no integration moves the card itself", () => {
+    expect(defaultGithubRules.issueClosed).toBeNull();
+    expect(defaultGitLabRules.issueClosed).toBeNull();
+    expect(defaultLinearRules.issueClosed).toBeNull();
+    expect(defaultJiraRules.issueClosed).toBeNull();
+    expect(defaultIncidentioRules.followUpClosed).toBeNull();
+    expect(defaultVantaRules.vulnerabilityClosed).toBeNull();
+    expect(defaultDependabotRules.alertClosed).toBeNull();
   });
 
   describe('Work phases start from their stored runners', () => {
@@ -1233,32 +1017,25 @@ describe('built-in board and integration handlers', () => {
     });
   });
 
-  it("moves a merged pull request's own card to Done and carries a session-only message", async () => {
+  it("hands a merged pull request's own card to the project's routes", async () => {
     const context = githubContext('pullRequestMerged');
     context.pullRequest = { ...context.pullRequest!, state: 'closed', merged: true };
     const decision = await defaultGithubRules.pullRequestMerged?.(
       bind(context, ruleItem({ ...item, source: 'github-pr', sourceKey: 'github-pr:17' }), 'work'),
     );
-    expect(decision).toMatchObject({
-      type: 'transition',
-      board: 'work',
-      stage: 'done',
-      message: { text: expect.stringContaining('merged') },
-      // Tagged, so a route on the card's board naming the merge can send it elsewhere.
+    // The routes decide where it goes; Work's default sends it to Done.
+    expect(decision).toEqual({
+      type: 'routeEvent',
+      idempotencyKey: 'delivery-1:event-route',
       event: { type: 'pull_request.merged' },
     });
   });
 
-  it('moves the provenance-linked Work item to Done when its pull request merges', async () => {
+  it("hands the provenance-linked Work item to the project's routes when its pull request merges", async () => {
     const context = githubContext('pullRequestMerged');
     context.pullRequest = { ...context.pullRequest!, state: 'closed', merged: true };
     const decision = await defaultGithubRules.pullRequestMerged?.(bind(context, item, 'work'));
-    expect(decision).toMatchObject({
-      type: 'transition',
-      board: 'work',
-      stage: 'done',
-      event: { type: 'pull_request.merged' },
-    });
+    expect(decision).toMatchObject({ type: 'routeEvent', event: { type: 'pull_request.merged' } });
   });
 
   it("hands a merge or close on a pull request's own card on a board with no pull request loop to the routes alone", async () => {
@@ -1316,19 +1093,13 @@ describe('built-in board and integration handlers', () => {
     });
   });
 
-  it("cancels a pull request's own card when the PR is closed without merging", async () => {
+  it("hands a pull request's own card to the project's routes when the PR is closed without merging", async () => {
     const context = githubContext('pullRequestClosed');
     context.pullRequest = { ...context.pullRequest!, state: 'closed', merged: false };
     const decision = await defaultGithubRules.pullRequestClosed?.(
       bind(context, ruleItem({ ...item, source: 'github-pr', sourceKey: 'github-pr:17' }), 'work'),
     );
-    expect(decision).toMatchObject({
-      type: 'transition',
-      board: 'work',
-      stage: 'canceled',
-      message: { text: expect.stringContaining('closed without merging') },
-      event: { type: 'pull_request.closed' },
-    });
+    expect(decision).toMatchObject({ type: 'routeEvent', event: { type: 'pull_request.closed' } });
   });
 
   it('leaves non-review items alone when a PR is closed without merging', async () => {

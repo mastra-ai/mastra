@@ -29,7 +29,6 @@ import {
   sourceExternalId,
   trustedPullRequestSource,
   rulePhaseField,
-  withBoardClosure,
   withPullRequestLoop,
   workingPullRequest,
 } from '../../boards/index.js';
@@ -992,7 +991,6 @@ export class GitLabRules {
             },
             board: boardForWorkItem(input.item),
             itemRevision: input.item.revision,
-            ...withBoardClosure(this.#boards(input), input.item),
             ...rulePhaseField(this.#boards(input), input.item),
             ...withPullRequestLoop(this.#boards(input), input.item),
           }

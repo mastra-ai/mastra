@@ -17,7 +17,6 @@ import {
 import { hasRecordedReview } from '../../boards/semantics.js';
 import { requestsChangesVerdict } from '../../review-verdict.js';
 import {
-  closedByRoutes,
   pullRequestMoveByRoutes,
   routedOnly,
   unreviewedPullRequestCard,
@@ -129,31 +128,6 @@ function issueOpened(context: FactoryGithubRuleContext) {
   } as const;
 }
 
-function issueClosed(context: FactoryGithubRuleContext) {
-  if (!context.item || context.item.source !== 'github-issue' || !context.issue) return;
-  // The project's intake routes decide where a closed source sends the card. The board's
-  // `sourceClosed` mapping applies only when no route on the board handles closes; without
-  // one the close goes to the routes alone (see `routeEventDecision`).
-  const closure = context.boardClosure;
-  if (!context.board || !closure || closure.itemTerminal) return;
-  // Issue closure is a repository fact, not third-party input — no actor trust
-  // gate. `not_planned` (and `duplicate`) means abandoned, everything else is
-  // completed work.
-  const canceled = context.issue.stateReason === 'not_planned' || context.issue.stateReason === 'duplicate';
-  const target = canceled ? closure.canceled : closure.completed;
-  return closedByRoutes(canceled, {
-    idempotencyKey: `${context.ingress.id}:issue-closed`,
-    board: context.board,
-    stage: target.phase,
-    message: {
-      text:
-        `GitHub issue #${context.issue.number} was closed` +
-        `${context.issue.stateReason ? ` (${context.issue.stateReason})` : ''}; ` +
-        `this ${closure.boardTitle} card was moved to ${target.title}.`,
-    },
-  });
-}
-
 function materializePullRequestIntake(
   context: FactoryGithubRuleContext,
   { idempotencyKey }: { idempotencyKey: string },
@@ -231,30 +205,14 @@ function pullRequestOpened(context: FactoryGithubRuleContext) {
 function pullRequestMerged(context: FactoryGithubRuleContext) {
   if (!context.item || !context.board || !context.pullRequest?.merged) return;
   if (unreviewedPullRequestCard(context)) return routedOnly(context, 'pull_request.merged');
-  const done = context.boardClosure?.completed ?? context.pullRequestLoop?.completed;
-  if (!done) return;
-  if (isPullRequestCard(context.item) && reviewsPullRequest(context)) {
-    // The event is bound to the PR's own card: a merged PR is finished
-    // review work, so always move the card to its board's completed phase. The
-    // message only reaches an active session (if any) — cards without one just
-    // move, instead of failing retries against a binding that never existed.
-    return pullRequestMoveByRoutes('pull_request.merged', {
-      idempotencyKey: `${context.ingress.id}:pull-request-merged`,
-      board: context.board,
-      stage: done.phase,
-      message: {
-        text:
-          `Pull request #${context.pullRequest.number} merged; this pull request card was moved to ${done.title}. ` +
-          'No further review is needed unless follow-up work was requested.',
-      },
-    });
-  }
+  // The PR's own card, once reviewed, is done with: the project's routes decide where it goes.
+  if (isPullRequestCard(context.item) && reviewsPullRequest(context)) return routedOnly(context, 'pull_request.merged');
   if (!authoringCard(context)) return;
   // Provenance bound the event to the card that authored the pull request instead: the merge
-  // is what finishes the work, so it closes that card alongside the PR's own card —
-  // unless the card has since opened another pull request, which is still out.
-  // A card carrying several pull requests waits for its working one: the one it has out, else
-  // the first trusted one linked. Merging that one, or any when the card has none, finishes it.
+  // is what finishes the work, unless the card has since opened another pull request, which is
+  // still out. A card carrying several pull requests waits for its working one: the one it has
+  // out, else the first trusted one linked. Merging that one, or any when the card has none, goes
+  // to the routes.
   const recorded = context.item.metadata?.openPullRequestNumber;
   const working = workingPullRequest(context.item);
   const openPullRequestNumber =
@@ -275,12 +233,7 @@ function pullRequestMerged(context: FactoryGithubRuleContext) {
         'so this card stays where it is until it merges.',
     } as const;
   }
-  return pullRequestMoveByRoutes('pull_request.merged', {
-    idempotencyKey: `${context.ingress.id}:work-merged`,
-    board: context.board,
-    stage: done.phase,
-    message: { text: `Pull request #${context.pullRequest.number} merged; this card was moved to ${done.title}.` },
-  });
+  return routedOnly(context, 'pull_request.merged');
 }
 
 function addressReviewFeedback(context: FactoryGithubRuleContext) {
@@ -402,37 +355,14 @@ function pullRequestClosed(context: FactoryGithubRuleContext) {
   if (!context.item || !context.board || !context.pullRequest || context.pullRequest.merged) return;
   if (unreviewedPullRequestCard(context)) return routedOnly(context, 'pull_request.closed');
   if (!reviewsPullRequest(context)) return;
+  // An issue card waiting in pull request review goes to the routes only on its last open pull
+  // request; the issue is still open, and another pull request keeps the review going.
   if (!isPullRequestCard(context.item)) {
-    // An issue card waiting in pull request review on its last open pull request goes back to
-    // where its board's cards rest; the issue is still open, and another pull request keeps the
-    // review going.
-    const initialPhase = context.pullRequestLoop?.initialPhase;
-    if (!initialPhase || !attachedPullRequest(context) || !inPullRequestReview(context)) return;
+    if (!attachedPullRequest(context) || !inPullRequestReview(context)) return;
     const other = workingPullRequest(context.item, context.pullRequest.number);
     if (other && isOpenPullRequestSource(other)) return;
-    return pullRequestMoveByRoutes('pull_request.closed', {
-      idempotencyKey: `${context.ingress.id}:pull-request-closed`,
-      board: context.board,
-      stage: initialPhase,
-      message: {
-        text: `Pull request #${context.pullRequest.number} was closed without merging; this card was moved back to ${initialPhase}.`,
-      },
-    });
   }
-  // A PR closed without merging is abandoned review work: clear the card off
-  // the board instead of leaving it in review forever.
-  const canceled = context.boardClosure?.canceled ?? context.pullRequestLoop?.canceled;
-  if (!canceled) return;
-  return pullRequestMoveByRoutes('pull_request.closed', {
-    idempotencyKey: `${context.ingress.id}:pull-request-closed`,
-    board: context.board,
-    stage: canceled.phase,
-    message: {
-      text:
-        `Pull request #${context.pullRequest.number} was closed without merging; ` +
-        `this pull request card was moved to ${canceled.title}.`,
-    },
-  });
+  return routedOnly(context, 'pull_request.closed');
 }
 
 function reReviewRequestedPullRequest(context: FactoryGithubRuleContext) {
@@ -498,7 +428,7 @@ export const defaultGithubRules = Object.freeze({
   // Triage runs once, when a person moves the card into Triage or starts the run; later edits and
   // comments on the issue don't run it again.
   issueEdited: null,
-  issueClosed: issueClosed,
+  issueClosed: null,
   // A reopened issue with no card is filed the way a new one is; one with a card goes to its routes.
   issueReopened: context => (context.item ? undefined : issueOpened(context)),
   issueCommentCreated: null,

@@ -52,7 +52,6 @@ export interface BoardParts {
  * other review phase with an outcome that keeps the card in it, build the last working phase that
  * moves into a review, triage the first working phase in neither of their contexts, completed the
  * board's first terminal phase and canceled the next one, or completed again when it has only one.
- * That is the server's fallback; a code-defined `sourceClosed` mapping isn't in the catalog.
  */
 export function boardParts(board: BoardInfo | undefined): BoardParts {
   if (!board) return {};

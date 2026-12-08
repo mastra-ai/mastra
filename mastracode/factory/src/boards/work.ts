@@ -33,7 +33,6 @@ export const workBoard = compileBoardDefinition<'work', Record<WorkBoardPhase, B
   id: DEFAULT_BOARD_ID,
   name: 'Work',
   initialPhase: 'intake',
-  sourceClosed: { completed: 'done', canceled: 'canceled' },
   phases: {
     intake: {
       name: 'Intake',

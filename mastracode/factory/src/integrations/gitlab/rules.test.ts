@@ -1451,22 +1451,33 @@ describe('merge request cards on the Work board', () => {
     });
   });
 
-  it.each(['work', 'review'] as const)(
-    'moves a merged merge request card to Done on %s, and a closed one to Canceled',
-    async board => {
-      const merged = await harness();
-      const mergedCard = await mergeRequestCard(merged.seeded, merged.project.id, board, reviewPhase(board));
-      await merged.service.ingest(mergeRequestEvent('d-merge', 'merge'));
-      await merged.dispatch();
-      expect(await merged.get(mergedCard.id)).toMatchObject({ board: 'work', stages: ['done'] });
+  it('moves a merged merge request card to Done on work, and a closed one to Canceled', async () => {
+    const merged = await harness();
+    const mergedCard = await mergeRequestCard(merged.seeded, merged.project.id, 'work', reviewPhase('work'));
+    await merged.service.ingest(mergeRequestEvent('d-merge', 'merge'));
+    await merged.dispatch();
+    expect(await merged.get(mergedCard.id)).toMatchObject({ board: 'work', stages: ['done'] });
 
-      const closed = await harness();
-      const closedCard = await mergeRequestCard(closed.seeded, closed.project.id, board, 'intake');
-      await closed.service.ingest(mergeRequestEvent('d-close', 'close'));
-      await closed.dispatch();
-      expect(await closed.get(closedCard.id)).toMatchObject({ board: 'work', stages: ['canceled'] });
-    },
-  );
+    const closed = await harness();
+    const closedCard = await mergeRequestCard(closed.seeded, closed.project.id, 'work', 'intake');
+    await closed.service.ingest(mergeRequestEvent('d-close', 'close'));
+    await closed.dispatch();
+    expect(await closed.get(closedCard.id)).toMatchObject({ board: 'work', stages: ['canceled'] });
+  });
+
+  it('leaves a merge request card on the retired Review board where it is when it merges or closes: no route targets that board', async () => {
+    const merged = await harness();
+    const mergedCard = await mergeRequestCard(merged.seeded, merged.project.id, 'review', reviewPhase('review'));
+    await merged.service.ingest(mergeRequestEvent('d-merge', 'merge'));
+    await merged.dispatch();
+    expect(await merged.get(mergedCard.id)).toMatchObject({ board: 'review', stages: ['review'] });
+
+    const closed = await harness();
+    const closedCard = await mergeRequestCard(closed.seeded, closed.project.id, 'review', 'intake');
+    await closed.service.ingest(mergeRequestEvent('d-close', 'close'));
+    await closed.dispatch();
+    expect(await closed.get(closedCard.id)).toMatchObject({ board: 'review', stages: ['intake'] });
+  });
 
   it.each(['work', 'review'] as const)(
     'does not send a note to a merge request card on %s that has no authoring card',
@@ -1599,7 +1610,7 @@ describe('GitLab board events', () => {
     const decisions = await seeded.workItems.listDeferredDecisions('org-1', project.id);
     expect(decisions.map(entry => [entry.decision.type, entry.status])).toEqual([
       ['upsertLinkedWorkItem', 'succeeded'],
-      ['transition', 'succeeded'],
+      ['routeEvent', 'succeeded'],
       ['routeEvent', 'succeeded'],
     ]);
     expect(decisions[1]?.decision).toMatchObject({ event: { type: 'work_item.closed', reason: 'completed' } });
@@ -2119,7 +2130,7 @@ describe.each(['libsql', ...(postgresUrl ? ['postgres'] : [])])(
     });
 
     it.each(['the default close rule', 'no close rule'])(
-      "sends issue 42's card back to Intake when a maintainer's linked merge request closes and the first commit is stale, under %s",
+      "settles issue 42's card by the close routes when a maintainer's linked merge request closes and the first commit is stale, under %s",
       async rules => {
         const h = await harness();
         if (rules === 'no close rule') {
@@ -2143,7 +2154,9 @@ describe.each(['libsql', ...(postgresUrl ? ['postgres'] : [])])(
         await h.ingest(mergeRequest(17, 'Closes #42', { deliveryId: 'd-close-17', action: 'close' }));
 
         expect(spy.mock.calls.length).toBeGreaterThan(1);
-        expect(await h.cards()).toEqual([expect.objectContaining({ id: issue.id, stages: ['intake'] })]);
+        // Only the default close route sends it back; with none, nothing moves the card.
+        const stage = rules === 'no close rule' ? 'pr-review' : 'intake';
+        expect(await h.cards()).toEqual([expect.objectContaining({ id: issue.id, stages: [stage] })]);
       },
     );
 

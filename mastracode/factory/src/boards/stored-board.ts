@@ -45,7 +45,7 @@ export function storedNextPhases(phase: StoredPhaseInput, phases: readonly Store
  *
  * With `code`, the board is a project's edit of that code board: its phases come from the stored
  * definition and the board-level behaviour from the code declaration (`tools`, `events`,
- * `sourceClosed`, `transitionPolicy`). An edit that behaviour can't honour
+ * `transitionPolicy`). An edit that behaviour can't honour
  * ({@link codeBehaviourConflicts}) is refused.
  */
 export function compileStoredBoard(board: StoredBoardInput, code?: InstalledBoard): InstalledBoard {
@@ -58,7 +58,6 @@ export function compileStoredBoard(board: StoredBoardInput, code?: InstalledBoar
       tools: declaration.tools,
       events: declaration.events,
       transitionPolicy: declaration.transitionPolicy,
-      sourceClosed: declaration.sourceClosed,
     }),
     code,
   );
@@ -81,8 +80,7 @@ interface MergedStoredBoard {
  *   person from moving a card past an unapproved exit tool. If the row lacks a code phase, the
  *   moves they make to it are refused, and that is reported.
  * - The board's `events` and `transitionPolicy` attach only when the row has every code phase,
- *   since their handlers may move cards to any of them; `sourceClosed` when both of its phases are
- *   stored and terminal.
+ *   since their handlers may move cards to any of them.
  * - A move code makes that the row's `nextPhases` don't allow is reported; code making it is refused.
  * - If the board still fails to compile with that behaviour, it runs without any.
  *
@@ -128,23 +126,6 @@ export function mergeCodeBehaviour(row: StoredBoardInput, code: InstalledBoard):
     if (unfit) problems.push(`Board "${row.key}" runs without its code transition policy: ${unfit}`);
     else board.transitionPolicy = declaration.transitionPolicy;
   }
-  const sourceClosed = declaration.sourceClosed;
-  if (sourceClosed) {
-    const closed = [sourceClosed.completed, sourceClosed.canceled];
-    const closedMissing = closed.filter(key => !stored.has(key));
-    const closedOpen = closed.filter(key => stored.has(key) && stored.get(key)!.kind !== 'terminal');
-    if (closedMissing.length > 0) {
-      problems.push(`Board "${row.key}" doesn't move cards when their source closes: ${missingPhases(closedMissing)}`);
-    } else if (closedOpen.length > 0) {
-      problems.push(
-        `Board "${row.key}" doesn't move cards when their source closes: ${
-          closedOpen.length === 1
-            ? `phase "${closedOpen[0]}" isn't terminal.`
-            : `phases ${closedOpen.map(key => `"${key}"`).join(', ')} aren't terminal.`
-        }`,
-      );
-    } else board.sourceClosed = sourceClosed;
-  }
 
   try {
     return { board: compileBoardDefinition(storedBoardConfig(row, board), code), problems };
@@ -168,7 +149,6 @@ interface BoardBehaviour {
   tools?: AnyBoardConfig['tools'];
   events?: AnyBoardConfig['events'];
   transitionPolicy?: AnyBoardConfig['transitionPolicy'];
-  sourceClosed?: AnyBoardConfig['sourceClosed'];
 }
 
 function codeDeclaration(code: InstalledBoard): AnyBoardConfig {
@@ -208,7 +188,6 @@ function storedBoardConfig(board: StoredBoardInput, behaviour?: BoardBehaviour):
     ...(behaviour?.tools ? { tools: behaviour.tools } : {}),
     ...(behaviour?.events ? { events: behaviour.events } : {}),
     ...(behaviour?.transitionPolicy ? { transitionPolicy: behaviour.transitionPolicy } : {}),
-    ...(behaviour?.sourceClosed ? { sourceClosed: behaviour.sourceClosed } : {}),
   };
 }
 
@@ -230,7 +209,7 @@ export function codeBehaviourOf(code: InstalledBoard): Record<string, CodePhaseB
 
 /**
  * Why a stored definition of a code board's key can't run with that board's code behaviour, one
- * reason per locked change; empty when it can. Code (tool and event rules, `sourceClosed`,
+ * reason per locked change; empty when it can. Code (tool and event rules,
  * integrations) names the board's phases, its first phase, each phase's kind and the moves it
  * makes between phases, so those stay as code declares them. Names, descriptions, runners, exit
  * tools, phase tools, added moves, start and approval conditions and new phases are free.

@@ -318,8 +318,6 @@ export interface FactoryGithubRuleContext extends FactoryRuleContextBase {
   item?: FactoryRuleItemContext;
   board?: FactoryRuleBoard;
   itemRevision?: number;
-  /** Where the card's board sends it when its tracked source closes. */
-  boardClosure?: FactoryRuleBoardClosure;
   /** How the card's board runs its pull request loop, read from its phases; absent without a card. */
   pullRequestLoop?: FactoryRulePullRequestLoop;
   /** What the card's current phase means on its board; absent without a card or when the board does not declare the phase. */
@@ -411,26 +409,6 @@ export interface FactoryRuleIntakeTarget {
 }
 
 /**
- * Where a source-closed rule moves the card, from the `sourceClosed` mapping its installed board
- * declares. Absent when the card's board is not installed or declares no mapping.
- */
-export interface FactoryRuleBoardClosure {
-  /** Title of the card's board, for messages. */
-  boardTitle: string;
-  /** Terminal phase for a source that was completed. */
-  completed: FactoryRuleBoardClosurePhase;
-  /** Terminal phase for a source that was canceled or not planned. */
-  canceled: FactoryRuleBoardClosurePhase;
-  /** Whether the card already sits in a terminal phase of its board. */
-  itemTerminal: boolean;
-}
-
-export interface FactoryRuleBoardClosurePhase {
-  phase: string;
-  title: string;
-}
-
-/**
  * How a card's board runs its pull request loop, read from what its phases declare, and which of the
  * card's sessions authored its change request.
  */
@@ -451,10 +429,6 @@ export interface FactoryRulePullRequestLoop {
    * of the run that pushed or opened it, else the card's most recently visited context outside review.
    */
   readonly authorContext?: string;
-  /** Terminal phase a merge finishes the card in: the board's `sourceClosed.completed`, else its first terminal phase. */
-  readonly completed?: Readonly<FactoryRuleBoardClosurePhase>;
-  /** Terminal phase a pull request closed unmerged ends its own card in: `sourceClosed.canceled`, else the next terminal phase. */
-  readonly canceled?: Readonly<FactoryRuleBoardClosurePhase>;
 }
 
 export interface FactoryGitLabRuleContext extends FactoryRuleContextBase {
@@ -463,8 +437,6 @@ export interface FactoryGitLabRuleContext extends FactoryRuleContextBase {
   item?: FactoryRuleItemContext;
   board?: FactoryRuleBoard;
   itemRevision?: number;
-  /** Where the card's board sends it when its tracked source closes. */
-  boardClosure?: FactoryRuleBoardClosure;
   /** How the card's board runs its pull request loop, read from its phases; absent without a card. */
   pullRequestLoop?: FactoryRulePullRequestLoop;
   /** What the card's current phase means on its board; absent without a card or when the board does not declare the phase. */
@@ -530,8 +502,6 @@ export interface FactoryLinearRuleContext extends FactoryRuleContextBase {
   item?: FactoryRuleItemContext;
   board?: FactoryRuleBoard;
   itemRevision?: number;
-  /** Where the card's board sends it when its tracked source closes. */
-  boardClosure?: FactoryRuleBoardClosure;
   /** What the card's current phase means on its board; absent without a card or when the board does not declare the phase. */
   phase?: FactoryRulePhaseContext;
   /** Where a new card is filed before the project's intake routes place it. */
@@ -562,8 +532,6 @@ export interface FactoryJiraRuleContext extends FactoryRuleContextBase {
   item?: FactoryRuleItemContext;
   board?: FactoryRuleBoard;
   itemRevision?: number;
-  /** Where the card's board sends it when its tracked source closes. */
-  boardClosure?: FactoryRuleBoardClosure;
   /** What the card's current phase means on its board; absent without a card or when the board does not declare the phase. */
   phase?: FactoryRulePhaseContext;
   /** Where a new card is filed before the project's intake routes place it. */
@@ -594,8 +562,6 @@ export interface FactoryIncidentioRuleContext extends FactoryRuleContextBase {
   item?: FactoryRuleItemContext;
   board?: FactoryRuleBoard;
   itemRevision?: number;
-  /** Where the card's board sends it when its tracked source closes. */
-  boardClosure?: FactoryRuleBoardClosure;
   /** What the card's current phase means on its board; absent without a card or when the board does not declare the phase. */
   phase?: FactoryRulePhaseContext;
   /** Where a new card is filed before the project's intake routes place it. */
@@ -626,8 +592,6 @@ export interface FactoryDependabotRuleContext extends FactoryRuleContextBase {
   item?: FactoryRuleItemContext;
   board?: FactoryRuleBoard;
   itemRevision?: number;
-  /** Where the card's board sends it when its tracked source closes. */
-  boardClosure?: FactoryRuleBoardClosure;
   /** What the card's current phase means on its board; absent without a card or when the board does not declare the phase. */
   phase?: FactoryRulePhaseContext;
   /** Where a new card is filed before the project's intake routes place it. */
@@ -661,7 +625,6 @@ export interface FactoryVantaRuleContext extends FactoryRuleContextBase {
   item?: FactoryRuleItemContext;
   board?: FactoryRuleBoard;
   itemRevision?: number;
-  boardClosure?: FactoryRuleBoardClosure;
   phase?: FactoryRulePhaseContext;
   intake?: FactoryRuleIntakeTarget;
   event: FactoryVantaEventName;
@@ -718,7 +681,6 @@ export interface FactoryPlatformAlertRuleContext extends FactoryRuleContextBase 
   item?: FactoryRuleItemContext;
   board?: FactoryRuleBoard;
   itemRevision?: number;
-  boardClosure?: FactoryRuleBoardClosure;
   phase?: FactoryRulePhaseContext;
   intake?: FactoryRuleIntakeTarget;
   event: FactoryPlatformAlertEventName;
