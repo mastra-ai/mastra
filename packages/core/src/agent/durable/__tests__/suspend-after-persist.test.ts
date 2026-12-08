@@ -1,13 +1,15 @@
 import type { LanguageModelV2 } from '@ai-sdk/provider-v5';
 import { MockLanguageModelV2, convertArrayToReadableStream } from '@internal/ai-sdk-v5/test';
-import { afterEach, describe, expect, it } from 'vitest';
+import { afterEach, describe, expect, it, vi } from 'vitest';
 import { z } from 'zod';
 import { EventEmitterPubSub } from '../../../events/event-emitter';
 import { Mastra } from '../../../mastra';
+import type { WorkflowsStorage } from '../../../storage/domains/workflows/base';
 import { InMemoryStore } from '../../../storage/mock';
 import { createTool } from '../../../tools';
 import { Agent } from '../../agent';
 import { createDurableAgent } from '../create-durable-agent';
+import { createEventedAgent } from '../create-evented-agent';
 import { globalRunRegistry } from '../run-registry';
 
 function toolCallModel() {
@@ -32,34 +34,53 @@ function toolCallModel() {
   });
 }
 
-describe('deferred suspension events (#26435)', () => {
+/**
+ * Intercepts every write that records the run as suspended (storage v1 snapshot and
+ * storage v2 run header) and either fails it or delays it. `saved` flips once a
+ * delayed write has actually landed.
+ */
+function interceptSuspendedWrites(workflows: WorkflowsStorage, mode: 'fail' | 'delay') {
+  const state = { saved: false };
+  const intercept = async (suspended: boolean, write: () => Promise<unknown>) => {
+    if (!suspended) return write();
+    if (mode === 'fail') throw new Error('storage down');
+    await new Promise(resolve => setTimeout(resolve, 100));
+    const result = await write();
+    state.saved = true;
+    return result;
+  };
+  const persist = workflows.persistWorkflowSnapshot.bind(workflows);
+  workflows.persistWorkflowSnapshot = args =>
+    intercept((args.snapshot as { status?: string })?.status === 'suspended', () => persist(args)) as Promise<void>;
+  for (const method of ['appendWorkflowRunEntries', 'writeWorkflowRunCheckpoint', 'updateWorkflowRunHeader'] as const) {
+    const write = (workflows[method] as (args: any) => Promise<unknown>).bind(workflows);
+    (workflows[method] as (args: any) => Promise<unknown>) = args => {
+      const status = method === 'updateWorkflowRunHeader' ? args.opts?.status : args.header?.status;
+      return intercept(status === 'suspended', () => write(args));
+    };
+  }
+  return state;
+}
+
+const engines = [
+  { name: 'default engine', fallback: false, create: createDurableAgent },
+  // Storage without atomic concurrent updates makes an evented agent run on the default engine.
+  { name: 'evented agent on the default-engine fallback', fallback: true, create: createEventedAgent },
+] as const;
+
+describe.each(engines)('deferred suspension events (#26435): $name', ({ fallback, create }) => {
   const pubsub = new EventEmitterPubSub();
 
   afterEach(() => {
     globalRunRegistry.clear();
+    vi.restoreAllMocks();
   });
 
-  it('does not announce a suspension when saving the suspended snapshot fails', async () => {
+  async function setup(mode: 'fail' | 'delay') {
     const storage = new InMemoryStore();
     const workflows = (await storage.getStore('workflows'))!;
-    const persist = workflows.persistWorkflowSnapshot.bind(workflows);
-    workflows.persistWorkflowSnapshot = async args => {
-      if ((args.snapshot as { status?: string })?.status === 'suspended') throw new Error('storage down');
-      return persist(args);
-    };
-    // Storage v2 stores a status in the run's header.
-    for (const method of [
-      'appendWorkflowRunEntries',
-      'writeWorkflowRunCheckpoint',
-      'updateWorkflowRunHeader',
-    ] as const) {
-      const write = (workflows[method] as (args: any) => Promise<unknown>).bind(workflows);
-      (workflows[method] as (args: any) => Promise<unknown>) = async args => {
-        const status = method === 'updateWorkflowRunHeader' ? args.opts?.status : args.header?.status;
-        if (status === 'suspended') throw new Error('storage down');
-        return write(args);
-      };
-    }
+    if (fallback) vi.spyOn(workflows, 'supportsConcurrentUpdates').mockReturnValue(false);
+    const writes = interceptSuspendedWrites(workflows, mode);
 
     const askUser = createTool({
       id: 'askUser',
@@ -76,13 +97,36 @@ describe('deferred suspension events (#26435)', () => {
       model: toolCallModel() as LanguageModelV2,
       tools: { askUser },
     });
-    const durableAgent = createDurableAgent({ agent, pubsub });
-    new Mastra({ agents: { durableAgent }, storage, logger: false });
+    const durableAgent = create({ agent, pubsub });
+    const mastra = new Mastra({ agents: { durableAgent }, storage, logger: false });
+    return { durableAgent, mastra, writes };
+  }
 
-    const result = await durableAgent.stream('where is my order', { maxSteps: 3 });
-    const types: string[] = [];
-    for await (const chunk of result.fullStream) types.push(chunk.type);
+  it('does not announce a suspension when saving the suspended snapshot fails', async () => {
+    const { durableAgent, mastra } = await setup('fail');
+    try {
+      const result = await durableAgent.stream('where is my order', { maxSteps: 3 });
+      const types: string[] = [];
+      for await (const chunk of result.fullStream) types.push(chunk.type);
 
-    expect(types, types.join(', ')).not.toContain('tool-call-suspended');
+      expect(types, types.join(', ')).not.toContain('tool-call-suspended');
+    } finally {
+      await mastra.shutdown();
+    }
+  });
+
+  it('shows a closeOnSuspend reader the suspension only once it is saved', async () => {
+    const { durableAgent, mastra, writes } = await setup('delay');
+    try {
+      const result = await durableAgent.stream('where is my order', { maxSteps: 3, closeOnSuspend: true });
+      let savedWhenSeen: boolean | undefined;
+      for await (const chunk of result.fullStream) {
+        if (chunk.type === 'tool-call-suspended') savedWhenSeen = writes.saved;
+      }
+
+      expect(savedWhenSeen).toBe(true);
+    } finally {
+      await mastra.shutdown();
+    }
   });
 });

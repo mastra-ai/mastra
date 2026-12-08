@@ -15661,7 +15661,10 @@ export class Agent<
     return !!runBus && !!threadBus && threadBus.__rawBus() === runBus.__rawBus() && reachesOtherProcesses(runBus);
   }
 
-  async #executeBackgroundWorkflow(runId: string, workflowInput: DurableAgenticWorkflowInput): Promise<void> {
+  async #executeBackgroundWorkflow(
+    runId: string,
+    workflowInput: DurableAgenticWorkflowInput,
+  ): Promise<{ status?: string } | undefined> {
     // Captured now: a later resume() replaces the registry's fence before this
     // segment's background promise settles.
     const entry = getRunRegistryEntry(runId, this.#mastra);
@@ -15734,16 +15737,21 @@ export class Agent<
       });
       // A start that failed before its dispatch reached no worker, so none will end a produced thread stream.
       let ran = true;
+      let result: { status?: string } | undefined;
       // Track completion so an immediate resume waits for suspension persistence.
-      await this.executionEngine
-        .startRun(
+      await this.#withSuspensionAfterPersist(runId, () =>
+        this.executionEngine.startRun(
           run,
           workflowInput,
           entry?.requestContext,
           createObservabilityContext({ currentSpan: entry?.agentSpan }),
-        )
+        ),
+      )
         .then(
-          result => this.executionEngine.finishExecution(runId, executionFence, sharedExecution, { result }),
+          runResult => {
+            result = runResult;
+            return this.executionEngine.finishExecution(runId, executionFence, sharedExecution, { result: runResult });
+          },
           async error => {
             ran = !isUndispatched(error);
             await this.#discardRestartableStart(runId, workflowInput.agentId);
@@ -15758,6 +15766,7 @@ export class Agent<
             );
           }
         });
+      return result;
     } catch (error) {
       await this.#discardRestartableStart(runId, workflowInput.agentId);
       await this.settleExecution(runId, executionFence, {
