@@ -266,7 +266,7 @@ export class ConvexDB extends MastraBase {
   }
 
   public async listMessagesWindow<R>(args: {
-    threadId: string;
+    threadId?: string;
     resourceId?: string;
     direction: 'asc' | 'desc';
     limit: number;

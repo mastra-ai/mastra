@@ -208,3 +208,108 @@ describe('MemoryConvex bounded message pages', () => {
     expect(requests.map(request => request.op)).toEqual(['queryTable']);
   });
 });
+
+describe('MemoryConvex bounded resource message pages', () => {
+  // Two threads of one resource written alternately, plus another resource's thread.
+  const rows = [
+    ...Array.from({ length: 500 }, (_, index) => messageRow('thread-a', index * 2)),
+    ...Array.from({ length: 500 }, (_, index) => messageRow('thread-b', index * 2 + 1)),
+    ...Array.from({ length: 300 }, (_, index) => ({ ...messageRow('thread-x', index), resourceId: 'resource-2' })),
+  ];
+
+  // The resource read returns each page oldest-first, as the full read always has; the pages
+  // themselves step back from the newest message.
+  const newestFirst = (ids: string[]) => ids.map(id => Number(id.slice(-4))).sort((a, b) => b - a);
+
+  it('reads only the rows up to the requested page across the resource, newest first', async () => {
+    const { db, memory } = createMemory(rows);
+    const scannedPerPage: number[] = [];
+    const indexes: number[] = [];
+
+    for (let page = 0; page < 3; page++) {
+      const before = db.scanned;
+      const result = await memory.listMessagesByResourceId({
+        resourceId: 'resource-1',
+        page,
+        perPage: PER_PAGE,
+        includeTotal: false,
+        orderBy: { field: 'createdAt', direction: 'DESC' },
+      });
+      scannedPerPage.push(db.scanned - before);
+      indexes.push(...newestFirst(result.messages.map(message => message.id)));
+      expect(result.hasMore).toBe(true);
+    }
+
+    expect(scannedPerPage).toEqual([51, 101, 151]);
+    expect(indexes).toEqual(Array.from({ length: 150 }, (_, index) => 999 - index));
+  });
+
+  it('reports the end of the resource on the last page', async () => {
+    const { memory } = createMemory(rows);
+
+    const last = await memory.listMessagesByResourceId({
+      resourceId: 'resource-2',
+      page: 5,
+      perPage: PER_PAGE,
+      includeTotal: false,
+      orderBy: { field: 'createdAt', direction: 'DESC' },
+    });
+
+    expect(last.hasMore).toBe(false);
+    expect(newestFirst(last.messages.map(message => message.id))).toEqual(
+      Array.from({ length: 50 }, (_, index) => 49 - index),
+    );
+  });
+
+  it('returns the same pages as the full resource read', async () => {
+    const windowed = createMemory(rows);
+    const full = createMemory(rows, { oldServer: true });
+    for (let page = 0; page < 3; page++) {
+      const args = {
+        resourceId: 'resource-1',
+        page,
+        perPage: PER_PAGE,
+        includeTotal: false,
+        orderBy: { field: 'createdAt' as const, direction: 'DESC' as const },
+      };
+      const [a, b] = await Promise.all([
+        windowed.memory.listMessagesByResourceId(args),
+        full.memory.listMessagesByResourceId(args),
+      ]);
+      expect(a.messages.map(message => message.id)).toEqual(b.messages.map(message => message.id));
+      expect(a.hasMore).toBe(b.hasMore);
+    }
+  });
+
+  it('falls back to the full resource read when the deployed Convex functions predate the window read', async () => {
+    const { db, requests, memory } = createMemory(rows, { oldServer: true });
+
+    for (let page = 0; page < 2; page++) {
+      const result = await memory.listMessagesByResourceId({
+        resourceId: 'resource-1',
+        page,
+        perPage: PER_PAGE,
+        includeTotal: false,
+        orderBy: { field: 'createdAt', direction: 'DESC' },
+      });
+      expect(newestFirst(result.messages.map(message => message.id))[0]).toBe(999 - page * PER_PAGE);
+    }
+
+    expect(requests.filter(request => request.op === 'listMessagesWindow')).toHaveLength(1);
+    expect(db.scanned).toBe(2 * 1000);
+  });
+
+  it('keeps the counted read when the caller needs the total', async () => {
+    const { requests, memory } = createMemory(rows);
+
+    const result = await memory.listMessagesByResourceId({
+      resourceId: 'resource-1',
+      page: 0,
+      perPage: PER_PAGE,
+      orderBy: { field: 'createdAt', direction: 'DESC' },
+    });
+
+    expect(result.total).toBe(1000);
+    expect(requests.map(request => request.op)).toEqual(['queryTable']);
+  });
+});

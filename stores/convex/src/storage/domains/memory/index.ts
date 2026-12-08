@@ -264,21 +264,21 @@ export class MemoryConvex extends MemoryStorage {
   #messageWindowSupported = true;
 
   /**
-   * Reads the first `limit` rows of one thread in `createdAt` order through the
-   * by_thread_created index. Returns undefined when the deployed Convex functions are
-   * older than this package, so the caller falls back to the full read.
+   * Reads the first `limit` rows in `createdAt` order: of one thread through the
+   * by_thread_created index, or of a whole resource through by_resource_created when no
+   * thread is given. Returns undefined when the deployed Convex functions are older than
+   * this package, so the caller falls back to the full read.
    */
   async #readMessageWindow(
-    threadId: string,
-    resourceId: string | undefined,
+    scope: { threadId: string; resourceId?: string } | { threadId?: undefined; resourceId: string },
     direction: 'ASC' | 'DESC',
     limit: number,
   ): Promise<StoredMessage[] | undefined> {
     if (!this.#messageWindowSupported) return undefined;
     try {
       return await this.#db.listMessagesWindow<StoredMessage>({
-        threadId,
-        ...(resourceId ? { resourceId } : {}),
+        ...(scope.threadId !== undefined ? { threadId: scope.threadId } : {}),
+        ...(scope.resourceId ? { resourceId: scope.resourceId } : {}),
         direction: direction === 'ASC' ? 'asc' : 'desc',
         limit,
       });
@@ -517,7 +517,11 @@ export class MemoryConvex extends MemoryStorage {
       !metadataFilter &&
       offset + perPage + 1 <= MESSAGE_WINDOW_MAX_ROWS
     ) {
-      const windowRows = await this.#readMessageWindow(threadIds[0]!, resourceId, direction, offset + perPage + 1);
+      const windowRows = await this.#readMessageWindow(
+        { threadId: threadIds[0]!, resourceId },
+        direction,
+        offset + perPage + 1,
+      );
       if (windowRows) {
         const pageRows = windowRows.slice(offset, offset + perPage);
         const hasMore = windowRows.length > offset + perPage;
@@ -649,6 +653,32 @@ export class MemoryConvex extends MemoryStorage {
     }
 
     const { offset, perPage: perPageForResponse } = calculatePagination(page, perPageInput, perPage);
+
+    if (
+      args.includeTotal === false &&
+      perPageInput !== false &&
+      field === 'createdAt' &&
+      !filter?.dateRange &&
+      !metadataFilter &&
+      offset + perPage + 1 <= MESSAGE_WINDOW_MAX_ROWS
+    ) {
+      const windowRows = await this.#readMessageWindow({ resourceId }, direction, offset + perPage + 1);
+      if (windowRows) {
+        const pageRows = windowRows.slice(offset, offset + perPage);
+        const hasMore = windowRows.length > offset + perPage;
+        const list = new MessageList().add(
+          pageRows.map(row => this.parseStoredMessage(row)),
+          'memory',
+        );
+        return {
+          messages: list.get.all.db(),
+          total: offset + pageRows.length + (hasMore ? 1 : 0),
+          page,
+          perPage: perPageForResponse,
+          hasMore,
+        };
+      }
+    }
 
     // Get all messages for the resource across all threads (hits the by_resource index)
     let rows = await this.#db.queryTable<StoredMessage>(TABLE_MESSAGES, [{ field: 'resourceId', value: resourceId }]);

@@ -638,6 +638,18 @@ export async function handleTypedOperation(
       if (convexTable !== 'mastra_messages') {
         return { ok: false, error: `Unsupported operation ${request.op} for table ${request.tableName}` };
       }
+      const limit = Math.min(request.limit, 10000);
+      if (request.threadId === undefined) {
+        if (request.resourceId === undefined) {
+          return { ok: false, error: 'listMessagesWindow needs a threadId or a resourceId' };
+        }
+        const rows = await ctx.db
+          .query(convexTable)
+          .withIndex('by_resource_created', (q: any) => q.eq('resourceId', request.resourceId))
+          .order(request.direction)
+          .take(limit);
+        return { ok: true, result: rows };
+      }
       let query = ctx.db
         .query(convexTable)
         .withIndex('by_thread_created', (q: any) => q.eq('thread_id', request.threadId))
@@ -645,7 +657,7 @@ export async function handleTypedOperation(
       if (request.resourceId !== undefined) {
         query = query.filter((q: any) => q.eq(q.field('resourceId'), request.resourceId));
       }
-      return { ok: true, result: await query.take(Math.min(request.limit, 10000)) };
+      return { ok: true, result: await query.take(limit) };
     }
 
     case 'patch': {
