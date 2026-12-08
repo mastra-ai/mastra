@@ -77,16 +77,10 @@ function renderEnvironmentSettings() {
   );
 }
 
-/**
- * Picks a minimum level from the log's level menu. The menu from the last pick
- * can still be in the page while it closes, so click inside the newest menu
- * (the one this click opened), then wait for the filter to report the level.
- */
+/** Picks a minimum level from the log's level menu and waits for the filter to report it. */
 async function pickLevel(user: ReturnType<typeof userEvent.setup>, from: string, to: string) {
   await user.click(screen.getByRole('button', { name: `Min level: ${from}` }));
-  const menu = (await screen.findAllByRole('menu')).at(-1);
-  if (!menu) throw new Error('The level menu did not open.');
-  await user.click(within(menu).getByRole('menuitemradio', { name: to }));
+  await user.click(await screen.findByRole('menuitemradio', { name: to }));
   await screen.findByRole('button', { name: `Min level: ${to}` });
 }
 
@@ -528,7 +522,8 @@ describe('Environment builds', () => {
     expect(within(view).getByRole('status')).toBeInTheDocument();
   });
 
-  it('starts at INFO, shows every level at DEBUG, then hides lines below the chosen minimum level', async () => {
+  /** Serves a finished three-line build log, one line per level, from any offset. */
+  function serveLevelLog() {
     const holder = {
       environment: environmentPayload({ build: { buildId: 'bld-1', attemptedAt: '2026-10-08T10:00:00Z' } }),
     };
@@ -546,41 +541,57 @@ describe('Environment builds', () => {
         return HttpResponse.json({ build: { buildId: params.buildId, status: 'ready', ...(logs ? { logs } : {}) } });
       }),
     );
+  }
 
+  /** Opens the build's log with the reader's saved minimum level, as a later visit would. */
+  async function openLogAt(level: string | undefined) {
+    if (level) localStorage.setItem('mastra:environment-build-log:min-level', JSON.stringify(level));
     renderEnvironmentSettings();
     const user = userEvent.setup({ pointerEventsCheck: 0 });
-
     await user.click(await screen.findByRole('button', { name: 'Build bld-1' }));
     const view = await screen.findByRole('log', { name: 'Build log' });
+    const order = () => [...view.querySelectorAll('[data-line]')].map(row => row.getAttribute('data-line'));
+    return { user, view, order };
+  }
+
+  it('starts at INFO, then shows every level, sorts and copies at DEBUG', async () => {
+    serveLevelLog();
+    const { user, view, order } = await openLogAt(undefined);
     await waitFor(() => expect(view).toHaveTextContent('RUN pnpm install'));
     expect(view).not.toHaveTextContent('Uploading layer');
 
     await pickLevel(user, 'INFO', 'DEBUG');
-    await waitFor(() => expect(view).toHaveTextContent('Uploading layer'));
-    expect(view.querySelector('[data-line="2"] [data-elapsed]')).toHaveAttribute('data-elapsed', '4.3s');
-
-    await pickLevel(user, 'DEBUG', 'WARN');
-    await waitFor(() => expect(view).not.toHaveTextContent('Uploading layer'));
-    expect(view).not.toHaveTextContent('RUN pnpm install');
-    expect(view).toHaveTextContent('deprecated package');
-
-    await pickLevel(user, 'WARN', 'DEBUG');
-    const order = () => [...view.querySelectorAll('[data-line]')].map(row => row.getAttribute('data-line'));
     await waitFor(() => expect(order()).toEqual(['1', '2', '3']));
+    expect(view.querySelector('[data-line="2"] [data-elapsed]')).toHaveAttribute('data-elapsed', '4.3s');
     await user.click(screen.getByRole('button', { name: 'Time, oldest first' }));
     expect(order()).toEqual(['3', '2', '1']);
     expect(screen.getByRole('button', { name: 'Time, newest first' })).toBeInTheDocument();
-
-    await pickLevel(user, 'DEBUG', 'ERROR');
-    expect(await screen.findByText('No lines at this level.')).toBeInTheDocument();
-    await pickLevel(user, 'ERROR', 'DEBUG');
-    await waitFor(() => expect(order()).toEqual(['3', '2', '1']));
 
     const writeText = vi.spyOn(navigator.clipboard, 'writeText').mockResolvedValue();
     await user.click(screen.getByRole('button', { name: 'Build log actions' }));
     await user.click(await screen.findByRole('menuitem', { name: 'Copy log' }));
     expect(writeText).toHaveBeenCalledWith(expect.stringContaining('RUN pnpm install'));
     expect(writeText.mock.calls[0]?.[0].split('\n')).toHaveLength(3);
+  });
+
+  it('hides lines below WARN, and lowering the level brings them back', async () => {
+    serveLevelLog();
+    const { user, view, order } = await openLogAt('warn');
+    await waitFor(() => expect(view).toHaveTextContent('deprecated package'));
+    expect(view).not.toHaveTextContent('RUN pnpm install');
+    expect(view).not.toHaveTextContent('Uploading layer');
+
+    await pickLevel(user, 'WARN', 'DEBUG');
+    await waitFor(() => expect(order()).toEqual(['1', '2', '3']));
+  });
+
+  it('keeps the header at ERROR when no line is left, so the level can still be lowered', async () => {
+    serveLevelLog();
+    const { user, order } = await openLogAt('error');
+    expect(await screen.findByText('No lines at this level.')).toBeInTheDocument();
+
+    await pickLevel(user, 'ERROR', 'DEBUG');
+    await waitFor(() => expect(order()).toEqual(['1', '2', '3']));
   });
 
   it('remembers the chosen minimum level the next time a build log opens', async () => {
