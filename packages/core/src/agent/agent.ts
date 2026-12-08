@@ -544,6 +544,32 @@ function rebindRecoveredModelList(
 
 const RESOLVED_EXECUTION_OPTIONS = Symbol('mastra.durable.resolvedExecutionOptions');
 const RESOLVED_DEFAULT_OPTIONS = Symbol('mastra.durable.resolvedDefaultOptions');
+/** Scopes an until-idle run resolved for its first turn, which its continuation turns keep. */
+const IDLE_RUN_SCOPES = Symbol('mastra.agent.idleRunScopes');
+
+/**
+ * Keeps an until-idle run's continuation turns on the thread, resource and scopes the run resolved, so a change to
+ * defaultOptions between turns can't move them off the thread the wrapper watches. Everything else still comes from
+ * the caller's options and the current defaults.
+ */
+function idleContinuationOptions(
+  callerMemory: AgentMemoryOption | undefined,
+  runMemory: AgentMemoryOption | undefined,
+  resolved: ResolvedAgentScopes,
+) {
+  // Reuse the run's own thread value when it names the resolved thread, so object metadata is kept.
+  const runThread = runMemory?.thread;
+  const runThreadId = typeof runThread === 'string' ? runThread : runThread?.id;
+  return {
+    [IDLE_RUN_SCOPES]: resolved,
+    memory: {
+      ...callerMemory,
+      thread: runThread && runThreadId === resolved.threadId ? runThread : resolved.threadId,
+      resource: resolved.resourceId,
+    },
+  };
+}
+
 function createLocalRequestReader(runId: string, entry: RunRegistryEntry, mastra: Mastra | undefined) {
   const scope = (entry.runScope ??= createRunScope());
   scope.delete(LOCAL_MODEL_REQUEST_KEY);
@@ -10359,13 +10385,18 @@ export class Agent<
     await this.#validateRequestContext(options?.requestContext);
     const defaultOptions = await this.getDefaultOptions({ requestContext: options?.requestContext });
     this.#warnInheritedExecutionOptions(defaultOptions);
-    const { options: mergedOptions, resolved: resolvedScopes } = await this.#resolveRunScopes(
-      deepMerge(
-        withDefaultToolCallConcurrencyLimit(defaultOptions, options) as Record<string, unknown>,
-        (withDefinedToolHooks(options) ?? {}) as Record<string, unknown>,
-      ) as AgentExecutionOptions<OUTPUT> & { model?: DynamicArgument<MastraModelConfig> },
-      { callScopes: options?.scopes, defaultScopes: defaultOptions?.scopes },
-    );
+    const merged = deepMerge(
+      withDefaultToolCallConcurrencyLimit(defaultOptions, options) as Record<string, unknown>,
+      (withDefinedToolHooks(options) ?? {}) as Record<string, unknown>,
+    ) as AgentExecutionOptions<OUTPUT> & { model?: DynamicArgument<MastraModelConfig> };
+    // Read from the caller's options: merging drops symbol keys.
+    const idleRunScopes = (options as { [IDLE_RUN_SCOPES]?: ResolvedAgentScopes } | undefined)?.[IDLE_RUN_SCOPES];
+    const { options: mergedOptions, resolved: resolvedScopes } = idleRunScopes
+      ? {
+          options: applyResolvedAgentScopes(merged, idleRunScopes, merged.requestContext ?? new RequestContext()),
+          resolved: idleRunScopes,
+        }
+      : await this.#resolveRunScopes(merged, { callScopes: options?.scopes, defaultScopes: defaultOptions?.scopes });
     validateModelTimeoutSettings(mergedOptions.modelSettings?.timeout);
     return { defaultOptions, mergedOptions, resolvedScopes };
   }
@@ -11765,6 +11796,7 @@ export class Agent<
           activeStreams: this.activeStreamUntilIdle,
           bgManager: this.#mastra?.backgroundTaskManager,
           resolvedOptions: { ...rest, requestContext: streamOptions?.requestContext ?? defaultOptions?.requestContext },
+          continuationOptions: idleContinuationOptions(streamOptions?.memory, mergedOptions.memory, resolvedScopes),
         },
       );
     }
@@ -12029,7 +12061,8 @@ export class Agent<
     const actor = mergedStreamOptions.actor;
     delete loopStreamOptions.actor;
 
-    const runId = streamOptions?.runId ?? '';
+    // An until-idle resume also takes the run ID from defaultOptions, as the idle wrapper always has.
+    const runId = (mergedStreamOptions.untilIdle ? mergedStreamOptions.runId : streamOptions?.runId) ?? '';
     const existingSnapshot = await this.#loadAgenticLoopSnapshotOrThrow({ runId, method });
     const snapshotMemoryInfo = this.#getSnapshotMemoryInfo(existingSnapshot);
 
@@ -12040,31 +12073,38 @@ export class Agent<
       const { untilIdle, ...rest } = mergedStreamOptions;
       const maxIdleMs = typeof untilIdle === 'object' ? untilIdle.maxIdleMs : undefined;
       const runThreadId = snapshotMemoryInfo?.threadId;
-      const runResourceId = snapshotMemoryInfo?.resourceId;
+      // The resume runs on the caller's thread and resource, or else the run's own.
+      const memory = runThreadId
+        ? {
+            ...streamOptions?.memory,
+            thread: streamOptions?.memory?.thread ?? runThreadId,
+            resource: streamOptions?.memory?.resource ?? snapshotMemoryInfo?.resourceId,
+          }
+        : streamOptions?.memory;
+      // Resolved as the resume will resolve them, before the wrapper takes another wrapper's place: a resume that
+      // would be rejected throws here, and the wrapper watches the thread the resume runs on.
+      const { options: runOptions, resolved: runScopes } = await this.#resolveRunScopes(
+        memory ? { ...mergedStreamOptions, memory: { ...mergedStreamOptions.memory, ...memory } } : mergedStreamOptions,
+        { callScopes: streamOptions?.scopes, defaultScopes: defaultOptions?.scopes, existingSnapshot },
+      );
       return runResumeStreamUntilIdle<OUTPUT>(
         this,
         resumeData,
         // Each turn gets only the caller's options: defaults merged in above would read as the call's own and
-        // replace the run's scopes, `returnScorerData` and `autoResumeSuspendedTools` (#30190). The run's thread
-        // keeps the resume and its continuations where the wrapper is watching.
-        {
-          ...streamOptions,
-          memory: runThreadId
-            ? {
-                ...streamOptions?.memory,
-                thread: streamOptions?.memory?.thread ?? runThreadId,
-                resource: streamOptions?.memory?.resource ?? runResourceId,
-              }
-            : streamOptions?.memory,
-          maxIdleMs,
-        },
+        // replace the run's scopes, `returnScorerData` and `autoResumeSuspendedTools` (#30190).
+        { ...streamOptions, runId, memory, maxIdleMs },
         {
           activeStreams: this.activeStreamUntilIdle,
           bgManager: this.#mastra?.backgroundTaskManager,
           resolvedOptions: rest,
           scope: runThreadId
-            ? { threadId: runThreadId, resourceId: runResourceId, scopeKey: `${runThreadId}|${runResourceId ?? ''}` }
+            ? {
+                threadId: runScopes.threadId,
+                resourceId: runScopes.resourceId,
+                scopeKey: `${runScopes.threadId}|${runScopes.resourceId ?? ''}`,
+              }
             : undefined,
+          continuationOptions: idleContinuationOptions(streamOptions?.memory, runOptions.memory, runScopes),
         },
         recover ? opts => this.#resumeStream<OUTPUT>(undefined, opts, true) : undefined,
       );
