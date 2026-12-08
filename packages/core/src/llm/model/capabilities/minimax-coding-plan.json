@@ -1,5 +1,5 @@
 {
-  "attachment": ["MiniMax-M3", "MiniMax-M3.1-Flash", "MiniMax-M3.1-Flash-Preview"],
+  "attachment": ["MiniMax-M3", "MiniMax-M3.1-Flash", "MiniMax-M3.1-Flash-Preview", "MiniMax-M4"],
   "temperature": [
     "MiniMax-M2",
     "MiniMax-M2.1",
@@ -18,15 +18,21 @@
         "values": ["low", "medium", "high", "xhigh", "max"]
       }
     ],
-    "MiniMax-M3": [
+    "MiniMax-M4": [
       {
-        "type": "toggle"
+        "type": "effort",
+        "values": ["low", "medium", "high", "xhigh", "max"]
       }
     ],
     "MiniMax-M3.1-Flash-Preview": [
       {
         "type": "effort",
         "values": ["low", "medium", "high", "xhigh", "max"]
+      }
+    ],
+    "MiniMax-M3": [
+      {
+        "type": "toggle"
       }
     ]
   }

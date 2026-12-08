@@ -131,3 +131,8 @@ export {
   type ResponseCacheKeyInputs,
   type CachedLLMStepResponse,
 } from './response-cache';
+export {
+  AnthropicCacheProcessor,
+  type AnthropicCacheProcessorOptions,
+  type AnthropicCacheTTL,
+} from './anthropic-cache';

@@ -1,11 +1,10 @@
 import { providerDisplayName } from '@internal/factory-contract';
 import type { ModelCatalogEntry } from '@internal/factory-contract';
 import type { SessionModelCatalog } from '@mastra/client-js';
-import { useAvailableModelsQuery } from '@mastra/react/hooks/factory';
 
 import { useSessionHost } from '../context/SessionHostContext';
+import { useChatModelCatalog } from '../context/useChatModelCatalog';
 import { useChatModels } from '../context/useChatModels';
-import { useChatModelScope } from '../context/useChatModelScope';
 import { MODEL_DEFAULTS_ANCHORS, SETTINGS_SECTION_LABELS } from '../services/sessionSettings';
 import { resolveModel } from '@/utils/model';
 
@@ -45,11 +44,12 @@ function paidByMessage({ model, modelName }: { model: ModelCatalogEntry; modelNa
   }
 }
 
-export function TakeoverBillingMessage({ factoryId, ownerLabel }: { factoryId: string; ownerLabel: string }) {
+export function TakeoverBillingMessage({ ownerLabel }: { ownerLabel: string }) {
   const { LinkComponent, links } = useSessionHost();
   const { activeModelId } = useChatModels();
-  const { modelScope } = useChatModelScope();
-  const yourModels = useAvailableModelsQuery({ scope: 'user', enabled: modelScope === 'user' }).data;
+  const catalog = useChatModelCatalog();
+  const modelScope = catalog?.modelScope;
+  const yourModels = catalog?.viewerModels;
   const billing = takeoverBilling({ modelScope, activeModelId, yourModels });
 
   if (billing.kind === 'factory') {

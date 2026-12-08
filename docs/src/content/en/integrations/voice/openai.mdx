@@ -243,7 +243,7 @@ The OpenAIRealtimeVoice class provides real-time voice interaction capabilities 
 
 ```typescript
 import { OpenAIRealtimeVoice } from '@mastra/voice-openai-realtime'
-import { playAudio, getMicrophoneStream } from '@mastra/node-audio'
+import { playAudio, getMicrophone } from '@mastra/node-audio'
 
 // Initialize with default configuration using environment variables
 const voice = new OpenAIRealtimeVoice()
@@ -255,7 +255,8 @@ const voiceWithConfig = new OpenAIRealtimeVoice({
   speaker: 'alloy', // Default voice
 })
 
-voiceWithConfig.updateSession({
+// Update session settings. Updates made before connect() are sent once the session opens.
+voice.updateConfig({
   turn_detection: {
     type: 'server_vad',
     threshold: 0.6,
@@ -267,9 +268,9 @@ voiceWithConfig.updateSession({
 await voice.connect()
 
 // Set up event listeners
-voice.on('speaker', ({ audio }) => {
-  // Handle audio data (Int16Array) pcm format by default
-  playAudio(audio)
+voice.on('speaker', stream => {
+  // Readable stream of PCM audio for one response
+  playAudio(stream)
 })
 
 voice.on('writing', ({ text, role }) => {
@@ -282,12 +283,18 @@ await voice.speak('Hello, how can I help you today?', {
   speaker: 'echo', // Override default voice
 })
 
-// Process audio input
-const microphoneStream = getMicrophoneStream()
+// Process audio input. send() starts relaying and returns immediately.
+const { mic, stream: microphoneStream } = getMicrophone()
 await voice.send(microphoneStream)
 
-// When done, disconnect
-voice.connect()
+// send() does not wait for replies, so close the session from your own
+// conversation logic, for example when the user hangs up. Stop the microphone
+// first: send() keeps relaying its chunks until the stream ends.
+function endConversation() {
+  mic.stop()
+  microphoneStream.destroy()
+  voice.disconnect()
+}
 ```
 
 ### Configuration
@@ -409,7 +416,7 @@ Returns: `Promise<void>`
 
 #### `listen()`
 
-Processes audio input for speech recognition. Takes a readable stream of audio data and emits a 'listening' event with the transcribed text.
+Processes audio input for speech recognition. Takes a readable stream of audio data and emits 'writing' events with the transcribed text.
 
 <PropertiesTable
   content={[
@@ -432,8 +439,8 @@ Streams audio data in real-time to the OpenAI service for continuous audio strea
   content={[
   {
     name: 'audioData',
-    type: 'NodeJS.ReadableStream',
-    description: 'Audio stream to send to the service.',
+    type: 'NodeJS.ReadableStream | Int16Array',
+    description: 'Audio stream or PCM samples to send to the service.',
     isOptional: false,
   },
 ]}
@@ -566,7 +573,8 @@ The OpenAIRealtimeVoice class emits the following events:
   {
     name: 'speaking',
     type: 'event',
-    description: 'Emitted when audio data is received from the model. Callback receives { audio: Int16Array }.',
+    description:
+      'Emitted when audio data is received from the model. Callback receives { audio: Buffer, response_id: string }.',
   },
   {
     name: 'writing',

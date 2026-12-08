@@ -2,10 +2,12 @@ import { useState } from 'react';
 import type { ReactNode } from 'react';
 import type { BoardPhaseKind } from '../../board/board-icons';
 import { MAX_PHASE_INSTRUCTIONS, MAX_PHASE_OBJECTIVE, phaseGoalRunsValid } from '../../board/phase-run-fields';
+import type { AvailableModelOption } from '../../models/model-packs';
 import { SidePanel } from '../canvas-frame';
 import { LimitCount, PanelRow, PanelSection } from '../panel-parts';
 import { PhaseAgent } from './phase-agent';
 import { PhaseHeader } from './phase-header';
+import { PhaseModel } from './phase-model';
 import { PhaseMovesPicker } from './phase-moves-picker';
 import { PhaseOutcomesList } from './phase-outcomes-list';
 import type { PhaseOutcomesInfo } from './phase-outcomes-list';
@@ -14,6 +16,7 @@ import type { PhaseToolOption } from './phase-runs-panel';
 import { PhaseSkill } from './phase-skill';
 import type {
   PanelAgent,
+  PanelModelPacks,
   PanelPhase,
   PanelPhaseOutcome,
   PanelPhaseRunner,
@@ -35,6 +38,8 @@ import { IconTarget } from '@/ds/icons/central/IconTarget';
 import { TrashIcon } from '@/ds/icons/TrashIcon';
 import type { LinkComponent } from '@/ds/types/link-component';
 
+const NO_MODELS: readonly AvailableModelOption[] = [];
+
 export interface PhaseSettingsPanelProps<Tool extends string> {
   phase: PanelPhase;
   phases: readonly PanelPhase[];
@@ -46,6 +51,12 @@ export interface PhaseSettingsPanelProps<Tool extends string> {
   kindLocked: boolean;
   /** The agents a phase can name, the default first. Without them the panel shows the agent the phase stores. */
   agents?: readonly PanelAgent[];
+  /** The model packs a phase can name. Without them the panel has no model row. */
+  modelPacks?: PanelModelPacks;
+  /** The models a phase can run on; empty until they load. */
+  models?: readonly AvailableModelOption[];
+  /** Where the project's model packs are made; unset on a host that has no such page. */
+  modelPacksHref?: string;
   /** The factory's skills; undefined until they load, so a skill is never flagged missing early. */
   skills: readonly PanelSkill[] | undefined;
   /** Whether the user may edit the factory's skills, which is separate from editing the board. */
@@ -107,6 +118,9 @@ export function PhaseSettingsPanel<Tool extends string>({
   requiredNextPhases,
   kindLocked,
   agents,
+  modelPacks,
+  models = NO_MODELS,
+  modelPacksHref,
   skills,
   skillsEditable,
   skillHref,
@@ -143,6 +157,9 @@ export function PhaseSettingsPanel<Tool extends string>({
   const exitToolId = phase.exitTool?.id ?? '';
   const instructions = phase.runner?.instructions ?? '';
   const goal = phase.runner?.goal;
+  // The phase's model only configures Factory's code agent: the default agent, listed first.
+  const agentId = phase.runner?.agentId;
+  const codeAgent = agentId === undefined || agentId === agents?.[0]?.id;
 
   if (working && runsOpen) {
     return (
@@ -175,7 +192,7 @@ export function PhaseSettingsPanel<Tool extends string>({
     ),
     !phaseGoalRunsValid(goal?.maxRuns) && (
       <PanelRow key="runs" label="Pause goal after">
-        <Txt as="span" variant="caption" className="text-warning-foreground">
+        <Txt as="span" variant="caption" tone="warning">
           {goal?.maxRuns} runs
         </Txt>
       </PanelRow>
@@ -235,6 +252,18 @@ export function PhaseSettingsPanel<Tool extends string>({
               disabled={disabled}
               onChange={agentId => onRunner({ agentId })}
             />
+            {modelPacks && codeAgent && (
+              <PhaseModel
+                phaseName={phase.name}
+                model={phase.runner?.model}
+                modelPacks={modelPacks}
+                models={models}
+                modelPacksHref={modelPacksHref}
+                disabled={disabled}
+                LinkComponent={LinkComponent}
+                onChange={model => onRunner({ model })}
+              />
+            )}
             <PhaseSkill
               phaseName={phase.name}
               skillName={phase.runner?.skill}
@@ -258,7 +287,7 @@ export function PhaseSettingsPanel<Tool extends string>({
               </Txt>
               {runProblems.length > 0 && (
                 <>
-                  <IconExclamationTriangle aria-hidden className="ml-auto size-icon-xs text-warning-foreground" />
+                  <IconExclamationTriangle aria-hidden tone="warning" className="ml-auto size-icon-xs" />
                   <span className="sr-only">(can&apos;t save)</span>
                 </>
               )}
@@ -372,7 +401,7 @@ function OnlyWhen({
       </Txt>
       {children}
       {problem && (
-        <Txt as="p" variant="caption" role="alert" className="text-destructive-foreground">
+        <Txt as="p" variant="caption" role="alert" tone="destructive">
           {problem}
         </Txt>
       )}

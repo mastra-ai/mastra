@@ -281,12 +281,12 @@ describe('ACP Agent - Provider authentication', () => {
       [
         { id: 'openai/gpt-5.5', hasApiKey: false },
         { id: 'anthropic/claude-haiku-4-5', hasApiKey: true },
-        { id: 'xai/grok-4.5', hasApiKey: true },
+        { id: 'xai/grok-4.7', hasApiKey: true },
       ],
       'openai/gpt-5.5',
     );
-    await expect(created).resolves.toMatchObject({ models: { currentModelId: 'xai/grok-4.5' } });
-    expect(switchModel).toHaveBeenCalledWith('xai/grok-4.5');
+    await expect(created).resolves.toMatchObject({ models: { currentModelId: 'xai/grok-4.7' } });
+    expect(switchModel).toHaveBeenCalledWith('xai/grok-4.7');
   });
 
   it.each([
@@ -294,13 +294,13 @@ describe('ACP Agent - Provider authentication', () => {
       'the current model has credentials',
       [
         { id: 'openai/gpt-5.5', hasApiKey: true },
-        { id: 'xai/grok-4.5', hasApiKey: true },
+        { id: 'xai/grok-4.7', hasApiKey: true },
       ],
       'openai/gpt-5.5',
     ],
     [
       'the current model is a custom model outside the catalog',
-      [{ id: 'xai/grok-4.5', hasApiKey: true }],
+      [{ id: 'xai/grok-4.7', hasApiKey: true }],
       'local/llama',
     ],
     [

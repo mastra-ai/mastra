@@ -1,9 +1,8 @@
 import { useState } from 'react';
 import type { ReactNode } from 'react';
 import { Button } from '@/ds/components/Button';
+import { DisclosureChevron } from '@/ds/components/DisclosureChevron';
 import { Txt } from '@/ds/components/Txt';
-import { IconChevronDownMedium } from '@/ds/icons/central/IconChevronDownMedium';
-import { IconChevronTopMedium } from '@/ds/icons/central/IconChevronTopMedium';
 import { IconCircleDashed } from '@/ds/icons/central/IconCircleDashed';
 import { raisedSurfaceStyle } from '@/ds/primitives/raised-surface';
 import { cn } from '@/utils/cn';
@@ -45,14 +44,14 @@ export function NotRoutedCard({
     <section
       id={id}
       aria-label="Not routed"
-      className={cn(raisedSurfaceStyle, 'flex scroll-mt-4 flex-col gap-1.75 rounded-2xl px-3.25 pt-2.75 pb-3')}
+      className={cn(raisedSurfaceStyle, 'flex scroll-mt-4 flex-col gap-1.5 rounded-2xl p-3')}
     >
       <header className="flex min-h-5.5 items-center gap-2">
-        <IconCircleDashed className="size-icon-sm shrink-0 text-muted-foreground" aria-hidden />
+        <IconCircleDashed tone="muted" className="size-icon-sm shrink-0" aria-hidden />
         <Txt as="h2" variant="card-title-strong" tone="ink">
           Not routed
         </Txt>
-        <Txt as="span" variant="caption" tone="muted" className="min-w-0 flex-1 truncate">
+        <Txt as="span" variant="caption" tone="muted" truncate className="min-w-0 flex-1">
           {notRoutedSummary({ pending, error, hasMore }, count)}
         </Txt>
         {listed && (
@@ -63,7 +62,7 @@ export function NotRoutedCard({
             tooltip={open ? 'Hide items not routed' : 'Show items not routed'}
             onClick={() => setOpen(!open)}
           >
-            {open ? <IconChevronTopMedium /> : <IconChevronDownMedium />}
+            <DisclosureChevron open={open} />
           </Button>
         )}
       </header>

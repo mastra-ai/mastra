@@ -13,6 +13,7 @@ import { Agent } from '../../agent';
 import type { MastraDBMessage } from '../../agent/message-list';
 import type { AgentSignalInput } from '../../agent/signals';
 import { ErrorCategory, ErrorDomain, MastraError } from '../../error';
+import { EventEmitterPubSub } from '../../events/event-emitter';
 import { ConsoleLogger, noopLogger } from '../../logger';
 import type { IMastraLogger, LogFilter } from '../../logger';
 import { RequestContext } from '../../request-context';
@@ -607,6 +608,40 @@ describe('AgentChannels', () => {
     });
   });
 
+  describe('render context for a run started off the platform', () => {
+    it('waits for initialization still in flight instead of resolving nothing', async () => {
+      const memoryStore = new InMemoryMemory({ db: new InMemoryDB() });
+      await memoryStore.saveThread({
+        thread: {
+          id: 'woken-thread',
+          resourceId: 'r',
+          title: '',
+          createdAt: new Date(),
+          updatedAt: new Date(),
+          metadata: { channel_platform: 'slack', channel_externalThreadId: 'slack:C1:1700000000.000100' },
+        },
+      });
+      let releaseInit!: () => void;
+      const initGate = new Promise<void>(resolve => (releaseInit = resolve));
+      let storeCalls = 0;
+      const mastra = {
+        // Hold the first lookup (initialization's) so the thread rebuild runs while init is in flight.
+        getStorage: () => ({
+          getStore: async () => (storeCalls++ === 0 ? initGate.then(() => memoryStore) : memoryStore),
+        }),
+        getServer: () => null,
+        getLogger: () => noopLogger,
+      };
+      mockAgent.getMastraInstance = () => mastra;
+      void agentChannels.initialize(mastra as any);
+
+      const render = agentChannels.buildRenderContextForThread('woken-thread');
+      setTimeout(releaseInit, 10);
+
+      expect(await render).toMatchObject({ platform: 'slack' });
+    });
+  });
+
   describe('repeated initialization', () => {
     it('does not accumulate duplicate handler registrations when initialize is called again', async () => {
       const chatMod = await getChatModule();
@@ -785,6 +820,7 @@ describe('AgentChannels', () => {
         getStorage: () => ({ getStore: () => memoryStore }),
         getServer: () => null,
         getLogger: () => noopLogger,
+        pubsub: new EventEmitterPubSub(),
       } as any;
     }
 

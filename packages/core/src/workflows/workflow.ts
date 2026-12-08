@@ -2292,6 +2292,7 @@ export class Workflow<
       sharePubsub: options.sharePubsub,
       autoRestartActiveRuns: options.autoRestartActiveRuns,
       leaseTtlMs: options.leaseTtlMs,
+      publishNestedFinish: options.publishNestedFinish,
     };
 
     if (!executionEngine) {
@@ -5027,7 +5028,8 @@ export class Run<
 
   protected async _validateInitialState(initialState?: TState) {
     if (!this.validateInputs || !this.stateSchema) {
-      return initialState;
+      // Copy so step state writes never mutate the caller's object across runs.
+      return copyState(initialState);
     }
 
     return this.#validateSchema(this.stateSchema, initialState, 'initial data');

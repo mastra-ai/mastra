@@ -1,4 +1,3 @@
-import { useTraceColumnPreferencesStorageKey } from '@mastra/react/hooks/traces';
 import { useEffect, useState } from 'react';
 import {
   TRACE_COLUMN_CATALOGS,
@@ -38,8 +37,18 @@ function writePreferences(storageKey: string, preferences: TraceColumnPreference
   }
 }
 
-export function useTraceColumnPreferences({ scope = 'traces' }: { scope?: TraceColumnScope } = {}) {
-  const storageKey = useTraceColumnPreferencesStorageKey(scope);
+export interface UseTraceColumnPreferencesOptions {
+  /**
+   * Where the picks are kept in `localStorage`. The host scopes it to the server it reads, e.g.
+   * `useTraceColumnPreferencesStorageKey(scope)` from `@mastra/react/hooks/traces`.
+   */
+  storageKey: string;
+  /** Whose columns: the traces, spans or threads list. */
+  scope?: TraceColumnScope;
+}
+
+/** The list's visible columns, kept in `localStorage` under the host's `storageKey`. */
+export function useTraceColumnPreferences({ storageKey, scope = 'traces' }: UseTraceColumnPreferencesOptions) {
   const { defaults } = TRACE_COLUMN_CATALOGS[scope];
   const [state, setState] = useState(() => ({
     storageKey,

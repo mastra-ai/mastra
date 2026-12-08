@@ -184,6 +184,7 @@ import { Memory } from '@mastra/memory'
 export const assistant = new Agent({
   id: 'assistant',
   name: 'Assistant',
+  instructions: 'You are a helpful assistant.',
   model: '__GATEWAY_OPENAI_MODEL__',
   memory: new Memory({
     options: {
@@ -219,6 +220,7 @@ import { Memory } from '@mastra/memory'
 export const assistant = new Agent({
   id: 'assistant',
   name: 'Assistant',
+  instructions: 'You are a helpful assistant.',
   model: '__GATEWAY_OPENAI_MODEL__',
   memory: new Memory({
     options: {

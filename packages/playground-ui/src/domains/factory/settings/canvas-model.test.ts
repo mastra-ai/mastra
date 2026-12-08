@@ -23,7 +23,7 @@ function route(name: string, fields: Partial<IntakeRouteInfo> = {}): IntakeRoute
     enabled: true,
     position: seq,
     when: null,
-    target: { boardKey: 'work', phaseKey: null, joinClosedIssue: false, moveToBoardKey: null },
+    target: { boardKey: 'work', phaseKey: null, moveToBoardKey: null },
     on: ['work_item.opened'],
     revision: 1,
     createdBy: 'ada',
@@ -36,7 +36,7 @@ function route(name: string, fields: Partial<IntakeRouteInfo> = {}): IntakeRoute
 }
 
 function into(phaseKey: string | null, fields: Partial<IntakeRouteInfo['target']> = {}): IntakeRouteInfo['target'] {
-  return { boardKey: 'work', phaseKey, joinClosedIssue: false, moveToBoardKey: null, ...fields };
+  return { boardKey: 'work', phaseKey, moveToBoardKey: null, ...fields };
 }
 
 function labelled(value: string): IntakeRouteInfo['when'] {
@@ -198,18 +198,13 @@ describe('intakeSentence', () => {
   ];
 
   it('says where the board is asked and where the rest go', () => {
-    expect(intakeSentence(order, 'intake-order', 'work')).toBe('Asked 1st; the rest go on to Docs.');
-    expect(intakeSentence(order, 'intake-order', 'docs')).toBe('Asked 2nd, after Work; the rest go on to Release.');
-    expect(intakeSentence(order, 'intake-order', 'release')).toBe(
-      'Asked 3rd, after Work and Docs; the rest end Not routed.',
-    );
+    expect(intakeSentence(order, 'work')).toBe('Asked 1st; the rest go on to Docs.');
+    expect(intakeSentence(order, 'docs')).toBe('Asked 2nd, after Work; the rest go on to Release.');
+    expect(intakeSentence(order, 'release')).toBe('Asked 3rd, after Work and Docs; the rest end Not routed.');
   });
 
-  it('says when the board is not asked, or the old route list decides', () => {
-    expect(intakeSentence(order, 'intake-order', 'triage')).toBe('Not in the intake order: none reach this board.');
-    expect(intakeSentence(order, 'route-list', 'work')).toBe(
-      'Still filed by the old route list until someone saves an order.',
-    );
+  it('says when the board is not asked', () => {
+    expect(intakeSentence(order, 'triage')).toBe('Not in the intake order: none reach this board.');
   });
 });
 
@@ -221,7 +216,6 @@ describe('triggerFallback', () => {
       { boardKey: 'work', name: 'Work' },
       { boardKey: 'release', name: 'Release' },
     ],
-    evaluator: 'intake-order' as const,
     phaseName: (key: string | undefined) => (key ? names[key] : undefined),
     flow: { completed: 'done', canceled: 'canceled' },
   };
@@ -243,9 +237,22 @@ describe('triggerFallback', () => {
     expect(triggerFallback('pull_request.merged', { ...context, boardRules: [] })).toBe(
       'Otherwise: Factory moves it to Done',
     );
+    expect(triggerFallback('pull_request.closed', { ...context, boardRules: [] })).toBe(
+      'Otherwise: Factory’s own move, else it stays',
+    );
     expect(triggerFallback('work_item.updated', { ...context, boardRules: [] })).toBe(
       'Otherwise, the card stays where it is',
     );
+  });
+
+  it('keeps the card where it is on a reopen, push or review request no rule takes', () => {
+    for (const event of [
+      'pull_request.reopened',
+      'pull_request.synchronized',
+      'pull_request.review_requested',
+    ] as const) {
+      expect(triggerFallback(event, { ...context, boardRules: [] })).toBe('Otherwise, the card stays where it is');
+    }
   });
 });
 
@@ -307,7 +314,6 @@ describe('emphasisOf', () => {
       placement: { boardKey: 'work', routeId: bugs.id, phase: 'triage' },
       reason: null,
       note: null,
-      evaluator: 'intake-order',
       boards: [
         {
           boardKey: 'work',

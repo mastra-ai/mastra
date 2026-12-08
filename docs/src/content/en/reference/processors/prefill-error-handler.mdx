@@ -45,12 +45,12 @@ If you want custom recovery behavior, provide your own error processor with a `p
 import { Agent } from '@mastra/core/agent'
 import type { Processor } from '@mastra/core/processors'
 
-const customErrorHandler: Processor = {
+const customErrorHandler = {
   id: 'custom-prefill-error-handler',
   processAPIError({ error, messageList, retryCount }) {
     // Your custom logic here
   },
-}
+} satisfies Processor
 
 export const agent = new Agent({
   id: 'my-agent',

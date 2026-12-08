@@ -162,7 +162,7 @@ describe('Plan', () => {
           <PlanMain>
             <PlanContent>{'Plan'}</PlanContent>
             <PlanControls>
-              <PlanActionGroup className="justify-end">
+              <PlanActionGroup align="end">
                 <Button aria-label="Reject plan">Reject</Button>
               </PlanActionGroup>
               <PlanExpandButton />

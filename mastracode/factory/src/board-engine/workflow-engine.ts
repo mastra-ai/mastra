@@ -319,7 +319,7 @@ export class WorkflowBoardEngine implements FactoryBoardEngine {
     }
     if (pending.request.workItemId !== workItemId) return undefined;
     try {
-      const result = await context.transitionService.transition(pending.request);
+      const result = await context.transitionService.transition(pending.request, state);
       pending.answer = { result };
       return await this.#stateAfterMove(pending.request, result, state);
     } catch (error) {
@@ -638,11 +638,10 @@ export class WorkflowBoardEngine implements FactoryBoardEngine {
       ...(run ? { runKey: run.idempotencyKey } : {}),
     };
     if (kind !== 'working') return { state: kind, phase, board, probes: 0, ...kept };
-    // The dispatcher's own rule for a run that starts without a person: never on an outside
-    // author's pull request event, however the phase starts.
+    // The dispatcher's own rule for a run that starts without a person. Whether an outside author's
+    // pull request event moves the card here at all is the project's routes' call (`actor.trusted`).
     const goAhead =
       run !== undefined &&
-      run.untrustedPullRequestEvent !== true &&
       (request.actor.type === 'human' ||
         request.actor.type === 'agent' ||
         item.autonomyArmedAt != null ||

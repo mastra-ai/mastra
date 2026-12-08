@@ -51,7 +51,13 @@ import {
   maxObservationCursor,
   planReflectionGenerationText,
 } from './observational-memory-lifecycle';
-import { assertNotQueueThreadId, isQueueThreadId, pendingQueueThreadId, takenQueueThreadId } from './queue-thread';
+import {
+  assertNotQueueThreadId,
+  isQueueThreadId,
+  pendingQueueThreadId,
+  queuedQueueThreadId,
+  takenQueueThreadId,
+} from './queue-thread';
 
 type MessageRow = InMemoryDB['messages'] extends Map<string, infer Row> ? Row : never;
 
@@ -181,8 +187,14 @@ export class InMemoryMemory extends MemoryStorage {
 
     const pendingThreadId = pendingQueueThreadId(threadId);
     const takenThreadId = takenQueueThreadId(threadId);
+    const queuedThreadId = queuedQueueThreadId(threadId);
     this.db.messages.forEach((msg, key) => {
-      if (msg.thread_id === threadId || msg.thread_id === pendingThreadId || msg.thread_id === takenThreadId) {
+      if (
+        msg.thread_id === threadId ||
+        msg.thread_id === pendingThreadId ||
+        msg.thread_id === takenThreadId ||
+        msg.thread_id === queuedThreadId
+      ) {
         this.db.messages.delete(key);
       }
     });
@@ -846,7 +858,10 @@ export class InMemoryMemory extends MemoryStorage {
 
   async setSignalRun({ threadId, runId }: { threadId: string; runId: string }): Promise<void> {
     assertNotQueueThreadId(threadId, 'setSignalRun');
-    if (this.db.threads.has(threadId)) this.db.signalRunIds.set(threadId, runId);
+    if (!this.db.threads.has(threadId)) return;
+    const previous = this.db.signalRunIds.get(threadId);
+    if (previous !== runId) this.releaseQueuedRows(threadId);
+    this.db.signalRunIds.set(threadId, runId);
   }
 
   async getSignalRun({ threadId }: { threadId: string }): Promise<string | null> {
@@ -858,9 +873,11 @@ export class InMemoryMemory extends MemoryStorage {
   async enqueuePendingSignal({
     message,
     toRunId,
+    queued,
   }: {
     message: MastraDBMessage;
     toRunId?: string;
+    queued?: boolean;
   }): Promise<PendingSignalEnqueueResult> {
     if (!message.threadId) throw new Error('Thread ID is required');
     if (!message.resourceId) throw new Error('Resource ID is required');
@@ -875,7 +892,10 @@ export class InMemoryMemory extends MemoryStorage {
 
     this.db.messages.set(message.id, {
       ...toStorageMessage(message),
-      thread_id: pendingQueueThreadId(message.threadId),
+      thread_id:
+        queued && this.db.signalRunIds.has(message.threadId)
+          ? queuedQueueThreadId(message.threadId)
+          : pendingQueueThreadId(message.threadId),
       resourceId: null,
     });
     return 'accepted';
@@ -930,7 +950,10 @@ export class InMemoryMemory extends MemoryStorage {
       if (consumed.has(row.id)) this.db.messages.delete(row.id);
       else if (current) row.thread_id = pendingThreadId;
     }
-    if (current) this.db.signalRunIds.delete(threadId);
+    if (current) {
+      this.releaseQueuedRows(threadId);
+      this.db.signalRunIds.delete(threadId);
+    }
   }
 
   async cancelPendingSignals({
@@ -945,11 +968,11 @@ export class InMemoryMemory extends MemoryStorage {
     assertNotQueueThreadId(threadId, 'cancelPendingSignals');
     const signalRunId = this.db.signalRunIds.get(threadId);
     if (forRunId !== undefined && signalRunId !== undefined && signalRunId !== forRunId) return [];
-    const pendingThreadId = pendingQueueThreadId(threadId);
+    const cancellable = new Set([pendingQueueThreadId(threadId), queuedQueueThreadId(threadId)]);
     const cancelled: string[] = [];
     for (const id of ids) {
       const row = this.db.messages.get(id);
-      if (row?.thread_id !== pendingThreadId) continue;
+      if (!row || !cancellable.has(row.thread_id)) continue;
       this.db.messages.delete(id);
       cancelled.push(id);
     }
@@ -958,11 +981,22 @@ export class InMemoryMemory extends MemoryStorage {
 
   async listPendingSignals({ threadId }: { threadId: string }): Promise<MastraDBMessage[]> {
     assertNotQueueThreadId(threadId, 'listPendingSignals');
-    const pendingThreadId = pendingQueueThreadId(threadId);
+    const queuedThreadId = queuedQueueThreadId(threadId);
     return this.toSignalMessages(
       threadId,
-      this.signalRowsOf(threadId).filter(row => row.thread_id === pendingThreadId),
+      Array.from(this.db.messages.values()).filter(
+        row => row.thread_id === pendingQueueThreadId(threadId) || row.thread_id === queuedThreadId,
+      ),
     );
+  }
+
+  /** Moves the thread's queued rows to pending. */
+  private releaseQueuedRows(threadId: string): void {
+    const queuedThreadId = queuedQueueThreadId(threadId);
+    const pendingThreadId = pendingQueueThreadId(threadId);
+    for (const row of this.db.messages.values()) {
+      if (row.thread_id === queuedThreadId) row.thread_id = pendingThreadId;
+    }
   }
 
   /** The rows under the thread's pending and taken ids. */
@@ -990,10 +1024,10 @@ export class InMemoryMemory extends MemoryStorage {
       const bValue = isDateField ? new Date(b[field]).getTime() : b[field];
 
       if (typeof aValue === 'number' && typeof bValue === 'number') {
-        if (direction === 'ASC') {
-          return aValue - bValue;
-        }
-        return bValue - aValue;
+        const difference = direction === 'ASC' ? aValue - bValue : bValue - aValue;
+        if (difference !== 0) return difference;
+        const idOrder = a.id < b.id ? -1 : a.id > b.id ? 1 : 0;
+        return direction === 'ASC' ? idOrder : -idOrder;
       }
       return direction === 'ASC'
         ? String(aValue).localeCompare(String(bValue))
@@ -1415,7 +1449,13 @@ export class InMemoryMemory extends MemoryStorage {
       tokenCount: input.tokenCount,
     });
     if (!plan) return stored;
-    return this.rollOverObservationalMemory(stored, plan.observations, plan.tokenCount, input.newRecordId);
+    return this.rollOverObservationalMemory(
+      stored,
+      plan.observations,
+      plan.tokenCount,
+      input.newRecordId,
+      input.currentRecord.metadata,
+    );
   }
 
   /**
@@ -1428,6 +1468,7 @@ export class InMemoryMemory extends MemoryStorage {
     observations: string,
     tokenCount: number,
     newRecordId?: string,
+    snapshotMetadata?: Record<string, unknown>,
   ): ObservationalMemoryRecord {
     const key = this.getObservationalMemoryKey(stored.threadId, stored.resourceId);
     const now = new Date();
@@ -1460,8 +1501,9 @@ export class InMemoryMemory extends MemoryStorage {
       lastBufferedAtTime: stored.lastBufferedAtTime ?? null,
       // Timezone used for observation date formatting
       observedTimezone: stored.observedTimezone,
-      // Extensible metadata (optional)
-      metadata: stored.metadata ?? {},
+      // Extensible metadata (optional). The caller's staged metadata (the durable observation
+      // cursor) is newer than the stored copy and must survive the rollover.
+      metadata: structuredClone({ ...(stored.metadata ?? {}), ...(snapshotMetadata ?? {}) }),
     };
 
     // Retire the stored record: chunks moved, liveness marker set (never cleared).

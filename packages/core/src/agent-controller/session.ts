@@ -32,7 +32,7 @@ import type { TracingContext, TracingOptions } from '../observability';
 import { RequestContext } from '../request-context';
 import { toStandardSchema } from '../schema';
 import type { PublicSchema, StandardSchemaWithJSON } from '../schema';
-import type { StorageCloneThreadInput, StorageListMessagesOutput } from '../storage/types';
+import type { PaginationInfo, StorageCloneThreadInput, StorageListMessagesOutput } from '../storage/types';
 import type { SubmitPlanResumeData } from '../tools/builtin/submit-plan';
 import { safeStringify } from '../utils';
 import { Workspace } from '../workspace';
@@ -43,6 +43,7 @@ import { SessionRunEngine } from './session-run-engine';
 import type { TaskItemSnapshot } from './tools';
 import { createEmptyTokenUsage, defaultDisplayState, defaultOMProgressState } from './types';
 import type {
+  AgentControllerBranch,
   AgentControllerDisplayState,
   AgentControllerEvent,
   AgentControllerEventListener,
@@ -376,6 +377,12 @@ export interface ThreadDataStore {
   }): Promise<AgentControllerThread[]>;
   /** Fetch a single thread by id, or null when it doesn't exist. */
   getById(input: { threadId: string }): Promise<AgentControllerThread | null>;
+  /**
+   * Fetch a thread row from the controller's own storage, bypassing a
+   * per-caller memory. Used to hydrate session metadata, which is controller
+   * state rather than something a caller's memory copy owns.
+   */
+  getStorageById?(input: { threadId: string }): Promise<AgentControllerThread | null>;
   /** List messages for a thread, newest-`limit` (returned oldest-first) or all. */
   listMessages(input: { threadId: string; limit?: number }): Promise<StorageListMessagesOutput>;
   /** The first user message for each given thread id. */
@@ -386,6 +393,11 @@ export interface ThreadDataStore {
   setMetadata(input: { threadId: string; key: string; value: unknown }): Promise<void>;
   /** Delete a value from a thread's metadata. */
   deleteMetadata(input: { threadId: string; key: string }): Promise<void>;
+  /**
+   * Write several values into a thread's metadata in one write, queued behind the thread's other
+   * metadata writes. An `undefined` value deletes its key. Rejects when storage rejects.
+   */
+  setMetadataValues(input: { threadId: string; values: Record<string, unknown> }): Promise<void>;
   /** Whether the host has thread storage configured. When false, lifecycle persistence is a no-op. */
   hasStorage(): boolean;
   /** Persist a new or updated thread row. No-op when storage is unavailable. */
@@ -398,6 +410,7 @@ export interface ThreadDataStore {
   /** Clone a thread (and its messages) via the host's memory, returning the new thread. */
   cloneThread(input: {
     sourceThreadId: string;
+    newThreadId?: string;
     resourceId: string;
     title?: string;
     metadata?: Record<string, unknown>;
@@ -406,6 +419,25 @@ export interface ThreadDataStore {
     /** The caller's context, so a dynamic memory resolves for the caller's user. */
     requestContext?: RequestContext;
   }): Promise<AgentControllerThread>;
+  /**
+   * Branch a thread at a message via the host's memory, returning the new
+   * branch thread and its public fork-point metadata. Unlike {@link cloneThread},
+   * the branch shares the source's inherited history instead of copying it.
+   */
+  branchThread(input: {
+    sourceThreadId: string;
+    branchPointMessageId: string;
+    title?: string;
+    metadata?: Record<string, unknown>;
+  }): Promise<AgentControllerBranch>;
+  /** Return the parent thread of a branch, or null for a root thread / when branching is unsupported. */
+  getThreadParent(input: { threadId: string }): Promise<AgentControllerThread | null>;
+  /** List the direct branches of a thread with their public fork-point metadata. */
+  listThreadBranches(input: {
+    threadId: string;
+    page?: number;
+    perPage?: number | false;
+  }): Promise<PaginationInfo & { branches: AgentControllerBranch[] }>;
   /** Acquire the host thread lock for a thread id. No-op when no lock is configured. */
   acquireLock(threadId: string): Promise<void>;
   /** Release the host thread lock for a thread id. No-op when no lock is configured. */
@@ -552,6 +584,18 @@ async function withThreadOwnershipMutex<T>(threadId: string, operation: () => Pr
       threadOwnershipMutexes.delete(threadId);
     }
   }
+}
+
+/**
+ * True when controller storage refused a row because it belongs to a
+ * shared-history branch (`assertRawControllerThreadAvailable` in
+ * agent-controller.ts only understands ordinary rows). Such a row can still be
+ * served by the caller's memory, so ownership reads treat this as "ask memory".
+ * Matched by id rather than `instanceof MastraError` so it holds when core is
+ * bundled more than once.
+ */
+function isBranchingUnsupportedError(error: unknown): boolean {
+  return (error as { id?: unknown } | null)?.id === 'BRANCHING_UNSUPPORTED';
 }
 
 export class SessionThread {
@@ -847,11 +891,39 @@ export class SessionThread {
    * `Thread not found: <id>` when the thread is absent or owned by someone else.
    */
   async #requireOwnedThread({ threadId }: { threadId: string }): Promise<AgentControllerThread> {
-    const thread = await this.#store?.getById({ threadId });
+    // Ownership is a controller-storage fact, so read the controller row: a
+    // per-caller memory resolution here would spend the factory on a lookup
+    // that cannot see rows the caller's memory does not own.
+    // Prefer the controller row (a free lookup) so a caller-memory resolution is
+    // only spent when the row genuinely lives in that caller's memory.
+    const thread = await this.#loadThreadRow({ threadId });
     if (!thread || thread.resourceId !== this.#getResourceId()) {
       throw new Error(`Thread not found: ${threadId}`);
     }
     return thread;
+  }
+
+  /**
+   * Read a thread row for ownership/metadata checks. Controller storage is the
+   * cheap, authoritative lookup, but it refuses rows that carry shared-history
+   * branch lineage — those are only readable through the caller's memory, which
+   * is where branched threads live. When neither layer serves the row the
+   * controller-storage refusal is reported, so unsupported configurations still
+   * fail loudly instead of looking like a missing thread.
+   */
+  async #loadThreadRow({ threadId }: { threadId: string }): Promise<AgentControllerThread | null> {
+    const store = this.#store;
+    if (!store) return null;
+    try {
+      const stored = await store.getStorageById?.({ threadId });
+      if (stored) return stored;
+    } catch (error) {
+      if (!isBranchingUnsupportedError(error)) throw error;
+      const fromMemory = (await store.getById({ threadId })) ?? null;
+      if (!fromMemory) throw error;
+      return fromMemory;
+    }
+    return (await store.getById({ threadId })) ?? null;
   }
 
   /** List messages for a thread (newest-`limit`, returned oldest-first), or all. */
@@ -906,6 +978,16 @@ export class SessionThread {
       return;
     }
     await this.#store.setMetadata({ threadId, key, value });
+  }
+
+  /**
+   * Persist several settings to a specific thread in one write: they all land or none do.
+   * An `undefined` value deletes its setting. Unlike {@link setSettingOn}, rejects when storage
+   * rejects, for a caller that must not report success on a lost write.
+   */
+  async setSettingsOn({ threadId, settings }: { threadId: string; settings: Record<string, unknown> }): Promise<void> {
+    if (!this.#store) return;
+    await this.#store.setMetadataValues({ threadId, values: settings });
   }
 
   /** Delete a setting (metadata value) for the active thread. */
@@ -1038,7 +1120,7 @@ export class SessionThread {
    * for example with `respondToPersistedToolApproval`.
    */
   detachFromCurrent(): void {
-    this.#owner.abort({ localOnly: true, keepParked: true });
+    void this.#owner.abort({ localOnly: true, keepParked: true });
     this.cleanupSubscription();
   }
 
@@ -1206,6 +1288,7 @@ export class SessionThread {
 
   async #clone({
     sourceThreadId,
+    newThreadId,
     title,
     resourceId,
     metadata,
@@ -1213,6 +1296,7 @@ export class SessionThread {
     requestContext,
   }: {
     sourceThreadId?: string;
+    newThreadId?: string;
     title?: string;
     resourceId?: string;
     metadata?: Record<string, unknown>;
@@ -1229,6 +1313,7 @@ export class SessionThread {
     }
     return this.#cloneThread({
       sourceThreadId: sourceId,
+      newThreadId,
       resourceId: resourceId ?? this.#owner.identity.getResourceId(),
       title,
       metadata,
@@ -1239,6 +1324,7 @@ export class SessionThread {
 
   async #cloneThread({
     sourceThreadId,
+    newThreadId,
     resourceId,
     title,
     metadata,
@@ -1246,6 +1332,7 @@ export class SessionThread {
     requestContext,
   }: {
     sourceThreadId: string;
+    newThreadId?: string;
     resourceId: string;
     title?: string;
     metadata?: Record<string, unknown>;
@@ -1261,6 +1348,7 @@ export class SessionThread {
     const ownerId = session.identity.getOwnerId();
     const clonedThread = await store.cloneThread({
       sourceThreadId,
+      newThreadId,
       resourceId,
       title,
       metadata: { ...metadata, ownerId, createdBy: ownerId },
@@ -1294,6 +1382,121 @@ export class SessionThread {
     await this.ensureCurrentSubscription(requestContext);
 
     return clonedThread;
+  }
+
+  /**
+   * Branch a thread at a fork-point message, bind the session to the branch,
+   * and rebind the stream. The branch shares the source's inherited history up
+   * to and including `branchPointMessageId`; only its divergent tail is stored.
+   */
+  async branch({
+    sourceThreadId,
+    branchPointMessageId,
+    title,
+    metadata,
+  }: {
+    sourceThreadId?: string;
+    branchPointMessageId: string;
+    title?: string;
+    metadata?: Record<string, unknown>;
+  }): Promise<AgentControllerBranch> {
+    const sourceId = sourceThreadId ?? this.#threadId;
+    if (!sourceId) {
+      throw new Error('No source thread to branch');
+    }
+    // Only allow branching from a source thread this session owns. Ownership falls back to the
+    // caller's memory, so this also holds for memory-only controllers.
+    await this.#requireOwnedThread({ threadId: sourceId });
+    return this.#branchThread({ sourceThreadId: sourceId, branchPointMessageId, title, metadata });
+  }
+
+  async #branchThread({
+    sourceThreadId,
+    branchPointMessageId,
+    title,
+    metadata,
+  }: {
+    sourceThreadId: string;
+    branchPointMessageId: string;
+    title?: string;
+    metadata?: Record<string, unknown>;
+  }): Promise<AgentControllerBranch> {
+    const session = this.#owner;
+    const store = this.#store;
+    if (!store) {
+      throw new Error('Memory is not configured on this AgentController');
+    }
+
+    const result = await store.branchThread({ sourceThreadId, branchPointMessageId, title, metadata });
+
+    // Acquire lock on new thread before releasing old one
+    const oldThreadId = this.#threadId;
+    try {
+      await store.acquireLock(result.thread.id);
+    } catch (err) {
+      if (oldThreadId) {
+        try {
+          await store.acquireLock(oldThreadId);
+        } catch {
+          // Best-effort re-acquire; original error is more important
+        }
+      }
+      throw err;
+    }
+    if (oldThreadId) {
+      await store.releaseLock(oldThreadId);
+    }
+
+    this.cleanupSubscription();
+    this.set({ threadId: result.thread.id });
+    await this.loadMetadata();
+    session.resetTokenUsage();
+    session.emit({ type: 'thread_created', thread: result.thread });
+    await this.ensureCurrentSubscription();
+
+    return result;
+  }
+
+  /** The parent thread of the active (or given) thread, or null for a root thread. */
+  async getParent({ threadId }: { threadId?: string } = {}): Promise<AgentControllerThread | null> {
+    const targetId = threadId ?? this.#threadId;
+    if (!this.#store || !targetId) return null;
+    // Only expose lineage for threads this session owns, with or without controller storage.
+    await this.#requireOwnedThread({ threadId: targetId });
+    return this.#store.getThreadParent({ threadId: targetId });
+  }
+
+  /**
+   * The fork-point metadata of the active (or given) thread, or null for a
+   * root thread. Derived from the parent's branch list so the branch view can
+   * show where it forked from its source.
+   */
+  async getBranchInfo({ threadId }: { threadId?: string } = {}): Promise<AgentControllerBranch['branch'] | null> {
+    const targetId = threadId ?? this.#threadId;
+    if (!this.#store || !targetId) return null;
+    const parent = await this.getParent({ threadId: targetId });
+    if (!parent) return null;
+    const { branches } = await this.listBranches({ threadId: parent.id, perPage: false });
+    return branches.find(entry => entry.thread.id === targetId)?.branch ?? null;
+  }
+
+  /** Direct branches of the active (or given) thread with their fork-point metadata. */
+  async listBranches({
+    threadId,
+    page,
+    perPage,
+  }: {
+    threadId?: string;
+    page?: number;
+    perPage?: number | false;
+  } = {}): Promise<PaginationInfo & { branches: AgentControllerBranch[] }> {
+    const targetId = threadId ?? this.#threadId;
+    if (!this.#store || !targetId) {
+      return { total: 0, page: 0, perPage: false, hasMore: false, branches: [] };
+    }
+    // Only expose lineage for threads this session owns, with or without controller storage.
+    await this.#requireOwnedThread({ threadId: targetId });
+    return this.#store.listThreadBranches({ threadId: targetId, page, perPage });
   }
 
   /** Switch the session to an existing thread, hydrating its persisted settings and rebinding the stream. */
@@ -1370,7 +1573,7 @@ export class SessionThread {
     if (isDeletingCurrentThread) {
       // The run ends with its thread: stop it and give it a bounded wait to end while the row exists, so a run that
       // ends in time has saved before the delete.
-      session.abort();
+      void session.abort();
       await session.abortSettled({ untilIdle: true });
     }
 
@@ -1414,7 +1617,7 @@ export class SessionThread {
     if (!preserveTokenUsageOnFailure) session.resetTokenUsage();
 
     try {
-      const thread = await store.getById({ threadId });
+      const thread = await this.#loadThreadRow({ threadId });
       if (!this.#isCurrentBinding(threadId, bindingGeneration)) return;
 
       const previousModeId = session.mode.get();
@@ -1482,7 +1685,7 @@ export class SessionThread {
       const currentModeId = session.mode.get();
       const persistedModelId = await migratePersistedModelSelection({
         getMetadata: async () =>
-          ((await store.getById({ threadId }))?.metadata as Record<string, unknown> | undefined) ?? {},
+          ((await this.#loadThreadRow({ threadId }))?.metadata as Record<string, unknown> | undefined) ?? {},
         modeId: currentModeId,
         onResolved: async (modelId, metadata) => {
           if (!this.#isCurrentBinding(threadId, bindingGeneration)) return;
@@ -4947,8 +5150,13 @@ export class Session<TState = unknown> {
    * orphaned), aborts the live subscription, and marks the run as aborting; this
    * additionally clears the display-state mirror of those suspensions and
    * notifies subscribers so stale suspension UI doesn't linger.
+   *
+   * Those effects happen before this returns. The returned promise resolves once
+   * the abort has stored the denial of any parked tool calls and torn down the
+   * run (bounded by the abort grace); await it before reading the thread if you
+   * need the stored state. It never rejects.
    */
-  abort(options: { localOnly?: boolean; keepParked?: boolean } = {}): void {
+  abort(options: { localOnly?: boolean; keepParked?: boolean } = {}): Promise<void> {
     const hadPendingSuspensions = this.displayState.get().pendingSuspensions.size > 0;
     this.displayState.clearPendingSuspensions();
     this.abortRun(options);
@@ -4958,6 +5166,7 @@ export class Session<TState = unknown> {
     if (hadPendingSuspensions) {
       this.emit({ type: 'display_state_changed', displayState: this.displayState.get() });
     }
+    return this.abortSettled();
   }
 
   /**
@@ -5214,18 +5423,21 @@ export class Session<TState = unknown> {
       if (error instanceof MastraError && error.id === 'AGENT_LIST_SUSPENDED_RUNS_NO_STORAGE') return;
       throw error;
     }
+    // The policy state is thread-scoped. If the session moved while storage was
+    // queried, a fresh queued recheck will evaluate the new active thread.
+    if (this.thread.getId() !== threadId) return;
     for (const run of runs) {
       for (const call of run.toolCalls) {
         const { toolCallId, toolName } = call;
         if (!call.requiresApproval || !toolCallId || !toolName) continue;
         const key = address(run.runId, toolCallId);
         if (handled.has(key) || this.#answeredParkedApprovals.has(key)) continue;
+        if (this.thread.getId() !== threadId) return;
         const policy = this.resolveToolApproval(toolName, threadId);
         if (policy === 'ask') continue;
         // A stored approval waits for the user's answer or a saved rule.
         if (policy === 'allow' && !this.#savedRulesAllow(toolName)) continue;
         handled.add(key);
-        this.#answeredParkedApprovals.add(key);
         const identity = {
           toolCallId,
           runId: run.runId,
@@ -5233,8 +5445,13 @@ export class Session<TState = unknown> {
           resourceId: this.identity.getResourceId(),
           requestContext: this.#parkedApprovalsRequestContext,
         };
-        if (policy === 'allow') await this.approveToolCall(identity);
-        else await this.declineToolCall(identity);
+        try {
+          if (policy === 'allow') await this.approveToolCall(identity);
+          else await this.declineToolCall(identity);
+          this.#answeredParkedApprovals.add(key);
+        } catch (error) {
+          console.error('Re-checking a parked tool approval against the current policy failed:', error);
+        }
       }
     }
   }
@@ -5428,6 +5645,11 @@ export class Session<TState = unknown> {
       tracingContext?: TracingContext;
       tracingOptions?: TracingOptions;
       requestContext?: RequestContext;
+      /**
+       * @internal The request context the session's FGA check authorizes this signal with,
+       * when it differs from the context the run gets. Defaults to `requestContext`.
+       */
+      authorizationRequestContext?: RequestContext;
       untilIdle?: boolean | { maxIdleMs?: number };
       /**
        * When true, the returned `accepted` promise awaits the agent's real
@@ -5508,7 +5730,7 @@ export class Session<TState = unknown> {
     );
     const signal = submittedWhileWorking ? asInterjection(submitted) : submitted;
     const accepted = Promise.resolve().then(async () => {
-      await this.machinery.authorizeExecute?.(requestContextInput);
+      await this.machinery.authorizeExecute?.(options?.authorizationRequestContext ?? requestContextInput);
       const threadId = await this.thread.ensureId({ requestContext: requestContextInput });
 
       const agent = this.machinery.getAgent();
@@ -5817,6 +6039,7 @@ export class Session<TState = unknown> {
     tracingContext,
     tracingOptions,
     requestContext: requestContextInput,
+    authorizationRequestContext,
     untilIdle,
     author,
     scopes,
@@ -5826,6 +6049,11 @@ export class Session<TState = unknown> {
     tracingContext?: TracingContext;
     tracingOptions?: TracingOptions;
     requestContext?: RequestContext;
+    /**
+     * @internal The request context the session's FGA check authorizes this message with,
+     * when it differs from the context the run gets. Defaults to `requestContext`.
+     */
+    authorizationRequestContext?: RequestContext;
     untilIdle?: boolean | { maxIdleMs?: number };
     author?: MessageAuthor;
     scopes?: string[];
@@ -5846,6 +6074,7 @@ export class Session<TState = unknown> {
           tracingContext,
           tracingOptions,
           requestContext: requestContextInput,
+          authorizationRequestContext,
           untilIdle,
           author,
           scopes,
@@ -5864,6 +6093,7 @@ export class Session<TState = unknown> {
       tracingContext?: TracingContext;
       tracingOptions?: TracingOptions;
       requestContext?: RequestContext;
+      authorizationRequestContext?: RequestContext;
       untilIdle?: boolean | { maxIdleMs?: number };
       author?: MessageAuthor;
       scopes?: string[];
@@ -5884,7 +6114,7 @@ export class Session<TState = unknown> {
           author: input.author,
           ...(scopes ? { scopes } : {}),
         },
-        { requireDelivery: true },
+        { requireDelivery: true, authorizationRequestContext: input.authorizationRequestContext },
       );
       // The thread reports itself blocked when the run holding it can't take this
       // message: another agent's run (`thread-blocked`), or a run started with other
@@ -6073,7 +6303,7 @@ export class Session<TState = unknown> {
     /** Scopes for the run the steering message starts; see `sendMessage`. */
     scopes?: string[];
   }): Promise<void> {
-    this.abort();
+    void this.abort();
     await this.sendMessage({ content, files, requestContext, author, ...(scopes?.length ? { scopes } : {}) });
   }
 

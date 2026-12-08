@@ -8,6 +8,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
 import { ScoreDataPanel } from '../score-data-panel';
 import { createScore } from './fixtures/score-as-item';
+import { StudioScoreAsItemDialog } from './studio-score-as-item-dialog';
 import { buildListDatasetsResponse } from '@/domains/datasets/components/__tests__/fixtures/datasets';
 import { server } from '@/test/msw-server';
 
@@ -26,7 +27,12 @@ function renderPanel(props: Partial<React.ComponentProps<typeof ScoreDataPanel>>
   render(
     <MastraReactProvider baseUrl={BASE_URL}>
       <QueryClientProvider client={queryClient}>
-        <ScoreDataPanel score={createScore({ prompt: 'hi' }, { answer: 'ok' })} onClose={onClose} {...props} />
+        <ScoreDataPanel
+          score={createScore({ prompt: 'hi' }, { answer: 'ok' })}
+          onClose={onClose}
+          renderDatasetDialog={dialog => <StudioScoreAsItemDialog {...dialog} />}
+          {...props}
+        />
       </QueryClientProvider>
     </MastraReactProvider>,
   );

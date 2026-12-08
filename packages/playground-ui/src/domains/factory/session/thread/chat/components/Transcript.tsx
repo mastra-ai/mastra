@@ -1,14 +1,15 @@
-import type { PlanResume } from '@mastra/client-js';
 import type { ComponentProps } from 'react';
-import { useCallback } from 'react';
+import { useCallback, useContext, useMemo } from 'react';
 import { isEndedPrompt } from '../context/ChatSessionActionsContext';
+import { SessionHostContext } from '../context/SessionHostContext';
 import { useChatSessionActions } from '../context/useChatSessionActions';
 import { useChatSessionContext } from '../context/useChatSessionContext';
 import { useChatTranscript } from '../context/useChatTranscript';
 
-import { drawsModelFallback } from '../services/modelFallback';
+import { drawsRoutingSwitch } from '../services/routingSwitch';
+import type { SuspensionResumeData } from '../services/transcript';
 import { FactoryKnowledgeLinks } from './knowledge/FactoryKnowledgeLinks';
-import { ModelFallbackPart } from './ModelFallbackActivity';
+import { RoutingSwitchPart } from './RoutingSwitchActivity';
 import { RunErrorNotice } from './RunErrorNotice';
 import { SubmitPlanCard } from './SubmitPlanCard';
 import { NotificationCard, NotificationSummaryCard } from './TranscriptNotifications';
@@ -31,12 +32,17 @@ const FACTORY_TRANSCRIPT_SLOTS: TranscriptSlots = {
   Suspension: SuspensionCard,
   Subagent: SubagentCard,
   SubmitPlan: SubmitPlanCard,
-  DataPart: { draws: drawsModelFallback, Component: ModelFallbackPart },
+  DataPart: { draws: drawsRoutingSwitch, Component: RoutingSwitchPart },
 };
 
 export function TranscriptEntries(props: ComponentProps<typeof HostTranscriptEntries>) {
+  const HostSubmitPlan = useContext(SessionHostContext)?.slots?.SubmitPlan;
+  const slots = useMemo(
+    () => (HostSubmitPlan ? { ...FACTORY_TRANSCRIPT_SLOTS, SubmitPlan: HostSubmitPlan } : FACTORY_TRANSCRIPT_SLOTS),
+    [HostSubmitPlan],
+  );
   return (
-    <TranscriptSlotsProvider slots={FACTORY_TRANSCRIPT_SLOTS}>
+    <TranscriptSlotsProvider slots={slots}>
       <FactoryKnowledgeLinks>
         <HostTranscriptEntries {...props} />
       </FactoryKnowledgeLinks>
@@ -64,7 +70,7 @@ export function Transcript({ tail }: { tail?: TranscriptTail }) {
     [approve, resolvePrompt],
   );
   const onRespond = useCallback(
-    async (toolCallId: string, resumeData: string | string[] | PlanResume, promptId: string) => {
+    async (toolCallId: string, resumeData: SuspensionResumeData, promptId: string) => {
       const done = await respond(toolCallId, resumeData).then(
         () => true,
         // The mutation already reported it. Drop a prompt whose run has ended;

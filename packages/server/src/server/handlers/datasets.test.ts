@@ -1,13 +1,17 @@
 import { Agent } from '@mastra/core/agent';
+import { AgentController } from '@mastra/core/agent-controller';
+import type { AgentControllerRequestContext } from '@mastra/core/agent-controller';
 import { createScorer } from '@mastra/core/evals';
 import { EventEmitterPubSub } from '@mastra/core/events';
 import type { Event } from '@mastra/core/events';
 import { coreFeatures } from '@mastra/core/features';
 import { Mastra } from '@mastra/core/mastra';
+import { MockMemory } from '@mastra/core/memory';
 import { SpanType } from '@mastra/core/observability';
 import { MASTRA_AUTH_TOKEN_KEY, RequestContext } from '@mastra/core/request-context';
 import { InMemoryStore } from '@mastra/core/storage';
 import { describe, it, expect, beforeEach, vi } from 'vitest';
+import { MASTRA_AUTH_MODE_KEY, MASTRA_USER_KEY, MASTRA_USER_PERMISSIONS_KEY } from '../constants';
 import { HTTPException } from '../http-exception';
 import {
   experimentResultResponseSchema,
@@ -17,6 +21,7 @@ import {
   listItemsQuerySchema,
   triggerExperimentBodySchema,
 } from '../schemas/datasets';
+import { invokeRoute } from '../server-adapter';
 import { DATASETS_ROUTES } from '../server-adapter/routes/datasets';
 import {
   ADD_ITEM_ROUTE,
@@ -2793,6 +2798,140 @@ describe('Datasets Handlers', () => {
           itemId: 'missing-item',
         } as any),
       ).rejects.toMatchObject({ status: 404 });
+    });
+  });
+
+  // Mastra Code's agent reads the live controller context, so it only runs inside a
+  // controller session; datasets run it through an agent-controller target (#23245).
+  describe('agent-controller targets', () => {
+    function securedMastraWithController(seenModelIds: string[]) {
+      const storage = new InMemoryStore();
+      const agent = new Agent({
+        id: 'code-agent',
+        name: 'code-agent',
+        instructions: ({ requestContext }) =>
+          `State: ${JSON.stringify((requestContext.get('controller') as AgentControllerRequestContext<{}>).getState())}`,
+        model: ({ requestContext }) => {
+          seenModelIds.push((requestContext.get('controller') as AgentControllerRequestContext<{}>).session.modelId);
+          return {
+            specificationVersion: 'v2',
+            provider: 'test',
+            modelId: 'test-model',
+            supportedUrls: {},
+            doGenerate: async () => {
+              throw new Error('not used');
+            },
+            doStream: async () => ({
+              stream: new ReadableStream({
+                start(controller) {
+                  controller.enqueue({ type: 'stream-start', warnings: [] });
+                  controller.enqueue({ type: 'text-start', id: 'text' });
+                  controller.enqueue({ type: 'text-delta', id: 'text', delta: 'Fixed it.' });
+                  controller.enqueue({ type: 'text-end', id: 'text' });
+                  controller.enqueue({
+                    type: 'finish',
+                    finishReason: 'stop',
+                    usage: { inputTokens: 1, outputTokens: 2 },
+                  });
+                  controller.close();
+                },
+              }),
+            }),
+          } as any;
+        },
+      });
+      const controller = new AgentController({
+        id: 'code-controller',
+        memory: new MockMemory({ storage }),
+        modes: [{ id: 'build', name: 'Build', default: true, defaultModelId: 'openai/gpt-6.2-sol', agent }],
+      });
+      return new Mastra({
+        logger: false,
+        storage,
+        agentControllers: { code: controller },
+        server: {
+          auth: { authenticateToken: async () => null, authorize: async () => true } as any,
+          rbac: { getPermissions: async () => [], getRoles: async () => [] } as any,
+        },
+      });
+    }
+
+    function callerContext(permissions: string[]) {
+      const requestContext = new RequestContext();
+      requestContext.set(MASTRA_USER_KEY, { id: 'user-1' });
+      requestContext.set('user', { id: 'user-1' });
+      requestContext.set(MASTRA_USER_PERMISSIONS_KEY, permissions);
+      return requestContext;
+    }
+
+    it('runs an item only for callers who may run the controller, on the requested model', async () => {
+      const seenModelIds: string[] = [];
+      mastra = securedMastraWithController(seenModelIds);
+      const dataset = await mastra.datasets.create({ name: 'code tasks' });
+      const item = await dataset.addItem({ input: 'Fix the failing test' });
+      const { experimentId } = await dataset.createExperiment({ targetType: 'agent-controller', targetId: 'code' });
+      const runItem = (permissions: string[]) =>
+        invokeRoute(RUN_EXPERIMENT_ITEM_ROUTE, {
+          mastra,
+          requestContext: callerContext(permissions),
+          pathParams: { datasetId: dataset.id, experimentId, itemId: item.id },
+          body: { agentModel: { provider: 'anthropic', modelId: 'claude-sonnet-5-5' } },
+        });
+
+      const denied = await runItem(['datasets:*']);
+      expect(denied.status).toBe(403);
+      expect(seenModelIds).toEqual([]);
+
+      const allowed = await runItem(['datasets:*', 'agent-controller:execute']);
+      expect(allowed.status).toBe(200);
+      const { result } = allowed.body as { result: { targetType: string; output: unknown; error: unknown } };
+      expect(result).toMatchObject({ targetType: 'agent-controller', output: { text: 'Fixed it.' }, error: null });
+      expect([...new Set(seenModelIds)]).toEqual(['anthropic/claude-sonnet-5-5']);
+      expect(experimentResultResponseSchema.safeParse(result).success).toBe(true);
+    });
+
+    it('applies Studio FGA on the controller, as the agent controller routes do', async () => {
+      const seenModelIds: string[] = [];
+      mastra = securedMastraWithController(seenModelIds);
+      let canRunController = false;
+      (mastra as any).getStudio = () => ({
+        fga: {
+          // Grants name the controller by its id ('code-controller'), not its registration key ('code').
+          check: async (_user: unknown, { resource }: { resource: { type: string; id: string } }) =>
+            resource.type !== 'agent-controller' || (canRunController && resource.id === 'code-controller'),
+        },
+      });
+      const dataset = await mastra.datasets.create({ name: 'code tasks' });
+      const item = await dataset.addItem({ input: 'Fix the failing test' });
+      const { experimentId } = await dataset.createExperiment({ targetType: 'agent-controller', targetId: 'code' });
+      const studioCaller = () => {
+        const requestContext = callerContext(['datasets:*', 'agent-controller:execute']);
+        requestContext.set(MASTRA_AUTH_MODE_KEY, 'studio');
+        return requestContext;
+      };
+      const runItem = () =>
+        invokeRoute(RUN_EXPERIMENT_ITEM_ROUTE, {
+          mastra,
+          requestContext: studioCaller(),
+          pathParams: { datasetId: dataset.id, experimentId, itemId: item.id },
+          body: {},
+        });
+      const startExperiment = () =>
+        invokeRoute(TRIGGER_EXPERIMENT_ROUTE, {
+          mastra,
+          requestContext: studioCaller(),
+          pathParams: { datasetId: dataset.id },
+          body: { targetType: 'agent-controller', targetId: 'code' },
+        });
+
+      expect((await runItem()).status).toBe(403);
+      expect((await startExperiment()).status).toBe(403);
+      expect(seenModelIds).toEqual([]);
+
+      canRunController = true;
+      expect((await runItem()).status).toBe(200);
+      expect(seenModelIds).not.toEqual([]);
+      expect((await startExperiment()).status).toBe(200);
     });
   });
 });

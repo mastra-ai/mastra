@@ -5,7 +5,7 @@ import { EmptyState } from './EmptyState';
 import { IconInboxEmpty } from '@/ds/icons/central/IconInboxEmpty';
 
 const meta: Meta<typeof EmptyState> = {
-  title: 'Feedback/EmptyState',
+  title: 'Design System/Feedback/EmptyState',
   component: EmptyState,
   parameters: {
     layout: 'centered',
@@ -52,6 +52,17 @@ export const WithoutAction: Story = {
     titleSlot: 'All caught up!',
     descriptionSlot: 'You have no pending notifications.',
     actionSlot: null,
+  },
+};
+
+/** `framed` draws a dashed frame: the spot an empty list's first item will take. */
+export const Framed: Story = {
+  args: {
+    framed: true,
+    iconSlot: null,
+    titleSlot: 'No MCP clients configured yet.',
+    descriptionSlot: 'Add one to get started.',
+    actionSlot: <Button size="sm">Add MCP client</Button>,
   },
 };
 

@@ -15,21 +15,15 @@ import { stepFailure } from './segment-spans';
 import type { RunRegistryEntry } from './types';
 
 /**
- * Global registry for accessing run entries from workflow steps.
- * This is necessary because workflow steps don't have direct access to
- * the DurableAgent instance's registry.
- *
- * Entries are keyed by runId (which are unique UUIDs).
- *
- * Uses TTLCache to prevent unbounded memory growth: entries auto-expire
- * (refreshed on access) and the registry is hard-capped at 1000 concurrent
- * entries.
+ * How long a run's entries stay registered without being read. Every read
+ * refreshes the TTL, and the registry is hard-capped at 1000 concurrent runs,
+ * which bounds memory growth.
  *
  * The TTL is a crash/leak safety net, NOT an activity timeout. A run that is
  * actively executing — waiting on a tool, a sub-agent, or a model call — can
  * go arbitrarily long without anything reading its entry, and disposal is
  * destructive (it force-closes the run's stream and drops the live model and
- * tools). Such runs hold their entry alive explicitly via `markRunActive`.
+ * tools). Such runs hold their entries alive explicitly via `markRunActive`.
  */
 export const RUN_REGISTRY_TTL_MS = 2 * 60 * 60 * 1000;
 
@@ -40,34 +34,124 @@ export const RUN_REGISTRY_TTL_MS = 2 * 60 * 60 * 1000;
  */
 export const RUN_REGISTRY_HEARTBEAT_MS = 60 * 1000;
 
-export const globalRunRegistry = new TTLCache<string, RunRegistryEntry>({
+/**
+ * A run's entries, one per Mastra instance in this process, keyed by the
+ * unwrapped instance. An entry written without an instance is keyed `undefined`.
+ */
+type RunEntries = Map<Mastra | undefined, RunRegistryEntry>;
+
+const runs = new TTLCache<string, RunEntries>({
   max: 1000,
   ttl: RUN_REGISTRY_TTL_MS,
   updateAgeOnGet: true,
-  dispose: entry => {
-    entry?.cleanup?.();
+  dispose: entries => {
+    for (const entry of entries.values()) entry.cleanup?.();
   },
   noDisposeOnSet: true,
 });
 
+// `get()` on a missing runId would schedule an expiration for a key that has
+// no value (`updateAgeOnGet`), so always check `has()` first.
+function entriesOf(runId: string, updateAgeOnGet = true): RunEntries | undefined {
+  return runs.has(runId) ? runs.get(runId, { updateAgeOnGet }) : undefined;
+}
+
+function findEntry(runId: string, mastra: Mastra | undefined, updateAgeOnGet = true) {
+  const entries = entriesOf(runId, updateAgeOnGet);
+  if (!entries) return undefined;
+  const instance = mastra && unwrapMastraTracingProxy(mastra);
+  const own = instance && entries.get(instance);
+  if (own) return { entries, key: instance, entry: own };
+  const unowned = entries.get(undefined);
+  if (unowned) return { entries, key: undefined, entry: unowned };
+  if (instance || entries.size !== 1) return undefined;
+  const [key, entry] = entries.entries().next().value!;
+  return { entries, key, entry };
+}
+
 /**
- * Read a run's registry entry as seen from a workflow step running under `mastra`.
+ * Process-wide registry for accessing run entries from workflow steps.
+ * This is necessary because workflow steps don't have direct access to
+ * the DurableAgent instance's registry.
  *
- * Entries are keyed only by runId, so when another Mastra instance in this
- * process reuses the runId, a still-running workflow from the earlier run
- * would otherwise read (and write its transcript into) the new run's entry.
- * An entry owned by a different Mastra instance is treated as absent. An
- * ownerless entry (a placeholder or rehydrated entry) is claimed by the first
- * scoped reader, so a later instance reusing the runId cannot adopt it.
+ * Entries are keyed by runId and Mastra instance. Several instances in one
+ * process can hold an entry for the same run: the instance that started it
+ * keeps its live entry, and a sibling executing some of its steps keeps the
+ * state it rebuilt from storage, as a worker in another process would. An
+ * instance never sees another instance's entry, so a runId reused by another
+ * instance cannot read or overwrite the earlier run's state either.
+ *
+ * Workflow steps read through `getRunRegistryEntry(runId, mastra)`. Reads
+ * without an instance keep the single-instance behavior integrations and tests
+ * rely on: they see the entry written without an instance, or the run's only
+ * entry.
  */
+export const globalRunRegistry = {
+  ttl: RUN_REGISTRY_TTL_MS,
+
+  /**
+   * The entry `mastra` holds for the run. An entry written without an instance
+   * is claimed by the first instance that reads it, so a later instance reusing
+   * the runId cannot adopt it.
+   */
+  get(runId: string, mastra?: Mastra): RunRegistryEntry | undefined {
+    const found = findEntry(runId, mastra);
+    if (mastra && found && found.key === undefined) {
+      found.entries.delete(undefined);
+      found.entries.set(unwrapMastraTracingProxy(mastra), found.entry);
+      found.entry.mastra = mastra;
+    }
+    return found?.entry;
+  },
+
+  has(runId: string, mastra?: Mastra): boolean {
+    return findEntry(runId, mastra, false) !== undefined;
+  },
+
+  /**
+   * Store the entry `mastra` (by default `entry.mastra`) holds for the run and
+   * restart the run's TTL. It replaces an entry written without an instance,
+   * which that instance has now claimed, but no other instance's entry.
+   */
+  set(runId: string, entry: RunRegistryEntry, mastra: Mastra | undefined = entry.mastra): void {
+    const entries: RunEntries = entriesOf(runId) ?? new Map();
+    if (mastra) {
+      entry.mastra ??= mastra;
+      entries.delete(undefined);
+    }
+    entries.set(mastra && unwrapMastraTracingProxy(mastra), entry);
+    runs.set(runId, entries);
+  },
+
+  /** Remove the entry `get(runId, mastra)` returns and run its cleanup. */
+  delete(runId: string, mastra?: Mastra): boolean {
+    const found = findEntry(runId, mastra, false);
+    if (!found) return false;
+    found.entries.delete(found.key);
+    if (found.entries.size === 0) runs.delete(runId);
+    found.entry.cleanup?.();
+    return true;
+  },
+
+  /** Remove every entry, running each one's cleanup. */
+  clear(): void {
+    runs.clear();
+  },
+
+  /** The runIds with at least one entry. */
+  keys(): IterableIterator<string> {
+    return runs.keys();
+  },
+
+  /** Every instance's entries. */
+  *values(): IterableIterator<RunRegistryEntry> {
+    for (const entries of runs.values()) yield* entries.values();
+  },
+};
+
+/** Read the entry `mastra` holds for a run, as seen from a workflow step running under it. */
 export function getRunRegistryEntry(runId: string, mastra: Mastra | undefined): RunRegistryEntry | undefined {
-  const entry = globalRunRegistry.has(runId) ? globalRunRegistry.get(runId) : undefined;
-  if (!entry || !mastra) return entry;
-  if (!entry.mastra) {
-    entry.mastra = mastra;
-    return entry;
-  }
-  return unwrapMastraTracingProxy(entry.mastra) === unwrapMastraTracingProxy(mastra) ? entry : undefined;
+  return globalRunRegistry.get(runId, mastra);
 }
 
 /**
@@ -104,22 +188,25 @@ export function getLiveRunRequestContext(
   return runId && getExecutionClaim(live, runId)?.executionId === expectedExecutionId ? live : undefined;
 }
 
-/**
- * Publish an entry for `runId`, owned by `mastra`, unless the slot holds
- * another Mastra instance's live run. Returns whether the entry was stored.
- */
-export function setRunRegistryEntry(runId: string, entry: RunRegistryEntry, mastra: Mastra | undefined): boolean {
-  const current = globalRunRegistry.has(runId) ? globalRunRegistry.get(runId) : undefined;
-  if (current?.mastra && mastra && unwrapMastraTracingProxy(current.mastra) !== unwrapMastraTracingProxy(mastra))
-    return false;
-  if (mastra) entry.mastra ??= mastra;
-  globalRunRegistry.set(runId, entry);
-  return true;
+/** Publish the entry `mastra` holds for `runId`. Other instances' entries for the run are untouched. */
+export function setRunRegistryEntry(runId: string, entry: RunRegistryEntry, mastra: Mastra | undefined): void {
+  globalRunRegistry.set(runId, entry, mastra);
 }
 
-/** Remove `runId`'s entry only if it belongs to `mastra` (or has no owner). */
+/** Remove the entry `mastra` holds for `runId`, leaving other instances' entries alone. */
 export function deleteRunRegistryEntry(runId: string, mastra: Mastra | undefined): void {
-  if (getRunRegistryEntry(runId, mastra)) globalRunRegistry.delete(runId);
+  globalRunRegistry.delete(runId, mastra);
+}
+
+/**
+ * The Mastra instances in this process whose entry for the run holds the fence
+ * of `executionId`. Usually one; every match is returned so callers can pick
+ * the instance on their own pubsub.
+ */
+export function getExecutingInstances(runId: string, executionId: string): Mastra[] {
+  return [...(entriesOf(runId, false)?.values() ?? [])].flatMap(entry =>
+    entry.mastra && entry.executionFence?.executionId === executionId ? [unwrapMastraTracingProxy(entry.mastra)] : [],
+  );
 }
 
 /**
@@ -166,9 +253,9 @@ const activeRuns = new Map<string, number>();
 let activityHeartbeat: ReturnType<typeof setInterval> | undefined;
 
 function runActivityHeartbeat(): void {
-  // The read is the point: `updateAgeOnGet` refreshes the sliding TTL.
+  // The read is the point: `updateAgeOnGet` refreshes the run's sliding TTL.
   for (const runId of activeRuns.keys()) {
-    globalRunRegistry.get(runId);
+    entriesOf(runId);
   }
 }
 
@@ -263,14 +350,8 @@ export function __resetRunRegistryActivityForTests(): void {
   }
 }
 
-// `values()` can yield undefined: with `updateAgeOnGet`, `get()` on a missing
-// runId schedules an expiration for a key that has no value.
-function registryEntries(): RunRegistryEntry[] {
-  return Array.from(globalRunRegistry.values()).filter(entry => entry !== undefined);
-}
-
 export function getActiveDurableAgentWorkflowExecutions(mastra: Mastra): Promise<unknown>[] {
-  return registryEntries().flatMap(entry =>
+  return [...globalRunRegistry.values()].flatMap(entry =>
     entry.mastra === mastra && entry.workflowExecution ? [entry.workflowExecution] : [],
   );
 }
@@ -284,7 +365,7 @@ function detachesOnShutdown(mastra: Mastra, entry: RunRegistryEntry): boolean {
 }
 
 export function isDurableAgentExecutionDetached(mastra: Mastra, runId: string): boolean {
-  const entry = globalRunRegistry.has(runId) ? globalRunRegistry.get(runId) : undefined;
+  const entry = findEntry(runId, mastra, false)?.entry;
   return !!entry && entry.mastra === mastra && detachesOnShutdown(mastra, entry);
 }
 
@@ -296,7 +377,7 @@ export function isDurableAgentExecutionDetached(mastra: Mastra, runId: string): 
 export async function abandonDurableAgentExecutions(mastra: Mastra): Promise<void> {
   await stopDurableExecutionParticipants(mastra);
   await Promise.allSettled(
-    registryEntries().map(async entry => {
+    [...globalRunRegistry.values()].map(async entry => {
       if (entry.mastra !== mastra || !entry.executionFence) return;
       // A broker does not prove that this is the only executing process.
       if (detachesOnShutdown(mastra, entry)) entry.executionFence.detach();
@@ -309,15 +390,16 @@ export async function abandonDurableAgentExecutions(mastra: Mastra): Promise<voi
  * End a run's root spans (MODEL_GENERATION then AGENT_RUN) with an error so the trace
  * still exports — stores persist only span-end events. After a resume the fresh resume
  * spans are the active root, so prefer them. Ending an already-ended span is a no-op,
- * so the duplicate error paths (workflow failure + emitError) are safe. Never throws.
+ * so the duplicate error paths (workflow failure + emitError) are safe. `mastra` selects
+ * the spans of the instance's entry. Never throws.
  */
 export function endRunSpansWithError(
   runId: string,
   error: Error,
-  options: { endSpan?: boolean; endStep?: boolean } = {},
+  options: { endSpan?: boolean; endStep?: boolean; mastra?: Mastra } = {},
 ): void {
   try {
-    const entry = globalRunRegistry.has(runId) ? globalRunRegistry.get(runId) : undefined;
+    const entry = findEntry(runId, options.mastra, false)?.entry;
     if (options.endStep ?? options.endSpan ?? true) {
       entry?.openStepSpan?.error(stepFailure({ error, ...executionFailureTermination(error), endSpan: true }));
     }

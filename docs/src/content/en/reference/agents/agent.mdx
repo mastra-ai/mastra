@@ -324,7 +324,9 @@ For an evented agent on [storage that keeps pending signals](/docs/server/pubsub
 
 ### `queueMessage(message, options)`
 
-Queues a user message for the next turn on a thread. If the thread is active, Mastra waits for the active run to finish, then starts a new run with the queued message. If the thread is idle, Mastra starts a run immediately.
+Queues a user message for the next turn on a thread. If the thread is active, Mastra waits for the active run to finish, then starts a new run with the queued message. If the thread is idle, Mastra starts a run immediately. Messages passed to another process because it holds the thread's run are stored when that run [keeps its signals in storage](/docs/server/pubsub), and start one new run together when that run ends.
+
+A run paused on a tool's `suspend()` with `autoResumeSuspendedTools` enabled counts as finished, because it's waiting for the user's next message. The queued message starts the next run, which [resumes the tool](/docs/agents/human-in-the-loop#automatic-tool-resumption). A run paused for a tool approval or without `autoResumeSuspendedTools` keeps the message queued until it finishes.
 
 ```typescript
 agent.queueMessage('Also check whether the tests need updates.', {

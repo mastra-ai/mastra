@@ -25,10 +25,13 @@ import {
   buildFactoryMcpRoutes,
   connectorSessionId,
   factoryMcpResource,
+  factoryMcpResources,
   PLATFORM_MCP_AUTHORIZATION_SERVER,
   resolveMcpAuthorizationServers,
 } from './routes.js';
+import type { FactoryMcpRoutesDeps } from './routes.js';
 import { createMcpTokenVerifier } from './token.js';
+import type { McpCaller } from './token.js';
 
 describe('resolveMcpAuthorizationServers', () => {
   it('prefers config, then env, then Platform AuthKit', () => {
@@ -168,12 +171,16 @@ async function setup(
     issuerPath?: string;
     metadataMaxAgeMs?: number;
     organizationId?: string;
+    authenticateBearer?: FactoryMcpRoutesDeps['authenticateBearer'];
   } = {},
 ) {
   const seed = await createFactoryStorageForTests();
   const authServer = await startAuthorizationServer({ path: options.issuerPath });
   for (const [name, user] of Object.entries(USERS)) {
-    signedTokens.set(name, await authServer.sign({ sub: user.userId, ...(user.orgId ? { org_id: user.orgId } : {}) }));
+    signedTokens.set(
+      name,
+      await authServer.sign({ sub: user.userId, ...(user.orgId ? { org_id: user.orgId, role: 'member' } : {}) }),
+    );
   }
   // The MCP endpoint checks its own tokens; the audit domain's route auth is never consulted here.
   const auth: RouteAuth = {
@@ -224,11 +231,12 @@ async function setup(
   const routes = buildFactoryMcpRoutes({
     verifyAccessToken: createMcpTokenVerifier({
       authorizationServers: [authServer.issuer],
-      resource: RESOURCE,
+      resources: factoryMcpResources(PUBLIC_ORIGIN),
       ...(options.resolveCaller ? { resolveCaller: options.resolveCaller } : {}),
       ...(options.timeoutMs ? { timeoutMs: options.timeoutMs } : {}),
       ...(options.metadataMaxAgeMs ? { metadataMaxAgeMs: options.metadataMaxAgeMs } : {}),
     }),
+    ...(options.authenticateBearer ? { authenticateBearer: options.authenticateBearer } : {}),
     publicOrigin: PUBLIC_ORIGIN,
     authorizationServers: [authServer.issuer],
     ...(options.organizationId ? { organizationId: options.organizationId } : {}),
@@ -278,7 +286,7 @@ async function setup(
       });
     }
   };
-  return { ...seed, project, item, base, authServer, url: mcpUrl(base), createSessions };
+  return { ...seed, project, item, base, authServer, url: mcpUrl(base), createSessions, github: sourceControl };
 }
 
 const servers: Server[] = [];
@@ -327,7 +335,7 @@ function client(url: string, token: string): MCPClient {
   return mcp;
 }
 
-const mcpUrl = (base: string) => `${base}/mcp`;
+const mcpUrl = (base: string) => `${base}/api/mcp`;
 
 const PROTOCOL_VERSION = '2026-07-28';
 
@@ -410,7 +418,7 @@ function workosDirectory(members: Record<string, string[]>, down = { users: fals
       return {
         data: (members[userId] ?? [])
           .filter(orgId => orgId === organizationId)
-          .map(orgId => ({ organizationId: orgId })),
+          .map(orgId => ({ organizationId: orgId, role: { slug: 'member' } })),
       };
     },
   };
@@ -428,14 +436,14 @@ describe('Factory MCP server', () => {
     expect(response.status).toBe(401);
     const challenge = response.headers.get('WWW-Authenticate') ?? '';
     const metadataUrl = /resource_metadata="([^"]+)"/.exec(challenge)?.[1];
-    expect(metadataUrl).toBe(`${PUBLIC_ORIGIN}/.well-known/oauth-protected-resource/mcp`);
+    expect(metadataUrl).toBe(`${PUBLIC_ORIGIN}/.well-known/oauth-protected-resource/api/mcp`);
 
     // The connector follows the pointer; this server answers it under its local address.
     // `resource` is what the connector asks the authorization server to bind its token to.
     const metadata = await fetch(`${base}${new URL(metadataUrl!).pathname}`);
     expect(metadata.status).toBe(200);
     expect(await metadata.json()).toEqual({
-      resource: `${PUBLIC_ORIGIN}/mcp`,
+      resource: `${PUBLIC_ORIGIN}/api/mcp`,
       authorization_servers: [authServer.issuer],
       bearer_methods_supported: ['header'],
       resource_name: 'Mastra Factory',
@@ -444,7 +452,7 @@ describe('Factory MCP server', () => {
 
   it('refuses tokens not issued for this endpoint', async () => {
     const { url, authServer } = await setup();
-    const claims = { sub: 'alice', org_id: 'org-1' };
+    const claims = { sub: 'alice', org_id: 'org-1', role: 'member' };
     const refused = {
       // A Platform login: no audience, valid everywhere Platform accepts a login.
       'Platform login': await authServer.sign(claims, { audience: null }),
@@ -475,6 +483,103 @@ describe('Factory MCP server', () => {
 
     const accepted = await claudeRequest(url, 'tools/list', {}, await authServer.sign(claims));
     expect(accepted.status).toBe(200);
+  });
+
+  it('a client still set up with the old /mcp URL is redirected and keeps its token', async () => {
+    const { base, authServer } = await setup();
+    // Signed in before the endpoint moved, so the token names the old URL.
+    const token = await authServer.sign(
+      { sub: 'alice', org_id: 'org-1', role: 'member' },
+      { audience: `${PUBLIC_ORIGIN}/mcp` },
+    );
+
+    const redirect = await fetch(`${base}/mcp?toolsets=all`, { method: 'POST', redirect: 'manual' });
+    expect(redirect.status).toBe(308);
+    expect(redirect.headers.get('Location')).toBe('/api/mcp?toolsets=all');
+    const metadata = await fetch(`${base}/.well-known/oauth-protected-resource/mcp`, { redirect: 'manual' });
+    expect(metadata.status).toBe(308);
+    expect(metadata.headers.get('Location')).toBe('/.well-known/oauth-protected-resource/api/mcp');
+
+    // `fetch` follows the 308 with the method, body and Authorization header, as MCP clients do.
+    const response = await claudeRequest(`${base}/mcp`, 'tools/list', {}, token);
+    expect(response.status).toBe(200);
+    expect(response.body?.result.tools.length).toBeGreaterThan(0);
+  });
+
+  it('a client set up with an API key header instead of signing in acts as the key’s user', async () => {
+    const keys: Record<string, McpCaller> = {
+      sk_alice: { userId: 'alice', orgId: 'org-1', profile: { name: 'Alice Liddell' } },
+      sk_mallory: { userId: 'mallory', orgId: 'org-2' },
+    };
+    const { url, item, project, audit } = await setup({
+      organizationId: 'org-1',
+      authenticateBearer: async token => keys[token] ?? null,
+    });
+
+    const list = await claudeRequest(url, 'tools/list', {}, 'sk_alice');
+    expect(list.status).toBe(200);
+    expect(list.body?.result.tools.map((tool: { name: string }) => tool.name)).toContain('factory_list_work_items');
+    const call = await claudeRequest(
+      url,
+      'tools/call',
+      { name: 'factory_update_work_item', arguments: { workItem: item.id, title: 'Fix the sign-in page' } },
+      'sk_alice',
+    );
+    expect(call.body?.result.isError).not.toBe(true);
+    const { events } = await audit.list({
+      orgId: 'org-1',
+      factoryProjectId: project.id,
+      actions: ['factory.work_item.updated'],
+    });
+    expect(events).toEqual([expect.objectContaining({ actorId: 'alice' })]);
+
+    // A key for another organization, or one the Factory doesn't accept, is refused like a bad token.
+    expect((await claudeRequest(url, 'tools/list', {}, 'sk_mallory')).status).toBe(403);
+    const unknown = await claudeRequest(url, 'tools/list', {}, 'sk_revoked');
+    expect(unknown.status).toBe(401);
+    expect(unknown.headers.get('WWW-Authenticate')).toContain('error="invalid_token"');
+  });
+
+  it('a read-only caller gets the lookups and none of the changes', async () => {
+    const keys: Record<string, McpCaller> = {
+      sk_reader: { userId: 'alice', orgId: 'org-1', access: 'read' },
+      sk_nothing: { userId: 'alice', orgId: 'org-1', access: null },
+    };
+    const { url, item, project, authServer, createSessions, github } = await setup({
+      authenticateBearer: async token => keys[token] ?? null,
+    });
+    // With a repository linked, a caller's first request files their connector session.
+    await createSessions([]);
+    const names = (body: { result: { tools: Array<{ name: string }> } } | undefined) =>
+      body?.result.tools.map(tool => tool.name) ?? [];
+
+    const list = await claudeRequest(url, 'tools/list', {}, 'sk_reader');
+    expect(list.status).toBe(200);
+    expect(names(list.body)).toEqual(
+      expect.arrayContaining(['factory_list_work_items', 'factory_inspect_work_item', 'search', 'fetch']),
+    );
+    expect(names(list.body)).not.toContain('factory_update_work_item');
+    expect(names(list.body)).not.toContain('factory_start_session');
+    const call = await claudeRequest(
+      url,
+      'tools/call',
+      { name: 'factory_update_work_item', arguments: { workItem: item.id, title: 'Renamed by a reader' } },
+      'sk_reader',
+    );
+    expect(call.body?.error ?? call.body?.result.isError).toBeTruthy();
+    // Looking around files nothing: a reader gets no connector session of their own.
+    const connector = connectorSessionId('org-1', 'alice', project.id);
+    expect(await github.sessions.getBySessionId(connector)).toBeNull();
+
+    // A key whose scope grants nothing in the Factory is refused outright.
+    expect((await claudeRequest(url, 'tools/list', {}, 'sk_nothing')).status).toBe(403);
+
+    // A viewer signing in with OAuth is read-only too.
+    const viewer = await authServer.sign({ sub: 'alice', org_id: 'org-1', role: 'viewer' });
+    expect(names((await claudeRequest(url, 'tools/list', {}, viewer)).body)).not.toContain('factory_update_work_item');
+    const member = await authServer.sign({ sub: 'alice', org_id: 'org-1', role: 'member' });
+    expect(names((await claudeRequest(url, 'tools/list', {}, member)).body)).toContain('factory_update_work_item');
+    expect(await github.sessions.getBySessionId(connector)).not.toBeNull();
   });
 
   it("serves an organization's first project when it has created others since", async () => {
@@ -527,7 +632,7 @@ describe('Factory MCP server', () => {
     expect((await claudeRequest(url, 'server/discover', {}, 'token-alice')).status).toBe(200);
 
     await authServer.rotateKeys('/oauth2/jwks-2026');
-    const token = await authServer.sign({ sub: 'alice', org_id: 'org-1' });
+    const token = await authServer.sign({ sub: 'alice', org_id: 'org-1', role: 'member' });
     // Once the metadata is read again, the Factory finds the new key at the new URL.
     await new Promise(resolve => setTimeout(resolve, 150));
     expect((await claudeRequest(url, 'server/discover', {}, token)).status).toBe(200);

@@ -64,7 +64,7 @@ function toFormProps({ breadcrumbs, backHref, backLabel, ...rest }: FormStoryArg
 }
 
 const meta = {
-  title: 'Layout/PageLayout/Form',
+  title: 'Design System/Layout/PageLayout/Form',
   component: FormFrame,
   render: args => <PageLayout {...toFormProps(args)} />,
   tags: ['autodocs'],
@@ -287,7 +287,7 @@ export const PhoneWidth: Story = {
       <MainCard>
         <PageLayout {...toFormProps(args)}>
           <div className="flex items-center gap-3">
-            <Txt as="span" className="truncate">
+            <Txt as="span" truncate>
               acme-platform/payments-billing-reliability-service-monorepo
             </Txt>
             <Kbd>Esc</Kbd>

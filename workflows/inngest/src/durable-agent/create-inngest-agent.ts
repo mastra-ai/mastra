@@ -495,6 +495,10 @@ export interface InngestAgentResumeOptions<OUTPUT = undefined> {
   /** See `InngestAgentStreamOptions.closeOnSuspend`. Defaults to `false`. */
   closeOnSuspend?: boolean;
   requestContext?: AgentExecutionOptions<OUTPUT>['requestContext'];
+  /** Toolsets for this caller's warm resume. Call-time tool implementations are not persisted. */
+  toolsets?: AgentExecutionOptions<OUTPUT>['toolsets'];
+  /** Client tools for this caller's warm resume. */
+  clientTools?: AgentExecutionOptions<OUTPUT>['clientTools'];
   /**
    * Per-call actor signal forwarded to FGA checks and tool execution. Must be
    * re-supplied on every resume: it is never rehydrated from the workflow
@@ -1802,7 +1806,12 @@ export function createInngestAgent<TOutput = undefined>(options: CreateInngestAg
         output,
         (streamOptions ?? {}) as AgentExecutionOptions<TOutput>,
         agent.getPubSub(),
-        streamOptions?.closeOnSuspend ? undefined : { continuation: 'across-suspension' },
+        {
+          continuation: streamOptions?.closeOnSuspend ? undefined : 'across-suspension',
+          // The run's steps register under its registry entry, so the runtime can tell when a sibling tool call of a
+          // suspended step is still running.
+          stepOwner: () => getRunRegistryEntry(runId, mastra),
+        },
       );
 
       // 4. Return stream result - attach extra properties to output for compatibility
@@ -2046,6 +2055,37 @@ export function createInngestAgent<TOutput = undefined>(options: CreateInngestAg
         nestedSnapshot,
       );
 
+      // A warm resume holds tools built for an earlier request, which close over that request's
+      // context and hooks (#25960). Build this caller's tools before claiming, so a failed build
+      // rejects the resume and leaves the run parked for another caller.
+      const callerTools =
+        existingRegistryEntry && !existingRegistryEntry.isPlaceholder
+          ? await (async () => {
+              const snapshotMemoryInfo = (await resumableSnapshot.catch(() => undefined))?.snapshot?.context?.input
+                ?.messageListState?.memoryInfo as { threadId?: string; resourceId?: string } | undefined;
+              const execOptions = callbackOptions as AgentExecutionOptions<TOutput>;
+              return agent.getToolsForExecution({
+                toolsets: execOptions.toolsets,
+                clientTools: execOptions.clientTools,
+                threadId: resumeOptions?.threadId ?? snapshotMemoryInfo?.threadId,
+                resourceId: resumeOptions?.resourceId ?? snapshotMemoryInfo?.resourceId,
+                runId,
+                requestContext: callbackOptions.requestContext,
+                memoryConfig: execOptions.memory?.options,
+                autoResumeSuspendedTools: execOptions.autoResumeSuspendedTools,
+                // Resume options carry no delegation, so execOptions.delegation is only the
+                // agent default; the first call parked its own delegation on the entry.
+                delegation: existingRegistryEntry.delegation ?? execOptions.delegation,
+                hooks: resumeOptions?.hooks ?? execOptions.hooks,
+                // Build for the method that started the run, not from `closeOnSuspend` (#29436).
+                methodType: existingRegistryEntry.methodType ?? 'stream',
+                backgroundTaskEnabled: Boolean(existingRegistryEntry.backgroundTaskManager),
+                backgroundTaskPolicy: execOptions.backgroundTaskPolicy,
+                model: existingRegistryEntry.model,
+              });
+            })()
+          : undefined;
+
       // Claimed before this resume touches the run's registry entry, which a concurrent winner uses.
       // Marked before claiming, so a resume in this process that sees the claim also sees the mark. A
       // resume without a tool call id is only told apart through a claim, so without one it stays unmarked.
@@ -2119,68 +2159,23 @@ export function createInngestAgent<TOutput = undefined>(options: CreateInngestAg
             ?.totalMs,
       );
 
-      // A warm resume reuses the tools built for the first request, which close
-      // over that request's request context and tool hooks (#25960). Rebuild them
-      // for this call and swap in only entries still holding a request-built tool,
-      // so tools a processor added or replaced are kept, and rebuild
-      // processor-added tools for this call's request context (matches core
-      // DurableAgent.resume). Runs after loadSuspendedIteration, which can reject,
-      // so a rejected resume leaves the parked run's tools untouched.
-      if (
-        existingRegistryEntry &&
-        !existingRegistryEntry.isPlaceholder &&
-        (resumeOptions?.requestContext || resumeOptions?.hooks)
-      ) {
-        try {
-          const snapshotMemoryInfo = (await resumableSnapshot.catch(() => undefined))?.snapshot?.context?.input
-            ?.messageListState?.memoryInfo as { threadId?: string; resourceId?: string } | undefined;
-          const resumeRequestContext = callbackOptions.requestContext;
-          const execOptions = callbackOptions as AgentExecutionOptions<TOutput>;
-          const requestTools = await agent.getToolsForExecution({
-            toolsets: execOptions.toolsets,
-            clientTools: execOptions.clientTools,
-            threadId: resumeOptions.threadId ?? snapshotMemoryInfo?.threadId,
-            resourceId: resumeOptions.resourceId ?? snapshotMemoryInfo?.resourceId,
-            runId,
-            requestContext: resumeRequestContext,
-            memoryConfig: execOptions.memory?.options,
-            autoResumeSuspendedTools: execOptions.autoResumeSuspendedTools,
-            // Resume options carry no delegation, so execOptions.delegation is only the
-            // agent default; the first call parked its own delegation on the entry.
-            delegation: existingRegistryEntry.delegation ?? execOptions.delegation,
-            hooks: resumeOptions.hooks ?? execOptions.hooks,
-            // Build for the method that started the run, not from `closeOnSuspend` (#29436).
-            methodType: existingRegistryEntry.methodType ?? 'stream',
-            backgroundTaskEnabled: Boolean(existingRegistryEntry.backgroundTaskManager),
-            backgroundTaskPolicy: execOptions.backgroundTaskPolicy,
-            model: existingRegistryEntry.model,
-          });
-          const previous = existingRegistryEntry.requestTools;
-          const refresh = (current: Record<string, CoreTool>) => {
-            const next = { ...current };
-            for (const [name, tool] of Object.entries(requestTools)) {
-              // A name missing from current but present in previous was withheld by a processor.
-              const configured =
-                name in current ? current[name] === previous?.[name] : !previous || !(name in previous);
-              if (configured) next[name] = tool;
-            }
-            return next;
-          };
-          existingRegistryEntry.tools = rebindProcessorTools(
-            refresh(existingRegistryEntry.tools ?? {}),
-            resumeRequestContext,
-          );
-          if (existingRegistryEntry.baseTools)
-            existingRegistryEntry.baseTools = rebindProcessorTools(
-              refresh(existingRegistryEntry.baseTools),
-              resumeRequestContext,
-            );
-          // Tools this rebuild did not produce still hold their earlier build, so
-          // keep that as their baseline; otherwise a later resume can never refresh them.
-          existingRegistryEntry.requestTools = { ...previous, ...requestTools };
-        } catch (error) {
-          mastra?.getLogger?.()?.warn?.(`[InngestAgent] resume(${runId}) tool resolution failed: ${error}`);
+      // Replace the paused step's tools with the caller's, as core DurableAgent.resume does: keep
+      // processor-added tools rebuilt for this caller (#27544), take the caller's same-named tool
+      // otherwise, and drop what the caller's build lacks. Later steps start from the caller's build,
+      // and this process's steps adopt it rather than rebuilding for their segment.
+      if (existingRegistryEntry && callerTools) {
+        const stepTools = existingRegistryEntry.tools ?? {};
+        const rebound = rebindProcessorTools(stepTools, callbackOptions.requestContext);
+        const nextTools: Record<string, CoreTool> = {};
+        for (const [name, tool] of Object.entries(stepTools)) {
+          if (rebound[name] !== tool) nextTools[name] = rebound[name]!;
+          else if (name in callerTools) nextTools[name] = callerTools[name]!;
         }
+        existingRegistryEntry.tools = nextTools;
+        existingRegistryEntry.baseTools = callerTools;
+        existingRegistryEntry.requestTools = callerTools;
+        existingRegistryEntry.toolsSegment = undefined;
+        existingRegistryEntry.toolsRequestContext = undefined;
       }
 
       // Track cleanup state for the resumed segment so terminal events
@@ -2410,7 +2405,10 @@ export function createInngestAgent<TOutput = undefined>(options: CreateInngestAg
           output,
           resumeStreamOptions,
           agent.getPubSub(),
-          resumeOptions?.closeOnSuspend ? undefined : { continuation: 'across-suspension' },
+          {
+            continuation: resumeOptions?.closeOnSuspend ? undefined : 'across-suspension',
+            stepOwner: () => getRunRegistryEntry(runId, mastra),
+          },
         );
       }
 

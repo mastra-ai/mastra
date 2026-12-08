@@ -1,3 +1,4 @@
+import { existsSync } from 'node:fs';
 /**
  * `MastraFactory` — the single entry point to the whole Mastra Software Factory.
  *
@@ -19,9 +20,8 @@
  * and the storage domains those capabilities require.
  */
 
-import { existsSync } from 'node:fs';
-
 import { MastraAuthStudio } from '@mastra/auth-studio';
+
 import { MastraAuthWorkos } from '@mastra/auth-workos';
 import { prepareAgentControllerMount } from '@mastra/code-sdk';
 import type { MastraCodeConfig } from '@mastra/code-sdk';
@@ -48,6 +48,7 @@ import type { MastraWorker } from '@mastra/core/worker';
 import type { AnyWorkflow } from '@mastra/core/workflows';
 import { describeFactorySandbox, isFactorySandbox } from '@mastra/core/workspace';
 import type { FactorySandbox, FactorySandboxDescription, WorkspaceSandbox } from '@mastra/core/workspace';
+import { factoryAccess } from './access.js';
 import {
   buildAuthDisabledRoutes,
   buildAuthRoutes,
@@ -58,6 +59,8 @@ import {
   getFactoryAuthOrgId,
   getFactoryAuthUserFromContext,
   getFactoryAuthUserId,
+  authenticateFactoryBearer,
+  factoryAccessSubject,
 } from './auth.js';
 import { publishBoardChange, subscribeBoardChanges } from './board-changes.js';
 import { adoptOpenCards } from './board-engine/adopt-open-cards.js';
@@ -65,6 +68,7 @@ import type { AdoptOpenCardsResult } from './board-engine/adopt-open-cards.js';
 import { createDispatcherBoardEngine } from './board-engine/engine.js';
 import type { FactoryBoardEngine, FactoryBoardEngineFactory } from './board-engine/engine.js';
 import { FACTORY_AGENTS, findUnknownAgentPhases } from './boards/board-agents.js';
+import { projectModelPacksOf } from './boards/board-model-packs.js';
 import { BoardWriteError, BoardWrites } from './boards/board-writes.js';
 import type { BoardWriter } from './boards/board-writes.js';
 import { isDefinedBoard } from './boards/define-board.js';
@@ -77,7 +81,8 @@ import {
   REVIEW_CONTEXT,
 } from './boards/index.js';
 import type { BoardRegistry, InstalledBoard } from './boards/index.js';
-import { intakeEvaluatorFrom } from './boards/intake-routing.js';
+import { createIntegrationBoardSetup } from './boards/integration-board-setup.js';
+import type { IntegrationBoardSetup } from './boards/integration-board-setup.js';
 import { occupiedPhasesOf, ownReviewBoard, ProjectBoardCache, toBoardSource } from './boards/project-boards.js';
 import type { ProjectBoardSource } from './boards/project-boards.js';
 import { publishDispatchWake, subscribeDispatchWakes } from './dispatch-wake.js';
@@ -86,7 +91,6 @@ import { ENVIRONMENT_BUILD_WORKFLOW_ID } from './environment/build-workflow.js';
 import { announceMove, touchFeed } from './feed-events.js';
 import type { FactoryIntegration, IntegrationPostToolContext, IntegrationTools } from './integrations/base.js';
 import { reconcileGithubAcceptanceLabels } from './integrations/github/acceptance-labels.js';
-import type { GithubRuleOverrides } from './integrations/github/default-rules.js';
 import type { GithubIntegration } from './integrations/github/integration.js';
 import {
   SEED_GITHUB_ISSUE_SOURCES_MIGRATION,
@@ -125,13 +129,14 @@ import {
 } from './integrations/platform/foundation/connect-event-poller.js';
 import { isPlatformConnectEventSource } from './integrations/platform/foundation/connect-events.js';
 import { createPlatformConnectClient } from './integrations/platform/platform-connect.js';
+import { runIntegrationHook } from './integrations/run-hook.js';
 import { observeSessionMemoryFailurePosts } from './integrations/slack/memory-failure-post.js';
 import { logIntegrationSummary } from './integrations/startup-summary.js';
 import { createSessionAsRowOwner, prepareSessionRunContext } from './integrations/subscription-session.js';
 import { SELECT_VANTA_VULNERABILITIES_MIGRATION, vantaOrgsSyncingWithoutSource } from './integrations/vanta/sync.js';
 import { shareLinkedRepositoryChanges } from './linked-repositories-changed.js';
 import { createWorkosMcpCallerResolver } from './mcp/caller.js';
-import { buildFactoryMcpRoutes, factoryMcpResource, resolveMcpAuthorizationServers } from './mcp/routes.js';
+import { buildFactoryMcpRoutes, factoryMcpResources, resolveMcpAuthorizationServers } from './mcp/routes.js';
 import type { FactoryMcpConfig } from './mcp/routes.js';
 import { createMcpTokenVerifier } from './mcp/token.js';
 import { resolveFactoryEmbedder } from './memory-embedder.js';
@@ -156,7 +161,11 @@ import { ProjectRoutes } from './routes/projects.js';
 import { tenantOrgId } from './routes/provider-credentials.js';
 import { createRunStopMarker } from './routes/run-stop-marker.js';
 import { SandboxEnvRoutes } from './routes/sandbox-envs.js';
-import { canViewSourceControlSession, createSessionAccessGuard } from './routes/session-access.js';
+import {
+  canViewSourceControlSession,
+  createReservedNotificationSourceGuard,
+  createSessionAccessGuard,
+} from './routes/session-access.js';
 import { assembleFactoryApiRoutes, buildIntegrationContext } from './routes/surface.js';
 import type { FactoryApiRoutesDeps } from './routes/surface.js';
 import { TelemetryRoutes } from './routes/telemetry.js';
@@ -172,6 +181,7 @@ import {
   restorePromptCheckoutTrust,
 } from './rules/binding-context.js';
 import { FactoryDecisionDispatcher } from './rules/dispatcher.js';
+import { assertNoRuleOverrides } from './rules/event-rules.js';
 import type { FactoryRuleActor } from './rules/index.js';
 import { createPhaseGoalEnder } from './rules/phase-goal.js';
 import { observeSessionPhaseOutcome } from './rules/phase-outcome-move.js';
@@ -197,7 +207,6 @@ import { createPlaintextFactorySecretEncryption } from './secret-encryption.js';
 import type { FactorySecretEncryption } from './secret-encryption.js';
 import { handleServerError } from './server-error.js';
 import { resolveFactoryCredentialTenant, resolveFactoryModelPolicy } from './session/credential-policy.js';
-import { hydrateSessionDefaultModel } from './session/default-model-hydration.js';
 import { environmentSlugs, resolveSessionRepositories } from './session/environment-repositories.js';
 import { FactoryEnvironmentStateProcessor } from './session/environment-state-processor.js';
 import { createSourceControlSessionLookup } from './session/factory-session.js';
@@ -205,13 +214,13 @@ import { observeSessionFirstExec } from './session/first-exec-capture.js';
 import { observeSessionFirstMessage } from './session/first-message-capture.js';
 import { liveSessionsTouchingTheFeed } from './session/live-sessions.js';
 import type { LiveSessions } from './session/live-sessions.js';
-import { hydrateSessionMemorySettings } from './session/memory-settings-hydration.js';
 import { hasResolvedOrg } from './session/org-seed.js';
 import { FactoryReplyCredentialProcessor } from './session/reply-credential-processor.js';
 import { migrateSessionResources, privatizeOwnerResourceSessions } from './session/resource-migration.js';
 import { resolveRoutedModelDefaults, resolveSessionModelRoute } from './session/routed-model-defaults.js';
 import { observeSessionRunEnd, waitForSessionRunAudit } from './session/run-audit.js';
 import { recordRunRepositoryChoice, selfReviewApprovedHead } from './session/self-review-gate.js';
+import { registerSessionHydration } from './session/session-hydration.js';
 import { sessionMemoryResourceId, sessionStampCounts } from './session/session-threads.js';
 import { createSessionActivityMiddleware, SessionUnloader } from './session/session-unloader.js';
 import type { IdleSessionUnloadOptions } from './session/session-unloader.js';
@@ -229,12 +238,7 @@ import { observeAgentGitAction } from './storage/domains/audit/agent-audit.js';
 import { AuditStorage } from './storage/domains/audit/base.js';
 import { AuditDomain } from './storage/domains/audit/domain.js';
 import { StoredBoardsStorage } from './storage/domains/boards/base.js';
-import type {
-  IntakeEvaluator,
-  StoredBoardInput,
-  StoredBoardRecord,
-  StoredBoardScope,
-} from './storage/domains/boards/base.js';
+import type { StoredBoardInput, StoredBoardRecord, StoredBoardScope } from './storage/domains/boards/base.js';
 import { ChannelIdentityStorage } from './storage/domains/channel-identity/base.js';
 import { ModelCredentialsStorage } from './storage/domains/credentials/base.js';
 import { CustomProvidersStorage } from './storage/domains/custom-providers/base.js';
@@ -269,7 +273,7 @@ import {
   createStageChangeNotifier,
   createWorkItemRunEndReporter,
 } from './tools/reports.js';
-import type { FactoryReporting } from './tools/reports.js';
+import type { FactoryReporting, FactoryRunEndInput } from './tools/reports.js';
 import { observeSessionRunReports, reportsTellingOfWaits } from './tools/run-watch.js';
 import { createFactorySandboxTools } from './tools/sandbox-tools.js';
 import { FactorySessionsStateProcessor } from './tools/sessions-state-processor.js';
@@ -330,6 +334,12 @@ export interface MastraFactoryConfig {
    */
   coAuthor?: MastraCodeConfig['coAuthor'];
   /**
+   * Experimental. Give the mounted code agent Code Mode: an `execute` tool that runs a program
+   * calling the session's tools, each nested call gated by the session's approval rules.
+   * Default: false.
+   */
+  experimentalCodeMode?: boolean;
+  /**
    * Vector store instance for recall search — `PgVector` (`@mastra/pg`) on
    * the same database as `storage`. Omitted → the SDK mount's default vector
    * store resolution applies.
@@ -382,10 +392,11 @@ export interface MastraFactoryConfig {
    */
   publicUrl?: string;
   /**
-   * The Factory MCP server at `<publicUrl>/mcp`, which lets MCP clients such
+   * The Factory MCP server at `<publicUrl>/api/mcp`, which lets MCP clients such
    * as Claude and ChatGPT use the Factory tools as the signed-in user. It
    * serves the organization's only Factory project, and accepts only access
-   * tokens issued for this URL (RFC 8707 Resource Indicators).
+   * tokens issued for this URL (RFC 8707 Resource Indicators). It replaces the
+   * framework's built-in MCP server, and the old `<publicUrl>/mcp` redirects to it.
    * On by default with Mastra Platform auth; other providers need
    * `authorizationServers` set. Pass `false` to turn it off.
    */
@@ -544,8 +555,6 @@ export interface MastraFactoryConfig {
      * be used together.
      */
     github?: {
-      /** Replace an event handler, or disable it with null; omitted events keep defaults. */
-      rules?: GithubRuleOverrides;
       /**
        * GitHub App slug used to recognize Factory's own webhook writes. Falls
        * back to `githubAppSlug` when omitted.
@@ -721,12 +730,11 @@ export class MastraFactory {
   readonly #boards: BoardRegistry;
   /** Each project's boards: the code boards plus the boards it stored. Undefined until `prepare()` or when the boards domain is down. */
   #projectBoards: ProjectBoardCache | undefined;
-  /** The evaluator forced on every project by `FACTORY_INTAKE_EVALUATOR`, if set. */
-  readonly #forcedIntake: IntakeEvaluator | undefined;
   /** Writes to stored boards for `upsertBoard()`; undefined until `prepare()` or when the boards domain is down. */
   #boardStore:
     | { writes: BoardWrites; boards: ProjectBoardCache; projects: FactoryProjectsStorage; audit: AuditDomain }
     | undefined;
+  #boardSetup: IntegrationBoardSetup | undefined;
   readonly #skills: readonly InlineSkill[];
   readonly #configVersion: string;
   /** Recall embedder, built once from `config.embedder`. Undefined → the SDK's local fastembed. */
@@ -791,14 +799,19 @@ export class MastraFactory {
           'rules on the owning board (`tools`).',
       );
     }
+    if (config.platform?.github) assertNoRuleOverrides('MastraFactory platform.github', config.platform.github);
     if ('intake' in config) {
       throw new Error(
-        "MastraFactory: 'intake' was removed. New projects use the intake order; to force an evaluator on every " +
-          'project set FACTORY_INTAKE_EVALUATOR (`intake-order` or `route-list`) on every replica.',
+        "MastraFactory: 'intake' was removed. Every project files new items by its intake order and intake rules.",
       );
     }
     this.#skills = assertFactorySkills(config.skills);
-    this.#forcedIntake = intakeEvaluatorFrom(process.env);
+    if (process.env.FACTORY_INTAKE_EVALUATOR) {
+      console.warn(
+        '[factory] FACTORY_INTAKE_EVALUATOR is no longer read: every project files new items by its intake order. ' +
+          'An item no intake rule takes is Not routed.',
+      );
+    }
     for (const problem of findBoardSkillProblems(this.#boards, this.#skills)) {
       console.warn(`[factory] ${problem}`);
     }
@@ -832,9 +845,11 @@ export class MastraFactory {
    * so the definition is checked as an edit is; a new key gets none (no tool, source-closed or
    * event rules). The board is validated as the boards API validates it; a runner may name a skill a
    * project created in Settings › Skills only when `projects` lists the projects, and each listed
-   * project must have it, while a board for `'all'` projects may only run the app's skills. Each write is audited
-   * as `factory.board.created` or `factory.board.updated` by `system:factory`. Refusals throw a
-   * `BoardWriteError` (`invalid_board`, `unknown_agent`, `unknown_skill`, `code_behaviour`, `phase_in_use` when cards
+   * project must have it, while a board for `'all'` projects may only run the app's skills. A board written
+   * here names no model pack and no model (`runner.model`): a phase's model is the project's own, picked
+   * in its board editor or through the boards API. Each write is audited as `factory.board.created` or `factory.board.updated` by `system:factory`.
+   * Refusals throw a `BoardWriteError` (`invalid_board`, `unknown_agent`, `unknown_model_pack`,
+   * `unknown_skill`, `code_behaviour`, `phase_in_use` when cards
    * sit in a phase it removes, `board_in_use` when the key is `review` and the retired Review board
    * still has an open card in the project, `project_not_found`). Projects are written one at a
    * time and the call stops at the first one that refuses: the projects before it keep the board,
@@ -954,6 +969,16 @@ export class MastraFactory {
     const publicOrigin = (this.#config.publicUrl ?? 'http://localhost:4111').replace(/\/+$/, '');
     const allowedOrigins = (this.#config.allowedOrigins ?? []).map(o => o.replace(/\/+$/, '')).filter(Boolean);
     const storage = instrumentAsyncMethods(this.#config.storage, 'storage');
+    // Core only refuses storage v2 when a run starts; fail at boot instead of on the first card or build.
+    if (this.#config.experimentalWorkflowStorageV2) {
+      const workflows = await storage.getMastraStorage().getStore('workflows');
+      if (workflows && !workflows.supportsRunJournal()) {
+        throw new Error(
+          "MastraFactory: 'experimentalWorkflowStorageV2' needs a storage adapter that supports workflow storage v2, " +
+            "such as PgFactoryStorage from '@mastra/pg' or LibSQLFactoryStorage from '@mastra/libsql'.",
+        );
+      }
+    }
     const vector = this.#config.vector;
     // Every Memory over these vectors must embed with the same model, or recall would compare
     // vectors from different models.
@@ -981,14 +1006,21 @@ export class MastraFactory {
     }
     const secretEncryption = this.#config.secretEncryption ?? createPlaintextFactorySecretEncryption();
     const deploymentModelProviders = resolveDeploymentModelProviders(this.#config.deploymentModelProviders);
+    const mcpConfig = this.#config.mcp;
+    const mcpAuthorizationServers =
+      mcpConfig === false || mcpConfig?.enabled === false ? [] : resolveMcpAuthorizationServers(auth?.name, mcpConfig);
+    // The MCP endpoint authenticates callers itself, so it needs an auth
+    // provider and somewhere for clients to get tokens.
+    const mcpEnabled = Boolean(auth) && mcpAuthorizationServers.length > 0;
     // One RouteAuth seam per boot, closed over the resolved provider. Every
     // factory route module receives this handle — no service locator.
     // Tokens issued for the MCP endpoint are refused on every other route, and
     // so is any audience-bound token where the provider doesn't check `aud`.
     const authOptions = {
-      mcpResource: factoryMcpResource(publicOrigin),
+      mcpResources: factoryMcpResources(publicOrigin),
       refuseAudienceBoundTokens: (provider: IMastraAuthProvider) =>
         provider instanceof MastraAuthWorkos || provider instanceof MastraAuthStudio,
+      factoryMcp: mcpEnabled,
     };
     // Inside a `CompositeAuth` too: the MCP endpoint resolves WorkOS callers
     // through WorkOS, and honors Platform auth's pinned organization.
@@ -997,12 +1029,6 @@ export class MastraFactory {
       (p): p is MastraAuthStudio => p instanceof MastraAuthStudio,
     )?.pinnedOrganizationId;
     const routeAuth = createFactoryRouteAuth(auth, authOptions);
-    const mcpConfig = this.#config.mcp;
-    const mcpAuthorizationServers =
-      mcpConfig === false || mcpConfig?.enabled === false ? [] : resolveMcpAuthorizationServers(auth?.name, mcpConfig);
-    // The MCP endpoint authenticates callers itself, so it needs an auth
-    // provider and somewhere for clients to get tokens.
-    const mcpEnabled = Boolean(auth) && mcpAuthorizationServers.length > 0;
 
     // Explicit integrations win. Platform credentials fill only missing
     // provider slots so callers can override each integration independently.
@@ -1015,12 +1041,10 @@ export class MastraFactory {
       if (!explicitGithub) {
         // Forward `platform.github` to the integration the factory installs
         // itself. `slug` falls back to the sibling `githubAppSlug` so existing
-        // deploys keep working; the constructor validates and freezes `rules`,
-        // so invalid ones fail boot.
+        // deploys keep working.
         const { PlatformGithubIntegration } = await import('./integrations/platform/github/integration.js');
         integrations.push(
           new PlatformGithubIntegration({
-            rules: this.#config.platform?.github?.rules,
             slug: this.#config.platform?.github?.slug ?? this.#config.platform?.githubAppSlug,
           }),
         );
@@ -1045,6 +1069,10 @@ export class MastraFactory {
       if (!integrations.some(integration => integration.id === 'vanta')) {
         const { PlatformVantaIntegration } = await import('./integrations/platform/vanta/integration.js');
         integrations.push(new PlatformVantaIntegration());
+      }
+      if (!integrations.some(integration => integration.id === 'mastra-alerts')) {
+        const { PlatformAlertsIntegration } = await import('./integrations/platform/alerts/integration.js');
+        integrations.push(new PlatformAlertsIntegration());
       }
     }
     // Never let the key be a silent no-op: it only applies to the integration
@@ -1181,6 +1209,15 @@ export class MastraFactory {
         const user = getFactoryAuthUserFromContext(requestContext);
         return { orgId: getFactoryAuthOrgId(user), userId: getFactoryAuthUserId(user) };
       },
+      // Resolved at call time: the lookup is built further down, once the
+      // source-control integrations are registered, and agents emit only after
+      // prepare() finishes. A source-control domain that failed to start has no
+      // rows to read, so events keep the project from session state, as they
+      // did before the row was consulted, and are not dropped.
+      sessions: {
+        getBySessionId: async sessionId =>
+          storage.isDomainReady('source-control') ? sourceControlSessions.getBySessionId(sessionId) : null,
+      },
     });
     const sandboxOption = this.#config.sandbox;
     let sandboxConfig: FactorySandbox | undefined;
@@ -1237,6 +1274,8 @@ export class MastraFactory {
         storage: storedBoardsStorage,
         projects: factoryProjectsStorage,
         codeSkills: this.#skills,
+        // A phase runs on a pack of the set the project's work-item runs route on, or on a single model.
+        projectModelPacks: projectModelPacksOf(factoryProjectsStorage),
         // Runners may also name the skills a project created in Settings › Skills.
         ...(storage.isDomainReady('skill-overrides')
           ? { projectSkills: projectSkillNamesOf(skillOverridesStorage) }
@@ -1262,6 +1301,25 @@ export class MastraFactory {
         projects: factoryProjectsStorage,
         audit: auditDomain,
       };
+      this.#boardSetup = createIntegrationBoardSetup({
+        writes: this.#boardStore.writes,
+        boards: projectBoards,
+        storage: storedBoardsStorage,
+        audit: async (scope, entry) => {
+          await auditDomain.record({ orgId: scope.orgId, actorId: 'factory', actorType: 'system', ...entry });
+        },
+        // Factory's own setup writes are few per project, so the newest page holds any it made.
+        audited: async (scope, action, targetId) => {
+          const { events } = await auditDomain.list({
+            orgId: scope.orgId,
+            factoryProjectId: scope.factoryProjectId,
+            actions: [action],
+            actorId: 'factory',
+            limit: 100,
+          });
+          return events.some(event => event.targets.some(target => target.id === targetId));
+        },
+      });
       await timedPhase('prepare.boards.preload', () =>
         projectBoards
           .preload()
@@ -1517,9 +1575,9 @@ export class MastraFactory {
       : undefined;
     // Factory messaging needs the controller and its notifications store, which exist once the mount is up.
     const factoryMessaging = async () => {
-      const controller = this.#prepared?.base.controller;
-      const notifications = await controller?.getMastra()?.getStorage()?.getStore('notifications');
-      return controller && notifications ? { controller, notifications } : null;
+      const base = this.#prepared?.base;
+      const notifications = await base?.controller.getMastra()?.getStorage()?.getStore('notifications');
+      return base && notifications ? { controller: base.controller, notifications, agent: base.codeAgent } : null;
     };
     const factoryReporting = async (): Promise<FactoryReporting | null> => {
       const messaging = await factoryMessaging();
@@ -1537,10 +1595,20 @@ export class MastraFactory {
           }),
       };
     };
+    const integrationsRunEnd = async (input: FactoryRunEndInput) => {
+      await Promise.all(
+        integrations.map(integration =>
+          integration.afterWorkItemRun
+            ? runIntegrationHook(integration.id, 'run-end', () => integration.afterWorkItemRun!(input))
+            : undefined,
+        ),
+      );
+    };
     const sessionReports = {
       sessions: sourceControlSessions,
       workItems: workItemsStorage,
       reporting: factoryReporting,
+      onRunEnd: integrationsRunEnd,
     };
     const reportSessionRunEnd = createSessionRunEndReporter(sessionReports);
     // Repeated attempts of one delivery send one report: identical failures to
@@ -1737,7 +1805,6 @@ export class MastraFactory {
       audit: auditStorage,
       boards: boards,
       // Kept without stored boards too, so intake order refuses rather than files where it can't decide.
-      intakeEvaluator: this.#forcedIntake,
       ...(this.#projectBoards
         ? {
             intakeRoutes: storedBoardsStorage,
@@ -1937,6 +2004,7 @@ export class MastraFactory {
       sourceControl: sourceControlSessions,
       workItems: workItemsStorage,
       modelDefaults: modelDefaultsStorage,
+      boards,
     };
     const resolveRoutedDefaults = (requestContext: RequestContext | undefined) =>
       resolveRoutedModelDefaults(requestContext, routedDefaultsDeps);
@@ -2022,6 +2090,7 @@ export class MastraFactory {
       resolveReviewedChangeRequest({
         requestContext,
         providers: sourceControlToolProviders,
+        workItems: workItemsStorage,
         boundChangeRequestId: async () => {
           const resolution = await resolveFactorySessionAddress({ requestContext, storage: workItemsStorage });
           if (!resolution) return undefined;
@@ -2216,6 +2285,8 @@ export class MastraFactory {
         // rather than following the host's Mastra Code settings toggle.
         knowledge: this.#config.knowledge ?? false,
         scopes: this.#config.scopes,
+        // Like Knowledge, the host's Mastra Code setting must not turn this on for hosted sessions.
+        experimentalCodeMode: this.#config.experimentalCodeMode ?? false,
         // The environment signal tells the agent which repositories its
         // sandbox holds and where; the phase and work-item signals, when work
         // items are on, come after it.
@@ -2288,6 +2359,8 @@ export class MastraFactory {
                 requestContext,
                 providers: sourceControlToolProviders,
                 audit: auditDomain,
+                workItems: workItemsStorage,
+                intake: intakeStorage,
                 ...(workItemsStorage
                   ? {
                       workItem: {
@@ -2491,11 +2564,24 @@ export class MastraFactory {
             ? buildFactoryMcpRoutes({
                 verifyAccessToken: createMcpTokenVerifier({
                   authorizationServers: mcpAuthorizationServers,
-                  resource: authOptions.mcpResource,
+                  resources: authOptions.mcpResources,
                   ...(workosAuth
                     ? { resolveCaller: createWorkosMcpCallerResolver(workosAuth.getWorkOS().userManagement) }
                     : {}),
                 }),
+                ...(auth
+                  ? {
+                      authenticateBearer: async (token: string, request: Request) => {
+                        const user = await authenticateFactoryBearer(auth, token, request, authOptions);
+                        const userId = getFactoryAuthUserId(user ?? undefined);
+                        if (!user || !userId) return null;
+                        const orgId = getFactoryAuthOrgId(user);
+                        const profile = { name: user.name, email: user.email, avatarUrl: user.avatarUrl };
+                        const access = factoryAccess(factoryAccessSubject(user));
+                        return { userId, ...(orgId ? { orgId } : {}), profile, access };
+                      },
+                    }
+                  : {}),
                 publicOrigin,
                 authorizationServers: mcpAuthorizationServers,
                 ...(pinnedOrganizationId ? { organizationId: pinnedOrganizationId } : {}),
@@ -2586,7 +2672,6 @@ export class MastraFactory {
             knowledgeScopes: this.#config.scopes,
             configVersion,
             boardRegistry: boards,
-            intakeEvaluator: this.#forcedIntake,
             ...(this.#projectBoards
               ? {
                   storedBoards: {
@@ -2612,7 +2697,6 @@ export class MastraFactory {
                 openRuns: openRunsStorage,
                 boards: boards,
                 // Kept without stored boards too, so intake order defers arrivals it can't decide.
-                intakeEvaluator: this.#forcedIntake,
                 ...(this.#projectBoards
                   ? {
                       intakeRoutes: storedBoardsStorage,
@@ -2631,6 +2715,14 @@ export class MastraFactory {
                 reconcileToolResults: () => factoryProcessor?.reconcileBoundThreads() ?? Promise.resolve(),
                 reconcileRunBinding: binding => factoryProcessor?.reconcileBinding(binding) ?? Promise.resolve(),
                 prepareBinding,
+                beforeSkillRun: async ({ item, binding, session }) => {
+                  for (const integration of integrations) {
+                    if (!integration.beforeWorkItemRun) continue;
+                    await runIntegrationHook(integration.id, 'run-start', () =>
+                      integration.beforeWorkItemRun!({ item, binding, thread: session.thread }),
+                    );
+                  }
+                },
                 ...(githubIntegration
                   ? {
                       dismissStaleReviews: async decision => {
@@ -2659,6 +2751,7 @@ export class MastraFactory {
                 reportRunEnd: createWorkItemRunEndReporter({
                   workItems: storage.getDomain<WorkItemsStorage>('work-items'),
                   reporting: factoryReporting,
+                  onRunEnd: integrationsRunEnd,
                 }),
                 resolveLinkedWorkItemParentId: async ({ orgId, factoryProjectId, decision }) => {
                   if (decision.source !== 'github-pr') return null;
@@ -2732,15 +2825,21 @@ export class MastraFactory {
               (await this.#prepared?.base.controller.getSession(sessionId))?.stream.isActive() ?? false,
           });
           const boardRunGuard = createBoardRunGuard(() => Object.keys(this.#boardEngineWorkflows ?? {}));
-          // The host's built-in MCP endpoint reads workflow runs without passing the guard, so
+          // The Factory's own MCP server takes `/api/mcp`, so the host's built-in one is off.
+          // Otherwise the built-in endpoint reads workflow runs without passing the guard, so
           // the board engine's workflows are left out of it as well.
-          const boardRunsOffMcp = { mcp: { exclude: { workflows: Object.keys(this.#boardEngineWorkflows ?? {}) } } };
+          const builtinMcp = {
+            mcp: mcpEnabled
+              ? { enabled: false }
+              : { exclude: { workflows: Object.keys(this.#boardEngineWorkflows ?? {}) } },
+          };
           if (!auth) {
             // Auth disabled: no gate. Still prime the sentinel-local custom
             // provider snapshot so model calls see DB rows, then SPA + CORS.
             return {
               middleware: [
                 ...timing,
+                createReservedNotificationSourceGuard(),
                 boardRunGuard,
                 sessionActivity,
                 runStopMarker,
@@ -2750,7 +2849,7 @@ export class MastraFactory {
               ],
               ...cors,
               ...onError,
-              ...boardRunsOffMcp,
+              ...builtinMcp,
             };
           }
 
@@ -2758,6 +2857,7 @@ export class MastraFactory {
           // middleware sets `c.set('mastra', mastra)` and BEFORE routes, so:
           //   1. gate   — validates the auth session, stashes the user, and 401s /
           //               redirects unauthenticated requests. Skips public `/auth/*`.
+          //      (then the reserved notification source guard, as without auth)
           //   2. access — 404s requests addressing another user's private session.
           //   3. primers — hydrate the caller's model-credential and custom
           //               provider snapshots so the request's first model call
@@ -2771,6 +2871,7 @@ export class MastraFactory {
             middleware: [
               ...timing,
               createFactoryAuthGate(auth, authOptions),
+              createReservedNotificationSourceGuard(),
               boardRunGuard,
               createSessionAccessGuard({
                 auth: routeAuth,
@@ -2796,7 +2897,7 @@ export class MastraFactory {
             ],
             ...cors,
             ...onError,
-            ...boardRunsOffMcp,
+            ...builtinMcp,
           };
         },
       }),
@@ -2868,28 +2969,14 @@ export class MastraFactory {
       instrumentSessionFirstOutput(session);
     });
 
-    // Blocking: `createSession` awaits the organization seed so per-invocation
-    // memory settings and knowledge capture use the correct tenant immediately.
-    prepared.base.controller.onSessionCreated(
-      session =>
-        hydrateSessionMemorySettings(session, {
-          sourceControl: { sessions: sourceControlSessions },
-        }),
-      { blocking: true },
-    );
-
-    // Personal default models seed interactive user sessions only. Active Factory
-    // run bindings are excluded and continue to use the project default model.
-    prepared.base.controller.onSessionCreated(
-      session =>
-        hydrateSessionDefaultModel(session, {
-          sourceControl: sourceControlSessions,
-          projects: factoryProjectsStorage,
-          workItems: workItemsStorage,
-          modelDefaults: modelDefaultsStorage,
-        }),
-      { blocking: true },
-    );
+    // Blocking: `createSession` awaits the organization seed, the personal
+    // default model and the Factory project restore, in that order.
+    registerSessionHydration(prepared.base.controller, {
+      sourceControlSessions,
+      projects: factoryProjectsStorage,
+      workItems: workItemsStorage,
+      modelDefaults: modelDefaultsStorage,
+    });
 
     // Factory tools fall in the SDK's `mcp` category (default `ask`); allow the
     // no-approval ones per session before the session's first turn.
@@ -2987,6 +3074,7 @@ export class MastraFactory {
             ...(this.#keptCards ? { keptCards: this.#keptCards } : {}),
             // Only with the boards domain ready, as intake routes are.
             ...(this.#projectBoards ? { notRouted: storedBoardsStorage } : {}),
+            ...(this.#boardSetup ? { boardSetup: this.#boardSetup } : {}),
             factoryReady,
             domains,
             // The Platform GitHub lane only receives pushes through its polling worker.
@@ -3045,6 +3133,7 @@ export class MastraFactory {
     }
     await timedPhase('finalize.controller', () => this.#prepared!.finalize());
     await this.#environmentBuilds?.probeSchedules();
+    await this.#warnIfDeferredNotificationsCannotDispatch();
     // Results written while no process was watching are caught up by the
     // dispatcher's first tick, in the background. Awaiting that walk here held
     // boot for one sequential pass over every active binding.
@@ -3069,6 +3158,27 @@ export class MastraFactory {
     if (bootDiagnosticsEnabled && this.#prepareStartedAt !== undefined)
       logTiming(`boot ${Math.round(performance.now() - this.#prepareStartedAt)}ms`);
     if (process.env.MASTRA_FACTORY_DEV === 'true') void logIntegrationSummary(this.#integrations);
+  }
+
+  /**
+   * Session messages past the rate cap wait as deferred notifications, which
+   * the core notification dispatch schedule delivers; it needs the storage's
+   * schedules domain. Without a pubsub this process also delivers them itself,
+   * but only for sessions loaded here: bringing an unloaded session back is
+   * the schedule's job. Every shipped storage has the domain. A host with no
+   * storage yet has nothing to check.
+   */
+  async #warnIfDeferredNotificationsCannotDispatch(): Promise<void> {
+    const storage = this.#prepared?.base.controller.getMastra()?.getStorage();
+    if (!storage || (await storage.getStore('schedules'))) return;
+    console.warn(
+      this.#config.pubsub
+        ? '[factory] the storage has no schedules domain, so deferred notifications are never delivered. ' +
+            'Session messages held back by the rate cap stay pending. Use a storage adapter that implements schedules.'
+        : '[factory] the storage has no schedules domain, so deferred notifications only reach sessions loaded ' +
+            'in this process. Session messages held back by the rate cap for any other session stay pending. ' +
+            'Use a storage adapter that implements schedules.',
+    );
   }
 
   /** Once a minute, an engine that keeps deadlines looks at the cards past theirs. */

@@ -2,16 +2,17 @@ import type { RequestContext } from '@mastra/core/request-context';
 import type { ApiRoute } from '@mastra/core/server';
 import { registerApiRoute } from '@mastra/core/server';
 import type { MastraWorker } from '@mastra/core/worker';
-
 import { loose } from '../../../routes/route.js';
+
 import type { RouteAuth } from '../../../routes/route.js';
+import { assertNoRuleOverrides } from '../../../rules/event-rules.js';
 import type { FactoryProjectsStorage } from '../../../storage/domains/projects/base.js';
 import type { IntegrationContext, IntegrationTools } from '../../base.js';
 import { IssueReconcileWorker } from '../../issue-reconcile-worker.js';
 import type { IssueReconciler } from '../../issue-reconciler.js';
 import { buildLinearAgentTools } from '../../linear/agent-tools.js';
-import type { LinearEventRules, LinearRuleOverrides } from '../../linear/default-rules.js';
-import { resolveLinearRules } from '../../linear/default-rules.js';
+import type { LinearEventRules } from '../../linear/default-rules.js';
+import { defaultLinearRules } from '../../linear/default-rules.js';
 import type {
   LinearConnectionCheck,
   LinearIntegration,
@@ -42,7 +43,6 @@ export type { DecodedSource } from './source-id.js';
 const PLATFORM_SCOPE = 'read,comments:create';
 
 export interface PlatformLinearIntegrationConfig {
-  rules?: LinearRuleOverrides;
   connect?: PlatformConnectOption;
 }
 
@@ -85,7 +85,8 @@ export class PlatformLinearIntegration extends PlatformConnectIntegration {
       connectProviders: [{ provider: 'linear', integrationId: 'linear' }],
       ...(intervalMs ? { reconcileIntervalMs: intervalMs } : {}),
     });
-    this.#rules = resolveLinearRules(config.rules);
+    assertNoRuleOverrides('PlatformLinearIntegration', config);
+    this.#rules = defaultLinearRules;
     this.#endpointHost = new URL(this.connect.baseUrl).host;
     this.#migration = new PlatformLinearMigration({
       connect: () => this.connect,
@@ -184,6 +185,16 @@ export class PlatformLinearIntegration extends PlatformConnectIntegration {
   canPostComments(connection: LinearConnectionRow): boolean {
     const scopes = (connection.scope ?? '').split(/[\s,]+/).filter(Boolean);
     return scopes.some(scope => scope === 'comments:create' || scope === 'write' || scope === 'admin');
+  }
+
+  // Connect does not expose individual token scopes. Linear authorizes the
+  // mutation against the selected workspace's token, not the synthetic row.
+  canEditIssues(_connection: LinearConnectionRow): boolean {
+    return true;
+  }
+
+  resolveIssueTarget(_connection: LinearConnectionRow, issueId: string, sourceId?: string) {
+    return this.intake.resolveIssueTarget(sourceId, issueId);
   }
 
   async checkConnection(_orgId: string): Promise<LinearConnectionCheck> {
@@ -324,7 +335,7 @@ export class PlatformLinearIntegration extends PlatformConnectIntegration {
   }
 
   async agentTools({ requestContext }: { requestContext: RequestContext }): Promise<IntegrationTools> {
-    return buildLinearAgentTools({ requestContext, linear: this as unknown as LinearIntegration });
+    return buildLinearAgentTools({ requestContext, linear: this });
   }
 
   diagnostics(): Record<string, unknown> {

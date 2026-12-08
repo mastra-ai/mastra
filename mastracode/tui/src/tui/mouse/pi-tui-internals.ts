@@ -25,10 +25,6 @@ interface TuiInternals {
   previousLines: string[];
   /** Frame line the hardware cursor is on. */
   hardwareCursorRow: number;
-  /** Frame line at the top of the screen at the last render, and the screen size it was drawn for. */
-  previousViewportTop: number;
-  previousWidth: number;
-  previousHeight: number;
   getTopmostVisibleOverlay(): OverlayEntry | undefined;
   resolveOverlayLayout(
     options: OverlayOptions | undefined,

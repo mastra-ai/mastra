@@ -6,6 +6,7 @@ import {
   knowledgeSearchTermWeights,
   knowledgeSearchWords,
   KnowledgeInvalidCursorError,
+  knowledgeItemLinkLimit,
 } from '@internal/core/knowledge-compat';
 import type { KnowledgeSearchRank } from '@internal/core/knowledge-compat';
 import { coreFeatures } from '@mastra/core/features';
@@ -1263,6 +1264,18 @@ export class MySQLKnowledgePages implements KnowledgePageStore {
     return rows.map(row => String(row.fromPageId));
   }
 
+  async listPageBodyLinkSourcesByRef(input: { refs: string[]; toPageIds: string[] }): Promise<string[]> {
+    const refs = [...new Set(input.refs)];
+    const targets = [...new Set(input.toPageIds)];
+    if (!refs.length || !targets.length) return [];
+    const rows = await this.#query(
+      this.#read,
+      `SELECT DISTINCT fromPageId FROM ${T.links} WHERE toPageId IN ${JV} AND ref IN ${JV}`,
+      [jsonList(targets), jsonList(refs)],
+    );
+    return rows.map(row => String(row.fromPageId));
+  }
+
   /**
    * Every resolved link touching `ids` whose both ends are live and readable, one row per
    * (from, to, kind); no self-links. Note links go through the same visible-note rule as listNotes.
@@ -1340,6 +1353,27 @@ export class MySQLKnowledgePages implements KnowledgePageStore {
     );
     for (const row of rows) counts[String(row.id)] = { in: Number(row.inCount), out: Number(row.outCount) };
     return counts;
+  }
+
+  // This store keeps no sequences, so no link can name a timeline item.
+  async listItemLinkWindow(input: {
+    pageId: string;
+    itemIds: string[];
+    read: KnowledgeReadScope;
+    limit?: number;
+  }): Promise<never[]> {
+    knowledgeItemLinkLimit(input.limit);
+    return [];
+  }
+
+  // No sequences here either, so no item links a page.
+  async listItemLinksTo(input: {
+    pageId: string;
+    read: KnowledgeReadScope;
+    limit?: number;
+  }): Promise<{ edges: never[]; more: false }> {
+    knowledgeItemLinkLimit(input.limit);
+    return { edges: [], more: false };
   }
 
   async listPageLinks(input: {

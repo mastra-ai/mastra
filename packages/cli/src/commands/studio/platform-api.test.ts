@@ -1,4 +1,5 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { API_TOKEN_REJECTED_MESSAGE } from '../auth/client.js';
 
 const mockGET = vi.fn();
 const mockPOST = vi.fn();
@@ -19,6 +20,10 @@ vi.mock('../auth/client.js', async importOriginal => {
     }),
   };
 });
+
+vi.mock('../auth/credentials.js', () => ({
+  getToken: vi.fn(),
+}));
 
 beforeEach(() => {
   vi.resetAllMocks();
@@ -163,6 +168,23 @@ describe('uploadDeploy', () => {
     expect(mockFetch).toHaveBeenCalledTimes(1);
     expect(mockFetch.mock.calls[0]![0]).toBe('https://storage.example.com/signed-url');
     expect(mockFetch.mock.calls[0]![1].method).toBe('PUT');
+  });
+
+  it("leaves out x-project-name when the name can't be a header", async () => {
+    vi.stubGlobal('fetch', vi.fn().mockResolvedValueOnce({ ok: true }));
+    mockPOST
+      .mockResolvedValueOnce({
+        data: { deploy: { id: 'dep-1', status: 'starting', uploadUrl: 'https://storage.example.com/signed-url' } },
+        response: { status: 202 },
+      })
+      .mockResolvedValueOnce({ data: { status: 'ok' }, response: { status: 200 } });
+
+    const { uploadDeploy } = await import('./platform-api.js');
+    await uploadDeploy('tok', 'org-1', 'proj-1', Buffer.from('zip-data'), { projectName: '应用' });
+
+    const header = mockPOST.mock.calls[0]![1].params.header as Record<string, string | undefined>;
+    expect(header['x-project-name']).toBeUndefined();
+    expect(header['x-project-id']).toBe('proj-1');
   });
 
   it('omits disablePlatformObservability from deploy body when not provided', async () => {
@@ -311,5 +333,37 @@ describe('pollDeploy', () => {
 
     await rejection;
     expect(mockGET).toHaveBeenCalledTimes(1);
+  });
+
+  it('stops polling with token guidance when MASTRA_API_TOKEN is rejected', async () => {
+    vi.stubEnv('MASTRA_API_TOKEN', 'sk_env_token');
+    vi.stubGlobal('fetch', vi.fn().mockResolvedValue({ ok: false }));
+    const { getToken } = await import('../auth/credentials.js');
+    mockGET.mockResolvedValue({ data: undefined, error: { detail: 'Unauthorized' }, response: { status: 401 } });
+
+    const { pollDeploy } = await import('./platform-api.js');
+    await expect(pollDeploy('d1', 'sk_env_token', 'org-1', 10000)).rejects.toThrow(API_TOKEN_REJECTED_MESSAGE);
+    expect(mockGET).toHaveBeenCalledTimes(1);
+    expect(getToken).not.toHaveBeenCalled();
+    vi.unstubAllEnvs();
+  });
+
+  it('reacquires a login session token after a status 401 and keeps polling', async () => {
+    vi.stubEnv('MASTRA_API_TOKEN', 'sk_env_token');
+    vi.stubGlobal('fetch', vi.fn().mockResolvedValue({ ok: false }));
+    const { getToken } = await import('../auth/credentials.js');
+    vi.mocked(getToken).mockResolvedValue('refreshed-token');
+    mockGET
+      .mockResolvedValueOnce({ data: undefined, error: { detail: 'Unauthorized' }, response: { status: 401 } })
+      .mockResolvedValueOnce({
+        data: { deploy: { id: 'd1', status: 'running', instanceUrl: null, error: null } },
+        error: undefined,
+        response: { status: 200 },
+      });
+
+    const { pollDeploy } = await import('./platform-api.js');
+    await expect(pollDeploy('d1', 'session-token', 'org-1', 10000)).resolves.toMatchObject({ status: 'running' });
+    expect(getToken).toHaveBeenCalledTimes(1);
+    vi.unstubAllEnvs();
   });
 });

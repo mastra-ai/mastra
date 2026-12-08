@@ -64,7 +64,8 @@ export * from './routes';
 export { applyMcpRequestAuth, buildMcpAuthInfoFromRequestContext } from './mcp-auth';
 export type { McpAuthInfo, SetMcpRequestAuth } from './mcp-auth';
 export { propagateRequestAbort } from './mcp-disconnect';
-export { BUILTIN_MCP_HTTP_ROUTE, resolveServerRoute } from '../mcp/route';
+export { BUILTIN_MCP_HTTP_ROUTE, BUILTIN_MCP_SERVER_CARD_ROUTE, resolveServerRoute } from '../mcp/route';
+export { isBuiltinMCPServerCardServed } from '../mcp/config';
 export {
   checkMCPAudience,
   createMCPOAuthMetadataRoutes,
@@ -756,13 +757,7 @@ export abstract class MastraServer<TApp, TRequest, TResponse> extends MastraServ
    * Gets the effective FGA provider for the current request based on auth mode.
    */
   protected getEffectiveFGAProvider(requestContext: RequestContext) {
-    const authMode = requestContext.get(MASTRA_AUTH_MODE_KEY) as MastraAuthMode | undefined;
-
-    if (authMode === 'studio') {
-      return this.mastra.getStudio?.()?.fga ?? this.mastra.getServer()?.fga;
-    }
-
-    return this.mastra.getServer()?.fga;
+    return getFGAProvider(this.mastra, requestContext);
   }
 
   /**
@@ -1009,7 +1004,7 @@ export abstract class MastraServer<TApp, TRequest, TResponse> extends MastraServ
 
     const publicRoutes = SERVER_ROUTES.filter(r => r.requiresAuth === false).map(r => ({
       method: r.method.toUpperCase(),
-      pattern: `${prefix}${r.path}`,
+      pattern: `${prefix}${resolveServerRoute(r, this.mastra, SERVER_ROUTES).path}`,
     }));
 
     if (isMCPOAuthDiscoveryEnabled(this.mastra)) {
@@ -2223,7 +2218,7 @@ async function runRoutePipeline(
           ...context,
         }
       : context;
-    return { ok: true, result: await route.handler({ ...params, ...serverContext }) };
+    return { ok: true, result: await route.handler({ ...params, ...serverContext, waitUntil: context.waitUntil }) };
   } catch (error) {
     const customResponse = policy.customErrorResponses ? getCustomHTTPExceptionResponse(error) : undefined;
     if (customResponse) {
@@ -2357,6 +2352,17 @@ export async function checkRouteFGA(
   requestContext: RequestContext,
   params: Record<string, unknown>,
 ): Promise<{ status: number; error: string; message: string } | null> {
+  // Branch routes authorize the complete lineage in their handlers and deliberately translate
+  // denied access to BRANCH_NOT_FOUND so the route preflight must not disclose the target thread.
+  if (
+    route.path === '/memory/threads/:threadId/branch' ||
+    route.path === '/memory/threads/:threadId/parent' ||
+    route.path === '/memory/threads/:threadId/branches' ||
+    route.path === '/memory/threads/:threadId/branch-history'
+  ) {
+    return null;
+  }
+
   // Use request context to determine which FGA provider to use (studio vs server)
   const fgaProvider = getFGAProvider(mastra, requestContext);
   if (!fgaProvider) return null;

@@ -55,6 +55,7 @@ import {
   isQueueThreadId,
   OBSERVATIONAL_MEMORY_TABLE_SCHEMA,
   pendingQueueThreadId,
+  queuedQueueThreadId,
   takenQueueThreadId,
   resolveRunFence,
   RUN_FENCING_TABLE_SCHEMAS,
@@ -157,6 +158,14 @@ function addSqliteMetadataValuePredicate(
     `CASE WHEN json_valid(content) THEN json_type(content, ?) = ? AND json_extract(content, ?) = ? ELSE 0 END`,
   );
   params.push(path, value ? 'true' : 'false', path, value ? 1 : 0);
+}
+
+/**
+ * Carries an error thrown by an `updateThreadMetadata` callback past the write retry, which would
+ * otherwise rerun the callback on an error that looks like `SQLITE_BUSY`.
+ */
+class ThreadMetadataCallbackError {
+  constructor(readonly cause: unknown) {}
 }
 
 export class MemoryLibSQL extends MemoryStorage {
@@ -966,7 +975,7 @@ export class MemoryLibSQL extends MemoryStorage {
                     role=excluded.role,
                     type=excluded.type,
                     "resourceId"=excluded."resourceId",
-                    "createdAt"=CASE WHEN thread_id IN (?, ?) THEN excluded."createdAt" ELSE "createdAt" END
+                    "createdAt"=CASE WHEN thread_id IN (?, ?, ?) THEN excluded."createdAt" ELSE "createdAt" END
                 `,
           args: [
             message.id,
@@ -978,6 +987,7 @@ export class MemoryLibSQL extends MemoryStorage {
             message.resourceId,
             pendingQueueThreadId(message.threadId),
             takenQueueThreadId(message.threadId),
+            queuedQueueThreadId(message.threadId),
           ],
         };
       });
@@ -1558,7 +1568,7 @@ export class MemoryLibSQL extends MemoryStorage {
 
       const limitValue = perPageInput === false ? total : perPage;
       const dataResult = await this.#client.execute({
-        sql: `SELECT ${buildSelectColumns(TABLE_THREADS)} ${baseQuery} ORDER BY "${field}" ${direction} LIMIT ? OFFSET ?`,
+        sql: `SELECT ${buildSelectColumns(TABLE_THREADS)} ${baseQuery} ORDER BY "${field}" ${direction}, id ${direction} LIMIT ? OFFSET ?`,
         args: [...queryParams, limitValue, offset],
       });
 
@@ -1638,10 +1648,10 @@ export class MemoryLibSQL extends MemoryStorage {
     fence?: RunFence;
   }): Promise<StorageThreadType> {
     const check = this.#runFenceCheck(fence, 'updateThread');
-    const thread = await this.getThreadById({ threadId: id });
-    if (!thread) {
-      throw new MastraError({
-        id: createStorageErrorId('LIBSQL', 'UPDATE_THREAD', 'NOT_FOUND'),
+    const notFoundId = createStorageErrorId('LIBSQL', 'UPDATE_THREAD', 'NOT_FOUND');
+    const notFound = () =>
+      new MastraError({
+        id: notFoundId,
         domain: ErrorDomain.STORAGE,
         category: ErrorCategory.USER,
         text: `Thread ${id} not found`,
@@ -1650,32 +1660,8 @@ export class MemoryLibSQL extends MemoryStorage {
           threadId: id,
         },
       });
-    }
-
-    const now = new Date();
-    const updatedThread = {
-      ...thread,
-      title: title ?? thread.title,
-      metadata: {
-        ...thread.metadata,
-        ...metadata,
-      },
-      updatedAt: now,
-    };
-
-    try {
-      await this.#fencedWrite('updateThread', check, writer =>
-        writer.execute({
-          // COALESCE so an omitted title leaves the stored one alone.
-          sql: `UPDATE ${TABLE_THREADS} SET title = COALESCE(?, title), metadata = jsonb(?), updatedAt = ? WHERE id = ?`,
-          args: [title ?? null, JSON.stringify(updatedThread.metadata), now.toISOString(), id],
-        }),
-      );
-
-      return updatedThread;
-    } catch (error) {
-      if (isRunFenceConflictError(error)) throw error;
-      throw new MastraError(
+    const updateFailed = (error: unknown) =>
+      new MastraError(
         {
           id: createStorageErrorId('LIBSQL', 'UPDATE_THREAD', 'FAILED'),
           domain: ErrorDomain.STORAGE,
@@ -1685,7 +1671,151 @@ export class MemoryLibSQL extends MemoryStorage {
         },
         error,
       );
+
+    const now = new Date();
+    if (metadata === undefined) {
+      // Leave the metadata column alone: rewriting it from an earlier read would
+      // drop a metadata write that landed in between.
+      let row: Record<string, unknown> | undefined;
+      try {
+        const result = await this.#fencedWrite('updateThread', check, writer =>
+          writer.execute({
+            sql: `UPDATE ${TABLE_THREADS} SET title = COALESCE(?, title), updatedAt = ? WHERE id = ?
+                  RETURNING id, resourceId, title, json(metadata) AS metadata, createdAt`,
+            args: [title ?? null, now.toISOString(), id],
+          }),
+        );
+        row = result.rows[0];
+      } catch (error) {
+        if (isRunFenceConflictError(error)) throw error;
+        throw updateFailed(error);
+      }
+      if (!row) throw notFound();
+      return {
+        id: row.id as string,
+        resourceId: row.resourceId as string,
+        title: row.title as string,
+        // Base spread a NULL column into {}; keep returning an object.
+        metadata: typeof row.metadata === 'string' ? JSON.parse(row.metadata) : ((row.metadata as any) ?? {}),
+        createdAt: new Date(row.createdAt as string),
+        updatedAt: now,
+      };
     }
+
+    try {
+      // Read, merge and write in one write transaction. BEGIN IMMEDIATE holds the database write
+      // lock from the read through the update, so a writer in this or another process cannot commit
+      // in between and have its metadata keys dropped. A retry reruns the whole transaction.
+      return await this.#db.executeWriteOperationWithRetry(
+        () =>
+          inWriteTransaction(this.#client, async tx => {
+            if (check) await assertRunFence(tx, check);
+            const thread = await this.#readThreadInTransaction(tx, id);
+            if (!thread) throw notFound();
+
+            const updatedThread: StorageThreadType = {
+              ...thread,
+              title: title ?? thread.title,
+              metadata: { ...thread.metadata, ...metadata },
+              updatedAt: now,
+            };
+            await tx.execute({
+              // COALESCE so an omitted title leaves the stored one alone.
+              sql: `UPDATE ${TABLE_THREADS} SET title = COALESCE(?, title), metadata = jsonb(?), updatedAt = ? WHERE id = ?`,
+              args: [title ?? null, JSON.stringify(updatedThread.metadata), now.toISOString(), id],
+            });
+            return updatedThread;
+          }),
+        'updateThread',
+      );
+    } catch (error) {
+      if (isRunFenceConflictError(error)) throw error;
+      // Our own NOT_FOUND carries a 404 callers depend on; never re-wrap it.
+      if (error instanceof MastraError && error.id === notFoundId) throw error;
+      throw updateFailed(error);
+    }
+  }
+
+  /**
+   * Cross-process atomic metadata read-modify-write: the write transaction holds the database
+   * write lock from the read through the write, so `update` sees every key a concurrent writer
+   * already committed and none is dropped. A retry reruns the transaction, `update` included.
+   */
+  override async updateThreadMetadata({
+    id,
+    resourceId,
+    update,
+    fence,
+  }: {
+    id: string;
+    resourceId?: string;
+    update: (thread: StorageThreadType) => Record<string, unknown> | undefined;
+    fence?: RunFence;
+  }): Promise<StorageThreadType | null> {
+    const check = this.#runFenceCheck(fence, 'updateThreadMetadata');
+    try {
+      return await this.#db.executeWriteOperationWithRetry(
+        () =>
+          inWriteTransaction(this.#client, async tx => {
+            const thread = await this.#readThreadInTransaction(tx, id, resourceId);
+            if (!thread) return null;
+
+            let patch: Record<string, unknown> | undefined;
+            try {
+              patch = update(thread);
+            } catch (error) {
+              throw new ThreadMetadataCallbackError(error);
+            }
+            if (!patch) return thread;
+
+            // Only a write needs the fence; a missing thread or a no-op returns as before.
+            if (check) await assertRunFence(tx, check);
+            const now = new Date();
+            const metadata = { ...thread.metadata, ...patch };
+            await tx.execute({
+              // A metadata-only write leaves the title alone.
+              sql: `UPDATE ${TABLE_THREADS} SET metadata = jsonb(?), updatedAt = ? WHERE id = ?`,
+              args: [JSON.stringify(metadata), now.toISOString(), id],
+            });
+            return { ...thread, metadata, updatedAt: now };
+          }),
+        'updateThreadMetadata',
+      );
+    } catch (error) {
+      if (isRunFenceConflictError(error)) throw error;
+      // `update` runs inside the transaction; whatever it throws reaches the caller unchanged, as
+      // in the base implementation and pg, after the transaction rolled back.
+      if (error instanceof ThreadMetadataCallbackError) throw error.cause;
+      if (error instanceof MastraError) throw error;
+      throw new MastraError(
+        {
+          id: createStorageErrorId('LIBSQL', 'UPDATE_THREAD_METADATA', 'FAILED'),
+          domain: ErrorDomain.STORAGE,
+          category: ErrorCategory.THIRD_PARTY,
+          text: `Failed to update metadata of thread ${id}`,
+          details: { threadId: id },
+        },
+        error,
+      );
+    }
+  }
+
+  /** Reads a thread through `tx`, projecting `jsonb` metadata through `json(...)` like `getThreadById`. */
+  async #readThreadInTransaction(tx: Transaction, id: string, resourceId?: string): Promise<StorageThreadType | null> {
+    const result = await tx.execute({
+      sql: `SELECT ${buildSelectColumns(TABLE_THREADS)} FROM "${TABLE_THREADS}" WHERE id = ?${resourceId !== undefined ? ' AND "resourceId" = ?' : ''}`,
+      args: resourceId !== undefined ? [id, resourceId] : [id],
+    });
+    const row = result.rows[0];
+    if (!row) return null;
+    return {
+      id: row.id as string,
+      resourceId: row.resourceId as string,
+      title: row.title as string,
+      metadata: typeof row.metadata === 'string' ? JSON.parse(row.metadata) : (row.metadata as any),
+      createdAt: new Date(row.createdAt as string),
+      updatedAt: new Date(row.updatedAt as string),
+    };
   }
 
   async deleteThread({ threadId }: { threadId: string }): Promise<void> {
@@ -1700,8 +1830,13 @@ export class MemoryLibSQL extends MemoryStorage {
         this.#client.batch(
           [
             {
-              sql: `DELETE FROM ${TABLE_MESSAGES} WHERE thread_id IN (?, ?, ?)`,
-              args: [threadId, pendingQueueThreadId(threadId), takenQueueThreadId(threadId)],
+              sql: `DELETE FROM ${TABLE_MESSAGES} WHERE thread_id IN (?, ?, ?, ?)`,
+              args: [
+                threadId,
+                pendingQueueThreadId(threadId),
+                takenQueueThreadId(threadId),
+                queuedQueueThreadId(threadId),
+              ],
             },
             { sql: `DELETE FROM ${TABLE_THREADS} WHERE id = ?`, args: [threadId] },
           ],
@@ -1900,11 +2035,21 @@ export class MemoryLibSQL extends MemoryStorage {
   async setSignalRun({ threadId, runId }: { threadId: string; runId: string }): Promise<void> {
     assertNotQueueThreadId(threadId, 'setSignalRun');
     try {
+      // Any change of the recorded run releases the queued rows, also from none: a store that
+      // predates queued rows clears the run on close without releasing them. The move reads the
+      // previous run before the second statement replaces it.
       await this.#write('setSignalRun', () =>
-        this.#client.execute({
-          sql: `UPDATE "${TABLE_THREADS}" SET "signalRunId" = ? WHERE id = ?`,
-          args: [runId, threadId],
-        }),
+        this.#client.batch(
+          [
+            {
+              sql: `UPDATE "${TABLE_MESSAGES}" SET thread_id = ?
+                    WHERE thread_id = ? AND EXISTS (SELECT 1 FROM "${TABLE_THREADS}" WHERE id = ? AND "signalRunId" IS NOT ?)`,
+              args: [pendingQueueThreadId(threadId), queuedQueueThreadId(threadId), threadId, runId],
+            },
+            { sql: `UPDATE "${TABLE_THREADS}" SET "signalRunId" = ? WHERE id = ?`, args: [runId, threadId] },
+          ],
+          'write',
+        ),
       );
     } catch (error) {
       throw this.#pendingSignalError('SET_SIGNAL_RUN', error, { threadId, runId });
@@ -1928,9 +2073,11 @@ export class MemoryLibSQL extends MemoryStorage {
   async enqueuePendingSignal({
     message,
     toRunId,
+    queued,
   }: {
     message: MastraDBMessage;
     toRunId?: string;
+    queued?: boolean;
   }): Promise<'accepted' | 'run-closed' | 'thread-not-found'> {
     if (!message.threadId) throw new Error('Thread ID is required');
     if (!message.resourceId) throw new Error('Resource ID is required');
@@ -1938,9 +2085,12 @@ export class MemoryLibSQL extends MemoryStorage {
 
     const createdAt = message.createdAt || new Date();
     // The row has no resource until the save moves it to its thread.
+    const pendingId = pendingQueueThreadId(message.threadId);
+    // A run-scoped send only lands while that run is the signal run, so a queued one is always queued.
+    const targetId = queued && toRunId !== undefined ? queuedQueueThreadId(message.threadId) : pendingId;
     const row: InValue[] = [
       message.id,
-      pendingQueueThreadId(message.threadId),
+      targetId,
       typeof message.content === 'object' ? JSON.stringify(message.content) : message.content,
       message.role,
       message.type || 'v2',
@@ -1950,6 +2100,17 @@ export class MemoryLibSQL extends MemoryStorage {
     const insert = `INSERT INTO "${TABLE_MESSAGES}" (id, thread_id, content, role, type, "createdAt")`;
 
     try {
+      if (toRunId === undefined && queued) {
+        // The thread's signal run is read in the insert's own statement, so a close lands before or after it.
+        await this.#write('enqueuePendingSignal', () =>
+          this.#client.execute({
+            sql: `${insert} SELECT ?, CASE WHEN EXISTS (SELECT 1 FROM "${TABLE_THREADS}" WHERE id = ? AND "signalRunId" IS NOT NULL) THEN ? ELSE ? END, ?, ?, ?, ?
+                  WHERE 1 ON CONFLICT(id) DO NOTHING`,
+            args: [row[0]!, message.threadId!, queuedQueueThreadId(message.threadId!), pendingId, ...row.slice(2)],
+          }),
+        );
+        return 'accepted';
+      }
       if (toRunId === undefined) {
         await this.#write('enqueuePendingSignal', () =>
           this.#client.execute({
@@ -2057,6 +2218,11 @@ export class MemoryLibSQL extends MemoryStorage {
               args: [pendingQueueThreadId(threadId), takenThreadId, threadId, runId],
             },
             {
+              sql: `UPDATE "${TABLE_MESSAGES}" SET thread_id = ?
+                    WHERE thread_id = ? AND EXISTS (SELECT 1 FROM "${TABLE_THREADS}" WHERE id = ? AND "signalRunId" = ?)`,
+              args: [pendingQueueThreadId(threadId), queuedQueueThreadId(threadId), threadId, runId],
+            },
+            {
               sql: `UPDATE "${TABLE_THREADS}" SET "signalRunId" = NULL WHERE id = ? AND "signalRunId" = ?`,
               args: [threadId, runId],
             },
@@ -2082,12 +2248,13 @@ export class MemoryLibSQL extends MemoryStorage {
     if (ids.length === 0) return [];
     // Both statements test the signal run in the batch's transaction, so a `setSignalRun` lands before or after both.
     const named =
-      `thread_id = ? AND id IN (SELECT value FROM json_each(?))` +
+      `thread_id IN (?, ?) AND id IN (SELECT value FROM json_each(?))` +
       (forRunId === undefined
         ? ''
         : ` AND NOT EXISTS (SELECT 1 FROM "${TABLE_THREADS}" WHERE id = ? AND "signalRunId" IS NOT NULL AND "signalRunId" <> ?)`);
     const args = [
       pendingQueueThreadId(threadId),
+      queuedQueueThreadId(threadId),
       JSON.stringify(ids),
       ...(forRunId === undefined ? [] : [threadId, forRunId]),
     ];
@@ -2113,8 +2280,8 @@ export class MemoryLibSQL extends MemoryStorage {
     try {
       const result = await this.#client.execute({
         sql: `SELECT id, content, role, type, "createdAt", thread_id, ${THREAD_RESOURCE_ID_COLUMN}
-              FROM "${TABLE_MESSAGES}" WHERE thread_id = ?`,
-        args: [threadId, pendingQueueThreadId(threadId)],
+              FROM "${TABLE_MESSAGES}" WHERE thread_id IN (?, ?)`,
+        args: [threadId, pendingQueueThreadId(threadId), queuedQueueThreadId(threadId)],
       });
       return this.#parseSignalRows(threadId, result.rows);
     } catch (error) {
@@ -2208,7 +2375,7 @@ export class MemoryLibSQL extends MemoryStorage {
       lastBufferedAtTime: row.lastBufferedAtTime ? new Date(String(row.lastBufferedAtTime)) : null,
       config: row.config ? JSON.parse(row.config) : {},
       metadata: row.metadata ? JSON.parse(row.metadata) : undefined,
-      observedMessageIds: row.observedMessageIds ? JSON.parse(row.observedMessageIds) : undefined,
+      observedMessageIds: parseObservedMessageIds(row.observedMessageIds),
       observedTimezone: row.observedTimezone || undefined,
       supersededBy: row.supersededBy ?? null,
     };
@@ -2354,6 +2521,7 @@ export class MemoryLibSQL extends MemoryStorage {
     observations: string,
     tokenCount: number,
     newRecordId: string | undefined,
+    snapshotMetadata?: Record<string, unknown>,
   ): Promise<ObservationalMemoryRecord | typeof OM_CAS_CONFLICT> {
     const stored = storedRow.record;
     const id = newRecordId ?? crypto.randomUUID();
@@ -2384,7 +2552,8 @@ export class MemoryLibSQL extends MemoryStorage {
       lastBufferedAtTokens: stored.lastBufferedAtTokens,
       lastBufferedAtTime: stored.lastBufferedAtTime,
       config: stored.config,
-      metadata: stored.metadata,
+      // The caller's staged metadata (the durable observation cursor) is newer than the stored copy.
+      metadata: snapshotMetadata ? { ...(stored.metadata ?? {}), ...snapshotMetadata } : stored.metadata,
       observedTimezone: stored.observedTimezone,
       supersededBy: null,
     };
@@ -2788,7 +2957,13 @@ export class MemoryLibSQL extends MemoryStorage {
           });
           // The text was rewritten (not only appended to) since the snapshot: the reflection is stale.
           if (!plan) return stored;
-          return this.#rollOverObservationalMemory(row, plan.observations, plan.tokenCount, input.newRecordId);
+          return this.#rollOverObservationalMemory(
+            row,
+            plan.observations,
+            plan.tokenCount,
+            input.newRecordId,
+            currentRecord.metadata,
+          );
         },
         'createReflectionGeneration',
       );
@@ -3520,4 +3695,14 @@ export class MemoryLibSQL extends MemoryStorage {
       );
     }
   }
+}
+
+/**
+ * Databases that gained the observedMessageIds column through a migration got a '{}' default, so rows
+ * written without the column (such as reflection generations) read back as an object. Only arrays count.
+ */
+function parseObservedMessageIds(value: unknown): string[] | undefined {
+  if (typeof value !== 'string' || !value) return undefined;
+  const parsed = JSON.parse(value);
+  return Array.isArray(parsed) ? parsed : undefined;
 }

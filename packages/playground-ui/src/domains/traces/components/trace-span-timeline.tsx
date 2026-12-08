@@ -7,7 +7,6 @@ import type { TraceStreamingTimings } from '../utils/timeline-markers';
 import { SpanRows } from './span-rows';
 import { SpanTimelineRow, TimelineGridlines } from './span-timeline-row';
 import { TimelineTimingRows } from './trace-span-timeline-markers';
-import { TraceSpanTreeLoading } from './trace-span-tree';
 import { Txt } from '@/ds/components/Txt';
 import { cn } from '@/lib/utils';
 
@@ -22,7 +21,6 @@ export type TraceSpanTimelineProps = {
   hierarchicalSpans: UISpan[];
   onSpanClick: (id: string) => void;
   selectedSpanId?: string;
-  isLoading?: boolean;
   fadedTypes?: string[];
   expandedSpanIds?: string[];
   setExpandedSpanIds?: Dispatch<SetStateAction<string[]>>;
@@ -44,7 +42,6 @@ export function TraceSpanTimeline({
   hierarchicalSpans = [],
   onSpanClick,
   selectedSpanId,
-  isLoading,
   fadedTypes,
   expandedSpanIds,
   setExpandedSpanIds,
@@ -53,8 +50,6 @@ export function TraceSpanTimeline({
   leadingSlot,
   streamingTimings,
 }: TraceSpanTimelineProps) {
-  if (isLoading) return <TraceSpanTreeLoading />;
-
   const overallLatency = getOverallLatency(hierarchicalSpans);
   const markers = getTimelineMarkersLayout(hierarchicalSpans, overallLatency, streamingTimings);
 
@@ -72,11 +67,12 @@ export function TraceSpanTimeline({
                 tone="muted"
                 as="span"
                 variant="meta"
+                wrap="nowrap"
                 key={tick}
                 style={{ left: `${tick * 100}%` }}
                 // Each label sits just after its gridline; the last one lands in the track's right padding.
                 className={cn(
-                  'absolute top-0.5 px-1.5 whitespace-nowrap',
+                  'absolute top-0.5 ml-1.5',
                   index > 0 && index < TIMELINE_TICKS.length - 1 && 'hidden sm:inline',
                 )}
               >

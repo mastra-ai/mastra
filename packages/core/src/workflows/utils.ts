@@ -713,7 +713,8 @@ export const createRestartExecutionParams = ({
       snapshot.status === 'pending' &&
       snapshot.context &&
       Object.prototype.hasOwnProperty.call(snapshot.context, 'input');
-    if (hasPendingInput) {
+    // An evented start no worker took yet is `pending` and marked as started, with or without input.
+    if (hasPendingInput || (snapshot.status === 'pending' && snapshot.startRequested === true)) {
       //possible the server died just before the nested workflow execution started.
       //only nested workflows have input data in context when it's still pending
       nestedWorkflowPending = true;
