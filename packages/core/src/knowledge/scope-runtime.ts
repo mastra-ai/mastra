@@ -27,6 +27,7 @@ import type {
 } from './declarations';
 import { knowledgeHiddenItemTypes, knowledgeItemTypeRules } from './item-types';
 import { refreshKnowledgeLinksTo, updateKnowledgeLinks } from './links';
+import { KnowledgeNotFoundError } from './run';
 
 /** Why a run can or can't reach a scope or page. See {@link Knowledge.explainAccess}. @experimental */
 export interface KnowledgeAccessExplanation {
@@ -50,7 +51,10 @@ type HeldPrincipals = Map<string, Array<{ principal: string; params: ScopeMatch[
 /** The addresses a write-run start looked up, and the scope pages it found or wrote since. */
 type KnownScopes = { looked: Set<string>; byAddress: Map<string, KnowledgePage>; byId: Map<string, KnowledgePage> };
 type MaterializeRun = {
+  /** Held principals a write may place scopes under: the run's, minus scopes its `none` rules hide. */
   held: HeldPrincipals;
+  /** The run's principals, to check `none` rules against. */
+  principals: readonly string[];
   known?: KnownScopes;
   /** Writes through this storage (a transaction view) instead of the runtime's own. */
   storage?: KnowledgeStorage;
@@ -62,7 +66,7 @@ type MaterializeRun = {
 export const KNOWLEDGE_STORE_DECLARATIONS_TTL_MS = 30_000;
 
 /** Declaration fields that read and authorize the same whether or not the scope exists yet. */
-const DEFERRABLE = new Set(['access', 'belongsTo', 'pinnedContextPriority']);
+const DEFERRABLE = new Set(['access', 'belongsTo', 'exclusive', 'pinnedContextPriority']);
 
 /** Declaration-backed access and lazy scope creation shared by the Knowledge lifecycle and tools. @internal */
 export class KnowledgeScopeRuntime {
@@ -448,7 +452,7 @@ export class KnowledgeScopeRuntime {
   ): Promise<KnowledgePage> {
     this.validatePrincipals(principals);
     await this.checkDeclarations();
-    return this.#materialize(address, principals, provenance, [], { held: this.#held(principals) });
+    return this.#materialize(address, principals, provenance, [], { held: this.#heldFor(principals), principals });
   }
 
   /**
@@ -464,7 +468,7 @@ export class KnowledgeScopeRuntime {
     provenance: KnowledgeProvenance,
     principals: readonly string[] = [],
   ): Promise<{ scope: KnowledgePage; wrote: boolean }> {
-    const run: MaterializeRun = { held: this.#held(principals), storage, wrote: false };
+    const run: MaterializeRun = { held: this.#heldFor(principals), principals, storage, wrote: false };
     const scope = await this.#materialize(address, principals, provenance, [], run);
     return { scope, wrote: run.wrote === true };
   }
@@ -495,11 +499,18 @@ export class KnowledgeScopeRuntime {
       known.byAddress.set(row.address!, row);
       known.byId.set(row.id, row);
     }
-    const run = { held: this.#held(principals), known };
+    const run: MaterializeRun = { held: this.#heldFor(principals), principals, known };
     const now = options.deferOnWrite
       ? addresses.filter(address => known.byAddress.has(address) || !this.defersOnWrite(address))
       : addresses;
-    for (const address of now) await this.#materialize(address, principals, provenance, [], run);
+    for (const address of now) {
+      try {
+        await this.#materialize(address, principals, provenance, [], run);
+      } catch (error) {
+        // A held scope the run's `none` rules hide gets no row from this run; the run starts without it.
+        if (!(error instanceof KnowledgeNotFoundError)) throw error;
+      }
+    }
   }
 
   /**
@@ -529,7 +540,7 @@ export class KnowledgeScopeRuntime {
     if (!match) return undefined;
     if (match.compiled.child) return address.slice(0, address.lastIndexOf('/'));
     if (!match.compiled.belongsTo) return undefined;
-    const candidates = this.#belongsToCandidates(match, this.#held(principals));
+    const candidates = this.#belongsToCandidates(match, this.#heldFor(principals));
     return candidates.length === 1 && candidates[0] !== address ? candidates[0] : undefined;
   }
 
@@ -544,6 +555,16 @@ export class KnowledgeScopeRuntime {
       held.set(match.compiled.key, group);
     }
     return held;
+  }
+
+  /** {@link #held} without the principals whose own scope `principals`' `none` rules hide. */
+  #heldFor(principals: readonly string[]): HeldPrincipals {
+    return this.#held(principals.filter(principal => !this.#denied(principals, principal)));
+  }
+
+  /** Whether `principals`' `none` rules hide the scope at `address` (placed under `parentAddress`). */
+  #denied(principals: readonly string[], address: string, parentAddress?: string | null): boolean {
+    return knowledgeAccessDenials(this.compiled, principals, { address, parentAddress }).length > 0;
   }
 
   #belongsToCandidates(match: ScopeMatch, held: HeldPrincipals): string[] {
@@ -569,6 +590,9 @@ export class KnowledgeScopeRuntime {
       throw new KnowledgeDeclarationError(`Knowledge scope "${address}" does not match a declared scope type.`);
     if (ancestors.includes(address))
       throw new KnowledgeDeclarationError(`Knowledge scope placement cycle at "${address}".`);
+    // A hidden scope looks missing to this run, and the run never creates it. A `belongsTo` scope is
+    // checked once placed, since its `none` rules can bind through the parent.
+    if (!match.compiled.belongsTo && this.#denied(run.principals, address)) throw new KnowledgeNotFoundError(address);
     const storage = run.storage ?? (await this.getStorage());
     const known = run.known;
     const lookUp = async (scope: string) =>
@@ -615,13 +639,22 @@ export class KnowledgeScopeRuntime {
       }
     }
     const declaration = match.compiled.declaration;
+    if (belongsTo) {
+      const parent = parentId
+        ? (known?.byId.get(parentId) ?? (await storage.getPage({ id: parentId, read: 'all' })))
+        : null;
+      if (this.#denied(run.principals, address, parent?.address)) throw new KnowledgeNotFoundError(address);
+    }
+    const children = match.compiled.children.filter(
+      child => !this.#denied(run.principals, `${address}/${child.child!.name}`),
+    );
     // Placed already: nothing to link, and no template pages to restore or child scopes to create.
     if (
       known &&
       existing &&
       parentId === existing.parentId &&
       !declaration.pages?.length &&
-      match.compiled.children.every(child => known.byAddress.has(`${address}/${child.child!.name}`))
+      children.every(child => known.byAddress.has(`${address}/${child.child!.name}`))
     ) {
       return existing;
     }
@@ -632,7 +665,7 @@ export class KnowledgeScopeRuntime {
       name: address,
       description: match.concrete?.description ?? declaration.description,
       parentId,
-      children: match.compiled.children.map(child => ({
+      children: children.map(child => ({
         address: `${address}/${child.child!.name}`,
         declaration: child.key,
         name: child.child!.name,
@@ -648,7 +681,7 @@ export class KnowledgeScopeRuntime {
       !existing ||
       result.created ||
       templateCount > 0 ||
-      match.compiled.children.length > 0 ||
+      children.length > 0 ||
       result.scope.parentId !== existing.parentId
     ) {
       run.wrote = true;
