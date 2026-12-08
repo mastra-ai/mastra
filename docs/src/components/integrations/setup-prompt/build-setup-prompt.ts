@@ -65,7 +65,7 @@ function familyLines(family: Family, product: string): FamilyLines {
     case 'observability':
       return {
         register: 'Add the exporter to the `observability` config on the `Mastra` instance, as the guide shows.',
-        verify: `Run the guide's verification step: start the dev server, send an agent a message in Studio, and confirm the trace shows up in ${product}.`,
+        verify: `Run the guide's verification step: start the dev server, send an agent a message in Studio, and confirm the trace shows up in the destination the guide names.`,
       }
     case 'auth':
       return {

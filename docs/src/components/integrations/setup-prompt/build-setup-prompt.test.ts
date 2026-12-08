@@ -148,7 +148,7 @@ describe('buildSetupPrompt', () => {
         "2. Install the packages the guide lists with the project's package manager, skipping any that are already installed.",
         "3. Add any environment variables the guide lists that aren't set yet, and the model provider API key if it isn't set, to .env. Ask me for the values. Never invent credentials.",
         "4. Add the exporter to the \`observability\` config on the \`Mastra\` instance, as the guide shows.",
-        "5. Verify the setup as the guide's verification section describes. Run the guide's verification step: start the dev server, send an agent a message in Studio, and confirm the trace shows up in Langfuse.",
+        "5. Verify the setup as the guide's verification section describes. Run the guide's verification step: start the dev server, send an agent a message in Studio, and confirm the trace shows up in the destination the guide names.",
         "Only make the changes the guide describes. When you're done, list the files you changed and tell me how to check the result.",
       ]
     `)
