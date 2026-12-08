@@ -14,27 +14,26 @@ export interface WorkspaceRootProps {
   children: ReactNode;
 }
 
-/** Folders the user opened, and folders holding the open file that the user closed. */
-interface FolderToggles {
-  opened: ReadonlySet<string>;
-  closed: ReadonlySet<string>;
+/** The open folders, as of the last time the user opened a file or a folder. */
+interface OpenFolders {
+  folders: ReadonlySet<string>;
+  /** The open file at that time. */
+  file?: string;
 }
 
 const isInside = (path: string, folder: string) => folder === '.' || path === folder || path.startsWith(`${folder}/`);
 
-const toggle = (toggles: FolderToggles, folders: string[], open: boolean): FolderToggles => {
-  const opened = new Set(toggles.opened);
-  const closed = new Set(toggles.closed);
-  for (const folder of folders) {
-    if (open) {
-      opened.add(folder);
-      closed.delete(folder);
-    } else {
-      opened.delete(folder);
-      closed.add(folder);
-    }
+/** A file opened since then from outside the browser (a link, back or forward) shows inside its folders. */
+const openFoldersFor = (state: OpenFolders, activeFilePath?: string): ReadonlySet<string> =>
+  state.file === activeFilePath ? state.folders : new Set([...state.folders, ...ancestorsOf(activeFilePath ?? '')]);
+
+const toggle = (folders: ReadonlySet<string>, paths: string[], open: boolean): ReadonlySet<string> => {
+  const next = new Set(folders);
+  for (const path of paths) {
+    if (open) next.add(path);
+    else next.delete(path);
   }
-  return { opened, closed };
+  return next;
 };
 
 /** Holds what the workspace browser shows: the open file, the open folders and the search. */
@@ -46,15 +45,18 @@ export function WorkspaceRoot({
 }: WorkspaceRootProps) {
   const [isSearching, setIsSearching] = useState(false);
   const [query, setQuery] = useState('');
-  const [toggles, setToggles] = useState<FolderToggles>(() => ({
-    opened: new Set(ancestorsOf(activeFilePath ?? '')),
-    closed: new Set(),
+  const [state, setState] = useState<OpenFolders>(() => ({
+    folders: new Set(ancestorsOf(activeFilePath ?? '')),
+    file: activeFilePath,
   }));
+  const openFolders = openFoldersFor(state, activeFilePath);
 
-  // The folders holding the open file show open, unless the user closed them.
-  const revealed = ancestorsOf(activeFilePath ?? '').filter(folder => !toggles.closed.has(folder));
-  const openFolders: ReadonlySet<string> = new Set([...toggles.opened, ...revealed]);
-  const setFolderOpen = (path: string, open: boolean) => setToggles(current => toggle(current, [path], open));
+  // Each change starts from the folders shown now, so the folders a file opened from outside showed stay open.
+  const setFolderOpen = (path: string, open: boolean) =>
+    setState(current => ({
+      folders: toggle(openFoldersFor(current, activeFilePath), [path], open),
+      file: activeFilePath,
+    }));
 
   return (
     <WorkspaceContext
@@ -62,7 +64,10 @@ export function WorkspaceRoot({
         activeFilePath,
         // Opening a file opens its folders, and they stay open once another file is opened.
         setActiveFilePath: path => {
-          setToggles(current => toggle(current, ancestorsOf(path ?? ''), true));
+          setState(current => ({
+            folders: toggle(openFoldersFor(current, activeFilePath), ancestorsOf(path ?? ''), true),
+            file: path,
+          }));
           onActiveFileChange(path);
         },
         isSearching,

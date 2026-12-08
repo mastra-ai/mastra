@@ -16,12 +16,17 @@ const root: Entries = [
   { name: 'src', type: 'directory' },
   { name: 'README.md', type: 'file', size: 20 },
 ];
-const src: Entries = [{ name: 'index.ts', type: 'file', size: 18 }];
+const src: Entries = [
+  { name: 'index.ts', type: 'file', size: 18 },
+  { name: 'util.ts', type: 'file', size: 12 },
+];
 
 interface TreeProps {
   /** What the host has of each folder, by path. A folder missing here is still loading. */
   folders?: Record<string, WorkspaceFolderListing>;
   initialFile?: string;
+  /** A file a link outside the tree opens, as the browser's back and forward buttons do. */
+  linkTo?: string;
   readOnlyPaths?: string[];
   onDelete?: WorkspaceDeleteHandler;
   onCreateDirectory?: WorkspaceCreateDirectoryHandler;
@@ -35,17 +40,20 @@ function HostedTree({ folders = {}, ...handlers }: Pick<TreeProps, 'folders' | '
   return <Workspace.Tree root={root} listings={listings} {...handlers} />;
 }
 
-function Tree({ initialFile, readOnlyPaths, ...props }: TreeProps) {
+function Tree({ initialFile, linkTo, readOnlyPaths, ...props }: TreeProps) {
   const [activeFilePath, setActiveFilePath] = useState(initialFile);
   return (
-    <Workspace.Root
-      activeFilePath={activeFilePath}
-      onActiveFileChange={setActiveFilePath}
-      readOnlyPaths={readOnlyPaths}
-    >
-      <HostedTree {...props} />
-      <Workspace.FilePath />
-    </Workspace.Root>
+    <>
+      {linkTo ? <button onClick={() => setActiveFilePath(linkTo)}>Follow link</button> : null}
+      <Workspace.Root
+        activeFilePath={activeFilePath}
+        onActiveFileChange={setActiveFilePath}
+        readOnlyPaths={readOnlyPaths}
+      >
+        <HostedTree {...props} />
+        <Workspace.FilePath />
+      </Workspace.Root>
+    </>
   );
 }
 
@@ -96,6 +104,31 @@ describe('Workspace.Tree', () => {
 
       expect(treeitem('src').getAttribute('aria-expanded')).toBe('true');
       expect(treeitem('index.ts').getAttribute('aria-selected')).toBe('true');
+    });
+  });
+
+  describe('when a link outside the tree opens a file', () => {
+    const folders: Record<string, WorkspaceFolderListing> = { src: { status: 'loaded', entries: src } };
+
+    it('opens its folders, even one the user closed', () => {
+      render(<Tree initialFile="src/index.ts" linkTo="src/util.ts" folders={folders} />);
+      fireEvent.click(treeitem('src'));
+      expect(treeitem('src').getAttribute('aria-expanded')).toBe('false');
+
+      fireEvent.click(screen.getByRole('button', { name: 'Follow link' }));
+
+      expect(treeitem('src').getAttribute('aria-expanded')).toBe('true');
+      expect(treeitem('util.ts').getAttribute('aria-selected')).toBe('true');
+    });
+
+    it('keeps its folders open once another file is clicked', () => {
+      render(<Tree linkTo="src/index.ts" folders={folders} />);
+      fireEvent.click(screen.getByRole('button', { name: 'Follow link' }));
+
+      fireEvent.click(treeitem('README.md'));
+
+      expect(screen.getByTestId('workspace-file-path').textContent).toBe('README.md');
+      expect(treeitem('src').getAttribute('aria-expanded')).toBe('true');
     });
   });
 
