@@ -1611,8 +1611,48 @@ describe('GitHub session workspace preparation', () => {
         sessionId: 'session-a',
       }),
     ).resolves.toBe('reset');
+    // Counted from here: destroying a local sandbox in `error` lists its
+    // processes, which starts it again inside the Reset.
+    const before = mocks.runSetupCommand.mock.calls.length;
     await sandbox.start!();
 
+    expect(mocks.runSetupCommand).toHaveBeenCalledTimes(before + 1);
+  });
+
+  it('retries a failed marker removal after a Recreate on the next start', async () => {
+    const root = await fs.mkdtemp(path.join(os.tmpdir(), 'factory-recreate-retry-'));
+    tempDirs.push(root);
+    addProject({ setupCommand: 'pnpm i' });
+    const session = addSession({ id: 'session-a' });
+    mocks.runSetupCommand.mockRejectedValueOnce(new SetupCommandError('Setup command failed (exit 1)', 'setup-failed'));
+    await expect(startOnLocalSandbox(root)).rejects.toThrow(/Setup command failed/);
+    __clearSessionSandboxesForTests();
+    Object.assign(session, { sandboxId: null, sandboxWorkdir: '' });
+
+    // The first removal of the markers fails, as when the disk is busy.
+    let removals = 0;
+    await createWorkspaceFactory({
+      sandbox: new CallbackFactorySandbox(ctx => {
+        const local = new LocalSandbox({ workingDirectory: path.join(root, ctx.sessionId) });
+        const run = local.executeCommand.bind(local);
+        local.executeCommand = (async (command: string, ...rest: unknown[]) => {
+          if (command.startsWith('rm -rf') && removals++ === 0) return { exitCode: 1, stdout: '', stderr: 'rm: busy' };
+          return (run as any)(command, ...rest);
+        }) as typeof local.executeCommand;
+        return local;
+      }),
+      github: fakeGithubIntegration() as any,
+    })({ requestContext: createGithubRequestContext('project-1', 'session-a') });
+    const { sandbox } = peekSessionSandbox('session-a')!;
+    const warn = vi.spyOn(console, 'warn').mockImplementation(() => {});
+    onTestFinished(() => warn.mockRestore());
+    await sandbox.start!();
+    expect(mocks.runSetupCommand).toHaveBeenCalledTimes(1);
+
+    await (sandbox as LocalSandbox)._stop();
+    await sandbox.start!();
+
+    expect(removals).toBe(2);
     expect(mocks.runSetupCommand).toHaveBeenCalledTimes(2);
   });
 

@@ -60,6 +60,7 @@ import {
   clearFailedSetupMarkers,
   createEnvironmentSetupHook,
   createSessionSetupHook,
+  dropFailedSetupMarkersOnNextStart,
   evictSessionSandbox,
   getSessionSandbox,
   hasFailedSetupCommand,
@@ -1258,10 +1259,20 @@ export function createWorkspaceFactory(options: CreateWorkspaceFactoryOptions = 
               // Failures recorded against an earlier VM say nothing about a
               // created one. The setup hook reloads those its markers still record.
               if (args.outcome === 'created') clearFailedSetupCommands(session.id);
-              // Before the setup hook reads the markers back.
-              const dropMarkers = takeFailedSetupMarkerDrop(session.id) || dropFailureMarkers;
-              dropFailureMarkers = false;
-              if (dropMarkers) await clearFailedSetupMarkers(sessionEntry);
+              // Before the setup hook reads the markers back. Only a sandbox
+              // whose workdir is known before setup, a local one, can carry
+              // markers from before; a remote VM after a Recreate is empty.
+              // A removal that fails is asked of the next start again, and
+              // the request ends once one succeeds, so later starts keep the
+              // failures they record. A successful one also forgets what an
+              // earlier start read back from those markers.
+              if (takeFailedSetupMarkerDrop(session.id) || dropFailureMarkers) {
+                dropFailureMarkers = false;
+                if (sessionEntry.workdir) {
+                  if (await clearFailedSetupMarkers(sessionEntry)) clearFailedSetupCommands(session.id);
+                  else dropFailedSetupMarkersOnNextStart(session.id);
+                }
+              }
             }
             if (args.outcome === 'created' && builtHeads && sessionEnvironment) {
               options.onSandboxCreated?.(sessionEnvironment.project);
