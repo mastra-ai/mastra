@@ -1948,7 +1948,14 @@ async function recallThreadMessagesPage(memory: MastraMemory, query: Parameters<
     orderBy,
     hideSignals: false,
   });
-  return orderBy.direction === 'DESC' ? { ...result, messages: result.messages.reverse() } : result;
+  if (orderBy.direction !== 'DESC') return result;
+  // `recall`'s ascending sort is stable and keeps messages that share a `createdAt` in the
+  // order the store returned them. A stable descending sort keeps that order too, where a
+  // reverse would flip each tie group against the store's own tie-break.
+  const messages = [...result.messages].sort(
+    (a, b) => new Date(b.createdAt).getTime() - new Date(a.createdAt).getTime(),
+  );
+  return { ...result, messages };
 }
 
 export const LIST_AGENT_CONTROLLER_THREAD_MESSAGES_ROUTE = createRoute({

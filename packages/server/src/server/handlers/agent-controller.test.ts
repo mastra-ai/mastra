@@ -13,6 +13,7 @@ import { z } from 'zod';
 
 import { MASTRA_USER_KEY } from '../constants';
 import { HTTPException } from '../http-exception';
+import { parseRouteQueryParams } from '../server-adapter';
 import { redactStreamChunk } from '../server-adapter/redact';
 import { serializeStreamChunk } from '../server-adapter/serialize';
 import {
@@ -2511,11 +2512,36 @@ describe('agent-controller routes', () => {
   describe('LIST_AGENT_CONTROLLER_THREAD_MESSAGES_ROUTE order and paging', () => {
     const resourceId = 'order-user';
     const threadId = 'order-thread';
-    const ids = ['m1', 'm2', 'm3-reminder', 'm4', 'm5'];
+    const ids = ['m1', 'm2', 'm3-reminder', 'm4', 'm5', 'm6a', 'm6b'];
+    const minute = (n: number) => new Date(Date.UTC(2026, 0, 1, 0, n));
+
+    type ListedPage = { messages: string[]; total: number; page: number; perPage: number | false; hasMore: boolean };
 
     /**
-     * Seeds five messages a minute apart, the third a temporal-gap system reminder, on a
-     * controller that either reads through a real `Memory` or reads its store directly.
+     * Lists a thread's messages the way an HTTP request does: the query arrives as strings
+     * and goes through the route's query schema before the handler sees it.
+     */
+    function lister(mastra: Mastra, listedThreadId: string) {
+      return async (query: Record<string, string>): Promise<ListedPage> => {
+        const parsed = await parseRouteQueryParams(LIST_AGENT_CONTROLLER_THREAD_MESSAGES_ROUTE as any, query);
+        const res = (await LIST_AGENT_CONTROLLER_THREAD_MESSAGES_ROUTE.handler({
+          ...parsed,
+          mastra,
+          controllerId: 'code',
+          sessionId: resourceId,
+          threadId: listedThreadId,
+          requestContext: new RequestContext(),
+        } as any)) as Omit<ListedPage, 'messages'> & { messages: { id: string }[] };
+        return { ...res, messages: res.messages.map(message => message.id) };
+      };
+    }
+
+    const json = (value: unknown) => JSON.stringify(value);
+
+    /**
+     * Seeds messages a minute apart, the third a temporal-gap system reminder and the last two
+     * sharing a `createdAt`, on a controller that either reads through a real `Memory` or reads
+     * its store directly.
      */
     async function setup(withMemory: boolean) {
       const storage = new InMemoryStore();
@@ -2534,7 +2560,7 @@ describe('agent-controller routes', () => {
       });
       await store!.saveMessages({
         messages: ids.map((id, index) => {
-          const createdAt = new Date(Date.UTC(2026, 0, 1, 0, index + 1));
+          const createdAt = minute(Math.min(index + 1, 6));
           if (id === 'm3-reminder') {
             return {
               id,
@@ -2571,65 +2597,86 @@ describe('agent-controller routes', () => {
       { name: 'memory', withMemory: true },
       { name: 'direct store read', withMemory: false },
     ])('returns the same pages and order as before branching ($name)', async ({ withMemory }) => {
-      const mastra = await setup(withMemory);
-      const list = async (query: Record<string, unknown>) => {
-        const res = (await LIST_AGENT_CONTROLLER_THREAD_MESSAGES_ROUTE.handler({
-          mastra,
-          controllerId: 'code',
-          sessionId: resourceId,
-          threadId,
-          requestContext: new RequestContext(),
-          ...query,
-        } as any)) as { messages: { id: string }[]; total: number; page: number; perPage: number | false };
-        return { ...res, messages: res.messages.map(message => message.id) };
-      };
+      const list = lister(await setup(withMemory), threadId);
+      const asc = json({ field: 'createdAt', direction: 'ASC' });
+      const desc = json({ field: 'createdAt', direction: 'DESC' });
+      // InMemoryStore keeps insertion order inside a `createdAt` tie in both directions.
+      const newestFirst = ['m6a', 'm6b', 'm5', 'm4', 'm3-reminder', 'm2', 'm1'];
 
-      // Deprecated limit: the newest `limit` messages, oldest first, signals included.
-      expect(await list({ limit: 3 })).toMatchObject({
-        messages: ['m3-reminder', 'm4', 'm5'],
-        total: 5,
+      // `listMessages(threadId, 3)` sends `limit=3`: the newest three, oldest first, signals
+      // included. The tie group comes back reversed, as the store read always returned it.
+      expect(await list({ limit: '3' })).toEqual({
+        messages: ['m5', 'm6b', 'm6a'],
+        total: 7,
         page: 0,
         perPage: 3,
         hasMore: true,
       });
-      expect(await list({ limit: 3, page: 1 })).toMatchObject({
-        messages: ['m1', 'm2'],
-        total: 5,
+      expect(await list({ limit: '3', page: '1' })).toEqual({
+        messages: ['m2', 'm3-reminder', 'm4'],
+        total: 7,
         page: 1,
-        hasMore: false,
-      });
-
-      // Explicit orderBy is honored in both directions.
-      expect(await list({ perPage: 2, page: 0, orderBy: { field: 'createdAt', direction: 'ASC' } })).toMatchObject({
-        messages: ['m1', 'm2'],
-        total: 5,
+        perPage: 3,
         hasMore: true,
       });
-      expect(await list({ perPage: 2, page: 1, orderBy: { field: 'createdAt', direction: 'DESC' } })).toMatchObject({
+
+      // Explicit orderBy is honored in both directions, ties included.
+      expect(await list({ perPage: 'false', orderBy: asc })).toEqual({
+        messages: ['m1', 'm2', 'm3-reminder', 'm4', 'm5', 'm6a', 'm6b'],
+        total: 7,
+        page: 0,
+        perPage: false,
+        hasMore: false,
+      });
+      expect(await list({ perPage: '2', page: '0', orderBy: desc })).toEqual({
+        messages: ['m6a', 'm6b'],
+        total: 7,
+        page: 0,
+        perPage: 2,
+        hasMore: true,
+      });
+      expect(await list({ perPage: '2', page: '2', orderBy: desc })).toEqual({
         messages: ['m3-reminder', 'm2'],
-        total: 5,
-        page: 1,
+        total: 7,
+        page: 2,
         perPage: 2,
         hasMore: true,
       });
 
-      // Without orderBy the route has always returned newest first, 40 per page by default.
-      expect(await list({ perPage: 2 })).toMatchObject({ messages: ['m5', 'm4'], total: 5, hasMore: true });
-      expect(await list({})).toMatchObject({
-        messages: ['m5', 'm4', 'm3-reminder', 'm2', 'm1'],
-        total: 5,
+      // A date range narrows the page and the count.
+      const range = json({ dateRange: { start: minute(2).toISOString(), end: minute(4).toISOString() } });
+      expect(await list({ perPage: '2', orderBy: desc, filter: range })).toEqual({
+        messages: ['m4', 'm3-reminder'],
+        total: 3,
         page: 0,
-        perPage: 40,
-        hasMore: false,
+        perPage: 2,
+        hasMore: true,
       });
-      expect(await list({ perPage: false })).toMatchObject({
-        messages: ['m5', 'm4', 'm3-reminder', 'm2', 'm1'],
-        total: 5,
+
+      // Included messages, with their context, join the page.
+      const include = json([{ id: 'm2', withPreviousMessages: 1 }]);
+      expect(await list({ perPage: '1', orderBy: desc, include })).toMatchObject({
+        messages: ['m6a', 'm2', 'm1'],
+        total: 7,
+        page: 0,
+        perPage: 1,
+      });
+
+      // Without orderBy the route has always returned newest first. `listMessages(threadId)`
+      // sends `perPage=false`; a request with no `perPage` gets the store's page of 40.
+      expect(await list({ perPage: '2' })).toMatchObject({ messages: ['m6a', 'm6b'], total: 7, hasMore: true });
+      expect(await list({ perPage: 'false' })).toEqual({
+        messages: newestFirst,
+        total: 7,
+        page: 0,
         perPage: false,
         hasMore: false,
       });
+      expect(await list({})).toEqual({ messages: newestFirst, total: 7, page: 0, perPage: 40, hasMore: false });
     });
 
+    // Memory only: without a memory the route refuses branch threads, since the direct store
+    // read cannot see the history a branch inherits.
     it('pages a branch thread through the history it inherits, in the same order', async () => {
       const storage = new InMemoryStore();
       const memory = new Memory({ storage });
@@ -2669,25 +2716,34 @@ describe('agent-controller routes', () => {
         ] as any,
       });
 
-      const list = async (query: Record<string, unknown>) => {
-        const res = (await LIST_AGENT_CONTROLLER_THREAD_MESSAGES_ROUTE.handler({
-          mastra,
-          controllerId: 'code',
-          sessionId: resourceId,
-          threadId: branch.id,
-          requestContext: new RequestContext(),
-          ...query,
-        } as any)) as { messages: { id: string }[] };
-        return res.messages.map(message => message.id);
-      };
+      const list = lister(mastra, branch.id);
+      const desc = json({ field: 'createdAt', direction: 'DESC' });
 
-      expect(await list({ limit: 2 })).toEqual(['m2', 'b3']);
-      expect(await list({ perPage: false })).toEqual(['b3', 'm2', 'm1']);
-      expect(await list({ perPage: false, orderBy: { field: 'createdAt', direction: 'ASC' } })).toEqual([
-        'm1',
-        'm2',
-        'b3',
-      ]);
+      expect(await list({ limit: '2' })).toEqual({
+        messages: ['m2', 'b3'],
+        total: 3,
+        page: 0,
+        perPage: 2,
+        hasMore: true,
+      });
+      expect(await list({ perPage: '2', page: '1', orderBy: desc })).toEqual({
+        messages: ['m1'],
+        total: 3,
+        page: 1,
+        perPage: 2,
+        hasMore: false,
+      });
+      expect(await list({ perPage: 'false', orderBy: json({ field: 'createdAt', direction: 'ASC' }) })).toEqual({
+        messages: ['m1', 'm2', 'b3'],
+        total: 3,
+        page: 0,
+        perPage: false,
+        hasMore: false,
+      });
+      // An inherited message can be included; one past the branch point is not on this branch.
+      expect(
+        (await list({ perPage: '1', orderBy: desc, include: json([{ id: 'm1' }, { id: 'm3' }]) })).messages,
+      ).toEqual(['b3', 'm1']);
     });
   });
 
