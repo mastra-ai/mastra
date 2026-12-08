@@ -1,8 +1,8 @@
 import '@/test/english-locale';
-import { AgentMemoryConfig } from '@mastra/playground-ui/domains/agents/config/agent-memory-config';
 import { act, fireEvent, screen, waitFor } from '@testing-library/react';
 import { http, HttpResponse } from 'msw';
 import { describe, expect, it } from 'vitest';
+import { AgentMemorySettings } from '../agent-memory-settings';
 import {
   memoryConfigWithDefaults,
   memoryConfigWithDisabledFeatures,
@@ -16,11 +16,11 @@ import {
 import { server } from '@/test/msw-server';
 import { renderWithProviders, TEST_BASE_URL } from '@/test/render';
 
-describe('AgentMemoryConfig', () => {
+describe('AgentMemorySettings', () => {
   describe('when memory includes explicit context limits', () => {
     it('keeps every general, recall, and observational setting visible', async () => {
       server.use(http.get(`${TEST_BASE_URL}/api/memory/config`, () => HttpResponse.json(memoryConfigWithThresholds)));
-      renderWithProviders(<AgentMemoryConfig agentId="agent-1" />);
+      renderWithProviders(<AgentMemorySettings agentId="agent-1" />);
 
       fireEvent.click(await screen.findByRole('button', { name: 'Observational Memory' }));
 
@@ -47,7 +47,7 @@ describe('AgentMemoryConfig', () => {
   describe('when optional memory settings are omitted', () => {
     it('shows defaults without inventing a message limit or model', async () => {
       server.use(http.get(`${TEST_BASE_URL}/api/memory/config`, () => HttpResponse.json(memoryConfigWithDefaults)));
-      renderWithProviders(<AgentMemoryConfig agentId="agent-1" />);
+      renderWithProviders(<AgentMemorySettings agentId="agent-1" />);
 
       fireEvent.click(await screen.findByRole('button', { name: 'Observational Memory' }));
 
@@ -63,7 +63,7 @@ describe('AgentMemoryConfig', () => {
       server.use(
         http.get(`${TEST_BASE_URL}/api/memory/config`, () => HttpResponse.json(memoryConfigWithDisabledFeatures)),
       );
-      renderWithProviders(<AgentMemoryConfig agentId="agent-1" />);
+      renderWithProviders(<AgentMemorySettings agentId="agent-1" />);
 
       await screen.findByText('Last Messages');
 
@@ -80,7 +80,7 @@ describe('AgentMemoryConfig', () => {
   describe('when semantic recall uses a symmetric numeric range', () => {
     it('preserves its scope, result count, and zero range', async () => {
       server.use(http.get(`${TEST_BASE_URL}/api/memory/config`, () => HttpResponse.json(memoryConfigWithNumericRange)));
-      renderWithProviders(<AgentMemoryConfig agentId="agent-1" />);
+      renderWithProviders(<AgentMemorySettings agentId="agent-1" />);
 
       expect(await screen.findByText('0 before, 0 after')).toBeTruthy();
       expect(screen.getByText('thread')).toBeTruthy();
@@ -92,7 +92,7 @@ describe('AgentMemoryConfig', () => {
   describe('when no memory is configured', () => {
     it('shows the empty state without claiming memory is enabled', async () => {
       server.use(http.get(`${TEST_BASE_URL}/api/memory/config`, () => HttpResponse.json(memoryNotConfigured)));
-      renderWithProviders(<AgentMemoryConfig agentId="agent-1" />);
+      renderWithProviders(<AgentMemorySettings agentId="agent-1" />);
 
       expect(await screen.findByText('No memory configuration available')).toBeTruthy();
       expect(screen.queryByText('Enabled')).toBeNull();
@@ -102,7 +102,7 @@ describe('AgentMemoryConfig', () => {
   describe('when a memory configuration refresh fails', () => {
     it('keeps the previously loaded settings visible', async () => {
       server.use(http.get(`${TEST_BASE_URL}/api/memory/config`, () => HttpResponse.json(memoryConfigWithThresholds)));
-      const { queryClient } = renderWithProviders(<AgentMemoryConfig agentId="agent-1" />);
+      const { queryClient } = renderWithProviders(<AgentMemorySettings agentId="agent-1" />);
       await screen.findByText('Last Messages');
 
       server.use(http.get(`${TEST_BASE_URL}/api/memory/config`, () => new HttpResponse(null, { status: 500 })));
@@ -125,7 +125,7 @@ describe('AgentMemoryConfig', () => {
       server.use(
         http.get(`${TEST_BASE_URL}/api/memory/config`, () => HttpResponse.json(memoryConfigWithUnsupportedRecall)),
       );
-      renderWithProviders(<AgentMemoryConfig agentId="agent-1" />);
+      renderWithProviders(<AgentMemorySettings agentId="agent-1" />);
 
       fireEvent.click(await screen.findByRole('button', { name: 'Observational Memory' }));
 
@@ -140,7 +140,7 @@ describe('AgentMemoryConfig', () => {
       server.use(
         http.get(`${TEST_BASE_URL}/api/memory/config`, () => HttpResponse.json(memoryConfigWithReadableRecall)),
       );
-      renderWithProviders(<AgentMemoryConfig agentId="agent-1" />);
+      renderWithProviders(<AgentMemorySettings agentId="agent-1" />);
 
       expect(await screen.findByText('automatic')).toBeTruthy();
       expect(screen.getByText('thread')).toBeTruthy();
@@ -154,7 +154,7 @@ describe('AgentMemoryConfig', () => {
       server.use(
         http.get(`${TEST_BASE_URL}/api/memory/config`, () => HttpResponse.json(memoryConfigWithPartialRecall)),
       );
-      renderWithProviders(<AgentMemoryConfig agentId="agent-1" />);
+      renderWithProviders(<AgentMemorySettings agentId="agent-1" />);
 
       expect(await screen.findByText('0 before, Unavailable after')).toBeTruthy();
       expect(screen.getByText('thread')).toBeTruthy();
@@ -166,7 +166,7 @@ describe('AgentMemoryConfig', () => {
   describe('when loading memory configuration fails', () => {
     it('allows the user to retry and read the configuration', async () => {
       server.use(http.get(`${TEST_BASE_URL}/api/memory/config`, () => new HttpResponse(null, { status: 500 })));
-      renderWithProviders(<AgentMemoryConfig agentId="agent-1" />);
+      renderWithProviders(<AgentMemorySettings agentId="agent-1" />);
 
       const retry = await screen.findByRole('button', { name: 'Retry' });
       server.use(http.get(`${TEST_BASE_URL}/api/memory/config`, () => HttpResponse.json(memoryConfigWithThresholds)));

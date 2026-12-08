@@ -1,14 +1,11 @@
-// @vitest-environment jsdom
 import '@/test/inert-resize-observer';
-import { MastraReactProvider } from '@mastra/react';
-import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
-import { cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
+import { fireEvent, screen, waitFor, within } from '@testing-library/react';
 import { delay, http, HttpResponse } from 'msw';
-import { setupServer } from 'msw/node';
 import { useState } from 'react';
-import { afterAll, afterEach, beforeAll, describe, expect, it, vi } from 'vitest';
+import { describe, expect, it, vi } from 'vitest';
+import { WorkspaceBrowser } from '../workspace-browser';
+import type { WorkspaceBrowserProps } from '../workspace-browser';
 import {
-  BASE_URL,
   WORKSPACE_ID,
   WORKSPACE_URL,
   docsListing,
@@ -26,22 +23,21 @@ import {
   skillSearchResponse,
   skillsShHandlers,
   srcListing,
-} from '../../__tests__/fixtures/workspace';
-import { WorkspaceTreeView } from '../workspace-tree-view';
-import type { WorkspaceTreeViewProps } from '../workspace-tree-view';
+  srcWithUtilsListing,
+} from './fixtures/workspace';
+import { server } from '@/test/msw-server';
+import { renderWithProviders } from '@/test/render';
 
-const server = setupServer();
-
-type ViewProps = Omit<WorkspaceTreeViewProps, 'workspaceId' | 'activeFilePath' | 'onActiveFileChange'> & {
+type ViewProps = Omit<WorkspaceBrowserProps, 'workspaceId' | 'activeFilePath' | 'onActiveFileChange'> & {
   initialFile?: string;
   onActiveFileChange?: (path: string | undefined) => void;
 };
 
-/** Plays the parent's role: owns the active file and feeds it back to the controlled view. */
+/** Plays the page's role: owns the active file and feeds it back to the controlled browser. */
 function ControlledView({ initialFile, onActiveFileChange, ...props }: ViewProps) {
   const [activeFilePath, setActiveFilePath] = useState(initialFile);
   return (
-    <WorkspaceTreeView
+    <WorkspaceBrowser
       workspaceId={WORKSPACE_ID}
       activeFilePath={activeFilePath}
       onActiveFileChange={path => {
@@ -53,16 +49,7 @@ function ControlledView({ initialFile, onActiveFileChange, ...props }: ViewProps
   );
 }
 
-function renderView(props: ViewProps = {}) {
-  const queryClient = new QueryClient({ defaultOptions: { queries: { retry: false } } });
-  return render(
-    <MastraReactProvider baseUrl={BASE_URL}>
-      <QueryClientProvider client={queryClient}>
-        <ControlledView {...props} />
-      </QueryClientProvider>
-    </MastraReactProvider>,
-  );
-}
+const renderView = (props: ViewProps = {}) => renderWithProviders(<ControlledView {...props} />);
 
 /** Distinct directory paths the tree asked for. */
 function spyListedPaths(listings: Parameters<typeof listHandler>[0]) {
@@ -78,14 +65,7 @@ function spyListedPaths(listings: Parameters<typeof listHandler>[0]) {
   return paths;
 }
 
-beforeAll(() => server.listen({ onUnhandledRequest: 'error' }));
-afterEach(() => {
-  cleanup();
-  server.resetHandlers();
-});
-afterAll(() => server.close());
-
-describe('WorkspaceTreeView', () => {
+describe('WorkspaceBrowser', () => {
   describe('when the root listing is loading', () => {
     it('shows the tree skeleton', async () => {
       server.use(
@@ -260,23 +240,22 @@ describe('WorkspaceTreeView', () => {
     });
   });
 
-  describe('when counts are provided', () => {
-    it('shows them in the aside title', async () => {
+  describe('when a skill count is provided', () => {
+    it('shows it next to the files in the aside title', async () => {
       server.use(listHandler({ '.': rootListing }));
 
-      renderView({ fileCount: 12, skillCount: 3 });
+      renderView({ skillCount: 3 });
 
-      expect(await screen.findByText('12 Files')).toBeTruthy();
+      expect(await screen.findByText('Files')).toBeTruthy();
       expect(screen.getByText('3 Skills')).toBeTruthy();
     });
 
-    it('uses the singular for one item', async () => {
+    it('uses the singular for one skill', async () => {
       server.use(listHandler({ '.': rootListing }));
 
-      renderView({ fileCount: 1, skillCount: 1 });
+      renderView({ skillCount: 1 });
 
-      expect(await screen.findByText('1 File')).toBeTruthy();
-      expect(screen.getByText('1 Skill')).toBeTruthy();
+      expect(await screen.findByText('1 Skill')).toBeTruthy();
     });
   });
 
@@ -317,19 +296,10 @@ describe('WorkspaceTreeView', () => {
         listHandler({ '.': rootListing, docs: docsListing, 'docs/guides': guidesListing, src: srcListing }),
         readHandler(),
       );
-      const queryClient = new QueryClient({ defaultOptions: { queries: { retry: false } } });
       const view = (activeFilePath?: string) => (
-        <MastraReactProvider baseUrl={BASE_URL}>
-          <QueryClientProvider client={queryClient}>
-            <WorkspaceTreeView
-              workspaceId={WORKSPACE_ID}
-              activeFilePath={activeFilePath}
-              onActiveFileChange={vi.fn()}
-            />
-          </QueryClientProvider>
-        </MastraReactProvider>
+        <WorkspaceBrowser workspaceId={WORKSPACE_ID} activeFilePath={activeFilePath} onActiveFileChange={vi.fn()} />
       );
-      const { rerender } = render(view());
+      const { rerender } = renderWithProviders(view());
       fireEvent.click(await screen.findByRole('treeitem', { name: /^src/ }));
       await screen.findByRole('treeitem', { name: /^index\.ts/ });
 
@@ -642,23 +612,6 @@ describe('WorkspaceTreeView', () => {
     });
   });
 
-  describe('when renderPreview is provided', () => {
-    it('renders its node instead of the built-in preview', async () => {
-      server.use(listHandler({ '.': rootListing }), readHandler());
-      renderView({ initialFile: 'README.md', renderPreview: file => <p>custom {file.content}</p> });
-
-      expect(await screen.findByText('custom # Hello workspace')).toBeTruthy();
-      expect(screen.queryByRole('heading', { name: 'Hello workspace' })).toBeNull();
-    });
-
-    it('keeps the built-in preview when it returns undefined', async () => {
-      server.use(listHandler({ '.': rootListing }), readHandler());
-      renderView({ initialFile: 'README.md', renderPreview: () => undefined });
-
-      expect(await screen.findByRole('heading', { name: 'Hello workspace' })).toBeTruthy();
-    });
-  });
-
   describe('when onCreateDirectory is provided', () => {
     it('calls it with the typed path and relists the parent folder', async () => {
       let rootRequests = 0;
@@ -708,6 +661,33 @@ describe('WorkspaceTreeView', () => {
       await waitFor(() => expect(onCreateDirectory).toHaveBeenCalledWith('src/utils'));
       await waitFor(() => expect(srcRequests).toBeGreaterThan(before));
       expect(screen.queryByPlaceholderText('Folder name')).toBeNull();
+    });
+
+    it('shows the new folder in the folder the user typed a nested name in', async () => {
+      let created = false;
+      server.use(
+        http.get(`${WORKSPACE_URL}/fs/list`, ({ request }) => {
+          const path = new URL(request.url).searchParams.get('path');
+          if (path !== 'src') return HttpResponse.json(rootListing);
+          return HttpResponse.json(created ? srcWithUtilsListing : srcListing);
+        }),
+      );
+      const onCreateDirectory = vi.fn(() => {
+        created = true;
+      });
+      renderView({ onCreateDirectory });
+
+      fireEvent.click(await screen.findByRole('button', { name: 'New folder in src' }));
+      const input = await screen.findByPlaceholderText('Folder name');
+      await screen.findByRole('treeitem', { name: /^index\.ts/ });
+      fireEvent.change(input, { target: { value: 'utils/helpers' } });
+      fireEvent.keyDown(input, { key: 'Enter' });
+
+      expect(onCreateDirectory).toHaveBeenCalledWith('src/utils/helpers');
+      // The field names its row while it is open, so wait for it to close.
+      await waitFor(() => expect(screen.queryByPlaceholderText('Folder name')).toBeNull());
+      // Sooner than the 10 s poll would list it.
+      expect(await screen.findByRole('treeitem', { name: /^utils/ }, { timeout: 2000 })).not.toBeNull();
     });
   });
 
@@ -877,6 +857,75 @@ describe('WorkspaceTreeView', () => {
       await new Promise(resolve => setTimeout(resolve, 50));
       expect(requests.filter(path => path === 'src').length).toBe(before);
       expect(screen.queryByRole('treeitem', { name: /^index\.ts/ })).toBeNull();
+    });
+  });
+
+  describe('when a folder holding the open file is deleted', () => {
+    it('clears the file from the viewer', async () => {
+      server.use(listHandler({ '.': rootListing, src: srcListing }), readHandler());
+      renderView({ initialFile: 'src/index.ts', onDelete: () => {} });
+      await screen.findByRole('treeitem', { name: /^index\.ts/ });
+
+      fireEvent.click(screen.getByRole('button', { name: 'Delete src' }));
+      fireEvent.click(await screen.findByRole('button', { name: 'Delete' }));
+
+      await waitFor(() => expect(screen.queryByTestId('workspace-file-path')).toBeNull());
+      expect(screen.getByText('Select a file')).toBeTruthy();
+    });
+  });
+
+  describe('when a deletion fails', () => {
+    it('keeps the dialog open so the user can retry or cancel', async () => {
+      server.use(listHandler({ '.': rootListing }), readHandler());
+      const onDelete = vi.fn<NonNullable<ViewProps['onDelete']>>().mockRejectedValue(new Error('locked'));
+      renderView({ initialFile: 'README.md', onDelete });
+
+      fireEvent.click(await screen.findByRole('button', { name: 'Delete README.md' }));
+      fireEvent.click(await screen.findByRole('button', { name: 'Delete' }));
+
+      await waitFor(() => expect(onDelete).toHaveBeenCalledTimes(1));
+      await waitFor(() =>
+        expect(screen.getByRole('button', { name: 'Delete' }).getAttribute('aria-disabled')).toBeNull(),
+      );
+      expect(screen.getByRole('alertdialog')).toBeTruthy();
+      expect(screen.getByTestId('workspace-file-path').textContent).toBe('README.md');
+    });
+  });
+
+  describe('when creating a folder fails', () => {
+    it('keeps the dialog open with the typed path', async () => {
+      server.use(listHandler({ '.': rootListing }));
+      const onCreateDirectory = vi
+        .fn<NonNullable<ViewProps['onCreateDirectory']>>()
+        .mockRejectedValue(new Error('exists'));
+      renderView({ onCreateDirectory });
+      await screen.findByRole('tree');
+
+      fireEvent.click(screen.getByRole('button', { name: 'New folder' }));
+      fireEvent.change(await screen.findByRole('textbox', { name: 'Folder path' }), { target: { value: 'guides' } });
+      fireEvent.click(screen.getByRole('button', { name: 'Create' }));
+
+      await waitFor(() => expect(onCreateDirectory).toHaveBeenCalledWith('guides'));
+      await waitFor(() =>
+        expect(screen.getByRole('button', { name: 'Create' }).getAttribute('aria-disabled')).toBeNull(),
+      );
+      expect(screen.getByRole<HTMLInputElement>('textbox', { name: 'Folder path' }).value).toBe('guides');
+    });
+
+    it('keeps the inline field open', async () => {
+      server.use(listHandler({ '.': rootListing, src: srcListing }));
+      const onCreateDirectory = vi
+        .fn<NonNullable<ViewProps['onCreateDirectory']>>()
+        .mockRejectedValue(new Error('exists'));
+      renderView({ onCreateDirectory });
+
+      fireEvent.click(await screen.findByRole('button', { name: 'New folder in src' }));
+      const input = await screen.findByPlaceholderText('Folder name');
+      fireEvent.change(input, { target: { value: 'utils' } });
+      fireEvent.keyDown(input, { key: 'Enter' });
+
+      await waitFor(() => expect(onCreateDirectory).toHaveBeenCalledWith('src/utils'));
+      expect(screen.getByPlaceholderText('Folder name')).toBe(input);
     });
   });
 
