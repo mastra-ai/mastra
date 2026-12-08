@@ -470,10 +470,11 @@ describe('Environment builds', () => {
     useFactory();
     useEnvironment(holder);
     const log = [
-      '[2026-10-08T10:00:01.000Z] [info] [resize-disk] Resizing disk.',
-      '[2026-10-08T10:00:02.000Z] [info] [resize-disk] resize-disk: free 18967 -> 20510 MiB',
+      `[2026-10-08T10:00:01.000Z] [info] [resize-disk] Resizing disk [${'b'.repeat(64)}]`,
+      '[2026-10-08T10:00:02.000Z] [info] resize-disk: free 18967 -> 20510 MiB',
       '[2026-10-08T10:00:03.000Z] [info] [finalize] Finalizing template build',
       `[2026-10-08T10:00:04.000Z] [info] [optimize] Optimizing template [${'a'.repeat(64)}]`,
+      '[2026-10-08T10:00:05.000Z] [info] Build finished, took 35s',
     ];
     server.use(
       http.get(`${ENVIRONMENT_URL}/builds/:buildId`, ({ params, request }) => {
@@ -490,14 +491,17 @@ describe('Environment builds', () => {
     const view = await screen.findByRole('region', { name: 'Build log' });
     await waitFor(() =>
       expect(logMessages(view)).toEqual([
-        'Resizing disk.',
+        'Resizing disk',
         'resize-disk: free 18967 -> 20510 MiB',
         'Finalizing template build',
         'Optimizing template',
+        'Build finished, took 35s',
       ]),
     );
-    expect(within(logRow(view, 'Resizing disk.') as HTMLElement).getByLabelText('Resize disk')).toBeInTheDocument();
-    expect(within(logRow(view, 'resize-disk: free') as HTMLElement).queryByLabelText('Resize disk')).toBeNull();
+    expect(within(logRow(view, 'Resizing disk') as HTMLElement).getByLabelText('Resize disk')).toBeInTheDocument();
+    // The plain detail line sits under its phase, beside the guide line.
+    expect(logRow(view, 'resize-disk: free')?.querySelector('.border-l')).not.toBeNull();
+    expect(logRow(view, 'Build finished')?.querySelector('.border-l')).toBeNull();
     expect(within(logRow(view, 'Finalizing') as HTMLElement).getByLabelText('Finalize')).toBeInTheDocument();
     expect(within(logRow(view, 'Optimizing') as HTMLElement).getByLabelText('Optimize')).toBeInTheDocument();
   });

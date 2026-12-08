@@ -357,7 +357,19 @@ function toViewLine(
       ),
     };
   }
-  if (!header) return { ...base, message: line.text };
+  if (!header && !continues) {
+    // Lines outside any step (`Build finished, took 35s`) start where step text starts, past the status slot.
+    return {
+      ...base,
+      message: line.text,
+      content: (
+        <span className="inline-flex items-center">
+          <span className="mr-2 inline-flex w-4 shrink-0" />
+          <span>{line.text}</span>
+        </span>
+      ),
+    };
+  }
   if (continues) {
     return {
       ...base,
@@ -452,14 +464,14 @@ export function EnvironmentBuildLog({
       return step?.outcome?.status === 'failed';
     });
     // Later lines of a named phase (`[resize-disk] resize-disk: free …`) sit under its first line.
-    const continues = parsed.map(
-      (line, index) =>
-        line.kind === 'step' &&
-        !line.step &&
-        line.label !== undefined &&
-        line.label.toLowerCase() in PHASES &&
-        parsed.slice(0, index).findLast(previous => previous.kind === 'step')?.label === line.label,
-    );
+    // E2B prints a phase's details either tagged with the phase or as a plain line that starts with its name.
+    const continues = parsed.map((line, index) => {
+      const phase = parsed.slice(0, index).findLast(previous => previous.kind === 'step');
+      const name = phase && !phase.step ? phase.label?.toLowerCase() : undefined;
+      if (!name || !(name in PHASES)) return false;
+      if (line.kind === 'step') return !line.step && line.label === phase?.label;
+      return line.kind === 'plain' && line.text.toLowerCase().startsWith(`${name}:`);
+    });
     return parsed
       .map((line, index) => ({
         line,
