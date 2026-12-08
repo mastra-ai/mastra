@@ -201,7 +201,7 @@ describe('evented run whose tool steps run on another process', () => {
       } as unknown as ChatChannelRenderContext;
       const resolveRender = async () => render;
       return {
-        // Registering the reply tool on the agent too lets B rebuild it, as if COR-1688 were fixed.
+        // Registering the reply tool on the agent lets B rebuild it; reply mode then uses the agent's on A too.
         ...(agentTool
           ? { tools: ({ requestContext }) => createChannelReplyTool(requestContext, { resolveRender }) }
           : {}),
@@ -217,6 +217,15 @@ describe('evented run whose tool steps run on another process', () => {
     const slack = slackThread();
 
     const results = await run(replyMode(slack), REPLY_TOOL_NAME, { handOff: false });
+
+    expect(results).toEqual(posted);
+    expect(slack.messages).toEqual(texts.map(text => ({ host: 'A', text, streamed: true, deleted: false })));
+  }, 30_000);
+
+  it('finishes each streamed reply in place when the agent registers the reply tool itself', async () => {
+    const slack = slackThread();
+
+    const results = await run(replyMode(slack, { agentTool: true }), REPLY_TOOL_NAME, { handOff: false });
 
     expect(results).toEqual(posted);
     expect(slack.messages).toEqual(texts.map(text => ({ host: 'A', text, streamed: true, deleted: false })));
@@ -268,9 +277,8 @@ describe('evented run whose tool steps run on another process', () => {
     expect(slack.messages.filter(message => !message.deleted)).toEqual([]);
   }, 30_000);
 
-  // COR-1694: the answer step runs on B, so B's processor collects its text, but only A, which
-  // reads the stream, sees the run finish. Fixing it needs the reply state shared across processes.
-  it.fails("posts the run's answer when every reply call failed on the other process", async () => {
+  // The answer step runs on B and the run finishes on A; the answer is read from the run's steps.
+  it("posts the run's answer when every reply call failed on the other process", async () => {
     const slack = slackThread();
 
     await run(replyMode(slack, { postsUnsentAnswer: true }), REPLY_TOOL_NAME, { handOff: true, answer: 'All done.' });

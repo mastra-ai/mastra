@@ -16,6 +16,7 @@ import type { SessionHost, SessionHostData, SessionLinkProps } from '../../chat/
 import { useChatSessionActions } from '../../chat/context/useChatSessionActions';
 import { OverlaysProvider } from '../../chat/overlays';
 import { ManagedAgentSessionProvider } from '../ManagedAgentSessionProvider';
+import type { CodeModeResult, CodeModeSuspension, CodeModeToolCall } from '@/domains/chat/tools/code-mode';
 import { SidebarProvider } from '@/ds/components/Sidebar';
 import { server } from '@/test/msw-server';
 import { renderWithProviders, TEST_BASE_URL } from '@/test/render';
@@ -1153,6 +1154,214 @@ describe('ManagedAgentSessionProvider', () => {
 
         await waitFor(() => expect(patches).toHaveLength(1));
         expect(patches[0]).toMatchObject({ metadata: { sessionModel } });
+      });
+    });
+  });
+
+  describe('a Code Mode program in the transcript', () => {
+    const code = 'const issue = await tools["linear.get_issue"]({ id: "COR-1683" });\nreturn issue.state;';
+    const getIssue: CodeModeToolCall = {
+      key: 'k1',
+      tool: 'linear.get_issue',
+      status: 'success',
+      input: { id: 'COR-1683' },
+      durationMs: 12,
+    };
+
+    const program = (
+      invocation: { state: 'call' } | { state: 'result'; result: CodeModeResult },
+      metadata?: MastraDBMessage['content']['metadata'],
+    ): MastraDBMessage => ({
+      id: 'm2',
+      role: 'assistant',
+      createdAt: at(1),
+      threadId: THREAD,
+      resourceId: RESOURCE,
+      content: {
+        format: 2,
+        parts: [
+          {
+            type: 'tool-invocation',
+            toolInvocation: { ...invocation, toolCallId: 'call-1', toolName: 'execute', args: { code } },
+          },
+        ],
+        ...(metadata ? { metadata } : {}),
+      },
+    });
+
+    /** The program parked on a nested call, as core stores it on the message. */
+    const parkedOn = (suspension: CodeModeSuspension, resumeSchema: object) =>
+      program(
+        { state: 'call' },
+        {
+          suspendedTools: {
+            'call-1': {
+              toolCallId: 'call-1',
+              toolName: 'execute',
+              args: { code },
+              suspendPayload: suspension,
+              resumeSchema: JSON.stringify(resumeSchema),
+            },
+          },
+        },
+      );
+
+    const callRows = async () =>
+      within(await screen.findByTestId('code-mode-calls'))
+        .getAllByTestId('code-mode-call')
+        .map(row => [within(row).getByText(/^(linear\.|ask_user)/).textContent, row.getAttribute('data-call-status')]);
+
+    it('lists the calls a finished program made inside its row', async () => {
+      const user = userEvent.setup();
+      const thread = serveThread([
+        question,
+        program({
+          state: 'result',
+          result: {
+            success: true,
+            result: 'Done',
+            toolCalls: [
+              getIssue,
+              { key: 'k2', tool: 'linear.list_comments', status: 'error', error: { message: 'Rate limited' } },
+            ],
+          },
+        }),
+      ]);
+      renderSession();
+      await thread.ready();
+
+      await user.click(await screen.findByRole('button', { name: /execute/i }));
+
+      expect(await callRows()).toEqual([
+        ['linear.get_issue', 'success'],
+        ['linear.list_comments', 'error'],
+      ]);
+    });
+
+    it("answers a nested ask_user with ask_user's own card and resumes the program with that answer", async () => {
+      const user = userEvent.setup();
+      const thread = serveThread([
+        question,
+        parkedOn(
+          {
+            type: 'code-mode-suspended',
+            checkpoint: 'ckpt-1',
+            call: { key: 'k2', tool: 'ask_user' },
+            suspendPayload: {
+              question: 'Which team should own COR-1683?',
+              options: [{ label: 'Platform' }, { label: 'Growth' }],
+            },
+            toolCalls: [getIssue],
+          },
+          { anyOf: [{ type: 'string' }, { type: 'array', items: { type: 'string' } }] },
+        ),
+      ]);
+      renderSession();
+      await thread.ready();
+      // ask_user's card: the question with the options to pick from; no schema form.
+      const options = await screen.findByRole('radiogroup', { name: 'Which team should own COR-1683?' });
+      expect(within(options).getByRole('radio', { name: 'Growth' })).toBeTruthy();
+      expect(screen.queryByTestId('tool-resume')).toBeNull();
+      // The program's row stays above it, with the call it is parked on.
+      await user.click(screen.getByRole('button', { name: /execute/i }));
+      expect(await callRows()).toEqual([
+        ['linear.get_issue', 'success'],
+        ['ask_user', 'suspended'],
+      ]);
+
+      // A suggested answer submits as soon as it is picked.
+      await user.click(within(options).getByRole('radio', { name: 'Platform' }));
+
+      await waitFor(() => expect(thread.requests.map(request => request.path)).toContain('send-tool-approval'));
+      expect(thread.requests.find(request => request.path === 'send-tool-approval')?.body).toMatchObject({
+        toolCallId: 'call-1',
+        approved: true,
+        resumeData: 'Platform',
+        threadId: THREAD,
+      });
+    });
+
+    it('answers a nested ask_user whose question was capped through its resume schema', async () => {
+      const user = userEvent.setup();
+      const thread = serveThread([
+        question,
+        parkedOn(
+          {
+            type: 'code-mode-suspended',
+            checkpoint: 'ckpt-1',
+            call: { key: 'k2', tool: 'ask_user' },
+            // Code Mode caps a large suspend payload to a truncated JSON string.
+            suspendPayload: '{"question":"Which team should own COR-1683?","options":[{"label":"Platform"},…',
+            toolCalls: [getIssue],
+          },
+          { type: 'string' },
+        ),
+      ]);
+      renderSession();
+      await thread.ready();
+
+      const form = await screen.findByRole('region', { name: 'Answer ask_user' });
+      await user.type(within(form).getByRole('textbox', { name: /input/i }), 'Platform');
+      await user.click(within(form).getByRole('button', { name: 'Resume' }));
+
+      await waitFor(() => expect(thread.requests.map(request => request.path)).toContain('send-tool-approval'));
+      expect(thread.requests.find(request => request.path === 'send-tool-approval')?.body).toMatchObject({
+        toolCallId: 'call-1',
+        approved: true,
+        resumeData: 'Platform',
+      });
+    });
+
+    it('draws the program row once when it is parked on a nested request_access', async () => {
+      const thread = serveThread([
+        question,
+        parkedOn(
+          {
+            type: 'code-mode-suspended',
+            checkpoint: 'ckpt-1',
+            call: { key: 'k2', tool: 'request_access' },
+            // What request_access suspends with.
+            suspendPayload: { kind: 'sandbox_access_request', path: '/repo/secrets', reason: 'Read the deploy key' },
+            toolCalls: [getIssue],
+          },
+          { anyOf: [{ type: 'string' }, { type: 'array', items: { type: 'string' } }] },
+        ),
+      ]);
+      renderSession();
+      await thread.ready();
+
+      expect(await screen.findByRole('button', { name: 'Allow access to /repo/secrets' })).toBeTruthy();
+      expect(screen.getAllByRole('button', { name: /execute/i })).toHaveLength(1);
+      expect(screen.queryByRole('region', { name: /^Answer / })).toBeNull();
+    });
+
+    it("answers any other nested tool through its resume schema's form", async () => {
+      const user = userEvent.setup();
+      const thread = serveThread([
+        question,
+        parkedOn(
+          {
+            type: 'code-mode-suspended',
+            checkpoint: 'ckpt-1',
+            call: { key: 'k2', tool: 'pick_size' },
+            suspendPayload: { question: 'Which size?' },
+            toolCalls: [getIssue],
+          },
+          { type: 'object', properties: { size: { type: 'string' } } },
+        ),
+      ]);
+      renderSession();
+      await thread.ready();
+
+      const form = await screen.findByRole('region', { name: 'Answer pick_size' });
+      await user.type(within(form).getByRole('textbox', { name: /size/i }), 'L');
+      await user.click(within(form).getByRole('button', { name: 'Resume' }));
+
+      await waitFor(() => expect(thread.requests.map(request => request.path)).toContain('send-tool-approval'));
+      expect(thread.requests.find(request => request.path === 'send-tool-approval')?.body).toMatchObject({
+        toolCallId: 'call-1',
+        approved: true,
+        resumeData: { size: 'L' },
       });
     });
   });

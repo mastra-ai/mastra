@@ -74,15 +74,15 @@ function ChannelRow({ platform, agentId }: ChannelRowProps) {
   };
 
   return (
-    <li className="flex items-center gap-3 py-2.5">
+    <li className="flex items-center gap-3 py-3">
       <PlatformIcon platform={platform.id} className="h-5 w-5 shrink-0" />
 
       <span className="flex min-w-0 flex-1 flex-col">
-        <Txt as="span" variant="body" tone="ink" className="truncate">
+        <Txt as="span" variant="body" tone="ink" truncate>
           {platform.name}
         </Txt>
         {activeInstallation ? (
-          <Txt variant="meta" tone="muted" className="truncate">
+          <Txt as="span" variant="meta" tone="muted" truncate>
             {activeInstallation.displayName || 'Workspace'}
           </Txt>
         ) : null}

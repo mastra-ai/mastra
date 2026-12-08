@@ -21,6 +21,7 @@ import { approvalOverlayFocusScenario } from './approval-overlay-focus.js';
 import { askUserAdvancedPromptsScenario } from './ask-user-advanced-prompts.js';
 import { askUserAnswerHoldsPromptScenario } from './ask-user-answer-holds-prompt.js';
 import { askUserRecommendedOptionScenario } from './ask-user-recommended-option.js';
+import { askUserTypedAbortScenario } from './ask-user-typed-abort.js';
 import { autocompleteWrappingNavigationScenario } from './autocomplete-wrapping-navigation.js';
 import { automatedChatUnixPubSubScenario } from './automated-chat-unix-pubsub.js';
 import { automatedChatScenario } from './automated-chat.js';
@@ -215,6 +216,7 @@ import { setupCompletionPersistenceScenario } from './setup-completion-persisten
 import { setupCustomPackCompletionScenario } from './setup-custom-pack-completion.js';
 import { setupLoginRefreshScenario } from './setup-login-refresh.js';
 import { setupNestedModelSelectorScenario } from './setup-nested-model-selector.js';
+import { shellBoxStreamingScrollbackScenario } from './shell-box-streaming-scrollback.js';
 import { shellDescriptionScenario } from './shell-description.js';
 import { shellGroupedScenario } from './shell-grouped.js';
 import { shellPassthroughConfiguredSettingsScenario } from './shell-passthrough-configured-settings.js';
@@ -225,6 +227,7 @@ import { shellPassthroughNonpersistentScenario } from './shell-passthrough-nonpe
 import { skillTabAutocompleteScenario } from './skill-tab-autocomplete.js';
 import { skillsCommandActivationScenario } from './skills-command-activation.js';
 import { skillsSymlinkDedupeScenario } from './skills-symlink-dedupe.js';
+import { slashSuggestionsPromptRowScenario } from './slash-suggestions-prompt-row.js';
 import { startupInterruptedScenario } from './startup-interrupted.js';
 import { startupScenario } from './startup.js';
 import { stateCommandsScenario } from './state-commands.js';
@@ -291,6 +294,7 @@ export const scenarios: Record<ScenarioName, McE2eScenario> = {
   'agent-connections-tool-flow': agentConnectionsToolFlowScenario,
   'agents-md-autoload': agentsMdAutoloadScenario,
   'autocomplete-wrapping-navigation': autocompleteWrappingNavigationScenario,
+  'slash-suggestions-prompt-row': slashSuggestionsPromptRowScenario,
   'api-key-delete-env': apiKeyDeleteEnvScenario,
   'api-key-multi-provider-delete': apiKeyMultiProviderDeleteScenario,
   'approval-overlay-focus': approvalOverlayFocusScenario,
@@ -298,6 +302,7 @@ export const scenarios: Record<ScenarioName, McE2eScenario> = {
   'api-key-reopen-stored': apiKeyReopenStoredScenario,
   'ask-user-advanced-prompts': askUserAdvancedPromptsScenario,
   'ask-user-answer-holds-prompt': askUserAnswerHoldsPromptScenario,
+  'ask-user-typed-abort': askUserTypedAbortScenario,
   'ask-user-recommended-option': askUserRecommendedOptionScenario,
   'automated-chat': automatedChatScenario,
   'automated-chat-unix-pubsub': automatedChatUnixPubSubScenario,
@@ -467,6 +472,7 @@ export const scenarios: Record<ScenarioName, McE2eScenario> = {
   'legacy-settings-no-prompt': legacySettingsNoPromptScenario,
   'legacy-settings-upgrade': legacySettingsUpgradeScenario,
   'preview-lines-settings': previewLinesSettingsScenario,
+  'shell-box-streaming-scrollback': shellBoxStreamingScrollbackScenario,
   'theme-live-switch': themeLiveSwitchScenario,
   'theme-focus-recheck': themeFocusRecheckScenario,
   'shell-description': shellDescriptionScenario,

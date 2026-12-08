@@ -13,7 +13,6 @@ import type { ActorSignal } from '../../auth/ee/fga-check';
 import type { BackgroundTaskManager } from '../../background-tasks/manager';
 import type { AgentBackgroundConfig } from '../../background-tasks/types';
 import type { ScoringFilter } from '../../evals/predicate';
-import type { SystemMessage } from '../../llm';
 import type { MastraLanguageModel, MastraModelConfig, SharedProviderOptions } from '../../llm/model/shared.types';
 import type { ToolResultCommitOutcome } from '../../loop/shared/steps/tool-result-commit-core';
 import type { ToolCallConcurrency } from '../../loop/types';
@@ -23,6 +22,7 @@ import type { MastraMemory } from '../../memory/memory';
 import type { MemoryConfig } from '../../memory/types';
 import type {
   AIModelGenerationSpan,
+  ExportedSpan,
   Span,
   SpanTermination,
   SpanType,
@@ -60,6 +60,7 @@ import type { AgentExecutionOptions } from '../agent.types';
 import type { AIV5ResponseMessage, MessageList } from '../message-list';
 import type { SerializedMessageListState } from '../message-list/state';
 import type { SaveQueueManager } from '../save-queue';
+import type { DurableRunScopeGrant } from '../scopes';
 import type { PendingSignalListener, AgentSignalInput, CreatedAgentSignal } from '../signals';
 import type { ThreadSignalsStore } from '../stored-signals';
 import type { AgentStreamsConfig } from '../streams/types';
@@ -153,6 +154,7 @@ export type SerializableScorersConfig = Record<string, SerializableScorerEntry>;
  * Serializable subset of _internal (StreamInternal) that flows through workflow state
  */
 export interface SerializableDurableState {
+  scopeGrant?: DurableRunScopeGrant;
   /** Memory configuration options */
   memoryConfig?: MemoryConfig;
   /** Thread identifier for memory persistence */
@@ -319,10 +321,6 @@ export interface SerializableDurableOptions {
    * Used by FGA checks and propagated to tool execution.
    */
   actor?: ActorSignal;
-  /** Per-call instructions override (replaces the agent's default instructions for this run). */
-  instructionsOverride?: SystemMessage;
-  /** Per-call extra system message appended after context but before user messages. */
-  systemMessage?: SystemMessage;
   /**
    * Serializable shadow of the per-call `transform` policy. Only the
    * JSON-safe `targets` array is carried here; the actual
@@ -488,6 +486,7 @@ export interface DurableToolCallInput {
   toolCallId: string;
   /** Name of the tool to execute */
   toolName: string;
+  scopeGrant?: DurableRunScopeGrant;
   /** Arguments for the tool; absent when the model's JSON could not be parsed. */
   args?: Record<string, unknown>;
   /** Provider-specific metadata */
@@ -511,8 +510,13 @@ export interface DurableToolCallInput {
   requireApproval?: boolean;
   /** @see requireApproval */
   hasSuspendSchema?: boolean;
-  /** Exported model_step span data so the TOOL_CALL span nests under the LLM call */
+  /**
+   * Exported model_step span data so the TOOL_CALL span nests under the LLM call. Only Inngest and
+   * runs started by earlier versions set it; otherwise the tool step reads it from the model step's result.
+   */
   stepSpanData?: unknown;
+  /** Id of that span. The process that ran the model step matches it against the copy it kept. */
+  stepSpanId?: string;
   /** Model usage of the step that produced this call, reported on its suspension chunk */
   stepUsage?: LanguageModelUsage;
   /** Response of that step: the model that answered and the cost its provider reported */
@@ -825,6 +829,8 @@ export interface RegistryModelListEntry {
 export interface RunRegistryEntry {
   /** MODEL_STEP a tool-calling iteration leaves open until its mapping step, so a failed run can end it. */
   openStepSpan?: Span<SpanType.MODEL_STEP>;
+  /** What `openStepSpan` was rebuilt from, so a tool step in this process nests under it without a storage read. */
+  openStepSpanData?: ExportedSpan<SpanType.MODEL_STEP>;
   /** In-process copy of a tracing fact the iteration state carries across workers; not in the finish payload. */
   tracingTermination?: SpanTermination;
   tracingDelegationFailure?: SpanTermination;
@@ -864,10 +870,7 @@ export interface RunRegistryEntry {
    */
   baseTools?: Record<string, CoreTool>;
   /**
-   * The tools built for the request that started (or last resumed) the run.
-   * A warm resume rebuilds these with the resuming call's request context and
-   * swaps out only entries that still hold one of them, so processor-added or
-   * replaced tools are kept (#25960).
+   * @deprecated Legacy request-built tool identity baseline for older adapters. New execution does not read it.
    */
   requestTools?: Record<string, CoreTool>;
   /**
@@ -877,8 +880,13 @@ export interface RunRegistryEntry {
    */
   toolsSegment?: string;
   /**
+   * The request context a segment's tools were rebuilt with. Their closures write to it, for
+   * example the delegation bail flag, so later steps in the segment read it from here.
+   */
+  toolsRequestContext?: RequestContext;
+  /**
    * The method that started the run (`stream` or `generate`). A warm resume
-   * rebuilds `requestTools` for this method, so a streamed run's sub-agents keep
+   * rebuilds its tools for this method, so a streamed run's sub-agents keep
    * streaming whatever the resume's `closeOnSuspend` is (#29436).
    */
   methodType?: AgentMethodType;

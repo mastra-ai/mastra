@@ -154,7 +154,7 @@ export const WithStatusAndActions: Story = {
         <PlanMain>
           <PlanContent>{planMarkdown}</PlanContent>
           <PlanControls>
-            <PlanActionGroup className="justify-end">
+            <PlanActionGroup align="end">
               <Button type="button" variant="primary" size="icon-sm" tooltip="Reject plan" aria-label="Reject plan">
                 <IconCrossMedium />
               </Button>

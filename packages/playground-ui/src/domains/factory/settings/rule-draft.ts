@@ -161,14 +161,14 @@ export function resolveEdit(edit: RuleEdit, board: InstalledBoardInfo, boards: r
 }
 
 function routeOf(rule: IntakeRouteInfo): DraftRoute {
-  const { phaseKey, moveToBoardKey, joinClosedIssue } = rule.target;
+  const { phaseKey, moveToBoardKey } = rule.target;
   return {
     id: rule.id,
     name: rule.name,
     enabled: rule.enabled,
     when: rule.when,
     on: rule.on,
-    target: { phaseKey, moveToBoardKey, joinClosedIssue },
+    target: { phaseKey, moveToBoardKey },
   };
 }
 
@@ -189,7 +189,7 @@ export function draftRoutes(
             name: draft.name,
             on: draft.on,
             when: draft.when,
-            target: { ...draft.target, joinClosedIssue: candidate.target.joinClosedIssue },
+            target: draft.target,
           }
         : routeOf(candidate),
     );
@@ -201,7 +201,7 @@ export function draftRoutes(
     position: boardRules.length,
     when: draft.when,
     on: draft.on,
-    target: { boardKey: boardRules[0]?.target.boardKey ?? '', joinClosedIssue: false, ...draft.target },
+    target: { boardKey: boardRules[0]?.target.boardKey ?? '', ...draft.target },
     revision: 0,
     createdBy: '',
     createdAt: '',

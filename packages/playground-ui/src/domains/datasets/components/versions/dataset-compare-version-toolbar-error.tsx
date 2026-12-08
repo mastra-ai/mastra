@@ -9,8 +9,10 @@ export interface DatasetCompareVersionToolbarErrorProps {
 /** The version pickers when the host could not load any version: why, and a way to try again. */
 export function DatasetCompareVersionToolbarError({ onRetry }: DatasetCompareVersionToolbarErrorProps) {
   return (
-    <Column.Toolbar className="flex w-full items-center justify-center">
-      <LoadRetryNotice message="Could not load the versions." onRetry={onRetry} />
+    <Column.Toolbar>
+      <div className="flex w-full justify-center">
+        <LoadRetryNotice message="Could not load the versions." onRetry={onRetry} />
+      </div>
     </Column.Toolbar>
   );
 }

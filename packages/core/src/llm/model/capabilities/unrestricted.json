@@ -2,6 +2,12 @@
   "temperature": ["deepseek-v4.1-flash-uncensored", "glm-5.3-flash-uncensored", "qwen3.8-27b-uncensored"],
   "structuredOutput": ["deepseek-v4.1-flash-uncensored", "glm-5.3-flash-uncensored", "qwen3.8-27b-uncensored"],
   "reasoning": {
+    "deepseek-v4.1-flash-uncensored": [
+      {
+        "type": "effort",
+        "values": ["none", "low", "high", "max"]
+      }
+    ],
     "qwen3.8-27b-uncensored": [
       {
         "type": "effort",
@@ -12,12 +18,6 @@
       {
         "type": "effort",
         "values": ["low", "high", "max"]
-      }
-    ],
-    "deepseek-v4.1-flash-uncensored": [
-      {
-        "type": "effort",
-        "values": ["none", "low", "high", "max"]
       }
     ]
   }

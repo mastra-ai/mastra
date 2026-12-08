@@ -1,6 +1,5 @@
 import type { GetWorkflowResponse } from '@mastra/client-js';
 import { PermissionDenied } from '@mastra/playground-ui/domains/auth/components/permission-denied';
-import { SessionExpired } from '@mastra/playground-ui/domains/auth/components/session-expired';
 import { useEntityRequestContext } from '@mastra/playground-ui/domains/request-context/hooks/use-entity-request-context';
 import { WorkflowStepDetailContent } from '@mastra/playground-ui/domains/workflows/components/workflow-step-detail';
 import { useWorkflowStepDetail } from '@mastra/playground-ui/domains/workflows/context/workflow-step-detail-context';
@@ -14,6 +13,7 @@ import { is401UnauthorizedError, is403ForbiddenError } from '@mastra/playground-
 import { useWorkflow } from '@mastra/react/hooks/workflows';
 import { Panel } from 'react-resizable-panels';
 import { useParams } from 'react-router';
+import { StudioSessionExpired } from '@/domains/auth/components/studio-session-expired';
 import { usePermissions } from '@/domains/auth/hooks/use-permissions';
 
 interface WorkflowContentProps {
@@ -63,19 +63,22 @@ const WorkflowContent = ({ workflowId, workflow, isLoading }: WorkflowContentPro
   return (
     <div className="relative h-full min-h-0">
       {graph}
-      <PanelGroup className="pointer-events-none absolute inset-0 z-30 min-h-0 w-full min-w-0 p-2">
-        <Panel id="workflow-graph" className="pointer-events-none min-w-0" />
-        {stepDetail && !isInspectingData && (
-          <>
-            <PanelSeparator className="pointer-events-auto" />
-            <Panel id="workflow-step-detail" minSize={300} maxSize="60%" defaultSize={420} className="min-w-0">
-              <div className="pointer-events-auto h-full min-h-0 overflow-hidden rounded-studio-panel border border-border bg-background">
-                <WorkflowStepDetailContent requestContext={requestContext} />
-              </div>
-            </Panel>
-          </>
-        )}
-      </PanelGroup>
+      {/* The panels sit 8px in from the canvas's edges, over the graph. */}
+      <div className="pointer-events-none absolute inset-0 z-30 p-2">
+        <PanelGroup className="pointer-events-none min-h-0 min-w-0">
+          <Panel id="workflow-graph" className="pointer-events-none min-w-0" />
+          {stepDetail && !isInspectingData && (
+            <>
+              <PanelSeparator className="pointer-events-auto" />
+              <Panel id="workflow-step-detail" minSize={300} maxSize="60%" defaultSize={420} className="min-w-0">
+                <div className="pointer-events-auto h-full min-h-0 overflow-hidden rounded-studio-panel border border-border bg-background">
+                  <WorkflowStepDetailContent requestContext={requestContext} />
+                </div>
+              </Panel>
+            </>
+          )}
+        </PanelGroup>
+      </div>
     </div>
   );
 };
@@ -93,7 +96,7 @@ export const Workflow = () => {
   });
 
   if (error && is401UnauthorizedError(error)) {
-    return <SessionExpired variant="fill" />;
+    return <StudioSessionExpired variant="fill" />;
   }
 
   if (error && is403ForbiddenError(error)) {

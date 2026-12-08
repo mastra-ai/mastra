@@ -111,6 +111,7 @@ function createState(isRunning: boolean) {
       activeInlinePlanApproval: undefined,
       activeInlineQuestion: undefined,
       pendingInlineQuestions: [],
+      inlinePromptChoices: new Map(),
       userInitiatedAbort: false,
       lastCtrlCTime: 0,
       lastClearedText: '',

@@ -1446,7 +1446,13 @@ export async function pollEnvironmentDeploy(
         }
         lastError = undefined;
         const { deploy } = result;
-        if (deploy.status === 'running' || deploy.status === 'failed' || deploy.status === 'stopped') {
+        if (
+          deploy.status === 'running' ||
+          deploy.status === 'failed' ||
+          deploy.status === 'stopped' ||
+          deploy.status === 'crashed' ||
+          deploy.status === 'cancelled'
+        ) {
           return deploy;
         }
       }

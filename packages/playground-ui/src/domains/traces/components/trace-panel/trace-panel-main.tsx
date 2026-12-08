@@ -84,7 +84,7 @@ export interface TracePanelSpansToolbarProps {
  */
 export function TracePanelSpansToolbar({ search, actions }: TracePanelSpansToolbarProps) {
   return (
-    <DataPanel.Header className="gap-1 border-b border-surface-rim has-[input:focus-visible]:[--surface-rim:var(--field-rim-focus)]">
+    <DataPanel.Header divided className="has-[input:focus-visible]:[--surface-rim:var(--field-rim-focus)]">
       {search}
       {actions && <div className="ml-auto flex shrink-0 items-center gap-0.5">{actions}</div>}
     </DataPanel.Header>
@@ -96,7 +96,7 @@ export function TracePanelSearch() {
   const { query, setQuery } = useTracePanel();
   return (
     <>
-      <IconMagnifyingGlass aria-hidden className="ml-1 size-icon-md shrink-0 text-muted-foreground" />
+      <IconMagnifyingGlass aria-hidden tone="muted" className="ml-1 size-icon-md shrink-0" />
       <input
         type="search"
         aria-label="Search spans"
@@ -106,13 +106,7 @@ export function TracePanelSearch() {
         className="h-full min-w-0 flex-1 bg-transparent px-1.5 text-label text-foreground outline-hidden placeholder:text-muted-foreground [&::-webkit-search-cancel-button]:appearance-none"
       />
       {query && (
-        <Button
-          size="icon-sm"
-          variant="ghost"
-          aria-label="Clear search"
-          className="rounded-md"
-          onClick={() => setQuery('')}
-        >
+        <Button size="icon-sm" variant="ghost" aria-label="Clear search" onClick={() => setQuery('')}>
           <IconCrossMedium />
         </Button>
       )}
@@ -125,7 +119,7 @@ const SPAN_VIEWS = [
   { view: 'timeline', label: 'Timeline', icon: <IconGanttChart /> },
 ] as const;
 
-/** Switches the spans between the tree and the timeline, as flat square icons. */
+/** Switches the spans between the tree and the timeline, as round icon toggles. */
 export function TracePanelSpanViewSwitch() {
   const { spanView, setSpanView } = useTracePanel();
   return (
@@ -138,7 +132,6 @@ export function TracePanelSpanViewSwitch() {
           aria-label={label}
           aria-pressed={spanView === view}
           tooltip={label}
-          className="rounded-md"
           onClick={() => setSpanView(view)}
         >
           {icon}
@@ -262,7 +255,7 @@ export function TracePanelRootError() {
   if (rootError) {
     return (
       <Notice variant="destructive" title={rootError.name ?? 'Error'} action={action} className="mb-4">
-        <Notice.Message className="line-clamp-3">{rootError.message}</Notice.Message>
+        <Notice.Message lines={3}>{rootError.message}</Notice.Message>
       </Notice>
     );
   }
@@ -273,15 +266,17 @@ export function TracePanelRootError() {
   return (
     <Notice variant="warning" title={`The run ${stopped}`} action={action} className="mb-4">
       {rootSpan.stopReason && (
-        <Notice.Message className="flex flex-wrap gap-x-2">
-          <Txt as="span" variant="body-sm" font="mono">
-            {rootSpan.stopReason}
-          </Txt>
-          {facts.map(fact => (
-            <Txt key={fact} as="span" variant="body-sm" tone="muted">
-              {fact}
+        <Notice.Message>
+          <div className="flex flex-wrap gap-x-2">
+            <Txt as="span" variant="body-sm" font="mono">
+              {rootSpan.stopReason}
             </Txt>
-          ))}
+            {facts.map(fact => (
+              <Txt key={fact} as="span" variant="body-sm" tone="muted">
+                {fact}
+              </Txt>
+            ))}
+          </div>
         </Notice.Message>
       )}
     </Notice>
