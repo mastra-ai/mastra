@@ -1,4 +1,4 @@
-import { Check, CircleAlert, FolderGit2, X, Zap } from 'lucide-react';
+import { Check, CircleAlert, FolderGit2, X } from 'lucide-react';
 import { useEffect, useMemo, useRef, useState } from 'react';
 import type { ReactNode } from 'react';
 import { z } from 'zod/v4';
@@ -14,6 +14,7 @@ import { Notice } from '@/ds/components/Notice';
 import { Spinner } from '@/ds/components/Spinner';
 import { Tooltip, TooltipContent, TooltipTrigger } from '@/ds/components/Tooltip';
 import { Txt } from '@/ds/components/Txt';
+import { IconZap } from '@/ds/icons/central/IconZap';
 import { GithubIcon } from '@/ds/icons/GithubIcon';
 import { GitlabIcon } from '@/ds/icons/GitlabIcon';
 import { WorkspacesIcon } from '@/ds/icons/WorkspacesIcon';
@@ -216,12 +217,7 @@ function StepContent({
       {cached && (
         <Tooltip>
           <TooltipTrigger
-            render={
-              <Zap
-                aria-label="Cached"
-                className="mr-2 size-icon-sm shrink-0 fill-current text-badge-green-foreground"
-              />
-            }
+            render={<IconZap aria-label="Cached" className="mr-2 size-icon-sm shrink-0 text-badge-green-foreground" />}
           />
           <TooltipContent side="top">Cached</TooltipContent>
         </Tooltip>

@@ -365,6 +365,11 @@ describe('Environment builds', () => {
     const ready = screen.getByRole('button', { name: 'Build tpl-1:bld-1' });
     expect(within(failed).getByText('Failed')).toBeInTheDocument();
     expect(within(ready).getByText('Ready')).toBeInTheDocument();
+
+    const writeText = vi.spyOn(navigator.clipboard, 'writeText').mockResolvedValue();
+    await user.click(within(failed.parentElement as HTMLElement).getByRole('button', { name: 'Copy ID' }));
+    expect(writeText).toHaveBeenCalledWith('tpl-1');
+    expect(failed).toHaveAttribute('aria-expanded', 'true');
     expect(failed).toHaveAttribute('aria-expanded', 'true');
     expect(ready).toHaveAttribute('aria-expanded', 'false');
     expect(await screen.findByText('Step 3 failed: failed to run command: exit status 1')).toBeInTheDocument();
