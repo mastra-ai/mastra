@@ -66,7 +66,7 @@ describe('an agent with psychoscript Code Mode', () => {
 
     // The model is offered both the direct tool and execute, and told it can call tools in code.
     expect(calls[0]!.tools.map(tool => tool.name).sort()).toEqual(['execute', 'getOrder']);
-    expect(JSON.stringify(calls[0]!.prompt.filter(m => m.role === 'system'))).toContain('tools[\\"<name>\\"](input)');
+    expect(JSON.stringify(calls[0]!.prompt.filter(m => m.role === 'system'))).toContain('tools.<name>(input)');
 
     // The nested calls ran for real, at the same time, with the outer call's context.
     expect(orders.seen.map(call => call.id).sort()).toEqual(['a', 'bb', 'ccc']);
@@ -253,6 +253,6 @@ describe('an agent with psychoscript Code Mode', () => {
     await collect(await agent.stream('hi', { activeTools: ['getOrder'] }));
 
     expect(calls[0]!.tools.map(tool => tool.name)).toEqual(['getOrder']);
-    expect(JSON.stringify(calls[0]!.prompt)).not.toContain('tools[\\"<name>\\"]');
+    expect(JSON.stringify(calls[0]!.prompt)).not.toContain('tools.<name>(input)');
   });
 });
