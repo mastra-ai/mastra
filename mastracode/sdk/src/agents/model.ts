@@ -521,6 +521,23 @@ export function pinnedRunThinkingLevel(
   return isThinkingLevelSetting(pinned) ? pinned : undefined;
 }
 
+/**
+ * The session state a run's thinking level is first resolved from. A run that pins its level reads
+ * the session as it is when the run starts: `state` was captured when the request was built, and a
+ * follow-up can wait in a queue after that while the user changes the level. Without pins nothing
+ * would keep later resolutions on that level, so the captured state is used as before.
+ */
+export function runStartThinkingState(
+  controller:
+    | (Pick<AgentControllerRequestContext, 'runPins'> & {
+        state?: { thinkingLevel?: unknown };
+        getState?: () => { thinkingLevel?: unknown } | undefined;
+      })
+    | undefined,
+): { thinkingLevel?: unknown } | undefined {
+  return controller?.runPins ? (controller.getState?.() ?? controller.state) : controller?.state;
+}
+
 const HOST_MODEL_ROUTE_CONTEXT_KEY = 'mastracodeHostModelRoute';
 const HOST_MODEL_ROUTE_START_CONTEXT_KEY = 'mastracodeHostModelRouteStart';
 const HOST_MODEL_ROUTE_POSITION_CONTEXT_KEY = 'mastracodeHostModelRoutePosition';
@@ -770,10 +787,11 @@ export function getDynamicModel(
   }
 
   const pinnedThinkingLevel = pinThinkingLevel ? pinnedRunThinkingLevel(controller) : undefined;
+  const levelState = pinThinkingLevel ? runStartThinkingState(controller) : controller?.state;
   const thinkingLevel =
     pinnedThinkingLevel ??
     resolveRequestThinkingLevel(
-      modeless ? { state: controller?.state } : controller,
+      modeless ? { state: levelState } : { state: levelState, session: controller?.session },
       settingsPath,
       defaultThinkingLevel,
     );

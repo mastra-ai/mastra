@@ -2790,6 +2790,11 @@ export class AgentController<TState = {}> {
       run: binding,
       fixRunModelOnRead: () => handedOut,
     });
+    // The binding is saved with the run when the run is prepared. Reading the model then fixes it
+    // for a run whose agent has not read it by that point, such as one with a static model, so
+    // another server still finds the model the run started with.
+    const runSession = (requestContext.get('controller') as AgentControllerRequestContext<TState>).session;
+    Object.defineProperty(binding, 'toJSON', { value: () => (void runSession.modelId, { ...binding }) });
     // Resolve mode-aware instructions at call time so the agent's own
     // instructions are never mutated by the harness.
     // When mode/harness instructions exist, combine them with the agent's

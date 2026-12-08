@@ -75,6 +75,7 @@ import {
   resolveModel,
   resolveProviderWebSearchRoute,
   resolveRunHostModelRoute,
+  runStartThinkingState,
 } from './agents/model.js';
 import { buildMode } from './agents/modes/build.js';
 import { fastMode } from './agents/modes/explore.js';
@@ -1475,7 +1476,8 @@ export async function createMastraCodeAgentController(config?: MastraCodeConfig)
     const controller = ctx.requestContext.get('controller') as
       | AgentControllerRequestContext<{ thinkingLevel?: unknown }>
       | undefined;
-    const hasLevel = isThinkingLevelSetting(controller?.state?.thinkingLevel) || !!pinnedRunThinkingLevel(controller);
+    const hasLevel =
+      isThinkingLevelSetting(runStartThinkingState(controller)?.thinkingLevel) || !!pinnedRunThinkingLevel(controller);
     await resolveRunHostModelRoute(ctx.requestContext, () => config?.resolveModelRoute?.(ctx));
     return getDynamicModel(ctx, config?.settingsPath, {
       modeless,

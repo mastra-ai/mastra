@@ -752,12 +752,16 @@ describe('resolveModel', () => {
         refresh: 'openai-oauth-refresh-token',
         expires: Date.now() + 60_000,
       });
-      /** A request of a run whose pins hold `saved`, on a session that thinks at `level` now. */
-      const request = (level: string, saved: Record<string, unknown>) => {
+      /**
+       * A request of a run whose pins hold `saved`, on a session that thinks at `level` now. The
+       * request was built when the session thought at `levelWhenBuilt`.
+       */
+      const request = (level: string, saved: Record<string, unknown>, levelWhenBuilt = level) => {
         const values = new Map<string, unknown>();
         values.set('controller', {
           session: { modelId: 'openai/gpt-5.2' },
-          state: { thinkingLevel: level },
+          state: { thinkingLevel: levelWhenBuilt },
+          getState: () => ({ thinkingLevel: level }),
           runPins: {
             get: (key: string) => saved[key],
             set: (key: string, value: unknown) => {
@@ -780,10 +784,12 @@ describe('resolveModel', () => {
       getDynamicModel({ requestContext: request('low', JSON.parse(JSON.stringify(saved))) }, undefined, {
         pinThinkingLevel: true,
       });
-      // The next run has no pins yet and takes the new level.
+      // The next run has no pins yet and takes the new level, also when its request was built
+      // while the session still thought at high and waited in a queue since.
       getDynamicModel({ requestContext: request('low', {}) }, undefined, { pinThinkingLevel: true });
+      getDynamicModel({ requestContext: request('low', {}, 'high') }, undefined, { pinThinkingLevel: true });
 
-      expect(levelsSent()).toEqual(['high', 'high', 'low']);
+      expect(levelsSent()).toEqual(['high', 'high', 'low', 'low']);
     });
   });
 

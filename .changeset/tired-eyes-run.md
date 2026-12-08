@@ -13,7 +13,8 @@ const agent = new Agent({
   // ...
   model: ({ requestContext }) => {
     const controller = requestContext.get('controller');
-    let route = controller.runPins?.get('route');
+    // `get` returns `unknown`: narrow it to what this function stored.
+    let route = controller.runPins?.get('route') as string[] | undefined;
     if (!route) {
       route = resolveRoute(controller.session.modelId);
       controller.runPins?.set('route', route);

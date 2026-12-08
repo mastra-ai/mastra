@@ -365,6 +365,7 @@ vi.mock('../agents/model.js', () => ({
   resolveModel: resolveModelMock,
   resolveProviderWebSearchRoute: resolveProviderWebSearchRouteMock,
   resolveRunHostModelRoute: vi.fn(),
+  runStartThinkingState: vi.fn((controller?: { state?: unknown }) => controller?.state),
 }));
 
 vi.mock('../agents/tools.js', () => ({

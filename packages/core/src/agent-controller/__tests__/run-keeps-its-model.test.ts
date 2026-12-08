@@ -34,116 +34,143 @@ class SharedSerializingPubSub extends EventEmitterPubSub {
 // without the run in memory rebuilds it, and used to read the model, and anything the host resolved,
 // from the thread as it was by then. A switch made after the run started gave that server's steps
 // the new model, so one run answered with two.
-it('a run started before a model switch finishes on its model when another server runs its steps', async () => {
-  const llm = getMock();
-  llm.on({ endpoint: 'chat' }, { content: 'Done.' });
-  const provider = createOpenAI({ apiKey: 'aimock', baseURL: `${llm.url.replace(/\/+$/, '')}/v1` });
-  const storage = new InMemoryStore();
-  const cache = new InMemoryServerCache();
-  const bus = new EventEmitter();
+//
+// With a static model nothing reads the session's model before the run is saved, and a step on the
+// other server still has to see the one the run started with.
+it.each([
+  ['an agent whose model function reads the selection', false],
+  ['an agent with a static model', true],
+])(
+  'a run started before a model switch keeps its model on another server: %s',
+  async (_agent, staticModel) => {
+    const llm = getMock();
+    llm.on({ endpoint: 'chat' }, { content: 'Done.' });
+    const provider = createOpenAI({ apiKey: 'aimock', baseURL: `${llm.url.replace(/\/+$/, '')}/v1` });
+    const storage = new InMemoryStore();
+    const cache = new InMemoryServerCache();
+    const bus = new EventEmitter();
 
-  /** What the agent's model function read on each server, in call order. */
-  const resolutions: Array<{ server: string; modelId: string; route: unknown }> = [];
-  let routesResolved = 0;
-  let whileThePreparedRunWaits: (() => Promise<void>) | undefined;
+    /** What the agent's model function read on each server, in call order. */
+    const resolutions: Array<{ server: string; modelId: string; route: unknown }> = [];
+    /** The session model each model step read, with the server that ran the step. */
+    const stepsRead: string[] = [];
+    let routesResolved = 0;
+    let beforeTheWorkerRebuildsTheRun: (() => Promise<void>) | undefined;
 
-  const createServer = (server: 'origin' | 'worker') => {
-    const pubsub = new SharedSerializingPubSub(bus);
-    const agent = new Agent({
-      id: 'coder',
-      name: 'Coder',
-      instructions: 'Answer.',
-      // Stands in for a host model function: it reads the session's selection, and resolves a
-      // route once per run that the other server must reuse rather than resolve again.
-      model: ({ requestContext }) => {
-        const controller = requestContext.get('controller') as AgentControllerRequestContext | undefined;
-        if (!controller) return provider('no-session');
-        if (controller.runPins && controller.runPins.get('route') === undefined) {
-          controller.runPins.set('route', `route ${++routesResolved} resolved on ${server}`);
-        }
-        const { modelId } = controller.session;
-        resolutions.push({ server, modelId, route: controller.runPins?.get('route') });
-        return provider(modelId);
-      },
-      memory: new MockMemory({ storage }),
-      durable: { executionEngine: 'evented' },
-      inputProcessors: [
-        {
-          id: 'prepared-run',
-          // Runs while the run is prepared, after its model was resolved and before any step.
-          processInput: async ({ messages }) => {
-            await whileThePreparedRunWaits?.();
-            return messages;
+    const createServer = (server: 'origin' | 'worker') => {
+      const pubsub = new SharedSerializingPubSub(bus);
+      const agent = new Agent({
+        id: 'coder',
+        name: 'Coder',
+        instructions: 'Answer.',
+        // Stands in for a host model function: it reads the session's selection, and resolves a
+        // route once per run that the other server must reuse rather than resolve again.
+        model: staticModel
+          ? provider('static-model')
+          : ({ requestContext }) => {
+              const controller = requestContext.get('controller') as AgentControllerRequestContext | undefined;
+              if (!controller) return provider('no-session');
+              if (controller.runPins && controller.runPins.get('route') === undefined) {
+                controller.runPins.set('route', `route ${++routesResolved} resolved on ${server}`);
+              }
+              const { modelId } = controller.session;
+              resolutions.push({ server, modelId, route: controller.runPins?.get('route') });
+              return provider(modelId);
+            },
+        memory: new MockMemory({ storage }),
+        durable: { executionEngine: 'evented' },
+        inputProcessors: [
+          {
+            id: 'step-model',
+            processInputStep: async ({ requestContext }) => {
+              const controller = requestContext?.get('controller') as AgentControllerRequestContext | undefined;
+              stepsRead.push(`${server} read ${controller?.session.modelId}`);
+            },
           },
+        ],
+      });
+      const controller = new AgentController({
+        id: 'coding',
+        workspace: createMockWorkspace(),
+        modes: [{ id: 'build', name: 'Build', default: true, agent, defaultModelId: 'run-model' }],
+      });
+      // Runs when a server rebuilds a session for a run it does not hold, before it reads the thread.
+      controller.onSessionCreated(
+        async (_session, { restored }) => {
+          if (restored) await beforeTheWorkerRebuildsTheRun?.();
         },
-      ],
-    });
-    const controller = new AgentController({
-      id: 'coding',
-      workspace: createMockWorkspace(),
-      modes: [{ id: 'build', name: 'Build', default: true, agent, defaultModelId: 'run-model' }],
-    });
-    const mastra = new Mastra({
-      agents: { agent },
-      agentControllers: { controller },
-      storage,
-      cache,
-      pubsub,
-      logger: false,
-      ...(server === 'origin' ? { workers: false as const } : {}),
-    });
-    return { controller, mastra, pubsub };
-  };
-
-  // The origin accepts the request and runs no steps; the worker runs every step.
-  const origin = createServer('origin');
-  const worker = createServer('worker');
-  /** The model each chat request of the last run was sent to. */
-  let counted = 0;
-  const modelsCalled = () => {
-    const requests = llm.getRequests().slice(counted);
-    counted += requests.length;
-    return requests.map(request => (request.body as { model?: string }).model);
-  };
-  const readOn = (server: string) => [
-    ...new Set(resolutions.filter(r => r.server === server).map(r => `${r.modelId} / ${r.route}`)),
-  ];
-
-  await origin.controller.init();
-  await worker.controller.init();
-  const session = await origin.controller.createSession({ id: 'session', ownerId: 'owner', resourceId: 'resource' });
-  await session.thread.create();
-
-  await worker.mastra.startWorkers();
-  try {
-    // The user picks another model once the run is prepared, before the worker takes its first step.
-    whileThePreparedRunWaits = async () => {
-      whileThePreparedRunWaits = undefined;
-      await session.model.switch('switched-model');
+        { workerRestore: true },
+      );
+      const mastra = new Mastra({
+        agents: { agent },
+        agentControllers: { controller },
+        storage,
+        cache,
+        pubsub,
+        logger: false,
+        ...(server === 'origin' ? { workers: false as const } : {}),
+      });
+      return { controller, mastra, pubsub };
     };
-    await session.sendMessage({ content: 'Say done.' });
 
-    expect(session.model.get()).toBe('switched-model');
-    expect(modelsCalled()).toEqual(['run-model']);
-    expect(readOn('origin')).toEqual(['run-model / route 1 resolved on origin']);
-    // Not empty: the worker rebuilt the run and resolved the model itself.
-    expect(readOn('worker')).toEqual(['run-model / route 1 resolved on origin']);
+    // The origin accepts the request and runs no steps; the worker runs every step.
+    const origin = createServer('origin');
+    const worker = createServer('worker');
+    /** The model each chat request of the last run was sent to. */
+    let counted = 0;
+    const modelsCalled = () => {
+      const requests = llm.getRequests().slice(counted);
+      counted += requests.length;
+      return requests.map(request => (request.body as { model?: string }).model);
+    };
+    const readOn = (server: string) => [
+      ...new Set(resolutions.filter(r => r.server === server).map(r => `${r.modelId} / ${r.route}`)),
+    ];
 
-    // The switch applies from the next run, on both servers, with a route of its own.
-    resolutions.length = 0;
-    await session.sendMessage({ content: 'Again.' });
+    await origin.controller.init();
+    await worker.controller.init();
+    const session = await origin.controller.createSession({ id: 'session', ownerId: 'owner', resourceId: 'resource' });
+    await session.thread.create();
 
-    expect(modelsCalled()).toEqual(['switched-model']);
-    expect(readOn('origin')).toEqual(['switched-model / route 2 resolved on origin']);
-    expect(readOn('worker')).toEqual(['switched-model / route 2 resolved on origin']);
-  } finally {
-    await worker.mastra.stopWorkers();
-    await origin.mastra.shutdown();
-    await worker.mastra.shutdown();
-    await origin.pubsub.close();
-    await worker.pubsub.close();
-  }
-}, 30_000);
+    await worker.mastra.startWorkers();
+    try {
+      // The user picks another model once the run has started, before the worker takes its first step.
+      beforeTheWorkerRebuildsTheRun = async () => {
+        beforeTheWorkerRebuildsTheRun = undefined;
+        await session.model.switch('switched-model');
+      };
+      await session.sendMessage({ content: 'Say done.' });
+
+      expect(session.model.get()).toBe('switched-model');
+      expect(stepsRead).toEqual(['worker read run-model']);
+      if (!staticModel) {
+        expect(modelsCalled()).toEqual(['run-model']);
+        expect(readOn('origin')).toEqual(['run-model / route 1 resolved on origin']);
+        // Not empty: the worker rebuilt the run and resolved the model itself.
+        expect(readOn('worker')).toEqual(['run-model / route 1 resolved on origin']);
+      }
+
+      // The switch applies from the next run, on both servers, with a route of its own.
+      resolutions.length = 0;
+      stepsRead.length = 0;
+      await session.sendMessage({ content: 'Again.' });
+
+      expect(stepsRead).toEqual(['worker read switched-model']);
+      if (!staticModel) {
+        expect(modelsCalled()).toEqual(['switched-model']);
+        expect(readOn('origin')).toEqual(['switched-model / route 2 resolved on origin']);
+        expect(readOn('worker')).toEqual(['switched-model / route 2 resolved on origin']);
+      }
+    } finally {
+      await worker.mastra.stopWorkers();
+      await origin.mastra.shutdown();
+      await worker.mastra.shutdown();
+      await origin.pubsub.close();
+      await worker.pubsub.close();
+    }
+  },
+  30_000,
+);
 
 // A server that resumes a parked run it does not hold in memory prepares the run again, and used to
 // resolve the model from the session's current selection. With the run's own model saved in its
