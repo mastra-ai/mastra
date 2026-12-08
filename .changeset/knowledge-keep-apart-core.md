@@ -38,4 +38,6 @@ Built-in `resource:$resourceId` and agent identity scopes (`agent:$agentId`, its
   ],
   exclusive: undefined,
 }
-``` `explainAccess()` returns the `none` rules that hide a scope as `denials`, with reason `'denied'`, and the new `scopeDenials()` lists a scope's `none` rules for browsing UIs.
+```
+
+`explainAccess()` returns the `none` rules that hide a scope as `denials`, with reason `'denied'`, and the new `scopeDenials()` lists a scope's `none` rules for browsing UIs.
