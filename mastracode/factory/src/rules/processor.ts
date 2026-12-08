@@ -880,9 +880,13 @@ export class FactoryPhaseStateProcessor implements Processor<'factory-phase'> {
           reportedPhaseOutcome(item, stage)?.toolCallId === toolResult.toolCallId
         )
           break;
+        // A refusal may name another outcome (parking the card, say), never the one approval reports.
+        const approvedKey = exitResultOutcome(definition, stage, 'approved')?.key;
         const outcome =
           result.outcome !== undefined && result.factoryExit === 'refused'
-            ? phaseOutcomes(definition, stage).find(candidate => candidate.key === result.outcome)
+            ? phaseOutcomes(definition, stage).find(
+                candidate => candidate.key === result.outcome && candidate.key !== approvedKey,
+              )
             : exitResultOutcome(definition, stage, result.factoryExit);
         const at = new Date().toISOString();
         const approval =

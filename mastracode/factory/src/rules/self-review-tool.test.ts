@@ -6,7 +6,7 @@ import { autoApprovedExitTool } from '../boards/phase-automation.js';
 import { exitResultOutcome } from '../boards/phase-outcomes.js';
 import type { WorkItemsStorage } from '../storage/domains/work-items/base.js';
 import { createFactoryStorageForTests } from '../storage/test-utils.js';
-import { readExitResult } from './exit-result.js';
+import { exitRefused, readExitResult } from './exit-result.js';
 import type { OpenChangeRequest } from './self-review-tool.js';
 import { ingestToolResult } from './test-utils.js';
 import { createFactoryOutcomeTools } from './tools.js';
@@ -184,6 +184,17 @@ describe('factory_self_review', () => {
     await expect(
       call({ verdict: 'needs-work', headSha: HEAD, reason: 'Third round.', outcome: 'shelve' }),
     ).rejects.toThrow('QA has no outcome "shelve"; name one of: fix, ship, park.');
+  });
+
+  it('never lets needs-work report the outcome approval reports, which only opening the change request may', async () => {
+    const { call, ingest } = await setup();
+    await expect(
+      call({ verdict: 'needs-work', headSha: HEAD, reason: 'Looks done.', outcome: 'ship' }),
+    ).rejects.toThrow('QA reports ship only when approve opens the change request.');
+    // A refusal naming it anyway, from any exit tool, records nothing.
+    const item = await ingest(exitRefused({ reason: 'Looks done.', outcome: 'ship' }));
+    expect(item.metadata?.phaseOutcome).toBeUndefined();
+    expect(item.stages).toEqual(['qa']);
   });
 
   it("reports the refused outcome with the person's words when a person declines opening the change request", async () => {
