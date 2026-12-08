@@ -289,7 +289,10 @@ async function supportServices(
     const toolOutputs = body.input.filter(
       item => typeof item === 'object' && item !== null && 'type' in item && item.type === 'function_call_output',
     );
-    if (retryStoppedDocument && toolOutputs.length === 1 && content.includes('stopped')) {
+    if (
+      toolOutputs.length === 1 &&
+      (content.includes('Analyze the supplied document twice') || (retryStoppedDocument && content.includes('stopped')))
+    ) {
       toolCall = { name: 'analyzeDocument', input: { document } };
     }
     if (!content.includes('function_call_output')) {
@@ -2317,6 +2320,48 @@ test('dispatches_registered_workflow_versions_and_restores_owned_checkpoints', {
       { run: publicOutput, stream: [publicOutput] },
     );
   });
+});
+
+test('checks a fresh permit for each document call in one generation', { timeout: 20_000 }, async t => {
+  let checks = 0;
+  const { env, requests } = await supportServices(
+    t,
+    () => betaFlags,
+    {},
+    (_userId, response) => {
+      response.writeHead(200, { 'content-type': 'application/json' }).end(
+        JSON.stringify({
+          featureFlags: { [featureFlags.betaRuntimeEnabled.key]: ++checks <= 2 },
+          errorsWhileComputingFlags: false,
+        }),
+      );
+    },
+  );
+  const { request } = await startSupportServer(t, env, 'hosted');
+  const response = await request('/demo/support', bearer(demoTokens.DEMO_BOB_TOKEN), {
+    message: `Analyze the supplied document twice:\n${document}`,
+  });
+  const stop = { status: 'stopped', code: 'kill-switch-active', reason: 'kill-switch-active' };
+  assert.deepEqual(JSON.parse(await requireStatus(response, 409)), {
+    agentId: 'support-agent-v2',
+    decisions: betaDecision,
+    stop,
+  });
+  assert.equal(checks, 3, 'The entry and both tool calls must consult the provider');
+  assert.equal(requests.length, 3);
+  const outputs = requests[2].input.filter(
+    (item): item is { type: 'function_call_output'; output: string } =>
+      typeof item === 'object' &&
+      item !== null &&
+      'type' in item &&
+      item.type === 'function_call_output' &&
+      'output' in item &&
+      typeof item.output === 'string',
+  );
+  assert.deepEqual(
+    outputs.map(item => JSON.parse(item.output)),
+    [expectedAnalysis, stop],
+  );
 });
 
 test('stops_protected_tool_and_workflow_actions_without_changing_assignment', { timeout: 180_000 }, async t => {
