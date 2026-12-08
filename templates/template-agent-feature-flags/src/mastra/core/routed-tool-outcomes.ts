@@ -214,11 +214,15 @@ export async function streamRoutedAgent(agent: RoutedAgent, message: string, opt
         );
       const toolTurn = result.finishReason === 'tool-calls';
       const stopCause = finish?.stopCause;
+      // Mastra can end a completed tool turn with `other` after a reactive update.
+      const completed =
+        result.finishReason === 'stop' ||
+        (toolTurn && stopCause !== 'max_steps' && stopCause !== undefined) ||
+        (result.finishReason === 'other' && stopCause === 'stop_condition' && finalCalls.length > 0);
       if (
         result.tripwire ||
-        suspended ||
+        !completed ||
         (pendingTool && (toolTurn || stopCause === 'stop_condition')) ||
-        (toolTurn && (stopCause === 'max_steps' || stopCause === undefined)) ||
         typeof result.text !== 'string' ||
         !result.text.trim()
       ) {

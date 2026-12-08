@@ -363,11 +363,17 @@ async function supportServices(
         arguments: '{}',
       });
     }
+    const incompleteReason = content.includes('Reach the model output limit.')
+      ? 'max_output_tokens'
+      : content.includes('Filter the model output.')
+        ? 'content_filter'
+        : undefined;
     const payload = {
       id: 'resp_support',
       model: body.model,
       created_at: 0,
-      status: 'completed',
+      status: incompleteReason ? 'incomplete' : 'completed',
+      incomplete_details: incompleteReason ? { reason: incompleteReason } : undefined,
       usage: { input_tokens: 30, output_tokens: 8 },
       output,
     };
@@ -392,7 +398,7 @@ async function supportServices(
       }
       send({ type: 'response.output_item.done', ...field, item: { ...outputItem, status: 'completed' } });
     }
-    send({ type: 'response.completed', response: payload });
+    send({ type: incompleteReason ? 'response.incomplete' : 'response.completed', response: payload });
     response.end();
   });
 
@@ -1210,6 +1216,19 @@ test('reports an incomplete response when its only model step calls a tool', { t
       .sort(),
     ['error', 'error', 'success'],
   );
+});
+
+test('withholds incomplete model text from routed replies', { timeout: 20_000 }, async t => {
+  const { env } = await supportServices(t, () => stableFlags, {});
+  const { request } = await startSupportServer(t, env, 'hosted');
+  const auth = bearer(demoTokens.DEMO_ALICE_TOKEN);
+
+  for (const message of ['Reach the model output limit.', 'Filter the model output.']) {
+    const body = await requireStatus(await request('/demo/support', auth, { message }), 500);
+    assert.ok(!body.includes('Check the sync queue.'), 'Partial text must not be exposed');
+  }
+  const completed = await request('/demo/support', auth, { message: supportMessage });
+  assert.equal(JSON.parse(await requireStatus(completed, 200)).answer, 'Check the sync queue.');
 });
 
 test('enables a configured native agent chat independently of the router', { timeout: 20_000 }, async t => {
