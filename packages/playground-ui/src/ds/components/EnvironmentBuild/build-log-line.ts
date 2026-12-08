@@ -18,7 +18,16 @@ export interface BuildLogLine {
   outcome?: NonNullable<BuildLogLine['result']>;
   /** On a result line: it belongs to the step above it, which now shows it. */
   paired?: boolean;
-  result?: { repo: string; step: string; status: 'ok' | 'failed'; error?: string; path?: string; url?: string };
+  result?: {
+    repo: string;
+    step: string;
+    status: 'ok' | 'failed';
+    error?: string;
+    path?: string;
+    url?: string;
+    /** The exit code of a failed setup command. */
+    exitCode?: number;
+  };
   text: string;
 }
 
@@ -29,7 +38,7 @@ function parseRepoResult(text: string): BuildLogLine['result'] {
   if (start < 0) return undefined;
   try {
     const value = JSON.parse(text.slice(start + REPO_RESULT_PREFIX.length).trim()) as Record<string, unknown>;
-    const { repo, step, status, error, path, url } = value;
+    const { repo, step, status, error, path, url, exitCode } = value;
     if (typeof repo !== 'string' || typeof step !== 'string' || (status !== 'ok' && status !== 'failed')) {
       return undefined;
     }
@@ -40,6 +49,7 @@ function parseRepoResult(text: string): BuildLogLine['result'] {
       ...(typeof error === 'string' && error.trim() ? { error: error.trim() } : {}),
       ...(typeof path === 'string' && path ? { path } : {}),
       ...(typeof url === 'string' && url ? { url } : {}),
+      ...(typeof exitCode === 'number' ? { exitCode } : {}),
     };
   } catch {
     return undefined;

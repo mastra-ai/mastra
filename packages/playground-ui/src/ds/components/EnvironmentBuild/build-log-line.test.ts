@@ -150,4 +150,12 @@ describe('parseBuildLogLine', () => {
     expect(lines.map(line => line.repoStep?.action)).toEqual([undefined, 'done', 'workspace-setup', 'workspace-done']);
     expect(lines[2]?.repoStep?.args).toEqual(['pnpm -r build']);
   });
+
+  it("reads a failed setup's exit code from its result line", () => {
+    expect(
+      parseBuildLogLine(
+        '[2026-12-08T12:00:00Z] [info] [builder 9/12] [stdout]: ::mastra-repo-result {"repo":"site","step":"setup","status":"failed","path":"/workspace/site","exitCode":3}',
+      ).result,
+    ).toEqual({ repo: 'site', step: 'setup', status: 'failed', path: '/workspace/site', exitCode: 3 });
+  });
 });

@@ -166,6 +166,11 @@ function StepContent({
               {repoStep.args[0]}
             </Badge>
           )}
+          {status === 'failed' && (
+            <span className="ml-2 font-semibold">
+              failed{outcome?.exitCode !== undefined ? ` with exit code ${outcome.exitCode}` : ''}
+            </span>
+          )}
         </>
       ) : step?.action === 'workspace-setup' || step?.action === 'workspace-done' ? (
         <span className={cn('inline-flex items-center', step.action === 'workspace-done' && 'text-muted-foreground')}>
