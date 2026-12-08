@@ -1269,8 +1269,14 @@ export function createWorkspaceFactory(options: CreateWorkspaceFactoryOptions = 
               if (takeFailedSetupMarkerDrop(session.id) || dropFailureMarkers) {
                 dropFailureMarkers = false;
                 if (sessionEntry.workdir) {
-                  if (await clearFailedSetupMarkers(sessionEntry)) clearFailedSetupCommands(session.id);
-                  else dropFailedSetupMarkersOnNextStart(session.id);
+                  const removed = await clearFailedSetupMarkers(sessionEntry);
+                  // A Recreate during the removal retires this start; the
+                  // failed commands and a queued drop then belong to the
+                  // replacement workspace.
+                  if (workspaceRegistry.generation(session.sessionId) === workspaceGeneration) {
+                    if (removed) clearFailedSetupCommands(session.id);
+                    else dropFailedSetupMarkersOnNextStart(session.id);
+                  }
                 }
               }
             }

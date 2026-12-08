@@ -162,6 +162,7 @@ import {
   peekSessionSandbox,
   recordFailedSetupCommand,
   swapSessionSandboxVmId,
+  takeFailedSetupMarkerDrop,
 } from './sandbox/session-sandbox.js';
 import {
   __clearSessionEnvironmentsForTests,
@@ -2608,6 +2609,43 @@ describe('GitHub session workspace preparation', () => {
     expect(mocks.createSandbox).toHaveBeenCalledTimes(1);
     expect(mocks.materializeRepo).toHaveBeenCalledTimes(1);
   });
+
+  it.each([
+    ['succeeds', 0],
+    ['fails', 1],
+  ])(
+    'leaves the failed setup state alone when a marker removal %s after the workspace was retired',
+    async (_label, exitCode) => {
+      const registry = new FactoryWorkspaceRegistry();
+      const { resolver } = await createLocalFactory('mastracode-web-local-retired-removal-', registry);
+      addProject({ setupCommand: 'pnpm i' });
+      addSession({ id: 'session-a' });
+      await resolver({ requestContext: createGithubRequestContext('project-1', 'session-a') });
+      const first = mocks.createSandbox.mock.results[0]!.value;
+      const exec = first.exec.getMockImplementation()!;
+      let finishRemoval!: (result: { exitCode: number; stdout: string; stderr: string }) => void;
+      const removal = new Promise<{ exitCode: number; stdout: string; stderr: string }>(resolve => {
+        finishRemoval = resolve;
+      });
+      // A new session has no stored workdir, so its first start removes the markers.
+      first.exec.mockImplementation((command: string, ...rest: unknown[]) =>
+        command.startsWith('rm -rf') ? removal : exec(command, ...rest),
+      );
+      const starting = first.start().catch((error: unknown) => error);
+      await vi.waitFor(() =>
+        expect(first.exec.mock.calls.some(([command]: [string]) => command.startsWith('rm -rf'))).toBe(true),
+      );
+
+      // A Recreate retires the workspace, and the replacement records a failure.
+      await registry.invalidateSession('session-a');
+      recordFailedSetupCommand('session-a', 'pnpm i');
+      finishRemoval({ exitCode, stdout: '', stderr: '' });
+
+      await expect(starting).resolves.toBeInstanceOf(Error);
+      expect(hasFailedSetupCommand('session-a', 'pnpm i')).toBe(true);
+      expect(takeFailedSetupMarkerDrop('session-a')).toBe(false);
+    },
+  );
 
   it('does not let a retired workspace announce the VM it starts on as a replacement', async () => {
     const registry = new FactoryWorkspaceRegistry();
