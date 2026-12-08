@@ -1,4 +1,5 @@
 import type { PubSub } from '../../events/pubsub';
+import { AGENT_STREAM_TOPIC } from '../streams/constants';
 
 /**
  * Where a tool step on the native evented engine leaves the prompts of its suspension, in its suspend payload. That
@@ -51,32 +52,37 @@ export function capturedPublishes(
  * The publishes the tool steps of a suspended run captured in `executionId`, in order, each capture once. The tool
  * steps of a resumed run that are still suspended keep the captures of the execution that suspended them, which
  * were published then.
+ *
+ * Captures are read only where the framework puts them: at the top of a suspend payload, and in the engine's copies
+ * of each suspended iteration's payload under `__workflow_meta.foreachOutput`. Tool arguments and tool suspend data,
+ * which a model or tool controls, sit deeper in the payload and are never read, and only publishes on the run's own
+ * stream are kept.
  */
 export function publishesToReplay(
   result: unknown,
+  runId: string,
   executionId?: string,
 ): { publishes: CapturedPublish[]; agentId?: string } {
   const seen = new Set<string>();
   const publishes: CapturedPublish[] = [];
+  const topic = AGENT_STREAM_TOPIC(runId);
   let agentId: string | undefined;
-  const visit = (value: unknown) => {
-    if (!value || typeof value !== 'object') return;
-    if (Array.isArray(value)) return value.forEach(visit);
-    for (const [key, child] of Object.entries(value)) {
-      if (key === PUBLISH_AFTER_SAVE_KEY) {
-        const capture = child as Partial<CapturedPublishes> | undefined;
-        if (!capture?.id || seen.has(capture.id) || !Array.isArray(capture.publishes)) continue;
-        seen.add(capture.id);
-        if (executionId !== undefined && capture.executionId !== undefined && capture.executionId !== executionId) {
-          continue;
-        }
+  const visitPayload = (payload: unknown) => {
+    if (!payload || typeof payload !== 'object' || Array.isArray(payload)) return;
+    const record = payload as Record<string, unknown>;
+    const capture = record[PUBLISH_AFTER_SAVE_KEY] as Partial<CapturedPublishes> | undefined;
+    if (capture?.id && !seen.has(capture.id) && Array.isArray(capture.publishes)) {
+      seen.add(capture.id);
+      if (capture.executionId === executionId) {
         agentId ??= capture.agentId;
-        publishes.push(...capture.publishes);
-      } else {
-        visit(child);
+        publishes.push(...capture.publishes.filter(publish => publish?.topic === topic));
       }
     }
+    const iterations = (record.__workflow_meta as { foreachOutput?: unknown } | undefined)?.foreachOutput;
+    if (Array.isArray(iterations)) {
+      for (const iteration of iterations) visitPayload((iteration as { suspendPayload?: unknown })?.suspendPayload);
+    }
   };
-  visit((result as { suspendPayload?: unknown } | undefined)?.suspendPayload);
+  visitPayload((result as { suspendPayload?: unknown } | undefined)?.suspendPayload);
   return { publishes, agentId };
 }

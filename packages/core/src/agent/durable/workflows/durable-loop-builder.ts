@@ -1205,7 +1205,7 @@ export class DurableAgenticLoopBuilder extends BaseAgenticLoopBuilder {
             ? {
                 onSuspendPersisted: async ({ runId, pubsub, requestContext, result, mastra }) => {
                   const claim = getExecutionClaim(requestContext, runId);
-                  const captured = publishesToReplay(result, claim?.executionId);
+                  const captured = publishesToReplay(result, runId, claim?.executionId);
                   if (captured.publishes.length === 0) return;
                   const agentId = claim?.agentId ?? captured.agentId;
                   // Through the producer the step would have published with, which also writes the thread.
