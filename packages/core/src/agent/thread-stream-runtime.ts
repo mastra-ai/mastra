@@ -9017,6 +9017,8 @@ export class AgentThreadStreamRuntime {
     const reportedSuspensions = new Set<string>();
     const reportedInterruptions = new Set<string>();
     const presentations: Array<UserMessagePendingChunk | UserMessageCancelledChunk> = [];
+    /** Prompts and suspensions withheld from a parked half whose resume was discarded, shown again. */
+    const restoredParts: unknown[] = [];
     const presentedSignalIds = new Set<string>();
     const settledSignalIds = new Set<string>();
     const waiters: Array<() => void> = [];
@@ -9935,27 +9937,24 @@ export class AgentThreadStreamRuntime {
       const withheld = withheldByStreamId.get(streamId);
       if (!withheld || isAnsweredHalf(runId, streamId) || supersededStreamIds.has(streamId)) return;
       withheldByStreamId.delete(streamId);
-      if (withheld.prompts.length > 0 && !seenStreamIds.has(streamId)) {
-        const record = createRemoteRun(
-          runId,
-          streamId,
-          registeredSeqsByRunId.get(runId)?.get(streamId)?.streamSeq ?? 1,
-        );
-        const replay = remoteRuns.get(streamId)!;
-        // The half already ended; nothing more arrives on it.
-        remoteRuns.delete(streamId);
-        replay.parts.push(...withheld.prompts);
-        replay.done = true;
-        enqueueRun(record);
+      // The parked record may have just been queued again whole, prompts and suspension included.
+      if (pendingRuns.some(run => run.streamId === streamId)) {
+        if (withheld.suspension && options.withRunStatus) enqueueStatus(runId, streamId, 'suspended');
+        return;
       }
+      // Otherwise the half was read here already. The reader may still be on a stream that stays open across the
+      // suspension, so these are yielded beside it rather than queued as a run.
+      restoredParts.push(...withheld.prompts);
       if (withheld.suspension && options.withRunStatus) {
         reportedSuspensions.add(streamId);
-        statuses.push({
-          streamId,
-          chunk: { type: 'thread-run-status', runId, from: ChunkFrom.AGENT, payload: { status: 'suspended' } },
+        restoredParts.push({
+          type: 'thread-run-status',
+          runId,
+          from: ChunkFrom.AGENT,
+          payload: { status: 'suspended' },
         });
-        wake();
       }
+      wake();
     };
     // A run registering a later stream means its suspension was answered. A
     // lagging publisher can deliver that registration before the suspended
@@ -10229,6 +10228,7 @@ export class AgentThreadStreamRuntime {
     };
 
     function* takePresentations() {
+      while (restoredParts.length) yield restoredParts.shift() as ChunkType<OUTPUT>;
       while (presentations.length) {
         const chunk = presentations.shift()!;
         if (chunk.type === 'data-user-message-pending' && settledSignalIds.has(chunk.data.id)) continue;
@@ -10257,7 +10257,13 @@ export class AgentThreadStreamRuntime {
       stream: (async function* () {
         try {
           if (historyChunk) yield historyChunk;
-          while (!done || pendingRuns.length > 0 || presentations.length > 0 || statuses.length > 0) {
+          while (
+            !done ||
+            pendingRuns.length > 0 ||
+            presentations.length > 0 ||
+            restoredParts.length > 0 ||
+            statuses.length > 0
+          ) {
             for (let i = 0; i < statuses.length;) {
               const status = statuses[i]!;
               if (pendingRuns.some(run => run.streamId === status.streamId)) {
