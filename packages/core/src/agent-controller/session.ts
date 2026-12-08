@@ -1,3 +1,4 @@
+import { createHash } from 'node:crypto';
 import type { Agent } from '../agent';
 import type { MastraDBMessage, MastraProviderMetadata } from '../agent/message-list/state/types';
 import { createSignal, resolveDeliveryAttributes } from '../agent/signals';
@@ -35,8 +36,8 @@ import type { PublicSchema, StandardSchemaWithJSON } from '../schema';
 import type { PaginationInfo, StorageCloneThreadInput, StorageListMessagesOutput } from '../storage/types';
 import type { SubmitPlanResumeData } from '../tools/builtin/submit-plan';
 import { safeStringify } from '../utils';
-import { Workspace } from '../workspace';
 
+import { Workspace } from '../workspace';
 import { SessionStartupCancelledError } from './errors';
 import { readMessageAuthor, withMessageAuthor } from './message-author';
 import { SessionRunEngine } from './session-run-engine';
@@ -166,22 +167,41 @@ const PERSISTED_STATE_KEYS = ['thinkingLevel', 'notifications', 'permissionRules
  * Session-wide preferences (not thread-derived). A live session keeps its value
  * across new threads and thread switches. Each change saves a snapshot of these
  * keys, stamped with the session ID and save time, on the session's active
- * thread. A freshly built session restores the newest snapshot it saved, on
+ * thread under keys of its own, so sessions sharing a thread each keep their
+ * snapshot. A freshly built session restores the newest snapshot it saved, on
  * whichever of its threads, so the thread it binds does not matter and a new
  * session never picks up another session's values.
  */
 const SESSION_PERSISTED_STATE_KEYS = ['yolo', 'smartEditing'] as const;
-/** Thread metadata key holding a session's preference snapshot: `{ sessionId, savedAt, ...values }`. */
-const SESSION_PREFERENCES_KEY = 'sessionPreferences' as const;
-/** Scalar copy of the snapshot's session ID, so storage can filter a session's threads by it. */
-const SESSION_PREFERENCES_OWNER_KEY = 'sessionPreferencesOwner' as const;
+
+export function isSessionPreferenceKey(key: string): boolean {
+  return (SESSION_PERSISTED_STATE_KEYS as readonly string[]).includes(key);
+}
+
+/** Prefix of every thread metadata key holding session preference data. */
+const SESSION_PREFERENCES_KEY_PREFIX = 'sessionPreferences';
 type SessionPreferencesSnapshot = { sessionId: string; savedAt: number } & Record<string, unknown>;
+
+/**
+ * Per-session thread metadata keys: `sessionPreferences_<hash>` holds the snapshot and
+ * `sessionPreferencesOwner_<hash>` holds the session ID as a scalar, so storage can filter a
+ * session's threads by it. Metadata filter keys must be identifiers, hence the hash.
+ */
+function sessionPreferenceKeys(sessionId: string): { snapshot: string; owner: string } {
+  const hash = createHash('sha256').update(sessionId).digest('hex').slice(0, 32);
+  return {
+    snapshot: `${SESSION_PREFERENCES_KEY_PREFIX}_${hash}`,
+    owner: `${SESSION_PREFERENCES_KEY_PREFIX}Owner_${hash}`,
+  };
+}
 
 function readSessionPreferences(
   metadata: Record<string, unknown> | undefined,
   sessionId: string,
 ): SessionPreferencesSnapshot | undefined {
-  const snapshot = metadata?.[SESSION_PREFERENCES_KEY] as Partial<SessionPreferencesSnapshot> | undefined;
+  const snapshot = metadata?.[sessionPreferenceKeys(sessionId).snapshot] as
+    | Partial<SessionPreferencesSnapshot>
+    | undefined;
   if (!snapshot || typeof snapshot !== 'object' || snapshot.sessionId !== sessionId) return undefined;
   if (typeof snapshot.savedAt !== 'number') return undefined;
   return snapshot as SessionPreferencesSnapshot;
@@ -311,8 +331,6 @@ const RESERVED_THREAD_METADATA_KEYS = [
   'ownerId',
   'createdBy',
   ...PERSISTED_STATE_KEYS,
-  SESSION_PREFERENCES_KEY,
-  SESSION_PREFERENCES_OWNER_KEY,
 ] as const;
 
 /** Packages that cannot import the list as a value pin their copy to it with `satisfies Record<ReservedThreadMetadataKey, true>`. */
@@ -320,7 +338,11 @@ export type ReservedThreadMetadataKey = (typeof RESERVED_THREAD_METADATA_KEYS)[n
 
 export function isReservedThreadMetadataKey(key: string): boolean {
   // Legacy per-mode model keys remain reserved and read-only so existing threads can restore their model.
-  return RESERVED_THREAD_METADATA_KEYS.some(reserved => reserved === key) || key.startsWith('modeModelId_');
+  return (
+    RESERVED_THREAD_METADATA_KEYS.some(reserved => reserved === key) ||
+    key.startsWith('modeModelId_') ||
+    key.startsWith(SESSION_PREFERENCES_KEY_PREFIX)
+  );
 }
 
 /**
@@ -672,17 +694,19 @@ export class SessionThread {
   }
 
   /**
-   * The newest preference snapshot this session saved on any of its threads under its resource, or
-   * undefined when it has none. Read failures count as none.
+   * The newest preference snapshot this session saved on any of its threads under its resource.
+   * `found: false` means the lookup itself failed, so restoration can be retried.
    */
-  async #newestSessionPreferences(): Promise<SessionPreferencesSnapshot | undefined> {
-    if (!this.#store?.hasStorage()) return undefined;
+  async #newestSessionPreferences(): Promise<
+    { found: true; snapshot: SessionPreferencesSnapshot | undefined } | { found: false }
+  > {
+    if (!this.#store?.hasStorage()) return { found: true, snapshot: undefined };
     const sessionId = this.#owner.identity.getId();
     try {
       const query = {
         resourceId: this.#getResourceId(),
         includeForkedSubagents: true,
-        metadata: { [SESSION_PREFERENCES_OWNER_KEY]: sessionId },
+        metadata: { [sessionPreferenceKeys(sessionId).owner]: sessionId },
       };
       const threads = await (this.#store.listStorageThreads?.(query) ?? this.#store.listThreads(query));
       let newest: SessionPreferencesSnapshot | undefined;
@@ -690,9 +714,9 @@ export class SessionThread {
         const snapshot = readSessionPreferences(thread.metadata, sessionId);
         if (snapshot && (!newest || snapshot.savedAt > newest.savedAt)) newest = snapshot;
       }
-      return newest;
+      return { found: true, snapshot: newest };
     } catch {
-      return undefined;
+      return { found: false };
     }
   }
 
@@ -708,34 +732,34 @@ export class SessionThread {
 
   #sessionPreferencesMetadata(values: Record<string, unknown>): Record<string, unknown> {
     const sessionId = this.#owner.identity.getId();
+    const keys = sessionPreferenceKeys(sessionId);
     this.#sessionPreferencesSavedAt = Math.max(Date.now(), this.#sessionPreferencesSavedAt + 1);
     return {
-      [SESSION_PREFERENCES_KEY]: { ...values, sessionId, savedAt: this.#sessionPreferencesSavedAt },
-      [SESSION_PREFERENCES_OWNER_KEY]: sessionId,
+      [keys.snapshot]: { ...values, sessionId, savedAt: this.#sessionPreferencesSavedAt },
+      [keys.owner]: sessionId,
     };
   }
 
   /**
-   * Save the live session-wide preferences on a thread. A thread holds one session's snapshot, so a
-   * thread whose snapshot belongs to another session is left alone rather than erasing that session's
-   * saved values.
+   * Save the live session-wide preferences on a thread, under this session's own keys so other
+   * sessions' snapshots on the same thread are untouched. Values are captured and the write is
+   * queued in the same tick, so saves land in the order their values were read.
    */
   async saveSessionPreferences({ threadId }: { threadId: string }): Promise<void> {
     const values = this.#liveSessionPreferences();
     if (!values || !this.#store?.hasStorage()) return;
-    const owner = await this.getSettingOn({ threadId, key: SESSION_PREFERENCES_OWNER_KEY });
-    if (owner !== undefined && owner !== this.#owner.identity.getId()) return;
     await this.setSettingsOn({ threadId, settings: this.#sessionPreferencesMetadata(values) });
   }
 
   /**
    * Restore session-wide preferences from this session's newest saved snapshot, once per session.
-   * Values the session already changed live are kept.
+   * Values the session already changed live are kept. A failed lookup leaves restoration pending.
    */
   async #restoreSessionPreferences(isCurrent: () => boolean): Promise<void> {
     if (this.#sessionPreferencesRestored) return;
-    const snapshot = await this.#newestSessionPreferences();
-    if (!isCurrent()) return;
+    const result = await this.#newestSessionPreferences();
+    if (!result.found || !isCurrent()) return;
+    const { snapshot } = result;
     if (snapshot) this.#sessionPreferencesSavedAt = Math.max(this.#sessionPreferencesSavedAt, snapshot.savedAt);
     const restored: Record<string, unknown> = {};
     for (const key of SESSION_PERSISTED_STATE_KEYS) {
@@ -4793,7 +4817,7 @@ export class Session<TState = unknown> {
         const threadId = this.thread.getId();
         if (threadId === null) return undefined;
         return args =>
-          (SESSION_PERSISTED_STATE_KEYS as readonly string[]).includes(args.key)
+          isSessionPreferenceKey(args.key)
             ? this.thread.saveSessionPreferences({ threadId })
             : this.thread.setSettingOn({ threadId, ...args });
       },

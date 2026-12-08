@@ -54,6 +54,7 @@ import {
   RUN_MODE_ID_CONTEXT_KEY,
   THREAD_OWNER_ID_CONTEXT_KEY,
   isReservedThreadMetadataKey,
+  isSessionPreferenceKey,
   migratePersistedModelSelection,
   readPermissionRules,
   runModelPersistenceOperation,
@@ -3288,6 +3289,8 @@ export class AgentController<TState = {}> {
     const persistSetting = async ({ key, value }: { key: string; value: unknown }) => {
       if (!threadId) return;
       await readMetadata();
+      // Session-wide preferences are saved as this session's snapshot, never as bare keys.
+      if (isSessionPreferenceKey(key)) return session.thread.saveSessionPreferences({ threadId });
       await this.writeThreadMetadataValues(threadId, { [key]: value });
     };
     let view = matches ? cached.view : undefined;

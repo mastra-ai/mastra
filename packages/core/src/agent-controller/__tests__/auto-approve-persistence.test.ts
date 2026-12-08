@@ -164,6 +164,14 @@ afterEach(() => {
   agentThreadStreamRuntime.resetForTests();
 });
 
+/** The preference snapshot a session saved on a thread, if any. */
+function snapshotOf(metadata: Record<string, unknown> | undefined, sessionId: string) {
+  return Object.entries(metadata ?? {}).find(
+    ([key, value]) =>
+      key.startsWith('sessionPreferences_') && (value as { sessionId?: string } | undefined)?.sessionId === sessionId,
+  )?.[1];
+}
+
 describe.each(['plain', 'native evented'] as const)('Auto-approve persistence (%s)', engine => {
   it('stays off after a restart', async () => {
     const env = backend(engine);
@@ -384,7 +392,7 @@ describe.each(['plain', 'native evented'] as const)('Auto-approve persistence (%
       vi.mocked(memory.saveThread).mockRestore();
 
       const row = await memory.getThreadById({ threadId: created.id });
-      expect(row?.metadata?.sessionPreferences).toMatchObject({ sessionId: SESSION_ID, yolo: false });
+      expect(snapshotOf(row?.metadata, SESSION_ID)).toMatchObject({ yolo: false });
     } finally {
       await env.stop();
     }
@@ -430,13 +438,82 @@ describe.each(['plain', 'native evented'] as const)('Auto-approve persistence (%
       expect(other.state.get()).toMatchObject({ yolo: true, smartEditing: true });
       expect(await env.callTool(other)).toBe('ran');
 
-      // Its own change on the shared thread does not overwrite the first session's saved values.
+      // Its own change on the shared thread is saved for it without overwriting the first session's values.
       await other.state.set({ smartEditing: false });
       agentThreadStreamRuntime.resetForTests();
       const rebuilt = await (
         await env.host()
       ).createSession({ id: SESSION_ID, ownerId: 'o', resourceId: RESOURCE_ID, threadId: shared });
       expect(rebuilt.state.get()).toMatchObject({ yolo: false, smartEditing: false });
+
+      agentThreadStreamRuntime.resetForTests();
+      const otherRebuilt = await (
+        await env.host()
+      ).createSession({ id: 'other-session', ownerId: 'o', resourceId: RESOURCE_ID, threadId: shared });
+      expect(otherRebuilt.state.get()).toMatchObject({ yolo: true, smartEditing: false });
+    } finally {
+      await env.stop();
+    }
+  }, 30_000);
+
+  // A failed lookup of the saved snapshot must not leave the session on the default for good.
+  it('retries restoring after the saved-settings lookup fails once', async () => {
+    const env = backend(engine);
+    try {
+      const first = await (await env.host()).createSession({ id: SESSION_ID, ownerId: 'o', resourceId: RESOURCE_ID });
+      const original = first.thread.requireId();
+      await first.state.set({ yolo: false });
+      const later = (await first.thread.create()).id;
+
+      agentThreadStreamRuntime.resetForTests();
+      const memory = (await env.storage.getStore('memory'))!;
+      const listThreads = memory.listThreads.bind(memory);
+      let failed = false;
+      const spy = vi.spyOn(memory, 'listThreads').mockImplementation(async args => {
+        const metadata = (args as { filter?: { metadata?: Record<string, unknown> } }).filter?.metadata ?? {};
+        if (!failed && Object.keys(metadata).some(key => key.startsWith('sessionPreferencesOwner'))) {
+          failed = true;
+          throw new Error('storage down');
+        }
+        return listThreads(args);
+      });
+      const rebuilt = await (
+        await env.host()
+      ).createSession({ id: SESSION_ID, ownerId: 'o', resourceId: RESOURCE_ID, threadId: original });
+      spy.mockRestore();
+      expect(failed).toBe(true);
+      expect(rebuilt.state.get()).toMatchObject({ yolo: true });
+
+      // The next bind retries and restores the saved value.
+      await rebuilt.thread.switch({ threadId: later });
+      expect(rebuilt.state.get()).toMatchObject({ yolo: false });
+      expect(await env.callTool(rebuilt)).toBe('asked');
+    } finally {
+      await env.stop();
+    }
+  }, 30_000);
+
+  // A change made through an execution view of a thread the session is not on is still saved.
+  it('a change made through a view of a non-active thread survives a rebuild', async () => {
+    const env = backend(engine);
+    try {
+      const first = await (await env.host()).createSession({ id: SESSION_ID, ownerId: 'o', resourceId: RESOURCE_ID });
+      const source = first.thread.requireId();
+      await first.thread.create();
+      const context = await first.machinery.buildRequestContext(undefined, {
+        threadId: source,
+        resourceId: RESOURCE_ID,
+        execution: true,
+      });
+      const view = context.get('controller') as { setState: (updates: Partial<State>) => Promise<void> };
+      await view.setState({ yolo: false, smartEditing: false });
+
+      agentThreadStreamRuntime.resetForTests();
+      const rebuilt = await (
+        await env.host()
+      ).createSession({ id: SESSION_ID, ownerId: 'o', resourceId: RESOURCE_ID, threadId: source });
+      expect(rebuilt.state.get()).toMatchObject({ yolo: false, smartEditing: false });
+      expect(await env.callTool(rebuilt)).toBe('asked');
     } finally {
       await env.stop();
     }

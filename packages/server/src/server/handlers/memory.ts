@@ -2130,23 +2130,23 @@ export const SAVE_MESSAGES_ROUTE = createRoute({
 /**
  * Tool-approval state is saved on thread metadata by the agent controller: per-tool
  * rules (`permissionRules`) and each session's saved Auto-approve and smart editing choices
- * (`sessionPreferences`, keyed by `sessionPreferencesOwner`). Clients writing thread metadata must not be able to set
- * them, or a metadata write could turn an approval gate off. Drops those keys from
- * client input and carries over the stored values, if any.
+ * (`sessionPreferences_<hash>`, found through `sessionPreferencesOwner_<hash>`). Clients writing
+ * thread metadata must not be able to set them, or a metadata write could turn an approval gate off.
+ * Drops those keys from client input and carries over the stored values, if any, including when the
+ * client sends no metadata at all.
  */
-const SERVER_OWNED_THREAD_METADATA_KEYS = ['permissionRules', 'sessionPreferences', 'sessionPreferencesOwner'] as const;
+function isServerOwnedThreadMetadataKey(key: string): boolean {
+  return key === 'permissionRules' || key.startsWith('sessionPreferences');
+}
 
 function withServerOwnedThreadMetadata(
   metadata: Record<string, unknown> | undefined,
   stored?: Record<string, unknown> | null,
 ): Record<string, unknown> | undefined {
-  if (metadata === undefined) return undefined;
-  const result = { ...metadata };
-  for (const key of SERVER_OWNED_THREAD_METADATA_KEYS) {
-    delete result[key];
-    if (stored && key in stored) result[key] = stored[key];
-  }
-  return result;
+  const carried = Object.entries(stored ?? {}).filter(([key]) => isServerOwnedThreadMetadataKey(key));
+  if (metadata === undefined) return carried.length > 0 ? Object.fromEntries(carried) : undefined;
+  const result = Object.fromEntries(Object.entries(metadata).filter(([key]) => !isServerOwnedThreadMetadataKey(key)));
+  return { ...result, ...Object.fromEntries(carried) };
 }
 
 export const CREATE_THREAD_ROUTE = createRoute({
@@ -2287,7 +2287,8 @@ export const UPDATE_THREAD_ROUTE = createRoute({
           }
           const result = await gwClient.updateThread(effectiveThreadId!, {
             title,
-            metadata: withServerOwnedThreadMetadata(metadata, existing?.thread.metadata),
+            metadata:
+              metadata !== undefined ? withServerOwnedThreadMetadata(metadata, existing?.thread.metadata) : undefined,
           });
           if (!result) {
             throw new HTTPException(404, { message: 'Thread not found' });
@@ -2564,7 +2565,7 @@ export const BRANCH_THREAD_ROUTE = createRoute({
             branchPointMessageId,
             generatedThreadId: childThreadId,
             title,
-            metadata,
+            metadata: withServerOwnedThreadMetadata(metadata),
           });
           return { ...result, thread: sanitizeThreadForResponse(result.thread) };
         } catch (error) {
