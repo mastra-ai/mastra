@@ -4,8 +4,7 @@ name: Publish to npm
 run-name: npm publish ${{ inputs.publish_type }} on ${{ github.ref_name }}
 
 permissions:
-  contents: write
-  pull-requests: write
+  contents: read
 
 on:
   workflow_dispatch:
@@ -44,8 +43,8 @@ jobs:
   # The full build (docs site included) needs more memory than a GitHub-hosted
   # runner has: there it hung until GitHub dropped the runner. It runs here on
   # StarSling; `prerelease` publishes its output from a GitHub-hosted runner,
-  # which npm trusted publishing (OIDC) needs. Local turbo cache only, never the
-  # remote one, so everything that ships is built from this commit in this run.
+  # which npm trusted publishing (OIDC) needs. Local turbo cache only and no
+  # package-manager cache, so production releases cannot be cache-poisoned.
   prerelease_build:
     if: |
       github.repository == 'mastra-ai/mastra' &&
@@ -74,17 +73,11 @@ jobs:
           filter: blob:none
           persist-credentials: false
 
-      - uses: pnpm/action-setup@0ebf47130e4866e96fce0953f49152a61190b271
-        name: Install pnpm
+      - name: Setup pnpm and Node.js
+        uses: ./.github/actions/setup-pnpm-node
         with:
-          run_install: false
-
-      - name: Setup Node.js 24.x
-        uses: actions/setup-node@04be95cf3511ea51ebf9f224ddfb99cc7ab87cd4
-        with:
-          node-version: 24.22.1
-          cache: 'pnpm'
-          package-manager-cache: false
+          package-manager-cache: 'false'
+          isolate-store: 'true'
 
       - name: Verify alpha prerelease state
         run: |
@@ -95,7 +88,6 @@ jobs:
 
           node <<'NODE'
           const { readFileSync } = require('node:fs');
-          const { execSync } = require('node:child_process');
 
           const pre = JSON.parse(readFileSync('.changeset/pre.json', 'utf8'));
           if (pre.mode !== 'pre' || pre.tag !== 'alpha') {
@@ -104,29 +96,13 @@ jobs:
           }
           NODE
 
-      - name: Install dependencies
-        run: pnpm install
-
       - name: Run build
         run: pnpm build
 
-      # Every git-ignored file the build wrote (dist/, docs/build/ that the
-      # packages' prepack reads, ...), without dependencies or turbo's cache.
-      - name: Pack build output
-        run: |
-          git ls-files -z --others --ignored --exclude-standard --directory \
-            | grep -zvE '(^|/)(node_modules|\.turbo)(/|$)' \
-            | tar --null -T - -czf "$RUNNER_TEMP/build-output.tgz"
-          ls -lh "$RUNNER_TEMP/build-output.tgz"
-
-      - name: Upload build output
-        uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a
+      - name: Pack and upload build output
+        uses: ./.github/actions/pack-build-output
         with:
           name: prerelease-build-output
-          path: ${{ runner.temp }}/build-output.tgz
-          if-no-files-found: error
-          compression-level: 0
-          retention-days: 1
 
   prerelease:
     needs: prerelease_build
@@ -146,24 +122,13 @@ jobs:
           filter: blob:none
           persist-credentials: false
 
-      - uses: pnpm/action-setup@0ebf47130e4866e96fce0953f49152a61190b271
-        name: Install pnpm
+      - name: Setup pnpm and Node.js
+        uses: ./.github/actions/setup-pnpm-node
         with:
-          run_install: false
-
-      - name: Setup Node.js 24.x
-        uses: actions/setup-node@04be95cf3511ea51ebf9f224ddfb99cc7ab87cd4
-        with:
-          node-version: 24.22.1
+          package-manager-cache: 'false'
+          isolate-store: 'true'
           registry-url: 'https://registry.npmjs.org'
-          cache: 'pnpm'
-          package-manager-cache: false
-
-      - name: Ensure npm 11.5.1+ for OIDC
-        run: npm install -g npm@latest
-
-      - name: Install dependencies
-        run: pnpm install
+          upgrade-npm: 'true'
 
       # npm trusted publishing (OIDC) has no token fallback, and npm only
       # allows a trusted publisher on a package that already exists — a
@@ -187,46 +152,97 @@ jobs:
       - name: Unpack build output
         run: tar -xzf "$RUNNER_TEMP/build-output.tgz"
 
-      - name: Determine publish tag
-        id: determine-tag
-        run: |
-          echo "tag=alpha" >> $GITHUB_OUTPUT
+      # Alphas go to Google Artifact Registry first, then npm. Artifact
+      # Registry serves a version seconds after the upload; npm takes 1-25
+      # minutes. Both get the same tarball file (--pack-dir), so a lockfile
+      # works against either registry. Google is best effort: if it fails,
+      # npm still publishes.
+      #
+      # Tarballs packed by an earlier attempt of this run, so a re-run uploads
+      # the bytes Google may already have instead of a fresh pack. If they are
+      # gone, --reuse-from downloads a version from the registry that already
+      # has it instead of packing it again.
+      - name: Restore packed tarballs
+        continue-on-error: true
+        uses: actions/download-artifact@484a0b528fb4d7bd804637ccb632e47a0e638317
+        with:
+          name: prerelease-tarballs
+          path: ${{ runner.temp }}/tarballs
 
+      # Only on main: this job runs the dispatched branch's code, and Google's
+      # Workload Identity pool only accepts npm-publish.yml at refs/heads/main.
+      # Alphas dispatched from other branches go to npm only.
+      - name: Authenticate to Google Cloud
+        id: gcp
+        if: github.ref == 'refs/heads/main'
+        continue-on-error: true
+        uses: google-github-actions/auth@7c6bc770dae815cd3e89ee6cdf493a5fab2cc093 # v3.0.0
+        with:
+          # projects/<project number>/locations/global/workloadIdentityPools/gar-npm-publish/providers/github
+          # A secret only to keep the project number out of the repo.
+          workload_identity_provider: ${{ secrets.GCP_WORKLOAD_IDENTITY_PROVIDER }}
+          service_account: npm-publisher@mastra-cloud.iam.gserviceaccount.com
+          token_format: access_token
+          create_credentials_file: false
+
+      # Google gets 5 minutes (the 31-package alpha took 33s), so a stalled
+      # upload leaves npm the rest of the job. The step timeout is a backstop.
+      - name: Publish packages to Google Artifact Registry
+        if: steps.gcp.outcome == 'success'
+        continue-on-error: true
+        timeout-minutes: 7
+        env:
+          GAR_NPM_REGISTRY: https://us-central1-npm.pkg.dev/mastra-cloud/mastra-npm/
+          PUBLISH_REGISTRY_TOKEN: ${{ steps.gcp.outputs.access_token }}
+          NPM_CONFIG_USERCONFIG: ${{ runner.temp }}/gar.npmrc
+          # Packing runs prepack, so the tarballs npm gets are made here.
+          REQUIRE_PACKAGE_DOCS: 'true'
+          # With id-token: write, npm first tries an npm OIDC token exchange
+          # for every package; Artifact Registry takes no such token.
+          ACTIONS_ID_TOKEN_REQUEST_URL: ''
+          ACTIONS_ID_TOKEN_REQUEST_TOKEN: ''
+        run: |
+          echo "${GAR_NPM_REGISTRY#https:}:_authToken=${PUBLISH_REGISTRY_TOKEN}" > "$NPM_CONFIG_USERCONFIG"
+          node .github/scripts/publish-packages.mjs \
+            --registry "$GAR_NPM_REGISTRY" \
+            --tag alpha \
+            --only-prerelease alpha \
+            --pack-dir "$RUNNER_TEMP/tarballs" \
+            --reuse-from https://registry.npmjs.org \
+            --time-limit 5
+
+      # mastra-npm is publicly readable, so --reuse-from needs no Google token.
       - name: Publish packages
-        run: node .github/scripts/publish-packages.mjs --tag ${{ steps.determine-tag.outputs.tag }}
+        run: |
+          node .github/scripts/publish-packages.mjs \
+            --tag alpha \
+            --pack-dir "$RUNNER_TEMP/tarballs" \
+            --reuse-from https://us-central1-npm.pkg.dev/mastra-cloud/mastra-npm
         env:
           NPM_CONFIG_PROVENANCE: true
           REQUIRE_PACKAGE_DOCS: 'true'
 
-      - name: Get CLI version
-        id: cli-version
-        run: |
-          version=$(node -p 'require("./packages/cli/package.json").version')
-          echo "version=$version" >> "$GITHUB_OUTPUT"
-
-      - name: Upload studio assets to R2 (production)
+      - name: Save packed tarballs for a re-run
+        if: always()
         continue-on-error: true
-        env:
-          AWS_ACCESS_KEY_ID: ${{ secrets.STUDIO_R2_ACCESS_KEY_ID_PROD }}
-          AWS_SECRET_ACCESS_KEY: ${{ secrets.STUDIO_R2_ACCESS_SECRET_PROD }}
-          STUDIO_BUCKET_NAME: ${{ vars.STUDIO_R2_BUCKET_PROD }}
-          STUDIO_ENDPOINT_URL: ${{ vars.STUDIO_R2_ENDPOINT_URL_PROD }}
-        run: |
-          aws s3 sync packages/cli/dist/studio "s3://${STUDIO_BUCKET_NAME}/${{ steps.cli-version.outputs.version }}/studio/" \
-            --endpoint-url "${STUDIO_ENDPOINT_URL}" \
-            --delete
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
+        with:
+          name: prerelease-tarballs
+          path: ${{ runner.temp }}/tarballs
+          include-hidden-files: false
+          if-no-files-found: ignore
+          overwrite: true
+          compression-level: 0
+          retention-days: 1
 
-      - name: Upload factory assets to R2 (production)
+      - name: Upload studio and factory assets to R2 (production)
         continue-on-error: true
-        env:
-          AWS_ACCESS_KEY_ID: ${{ secrets.STUDIO_R2_ACCESS_KEY_ID_PROD }}
-          AWS_SECRET_ACCESS_KEY: ${{ secrets.STUDIO_R2_ACCESS_SECRET_PROD }}
-          STUDIO_BUCKET_NAME: ${{ vars.STUDIO_R2_BUCKET_PROD }}
-          STUDIO_ENDPOINT_URL: ${{ vars.STUDIO_R2_ENDPOINT_URL_PROD }}
-        run: |
-          aws s3 sync packages/cli/dist/factory "s3://${STUDIO_BUCKET_NAME}/${{ steps.cli-version.outputs.version }}/factory/" \
-            --endpoint-url "${STUDIO_ENDPOINT_URL}" \
-            --delete
+        uses: ./.github/actions/upload-r2-assets
+        with:
+          access-key-id: ${{ secrets.STUDIO_R2_ACCESS_KEY_ID_PROD }}
+          secret-access-key: ${{ secrets.STUDIO_R2_ACCESS_SECRET_PROD }}
+          bucket: ${{ vars.STUDIO_R2_BUCKET_PROD }}
+          endpoint-url: ${{ vars.STUDIO_R2_ENDPOINT_URL_PROD }}
 
       - name: Notify linked issues (alpha available)
         if: ${{ !inputs.dry_run }}
@@ -241,9 +257,15 @@ jobs:
           OWNER: ${{ github.repository_owner }}
           REPO: ${{ github.event.repository.name }}
 
-  # Builds on StarSling, like prerelease_build. Makes the stable version changes
-  # (without committing them) before building, and hands both to `stable`,
-  # which commits, pushes and publishes them from a GitHub-hosted runner.
+  # ===========================================
+  # STABLE RELEASE: Manual trigger only. Dispatched on a release/* branch (Dane),
+  # it ships the published alpha on that branch plus one version commit under
+  # pre-latest, then moves latest. Dispatched anywhere else, it releases main.
+  # ===========================================
+  # Builds on StarSling, like prerelease_build (no shared caches). Makes the
+  # stable version changes (without committing them) before building, and hands
+  # both to `stable`, which commits, pushes and publishes them from a
+  # GitHub-hosted runner.
   stable_build:
     if: |
       github.repository == 'mastra-ai/mastra' &&
@@ -312,6 +334,14 @@ jobs:
         id: base
         run: echo "sha=$(git rev-parse HEAD)" >> "$GITHUB_OUTPUT"
 
+      # Keep setup and packing inline here rather than calling local composite
+      # actions: this job checks out main or an approved release/* commit, which
+      # may predate edits to ./.github/actions/* on the workflow's branch.
+      - name: Isolate pnpm store and cache
+        run: |
+          echo "pnpm_config_store_dir=$RUNNER_TEMP/pnpm-store" >> "$GITHUB_ENV"
+          echo "pnpm_config_cache_dir=$RUNNER_TEMP/pnpm-cache" >> "$GITHUB_ENV"
+
       - uses: pnpm/action-setup@0ebf47130e4866e96fce0953f49152a61190b271
         name: Install pnpm
         with:
@@ -321,11 +351,10 @@ jobs:
         uses: actions/setup-node@04be95cf3511ea51ebf9f224ddfb99cc7ab87cd4
         with:
           node-version: 24.22.1
-          cache: 'pnpm'
           package-manager-cache: false
 
       - name: Install dependencies
-        run: pnpm install
+        run: pnpm install --frozen-lockfile
 
       - name: Exit prerelease mode
         id: version
@@ -354,7 +383,7 @@ jobs:
           ls -lh "$RUNNER_TEMP/build-output.tgz"
 
       - name: Upload build output
-        uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
         with:
           name: stable-build-output
           path: |
@@ -364,15 +393,12 @@ jobs:
           compression-level: 0
           retention-days: 1
 
-  # ===========================================
-  # STABLE RELEASE: Manual trigger only. Dispatched on a release/* branch (Dane),
-  # it ships the published alpha on that branch plus one version commit under
-  # pre-latest, then moves latest. Dispatched anywhere else, it releases main.
-  # ===========================================
   stable:
     needs: stable_build
     runs-on: ubuntu-latest
-    timeout-minutes: 45
+    # Publishing, plus up to 40 minutes waiting for npm to serve the versions
+    # before latest moves.
+    timeout-minutes: 75
     env:
       RELEASE_BRANCH: ${{ startsWith(github.ref, 'refs/heads/release/') }}
     permissions:
@@ -423,6 +449,14 @@ jobs:
           git apply --index "$RUNNER_TEMP/version.patch"
           git commit -m 'chore: version - exit prerelease mode' --no-verify
 
+      # Keep setup and R2 upload inline here rather than calling local composite
+      # actions: this job checked out needs.stable_build.outputs.base, which may
+      # predate edits to ./.github/actions/* on the workflow's branch.
+      - name: Isolate pnpm store and cache
+        run: |
+          echo "pnpm_config_store_dir=$RUNNER_TEMP/pnpm-store" >> "$GITHUB_ENV"
+          echo "pnpm_config_cache_dir=$RUNNER_TEMP/pnpm-cache" >> "$GITHUB_ENV"
+
       - uses: pnpm/action-setup@0ebf47130e4866e96fce0953f49152a61190b271
         name: Install pnpm
         with:
@@ -433,26 +467,16 @@ jobs:
         with:
           node-version: 24.22.1
           registry-url: 'https://registry.npmjs.org'
-          cache: 'pnpm'
           package-manager-cache: false
 
       - name: Ensure npm 11.5.1+ for OIDC
         run: npm install -g npm@latest
 
       - name: Install dependencies
-        run: pnpm install
+        run: pnpm install --frozen-lockfile
 
-      # npm trusted publishing (OIDC) has no token fallback, and npm only
-      # allows a trusted publisher on a package that already exists — a
-      # brand-new package fails mid-publish (E404 PUT /
-      # ERR_PNPM_AUTH_TOKEN_EXCHANGE) after earlier packages have gone out, as
-      # does a package with no trusted publisher for this repo and workflow.
       # Fail before the version commit is pushed to main and before anything
-      # publishes. --oidc runs the same OIDC token exchange pnpm runs at
-      # publish time, per package, and discards the token. --retry-404 waits
-      # out registry propagation lag for a package an npm org admin fixed
-      # minutes ago with scripts/npm-placeholder-publish.mjs (the recovery flow
-      # for this failure).
+      # publishes. See the prerelease job for --oidc and --retry-404 details.
       - name: Preflight - verify publishable packages exist on npm and trust this workflow
         run: node .github/scripts/check-npm-packages-exist.mjs --oidc --retry-404 300000
 
@@ -467,25 +491,23 @@ jobs:
           PUSH_BRANCH: ${{ env.RELEASE_BRANCH == 'true' && github.ref_name || 'main' }}
 
       # On a release branch, publish under pre-latest so users see nothing while
-      # this runs or if it fails, then move latest once every version is on npm.
+      # this runs or if it fails, then move latest once npm serves every version
+      # to installs (1-25 minutes after the upload; up to 40 are waited out).
       # A re-run skips what is already published or moved.
       - name: Publish packages
-        if: ${{ !inputs.dry_run }}
-        run: |
-          if [[ "$RELEASE_BRANCH" == 'true' ]]; then
-            node .github/scripts/publish-packages.mjs --tag pre-latest --move-latest
-          else
-            node .github/scripts/publish-packages.mjs
-          fi
         env:
           NPM_CONFIG_PROVENANCE: true
           REQUIRE_PACKAGE_DOCS: 'true'
-
-      - name: Get CLI version
-        id: cli-version
+          DRY_RUN: ${{ inputs.dry_run }}
         run: |
-          version=$(node -p 'require("./packages/cli/package.json").version')
-          echo "version=$version" >> "$GITHUB_OUTPUT"
+          args=()
+          if [[ "$RELEASE_BRANCH" == 'true' ]]; then
+            args+=(--tag pre-latest --move-latest)
+          fi
+          if [[ "$DRY_RUN" == 'true' ]]; then
+            args+=(--dry-run)
+          fi
+          node .github/scripts/publish-packages.mjs "${args[@]}"
 
       - name: Get core version
         id: core-version
@@ -499,7 +521,7 @@ jobs:
           fi
 
       # TODO: Remove continue-on-error once production CF R2 credentials are configured.
-      - name: Upload studio assets to R2 (production)
+      - name: Upload studio and factory assets to R2 (production)
         if: ${{ !inputs.dry_run }}
         continue-on-error: true
         env:
@@ -508,43 +530,37 @@ jobs:
           STUDIO_BUCKET_NAME: ${{ vars.STUDIO_R2_BUCKET_PROD }}
           STUDIO_ENDPOINT_URL: ${{ vars.STUDIO_R2_ENDPOINT_URL_PROD }}
         run: |
-          aws s3 sync packages/cli/dist/studio "s3://${STUDIO_BUCKET_NAME}/${{ steps.cli-version.outputs.version }}/studio/" \
+          version=$(node -p 'require("./packages/cli/package.json").version')
+          status=0
+          aws s3 sync packages/cli/dist/studio "s3://${STUDIO_BUCKET_NAME}/${version}/studio/" \
             --endpoint-url "${STUDIO_ENDPOINT_URL}" \
-            --delete
+            --delete || status=$?
+          aws s3 sync packages/cli/dist/factory "s3://${STUDIO_BUCKET_NAME}/${version}/factory/" \
+            --endpoint-url "${STUDIO_ENDPOINT_URL}" \
+            --delete || status=$?
+          exit "$status"
 
-      # TODO: Remove continue-on-error once production CF R2 credentials are configured.
-      - name: Upload factory assets to R2 (production)
+      # App tokens expire after an hour, and waiting for npm can take this job
+      # past that. A fresh token (also written to .netrc) for the tag push and
+      # the issue notifications.
+      - name: Dane App Auth (refresh)
+        id: app-auth-refresh
         if: ${{ !inputs.dry_run }}
-        continue-on-error: true
-        env:
-          AWS_ACCESS_KEY_ID: ${{ secrets.STUDIO_R2_ACCESS_KEY_ID_PROD }}
-          AWS_SECRET_ACCESS_KEY: ${{ secrets.STUDIO_R2_ACCESS_SECRET_PROD }}
-          STUDIO_BUCKET_NAME: ${{ vars.STUDIO_R2_BUCKET_PROD }}
-          STUDIO_ENDPOINT_URL: ${{ vars.STUDIO_R2_ENDPOINT_URL_PROD }}
-        run: |
-          aws s3 sync packages/cli/dist/factory "s3://${STUDIO_BUCKET_NAME}/${{ steps.cli-version.outputs.version }}/factory/" \
-            --endpoint-url "${STUDIO_ENDPOINT_URL}" \
-            --delete
-
-      # Disabled: `npm dist-tag add` requires token authentication and cannot use npm OIDC.
-      # - name: Update alpha versions
-      #   if: ${{ !inputs.dry_run }}
-      #   run: node .github/scripts/publish-alpha-tags.js alpha
-
-      - name: Publish packages - dry run
-        if: ${{ inputs.dry_run }}
-        run: |
-          if [[ "$RELEASE_BRANCH" == 'true' ]]; then
-            node .github/scripts/publish-packages.mjs --tag pre-latest --move-latest --dry-run
-          else
-            node .github/scripts/publish-packages.mjs --dry-run
-          fi
+        uses: ./.github/actions/app-auth
+        with:
+          client-id: ${{ vars.DANE_CLIENT_ID }}
+          private-key: ${{ secrets.DANE_APP_PRIVATE_KEY }}
+          repositories: ${{ github.event.repository.name }}
+          permission-contents: write
+          permission-issues: write
 
       - name: Add tags
         if: ${{ !inputs.dry_run }}
         run: |
           pnpm changeset-cli tag
-          git push origin --tags
+          # The empty value drops the header the re-checkout saved with the
+          # first token, so git authenticates through .netrc's fresh one.
+          git -c http.https://github.com/.extraheader= push origin --tags
 
       - name: Notify linked issues (stable released)
         if: ${{ !inputs.dry_run }}
@@ -555,7 +571,7 @@ jobs:
         working-directory: scripts/release-issue-notification
         env:
           MODE: stable-released
-          GITHUB_TOKEN: ${{ steps.app-auth.outputs.token }}
+          GITHUB_TOKEN: ${{ steps.app-auth-refresh.outputs.token }}
           OWNER: ${{ github.repository_owner }}
           REPO: ${{ github.event.repository.name }}
 
@@ -634,21 +650,11 @@ jobs:
           filter: blob:none
           persist-credentials: true
 
-      - uses: pnpm/action-setup@0ebf47130e4866e96fce0953f49152a61190b271
-        name: Install pnpm
+      - name: Setup pnpm and Node.js
+        uses: ./.github/actions/setup-pnpm-node
         with:
-          run_install: false
-
-      - name: Setup Node.js 24.x
-        uses: actions/setup-node@04be95cf3511ea51ebf9f224ddfb99cc7ab87cd4
-        with:
-          node-version: 24.22.1
-          registry-url: 'https://registry.npmjs.org'
-          cache: 'pnpm'
-          package-manager-cache: false
-
-      - name: Install dependencies
-        run: pnpm install
+          package-manager-cache: 'false'
+          isolate-store: 'true'
 
       - name: Enter prerelease mode
         run: |
@@ -671,185 +677,23 @@ jobs:
           GITHUB_TOKEN: ${{ steps.app-auth.outputs.token }}
 
   # ===========================================
-  # PLAYGROUND SNAPSHOT: UI library, observability, and their workspace dependencies only
-  # ===========================================
-  # Builds on StarSling, like prerelease_build; `playground-snapshot` publishes the output.
-  playground-snapshot_build:
-    if: |
-      github.repository == 'mastra-ai/mastra' &&
-      github.event_name == 'workflow_dispatch' &&
-      github.event.inputs.publish_type == 'playground-snapshot' &&
-      github.ref != 'refs/heads/main'
-    runs-on: starsling-ubuntu-26.04
-    timeout-minutes: 30
-    permissions:
-      contents: read
-    env:
-      TURBO_CACHE: local:rw
-      NODE_OPTIONS: --max-old-space-size=8192
-    steps:
-      - name: Checkout repo
-        uses: actions/checkout@e8d4307400f9427dba7cb98e488d6ab85f1cec5f
-        timeout-minutes: 20
-        with:
-          fetch-depth: 0
-          # Partial clone: full history without every historical file version.
-          filter: blob:none
-          persist-credentials: false
-
-      - uses: pnpm/action-setup@0ebf47130e4866e96fce0953f49152a61190b271
-        name: Install pnpm
-        with:
-          run_install: false
-
-      - name: Setup Node.js 24.x
-        uses: actions/setup-node@04be95cf3511ea51ebf9f224ddfb99cc7ab87cd4
-        with:
-          node-version: 24.22.1
-          cache: 'pnpm'
-          package-manager-cache: false
-
-      - name: Install dependencies
-        run: pnpm install
-
-      - name: Build playground UI, observability, MCP Apps components, and dependencies
-        run: pnpm turbo build --filter '@mastra/playground-ui...' --filter '@mastra/observability...' --filter '@mastra/mcp-apps-components...'
-
-      # Every git-ignored file the build wrote, without dependencies or turbo's cache.
-      - name: Pack build output
-        run: |
-          git ls-files -z --others --ignored --exclude-standard --directory \
-            | grep -zvE '(^|/)(node_modules|\.turbo)(/|$)' \
-            | tar --null -T - -czf "$RUNNER_TEMP/build-output.tgz"
-          ls -lh "$RUNNER_TEMP/build-output.tgz"
-
-      - name: Upload build output
-        uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a
-        with:
-          name: playground-snapshot-build-output
-          path: ${{ runner.temp }}/build-output.tgz
-          if-no-files-found: error
-          compression-level: 0
-          retention-days: 1
-
-  playground-snapshot:
-    needs: playground-snapshot_build
-    runs-on: ubuntu-latest
-    timeout-minutes: 30
-    permissions:
-      contents: read
-      id-token: write
-    steps:
-      - name: Checkout repo
-        uses: actions/checkout@e8d4307400f9427dba7cb98e488d6ab85f1cec5f
-        timeout-minutes: 20
-        with:
-          fetch-depth: 0
-          # Partial clone: full history without every historical file version.
-          filter: blob:none
-          persist-credentials: false
-
-      - uses: pnpm/action-setup@0ebf47130e4866e96fce0953f49152a61190b271
-        name: Install pnpm
-        with:
-          run_install: false
-
-      - name: Setup Node.js 24.x
-        uses: actions/setup-node@04be95cf3511ea51ebf9f224ddfb99cc7ab87cd4
-        with:
-          node-version: 24.22.1
-          registry-url: 'https://registry.npmjs.org'
-          cache: 'pnpm'
-          package-manager-cache: false
-
-      - name: Determine snapshot tag
-        env:
-          REQUESTED_TAG: ${{ inputs.tag }}
-        run: |
-          SLUG=$(echo "$GITHUB_REF_NAME" | iconv -t ascii//TRANSLIT | sed -r 's/[^a-zA-Z0-9]+/-/g' | sed -r 's/^-+|-+$//g' | tr 'A-Z' 'a-z')
-          FINAL_TAG="${REQUESTED_TAG:-$SLUG}"
-          if [[ ! "$FINAL_TAG" =~ ^[a-zA-Z][a-zA-Z0-9-]*$ ]] || [[ "$FINAL_TAG" =~ ^(latest|next|alpha|beta|rc|stable)$ ]]; then
-            echo "::error::Use a non-release snapshot tag starting with a letter and containing only letters, numbers, or hyphens."
-            exit 1
-          fi
-          echo "FINAL_TAG=$FINAL_TAG" >> "$GITHUB_ENV"
-
-      - name: Ensure npm 11.5.1+ for OIDC
-        run: npm install -g npm@latest
-
-      - name: Install dependencies
-        run: pnpm install
-
-      # Same new-package preflight as the other publish jobs, scoped to the
-      # playground subgraph this job publishes. See the prerelease job.
-      - name: Preflight - verify publishable packages exist on npm and trust this workflow
-        run: node .github/scripts/check-npm-packages-exist.mjs --oidc --retry-404 300000 --pnpm-filter-prod '@mastra/playground-ui...' --pnpm-filter-prod '@mastra/observability...' --pnpm-filter-prod '@mastra/mcp-apps-components...'
-
-      - name: Download build output
-        uses: actions/download-artifact@484a0b528fb4d7bd804637ccb632e47a0e638317
-        with:
-          name: playground-snapshot-build-output
-          path: ${{ runner.temp }}
-
-      - name: Unpack build output
-        run: tar -xzf "$RUNNER_TEMP/build-output.tgz"
-
-      - name: Version playground UI snapshot packages
-        run: |
-          pnpm --filter-prod '@mastra/playground-ui...' --filter-prod '@mastra/observability...' --filter-prod '@mastra/mcp-apps-components...' list --depth -1 --json > "$RUNNER_TEMP/playground-snapshot-packages.json"
-          node <<'NODE'
-          const fs = require('node:fs');
-          const path = require('node:path');
-          const packages = JSON.parse(fs.readFileSync(path.join(process.env.RUNNER_TEMP, 'playground-snapshot-packages.json'), 'utf8'))
-            .map(pkg => ({ path: path.join(pkg.path, 'package.json'), manifest: JSON.parse(fs.readFileSync(path.join(pkg.path, 'package.json'), 'utf8')) }))
-            .filter(pkg => !pkg.manifest.private);
-          for (const required of ['@mastra/playground-ui', '@mastra/observability', '@mastra/mcp-apps-components']) {
-            if (!packages.some(pkg => pkg.manifest.name === required)) {
-              throw new Error(`${required} is missing from the snapshot package set`);
-            }
-          }
-          const names = new Set(packages.map(pkg => pkg.manifest.name));
-          const timestamp = new Date().toISOString().replace(/[-:TZ.]/g, '').slice(0, 14);
-          const version = `0.0.0-${process.env.FINAL_TAG}-${timestamp}`;
-          // Global Changesets versioning would also bump unrelated fixed groups and dependents.
-          for (const { path: file, manifest } of packages) {
-            manifest.version = version;
-            for (const field of ['dependencies', 'devDependencies', 'peerDependencies', 'optionalDependencies']) {
-              for (const name of Object.keys(manifest[field] || {})) {
-                if (names.has(name)) manifest[field][name] = 'workspace:*';
-              }
-            }
-            fs.writeFileSync(file, JSON.stringify(manifest, null, 2) + '\n');
-            console.log(`${manifest.name}@${version}`);
-          }
-          NODE
-
-      - name: Publish playground UI, observability, MCP Apps components, and dependencies
-        env:
-          NPM_CONFIG_PROVENANCE: true
-          DRY_RUN: ${{ inputs.dry_run }}
-        run: |
-          args=()
-          if [[ "$DRY_RUN" == 'true' ]]; then
-            args+=(--dry-run)
-          fi
-          node .github/scripts/publish-packages.mjs --tag "$FINAL_TAG" --pnpm-filter-prod '@mastra/playground-ui...' --pnpm-filter-prod '@mastra/observability...' --pnpm-filter-prod '@mastra/mcp-apps-components...' "${args[@]}"
-
-  # ===========================================
-  # SNAPSHOT: Manual trigger only (non-main branches)
+  # SNAPSHOT & PLAYGROUND SNAPSHOT: Manual trigger only (non-main branches)
   # ===========================================
   # Builds on StarSling, like prerelease_build; `snapshot` publishes the output.
+  # Package-manager caching is allowed here since snapshots are branch previews
+  # rather than production releases.
   snapshot_build:
     if: |
       github.repository == 'mastra-ai/mastra' &&
       github.event_name == 'workflow_dispatch' &&
-      github.event.inputs.publish_type == 'snapshot' &&
+      (github.event.inputs.publish_type == 'snapshot' || github.event.inputs.publish_type == 'playground-snapshot') &&
       github.ref != 'refs/heads/main'
     runs-on: starsling-ubuntu-26.04
     timeout-minutes: 30
     permissions:
       contents: read
     env:
+      PUBLISH_TYPE: ${{ inputs.publish_type }}
       TURBO_CACHE: local:rw
       NODE_OPTIONS: --max-old-space-size=8192
       # Docusaurus starts one page-rendering thread per CPU and each holds its
@@ -866,40 +710,20 @@ jobs:
           filter: blob:none
           persist-credentials: false
 
-      - uses: pnpm/action-setup@0ebf47130e4866e96fce0953f49152a61190b271
-        name: Install pnpm
-        with:
-          run_install: false
-
-      - name: Setup Node.js 24.x
-        uses: actions/setup-node@04be95cf3511ea51ebf9f224ddfb99cc7ab87cd4
-        with:
-          node-version: 24.22.1
-          cache: 'pnpm'
-          package-manager-cache: false
-
-      - name: Install dependencies
-        run: pnpm install
+      - name: Setup pnpm and Node.js
+        uses: ./.github/actions/setup-pnpm-node
 
       - name: Build
-        run: pnpm turbo --filter "!./examples/**/*" --filter "!./docs/" build
-
-      # Every git-ignored file the build wrote, without dependencies or turbo's cache.
-      - name: Pack build output
         run: |
-          git ls-files -z --others --ignored --exclude-standard --directory \
-            | grep -zvE '(^|/)(node_modules|\.turbo)(/|$)' \
-            | tar --null -T - -czf "$RUNNER_TEMP/build-output.tgz"
-          ls -lh "$RUNNER_TEMP/build-output.tgz"
+          case "$PUBLISH_TYPE" in
+            snapshot) pnpm turbo --filter "!./examples/**/*" --filter "!./docs/" build ;;
+            playground-snapshot) pnpm turbo build --filter '@mastra/playground-ui...' --filter '@mastra/observability...' --filter '@mastra/mcp-apps-components...' ;;
+          esac
 
-      - name: Upload build output
-        uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a
+      - name: Pack and upload build output
+        uses: ./.github/actions/pack-build-output
         with:
-          name: snapshot-build-output
-          path: ${{ runner.temp }}/build-output.tgz
-          if-no-files-found: error
-          compression-level: 0
-          retention-days: 1
+          name: ${{ inputs.publish_type }}-build-output
 
   snapshot:
     needs: snapshot_build
@@ -908,200 +732,79 @@ jobs:
     permissions:
       contents: read
       id-token: write
+    env:
+      PUBLISH_TYPE: ${{ inputs.publish_type }}
     steps:
-      - name: Initial checkout
+      - name: Checkout repo
         uses: actions/checkout@e8d4307400f9427dba7cb98e488d6ab85f1cec5f
         timeout-minutes: 20
         with:
-          fetch-depth: 1
-          persist-credentials: false
-
-      - name: Dane App Auth
-        id: app-auth
-        uses: ./.github/actions/app-auth
-        with:
-          client-id: ${{ vars.DANE_CLIENT_ID }}
-          private-key: ${{ secrets.DANE_APP_PRIVATE_KEY }}
-          repositories: ${{ github.event.repository.name }}
-          permission-contents: read
-
-      - name: Re-checkout with app token
-        uses: actions/checkout@e8d4307400f9427dba7cb98e488d6ab85f1cec5f
-        timeout-minutes: 20
-        with:
-          token: ${{ steps.app-auth.outputs.token }}
           fetch-depth: 0
           # Partial clone: full history without every historical file version.
           filter: blob:none
-          persist-credentials: true
+          persist-credentials: false
 
-      - uses: pnpm/action-setup@0ebf47130e4866e96fce0953f49152a61190b271
-        name: Install pnpm
+      - name: Setup pnpm and Node.js
+        uses: ./.github/actions/setup-pnpm-node
         with:
-          run_install: false
-
-      - name: Setup Node.js 24.x
-        uses: actions/setup-node@04be95cf3511ea51ebf9f224ddfb99cc7ab87cd4
-        with:
-          node-version: 24.22.1
           registry-url: 'https://registry.npmjs.org'
-          cache: 'pnpm'
-          package-manager-cache: false
+          upgrade-npm: 'true'
 
-      - name: Ensure npm 11.5.1+ for OIDC
-        run: npm install -g npm@latest
-
-      - name: Install dependencies
-        run: pnpm install
-
-      # Same new-package preflight as the prerelease job: snapshot publishes
-      # are unfiltered, so a brand-new package fails them the same way.
-      - name: Preflight - verify publishable packages exist on npm and trust this workflow
-        run: node .github/scripts/check-npm-packages-exist.mjs --oidc --retry-404 300000
-
-      - name: Generate slugified branch name
-        id: slugify
-        run: |
-          BRANCH_NAME="$GITHUB_REF_NAME"
-          SLUG=$(echo "$BRANCH_NAME" | iconv -t ascii//TRANSLIT | sed -r 's/[^a-zA-Z0-9]+/-/g' | sed -r 's/^-+\|-+$//g' | tr 'A-Z' 'a-z')
-          echo "SLUG_BRANCH_NAME=$SLUG" >> "$GITHUB_ENV"
-          echo "Slugified branch name: $SLUG"
-
-      - name: Determine final tag
-        id: determine_tag
+      - name: Determine snapshot tag
         env:
           REQUESTED_TAG: ${{ inputs.tag }}
         run: |
-          FINAL_TAG="${REQUESTED_TAG:-$SLUG_BRANCH_NAME}"
-          if [[ ! "$FINAL_TAG" =~ ^[a-zA-Z][a-zA-Z0-9-]*$ ]] || [[ "$FINAL_TAG" =~ ^(latest|next|alpha|beta|rc|stable)$ ]]; then
-            echo "::error::Use a non-release snapshot tag starting with a letter and containing only letters, numbers, or hyphens."
-            exit 1
-          fi
+          FINAL_TAG=$(node .github/scripts/resolve-snapshot-tag.mjs)
           echo "Using snapshot tag: $FINAL_TAG"
           echo "FINAL_TAG=$FINAL_TAG" >> "$GITHUB_ENV"
 
-      - name: Update workspace dependencies
+      # Same new-package preflight as the prerelease job, scoped to the
+      # playground subgraph when publish_type is playground-snapshot.
+      - name: Preflight - verify publishable packages exist on npm and trust this workflow
         run: |
-          node <<'EOF'
-          const { execSync } = require('child_process');
-          const fs = require('fs');
-          const workspacePackages = new Set(
-            JSON.parse(execSync('pnpm m ls --depth -1 --json', { maxBuffer: 64 * 1024 * 1024 }))
-              .map(pkg => pkg.name)
-              .filter(Boolean),
-          );
-          const files = execSync('git ls-files "*/package.json"').toString().trim().split('\n');
-          let changedCount = 0;
-          // Snapshot versions (0.0.0-<tag>-<date>) satisfy no semver range, so
-          // every @mastra/* workspace dep is pinned to workspace:*. A peer is
-          // only rewritten when the package also installs it (dependencies or
-          // devDependencies): pnpm can't resolve workspace:* for an optional
-          // peer that isn't installed, and that failure stops the publish.
-          const sections = ['dependencies', 'devDependencies', 'optionalDependencies', 'peerDependencies'];
-          for (const file of files) {
-            const content = fs.readFileSync(file, 'utf8');
-            const pkg = JSON.parse(content);
-            const installed = new Set([
-              ...Object.keys(pkg.dependencies ?? {}),
-              ...Object.keys(pkg.devDependencies ?? {}),
-            ]);
-            for (const section of sections) {
-              const deps = pkg[section];
-              if (!deps) continue;
-              for (const [name, range] of Object.entries(deps)) {
-                if (range === 'workspace:^') deps[name] = 'workspace:*';
-                // Only @mastra/* deps that are actual workspace packages; some
-                // (e.g. @mastra/docusaurus-plugin-*) are published from other repos.
-                if (!name.startsWith('@mastra/') || !workspacePackages.has(name)) continue;
-                if (section === 'peerDependencies' && !installed.has(name)) continue;
-                deps[name] = 'workspace:*';
-              }
-            }
-            const updated = JSON.stringify(pkg, null, 2) + '\n';
-            if (updated !== content) {
-              console.log(`Updating ${file}`);
-              fs.writeFileSync(file, updated);
-              changedCount++;
-            }
-          }
-          console.log(`Finished updating workspace dependencies. ${changedCount} files updated.`);
-          EOF
-        shell: bash
-
-      - name: Update lockfile
-        run: pnpm install --no-frozen-lockfile --lockfile-only
+          args=(--oidc --retry-404 300000)
+          if [[ "$PUBLISH_TYPE" == 'playground-snapshot' ]]; then
+            args+=(--pnpm-filter-prod '@mastra/playground-ui...' --pnpm-filter-prod '@mastra/observability...' --pnpm-filter-prod '@mastra/mcp-apps-components...')
+          fi
+          node .github/scripts/check-npm-packages-exist.mjs "${args[@]}"
 
       - name: Download build output
         uses: actions/download-artifact@484a0b528fb4d7bd804637ccb632e47a0e638317
         with:
-          name: snapshot-build-output
+          name: ${{ inputs.publish_type }}-build-output
           path: ${{ runner.temp }}
 
       - name: Unpack build output
         run: tar -xzf "$RUNNER_TEMP/build-output.tgz"
 
-      - name: Check for pre.json file existence
-        id: check-snapshot-pre-json
-        shell: bash
+      - name: Version snapshot packages
         run: |
-          if [[ -f .changeset/pre.json ]]; then
-            echo "files_exists=true" >> "$GITHUB_OUTPUT"
+          if [[ "$PUBLISH_TYPE" == 'playground-snapshot' ]]; then
+            node .github/scripts/version-snapshot.mjs --mode playground --tag "$FINAL_TAG"
           else
-            echo "files_exists=false" >> "$GITHUB_OUTPUT"
+            node .github/scripts/version-snapshot.mjs --mode full --tag "$FINAL_TAG"
           fi
 
-      - name: Run Changeset Pre Exit
-        if: steps.check-snapshot-pre-json.outputs.files_exists == 'true'
-        run: pnpm changeset-cli pre exit
-
-      - name: Add snapshot-only package bumps
-        run: |
-          cat > .changeset/snapshot-forced-packages.md <<'EOF'
-          ---
-          '@mastra/observability': patch
-          '@mastra/auth-studio': patch
-          '@mastra/core': patch
-          ---
-
-          Include observability, auth studio, and core in snapshot publishes.
-          EOF
-
-      - name: Run Changeset Version Snapshot
-        run: pnpm changeset-cli version --snapshot "$FINAL_TAG"
-        env:
-          GITHUB_TOKEN: ${{ steps.app-auth.outputs.token }}
-
       - name: Publish to npm
-        run: node .github/scripts/publish-packages.mjs --tag "$FINAL_TAG"
         env:
           NPM_CONFIG_PROVENANCE: true
-
-      - name: Get CLI version
-        id: cli-version
+          DRY_RUN: ${{ inputs.dry_run }}
         run: |
-          version=$(node -p 'require("./packages/cli/package.json").version')
-          echo "version=$version" >> "$GITHUB_OUTPUT"
+          args=(--tag "$FINAL_TAG")
+          if [[ "$PUBLISH_TYPE" == 'playground-snapshot' ]]; then
+            args+=(--pnpm-filter-prod '@mastra/playground-ui...' --pnpm-filter-prod '@mastra/observability...' --pnpm-filter-prod '@mastra/mcp-apps-components...')
+          fi
+          if [[ "$DRY_RUN" == 'true' ]]; then
+            args+=(--dry-run)
+          fi
+          node .github/scripts/publish-packages.mjs "${args[@]}"
 
-      - name: Upload studio assets to R2 (production)
+      - name: Upload studio and factory assets to R2 (production)
+        if: ${{ inputs.publish_type == 'snapshot' && !inputs.dry_run }}
         continue-on-error: true
-        env:
-          AWS_ACCESS_KEY_ID: ${{ secrets.STUDIO_R2_ACCESS_KEY_ID_PROD }}
-          AWS_SECRET_ACCESS_KEY: ${{ secrets.STUDIO_R2_ACCESS_SECRET_PROD }}
-          STUDIO_BUCKET_NAME: ${{ vars.STUDIO_R2_BUCKET_PROD }}
-          STUDIO_ENDPOINT_URL: ${{ vars.STUDIO_R2_ENDPOINT_URL_PROD }}
-        run: |
-          aws s3 sync packages/cli/dist/studio "s3://${STUDIO_BUCKET_NAME}/${{ steps.cli-version.outputs.version }}/studio/" \
-            --endpoint-url "${STUDIO_ENDPOINT_URL}" \
-            --delete
-
-      - name: Upload factory assets to R2 (production)
-        continue-on-error: true
-        env:
-          AWS_ACCESS_KEY_ID: ${{ secrets.STUDIO_R2_ACCESS_KEY_ID_PROD }}
-          AWS_SECRET_ACCESS_KEY: ${{ secrets.STUDIO_R2_ACCESS_SECRET_PROD }}
-          STUDIO_BUCKET_NAME: ${{ vars.STUDIO_R2_BUCKET_PROD }}
-          STUDIO_ENDPOINT_URL: ${{ vars.STUDIO_R2_ENDPOINT_URL_PROD }}
-        run: |
-          aws s3 sync packages/cli/dist/factory "s3://${STUDIO_BUCKET_NAME}/${{ steps.cli-version.outputs.version }}/factory/" \
-            --endpoint-url "${STUDIO_ENDPOINT_URL}" \
-            --delete
+        uses: ./.github/actions/upload-r2-assets
+        with:
+          access-key-id: ${{ secrets.STUDIO_R2_ACCESS_KEY_ID_PROD }}
+          secret-access-key: ${{ secrets.STUDIO_R2_ACCESS_SECRET_PROD }}
+          bucket: ${{ vars.STUDIO_R2_BUCKET_PROD }}
+          endpoint-url: ${{ vars.STUDIO_R2_ENDPOINT_URL_PROD }}

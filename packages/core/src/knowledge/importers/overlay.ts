@@ -172,7 +172,9 @@ export const emptyImportOverlayRows = (): ImportOverlayRows => ({
 /** Store work run after the batched write, in call order, on the real transaction. */
 export type ImportDeferredWork = (storage: KnowledgeStorage, importers: KnowledgeImportersStorage) => Promise<void>;
 /** A link-index call the sink would make now: a page's body links, or the links to a page. */
-export type ImportLinkWork = { sync: KnowledgePage } | { refresh: KnowledgePage; withDescendants: boolean };
+export type ImportLinkWork =
+  | { sync: KnowledgePage }
+  | { refresh: KnowledgePage; withDescendants: boolean; formerNames?: string[] };
 
 /** The binding and targets of a deferred mark, so back-to-back marks for one binding run as one. */
 const markTargets = new WeakMap<ImportDeferredWork, { bindingId: string; targets: string[] }>();

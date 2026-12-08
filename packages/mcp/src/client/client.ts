@@ -2247,8 +2247,9 @@ export class InternalMastraMCPClient extends MastraBase {
   /**
    * Waits for a remote task created by a tool call and returns its `CallToolResult`.
    *
-   * When the task needs input that no `inputRequests` handler answers and the caller can `suspend`,
-   * suspends with the requests and returns `undefined`, leaving the task open for the answers.
+   * When the task needs input that no `inputRequests` handler answers, the caller can `suspend`, and
+   * `suspendOnInput` isn't `false`, suspends with the requests and returns `undefined`, leaving the
+   * task open for the answers.
    */
   private async awaitToolTask(
     toolName: string,
@@ -2302,7 +2303,8 @@ export class InternalMastraMCPClient extends MastraBase {
         {
           signal,
           inputRequests: this.serverConfig.inputRequests,
-          stopAtInput: !this.serverConfig.inputRequests && suspend !== undefined,
+          stopAtInput:
+            !this.serverConfig.inputRequests && suspend !== undefined && this.taskOptions?.suspendOnInput !== false,
           inputResponses,
           pollIntervalMs: this.taskOptions?.pollIntervalMs,
           maxWaitMs: this.taskOptions?.maxWaitMs,

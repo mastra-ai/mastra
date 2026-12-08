@@ -1,6 +1,7 @@
 import type { StoredPromptBlockResponse } from '@mastra/client-js';
 import { useMemo } from 'react';
-import { DataList, DataListSkeleton, useDataListKeyboard } from '@/ds/components/DataList';
+import { PROMPTS_LIST_COLUMNS } from './prompts-list-columns';
+import { DataList, useDataListKeyboard } from '@/ds/components/DataList';
 import type { DataListSort } from '@/ds/components/DataList';
 import { TablePagination } from '@/ds/components/Table/table-pagination';
 import { IconCheckmark2Medium } from '@/ds/icons/central/IconCheckmark2Medium';
@@ -10,22 +11,17 @@ import { truncateString } from '@/utils/truncate-string';
 
 export interface PromptsListProps {
   promptBlocks: StoredPromptBlockResponse[];
-  isLoading: boolean;
   search?: string;
   /** The page shown, from 0. */
   page?: number;
-  /** Pages in all; the pager shows when there is more than one. */
   pageCount?: number;
   onPageChange?: (page: number) => void;
   updatedSort?: DataListSort;
   onSortChange?: (sort: DataListSort, key: string) => void;
 }
 
-const COLUMNS = 'auto 1fr auto auto auto';
-
 export function PromptsList({
   promptBlocks,
-  isLoading,
   search = '',
   page = 0,
   pageCount = 0,
@@ -48,13 +44,9 @@ export function PromptsList({
 
   const { containerRef, getRowProps } = useDataListKeyboard({ count: filteredData.length, global: true });
 
-  if (isLoading) {
-    return <DataListSkeleton columns={COLUMNS} />;
-  }
-
   return (
     <DataList
-      columns={COLUMNS}
+      columns={PROMPTS_LIST_COLUMNS}
       scrollRef={containerRef}
       footer={
         onPageChange && (

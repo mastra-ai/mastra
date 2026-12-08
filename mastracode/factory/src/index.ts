@@ -50,6 +50,9 @@ export type {
   FactorySandboxStart,
 } from './factory.js';
 export { DispatcherBoardEngine, createDispatcherBoardEngine } from './board-engine/engine.js';
+export { createFactoryOutcomeTools } from './rules/tools.js';
+export { applyPhaseOutcome } from './rules/phase-outcome-move.js';
+export { adoptOpenCards } from './board-engine/adopt-open-cards.js';
 export { WorkflowBoardEngine, createWorkflowBoardEngine } from './board-engine/workflow-engine.js';
 export type { WorkflowBoardEngineOptions } from './board-engine/workflow-engine.js';
 export { FACTORY_BOARD_WORKFLOW_ID, FACTORY_CARD_STEP_STATES, boardRunId } from './board-engine/board-workflow.js';
@@ -67,9 +70,6 @@ export type {
 export type { FactoryTransitionRequest } from './rules/transition-service.js';
 export type { FactoryMetricsOptions, MetricGroup } from './metrics/index.js';
 export { LocalFactorySandbox, type LocalFactorySandboxOptions } from './sandbox/local-factory-sandbox.js';
-// The option type for `MastraFactoryConfig.github.rules`, so callers can
-// annotate a custom handler without importing the deep integration subpath.
-export type { GithubRuleOverrides } from './integrations/github/default-rules.js';
 export type { FactorySandboxContext, SessionSetupGate, SessionSetupRun } from './sandbox/session-sandbox.js';
 export { ChannelIdentityStorage } from './storage/domains/channel-identity/base.js';
 export type {
@@ -80,7 +80,7 @@ export type {
 } from './storage/domains/channel-identity/base.js';
 export { FactoryProjectsStorage } from './storage/domains/projects/base.js';
 export type { FactoryProject } from './storage/domains/projects/base.js';
-export { WorkItemsStorage } from './storage/domains/work-items/base.js';
+export { FactoryRunBindingRevokedError, WorkItemsStorage } from './storage/domains/work-items/base.js';
 export type { CreateWorkItemInput, Card, BoardItemRow } from './storage/domains/work-items/base.js';
 export { createStateSigner } from './state-signing.js';
 export type { StateSigner, StateTenant } from './state-signing.js';

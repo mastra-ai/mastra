@@ -40,6 +40,8 @@ export type StatelessWidgetProps = {
    * waits for the card's hover (e.g. `onCardHover`) or stays in view.
    */
   actions?: ReactNode;
+  /** The host's control beside each column header of a table; see `WidgetKindProps['columnActions']`. */
+  columnActions?: (columnId: string) => ReactNode;
 };
 
 /**

@@ -242,6 +242,20 @@ describe('Knowledge page tools (spec §10 scenarios, in-memory store)', () => {
     expect(KNOWLEDGE_WRITE_INSTRUCTIONS).toMatch(/page bodies in markdown/);
   });
 
+  it('tells the model, in the same words everywhere, to link with the full ref it was given', () => {
+    const link =
+      'Link a page with the `ref` a Knowledge result or pinned page shows for it, as in [[org:acme#policies/refund]]; never invent a scope address or write a bare [[a/b]] path.';
+    const body = (
+      standardSchemaToJSONSchema(tools.knowledge_page!.inputSchema as never, { io: 'input' }) as {
+        properties: Record<string, { description?: string }>;
+      }
+    ).properties.body!.description;
+    expect(KNOWLEDGE_WRITE_INSTRUCTIONS).toContain(link);
+    expect(body).toContain(link);
+    expect(tools.knowledge_note!.description).toContain(link);
+    expect(tools.knowledge_note!.description).not.toContain('[[Page Name]]');
+  });
+
   it('tells the model a read from a line is sized by the token cap, not by limit', () => {
     const read = (
       standardSchemaToJSONSchema(tools.knowledge_read!.inputSchema as never, { io: 'input' }) as {

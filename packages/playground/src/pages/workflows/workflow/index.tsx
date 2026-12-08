@@ -1,6 +1,5 @@
 import type { GetWorkflowResponse } from '@mastra/client-js';
 import { PermissionDenied } from '@mastra/playground-ui/domains/auth/components/permission-denied';
-import { SessionExpired } from '@mastra/playground-ui/domains/auth/components/session-expired';
 import { useEntityRequestContext } from '@mastra/playground-ui/domains/request-context/hooks/use-entity-request-context';
 import { WorkflowStepDetailContent } from '@mastra/playground-ui/domains/workflows/components/workflow-step-detail';
 import { useWorkflowStepDetail } from '@mastra/playground-ui/domains/workflows/context/workflow-step-detail-context';
@@ -14,6 +13,7 @@ import { is401UnauthorizedError, is403ForbiddenError } from '@mastra/playground-
 import { useWorkflow } from '@mastra/react/hooks/workflows';
 import { Panel } from 'react-resizable-panels';
 import { useParams } from 'react-router';
+import { StudioSessionExpired } from '@/domains/auth/components/studio-session-expired';
 import { usePermissions } from '@/domains/auth/hooks/use-permissions';
 
 interface WorkflowContentProps {
@@ -92,11 +92,13 @@ export const Workflow = () => {
   } = useWorkflow({
     workflowId: workflowId!,
     requestContext: useEntityRequestContext('workflow', workflowId!)[0],
-    queryOptions: { enabled: Boolean(workflowId) },
+    // `WorkflowLayout` owns the request: refetching a failed one on mount would put the layout back to loading,
+    // unmount this page, and start over.
+    queryOptions: { enabled: Boolean(workflowId), retryOnMount: false },
   });
 
   if (error && is401UnauthorizedError(error)) {
-    return <SessionExpired variant="fill" />;
+    return <StudioSessionExpired variant="fill" />;
   }
 
   if (error && is403ForbiddenError(error)) {

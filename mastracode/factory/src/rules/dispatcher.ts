@@ -50,8 +50,6 @@ import {
   planEventMove,
   resolveIntake,
   resumeLandingPhase,
-  projectIntakeEvaluator,
-  ROUTE_AGAIN_KEY_PREFIX,
 } from '../boards/intake-routing.js';
 import type { IntakeRoutesReader, SkippedEventRoute } from '../boards/intake-routing.js';
 import { autoApprovedExitTool, startsInAutoPhase } from '../boards/phase-automation.js';
@@ -73,7 +71,6 @@ import { sessionHoldsWork } from '../session/session-unloader.js';
 import { resolvePromptInvocation, resolveSkillInvocation, resolveSkillResumeInvocation } from '../skills/service.js';
 import type { SkillSession } from '../skills/service.js';
 import type { AuditRecorder } from '../storage/domains/audit/domain.js';
-import type { IntakeEvaluator } from '../storage/domains/boards/base.js';
 import {
   externalSourceKey,
   FACTORY_RULE_MATERIALIZATION_KEY,
@@ -135,6 +132,11 @@ const MAX_BACKOFF_MS = 60_000;
 // A run the registry no longer shows never started or ended unobserved:
 // checked at this cadence, and failed for retry.
 const RUN_REGISTRY_HEARTBEAT_MS = 10 * 60_000;
+// A kickoff core sent out as a signal is taken by a run that registers once the run before it has
+// released the thread, which on the evented engine can take its lease TTL (15 s by default) plus
+// the claim wait (5 s). Failing sooner resends a kickoff core still holds. A thread with no run
+// this long after an end dropped the kickoff, or its run died before its first step.
+const KICKOFF_HANDOVER_CHECK_MS = 60_000;
 // A run the registry still shows past this is a hang, not a slow run: failed
 // terminally so the lease and the in-flight slot come back.
 const SKILL_COMPLETION_OBSERVATION_TIMEOUT_MS = 6 * 60 * 60_000;
@@ -377,10 +379,11 @@ function watchRun(
     }
   });
   // Failing a run the registry still shows would kick off a duplicate into a busy session.
-  const wait = async () => {
+  // `registryCheckMs` is how long a missing `agent_end` is waited on before the registry is asked.
+  const wait = async (registryCheckMs = RUN_REGISTRY_HEARTBEAT_MS) => {
     const deadline = Date.now() + timeoutMs;
     while (Date.now() < deadline) {
-      const heartbeatMs = Math.min(RUN_REGISTRY_HEARTBEAT_MS, deadline - Date.now());
+      const heartbeatMs = Math.min(registryCheckMs, deadline - Date.now());
       if (await waitForAgentEndOrTimeout(agentEnd, heartbeatMs)) return true;
       if (runStillActive()) continue;
       const stored = await storedRunEnd?.();
@@ -474,6 +477,39 @@ function waitForAgentEndOrTimeout(agentEnd: Promise<void>, timeoutMs: number): P
       resolve(true);
     });
   });
+}
+
+/**
+ * Tracks which signals each run on a session took, read off the session's own event order: a run
+ * reports a signal when it takes it and reports its end afterwards. Thread storage cannot place a
+ * signal's run among the runs around it, because a signal is saved only once its run's step saves.
+ */
+function watchSignals(session: Pick<DispatcherSession, 'subscribe'>) {
+  let takenByRunInFlight = new Set<string>();
+  const takenByEndedRuns = new Set<string>();
+  const unsubscribe = session.subscribe(event => {
+    if (event.type === 'message_start' && event.message.role === 'signal') {
+      takenByRunInFlight.add(event.message.id);
+      return;
+    }
+    if (event.type === 'agent_end') {
+      for (const signalId of takenByRunInFlight) takenByEndedRuns.add(signalId);
+      takenByRunInFlight = new Set();
+    }
+  });
+  return {
+    /** Where the run that took one of `signalIds` stands; `undefined` while no run has taken one. */
+    runOf(signalIds: ReadonlySet<string>): 'in-flight' | 'ended' | undefined {
+      for (const signalId of signalIds) {
+        if (takenByRunInFlight.has(signalId)) return 'in-flight';
+      }
+      for (const signalId of signalIds) {
+        if (takenByEndedRuns.has(signalId)) return 'ended';
+      }
+      return undefined;
+    },
+    close: unsubscribe,
+  };
 }
 
 interface SessionOwner {
@@ -588,12 +624,30 @@ export interface FactoryDecisionDispatcherOptions {
   boards?: BoardRegistry | ProjectBoardSource;
   /** The project's intake routes, which place newly filed linked cards. Without it, decisions place cards as they say. */
   intakeRoutes?: IntakeRoutesReader;
-  /** Forces an evaluator on every project; without it each project uses its own setting. */
-  intakeEvaluator?: IntakeEvaluator;
   ownerId?: string;
   reconcileToolResults?: () => Promise<void>;
   reconcileRunBinding?: (binding: FactoryRunBindingRecord) => Promise<void>;
   prepareBinding?: (input: FactoryBindingPreparationInput) => Promise<void>;
+  /** Persist a binding and pending start for a named phase agent before completing its deferred decision. */
+  preparePhaseKickoff?: (input: {
+    record: FactoryDeferredDecisionRecord;
+    decision: Extract<FactoryCommitDecision, { type: 'invokeSkill' }>;
+  }) => Promise<void>;
+  /**
+   * Starts every pending kickoff, Factory agent included, without an OSS session. Before the first
+   * attempt the dispatcher clears the binding's stop request. On a later attempt it keeps a stop,
+   * since an earlier call may have started the run it is about, and settles the kickoff as stopped
+   * without calling this. It skips credential priming, recording the run start (audit and open runs)
+   * and reporting the run end (phase-outcome application or the run-incomplete check), so the host
+   * owns those. Must be idempotent per `record.kickoffKey`: the dispatcher may call it again after a
+   * lease loss and does not store the receipt.
+   */
+  executePhaseKickoff?: (input: {
+    record: FactoryPendingStartRecord;
+    binding: FactoryRunBindingRecord;
+    item: Card;
+    startedBy: string;
+  }) => Promise<{ runId: string } | { notificationId: string }>;
   /** Called before a skill run starts on a card's bound session, once the session is up. Failures are logged, never fatal. */
   beforeSkillRun?: (input: {
     item: Card;
@@ -854,13 +908,14 @@ export class FactoryDecisionDispatcher {
   readonly #boards: ProjectBoardSource;
   readonly #intakeRoutes?: IntakeRoutesReader;
   /** Forced on every project; undefined: each project's own setting. */
-  readonly #intakeEvaluator: IntakeEvaluator | undefined;
   readonly #storage: WorkItemsStorage;
   readonly #ownerId: string;
   readonly #autoApproving = new Set<string>();
   readonly #reconcileToolResults?: () => Promise<void>;
   readonly #reconcileRunBinding?: FactoryDecisionDispatcherOptions['reconcileRunBinding'];
   readonly #prepareBinding?: (input: FactoryBindingPreparationInput) => Promise<void>;
+  readonly #preparePhaseKickoff?: FactoryDecisionDispatcherOptions['preparePhaseKickoff'];
+  readonly #executePhaseKickoff?: FactoryDecisionDispatcherOptions['executePhaseKickoff'];
   readonly #beforeSkillRun?: FactoryDecisionDispatcherOptions['beforeSkillRun'];
   readonly #primeCredentials?: (tenant: { orgId: string; userId: string }) => Promise<void>;
   readonly #reportRunEnd?: FactoryRunEndReporter;
@@ -930,12 +985,16 @@ export class FactoryDecisionDispatcher {
       });
     this.#boards = toBoardSource(options.boards);
     this.#intakeRoutes = options.intakeRoutes;
-    this.#intakeEvaluator = options.intakeEvaluator;
     this.#storage = options.storage;
     this.#ownerId = options.ownerId ?? `factory-dispatcher:${globalThis.crypto.randomUUID()}`;
     this.#reconcileToolResults = options.reconcileToolResults;
     this.#reconcileRunBinding = options.reconcileRunBinding;
     this.#prepareBinding = options.prepareBinding;
+    if (options.preparePhaseKickoff && !options.executePhaseKickoff) {
+      throw new Error('preparePhaseKickoff requires executePhaseKickoff.');
+    }
+    this.#preparePhaseKickoff = options.preparePhaseKickoff;
+    this.#executePhaseKickoff = options.executePhaseKickoff;
     this.#beforeSkillRun = options.beforeSkillRun;
     this.#primeCredentials = options.primeCredentials;
     this.#reportRunEnd = options.reportRunEnd;
@@ -1351,7 +1410,12 @@ export class FactoryDecisionDispatcher {
       if (decision.type === 'reject') throw new Error('Deferred Factory decisions cannot reject.');
       // Only a board another host stored can queue it. Refused before the approval gate: an
       // approval would start nothing either.
-      if (decision.type === 'invokeSkill' && decision.agentId !== undefined && decision.agentId !== FACTORY_AGENT_ID) {
+      if (
+        decision.type === 'invokeSkill' &&
+        decision.agentId !== undefined &&
+        decision.agentId !== FACTORY_AGENT_ID &&
+        !(this.#preparePhaseKickoff && this.#executePhaseKickoff)
+      ) {
         throw new FactoryDispatchError(
           'unsupported_agent',
           `This phase runs on agent '${decision.agentId}', and Factory runs only '${FACTORY_AGENT_ID}'.`,
@@ -1773,15 +1837,6 @@ export class FactoryDecisionDispatcher {
   // `autoStartWhen` matches). Anything else waits for a person.
   async #needsApproval(record: FactoryDeferredDecisionRecord, decision: FactoryCommitDecision): Promise<boolean> {
     if (record.approvedAt !== null) return false;
-    // Older releases stamped a run or wake queued by an outside author's pull request event; one
-    // still waiting keeps waiting for a person. Routes now decide such events with
-    // `actor.trusted`, so nothing new carries the stamp.
-    if (
-      (decision.type === 'invokeSkill' || decision.type === 'sendMessage') &&
-      decision.untrustedPullRequestEvent === true
-    ) {
-      return true;
-    }
     const boards = await this.#boards.load(record);
     if (!requestsConsent(boards, record, decision)) return false;
     const item = record.workItemId ? await this.#storage.get({ orgId: record.orgId, id: record.workItemId }) : null;
@@ -1832,11 +1887,17 @@ export class FactoryDecisionDispatcher {
         ) {
           throw new FactoryDecisionSuperseded();
         }
+        if (decision.agentId !== undefined && decision.agentId !== FACTORY_AGENT_ID && this.#preparePhaseKickoff) {
+          await this.#preparePhaseKickoff({ record, decision });
+          this.wake();
+          return;
+        }
         const binding = await this.#requireOrPrepareBinding(record, decision.role);
         await this.#withBindingSkillRun(binding.id, async () => {
           const item = record.workItemId
             ? await this.#storage.get({ orgId: record.orgId, id: record.workItemId })
             : null;
+          // Wake runs build the Factory workspace under the authenticated session owner.
           const startedBy = item?.sessions[binding.role]?.startedBy;
           if (!startedBy) throw new Error(`Factory binding ${binding.id} has no authenticated session owner.`);
           await this.#primeCredentials?.({ orgId: record.orgId, userId: startedBy });
@@ -2780,12 +2841,10 @@ export class FactoryDecisionDispatcher {
   ): Promise<void> {
     if (!this.#intakeRoutes || skipped.length === 0) return;
     const scope = { orgId: record.orgId, factoryProjectId: record.factoryProjectId };
-    const evaluator = await projectIntakeEvaluator(this.#intakeEvaluator, this.#intakeRoutes, scope);
     for (const skip of skipped) {
       await this.#intakeRoutes.recordIntakeDecision(scope, {
         idempotencyKey: `rule-skipped:${record.idempotencyKey}:${skip.routeId}`,
         outcome: 'rule_skipped',
-        evaluator,
         boardKey: skip.boardKey,
         routeId: skip.routeId,
         reason: `The card-move rule matched ${event.type} but was skipped: ${skip.reason}.`,
@@ -2820,21 +2879,12 @@ export class FactoryDecisionDispatcher {
     // A card another card's rule files (a board's child card) goes where that
     // board put it; routes place only what arrives from outside.
     if (record.workItemId !== null) return decision;
-    if (!this.#intakeRoutes) {
-      // Only a forced route list may file without the rules: unread, the project's setting could be
-      // intake order, which has no board to fall back on. The arrival waits for the rules.
-      if (this.#intakeEvaluator !== 'route-list') throw new Error('Intake rules are unavailable right now.');
-      return decision;
-    }
+    // Without the rules no board can be named for it: the arrival waits for them.
+    if (!this.#intakeRoutes) throw new Error('Intake rules are unavailable right now.');
     const scope = { orgId: record.orgId, factoryProjectId: record.factoryProjectId };
-    const evaluator = decision.idempotencyKey.startsWith(ROUTE_AGAIN_KEY_PREFIX)
-      ? 'intake-order'
-      : await projectIntakeEvaluator(this.#intakeEvaluator, this.#intakeRoutes, scope);
     const [routes, order] = await Promise.all([
       this.#intakeRoutes.listIntakeRoutes(scope),
-      evaluator === 'intake-order'
-        ? this.#intakeRoutes.readIntakeOrder(scope, { boards: [...boards.keys()] })
-        : undefined,
+      this.#intakeRoutes.readIntakeOrder(scope, { boards: [...boards.keys()] }),
     ]);
     const facts = await arrivalRuleFacts(decision, {
       factoryProjectId: record.factoryProjectId,
@@ -2842,15 +2892,13 @@ export class FactoryDecisionDispatcher {
       card: id => this.#storage.get({ orgId: record.orgId, id }),
     });
     const resolution = resolveIntake({
-      evaluator,
       routes,
-      order: order?.boardKeys ?? [],
+      order: order.boardKeys,
       facts,
       registry: boards,
     });
     const logged = {
       idempotencyKey: record.idempotencyKey,
-      evaluator,
       sourceKey: decision.sourceKey,
       title: decision.title,
       url: decision.url,
@@ -3774,11 +3822,27 @@ export class FactoryDecisionDispatcher {
               'Prepared Factory binding is unavailable or revoked.',
             );
           }
-          // Wake runs build the Factory workspace, which requires the
-          // authenticated session owner on the request context.
           const item = await this.#storage.get({ orgId: record.orgId, id: binding.workItemId });
+          // Wake runs build the Factory workspace under the authenticated session owner.
           const startedBy = item?.sessions[binding.role]?.startedBy;
-          if (!startedBy) throw new Error(`Factory binding ${binding.id} has no authenticated session owner.`);
+          if (!item || !startedBy) throw new Error(`Factory binding ${binding.id} has no authenticated session owner.`);
+          if (this.#executePhaseKickoff) {
+            // Every claim counts an attempt, so past the first one an earlier attempt may have called the
+            // executor and a stop on the binding can be about that run; clearing it would undo the stop.
+            if (record.attempts <= 1) {
+              await this.#storage.clearRunBindingStopRequest({ orgId: record.orgId, bindingId: binding.id });
+            } else if (await this.#storage.runBindingStopRequested({ orgId: record.orgId, bindingId: binding.id })) {
+              console.warn(
+                `[factory] not replaying kickoff ${record.kickoffKey} on binding ${binding.id}: a stop was requested after an earlier attempt.`,
+              );
+              throw new FactoryRunStopped();
+            }
+            const receipt = await this.#executePhaseKickoff({ record, binding, item, startedBy });
+            if (!('runId' in receipt ? receipt.runId : receipt.notificationId)) {
+              throw new Error('Factory phase executor did not return a durable receipt.');
+            }
+            return;
+          }
           await this.#primeCredentials?.({ orgId: record.orgId, userId: startedBy });
           const session = await this.#requireSession(binding, { userId: startedBy, orgId: record.orgId });
           const requestContext = factoryRequestContext({
@@ -3803,46 +3867,67 @@ export class FactoryDecisionDispatcher {
               this.#controller.listActiveThreadRuns().some(active => active.threadId === binding.threadId),
             stopRequested,
           });
-          const sendKickoff = async (dedupeKey: string) => {
+          // The signals that carried the kickoff itself. A send answered while the thread is busy
+          // carries only a summary of it, and core keeps the kickoff pending for a later delivery.
+          const kickoffSignalIds = new Set<string>();
+          /**
+           * Sends the kickoff. Every send uses the same dedupe key: a kickoff core still holds pending
+           * takes the resend as its own delivery, where a new key would add a second kickoff beside it.
+           */
+          const sendKickoff = async () => {
             await this.#storage.clearRunBindingStopRequest({ orgId: record.orgId, bindingId: binding.id });
-            return awaitNotification(
-              () =>
-                session.sendNotificationSignal(
-                  {
-                    source: 'factory',
-                    kind: 'run-kickoff',
-                    summary: record.message!,
-                    priority: 'high',
-                    payload: { message: record.message },
-                    sourceId: record.id,
-                    dedupeKey,
-                  },
-                  { ifActive: { behavior: 'deliver' }, ifIdle: { behavior: 'wake' }, requestContext },
-                ),
-              true,
-            );
-          };
-          try {
-            let settled = await sendKickoff(`factory-kickoff:${record.kickoffKey}`);
-            let deliveryGeneration = 0;
-            while (settled?.action === 'deliver') {
-              // `deliver` only proves the signal was queued onto a run already
-              // in flight. If that run ends without draining its queue the
-              // kickoff is dropped silently. Another run can start while the
-              // previous one is finishing, so follow every run boundary until
-              // the kickoff wakes an idle session. The generation-scoped
-              // dedupeKey defeats inbox dedupe and the kickoff key keeps a
-              // duplicate run bounded, while a dropped kickoff strands the card.
-              if (!(await run.wait())) {
-                throw new Error('Factory kickoff is waiting on a run that has not ended.');
-              }
-              if (await stopRequested()) throw new FactoryRunStopped();
+            return awaitNotification(async () => {
+              // A run that ended before this send cannot be the kickoff's, so its end is not kept.
               run.arm();
-              deliveryGeneration += 1;
-              settled = await sendKickoff(
-                `factory-kickoff:${record.kickoffKey}:retry:${record.attempts}:${deliveryGeneration}`,
+              const sent = await session.sendNotificationSignal(
+                {
+                  source: 'factory',
+                  kind: 'run-kickoff',
+                  summary: record.message!,
+                  priority: 'high',
+                  payload: { message: record.message },
+                  sourceId: record.id,
+                  dedupeKey: `factory-kickoff:${record.kickoffKey}`,
+                },
+                { ifActive: { behavior: 'deliver' }, ifIdle: { behavior: 'wake' }, requestContext },
               );
+              if (sent.record.deliveredSignalId) kickoffSignalIds.add(sent.record.deliveredSignalId);
+              return sent;
+            }, true);
+          };
+          const signals = watchSignals(session);
+          /** Where the run that took this attempt's kickoff signal stands. */
+          const kickoffRun = () => signals.runOf(kickoffSignalIds);
+          try {
+            let settled = await sendKickoff();
+            // `deliver` is the answer for a kickoff that joined a run in flight, for one a run
+            // that just ended took as the thread's next turn, and for a busy thread that got
+            // only a summary. Another run can start while the previous one is finishing, so
+            // follow every run boundary until a run takes the kickoff or a send wakes the session.
+            while (settled?.action === 'deliver') {
+              const sentAsSignal = kickoffSignalIds.size > 0;
+              if (!(await run.wait(sentAsSignal ? KICKOFF_HANDOVER_CHECK_MS : undefined))) {
+                throw new Error(
+                  sentAsSignal
+                    ? 'Factory kickoff was sent and no run took it.'
+                    : 'Factory kickoff is waiting on a run that has not ended.',
+                );
+              }
+              // Read at every run end, the kickoff run's included: a stop that aborts a run already
+              // failing ends it in `error`, and settling on that error would retry what was stopped.
+              // Armed first, so the end of a run that starts during the read is not missed.
+              const taken = kickoffRun();
+              if (!taken) run.arm();
+              if (await stopRequested()) throw new FactoryRunStopped();
+              if (taken) break;
+              // Core already sent the kickoff as a signal, and the run that just ended hands it to
+              // the thread's next turn. Sending again would prompt the agent twice; if no run takes
+              // it, `run.wait()` fails the attempt and the retry sends it.
+              if (sentAsSignal) continue;
+              settled = await sendKickoff();
             }
+            // An end observed before the kickoff's run began is another run's verdict.
+            if (kickoffRun() === 'in-flight' && run.endReason()) run.arm();
             await this.#recordRunStart(
               session,
               binding,
@@ -3853,6 +3938,7 @@ export class FactoryDecisionDispatcher {
             );
             await this.#reportingRunEnd({ binding, startedBy, since, attempts: record.attempts }, () => run.settle());
           } finally {
+            signals.close();
             run.close();
           }
         },
@@ -3860,7 +3946,7 @@ export class FactoryDecisionDispatcher {
       const completed = await this.#storage.completePendingStart(leaseIdentity(record, this.#ownerId), new Date());
       if (!completed) throw new Error('Factory kickoff lease was lost before completion.');
     } catch (error) {
-      // The kickoff started its run; retrying would undo the stop.
+      // The stop is about a run this kickoff started, on this attempt or an earlier one; retrying would undo it.
       if (error instanceof FactoryRunStopped) {
         await this.#storage.completePendingStart(leaseIdentity(record, this.#ownerId), new Date());
         return;
