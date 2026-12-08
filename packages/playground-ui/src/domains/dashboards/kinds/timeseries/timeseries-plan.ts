@@ -35,8 +35,11 @@ export function truncatedLimit(
   page: DashboardPageContext,
   results: readonly (DashboardResult | undefined)[],
 ): number | undefined {
-  const requests = viewRequests(view, page);
   const i = results.findIndex(r => rowsOf(r?.data)?.truncated === true);
-  const request = requests[i];
-  return request && 'limit' in request.args && typeof request.args.limit === 'number' ? request.args.limit : undefined;
+  if (i === -1) return undefined;
+  const request = viewRequests(view, page)[i];
+  if (!request || !('limit' in request.args)) return undefined;
+  const { limit } = request.args;
+  if (typeof limit !== 'number') return undefined;
+  return limit;
 }

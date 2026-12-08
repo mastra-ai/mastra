@@ -65,6 +65,15 @@ export function TimeseriesWidget(props: Props) {
   return <TimeseriesView {...props} view={view} heading={heading} name={name} page={gate.page} />;
 }
 
+/** Says a chart draws only the groups its read kept, as a table's note does. */
+function TruncationNote({ kept }: { kept: number }) {
+  return (
+    <Txt variant="caption" tone="muted" className="mt-2 shrink-0">
+      Showing the top {formatCount(kept)}; the rest aren't drawn.
+    </Txt>
+  );
+}
+
 function TimeseriesView({
   widget,
   view,
@@ -163,7 +172,6 @@ function TimeseriesView({
     ...(options.xLabels ? EDGE_BUCKET_AXIS : BUCKET_AXIS),
   };
   const yDomain = shaped.flat && options.flatYDomain ? options.flatYDomain : options.yDomain;
-  // A read that left groups out draws only the ones it kept; say so, as tables do.
   const kept = isLoading ? undefined : truncatedLimit(view, page, results);
 
   const body = (
@@ -175,11 +183,7 @@ function TimeseriesView({
           <MetricsLineChart {...chart} yDomain={yDomain} lineStyle="thin" />
         )}
       </ChartArea>
-      {kept !== undefined && (
-        <Txt variant="caption" tone="muted" className="mt-2 shrink-0">
-          Showing the top {formatCount(kept)}; the rest aren't drawn.
-        </Txt>
-      )}
+      {kept !== undefined && <TruncationNote kept={kept} />}
     </>
   );
   // A card with a total shows a skeleton in its place while it loads; the card stays, drag handle and all.
