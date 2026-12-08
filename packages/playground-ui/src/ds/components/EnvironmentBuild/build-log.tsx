@@ -8,6 +8,7 @@ import type { LogViewListHandle } from '@/domains/logs/components/log-view';
 import type { LogLevel, LogViewLine } from '@/domains/logs/types';
 import { Notice } from '@/ds/components/Notice';
 import { Txt } from '@/ds/components/Txt';
+import { GithubIcon } from '@/ds/icons/GithubIcon';
 import { useLocalStorageState } from '@/hooks/use-local-storage-state';
 
 const LEVELS = ['debug', 'info', 'warn', 'error'] as const satisfies readonly LogLevel[];
@@ -85,7 +86,12 @@ function stepMark(outcome: BuildLogLine['outcome']): string {
 }
 
 /** One parsed build log line as a LogView line: its step label, CACHED mark, and repository steps in words. */
-function toViewLine(line: BuildLogLine, number: number, running: boolean): BuildLogViewLine {
+function toViewLine(
+  line: BuildLogLine,
+  number: number,
+  running: boolean,
+  fullNames: Map<string, string>,
+): BuildLogViewLine {
   const level = (LEVELS as readonly string[]).includes(line.level ?? '') ? (line.level as LogLevel) : undefined;
   const base = {
     id: String(number),
@@ -93,9 +99,9 @@ function toViewLine(line: BuildLogLine, number: number, running: boolean): Build
     ...(level ? { level } : {}),
   };
   const header = line.kind === 'step';
-  const prefix = [header && line.label && muted(line.label), header && line.cached && cachedMark]
-    .filter(Boolean)
-    .join(' ');
+  // A numbered step reads as `9/14`; a named phase keeps its name, like `Base`.
+  const label = line.step ? `${line.step.index}/${line.step.total}` : line.label;
+  const prefix = [header && label && muted(label), header && line.cached && cachedMark].filter(Boolean).join(' ');
   const withPrefix = (text: string) => (prefix ? `${prefix} ${text}` : text);
   const stepId = line.step ? `${line.step.index}/${line.step.total}` : undefined;
 
@@ -113,8 +119,10 @@ function toViewLine(line: BuildLogLine, number: number, running: boolean): Build
   }
   if (header && line.repoStep) {
     const stepRunning = running && !line.outcome;
+    const fullName = line.repoStep.repo ? fullNames.get(line.repoStep.repo) : undefined;
     return {
       ...base,
+      ...(fullName ? { icon: { label: fullName, element: <GithubIcon /> } } : {}),
       ...(stepId ? { step: stepId } : {}),
       message: withPrefix(`${stepMark(line.outcome)}${repoStepWords(line.repoStep, line.outcome, stepRunning)}`),
     };
@@ -155,8 +163,16 @@ export function EnvironmentBuildLog({
     if (!lines) return undefined;
     const parsed = pairRepoResults(lines.map(parseBuildLogLine));
     const running = live ? parsed.findLast(line => line.kind === 'step') : undefined;
+    // Each repository's owner/name, from the clone or checkout step that names its URL.
+    const fullNames = new Map<string, string>();
+    for (const { repoStep } of parsed) {
+      const url = repoStep?.args[0];
+      if (repoStep?.repo && (repoStep.action === 'clone' || repoStep.action === 'checkout') && url) {
+        fullNames.set(repoStep.repo, repoName(url));
+      }
+    }
     return parsed
-      .map((line, index) => ({ line, view: toViewLine(line, index + 1, line === running) }))
+      .map((line, index) => ({ line, view: toViewLine(line, index + 1, line === running, fullNames) }))
       .filter(({ line }) => !line.paired || (line.result?.status === 'failed' && line.result.error))
       .map(({ view }) => view);
   }, [lines, live]);
