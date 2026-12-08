@@ -95,7 +95,6 @@ export function e2bEnvironment(overrides: Partial<FactoryEnvironmentPayload> = {
   });
 }
 
-/** E2B's history: status and times only; a build's error and log come from reading that build. */
 export function buildHistory(): EnvironmentBuild[] {
   return [
     {
