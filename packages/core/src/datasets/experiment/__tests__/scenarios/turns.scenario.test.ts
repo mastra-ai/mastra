@@ -454,6 +454,32 @@ describe.each(CONVERSATION_PATHS)('Experiment scenario: multi-turn conversation 
     expect(results[0]!.retryCount).toBe(0);
     expect(promptsSent(model)).toEqual([]);
   });
+
+  // The refusal depends only on the item and its request context, so it comes before anything
+  // the agent resolves at run time: a failure there would be retried and hide the real cause.
+  it('refuses a named thread before resolving the agent model', async () => {
+    let modelResolutions = 0;
+
+    const { results } = await runConversationScenario({
+      path,
+      model: conversationModel(),
+      dynamicModel: () => {
+        modelResolutions += 1;
+        throw new Error('model registry unavailable');
+      },
+      maxRetries: 2,
+      items: [
+        {
+          input: conversation('Hello', 'Bye'),
+          requestContext: { [MASTRA_THREAD_ID_KEY]: 'shared-thread', [MASTRA_RESOURCE_ID_KEY]: 'user-1' },
+        },
+      ],
+    });
+
+    expect(results[0]!.error?.code).toBe(EXPERIMENT_TURNS_REQUIRE_MEMORY);
+    expect(results[0]!.retryCount).toBe(0);
+    expect(modelResolutions).toBe(0);
+  });
 });
 
 describe('Experiment scenario: turns on a workflow target', () => {

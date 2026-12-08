@@ -290,6 +290,21 @@ interface AgentRun {
   agentModel?: MastraModelConfig;
 }
 
+/**
+ * Whether a run of this agent creates a memory thread for the item. Memory-enabled experiment
+ * runs need a thread even when the caller provides no memory identifiers. Explicit empty/null
+ * resource values retain their previous opt-out behavior, and explicit threads still win.
+ */
+function runCreatesMemoryThread(agent: Agent, requestContext?: Record<string, unknown>): boolean {
+  const contextResourceId = requestContext?.[MASTRA_RESOURCE_ID_KEY];
+  return (
+    (Boolean(contextResourceId) || contextResourceId === undefined) &&
+    !requestContext?.[MASTRA_THREAD_ID_KEY] &&
+    typeof agent.hasOwnMemory === 'function' &&
+    agent.hasOwnMemory()
+  );
+}
+
 async function prepareAgentRun(
   agent: Agent,
   item: { id?: string },
@@ -310,18 +325,11 @@ async function prepareAgentRun(
   // generateLegacy() has no per-call model, so an override always runs through generate().
   const useLegacy = !agentModel && !isSupportedLanguageModel(await agent.getModel({ requestContext: reqCtx }));
 
-  // Memory-enabled experiment runs need a thread even when the caller provides no
-  // memory identifiers. Use the caller's resource when present; otherwise isolate
-  // every item under an experiment-owned resource so resource-scoped memory cannot
-  // leak context between concurrently evaluated items. Explicit empty/null resource
-  // values retain their previous opt-out behavior, and explicit threads still win.
+  // Use the caller's resource when present; otherwise isolate every item under an
+  // experiment-owned resource so resource-scoped memory cannot leak context between
+  // concurrently evaluated items.
   const contextResourceId = requestContext?.[MASTRA_RESOURCE_ID_KEY];
-  const shouldInjectThread =
-    (Boolean(contextResourceId) || contextResourceId === undefined) &&
-    !requestContext?.[MASTRA_THREAD_ID_KEY] &&
-    typeof agent.hasOwnMemory === 'function' &&
-    agent.hasOwnMemory();
-  const injectedThreadId = shouldInjectThread ? globalThis.crypto.randomUUID() : undefined;
+  const injectedThreadId = runCreatesMemoryThread(agent, requestContext) ? globalThis.crypto.randomUUID() : undefined;
   const memoryOption = injectedThreadId
     ? {
         memory: {
@@ -560,21 +568,12 @@ async function executeAgentTurns(
       traceId: null,
     };
   }
-
-  const run = await prepareAgentRun(agent, item, {
-    signal,
-    requestContext,
-    experimentId,
-    versions,
-    toolMocks,
-    unmockedToolPolicy,
-    agentModel,
-  });
   // Turns share the conversation through the memory thread the run creates for the item, so
   // every attempt starts on an empty thread. A thread the request context names outlives the
   // attempt: a retry, or another item, would replay its turns after earlier ones. An empty or
-  // null resource id opts out of the thread, which would leave every turn on its own.
-  if (!run.memoryOption) {
+  // null resource id opts out of the thread, which would leave every turn on its own. Checked
+  // before the run is prepared, so nothing resolved at run time can fail first and be retried.
+  if (!runCreatesMemoryThread(agent, requestContext)) {
     return {
       output: null,
       error: {
@@ -586,6 +585,16 @@ async function executeAgentTurns(
       traceId: null,
     };
   }
+
+  const run = await prepareAgentRun(agent, item, {
+    signal,
+    requestContext,
+    experimentId,
+    versions,
+    toolMocks,
+    unmockedToolPolicy,
+    agentModel,
+  });
   const { turns } = parsed.input;
   const turnsRun: AgentConversationOutput['turns'] = [];
   const conversation = (inFlight?: AgentConversationOutput['turns'][number]): AgentConversationOutput => ({

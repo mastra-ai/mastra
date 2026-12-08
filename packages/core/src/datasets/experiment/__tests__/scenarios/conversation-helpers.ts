@@ -115,6 +115,8 @@ export interface ConversationItem {
 export interface ConversationScenarioOptions {
   path: ConversationPath;
   model: MockLanguageModelV2;
+  /** Resolve the agent's model on each call instead, as a dynamic model does (default: `model`). */
+  dynamicModel?: () => MockLanguageModelV2;
   items: ConversationItem[];
   /** Give the agent memory (default: true). Turns share history through the memory thread. */
   memory?: boolean;
@@ -160,7 +162,7 @@ export async function runConversationScenario(opts: ConversationScenarioOptions)
     id: agentId,
     name: 'Conversation Agent',
     instructions: 'You are a support agent driven by a scripted model.',
-    model: opts.model,
+    model: opts.dynamicModel ?? opts.model,
     tools: opts.tools ?? {},
     ...(opts.memory === false ? {} : { memory: new MockMemory({ storage }) }),
   });
