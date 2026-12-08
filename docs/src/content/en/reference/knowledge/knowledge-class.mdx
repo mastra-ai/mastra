@@ -51,7 +51,7 @@ export const knowledge = new Knowledge({
     name: 'propertySchemas',
     type: 'Record<string, KnowledgePropertySchema>',
     description:
-      "Named property schemas, keyed by name (lowercase letters, digits, `_` and `-`, at most 64; at most 50 schemas). A sequence names the one its items follow with `itemSchema`. Each has an optional `description` (at most 500 characters), a `propertiesSchema` for untyped records and a `types` map of declared types (each with an optional `label`, `description` and `propertiesSchema`). A typed item follows its type's `propertiesSchema`, an untyped item the schema's, and any other item is free-form. Checked when Knowledge is constructed; a bad schema throws `KnowledgeSequenceSchemaInvalidError` naming its path, such as `propertySchemas.slack-message.types.deploy`. A store can add more with `getSchemas()`; a name here wins.",
+      "Named property schemas, keyed by name (lowercase letters, digits, `_` and `-`, at most 64; at most 50 schemas). A sequence names the one its items follow with `itemSchema`. Each has an optional `description` (at most 500 characters), a `propertiesSchema` for untyped records and a `types` map of declared types (each with an optional `label`, `description`, `propertiesSchema` and [`sensitive: true`](/reference/knowledge/scope-declarations#sensitive-item-types)). A typed item follows its type's `propertiesSchema`, an untyped item the schema's, and any other item is free-form. Checked when Knowledge is constructed; a bad schema throws `KnowledgeSequenceSchemaInvalidError` naming its path, such as `propertySchemas.slack-message.types.deploy`. A store can add more with `getSchemas()`; a name here wins.",
     isOptional: true,
   },
   {

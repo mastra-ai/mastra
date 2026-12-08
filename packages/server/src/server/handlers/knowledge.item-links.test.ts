@@ -79,11 +79,12 @@ const ends = (
   side: 'from' | 'to',
 ) => page.edges.map(edge => edge[side].itemId);
 
-function narrowTo(mastra: Mastra, knowledge: Knowledge, principals: string[]) {
+function narrowTo(mastra: Mastra, knowledge: Knowledge, principals: string[], extra: Record<string, unknown> = {}) {
   (knowledge as unknown as Record<string, unknown>).readScopeFor = vi.fn(async (held: string[]) => ({
     addresses: held,
     prefixes: [],
     children: [],
+    ...extra,
   }));
   (mastra as any).getServer = () => ({ auth: { authenticateToken: async () => ({ id: 'u1' }) } });
   const requestContext = new RequestContext();
@@ -126,6 +127,18 @@ describe('Knowledge item links route', () => {
     expect(decided.in.edges).toEqual([]);
     expect(result.pages.map((page: { id: string }) => page.id)).toEqual([refunds.id]);
     expect(result.endItems).toEqual([]);
+  });
+
+  it('leaves out links from items of a type the read hides (itemTypeAccess)', async () => {
+    const { mastra, knowledge, channel, engChannel, m3, s1 } = await setup();
+    const requestContext = narrowTo(mastra, knowledge, ['team:acme:support', 'team:acme:eng'], {
+      hiddenItemTypes: [{ declaration: 'team:$orgId:$teamId', types: ['deploy'] }],
+    });
+    const result = await call({ mastra, requestContext, knowledgeKey: 'main', pageId: channel.id, itemId: [m3.id] });
+    const [decided] = result.items;
+    expect(ends(decided.in, 'from')).toEqual([s1.id]);
+    expect(result.pages.map((page: { id: string }) => page.id)).not.toContain(engChannel.id);
+    expect(result.endItems).toEqual([{ pageId: channel.id, itemId: s1.id, title: 'eng-only follow-up', type: null }]);
   });
 
   it('404s a page that is not a timeline the caller can read', async () => {

@@ -42,6 +42,7 @@ import type {
   KnowledgePin,
   KnowledgePinKind,
   KnowledgeProvenance,
+  KnowledgeHiddenItemTypes,
   KnowledgeReadScope,
   KnowledgeScopeDeclarationCount,
   KnowledgeScopeDeclarationRename,
@@ -246,11 +247,16 @@ export class ReadFilter {
   readonly #prefixes?: [string, string, string];
   readonly #openPrefixes?: [string, string];
   readonly #children?: [string, string];
+  readonly #params: Params;
+  readonly #hiddenItemTypes?: KnowledgeHiddenItemTypes[];
+  #hiddenParam?: string;
 
   constructor(read: KnowledgeReadScope, params: Params, pages: string) {
     this.#all = read === 'all';
     this.#pages = pages;
+    this.#params = params;
     if (read === 'all') return;
+    if (read.hiddenItemTypes?.length) this.#hiddenItemTypes = read.hiddenItemTypes;
     if (read.addresses.length) this.#addresses = `${params.add(read.addresses)}::text[]`;
     const bounded = read.prefixes.filter(entry => prefixUpperBound(entry.prefix) !== null);
     const open = read.prefixes.filter(entry => prefixUpperBound(entry.prefix) === null);
@@ -315,6 +321,30 @@ export class ReadFilter {
   readable(scope: string): string {
     if (this.#all) return 'TRUE';
     return `${scope}."id" IN (${this.readableIds()})`;
+  }
+
+  /**
+   * True when item `alias`'s type is hidden in its sequence's home scope by the read's
+   * `hiddenItemTypes`, or '' when the read hides no type. `scope` is an alias of that home scope
+   * page when the query already joins it; otherwise it is looked up from the item's sequence.
+   * Untyped items are never hidden. Same matching as `knowledgeItemTypeHidden`: exact,
+   * case-sensitive, prefixes by `starts_with`. The hidden types depend only on the home scope, so
+   * they are one array per scope, not a check per item. Bound on first use only.
+   */
+  typeHidden(alias: string, scope?: string): string {
+    if (!this.#hiddenItemTypes) return '';
+    const entries = (this.#hiddenParam ??= `${this.#params.add(JSON.stringify(this.#hiddenItemTypes))}::jsonb`);
+    const hs = scope ?? 'hs';
+    const from = scope
+      ? `jsonb_array_elements(${entries}) h`
+      : `${this.#pages} hp JOIN ${this.#pages} hs ON hs."id" = hp."scopeId" CROSS JOIN jsonb_array_elements(${entries}) h`;
+    const where = [
+      ...(scope ? [] : [`hp."id" = ${alias}."sequenceId"`]),
+      `h->>'declaration' = ${hs}."declaration"`,
+      `(NOT (h ? 'only') OR COALESCE((h->'only') ? ${hs}."address", FALSE))`,
+      `NOT (COALESCE((h->'except'->'addresses') ? ${hs}."address", FALSE) OR EXISTS (SELECT 1 FROM jsonb_array_elements_text(COALESCE(h->'except'->'prefixes', '[]'::jsonb)) x("prefix") WHERE starts_with(${hs}."address", x."prefix")) OR COALESCE((h->'except'->'parentIds') ? ${hs}."parentId", FALSE))`,
+    ];
+    return `(${alias}."type" IS NOT NULL AND ${alias}."type" = ANY(ARRAY(SELECT jsonb_array_elements_text(h->'types') COLLATE "C" FROM ${from} WHERE ${where.join(' AND ')})))`;
   }
 }
 
@@ -2090,11 +2120,18 @@ export class PgKnowledgePages implements KnowledgePageStore {
     return rows[0]?.present === true;
   }
 
-  /** Same rule as the sequences store: unstamped, or one live stamp scope is readable. */
+  /**
+   * Same rule as the sequences store: unstamped, or one live stamp scope is readable; and its type
+   * isn't hidden in its home scope (scope `itemTypeAccess`).
+   */
   #itemStampReadable(alias: string, filter: ReadFilter): string {
     const readable = filter.readable('sp');
-    if (readable === 'TRUE') return 'TRUE';
-    return `(${alias}."stampScopeIds" IS NULL OR EXISTS (SELECT 1 FROM unnest(${alias}."stampScopeIds") st("id") JOIN ${this.#pages} sp ON sp."id" = st."id" AND sp."isScope" AND sp."deletedAt" IS NULL WHERE ${readable}))`;
+    const hidden = filter.typeHidden(alias);
+    const stamped =
+      readable === 'TRUE'
+        ? 'TRUE'
+        : `(${alias}."stampScopeIds" IS NULL OR EXISTS (SELECT 1 FROM unnest(${alias}."stampScopeIds") st("id") JOIN ${this.#pages} sp ON sp."id" = st."id" AND sp."isScope" AND sp."deletedAt" IS NULL WHERE ${readable}))`;
+    return hidden ? `${stamped} AND NOT ${hidden}` : stamped;
   }
 
   /**

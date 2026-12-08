@@ -89,7 +89,28 @@ export type KnowledgeReadScope =
       addresses: string[];
       prefixes: KnowledgeScopePrefix[];
       children: KnowledgeScopeChildren[];
+      /**
+       * Sequence item types this read hides, by the home scope of the item's sequence page. Core
+       * fills it from scope `itemTypeAccess` and `sensitive` item types; every store applies it in the
+       * same query as the read, before any limit. Untyped items are never hidden by type.
+       */
+      hiddenItemTypes?: KnowledgeHiddenItemTypes[];
     };
+
+/**
+ * Item types hidden in home scopes of one declaration: in every scope of `declaration`, or only the
+ * `only` addresses when set, except scopes whose address is in `except.addresses`, starts with one of
+ * `except.prefixes`, or whose tree parent is in `except.parentIds`. Matching is exact and
+ * case-sensitive, as for read prefixes.
+ *
+ * @experimental
+ */
+export interface KnowledgeHiddenItemTypes {
+  declaration: string;
+  types: string[];
+  only?: string[];
+  except?: { addresses: string[]; prefixes: string[]; parentIds: string[] };
+}
 
 /**
  * A topic or entity. A scope is a page marked as a boundary (`isScope`, with an `address`). Every
@@ -513,6 +534,33 @@ export function knowledgeScopeReadable(
   if (read.addresses.includes(address)) return true;
   if (read.prefixes.some(entry => entry.declaration === declaration && address.startsWith(entry.prefix))) return true;
   return read.children.some(entry => entry.declaration === declaration && entry.parentId === parentId);
+}
+
+/**
+ * Whether `read` hides an item of `type` whose sequence page's home scope is `scope`. The reference
+ * for what stores filter in SQL.
+ *
+ * @experimental
+ */
+export function knowledgeItemTypeHidden(
+  scope: Pick<KnowledgePage, 'address' | 'declaration' | 'parentId'>,
+  type: string | null | undefined,
+  read: KnowledgeReadScope,
+): boolean {
+  if (read === 'all' || !type || !read.hiddenItemTypes?.length) return false;
+  const { address, declaration, parentId } = scope;
+  return read.hiddenItemTypes.some(
+    entry =>
+      entry.declaration === declaration &&
+      entry.types.includes(type) &&
+      (!entry.only || (address != null && entry.only.includes(address))) &&
+      !(
+        (address != null &&
+          (entry.except?.addresses.includes(address) ||
+            entry.except?.prefixes.some(prefix => address.startsWith(prefix)))) ||
+        (parentId != null && entry.except?.parentIds.includes(parentId))
+      ),
+  );
 }
 
 const POSITION_DIGITS = '0123456789abcdefghijklmnopqrstuvwxyz';

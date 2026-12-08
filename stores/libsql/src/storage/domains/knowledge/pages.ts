@@ -504,6 +504,30 @@ export function stampReadable(alias: string, read: KnowledgeReadScope): Fragment
   };
 }
 
+/**
+ * Item `alias` is unstamped, or one of its stamps is a scope readable under `read`, matched by the
+ * same scope rules as pages; and its type isn't hidden in its sequence's home scope.
+ */
+export function itemReadable(alias: string, read: KnowledgeReadScope): Fragment {
+  const stamped = stampReadable(alias, read);
+  const hidden = typeHidden(alias, read);
+  return hidden ? { sql: `${stamped.sql} AND NOT ${hidden.sql}`, args: [...stamped.args, ...hidden.args] } : stamped;
+}
+
+/**
+ * True when item `alias`'s type is hidden in the home scope of sequence `sequence` (a SQL
+ * expression, default the item's own) by the read's `hiddenItemTypes`, or null when the read hides
+ * no type. Untyped items are never hidden. Same matching as `knowledgeItemTypeHidden`: exact and
+ * case-sensitive, prefixes by leading substring. The hidden types depend only on the home scope.
+ */
+export function typeHidden(alias: string, read: KnowledgeReadScope, sequence = `${alias}.sequenceId`): Fragment | null {
+  if (read === 'all' || !read.hiddenItemTypes?.length) return null;
+  return {
+    sql: `(${alias}.type IS NOT NULL AND ${alias}.type IN (SELECT tv.value FROM "${T.pages}" hp JOIN "${T.pages}" hs ON hs.id = hp.scopeId JOIN json_each(?) h JOIN json_each(h.value, '$.types') tv WHERE hp.id = ${sequence} AND json_extract(h.value, '$.declaration') = hs.declaration AND (json_type(h.value, '$.only') IS NULL OR hs.address IN (SELECT value FROM json_each(h.value, '$.only'))) AND NOT (COALESCE(hs.address IN (SELECT value FROM json_each(h.value, '$.except.addresses')), 0) OR EXISTS (SELECT 1 FROM json_each(h.value, '$.except.prefixes') x WHERE substr(hs.address, 1, length(x.value)) = x.value) OR COALESCE(hs.parentId IN (SELECT value FROM json_each(h.value, '$.except.parentIds')), 0))))`,
+    args: [JSON.stringify(read.hiddenItemTypes)],
+  };
+}
+
 export function readableScopes(read: KnowledgeReadScope): Fragment {
   if (read === 'all') return { sql: `SELECT id FROM "${T.pages}" WHERE isScope = 1`, args: [] };
   const parts: string[] = [];
@@ -1992,7 +2016,7 @@ export class LibSQLKnowledgePages implements KnowledgePageStore {
       // A link to an item counts only while that item is live and readable; it never falls back to its page.
       const targetLive = (alias: string): Fragment => {
         if (!itemTables) return { sql: `${alias}.toItemId IS NULL`, args: [] };
-        const stamped = stampReadable('ti', read);
+        const stamped = itemReadable('ti', read);
         return {
           sql: `(${alias}.toItemId IS NULL OR EXISTS (SELECT 1 FROM "${itemTables.items}" ti WHERE ti.sequenceId = ${alias}.toPageId AND ti.id = ${alias}.toItemId AND ti.deletedAt IS NULL AND ${stamped.sql}))`,
           args: stamped.args,
@@ -2008,7 +2032,7 @@ export class LibSQLKnowledgePages implements KnowledgePageStore {
         // One link per live item and target page, whatever its ref count.
         const itemNear = touches('il.sequenceId', 'il.toPageId');
         const itemLive = targetLive('il');
-        const stamped = stampReadable('i', read);
+        const stamped = itemReadable('i', read);
         sources.push(
           `SELECT il.sequenceId AS fromPageId, il.toPageId AS toPageId, 'body' AS kind, 1 AS count FROM (SELECT DISTINCT il.sequenceId, il.itemId, il.toPageId FROM "${itemTables.links}" il WHERE il.toPageId IS NOT NULL AND ${itemNear.sql} AND ${itemLive.sql}) il JOIN "${itemTables.items}" i ON i.sequenceId = il.sequenceId AND i.id = il.itemId AND i.deletedAt IS NULL WHERE ${stamped.sql}`,
         );
@@ -2086,7 +2110,7 @@ export class LibSQLKnowledgePages implements KnowledgePageStore {
       };
     };
     const liveItem = (alias: string, pageCol: string, itemCol: string) => {
-      const readable = stampReadable(alias, read);
+      const readable = itemReadable(alias, read);
       return {
         sql: `EXISTS (SELECT 1 FROM "${items}" ${alias} JOIN "${sequences}" ${alias}q ON ${alias}q.pageId = ${alias}.sequenceId WHERE ${alias}.sequenceId = ${pageCol} AND ${alias}.id = ${itemCol} AND ${alias}.deletedAt IS NULL AND ${readable.sql})`,
         args: readable.args,
@@ -2200,7 +2224,7 @@ export class LibSQLKnowledgePages implements KnowledgePageStore {
     };
     const target = livePage('tp', '?');
     const timeline = livePage('fp', 'il.sequenceId');
-    const item = stampReadable('si', input.read);
+    const item = itemReadable('si', input.read);
     // Items sort after their page's own end, so a page end continues at that page's first item.
     const past = !input.after
       ? { sql: 'TRUE', args: [] as InValue[] }

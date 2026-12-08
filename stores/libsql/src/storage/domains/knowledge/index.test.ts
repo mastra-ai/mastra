@@ -13,6 +13,7 @@ import {
   createKnowledgeLegacyUpgradeTests,
   createKnowledgeSchemaResetTests,
   createKnowledgeHeldScopeTests,
+  createKnowledgeItemTypeTests,
   createKnowledgePersonaScopeTests,
   createKnowledgeHostWriteTests,
   createKnowledgePageStoreTests,
@@ -682,6 +683,7 @@ describe('KnowledgeLibSQL stored sequence item count', () => {
     }
   });
 });
+createKnowledgeItemTypeTests(() => new KnowledgeLibSQL({ url: 'file::memory:?cache=shared' }));
 
 /**
  * The host writes a pre-sequence database still takes: a page create, a rename, and an importer flush.

@@ -91,6 +91,9 @@ export function pgKnowledgeSequencesDDL(schemaName?: string): string[] {
     `CREATE INDEX IF NOT EXISTS mastra_knowledge_sequence_items_position ON ${t.items} ("sequenceId", "position", "id") WHERE "position" IS NOT NULL`,
     // Summaries add the stamped items a reader can see to the stored count; this keeps that read small.
     `CREATE INDEX IF NOT EXISTS mastra_knowledge_sequence_items_stamped ON ${t.items} ("sequenceId") WHERE "stampScopeIds" IS NOT NULL AND "deletedAt" IS NULL`,
+    // Summaries subtract the live unstamped items of types a reader can't see (scope `itemTypeAccess`)
+    // from the stored count by type, index-only.
+    `CREATE INDEX IF NOT EXISTS mastra_knowledge_sequence_items_type ON ${t.items} ("sequenceId", "type") WHERE "deletedAt" IS NULL AND "stampScopeIds" IS NULL`,
     // Item body links: one row per (item, ref key), as page body links are per (page, ref key).
     `CREATE TABLE IF NOT EXISTS ${t.itemLinks} (
       "sequenceId" text COLLATE "C" NOT NULL,
@@ -703,13 +706,19 @@ export class PgKnowledgeSequences implements KnowledgeSequencesStorage {
     if (pageIds.length === 0) return [];
     const params = new Params();
     const ids = params.add(pageIds);
-    const stamped = this.#stampReadable('i', new ReadFilter(read, params, this.#t.pages));
+    const filter = new ReadFilter(read, params, this.#t.pages);
+    const stamped = this.#stampReadable('i', filter);
     const readable = read === 'all' ? '' : this.#readableSequence('t', read, params);
+    const typeHidden = filter.typeHidden('i', 's');
+    // Hidden unstamped items are in the stored count; take them back out through the type index.
+    const unstamped = typeHidden
+      ? `t."unstampedItemCount" - (SELECT COUNT(*) FROM ${this.#t.items} i WHERE i."sequenceId" = t."pageId" AND i."deletedAt" IS NULL AND i."type" IS NOT NULL AND i."stampScopeIds" IS NULL AND ${typeHidden})`
+      : `t."unstampedItemCount"`;
     const rows = await withoutSequenceTables(
       () =>
         this.#client.any(
           `SELECT t."pageId", t."orderBy",
-        t."unstampedItemCount" + (SELECT COUNT(*) FROM ${this.#t.items} i WHERE i."sequenceId" = t."pageId" AND i."stampScopeIds" IS NOT NULL AND i."deletedAt" IS NULL AND ${stamped}) AS "itemCount"
+        ${unstamped} + (SELECT COUNT(*) FROM ${this.#t.items} i WHERE i."sequenceId" = t."pageId" AND i."stampScopeIds" IS NOT NULL AND i."deletedAt" IS NULL AND ${stamped}${typeHidden ? ` AND NOT ${typeHidden}` : ''}) AS "itemCount"
       FROM ${this.#t.sequences} t ${readable} WHERE t."pageId" = ANY(${ids}::text[])`,
           params.values,
         ),
@@ -976,6 +985,12 @@ export class PgKnowledgeSequences implements KnowledgeSequencesStorage {
     return `JOIN ${this.#t.pages} p ON p."id" = ${alias}."pageId" AND p."deletedAt" IS NULL JOIN ${this.#t.pages} s ON s."id" = p."scopeId" AND ${filter.readable('s')}`;
   }
 
+  /** Item `alias` passes the read's stamps and hidden types; `scope` is its sequence's home scope alias. */
+  #itemReadable(alias: string, scope: string, filter: ReadFilter): string {
+    const hidden = filter.typeHidden(alias, scope);
+    return hidden ? `${this.#stampReadable(alias, filter)} AND NOT ${hidden}` : this.#stampReadable(alias, filter);
+  }
+
   /**
    * Item `alias` is unstamped, or a stamp is a scope page readable under `read`, matched by the
    * same scope rules as pages.
@@ -995,7 +1010,7 @@ export class PgKnowledgeSequences implements KnowledgeSequencesStorage {
     const sequence = params.add(input.sequenceId);
     const id = params.add(input.id);
     const row = await this.#client.oneOrNone(
-      `SELECT e.* FROM ${this.#t.items} e JOIN ${this.#t.sequences} t ON t."pageId" = e."sequenceId" ${this.#readableSequence('t', input.read, params)} WHERE e."sequenceId" = ${sequence} AND e."id" = ${id} AND ${this.#stampReadable('e', new ReadFilter(input.read, params, this.#t.pages))}`,
+      `SELECT e.* FROM ${this.#t.items} e JOIN ${this.#t.sequences} t ON t."pageId" = e."sequenceId" ${this.#readableSequence('t', input.read, params)} WHERE e."sequenceId" = ${sequence} AND e."id" = ${id} AND ${this.#itemReadable('e', 's', new ReadFilter(input.read, params, this.#t.pages))}`,
       params.values,
     );
     return row ? toItem(row) : null;
@@ -1026,7 +1041,7 @@ export class PgKnowledgeSequences implements KnowledgeSequencesStorage {
     const desc = (input.order ?? (orderBy === 'position' ? 'asc' : 'desc')) === 'desc';
     const arg = (value: unknown) => params.add(value);
     if (!input.includeDeleted) where.push(`e."deletedAt" IS NULL`);
-    where.push(this.#stampReadable('e', new ReadFilter(input.read, params, this.#t.pages)));
+    where.push(this.#itemReadable('e', 's', new ReadFilter(input.read, params, this.#t.pages)));
     if (input.since) where.push(`e."occurredAt" >= ${arg(input.since.getTime())}`);
     if (input.until) where.push(`e."occurredAt" < ${arg(input.until.getTime())}`);
     if (typeFilter) where.push(typeSql('e.', typeFilter, arg));
@@ -1059,7 +1074,7 @@ export class PgKnowledgeSequences implements KnowledgeSequencesStorage {
       `e."deletedAt" IS NULL`,
       `p."deletedAt" IS NULL`,
       filter.readable('s'),
-      this.#stampReadable('e', filter),
+      this.#itemReadable('e', 's', filter),
       `(${patterns.map(pattern => `e."searchText" LIKE ${pattern}`).join(' OR ')})`,
     ];
     if (input.sequenceIds) where.push(`e."sequenceId" = ANY(${params.add(input.sequenceIds)}::text[])`);
