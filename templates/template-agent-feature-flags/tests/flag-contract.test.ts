@@ -314,7 +314,8 @@ test('preserves_valid_flags_and_exposes_only_consumed_assignments', async t => {
         {
           [flags.advancedDocumentAnalysis]:
             id === 'mismatchedVariant' ? { value: true, metadata: { id: 'invalid' } } : { value: false },
-          [flags.betaSupportAgent]: { value: 42 },
+          [flags.betaSupportAgent]:
+            id === 'mismatchedVariant' ? { value: false, metadata: { id: 'invalid' } } : { value: 42 },
           [flags.workflowV2]: { value: true, failed: true },
           [flags.experimentalModel]: {
             value: variant,
@@ -385,6 +386,11 @@ test('preserves_valid_flags_and_exposes_only_consumed_assignments', async t => {
       reason: 'invalid-value',
     });
     assert.deepEqual(mismatch.consume(flags.advancedDocumentAnalysis), {
+      value: false,
+      source: 'default',
+      reason: 'invalid-value',
+    });
+    assert.deepEqual(mismatch.consume(flags.betaSupportAgent), {
       value: false,
       source: 'default',
       reason: 'invalid-value',

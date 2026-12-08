@@ -1,5 +1,6 @@
 import { AsyncLocalStorage } from 'node:async_hooks';
 import { PostHog } from 'posthog-node';
+import { z } from 'zod';
 import { createFlagRequestContext, type FlagSource } from './request-context.ts';
 import { resolveFlags } from './resolver.ts';
 import type { FlagEvaluation, FlagKey, FlagProvider, FlagSubject } from './resolver.ts';
@@ -40,32 +41,60 @@ function readWireValue(value: unknown): WireFlag {
   return { reason: value === null ? 'missing' : 'invalid-value' };
 }
 
+const wireFlagDetailsSchema = z.object({
+  key: z.string().nullish(),
+  failed: z.boolean().nullish(),
+  enabled: z.boolean().nullish(),
+  variant: z.string().nullish(),
+  reason: z
+    .object({
+      code: z.string().nullish(),
+      description: z.string().nullish(),
+      condition_index: z.int().nullish(),
+    })
+    .nullish(),
+  metadata: z
+    .object({
+      id: z.int().nullish(),
+      version: z.int().nullish(),
+      config_version: z.int().nullish(),
+      experiment_id: z.int().nullish(),
+      description: z.string().nullish(),
+      payload: z.string().nullish(),
+      rule_type: z.string().nullish(),
+      rule_id: z.string().nullish(),
+      variant_key: z.string().nullish(),
+      has_experiment: z.boolean().nullish(),
+      forced_variant: z.boolean().nullish(),
+    })
+    .nullish(),
+});
+
 function readWireFlag(flag: unknown): WireFlag {
   if (!isRecord(flag)) return { reason: 'invalid-value' };
   if (flag.failed === true) return { reason: 'provider-error' };
-  const { metadata } = flag;
+  const details = wireFlagDetailsSchema.safeParse(flag);
+  if (!details.success) return { reason: 'invalid-value' };
+  const { metadata, reason, enabled, variant } = details.data;
   let wire: WireFlag;
   if (Object.hasOwn(flag, 'value')) {
-    const { value, reason } = flag;
+    const { value } = flag;
     if (
-      isRecord(reason) &&
-      reason.code === 'experiment_split' &&
-      isRecord(metadata) &&
-      typeof metadata.variant_key === 'string' &&
+      reason?.code === 'experiment_split' &&
+      typeof metadata?.variant_key === 'string' &&
       metadata.variant_key !== value
     ) {
       return { reason: 'invalid-value' };
     }
     wire = readWireValue(value);
   } else {
-    const { enabled, variant } = flag;
-    if (typeof enabled !== 'boolean' || (variant != null && typeof variant !== 'string')) {
+    if (typeof enabled !== 'boolean') {
       return { reason: 'invalid-value' };
     }
     wire = { value: enabled ? (variant ?? true) : false };
   }
   // Literal null means an absent payload. Serialized JSON null remains an explicit payload.
-  return 'value' in wire && isRecord(metadata) && metadata.payload === null ? { ...wire, payloadAbsent: true } : wire;
+  return 'value' in wire && metadata?.payload === null ? { ...wire, payloadAbsent: true } : wire;
 }
 
 function readFlagStatus(data: unknown, status: RequestStatus): void {
@@ -114,26 +143,6 @@ function readCriticalWire(data: unknown, key: string): WireFlag {
     if (flag.key !== undefined && flag.key !== key) return { reason: 'invalid-value' };
     if (flag.variant != null) return { reason: 'invalid-value' };
     if (flag.enabled !== undefined && typeof flag.enabled !== 'boolean') return { reason: 'invalid-value' };
-    if (flag.reason != null) {
-      if (!isRecord(flag.reason)) return { reason: 'invalid-value' };
-      for (const name of ['code', 'description']) {
-        if (flag.reason[name] != null && typeof flag.reason[name] !== 'string') return { reason: 'invalid-value' };
-      }
-      if (flag.reason.condition_index != null && !Number.isInteger(flag.reason.condition_index))
-        return { reason: 'invalid-value' };
-    }
-    if (flag.metadata != null) {
-      if (!isRecord(flag.metadata)) return { reason: 'invalid-value' };
-      for (const name of ['id', 'version', 'config_version', 'experiment_id']) {
-        if (flag.metadata[name] != null && !Number.isInteger(flag.metadata[name])) return { reason: 'invalid-value' };
-      }
-      for (const name of ['description', 'payload', 'rule_type', 'rule_id', 'variant_key']) {
-        if (flag.metadata[name] != null && typeof flag.metadata[name] !== 'string') return { reason: 'invalid-value' };
-      }
-      for (const name of ['has_experiment', 'forced_variant']) {
-        if (flag.metadata[name] != null && typeof flag.metadata[name] !== 'boolean') return { reason: 'invalid-value' };
-      }
-    }
     const wire = readWireFlag(flag);
     if ('reason' in wire) return wire;
     if (typeof wire.value !== 'boolean') return { reason: 'invalid-value' };
