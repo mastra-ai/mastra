@@ -1080,7 +1080,13 @@ name: Tyler
       expect(result.observed).toBe(true);
       expect(beforeObservation).toHaveBeenCalledTimes(2);
       expect(prompts()).toBe('[]');
-      expect(result.record.observedMessageIds).toEqual(expect.arrayContaining(messages.map(message => message.id)));
+      // The first read of a never-observed resource is bounded to the newest window, so older
+      // rows in the other thread may be skipped; the current turn and each thread's tail are covered.
+      const covered = [
+        ...messages.filter(message => message.threadId === threadId),
+        ...ids.map(id => messages.filter(message => message.threadId === id).at(-1)!),
+      ].map(message => message.id);
+      expect(result.record.observedMessageIds).toEqual(expect.arrayContaining(covered));
       for (const id of ids) {
         const thread = await storage.getThreadById({ threadId: id });
         const lastMessage = messages.filter(message => message.threadId === id).at(-1)!;

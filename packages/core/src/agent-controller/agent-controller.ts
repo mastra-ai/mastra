@@ -3319,12 +3319,18 @@ export class AgentController<TState = {}> {
     return requestContext;
   }
 
-  /** Resolve the configured memory for a session, including dynamic factories. */
-  async resolveSessionMemory(session: Session<TState>): Promise<MastraMemory | undefined> {
+  /**
+   * Resolve the configured memory for a session, including dynamic factories.
+   * @param requestContext The caller's context, so a dynamic factory sees the caller's user. It is copied, not mutated.
+   */
+  async resolveSessionMemory(
+    session: Session<TState>,
+    requestContext?: RequestContext,
+  ): Promise<MastraMemory | undefined> {
     if (!this.config.memory) {
       return undefined;
     }
-    return this.resolveMemory(session);
+    return this.resolveMemory(session, requestContext);
   }
 
   /** Resolve configured memory for read-only transports without constructing a session. */

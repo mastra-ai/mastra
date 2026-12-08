@@ -27,6 +27,11 @@
     "z-ai/glm-5.3-flash"
   ],
   "reasoning": {
+    "moonshotai/kimi-k2.6": [
+      {
+        "type": "toggle"
+      }
+    ],
     "moonshotai/kimi-k3": [
       {
         "type": "toggle"
@@ -36,9 +41,10 @@
         "values": ["low", "high", "max"]
       }
     ],
-    "moonshotai/kimi-k2.6": [
+    "z-ai/glm-5.2": [
       {
-        "type": "toggle"
+        "type": "effort",
+        "values": ["high", "max"]
       }
     ],
     "z-ai/glm-5.1": [
@@ -63,17 +69,6 @@
         "values": ["low", "high", "max"]
       }
     ],
-    "z-ai/glm-5.2": [
-      {
-        "type": "effort",
-        "values": ["high", "max"]
-      }
-    ],
-    "deepseek/deepseek-v3.1": [
-      {
-        "type": "toggle"
-      }
-    ],
     "deepseek/deepseek-v4-flash": [
       {
         "type": "toggle"
@@ -90,6 +85,11 @@
       {
         "type": "effort",
         "values": ["high", "max"]
+      }
+    ],
+    "deepseek/deepseek-v3.1": [
+      {
+        "type": "toggle"
       }
     ],
     "deepseek/deepseek-v3.2": [
