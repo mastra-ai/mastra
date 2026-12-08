@@ -65,13 +65,13 @@ function familyLines(family: Family, product: string): FamilyLines {
     case 'observability':
       return {
         register: 'Add the exporter to the `observability` config on the `Mastra` instance, as the guide shows.',
-        verify: `Typically: run an agent once and confirm the trace appears in ${product}.`,
+        verify: `Run the guide's verification step: start the dev server, send an agent a message in Studio, and confirm the trace shows up in ${product}.`,
       }
     case 'auth':
       return {
         register: 'Register the auth provider under `server.auth` on the `Mastra` instance, as the guide shows.',
         verify:
-          'Typically: confirm a request to a protected route without credentials is rejected and an authenticated request succeeds.',
+          "Run the guide's verification step: confirm a request to a protected route such as /api/agents without credentials is rejected, then ask me for a valid token and confirm the same request succeeds.",
       }
     case 'deploy':
       return {
@@ -94,7 +94,7 @@ function familyLines(family: Family, product: string): FamilyLines {
       return {
         register: 'Register the channel adapter or signal source as the guide shows.',
         verify:
-          'Typically: send the test message or trigger the event the guide describes and confirm the agent responds.',
+          "Run the guide's test step. Ask me to send the test message or trigger the event it describes, because that happens in the external service, then confirm the agent responds.",
       }
     case 'workspace':
       return {

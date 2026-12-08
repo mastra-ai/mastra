@@ -29,7 +29,7 @@ The Sentry exporter sends your traces to Sentry using OpenTelemetry semantic con
 ### Installation
 
 ```bash npm2yarn
-npm install @mastra/sentry@latest
+npm install @mastra/sentry@latest @mastra/observability@latest
 ```
 
 ### Configuration
@@ -135,7 +135,7 @@ new SentryExporter({
 ```
 
 :::tip
-Set to `1.0` (100%) for development and `0.1` to `0.2` (10-20%) for production high-load applications. To disable tracing entirely, don't set `tracesSampleRate` at all rather than setting it to `0`.
+Set to `1.0` (100%) for development and `0.1` to `0.2` (10-20%) for production high-load applications. The exporter defaults to `1.0` when you don't set it. To send no transactions, set `tracesSampleRate` to `0`.
 :::
 
 ### Span type mapping
@@ -206,6 +206,20 @@ The exporter uses standard GenAI semantic conventions with Sentry-specific attri
 - **Error tracking**: Automatic error status and exception capture
 - **Workflow support**: Tracks workflow execution steps
 - **Simplified hierarchy**: MODEL_STEP and MODEL_CHUNK spans are skipped to reduce noise
+
+## Verify tracing
+
+1. Start the Mastra development server:
+
+   ```bash npm2yarn
+   npm run dev
+   ```
+
+1. Open [Studio](http://localhost:4111), choose an agent, and send it a message.
+
+1. Open your Sentry project and confirm you can see a trace for the agent run, with model and tool spans nested under it.
+
+Exporters send spans in batches, so a trace can take a few seconds to arrive. In a short-lived script or serverless function, call `await mastra.observability.flush()` before the process exits so buffered spans are sent.
 
 ## Related
 

@@ -57,10 +57,10 @@ Compare new and edited pages against the gold standard for their category.
 | databases     | `libsql.mdx`                                               | confirmed |
 | vectors       | `libsql.mdx`                                               | confirmed |
 | voice         | `gladia.mdx`                                               | confirmed |
-| observability | `langfuse.mdx`                                             | proposed  |
-| auth          | `neon.mdx`                                                 | proposed  |
+| observability | `langfuse.mdx`                                             | confirmed |
+| auth          | `neon.mdx`                                                 | confirmed |
 | deploy        | `vercel.mdx` (deployer), `kubernetes.mdx` (infrastructure) | confirmed |
-| channels      | `telegram.mdx`                                             | proposed  |
+| channels      | `telegram.mdx`                                             | confirmed |
 | sandboxes     | `e2b.mdx`                                                  | proposed  |
 | file-storage  | `amazon-s3.mdx`                                            | confirmed |
 | browsers      | `stagehand.mdx`                                            | proposed  |

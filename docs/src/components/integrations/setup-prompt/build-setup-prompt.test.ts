@@ -148,7 +148,7 @@ describe('buildSetupPrompt', () => {
         "2. Install the packages the guide lists with the project's package manager, skipping any that are already installed.",
         "3. Add any environment variables the guide lists that aren't set yet, and the model provider API key if it isn't set, to .env. Ask me for the values. Never invent credentials.",
         "4. Add the exporter to the \`observability\` config on the \`Mastra\` instance, as the guide shows.",
-        "5. Verify the setup as the guide's verification section describes. Typically: run an agent once and confirm the trace appears in Langfuse.",
+        "5. Verify the setup as the guide's verification section describes. Run the guide's verification step: start the dev server, send an agent a message in Studio, and confirm the trace shows up in Langfuse.",
         "Only make the changes the guide describes. When you're done, list the files you changed and tell me how to check the result.",
       ]
     `)
@@ -164,7 +164,7 @@ describe('buildSetupPrompt', () => {
         "2. Install the packages the guide lists with the project's package manager, skipping any that are already installed.",
         "3. Add any environment variables the guide lists that aren't set yet, and the model provider API key if it isn't set, to .env. Ask me for the values. Never invent credentials.",
         "4. Register the auth provider under \`server.auth\` on the \`Mastra\` instance, as the guide shows.",
-        "5. Verify the setup as the guide's verification section describes. Typically: confirm a request to a protected route without credentials is rejected and an authenticated request succeeds.",
+        "5. Verify the setup as the guide's verification section describes. Run the guide's verification step: confirm a request to a protected route such as /api/agents without credentials is rejected, then ask me for a valid token and confirm the same request succeeds.",
         "Only make the changes the guide describes. When you're done, list the files you changed and tell me how to check the result.",
       ]
     `)
@@ -196,7 +196,7 @@ describe('buildSetupPrompt', () => {
         "2. Install the packages the guide lists with the project's package manager, skipping any that are already installed.",
         "3. Add any environment variables the guide lists that aren't set yet, and the model provider API key if it isn't set, to .env. Ask me for the values. Never invent credentials.",
         "4. Register the channel adapter or signal source as the guide shows.",
-        "5. Verify the setup as the guide's verification section describes. Typically: send the test message or trigger the event the guide describes and confirm the agent responds.",
+        "5. Verify the setup as the guide's verification section describes. Run the guide's test step. Ask me to send the test message or trigger the event it describes, because that happens in the external service, then confirm the agent responds.",
         "Only make the changes the guide describes. When you're done, list the files you changed and tell me how to check the result.",
       ]
     `)
@@ -262,7 +262,7 @@ describe('buildSetupPrompt', () => {
         "3. Install the packages the guide lists with the project's package manager, skipping any that are already installed.",
         "4. Add any environment variables the guide lists that aren't set yet, and the model provider API key if it isn't set, to .env. Ask me for the values. Never invent credentials.",
         "5. Register the auth provider under \`server.auth\` on the \`Mastra\` instance, as the guide shows.",
-        "6. Verify the setup as the guide's verification section describes. Typically: confirm a request to a protected route without credentials is rejected and an authenticated request succeeds.",
+        "6. Verify the setup as the guide's verification section describes. Run the guide's verification step: confirm a request to a protected route such as /api/agents without credentials is rejected, then ask me for a valid token and confirm the same request succeeds.",
         "Only make the changes the guide describes. When you're done, list the files you changed and tell me how to check the result.",
       ]
     `)
@@ -279,7 +279,7 @@ describe('buildSetupPrompt', () => {
         "3. Install the packages the guide lists with the project's package manager, skipping any that are already installed.",
         "4. Add any environment variables the guide lists that aren't set yet, and the model provider API key if it isn't set, to .env. Ask me for the values. Never invent credentials.",
         "5. Register the channel adapter or signal source as the guide shows.",
-        "6. Verify the setup as the guide's verification section describes. Typically: send the test message or trigger the event the guide describes and confirm the agent responds.",
+        "6. Verify the setup as the guide's verification section describes. Run the guide's test step. Ask me to send the test message or trigger the event it describes, because that happens in the external service, then confirm the agent responds.",
         "Only make the changes the guide describes. When you're done, list the files you changed and tell me how to check the result.",
       ]
     `)
