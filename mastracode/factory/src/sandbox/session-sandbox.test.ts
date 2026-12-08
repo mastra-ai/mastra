@@ -1,4 +1,5 @@
 import { execFileSync } from 'node:child_process';
+import { createHash } from 'node:crypto';
 import * as fs from 'node:fs/promises';
 import * as os from 'node:os';
 import * as path from 'node:path';
@@ -12,7 +13,9 @@ import {
   createSessionSetupHook,
   evictSessionSandbox,
   getSessionSandbox,
+  hasFailedSetupCommand,
   peekSessionSandbox,
+  recordFailedSetupCommand,
   resolveSessionWorkdir,
   sessionLayout,
 } from './session-sandbox.js';
@@ -356,6 +359,53 @@ describe('session setup hook', () => {
     await expect(fs.stat(path.join(boot, '.mastra-sandbox/setup'))).rejects.toThrow();
   });
 
+  it('a restarted server skips a setup command that already failed this session, but runs an edited one', async () => {
+    const boot = path.join(dir, 'failed-before-restart');
+    const ran: string[] = [];
+    // What the boot does: skip a known failure, else run, and record a failure.
+    const run = (command: string) => async (sb: WorkspaceSandbox, _workdir: string, gate: SessionSetupGate) => {
+      await sb.executeCommand!('mkdir -p repo/.git');
+      if (gate.setupDone || hasFailedSetupCommand('sess-hook', command)) return;
+      ran.push(command);
+      recordFailedSetupCommand('sess-hook', command);
+      await gate.markSetupFailed();
+    };
+    const start = (command: string) =>
+      new LocalSandbox({
+        workingDirectory: boot,
+        onStart: createSessionSetupHook(run(command), 'sess-hook', 'acme/repo', command),
+      })._start();
+
+    await start(SETUP);
+    __clearSessionSandboxesForTests();
+    await start(SETUP);
+    expect(ran).toEqual([SETUP]);
+
+    await start('pnpm ci');
+    expect(ran).toEqual([SETUP, 'pnpm ci']);
+  });
+
+  it('forgets a failed setup command once it succeeds', async () => {
+    const boot = path.join(dir, 'failed-then-passed');
+    const failed = path.join(boot, '.mastra-sandbox/session-failed', createHash('sha256').update(SETUP).digest('hex'));
+    await fs.mkdir(path.dirname(failed), { recursive: true });
+    await fs.writeFile(failed, '');
+    // Setup runs and passes, as when an earlier probe could not read the marker.
+    const passing = async (sb: WorkspaceSandbox, _workdir: string, gate: SessionSetupGate) => {
+      await sb.executeCommand!('mkdir -p repo/.git');
+      await gate.markSetupDone();
+    };
+
+    await new LocalSandbox({
+      workingDirectory: boot,
+      onStart: createSessionSetupHook(passing, 'sess-hook', 'acme/repo', SETUP),
+    })._start();
+
+    await expect(fs.stat(failed)).rejects.toThrow();
+    expect(hasFailedSetupCommand('sess-hook', SETUP)).toBe(false);
+    await expect(fs.readFile(path.join(boot, '.mastra-sandbox/setup'), 'utf8')).resolves.toBe(digest());
+  });
+
   it('a failed setup fails start() loudly, writes no marker, and the next start self-heals', async () => {
     const boot = path.join(dir, 'fail');
     const failing = new LocalSandbox({
@@ -581,6 +631,56 @@ describe('environment setup hook', () => {
     await expect(fs.readFile(path.join(boot, '.mastra-sandbox/setup-failed'), 'utf8')).resolves.toBe('');
   });
 
+  it('a restarted server skips every environment setup command that already failed this session', async () => {
+    const boot = path.join(dir, 'failed-before-restart');
+    const ran: string[] = [];
+    // The boot records the session's own repository by its bare command, the others by slug.
+    const keyOf = (slug: string, command: string) => (slug === 'acme/api' ? command : `${slug}:${command}`);
+    const onStart = createEnvironmentSetupHook(
+      async (sb, env) => {
+        for (const repo of env.repos) {
+          await sb.executeCommand!(`mkdir -p "${repo.dir}/.git"`);
+          const key = keyOf(repo.slug, repo.setupCommand!);
+          if (repo.gate.setupDone || hasFailedSetupCommand('sess-env', key)) continue;
+          ran.push(repo.slug);
+          recordFailedSetupCommand('sess-env', key);
+          await repo.gate.markSetupFailed();
+        }
+        const workspaceKey = `workspace:${WORKSPACE}`;
+        if (env.workspace.setupDone || hasFailedSetupCommand('sess-env', workspaceKey)) return;
+        ran.push('workspace');
+        recordFailedSetupCommand('sess-env', workspaceKey);
+        await env.workspace.markSetupFailed();
+      },
+      'sess-env',
+      'acme/api',
+      { repos, workspaceSetupCommand: WORKSPACE },
+    );
+
+    await new LocalSandbox({ workingDirectory: boot, onStart })._start();
+    __clearSessionSandboxesForTests();
+    await new LocalSandbox({ workingDirectory: boot, onStart })._start();
+
+    expect(ran).toEqual(['acme/api', 'acme/docs', 'workspace']);
+  });
+
+  it('forgets the failed setup commands of an environment once they succeed', async () => {
+    const boot = path.join(dir, 'failed-then-passed');
+    const markers = path.join(boot, '.mastra-sandbox/session-failed');
+    const failed = [`acme/docs:${DOCS}`, `workspace:${WORKSPACE}`].map(key =>
+      path.join(markers, createHash('sha256').update(key).digest('hex')),
+    );
+    await fs.mkdir(markers, { recursive: true });
+    for (const file of failed) await fs.writeFile(file, '');
+    const log: string[] = [];
+
+    // `runWith` sets up whatever the gate leaves, as when an earlier probe could not read the markers.
+    await new LocalSandbox({ workingDirectory: boot, onStart: hook(log) })._start();
+
+    expect(log).toEqual(['acme/api', 'acme/docs', 'workspace']);
+    for (const file of failed) await expect(fs.stat(file)).rejects.toThrow();
+  });
+
   it('a missing checkout reads as not done even when the marker matches', async () => {
     const boot = path.join(dir, 'wiped');
     await plantRepo(boot, 'api', API);
@@ -602,5 +702,128 @@ describe('environment setup hook', () => {
     expect(log).toEqual(['acme/docs']);
     await expect(fs.stat(path.join(boot, '.mastra-sandbox/repos/api'))).rejects.toThrow();
     await expect(fs.stat(path.join(boot, '.mastra-sandbox/workspace-setup'))).rejects.toThrow();
+  });
+});
+
+describe('sandbox commands a start costs', () => {
+  /** A remote sandbox that answers every probe as `done` or not and counts what it runs. */
+  const countingSandbox = (done: boolean) => {
+    const commands: string[] = [];
+    const sandbox = {
+      id: 'sb',
+      provider: 'e2b',
+      workingDirectory: '/home/user',
+      executeCommand: vi.fn(async (command: string) => {
+        commands.push(command);
+        return { exitCode: done || !command.includes('test -') ? 0 : 1, stdout: '', stderr: '' };
+      }),
+    } as unknown as WorkspaceSandbox;
+    return { sandbox, commands };
+  };
+  /** Runs setup whenever the gates say so, and every setup command passes. */
+  const runSetup = async (_sb: WorkspaceSandbox, _workdir: string, gate: SessionSetupGate) => {
+    if (!gate.setupDone) await gate.markSetupDone();
+  };
+  const runEnvironmentSetup = async (_sb: WorkspaceSandbox, env: SessionEnvironmentGate) => {
+    for (const repo of env.repos) if (!repo.gate.setupDone) await repo.gate.markSetupDone();
+    if (!env.workspace.setupDone) await env.workspace.markSetupDone();
+  };
+
+  it.each([
+    [true, 1],
+    [false, 2],
+  ])('a single-repository start with setup done %s runs %i commands', async (done, expected) => {
+    const { sandbox, commands } = countingSandbox(done);
+    await createSessionSetupHook(runSetup, 'sess-count', 'acme/repo', 'pnpm install')({ sandbox });
+    expect(commands).toHaveLength(expected);
+  });
+
+  it.each([
+    [true, 4],
+    [false, 7],
+  ])('an environment start with setup done %s runs %i commands', async (done, expected) => {
+    const { sandbox, commands } = countingSandbox(done);
+    const hook = createEnvironmentSetupHook(runEnvironmentSetup, 'sess-count', 'acme/api', {
+      repos: [
+        { slug: 'acme/api', setupCommand: 'pnpm install' },
+        { slug: 'acme/docs', setupCommand: 'npm ci' },
+      ],
+      workspaceSetupCommand: 'touch .workspace-ready',
+    });
+    await hook({ sandbox, outcome: 'connected' });
+    expect(commands).toHaveLength(expected);
+  });
+});
+
+describe('failure marker probes that fail', () => {
+  const SETUP = 'pnpm install';
+  // Output that names the command's marker in both probe formats: a failed
+  // probe must not be read, however much of a listing it printed.
+  const digest = createHash('sha256').update(SETUP).digest('hex');
+  const listing = `${digest}\n/${digest}\n`;
+  const probes = [
+    ['exits non-zero', async () => ({ exitCode: 2, stdout: listing, stderr: 'ls: I/O error' })],
+    [
+      'throws',
+      async () => {
+        throw new Error('sandbox connection lost');
+      },
+    ],
+  ] as const;
+
+  /** A remote sandbox with no setup marker whose failure marker probe answers with `probe`. */
+  const sandboxWith = (probe: () => Promise<unknown>) =>
+    ({
+      id: 'sb',
+      provider: 'e2b',
+      workingDirectory: '/home/user',
+      executeCommand: vi.fn(async (command: string) =>
+        command.includes('session-failed') ? probe() : { exitCode: 1, stdout: '', stderr: '' },
+      ),
+    }) as unknown as WorkspaceSandbox;
+
+  it('skips no setup command of a session when the probe exits non-zero', async () => {
+    let skipped: boolean | undefined;
+    const hook = createSessionSetupHook(
+      async () => {
+        skipped = hasFailedSetupCommand('sess-probe', SETUP);
+      },
+      'sess-probe',
+      'acme/repo',
+      SETUP,
+    );
+
+    await hook({ sandbox: sandboxWith(probes[0][1]), outcome: 'connected' });
+
+    expect(skipped).toBe(false);
+  });
+
+  it('fails the start of a session when the probe throws, without recording a failure', async () => {
+    // The failure markers ride on the setup marker probe, whose errors have always failed the start.
+    const run = vi.fn();
+    const hook = createSessionSetupHook(run, 'sess-probe', 'acme/repo', SETUP);
+
+    await expect(hook({ sandbox: sandboxWith(probes[1][1]), outcome: 'connected' })).rejects.toThrow(
+      'sandbox connection lost',
+    );
+
+    expect(run).not.toHaveBeenCalled();
+    expect(hasFailedSetupCommand('sess-probe', SETUP)).toBe(false);
+  });
+
+  it.each(probes)('skips no setup command of an environment when the probe %s', async (_label, probe) => {
+    let skipped: boolean | undefined;
+    const hook = createEnvironmentSetupHook(
+      async () => {
+        skipped = hasFailedSetupCommand('sess-probe', SETUP);
+      },
+      'sess-probe',
+      'acme/repo',
+      { repos: [{ slug: 'acme/repo', setupCommand: SETUP }] },
+    );
+
+    await hook({ sandbox: sandboxWith(probe), outcome: 'connected' });
+
+    expect(skipped).toBe(false);
   });
 });

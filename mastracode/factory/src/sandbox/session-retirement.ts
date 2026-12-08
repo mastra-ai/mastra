@@ -7,7 +7,7 @@ import {
 } from '../integrations/github/sandbox-release.js';
 import { DEFAULT_COMMAND_TIMEOUT_MS, runTeardownCommand } from '../integrations/github/sandbox.js';
 import { factoryMetrics } from '../metrics/metrics.js';
-import { peekSessionEnvironmentTeardown } from '../session/environment-state-processor.js';
+import { clearSessionSandboxNote, peekSessionEnvironmentTeardown } from '../session/environment-state-processor.js';
 import type {
   ProjectRepository,
   SourceControlSession,
@@ -15,7 +15,14 @@ import type {
 } from '../storage/domains/source-control/base.js';
 import type { WorkItemsStorage } from '../storage/domains/work-items/base.js';
 import { requireExec } from './materialization.js';
-import { clearFailedSetupCommands, evictSessionSandbox, peekSessionSandbox } from './session-sandbox.js';
+import {
+  clearFailedSetupCommands,
+  clearFailedSetupMarkers,
+  dropFailedSetupMarkersOnNextStart,
+  evictSessionSandbox,
+  forgetSessionSandboxVmId,
+  peekSessionSandbox,
+} from './session-sandbox.js';
 
 type WarningLogger = (message: string, details: Record<string, unknown>) => void;
 
@@ -212,7 +219,10 @@ export class SessionRetirementCoordinator {
     );
   }
 
-  /** Resolves `true` when the session had a sandbox and releasing it succeeded. */
+  /**
+   * Resolves `true` when the session had a sandbox and releasing it
+   * succeeded. Drops the session's replaced-VM note either way.
+   */
   async #retireSession(input: RetireSessionInput): Promise<boolean> {
     const session = await input.sourceControl.sessions.getBySessionId(input.sessionId);
     if (!session || session.orgId !== input.orgId) return false;
@@ -223,6 +233,8 @@ export class SessionRetirementCoordinator {
     } finally {
       await this.#invalidate(session);
       await this.#unload(session);
+      // The idle unload keeps the note; a retired session has no use for it.
+      clearSessionSandboxNote(session.sessionId);
 
       if (input.deleteSession) {
         // Refs first: clearing again is a no-op, but refs on a deleted row would dangle forever.
@@ -345,6 +357,10 @@ export class SessionRetirementCoordinator {
     }
   }
 
+  /**
+   * Destroy the session's VM and its stored id, its failure markers (on the
+   * next start when the sandbox is not running) and its replaced-VM note.
+   */
   async #recreateSessionSandbox(input: RecreateSessionSandboxInput): Promise<'recreated' | 'not-found'> {
     const session = await input.sourceControl.sessions.getBySessionId(input.sessionId);
     if (!session || session.orgId !== input.orgId) return 'not-found';
@@ -354,6 +370,9 @@ export class SessionRetirementCoordinator {
     await this.#invalidate(session);
     const entry = peekSessionSandbox(session.id);
     evictSessionSandbox(session.id);
+    // A local sandbox keeps its disk across a destroy, and a failure marker
+    // left there would skip that setup command on the new sandbox for good.
+    await this.#removeFailedSetupMarkers(session, entry);
 
     await this.#destroyForRecreate(session, entry?.sandbox);
     await input.sourceControl.sessions.setSandbox({ id: session.id, sandboxId: null, sandboxWorkdir: '' });
@@ -362,20 +381,41 @@ export class SessionRetirementCoordinator {
     // built a fresh instance from the old `sandboxId`; drop it and fence it.
     evictSessionSandbox(session.id);
     await this.#invalidate(session);
+    // The user asked for the new VM; a note about an earlier one is stale.
+    clearSessionSandboxNote(session.sessionId);
     return 'recreated';
   }
 
+  /**
+   * Replace this process's VM for the session. Removes the failure markers of
+   * a local sandbox first, and has its next start drop them again, then
+   * forgets the failed setup commands, the VM id recorded against the old VM
+   * and the replaced-VM note.
+   */
   async #resetSessionSandbox(input: RecreateSessionSandboxInput): Promise<'reset' | 'not-found' | 'not-here'> {
     const session = await input.sourceControl.sessions.getBySessionId(input.sessionId);
     if (!session || session.orgId !== input.orgId) return 'not-found';
-    const sandbox = peekSessionSandbox(session.id)?.sandbox;
+    const entry = peekSessionSandbox(session.id);
+    const sandbox = entry?.sandbox;
     if (!sandbox) return 'not-here';
 
     const resettable = sandbox as { _reset?: (options?: { timeoutMs?: number }) => Promise<void> };
     if (!resettable._reset) return 'not-here';
+    // Only a sandbox that keeps its disk across a destroy, which today means
+    // local, would read its markers back on the next start. A remote VM loses
+    // them with the destroy, and Reset is the way out of a hung one, which
+    // still reads `running` and would hold an `rm` until the bound.
+    if (sandbox.provider === 'local') await this.#removeFailedSetupMarkers(session, entry);
     await resettable._reset({ timeoutMs: this.#destroyTimeoutMs });
+    // `_reset` waits for a start still in flight, and its failing setup can
+    // write a marker after the removal above, so the next start drops the
+    // markers again whether or not that removal worked.
+    if (sandbox.provider === 'local') dropFailedSetupMarkersOnNextStart(session.id);
     // The new VM runs setup from scratch, including commands that failed on the old one.
     clearFailedSetupCommands(session.id);
+    // The user asked for the new VM, so its first start is not news to the agent.
+    forgetSessionSandboxVmId(session.id);
+    clearSessionSandboxNote(session.sessionId);
     // Re-read: a start that settled while this reset waited may have stored a newer workdir.
     const latest = await input.sourceControl.sessions.getBySessionId(input.sessionId);
     await input.sourceControl.sessions.setSandbox({
@@ -438,6 +478,23 @@ export class SessionRetirementCoordinator {
     } catch (error) {
       if (!isSandboxGoneError(error)) throw error;
     }
+  }
+
+  /**
+   * Remove the session's failure markers now when its sandbox is running,
+   * else on its next start. The old sandbox is never started for this.
+   */
+  async #removeFailedSetupMarkers(
+    session: SourceControlSession,
+    entry: ReturnType<typeof peekSessionSandbox>,
+  ): Promise<void> {
+    let removed = false;
+    await this.#settledWithin(
+      clearFailedSetupMarkers(entry).then(done => {
+        removed = done;
+      }),
+    );
+    if (!removed) dropFailedSetupMarkersOnNextStart(session.id);
   }
 
   /** True when the destroy finished in time; false on timeout. Gone-VM errors count as finished. */
