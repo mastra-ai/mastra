@@ -5,7 +5,7 @@ import * as path from 'node:path';
 import { workItemBranch } from '@internal/factory-contract';
 import type { AgentControllerRequestContext } from '@mastra/core/agent-controller';
 import { RequestContext } from '@mastra/core/request-context';
-import { afterAll, afterEach, beforeAll, describe, expect, it, vi } from 'vitest';
+import { afterAll, afterEach, beforeAll, describe, expect, it, onTestFinished, vi } from 'vitest';
 
 import { createBoardRegistry } from '../boards/registry.js';
 import { selfReviewWorkBoard } from '../boards/test-utils.js';
@@ -14,7 +14,7 @@ import { openChangeRequestWith } from '../rules/self-review-tool.js';
 import type { AuditAgentEmitter } from '../storage/domains/audit/domain.js';
 import { SourceControlStorageInMemory } from '../storage/domains/source-control/inmemory.js';
 import { createFactoryStorageForTests } from '../storage/test-utils.js';
-import { phaseToolRefusal } from './self-review-gate.js';
+import { phaseToolRefusal, recordChangeRequestAuthor } from './self-review-gate.js';
 import { createSourceControlTools, resolveReviewedChangeRequest } from './source-control-tools.js';
 
 function requestContext({ orgId = 'org-1', userId = 'user-1' } = {}) {
@@ -448,6 +448,35 @@ describe('createSourceControlTools', () => {
     expect(setup.closePullRequest).not.toHaveBeenCalled();
   });
 
+  it('reports a change request it opened as opened when recording it on the card fails', async () => {
+    const setup = await fixture();
+    const warn = vi.spyOn(console, 'warn').mockImplementation(() => {});
+    onTestFinished(() => warn.mockRestore());
+    const tools = await createSourceControlTools({
+      requestContext: requestContext(),
+      providers: [{ id: 'gitlab', storage: setup.storage, versionControl: setup.versionControl }],
+      audit: setup.audit,
+      workItem: {
+        phaseToolRefusal: async () => undefined,
+        recordRepository: async () => undefined,
+        recordChangeRequestAuthor: async () => {
+          throw new Error('storage unavailable');
+        },
+      },
+    });
+
+    await expect(
+      (tools.source_control_create_change_request!.execute as any)({ title: 'Ship it' }),
+    ).resolves.toMatchObject({ id: '17' });
+    expect(setup.emitAgent).toHaveBeenCalledWith(
+      expect.objectContaining({ input: expect.objectContaining({ action: 'factory.agent.pr_opened' }) }),
+    );
+    expect(warn).toHaveBeenCalledWith(
+      '[Factory] Opened a change request but could not record it on the card',
+      expect.objectContaining({ error: 'storage unavailable' }),
+    );
+  });
+
   it.each(['user-1', 'slack-requester'])(
     'assigns linked Slack requester %s without changing credentials',
     async senderId => {
@@ -492,6 +521,7 @@ describe('createSourceControlTools', () => {
             return refusal;
           },
           recordRepository: async () => {},
+          recordChangeRequestAuthor: async () => {},
         },
       });
       const run = () => (tools.source_control_create_change_request!.execute as any)({ title: 'Ship it' });
@@ -571,10 +601,16 @@ describe('createSourceControlTools', () => {
               target,
             }),
           recordRepository: async () => {},
+          recordChangeRequestAuthor: target =>
+            recordChangeRequestAuthor({ requestContext: context, workItems: seeded.workItems, target }),
         },
       });
+      const authorContext = async () =>
+        (await seeded.workItems.list({ orgId: 'org-1', factoryProjectId: project.id }))[0]?.metadata
+          .changeRequestAuthorContext;
       return {
         setup,
+        authorContext,
         tools,
         run: (repository?: string) =>
           (tools.source_control_create_change_request!.execute as any)({
@@ -585,9 +621,11 @@ describe('createSourceControlTools', () => {
     };
 
     it("leaves a pull request card's reviewer on Work free to open a change request", async () => {
-      const { setup, run } = await boundTo('github-pr', 'review');
+      const { setup, run, authorContext } = await boundTo('github-pr', 'review');
       await expect(run()).resolves.toMatchObject({ id: '17' });
       expect(setup.createPullRequest).toHaveBeenCalled();
+      // A reviewer never becomes the author feedback is sent to.
+      expect(await authorContext()).toBeUndefined();
     });
 
     it("leaves opening an older Work's change request to its self-review phase", async () => {
@@ -620,9 +658,11 @@ describe('createSourceControlTools', () => {
     });
 
     it("lets the builder on a new project's Work, which has no self-review phase, open its change request", async () => {
-      const { setup, run } = await boundTo('github-issue', 'work', false);
+      const { setup, run, authorContext } = await boundTo('github-issue', 'work', false);
       await expect(run()).resolves.toMatchObject({ id: '17' });
       expect(setup.createPullRequest).toHaveBeenCalled();
+      // The card records which session opened it, so feedback finds its way back there.
+      expect(await authorContext()).toBe('work');
     });
   });
 
@@ -1281,6 +1321,7 @@ describe('createSourceControlTools', () => {
     const workItemWithoutReview: Parameters<typeof createSourceControlTools>[0]['workItem'] = {
       phaseToolRefusal: async () => undefined,
       recordRepository: async () => undefined,
+      recordChangeRequestAuthor: async () => undefined,
     };
 
     async function reviewTools(

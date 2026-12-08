@@ -104,7 +104,7 @@ describe('boardDefinitionOf', () => {
     const stored = compileStoredBoard(definition);
     expect(stored.initialPhase).toBe('inbox');
     expect(stored.allowsTransition('done', 'inbox')).toBe(false);
-    expect(stored.roleForPhase('doing')).toBe('work');
+    expect(stored.contextForPhase('doing')).toBe('work');
   });
 });
 
@@ -535,7 +535,7 @@ describe('stored boards with code behaviour', () => {
     expect(codeBehaviourConflicts(edited, workBoard)).toEqual([]);
     const board = compileStoredBoard(edited, workBoard);
     expect(board.name).toBe('Shipyard work');
-    expect(board.roleForPhase('docs')).toBe('docs');
+    expect(board.contextForPhase('docs')).toBe('docs');
     expect(board.allowsTransition('pr-review', 'docs')).toBe(true);
   });
 
@@ -732,7 +732,7 @@ describe('serving a stored row that fell out of step with code', () => {
     const { board, problems } = mergeCodeBehaviour(row, workBoard);
 
     expect(problems).toEqual([]);
-    expect(board.roleForPhase('triage')).toBe('work');
+    expect(board.contextForPhase('triage')).toBe('work');
     expect(phaseRunDecision(board, 'triage', entering(board, 'triage'))).toMatchObject({
       role: 'work',
       skillName: 'factory-triage',

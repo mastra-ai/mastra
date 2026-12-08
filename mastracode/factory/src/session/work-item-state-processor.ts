@@ -10,7 +10,7 @@ import {
 
 import type { WorkItemSourceRow } from '@internal/factory-contract';
 import type { ComputeStateSignalArgs, ComputeStateSignalResult, Processor } from '@mastra/core/processors';
-import { boardFlow, boardForWorkItem, pullRequestSourceNumber, workItemPhaseSemantics } from '../boards/index.js';
+import { boardForWorkItem, pullRequestSourceNumber, selfReviewPhase, workItemPhaseSemantics } from '../boards/index.js';
 import type { BoardRegistry } from '../boards/index.js';
 import { changeRequestReview, storedOutcomeCounts, storedOutcomeRecords } from '../boards/phase-outcomes.js';
 import type { ChangeRequestReview, OutcomeRecord } from '../boards/phase-outcomes.js';
@@ -279,7 +279,7 @@ function renderWorkItem(input: {
     state.push(`Last PR review: ${review.label}${number ? ` on #${number}` : ''}${sha ? ` at ${sha}` : ''}`);
   }
   const last = reportedOutcome(metadata);
-  const selfReview = boardFlow(board).selfReview;
+  const selfReview = selfReviewPhase(board);
   // A self-review verdict recorded before reviews ended with outcomes reads as its outcome.
   const legacy = last || !selfReview ? undefined : legacyGateRecord(metadata);
   if (last) {

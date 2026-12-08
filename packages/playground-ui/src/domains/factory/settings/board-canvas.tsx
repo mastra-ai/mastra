@@ -25,6 +25,7 @@ import {
   removePhase,
   withNextPhases,
   boardName,
+  boardParts,
 } from '..';
 import type { StoredPhaseInfo, BoardDraft, RuleEvent } from '..';
 import { useBoardWrite } from './board-actions';
@@ -175,7 +176,7 @@ function BoardCanvasRoot({
     boardKey: boardId,
     phases: draft.phases,
     rules: rules?.intakeRoutes,
-    flow: boards.find(entry => entry.id === boardId)?.flow,
+    flow: boardParts(boards.find(entry => entry.id === boardId)),
     filed,
     skips,
   });

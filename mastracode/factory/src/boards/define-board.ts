@@ -303,9 +303,9 @@ export interface BoardDefinition<BoardId extends string, PhaseId extends string>
   isWorking(phase: string): boolean;
   isTerminal(phase: string): boolean;
   /** Session context of a working phase; undefined for resting/terminal/unknown phases. */
-  roleForPhase(phase: string): string | undefined;
-  /** First working phase, in declaration order, running in `role`'s context. */
-  phaseForRole(role: string): PhaseId | undefined;
+  contextForPhase(phase: string): string | undefined;
+  /** First working phase, in declaration order, whose runner runs in `context`. */
+  phaseForContext(context: string): PhaseId | undefined;
   /**
    * Whether the phase's runs start without anyone approving them, for a card with these facts
    * (`cardRuleFacts`). A phase with a start condition never starts on its own without facts.
@@ -889,13 +889,13 @@ function buildBoard<
   const phases = Object.freeze(resolvedPhases) as Readonly<Record<PhaseId, BoardPhase<PhaseId>>>;
 
   const kinds = new Map<string, BoardPhaseKind>();
-  const roles = new Map<string, string>();
-  const phaseByRole = new Map<string, PhaseId>();
+  const contexts = new Map<string, string>();
+  const phaseByContext = new Map<string, PhaseId>();
   for (const [phaseId, phase] of Object.entries(phases) as [PhaseId, BoardPhase<PhaseId>][]) {
     kinds.set(phaseId, phase.kind);
     if (phase.kind !== 'working') continue;
-    roles.set(phaseId, phase.runner.context);
-    if (!phaseByRole.has(phase.runner.context)) phaseByRole.set(phase.runner.context, phaseId);
+    contexts.set(phaseId, phase.runner.context);
+    if (!phaseByContext.has(phase.runner.context)) phaseByContext.set(phase.runner.context, phaseId);
   }
 
   const board = {
@@ -917,8 +917,8 @@ function buildBoard<
     phaseKind: (phase: string) => kinds.get(phase),
     isWorking: (phase: string) => kinds.get(phase) === 'working',
     isTerminal: (phase: string) => kinds.get(phase) === 'terminal',
-    roleForPhase: (phase: string) => roles.get(phase),
-    phaseForRole: (role: string) => phaseByRole.get(role),
+    contextForPhase: (phase: string) => contexts.get(phase),
+    phaseForContext: (context: string) => phaseByContext.get(context),
     startsAutomatically: (phase: string, facts?: RuleFacts) => {
       const definition = phases[phase as PhaseId] as BoardPhase<PhaseId> | undefined;
       if (definition?.kind !== 'working' || definition.autoStart !== true) return false;

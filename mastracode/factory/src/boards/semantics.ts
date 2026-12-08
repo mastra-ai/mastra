@@ -13,9 +13,9 @@ import {
 import type {
   BoardPhaseKind,
   FactoryRuleBoardClosure,
-  FactoryRuleBoardFlow,
   FactoryRuleIntakeTarget,
   FactoryRulePhaseContext,
+  FactoryRulePullRequestLoop,
   SourcedItem,
   WorkItemSourceRow,
 } from '@internal/factory-contract';
@@ -73,80 +73,162 @@ export function phaseWorkedBy(
   return phase?.kind === 'working' && roleWorksPhase(board, stage!, role) ? phase : undefined;
 }
 
-const flows = new WeakMap<object, FactoryRuleBoardFlow>();
+function reviews(phase: BoardPhase<string> | undefined): boolean {
+  return phase?.kind === 'working' && phase.runner.context === REVIEW_CONTEXT;
+}
+
+function phaseEntries(board: InstalledBoard): [string, BoardPhase<string>][] {
+  return Object.entries(board.phases) as [string, BoardPhase<string>][];
+}
 
 /**
- * The phases a board's pull request loop runs through, read from what each phase declares
- * rather than from its key:
- *
- * Only phases running in the {@link REVIEW_CONTEXT} seat count as reviews.
- *
- * - `selfReview`: the first review phase that grants opening a change request
- *   ({@link CREATE_CHANGE_REQUEST_TOOL}): an independent review of the builder's branch that opens
- *   the change request once it approves.
- * - `pullRequestReview`: the first other review phase with an outcome that keeps the card in it: a
- *   change request's review follows the change request rather than moving the card. It takes pull
- *   requests: a pull request's own card is reviewed there, an attached pull request is reviewed
- *   there, and a push or review request re-enters it. Any other review phase is just a step.
- * - `triage`: on a board with a `build` phase, the first working phase that neither builds (runs
- *   in `buildRole`) nor reviews: it sorts new cards before anyone accepts them. A board that
- *   builds nothing has no triage phase.
- * - `build`: the last working phase, in declaration order, that is neither of those and can move
- *   into the review that follows it (`selfReview`, else `pullRequestReview`). Self-review sends
- *   requested changes back here, and its seat (`buildRole`) is woken by pull request feedback.
- *
- * A board without such a review phase has no pull request loop.
+ * The board's self-review: the first review-context phase that grants opening a change request
+ * ({@link CREATE_CHANGE_REQUEST_TOOL}). It reviews the author's branch and opens the change request
+ * once it approves.
  */
-export function boardFlow(board: InstalledBoard | undefined): FactoryRuleBoardFlow {
-  if (!board) return Object.freeze({});
-  const cached = flows.get(board);
-  if (cached) return cached;
-  const entries = Object.entries(board.phases) as [string, BoardPhase<string>][];
-  const reviews = (phase: BoardPhase<string>) => phase.kind === 'working' && phase.runner.context === REVIEW_CONTEXT;
-  // Self-review is the review that opens the change request; the pull request review is the first
-  // other review phase whose outcomes can keep the card where it is.
-  const selfReview = entries.find(([, phase]) => reviews(phase) && grantsTool(phase, CREATE_CHANGE_REQUEST_TOOL))?.[0];
-  const pullRequestReview = entries.find(
+export function selfReviewPhase(board: InstalledBoard | undefined): string | undefined {
+  if (!board) return undefined;
+  return phaseEntries(board).find(([, phase]) => reviews(phase) && grantsTool(phase, CREATE_CHANGE_REQUEST_TOOL))?.[0];
+}
+
+/**
+ * The phase that takes pull requests: the first review-context phase, other than self-review, with an outcome that keeps the card in it. A change request's review follows the change
+ * request rather than moving the card. Any other review phase is just a step.
+ */
+export function pullRequestReviewPhase(board: InstalledBoard | undefined): string | undefined {
+  if (!board) return undefined;
+  const selfReview = selfReviewPhase(board);
+  return phaseEntries(board).find(
     ([key, phase]) =>
-      reviews(phase) && key !== selfReview && phase.kind === 'working' && phase.outcomes?.some(({ to }) => to === key),
+      key !== selfReview && reviews(phase) && phase.kind === 'working' && phase.outcomes?.some(({ to }) => to === key),
   )?.[0];
-  const handoff = selfReview ?? pullRequestReview;
-  const build = handoff
-    ? entries.findLast(
-        ([key, phase]) =>
-          phase.kind === 'working' &&
-          key !== pullRequestReview &&
-          key !== selfReview &&
-          board.allowsTransition(key, handoff),
-      )?.[0]
-    : undefined;
-  const buildRole = build ? board.roleForPhase(build) : undefined;
-  // Only a board that builds sorts cards first; elsewhere a working phase is just its own step.
-  const triage = build
-    ? entries.find(
-        ([key, phase]) =>
-          phase.kind === 'working' &&
-          key !== build &&
-          phase.runner.context !== REVIEW_CONTEXT &&
-          phase.runner.context !== buildRole,
-      )?.[0]
-    : undefined;
-  const terminals = entries.filter(([, phase]) => phase.kind === 'terminal').map(([key]) => key);
+}
+
+/**
+ * The phase the board's reviewed work is made in: the last working phase, in declaration order,
+ * that runs outside review and can move into a review-context phase. A board with no such phase
+ * reviews nothing it makes.
+ */
+export function authoringPhase(board: InstalledBoard | undefined): string | undefined {
+  if (!board) return undefined;
+  const entries = phaseEntries(board);
+  const reviewKeys = entries.filter(([, phase]) => reviews(phase)).map(([key]) => key);
+  return entries.findLast(
+    ([key, phase]) =>
+      phase.kind === 'working' &&
+      phase.runner.context !== REVIEW_CONTEXT &&
+      reviewKeys.some(review => board.allowsTransition(key, review)),
+  )?.[0];
+}
+
+/**
+ * On a board with an {@link authoringPhase}, the first working phase running in neither review nor
+ * the authoring phase's context: it sorts new cards before anyone hands them on. A board that makes
+ * nothing for review has no such phase; there a working phase is just its own step.
+ */
+export function triagePhase(board: InstalledBoard | undefined): string | undefined {
+  const authoring = authoringPhase(board);
+  if (!board || authoring === undefined) return undefined;
+  const authorContext = board.contextForPhase(authoring);
+  return phaseEntries(board).find(
+    ([key, phase]) =>
+      phase.kind === 'working' &&
+      key !== authoring &&
+      phase.runner.context !== REVIEW_CONTEXT &&
+      phase.runner.context !== authorContext,
+  )?.[0];
+}
+
+/**
+ * Where a source's close ends a card: the board's `sourceClosed` mapping, else its first terminal
+ * phase for completed work and the next one for canceled work.
+ */
+export function closingPhases(board: InstalledBoard): { completed?: string; canceled?: string } {
+  const terminals = phaseEntries(board)
+    .filter(([, phase]) => phase.kind === 'terminal')
+    .map(([key]) => key);
   const completed = board.sourceClosed?.completed ?? terminals[0];
   const canceled = board.sourceClosed?.canceled ?? terminals.find(key => key !== completed) ?? completed;
+  return { ...(completed ? { completed } : {}), ...(canceled ? { canceled } : {}) };
+}
+
+const loops = new WeakMap<object, Omit<FactoryRulePullRequestLoop, 'authorContext'>>();
+
+function boardPullRequestLoop(board: InstalledBoard): Omit<FactoryRulePullRequestLoop, 'authorContext'> {
+  const cached = loops.get(board);
+  if (cached) return cached;
+  const pullRequestReview = pullRequestReviewPhase(board);
+  const entries = phaseEntries(board);
+  const authors = (key: string, phase: BoardPhase<string>) => phase.kind === 'working' && !reviews(phase) && key;
+  const authorPhases = pullRequestReview
+    ? entries
+        .filter(([key, phase]) => authors(key, phase) && board.allowsTransition(key, pullRequestReview))
+        .map(([key]) => key)
+    : [];
+  const review = pullRequestReview ? board.phases[pullRequestReview] : undefined;
+  const sendBack =
+    review?.kind === 'working'
+      ? review.outcomes?.find(({ to }) => {
+          const target = board.phases[to];
+          return target !== undefined && authors(to, target) !== false;
+        })?.to
+      : undefined;
+  const { completed, canceled } = closingPhases(board);
   const ref = (phase: string) => Object.freeze({ phase, title: board.phases[phase]!.name });
-  const flow = Object.freeze({
+  const loop = Object.freeze({
     initialPhase: board.initialPhase,
+    ...(pullRequestReview ? { pullRequestReview } : {}),
+    ...(authorPhases.length ? { authorPhases: Object.freeze(authorPhases) } : {}),
+    ...(sendBack ? { sendBack } : {}),
     ...(completed ? { completed: ref(completed) } : {}),
     ...(canceled ? { canceled: ref(canceled) } : {}),
-    ...(triage ? { triage } : {}),
-    ...(pullRequestReview ? { pullRequestReview } : {}),
-    ...(selfReview ? { selfReview } : {}),
-    ...(build ? { build } : {}),
-    ...(buildRole ? { buildRole } : {}),
   });
-  flows.set(board, flow);
-  return flow;
+  loops.set(board, loop);
+  return loop;
+}
+
+/** Card metadata naming the session context of the run that pushed or opened the card's change request. */
+export const CHANGE_REQUEST_AUTHOR_METADATA_KEY = 'changeRequestAuthorContext';
+
+/**
+ * The session context that authored the card's change request and receives its feedback: the one
+ * recorded when a run pushed or opened it, else the context of the card's most recently visited
+ * phase outside review that holds a session, else any session it holds outside review, else the
+ * runner context of the phase pull requests open from.
+ */
+export function changeRequestAuthorContext(
+  board: InstalledBoard | undefined,
+  card: Pick<Card, 'metadata' | 'sessions' | 'stages' | 'stageHistory'>,
+): string | undefined {
+  const recorded = card.metadata?.[CHANGE_REQUEST_AUTHOR_METADATA_KEY];
+  if (typeof recorded === 'string' && recorded) return recorded;
+  const held = (context: string | undefined) =>
+    context !== undefined && context !== REVIEW_CONTEXT && card.sessions[context] !== undefined;
+  for (const stage of [...card.stages, ...card.stageHistory.map(entry => entry.stage).reverse()]) {
+    const phase = board?.phases[stage];
+    const context = phase?.kind === 'working' ? phase.runner.context : undefined;
+    if (held(context)) return context;
+  }
+  const session = Object.keys(card.sessions).find(held);
+  if (session || !board) return session;
+  // No session yet: the context of the phase pull requests open from, which a message starts; on a
+  // board with self-review between them, the phase that builds the work.
+  const author = boardPullRequestLoop(board).authorPhases?.[0] ?? authoringPhase(board);
+  const phase = author ? board.phases[author] : undefined;
+  return phase?.kind === 'working' ? phase.runner.context : undefined;
+}
+
+/** {@link FactoryRulePullRequestLoop} for spreading into an integration rule context, or `{}` for an unbound evaluation. */
+export function withPullRequestLoop(
+  boards: Pick<BoardRegistry, 'get'>,
+  item: (Pick<Card, 'board'> & Parameters<typeof changeRequestAuthorContext>[1]) | undefined,
+): { pullRequestLoop?: FactoryRulePullRequestLoop } {
+  if (!item) return {};
+  const board = boards.get(boardForWorkItem(item));
+  if (!board) return { pullRequestLoop: Object.freeze({}) };
+  const authorContext = changeRequestAuthorContext(board, item);
+  const loop = boardPullRequestLoop(board);
+  return { pullRequestLoop: authorContext ? Object.freeze({ ...loop, authorContext }) : loop };
 }
 
 /**
@@ -166,26 +248,18 @@ export function withIntakeTarget(boards: Pick<BoardRegistry, 'get' | 'values'>):
   return intake ? { intake } : {};
 }
 
-/** {@link boardFlow} of the board a card sits on. */
-export function cardBoardFlow(
-  boards: Pick<BoardRegistry, 'get'>,
-  item: Pick<Card, 'board'> | undefined,
-): FactoryRuleBoardFlow {
-  return item ? boardFlow(boards.get(boardForWorkItem(item))) : Object.freeze({});
-}
-
 /**
  * Whether a card in `stage` is still waiting for someone to accept it: it rests, or it is being
  * triaged. Approval labels hold only such cards.
  */
 export function awaitsAcceptance(board: InstalledBoard | undefined, stage: string): boolean {
   if (!board) return false;
-  return board.phaseKind(stage) === 'resting' || stage === boardFlow(board).triage;
+  return board.phaseKind(stage) === 'resting' || stage === triagePhase(board);
 }
 
 /** Whether `stage` is the phase where the board reviews pull requests. */
 export function isPullRequestReviewPhase(board: InstalledBoard | undefined, stage: string | undefined): boolean {
-  const phase = boardFlow(board).pullRequestReview;
+  const phase = pullRequestReviewPhase(board);
   return phase !== undefined && phase === stage;
 }
 
@@ -201,7 +275,7 @@ export function pullRequestCardRejection(
   card: { readonly standalonePullRequest: boolean; readonly hasPullRequest: boolean },
   toStage: string,
 ): string | undefined {
-  const review = boardFlow(board).pullRequestReview;
+  const review = pullRequestReviewPhase(board);
   if (!review) return undefined;
   const reviewName = board.phases[review]?.name ?? review;
   if (!card.hasPullRequest && toStage === review) {
@@ -210,14 +284,6 @@ export function pullRequestCardRejection(
   if (!card.standalonePullRequest || toStage === review || !board.isWorking(toStage)) return undefined;
   const exits = [review, ...Object.keys(board.phases).filter(key => board.isTerminal(key))];
   return `A pull request card is only reviewed on the ${board.name} board; it cannot enter ${toStage}. Move it to ${exits.join(', ')}.`;
-}
-
-/** `{ flow }` for spreading into an integration rule context, or `{}` for an unbound evaluation. */
-export function withBoardFlow(
-  boards: Pick<BoardRegistry, 'get'>,
-  item: Pick<Card, 'board'> | undefined,
-): { flow?: FactoryRuleBoardFlow } {
-  return item ? { flow: cardBoardFlow(boards, item) } : {};
 }
 
 /** Whether a card carries a pull or merge request: its own, or one attached to its issue. */
@@ -328,13 +394,17 @@ export function hasRecordedReview(
 
 /**
  * Whether the rule's card carries a change request its board reviews: the card has one, and its
- * board has a phase that takes pull requests ({@link boardFlow}).
+ * board has a phase that takes pull requests ({@link pullRequestReviewPhase}).
  */
 export function reviewsPullRequest(context: {
-  readonly flow?: Pick<FactoryRuleBoardFlow, 'pullRequestReview'>;
+  readonly pullRequestLoop?: Pick<FactoryRulePullRequestLoop, 'pullRequestReview'>;
   readonly item?: SourcedItem & { readonly source: string };
 }): boolean {
-  return context.flow?.pullRequestReview !== undefined && context.item !== undefined && hasPullRequest(context.item);
+  return (
+    context.pullRequestLoop?.pullRequestReview !== undefined &&
+    context.item !== undefined &&
+    hasPullRequest(context.item)
+  );
 }
 
 /**
@@ -350,7 +420,7 @@ export function resolvePhaseSemantics(
   const board = boards.get(boardId);
   const kind = board?.phaseKind(phase);
   if (!board || !kind) return undefined;
-  const role = board.roleForPhase(phase);
+  const role = board.contextForPhase(phase);
   return role === undefined ? { kind } : { kind, role };
 }
 
@@ -402,7 +472,7 @@ export function rulePhaseContext(
   const board = boards.get(boardForWorkItem(item));
   const kind = board?.phaseKind(stage);
   if (!board || !kind) return undefined;
-  const context = board.roleForPhase(stage);
+  const context = board.contextForPhase(stage);
   const phase = board.phases[stage];
   const tools = phase?.kind === 'working' ? phase.tools : undefined;
   return Object.freeze({
@@ -505,7 +575,10 @@ export function rulePhaseField(
 export function boundChangeRequestNumber(boards: Pick<BoardRegistry, 'get'>, item: Card): string | undefined {
   const source = workItemBranchSource(item.externalSource);
   const own = isPullRequestCard({ source });
-  if (!own && (item.stages.length !== 1 || cardBoardFlow(boards, item).pullRequestReview !== item.stages[0])) {
+  if (
+    !own &&
+    (item.stages.length !== 1 || pullRequestReviewPhase(boards.get(boardForWorkItem(item))) !== item.stages[0])
+  ) {
     return undefined;
   }
   // The key's own digits first, as the provider names the pull request (`github-pr:007`).

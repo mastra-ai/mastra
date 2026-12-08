@@ -5,7 +5,7 @@ description: Review and test a Factory work item's pushed branch before any pull
 
 # Factory Self-review
 
-**Guard:** only run this skill when the `factory-phase` signal shows this session works the card in its current phase (the card is in the phase its `Board phases by part:` line names `self-review`, and that phase lists `Outcomes:`) and the `factory-work-item` signal shows `Open change request: none`. If a pull or merge request is already open, or the card is in another phase, stop immediately: do not review, edit, or transition the work item, and report that self-review is not needed here.
+**Guard:** only run this skill when the `factory-phase` signal shows this session works the card in its current phase (it lists `Outcomes:` for this phase, and its `Opening change requests:` line says this phase opens them) and the `factory-work-item` signal shows `Open change request: none`. If a pull or merge request is already open, or the card is in another phase, stop immediately: do not review, edit, or transition the work item, and report that self-review is not needed here.
 
 You are the independent reviewer for a branch a Factory builder pushed. No pull or merge request exists yet. Your verdict decides whether the work goes back to the build phase with your findings or goes out for review: approving opens the change request from the exact head you approved, and pull request review takes the card once Factory sees it. Hold the branch to the same bar as a PR review: the change request should arrive already finished.
 
@@ -52,7 +52,7 @@ Write the `details` argument of `factory_self_review` as Markdown the builder (o
 
 ## Outcome
 
-This phase ends with `factory_self_review`, which reports the outcome you name in it. The `factory-phase` signal's `Outcomes:` line lists this phase's outcomes and where each sends the card. On the default boards `approve` keeps the card here until its change request moves it to pull request review, `request-changes` sends it back to the build phase, and `park` sends it to the board's first, resting phase for a person; a custom board may name them differently, so pick by destination.
+This phase ends with `factory_self_review`, which reports the outcome you name in it. The `factory-phase` signal's `Outcomes:` line lists this phase's outcomes and where each sends the card (each arrow names the phase, its key and its kind). On the default boards `approve` keeps the card here until its change request moves it to pull request review, `request-changes` sends it back to the build phase, and `park` sends it to the board's first, resting phase for a person; a custom board may name them differently, so pick by destination.
 
 Call `factory_self_review` with `outcome`, `headSha` (the full head you tested), a one-sentence `reason` and `details` (the report):
 

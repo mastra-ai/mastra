@@ -24,19 +24,21 @@ import { DispatcherBoardEngine } from '../board-engine/engine.js';
 import type { FactoryBoardEngine } from '../board-engine/engine.js';
 import { cardRuleFacts } from '../boards/card-facts.js';
 import {
-  boardFlow,
   boardForWorkItem,
-  cardBoardFlow,
+  CHANGE_REQUEST_AUTHOR_METADATA_KEY,
+  changeRequestAuthorContext,
   FACTORY_AGENT_ID,
   hasPullRequest,
   isPullRequestCard,
   isTerminalWorkItem,
   isOpenPullRequestSource,
   pullRequestSources,
+  pullRequestReviewPhase,
   pullRequestTrustKey,
   resolvePhaseSemantics,
   REVIEW_CONTEXT,
   reviewedChangeRequest,
+  selfReviewPhase,
   reviewsPullRequest,
   trustedPullRequestSource,
   UNTRUSTED_PULL_REQUESTS_KEY,
@@ -811,11 +813,11 @@ function reviewsFactoryAuthoredCode(
 ): boolean {
   if (item.metadata?.factoryAuthored !== true) return false;
   if (decision.type === 'transition') {
-    const flow = boardFlow(boards.get(decision.board));
+    const pullRequestReview = pullRequestReviewPhase(boards.get(decision.board));
     return (
-      decision.stage === flow.pullRequestReview &&
+      decision.stage === pullRequestReview &&
       reviewsPullRequest({
-        flow,
+        pullRequestLoop: { pullRequestReview },
         item: { source: workItemSource(item.externalSource), workItem: item.workItem },
       })
     );
@@ -900,6 +902,21 @@ function linkFacts(card: Card, trusted: boolean, trustKey: string): LinkFacts {
         trustedPullRequestSource(card, source),
     ),
   };
+}
+
+/**
+ * Whether a working-phase run changed its card. A push records which session authors the card's
+ * change request; that write is bookkeeping, not the phase's work, so a run that only pushed and
+ * ended without an outcome is still run again.
+ */
+function didPhaseWork(before: Card, after: Card): boolean {
+  if (after.revision === before.revision) return false;
+  const comparable = (card: Card) => {
+    const { [CHANGE_REQUEST_AUTHOR_METADATA_KEY]: _author, ...metadata } = card.metadata ?? {};
+    const { revision: _revision, updatedAt: _updatedAt, changedAt: _changedAt, ...rest } = card;
+    return JSON.stringify({ ...rest, metadata });
+  };
+  return comparable(after) !== comparable(before);
 }
 
 export class FactoryDecisionDispatcher {
@@ -1688,7 +1705,7 @@ export class FactoryDecisionDispatcher {
     const item = record.workItemId ? await this.#storage.get({ orgId: record.orgId, id: record.workItemId }) : null;
     if (!item) return true;
     const board = (await this.#boards.load(record)).get(boardForWorkItem(item));
-    const selfReview = boardFlow(board).selfReview;
+    const selfReview = selfReviewPhase(board);
     const phase = selfReview === undefined ? undefined : board?.phases[selfReview];
     return phase?.kind !== 'working' || phase.runner.skill !== run.skillName;
   }
@@ -2227,7 +2244,7 @@ export class FactoryDecisionDispatcher {
                   if (await this.#boardEngine.runEnded(ended, this.#boardEngine)) return;
                   if (workingRevision === null) return;
                   const after = await this.#storage.get({ orgId: record.orgId, id: record.workItemId! });
-                  if (after?.revision === workingRevision && !(await kickoffStale())) {
+                  if (after && !didPhaseWork(runItem!, after) && !(await kickoffStale())) {
                     const linked = await this.#storage.listLinked({ item: after, limit: 100 });
                     const ownCardHandOff = linked.some(card => {
                       if (
@@ -2430,7 +2447,7 @@ export class FactoryDecisionDispatcher {
       const attachBoards = await this.#boards.load(record);
       if (
         await this.#attachLinkedItem(record, requested, requested.attachTo.workItemId, causalChain, card =>
-          cardBoardFlow(attachBoards, card).pullRequestReview !== undefined ? { phase: null } : undefined,
+          pullRequestReviewPhase(attachBoards.get(boardForWorkItem(card))) !== undefined ? { phase: null } : undefined,
         )
       ) {
         return;
@@ -2521,15 +2538,13 @@ export class FactoryDecisionDispatcher {
     // A pull request's own card already on another board that reviews pull requests (the retired
     // Review board, for a project still using it) stays there: filing its pull request again acts
     // on it where it sits, in that board's own review phase.
-    const itemFlow = itemBoard === decision.board ? undefined : boardFlow(boards.get(itemBoard));
-    const keptReview = isPullRequestCard({ source: workItemSource(result.item.externalSource) })
-      ? itemFlow?.pullRequestReview
-      : undefined;
+    const keptReview =
+      itemBoard !== decision.board && isPullRequestCard({ source: workItemSource(result.item.externalSource) })
+        ? pullRequestReviewPhase(boards.get(itemBoard))
+        : undefined;
     const board = keptReview === undefined ? decision.board : itemBoard;
     const placeStage =
-      keptReview !== undefined && decision.stage === boardFlow(definition).pullRequestReview
-        ? keptReview
-        : decision.stage;
+      keptReview !== undefined && decision.stage === pullRequestReviewPhase(definition) ? keptReview : decision.stage;
     if (!skipRules && itemBoard !== board) {
       throw new Error(`The work item belongs to board "${itemBoard}", not "${board}".`);
     }
@@ -3274,11 +3289,13 @@ export class FactoryDecisionDispatcher {
     const active = bindings.filter(
       candidate => candidate.status === 'active' && (role === undefined || candidate.role === role),
     );
-    // Without a role, the builder's session answers for the card: it owns the work.
+    // Without a role, the session that authored the card's change request answers for the card: it owns the work.
     let builder: string | undefined;
     if (role === undefined && active.length > 1) {
       const item = await this.#storage.get({ orgId: record.orgId, id: record.workItemId });
-      builder = item ? cardBoardFlow(await this.#boards.load(record), item).buildRole : undefined;
+      builder = item
+        ? changeRequestAuthorContext((await this.#boards.load(record)).get(boardForWorkItem(item)), item)
+        : undefined;
     }
     return active.sort((left, right) => {
       if (builder !== undefined && left.role === builder && right.role !== builder) return -1;

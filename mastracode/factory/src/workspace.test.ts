@@ -569,7 +569,7 @@ describe('bundled Factory skill assets', () => {
     expect(triage).toContain('Await approval');
     expect(triage).toContain('No transition / refresh');
     expect(triage).toContain(
-      'Features and every other open non-bug classification default to `Route: Await approval` and report the outcome going to the `rest` phase (`intake` on the default board)',
+      'Features and every other open non-bug classification default to `Route: Await approval` and report the outcome going to the resting phase (`intake` on the default board)',
     );
     expect(triage).toContain('approval_required');
     const labelReconciliationIndex = handoff.indexOf(
@@ -626,7 +626,7 @@ describe('bundled Factory skill assets', () => {
       'a board that sends `effort:low` or `effort:medium` items to Planning does so regardless of author trust, including for untrusted authors',
     );
     expect(triage).toContain(
-      "On a board whose instructions say nothing about approval or routing (including the default Work board's triage phase), retain the default `rest` route for open non-bugs.",
+      "On a board whose instructions say nothing about approval or routing (including the default Work board's triage phase), retain the default resting route for open non-bugs.",
     );
     expect(triage).toContain('Remove only conflicting alternatives from these explicit labels');
     expect(triage).toContain('On every initial run and refresh, keep exactly the selected effort label');
@@ -662,16 +662,16 @@ describe('bundled Factory skill assets', () => {
     // request itself, unless the card's board has a self-review phase: no project setting decides it.
     const build = await read('factory-build');
     expect(build).toContain('only with `ask_user`');
-    expect(build).toContain('Do not open a pull or merge request. Report the outcome going to its `self-review` phase');
+    expect(build).toContain('Do not open a pull or merge request. Report the outcome going to its self-review phase');
     // The phase's own moves pick the hand-off: a move to self-review means no change request is
     // opened, even where the board also allows the move to pull request review.
     expect(build).toContain(
-      '- **The board has a self-review phase** (`Board phases by part:` names a `self-review` phase and an outcome goes to it): this path comes before opening the change request, even when an outcome goes to the `pull request review` phase too',
+      "- **The board has a self-review phase** (the `factory-phase` signal's `Opening change requests:` line names a phase in the `review` context that opens them, and an outcome goes to it): this path comes before opening the change request, even when an outcome goes to the pull request review phase too",
     );
     expect(build).toContain(
-      'it needs an outcome going to the `pull request review` phase, and a board whose `Board phases by part:` names no `self-review` phase',
+      'it needs an outcome going to the pull request review phase, and a `factory-phase` signal with no `Opening change requests:` line, or one saying this phase opens them',
     );
-    // Factory's gate refuses the change request on any board with a self-review phase, so the
+    // Factory refuses the change request outside the phase that grants it, so the
     // builder asks instead of opening one when it can't move there.
     expect(build).toContain('- **The board has a self-review phase no outcome goes to:** open no change request');
     // An open change request of this session decides before the self-review path.
@@ -680,7 +680,7 @@ describe('bundled Factory skill assets', () => {
     expect(build).not.toContain('whatever the setting says');
     // A push to an open change request with no outcome to pull request review asks a person; self-review stops on an open one.
     expect(build).toContain(
-      'If no outcome goes to the `pull request review` phase, report no outcome and ask the person with `ask_user`',
+      'If no outcome goes to the pull request review phase, report no outcome and ask the person with `ask_user`',
     );
     // With no review outcome at all, the builder asks a person, which parks the run as Waiting.
     expect(build).toContain(
@@ -692,14 +692,17 @@ describe('bundled Factory skill assets', () => {
       'before reporting, wait until the `factory-work-item` signal lists the change request under Sources (`sleep 20` between checks, up to three times)',
     );
     expect(build).toContain('say it is tracked on its own card and that a person should confirm it is reviewed there');
-    expect(build).toContain('Then report the outcome going to its `pull request review` phase');
-    expect(build).toContain('`Board phases by part:` line names each phase');
+    expect(build).toContain('Then report the outcome going to its pull request review phase');
+    expect(build).toContain(
+      "the **self-review phase** is the `review`-context phase the signal's `Opening change requests:` line says opens them",
+    );
+    expect(build).not.toContain('phases by part');
     expect(build).not.toMatch(/stage: "(review|pr-review|planning)"/);
     expect(build).toContain('**Before reporting the completed phase:**');
     expect(build).not.toContain('factory_transition_work_item');
     // A push to an open change request sends the card back to its review phase so it is reviewed again.
     expect(build).toContain(
-      'Otherwise report the outcome going to its `pull request review` phase so it is reviewed again.',
+      'Otherwise report the outcome going to its pull request review phase so it is reviewed again.',
     );
     // Both hand-offs that leave the card in Building say it the way Building's goal counts as done.
     expect(
@@ -712,7 +715,7 @@ describe('bundled Factory skill assets', () => {
     // A manual card's change request is not under Sources: look it up by branch first.
     expect(build).toContain('look for a change request already open from your branch');
     // A change request is opened only where the phase has an outcome going to pull request review.
-    expect(build).toContain('it needs an outcome going to the `pull request review` phase');
+    expect(build).toContain('it needs an outcome going to the pull request review phase');
     // The review phase takes the card only once the change request is attached: self-review retries.
     const selfReview = await read('factory-self-review');
     expect(selfReview).toContain('(`sleep 20` between checks, up to three times)');

@@ -29,7 +29,7 @@ import {
 import { phaseRunDecision } from '../boards/phase-runner.js';
 import { toBoardSource } from '../boards/project-boards.js';
 import type { ProjectBoardSource } from '../boards/project-boards.js';
-import { boardFlow, boardForWorkItem, hasPullRequest, pullRequestCardRejection } from '../boards/semantics.js';
+import { awaitsAcceptance, boardForWorkItem, hasPullRequest, pullRequestCardRejection } from '../boards/semantics.js';
 import { boardTransitionPolicyResultSchema, immutablePolicySnapshot } from '../boards/transition-policy.js';
 import type { AuditActorProfileInput, AuditActorType } from '../storage/domains/audit/base.js';
 import type { AuditRecorder } from '../storage/domains/audit/domain.js';
@@ -249,28 +249,28 @@ export function currentStage(stages: readonly string[]): FactoryRuleStage | unde
 interface TransitionConsentOptions {
   autonomy?: 'arm' | 'disarm';
   consentedBy?: string;
-  /** A person moved a card into its board's build seat from before it (see {@link acceptsWork}): that move approves the work. */
+  /** A person handed the card's work to an agent (see {@link acceptsWork}): that move approves the work. */
   accepted?: boolean;
   /** Card metadata the move writes with it. */
   metadata?: Record<string, unknown>;
 }
 
 /**
- * Whether moving a card from `from` to `to` hands it to the board's builder for the first time: `to`
- * runs in the seat of the board's build phase ({@link boardFlow}), and `from` is a resting phase or a
- * working phase of another seat that is no review (Work: Intake or Triage into Planning or Building).
- * On a cross-board move `from` is the source board's phase — a same-named destination phase is a
- * different one — while the build seat is always the destination board's. Roles compare across
- * boards because they are names.
+ * Whether a person's move from `from` to `to` hands the card's work to an agent for the first time:
+ * `to` is a working phase whose runner is no review and that no longer waits for acceptance (so not
+ * triage), and `from` is a resting phase or a working phase running in another context that is no
+ * review (Work: Intake into Planning or Building, Triage into Building). On a
+ * cross-board move `from` is the source board's phase — a same-named destination phase is a
+ * different one.
  */
 function acceptsWork(board: InstalledBoard, fromBoard: InstalledBoard, from: string, to: string): boolean {
-  const buildRole = boardFlow(board).buildRole;
-  if (!buildRole || board.roleForPhase(to) !== buildRole) return false;
+  const toContext = board.contextForPhase(to);
+  if (toContext === undefined || toContext === REVIEW_CONTEXT || awaitsAcceptance(board, to)) return false;
   const fromPhase = fromBoard.phases[from];
   if (!fromPhase || fromPhase.kind === 'terminal') return false;
   if (fromPhase.kind === 'resting') return true;
-  const fromRole = fromPhase.runner.context;
-  return fromRole !== buildRole && fromRole !== REVIEW_CONTEXT;
+  const fromContext = fromPhase.runner.context;
+  return fromContext !== toContext && fromContext !== REVIEW_CONTEXT;
 }
 
 // Entering a resting lane disarms whoever rests it; only a person's move into a working lane arms.
@@ -717,7 +717,7 @@ export class FactoryTransitionService {
       request.actor.type === 'human' && (fromStage !== request.stage || crossesBoards) && request.cause !== 'run_start';
     // The board, not the phase name, says whether a seat is engaged on either side of this move.
     const entersWorking = board.isWorking(request.stage);
-    const seatRole = board.roleForPhase(request.stage);
+    const seatRole = board.contextForPhase(request.stage);
 
     const contextBase = {
       tenant: { orgId: request.orgId, projectId: request.factoryProjectId },
@@ -970,8 +970,8 @@ export class FactoryTransitionService {
         const onTerminalStage = this.#onTerminalStage;
         if (onTerminalStage) await this.#bounded(() => onTerminalStage({ ...hooks, stage: result.stage }));
       } else if (fromStage !== undefined && this.#onContextLeft) {
-        const context = boards?.get(request.board)?.roleForPhase(fromStage);
-        const toContext = board.roleForPhase(result.stage);
+        const context = boards?.get(request.board)?.contextForPhase(fromStage);
+        const toContext = board.contextForPhase(result.stage);
         const onContextLeft = this.#onContextLeft;
         // Leaving the board leaves its context even under the same role name; the hook keeps a
         // session the card's new phase still holds.
