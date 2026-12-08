@@ -31,7 +31,7 @@ export interface BoundPhase {
 
 /** Opens the session's change request, as source_control_create_change_request does. */
 export type OpenChangeRequest = (
-  input: { title: string; body?: string },
+  input: { title: string; body?: string; headSha: string },
   execution: ToolExecution,
 ) => Promise<{ id: string | number; url: string }>;
 
@@ -168,7 +168,7 @@ export function createSelfReviewTool(options: {
         throw new Error('This Factory runtime cannot open change requests, so self-review cannot approve here.');
       }
       if (!input.changeRequest) throw new Error('approve needs the change request to open.');
-      const changeRequest = await options.openChangeRequest(input.changeRequest, context);
+      const changeRequest = await options.openChangeRequest({ ...input.changeRequest, headSha }, context);
       return { ...exitApproved({ reason: input.reason, ...findings }), changeRequest };
     },
   });

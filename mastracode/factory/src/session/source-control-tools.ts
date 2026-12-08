@@ -560,6 +560,13 @@ export async function createSourceControlTools({
         title: z.string().trim().min(1),
         body: z.string().optional(),
         draft: z.boolean().optional(),
+        headSha: z
+          .string()
+          .regex(/^(?:[0-9a-f]{40}|[0-9a-f]{64})$/i)
+          .optional()
+          .describe(
+            'The full commit the change request must open at, such as the one you reviewed. If the pushed branch is elsewhere, the change request is closed and the call fails.',
+          ),
       }),
       execute: async (input, execution) => {
         const target = await targetFor(input);
@@ -578,6 +585,16 @@ export async function createSourceControlTools({
           headBranch: target.session.branch,
           ...(input.draft !== undefined ? { draft: input.draft } : {}),
         });
+        // Another push can land between the review and the open; never leave a request open at a commit nobody reviewed.
+        if (input.headSha && created.headSha.toLowerCase() !== input.headSha.toLowerCase()) {
+          await target.provider.versionControl.closePullRequest({
+            ...(await reference(target)),
+            pullRequestId: created.id,
+          });
+          throw new Error(
+            `The change request was to open at ${input.headSha.toLowerCase()}, but the pushed branch is at ${created.headSha}; it was closed. Push the reviewed commit, or review the new one.`,
+          );
+        }
         await target.provider.storage.sessionRepositories.upsert({
           sessionId: target.session.sessionId,
           projectRepositoryId: target.projectRepository.id,

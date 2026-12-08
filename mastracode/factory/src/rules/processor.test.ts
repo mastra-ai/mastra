@@ -1674,6 +1674,45 @@ describe('FactoryPhaseStateProcessor', () => {
     expect(issue?.contents).not.toMatch(/^Change request/m);
   });
 
+  it('re-renders when source sync fills the change request author without changing the revision', async () => {
+    const storage = (await createFactoryStorageForTests()).workItems;
+    const prepared = await prepare(storage, 'review', 'pull-request', { id: 'work', stage: 'pr-review' });
+    let author: string | undefined;
+    // Source sync writes the pull request's facts without bumping the card's revision.
+    const synced = new Proxy(storage, {
+      get(target, key, receiver) {
+        if (key !== 'get') {
+          const value = Reflect.get(target, key, receiver);
+          return typeof value === 'function' ? value.bind(target) : value;
+        }
+        return async (args: Parameters<typeof storage.get>[0]) => {
+          const item = await target.get(args);
+          return item && author ? { ...item, workItem: { ...item.workItem, author } } : item;
+        };
+      },
+    });
+    const processor = new FactoryPhaseStateProcessor({
+      configVersion: 'rules-v1',
+      boards: createTriageWorkRegistry(),
+      storage: synced,
+    });
+    const context = requestContext();
+    const first = await processor.computeStateSignal(stateArgs(context));
+    expect(first?.contents).toContain('Change request author: not recorded');
+
+    author = 'octocat';
+    const lastSnapshot = { metadata: { value: first?.metadata?.value } };
+    const next = await processor.computeStateSignal(
+      stateArgs(context, {
+        contextWindow: { hasSnapshot: true },
+        lastSnapshot,
+        tracking: { currentCacheKey: first?.cacheKey },
+      }),
+    );
+    expect(next?.contents).toContain('Change request author: octocat');
+    expect(prepared.item.revision).toBe((await storage.get({ orgId: 'org-1', id: prepared.item.id }))?.revision);
+  });
+
   it('rejects review phase state without a selected model', async () => {
     const storage = (await createFactoryStorageForTests()).workItems;
     await prepare(storage, 'review', 'pull-request', { id: 'review', stage: 'review' });

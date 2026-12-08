@@ -283,9 +283,11 @@ async function phaseCacheKey(
   value: ActivePhaseSnapshotValue,
   linked: Card[],
   outcomes: readonly BoardPhaseOutcome<string>[],
+  changeRequest: unknown,
 ): Promise<string> {
   const serialized = JSON.stringify({
     ...value,
+    ...(changeRequest ? { changeRequest } : {}),
     linked: linked.map(item => [item.id, item.revision, item.stages[0]]),
     // A board edit can change a phase's outcomes without writing the card.
     ...(outcomes.length ? { outcomes: outcomes.map(({ key, label, to }) => [key, label, to]) } : {}),
@@ -557,7 +559,9 @@ export class FactoryPhaseStateProcessor implements Processor<'factory-phase'> {
     const phase = definition?.phases[stage];
     // Only the session working the card in its phase reports how that phase ended.
     const outcomes = definition && roleWorksPhase(definition, stage, runRole) ? phaseOutcomes(definition, stage) : [];
-    const cacheKey = await phaseCacheKey(value, linked, outcomes);
+    // Source sync can fill a change request's facts without bumping the card's revision.
+    const facts = changeRequestFacts(item, { ...binding, uiOrigin: this.options.uiOrigin ?? null });
+    const cacheKey = await phaseCacheKey(value, linked, outcomes, facts);
     if (hasBase && (args.tracking?.currentCacheKey ?? args.lastSnapshot?.metadata?.state?.cacheKey) === cacheKey)
       return;
 
@@ -621,7 +625,6 @@ export class FactoryPhaseStateProcessor implements Processor<'factory-phase'> {
       phase?.kind === 'working' && !roleWorksPhase(definition, stage, runRole)
         ? `This card is now in ${escapeText(phaseLabel)}, which runs in the ${escapeText(phase.runner.context)} context in another session. Your part is done: do not continue its work here. Answer questions only.\n`
         : '';
-    const facts = changeRequestFacts(item, { ...binding, uiOrigin: this.options.uiOrigin ?? null });
     const changeRequestText = facts ? changeRequestFactsText(facts, escapeText) : '';
     const runtime =
       value.modelId && value.thinkingLevel ? { modelId: value.modelId, thinkingLevel: value.thinkingLevel } : null;
