@@ -326,3 +326,77 @@ describe.each([1, 2] as const)(
     });
   },
 );
+
+describe.each([1, 2] as const)('foreach resume labels after restart() (storage v%s)', storageVersion => {
+  /**
+   * First process (all items run at once): item 0 suspends with `L0`, item 1 succeeds and is
+   * checkpointed, then the process dies while item 2 runs.
+   * Second process: item 0 completes on the rerun and item 2 suspends with `L2`.
+   */
+  function build(id: string, firstProcess?: { crash: () => Promise<void> }) {
+    const item = createStep({
+      id: 'item',
+      inputSchema: z.number(),
+      outputSchema: z.number(),
+      execute: async ({ inputData, suspend }) => {
+        if (firstProcess && inputData === 0) {
+          await suspend({}, { resumeLabel: 'L0' });
+          return 0;
+        }
+        if (inputData === 1) await new Promise(resolve => setTimeout(resolve, 5));
+        if (firstProcess && inputData === 2) {
+          await new Promise(resolve => setTimeout(resolve, 30));
+          await firstProcess.crash();
+          await new Promise(() => {});
+        }
+        if (!firstProcess && inputData === 2) {
+          await suspend({}, { resumeLabel: 'L2' });
+          return 0;
+        }
+        return inputData;
+      },
+    });
+    return createWorkflow({
+      id,
+      inputSchema: z.array(z.number()),
+      outputSchema: z.any(),
+      steps: [item],
+      options: { validateInputs: false, storageVersion },
+    })
+      .foreach(item, { concurrency: 3 })
+      .commit();
+  }
+
+  it('drops the label of an iteration that completes on the rerun', async () => {
+    const id = `foreach-restart-labels-v${storageVersion}`;
+    const storage = new MockStore();
+    let crashTables: RunTables | undefined;
+    let crashed!: () => void;
+    const crashReached = new Promise<void>(resolve => (crashed = resolve));
+    const first = build(id, {
+      crash: async () => {
+        await new Promise(resolve => setTimeout(resolve, 0));
+        crashTables = copyRunTables(await runTablesOf(storage));
+        crashed();
+      },
+    });
+    new Mastra({ logger: false, storage, workflows: { [id]: first } });
+    const run = await first.createRun();
+    void run.start({ inputData: [0, 1, 2] });
+    await crashReached;
+
+    const freshStorage = new MockStore();
+    const second = build(id);
+    new Mastra({ logger: false, storage: freshStorage, workflows: { [id]: second } });
+    restoreRunTables(await runTablesOf(freshStorage), crashTables!);
+    const checkpoint = await (await freshStorage.getStore('workflows'))!.loadWorkflowSnapshot({
+      workflowName: id,
+      runId: run.runId,
+    });
+    expect(Object.keys(checkpoint?.resumeLabels ?? {})).toEqual(['L0']);
+
+    const restarted = await (await second.createRun({ runId: run.runId })).restart();
+    expect(restarted.status).toBe('suspended');
+    expect((await readLabels(second, run.runId)).labels).toEqual(['L2']);
+  });
+});
