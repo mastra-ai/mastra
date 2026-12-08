@@ -1,4 +1,14 @@
-import { Check, FolderGit2, Gauge, HardDrive, PackageCheck, ScrollText, ShieldCheck, X } from 'lucide-react';
+import {
+  Check,
+  CircleAlert,
+  FolderGit2,
+  Gauge,
+  HardDrive,
+  PackageCheck,
+  ScrollText,
+  ShieldCheck,
+  X,
+} from 'lucide-react';
 import { useEffect, useMemo, useRef, useState } from 'react';
 import type { ReactNode } from 'react';
 import { z } from 'zod/v4';
@@ -365,21 +375,28 @@ function toViewLine(
       message: `${stepMark(line.result)}${words}${line.result.error ? `: ${line.result.error}` : ''}`,
     };
   }
-  // A step's output lines up under the step's number, beside a guide line in the status slot, and keeps its
-  // `[stdout]` / `[stderr]` tag. Tools also write progress to stderr, so stderr reads as a warning unless its
-  // step failed.
+  // A step's output lines up under the step's number, beside a guide line in the status slot. Tools also write
+  // progress to stderr, so stderr reads as a warning unless its step failed, and its icon says where it came from.
   if (line.kind === 'stdout' || line.kind === 'stderr') {
     const stderr = line.kind === 'stderr';
     const tone = stepFailed ? 'text-destructive-indicator' : 'text-warning-indicator';
     return {
       ...base,
-      message: `[${line.kind}] ${line.text}`,
+      message: line.text,
       content: (
         <span className="inline-flex items-center self-stretch">
           <span className="mr-2 inline-flex w-4 shrink-0 justify-center self-stretch">
-            <span aria-hidden className="border-l border-border" />
+            {stderr ? (
+              <Tooltip>
+                <TooltipTrigger
+                  render={<CircleAlert aria-label="Written to stderr" className={cn('size-icon-sm', tone)} />}
+                />
+                <TooltipContent side="top">Written to stderr</TooltipContent>
+              </Tooltip>
+            ) : (
+              <span aria-hidden className="border-l border-border" />
+            )}
           </span>
-          <span className="mr-2 text-muted-foreground">{`[${line.kind}]`}</span>
           <span className={cn(stderr && tone)}>{line.text}</span>
         </span>
       ),
