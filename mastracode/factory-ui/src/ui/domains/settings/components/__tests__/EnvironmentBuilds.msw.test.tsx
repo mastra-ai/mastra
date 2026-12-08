@@ -1,10 +1,10 @@
 import type { EnvironmentBuild } from '@mastra/playground-ui/components/EnvironmentBuild';
 import { Toaster } from '@mastra/playground-ui/components/Toaster';
-import { screen, waitFor, within } from '@testing-library/react';
+import { cleanup, screen, waitFor, within } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import { http, HttpResponse } from 'msw';
 import { MemoryRouter, Route, Routes } from 'react-router';
-import { afterEach, describe, expect, it, vi } from 'vitest';
+import { afterEach, beforeAll, describe, expect, it, vi } from 'vitest';
 
 import { server } from '../../../../../../e2e/ui/msw-server';
 import { renderWithProviders, TEST_BASE_URL } from '../../../../../../e2e/ui/render';
@@ -18,6 +18,35 @@ import {
   environmentPayload,
   FACTORY_ID,
 } from './fixtures/environment';
+
+// jsdom has no layout; without a sized scroll container the build log's virtualized list renders no rows.
+beforeAll(() => {
+  class ResizeObserverStub {
+    constructor(private callback: ResizeObserverCallback) {}
+    observe(target: Element) {
+      const size = [{ inlineSize: 1200, blockSize: 800 }];
+      this.callback(
+        [
+          {
+            target,
+            contentRect: new DOMRect(0, 0, 1200, 800),
+            borderBoxSize: size,
+            contentBoxSize: size,
+            devicePixelContentBoxSize: size,
+          },
+        ],
+        this,
+      );
+    }
+    unobserve() {}
+    disconnect() {}
+  }
+  globalThis.ResizeObserver = ResizeObserverStub;
+  vi.spyOn(HTMLElement.prototype, 'getBoundingClientRect').mockReturnValue(new DOMRect(0, 0, 1200, 800));
+  vi.spyOn(HTMLElement.prototype, 'clientWidth', 'get').mockReturnValue(1200);
+  vi.spyOn(HTMLElement.prototype, 'clientHeight', 'get').mockReturnValue(800);
+  Element.prototype.getAnimations ??= () => [];
+});
 
 const ENVIRONMENT_URL = `${TEST_BASE_URL}/web/factory/projects/${FACTORY_ID}/environment`;
 
@@ -77,11 +106,29 @@ function renderEnvironmentSettings() {
   );
 }
 
-/** Picks a minimum level from the log's level menu and waits for the filter to report it. */
-async function pickLevel(user: ReturnType<typeof userEvent.setup>, from: string, to: string) {
-  await user.click(screen.getByRole('button', { name: `Min level: ${from}` }));
-  await user.click(await screen.findByRole('menuitemradio', { name: to }));
-  await screen.findByRole('button', { name: `Min level: ${to}` });
+/** A row's message cell as the reader sees it: each piece of text, a space apart. */
+function messageText(row: Element) {
+  const cell = row.lastElementChild;
+  if (!cell) return '';
+  const walker = document.createTreeWalker(cell, NodeFilter.SHOW_TEXT);
+  const pieces: string[] = [];
+  for (let node = walker.nextNode(); node; node = walker.nextNode()) pieces.push(node.textContent ?? '');
+  return pieces.join(' ').replace(/\s+/g, ' ').trim();
+}
+
+/** The build log's rows, top to bottom, each as its message. */
+function logMessages(view: HTMLElement) {
+  return [...view.querySelectorAll('[data-index]')].map(messageText);
+}
+
+/** The build log row whose message holds the given text. */
+function logRow(view: HTMLElement, text: string) {
+  return [...view.querySelectorAll('[data-index]')].find(row => messageText(row).includes(text));
+}
+
+/** A level's show/hide toggle in the build log header. */
+function levelToggle(level: string) {
+  return within(screen.getByRole('group', { name: 'Log levels' })).getByRole('button', { name: level });
 }
 
 describe('Environment builds', () => {
@@ -321,10 +368,10 @@ describe('Environment builds', () => {
     expect(failed).toHaveAttribute('aria-expanded', 'true');
     expect(ready).toHaveAttribute('aria-expanded', 'false');
     expect(await screen.findByText('Step 3 failed: failed to run command: exit status 1')).toBeInTheDocument();
-    const log = screen.getByRole('log', { name: 'Build log' });
-    expect(log).toHaveTextContent('ERR_PNPM_FETCH 404');
+    const log = screen.getByRole('region', { name: 'Build log' });
+    await waitFor(() => expect(log).toHaveTextContent('ERR_PNPM_FETCH 404'));
     expect(log).not.toHaveTextContent('[stderr]');
-    expect(log.querySelector('[data-step="3"]')).toHaveTextContent('Step 3/7RUN pnpm install');
+    expect(logMessages(log)).toContain('3/7 RUN pnpm install');
     expect(logReads).not.toContain('tpl-1:bld-1@0');
 
     await user.click(ready);
@@ -431,8 +478,7 @@ describe('Environment builds', () => {
     expect(await screen.findByText(/line 2/)).toBeInTheDocument();
 
     await waitFor(() => expect(screen.getByLabelText('Build log')).toHaveTextContent('line 3'));
-    const rows = screen.getByRole('log', { name: 'Build log' }).querySelectorAll('[data-line]');
-    expect([...rows].map(row => row.textContent)).toEqual(['line 1', 'line 2', 'line 3']);
+    expect(logMessages(screen.getByRole('region', { name: 'Build log' }))).toEqual(['line 1', 'line 2', 'line 3']);
   });
 
   it('says how long ago the latest build started', async () => {
@@ -481,19 +527,20 @@ describe('Environment builds', () => {
     const user = userEvent.setup();
 
     await user.click(await screen.findByRole('button', { name: 'Build bld-1' }));
-    const view = await screen.findByRole('log', { name: 'Build log' });
-    await waitFor(() =>
-      expect(view.querySelector('[data-line="1"]')).toHaveTextContent('Cloned octocat/hello into /home/user/hello'),
-    );
-    expect(view.querySelector('[data-line="3"]')).toHaveTextContent('Set up hello: pnpm i && pnpm build');
-    expect(view.querySelector('[data-line="4"]')).toHaveTextContent('built');
-    expect(view.querySelector('[data-line="6"]')).toHaveTextContent(
-      'Failed to clone octocat/docs into /home/user/docs',
-    );
-    // A failure's error shows under its step; successful results only show on their step.
-    expect(view.querySelector('[data-line="7"]')).toHaveTextContent('fatal: repository not found');
-    expect(view.querySelector('[data-line="2"]')).toBeNull();
-    expect(view.querySelector('[data-line="5"]')).toBeNull();
+    const view = await screen.findByRole('region', { name: 'Build log' });
+    // Successful results only show on their step; a failure's error shows under it.
+    await waitFor(() => expect(view.querySelectorAll('[data-index]')).toHaveLength(5));
+    expect(logMessages(view)).toEqual([
+      '4/9 hello Cloned into /home/user/hello',
+      '5/9 hello Ran setup pnpm i && pnpm build',
+      'built',
+      '6/9 docs Failed to clone into /home/user/docs',
+      'fatal: repository not found',
+    ]);
+    expect(within(logRow(view, 'hello Cloned') as HTMLElement).getByLabelText('Cloned')).toBeInTheDocument();
+    expect(
+      within(logRow(view, 'docs Failed to clone') as HTMLElement).getByLabelText('Failed to clone'),
+    ).toBeInTheDocument();
     expect(view).not.toHaveTextContent('::mastra-repo-result');
     expect(view).not.toHaveTextContent('.mastra-sandbox/mastra-repo');
   });
@@ -517,9 +564,9 @@ describe('Environment builds', () => {
 
     renderEnvironmentSettings();
 
-    const view = await screen.findByRole('log', { name: 'Build log' });
-    await waitFor(() => expect(view).toHaveTextContent('Cloning octocat/hello'));
-    expect(within(view).getByRole('status')).toBeInTheDocument();
+    const view = await screen.findByRole('region', { name: 'Build log' });
+    await waitFor(() => expect(logMessages(view)[0]).toMatch(/^4\/9 hello Cloning [\d.]+ s$/));
+    expect(within(logRow(view, 'Cloning') as HTMLElement).getByLabelText('Cloning')).toBeInTheDocument();
   });
 
   /** Serves a finished three-line build log, one line per level, from any offset. */
@@ -543,87 +590,57 @@ describe('Environment builds', () => {
     );
   }
 
-  /** Opens the build's log with the reader's saved minimum level, as a later visit would. */
-  async function openLogAt(level: string | undefined) {
-    if (level) localStorage.setItem('mastra:environment-build-log:min-level', JSON.stringify(level));
+  /** Opens the build's log with the levels the reader saved on an earlier visit. */
+  async function openLogShowing(levels: string[] | undefined) {
+    if (levels) localStorage.setItem('mastra:environment-build-log:levels', JSON.stringify(levels));
     renderEnvironmentSettings();
     const user = userEvent.setup({ pointerEventsCheck: 0 });
     await user.click(await screen.findByRole('button', { name: 'Build bld-1' }));
-    const view = await screen.findByRole('log', { name: 'Build log' });
-    const order = () => [...view.querySelectorAll('[data-line]')].map(row => row.getAttribute('data-line'));
-    return { user, view, order };
+    const view = await screen.findByRole('region', { name: 'Build log' });
+    return { user, view };
   }
 
-  it('starts at INFO, then shows every level, sorts and copies at DEBUG', async () => {
+  it('hides DEBUG by default, shows it when turned on, and copies the whole log', async () => {
     serveLevelLog();
-    const { user, view, order } = await openLogAt(undefined);
-    await waitFor(() => expect(view).toHaveTextContent('RUN pnpm install'));
-    expect(view).not.toHaveTextContent('Uploading layer');
+    const { user, view } = await openLogShowing(undefined);
+    await waitFor(() => expect(logMessages(view)).toEqual(['1/2 RUN pnpm install', 'deprecated package']));
+    expect(levelToggle('Debug')).toHaveAttribute('aria-pressed', 'false');
 
-    await pickLevel(user, 'INFO', 'DEBUG');
-    await waitFor(() => expect(order()).toEqual(['1', '2', '3']));
-    expect(view.querySelector('[data-line="2"] [data-elapsed]')).toHaveAttribute('data-elapsed', '4.3s');
-    await user.click(screen.getByRole('button', { name: 'Time, oldest first' }));
-    expect(order()).toEqual(['3', '2', '1']);
-    expect(screen.getByRole('button', { name: 'Time, newest first' })).toBeInTheDocument();
+    await user.click(levelToggle('Debug'));
+    await waitFor(() =>
+      expect(logMessages(view)).toEqual(['1/2 RUN pnpm install', 'Uploading layer: c4d0e9eb', 'deprecated package']),
+    );
+    // Times count from the log's first line.
+    expect(logRow(view, 'Uploading layer')).toHaveTextContent('4.3s');
 
     const writeText = vi.spyOn(navigator.clipboard, 'writeText').mockResolvedValue();
-    await user.click(screen.getByRole('button', { name: 'Build log actions' }));
-    await user.click(await screen.findByRole('menuitem', { name: 'Copy log' }));
+    await user.click(screen.getByRole('button', { name: 'Copy logs' }));
     expect(writeText).toHaveBeenCalledWith(expect.stringContaining('RUN pnpm install'));
     expect(writeText.mock.calls[0]?.[0].split('\n')).toHaveLength(3);
   });
 
-  it('hides lines below WARN, and lowering the level brings them back', async () => {
+  it('hides a level when its toggle is turned off, and brings it back when turned on', async () => {
     serveLevelLog();
-    const { user, view, order } = await openLogAt('warn');
-    await waitFor(() => expect(view).toHaveTextContent('deprecated package'));
-    expect(view).not.toHaveTextContent('RUN pnpm install');
-    expect(view).not.toHaveTextContent('Uploading layer');
+    const { user, view } = await openLogShowing(['warn']);
+    await waitFor(() => expect(logMessages(view)).toEqual(['deprecated package']));
 
-    await pickLevel(user, 'WARN', 'DEBUG');
-    await waitFor(() => expect(order()).toEqual(['1', '2', '3']));
+    await user.click(levelToggle('Info'));
+    await waitFor(() => expect(logMessages(view)).toEqual(['1/2 RUN pnpm install', 'deprecated package']));
+    await user.click(levelToggle('Warn'));
+    await waitFor(() => expect(logMessages(view)).toEqual(['1/2 RUN pnpm install']));
   });
 
-  it('keeps the header at ERROR when no line is left, so the level can still be lowered', async () => {
+  it('remembers the levels shown the next time a build log opens', async () => {
     serveLevelLog();
-    const { user, order } = await openLogAt('error');
-    expect(await screen.findByText('No lines at this level.')).toBeInTheDocument();
-
-    await pickLevel(user, 'ERROR', 'DEBUG');
-    await waitFor(() => expect(order()).toEqual(['1', '2', '3']));
-  });
-
-  it('remembers the chosen minimum level the next time a build log opens', async () => {
-    const holder = {
-      environment: environmentPayload({ build: { buildId: 'bld-1', attemptedAt: '2026-10-08T10:00:00Z' } }),
-    };
-    useFactory();
-    useEnvironment(holder);
-    const log = [
-      '[2026-10-08T10:00:00.000Z] [info] [builder 1/2] RUN pnpm install',
-      '[2026-10-08T10:00:04.300Z] [debug] Uploading layer: c4d0e9eb',
-    ];
-    server.use(
-      http.get(`${ENVIRONMENT_URL}/builds/:buildId`, ({ params, request }) => {
-        const offset = new URL(request.url).searchParams.get('logsOffset');
-        const logs = offset === null ? undefined : log.slice(Number(offset));
-        return HttpResponse.json({ build: { buildId: params.buildId, status: 'ready', ...(logs ? { logs } : {}) } });
-      }),
+    const { user } = await openLogShowing(undefined);
+    await user.click(levelToggle('Debug'));
+    await waitFor(() =>
+      expect(JSON.parse(localStorage.getItem('mastra:environment-build-log:levels') ?? '[]')).toContain('debug'),
     );
-    const user = userEvent.setup({ pointerEventsCheck: 0 });
+    cleanup();
 
-    const first = renderEnvironmentSettings();
-    await user.click(await screen.findByRole('button', { name: 'Build bld-1' }));
-    await pickLevel(user, 'INFO', 'DEBUG');
-    await waitFor(() => expect(screen.getByRole('log', { name: 'Build log' })).toHaveTextContent('Uploading layer'));
-    first.unmount();
-
-    renderEnvironmentSettings();
-    await user.click(await screen.findByRole('button', { name: 'Build bld-1' }));
-    const view = await screen.findByRole('log', { name: 'Build log' });
+    const { view } = await openLogShowing(undefined);
     await waitFor(() => expect(view).toHaveTextContent('Uploading layer'));
-    expect(screen.getByRole('button', { name: 'Min level: DEBUG' })).toBeInTheDocument();
   });
 
   it('says a build is already running when Build now lands while one starts', async () => {

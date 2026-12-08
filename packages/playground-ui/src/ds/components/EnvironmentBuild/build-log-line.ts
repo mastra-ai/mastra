@@ -18,10 +18,20 @@ export interface BuildLogLine {
   outcome?: NonNullable<BuildLogLine['result']>;
   /** On a result line: it belongs to the step above it, which now shows it. */
   paired?: boolean;
-  result?: { repo: string; step: string; status: 'ok' | 'failed'; error?: string; path?: string; url?: string };
+  result?: {
+    repo: string;
+    step: string;
+    status: 'ok' | 'failed';
+    error?: string;
+    path?: string;
+    url?: string;
+    /** The exit code of a failed setup command. */
+    exitCode?: number;
+  };
   text: string;
 }
 
+// Same as `REPO_RESULT_PREFIX` in `@internal/workspace`, which this published package can't import.
 const REPO_RESULT_PREFIX = '::mastra-repo-result ';
 
 function parseRepoResult(text: string): BuildLogLine['result'] {
@@ -29,7 +39,7 @@ function parseRepoResult(text: string): BuildLogLine['result'] {
   if (start < 0) return undefined;
   try {
     const value = JSON.parse(text.slice(start + REPO_RESULT_PREFIX.length).trim()) as Record<string, unknown>;
-    const { repo, step, status, error, path, url } = value;
+    const { repo, step, status, error, path, url, exitCode } = value;
     if (typeof repo !== 'string' || typeof step !== 'string' || (status !== 'ok' && status !== 'failed')) {
       return undefined;
     }
@@ -40,6 +50,7 @@ function parseRepoResult(text: string): BuildLogLine['result'] {
       ...(typeof error === 'string' && error.trim() ? { error: error.trim() } : {}),
       ...(typeof path === 'string' && path ? { path } : {}),
       ...(typeof url === 'string' && url ? { url } : {}),
+      ...(typeof exitCode === 'number' ? { exitCode } : {}),
     };
   } catch {
     return undefined;
@@ -156,10 +167,19 @@ function shellWords(input: string): string[] {
  * show how it went, and marks those result lines as paired. A result belongs
  * to the nearest helper step above it for the same repository and step.
  */
+/**
+ * Pairs each helper step with the result line it printed, and names the workspace setup commands that follow them.
+ */
 export function pairRepoResults(lines: BuildLogLine[]): BuildLogLine[] {
   const out = lines.map(line => ({ ...line }));
   let open: BuildLogLine | undefined;
+  let afterHelpers = false;
   for (const line of out) {
+    // The template runs the workspace's setup commands as plain `RUN` steps after every repository step.
+    if (line.kind === 'step' && !line.repoStep && afterHelpers && line.text.startsWith('RUN ')) {
+      line.repoStep = { action: 'workspace-setup', args: [line.text.slice('RUN '.length)] };
+    }
+    if (line.repoStep) afterHelpers = true;
     if (line.kind === 'step') open = line.repoStep ? line : undefined;
     else if (line.result && open?.repoStep?.action === line.result.step && open.repoStep.repo === line.result.repo) {
       open.outcome = line.result;
