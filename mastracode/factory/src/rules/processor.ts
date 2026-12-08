@@ -44,7 +44,7 @@ import { findSessionRunBinding, getFactorySessionCoordinates, getFactoryToolsRol
 import { changeRequestFacts, changeRequestFactsText } from './change-request-facts.js';
 import { readExitResult } from './exit-result.js';
 import type { FactoryExitResult } from './exit-result.js';
-import { recordPhaseOutcome } from './outcome-writer.js';
+import { mirrorOnAuthoringCard, recordPhaseOutcome } from './outcome-writer.js';
 import {
   assertFactoryDecisionTarget,
   normalizeFactoryRuleJsonValue,
@@ -96,6 +96,18 @@ const STAMP_ATTEMPTS = 3;
 function openEntry(item: Card, stage: string): string | undefined {
   if (item.stages.length !== 1 || item.stages[0] !== stage) return undefined;
   return item.stageHistory?.findLast(entry => entry.stage === stage && entry.exitedAt === undefined)?.enteredAt;
+}
+
+/** Whether an exit tool's result already ended this visit to `stage`: an approval, or an outcome it reported. */
+function exitRecordedThisVisit(item: Card, stage: string, entry: string | undefined): boolean {
+  if (reportedPhaseOutcome(item, stage)?.exitTool !== undefined) return true;
+  const stamp = item.metadata?.[PHASE_EXIT_METADATA_KEY] as { phase?: unknown; at?: unknown } | undefined;
+  return (
+    entry !== undefined &&
+    stamp?.phase === stage &&
+    typeof stamp.at === 'string' &&
+    Date.parse(stamp.at) >= Date.parse(entry)
+  );
 }
 
 /**
@@ -284,10 +296,13 @@ async function phaseCacheKey(
   linked: Card[],
   outcomes: readonly BoardPhaseOutcome<string>[],
   changeRequest: unknown,
+  exitTool: { id: string; approved?: string; refused?: string } | undefined,
 ): Promise<string> {
   const serialized = JSON.stringify({
     ...value,
     ...(changeRequest ? { changeRequest } : {}),
+    // A board edit can change how the phase ends, and what its exit tool's results report.
+    ...(exitTool ? { exitTool: [exitTool.id, exitTool.approved ?? null, exitTool.refused ?? null] } : {}),
     linked: linked.map(item => [item.id, item.revision, item.stages[0]]),
     // A board edit can change a phase's outcomes without writing the card.
     ...(outcomes.length ? { outcomes: outcomes.map(({ key, label, to }) => [key, label, to]) } : {}),
@@ -561,7 +576,8 @@ export class FactoryPhaseStateProcessor implements Processor<'factory-phase'> {
     const outcomes = definition && roleWorksPhase(definition, stage, runRole) ? phaseOutcomes(definition, stage) : [];
     // Source sync can fill a change request's facts without bumping the card's revision.
     const facts = changeRequestFacts(item, { ...binding, uiOrigin: this.options.uiOrigin ?? null });
-    const cacheKey = await phaseCacheKey(value, linked, outcomes, facts);
+    const exitTool = phase?.kind === 'working' ? phase.exitTool : undefined;
+    const cacheKey = await phaseCacheKey(value, linked, outcomes, facts, exitTool);
     if (hasBase && (args.tracking?.currentCacheKey ?? args.lastSnapshot?.metadata?.state?.cacheKey) === cacheKey)
       return;
 
@@ -579,7 +595,6 @@ export class FactoryPhaseStateProcessor implements Processor<'factory-phase'> {
         }\n`
       : '';
     const phaseName = (key: string) => escapeText(definition?.phases[key]?.name ?? key);
-    const exitTool = phase?.kind === 'working' ? phase.exitTool : undefined;
     const approvedOutcome = definition && exitTool ? exitResultOutcome(definition, stage, 'approved') : undefined;
     const refusedOutcome = definition && exitTool ? exitResultOutcome(definition, stage, 'refused') : undefined;
     const exitText = exitTool
@@ -883,11 +898,15 @@ export class FactoryPhaseStateProcessor implements Processor<'factory-phase'> {
       for (let attempt = 1; ; attempt++) {
         const stampedCall = (item.metadata?.[PHASE_EXIT_METADATA_KEY] as { toolCallId?: unknown } | undefined)
           ?.toolCallId;
-        if (
-          stampedCall === toolResult.toolCallId ||
-          reportedPhaseOutcome(item, stage)?.toolCallId === toolResult.toolCallId
-        )
+        if (reportedPhaseOutcome(item, stage)?.toolCallId === toolResult.toolCallId) {
+          // Recorded already; its copy onto the authoring card may not have been.
+          await mirrorOnAuthoringCard({ storage: this.options.storage, binding, item, stage });
           break;
+        }
+        if (stampedCall === toolResult.toolCallId) break;
+        // Read back from the thread, an earlier call of this visit never replaces the result a
+        // later one already recorded: the walk can reach it after the step recorded the later one.
+        if (!thisStep && exitRecordedThisVisit(item, stage, entry)) break;
         // A result naming its outcome reports that one, when the phase declares it; an approval or
         // a refusal reports the outcome the board maps it to.
         const outcome =

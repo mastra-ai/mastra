@@ -803,7 +803,7 @@ it('takes up the era a later boot started on its next walk, so replicas booted a
   }
 });
 
-it("flags a card on the workflow engine when its phase's agent ends two runs without calling the exit tool", async () => {
+it("flags a card on the workflow engine when its phase's agent ends two runs before the exit tool ends the phase", async () => {
   const requests: string[] = [];
   // The agent answers in words and never reports how the phase ended.
   fakeModel(requests, () => undefined);
@@ -823,7 +823,7 @@ it("flags a card on the workflow engine when its phase's agent ends two runs wit
           state: 'needs_attention',
           phase: 'build',
           probes: 2,
-          reason: "The agent's run ended twice without calling task_check.",
+          reason: "The agent's run ended twice before task_check ended the phase.",
         }),
       { timeout: 45_000, interval: 250 },
     );

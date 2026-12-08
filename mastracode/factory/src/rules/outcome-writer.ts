@@ -48,8 +48,13 @@ export async function recordPhaseOutcome(report: PhaseOutcomeReport): Promise<Ou
     ? reviewedChangeRequest({ ...item, source })
     : undefined;
   const pullRequestHead = item.metadata?.pullRequestHeadSha;
+  // A review names the head it checked: a push during it must not pass for reviewed. Any other
+  // phase on a card with a change request falls back to its last synced head.
   const head =
-    headSha ?? (changeRequest && typeof pullRequestHead === 'string' ? pullRequestHead.toLowerCase() : undefined);
+    headSha ??
+    (changeRequest && phase.runner.context !== REVIEW_CONTEXT && typeof pullRequestHead === 'string'
+      ? pullRequestHead.toLowerCase()
+      : undefined);
   const stamp: ReportedPhaseOutcome = {
     phase: stage,
     outcome: outcome.key,
@@ -97,21 +102,36 @@ export async function recordPhaseOutcome(report: PhaseOutcomeReport): Promise<Ou
       },
     },
   });
-  // A review of a change request is copied onto the card that authored it, so that card's
-  // sessions read what the review said, and at which commit.
-  const parent =
-    record.context === REVIEW_CONTEXT && record.changeRequestNumber !== undefined && item.parentWorkItemId
-      ? await storage.get({ orgId: binding.orgId, id: item.parentWorkItemId })
-      : null;
-  if (parent) {
-    await storage.update({
-      orgId: binding.orgId,
-      id: parent.id,
-      userId: `agent:${binding.id}`,
-      patch: {
-        metadata: { [OUTCOME_RECORDS_METADATA_KEY]: { ...storedOutcomeRecords(parent.metadata), [stage]: record } },
-      },
-    });
-  }
+  await mirrorOnAuthoringCard({ storage, binding, item, stage, record });
   return record;
+}
+
+/**
+ * Copies a review of a change request onto the card that authored it, so that card's sessions read
+ * what the review said, and at which commit. Writes nothing when that card already holds it, so a
+ * result read again repairs a copy an earlier write failed to make.
+ */
+export async function mirrorOnAuthoringCard(options: {
+  storage: Pick<WorkItemsStorage, 'get' | 'update'>;
+  binding: Pick<FactoryRunBindingRecord, 'id' | 'orgId'>;
+  item: Card;
+  stage: string;
+  record?: OutcomeRecord;
+}): Promise<void> {
+  const { storage, binding, item, stage } = options;
+  const record = options.record ?? storedOutcomeRecords(item.metadata)[stage];
+  if (!record || record.context !== REVIEW_CONTEXT || record.changeRequestNumber === undefined) return;
+  if (!item.parentWorkItemId) return;
+  const parent = await storage.get({ orgId: binding.orgId, id: item.parentWorkItemId });
+  if (!parent) return;
+  const copied = storedOutcomeRecords(parent.metadata)[stage];
+  if (copied?.at === record.at && copied.outcome === record.outcome) return;
+  await storage.update({
+    orgId: binding.orgId,
+    id: parent.id,
+    userId: `agent:${binding.id}`,
+    patch: {
+      metadata: { [OUTCOME_RECORDS_METADATA_KEY]: { ...storedOutcomeRecords(parent.metadata), [stage]: record } },
+    },
+  });
 }

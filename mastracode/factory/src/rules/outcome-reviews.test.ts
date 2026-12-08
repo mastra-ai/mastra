@@ -12,6 +12,9 @@ import { createGithubReviewStatusReporter } from '../integrations/github/review-
 import { workItemStarters } from '../routes/work-item-starters.js';
 import type { Card, WorkItemsStorage } from '../storage/domains/work-items/base.js';
 import { createFactoryStorageForTests } from '../storage/test-utils.js';
+import { exitOutcome } from './exit-result.js';
+import { recordPhaseOutcome } from './outcome-writer.js';
+import { ingestToolResult } from './test-utils.js';
 import { createFactoryOutcomeTools } from './tools.js';
 
 /*
@@ -23,7 +26,7 @@ const PROJECT_ID = '11111111-2222-4333-8444-555555555555';
 const HEAD = 'a'.repeat(40);
 const PUSHED = 'b'.repeat(40);
 
-const delivery = compileBoardDefinition({
+const deliveryConfig = {
   id: 'delivery',
   name: 'Delivery',
   initialPhase: 'todo',
@@ -42,7 +45,8 @@ const delivery = compileBoardDefinition({
     },
     done: { name: 'Done', kind: 'terminal', nextPhases: ['make'] },
   },
-});
+} satisfies Parameters<typeof compileBoardDefinition>[0];
+const delivery = compileBoardDefinition(deliveryConfig);
 const boards: BoardRegistry = new Map([['delivery', delivery]]);
 
 type ExecutableTool = { execute: (input: unknown, context: unknown) => Promise<unknown> };
@@ -226,6 +230,108 @@ describe('reviews a board ends with its own outcomes', () => {
     expect(settled).toEqual({});
     expect(changeRequestReview({ outcomeRecords: settled }, { number: 7 })).toBeUndefined();
     expect(settledOutcomeRecords(tracked.metadata, 8)).toBeUndefined();
+  });
+});
+
+describe('a review an exit tool reports', () => {
+  it('copies onto the authoring card once its result is read again, after the copy failed', async () => {
+    const storage = (await createFactoryStorageForTests()).workItems;
+    const parent = (
+      await storage.upsert({
+        orgId: 'org-1',
+        userId: 'user-1',
+        factoryProjectId: PROJECT_ID,
+        input: {
+          board: 'delivery',
+          externalSource: { integrationId: 'github', type: 'issue', externalId: 'github-issue:1' },
+          title: 'Ship the feature',
+          stages: ['make'],
+          sessions: {},
+          metadata: { openPullRequestNumber: 7 },
+        },
+      })
+    ).item;
+    await pullRequestInQa(storage, parent.id);
+    let failParent = true;
+    // The review is recorded on the pull request's card, then the copy onto the parent fails once.
+    const flaky = new Proxy(storage, {
+      get(target, key, receiver) {
+        const value = Reflect.get(target, key, receiver);
+        if (key !== 'update') return typeof value === 'function' ? value.bind(target) : value;
+        return async (args: Parameters<typeof storage.update>[0]) => {
+          if (args.id === parent.id && failParent) {
+            failParent = false;
+            throw new Error('storage unavailable');
+          }
+          return target.update(args);
+        };
+      },
+    });
+    const checked: BoardRegistry = new Map([
+      [
+        'delivery',
+        compileBoardDefinition({
+          ...deliveryConfig,
+          phases: { ...deliveryConfig.phases, qa: { ...deliveryConfig.phases.qa, exitTool: 'qa_check' } },
+        }),
+      ],
+    ]);
+    const read = () =>
+      ingestToolResult({
+        storage: flaky,
+        boards: checked,
+        requestContext: requestContext(),
+        toolCallId: 'qa-call',
+        toolName: 'qa_check',
+        result: exitOutcome({ outcome: 'fix', reason: 'Needs fixes.', headSha: HEAD }),
+      });
+
+    await expect(read()).rejects.toThrow('storage unavailable');
+    expect(changeRequestReview((await card(storage, parent.id)).metadata, { number: 7 })).toBeUndefined();
+
+    await read();
+    expect(changeRequestReview((await card(storage, parent.id)).metadata, { number: 7 })).toMatchObject({
+      label: 'Needs fixes',
+      headSha: HEAD,
+      changeRequestNumber: 7,
+    });
+  });
+});
+
+describe('the commit an outcome records', () => {
+  it('is only ever the head a review names, never one synced while it ran, and the synced head for other phases', async () => {
+    const storage = (await createFactoryStorageForTests()).workItems;
+    const id = await pullRequestInQa(storage);
+    const binding = (await storage.findActiveRunBindingByThread({
+      orgId: 'org-1',
+      threadId: 'thread-1',
+      resourceId: 'resource-1',
+      sessionId: 'resource-1',
+    }))!;
+    // A push lands while QA reviews HEAD, and its result names no head.
+    const pushed = await card(storage, id);
+    await storage.update({
+      orgId: 'org-1',
+      id,
+      userId: 'github',
+      patch: { metadata: { ...pushed.metadata, pullRequestHeadSha: PUSHED } },
+    });
+    const record = (stage: 'qa' | 'make', item: Card) =>
+      recordPhaseOutcome({
+        storage,
+        binding,
+        item,
+        board: delivery,
+        stage,
+        outcome:
+          stage === 'qa' ? { key: 'ship', label: 'Ship it', to: 'done' } : { key: 'done', label: 'Done', to: 'done' },
+        reason: 'Looks good.',
+        exit: { tool: 'qa_check', toolCallId: `call-${stage}` },
+      });
+    expect(await record('qa', await card(storage, id))).not.toHaveProperty('headSha');
+
+    await storage.update({ orgId: 'org-1', id, userId: 'user-1', patch: { stages: ['make'] } });
+    expect(await record('make', await card(storage, id))).toMatchObject({ headSha: PUSHED });
   });
 });
 

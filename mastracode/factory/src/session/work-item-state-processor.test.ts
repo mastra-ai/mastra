@@ -229,7 +229,8 @@ describe.each(['libsql', ...(postgresUrl ? ['postgres'] : [])])('factory-work-it
       reason: 'Fix it.',
       context: 'review',
       sentBack: true,
-      at: '2030-01-01T00:00:00.000Z',
+      // Reported before the card entered Execute, as an outcome that moved it there was.
+      at: '2020-01-01T00:00:00.000Z',
       details: '1. The retry loop never backs off.',
     };
     const records = (outcomeRecords: Record<string, unknown>) =>
@@ -251,11 +252,51 @@ describe.each(['libsql', ...(postgresUrl ? ['postgres'] : [])])('factory-work-it
         context: 'work',
         sentBack: false,
         details: undefined,
-        at: '2030-01-02T00:00:00.000Z',
+        at: '2020-01-02T00:00:00.000Z',
       },
     });
     contents = (await processor.computeStateSignal(stateArgs(context)))!.contents;
     expect(contents).not.toContain('The retry loop never backs off.');
+
+    // A person moves the card to Review and back, and no outcome was reported in between.
+    await records({ review: sentBack });
+    for (const stage of ['review', 'execute']) {
+      await workItems.update({ orgId: 'org-1', id: item.id, userId: 'user-1', patch: { stages: [stage] } });
+    }
+    contents = (await processor.computeStateSignal(stateArgs(context)))!.contents;
+    expect(contents).not.toContain('The retry loop never backs off.');
+  });
+
+  it('shows findings a self-review recorded before reviews ended with outcomes only until the card reports one', async () => {
+    const { processor, context, item, workItems } = await setup({ trusted: true, storedWithSelfReview: true });
+    expect((await processor.computeStateSignal(stateArgs(context)))!.contents).toContain(
+      'The save handler swallows the error.',
+    );
+    const current = (await workItems.get({ orgId: 'org-1', id: item.id }))!;
+    await workItems.update({
+      orgId: 'org-1',
+      id: item.id,
+      userId: 'user-1',
+      patch: {
+        metadata: {
+          ...current.metadata,
+          outcomeRecords: {
+            review: {
+              outcome: 'approve',
+              label: 'Approve',
+              to: 'review',
+              reason: 'Good.',
+              context: 'review',
+              sentBack: false,
+              at: '2020-01-01T00:00:00.000Z',
+            },
+          },
+        },
+      },
+    });
+    expect((await processor.computeStateSignal(stateArgs(context)))!.contents).not.toContain(
+      'The save handler swallows the error.',
+    );
   });
 
   it('fences an untrusted author description, omits an unsafe head branch', async () => {
