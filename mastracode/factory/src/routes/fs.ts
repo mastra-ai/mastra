@@ -430,7 +430,8 @@ interface SessionSandboxHandle {
  * workspace root (one directory per repository) otherwise. The per-process
  * memo answers first. A session this process never opened (a restart,
  * another replica, an idle unload) is attached read-only to its stored VM,
- * which never provisions and never runs setup. Returns why the files cannot
+ * which never provisions and runs neither Factory's setup nor the host's
+ * `onStart` hook. Returns why the files cannot
  * be read when neither works.
  */
 async function sessionSandbox(

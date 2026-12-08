@@ -201,6 +201,7 @@ function attachableFactorySandbox(calls: string[]) {
   const create = vi.fn((ctx: FactorySandboxContext) => ({
     id: `sbx-${ctx.sessionId}`,
     status: 'pending',
+    setOnStart: vi.fn(),
     _start: vi.fn(async () => {
       calls.push(`start:${ctx.sandboxId}:${ctx.reattach ?? 'best-effort'}`);
       return { outcome: 'connected' };

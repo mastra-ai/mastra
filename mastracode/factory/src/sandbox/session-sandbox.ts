@@ -416,8 +416,9 @@ const sessionAttachments = new Map<string, SessionSandboxAttachmentEntry>();
  * Attach to the session's stored VM so its files can be read from a process
  * that never opened the workspace. Never provisions: only Platform and E2B
  * are tried, only with a stored `sandboxId`, and always with
- * `reattach: 'required'`. Never runs clone, checkout or setup, and never
- * calls `stop()`, which on E2B would pause the VM under a live session.
+ * `reattach: 'required'`. Never runs Factory's clone, checkout or setup, nor
+ * the host's `onStart` hook, and never calls `stop()`, which on E2B would
+ * pause the VM under a live session.
  * Concurrent callers share one attach. Any attach or command failure drops
  * the attachment, so the next read attaches again; a failure other than a
  * lost VM is logged at warn.
@@ -549,7 +550,9 @@ export function dropSessionSandboxAttachment(sessionId: string): void {
  * Build and start the attach instance. The context carries what the boot
  * would pass for the same session (ids, working directory, the project's
  * settings so E2B keeps the configured timeout) but no repository access, so
- * the instance has no template to build and no token to mint.
+ * the instance has no template to build and no token to mint. The host's
+ * `onStart` hook is replaced with a no-op before the start, and an instance
+ * that can't take the replacement fails the attach.
  */
 async function openSessionSandboxAttachment(
   session: SourceControlSession,
@@ -591,6 +594,16 @@ async function openSessionSandboxAttachment(
     },
     resolved?.settings ?? {},
   );
+  // The provider copies the host's `onStart` into every instance, and core runs
+  // it on a reconnect too. That hook is the host's setup for a workspace open; a
+  // read from a process that doesn't own the VM must not run it. Replacing it
+  // here holds for every later start of this instance, since only `setOnStart`
+  // changes the hook. An instance that can't take the replacement would start
+  // with a hook we can't see, so it isn't started at all.
+  if (typeof sandbox.setOnStart !== 'function') {
+    throw new Error(`Sandbox provider '${factorySandbox.provider}' doesn't let a read-only attach skip its start hook`);
+  }
+  sandbox.setOnStart(() => async () => {});
   const result = await sandbox._start();
   if (result?.outcome === 'created') {
     // 'required' must never provision; a provider that did is a bug, and its VM is left to its idle timeout.

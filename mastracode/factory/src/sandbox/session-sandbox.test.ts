@@ -841,9 +841,10 @@ describe('read-only session sandbox attach', () => {
   /**
    * A real Platform provider over a scripted workspace proxy. `vm` is what the
    * proxy says about every existing sandbox id; every request is recorded so a
-   * test can prove no `POST /sandbox` (a provision) was ever sent.
+   * test can prove no `POST /sandbox` (a provision) was ever sent. `host` adds
+   * options the host configured on its Factory sandbox, such as an `onStart`.
    */
-  function platform(vm: { gone: boolean }) {
+  function platform(vm: { gone: boolean }, host: Partial<PlatformFactorySandboxOptions> = {}) {
     const requests: string[] = [];
     const fetch = vi.fn(async (input: string | URL | Request, init?: RequestInit) => {
       const url = String(input);
@@ -880,6 +881,7 @@ describe('read-only session sandbox attach', () => {
       environmentId: 'env_1',
       fetch: fetch as never,
       e2bExecRunner,
+      ...host,
     });
     return { sandbox, requests };
   }
@@ -1045,11 +1047,37 @@ describe('read-only session sandbox attach', () => {
     ]);
   });
 
+  // The host's `onStart` is its setup for a workspace open. Both Factory
+  // providers copy it into every instance they create, and core runs it on a
+  // reconnect, so a read from a process that doesn't own the VM ran it.
+  it("never runs the host's onStart hook when it attaches", async () => {
+    const onStart = vi.fn(async () => {});
+    const { sandbox } = platform({ gone: false }, { onStart });
+
+    const attached = await attachSessionSandbox(session(), storage(sandbox));
+    if (!('attachment' in attached)) throw new Error(`expected an attachment, got ${attached.reason}`);
+    // Nor does a command read through the attachment.
+    await attached.attachment.sandbox.executeCommand!('git', ['status']);
+
+    expect(onStart).not.toHaveBeenCalled();
+  });
+
+  it('reads a VM whose host onStart hook would throw', async () => {
+    const onStart = vi.fn(async () => {
+      throw new Error('host setup failed');
+    });
+    const { sandbox } = platform({ gone: false }, { onStart });
+
+    await expect(attachSessionSandbox(session(), storage(sandbox))).resolves.toHaveProperty('attachment');
+    expect(onStart).not.toHaveBeenCalled();
+  });
+
   it('never serves an instance whose start provisioned a VM, and attaches again on the next read', async () => {
     const warn = vi.spyOn(console, 'warn').mockImplementation(() => {});
     // A provider that ignored 'required': its start reports a new VM.
     const create = vi.fn(() => ({
       id: 'sbx-new',
+      setOnStart: vi.fn(),
       _start: vi.fn(async () => ({ outcome: 'created' })),
       executeCommand: vi.fn(async () => ({ exitCode: 0, stdout: '/home/user\n', stderr: '' })),
     }));
