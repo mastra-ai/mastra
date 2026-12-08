@@ -3,6 +3,7 @@ import { Select, SelectContent, SelectItem, SelectTrigger } from '@mastra/playgr
 import { SettingsRow } from '@mastra/playground-ui/new/settings';
 import { toast } from '@mastra/playground-ui/components/Toaster';
 import { Txt } from '@mastra/playground-ui/components/Txt';
+import { useParams } from 'react-router';
 import { useIntakeBindingsQuery, useSaveIntakeBindingMutation } from '../../../../hooks/useIntakeConfig';
 import type { IntakeSourceBinding } from '../../factory/services/intake';
 import { SourcePicker, sourcePickerItemText } from './IntakeSourcePicker';
@@ -14,6 +15,13 @@ const UNROUTED = '__unrouted__';
 interface Factory {
   id: string;
   name: string;
+}
+
+/** The factory a newly added source routes to: the only factory, else the one whose settings are open. */
+export function useDefaultIntakeFactoryId(factories: { id: string }[]): string | undefined {
+  const { factoryId } = useParams<{ factoryId: string }>();
+  if (factories.length === 1) return factories[0].id;
+  return factories.some(factory => factory.id === factoryId) ? factoryId : undefined;
 }
 
 export function RoutedSourcePicker({
@@ -31,11 +39,19 @@ export function RoutedSourcePicker({
   const bindingBySource = new Map(
     bindings?.filter(binding => binding.integrationId === integrationId).map(binding => [binding.sourceId, binding]),
   );
+  const defaultFactoryId = useDefaultIntakeFactoryId(factories);
 
   return (
     <>
       <SourcePicker
         {...picker}
+        onToggleItem={sourceId => {
+          const adding = !(picker.selectedIds ?? []).includes(sourceId);
+          picker.onToggleItem(sourceId);
+          if (!adding || !bindings || !defaultFactoryId) return;
+          if (factories.some(factory => factory.id === bindingBySource.get(sourceId)?.factoryProjectId)) return;
+          saveBinding.mutate({ integrationId, sourceId, factoryProjectId: defaultFactoryId });
+        }}
         itemDescription={sourceId => {
           if (!bindings) return undefined;
           const binding = bindingBySource.get(sourceId);

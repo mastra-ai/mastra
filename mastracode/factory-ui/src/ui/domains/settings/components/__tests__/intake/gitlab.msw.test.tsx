@@ -51,7 +51,7 @@ describe('IntakeSection gitlab', () => {
       expect(within(gitlabProjects).getByRole('button', { name: 'Add acme/app' })).toBeInTheDocument();
     });
 
-    it('selects a project and routes it to a Factory board', async () => {
+    it('selects a project and routes it to the only Factory at once', async () => {
       const { saved, savedBindings } = useGitLabHandlers({
         ...baseConfig(),
         gitlab: { enabled: true, sourceIds: null },
@@ -67,12 +67,6 @@ describe('IntakeSection gitlab', () => {
       await waitFor(() =>
         expect(saved).toEqual([{ gitlab: { enabled: true, sourceIds: ['gitlab-project:encoded'] } }]),
       );
-      await closeSourcePicker();
-      expect(await screen.findByText(/Not routed. This source's issues won't be picked up/)).toBeInTheDocument();
-
-      await userEvent.click(await screen.findByLabelText('Factory for acme/app'));
-      await userEvent.click(await screen.findByRole('option', { name: 'Acme Web' }));
-
       await waitFor(() =>
         expect(savedBindings).toEqual([
           {
@@ -82,6 +76,9 @@ describe('IntakeSection gitlab', () => {
           },
         ]),
       );
+      await closeSourcePicker();
+      expect(await screen.findByLabelText('Factory for acme/app')).toHaveTextContent('Acme Web');
+      expect(screen.queryByText(/Not routed. This source's issues won't be picked up/)).not.toBeInTheDocument();
       expect((await screen.findAllByText('GitLab routing updated')).length).toBeGreaterThan(0);
     });
 
