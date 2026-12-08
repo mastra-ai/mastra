@@ -7,6 +7,7 @@ import { MockMemory } from '@mastra/core/memory';
 import { RequestContext } from '@mastra/core/request-context';
 import { InMemoryStore } from '@mastra/core/storage';
 import { Workspace } from '@mastra/core/workspace';
+import { Memory } from '@mastra/memory';
 import { describe, it, expect, beforeEach, vi } from 'vitest';
 import { z } from 'zod';
 
@@ -2501,6 +2502,192 @@ describe('agent-controller routes', () => {
       expect(message).toBeDefined();
       expect(message.role).toBe('signal');
       expect(message.content.parts[0].type).toBe('data-signal');
+    });
+  });
+
+  // A thread opened in the Factory UI drew newest-first once the route read through
+  // `Memory.recall`, which returns oldest-first whatever `orderBy` asked for and hides
+  // system-reminder signals, so a full page came back short and read as the top of history.
+  describe('LIST_AGENT_CONTROLLER_THREAD_MESSAGES_ROUTE order and paging', () => {
+    const resourceId = 'order-user';
+    const threadId = 'order-thread';
+    const ids = ['m1', 'm2', 'm3-reminder', 'm4', 'm5'];
+
+    /**
+     * Seeds five messages a minute apart, the third a temporal-gap system reminder, on a
+     * controller that either reads through a real `Memory` or reads its store directly.
+     */
+    async function setup(withMemory: boolean) {
+      const storage = new InMemoryStore();
+      const controller = makeControllerOn(storage, withMemory ? new Memory({ storage }) : undefined);
+      const mastra = new Mastra({ agentControllers: { code: controller }, storage });
+      const store = await storage.getStore('memory');
+      await store!.saveThread({
+        thread: {
+          id: threadId,
+          resourceId,
+          title: 'order',
+          metadata: {},
+          createdAt: new Date('2026-01-01T00:00:00.000Z'),
+          updatedAt: new Date('2026-01-01T00:00:00.000Z'),
+        },
+      });
+      await store!.saveMessages({
+        messages: ids.map((id, index) => {
+          const createdAt = new Date(Date.UTC(2026, 0, 1, 0, index + 1));
+          if (id === 'm3-reminder') {
+            return {
+              id,
+              role: 'signal',
+              threadId,
+              resourceId,
+              createdAt,
+              content: {
+                format: 2,
+                parts: [
+                  {
+                    type: 'data-signal',
+                    data: { id, type: 'reactive', tagName: 'system-reminder', contents: '2 hours later' },
+                  },
+                ],
+                metadata: { signal: { id, type: 'reactive', tagName: 'system-reminder' } },
+              },
+            };
+          }
+          return {
+            id,
+            role: index % 2 === 0 ? 'user' : 'assistant',
+            threadId,
+            resourceId,
+            createdAt,
+            content: { format: 2, parts: [{ type: 'text', text: id }] },
+          };
+        }) as any,
+      });
+      return mastra;
+    }
+
+    it.each([
+      { name: 'memory', withMemory: true },
+      { name: 'direct store read', withMemory: false },
+    ])('returns the same pages and order as before branching ($name)', async ({ withMemory }) => {
+      const mastra = await setup(withMemory);
+      const list = async (query: Record<string, unknown>) => {
+        const res = (await LIST_AGENT_CONTROLLER_THREAD_MESSAGES_ROUTE.handler({
+          mastra,
+          controllerId: 'code',
+          sessionId: resourceId,
+          threadId,
+          requestContext: new RequestContext(),
+          ...query,
+        } as any)) as { messages: { id: string }[]; total: number; page: number; perPage: number | false };
+        return { ...res, messages: res.messages.map(message => message.id) };
+      };
+
+      // Deprecated limit: the newest `limit` messages, oldest first, signals included.
+      expect(await list({ limit: 3 })).toMatchObject({
+        messages: ['m3-reminder', 'm4', 'm5'],
+        total: 5,
+        page: 0,
+        perPage: 3,
+        hasMore: true,
+      });
+      expect(await list({ limit: 3, page: 1 })).toMatchObject({
+        messages: ['m1', 'm2'],
+        total: 5,
+        page: 1,
+        hasMore: false,
+      });
+
+      // Explicit orderBy is honored in both directions.
+      expect(await list({ perPage: 2, page: 0, orderBy: { field: 'createdAt', direction: 'ASC' } })).toMatchObject({
+        messages: ['m1', 'm2'],
+        total: 5,
+        hasMore: true,
+      });
+      expect(await list({ perPage: 2, page: 1, orderBy: { field: 'createdAt', direction: 'DESC' } })).toMatchObject({
+        messages: ['m3-reminder', 'm2'],
+        total: 5,
+        page: 1,
+        perPage: 2,
+        hasMore: true,
+      });
+
+      // Without orderBy the route has always returned newest first, 40 per page by default.
+      expect(await list({ perPage: 2 })).toMatchObject({ messages: ['m5', 'm4'], total: 5, hasMore: true });
+      expect(await list({})).toMatchObject({
+        messages: ['m5', 'm4', 'm3-reminder', 'm2', 'm1'],
+        total: 5,
+        page: 0,
+        perPage: 40,
+        hasMore: false,
+      });
+      expect(await list({ perPage: false })).toMatchObject({
+        messages: ['m5', 'm4', 'm3-reminder', 'm2', 'm1'],
+        total: 5,
+        perPage: false,
+        hasMore: false,
+      });
+    });
+
+    it('pages a branch thread through the history it inherits, in the same order', async () => {
+      const storage = new InMemoryStore();
+      const memory = new Memory({ storage });
+      const controller = makeControllerOn(storage, memory);
+      const mastra = new Mastra({ agentControllers: { code: controller }, storage });
+      await memory.saveThread({
+        thread: {
+          id: threadId,
+          resourceId,
+          title: 'order',
+          metadata: {},
+          createdAt: new Date('2026-01-01T00:00:00.000Z'),
+          updatedAt: new Date('2026-01-01T00:00:00.000Z'),
+        },
+      });
+      await memory.saveMessages({
+        messages: ['m1', 'm2', 'm3'].map((id, index) => ({
+          id,
+          role: index % 2 === 0 ? 'user' : 'assistant',
+          threadId,
+          resourceId,
+          createdAt: new Date(Date.UTC(2026, 0, 1, 0, index + 1)),
+          content: { format: 2, parts: [{ type: 'text', text: id }] },
+        })) as any,
+      });
+      const { thread: branch } = await memory.branchThread({ threadId, branchPointMessageId: 'm2' });
+      await memory.saveMessages({
+        messages: [
+          {
+            id: 'b3',
+            role: 'user',
+            threadId: branch.id,
+            resourceId,
+            createdAt: new Date(Date.UTC(2026, 0, 1, 0, 10)),
+            content: { format: 2, parts: [{ type: 'text', text: 'b3' }] },
+          },
+        ] as any,
+      });
+
+      const list = async (query: Record<string, unknown>) => {
+        const res = (await LIST_AGENT_CONTROLLER_THREAD_MESSAGES_ROUTE.handler({
+          mastra,
+          controllerId: 'code',
+          sessionId: resourceId,
+          threadId: branch.id,
+          requestContext: new RequestContext(),
+          ...query,
+        } as any)) as { messages: { id: string }[] };
+        return res.messages.map(message => message.id);
+      };
+
+      expect(await list({ limit: 2 })).toEqual(['m2', 'b3']);
+      expect(await list({ perPage: false })).toEqual(['b3', 'm2', 'm1']);
+      expect(await list({ perPage: false, orderBy: { field: 'createdAt', direction: 'ASC' } })).toEqual([
+        'm1',
+        'm2',
+        'b3',
+      ]);
     });
   });
 

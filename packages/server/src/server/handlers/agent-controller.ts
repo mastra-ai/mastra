@@ -1928,6 +1928,29 @@ export const CLONE_AGENT_CONTROLLER_THREAD_ROUTE = createRoute({
   },
 });
 
+/** Page size the direct store read falls back to when the caller sends no `perPage`. */
+const DEFAULT_THREAD_MESSAGES_PER_PAGE = 40;
+
+/**
+ * Reads a page of thread messages through memory, so a branch thread includes the
+ * history it inherits, and returns it as the direct store read does.
+ *
+ * `recall` sorts its result oldest-first whatever `orderBy` asked for, replaces a missing
+ * `perPage` with the memory's history window, and hides system-reminder signals after the
+ * store has paginated. That would make `total` and `hasMore` disagree with the page, and
+ * clients that treat a short page as the start of history would stop loading.
+ */
+async function recallThreadMessagesPage(memory: MastraMemory, query: Parameters<MastraMemory['recall']>[0]) {
+  const orderBy = query.orderBy ?? { field: 'createdAt' as const, direction: 'DESC' as const };
+  const result = await memory.recall({
+    ...query,
+    perPage: query.perPage ?? DEFAULT_THREAD_MESSAGES_PER_PAGE,
+    orderBy,
+    hideSignals: false,
+  });
+  return orderBy.direction === 'DESC' ? { ...result, messages: result.messages.reverse() } : result;
+}
+
 export const LIST_AGENT_CONTROLLER_THREAD_MESSAGES_ROUTE = createRoute({
   method: 'GET',
   path: '/agent-controller/:controllerId/sessions/:sessionId/threads/:threadId/messages',
@@ -1991,7 +2014,9 @@ export const LIST_AGENT_CONTROLLER_THREAD_MESSAGES_ROUTE = createRoute({
               ...(include !== undefined ? { include } : {}),
               ...(filter !== undefined ? { filter } : {}),
             };
-      const result = memory ? await memory.recall(query) : await controller.queryThreadMessages(query);
+      const result = memory
+        ? await recallThreadMessagesPage(memory, query)
+        : await controller.queryThreadMessages(query);
       const messages = isLegacyLimitQuery ? result.messages.reverse() : result.messages;
 
       return {
