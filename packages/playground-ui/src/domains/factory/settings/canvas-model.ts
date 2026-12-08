@@ -27,7 +27,6 @@ import {
 export type RuleSkips = IntakeSkippedResponse['skipped'][number];
 export type BoardFlowParts = NonNullable<InstalledBoardInfo['flow']>;
 type IntakeOrderBoard = IntakeOrderResponse['boards'][number];
-type Evaluator = IntakeOrderResponse['evaluator'];
 
 /** Triggers new items arrive on come first, so the intake line plugs into the top of a phase's rules. */
 const LANE_ORDER = LANE_SECTIONS.flatMap(section => section.events);
@@ -210,8 +209,7 @@ function listed(names: readonly string[]): string {
 }
 
 /** Where a board stands in the intake order, under a title naming new issues and pull requests. */
-export function intakeSentence(order: readonly IntakeOrderBoard[], evaluator: Evaluator, boardKey: string): string {
-  if (evaluator === 'route-list') return 'Still filed by the old route list until someone saves an order.';
+export function intakeSentence(order: readonly IntakeOrderBoard[], boardKey: string): string {
   const at = order.findIndex(board => board.boardKey === boardKey);
   if (at === -1) return 'Not in the intake order: none reach this board.';
   const before = order.slice(0, at).map(board => board.name);
@@ -225,7 +223,6 @@ interface FallbackContext {
   /** This board's rules, every one: a disabled rule still takes a close from Factory's own mapping. */
   boardRules: readonly IntakeRouteInfo[];
   order?: readonly IntakeOrderBoard[];
-  evaluator?: Evaluator;
   phaseName: (key: string | undefined) => string | undefined;
   flow?: BoardFlowParts;
 }
@@ -234,11 +231,7 @@ interface FallbackContext {
 export function triggerFallback(event: RuleEvent, context: FallbackContext): string | undefined {
   const lane = laneRules(context.boardRules, event);
   if (catchAllIndex(lane, event) !== -1) return undefined;
-  if (isOpenedLane(event)) {
-    return context.evaluator === 'route-list'
-      ? 'Otherwise: the old route list decides'
-      : arrivalFallback(context.order, context.boardKey);
-  }
+  if (isOpenedLane(event)) return arrivalFallback(context.order, context.boardKey);
   const completed = context.phaseName(context.flow?.completed);
   if (event === 'work_item.closed' && lane.length === 0 && completed) {
     const canceled = context.phaseName(context.flow?.canceled);

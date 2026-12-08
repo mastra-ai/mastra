@@ -96,12 +96,19 @@ export const PULL_REQUEST_CLOSED_ROUTE: StoredIntakeRouteInput = {
 
 /**
  * An issue card in Review whose last open pull request was closed unmerged goes back to
- * Intake: the issue is still open.
+ * Intake: the issue is still open. Only the pull request the card works on: an outsider's linked
+ * pull request nobody picked settles nothing about the card, whoever closes it.
  */
 export const PULL_REQUEST_CLOSED_ISSUE_ROUTE: StoredIntakeRouteInput = {
   name: 'Issues whose pull request closed unmerged go back to Intake',
   on: ['pull_request.closed'],
-  when: { operator: 'AND', conditions: [{ field: 'source.kind', operator: 'not_equals', value: 'pull_request' }] },
+  when: {
+    operator: 'AND',
+    conditions: [
+      { field: 'source.kind', operator: 'not_equals', value: 'pull_request' },
+      { field: 'pullRequest.working', operator: 'equals', value: true },
+    ],
+  },
   target: { boardKey: 'work', phaseKey: 'intake' },
 };
 
@@ -207,7 +214,7 @@ export const RETIRED_JOIN_ROUTE: Pick<StoredIntakeRouteInput, 'when' | 'target'>
       { field: 'closedIssue.hasPullRequest', operator: 'equals', value: false },
     ],
   },
-  target: { boardKey: 'work', phaseKey: 'pr-review', joinClosedIssue: true },
+  target: { boardKey: 'work', phaseKey: 'pr-review' },
 };
 
 /** The key `LINKED_PULL_REQUEST_ROUTE` is seeded under; seeding it retires the project's join routes. */
@@ -271,7 +278,6 @@ export const BUILT_IN_PULL_REQUEST_ROUTES = DEFAULT_INTAKE_ROUTES.filter(({ rout
   target: {
     boardKey: route.target.boardKey,
     phaseKey: route.target.phaseKey ?? null,
-    joinClosedIssue: false,
     moveToBoardKey: null,
   },
 }));

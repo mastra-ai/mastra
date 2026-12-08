@@ -1,5 +1,14 @@
 # @mastra/factory
 
+## 0.33.0-alpha.7
+
+### Patch Changes
+
+- Updated dependencies [[`56ec86b`](https://github.com/mastra-ai/mastra/commit/56ec86b71613ccf3526df9522c60d3d67b626c9b), [`56ec86b`](https://github.com/mastra-ai/mastra/commit/56ec86b71613ccf3526df9522c60d3d67b626c9b), [`2b18d8c`](https://github.com/mastra-ai/mastra/commit/2b18d8c0de765d17daf07dd5094cd3e0936d47e7), [`36c23b4`](https://github.com/mastra-ai/mastra/commit/36c23b49132903f9f0f3f2086070313c56805ebf), [`004a05b`](https://github.com/mastra-ai/mastra/commit/004a05bd90e2db62b760cafd0f87a43648537478), [`ed03b62`](https://github.com/mastra-ai/mastra/commit/ed03b622c9ab2056a80f54c175732c576b8f964c)]:
+  - @mastra/core@1.88.0-alpha.7
+  - @mastra/platform-workspace@2.0.0-alpha.1
+  - @mastra/code-sdk@1.23.0-alpha.7
+
 ## 0.33.0-alpha.6
 
 ### Minor Changes

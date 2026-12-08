@@ -6,7 +6,7 @@
     "oathbreaker-glm-5.3-flash"
   ],
   "reasoning": {
-    "oathbreaker-glm-5.3": [
+    "oathbreaker-glm-5.3-flash": [
       {
         "type": "effort",
         "values": ["low", "high", "max"]
@@ -18,7 +18,7 @@
         "values": ["low", "high", "max"]
       }
     ],
-    "oathbreaker-glm-5.3-flash": [
+    "oathbreaker-glm-5.3": [
       {
         "type": "effort",
         "values": ["low", "high", "max"]

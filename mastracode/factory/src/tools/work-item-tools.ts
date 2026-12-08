@@ -20,7 +20,6 @@ import { transitionBodySchema } from '../routes/contracts.js';
 import type { SourceControlSessionLookup } from '../session/factory-session.js';
 import { resolveWorkItemRepository } from '../session/work-item-repository.js';
 import type { AuditRecorder } from '../storage/domains/audit/domain.js';
-import type { IntakeEvaluator } from '../storage/domains/boards/base.js';
 import { WorkItemRelationError } from '../storage/domains/work-items/base.js';
 import type { UpdateWorkItemInput, Card, WorkItemsStorage } from '../storage/domains/work-items/base.js';
 import { workItemNumber } from '../work-items/card-number.js';
@@ -50,8 +49,6 @@ export interface FactoryWorkItemToolDependencies {
   boards: BoardRegistry | ProjectBoardSource;
   /** The project's intake routes, which place a filed card. */
   intakeRoutes?: IntakeRoutesReader;
-  /** Which evaluator places a filed card; the old `route-list` by default. */
-  intakeEvaluator?: IntakeEvaluator;
   /** The board engine every stage move goes through; filing and moving items refuse while it is unavailable. */
   boardEngine: Pick<FactoryBoardEngine, 'requestMove'> | undefined;
   /** Writes audit rows with an explicit actor; tool calls have no HTTP request to read one from. */
@@ -220,7 +217,6 @@ export function createFactoryWorkItemTools(
           boards,
           boardEngine: deps.boardEngine,
           intakeRoutes: deps.intakeRoutes,
-          intakeEvaluator: deps.intakeEvaluator,
           audit,
           ...project,
           userId: scope.userId,

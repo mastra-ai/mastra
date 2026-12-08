@@ -47,20 +47,13 @@
         "values": ["none", "low", "high", "max"]
       }
     ],
-    "@cf/google/gemma-4-26b-a4b-it": [
+    "@cf/qwen/qwen3.8-27b": [
       {
         "type": "toggle"
-      }
-    ],
-    "@cf/zai-org/glm-4.7-flash": [
-      {
-        "type": "toggle"
-      }
-    ],
-    "@cf/zai-org/glm-5.3": [
+      },
       {
         "type": "effort",
-        "values": ["low", "high", "max"]
+        "values": ["low", "medium", "xhigh"]
       }
     ],
     "@cf/openai/gpt-oss-20b": [
@@ -75,13 +68,20 @@
         "values": ["low", "medium", "high"]
       }
     ],
-    "@cf/qwen/qwen3.8-27b": [
+    "@cf/google/gemma-4-26b-a4b-it": [
       {
         "type": "toggle"
-      },
+      }
+    ],
+    "@cf/zai-org/glm-4.7-flash": [
+      {
+        "type": "toggle"
+      }
+    ],
+    "@cf/zai-org/glm-5.3": [
       {
         "type": "effort",
-        "values": ["low", "medium", "xhigh"]
+        "values": ["low", "high", "max"]
       }
     ],
     "@cf/thinkingmachines/inkling-2-small": [

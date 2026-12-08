@@ -2,7 +2,12 @@ import * as coreKnowledge from '@mastra/core/knowledge';
 import type { Knowledge, KnowledgeChangeEvent } from '@mastra/core/knowledge';
 import type { Mastra } from '@mastra/core/mastra';
 import type { RequestContext } from '@mastra/core/request-context';
-import type { KnowledgeReadScope, KnowledgeSequenceItemRecord, KnowledgeStorage } from '@mastra/core/storage';
+import type {
+  KnowledgeNote,
+  KnowledgeReadScope,
+  KnowledgeSequenceItemRecord,
+  KnowledgeStorage,
+} from '@mastra/core/storage';
 import { MASTRA_KNOWLEDGE_PRINCIPALS_KEY } from '../constants';
 import { MastraFGAPermissions } from '../fga-permissions';
 import { HTTPException } from '../http-exception';
@@ -256,6 +261,36 @@ export const GET_KNOWLEDGE_TREE_ROUTE = createRoute({
   },
 });
 
+/**
+ * A caller sees a stamped note or item when it can read one of its stamp scopes, and is shown only
+ * those. Reads which of `stamped` the caller can read once, and returns the filter to apply.
+ */
+async function readableStampFilter(
+  store: KnowledgeStorage,
+  stamped: Array<string[] | null | undefined>,
+  read: KnowledgeReadScope,
+): Promise<(ids: string[]) => string[]> {
+  if (read === 'all') return ids => ids;
+  const ids = [...new Set(stamped.flatMap(list => list ?? []))];
+  const readable = new Set((await store.getPages({ ids, read })).map(page => page.id));
+  return ids => ids.filter(id => readable.has(id));
+}
+
+async function withReadableStamps<T extends { notes: KnowledgeNote[]; mentionedBy: KnowledgeNote[] }>(
+  store: KnowledgeStorage,
+  view: T,
+  read: KnowledgeReadScope,
+): Promise<T> {
+  const notes = [...view.notes, ...view.mentionedBy];
+  const keep = await readableStampFilter(
+    store,
+    notes.map(note => note.stampScopeIds),
+    read,
+  );
+  const project = (note: KnowledgeNote) => ({ ...note, stampScopeIds: keep(note.stampScopeIds) });
+  return { ...view, notes: view.notes.map(project), mentionedBy: view.mentionedBy.map(project) };
+}
+
 export const GET_KNOWLEDGE_PAGE_ROUTE = createRoute({
   method: 'GET',
   path: '/knowledge/:knowledgeKey/pages/:pageId',
@@ -271,8 +306,9 @@ export const GET_KNOWLEDGE_PAGE_ROUTE = createRoute({
   handler: async ({ mastra, requestContext, knowledgeKey, pageId, noteCursor, noteLimit }) => {
     try {
       const { instance, store, read, readers } = await resolveStore(mastra, requestContext, knowledgeKey);
-      const view = await readers.readKnowledgePage(store, { pageId, read, noteCursor, noteLimit });
-      if (!view) throw new HTTPException(404, { message: 'Knowledge page not found' });
+      const found = await readers.readKnowledgePage(store, { pageId, read, noteCursor, noteLimit });
+      if (!found) throw new HTTPException(404, { message: 'Knowledge page not found' });
+      const view = await withReadableStamps(store, found, read);
       const label = <T extends { isScope: boolean; declaration?: string }>(page: T) => withDisplayLabel(instance, page);
       // Stores without sequences (and older cores) send none, and the explorer shows a plain page.
       const record = await store.sequences?.getSequence({ pageId: view.page.id });
@@ -406,22 +442,32 @@ export const SEARCH_KNOWLEDGE_ROUTE = createRoute({
         ...(scopeId?.length ? { scopeIds: scopeId } : {}),
         limit,
       });
-      return { results: results.map(hit => ({ ...hit, page: withDisplayLabel(instance, hit.page) })) };
+      const notes = results.flatMap(hit => (hit.type === 'note' ? [hit.note] : []));
+      const keep = await readableStampFilter(
+        store,
+        notes.map(note => note.stampScopeIds),
+        read,
+      );
+      return {
+        results: results.map(hit => ({
+          ...hit,
+          ...(hit.type === 'note' ? { note: { ...hit.note, stampScopeIds: keep(hit.note.stampScopeIds) } } : {}),
+          page: withDisplayLabel(instance, hit.page),
+        })),
+      };
     } catch (error) {
       return handleError(error, 'Error searching Knowledge');
     }
   },
 });
 
-/** A caller sees an item when it can read one of its stamp scopes; it is shown only those. */
 async function readableStamps(store: KnowledgeStorage, items: KnowledgeSequenceItemRecord[], read: KnowledgeReadScope) {
-  if (read === 'all') return items.map(item => ({ ...item }));
-  const stamped = [...new Set(items.flatMap(item => item.stampScopeIds ?? []))];
-  const readable = new Set((await store.getPages({ ids: stamped, read })).map(page => page.id));
-  return items.map(item => ({
-    ...item,
-    stampScopeIds: item.stampScopeIds && item.stampScopeIds.filter(id => readable.has(id)),
-  }));
+  const keep = await readableStampFilter(
+    store,
+    items.map(item => item.stampScopeIds),
+    read,
+  );
+  return items.map(item => ({ ...item, stampScopeIds: item.stampScopeIds && keep(item.stampScopeIds) }));
 }
 
 export const GET_KNOWLEDGE_SEQUENCE_ROUTE = createRoute({

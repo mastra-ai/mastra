@@ -104,6 +104,7 @@ import {
   DURABLE_CONTEXT_SEGMENT_KEY,
   getLiveRunRequestContext,
   getRunRegistryEntry,
+  getStepSegment,
   globalRunRegistry,
   markRunActive,
 } from '../../run-registry';
@@ -134,6 +135,7 @@ import {
 import type { DurableOutputPipeline } from '../../utils/output-pipeline';
 import {
   rebuildRunToolsFromMastra,
+  rebuildToolsForSegment,
   resolveTool,
   restoreRequestContext,
   toolRequiresApproval,
@@ -148,6 +150,7 @@ import {
 } from '../shared/background-results';
 import { calculateAccumulatedUsage, carriedSpanClocks } from '../shared/iteration-state';
 import { readMessageListState } from '../shared/message-list-state';
+import { loadRunConstants } from '../shared/run-constants';
 import { responseRecordSchema } from '../shared/schemas';
 import type { AccumulatedUsage, BaseIterationState } from '../shared/schemas';
 
@@ -542,8 +545,24 @@ export function createDurableToolCallStep() {
       // Access pubsub via symbol
       const pubsub = (params as any)[PUBSUB_SYMBOL] as PubSub | undefined;
 
-      const typedInput = inputData as DurableToolCallInput;
+      // Calls of runs started by earlier versions, and Inngest's, carry the model step's span. The results
+      // don't pass it or its id on: nothing after this step reads them.
+      const { stepSpanData: carriedStepSpanData, stepSpanId, ...typedInput } = inputData as DurableToolCallInput;
       const { toolCallId, toolName, args: rawArgs, providerExecuted, output, activeTools } = typedInput;
+      let llmOutputRead: Promise<DurableLLMStepOutput | null | undefined> | undefined;
+      const readLLMOutput = () =>
+        (llmOutputRead ??= Promise.resolve(getStepResultAsync?.<DurableLLMStepOutput>(DurableStepIds.LLM_EXECUTION)));
+      /**
+       * The exported MODEL_STEP span of the step that made this call. The process that ran that step
+       * kept it; any other process reads it from the step's stored result.
+       */
+      const readStepSpanData = async (): Promise<ExportedSpan<SpanType.MODEL_STEP> | undefined> => {
+        if (carriedStepSpanData) return carriedStepSpanData as ExportedSpan<SpanType.MODEL_STEP>;
+        const kept = getRunRegistryEntry(runId, mastra as Mastra | undefined)?.openStepSpanData;
+        if (kept && kept.id === stepSpanId) return kept;
+        const llmOutput = await readLLMOutput().catch(() => undefined);
+        return llmOutput?.stepSpanData as ExportedSpan<SpanType.MODEL_STEP> | undefined;
+      };
       const suspendData = ownToolCallSuspendData(params.suspendData, toolCallId);
       // A replay receives the original foreach input, not the tool's effective grant when it parked.
       const checkpointScopeGrant = suspendData
@@ -574,6 +593,7 @@ export function createDurableToolCallStep() {
       }>();
 
       const { runId, options: agentOptions, state } = initData;
+      const runSpans = { ...initData, agentSpanData: (await loadRunConstants(params, initData)).agentSpanData };
       const liveContext = getLiveRunRequestContext(
         getRunRegistryEntry(params.runId, mastra as Mastra | undefined),
         params.runId,
@@ -645,7 +665,7 @@ export function createDurableToolCallStep() {
           // The pair this execution reports under: the run's first, or the one a resume or
           // recovery carried on the request context.
           const reg = getRunRegistryEntry(runId, mastra as Mastra | undefined);
-          const segment = segmentSpanData(requestContext, runId, initData, reg);
+          const segment = segmentSpanData(requestContext, runId, runSpans, reg);
           if (typedInput.sideBySide && !segment.carried) {
             const claimed = await claimSegmentEnd({
               mastra: mastra as Mastra,
@@ -683,15 +703,15 @@ export function createDurableToolCallStep() {
           // Tool calls that run side by side can each suspend here, so none of them records it.
           // A total the provider left partly unknown is not recorded either: its known detail
           // counts would be reported without the total they are part of.
-          const ownsStep = !!typedInput.stepSpanData && segmentOwnsStep(segment, typedInput.stepSpanData);
+          const stepSpanData = await readStepSpanData();
+          const ownsStep = !!stepSpanData && segmentOwnsStep(segment, stepSpanData);
           const reported = initData.generationReportedUsage;
           const total = calculateAccumulatedUsage(initData.accumulatedUsage, typedInput.stepUsage);
           const usage =
             reported && ownsStep && !typedInput.sideBySide && !isUsageIncomplete(total)
               ? subtractReportedUsage(total, reported)
               : undefined;
-          if (ownsStep) {
-            const stepSpanData = typedInput.stepSpanData as ExportedSpan<SpanType.MODEL_STEP>;
+          if (stepSpanData && ownsStep) {
             (liveSegmentSpan(stepSpanData, reg?.openStepSpan) ?? obs.rebuildSpan(stepSpanData))?.end({
               output,
               ...(reported ? { attributes: { usage: extractUsageMetrics(typedInput.stepUsage) } } : {}),
@@ -802,13 +822,35 @@ export function createDurableToolCallStep() {
 
       // Tracing context for per-chunk PROCESSOR_RUN spans: the run's AGENT_RUN span (live
       // in-process, rebuilt cross-process). Without it they export as orphan trace roots.
-      const processorAgentSpanData = segmentSpanData(requestContext, runId, initData, registryEntry).agentSpanData;
+      const processorAgentSpanData = segmentSpanData(requestContext, runId, runSpans, registryEntry).agentSpanData;
       const processorAgentSpan =
         liveSegmentSpan(processorAgentSpanData, registryEntry?.resumeAgentSpan, registryEntry?.agentSpan) ??
         (processorAgentSpanData && observability ? observability.rebuildSpan(processorAgentSpanData) : undefined);
       const processorObservabilityContext = processorAgentSpan
         ? createObservabilityContext({ currentSpan: processorAgentSpan })
         : undefined;
+
+      // The cached tools were built for an earlier segment's caller, for example when another host
+      // resumed the run. Rebuild them for this segment's caller before resolving the approved call,
+      // so nothing built for the earlier caller runs (COR-1660). A failed rebuild fails the step.
+      const stepSegment = getStepSegment(runId, requestContext);
+      if (
+        registryEntry &&
+        mastra &&
+        stepSegment !== undefined &&
+        registryEntry.toolsSegment !== undefined &&
+        registryEntry.toolsSegment !== stepSegment
+      ) {
+        await rebuildToolsForSegment(mastra as Mastra, registryEntry, {
+          runId,
+          agentId: initData.agentId,
+          agentVersionId: initData.agentVersionId,
+          state: state as any,
+          options: agentOptions,
+          requestContext: restoreRequestContext(initData.requestContextEntries, requestContext, undefined, scopeGrant),
+        });
+        registryEntry.toolsSegment = stepSegment;
+      }
 
       let tool = registryEntry?.tools?.[toolName];
       let mastraTools: Record<string, any> | undefined;
@@ -874,6 +916,12 @@ export function createDurableToolCallStep() {
         });
         if (rebuilt) {
           registryEntry = getRunRegistryEntry(runId, mastra as Mastra | undefined);
+          // These tools were built for this segment's caller, so a later step from another segment
+          // must rebuild them rather than reuse them.
+          if (registryEntry && stepSegment !== undefined) registryEntry.toolsSegment = stepSegment;
+          // Keep the context of an already-resolved tool when only its dependencies were rebuilt.
+          // Otherwise later steps need the rebuilt tools' context to read the delegation bail flag.
+          if (registryEntry && !tool) registryEntry.toolsRequestContext = rebuilt.requestContext;
           rebuiltTools = rebuilt.tools;
           rebuiltWorkspace = rebuilt.workspace;
           rebuiltMemory = rebuilt.memory;
@@ -1080,12 +1128,10 @@ export function createDurableToolCallStep() {
         (msg.content?.parts ?? []).some(
           part => part?.type === 'tool-invocation' && part.toolInvocation?.toolCallId === toolCallId,
         );
-      if (
-        workflowResumeData !== undefined &&
-        memory &&
-        state?.threadId &&
-        !messageList?.get.all.db().some(hasInvocation)
-      ) {
+      // This process's copy of the conversation is current only if it holds this call. The model step that made
+      // the call may have run on another worker, leaving here the copy of an earlier step or none.
+      const holdsCall = !!messageList?.get.all.db().some(hasInvocation);
+      if (workflowResumeData !== undefined && memory && state?.threadId && !holdsCall) {
         const { messages } = await memory.recall({
           threadId: state.threadId,
           resourceId: state.resourceId,
@@ -1103,9 +1149,9 @@ export function createDurableToolCallStep() {
         }
       }
       // Replayed step transcripts supply context only, not messages to persist.
-      let contextMessageList = messageList;
+      let contextMessageList = holdsCall ? messageList : undefined;
       if (!contextMessageList) {
-        const llmOutput = await getStepResultAsync?.<DurableLLMStepOutput>(DurableStepIds.LLM_EXECUTION);
+        const llmOutput = await readLLMOutput();
         const messageListState = await readMessageListState(params, llmOutput ?? {});
         if (messageListState) {
           contextMessageList = createRunMessageList({
@@ -1772,7 +1818,7 @@ export function createDurableToolCallStep() {
           await (tool as any).onInputAvailable({
             toolCallId,
             input: cleanedArgs,
-            messages: messageList ? messageList.get.input.aiV5.model() : [],
+            messages: contextMessageList?.get.input.aiV5.model() ?? [],
           });
         } catch (hookError) {
           logger?.error?.('Error calling onInputAvailable', hookError);
@@ -1791,11 +1837,10 @@ export function createDurableToolCallStep() {
       // The TOOL_CALL span nests under the forwarded model_step (matches the non-durable path). A
       // resumed execution did not open the step that suspended, so its tool call nests under its
       // own generation instead, as the non-durable resume does.
-      const toolSegment = segmentSpanData(requestContext, runId, initData, registryEntry);
+      const toolSegment = segmentSpanData(requestContext, runId, runSpans, registryEntry);
+      const stepSpanData = observability ? await readStepSpanData() : undefined;
       const toolParentData =
-        typedInput.stepSpanData && segmentOwnsStep(toolSegment, typedInput.stepSpanData)
-          ? (typedInput.stepSpanData as ExportedSpan<SpanType.MODEL_STEP>)
-          : toolSegment.modelSpanData;
+        stepSpanData && segmentOwnsStep(toolSegment, stepSpanData) ? stepSpanData : toolSegment.modelSpanData;
       const stepSpan =
         liveSegmentSpan(toolParentData, registryEntry?.resumeModelSpan) ??
         (toolParentData && observability ? observability.rebuildSpan(toolParentData) : undefined);
@@ -1875,7 +1920,8 @@ export function createDurableToolCallStep() {
           }
         : undefined;
 
-      let delegationMessages = registryEntry?.runScope?.get(STEP_MODEL_MESSAGES_KEY);
+      // The prompt is this process's only if it ran the model step that made the call.
+      let delegationMessages = holdsCall ? registryEntry?.runScope?.get(STEP_MODEL_MESSAGES_KEY) : undefined;
       if (isAgentTool && !delegationMessages && contextMessageList) {
         // Cold workers must exclude synthetic context by ID before model conversion drops IDs.
         const delegationList = createRunMessageList({ mastra });
@@ -1891,7 +1937,7 @@ export function createDurableToolCallStep() {
         // A tool resolved from the Mastra-wide registry skips the tool builder, so it reads its run here.
         runId,
         messages: isAgentTool ? (delegationMessages ?? []) : (contextMessageList?.get.input.aiV5.model() ?? []),
-        getMessages: messageList ? () => messageList.get.all.db() : undefined,
+        getMessages: contextMessageList ? () => contextMessageList.get.all.db() : undefined,
         workspace,
         requestContext,
         [CAPTURE_DURABLE_TOOL_REQUEST_CONTEXT]: (context: RequestContext) => {
@@ -2794,7 +2840,12 @@ export function createDurableToolCallStep() {
         | undefined => {
         let bailed = false;
         let failure: SpanTermination | undefined;
-        for (const rc of [registryEntry?.requestContext, rebuiltRequestContext, requestContext]) {
+        for (const rc of [
+          registryEntry?.requestContext,
+          registryEntry?.toolsRequestContext,
+          rebuiltRequestContext,
+          requestContext,
+        ]) {
           if (rc?.get('__mastra_delegationBailed')) {
             bailed = true;
             rc.set('__mastra_delegationBailed', false);

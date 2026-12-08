@@ -75,36 +75,17 @@ jobs:
           filter: blob:none
           persist-credentials: false
 
-      - uses: pnpm/action-setup@0ebf47130e4866e96fce0953f49152a61190b271
-        name: Install pnpm
-        with:
-          run_install: false
-
-      - name: Setup Node.js 24.x
-        uses: actions/setup-node@04be95cf3511ea51ebf9f224ddfb99cc7ab87cd4
-        with:
-          node-version: 24.22.1
-          cache: 'pnpm'
-          package-manager-cache: false
+      - name: Setup pnpm and Node.js
+        uses: ./.github/actions/setup-pnpm-node
 
       - name: Determine dist-tag
         id: tag
         env:
           REQUESTED_TAG: ${{ inputs.tag }}
         run: |
-          SLUG=$(echo "$GITHUB_REF_NAME" | iconv -t ascii//TRANSLIT | sed -r 's/[^a-zA-Z0-9]+/-/g' | sed -r 's/^-+|-+$//g' | tr 'A-Z' 'a-z')
-          TAG="${REQUESTED_TAG:-$SLUG}"
-          # npm refuses tags that are semver ranges; with only letters, digits
-          # and hyphens, that's v*<number>, v*x and v*X (e.g. v1, x).
-          if [[ ! "$TAG" =~ ^[a-zA-Z][a-zA-Z0-9-]*$ ]] || [[ "$TAG" =~ ^(latest|next|alpha|beta|rc|stable)$ ]] || [[ "$TAG" =~ ^v*([xX]|0|[1-9][0-9]*)$ ]]; then
-            echo "::error::Use a non-release snapshot tag starting with a letter and containing only letters, numbers, or hyphens, and not a version range such as v1."
-            exit 1
-          fi
+          TAG=$(node .github/scripts/resolve-snapshot-tag.mjs)
           echo "TAG=$TAG" >> "$GITHUB_ENV"
           echo "tag=$TAG" >> "$GITHUB_OUTPUT"
-
-      - name: Install dependencies
-        run: pnpm install
 
       - name: Build
         run: |
@@ -113,102 +94,14 @@ jobs:
             playground-snapshot) pnpm turbo build --filter '@mastra/playground-ui...' --filter '@mastra/observability...' --filter '@mastra/mcp-apps-components...' ;;
           esac
 
-      # ===========================================
-      # SNAPSHOT versioning (same as npm-publish.yml's snapshot job)
-      # ===========================================
-      - name: Dane App Auth
-        if: env.PUBLISH_TYPE == 'snapshot'
-        id: app-auth
-        uses: ./.github/actions/app-auth
-        with:
-          client-id: ${{ vars.DANE_CLIENT_ID }}
-          private-key: ${{ secrets.DANE_APP_PRIVATE_KEY }}
-          repositories: ${{ github.event.repository.name }}
-          permission-contents: read
-
-      - name: Pin workspace dependencies for the snapshot
-        if: env.PUBLISH_TYPE == 'snapshot'
+      - name: Version snapshot packages
         run: |
-          node <<'EOF'
-          const { execSync } = require('child_process');
-          const fs = require('fs');
-          const workspacePackages = new Set(
-            JSON.parse(execSync('pnpm m ls --depth -1 --json', { maxBuffer: 64 * 1024 * 1024 }))
-              .map(pkg => pkg.name)
-              .filter(Boolean),
-          );
-          const files = execSync('git ls-files "*/package.json"').toString().trim().split('\n');
-          // Snapshot versions (0.0.0-<tag>-<date>) satisfy no semver range, so
-          // every @mastra/* workspace dep is pinned to workspace:*. A peer is
-          // only rewritten when the package also installs it: pnpm can't
-          // resolve workspace:* for an optional peer that isn't installed.
-          const sections = ['dependencies', 'devDependencies', 'optionalDependencies', 'peerDependencies'];
-          for (const file of files) {
-            const content = fs.readFileSync(file, 'utf8');
-            const pkg = JSON.parse(content);
-            const installed = new Set([...Object.keys(pkg.dependencies ?? {}), ...Object.keys(pkg.devDependencies ?? {})]);
-            for (const section of sections) {
-              const deps = pkg[section];
-              if (!deps) continue;
-              for (const [name, range] of Object.entries(deps)) {
-                if (section === 'peerDependencies' && !installed.has(name)) continue;
-                if (range === 'workspace:^' || (name.startsWith('@mastra/') && workspacePackages.has(name))) {
-                  deps[name] = 'workspace:*';
-                }
-              }
-            }
-            const updated = JSON.stringify(pkg, null, 2) + '\n';
-            if (updated !== content) fs.writeFileSync(file, updated);
-          }
-          EOF
-          pnpm install --no-frozen-lockfile --lockfile-only
-          if [[ -f .changeset/pre.json ]]; then pnpm changeset-cli pre exit; fi
-          cat > .changeset/snapshot-forced-packages.md <<'EOF'
-          ---
-          '@mastra/observability': patch
-          '@mastra/auth-studio': patch
-          '@mastra/core': patch
-          'mastra': patch
-          'create-mastra': patch
-          ---
-
-          Include observability, auth studio, core, and the create-mastra CLI in snapshot publishes.
-          EOF
-          pnpm changeset-cli version --snapshot "$TAG"
-        env:
-          GITHUB_TOKEN: ${{ steps.app-auth.outputs.token }}
-
-      # Only the playground packages and their dependencies, all on one
-      # snapshot version (same as npm-publish.yml's playground-snapshot job).
-      - name: Version playground UI snapshot packages
-        if: env.PUBLISH_TYPE == 'playground-snapshot'
-        run: |
-          pnpm --filter-prod '@mastra/playground-ui...' --filter-prod '@mastra/observability...' --filter-prod '@mastra/mcp-apps-components...' list --depth -1 --json > "$RUNNER_TEMP/playground-snapshot-packages.json"
-          node <<'NODE'
-          const fs = require('node:fs');
-          const path = require('node:path');
-          const packages = JSON.parse(fs.readFileSync(path.join(process.env.RUNNER_TEMP, 'playground-snapshot-packages.json'), 'utf8'))
-            .map(pkg => ({ path: path.join(pkg.path, 'package.json'), manifest: JSON.parse(fs.readFileSync(path.join(pkg.path, 'package.json'), 'utf8')) }))
-            .filter(pkg => !pkg.manifest.private);
-          for (const required of ['@mastra/playground-ui', '@mastra/observability', '@mastra/mcp-apps-components']) {
-            if (!packages.some(pkg => pkg.manifest.name === required)) {
-              throw new Error(`${required} is missing from the snapshot package set`);
-            }
-          }
-          const names = new Set(packages.map(pkg => pkg.manifest.name));
-          const timestamp = new Date().toISOString().replace(/[-:TZ.]/g, '').slice(0, 14);
-          const version = `0.0.0-${process.env.TAG}-${timestamp}`;
-          for (const { path: file, manifest } of packages) {
-            manifest.version = version;
-            for (const field of ['dependencies', 'devDependencies', 'peerDependencies', 'optionalDependencies']) {
-              for (const name of Object.keys(manifest[field] || {})) {
-                if (names.has(name)) manifest[field][name] = 'workspace:*';
-              }
-            }
-            fs.writeFileSync(file, JSON.stringify(manifest, null, 2) + '\n');
-            console.log(`${manifest.name}@${version}`);
-          }
-          NODE
+          if [[ "$PUBLISH_TYPE" == 'playground-snapshot' ]]; then
+            node .github/scripts/version-snapshot.mjs --mode playground --tag "$TAG"
+          else
+            node .github/scripts/version-snapshot.mjs --mode full --tag "$TAG" \
+              --force-packages '@mastra/observability,@mastra/auth-studio,@mastra/core,mastra,create-mastra'
+          fi
 
       # Only this run's snapshot versions. Packages it left at their npm
       # version stay npm-only; installs get them through the virtual repo's

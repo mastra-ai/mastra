@@ -16,6 +16,7 @@ import type {
   FactoryTransitionResult,
   FactoryTransitionResultRejected,
 } from '@internal/factory-contract';
+import type { FactoryCardRunRecord } from '../board-engine/board-workflow.js';
 import { DEFAULT_BOARD_ID, REVIEW_CONTEXT } from '../boards/index.js';
 import type { BoardRegistry, InstalledBoard } from '../boards/index.js';
 import { autoApprovedExitTool, exitToolSucceeded } from '../boards/phase-automation.js';
@@ -53,6 +54,7 @@ export interface FactoryTransitionRequest {
   board: string;
   stage: FactoryRuleStage;
   expectedRevision: number;
+  activeBindingId?: string;
   actor: FactoryRuleActor;
   actorProfile?: AuditActorProfileInput;
   /** Where a browser request came from; rules and agents carry none. */
@@ -384,7 +386,10 @@ export class FactoryTransitionService {
     return this.#configVersion;
   }
 
-  async transition(request: FactoryTransitionRequest): Promise<FactoryTransitionResult> {
+  async transition(
+    request: FactoryTransitionRequest,
+    runState?: Pick<FactoryCardRunRecord, 'state' | 'board' | 'phase'>,
+  ): Promise<FactoryTransitionResult> {
     const replay = await this.#storage.getTransitionResultByIngress(
       request.orgId,
       request.factoryProjectId,
@@ -413,7 +418,7 @@ export class FactoryTransitionService {
         request = { ...request, board: itemBoard, toBoard: request.board };
       }
     }
-    let result = await this.#evaluateAndCommit(request, transitionId, item);
+    let result = await this.#evaluateAndCommit(request, transitionId, item, { runState });
     let from = item;
     if (isRevisionConflict(result)) {
       const current = await this.#storage.get({ orgId: request.orgId, id: request.workItemId });
@@ -526,7 +531,10 @@ export class FactoryTransitionService {
     request: FactoryTransitionRequest,
     transitionId: string,
     item: Card,
-    { reachedTarget = false }: { reachedTarget?: boolean } = {},
+    {
+      reachedTarget = false,
+      runState,
+    }: { reachedTarget?: boolean; runState?: Pick<FactoryCardRunRecord, 'state' | 'board' | 'phase'> } = {},
   ): Promise<FactoryTransitionResult> {
     const boards = await this.#boards.load(request);
     if (request.causalChain && request.causalChain.length > MAX_FACTORY_RULE_CAUSAL_DEPTH) {
@@ -585,7 +593,17 @@ export class FactoryTransitionService {
         `Board "${targetBoard}" is not installed.`,
       );
     }
-    const fromStage = item.stages.length === 1 ? item.stages[0] : undefined;
+    const reentersHeldPhase =
+      request.reenter === true &&
+      request.cause === 'card_action' &&
+      isHumanTransition(request) &&
+      targetBoard === request.board &&
+      item.stages.includes(request.stage) &&
+      fromBoard.phases[request.stage]?.kind === 'working' &&
+      runState?.state === 'needs_attention' &&
+      runState.board === request.board &&
+      runState.phase === request.stage;
+    const fromStage = reentersHeldPhase ? request.stage : item.stages.length === 1 ? item.stages[0] : undefined;
     if (!fromStage || !Object.prototype.hasOwnProperty.call(fromBoard.phases, fromStage)) {
       return this.#commitRejection(
         request,
@@ -868,6 +886,7 @@ export class FactoryTransitionService {
       factoryProjectId: request.factoryProjectId,
       workItemId: request.workItemId,
       expectedRevision: request.expectedRevision,
+      activeBindingId: request.activeBindingId,
       destinationStage: request.stage,
       ...(request.toBoard !== undefined && request.toBoard !== request.board
         ? { destinationBoard: request.toBoard }
