@@ -97,6 +97,7 @@ async function supportServices(
   const rejected: string[] = [];
   const exposureWaiters: { count: number; resolve: () => void }[] = [];
   const criticalWaiters: { count: number; resolve: () => void }[] = [];
+  const modelWaiters: { count: number; resolve: () => void }[] = [];
   const criticalResponses: Promise<void | { error: unknown }>[] = [];
   let criticalObserverStatus = 204;
 
@@ -225,6 +226,13 @@ async function supportServices(
       return;
     }
 
+    if (request.url?.startsWith('/wait-for-model')) {
+      const count = Number(new URL(request.url, 'http://localhost').searchParams.get('count'));
+      if (requests.length < count) await new Promise<void>(resolve => modelWaiters.push({ count, resolve }));
+      response.writeHead(204).end();
+      return;
+    }
+
     if (request.url?.startsWith('/wait-for-exposure')) {
       const count = Number(new URL(request.url, 'http://localhost').searchParams.get('count') ?? 1);
       if (exposures.length < count) await new Promise<void>(resolve => exposureWaiters.push({ count, resolve }));
@@ -266,6 +274,7 @@ async function supportServices(
 
     const body: ModelRequest = JSON.parse(Buffer.concat(chunks).toString());
     requests.push(body);
+    for (const waiter of modelWaiters) if (requests.length >= waiter.count) waiter.resolve();
     if (beforeModelResponse) {
       await beforeModelResponse(response);
       if (response.destroyed) return;
@@ -2091,6 +2100,40 @@ for (const key of ['supportAgent', 'supportAgentV2']) {
   assert.deepEqual(
     services.requests.map(request => request.model),
     ['gpt-5-mini'],
+  );
+});
+
+test('records one blocked release when workflow generation is cancelled', { timeout: 30_000 }, async t => {
+  const { env, metrics, requests } = await supportServices(
+    t,
+    () => betaFlags,
+    {},
+    undefined,
+    false,
+    async response => {
+      await once(response, 'close');
+    },
+  );
+  const saved = await checkpointProcess(env, 'start');
+  const before = metrics.length;
+  const cancelled = await checkpointProcess(env, 'resume-cancel', { runId: saved.runId, modelCount: 1 });
+  assert.equal(cancelled.result?.status, 'canceled', cancelled.error);
+  assert.equal(requests.length, 1);
+  const recorded = metrics.slice(before);
+  assert.deepEqual(
+    recorded
+      .filter(metric => metric.name === 'support_release_executions')
+      .map(metric => [metric.labels.release_workflow, metric.labels.release_outcome]),
+    [['support-workflow-beta', 'blocked']],
+  );
+  assert.ok(
+    recorded.some(
+      metric =>
+        metric.name === 'support_protected_actions' &&
+        metric.labels.release_checkpoint === 'workflow-response' &&
+        metric.labels.release_action === 'blocked' &&
+        metric.labels.release_critical_reason === 'cancelled',
+    ),
   );
 });
 

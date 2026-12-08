@@ -33,12 +33,13 @@ if (operation === 'start') {
       const observer = new AbortController();
       try {
         const checkpoint = (async () => {
-          const response = await fetch(
-            new URL(`/wait-for-critical?count=${args.criticalCount}`, process.env.POSTHOG_HOST),
-            {
-              signal: AbortSignal.any([observer.signal, AbortSignal.timeout(12_000)]),
-            },
-          );
+          const endpoint =
+            args.modelCount === undefined
+              ? `/wait-for-critical?count=${args.criticalCount}`
+              : `/wait-for-model?count=${args.modelCount}`;
+          const response = await fetch(new URL(endpoint, process.env.POSTHOG_HOST), {
+            signal: AbortSignal.any([observer.signal, AbortSignal.timeout(12_000)]),
+          });
           assert.equal(response.status, 204);
         })();
         const outcome = await Promise.race([

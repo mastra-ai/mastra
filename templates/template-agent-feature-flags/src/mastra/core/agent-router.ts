@@ -133,7 +133,7 @@ export function createAgentRouter<Route extends { agentId: string }>(
       outcome = 'success';
       return { ...route, answer: attempt.answer };
     } finally {
-      telemetry?.finish(outcome);
+      telemetry?.finish(outcome === 'error' && abortSignal?.aborted ? 'blocked' : outcome);
     }
   };
 
