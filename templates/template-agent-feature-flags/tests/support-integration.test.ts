@@ -726,13 +726,14 @@ type FixtureReady = { type: 'support-server-ready'; port: number; suspendedRunId
 async function startSupportServer(
   t: TestContext,
   env: NodeJS.ProcessEnv,
-  mode: 'studio' | 'hosted' | 'custom-studio',
+  mode: 'studio' | 'hosted' | 'custom-studio' | 'custom-workflow',
   seedSuspendedRun = false,
 ) {
   const fixture = fileURLToPath(new URL('./fixtures/support-server.ts', import.meta.url));
   const args = ['--experimental-strip-types', fixture];
   if (seedSuspendedRun) args.push('--seed-suspended-run');
   if (mode === 'custom-studio') args.push('--custom-agent-router');
+  if (mode === 'custom-workflow') args.push('--custom-workflow');
   const child = spawn(process.execPath, args, {
     env: {
       ...process.env,
@@ -1230,6 +1231,41 @@ test('enables a configured native agent chat independently of the router', { tim
     requests.map(({ model }) => model),
     ['gpt-5-nano'],
   );
+});
+
+test('runs a configured workflow using its Mastra registration key in Studio', { timeout: 20_000 }, async t => {
+  const { env } = await supportServices(t, () => stableFlags);
+  const { request } = await startSupportServer(t, env, 'custom-workflow');
+  const alice = { ...studioHeaders, ...bearer(demoTokens.DEMO_ALICE_TOKEN) };
+  const bob = { ...studioHeaders, ...bearer(demoTokens.DEMO_BOB_TOKEN) };
+  const path = '/api/workflows/shipping';
+  const { runId } = JSON.parse(await requireStatus(await request(path + '/create-run', alice, {}), 200));
+  const query = `?runId=${runId}`;
+  const stream = path + '/stream' + query;
+  const runPath = path + '/runs/' + runId;
+  const body = { inputData: { trackingNumber: 'TRACK-123' }, initialState: {}, requestContext: {} };
+
+  const definition = JSON.parse(await requireStatus(await request(path, alice), 200));
+  assert.equal(definition.name, 'shipping-label');
+  await requireStatus(await request(path + '/runs', alice), 200);
+  await requireStatus(await request(path + '/create-run' + query, bob, {}), 404);
+  assert.deepEqual(JSON.parse(await requireStatus(await request(path + '/create-run' + query, alice, {}), 200)), {
+    runId,
+  });
+  await requireStatus(await request('/api/workflows/internal/create-run', alice, {}), 403);
+  await requireStatus(await request('/api/workflows/internal/stream' + query, alice, body), 403);
+  await requireStatus(await request(path + '/start' + query, alice, body), 403);
+  await requireStatus(await request(stream, studioHeaders, body), 401);
+  await requireStatus(await request(stream, bob, body), 404);
+  await requireStatus(await request(stream, alice, { ...body, inputData: { message: 'wrong workflow input' } }), 400);
+  await requireStatus(await request(stream, alice, { ...body, resourceId: 'bob' }), 200);
+
+  const run = JSON.parse(await requireStatus(await request(runPath, alice), 200));
+  assert.equal(run.status, 'success');
+  assert.equal(run.resourceId, 'alice');
+  assert.deepEqual(run.result, { label: 'Shipment TRACK-123' });
+  await requireStatus(await request(runPath, bob), 403);
+  await requireStatus(await request(stream, alice, body), 409);
 });
 
 test('routes_custom_agents_with_a_configured_flag_policy', { timeout: 40_000 }, async t => {

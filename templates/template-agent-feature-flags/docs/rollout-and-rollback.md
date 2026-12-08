@@ -71,3 +71,15 @@ For example, after declaring `shippingChatEnabled` in the flag catalog, add this
 ```
 
 The server allows the native chat stream for each configured agent ID. The demo's support agents run through Agent Router so the shared rollout policy can choose the agent and check the beta permit.
+
+## Enable a workflow in local Studio
+
+Register the workflow in Mastra and use its registration key in `studioWorkflows`. If the Mastra `workflows` object has a `shippingWorkflow` key, add the following entry using the same input schema as the workflow. [Workflow configuration](../src/configs/studio-workflows.ts).
+
+```ts
+shippingWorkflow: { inputSchema: shippingInputSchema },
+```
+
+Add `initialStateSchema` if Studio should accept initial state. Use the optional `prepare` callback to set trusted context or check access before execution. The support workflow uses this callback to resolve the selected example profile.
+
+Signed-in users can start a new run and stream its results in local Studio. Each run belongs to the signed-in user.

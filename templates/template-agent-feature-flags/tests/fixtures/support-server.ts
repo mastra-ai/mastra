@@ -12,6 +12,7 @@ import {
 } from '@mastra/core/processors';
 import { MASTRA_SCOPES_KEY } from '@mastra/core/request-context';
 import { createTool, type ToolExecutionContext } from '@mastra/core/tools';
+import { createStep, createWorkflow } from '@mastra/core/workflows';
 import { createNodeServer } from '@mastra/deployer/server';
 import { z } from 'zod';
 import { featureFlags } from '../../src/configs/feature-flags.ts';
@@ -243,10 +244,34 @@ function createShippingDemo() {
   return mastra;
 }
 
-const supportDemo = process.argv.includes('--custom-agent-router')
+function createWorkflowDemo() {
+  const inputSchema = z.strictObject({ trackingNumber: z.string().min(1) });
+  const outputSchema = z.object({ label: z.string() });
+  const labelShipment = createStep({
+    id: 'label-shipment',
+    inputSchema,
+    outputSchema,
+    execute: async ({ inputData }) => ({ label: `Shipment ${inputData.trackingNumber}` }),
+  });
+  const shipping = createWorkflow({ id: 'shipping-label', inputSchema, outputSchema }).then(labelShipment).commit();
+  const internal = createWorkflow({ id: 'internal-label', inputSchema, outputSchema }).then(labelShipment).commit();
+  const workflows = { shipping, internal };
+  return new Mastra({
+    workflows,
+    storage: createDatabaseStorage(),
+    ...createServer({
+      registeredAgents: {},
+      registeredWorkflows: workflows,
+      studioWorkflows: { shipping: { inputSchema } },
+    }),
+  });
+}
+
+const supportDemo = process.argv.some(arg => arg === '--custom-agent-router' || arg === '--custom-workflow')
   ? undefined
   : (await import('../../src/mastra/index.ts')).mastra;
-const mastra = supportDemo ?? createShippingDemo();
+const mastra =
+  supportDemo ?? (process.argv.includes('--custom-workflow') ? createWorkflowDemo() : createShippingDemo());
 
 let suspendedRunId: string | undefined;
 if (process.argv.includes('--seed-suspended-run')) {

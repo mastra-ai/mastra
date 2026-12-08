@@ -2,22 +2,25 @@ import { SimpleAuth, type MiddlewareHandler } from '@mastra/core/server';
 import { z } from 'zod';
 import { exampleProfiles } from '../../configs/profiles.ts';
 import { agentMessageSchema } from '../core/agent-router.ts';
+import { isMastraPlatform } from '../core/storage.ts';
 import { apiRoutes } from './api-routes.ts';
 import type { StudioChatPolicies, StudioChatPolicy } from './studio-chat.ts';
-import { isMastraPlatform } from '../core/storage.ts';
-import { createSupportWorkflowContext, supportInputSchema } from '../workflows/support-workflow.ts';
+import {
+  studioWorkflowStreamSchema,
+  type StudioWorkflowPolicies,
+  type StudioWorkflowPolicy,
+} from './studio-workflow.ts';
 
 type DemoUser = { id: string; name: string; userId: string; organizationId: string };
 interface ServerOptions {
   env?: NodeJS.ProcessEnv;
   registeredAgents: Readonly<Record<string, { readonly id: string }>>;
   studioChats?: StudioChatPolicies;
+  registeredWorkflows?: Readonly<Record<string, { readonly id: string }>>;
+  studioWorkflows?: StudioWorkflowPolicies;
 }
 
-const workflowPath = '/api/workflows/supportWorkflow';
-const createRunPath = workflowPath + '/create-run';
-const streamPath = workflowPath + '/stream';
-const studioReadPaths = new Set([
+const studioMetadataPaths = [
   '/api/agents',
   '/api/editor/builder/settings',
   '/api/memory/status',
@@ -25,10 +28,7 @@ const studioReadPaths = new Set([
   '/api/workflows/run-counts',
   '/api/system/packages',
   '/api/system/api-schema',
-  workflowPath,
-  workflowPath + '/runs',
-]);
-const studioRunPath = new RegExp(`^${workflowPath}/runs/[^/]+$`);
+];
 const deploymentIndicators = [
   'MASTRA_CLOUD_API_ENDPOINT',
   'MASTRA_PLATFORM_PROJECT_ID',
@@ -53,21 +53,6 @@ export function permitsLocalStudio(env: NodeJS.ProcessEnv, bindHost: string) {
   );
 }
 
-const studioStreamSchema = z.strictObject({
-  inputData: supportInputSchema,
-  initialState: z.strictObject({}).optional(),
-  requestContext: z.strictObject({ exampleProfile: z.string() }),
-  resourceId: z.string().optional(),
-  // Studio can hide more detail. Correlation IDs and release tags are assigned by the server.
-  tracingOptions: z.strictObject({ hideInput: z.boolean().optional(), hideOutput: z.boolean().optional() }).optional(),
-  perStep: z.boolean().optional(),
-  // Studio previews suspensions without exposing a resume endpoint.
-  closeOnSuspend: z
-    .boolean()
-    .optional()
-    .transform(() => true),
-});
-
 const studioAgentStreamSchema = z.object({
   messages: z.tuple([
     z.object({
@@ -83,7 +68,13 @@ const studioProfileSchema = z.strictObject({ exampleProfile: z.string() });
  * Configures bearer authentication, registered API routes and local Studio access for the demo
  * profiles.
  */
-export function createServer({ env = process.env, registeredAgents, studioChats = {} }: ServerOptions) {
+export function createServer({
+  env = process.env,
+  registeredAgents,
+  studioChats = {},
+  registeredWorkflows = {},
+  studioWorkflows = {},
+}: ServerOptions) {
   // The same host config is consumed by both the dev and built native server.
   const configuredHost = env.MASTRA_HOST || env.HOST;
   const host =
@@ -94,14 +85,39 @@ export function createServer({ env = process.env, registeredAgents, studioChats 
       : configuredHost;
   const localStudio = permitsLocalStudio(env, host ?? '0.0.0.0');
   const agentIds = new Set(Object.values(registeredAgents).map(agent => agent.id));
-  const agentPaths = new Set([...agentIds].map(id => `/api/agents/${id}`));
   const routes = apiRoutes.filter(route => !('requiredAgent' in route) || agentIds.has(route.requiredAgent));
   const chatsByPath = new Map<string, StudioChatPolicy>(
     Object.entries(studioChats)
       .filter(([id]) => agentIds.has(id))
       .map(([id, policy]) => [`/api/agents/${id}/stream`, policy] as const),
   );
-  const studioExecutionPaths = new Set([createRunPath, streamPath, ...chatsByPath.keys()]);
+  const studioReadPaths = new Set([...studioMetadataPaths, ...[...agentIds].map(id => `/api/agents/${id}`)]);
+  const workflowRunLists = new Set<string>();
+  const workflowExecutions = new Map<
+    string,
+    {
+      key: string;
+      isCreateRun: boolean;
+      schema: ReturnType<typeof studioWorkflowStreamSchema>;
+      prepare: StudioWorkflowPolicy['prepare'];
+    }
+  >();
+  const registeredWorkflowIds = new Set(Object.values(registeredWorkflows).map(workflow => workflow.id));
+  for (const [key, policy] of Object.entries(studioWorkflows)) {
+    if (!Object.hasOwn(registeredWorkflows, key)) throw new Error(`Register the Studio workflow "${key}" in Mastra.`);
+    // Native routes resolve workflow IDs before registration keys.
+    if (registeredWorkflowIds.has(key) && registeredWorkflows[key].id !== key) {
+      throw new Error(`Studio workflow key "${key}" matches another workflow's ID.`);
+    }
+    const path = `/api/workflows/${encodeURIComponent(key)}`;
+    const runList = path + '/runs';
+    studioReadPaths.add(path);
+    studioReadPaths.add(runList);
+    workflowRunLists.add(runList);
+    const execution = { key, schema: studioWorkflowStreamSchema(policy), prepare: policy.prepare };
+    workflowExecutions.set(path + '/create-run', { ...execution, isCreateRun: true });
+    workflowExecutions.set(path + '/stream', { ...execution, isCreateRun: false });
+  }
   const tokens: Record<string, DemoUser> = Object.create(null);
   const profiles = new Map<string, DemoUser>();
   for (const [id, { tokenEnv, ...profile }] of Object.entries(exampleProfiles)) {
@@ -124,10 +140,11 @@ export function createServer({ env = process.env, registeredAgents, studioChats 
       const { pathname } = new URL(raw.url);
       if (routes.some(route => route.method === raw.method && route.path === pathname)) return true;
       if (!localStudio) return false;
-      if (raw.method === 'POST') return studioExecutionPaths.has(pathname);
+      if (raw.method === 'POST') return chatsByPath.has(pathname) || workflowExecutions.has(pathname);
       return (
         raw.method === 'GET' &&
-        (studioReadPaths.has(pathname) || agentPaths.has(pathname) || studioRunPath.test(pathname))
+        (studioReadPaths.has(pathname) ||
+          (!pathname.endsWith('/') && workflowRunLists.has(pathname.slice(0, pathname.lastIndexOf('/')))))
       );
     },
   });
@@ -135,7 +152,11 @@ export function createServer({ env = process.env, registeredAgents, studioChats 
   const middleware: MiddlewareHandler = async (c, next) => {
     // This development helper is registered outside native route authentication.
     if (c.req.path === '/__restart-active-workflow-runs') return c.json({ error: 'Execution is not allowed.' }, 403);
-    if (c.req.method !== 'POST' || !studioExecutionPaths.has(c.req.path)) return next();
+    if (c.req.method !== 'POST') return next();
+    const { pathname, search, searchParams } = new URL(c.req.url);
+    const chatPolicy = chatsByPath.get(pathname);
+    const workflowExecution = workflowExecutions.get(pathname);
+    if (!chatPolicy && !workflowExecution) return next();
     if (!localStudio) return c.json({ error: 'Studio execution requires a local development launch.' }, 403);
 
     // User middleware precedes native per-route auth. Verify credentials before reading any run.
@@ -149,10 +170,9 @@ export function createServer({ env = process.env, registeredAgents, studioChats 
       return c.json({ error: 'A JSON request body is required.' }, 400);
     }
 
-    const chatPolicy = chatsByPath.get(c.req.path);
     if (chatPolicy) {
       const parsed = studioAgentStreamSchema.safeParse(body);
-      if (!parsed.success || new URL(c.req.url).search) {
+      if (!parsed.success || search) {
         return c.json({ error: 'Send one text message in the request body.' }, 400);
       }
       const content = parsed.data.messages[0].content;
@@ -180,33 +200,40 @@ export function createServer({ env = process.env, registeredAgents, studioChats 
       return next();
     }
 
-    const isCreateRun = c.req.path === createRunPath;
+    if (!workflowExecution) return next();
+    const { key, isCreateRun, schema, prepare } = workflowExecution;
     if (isCreateRun && typeof body === 'object' && body && 'runId' in body) {
       return c.json({ error: 'Send an existing run ID in the query.' }, 400);
     }
-    const runIds = new URL(c.req.url).searchParams.getAll('runId');
+    const runIds = searchParams.getAll('runId');
     // Native creation mints the ID and binds the run to the authenticated principal.
     if (isCreateRun && runIds.length === 0) return next();
 
     const runId = runIds[0];
     if (runIds.length !== 1 || !runId) return c.json({ error: 'Provide one newly created workflow run ID.' }, 400);
-    const workflow = c.get('mastra').getWorkflow('supportWorkflow');
+    const workflow = c.get('mastra').getWorkflow(key);
     const run = await workflow.getWorkflowRunById(runId, { withNestedWorkflows: false });
     if (!run || run.resourceId !== user.id) return c.json({ error: 'Workflow run not found.' }, 404);
     if (run.status !== 'pending') return c.json({ error: 'Only a fresh pending workflow run can be streamed.' }, 409);
     // The Studio client obtains a handle again between creating and streaming a run.
     if (isCreateRun) return c.json({ runId });
 
-    const parsed = studioStreamSchema.safeParse(body);
-    const subject = parsed.success ? profiles.get(parsed.data.requestContext.exampleProfile) : undefined;
-    if (!parsed.success || !subject)
-      return c.json({ error: 'Use a support message and an example profile with empty initial state.' }, 400);
+    const parsed = await schema.safeParseAsync(body);
+    if (!parsed.success) return c.json({ error: 'Invalid workflow inputs or execution options.' }, 400);
+    const { requestContext, resourceId: _resourceId, ...streamOptions } = parsed.data;
+    const profileId = requestContext?.exampleProfile;
     // Native ownership uses the signed-in principal, independently of the selected example subject.
     // Native atomic start handles concurrent starts after this preflight check.
-    createSupportWorkflowContext(subject, c.get('requestContext'));
+    const denial = await prepare?.({
+      user,
+      exampleProfile: profileId === undefined ? undefined : profiles.get(profileId),
+      requestContext: c.get('requestContext'),
+      signal: c.req.raw.signal,
+    });
+    if (denial) return c.json({ error: denial.error }, denial.status);
     const headers = new Headers(c.req.raw.headers);
     headers.delete('content-length');
-    c.req.raw = new Request(c.req.raw, { headers, body: JSON.stringify(parsed.data) });
+    c.req.raw = new Request(c.req.raw, { headers, body: JSON.stringify(streamOptions) });
     return next();
   };
 
