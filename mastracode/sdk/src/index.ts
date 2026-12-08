@@ -161,6 +161,7 @@ import { syncGateways } from './utils/gateway-sync.js';
 import { openLocalObservabilityStore } from './utils/local-observability.js';
 import { registerSessionAndWaitForMaintenance, UNKNOWN_OWNER, unregisterSession } from './utils/maintenance-lock.js';
 import { createResourceNotificationDispatcher, shouldHoldNotificationDelivery } from './utils/notification-dispatch.js';
+import { readNotificationNotBefore } from './utils/notification-not-before.js';
 import {
   detectProject,
   getObservabilityDatabasePath,
@@ -1539,6 +1540,13 @@ export async function createMastraCodeAgentController(config?: MastraCodeConfig)
     notifications: {
       deliveryPolicy: {
         decide: async input => {
+          // Checked first: the no-owner branch below would move the delivery
+          // to now, and resuming an owner for a notification that is not due
+          // yet starts a session for nothing. Once due, the policy runs as usual.
+          const notBefore = readNotificationNotBefore(input.record.metadata);
+          if (notBefore && notBefore.getTime() > input.now.getTime()) {
+            return { action: 'defer', deliverAt: notBefore, reason: 'not-before' };
+          }
           const decision = defaultNotificationDeliveryDecision(input);
           // Without a resourceId there is no session to resolve options from —
           // don't fall through to the active session and wake it under an
@@ -2551,6 +2559,7 @@ export const createMastraCode = bootLocalAgentController;
 export { builtinSubagents, resolveSubagentsSetting } from './agents/subagents/index.js';
 export * from './knowledge-inspector.js';
 export { LOCAL_KNOWLEDGE_ORG_ID } from './knowledge-scope.js';
+export { NOTIFICATION_NOT_BEFORE_METADATA_KEY } from './utils/notification-not-before.js';
 
 /**
  * Programmatic headless API. `runMC` runs an already-built controller/session

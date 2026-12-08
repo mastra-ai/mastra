@@ -98,6 +98,7 @@ const controllerMock = {
   getSession: vi.fn(),
   createSession: vi.fn(),
   getChannels: vi.fn(() => null),
+  getMastra: vi.fn(() => undefined),
 };
 
 // Run-end reports the factory's session reporter is asked to send.
@@ -2942,6 +2943,41 @@ describe('MastraFactory.prepare', () => {
     expect(legacy.status).toBe(308);
     expect(legacy.headers.get('Location')).toBe('/api/mcp');
   });
+
+  it.each(['without auth', 'with auth'] as const)(
+    'refuses factory-session notifications posted to a session through the real server stack, %s',
+    async mode => {
+      // Only the messaging tools may write these: the rate check trusts their sender and slot.
+      const provider = fakeProvider({
+        authenticateToken: vi.fn(async (token: string) =>
+          token === 'sk_live' ? { id: 'user_1', email: 'a@b.com', organizationId: 'org_1' } : null,
+        ),
+      });
+      const config = await prepareFactory({ storage: fakeStorage(), auth: mode === 'with auth' ? provider : null });
+      const server = (config.buildServerConfig as () => ServerConfig)();
+      const apiRoutes = (config.buildApiRoutes as (deps: object) => ApiRoute[])({
+        controller: sessionNotifierStub,
+        authStorage: {},
+      });
+      const app = await createHonoServer(new Mastra({ server: { ...server, apiRoutes } }), { tools: {} });
+      const notify = (source: string) =>
+        app.request('http://localhost/api/agent-controller/code/sessions/session-1/notifications', {
+          method: 'POST',
+          headers: { Authorization: 'Bearer sk_live', 'Content-Type': 'application/json' },
+          body: JSON.stringify({ source, kind: 'message', summary: 'hi', attributes: { 'from-session': 'victim' } }),
+        });
+
+      const reserved = await notify('factory-session');
+      expect(reserved.status).toBe(403);
+      expect(await reserved.json()).toEqual({
+        error: "Only Factory's messaging tools can send factory-session notifications",
+      });
+      // Any other source reaches the route, which parsed the body before looking up the controller.
+      const other = await notify('github');
+      expect(other.status).toBe(404);
+      expect(await other.json()).toMatchObject({ error: 'agent controller "code" not found' });
+    },
+  );
 
   it('lets an MCP client set up with an API key header in through the real server stack', async () => {
     const provider = fakeProvider({

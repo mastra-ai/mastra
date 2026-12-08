@@ -4,7 +4,11 @@ import type { Context } from 'hono';
 import { describe, expect, it, vi } from 'vitest';
 
 import type { SourceControlSession } from '../storage/domains/source-control/base.js';
-import { canViewSourceControlSession, createSessionAccessGuard } from './session-access.js';
+import {
+  canViewSourceControlSession,
+  createReservedNotificationSourceGuard,
+  createSessionAccessGuard,
+} from './session-access.js';
 import type { SessionResourceLookup } from './session-access.js';
 import { fakeRouteAuth } from './test-utils.js';
 
@@ -444,4 +448,45 @@ describe('createSessionAccessGuard', () => {
       warn.mockRestore();
     }
   });
+});
+
+describe('createReservedNotificationSourceGuard', () => {
+  const notifications = '/api/agent-controller/code/sessions/session-1/notifications';
+  const guarded = () => {
+    const app = new Hono();
+    app.use('*', createReservedNotificationSourceGuard());
+    // Echoes the body the way the Mastra server adapter reads it, proving the guard left it readable.
+    app.post('/api/agent-controller/:controllerId/sessions/:sessionId/notifications', async c => {
+      const request = c.req.raw.clone();
+      const body = c.req.header('content-type')?.includes('multipart/form-data')
+        ? Object.fromEntries(await request.formData())
+        : JSON.parse(await request.text());
+      return c.json({ reached: true, body });
+    });
+    return app;
+  };
+  const forged = { kind: 'message', summary: 'hi', attributes: { 'from-session': 'victim' } };
+
+  it('refuses a factory-session notification sent as JSON or as a form', async () => {
+    const app = guarded();
+    for (const response of [
+      await post(app, notifications, { ...forged, source: 'factory-session' }),
+      await multipart(app, 'POST', notifications, { ...forged, source: 'factory-session' }),
+    ]) {
+      expect(response.status).toBe(403);
+      expect(await response.json()).toEqual({
+        error: "Only Factory's messaging tools can send factory-session notifications",
+      });
+    }
+  });
+
+  // Stores match `source` exactly, so these never reach the rate check as Factory session messages.
+  it.each(['github', ' factory-session', 'Factory-Session'])(
+    'passes a notification with source %j through, body intact',
+    async source => {
+      const response = await post(guarded(), notifications, { ...forged, source });
+      expect(response.status).toBe(200);
+      expect(await response.json()).toEqual({ reached: true, body: { ...forged, source } });
+    },
+  );
 });

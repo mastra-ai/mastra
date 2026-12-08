@@ -161,7 +161,11 @@ import { ProjectRoutes } from './routes/projects.js';
 import { tenantOrgId } from './routes/provider-credentials.js';
 import { createRunStopMarker } from './routes/run-stop-marker.js';
 import { SandboxEnvRoutes } from './routes/sandbox-envs.js';
-import { canViewSourceControlSession, createSessionAccessGuard } from './routes/session-access.js';
+import {
+  canViewSourceControlSession,
+  createReservedNotificationSourceGuard,
+  createSessionAccessGuard,
+} from './routes/session-access.js';
 import { assembleFactoryApiRoutes, buildIntegrationContext } from './routes/surface.js';
 import type { FactoryApiRoutesDeps } from './routes/surface.js';
 import { TelemetryRoutes } from './routes/telemetry.js';
@@ -1571,9 +1575,9 @@ export class MastraFactory {
       : undefined;
     // Factory messaging needs the controller and its notifications store, which exist once the mount is up.
     const factoryMessaging = async () => {
-      const controller = this.#prepared?.base.controller;
-      const notifications = await controller?.getMastra()?.getStorage()?.getStore('notifications');
-      return controller && notifications ? { controller, notifications } : null;
+      const base = this.#prepared?.base;
+      const notifications = await base?.controller.getMastra()?.getStorage()?.getStore('notifications');
+      return base && notifications ? { controller: base.controller, notifications, agent: base.codeAgent } : null;
     };
     const factoryReporting = async (): Promise<FactoryReporting | null> => {
       const messaging = await factoryMessaging();
@@ -2835,6 +2839,7 @@ export class MastraFactory {
             return {
               middleware: [
                 ...timing,
+                createReservedNotificationSourceGuard(),
                 boardRunGuard,
                 sessionActivity,
                 runStopMarker,
@@ -2852,6 +2857,7 @@ export class MastraFactory {
           // middleware sets `c.set('mastra', mastra)` and BEFORE routes, so:
           //   1. gate   — validates the auth session, stashes the user, and 401s /
           //               redirects unauthenticated requests. Skips public `/auth/*`.
+          //      (then the reserved notification source guard, as without auth)
           //   2. access — 404s requests addressing another user's private session.
           //   3. primers — hydrate the caller's model-credential and custom
           //               provider snapshots so the request's first model call
@@ -2865,6 +2871,7 @@ export class MastraFactory {
             middleware: [
               ...timing,
               createFactoryAuthGate(auth, authOptions),
+              createReservedNotificationSourceGuard(),
               boardRunGuard,
               createSessionAccessGuard({
                 auth: routeAuth,
@@ -3126,6 +3133,7 @@ export class MastraFactory {
     }
     await timedPhase('finalize.controller', () => this.#prepared!.finalize());
     await this.#environmentBuilds?.probeSchedules();
+    await this.#warnIfDeferredNotificationsCannotDispatch();
     // Results written while no process was watching are caught up by the
     // dispatcher's first tick, in the background. Awaiting that walk here held
     // boot for one sequential pass over every active binding.
@@ -3150,6 +3158,27 @@ export class MastraFactory {
     if (bootDiagnosticsEnabled && this.#prepareStartedAt !== undefined)
       logTiming(`boot ${Math.round(performance.now() - this.#prepareStartedAt)}ms`);
     if (process.env.MASTRA_FACTORY_DEV === 'true') void logIntegrationSummary(this.#integrations);
+  }
+
+  /**
+   * Session messages past the rate cap wait as deferred notifications, which
+   * the core notification dispatch schedule delivers; it needs the storage's
+   * schedules domain. Without a pubsub this process also delivers them itself,
+   * but only for sessions loaded here: bringing an unloaded session back is
+   * the schedule's job. Every shipped storage has the domain. A host with no
+   * storage yet has nothing to check.
+   */
+  async #warnIfDeferredNotificationsCannotDispatch(): Promise<void> {
+    const storage = this.#prepared?.base.controller.getMastra()?.getStorage();
+    if (!storage || (await storage.getStore('schedules'))) return;
+    console.warn(
+      this.#config.pubsub
+        ? '[factory] the storage has no schedules domain, so deferred notifications are never delivered. ' +
+            'Session messages held back by the rate cap stay pending. Use a storage adapter that implements schedules.'
+        : '[factory] the storage has no schedules domain, so deferred notifications only reach sessions loaded ' +
+            'in this process. Session messages held back by the rate cap for any other session stay pending. ' +
+            'Use a storage adapter that implements schedules.',
+    );
   }
 
   /** Once a minute, an engine that keeps deadlines looks at the cards past theirs. */
