@@ -506,6 +506,44 @@ describe('Environment builds', () => {
     expect(within(logRow(view, 'Optimizing') as HTMLElement).getByLabelText('Optimize')).toBeInTheDocument();
   });
 
+  it("ends a failed setup's output with its exit code", async () => {
+    const holder = {
+      environment: environmentPayload({ build: { buildId: 'bld-1', attemptedAt: '2026-10-08T10:00:00Z' } }),
+    };
+    useFactory();
+    useEnvironment(holder);
+    const log = [
+      "[2026-10-08T10:00:00.000Z] [info] [builder 11/14] RUN sh .mastra-sandbox/mastra-repo setup site 'echo reading && cat site.json'",
+      '[2026-10-08T10:00:00.100Z] [info] [builder 11/14] [stdout]: reading',
+      '[2026-10-08T10:00:00.200Z] [info] [builder 11/14] [stderr]: cat: site.json: No such file or directory',
+      '[2026-10-08T10:00:00.300Z] [info] [builder 11/14] [stdout]: ::mastra-repo-result {"repo":"site","step":"setup","status":"failed","path":"/workspace/site","exitCode":1}',
+    ];
+    server.use(
+      http.get(`${ENVIRONMENT_URL}/builds/:buildId`, ({ params, request }) => {
+        const offset = new URL(request.url).searchParams.get('logsOffset');
+        const logs = offset === null ? undefined : log.slice(Number(offset));
+        return HttpResponse.json({ build: { buildId: params.buildId, status: 'ready', ...(logs ? { logs } : {}) } });
+      }),
+    );
+
+    renderEnvironmentSettings();
+    const user = userEvent.setup();
+    await user.click(await screen.findByRole('button', { name: 'Build bld-1' }));
+
+    const view = await screen.findByRole('region', { name: 'Build log' });
+    await waitFor(() =>
+      expect(logMessages(view)).toEqual([
+        '11/14 site Setup failed echo reading && cat site.json',
+        '[stdout] reading',
+        '[stderr] cat: site.json: No such file or directory',
+        'Exited with code 1',
+      ]),
+    );
+    expect(
+      within(logRow(view, 'site Setup failed') as HTMLElement).getByLabelText('Setup failed with exit code 1'),
+    ).toBeInTheDocument();
+  });
+
   it('streams a running build log by reading from where the last read ended', async () => {
     const holder = {
       environment: environmentPayload({ build: { buildId: 'bld-1', attemptedAt: '2026-10-08T10:00:00Z' } }),
