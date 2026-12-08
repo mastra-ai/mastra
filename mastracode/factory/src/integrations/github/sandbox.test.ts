@@ -1401,6 +1401,32 @@ describe('sh transport retry', () => {
     }
   });
 
+  it('names the full budget when a setup command times out after a retried transport error', async () => {
+    vi.useFakeTimers();
+    try {
+      const sandbox = new FakeSandbox();
+      let attempts = 0;
+      // The proxy fails once while the VM comes up, then the command hangs.
+      sandbox.executeCommand = () => {
+        attempts += 1;
+        if (attempts === 1) {
+          return Promise.reject(Object.assign(new Error('Platform proxy request failed with 503'), { status: 503 }));
+        }
+        return new Promise<never>(() => {});
+      };
+
+      const outcome = runSetupCommand(sandbox, '/workspace/worktrees/feat-x', 'pnpm i').catch(e => e);
+      await vi.advanceTimersByTimeAsync(15 * 60_000 + 1_000);
+      const err = await outcome;
+
+      expect(attempts).toBe(2);
+      expect(err).toBeInstanceOf(SetupCommandError);
+      expect(err.message).toBe('Setup command timed out after 900s');
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
   it('gives up after exhausting retries on persistent 5xx transport errors', async () => {
     vi.useFakeTimers();
     try {
