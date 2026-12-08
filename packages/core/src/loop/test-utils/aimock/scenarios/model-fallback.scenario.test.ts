@@ -328,4 +328,30 @@ describeForAllEngines('AIMock loop scenario: model fallback list', engine => {
     expect(calledModels(requests)).toEqual(['primary-model', 'fallback-model']);
     expect(object).toEqual({ reply: 'hi' });
   });
+
+  // Durable engines decide the null transform once per run, from every model in the list, so a
+  // configured strict fallback still turns the non-strict primary's null into undefined there.
+  const itKeepsNonStrictNull = engine === 'normal' || engine === 'fs' ? it : it.fails;
+  itKeepsNonStrictNull('keeps a non-strict model null when a strict fallback is configured', async () => {
+    const primary = createOpenAICompatible({ name: 'vllm', apiKey: 'test-key', baseURL: `${getMock().url}/v1` });
+    const fallback = createOpenAI({ apiKey: 'test-key', baseURL: `${getMock().url}/v1` });
+    const { output, requests } = await runLoopScenario({
+      engine,
+      errorProcessors: [],
+      llm: getMock(),
+      prompt: 'Reply with a structured object.',
+      structuredOutput: { schema: z.object({ reply: z.string(), note: z.string().nullish() }) },
+      model: () => [
+        { id: 'primary-model', model: primary.chatModel('primary-model'), maxRetries: 0 },
+        { id: 'fallback-model', model: fallback('fallback-model'), maxRetries: 0 },
+      ],
+      fixtures: llm => {
+        llm.on({ endpoint: 'chat', model: 'primary-model' }, { content: JSON.stringify({ reply: 'hi', note: null }) });
+      },
+    });
+
+    const object = await (output as unknown as { object: Promise<unknown> }).object.catch((error: unknown) => error);
+    expect(calledModels(requests)).toEqual(['primary-model']);
+    expect(object).toEqual({ reply: 'hi', note: null });
+  });
 });

@@ -2,7 +2,6 @@
 
 import type { UIMessage } from '@internal/ai-sdk-v4';
 import type { ModelMessage } from '@internal/ai-sdk-v5';
-import { wrapSchemaWithNullTransform } from '@mastra/schema-compat';
 import type { StandardSchemaWithJSON } from '@mastra/schema-compat/schema';
 import type { JSONSchema7 } from 'json-schema';
 import { z } from 'zod/v4';
@@ -282,7 +281,7 @@ import {
   newestLogIndex,
 } from './durable/stream-adapter';
 import { threadPartsOfEvent } from './durable/stream-parts';
-import { needsNullToUndefined, toLiveStructuredOutputSchema } from './durable/structured-output-null-transform';
+import { toLiveStructuredOutputSchema } from './durable/structured-output-null-transform';
 import type {
   DurableAgentRecoveredRun,
   DurableAgentListActiveRunsOptions,
@@ -9298,35 +9297,6 @@ export class Agent<
       !isGatewayModel
     ) {
       this.logger.warn('No memory is configured but resourceId and threadId were passed in args', { agent: this.name });
-    }
-
-    // Apply null→undefined transform for OpenAI structured output validation.
-    // OpenAI strict mode sends null for optional fields, but schemas like Zod's .optional()
-    // reject null. The wrapper transforms null→undefined for non-required fields before
-    // validation, working with any schema type (Zod, ArkType, JSON Schema, etc.).
-    //
-    // Enabled when the main model or any fallback model uses strict mode, since a strict fallback
-    // answers optional fields with null too.
-    //
-    // Skip when structuredOutput.model is provided because the StructuredOutputProcessor will
-    // create its own inner agent call, which will apply its own transform.
-    if ('structuredOutput' in options && options.structuredOutput?.schema && !options.structuredOutput?.model) {
-      const providerOptions = options.providerOptions;
-      if (
-        llm
-          .getModels()
-          .some(candidate =>
-            needsNullToUndefined(candidate.model, mergeProviderOptions(providerOptions, candidate.providerOptions)),
-          )
-      ) {
-        options = {
-          ...options,
-          structuredOutput: {
-            ...options.structuredOutput,
-            schema: wrapSchemaWithNullTransform(options.structuredOutput.schema as any) as any,
-          },
-        };
-      }
     }
 
     const runId =
