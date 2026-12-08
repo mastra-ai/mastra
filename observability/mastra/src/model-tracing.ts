@@ -591,7 +591,7 @@ export class ModelSpanTracker {
         spanOptions.attributes.timeToFirstTokenMs = this.#timeToFirstTokenMs;
       }
       spanOptions.attributes.usage = extractUsageMetrics(usage, providerMetadata);
-      // ponytail: usage is summed over the generation, so it gets the fast price only when every
+      // Usage is summed over the generation, so it gets the fast price only when every
       // call ran fast. A mix of speeds keeps the standard price.
       const callMetadata = stepProviderMetadata ?? [providerMetadata];
       if (callMetadata.length > 0 && callMetadata.every(isFastMode)) spanOptions.attributes.fastMode = true;
