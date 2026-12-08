@@ -1,8 +1,10 @@
 import { FactoryStorage, UniqueViolationError } from '@mastra/core/storage';
 import type {
   CollectionColumnSpec,
+  CollectionIndexSpec,
   CollectionListOptions,
   CollectionSchema,
+  CollectionUniqueIndexSpec,
   CollectionValue,
   CollectionWhere,
   FactoryAuthDatabase,
@@ -19,18 +21,31 @@ import { PostgresStore } from './index';
 
 export { guardCheckedOutClientErrors } from '../shared/pool-error-guard';
 
-export type PgFactoryStorageConfig =
-  | {
-      connectionString: string;
-      /** Identifier for the wrapped agent-state store. @default 'pg-factory' */
-      id?: string;
-      /** Retention config forwarded to the wrapped {@link PostgresStore}. */
-      retention?: RetentionConfig;
-    }
-  | {
-      /** Wrap an existing store; its pool is shared for app-table ops. */
-      store: PostgresStore;
-    };
+interface PgFactoryStorageOptions {
+  /**
+   * Register collections without creating or altering their tables. For databases whose tables
+   * are kept current elsewhere (migrated at deploy, or behind a schema version the caller checks),
+   * so opening the store costs no DDL round trips or table locks. Domains' own `init()` steps,
+   * such as backfills, still run. Independent of the wrapped store's `disableInit`.
+   * @default false
+   */
+  disableInit?: boolean;
+}
+
+export type PgFactoryStorageConfig = PgFactoryStorageOptions &
+  (
+    | {
+        connectionString: string;
+        /** Identifier for the wrapped agent-state store. @default 'pg-factory' */
+        id?: string;
+        /** Retention config forwarded to the wrapped {@link PostgresStore}. */
+        retention?: RetentionConfig;
+      }
+    | {
+        /** Wrap an existing store; its pool is shared for app-table ops. */
+        store: PostgresStore;
+      }
+  );
 
 const IDENTIFIER_RE = /^[A-Za-z_][A-Za-z0-9_]*$/;
 const PG_UNIQUE_VIOLATION = '23505';
@@ -44,6 +59,42 @@ const COLUMN_DDL: Record<CollectionColumnSpec['type'], string> = {
   timestamp: 'TIMESTAMPTZ',
   'uuid-pk': 'UUID',
 };
+
+/**
+ * Copies a declared schema by reading each field, so getter-backed schemas copy too
+ * (structuredClone skips prototype getters), and freezes the copy.
+ */
+function snapshotSchema(declared: CollectionSchema): CollectionSchema {
+  // Built from entries, not by assignment, so a column named `__proto__` stays an own key.
+  const columns: Record<string, CollectionColumnSpec> = Object.fromEntries(
+    Object.entries(declared.columns).map(([name, spec]) => [
+      name,
+      Object.freeze({
+        type: spec.type,
+        nullable: spec.nullable,
+        primaryKey: spec.primaryKey,
+        default: spec.default,
+      }),
+    ]),
+  );
+  const uniqueIndexes = declared.uniqueIndexes?.map(index =>
+    Object.freeze({
+      name: index.name,
+      columns: Object.freeze([...index.columns]) as string[],
+      whereNotNull: index.whereNotNull,
+      whereNull: index.whereNull,
+    }),
+  );
+  const indexes = declared.indexes?.map(index =>
+    Object.freeze({ name: index.name, columns: Object.freeze([...index.columns]) as string[] }),
+  );
+  return Object.freeze({
+    name: declared.name,
+    columns: Object.freeze(columns),
+    uniqueIndexes: uniqueIndexes && (Object.freeze(uniqueIndexes) as CollectionUniqueIndexSpec[]),
+    indexes: indexes && (Object.freeze(indexes) as CollectionIndexSpec[]),
+  });
+}
 
 function assertIdentifier(kind: string, name: string): void {
   if (!IDENTIFIER_RE.test(name)) {
@@ -555,8 +606,12 @@ export class PgFactoryStorage extends FactoryStorage {
   }
 
   async ensureCollections(schemas: CollectionSchema[]): Promise<void> {
-    for (const schema of schemas) {
-      await this.#ensureCollection(schema);
+    for (const declared of schemas) {
+      // Identifiers are interpolated into SQL here and in every later query, so validate and use
+      // one private copy the caller cannot change once validated.
+      const schema = snapshotSchema(declared);
+      this.#validateCollection(schema);
+      if (!this.#config.disableInit) await this.#ensureCollection(schema);
       this.#schemas.set(schema.name, schema);
     }
   }
@@ -590,10 +645,21 @@ export class PgFactoryStorage extends FactoryStorage {
     return ddl;
   }
 
-  async #ensureCollection(schema: CollectionSchema): Promise<void> {
+  #validateCollection(schema: CollectionSchema): void {
     assertIdentifier('collection', schema.name);
     primaryKeyOf(schema); // validates exactly one pk
+    for (const name of Object.keys(schema.columns)) assertIdentifier('column', name);
+    for (const index of [...(schema.uniqueIndexes ?? []), ...(schema.indexes ?? [])]) {
+      assertIdentifier('index', index.name);
+      index.columns.forEach(column => assertIdentifier('column', column));
+    }
+    for (const index of schema.uniqueIndexes ?? []) {
+      if (index.whereNotNull) assertIdentifier('column', index.whereNotNull);
+      if (index.whereNull) assertIdentifier('column', index.whereNull);
+    }
+  }
 
+  async #ensureCollection(schema: CollectionSchema): Promise<void> {
     const columns = Object.entries(schema.columns).map(([name, spec]) => this.#columnDdl(name, spec));
     await this.#pool.query(`CREATE TABLE IF NOT EXISTS "${schema.name}" (${columns.join(', ')})`);
 
@@ -645,14 +711,10 @@ export class PgFactoryStorage extends FactoryStorage {
     }
 
     for (const index of schema.uniqueIndexes ?? []) {
-      assertIdentifier('index', index.name);
-      index.columns.forEach(column => assertIdentifier('column', column));
       let where = '';
       if (index.whereNotNull) {
-        assertIdentifier('column', index.whereNotNull);
         where = ` WHERE "${index.whereNotNull}" IS NOT NULL`;
       } else if (index.whereNull) {
-        assertIdentifier('column', index.whereNull);
         where = ` WHERE "${index.whereNull}" IS NULL`;
       }
       await this.#pool.query(
@@ -662,8 +724,6 @@ export class PgFactoryStorage extends FactoryStorage {
       );
     }
     for (const index of schema.indexes ?? []) {
-      assertIdentifier('index', index.name);
-      index.columns.forEach(column => assertIdentifier('column', column));
       await this.#pool.query(
         `CREATE INDEX IF NOT EXISTS "${index.name}" ON "${schema.name}" (${index.columns
           .map(c => `"${c}"`)

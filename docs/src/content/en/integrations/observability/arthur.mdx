@@ -32,7 +32,7 @@ Arthur Engine associates traces with tasks in two ways:
 - **By service name**: Set `serviceName` in the observability config. Arthur Engine automatically routes traces to the task matching that name, creating it if needed.
 - **By task ID**: Pass a pre-existing `taskId` to the exporter to send traces to a specific task directly.
 
-If both are provided, `taskId` takes precedence.
+If both are provided, Arthur Engine routes traces by `serviceName` and ignores `taskId`.
 
 ### Environment variables
 

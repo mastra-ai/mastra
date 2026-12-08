@@ -1,9 +1,10 @@
 import { createPrivateKey, generateKeyPairSync } from 'node:crypto';
 import { describe, expect, it, vi, afterEach } from 'vitest';
-
 import { fakeRouteAuth } from '../../routes/test-utils.js';
+
 import { createStateSigner } from '../../state-signing.js';
 import { createFactoryStorageForTests } from '../../storage/test-utils.js';
+import { defaultGithubRules } from './default-rules.js';
 import { GithubIntegration, narrowRepos, normalizePrivateKey } from './integration.js';
 import { openPullRequestLister } from './rules.js';
 
@@ -35,7 +36,7 @@ function pullRequestData() {
     body: 'Ready to ship',
     state: 'open',
     base: { ref: 'main' },
-    head: { ref: 'feat/intake', sha: 'abc123' },
+    head: { ref: 'feat/intake', sha: 'abc123', repo: { id: 42 } },
     draft: false,
     merged: false,
     mergeable: true,
@@ -110,24 +111,14 @@ describe('narrowRepos', () => {
 });
 
 describe('GithubIntegration constructor', () => {
-  it('isolates frozen event handlers between installations and caller mutations', () => {
-    const handler = vi.fn();
-    const rules = { issueOpened: handler, issueClosed: null };
-    const first = new GithubIntegration({ ...validConfig(), rules });
-    rules.issueOpened = vi.fn();
-    const second = new GithubIntegration(validConfig());
-    expect(first.rules.issueOpened).toBe(handler);
-    expect(first.rules.issueClosed).toBeNull();
-    expect(second.rules.issueOpened).not.toBe(handler);
-    expect(second.rules.issueClosed).toBeTypeOf('function');
-    expect(Object.isFrozen(first.rules)).toBe(true);
-    expect(first.rules).not.toBe(second.rules);
+  it('rejects the removed rules option', () => {
+    expect(() => new GithubIntegration({ ...validConfig(), rules: {} } as never)).toThrow("GithubIntegration: 'rules' was removed.");
   });
 
-  it('rejects invalid event overrides at construction', () => {
-    // @ts-expect-error Verify JavaScript configuration validation.
-    expect(() => new GithubIntegration({ ...validConfig(), rules: { issueOpened: false } })).toThrow();
+  it('runs the built-in rules', () => {
+    expect(new GithubIntegration(validConfig()).rules).toBe(defaultGithubRules);
   });
+
   it('constructs from a full config', () => {
     const github = new GithubIntegration(validConfig());
     expect(github.id).toBe('github');
@@ -696,7 +687,11 @@ describe('GithubIntegration capability surface', () => {
     const connection = { type: 'app-installation' as const, installationId: 7 };
     const ref = { connection, sourceId: 'acme/app', pullRequestId: '34' };
 
-    await expect(github.versionControl.getPullRequest(ref)).resolves.toMatchObject({ id: '34', state: 'open' });
+    await expect(github.versionControl.getPullRequest(ref)).resolves.toMatchObject({
+      id: '34',
+      state: 'open',
+      headRepositoryExternalId: '42',
+    });
     await expect(
       github.versionControl.createPullRequest({
         connection,

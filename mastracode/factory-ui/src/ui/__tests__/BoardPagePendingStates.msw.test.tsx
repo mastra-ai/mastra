@@ -7,6 +7,7 @@ import { createMemoryRouter, matchRoutes, RouterProvider } from 'react-router';
 import { describe, expect, it } from 'vitest';
 
 import { queryKeys } from '../../api/keys';
+import { workBoardInfo } from '../../../e2e/ui/board-catalog';
 import { listedRepository } from '../../../e2e/ui/factory-projects';
 import { pushableFeedStream } from '../../../e2e/ui/feed-stream';
 import { server } from '../../../e2e/ui/msw-server';
@@ -495,6 +496,100 @@ describe('Board card pending states', () => {
     expect(within(moved).queryByText('Agent run ended in error')).not.toBeInTheDocument();
   });
 
+  it('reenters a later held phase on a board without a pull request loop', async () => {
+    stubBoardEndpoints();
+    const requests: unknown[] = [];
+    const ineligibleReads: string[] = [];
+    const { flow: _flow, ...boardWithoutLoop } = workBoardInfo;
+    server.use(
+      http.get(`${TEST_BASE_URL}/web/factory/projects/${FACTORY_ID}/boards`, () =>
+        HttpResponse.json({
+          boards: [
+            {
+              ...boardWithoutLoop,
+              flow: {},
+              phases: boardWithoutLoop.phases
+                .toSorted((a, b) => Number(b.id === 'triage') - Number(a.id === 'triage'))
+                .map(phase =>
+                  phase.id === 'triage'
+                    ? { ...phase, transitions: [], nextPhases: [], title: 'No-loop Triage' }
+                    : phase,
+                ),
+            },
+          ],
+        }),
+      ),
+      http.get(`${TEST_BASE_URL}/web/factory/projects/${FACTORY_ID}/work-items`, () =>
+        HttpResponse.json({
+          workItems: [
+            { ...workItem, stages: ['triage', 'execute'] },
+            { ...workItem, id: 'done-item', sourceKey: 'github-issue:2', title: 'Done item', stages: ['done'] },
+            { ...workItem, id: 'resting-item', sourceKey: 'github-issue:3', title: 'Resting item', stages: ['intake'] },
+          ],
+        }),
+      ),
+      http.get(`${TEST_BASE_URL}/web/factory/projects/${FACTORY_ID}/work-items/${ITEM_ID}/run-state`, () =>
+        HttpResponse.json({
+          runState: { state: 'needs_attention', phase: 'execute', attempts: 1, probes: 0 },
+        }),
+      ),
+      http.get(`${TEST_BASE_URL}/web/factory/projects/${FACTORY_ID}/work-items/:itemId/run-state`, ({ params }) => {
+        ineligibleReads.push(String(params.itemId));
+        return HttpResponse.json({ runState: null });
+      }),
+      http.post(
+        `${TEST_BASE_URL}/web/factory/projects/${FACTORY_ID}/work-items/${ITEM_ID}/transition`,
+        async ({ request }) => {
+          requests.push(await request.json());
+          return HttpResponse.json({
+            result: {
+              status: 'accepted',
+              transitionId: 'retry',
+              itemId: ITEM_ID,
+              revision: 2,
+              stage: 'execute',
+              decisions: [],
+            },
+          });
+        },
+      ),
+    );
+    const user = userEvent.setup();
+    const { client } = renderWorkBoard();
+    expect(await screen.findByText('No-loop Triage')).toBeVisible();
+    const retry = await screen.findByRole('button', { name: 'Retry interrupted run' });
+    await user.click(retry);
+    await waitFor(() => expect(requests).toEqual([expect.objectContaining({ stage: 'execute', reenter: true })]));
+    await waitForMutationsIdle(client);
+    expect(screen.getByRole('article', { name: 'Done item' })).toBeVisible();
+    expect(screen.getByRole('article', { name: 'Resting item' })).toBeVisible();
+    expect(ineligibleReads).toEqual([]);
+  });
+
+  it('does not offer phase reentry for an interruption in a previous phase', async () => {
+    stubBoardEndpoints();
+    let reads = 0;
+    server.use(
+      http.get(`${TEST_BASE_URL}/web/factory/projects/${FACTORY_ID}/work-items/${ITEM_ID}/run-state`, () => {
+        reads += 1;
+        return HttpResponse.json({
+          runState: {
+            state: 'needs_attention',
+            phase: 'intake',
+            reason: 'Previous phase interrupted',
+            attempts: 1,
+            probes: 0,
+          },
+        });
+      }),
+    );
+    const { client } = renderWorkBoard();
+    const card = await screen.findByRole('article', { name: 'Fix login bug' });
+    await waitFor(() => expect(reads).toBeGreaterThan(0));
+    await waitFor(() => expect(client.isFetching()).toBe(0));
+    expect(within(card).queryByRole('button', { name: 'Retry interrupted run' })).not.toBeInTheDocument();
+  });
+
   it("keeps the generic failure until the card's board run records the failure the card shows", async () => {
     stubBoardEndpoints();
     const failed = {
@@ -551,6 +646,7 @@ describe('Board card pending states', () => {
     // Once the run records the refusal, its reason is the card's.
     runState = {
       ...runState,
+      phase: 'triage',
       attempts: 1,
       failure: 'forbidden',
       reason: "A board rule refused the run's move: the board refused the move",
@@ -560,6 +656,7 @@ describe('Board card pending states', () => {
     expect(
       await within(refused).findByText("A board rule refused the run's move: the board refused the move"),
     ).toBeVisible();
+    expect(within(refused).queryByRole('button', { name: 'Retry interrupted run' })).not.toBeInTheDocument();
   });
 
   it('opens the session a card shows from the card itself', async () => {

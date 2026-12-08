@@ -7,7 +7,7 @@ description: "Browse AIGROW model IDs, capabilities, context windows, and pricin
 
 # <img src="https://models.dev/logos/aigrow.svg" alt="AIGROW logo" className="inline w-8 h-8 mr-2 align-middle dark:invert dark:brightness-0 dark:contrast-200" />AIGROW
 
-Access 9 AIGROW models through Mastra's model router. Authentication is handled automatically using the `AIGROW_API_KEY` environment variable.
+Access 18 AIGROW models through Mastra's model router. Authentication is handled automatically using the `AIGROW_API_KEY` environment variable.
 
 Learn more in the [AIGROW documentation](https://aigrow.gg/ai-api/guide).
 
@@ -30,7 +30,7 @@ const response = await agent.generate("Hello!");
 
 // Stream a response
 const stream = await agent.stream("Tell me a story");
-for await (const chunk of stream) {
+for await (const chunk of stream.textStream) {
   console.log(chunk);
 }
 ```
@@ -70,6 +70,18 @@ Mastra uses the OpenAI-compatible `/chat/completions` endpoint. Some provider-sp
     "outputCost": 16
   },
   {
+    "model": "aigrow/claude-haiku-5.5",
+    "imageInput": true,
+    "audioInput": false,
+    "videoInput": false,
+    "toolUsage": true,
+    "reasoning": true,
+    "contextWindow": 1000000,
+    "maxOutput": 128000,
+    "inputCost": 0.04,
+    "outputCost": 0.2
+  },
+  {
     "model": "aigrow/claude-opus-5.5",
     "imageInput": true,
     "audioInput": false,
@@ -94,6 +106,18 @@ Mastra uses the OpenAI-compatible `/chat/completions` endpoint. Some provider-sp
     "outputCost": 4
   },
   {
+    "model": "aigrow/gemini-3.8-flash",
+    "imageInput": true,
+    "audioInput": false,
+    "videoInput": false,
+    "toolUsage": true,
+    "reasoning": true,
+    "contextWindow": 1048576,
+    "maxOutput": 65536,
+    "inputCost": 0.375,
+    "outputCost": 1.875
+  },
+  {
     "model": "aigrow/gemini-4-argon",
     "imageInput": true,
     "audioInput": false,
@@ -106,6 +130,30 @@ Mastra uses the OpenAI-compatible `/chat/completions` endpoint. Some provider-sp
     "outputCost": 5
   },
   {
+    "model": "aigrow/gemini-4-hydrogen",
+    "imageInput": true,
+    "audioInput": false,
+    "videoInput": false,
+    "toolUsage": true,
+    "reasoning": true,
+    "contextWindow": 1048576,
+    "maxOutput": 65536,
+    "inputCost": 0.75,
+    "outputCost": 3.75
+  },
+  {
+    "model": "aigrow/gemini-4-neon",
+    "imageInput": true,
+    "audioInput": false,
+    "videoInput": false,
+    "toolUsage": true,
+    "reasoning": true,
+    "contextWindow": 1048576,
+    "maxOutput": 65536,
+    "inputCost": 1.5,
+    "outputCost": 7.5
+  },
+  {
     "model": "aigrow/gpt-6-astra",
     "imageInput": true,
     "audioInput": false,
@@ -116,6 +164,18 @@ Mastra uses the OpenAI-compatible `/chat/completions` endpoint. Some provider-sp
     "maxOutput": 128000,
     "inputCost": 2.5,
     "outputCost": 12.5
+  },
+  {
+    "model": "aigrow/gpt-6-luna",
+    "imageInput": true,
+    "audioInput": false,
+    "videoInput": false,
+    "toolUsage": true,
+    "reasoning": true,
+    "contextWindow": 1050000,
+    "maxOutput": 128000,
+    "inputCost": 0.025,
+    "outputCost": 0.125
   },
   {
     "model": "aigrow/gpt-6.1-sol",
@@ -142,6 +202,30 @@ Mastra uses the OpenAI-compatible `/chat/completions` endpoint. Some provider-sp
     "outputCost": 1.25
   },
   {
+    "model": "aigrow/gpt-6.2-astra",
+    "imageInput": true,
+    "audioInput": false,
+    "videoInput": false,
+    "toolUsage": true,
+    "reasoning": true,
+    "contextWindow": 1050000,
+    "maxOutput": 128000,
+    "inputCost": 2,
+    "outputCost": 10
+  },
+  {
+    "model": "aigrow/gpt-6.2-sol",
+    "imageInput": true,
+    "audioInput": false,
+    "videoInput": false,
+    "toolUsage": true,
+    "reasoning": true,
+    "contextWindow": 1050000,
+    "maxOutput": 128000,
+    "inputCost": 0.5,
+    "outputCost": 2.5
+  },
+  {
     "model": "aigrow/grok-4.7",
     "imageInput": true,
     "audioInput": false,
@@ -152,6 +236,30 @@ Mastra uses the OpenAI-compatible `/chat/completions` endpoint. Some provider-sp
     "maxOutput": 500000,
     "inputCost": 0.5,
     "outputCost": 1.5
+  },
+  {
+    "model": "aigrow/kimi-k3.1-pro",
+    "imageInput": true,
+    "audioInput": false,
+    "videoInput": false,
+    "toolUsage": true,
+    "reasoning": true,
+    "contextWindow": 1048576,
+    "maxOutput": 1048576,
+    "inputCost": 1,
+    "outputCost": 5
+  },
+  {
+    "model": "aigrow/qwen3.8-max",
+    "imageInput": true,
+    "audioInput": false,
+    "videoInput": false,
+    "toolUsage": true,
+    "reasoning": true,
+    "contextWindow": 1000000,
+    "maxOutput": 131072,
+    "inputCost": 1,
+    "outputCost": 3
   }
 ]}
 />
@@ -168,6 +276,7 @@ import { Agent } from "@mastra/core/agent";
 const agent = new Agent({
   id: "custom-agent",
   name: "custom-agent",
+  instructions: "You are a helpful assistant",
   model: {
     url: "https://aigrow.gg/v1",
     id: "aigrow/claude-fable-5.1",
@@ -187,10 +296,11 @@ import { Agent } from "@mastra/core/agent";
 const agent = new Agent({
   id: "dynamic-agent",
   name: "Dynamic Agent",
+  instructions: "You are a helpful assistant",
   model: ({ requestContext }) => {
-    const useAdvanced = requestContext.task === "complex";
+    const useAdvanced = requestContext.get("task") === "complex";
     return useAdvanced
-      ? "aigrow/grok-4.7"
+      ? "aigrow/qwen3.8-max"
       : "aigrow/claude-fable-5.1";
   }
 });

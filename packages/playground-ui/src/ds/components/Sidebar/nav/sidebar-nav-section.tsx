@@ -8,9 +8,9 @@ export function SidebarNavSection({ className, children, ...props }: SidebarNavS
     <section
       className={cn(
         'relative grid grid-cols-[minmax(0,1fr)] content-center items-start',
-        // The section owns the spacing around its title: groups sit 14px apart, titled or not, and a title is only as
+        // The section owns the spacing around its title: groups sit 16px apart, titled or not, and a title is only as
         // tall as its text with 4px down to its rows.
-        'not-first:mt-3.5 has-[>div>header]:gap-y-1 *:has-[>header]:mt-0 *:has-[>header]:min-h-0',
+        'not-first:mt-4 has-[>div>header]:gap-y-1 *:has-[>header]:mt-0 *:has-[>header]:min-h-0',
         className,
       )}
       {...props}

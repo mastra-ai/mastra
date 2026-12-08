@@ -1,37 +1,38 @@
 ---
 title: "Cloudflare | Voice"
-description: "Add low-latency text-to-speech to Mastra with Cloudflare Workers AI, configuring models, speakers, audio output, and edge-friendly synthesis."
+description: "Add speech-to-text to Mastra with Cloudflare Workers AI Whisper models, using the REST API or a Workers AI binding."
 packages:
   - "@mastra/voice-cloudflare"
 ---
 
 # Cloudflare
 
-The CloudflareVoice class in Mastra provides text-to-speech capabilities using Cloudflare Workers AI. This provider specializes in efficient, low-latency speech synthesis suitable for edge computing environments.
+The CloudflareVoice class in Mastra provides speech-to-text capabilities using Cloudflare Workers AI Whisper models. It can call Workers AI through the REST API or through a Workers AI binding when running inside a Cloudflare Worker.
 
 ## Usage example
 
 ```typescript
+import { createReadStream } from 'node:fs'
 import { CloudflareVoice } from '@mastra/voice-cloudflare'
 
-// Initialize with configuration
+// Initialize with an API token
 const voice = new CloudflareVoice({
-  speechModel: {
-    name: '@cf/meta/m2m100-1.2b',
+  listeningModel: {
     apiKey: 'your-cloudflare-api-token',
-    accountId: 'your-cloudflare-account-id',
   },
-  speaker: 'en-US-1', // Default voice
 })
 
-// Convert text to speech
-const audioStream = await voice.speak('Hello, how can I help you?', {
-  speaker: 'en-US-2', // Override default voice
+// Convert speech to text. Model and account ID are per-call options.
+const text = await voice.listen(createReadStream('audio.mp3'), {
+  model: '@cf/openai/whisper-large-v3-turbo',
+  account_id: 'your-cloudflare-account-id',
 })
+```
 
-// Get available voices
-const speakers = await voice.getSpeakers()
-console.log(speakers)
+Inside a Cloudflare Worker, pass the Workers AI binding instead of an API token:
+
+```typescript
+const voice = new CloudflareVoice({ binding: env.AI })
 ```
 
 ## Configuration
@@ -41,32 +42,34 @@ console.log(speakers)
 <PropertiesTable
   content={[
   {
-    name: 'speechModel',
-    type: 'CloudflareSpeechConfig',
-    description: 'Configuration for text-to-speech synthesis.',
+    name: 'listeningModel',
+    type: 'CloudflareListenOptions',
+    description: 'Configuration for speech-to-text.',
     isOptional: true,
     properties: [
       {
-        type: 'CloudflareSpeechConfig',
+        type: 'CloudflareListenOptions',
         parameters: [
           {
-            name: 'name',
-            type: 'string',
-            description: 'Model name to use for TTS.',
+            name: 'model',
+            type: "'@cf/openai/whisper-tiny-en' | '@cf/openai/whisper' | '@cf/openai/whisper-large-v3-turbo'",
+            description:
+              'Stored as the voice model name, but not used by `listen()`. Pass `model` in the `listen()` options to choose a model.',
             isOptional: true,
-            defaultValue: "'@cf/meta/m2m100-1.2b'",
+            defaultValue: "'@cf/openai/whisper-large-v3-turbo'",
           },
           {
             name: 'apiKey',
             type: 'string',
             description:
-              'Cloudflare API token with Workers AI access. Falls back to CLOUDFLARE_API_TOKEN environment variable.',
+              'Cloudflare API token with Workers AI access. Falls back to the CLOUDFLARE_AI_API_KEY environment variable. Required when no binding is provided.',
             isOptional: true,
           },
           {
-            name: 'accountId',
+            name: 'account_id',
             type: 'string',
-            description: 'Cloudflare account ID. Falls back to CLOUDFLARE_ACCOUNT_ID environment variable.',
+            description:
+              'Ignored by the constructor. Pass `account_id` in the `listen()` options, or set the CLOUDFLARE_ACCOUNT_ID environment variable.',
             isOptional: true,
           },
         ],
@@ -74,95 +77,42 @@ console.log(speakers)
     ],
   },
   {
-    name: 'speaker',
-    type: 'string',
-    description: 'Default voice ID for speech synthesis.',
+    name: 'binding',
+    type: 'Ai',
+    description:
+      'Workers AI binding. When set, requests use the binding instead of the REST API and no API token is needed.',
     isOptional: true,
-    defaultValue: "'en-US-1'",
   },
 ]}
 />
 
 ## Methods
 
-### `speak()`
+### `listen()`
 
-Converts text to speech using Cloudflare's text-to-speech service.
+Converts speech to text using a Cloudflare Workers AI Whisper model.
 
 <PropertiesTable
   content={[
   {
-    name: 'input',
-    type: 'string | NodeJS.ReadableStream',
-    description: 'Text or text stream to convert to speech.',
+    name: 'audioStream',
+    type: 'NodeJS.ReadableStream',
+    description: 'Audio stream to transcribe.',
     isOptional: false,
   },
   {
     name: 'options',
-    type: 'Options',
-    description: 'Configuration options.',
+    type: 'CloudflareListenOptions',
+    description:
+      'Per-call `model` (defaults to `@cf/openai/whisper-large-v3-turbo`) and `account_id` (defaults to CLOUDFLARE_ACCOUNT_ID). These are the only place the model and account ID are read.',
     isOptional: true,
-    properties: [
-      {
-        type: 'Options',
-        parameters: [
-          {
-            name: 'speaker',
-            type: 'string',
-            description: 'Voice ID to use for speech synthesis.',
-            isOptional: true,
-            defaultValue: "Constructor's speaker value",
-          },
-          {
-            name: 'format',
-            type: 'string',
-            description: 'Output audio format.',
-            isOptional: true,
-            defaultValue: "'mp3'",
-          },
-        ],
-      },
-    ],
   },
 ]}
 />
 
-Returns: `Promise<NodeJS.ReadableStream>`
-
-### `getSpeakers()`
-
-Returns an array of available voice options, where each node contains:
-
-<PropertiesTable
-  content={[
-  {
-    name: 'voiceId',
-    type: 'string',
-    description: "Unique identifier for the voice (e.g., 'en-US-1')",
-    isOptional: false,
-  },
-  {
-    name: 'language',
-    type: 'string',
-    description: "Language code of the voice (e.g., 'en-US')",
-    isOptional: false,
-  },
-]}
-/>
+**Returns:** `Promise<string>`
 
 ## Notes
 
-- API tokens can be provided via constructor options or environment variables (CLOUDFLARE_API_TOKEN and CLOUDFLARE_ACCOUNT_ID)
-- Cloudflare Workers AI is optimized for edge computing with low latency
-- This provider only supports text-to-speech (TTS) functionality, not speech-to-text (STT)
-- The service integrates well with other Cloudflare Workers products
-- For production use, ensure your Cloudflare account has the appropriate Workers AI subscription
-- Voice options are more limited compared to some other providers, but performance at the edge is strong
-
-## Related providers
-
-If you need speech-to-text capabilities in addition to text-to-speech, consider using one of these providers:
-
-- [OpenAI](./openai): Provides both TTS and STT
-- [Google](./google): Provides both TTS and STT
-- [Azure](./azure): Provides both TTS and STT
+- Without a binding, the constructor throws if no API token is provided and CLOUDFLARE_AI_API_KEY isn't set
+- This provider only supports speech-to-text (STT). `speak()` and `getSpeakers()` throw a "not yet implemented" error

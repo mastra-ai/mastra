@@ -147,6 +147,15 @@ unsubscribe()
 
 Returns: `() => void`
 
+When a processor such as Mastra Code's model rotation emits a `data-mastracode-model-fallback` part after moving a request to a fallback model, the reply gets that part under the same message ID the reply is saved with. The part is held until the reply's `step-start` arrives, so it isn't sent if the stream ends before then. If the reply hasn't started yet, the part arrives in its `message_start` event. Otherwise it arrives in a `message_update` event of type `part`, with its index. Its data holds `from` and `to` (each with `entryId` and `label`), `reason` (`'pool-exhausted'` or `'persistent-outage'`), `at`, and an optional `failure.kind`. To check a stored failure kind at runtime, compare it against `PROVIDER_FAILURE_KINDS` from `@mastra/core/error`:
+
+```typescript
+import { PROVIDER_FAILURE_KINDS, type ProviderFailureKind } from '@mastra/core/error'
+
+const isFailureKind = (value: string): value is ProviderFailureKind =>
+  (PROVIDER_FAILURE_KINDS as readonly string[]).includes(value)
+```
+
 #### `initialStateEvents()`
 
 Return what a subscriber joining mid-run is missing, as ordinary events the session never emits itself. The list holds a `message_start` for the reply in flight, the latest `om_status` for the active thread, and a `usage_update` whose `total` is the thread's token total. Deliver them to the joining subscriber right before calling `subscribe()`, in the same synchronous block, so no live event lands between the two.
@@ -250,11 +259,13 @@ Returns: `string | null`
 
 #### `abort()`
 
-Abort the active run and clear pending suspension display state.
+Abort the active run and clear pending suspension display state. The returned promise resolves once tool calls that were waiting on approval or parked in `suspend()` are stored as denied, so you can read the thread right after awaiting it. It never rejects.
 
 ```typescript
-session.abort()
+await session.abort()
 ```
+
+Returns: `Promise<void>`
 
 ### Workspace
 
@@ -486,6 +497,52 @@ const clone = await session.thread.cloneToCurrentResource({
 ```
 
 Returns: `Promise<AgentControllerThread>`
+
+### `session.thread.branch({ sourceThreadId?, branchPointMessageId, title?, metadata? })`
+
+Branch an owned thread at a message into a shared-history child thread, then bind the session to the branch. The branch shares the source conversation up to and including `branchPointMessageId`, and only its divergent tail is stored. `sourceThreadId` defaults to the active thread.
+
+```typescript
+const branch = await session.thread.branch({
+  branchPointMessageId: 'msg-42',
+  title: 'Try a different approach',
+})
+```
+
+Returns: `Promise<AgentControllerBranch>`, an object with `thread` and `branch`. The `branch` field holds the fork metadata `{ parentThreadId, branchPointMessageId, branchPointCreatedAt, branchCreatedAt }`.
+
+Branching requires a memory implementation with `supportsThreadBranching`. Creating a branch throws
+`BRANCHING_UNSUPPORTED` otherwise; the lineage accessors below return `null` or an empty list instead.
+
+### `session.thread.getParent({ threadId? })`
+
+Return the parent thread of the active (or given) thread, or `null` for a root thread.
+
+```typescript
+const parent = await session.thread.getParent()
+```
+
+Returns: `Promise<AgentControllerThread | null>`
+
+### `session.thread.listBranches({ threadId?, page?, perPage? })`
+
+List the direct branches of the active (or given) thread with their fork-point metadata.
+
+```typescript
+const { branches } = await session.thread.listBranches({ perPage: false })
+```
+
+Returns: `Promise<PaginationInfo & { branches: AgentControllerBranch[] }>`
+
+### `session.thread.getBranchInfo({ threadId? })`
+
+Return the fork-point metadata of the active (or given) thread, or `null` for a root thread. Derived from the parent's branch list so the branch view can show where it forked from its source.
+
+```typescript
+const info = await session.thread.getBranchInfo()
+```
+
+Returns: `Promise<AgentControllerBranch['branch'] | null>`
 
 ### `session.thread.switch({ threadId, emitEvent?, requestContext? })`
 
@@ -776,7 +833,7 @@ const reflectorModel = session.om.reflector.resolvedModel()
 
 ## Permissions
 
-`session.permissions` owns the tool-approval policy represented in `session.state`: the per-category and per-tool rules consulted during approval resolution. These are distinct from the in-memory grants documented under [Session grants](#session-grants). Grants reset with the live session. Permission rules aren't durable unless the host restores the corresponding session state.
+`session.permissions` owns the tool-approval policy represented in `session.state`: the per-category and per-tool rules consulted during approval resolution. These are distinct from the in-memory grants documented under [Session grants](#session-grants). Grants reset with the live session. Permission rules are persisted to thread metadata and restored when the session loads that thread.
 
 ### `session.permissions.getRules()`
 

@@ -425,15 +425,20 @@ export function runsToInspect(runs) {
  * `recheck_after`, when it is old enough to call) and `ready` says nothing could settle it now. So runs that stay unresolved are not fetched
  * again every day, and cannot use up the budget ahead of runs never looked at. A rerun keeps the
  * run id but bumps the attempt, so it is inspected again. A run whose transient GitHub error
- * outlasts the retries is tried once more after the rest; one still failing then is left for the
- * next day, like a run the deadline cut off, so no files move out.
- * Returns the failures, the runs that settled, the runs still waiting, and how many were left.
+ * outlasts the retries is tried once more after the rest; one still failing then is `deferred`:
+ * left for the next day, like a run the deadline cut off, so no files move out (settleDay counts
+ * the days in a row and stops waiting on it after MAX_DEFERRALS). A deferred run is tried again
+ * the next day; one marked `unreadable` is not, until a rerun bumps its attempt.
+ * Returns the failures, the runs that settled, the runs still waiting, the deferred runs with the
+ * error, and how many were left (deferred or cut off by the deadline).
  */
 export function inspectRuns(tiers, runs, inspectRun, { deadline, now = Date.now, ready = () => true }) {
   const pending = runs
     .filter(r => {
       const seen = tiers.inspected_runs?.[r.id];
-      return seen?.attempt !== r.run_attempt || (seen.waiting && ready(r, seen));
+      if (seen?.attempt !== r.run_attempt) return true;
+      if (seen.unreadable) return false;
+      return Boolean(seen.deferred) || (seen.waiting && ready(r, seen));
     })
     .sort((a, b) => b.created_at.localeCompare(a.created_at));
   const failures = [];
@@ -441,8 +446,9 @@ export function inspectRuns(tiers, runs, inspectRun, { deadline, now = Date.now,
   const waiting = [];
   const deferred = [];
   const queue = pending.map(run => ({ run, retry: false }));
+  const stop = i => ({ failures, settled, waiting, deferred, left: queue.length - i + deferred.length });
   for (const [i, { run, retry }] of queue.entries()) {
-    if (now() >= deadline) return { failures, settled, waiting, left: queue.length - i + deferred.length };
+    if (now() >= deadline) return stop(i);
     if (i % 50 === 0 && !retry) console.error(`  run ${i + 1}/${pending.length}`);
     let found;
     try {
@@ -453,11 +459,11 @@ export function inspectRuns(tiers, runs, inspectRun, { deadline, now = Date.now,
       const reason = String(error.stderr ?? error.message).trim();
       if (now() >= deadline) {
         console.error(`GitHub kept failing (${reason}) at the time limit; stopping early`);
-        return { failures, settled, waiting, left: queue.length - i + deferred.length };
+        return stop(i);
       }
       if (retry) {
         console.error(`GitHub kept failing on run ${run.id} again (${reason}); leaving it for the next run`);
-        deferred.push(run);
+        deferred.push({ run, reason });
       } else {
         console.error(`GitHub kept failing on run ${run.id} (${reason}); trying it again after the rest`);
         queue.push({ run, retry: true });
@@ -477,14 +483,24 @@ export function inspectRuns(tiers, runs, inspectRun, { deadline, now = Date.now,
           .at(-1),
       });
   }
-  return { failures, settled, waiting, left: deferred.length };
+  return { failures, settled, waiting, deferred, left: deferred.length };
 }
+
+// A run GitHub keeps failing on is left for the next day; on its third day in a row it is marked
+// unreadable and stops holding back move-out. Without this one run with a log GitHub can't serve
+// (run 44846258617 returned 502 every night from Nov 21) stopped every move-out for two weeks.
+// The cost is bounded: a catch held only in that run is lost, and the versioning-run
+// attribution still catches a real break.
+export const MAX_DEFERRALS = 3;
 
 /**
  * Records the day's failures and settled runs, then syncs the file list. Files move out only
  * when every run was inspected: a run left for tomorrow may hold the catch that keeps a file in.
+ * A run GitHub failed on (`deferred`) is remembered with how many days in a row that happened;
+ * on the MAX_DEFERRALS-th it is `unreadable`, skipped from then on for that attempt, and no
+ * longer counts as left. Runs the deadline cut off never count as deferred.
  */
-export function settleDay(tiers, { failures, settled, waiting = [], left }, date, days, testFiles) {
+export function settleDay(tiers, { failures, settled, waiting = [], deferred = [], left }, date, days, testFiles) {
   const windowStart = daysBefore(date, days);
   const { tally, caught } = recordPrFailures(tiers, failures, date, days);
   const remembered = { ...tiers.inspected_runs };
@@ -496,11 +512,28 @@ export function settleDay(tiers, { failures, settled, waiting = [], left }, date
       waiting: true,
       ...(recheckAfter && { recheck_after: recheckAfter }),
     };
+  const unreadable = [];
+  for (const { run, reason } of deferred) {
+    const seen = remembered[run.id];
+    const before = seen?.attempt === run.run_attempt && seen.deferred ? seen : undefined;
+    // Re-runs of the daily update on one date count once, so a burst of re-runs can't skip the wait.
+    const count = before?.last_deferred === date ? before.deferred : (before?.deferred ?? 0) + 1;
+    remembered[run.id] = {
+      day: run.created_at.slice(0, 10),
+      attempt: run.run_attempt,
+      deferred: count,
+      first_deferred: before?.first_deferred ?? date,
+      last_deferred: date,
+      ...(count >= MAX_DEFERRALS && { unreadable: true }),
+    };
+    if (count >= MAX_DEFERRALS) unreadable.push({ run, reason });
+  }
   for (const [id, seen] of Object.entries(remembered)) if (!seen.day || seen.day < windowStart) delete remembered[id];
   tiers.inspected_runs = remembered;
   const { removed, added } = syncFiles(tiers, testFiles, date);
-  const out = left ? [] : moveOut(tiers, date);
-  return { tally, caught, removed, added, out };
+  const stillLeft = left - unreadable.length;
+  const out = stillLeft ? [] : moveOut(tiers, date);
+  return { tally, caught, removed, added, out, left: stillLeft, unreadable };
 }
 
 /** The first later green run of the same workflow on the same branch of the same repository, at a new head. */
@@ -651,6 +684,81 @@ export const gitDiffFiles = (base, head, cwd, { stopAt = Infinity, now = Date.no
     .split('\0')
     .filter(Boolean);
 };
+
+const fetchedBases = new Set();
+
+/**
+ * Files the PR itself changed at `sha`: the diff from its merge base with main, so changes the
+ * branch only picked up by merging or rebasing onto main drop out. Fetched like gitDiffFiles,
+ * once per commit by the caller's cache. Without a merge base (unrelated history, a commit
+ * GitHub can't serve) it logs and returns null, and the caller keeps the whole diff; a call cut
+ * off at the hard limit still throws, so the run is left for the next day like any GitHub call.
+ */
+export const ownChangedFiles = (
+  sha,
+  cwd,
+  { base = 'main', stopAt = Infinity, now = Date.now, exec = execFileSync } = {},
+) => {
+  const git = args => boundedExec('git', args, { cwd, stopAt, now, exec });
+  try {
+    const shallow = git(['rev-parse', '--is-shallow-repository']).trim() === 'true';
+    const baseRef = `refs/remotes/origin/${base}`;
+    const fetchBase = !fetchedBases.has(`${cwd}\0${base}`);
+    git([
+      'fetch',
+      '--quiet',
+      '--no-tags',
+      '--filter=blob:none',
+      ...(shallow ? ['--unshallow'] : []),
+      'origin',
+      ...(fetchBase ? [`+refs/heads/${base}:${baseRef}`] : []),
+      sha,
+    ]);
+    fetchedBases.add(`${cwd}\0${base}`);
+    return git(['diff', '--name-only', '-z', '--no-renames', `${baseRef}...${sha}`])
+      .split('\0')
+      .filter(Boolean);
+  } catch (error) {
+    if (isTransientGhError(error)) throw error;
+    console.error(
+      `no merge base with ${base} for ${sha} (${String(error.stderr ?? error.message).trim()}); keeping its whole diff`,
+    );
+    return null;
+  }
+};
+
+/**
+ * The part of the diff between a failing head and the next green head that the PR made itself:
+ * files in either head's own changes (ownChangedFiles). A change main brought in when the author
+ * merged or rebased (a break on main fixed on main) is not the PR fixing its own failure. When
+ * either side is unknown the whole diff is kept, as before.
+ */
+export function onlyOwnChanges(diffFiles, ownHead, ownNext) {
+  if (!diffFiles || !ownHead || !ownNext) return diffFiles;
+  const own = new Set([...ownHead, ...ownNext]);
+  return diffFiles.filter(f => own.has(f));
+}
+
+// A unit job failing this many files failed as a whole (build, install, environment), not file
+// by file. On Dec 2 the jobs holding catches split cleanly: 499 held fewer than 5 files, none
+// held 10 to 49, and all 42 at 50 or more came from two windows when main itself was broken
+// (Nov 26, and Nov 30 between #31744 and #31975), so 20 sits well inside the gap.
+export const JOB_WIDE_FILES = 20;
+
+/**
+ * One failure per failing file of a file-list job (`failure` holds the job's shared fields).
+ * A job with JOB_WIDE_FILES or more gets verdict `job-wide`: recorded, but it moves no file.
+ */
+export function fileListFailures(files, failure) {
+  const jobWide = files.length >= JOB_WIDE_FILES;
+  return files.map(file => ({ ...failure, file, ...(jobWide && { verdict: 'job-wide' }) }));
+}
+
+/** How many jobs, and files in them, failed job-wide. */
+export function jobWideSummary(failures) {
+  const wide = failures.filter(f => f.verdict === 'job-wide');
+  return { jobs: new Set(wide.map(f => f.jobId)).size, files: wide.length };
+}
 
 /**
  * Failing test files in a unit job's log, as repo paths (same parsing as the E4 crawl).
@@ -909,12 +1017,20 @@ function dailyCommand(tiers, { days, date, budgetMinutes }) {
     return laterGreenJobsCache.get(run.id);
   };
   const compareCache = new Map();
+  const ownCache = new Map();
+  const ownFiles = sha => {
+    if (!ownCache.has(sha)) ownCache.set(sha, ownChangedFiles(sha, undefined, { stopAt: ghStopAt }));
+    return ownCache.get(sha);
+  };
   const toInspect = runsToInspect(runs);
   const ready = (run, seen) => waitingRunReady(runs, run, seen);
   const remembered = toInspect.filter(r => tiers.inspected_runs?.[r.id]?.attempt === r.run_attempt);
-  const skipped = remembered.filter(r => !tiers.inspected_runs[r.id].waiting || !ready(r, tiers.inspected_runs[r.id]));
+  const skipped = remembered.filter(r => {
+    const seen = tiers.inspected_runs[r.id];
+    return seen.unreadable || (!seen.deferred && (!seen.waiting || !ready(r, seen)));
+  });
   console.error(
-    `inspecting ${toInspect.length - skipped.length} of ${runs.length} PR runs since ${since} (${skipped.length} settled or still waiting)`,
+    `inspecting ${toInspect.length - skipped.length} of ${runs.length} PR runs since ${since} (${skipped.length} settled, still waiting or unreadable)`,
   );
   const inspectRun = run => {
     const failures = [];
@@ -950,19 +1066,16 @@ function dailyCommand(tiers, { days, date, budgetMinutes }) {
             compareFiles(pages) ?? gitDiffFiles(run.head_sha, next.head_sha, undefined, { stopAt: ghStopAt }),
           );
         }
-        diffFiles = compareCache.get(key);
+        diffFiles = onlyOwnChanges(compareCache.get(key), ownFiles(run.head_sha), ownFiles(next.head_sha));
       }
-      for (const file of failingFilesFromLog(jobLog(job.id))) {
-        failures.push({
-          file,
-          jobId: String(job.id),
-          date: failedOn,
-          pkgDir: packageDir(file),
-          rerunPassed,
-          nextGreenHead: next?.head_sha,
-          diffFiles,
-        });
-      }
+      for (const failure of fileListFailures(failingFilesFromLog(jobLog(job.id)), {
+        jobId: String(job.id),
+        date: failedOn,
+        rerunPassed,
+        nextGreenHead: next?.head_sha,
+        diffFiles,
+      }))
+        failures.push({ ...failure, pkgDir: packageDir(failure.file) });
     }
     return failures;
   };
@@ -970,12 +1083,25 @@ function dailyCommand(tiers, { days, date, budgetMinutes }) {
     deadline: startedAt + Number(budgetMinutes) * 60_000,
     ready,
   });
-  if (inspected.left) {
+  const { tally, caught, removed, added, out, left, unreadable } = settleDay(
+    tiers,
+    inspected,
+    date,
+    Number(days),
+    repoTestFiles(),
+  );
+  for (const { run, reason } of unreadable)
     console.error(
-      `stopped early (time budget ${budgetMinutes} min or GitHub errors): ${inspected.left} runs left for the next run; no files move out today`,
+      `run ${run.id} unreadable after ${MAX_DEFERRALS} nights (${reason}); ignoring it, files may move out`,
+    );
+  if (left) {
+    console.error(
+      `stopped early (time budget ${budgetMinutes} min or GitHub errors): ${left} runs left for the next run; no files move out today`,
     );
   }
-  const { tally, caught, removed, added, out } = settleDay(tiers, inspected, date, Number(days), repoTestFiles());
+  console.error(`unreadable runs ignored: ${unreadable.length}`);
+  const jobWide = jobWideSummary(inspected.failures);
+  console.error(`job-wide failures: ${jobWide.jobs} jobs, ${jobWide.files} files`);
   console.error(`PR failures since ${since}: ${JSON.stringify(tally)}`);
   console.error(
     `catches and job failures: ${caught.length} in; deleted: ${removed.length}; new: ${added.length}; moved out: ${out.length}`,

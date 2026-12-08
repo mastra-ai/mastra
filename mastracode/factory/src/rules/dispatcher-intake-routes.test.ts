@@ -13,8 +13,8 @@ import {
   DEFAULT_INTAKE_ROUTE,
   PULL_REQUEST_INTAKE_ROUTE,
 } from '../storage/domains/boards/base.js';
-import type { IntakeEvaluator, StoredIntakeRouteInput } from '../storage/domains/boards/base.js';
-import { asProjectFromBeforeIntakeEvaluator, createFactoryStorageForTests } from '../storage/test-utils.js';
+import type { StoredIntakeRouteInput } from '../storage/domains/boards/base.js';
+import { asProjectWithDerivedIntakeOrder, createFactoryStorageForTests } from '../storage/test-utils.js';
 import { FactoryDecisionDispatcher } from './dispatcher.js';
 import { FactoryTransitionService } from './transition-service.js';
 
@@ -44,9 +44,10 @@ const docsBoard = {
 
 /**
  * A real dispatcher over real storage, with the project's stored boards and intake routes.
- * Tests start without the default routes every project gets, unless they pass `withDefaultRoute`.
- * The project is one from before the evaluator setting, on the route list, unless `project` is
- * `new` (stamped with intake order, as one created today is).
+ * Tests start without the default routes every project gets, unless they pass `withDefaultRoute`;
+ * then one rule files whatever no other rule takes in Work › Intake, unless they pass `withoutCatchAll`.
+ * The project's intake order is derived from its rules unless `project` is `new` (its own order, as
+ * one created today has).
  */
 async function setup(
   options: {
@@ -55,20 +56,32 @@ async function setup(
     autoStart?: boolean;
     withDefaultRoute?: boolean;
     codeRegistry?: BoardRegistry;
-    intakeEvaluator?: IntakeEvaluator;
+    withoutCatchAll?: boolean;
     project?: 'new' | 'older';
   } = {},
 ) {
   const seeded = await createFactoryStorageForTests();
   const project = await seeded.projects.create({ orgId: 'org-1', userId: 'user-1', input: { name: 'Routes' } });
   const scope = { orgId: 'org-1', factoryProjectId: project.id };
-  if (options.project !== 'new') await asProjectFromBeforeIntakeEvaluator(seeded.storage, scope);
+  if (options.project !== 'new') await asProjectWithDerivedIntakeOrder(seeded.storage, scope);
   const defaults = await seeded.boards.listIntakeRoutes(scope);
   const defaultRoute = defaults.find(route => route.name === DEFAULT_INTAKE_ROUTE.name);
   if (!options.withDefaultRoute) {
     // Last first, so no delete moves (and re-revisions) a route still to delete.
     for (const seededRoute of defaults.toReversed()) {
       await seeded.boards.deleteIntakeRoute(scope, seededRoute.id, { expectedRevision: seededRoute.revision });
+    }
+    if (!options.withoutCatchAll) {
+      await seeded.boards.createIntakeRoute(
+        scope,
+        {
+          name: 'Everything else',
+          on: ['work_item.created'],
+          when: null,
+          target: { boardKey: 'work', phaseKey: 'intake' },
+        },
+        'admin',
+      );
     }
   }
   const boards = new ProjectBoardCache({
@@ -97,7 +110,6 @@ async function setup(
       storage: workItems,
       boards,
       ...(withRoutesReader ? { intakeRoutes: seeded.boards } : {}),
-      ...(options.intakeEvaluator ? { intakeEvaluator: options.intakeEvaluator } : {}),
       ownerId: 'worker-routes',
     });
   let dispatcher = dispatcherWith(options.withRoutesReader !== false);
@@ -400,7 +412,7 @@ describe('intake routes placing linked cards', () => {
 
     const untrusted = await deliver({ sourceKey: 'github-issue:2', metadata: { authorTrusted: false } });
     expect(placed(untrusted)).toEqual({ board: 'work', stages: ['intake'] });
-    expect(untrusted?.metadata).not.toHaveProperty('intakeRouteId');
+    expect(untrusted?.metadata?.intakeRouteId).not.toBe(toTriage.id);
   });
 
   it("files outside authors' GitHub and GitLab cards in Work › Intake by the default route, and starts nothing", async () => {
@@ -623,7 +635,7 @@ describe('intake routes placing linked cards', () => {
   it.each(['older', 'new'] as const)(
     "still sends an outside author's pull request to Intake past a pull_request.opened route stored by 0.28 (%s project)",
     async project => {
-      const { storage, boards, scope, deliver } = await setup({ project });
+      const { storage, boards, scope, deliver } = await setup({ project, withoutCatchAll: true });
       // As 0.28 wrote them: a "PR opened → Review" card move ahead of the outside-authors hold, which named no events.
       const row = (id: string, position: number, fields: Record<string, unknown>) =>
         storage.ops.insertOne('factory_intake_routes', {
@@ -847,7 +859,7 @@ describe('intake routes placing linked cards', () => {
     const cards = await workItems.list(scope);
     expect(cards.map(item => item.id)).toEqual([card!.id]);
     expect(placed(cards[0])).toEqual({ board: 'work', stages: ['intake'] });
-    expect(cards[0]!.metadata).not.toHaveProperty('intakeRouteId');
+    expect(cards[0]!.metadata?.intakeRouteId).toBe(card!.metadata?.intakeRouteId);
     const decisions = await workItems.listDeferredDecisions('org-1', project.id);
     expect(decisions.map(decision => [decision.status, decision.lastError])).toEqual([
       ['succeeded', null],
@@ -1075,16 +1087,6 @@ describe('intake routes placing linked cards', () => {
       stages: ['planning'],
     });
   });
-
-  it('places nothing without a routes reader under a forced route list, whatever the project stored', async () => {
-    const { route, deliver } = await setup({ withRoutesReader: false, intakeEvaluator: 'route-list' });
-    await route({ name: 'Everything to triage', target: { boardKey: 'work', phaseKey: 'triage' } });
-
-    expect(placed(await deliver({ sourceKey: 'github-issue:1', metadata: { authorTrusted: true } }))).toEqual({
-      board: 'work',
-      stages: ['intake'],
-    });
-  });
 });
 
 const CLOSED_AS = (reason: 'completed' | 'canceled') =>
@@ -1196,9 +1198,9 @@ describe('intake routes sending a repository, team or project to its own board',
   });
 
   it('places by the item key, state, provider and assignees every provider reports', async () => {
-    const { boards, scope, route, deliver } = await setup();
+    const { boards, scope, route, deliver } = await setup({ withoutCatchAll: true });
     await boards.create(scope, docsBoard, 'admin');
-    await route({ name: 'Key', when: when('item.key', 'equals', 'acme/app#21'), target: { boardKey: 'docs' } });
+    // Work's rules come first, so Work is asked first.
     await route({
       name: 'State',
       when: when('item.state', 'equals', 'in review'),
@@ -1209,10 +1211,11 @@ describe('intake routes sending a repository, team or project to its own board',
       when: when('item.assignees', 'contains', 'grace'),
       target: { boardKey: 'work', phaseKey: 'triage' },
     });
+    await route({ name: 'Key', when: when('item.key', 'equals', 'acme/app#21'), target: { boardKey: 'docs' } });
     await route({ name: 'Provider', when: when('source.provider', 'equals', 'linear'), target: { boardKey: 'docs' } });
 
     expect(placed(await deliver(githubIssue('acme/app', 21)))).toEqual({ board: 'docs', stages: ['inbox'] });
-    expect(placed(await deliver(githubIssue('acme/app', 22)))).toEqual({ board: 'work', stages: ['intake'] });
+    expect(await deliver(githubIssue('acme/app', 22))).toBeUndefined();
     expect(placed(await deliver(linearIssue('ENG', 5, 'In Review')))).toEqual({ board: 'work', stages: ['planning'] });
     expect(placed(await deliver(jiraIssue('OPS', 6)))).toEqual({ board: 'work', stages: ['triage'] });
     expect(placed(await deliver(linearIssue('ENG', 7)))).toEqual({ board: 'docs', stages: ['inbox'] });
@@ -1589,10 +1592,7 @@ describe('intake routes moving existing cards on status events', () => {
     // Any decision marked as answering an outside author's pull request event parks for a
     // person before the consent check lets messages through — a wake holds a session for a
     // whole run, so it is never free.
-    it.each([
-      ['parks a wake marked as answering', true, 'proposed'],
-      ['delivers an unmarked wake', false, 'pending'],
-    ] as const)("%s an outside author's pull request event", async (_what, marked, status) => {
+    it("delivers a wake an older release marked as answering an outside author's pull request event like any other", async () => {
       const { deliver, deliverDecision, workItems, project, retry } = await setup();
       const card = (await deliver({
         sourceKey: 'github-pr:17',
@@ -1601,20 +1601,20 @@ describe('intake routes moving existing cards on status events', () => {
         metadata: { authorTrusted: false, state: 'open' },
       }))!;
 
+      // Routes decide outside authors' events now; the old marker is read and dropped, not refused.
       await deliverDecision(card.id, {
         type: 'sendMessage',
         idempotencyKey: 'wake:outsider-push',
         message: 'New commits on pull request #17.',
         idleBehavior: 'wake',
-        ...(marked ? { untrustedPullRequestEvent: true } : {}),
-      });
+        untrustedPullRequestEvent: true,
+      } as FactoryCommitDecision);
       await retry();
       const wakes = (await workItems.listDeferredDecisions('org-1', project.id)).filter(
         record => record.workItemId === card.id && record.decision.type === 'sendMessage',
       );
       expect(wakes).toHaveLength(1);
-      if (marked) expect(wakes[0]!.status).toBe(status);
-      else expect(wakes[0]!.status).not.toBe('proposed');
+      expect(wakes[0]!.status).toBe('succeeded');
     });
 
     it("keeps the run the new board asks for, even when another worker parks it before the old board's work is dropped", async () => {
@@ -1758,15 +1758,6 @@ describe('intake routes moving existing cards on status events', () => {
         reason: expect.stringContaining('"staging"'),
         sourceKey: 'github-issue:1',
       });
-    });
-  });
-
-  it('moves nothing without a routes reader under a forced route list', async () => {
-    const { route, deliver, deliverEvent } = await setup({ withRoutesReader: false, intakeEvaluator: 'route-list' });
-    await route({ name: 'Done', on: ['work_item.closed'], target: { boardKey: 'work', phaseKey: 'done' } });
-    const card = (await deliver({ sourceKey: 'github-issue:1' }))!;
-    expect((await deliverEvent(card.id, { type: 'work_item.closed', reason: 'completed' })).card).toMatchObject({
-      stages: ['intake'],
     });
   });
 });
@@ -2167,70 +2158,25 @@ describe('intake routes moving existing cards on pull request events', () => {
   });
 });
 
-describe('which evaluator decides a project’s arrivals', () => {
-  const docsRule = { name: 'Docs', when: DOCS, target: { boardKey: 'docs', phaseKey: null } };
-  /** A project whose only rule takes docs items; a bug report matches nothing. */
-  async function docsOnly(options: Parameters<typeof setup>[0] = {}) {
-    const seeded = await setup(options);
-    await seeded.boards.create(seeded.scope, docsBoard, 'admin');
-    await seeded.route(docsRule);
-    return seeded;
-  }
-  const bug = { sourceKey: 'github-issue:7', metadata: { labels: ['bug'] } };
-
-  it('decides a project created now by intake order with nothing forcing it', async () => {
-    const seeded = await docsOnly({ project: 'new' });
-
-    expect(await seeded.deliver(bug)).toBeUndefined();
-    expect((await seeded.boards.listNotRouted(seeded.scope)).notRouted).toMatchObject([
-      { sourceKey: 'github-issue:7', evaluator: 'intake-order' },
-    ]);
-  });
-
-  it('keeps a project from before the setting on the route list, which files an unmatched item on Work', async () => {
-    const seeded = await docsOnly({ project: 'older' });
-
-    expect(placed(await seeded.deliver(bug))).toEqual({ board: 'work', stages: ['intake'] });
-  });
-
-  it('lets a forced evaluator win over the project’s setting, either way', async () => {
-    const forcedOld = await docsOnly({ project: 'new', intakeEvaluator: 'route-list' });
-    expect(placed(await forcedOld.deliver(bug))).toEqual({ board: 'work', stages: ['intake'] });
-
-    const forcedNew = await docsOnly({ project: 'older', intakeEvaluator: 'intake-order' });
-    expect(await forcedNew.deliver(bug)).toBeUndefined();
-  });
-
-  it('decides the next arrival by the evaluator an older project is switched to', async () => {
-    const seeded = await docsOnly({ project: 'older' });
-    await seeded.boards.setIntakeEvaluator(seeded.scope, 'intake-order');
-
-    expect(await seeded.deliver(bug)).toBeUndefined();
-  });
-});
-
 describe('intake by intake order', () => {
   const docsRule = { name: 'Docs', when: DOCS, target: { boardKey: 'docs', phaseKey: null } };
   const everything = { name: 'Everything else', when: null, target: { boardKey: 'work', phaseKey: null } };
 
-  it.each(['route-list', 'intake-order'] as const)(
-    "files each arrival on the same board under %s when each board's rules sit together",
-    async intakeEvaluator => {
-      const seeded = await setup({ intakeEvaluator });
-      await seeded.boards.create(seeded.scope, docsBoard, 'admin');
-      await seeded.route(docsRule);
-      await seeded.route(everything);
+  it("files each arrival on the board whose rules take it when each board's rules sit together", async () => {
+    const seeded = await setup({ withoutCatchAll: true });
+    await seeded.boards.create(seeded.scope, docsBoard, 'admin');
+    await seeded.route(docsRule);
+    await seeded.route(everything);
 
-      const docs = await seeded.deliver({ sourceKey: 'github-issue:1', metadata: { labels: ['docs'] } });
-      const other = await seeded.deliver({ sourceKey: 'github-issue:2', metadata: { labels: ['bug'] } });
+    const docs = await seeded.deliver({ sourceKey: 'github-issue:1', metadata: { labels: ['docs'] } });
+    const other = await seeded.deliver({ sourceKey: 'github-issue:2', metadata: { labels: ['bug'] } });
 
-      expect(placed(docs)).toEqual({ board: 'docs', stages: ['inbox'] });
-      expect(placed(other)).toEqual({ board: 'work', stages: ['intake'] });
-    },
-  );
+    expect(placed(docs)).toEqual({ board: 'docs', stages: ['inbox'] });
+    expect(placed(other)).toEqual({ board: 'work', stages: ['intake'] });
+  });
 
   it('asks each board in intake order, so an interleaved list places by board, not by line', async () => {
-    const seeded = await setup({ intakeEvaluator: 'intake-order' });
+    const seeded = await setup({ withoutCatchAll: true });
     await seeded.boards.create(seeded.scope, docsBoard, 'admin');
     await seeded.route(everything);
     await seeded.route(docsRule);
@@ -2243,33 +2189,36 @@ describe('intake by intake order', () => {
     expect(placed(other)).toEqual({ board: 'work', stages: ['intake'] });
   });
 
-  it('files no card for an arrival no board takes, and records it Not routed with the arrival', async () => {
-    const seeded = await setup({ intakeEvaluator: 'intake-order' });
-    await seeded.boards.create(seeded.scope, docsBoard, 'admin');
-    await seeded.route(docsRule);
+  it.each(['new', 'older'] as const)(
+    'files no card for an arrival no board takes on a %s project, and records it Not routed with the arrival',
+    async project => {
+      const seeded = await setup({ project, withoutCatchAll: true });
+      await seeded.boards.create(seeded.scope, docsBoard, 'admin');
+      await seeded.route(docsRule);
 
-    const card = await seeded.deliver({ sourceKey: 'github-issue:9', metadata: { labels: ['bug'] } });
+      const card = await seeded.deliver({ sourceKey: 'github-issue:9', metadata: { labels: ['bug'] } });
 
-    expect(card).toBeUndefined();
-    expect(await seeded.workItems.list(seeded.scope)).toEqual([]);
-    const [notRouted, ...rest] = (await seeded.boards.listNotRouted(seeded.scope)).notRouted;
-    expect(rest).toEqual([]);
-    expect(notRouted).toMatchObject({
-      outcome: 'not_routed',
-      evaluator: 'intake-order',
-      sourceKey: 'github-issue:9',
-      title: 'Issue github-issue:9',
-      reason: expect.stringContaining("No board's intake rules match it"),
-      arrival: { type: 'upsertLinkedWorkItem', sourceKey: 'github-issue:9' },
-      resolvedAt: null,
-    });
-    // The arrival's decision is done; nothing is left to retry.
-    const decisions = await seeded.workItems.listDeferredDecisions('org-1', seeded.project.id);
-    expect(decisions.every(decision => decision.status !== 'pending')).toBe(true);
-  });
+      expect(card).toBeUndefined();
+      expect(await seeded.workItems.list(seeded.scope)).toEqual([]);
+      const [notRouted, ...rest] = (await seeded.boards.listNotRouted(seeded.scope)).notRouted;
+      expect(rest).toEqual([]);
+      expect(notRouted).toMatchObject({
+        outcome: 'not_routed',
+        evaluator: 'intake-order',
+        sourceKey: 'github-issue:9',
+        title: 'Issue github-issue:9',
+        reason: expect.stringContaining("No board's intake rules match it"),
+        arrival: { type: 'upsertLinkedWorkItem', sourceKey: 'github-issue:9' },
+        resolvedAt: null,
+      });
+      // The arrival's decision is done; nothing is left to retry.
+      const decisions = await seeded.workItems.listDeferredDecisions('org-1', seeded.project.id);
+      expect(decisions.every(decision => decision.status !== 'pending')).toBe(true);
+    },
+  );
 
   it('marks the Not routed record resolved once the item is filed after a rule is fixed', async () => {
-    const seeded = await setup({ intakeEvaluator: 'intake-order' });
+    const seeded = await setup({ withoutCatchAll: true });
     expect(await seeded.deliver({ sourceKey: 'github-issue:9', metadata: { labels: ['bug'] } })).toBeUndefined();
     await seeded.route(everything);
 
@@ -2280,7 +2229,7 @@ describe('intake by intake order', () => {
   });
 
   it('resolves the Not routed record on a retry when resolving failed after the card was filed', async () => {
-    const seeded = await setup({ intakeEvaluator: 'intake-order' });
+    const seeded = await setup({ withoutCatchAll: true });
     expect(await seeded.deliver({ sourceKey: 'github-issue:9', metadata: { labels: ['bug'] } })).toBeUndefined();
     await seeded.route(everything);
     vi.spyOn(seeded.boards, 'resolveNotRouted').mockRejectedValueOnce(new Error('storage unavailable'));
@@ -2294,8 +2243,8 @@ describe('intake by intake order', () => {
     expect(await seeded.workItems.list(seeded.scope)).toHaveLength(1);
   });
 
-  it("files nothing while the project's evaluator setting cannot be read, then files it once the boards domain is back", async () => {
-    // As when the boards domain failed to initialize: no intake rules, no evaluator setting, nothing forced.
+  it("files nothing while the project's intake rules cannot be read, then files it once the boards domain is back", async () => {
+    // As when the boards domain failed to initialize: no intake rules to read.
     const seeded = await setup({ withRoutesReader: false, project: 'new' });
     await seeded.boards.create(seeded.scope, docsBoard, 'admin');
     await seeded.boards.createIntakeRoute(
@@ -2315,7 +2264,7 @@ describe('intake by intake order', () => {
     expect(cards.map(placed)).toEqual([{ board: 'docs', stages: ['inbox'] }]);
   });
 
-  it("keeps an older project's arrival waiting too while its setting cannot be read", async () => {
+  it("keeps an older project's arrival waiting too while its intake rules cannot be read", async () => {
     const seeded = await setup({ withRoutesReader: false, withDefaultRoute: true });
     expect(await seeded.deliver({ sourceKey: 'github-issue:9', metadata: { labels: ['bug'] } })).toBeUndefined();
     expect(await seeded.workItems.list(seeded.scope)).toEqual([]);
@@ -2473,9 +2422,7 @@ describe('the intake tester and dry run answer what filing and dispatch do', () 
   ];
 
   it.each(ARRIVALS)('$name', async row => {
-    const seeded = await harness(
-      row.project ? { project: 'new', withDefaultRoute: true } : { intakeEvaluator: 'intake-order' },
-    );
+    const seeded = await harness(row.project ? { project: 'new', withDefaultRoute: true } : { withoutCatchAll: true });
     for (const rule of row.rules ?? []) await seeded.route(rule);
     if (row.order) await seeded.boards.setIntakeOrder(seeded.scope, row.order, { boards: ['work', 'docs'] });
     for (const arrival of row.before ?? []) {

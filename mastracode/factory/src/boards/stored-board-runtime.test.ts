@@ -19,7 +19,7 @@ import type { FactoryBoardEngine, FactoryBoardEngineFactory } from '../board-eng
 import { createWorkflowBoardEngine } from '../board-engine/workflow-engine.js';
 import { MastraFactory } from '../factory.js';
 import type { MastraFactoryConfig } from '../factory.js';
-import { resolveGithubRules } from '../integrations/github/default-rules.js';
+import { defaultGithubRules } from '../integrations/github/default-rules.js';
 import { GithubIntegration } from '../integrations/github/integration.js';
 import { GithubRules } from '../integrations/github/rules.js';
 import { mountApiRoutes } from '../routes/test-utils.js';
@@ -1754,7 +1754,7 @@ describe.each(['libsql', ...(postgresUrl ? ['postgres'] : [])])(
           await intake.saveConfig({ orgId, config: { github: { enabled: true, sourceIds: ['acme/ops'] } } });
           const rules = new GithubRules({
             github: {
-              rules: resolveGithubRules(),
+              rules: defaultGithubRules,
               slug: 'factory-app',
               getRepositoryCollaboratorPermission: vi.fn().mockResolvedValue('write'),
             } as never,

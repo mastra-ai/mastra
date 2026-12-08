@@ -1,9 +1,6 @@
 import type { FactoryJiraEventName, FactoryJiraRuleContext, FactoryRuleHandler } from '@internal/factory-contract';
-import { closedByRoutes, recordExplicitRuleOverrides } from '../../rules/event-rules.js';
+import { closedByRoutes } from '../../rules/event-rules.js';
 
-export type JiraRuleOverrides = Partial<
-  Record<FactoryJiraEventName, FactoryRuleHandler<FactoryJiraRuleContext> | null | undefined>
->;
 export type JiraEventRules = Readonly<Record<FactoryJiraEventName, FactoryRuleHandler<FactoryJiraRuleContext> | null>>;
 
 function jiraIssueObserved(context: FactoryJiraRuleContext) {
@@ -64,27 +61,3 @@ export const defaultJiraRules = Object.freeze({
   issueObserved: jiraIssueObserved,
   issueClosed: jiraIssueClosed,
 } satisfies JiraEventRules);
-
-export function resolveJiraRules(overrides?: JiraRuleOverrides): JiraEventRules {
-  if (
-    overrides !== undefined &&
-    (overrides === null ||
-      typeof overrides !== 'object' ||
-      Array.isArray(overrides) ||
-      ![Object.prototype, null].includes(Object.getPrototypeOf(overrides)))
-  ) {
-    throw new Error('Jira rules must be a plain object.');
-  }
-  const rules: Record<string, FactoryRuleHandler<FactoryJiraRuleContext> | null> = { ...defaultJiraRules };
-  for (const key of Reflect.ownKeys(overrides ?? {})) {
-    if (typeof key !== 'string' || !Object.hasOwn(defaultJiraRules, key)) {
-      throw new Error(`Unknown Jira rule event: ${String(key)}.`);
-    }
-    const handler = overrides?.[key as FactoryJiraEventName];
-    if (handler !== undefined && handler !== null && typeof handler !== 'function') {
-      throw new Error(`Jira rule ${key} must be a function, null, or undefined.`);
-    }
-    if (handler !== undefined) rules[key] = handler;
-  }
-  return recordExplicitRuleOverrides(Object.freeze(rules) as JiraEventRules, overrides);
-}

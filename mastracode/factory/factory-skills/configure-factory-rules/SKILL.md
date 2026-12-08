@@ -1,6 +1,6 @@
 ---
 name: configure-factory-rules
-description: Configure board-owned lifecycle, policy, phase-semantics, and tool-result rules, plus integration event rules
+description: Configure board-owned lifecycle, policy, phase-semantics, tool-result and integration event rules, plus intake routing
 ---
 
 # Configure Factory Rules
@@ -9,10 +9,10 @@ Help the user change Factory policy in the typed deployment configuration. Facto
 
 ## Find the configuration
 
-1. Search for `new MastraFactory`, its `boards` option, `factory.upsertBoard` calls, `defineBoard`, `configVersion`, and the installed `GithubIntegration`, `PlatformGithubIntegration`, `LinearIntegration`, or `PlatformLinearIntegration` constructors and their `rules` options.
+1. Search for `new MastraFactory`, its `boards` option, `factory.upsertBoard` calls, `defineBoard` (and its `events` handlers), `configVersion`, and the project's intake routes.
 2. Read the existing rule configuration and its tests before editing.
 3. Import rule helpers and types from the same local Factory module used by the deployment.
-4. For custom-board handlers or phase semantics (`kind`, `role`), edit the installed `defineBoard()` definition. For tool-result rules, add `tools: { <toolName>: { onResult } }` to the installed `defineBoard()` definition of the board whose seat produces the result. For GitHub or Linear rules, configure the installed integration constructor directly.
+4. For custom-board handlers, integration event handlers or phase semantics (`kind`, `role`), edit the installed `defineBoard()` definition. For tool-result rules, add `tools: { <toolName>: { onResult } }` to the installed `defineBoard()` definition of the board whose seat produces the result. For which items become cards and where they land, edit the project's intake routes. Integration constructors take no `rules` option.
 
 Do not guess a file path. Factory deployments can assemble `MastraFactory` from different entry points.
 
@@ -24,20 +24,34 @@ Remove former global `rules.work` and `rules.review` configuration. There is no 
 
 By default, every integration arrival stays in its routed board's initial phase (Intake for Work) without starting or suggesting a run. This applies to GitHub, GitLab, Linear, Jira, and incident.io; explicit trusted GitHub review requests without an existing card go directly to Review (`pr-review`). Do not restore default arrival automation on the built-in boards.
 
-The project's intake routes alone decide where provider events place and move cards. Integration handlers and the dispatcher do not add trust checks of their own: who may move a card on a pull request event is a route condition (`actor.trusted`, `pullRequest.trusted`, `pullRequest.working`, `card.phase`). To keep outside authors' pull requests from moving cards or starting runs, put the condition on the route. Do not add a guard to a handler. Only merges and closes fall back to the integration's own move when no route handles them; any other pull request event no route takes leaves the card where it is.
+The project's intake routes alone decide where provider events place and move cards. Integration handlers and the dispatcher do not add trust checks of their own: who may move a card on a pull request event is a route condition (`actor.trusted`, `pullRequest.trusted`, `pullRequest.working`, `card.phase`). To keep outside authors' pull requests from moving cards or starting runs, put the condition on the route. Do not add a guard to a handler. Only merges, closes of a pull request's own card, and (on a board with no route naming the close) closes of a linked pull request the card works on fall back to the integration's own move when no route takes them; any other pull request event no route takes leaves the card where it is.
 
-`authorTrusted` and `autoStartCandidate` remain available as metadata for custom rules. To triage arrivals automatically, file them into a working triage phase with an intake route and let that phase's `runner` start on its own through `autoStart: true`, optionally narrowed with `autoStartWhen` (for example `item.trusted equals true` to limit it to trusted authors). Do not use a phase `onEnter` handler; it is ignored.
+`item.trusted` is available to every route and to `autoStartWhen`. It is the author's trust (always true for items Factory itself authored), except on a GitHub pull request that arrives through a review request with no card: there it is the trust of whoever requested the review, who vouches for the pull request, so a trusted maintainer's request makes an outside author's pull request `item.trusted` when it is filed. That only holds at arrival: the pull request sweep restamps the card with its author's trust (a failed permission lookup keeps the last stamp until a later sweep succeeds), so later `item.trusted` checks (card-move routes, `autoStartWhen` on a later phase) can turn that card away. It is not an author-only filter, and not a lasting vouch. To triage arrivals automatically, file them into a working triage phase with an intake route and let that phase's `runner` start on its own through `autoStart: true`, optionally narrowed with `autoStartWhen` (for example `item.trusted equals true` to limit it to items a trusted person opened or asked Factory to review, and Factory's own pull requests). Do not use a phase `onEnter` handler; it is ignored.
 
-Configure GitHub on the installed `GithubIntegration` or `PlatformGithubIntegration` constructor, and Linear on `LinearIntegration` or `PlatformLinearIntegration`, instead:
+Integrations take no `rules` option: passing one to an integration constructor throws, and there is no integration-wide way to replace or disable a built-in handler. Decide which items become cards and where they go with intake routes. The default `Everything else goes to Work › Intake` route also takes every item the routes above it don't, so narrow or disable it too. Change how cards react to an event on the board that holds them, with `events` in its `defineBoard()` definition:
 
 ```typescript
-new PlatformGithubIntegration({ rules: { issueCommentCreated: null } });
-new PlatformLinearIntegration({ rules: { issueClosed: null } });
+defineBoard({
+  id: 'delivery',
+  // ...
+  events: {
+    github: { issueCommentCreated: null },
+    linear: {
+      issueClosed: context =>
+        context.issue.stateType === 'canceled' && context.phase?.nextPhases.includes('canceled')
+          ? {
+              type: 'transition',
+              idempotencyKey: `${context.ingress.id}:canceled`,
+              board: 'delivery',
+              stage: 'canceled',
+            }
+          : undefined,
+    },
+  },
+});
 ```
 
-When Platform credentials are present the factory installs `PlatformGithubIntegration` itself, so forward the same options with `new MastraFactory({ platform: { github: { rules, slug } } })` rather than constructing the integration; an explicit `integrations` entry with id `github` still takes precedence and makes that key a no-op, and the factory warns instead of ignoring it silently.
-
-GitHub and Linear integrations exclusively own their event handlers; configure them through constructor `rules[event]`, not the global Factory rules tree. Move former `rules.linear[event].onEvent` values to the Linear constructor's `rules[event]`. Every built-in handler is enabled automatically; never import or spread defaults just to install an integration. A function replaces the default, `null` disables that event's handler, and omitted or `undefined` values retain defaults. Constructors validate names and handler values, then copy and freeze the effective map per instance. Disabling a handler does not disable authentication, ingestion, or reconciliation bookkeeping. Linear fetch, platform polling, and reconciliation all use the owning instance's handlers.
+A board handler runs only for events bound to a card on that board. A handler that returns a decision decides the event for that card, `null` switches the built-in handler off for cards on that board only, and a handler that returns `undefined` (or no handler) leaves the built-in handler as the fallback, if the event has one; events with none, such as GitHub `issueEdited`, get no decision. Events without a card yet, such as issue intake and filing a pull request's own card, always use the built-in handlers. Disabling a handler on a board does not disable authentication, ingestion, or reconciliation bookkeeping.
 
 Do not create an `actions` config or execute authoritative policy in React. Each handler returns one typed `FactoryRuleDecision` or `undefined`.
 
@@ -86,11 +100,11 @@ Keep the remaining limits explicit: `factory-ui` still uses built-in stages and 
 
 ## Change a built-in handler
 
-Integration overrides (`rules[event]` on the GitHub/Linear constructor) replace one event handler; they do not compose with the built-in handler, and siblings remain unchanged. To replace Work's board-owned behavior, write your own board under the `work` key with `factory.upsertBoard(board, { projects: 'all' })` at every startup (see [Preserve the public shape](#preserve-the-public-shape)). A stored board is data: it can't declare handlers, so it can't add tool-result (`tools.<tool>.onResult`) or event rules. It keeps Work's `sourceClosed` moves only while its `done` and `canceled` phases stay terminal; behavior that no longer fits is dropped and listed in the board's `problems`.
+Integrations always run their built-in event handlers: they take no `rules` option, and passing one throws. Decide which items become cards and where they go with intake routes (for example `item.labels contains factory`). To replace Work's board-owned behavior, write your own board under the `work` key with `factory.upsertBoard(board, { projects: 'all' })` at every startup (see [Preserve the public shape](#preserve-the-public-shape)). A stored board is data: it can't declare handlers, so it can't add tool-result (`tools.<tool>.onResult`) or event rules. It keeps Work's `sourceClosed` moves only while its `done` and `canceled` phases stay terminal; behavior that no longer fits is dropped and listed in the board's `problems`.
 
 Before changing a built-in handler:
 
-1. Find and read it: GitHub handlers live in `src/integrations/github/default-rules.ts`, Linear handlers in `src/integrations/linear/default-rules.ts`, and Work's declaration (phases and `sourceClosed`) in `src/boards/work.ts`. Custom handlers live in their installed definitions.
+1. Find and read it: GitHub handlers live in `src/integrations/github/default-rules.ts`, Linear handlers in `src/integrations/linear/default-rules.ts` (read them to understand behavior; a deployment can't replace them), and Work's declaration (phases and `sourceClosed`) in `src/boards/work.ts`. Custom handlers live in their installed definitions.
 2. Decide whether the replacement must preserve part of that behavior explicitly.
 3. Use only fields exposed by the typed context. Do not reach into Factory storage or raw webhook payloads.
 4. Return `undefined` to allow the ingress with no decision, or return a typed rejection or bounded structured decision.

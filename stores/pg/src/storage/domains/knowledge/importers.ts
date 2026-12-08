@@ -108,6 +108,8 @@ export function pgKnowledgeImportersDDL(schemaName?: string): string[] {
     `CREATE UNIQUE INDEX IF NOT EXISTS mastra_knowledge_importer_runs_one_running ON ${t.runs} (binding_id) WHERE status = 'running'`,
     `CREATE UNIQUE INDEX IF NOT EXISTS mastra_knowledge_importer_runs_fire_key ON ${t.runs} (binding_id, fire_key) WHERE fire_key IS NOT NULL`,
     `CREATE INDEX IF NOT EXISTS mastra_knowledge_importer_runs_recent ON ${t.runs} (binding_id, started_at DESC)`,
+    `ALTER TABLE ${t.nodes} ADD COLUMN IF NOT EXISTS template text`,
+    `ALTER TABLE ${t.nodes} ADD COLUMN IF NOT EXISTS fingerprint text`,
     `CREATE INDEX IF NOT EXISTS mastra_knowledge_importer_nodes_unsettled ON ${t.nodes} (binding_id, source_id COLLATE "C") WHERE unsettled`,
     `CREATE TABLE IF NOT EXISTS ${t.flushes} (
       run_id text NOT NULL REFERENCES ${t.runs} (id) ON DELETE CASCADE,
@@ -173,6 +175,8 @@ const toNode = (row: Row): KnowledgeImporterNodeRecord => ({
   unresolvedLinks: row.unresolved_links ?? [],
   links: row.links ?? [],
   linkSection: row.link_section ?? null,
+  template: row.template ?? null,
+  fingerprint: row.fingerprint ?? null,
   stub: row.stub,
   adopted: row.adopted,
   unsettled: row.unsettled,
@@ -446,13 +450,14 @@ export class PgKnowledgeImporters implements KnowledgeImportersStorage {
     try {
       await this.#client.tx(async tx => {
         await tx.none(
-          `INSERT INTO ${this.#t.nodes} (binding_id, source_id, page_id, kind, parent_source_id, aliases, unresolved_links, links, link_section, stub, adopted, unsettled)
-           VALUES ($1, $2, $3, $4, $5, $6, $7, $8::jsonb, $9, $10, $11, $12)
+          `INSERT INTO ${this.#t.nodes} (binding_id, source_id, page_id, kind, parent_source_id, aliases, unresolved_links, links, link_section, stub, adopted, unsettled, template, fingerprint)
+           VALUES ($1, $2, $3, $4, $5, $6, $7, $8::jsonb, $9, $10, $11, $12, $13, $14)
            ON CONFLICT (binding_id, source_id) DO UPDATE SET
              page_id = EXCLUDED.page_id, kind = EXCLUDED.kind, parent_source_id = EXCLUDED.parent_source_id,
              aliases = EXCLUDED.aliases, unresolved_links = EXCLUDED.unresolved_links, links = EXCLUDED.links,
              link_section = EXCLUDED.link_section, stub = EXCLUDED.stub, adopted = EXCLUDED.adopted,
-             unsettled = EXCLUDED.unsettled, updated_at = clock_timestamp()`,
+             unsettled = EXCLUDED.unsettled, template = EXCLUDED.template, fingerprint = EXCLUDED.fingerprint,
+             updated_at = clock_timestamp()`,
           [
             node.bindingId,
             node.sourceId,
@@ -466,6 +471,8 @@ export class PgKnowledgeImporters implements KnowledgeImportersStorage {
             node.stub,
             node.adopted,
             node.unsettled,
+            node.template ?? null,
+            node.fingerprint ?? null,
           ],
         );
         await tx.none(`DELETE FROM ${this.#t.nodeLinks} WHERE binding_id = $1 AND source_id = $2`, [
@@ -510,15 +517,16 @@ export class PgKnowledgeImporters implements KnowledgeImportersStorage {
         );
         if (!saves.length) return;
         await tx.none(
-          `INSERT INTO ${this.#t.nodes} (binding_id, source_id, page_id, kind, parent_source_id, aliases, unresolved_links, links, link_section, stub, adopted, unsettled, updated_at)
-           SELECT v.b, v.s, v.page, v.kind, v.parent, ARRAY(SELECT e FROM jsonb_array_elements_text(v.aliases) WITH ORDINALITY AS a(e, i) ORDER BY i), ARRAY(SELECT e FROM jsonb_array_elements_text(v.unresolved) WITH ORDINALITY AS u(e, i) ORDER BY i), v.links, v.section, v.stub, v.adopted, v.unsettled, clock_timestamp()
-           FROM unnest($1::text[], $2::text[], $3::text[], $4::text[], $5::text[], $6::jsonb[], $7::jsonb[], $8::jsonb[], $9::text[], $10::boolean[], $11::boolean[], $12::boolean[])
-             AS v(b, s, page, kind, parent, aliases, unresolved, links, section, stub, adopted, unsettled)
+          `INSERT INTO ${this.#t.nodes} (binding_id, source_id, page_id, kind, parent_source_id, aliases, unresolved_links, links, link_section, stub, adopted, unsettled, template, fingerprint, updated_at)
+           SELECT v.b, v.s, v.page, v.kind, v.parent, ARRAY(SELECT e FROM jsonb_array_elements_text(v.aliases) WITH ORDINALITY AS a(e, i) ORDER BY i), ARRAY(SELECT e FROM jsonb_array_elements_text(v.unresolved) WITH ORDINALITY AS u(e, i) ORDER BY i), v.links, v.section, v.stub, v.adopted, v.unsettled, v.template, v.fingerprint, clock_timestamp()
+           FROM unnest($1::text[], $2::text[], $3::text[], $4::text[], $5::text[], $6::jsonb[], $7::jsonb[], $8::jsonb[], $9::text[], $10::boolean[], $11::boolean[], $12::boolean[], $13::text[], $14::text[])
+             AS v(b, s, page, kind, parent, aliases, unresolved, links, section, stub, adopted, unsettled, template, fingerprint)
            ON CONFLICT (binding_id, source_id) DO UPDATE SET
              page_id = EXCLUDED.page_id, kind = EXCLUDED.kind, parent_source_id = EXCLUDED.parent_source_id,
              aliases = EXCLUDED.aliases, unresolved_links = EXCLUDED.unresolved_links, links = EXCLUDED.links,
              link_section = EXCLUDED.link_section, stub = EXCLUDED.stub, adopted = EXCLUDED.adopted,
-             unsettled = EXCLUDED.unsettled, updated_at = clock_timestamp()`,
+             unsettled = EXCLUDED.unsettled, template = EXCLUDED.template, fingerprint = EXCLUDED.fingerprint,
+             updated_at = clock_timestamp()`,
           [
             saves.map(n => n.bindingId),
             saves.map(n => n.sourceId),
@@ -532,6 +540,8 @@ export class PgKnowledgeImporters implements KnowledgeImportersStorage {
             saves.map(n => n.stub),
             saves.map(n => n.adopted),
             saves.map(n => n.unsettled),
+            saves.map(n => n.template ?? null),
+            saves.map(n => n.fingerprint ?? null),
           ],
         );
         await tx.none(

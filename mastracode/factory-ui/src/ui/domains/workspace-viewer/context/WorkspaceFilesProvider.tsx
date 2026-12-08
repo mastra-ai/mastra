@@ -29,12 +29,13 @@ function FactoryWorkspaceViewer({ panel, visible, onSizeChange }: Parameters<Wor
   );
 }
 
-const renderViewer: WorkspaceViewerRenderer = props => <FactoryWorkspaceViewer {...props} />;
+/** Draws Factory's workspace viewer in the session panel. */
+export const renderFactoryWorkspaceViewer: WorkspaceViewerRenderer = props => <FactoryWorkspaceViewer {...props} />;
 
 /** The shared session panel with Factory's workspace viewer for threads that have a workspace. */
 export function WorkspaceFilesProvider({ page, children }: { page?: WorkspacePanelPage; children: ReactNode }) {
   return (
-    <SharedWorkspaceFilesProvider page={page} renderViewer={renderViewer}>
+    <SharedWorkspaceFilesProvider page={page} renderViewer={renderFactoryWorkspaceViewer}>
       {children}
     </SharedWorkspaceFilesProvider>
   );

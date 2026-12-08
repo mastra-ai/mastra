@@ -893,12 +893,6 @@ interface FactoryInvokeSkillDecisionBase extends FactoryCommitDecisionBase {
    */
   startsAfterOwnMove?: boolean;
   /**
-   * Set by older releases on a run queued by a card move on an outside author's pull request
-   * event: the dispatcher still parks one for approval. Nothing new sets it; routes decide such
-   * events with `actor.trusted`.
-   */
-  untrustedPullRequestEvent?: boolean;
-  /**
    * Pursue the run's work as a goal: the session's thread holds `objective` until the card
    * leaves the phase, and the agent's goal judge keeps the run going until it is met.
    */
@@ -936,11 +930,6 @@ export interface FactorySendMessageDecision extends FactoryCommitDecisionBase {
   priority?: 'medium' | 'high' | 'urgent';
   idleBehavior?: 'persist' | 'wake';
   prepareBinding?: boolean;
-  /**
-   * Set by older releases on a message answering an outside author's pull request event: the
-   * dispatcher still parks one for approval. Nothing new sets it.
-   */
-  untrustedPullRequestEvent?: boolean;
 }
 
 export interface FactoryNotifyDecision extends FactoryCommitDecisionBase {

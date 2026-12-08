@@ -30,7 +30,7 @@ export function AskUserOptions({ children, className, ...props }: ComponentProps
 
   if (context.selectionMode === 'multi_select') {
     return (
-      <Fieldset aria-label="Answer options" {...props} className={cn('gap-2', className)}>
+      <Fieldset aria-label="Answer options" {...props} className={className}>
         {children}
       </Fieldset>
     );
@@ -43,7 +43,7 @@ export function AskUserOptions({ children, className, ...props }: ComponentProps
   return (
     <Fieldset
       {...props}
-      className={cn('gap-2', className)}
+      className={className}
       render={
         <RadioGroup
           aria-labelledby={context.questionId}
@@ -174,7 +174,7 @@ export function AskUserCustomAnswer({
       disabled={context.disabled}
       onClick={handleRowClick}
       className={cn(
-        'items-start gap-2.5 rounded-lg px-3 py-2 data-disabled:opacity-50',
+        'items-start gap-2 rounded-lg px-3 py-2 data-disabled:opacity-50',
         !context.isCustomAnswerSelected && 'state-layer',
         className,
       )}

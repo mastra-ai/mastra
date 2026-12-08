@@ -128,7 +128,7 @@ function GroupHeading({ provider }: { provider: ModelPickerProvider }) {
   return (
     <span className="flex items-center gap-1.5">
       {provider.name}
-      <Badge variant="success" size="xs" className="normal-case">
+      <Badge variant="success" size="xs">
         Recommended
       </Badge>
     </span>
@@ -228,7 +228,7 @@ export function ModelPickerPanel({
             placeholder="Search models"
             value={query}
             onValueChange={setQuery}
-            wrapperClassName={cn(modelPickerStyles.searchWrapper, addProvider && 'pr-1')}
+            wrapperClassName={modelPickerStyles.searchWrapper}
             className={modelPickerStyles.searchInput}
             rightSlot={
               addProvider ? (
@@ -236,7 +236,8 @@ export function ModelPickerPanel({
                   onKeyDown={keepKeysFromList}
                   variant="ghost"
                   size="icon-sm"
-                  className={cn('shrink-0', sheet && 'size-11')}
+                  // Sits 4px into the search row's inset, so the button's edge lines up with the rows below.
+                  className={cn('-mr-1 shrink-0', sheet && 'size-11')}
                   aria-label={addProvider.label}
                   tooltip={addProvider.label}
                   render={addProvider.render}

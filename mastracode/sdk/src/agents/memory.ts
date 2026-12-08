@@ -380,6 +380,7 @@ export function getDynamicMemory(
                 canUseProvider,
                 resolveModel: resolveMemoryModel,
                 temporalMarkers: true,
+                liveDateHints: false,
                 retrieval: vector ? { vector: true } : true,
                 scope: omScope,
                 // The main agent writes Anthropic cache entries with this TTL; 'auto' can't see it.
@@ -395,6 +396,8 @@ export function getDynamicMemory(
                   threadTitle: true,
                   instruction: observerInstruction,
                   observeAttachments,
+                  // Reasoning read as user text in the Observer's history; Mastra Code leaves it out.
+                  observeReasoning: false,
                 },
                 reflection: {
                   bufferActivation: isResourceScope ? undefined : 1 / 2,

@@ -1,6 +1,7 @@
 import type { ComponentProps } from 'react';
 import { createCentralIcon } from '@/ds/icons/central/create-central-icon';
 import { IconChevronRightMedium } from '@/ds/icons/central/IconChevronRightMedium';
+import type { IconTone } from '@/ds/icons/icon-tones';
 import { transitions } from '@/ds/primitives/transitions';
 import { cn } from '@/lib/utils';
 import './disclosure-chevron.css';
@@ -58,6 +59,12 @@ export interface DisclosureChevronProps extends Omit<ComponentProps<'svg'>, 'ref
   /** Where the chevron points while closed (default: down). Down and up bend into each other, right turns 90°. */
   direction?: DisclosureChevronDirection;
   /**
+   * Ink of the chevron. Omitted, it takes the trigger's, so it brightens with the trigger's label on hover; set
+   * `muted` to keep it quieter than an ink label. A chevron beside its trigger rather than inside it (a row whose
+   * stretched button opens it) brightens while that trigger is hovered when the row is marked `group/disclosure`.
+   */
+  tone?: IconTone;
+  /**
    * Overrides the trigger's state. Leave unset: the chevron follows the nearest
    * `aria-expanded="true"` ancestor, which every Base UI trigger sets, or an open `<details>`'s summary.
    */
@@ -65,17 +72,19 @@ export interface DisclosureChevronProps extends Omit<ComponentProps<'svg'>, 'ref
 }
 
 /** The chevron in an expandable trigger (menu, select, collapsible, "show more") that moves as it opens. */
-export function DisclosureChevron({ direction = 'down', open, className, ...props }: DisclosureChevronProps) {
+export function DisclosureChevron({ direction = 'down', open, tone, className, ...props }: DisclosureChevronProps) {
   const Icon = direction === 'right' ? IconChevronRightMedium : BendingChevron;
 
   return (
     <Icon
       aria-hidden
       data-slot="disclosure-chevron"
+      tone={tone}
       className={cn(
         'shrink-0',
         base[direction],
         'motion-reduce:transition-none',
+        'group-has-[[aria-expanded]:hover]/disclosure:text-foreground',
         open === undefined ? expanded[direction] : open && opened[direction],
         className,
       )}

@@ -61,7 +61,7 @@ export function AuthRequired({ children, loginUrl = '/login', signupUrl = '/sign
     return (
       <div className="flex h-full w-full items-center justify-center">
         <div className="flex flex-col items-center space-y-6 text-center">
-          <LogoWithoutText className="h-16 w-16 opacity-50" />
+          <LogoWithoutText tone="faint" className="h-16 w-16" />
           <div className="space-y-2">
             <Txt as="h2" variant="heading" tone="ink">
               Authentication Required
@@ -88,7 +88,7 @@ export function AuthRequired({ children, loginUrl = '/login', signupUrl = '/sign
   return (
     <div className="flex h-full w-full items-center justify-center">
       <div className="flex flex-col items-center space-y-6 text-center">
-        <LogoWithoutText className="h-16 w-16 opacity-50" />
+        <LogoWithoutText tone="faint" className="h-16 w-16" />
         <div className="space-y-2">
           <Txt as="h2" variant="heading" tone="ink">
             Sign in to continue
@@ -96,8 +96,8 @@ export function AuthRequired({ children, loginUrl = '/login', signupUrl = '/sign
           <p className="max-w-sm text-muted-foreground">You need to sign in to access this page.</p>
         </div>
         {capabilities.login.description && (
-          <div className="flex items-start gap-2.5 rounded-md bg-nested p-3 text-left">
-            <IconLock className="mt-0.5 size-icon-md shrink-0 text-muted-foreground" />
+          <div className="flex items-start gap-3 rounded-md bg-nested p-3 text-left">
+            <IconLock tone="muted" className="mt-0.5 size-icon-md shrink-0" />
             <Txt tone="muted" className="max-w-sm">
               {capabilities.login.description}
             </Txt>

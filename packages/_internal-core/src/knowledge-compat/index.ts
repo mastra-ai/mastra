@@ -355,29 +355,68 @@ export class KnowledgeInvalidSearchError extends Error {
   }
 }
 
+/** Chinese, Japanese and Korean letters, written without spaces between words (#32361). */
+const CJK_LETTER = /[\p{Script=Han}\p{Script=Hiragana}\p{Script=Katakana}\p{Script=Hangul}\u30FC]/u;
+const CJK_RUNS = /([\p{Script=Han}\p{Script=Hiragana}\p{Script=Katakana}\p{Script=Hangul}\u30FC]+)/u;
+const LETTER_OR_DIGIT = /[\p{L}\p{N}]/u;
 /**
- * Keyword-search words: the query split on whitespace, lowercased, deduplicated, keeping the first
+ * Punctuation written with CJK text: CJK symbols (、。「」…), full-width ASCII punctuation (，（）：！？…,
+ * leaving full-width letters and digits alone), half-width forms, vertical and small forms, and curly
+ * quotes, ellipses and dashes. Between CJK runs it separates words instead of joining them.
+ */
+const CJK_PUNCTUATION =
+  /[\u3000-\u303F\u30FB\uFE10-\uFE1F\uFE30-\uFE4F\uFE50-\uFE6F\uFF01-\uFF0F\uFF1A-\uFF20\uFF3B-\uFF40\uFF5B-\uFF65\u2010-\u2027]+/u;
+
+/**
+ * The search words in one whitespace-separated piece of a query. A piece with no CJK letters is one
+ * word, as typed. In a piece with CJK letters, each run of them becomes its overlapping two-letter
+ * pairs (a one-letter run stays one word), since those scripts have no spaces to split words on;
+ * the text between runs, such as the `A` in `客户A`, is split on CJK punctuation such as `，` and
+ * `（）`, and each part is a word of its own when it holds a letter or digit.
+ */
+function pieceWords(piece: string): string[] {
+  if (!CJK_LETTER.test(piece)) return [piece];
+  const words: string[] = [];
+  for (const part of piece.split(CJK_RUNS)) {
+    if (!part) continue;
+    if (!CJK_LETTER.test(part)) {
+      for (const word of part.split(CJK_PUNCTUATION)) if (LETTER_OR_DIGIT.test(word)) words.push(word);
+      continue;
+    }
+    const letters = [...part];
+    if (letters.length === 1) words.push(part);
+    for (let i = 0; i + 1 < letters.length; i++) words.push(letters[i]! + letters[i + 1]!);
+  }
+  return words;
+}
+
+/**
+ * Keyword-search words: the query split on whitespace, runs of Chinese, Japanese or Korean letters
+ * split into overlapping two-letter pairs, lowercased, deduplicated, keeping the first
  * {@link KNOWLEDGE_SEARCH_MAX_WORDS}. A hit needs at least one of them (as a case-insensitive
  * substring); an empty list means the search returns nothing. Throws
- * {@link KnowledgeInvalidSearchError} for any word over {@link KNOWLEDGE_SEARCH_MAX_WORD_LENGTH}
- * characters rather than dropping or cutting it, which would match the wrong pages.
+ * {@link KnowledgeInvalidSearchError} for any whitespace-separated piece over
+ * {@link KNOWLEDGE_SEARCH_MAX_WORD_LENGTH} characters rather than dropping or cutting it, which would
+ * match the wrong pages.
  */
 export function knowledgeSearchWords(query: string): string[] {
   const words: string[] = [];
   for (const raw of query.split(/\s+/)) {
     if (!raw) continue;
-    // Every word is checked, even past the 16 a search uses, so an over-long word is always refused.
-    // Count it as typed: lowercasing can lengthen it (İ becomes two code points). UTF-16 length is
-    // never below the code-point count, so only long words pay for the count.
+    // Every piece is checked, even past the 16 words a search uses, so an over-long one is always
+    // refused. Count it as typed: lowercasing can lengthen it (İ becomes two code points). UTF-16
+    // length is never below the code-point count, so only long pieces pay for the count.
     const length = raw.length > KNOWLEDGE_SEARCH_MAX_WORD_LENGTH ? [...raw].length : raw.length;
     if (length > KNOWLEDGE_SEARCH_MAX_WORD_LENGTH) {
       throw new KnowledgeInvalidSearchError(
         `Knowledge search words can be at most ${KNOWLEDGE_SEARCH_MAX_WORD_LENGTH} characters; one word has ${length}`,
       );
     }
-    if (words.length === KNOWLEDGE_SEARCH_MAX_WORDS) continue;
-    const word = raw.toLowerCase();
-    if (!words.includes(word)) words.push(word);
+    for (const piece of pieceWords(raw)) {
+      if (words.length === KNOWLEDGE_SEARCH_MAX_WORDS) break;
+      const word = piece.toLowerCase();
+      if (!words.includes(word)) words.push(word);
+    }
   }
   return words;
 }
@@ -591,4 +630,66 @@ export function knowledgePageWriteActivity(write: KnowledgeBatchWrite): {
     case 'replace-links':
       return null;
   }
+}
+
+/** Most items one Knowledge item link window read covers. */
+export const MAX_KNOWLEDGE_ITEM_LINK_WINDOW_ITEMS = 20;
+/** Most edges one Knowledge item link window read returns per direction, over all its items. */
+export const MAX_KNOWLEDGE_ITEM_LINK_WINDOW_EDGES = 100;
+
+/** Checks a Knowledge item link read's limit, defaulting to the most a read returns per direction. */
+export function knowledgeItemLinkLimit(limit: number | undefined): number {
+  const checked = limit ?? MAX_KNOWLEDGE_ITEM_LINK_WINDOW_EDGES;
+  if (!Number.isInteger(checked) || checked < 1 || checked > MAX_KNOWLEDGE_ITEM_LINK_WINDOW_EDGES) {
+    throw new RangeError(
+      `Knowledge item link limit must be a positive integer up to ${MAX_KNOWLEDGE_ITEM_LINK_WINDOW_EDGES}`,
+    );
+  }
+  return checked;
+}
+
+/**
+ * Checks a Knowledge item link window input and returns the distinct item ids with each one's share of the limit per direction. Adapters call it so they refuse and share alike.
+ */
+export function knowledgeItemLinkWindowShare(input: { itemIds: string[]; limit?: number }): {
+  itemIds: string[];
+  share: number;
+} {
+  const limit = knowledgeItemLinkLimit(input.limit);
+  const itemIds = [...new Set(input.itemIds)];
+  if (!itemIds.length || itemIds.length > MAX_KNOWLEDGE_ITEM_LINK_WINDOW_ITEMS) {
+    throw new RangeError(`Knowledge item link reads take 1 to ${MAX_KNOWLEDGE_ITEM_LINK_WINDOW_ITEMS} items`);
+  }
+  return { itemIds, share: Math.max(1, Math.floor(limit / itemIds.length)) };
+}
+
+/**
+ * Orders strings by code point, as SQLite BINARY and Postgres COLLATE "C" do. Plain `<` compares UTF-16
+ * units, which puts a surrogate pair (U+10000 and up) before U+E000–U+FFFF.
+ */
+function byCodePoint(x: string, y: string): number {
+  const length = Math.min(x.length, y.length);
+  for (let i = 0; i < length; i++) {
+    let a = x.charCodeAt(i);
+    let b = y.charCodeAt(i);
+    if (a === b) continue;
+    if (a >= 0xd800 && b >= 0xd800) {
+      // Lift surrogates above U+E000–U+FFFF and lower that range under them.
+      a = a >= 0xe000 ? a - 0x800 : a + 0x2000;
+      b = b >= 0xe000 ? b - 0x800 : b + 0x2000;
+    }
+    return a - b;
+  }
+  return x.length - y.length;
+}
+
+/** Orders link ends as a Knowledge item link window does: by page id, then item id, page first. */
+export function compareKnowledgeItemLinkEnds(
+  a: { pageId: string; itemId: string | null },
+  b: { pageId: string; itemId: string | null },
+): number {
+  return (
+    byCodePoint(a.pageId, b.pageId) ||
+    (a.itemId === null ? (b.itemId === null ? 0 : -1) : b.itemId === null ? 1 : byCodePoint(a.itemId, b.itemId))
+  );
 }
