@@ -487,31 +487,41 @@ export class MessageList {
    * Adds the signals a run takes before a model request. A user message that was sent before input the model has
    * not answered yet goes before that input instead of after it: two replicas can each hold a message queued for
    * one thread, and the replica that starts the next turn starts it with its own, whichever was sent first.
-   * Every other signal, and a user message with no free millisecond before that input, is added as `addSignal`
-   * adds it. Returns the transcript signals in the order given.
+   * Each takes a millisecond between that input and the message before it. When those milliseconds are too few
+   * for all of them, none moves: placing only some would put the latest of them first. Every other signal is
+   * added as `addSignal` adds it. Returns the transcript signals in the order given.
    * @internal
    */
   public addSignalsInSendOrder(signals: CreatedAgentSignal[]): CreatedAgentSignal[] {
-    const added = new Array<CreatedAgentSignal | undefined>(signals.length);
-    // Latest first, so each takes the millisecond before the message sent after it.
-    const early = signals
-      .map((signal, index) => ({ signal, index }))
-      .filter(({ signal }) => this.createdAtBeforeLaterInput(signal))
-      .sort((a, b) => b.signal.acceptedAt!.getTime() - a.signal.acceptedAt!.getTime());
-    for (const { signal, index } of early) {
-      // One an earlier placement left no room for is added below, in the order given.
-      const placedAt = this.createdAtBeforeLaterInput(signal);
-      if (placedAt) added[index] = this.addSignalAt(signal, 'input', placedAt);
+    const sentBefore = new Map<number, Array<{ index: number; acceptedAt: number }>>();
+    signals.forEach((signal, index) => {
+      const input = this.laterUnansweredInputIndex(signal);
+      if (input === undefined) return;
+      const group = sentBefore.get(input) ?? [];
+      group.push({ index, acceptedAt: signal.acceptedAt!.getTime() });
+      sentBefore.set(input, group);
+    });
+    const placedAt = new Map<number, Date>();
+    for (const [input, group] of sentBefore) {
+      const time = this.messages[input]!.createdAt.getTime();
+      const previous = this.messages[input - 1]?.createdAt.getTime();
+      // Input that may already be saved is never moved to make room.
+      if (previous !== undefined && time - previous <= group.length) {
+        return signals.map(signal => this.addSignalAt(signal, 'input'));
+      }
+      // The latest sent is closest to the input; two sent in one millisecond keep the order they arrived in.
+      group
+        .sort((a, b) => b.acceptedAt - a.acceptedAt || b.index - a.index)
+        .forEach(({ index }, position) => placedAt.set(index, new Date(time - 1 - position)));
     }
-    return signals.map((signal, index) => added[index] ?? this.addSignalAt(signal, 'input'));
+    return signals.map((signal, index) => this.addSignalAt(signal, 'input', placedAt.get(index)));
   }
 
   /**
-   * The time that puts a user message right before the earliest input sent after it that the model has not
-   * answered yet. `undefined` when there is no such input, and when another message holds that millisecond: the
-   * signal then keeps its arrival order, since input that may already be saved is never moved to make room.
+   * Where the earliest input sent after a user message is in the list, among the input the model has not answered
+   * yet. `undefined` when there is none, so the message keeps its arrival order.
    */
-  private createdAtBeforeLaterInput(signal: CreatedAgentSignal): Date | undefined {
+  private laterUnansweredInputIndex(signal: CreatedAgentSignal): number | undefined {
     if (signal.type !== 'user' || signal.transient || !signal.acceptedAt) return undefined;
     if (!this.getMessageIndex().sorted) this.sortMessages();
     const acceptedAt = signal.acceptedAt.getTime();
@@ -524,10 +534,7 @@ export class MessageList {
       const accepted = (message.content.metadata?.signal as { acceptedAt?: unknown } | undefined)?.acceptedAt;
       if (typeof accepted === 'string' && Date.parse(accepted) > acceptedAt) later = index;
     }
-    if (later === undefined) return undefined;
-    const time = this.messages[later]!.createdAt.getTime() - 1;
-    const previous = this.messages[later - 1];
-    return !previous || previous.createdAt.getTime() < time ? new Date(time) : undefined;
+    return later;
   }
 
   private addSignalAt(signal: CreatedAgentSignal, source: MessageSource, placedAt?: Date): CreatedAgentSignal {

@@ -883,13 +883,14 @@ describe('addSignalsInSendOrder', () => {
     expect(idsOf(list)).toEqual(['reply', 'input', 'answer', 'early']);
   });
 
-  it('keeps arrival order for the messages no millisecond is free for, so no two messages share a time', () => {
-    // One millisecond is free between the stored reply and the input.
+  it('keeps arrival order when the messages sent before the input do not all fit before it', () => {
+    // One millisecond is free between the stored reply and the input. Placing only the latest message there would
+    // read it first.
     const list = turnWithUnansweredInput(2);
 
     list.addSignalsInSendOrder([userMessage('first', 50), userMessage('second', 60), userMessage('third', 70)]);
 
-    expect(idsOf(list)).toEqual(['reply', 'third', 'input', 'first', 'second']);
+    expect(idsOf(list)).toEqual(['reply', 'input', 'first', 'second', 'third']);
     expectSavedInListOrder(list);
   });
 
