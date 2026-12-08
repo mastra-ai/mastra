@@ -635,6 +635,59 @@ describe('subscribeToThread withInitialHistory', () => {
     }
   });
 
+  // A resume can register in another process and then fail to start: it publishes `run-discarded`
+  // and runs nothing. A follower that read the parked half after that registration withheld its
+  // prompt and suspension as answered, and must show them once the discard arrives. (#32529)
+  const parkedPromptCase = async (fenced: boolean, resumeOutcome: Record<string, unknown>) => {
+    const { emit, pubsub, runtime, agent } = setup(() => []);
+    pubsub.owners.set([resourceId, threadId].join('\u0000'), runId);
+    const subscription = await runtime.subscribeToThread(agent, { threadId, resourceId, withRunStatus: true }, pubsub);
+    const generation = (value: number) => (fenced ? { generation: value } : {});
+    const approval = { type: 'tool-call-approval', payload: { toolCallId: 'call-1', toolName: 'deploy', args: {} } };
+    const collected: any[] = [];
+    let consumed: Promise<void> | undefined;
+    try {
+      await emit({ type: 'run-registered', runId, streamId: 'a-2', streamSeq: 2, sourceId: 'a', ...generation(2) });
+      await emit({ type: 'stream-part', runId, streamId: 'a-2', sourceId: 'a', part: approval });
+      await emit({ type: 'run-suspended', runId, streamId: 'a-2' });
+      await emit({ type: 'run-registered', runId, streamId: 'b-1', streamSeq: 1, sourceId: 'b', ...generation(3) });
+      // The follower reads only now, after B registered but before B's outcome.
+      consumed = (async () => {
+        for await (const part of subscription.stream) collected.push(part);
+      })();
+      await nextTicks(10);
+      await emit({ runId, streamId: 'b-1', ...resumeOutcome });
+      await nextTicks(10);
+      return {
+        prompts: collected.filter(p => p.type === 'tool-call-approval'),
+        statuses: collected.filter(p => p.type === 'thread-run-status').map(p => p.payload.status),
+        approval,
+      };
+    } finally {
+      subscription.unsubscribe();
+      await consumed;
+    }
+  };
+
+  for (const fenced of [true, false]) {
+    it(`restores a parked prompt when another process discards its resume (${fenced ? 'fenced' : 'unfenced'}, #32529)`, async () => {
+      const { prompts, statuses, approval } = await parkedPromptCase(fenced, { type: 'run-discarded' });
+      expect(prompts).toEqual([expect.objectContaining({ runId, payload: approval.payload })]);
+      expect(statuses).toEqual(['suspended']);
+    });
+  }
+
+  // A resume that does run answers the prompt: it stays hidden. (#32529)
+  it('keeps a parked prompt hidden when another process resumes the run (#32529)', async () => {
+    const { prompts, statuses } = await parkedPromptCase(true, {
+      type: 'run-completed',
+      status: 'success',
+      persisted: true,
+    });
+    expect(prompts).toEqual([]);
+    expect(statuses).toEqual(['success']);
+  });
+
   // streamSeq is a per-process counter, so a process taking the run over can register a lower
   // streamSeq than a stream it superseded. That stale sequence must not mark the recovered stream
   // as an already-answered half and drop its outcome. (#32529)
