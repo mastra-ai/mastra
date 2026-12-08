@@ -309,9 +309,9 @@ export interface KnowledgePageLinkCounts {
 /**
  * The key a `[[ref]]` is matched by when core looks for links a new or moved page now resolves:
  * `scope#key/key` refs as written with empty path segments dropped, every other ref (id, address, name) by
- * {@link canonicalKnowledgeName}. A `<page>@<item>` ref keeps its item id exactly as written, since item
- * ids are case-sensitive: `Runbook@abc` and `Runbook@ABC` are two links. Core computes both sides with
- * this function; a key collision only makes core re-resolve a source page, never links it wrongly.
+ * {@link canonicalKnowledgeName}. A `<page>@<item>` ref that resolved to an item keys by core's own
+ * item key instead, so two spellings of a case-sensitive item id stay two links. Core computes both
+ * sides with this function; a key collision only makes core re-resolve a source page, never links it wrongly.
  *
  * @experimental
  */
@@ -320,13 +320,6 @@ export function knowledgeLinkRefKey(ref: string): string {
   const hash = trimmed.indexOf('#');
   // A path keys by its clean form, as the resolver reads it: `#/a//b@I` and `#a/b@I` name the same target.
   if (hash >= 0) return `${trimmed.slice(0, hash)}#${knowledgePagePath(trimmed.slice(hash + 1)).join('/')}`;
-  // Same split as item-ref resolution: last `@`, nothing padding it.
-  const at = trimmed.lastIndexOf('@');
-  if (at > 0 && at < trimmed.length - 1) {
-    const page = trimmed.slice(0, at);
-    const item = trimmed.slice(at + 1);
-    if (page === page.trimEnd() && item === item.trimStart()) return `${canonicalKnowledgeName(page)}@${item}`;
-  }
   return canonicalKnowledgeName(trimmed);
 }
 

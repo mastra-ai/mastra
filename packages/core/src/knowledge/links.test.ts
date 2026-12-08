@@ -473,6 +473,21 @@ describe('timeline item body links', () => {
     expect(window!.in.edges.map(edge => edge.from.pageId)).toEqual([notes.id]);
   });
 
+  it('links a page name with an @ once a page of that name in another case appears', async () => {
+    const { storage, scope, edges } = await setup();
+    const source = await storage.createPage({
+      parentId: scope.id,
+      key: 'src',
+      name: 'Src',
+      body: '[[Alice@Example.com]]',
+      provenance,
+    });
+    await syncKnowledgePageBodyLinks(storage, source);
+    const named = await storage.createPage({ parentId: scope.id, key: 'alice', name: 'alice@example.com', provenance });
+    await refreshKnowledgeLinksTo(storage, [named]);
+    expect(await edges(named.id)).toEqual([[source.id, 'body', 1]]);
+  });
+
   it('links a slash-padded item path once the timeline moves to that path', async () => {
     const { storage, scope, timeline, write } = await setup();
     const other = await storage.createPage({ parentId: scope.id, key: 'other', name: '#other', provenance });

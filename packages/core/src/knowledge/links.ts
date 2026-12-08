@@ -191,24 +191,33 @@ async function bodyLinksOf(
   homeScopeId: string,
   resolver: BodyLinkResolver,
 ): Promise<KnowledgePageBodyLink[]> {
+  const refs = [...knowledgeBodyLinkRefs(body ?? undefined)].filter(
+    ([ref]) => knowledgeLinkRefKey(ref).length <= MAX_KNOWLEDGE_PAGE_LINK_REF_LENGTH,
+  );
+  const resolved = await resolver.resolveTargets(
+    refs.map(([ref]) => ref),
+    homeScopeId,
+  );
   // Refs that share a match key (differ only in case or spacing) share one row, resolved as first written.
+  // An item id is case-sensitive, so a ref that resolved to an item keeps its id as written in the key.
   const byKey = new Map<string, { ref: string; count: number }>();
-  for (const [ref, count] of knowledgeBodyLinkRefs(body ?? undefined)) {
-    const key = knowledgeLinkRefKey(ref);
-    if (key.length > MAX_KNOWLEDGE_PAGE_LINK_REF_LENGTH) continue;
+  for (const [ref, count] of refs) {
+    const key = resolved.get(ref)?.toItemId ? itemLinkRefKey(ref) : knowledgeLinkRefKey(ref);
     const entry = byKey.get(key);
     if (entry) entry.count += count;
     else byKey.set(key, { ref, count });
   }
-  const entries = [...byKey];
-  const resolved = await resolver.resolveTargets(
-    entries.map(([, { ref }]) => ref),
-    homeScopeId,
-  );
-  return entries.map(([key, { ref, count }]) => {
+  return [...byKey].map(([key, { ref, count }]) => {
     const target = resolved.get(ref);
     return { ref: key, toPageId: target?.toPageId ?? null, toItemId: target?.toItemId ?? null, count };
   });
+}
+
+/** The key of a `<page>@<item>` ref that resolved to an item: the page part's key, then the id as written. */
+function itemLinkRefKey(ref: string): string {
+  const trimmed = ref.trim();
+  const at = trimmed.lastIndexOf('@');
+  return `${knowledgeLinkRefKey(trimmed.slice(0, at))}@${trimmed.slice(at + 1)}`;
 }
 
 /**
