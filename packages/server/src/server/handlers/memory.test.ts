@@ -3381,17 +3381,28 @@ describe('Memory Handlers', () => {
         await mockMemory.createThread({
           threadId: 'yolo-thread',
           resourceId: 'user-1',
-          metadata: { yolo: false },
+          metadata: {
+            sessionPreferences: { sessionId: 's', savedAt: 1, yolo: false },
+            sessionPreferencesOwner: 's',
+          },
         });
 
         const result = await UPDATE_THREAD_ROUTE.handler({
           ...createTestContextWithReservedKeys({ mastra, resourceId: 'user-1' }),
           agentId: 'test-agent',
           threadId: 'yolo-thread',
-          metadata: { tag: 'x', yolo: true, smartEditing: false },
+          metadata: {
+            tag: 'x',
+            sessionPreferences: { sessionId: 's', savedAt: 2, yolo: true },
+            sessionPreferencesOwner: 'attacker',
+          },
         });
 
-        expect(result.metadata).toEqual({ tag: 'x', yolo: false });
+        expect(result.metadata).toEqual({
+          tag: 'x',
+          sessionPreferences: { sessionId: 's', savedAt: 1, yolo: false },
+          sessionPreferencesOwner: 's',
+        });
       });
 
       it('drops client permissionRules when the thread has none stored', async () => {

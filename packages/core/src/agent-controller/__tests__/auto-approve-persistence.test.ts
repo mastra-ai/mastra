@@ -309,23 +309,82 @@ describe.each(['plain', 'native evented'] as const)('Auto-approve persistence (%
     }
   }, 30_000);
 
-  // Limit for a session with no thread named after it: the session left A
-  // before turning auto-approve off on B and never rebound A, so A still holds
-  // the old value, and a fresh session explicitly opened on A reads it.
-  it.fails('stays off after a rebuild onto a thread left before turning it off', async () => {
+  // A session with no thread named after it, explicitly reopened on a thread
+  // it left before turning auto-approve off: it restores its newest snapshot,
+  // not that thread's older one.
+  it('stays off after a rebuild onto a thread left before turning it off', async () => {
     const env = backend(engine);
     try {
       const first = await (await env.host()).createSession({ id: SESSION_ID, ownerId: 'o', resourceId: RESOURCE_ID });
       const threadA = first.thread.requireId();
       await first.thread.create();
-      await first.state.set({ yolo: false });
+      await first.state.set({ yolo: false, smartEditing: false });
 
       agentThreadStreamRuntime.resetForTests();
       const rebuilt = await (
         await env.host()
       ).createSession({ id: SESSION_ID, ownerId: 'o', resourceId: RESOURCE_ID, threadId: threadA });
 
+      expect(rebuilt.thread.requireId()).toBe(threadA);
       expect(await env.callTool(rebuilt)).toBe('asked');
+      expect(rebuilt.state.get()).toMatchObject({ yolo: false, smartEditing: false });
+    } finally {
+      await env.stop();
+    }
+  }, 30_000);
+
+  // Saving a preference on B must not bump the session's other threads, or the
+  // thread a session resumes would change.
+  it('turning it off on one thread leaves the other threads untouched', async () => {
+    const env = backend(engine);
+    try {
+      const first = await (
+        await env.host()
+      ).createSession({ id: SESSION_ID, ownerId: 'o', resourceId: RESOURCE_ID, threadId: SESSION_ID });
+      const memory = await env.storage.getStore('memory');
+      const anchorBefore = await memory!.getThreadById({ threadId: SESSION_ID });
+      const threadB = (await first.thread.create()).id;
+      await first.state.set({ yolo: false });
+      await first.thread.switch({ threadId: SESSION_ID });
+      await first.thread.switch({ threadId: threadB });
+
+      const anchorAfter = await memory!.getThreadById({ threadId: SESSION_ID });
+      expect(anchorAfter?.updatedAt).toEqual(anchorBefore?.updatedAt);
+      expect(anchorAfter?.metadata).toEqual(anchorBefore?.metadata);
+    } finally {
+      await env.stop();
+    }
+  }, 30_000);
+
+  // A change made while a new thread is being created must reach the new thread.
+  it('a change made while a thread is being created is saved on the new thread', async () => {
+    const env = backend(engine);
+    try {
+      const first = await (await env.host()).createSession({ id: SESSION_ID, ownerId: 'o', resourceId: RESOURCE_ID });
+      const memory = (await env.storage.getStore('memory'))!;
+      const saveThread = memory.saveThread.bind(memory);
+      let release!: () => void;
+      const gate = new Promise<void>(resolve => (release = resolve));
+      let held = false;
+      const reached = new Promise<void>(resolve => {
+        vi.spyOn(memory, 'saveThread').mockImplementation(async args => {
+          if (!held) {
+            held = true;
+            resolve();
+            await gate;
+          }
+          return saveThread(args);
+        });
+      });
+      const creating = first.thread.create();
+      await reached;
+      await first.state.set({ yolo: false });
+      release();
+      const created = await creating;
+      vi.mocked(memory.saveThread).mockRestore();
+
+      const row = await memory.getThreadById({ threadId: created.id });
+      expect(row?.metadata?.sessionPreferences).toMatchObject({ sessionId: SESSION_ID, yolo: false });
     } finally {
       await env.stop();
     }
@@ -333,7 +392,7 @@ describe.each(['plain', 'native evented'] as const)('Auto-approve persistence (%
 
   // A board run is a new session: it must keep the default even when another
   // session on the same resource turned auto-approve off.
-  it('a new session on the same resource keeps the default auto-approve', async () => {
+  it('a new session that does not resume a thread keeps the default auto-approve', async () => {
     const env = backend(engine);
     try {
       const host = await env.host();
@@ -348,6 +407,36 @@ describe.each(['plain', 'native evented'] as const)('Auto-approve persistence (%
       expect(other.state.get()).toMatchObject({ yolo: true, smartEditing: true });
       expect(await env.callTool(other)).toBe('ran');
       expect(first.state.get()).toMatchObject({ yolo: false, smartEditing: false });
+    } finally {
+      await env.stop();
+    }
+  }, 30_000);
+
+  // Default resume binds a new session to the resource's latest thread, which
+  // another session saved its preferences on: the new session keeps defaults.
+  it("a new session that resumes another session's thread keeps the default auto-approve", async () => {
+    const env = backend(engine);
+    try {
+      const first = await (await env.host()).createSession({ id: SESSION_ID, ownerId: 'o', resourceId: RESOURCE_ID });
+      await first.state.set({ yolo: false, smartEditing: false });
+      const shared = first.thread.requireId();
+
+      agentThreadStreamRuntime.resetForTests();
+      const other = await (
+        await env.host()
+      ).createSession({ id: 'other-session', ownerId: 'o', resourceId: RESOURCE_ID });
+
+      expect(other.thread.requireId()).toBe(shared);
+      expect(other.state.get()).toMatchObject({ yolo: true, smartEditing: true });
+      expect(await env.callTool(other)).toBe('ran');
+
+      // Its own change on the shared thread does not overwrite the first session's saved values.
+      await other.state.set({ smartEditing: false });
+      agentThreadStreamRuntime.resetForTests();
+      const rebuilt = await (
+        await env.host()
+      ).createSession({ id: SESSION_ID, ownerId: 'o', resourceId: RESOURCE_ID, threadId: shared });
+      expect(rebuilt.state.get()).toMatchObject({ yolo: false, smartEditing: false });
     } finally {
       await env.stop();
     }

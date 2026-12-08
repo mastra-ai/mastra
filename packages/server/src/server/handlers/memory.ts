@@ -2129,12 +2129,12 @@ export const SAVE_MESSAGES_ROUTE = createRoute({
 
 /**
  * Tool-approval state is saved on thread metadata by the agent controller: per-tool
- * rules (`permissionRules`) and the session's Auto-approve and smart editing choices
- * (`yolo`, `smartEditing`). Clients writing thread metadata must not be able to set
+ * rules (`permissionRules`) and each session's saved Auto-approve and smart editing choices
+ * (`sessionPreferences`, keyed by `sessionPreferencesOwner`). Clients writing thread metadata must not be able to set
  * them, or a metadata write could turn an approval gate off. Drops those keys from
  * client input and carries over the stored values, if any.
  */
-const SERVER_OWNED_THREAD_METADATA_KEYS = ['permissionRules', 'yolo', 'smartEditing'] as const;
+const SERVER_OWNED_THREAD_METADATA_KEYS = ['permissionRules', 'sessionPreferences', 'sessionPreferencesOwner'] as const;
 
 function withServerOwnedThreadMetadata(
   metadata: Record<string, unknown> | undefined,

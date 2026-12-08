@@ -1399,26 +1399,29 @@ export class AgentController<TState = {}> {
         throw error;
       }
     };
+    const listThreads: ThreadDataStore['listThreads'] = async ({ resourceId, includeForkedSubagents, metadata }) => {
+      const memory = await getConfiguredMemory();
+      if (!memory || typeof memory.listThreads !== 'function') {
+        return this.queryThreads({ resourceId, includeForkedSubagents, metadata });
+      }
+      const result = await memory.listThreads({
+        filter: {
+          ...(resourceId === undefined ? {} : { resourceId }),
+          ...(metadata === undefined ? {} : { metadata }),
+        },
+        perPage: false,
+      });
+      return (
+        includeForkedSubagents
+          ? result.threads
+          : result.threads.filter(thread => thread.metadata?.forkedSubagent !== true)
+      ).map(thread => ({ ...thread, title: thread.title ?? undefined }));
+    };
     return {
-      listThreads: async ({ resourceId, includeForkedSubagents, metadata }) => {
-        const memory = await getConfiguredMemory();
-        if (!memory || typeof memory.listThreads !== 'function') {
-          return this.queryThreads({ resourceId, includeForkedSubagents, metadata });
-        }
-        const result = await memory.listThreads({
-          filter: {
-            ...(resourceId === undefined ? {} : { resourceId }),
-            ...(metadata === undefined ? {} : { metadata }),
-          },
-          perPage: false,
-        });
-        return (
-          includeForkedSubagents
-            ? result.threads
-            : result.threads.filter(thread => thread.metadata?.forkedSubagent !== true)
-        ).map(thread => ({ ...thread, title: thread.title ?? undefined }));
-      },
+      listThreads,
       getStorageById: ({ threadId }) => this.queryThreadById({ threadId }),
+      // Without controller storage, thread rows live only in the configured memory.
+      listStorageThreads: input => (this.#resolveStorage() ? this.queryThreads(input) : listThreads(input)),
       getById: async ({ threadId }) => {
         // Thread rows are controller state and persistThreadRow always writes
         // them to controller storage when it exists, so read them there, as
