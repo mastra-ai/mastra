@@ -1,3 +1,4 @@
+import { MastraAuthStudio } from '@mastra/auth-studio';
 import { MASTRA_MESSAGE_AUTHOR_KEY, RequestContext } from '@mastra/core/request-context';
 import type { IMastraAuthProvider } from '@mastra/core/server';
 import { Hono } from 'hono';
@@ -742,6 +743,63 @@ describe('mountFactoryAuth gate: read-only callers', () => {
     expect((await (await me('org_1')).json()).user.access).toBe('write');
     expect((await (await me('org_2')).json()).user).toMatchObject({ organizationId: 'org_2', access: 'read' });
     expect((await me('org_other')).status).toBe(403);
+  });
+});
+
+describe('mountFactoryAuth gate: Platform sign-ins', () => {
+  afterEach(() => vi.unstubAllGlobals());
+
+  /** A Factory pinned to `org_pinned`, signed in from a session on the user's home org. */
+  function pinnedFactory(orgs: () => Response) {
+    vi.stubGlobal(
+      'fetch',
+      vi.fn(async (input: string | URL | Request) => {
+        const url = String(input instanceof Request ? input.url : input);
+        if (url.endsWith('/auth/me')) {
+          return Response.json({
+            user: { id: 'user_p', email: 'p@example.com', firstName: 'P', lastName: 'P' },
+            organizationId: 'org_home',
+            role: 'admin',
+            memberOrgIds: ['org_home', 'org_pinned'],
+          });
+        }
+        if (url.endsWith('/auth/orgs')) return orgs();
+        return new Response(null, { status: 404 });
+      }),
+    );
+    const app = new Hono();
+    mountFactoryAuth(app, {
+      provider: new MastraAuthStudio({ sharedApiUrl: 'http://localhost:3010/v1', organizationId: 'org_pinned' }),
+    });
+    app.get('/web/factory/projects/p1/work-items', c => c.json({ ok: true }));
+    app.post('/web/factory/projects/p1/work-items', c => c.json({ ok: true }));
+    const request = (method: string) =>
+      app.request('/web/factory/projects/p1/work-items', {
+        method,
+        headers: { Accept: 'application/json', Cookie: 'wos-session=sealed; __Host-wos-session=sealed' },
+      });
+    return { request };
+  }
+
+  it("holds a member to viewer access when the Platform can't say their role in the pinned org", async () => {
+    for (const orgs of [
+      () => new Response(null, { status: 503 }),
+      () => Response.json({ organizations: [{ id: 'org_pinned', role: null }] }),
+      () => Response.json({ organizations: [] }),
+    ]) {
+      const { request } = pinnedFactory(orgs);
+      expect((await request('GET')).status).toBe(200);
+      const write = await request('POST');
+      expect(write.status).toBe(403);
+      expect(await write.json()).toMatchObject({ error: 'read_only' });
+    }
+  });
+
+  it('gives the pinned-org role the Platform reports', async () => {
+    const member = pinnedFactory(() => Response.json({ organizations: [{ id: 'org_pinned', role: 'member' }] }));
+    expect((await member.request('POST')).status).toBe(200);
+    const viewer = pinnedFactory(() => Response.json({ organizations: [{ id: 'org_pinned', role: 'viewer' }] }));
+    expect((await viewer.request('POST')).status).toBe(403);
   });
 });
 

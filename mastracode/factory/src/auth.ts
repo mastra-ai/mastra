@@ -325,6 +325,18 @@ function userOrganizationRoles(
   return Object.keys(roles).length ? roles : undefined;
 }
 
+/**
+ * A Platform sign-in always comes with the member's role in the org it acts in;
+ * one without (Platform couldn't say which role they have in a pinned org) is
+ * held to what a viewer can do rather than trusted to change things. API keys
+ * and tokens are left alone: older Platform verifiers send no role for them.
+ */
+function withPlatformRoleKnown(user: FactoryAuthUser): void {
+  const organizationId = user.organizationId;
+  if (!organizationId || user.organizationRoles?.[organizationId]) return;
+  user.organizationRoles = { ...user.organizationRoles, [organizationId]: ['viewer'] };
+}
+
 /** What decides `user`'s Factory access in the org they act in now. */
 export function factoryAccessSubject(user: FactoryAuthUser): FactoryAccessSubject {
   const known = user.organizationId ? user.organizationRoles?.[user.organizationId] : undefined;
@@ -410,15 +422,21 @@ async function authenticateRequest(
   }
   try {
     const result = await provider.authenticateToken(token, raw);
-    if (aud !== undefined && result && refuseAudienceBoundTokens) {
-      // Follow nested composites to the provider that authenticated the token;
-      // one that can't say is refused too.
-      let authenticatedBy: IMastraAuthProvider | undefined = provider;
-      while (authenticatedBy instanceof CompositeAuth)
-        authenticatedBy = authenticatedBy.getAuthenticatedProvider(result);
-      if (!authenticatedBy || refuseAudienceBoundTokens(authenticatedBy)) return null;
+    if (!result) return null;
+    // Follow nested composites to the provider that authenticated the caller.
+    let authenticatedBy: IMastraAuthProvider | undefined = provider;
+    while (authenticatedBy instanceof CompositeAuth) authenticatedBy = authenticatedBy.getAuthenticatedProvider(result);
+    // One that can't say is refused an audience-bound token too.
+    if (
+      aud !== undefined &&
+      refuseAudienceBoundTokens &&
+      (!authenticatedBy || refuseAudienceBoundTokens(authenticatedBy))
+    ) {
+      return null;
     }
-    return toFactoryAuthUser(result);
+    const user = toFactoryAuthUser(result);
+    if (user && !token && authenticatedBy instanceof MastraAuthStudio) withPlatformRoleKnown(user);
+    return user;
   } catch {
     return null;
   }
