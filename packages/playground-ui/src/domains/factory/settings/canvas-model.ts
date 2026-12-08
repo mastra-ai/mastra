@@ -155,13 +155,12 @@ export function movesOnItsOwn(phase: StoredPhaseInfo, phases: readonly StoredPha
   if (!phase.exitTool) return new Set(outcomes.map(outcome => outcome.to));
   const exit = exitToolOutcome(outcomes, phase.exitTool.approved);
   const autoApprove = phase.exitTool.autoApprove === true;
-  if (!exit) {
-    // An approval that maps to no outcome holds the agent's moves into a working phase until the call names one or approves.
-    const working = new Set(phases.filter(other => other.kind === 'working').map(other => other.key));
-    return new Set(outcomes.filter(outcome => autoApprove || !working.has(outcome.to)).map(outcome => outcome.to));
-  }
-  // The exit tool holds only its approved move; the phase's other outcomes, its refusal's among them, are the agent's.
-  const others = outcomes.filter(outcome => outcome.key !== exit.key).map(outcome => outcome.to);
+  // An approval that maps to no outcome holds every outcome the agent reports until the call is approved.
+  if (!exit) return new Set(autoApprove ? outcomes.map(outcome => outcome.to) : []);
+  // The exit tool holds its approved move and keeps its refusal's to itself; the phase's other outcomes are the agent's.
+  const others = outcomes
+    .filter(outcome => outcome.key !== exit.key && outcome.key !== phase.exitTool?.refused)
+    .map(outcome => outcome.to);
   return new Set([...others, ...(autoApprove ? [exit.to] : [])]);
 }
 

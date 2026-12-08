@@ -393,16 +393,19 @@ describe('movesOnItsOwn', () => {
     { key: 'research', name: 'Research', kind: 'working', runner: { context: 'work' } },
   ];
 
-  it('waits for the approval on every move into a working phase when the approval maps to no outcome', () => {
-    expect(movesOnItsOwn(plan, phases)).toEqual(new Set(['inbox']));
+  it('waits for the approval on every move when the approval maps to no outcome: the agent reports only after it', () => {
+    expect(movesOnItsOwn(plan, phases)).toEqual(new Set());
     expect(movesOnItsOwn({ ...plan, exitTool: { id: 'submit_plan', autoApprove: true } }, phases)).toEqual(
       new Set(['build', 'research', 'inbox']),
     );
   });
 
-  it('waits only on the approved move when the approval maps to one', () => {
+  it('waits on the approved move, and leaves the refused one to the exit tool, when the results map to outcomes', () => {
     expect(movesOnItsOwn({ ...plan, exitTool: { id: 'submit_plan', approved: 'build' } }, phases)).toEqual(
       new Set(['research', 'inbox']),
     );
+    expect(
+      movesOnItsOwn({ ...plan, exitTool: { id: 'submit_plan', approved: 'build', refused: 'research' } }, phases),
+    ).toEqual(new Set(['inbox']));
   });
 });
