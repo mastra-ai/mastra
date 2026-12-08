@@ -73,6 +73,12 @@ Run one command in the sandbox through the registered agent's workspace.
 
 Start the container system with `container system start` before running the script. Change the `volumes` host path in the agent file to a directory that exists on your Mac.
 
+The sandbox needs no credentials, but the script loads `.env`. Create it in the project root if it doesn't exist, with the API key for the agent's model provider:
+
+```bash title=".env"
+ANTHROPIC_API_KEY=your-api-key
+```
+
 Create a script next to the `src/mastra` directory:
 
 ```typescript title="src/verify-sandbox.ts"

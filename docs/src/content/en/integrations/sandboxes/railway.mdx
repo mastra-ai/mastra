@@ -172,7 +172,7 @@ A Railway sandbox outlives the process that created it. Reconnect by its Railway
 
 ```typescript
 const sandbox = new RailwaySandbox({ sandboxId: 'existing-railway-sandbox-id' })
-await sandbox._start()
+await sandbox.start()
 
 const result = await sandbox.executeCommand('cat', ['/tmp/state.txt'])
 ```

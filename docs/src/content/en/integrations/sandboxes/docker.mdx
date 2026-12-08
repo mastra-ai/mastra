@@ -148,6 +148,12 @@ Run one command in the sandbox through the registered agent's workspace.
 
 Docker Engine must be running on the machine that runs the script.
 
+The sandbox needs no credentials, but the script loads `.env`. Create it in the project root if it doesn't exist, with the API key for the agent's model provider:
+
+```bash title=".env"
+ANTHROPIC_API_KEY=your-api-key
+```
+
 Create a script next to the `src/mastra` directory:
 
 ```typescript title="src/verify-sandbox.ts"
@@ -461,7 +467,7 @@ Commands run through `sh -lc`, so command strings can use pipes, redirects and `
 
 ```typescript
 const sandbox = new DockerSandbox({ id: 'dev-sandbox' })
-await sandbox._start()
+await sandbox.start()
 
 // Spawn a background process
 const handle = await sandbox.processes.spawn('node server.js', {
@@ -567,11 +573,11 @@ Review these trade-offs before enabling hardening:
 ```typescript
 // First run — creates a new container
 const sandbox = new DockerSandbox({ id: 'persistent-sandbox' })
-await sandbox._start()
+await sandbox.start()
 
 // Later — reconnects to the existing container
 const sandbox2 = new DockerSandbox({ id: 'persistent-sandbox' })
-await sandbox2._start()
+await sandbox2.start()
 ```
 
 ## Docker connection options

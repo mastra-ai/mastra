@@ -43,7 +43,7 @@ const workspace = new Workspace({
 export const devAgent = new Agent({
   id: 'dev-agent',
   name: 'dev-agent',
-  model: 'anthropic/claude-sonnet-4-6',
+  model: '__GATEWAY_ANTHROPIC_MODEL_SONNET__',
   instructions: 'You are a helpful development assistant.',
   workspace,
 })
