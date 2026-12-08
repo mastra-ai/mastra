@@ -682,4 +682,41 @@ describe('Environment builds', () => {
     expect(patches).toEqual([{ settings: { memoryMb: 4096 } }]);
     expect(screen.queryByText('Build queued')).not.toBeInTheDocument();
   });
+
+  it('shows the build a save started once the server starts it', async () => {
+    const holder = {
+      environment: environmentPayload({ build: { buildId: 'bld-old', attemptedAt: '2026-10-08T10:00:00Z' } }),
+    };
+    useFactory();
+    useEnvironment(holder);
+    server.use(
+      http.patch(ENVIRONMENT_URL, () => {
+        // The server answers with the environment as saved, and starts the build a moment later in the background.
+        const saved = holder.environment;
+        setTimeout(() => {
+          holder.environment = {
+            ...holder.environment,
+            build: { buildId: 'bld-new', attemptedAt: '2026-10-08T11:00:00Z' },
+          };
+        }, 1_000);
+        return HttpResponse.json({ environment: saved });
+      }),
+      http.get(`${ENVIRONMENT_URL}/builds`, () => HttpResponse.json({ error: 'no_history' }, { status: 404 })),
+      http.get(`${ENVIRONMENT_URL}/builds/:buildId`, ({ params }) =>
+        HttpResponse.json({
+          build: { buildId: params.buildId, status: params.buildId === 'bld-new' ? 'building' : 'ready' },
+        }),
+      ),
+    );
+
+    renderEnvironmentSettings();
+    const user = userEvent.setup();
+
+    expect(await screen.findAllByText('Ready')).not.toHaveLength(0);
+    await user.type(await screen.findByRole('spinbutton', { name: 'Memory (MB)' }), '4096{Enter}');
+    expect(await screen.findByText('Environment saved')).toBeInTheDocument();
+    await waitFor(() => expect(screen.getByRole('list', { name: 'Latest build' })).toHaveTextContent('Building'), {
+      timeout: 6_000,
+    });
+  }, 15_000);
 });
