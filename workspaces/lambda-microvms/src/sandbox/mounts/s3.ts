@@ -213,9 +213,21 @@ export async function mountS3(mountPath: string, config: LambdaMicrovmS3MountCon
   }
 
   // s3fs daemonizes before running its FUSE init, where the bucket check happens.
-  // If that check fails (wrong region, bad credentials, unsupported endpoint),
-  // the daemon exits but the parent has already returned exit code 0.
-  // Verify the mount actually attached.
+  // If that check fails (wrong region, bad credentials, unsupported endpoint, a prefix it can't find),
+  // the daemon exits but the parent has already returned exit code 0, and the mount point can still
+  // show in /proc/self/mountinfo until it does. Listing the mount waits for that init: a daemon that
+  // exits fails the listing ("Software caused connection abort"), so the mount is not reported live.
+  const list = await ctx.run(`ls -A ${shellQuote(mountPath)} >/dev/null`, { timeoutMs: 60_000 });
+  if (list.exitCode !== 0) {
+    throw new Error(
+      `s3fs mounted ${mountPath}, but listing it failed (${(list.stderr || list.stdout).trim() || `exit ${list.exitCode}`}). ` +
+        `The s3fs daemon likely exited during its startup check (common causes: region mismatch, invalid credentials, ` +
+        `or an S3-compatible endpoint that rejects the signature). ` +
+        `Re-run inside the sandbox with '-f -o dbglevel=info' to see the underlying error.`,
+    );
+  }
+
+  // Verify the mount actually attached: a listing of the plain directory under it succeeds too.
   const verify = await ctx.run(isMountPointCommand(mountPath));
   if (verify.exitCode !== 0) {
     throw new Error(

@@ -36,7 +36,9 @@ describe('mountS3', () => {
     const mount = c.runs.find(r => r.command.startsWith('sh -c'))!;
     expect(mount.command).toContain('use_session_token');
     for (const r of c.runs) expect(r.command).not.toMatch(/AKID|SECRET|TOKEN/);
-    expect(c.runs.at(-2)?.command).toMatch(/^rm -f \/tmp\/\.passwd-s3fs-/);
+    // Removed once the mount command has run.
+    const removed = c.runs.findIndex(r => /^rm -f \/tmp\/\.passwd-s3fs-/.test(r.command));
+    expect(removed).toBeGreaterThan(c.runs.indexOf(mount));
   });
 
   it("uses the bucket's regional S3 endpoint, and a custom endpoint when given one", async () => {
@@ -78,6 +80,24 @@ describe('mountS3', () => {
     const whole = ctx();
     await mountS3('/data', { type: 's3', bucket: 'my-bucket', region: 'eu-west-1' }, whole);
     expect(whole.runs.find(r => r.command.startsWith('s3fs'))!.command).not.toContain('compat_dir');
+  });
+
+  it('fails a mount whose s3fs daemon exits after mounting, though the mount point is still listed', async () => {
+    // As on a real MicroVM: s3fs returns 0, the mount point shows in mountinfo, then the daemon's startup check fails
+    // and it exits, so the first listing aborts.
+    const c = ctx(cmd =>
+      cmd.startsWith('ls -A ')
+        ? { exitCode: 2, stderr: "ls: reading directory '/data': Software caused connection abort\n" }
+        : {},
+    );
+    await expect(mountS3('/data', { type: 's3', bucket: 'my-bucket', region: 'eu-west-1' }, c)).rejects.toThrow(
+      /s3fs mounted \/data, but listing it failed \(ls: reading directory '\/data': Software caused connection abort\)/,
+    );
+    // The listing runs before the mountinfo check, which would pass, so it is what reports the failure.
+    const listed = c.runs.findIndex(r => r.command.startsWith('ls -A '));
+    const mount = c.runs.findIndex(r => r.command.startsWith('s3fs'));
+    expect(listed).toBeGreaterThan(mount);
+    expect(c.runs.slice(listed).some(r => r.command.includes('/proc/self/mountinfo'))).toBe(false);
   });
 
   it('fails when s3fs exits 0 but nothing was mounted', async () => {
