@@ -270,6 +270,25 @@ describe('SessionRouteFrame', () => {
       expect(moves).toEqual([]);
     });
 
+    it('drops the question when the card moves on while it is open', async () => {
+      const user = userEvent.setup();
+      const moves = stubLaunchCard('writing', accepted);
+      const { client } = renderHeader();
+
+      await user.click(await screen.findByRole('button', { name: 'Move to Proofing' }));
+      await screen.findByRole('alertdialog', { name: 'Move the card from Writing to Proofing?' });
+      server.use(
+        http.get(`${TEST_BASE_URL}/web/factory/projects/${FACTORY_ID}/work-items`, () =>
+          HttpResponse.json({ workItems: [launchCard('proofing', 2)] }),
+        ),
+      );
+      await client.invalidateQueries();
+
+      await waitFor(() => expect(screen.queryByRole('alertdialog')).not.toBeInTheDocument());
+      expect(await screen.findByRole('button', { name: 'Change stage from Proofing' })).toBeInTheDocument();
+      expect(moves).toEqual([]);
+    });
+
     it('parks the card in a phase that runs nothing without asking', async () => {
       const user = userEvent.setup();
       const moves = stubLaunchCard('writing', accepted);
