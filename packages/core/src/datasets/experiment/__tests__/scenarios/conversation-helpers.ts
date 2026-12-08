@@ -108,6 +108,8 @@ export interface ConversationItem {
   input: unknown;
   groundTruth?: unknown;
   toolMocks?: ItemToolMock[];
+  /** The item's stored request context, merged over the caller's when it runs. */
+  requestContext?: Record<string, unknown>;
 }
 
 export interface ConversationScenarioOptions {

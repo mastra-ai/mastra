@@ -515,8 +515,9 @@ async function executeAgent(
  * turn in order on one memory thread, so every turn sees the turns before it, and record
  * each turn's reply as a single-turn item would.
  *
- * The item is checked against the turns contract first; an invalid item, or an agent
- * without memory, fails without calling the agent. When a turn fails the conversation
+ * The item is checked against the turns contract first; an invalid item, an agent without
+ * memory, or a request context that opts out of the memory thread fails without calling
+ * the agent. When a turn fails the conversation
  * stops there: the item fails and keeps the turns that completed. The item's trace is the
  * first turn's; each turn's own trace id is on its output.
  */
@@ -556,6 +557,19 @@ async function executeAgentTurns(
     unmockedToolPolicy,
     agentModel,
   });
+  // Turns share the conversation through one memory thread: the one the run creates for the
+  // item, or the one the request context names. An empty or null resource id opts out of the
+  // first, which would leave every turn on its own, blind to the turns before it.
+  if (!run.memoryOption && !requestContext?.[MASTRA_THREAD_ID_KEY]) {
+    return {
+      output: null,
+      error: {
+        message: `The request context sets an empty resource id ("${MASTRA_RESOURCE_ID_KEY}"), which opts out of the memory thread a multi-turn item needs to share the conversation across turns. Remove that key or set a resource id.`,
+        code: EXPERIMENT_TURNS_REQUIRE_MEMORY,
+      },
+      traceId: null,
+    };
+  }
   const { turns } = parsed.input;
   const completed: AgentConversationOutput['turns'] = [];
   const conversation = (): AgentConversationOutput => ({ version: EXPERIMENT_TURNS_VERSION, turns: completed });

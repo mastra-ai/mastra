@@ -2,6 +2,7 @@ import { afterEach, describe, expect, it } from 'vitest';
 import { z } from 'zod/v4';
 import { createScorer } from '../../../../evals/base';
 import { Mastra } from '../../../../mastra';
+import { MASTRA_RESOURCE_ID_KEY } from '../../../../request-context';
 import { InMemoryStore } from '../../../../storage';
 import { createStep, createWorkflow } from '../../../../workflows';
 import { EXPERIMENT_TURNS_INVALID, EXPERIMENT_TURNS_REQUIRE_MEMORY } from '../../index';
@@ -292,6 +293,34 @@ describe.each(CONVERSATION_PATHS)('Experiment scenario: multi-turn conversation 
     expect(results[0]!.retryCount).toBe(0);
     expect(promptsSent(model)).toEqual([]);
   });
+
+  /**
+   * An empty or null resource id in the request context opts the run out of the memory
+   * thread the experiment would create. Without it each turn would run on its own, blind
+   * to the turns before it, and the item would pass on replies to a conversation that
+   * never happened.
+   */
+  it.each([
+    ['an empty', ''],
+    ['a null', null],
+  ])(
+    'refuses to replay a conversation when the request context opts out of memory with %s resource id',
+    async (_case, resourceId) => {
+      const model = conversationModel();
+
+      const { results } = await runConversationScenario({
+        path,
+        model,
+        maxRetries: 2,
+        items: [{ input: conversation('Hello', 'Bye'), requestContext: { [MASTRA_RESOURCE_ID_KEY]: resourceId } }],
+      });
+
+      expect(results[0]!.error?.code).toBe(EXPERIMENT_TURNS_REQUIRE_MEMORY);
+      expect(results[0]!.error?.message).toMatch(/resource id/i);
+      expect(results[0]!.retryCount).toBe(0);
+      expect(promptsSent(model)).toEqual([]);
+    },
+  );
 });
 
 describe('Experiment scenario: turns on a workflow target', () => {
