@@ -994,9 +994,8 @@ export class Memory extends MastraMemory {
       }
 
       const memoryStore = await this.getMemoryStore();
-      // The caller's includes are checked against the same branch path as vector hits.
       const semanticBranchSegments =
-        (config.semanticRecall && vectorSearchString) || callerInclude?.length
+        config.semanticRecall && vectorSearchString
           ? await this.resolveSemanticBranchSegments(memoryStore, threadId, resourceScope ? resourceId : undefined)
           : undefined;
 
@@ -1160,7 +1159,6 @@ export class Memory extends MastraMemory {
         // When history is disabled by config, use perPage: 0 so only semantic recall
         // include results are returned (not the full message history)
         const effectivePerPage = historyDisabledByConfig ? 0 : perPage;
-        const queryInclude = [...(callerInclude ?? []), ...include];
         const paginatedResult = await queryThreadMessages(memoryStore, {
           threadId,
           resourceId,
@@ -1169,7 +1167,7 @@ export class Memory extends MastraMemory {
           orderBy: effectiveOrderBy,
           filter,
           ...(includeTotal !== undefined ? { includeTotal } : {}),
-          ...(queryInclude.length ? { include: queryInclude } : {}),
+          ...(include.length ? { include } : {}),
         });
         // Reverse to restore chronological order if we queried DESC to get newest messages
         rawMessages = shouldGetNewestAndReverse ? paginatedResult.messages.reverse() : paginatedResult.messages;
@@ -1178,14 +1176,19 @@ export class Memory extends MastraMemory {
 
       // The stored message is the authority on where it lives: drop any recalled message, or
       // context neighbour, that the vector hit's metadata placed in scope but storage does not.
-      // A caller's include names messages by id alone, so it gets the same check.
-      if (include.length || callerInclude?.length) {
+      if (include.length) {
         rawMessages = rawMessages.filter(
           message =>
             message.threadId === threadId ||
             (!!message.threadId && reachableThreadIds?.has(message.threadId)) ||
             (resourceScope && message.resourceId === resourceId),
         );
+      }
+
+      if (callerInclude?.length) {
+        const known = new Set(rawMessages.map(message => message.id));
+        const included = await this.readCallerIncludedMessages(memoryStore, threadId, resourceId, callerInclude);
+        rawMessages = [...rawMessages, ...included.filter(message => !known.has(message.id))];
       }
 
       const list = new MessageList({ threadId, resourceId }).add(rawMessages, 'memory');
@@ -5397,6 +5400,31 @@ Notes:
 
   protected override getMessageHistoryReader() {
     return async (input: StorageListMessagesInput) => queryThreadMessages(await this.getMemoryStore(), input);
+  }
+
+  /**
+   * Reads the messages a `recall` caller asked for by id, with the context around them.
+   *
+   * Storage resolves an include by message id, so it can name a message on any thread of the
+   * resource. The caller is authorized for the recalled thread only, so whatever the semantic
+   * recall scope, only messages on that thread or on its branch path are kept.
+   */
+  private async readCallerIncludedMessages(
+    memoryStore: MemoryStorage,
+    threadId: string,
+    resourceId: string | undefined,
+    include: NonNullable<StorageListMessagesInput['include']>,
+  ): Promise<MastraDBMessage[]> {
+    const { messages } = await queryThreadMessages(memoryStore, {
+      threadId,
+      resourceId,
+      perPage: 0,
+      include,
+      includeTotal: false,
+    });
+    const segments = await this.resolveSemanticBranchSegments(memoryStore, threadId, undefined);
+    const readable = new Set([threadId, ...(segments ?? []).map(segment => segment.thread.id)]);
+    return messages.filter(message => !!message.threadId && readable.has(message.threadId));
   }
 
   /**
