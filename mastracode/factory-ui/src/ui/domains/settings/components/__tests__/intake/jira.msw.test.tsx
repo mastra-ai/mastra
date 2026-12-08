@@ -3,6 +3,7 @@ import userEvent from '@testing-library/user-event';
 import { http, HttpResponse } from 'msw';
 import { describe, expect, it } from 'vitest';
 import { server } from '../../../../../../../e2e/ui/msw-server';
+import { TEST_BASE_URL } from '../../../../../../../e2e/ui/render';
 import type { IntakeSourceBinding } from '../../../../factory/services/intake';
 import type { JiraStatus } from '../../../../factory/services/jira';
 import {
@@ -204,6 +205,32 @@ describe('IntakeSection jira', () => {
     );
     await closeSourcePicker();
     expect(await screen.findByLabelText('Issues from ENG: Engineering for Acme API')).toHaveTextContent('All issues');
+    expect(screen.queryByText(/Not routed. This project's issues won't be picked up\./)).not.toBeInTheDocument();
+  });
+
+  it('routes a newly added project to the only factory, taking all its issues', async () => {
+    server.use(
+      http.get(`${TEST_BASE_URL}/web/factory/projects`, () =>
+        HttpResponse.json({ projects: [{ id: FACTORY_A, name: 'Acme Web', repositories: [] }] }),
+      ),
+    );
+    const { savedBindings } = useJiraHandlers({
+      config: { ...baseConfig(), jira: { enabled: true, sourceIds: null } },
+    });
+
+    renderIntakeSection();
+    await openSource('Jira');
+    await openSourcePicker('Jira projects');
+    const projects = await screen.findByRole('group', { name: 'Jira projects' });
+    await userEvent.click(within(projects).getByRole('button', { name: 'Add ENG: Engineering' }));
+
+    await waitFor(() =>
+      expect(savedBindings).toEqual([
+        { integrationId: 'jira', sourceId: '10001', factoryProjectId: FACTORY_A, labels: null },
+      ]),
+    );
+    await closeSourcePicker();
+    expect(await screen.findByLabelText('Issues from ENG: Engineering for Acme Web')).toHaveTextContent('All issues');
     expect(screen.queryByText(/Not routed. This project's issues won't be picked up\./)).not.toBeInTheDocument();
   });
 
