@@ -289,9 +289,8 @@ function RepositoryRow({
             {repository.defaultBranch ?? 'Unknown'}
           </SettingsRow>
           {repository.lastBuildFailed && repository.lastBuildError && (
-            <Notice variant="destructive">
+            <Notice variant="destructive" action={repository.lastBuildErrorLink}>
               <pre className="wrap-anywhere whitespace-pre-wrap">{repository.lastBuildError}</pre>
-              {repository.lastBuildErrorLink}
             </Notice>
           )}
           <SettingsRow label="Setup" description="Runs in this checkout after it is cloned, before the agent starts.">
