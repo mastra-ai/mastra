@@ -2,7 +2,12 @@ import { execFileSync } from 'node:child_process';
 import * as fs from 'node:fs/promises';
 import * as os from 'node:os';
 import * as path from 'node:path';
-import { guardedRepoSteps, repoSetupMarkerPath, setupMarkerCommand, setupMarkerContent } from '@internal/workspace';
+import {
+  guardedRepoSteps,
+  repoHelperInstallCommand,
+  repoSetupMarkerPath,
+  setupMarkerContent,
+} from '@internal/workspace';
 import type { WorkspaceSandbox } from '@mastra/core/workspace';
 import { LocalSandbox } from '@mastra/core/workspace';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
@@ -535,15 +540,19 @@ describe('environment setup hook', () => {
     const boot = path.join(dir, 'clone-failed');
     await plantRepo(boot, 'api', API);
     // The real build steps for a repository whose origin doesn't exist.
-    for (const step of guardedRepoSteps({
-      repoDir: 'docs',
-      cloneCommand: `git clone --depth=1 'file://${path.join(dir, 'missing')}' 'docs'`,
-      pinCommands: [],
-      setupCommands: [DOCS],
-      markerCommand: setupMarkerCommand(setupMarkerContent(DOCS), repoSetupMarkerPath('docs')),
-      continueOnFailure: true,
-      retryDelaySeconds: 0,
-    })) {
+    for (const step of [
+      repoHelperInstallCommand(),
+      ...Object.values(
+        guardedRepoSteps({
+          repoDir: 'docs',
+          cloneUrl: `file://${path.join(dir, 'missing')}`,
+          setupCommands: [DOCS],
+          marker: { path: repoSetupMarkerPath('docs'), content: setupMarkerContent(DOCS) },
+          continueOnFailure: true,
+          retryDelaySeconds: 0,
+        }),
+      ).flat(),
+    ]) {
       execFileSync('sh', ['-c', step], { cwd: boot, stdio: 'pipe' });
     }
     const gates: Record<string, { setupDone: boolean; cloneFailedInBuild?: string }> = {};
