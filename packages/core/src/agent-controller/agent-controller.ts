@@ -1420,6 +1420,7 @@ export class AgentController<TState = {}> {
     };
     return {
       listThreads,
+      controllerId: this.id,
       getStorageById: ({ threadId }) => this.queryThreadById({ threadId }),
       // Without controller storage, thread rows live only in the configured memory.
       listStorageThreads: input => (this.#resolveStorage() ? this.queryThreads(input) : listThreads(input)),

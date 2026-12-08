@@ -69,7 +69,8 @@ function backend(engine: Engine) {
   const host = async ({
     channelAutoApprove = false,
     toolRequiresApproval = true,
-  }: { channelAutoApprove?: boolean; toolRequiresApproval?: boolean } = {}) => {
+    controllerId = 'approval-controller',
+  }: { channelAutoApprove?: boolean; toolRequiresApproval?: boolean; controllerId?: string } = {}) => {
     const lookup = createTool({
       id: 'lookup',
       description: 'look something up',
@@ -91,7 +92,7 @@ function backend(engine: Engine) {
     });
     const controller = new AgentController<State>({
       workspace: createMockWorkspace(),
-      id: 'approval-controller',
+      id: controllerId,
       // Mastra Code's default: a fresh session auto-approves.
       initialState: { yolo: true, smartEditing: true },
       modes: [{ id: 'default', name: 'Default', default: true, agent, defaultModelId: 'mock-model' }],
@@ -488,6 +489,70 @@ describe.each(['plain', 'native evented'] as const)('Auto-approve persistence (%
       await rebuilt.thread.switch({ threadId: later });
       expect(rebuilt.state.get()).toMatchObject({ yolo: false });
       expect(await env.callTool(rebuilt)).toBe('asked');
+    } finally {
+      await env.stop();
+    }
+  }, 30_000);
+
+  // While the saved snapshot can't be read, creating a thread or changing another setting must not
+  // save the default Auto-approve over it.
+  it('keeps the saved value when lookups fail at bind and create and another setting changes', async () => {
+    const env = backend(engine);
+    try {
+      const first = await (await env.host()).createSession({ id: SESSION_ID, ownerId: 'o', resourceId: RESOURCE_ID });
+      const original = first.thread.requireId();
+      await first.state.set({ yolo: false });
+      // Saves from different hosts are ordered by wall clock; keep this one strictly older.
+      await new Promise(resolve => setTimeout(resolve, 5));
+
+      agentThreadStreamRuntime.resetForTests();
+      const memory = (await env.storage.getStore('memory'))!;
+      const listThreads = memory.listThreads.bind(memory);
+      let failures = 0;
+      const spy = vi.spyOn(memory, 'listThreads').mockImplementation(async args => {
+        const metadata = (args as { filter?: { metadata?: Record<string, unknown> } }).filter?.metadata ?? {};
+        if (failures < 2 && Object.keys(metadata).some(key => key.startsWith('sessionPreferencesOwner'))) {
+          failures++;
+          throw new Error('storage down');
+        }
+        return listThreads(args);
+      });
+      const rebuilt = await (
+        await env.host()
+      ).createSession({ id: SESSION_ID, ownerId: 'o', resourceId: RESOURCE_ID, threadId: original });
+      const created = (await rebuilt.thread.create()).id;
+      spy.mockRestore();
+      expect(failures).toBe(2);
+      expect(rebuilt.state.get()).toMatchObject({ yolo: true });
+      await rebuilt.state.set({ smartEditing: false });
+
+      // The next bind restores the saved Auto-approve and keeps the newer smart-editing change.
+      await rebuilt.thread.switch({ threadId: original });
+      expect(rebuilt.state.get()).toMatchObject({ yolo: false, smartEditing: false });
+      expect(await env.callTool(rebuilt)).toBe('asked');
+
+      agentThreadStreamRuntime.resetForTests();
+      const again = await (
+        await env.host()
+      ).createSession({ id: SESSION_ID, ownerId: 'o', resourceId: RESOURCE_ID, threadId: created });
+      expect(again.state.get()).toMatchObject({ yolo: false, smartEditing: false });
+    } finally {
+      await env.stop();
+    }
+  }, 30_000);
+
+  // Two controllers sharing storage can reuse a session ID; their saved settings stay separate.
+  it('keeps settings separate for the same session ID on different controllers', async () => {
+    const env = backend(engine);
+    try {
+      const first = await (await env.host()).createSession({ id: SESSION_ID, ownerId: 'o', resourceId: RESOURCE_ID });
+      await first.state.set({ yolo: false });
+
+      agentThreadStreamRuntime.resetForTests();
+      const other = await (
+        await env.host({ controllerId: 'other-controller' })
+      ).createSession({ id: SESSION_ID, ownerId: 'o', resourceId: RESOURCE_ID, resumeLatestThread: false });
+      expect(other.state.get()).toMatchObject({ yolo: true, smartEditing: true });
     } finally {
       await env.stop();
     }
