@@ -40,7 +40,8 @@ export const INTEGRATION_CONNECTIONS_SCHEMA: CollectionSchema = {
   uniqueIndexes: [{ name: 'integration_connections_integration_org_unique', columns: ['integration_id', 'org_id'] }],
 };
 
-export const INTEGRATION_SUBSCRIPTIONS_SCHEMA: CollectionSchema = {
+/** The subscriptions collection without its unique index: the fallback when the index cannot be created. */
+const INTEGRATION_SUBSCRIPTIONS_TABLE: CollectionSchema = {
   name: 'integration_subscriptions',
   columns: {
     id: { type: 'uuid-pk' },
@@ -60,6 +61,22 @@ export const INTEGRATION_SUBSCRIPTIONS_SCHEMA: CollectionSchema = {
     { name: 'integration_subscriptions_target_idx', columns: ['integration_id', 'target_key'] },
     { name: 'integration_subscriptions_org_idx', columns: ['integration_id', 'org_id'] },
   ],
+};
+
+/**
+ * One row per external object, session and thread. Postgres (NULLS DISTINCT by default) and SQLite
+ * both treat NULLs as distinct in a unique index, so rows without a session or thread, such as
+ * GitHub provenance rows, never collide and the index needs no partial clause.
+ */
+const SUBSCRIPTION_SESSION_UNIQUE_INDEX = {
+  name: 'integration_subscriptions_session_unique',
+  columns: ['integration_id', 'target_key', 'session_id', 'thread_id'],
+};
+
+/** The subscriptions collection with the per-session unique index, as {@link IntegrationStorage.init} creates it. */
+export const INTEGRATION_SUBSCRIPTIONS_SCHEMA: CollectionSchema = {
+  ...INTEGRATION_SUBSCRIPTIONS_TABLE,
+  uniqueIndexes: [SUBSCRIPTION_SESSION_UNIQUE_INDEX],
 };
 
 export const INTEGRATION_SETTINGS_SCHEMA: CollectionSchema = {
@@ -195,12 +212,13 @@ export class IntegrationStorage extends FactoryStorageDomain {
     super('integrations');
   }
 
+  /**
+   * Create the collections, then re-encrypt connection and settings payloads written under an
+   * older key. A throw here leaves the whole domain, and so every integration, unavailable.
+   */
   async init(): Promise<void> {
-    await this.ensureCollections([
-      INTEGRATION_CONNECTIONS_SCHEMA,
-      INTEGRATION_SUBSCRIPTIONS_SCHEMA,
-      INTEGRATION_SETTINGS_SCHEMA,
-    ]);
+    await this.ensureCollections([INTEGRATION_CONNECTIONS_SCHEMA, INTEGRATION_SETTINGS_SCHEMA]);
+    await this.#ensureSubscriptions();
     const [connections, settings] = await Promise.all([
       this.ops.findMany<ConnectionRow>('integration_connections', {}),
       this.ops.findMany<{ id: string; config: unknown }>('integration_settings', {}),
@@ -209,6 +227,26 @@ export class IntegrationStorage extends FactoryStorageDomain {
       ...connections.map(row => this.#migrateValue('integration_connections', row.id, 'data')),
       ...settings.map(row => this.#migrateValue('integration_settings', row.id, 'config')),
     ]);
+  }
+
+  /**
+   * Create the subscriptions collection with its per-session unique index. A unique index covers
+   * every row, so a database that already holds duplicate rows from before the index rejects the
+   * DDL on both adapters. Those rows are left alone: the collection is then registered without
+   * the index so integrations keep working, and each start tries again until the duplicates are
+   * removed by hand. Replicas starting together can also fail one another's DDL; the index the
+   * other replica created still applies, because the database enforces it.
+   */
+  async #ensureSubscriptions(): Promise<void> {
+    try {
+      await this.ensureCollections([INTEGRATION_SUBSCRIPTIONS_SCHEMA]);
+    } catch (error) {
+      // The failed DDL left the collection unregistered, and ops refuse unregistered collections.
+      await this.ensureCollections([INTEGRATION_SUBSCRIPTIONS_TABLE]);
+      console.warn(
+        `[factory] could not create the unique index on integration subscriptions; the next start tries again: ${error instanceof Error ? error.message : error}`,
+      );
+    }
   }
 
   /**

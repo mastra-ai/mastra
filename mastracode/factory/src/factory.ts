@@ -1205,6 +1205,15 @@ export class MastraFactory {
         const user = getFactoryAuthUserFromContext(requestContext);
         return { orgId: getFactoryAuthOrgId(user), userId: getFactoryAuthUserId(user) };
       },
+      // Resolved at call time: the lookup is built further down, once the
+      // source-control integrations are registered, and agents emit only after
+      // prepare() finishes. A source-control domain that failed to start has no
+      // rows to read, so events keep the project from session state, as they
+      // did before the row was consulted, and are not dropped.
+      sessions: {
+        getBySessionId: async sessionId =>
+          storage.isDomainReady('source-control') ? sourceControlSessions.getBySessionId(sessionId) : null,
+      },
     });
     const sandboxOption = this.#config.sandbox;
     let sandboxConfig: FactorySandbox | undefined;
