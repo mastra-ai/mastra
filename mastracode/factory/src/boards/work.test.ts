@@ -59,7 +59,7 @@ describe('the Work board seed', () => {
     expect(working).toEqual({
       planning: {
         runner: { agentId: 'code-agent', skill: 'factory-plan', context: 'work' },
-        exitTool: { id: 'submit_plan', autoApprove: false },
+        exitTool: { id: 'submit_plan', autoApprove: false, approved: 'advance' },
         autoStart: undefined,
         autoStartWhen: undefined,
         nextPhases: ['execute', 'intake', 'done', 'canceled'],

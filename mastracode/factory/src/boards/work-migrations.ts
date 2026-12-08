@@ -550,7 +550,7 @@ export function withReviewOutcomes(phases: readonly StoredPhaseInput[]): StoredP
     if (phase === selfReview) {
       if (!tools.includes(CREATE_CHANGE_REQUEST_TOOL)) tools.push(CREATE_CHANGE_REQUEST_TOOL);
       if (approves && !phase.exitTool) {
-        next.exitTool = { id: CREATE_CHANGE_REQUEST_TOOL, outcome: LEGACY_SELF_REVIEW_APPROVE };
+        next.exitTool = { id: CREATE_CHANGE_REQUEST_TOOL, approved: LEGACY_SELF_REVIEW_APPROVE };
       }
     }
     if (tools.length) next.tools = tools;

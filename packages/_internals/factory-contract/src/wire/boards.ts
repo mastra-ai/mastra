@@ -41,8 +41,13 @@ const storedExitToolSchema = z
     id: z.string(),
     autoApprove: z.boolean().optional(),
     autoApproveWhen: cardRuleGroupSchema.optional(),
-    /** The outcome the tool's success reports; needed when the phase has several into working phases. */
-    outcome: z.string().optional(),
+    /** The outcome the phase reports when the tool's call is approved: it ran and did not refuse. */
+    approved: z.string().optional(),
+    /**
+     * The outcome the phase reports when the tool's call is refused, by the person or rule answering
+     * it or by the tool itself. Absent: a refusal keeps the card in the phase and the agent goes on.
+     */
+    refused: z.string().optional(),
   })
   .strict();
 
@@ -153,8 +158,10 @@ export const boardCatalogResponseSchema = z.object({
               autoApprove: z.boolean(),
               /** Cards the exit tool is approved for; absent means every card. */
               autoApproveWhen: cardRuleGroupSchema.optional(),
-              /** The outcome the tool's success reports; absent when the phase picks it. */
-              outcome: z.string().optional(),
+              /** The outcome an approved call reports. */
+              approved: z.string().optional(),
+              /** The outcome a refused call reports; absent keeps the card in the phase. */
+              refused: z.string().optional(),
             })
             .optional(),
           /** The restricted tools (`FACTORY_PHASE_TOOLS`) the phase grants the session working the card there. */

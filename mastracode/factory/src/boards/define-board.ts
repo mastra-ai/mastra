@@ -146,9 +146,8 @@ export interface BoardPhaseOutcome<PhaseId extends string = string> {
 }
 
 /**
- * The tool whose successful call ends a working phase. Its success reports `outcome`, else the
- * phase's `advance` outcome or its only outcome into a working phase, and Factory moves the card
- * once the run ends.
+ * The tool whose call ends a working phase. An approved call reports `approved`, a refused one
+ * `refused`; a call that throws reports nothing. Factory moves the card once the run ends.
  */
 export interface BoardPhaseExitTool {
   readonly id: string;
@@ -159,8 +158,17 @@ export interface BoardPhaseExitTool {
   readonly autoApprove?: boolean;
   /** With `autoApprove`, only cards this matches are approved without a person. */
   readonly autoApproveWhen?: RuleGroup;
-  /** The outcome the tool's success reports; one of the phase's outcomes. */
-  readonly outcome?: string;
+  /**
+   * The outcome the phase reports when the tool's call is approved: it ran and did not refuse.
+   * Defaults to the phase's `advance` outcome, else its only outcome into a working phase.
+   */
+  readonly approved?: string;
+  /**
+   * The outcome the phase reports when the call is refused, by the person or rule answering it or
+   * by the tool returning `exitRefused`. Without one, a refusal keeps the card in the phase and the
+   * agent goes on.
+   */
+  readonly refused?: string;
 }
 
 type BoardPhaseBase<PhaseId extends string> = {
@@ -241,7 +249,13 @@ export type BoardPhase<PhaseId extends string> =
       readonly role: string;
       readonly autoStart?: boolean;
       readonly autoStartWhen?: RuleGroup;
-      readonly exitTool?: Readonly<{ id: string; autoApprove: boolean; autoApproveWhen?: RuleGroup; outcome?: string }>;
+      readonly exitTool?: Readonly<{
+        id: string;
+        autoApprove: boolean;
+        autoApproveWhen?: RuleGroup;
+        approved: string;
+        refused?: string;
+      }>;
       readonly tools?: readonly FactoryPhaseTool[];
       /** The outcomes the phase declares; {@link phaseOutcomes} gives the defaults when unset. */
       readonly outcomes?: readonly BoardPhaseOutcome[];
@@ -330,7 +344,7 @@ const MAX_GOAL_OBJECTIVE_LENGTH = 2_000;
 const MAX_GOAL_RUNS = 50;
 const RUNNER_KEYS: ReadonlySet<string> = new Set(['agentId', 'model', 'skill', 'context', 'instructions', 'goal']);
 const GOAL_KEYS: ReadonlySet<string> = new Set(['objective', 'maxRuns']);
-const EXIT_TOOL_KEYS: ReadonlySet<string> = new Set(['id', 'autoApprove', 'autoApproveWhen', 'outcome']);
+const EXIT_TOOL_KEYS: ReadonlySet<string> = new Set(['id', 'autoApprove', 'autoApproveWhen', 'approved', 'refused']);
 const WORKING_ONLY_FIELDS = ['runner', 'autoStart', 'autoStartWhen', 'exitTool', 'tools'] as const;
 const MOVE_TOOLS = ['factory_transition_work_item', 'factory_report_outcome'];
 
@@ -464,12 +478,15 @@ function resolveGoal(phaseId: string, value: unknown): BoardPhaseGoal | undefine
   return Object.freeze({ objective, ...(maxRuns !== undefined ? { maxRuns } : {}) });
 }
 
-function resolveExitTool(phaseId: string, value: unknown): ResolvedExitTool {
+function resolveExitTool(
+  phaseId: string,
+  value: unknown,
+): (Omit<NonNullable<ResolvedExitTool>, 'approved'> & { approved?: string }) | undefined {
   if (value === undefined) return undefined;
   const declared = typeof value === 'string' ? { id: value } : value;
   if (!isPlainObject(declared) || Object.keys(declared).some(key => !EXIT_TOOL_KEYS.has(key))) {
     throw new BoardDefinitionError(
-      `Phase "${phaseId}" exitTool must be a tool name or { id, autoApprove, autoApproveWhen, outcome }.`,
+      `Phase "${phaseId}" exitTool must be a tool name or { id, autoApprove, autoApproveWhen, approved, refused }.`,
     );
   }
   const { id, autoApprove = false } = declared;
@@ -486,16 +503,18 @@ function resolveExitTool(phaseId: string, value: unknown): ResolvedExitTool {
   if (autoApproveWhen && !autoApprove) {
     throw new BoardDefinitionError(`Phase "${phaseId}" exitTool.autoApproveWhen needs autoApprove.`);
   }
-  const { outcome } = declared;
-  if (outcome !== undefined && typeof outcome !== 'string') {
-    throw new BoardDefinitionError(`Phase "${phaseId}" exitTool.outcome must be an outcome key.`);
+  for (const field of ['approved', 'refused'] as const) {
+    if (declared[field] !== undefined && typeof declared[field] !== 'string') {
+      throw new BoardDefinitionError(`Phase "${phaseId}" exitTool.${field} must be an outcome key.`);
+    }
   }
-  return Object.freeze({
+  return {
     id,
     autoApprove,
     ...(autoApproveWhen ? { autoApproveWhen } : {}),
-    ...(outcome !== undefined ? { outcome } : {}),
-  });
+    ...(declared.approved !== undefined ? { approved: declared.approved as string } : {}),
+    ...(declared.refused !== undefined ? { refused: declared.refused as string } : {}),
+  };
 }
 
 const OUTCOME_KEYS: ReadonlySet<string> = new Set(['key', 'label', 'to']);
@@ -818,18 +837,39 @@ function buildBoard<
       if (autoStartWhen && working?.autoStart !== true) {
         throw new BoardDefinitionError(`${label} autoStartWhen needs autoStart.`);
       }
-      const exitTool = resolveExitTool(phaseId, working?.exitTool);
-      if (exitTool && nextPhases.length === 0) {
+      const declaredExit = resolveExitTool(phaseId, working?.exitTool);
+      if (declaredExit && nextPhases.length === 0) {
         throw new BoardDefinitionError(`${label} exit tool needs a next phase to move the card to.`);
       }
       const outcomes = resolveOutcomes(phaseId, phase, nextPhases);
-      if (exitTool?.outcome !== undefined) {
-        const keys = outcomes?.map(({ key }) => key) ?? nextPhases.filter(to => to !== phaseId);
-        if (!keys.includes(exitTool.outcome)) {
+      let exitTool: ResolvedExitTool;
+      if (declaredExit) {
+        const declaredOutcomes = outcomes ?? nextPhases.filter(to => to !== phaseId).map(to => ({ key: to, to }));
+        const keys = declaredOutcomes.map(({ key }) => key);
+        for (const field of ['approved', 'refused'] as const) {
+          const key = declaredExit[field];
+          if (key !== undefined && !keys.includes(key)) {
+            throw new BoardDefinitionError(
+              `${label} exitTool.${field} "${key}" is not one of its outcomes (${keys.join(', ') || 'none'}).`,
+            );
+          }
+        }
+        const intoWorking = declaredOutcomes.filter(({ to }) => config.phases[to as PhaseId]?.kind === 'working');
+        const approved =
+          declaredExit.approved ??
+          (keys.includes('advance')
+            ? 'advance'
+            : intoWorking.length === 1
+              ? intoWorking[0]!.key
+              : keys.length === 1
+                ? keys[0]
+                : undefined);
+        if (approved === undefined) {
           throw new BoardDefinitionError(
-            `${label} exitTool.outcome "${exitTool.outcome}" is not one of its outcomes (${keys.join(', ') || 'none'}).`,
+            `${label} exitTool needs approved: the outcome an approved ${declaredExit.id} reports (${keys.join(', ')}).`,
           );
         }
+        exitTool = Object.freeze({ ...declaredExit, approved });
       }
       const tools = resolvePhaseTools(label, working?.tools);
       const name = resolveName(phase.name, phase.title, label);

@@ -62,8 +62,10 @@ export interface StoredPhaseExitTool {
   id: string;
   autoApprove?: boolean;
   autoApproveWhen?: RuleGroup;
-  /** The outcome the tool's success reports. */
-  outcome?: string;
+  /** The outcome an approved call reports. */
+  approved?: string;
+  /** The outcome a refused call reports; unset keeps the card in the phase. */
+  refused?: string;
 }
 
 /** A phase as it is written. `key` is the stage id cards sit in. */

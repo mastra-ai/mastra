@@ -4,7 +4,6 @@ import { createTool } from '@mastra/core/tools';
 
 import { z } from 'zod';
 import {
-  boardFlow,
   boardForWorkItem,
   hasPullRequest,
   reviewedChangeRequest,
@@ -12,27 +11,15 @@ import {
   workItemPhaseSemantics,
 } from '../boards/index.js';
 import type { BoardRegistry } from '../boards/index.js';
-import {
-  countOutcome,
-  OUTCOME_COUNTS_METADATA_KEY,
-  outcomeStays,
-  OUTCOME_RECORDS_METADATA_KEY,
-  sendsBack,
-  storedOutcomeRecords,
-  PHASE_OUTCOME_METADATA_KEY,
-  phaseOutcomes,
-  reportedPhaseOutcome,
-  storedOutcomeCounts,
-} from '../boards/phase-outcomes.js';
-import type { OutcomeRecord, ReportedPhaseOutcome } from '../boards/phase-outcomes.js';
+import { outcomeStays, phaseOutcomes } from '../boards/phase-outcomes.js';
 import { toBoardSource } from '../boards/project-boards.js';
 import type { ProjectBoardSource } from '../boards/project-boards.js';
-import { legacyOutcomeCounts } from '../boards/work-migrations.js';
 import type { IntegrationTools } from '../integrations/base.js';
 import { WorkItemUpdateConflictError } from '../storage/domains/work-items/base.js';
 import type { Card, FactoryRunBindingRecord, WorkItemsStorage } from '../storage/domains/work-items/base.js';
 import type { FactorySessionSourceLookup } from './binding-context.js';
 import { resolveFactorySessionAddress, setFactoryToolsRole } from './binding-context.js';
+import { recordPhaseOutcome } from './outcome-writer.js';
 
 const MAX_REASON_LENGTH = 1_000;
 const MAX_DETAILS_LENGTH = 20_000;
@@ -175,89 +162,42 @@ export async function createFactoryOutcomeTools(options: {
               `${phase.name} has no outcome "${outcome}"; report one of: ${allowed.map(candidate => candidate.key).join(', ')}.`,
             );
           }
+          // The phase's exit tool reports the outcomes its approval and refusal map to; only its
+          // result does, so a session can't end the phase without the call it is waiting on.
+          const exitTool = phase.exitTool;
+          if (exitTool && (declared.key === exitTool.approved || declared.key === exitTool.refused)) {
+            throw new Error(
+              `${phase.name} reports ${declared.key} only through ${exitTool.id}; call it to finish this phase.`,
+            );
+          }
           // The commit the session worked at, as it names it: a push during a review must not
           // pass for reviewed, so a review of a change request has to name the head it checked.
           // Any other phase on a card with a change request falls back to its last synced head.
-          const source = workItemSource(item.externalSource);
-          const changeRequest = hasPullRequest({ source, workItem: item.workItem })
-            ? reviewedChangeRequest({ ...item, source })
-            : undefined;
-          if (changeRequest && headSha === undefined && phase.runner.context === REVIEW_CONTEXT) {
+          if (
+            headSha === undefined &&
+            phase.runner.context === REVIEW_CONTEXT &&
+            hasPullRequest({ source: workItemSource(item.externalSource), workItem: item.workItem }) &&
+            reviewedChangeRequest({ ...item, source: workItemSource(item.externalSource) })
+          ) {
             throw new Error(
               `Report headSha, the full SHA of the change request head you reviewed, with ${phase.name}'s outcome.`,
             );
           }
-          const pullRequestHead = item.metadata?.pullRequestHeadSha;
-          const head =
-            headSha ??
-            (changeRequest && typeof pullRequestHead === 'string' ? pullRequestHead.toLowerCase() : undefined);
-          const stamp: ReportedPhaseOutcome = {
-            phase: stage,
-            outcome: declared.key,
-            to: declared.to,
-            reason,
-            source: 'reported',
-            at: new Date().toISOString(),
-            bindingId: binding.id,
-            ...(head !== undefined ? { headSha: head } : {}),
-            ...(changeRequest?.number !== undefined ? { changeRequestNumber: changeRequest.number } : {}),
-          };
-          // Reporting again in the same visit replaces the earlier report, so it counts once.
-          const replaced = reportedPhaseOutcome(item, stage)?.outcome;
-          const counts = countOutcome(
-            storedOutcomeCounts(item.metadata) ?? legacyOutcomeCounts(item.metadata, boardFlow(board).selfReview) ?? {},
-            stage,
-            declared.key,
-            replaced,
-          );
-          const record: OutcomeRecord = {
-            outcome: declared.key,
-            label: declared.label,
-            to: declared.to,
-            reason,
-            at: stamp.at,
-            context: phase.runner.context,
-            sentBack: sendsBack(board, stage, declared),
-            ...(details !== undefined ? { details } : {}),
-            ...(head !== undefined ? { headSha: head } : {}),
-            ...(changeRequest?.number !== undefined ? { changeRequestNumber: changeRequest.number } : {}),
-          };
           try {
-            await options.storage.update({
-              orgId: binding.orgId,
-              id: item.id,
-              userId: `agent:${binding.id}`,
-              expectedRevision: item.revision,
-              activeBindingId: binding.id,
-              patch: {
-                metadata: {
-                  [PHASE_OUTCOME_METADATA_KEY]: stamp,
-                  [OUTCOME_COUNTS_METADATA_KEY]: counts,
-                  [OUTCOME_RECORDS_METADATA_KEY]: { ...storedOutcomeRecords(item.metadata), [stage]: record },
-                },
-              },
+            await recordPhaseOutcome({
+              storage: options.storage,
+              binding,
+              item,
+              board,
+              stage,
+              outcome: declared,
+              reason,
+              ...(details !== undefined ? { details } : {}),
+              ...(headSha !== undefined ? { headSha } : {}),
             });
           } catch (error) {
             if (error instanceof WorkItemUpdateConflictError && attempt < 3) continue;
             throw error;
-          }
-          // A review of a change request is copied onto the card that authored it, so that card's
-          // sessions read what the review said, and at which commit.
-          const parent =
-            record.context === REVIEW_CONTEXT && record.changeRequestNumber !== undefined && item.parentWorkItemId
-              ? await options.storage.get({ orgId: binding.orgId, id: item.parentWorkItemId })
-              : null;
-          if (parent) {
-            await options.storage.update({
-              orgId: binding.orgId,
-              id: parent.id,
-              userId: `agent:${binding.id}`,
-              patch: {
-                metadata: {
-                  [OUTCOME_RECORDS_METADATA_KEY]: { ...storedOutcomeRecords(parent.metadata), [stage]: record },
-                },
-              },
-            });
           }
           return {
             status: 'reported',

@@ -27,6 +27,10 @@ export interface ReportedPhaseOutcome {
   headSha?: string;
   /** The change request the outcome covers, on a card carrying one. */
   changeRequestNumber?: number;
+  /** The exit tool whose result reported the outcome, when it was not reported in words. */
+  exitTool?: string;
+  /** That exit tool's call, so a result read again records once. */
+  toolCallId?: string;
 }
 
 /**
@@ -213,20 +217,21 @@ export function phaseOutcomes(board: OutcomeBoard, phaseId: string): readonly Bo
     .map(to => ({ key: to, label: board.phases[to]?.name ?? to, to }));
 }
 
+/** How an exit tool's call ended, when it ended the phase: it ran and approved, or it was refused. */
+export type ExitResult = 'approved' | 'refused';
+
 /**
- * The outcome a phase's exit tool reports when it succeeds: the one its `exitTool.outcome` names,
- * else the phase's `advance` outcome, else its only outcome into a working phase. Undefined when
- * none picks one out; the session then reports its outcome itself.
+ * The outcome a phase's exit tool reports for `result`: the one its `exitTool.approved` or
+ * `exitTool.refused` names. Undefined for a refusal the phase maps to no outcome: the card stays.
  */
-export function exitToolOutcome(board: OutcomeBoard, phaseId: string): BoardPhaseOutcome<string> | undefined {
-  const outcomes = phaseOutcomes(board, phaseId);
+export function exitResultOutcome(
+  board: OutcomeBoard,
+  phaseId: string,
+  result: ExitResult,
+): BoardPhaseOutcome<string> | undefined {
   const phase = board.phases[phaseId];
-  const named = phase?.kind === 'working' ? phase.exitTool?.outcome : undefined;
-  if (named !== undefined) return outcomes.find(outcome => outcome.key === named);
-  const advance = outcomes.find(outcome => outcome.key === 'advance');
-  if (advance) return advance;
-  const working = outcomes.filter(outcome => board.phases[outcome.to]?.kind === 'working');
-  return working.length === 1 ? working[0] : undefined;
+  const key = phase?.kind === 'working' ? phase.exitTool?.[result] : undefined;
+  return key === undefined ? undefined : phaseOutcomes(board, phaseId).find(outcome => outcome.key === key);
 }
 
 /** When the card entered its current visit to `stage`; undefined when it is not there. */
@@ -300,7 +305,7 @@ export function pendingPhaseOutcome(
       : undefined;
   }
   if (exitStamp === undefined) return undefined;
-  const implicit = exitToolOutcome(board, stage);
+  const implicit = exitResultOutcome(board, stage, 'approved');
   return implicit
     ? {
         outcome: implicit.key,

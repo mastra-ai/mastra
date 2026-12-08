@@ -14,6 +14,7 @@ import type { WorkItemsStorage } from '../storage/domains/work-items/base.js';
 import { createFactoryStorageForTests, finishQueuedRunsForTests } from '../storage/test-utils.js';
 import { setFactoryToolsRole } from './binding-context.js';
 import { FactoryDecisionDispatcher } from './dispatcher.js';
+import { exitRefused } from './exit-result.js';
 import { FactoryPhaseStateProcessor } from './processor.js';
 import { FactoryTransitionService } from './transition-service.js';
 
@@ -495,6 +496,89 @@ describe('FactoryPhaseStateProcessor', () => {
     ).resolves.toBeUndefined();
 
     expect(onResult).toHaveBeenCalledTimes(1);
+  });
+
+  describe("an exit tool's result", () => {
+    const deliveryBoard = (exitTool: { id: string; approved: string; refused?: string }) =>
+      defineBoard({
+        id: 'delivery',
+        title: 'Delivery',
+        initialPhase: 'todo',
+        phases: {
+          todo: { title: 'Todo', kind: 'resting', nextPhases: ['make'] },
+          make: { title: 'Make', kind: 'working', runner: { skill: 'factory-build', context: 'work' }, next: 'qa' },
+          qa: {
+            title: 'QA',
+            kind: 'working',
+            runner: { skill: 'factory-self-review', context: 'review' },
+            nextPhases: ['make', 'done', 'todo'],
+            outcomes: [
+              { key: 'fix', label: 'Fix', to: 'make' },
+              { key: 'ship', label: 'Ship', to: 'done' },
+              { key: 'park', label: 'Park', to: 'todo' },
+            ],
+            exitTool,
+          },
+          done: { title: 'Done', kind: 'terminal' },
+        },
+      });
+    const delivery = deliveryBoard({ id: 'task_check', approved: 'ship', refused: 'fix' });
+    const ingest = async (message: unknown, boards = boardRegistryOf([delivery])) => {
+      const storage = (await createFactoryStorageForTests()).workItems;
+      const prepared = await prepare(storage, 'review', 'issue', { id: 'delivery', stage: 'qa' });
+      const processor = new FactoryPhaseStateProcessor({ configVersion: 'rules-v1', boards, storage });
+      await processor.processInputStep(inputArgs(requestContext(), [message]));
+      return (await storage.get({ orgId: 'org-1', id: prepared.item.id }))!;
+    };
+
+    it('reports the outcome an approved call maps to, recorded like factory_report_outcome records one', async () => {
+      const card = await ingest(toolMessage({ toolName: 'task_check', result: { content: 'All tasks done.' } }));
+      expect(card.metadata).toMatchObject({
+        phaseOutcome: { phase: 'qa', outcome: 'ship', to: 'done', source: 'reported', exitTool: 'task_check' },
+        phaseExit: { phase: 'qa', tool: 'task_check', toolCallId: 'tool-call-1' },
+        outcomeCounts: { qa: { ship: 1 } },
+        outcomeRecords: { qa: { outcome: 'ship', reason: 'task_check succeeded.' } },
+      });
+      expect(card.stages).toEqual(['qa']);
+    });
+
+    it('reports the refused outcome, with the findings the tool refused with', async () => {
+      const head = 'c'.repeat(40);
+      const card = await ingest(
+        toolMessage({
+          toolName: 'task_check',
+          result: exitRefused({ reason: 'Two checks fail.', details: '| Check | Result |', headSha: head }),
+        }),
+      );
+      expect(card.metadata).toMatchObject({
+        phaseOutcome: { phase: 'qa', outcome: 'fix', to: 'make', reason: 'Two checks fail.' },
+        outcomeRecords: { qa: { outcome: 'fix', details: '| Check | Result |', headSha: head, sentBack: true } },
+      });
+      expect(card.metadata).not.toHaveProperty('phaseExit');
+    });
+
+    it('reports the declared outcome a refusal names in place of the refused mapping', async () => {
+      const card = await ingest(
+        toolMessage({ toolName: 'task_check', result: exitRefused({ reason: 'Third round.', outcome: 'park' }) }),
+      );
+      expect(card.metadata).toMatchObject({ phaseOutcome: { outcome: 'park', to: 'todo' } });
+    });
+
+    it('reports nothing for a call that failed, so the agent may call it again', async () => {
+      const card = await ingest(toolMessage({ toolName: 'task_check', state: 'error', result: 'boom' }));
+      expect(card.metadata).not.toHaveProperty('phaseOutcome');
+      expect(card.metadata).not.toHaveProperty('phaseExit');
+    });
+
+    it('keeps the card in its phase when the board maps a refusal to no outcome', async () => {
+      const lenient = deliveryBoard({ id: 'task_check', approved: 'ship' });
+      const card = await ingest(
+        toolMessage({ toolName: 'task_check', result: exitRefused({ reason: 'Not yet.' }) }),
+        boardRegistryOf([lenient]),
+      );
+      expect(card.metadata).not.toHaveProperty('phaseOutcome');
+      expect(card.stages).toEqual(['qa']);
+    });
   });
 
   describe('board-owned tool-result rules', () => {
@@ -1417,7 +1501,7 @@ describe('FactoryPhaseStateProcessor', () => {
         },
         check: {
           tools: ['source_control_create_change_request'],
-          exitTool: { id: 'source_control_create_change_request', outcome: 'pass' },
+          exitTool: { id: 'source_control_create_change_request', approved: 'pass' },
           name: 'Check',
           kind: 'working',
           runner: { context: 'review' },
@@ -1612,7 +1696,7 @@ describe('FactoryPhaseStateProcessor', () => {
       storage,
     }).computeStateSignal(stateArgs(requestContext()));
     expect(signal?.contents).toContain(
-      'This phase ends when submit_plan succeeds with an approved plan; until then the card stays here. Its success reports advance (Plan approved); Factory moves the card to Building once your run ends.',
+      'This phase ends with submit_plan. An approved call reports advance (Plan approved) → Building; a refused one keeps the card here: address the refusal and call it again.',
     );
     expect(signal?.contents).toContain(
       'Outcomes: advance: Plan approved → Building; rest: Needs a person before planning can go on → Intake; done: Already done; nothing to build → Done; cancel: Not worth doing → Canceled',
@@ -1753,7 +1837,7 @@ describe('FactoryPhaseStateProcessor', () => {
     });
     const planning = await processor.computeStateSignal(stateArgs(requestContext()));
     expect(planning?.contents).toContain('Factory work phase: Planning (planning)');
-    expect(planning?.contents).toContain('This phase ends when submit_plan succeeds');
+    expect(planning?.contents).toContain('This phase ends with submit_plan.');
     expect(planning?.contents).not.toContain('Your part is done');
   });
 

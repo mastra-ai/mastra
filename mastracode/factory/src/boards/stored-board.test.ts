@@ -437,6 +437,7 @@ describe('stored boards with code behaviour', () => {
       id: 'submit_plan',
       autoApprove: true,
       autoApproveWhen: EFFORT_LOW,
+      approved: 'advance',
     });
   });
 

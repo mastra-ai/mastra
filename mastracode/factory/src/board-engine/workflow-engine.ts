@@ -681,9 +681,15 @@ export class WorkflowBoardEngine implements FactoryBoardEngine {
           : {}),
     };
     const outcome = pendingPhaseOutcome(board, item);
-    // An outcome that keeps the card in place ends the run like no outcome at all.
     if (outcome && !outcomeStays(board, item, outcome))
       return { state: 'running', ...at, probes, lastOutcome: outcome.outcome, ...counted };
+    const working = board.phases[phase];
+    const exitTool = working?.kind === 'working' ? working.exitTool : undefined;
+    // An approved exit tool whose outcome keeps the card here ended the phase all the same: the
+    // card waits for what moves it on (the change request the tool opened, say), not another run.
+    if (outcome && exitTool && outcome.outcome === exitTool.approved)
+      return { state: 'awaiting_start', ...at, probes, lastOutcome: outcome.outcome, ...counted };
+    // Any other outcome that keeps the card in place ends the run like no outcome at all.
     // An end already counted, even on the phase the card has since left, and an end of a session
     // that doesn't work this phase, say nothing about how the phase is going.
     if (binding.runEnd !== undefined && heard.includes(binding.runEnd)) return undefined;
@@ -708,7 +714,16 @@ export class WorkflowBoardEngine implements FactoryBoardEngine {
       ...counted,
       ...(probed
         ? { state: 'probing' as const }
-        : { state: 'needs_attention' as const, reason: probes === 0 ? NOT_RUN_AGAIN_REASON : NO_OUTCOME_REASON }),
+        : {
+            state: 'needs_attention' as const,
+            reason: exitTool
+              ? probes === 0
+                ? `The agent's run ended without calling ${exitTool.id}, and it will not be run again.`
+                : `The agent's run ended twice without calling ${exitTool.id}.`
+              : probes === 0
+                ? NOT_RUN_AGAIN_REASON
+                : NO_OUTCOME_REASON,
+          }),
     };
   }
 

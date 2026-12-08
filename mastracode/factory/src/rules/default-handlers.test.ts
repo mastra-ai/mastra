@@ -603,7 +603,11 @@ describe('built-in board and integration handlers', () => {
 
     it('holds a card in Planning through its exit tool, with no board tool rule moving it', () => {
       expect(workBoard.tools).toEqual({});
-      expect(workBoard.phases.planning.exitTool).toEqual({ id: 'submit_plan', autoApprove: false });
+      expect(workBoard.phases.planning.exitTool).toEqual({
+        id: 'submit_plan',
+        autoApprove: false,
+        approved: 'advance',
+      });
     });
   });
 

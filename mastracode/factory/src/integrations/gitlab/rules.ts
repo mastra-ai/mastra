@@ -999,6 +999,7 @@ export class GitLabRules {
         : {}),
       ...(input.board ? { intake: input.board } : {}),
       ...(input.pullRequestHome ? { pullRequestHome: input.pullRequestHome } : {}),
+      ...(input.mergeRequestOpenedScope === 'intake' ? { mergeRequestIntake: true } : {}),
       event: input.event,
       deliveryId: input.parsed.deliveryId,
       factory: { createdAt: input.factoryProject.createdAt.toISOString() },
@@ -1075,11 +1076,8 @@ export class GitLabRules {
       input.mergeRequestOpenedScope === 'intake' ? undefined : eventBoardId(context),
       'gitlab',
     );
-    const rule =
-      input.mergeRequestOpenedScope === 'board'
-        ? boardRules?.mergeRequestOpened
-        : selectEventRule(this.options.gitlab.rules, boardRules, input.event);
-    // Without a board handler the authoring card has nothing to answer; skip
+    const rule = selectEventRule(this.options.gitlab.rules, boardRules, input.event);
+    // A board that switched the handler off leaves the authoring card nothing to answer; skip
     // recording an empty evaluation for it.
     if (input.mergeRequestOpenedScope === 'board' && !rule) return { status: 'ignored' };
     const ownedByDeployment = deploymentOwnsEvent(boardRules, input.event);

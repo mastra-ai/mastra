@@ -318,8 +318,10 @@ describe('defineBoard phase fields', () => {
       id: 'submit_plan',
       autoApprove: true,
       autoApproveWhen: LOW_EFFORT,
+      approved: 'building',
     });
-    expect(board.phases.building.exitTool).toEqual({ id: 'ship_it', autoApprove: false });
+    // With no approved named, an approved call reports the phase's only outcome.
+    expect(board.phases.building.exitTool).toEqual({ id: 'ship_it', autoApprove: false, approved: 'done' });
 
     // The exit tool adds no rule that moves the card: its success is the phase's outcome, applied when the run ends.
     expect(board.tools).toEqual({});
@@ -382,7 +384,9 @@ describe('defineBoard phase fields', () => {
         },
         building: { name: 'Building', kind: 'working', nextPhases: ['backlog'] },
       }),
-    ).toThrow('Phase "planning" exitTool must be a tool name or { id, autoApprove, autoApproveWhen, outcome }.');
+    ).toThrow(
+      'Phase "planning" exitTool must be a tool name or { id, autoApprove, autoApproveWhen, approved, refused }.',
+    );
   });
 
   it('lets an outcome keep the card in its own phase, and moves nowhere new for it', () => {

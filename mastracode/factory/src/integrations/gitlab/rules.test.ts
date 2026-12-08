@@ -9,7 +9,7 @@ import { LibSQLFactoryStorage } from '@mastra/libsql';
 import { describe, expect, it, vi } from 'vitest';
 import { boundChangeRequestNumber, createBoardRegistry, defineBoard } from '../../boards/index.js';
 import { reviewBoard } from '../../boards/review.js';
-import { autoStartingBoards } from '../../boards/test-utils.js';
+import { autoStartingBoards, selfReviewWorkBoard } from '../../boards/test-utils.js';
 import { FactoryDecisionDispatcher } from '../../rules/dispatcher.js';
 import { FactoryTransitionService } from '../../rules/transition-service.js';
 import { FACTORY_PULL_REQUEST_RECONCILIATION_KEY } from '../../storage/domains/work-items/base.js';
@@ -552,6 +552,56 @@ describe('GitLabRules', () => {
         expect.objectContaining({ type: 'sendMessage', role: 'work' }),
       ]),
     );
+  });
+
+  it.each([
+    ['its build phase', 'execute'],
+    ['a phase that grants opening it, the self-review that opens it once it approves', 'review'],
+  ])('moves the authoring card out for review when its merge request opens from %s', async (_label, stage) => {
+    const { seeded, project, service } = await setup({
+      boards: new Map([['work', selfReviewWorkBoard]]),
+    });
+    await seeded.workItems.upsert({
+      orgId: 'org-1',
+      userId: 'user-1',
+      factoryProjectId: project.id,
+      input: {
+        externalSource: { integrationId: 'gitlab', type: 'issue', externalId: 'gitlab-issue:authoring' },
+        title: 'Authoring work',
+        board: 'work',
+        stages: [stage],
+        sessions: { work: { sessionId: 'work-session', threadId: 'work-thread', branch: 'feature-17' } },
+      },
+    });
+    await expect(service.ingest(mergeRequestOpened())).resolves.toMatchObject({ status: 'committed' });
+    const decisions = (await seeded.workItems.listDeferredDecisions('org-1', project.id)).map(entry => entry.decision);
+    expect(decisions).toEqual(
+      expect.arrayContaining([
+        expect.objectContaining({ type: 'upsertLinkedWorkItem', source: 'gitlab-pr' }),
+        expect.objectContaining({ type: 'transition', board: 'work', stage: 'pr-review' }),
+      ]),
+    );
+  });
+
+  it('leaves the authoring card where it is when its merge request opens from a phase that neither builds nor opens it', async () => {
+    const { seeded, project, service } = await setup({
+      boards: new Map([['work', selfReviewWorkBoard]]),
+    });
+    await seeded.workItems.upsert({
+      orgId: 'org-1',
+      userId: 'user-1',
+      factoryProjectId: project.id,
+      input: {
+        externalSource: { integrationId: 'gitlab', type: 'issue', externalId: 'gitlab-issue:authoring' },
+        title: 'Authoring work',
+        board: 'work',
+        stages: ['planning'],
+        sessions: { work: { sessionId: 'work-session', threadId: 'work-thread', branch: 'feature-17' } },
+      },
+    });
+    await expect(service.ingest(mergeRequestOpened())).resolves.toMatchObject({ status: 'committed' });
+    const decisions = (await seeded.workItems.listDeferredDecisions('org-1', project.id)).map(entry => entry.decision);
+    expect(decisions).not.toContainEqual(expect.objectContaining({ type: 'transition' }));
   });
 
   it('routes an MR note only to the Work card authoring its head branch', async () => {

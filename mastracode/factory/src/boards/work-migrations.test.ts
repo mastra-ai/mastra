@@ -197,7 +197,7 @@ describe.each(['libsql', ...(postgresUrl ? ['postgres'] : [])])('Work phase runn
     const planning = await phase(boards, scope, 'planning');
     expect(planning.name).toBe('Plan it');
     expect(fieldsOf(planning)).toEqual(fieldsOf(seedPhase('planning')));
-    expect(planning.exitTool).toEqual({ id: 'submit_plan', autoApprove: false });
+    expect(planning.exitTool).toEqual({ id: 'submit_plan', autoApprove: false, approved: 'advance' });
   });
 
   it("keeps a Review runner context a person changed, and leaves the tools and automatic start that serve the seed's skill", async () => {
@@ -326,7 +326,7 @@ describe.each(['libsql', ...(postgresUrl ? ['postgres'] : [])])('Work phase runn
 
     const planning = await phase(boards, scope, 'planning');
     expect(planning.nextPhases).toEqual(['triage', 'intake', 'done', 'canceled']);
-    expect(planning.exitTool).toEqual({ id: 'submit_plan', autoApprove: false });
+    expect(planning.exitTool).toEqual({ id: 'submit_plan', autoApprove: false, approved: 'advance' });
     expect(planning.runner).toEqual(seedPhase('planning').runner);
   });
 
@@ -377,7 +377,7 @@ describe('review outcomes migration', () => {
     ]);
     expect(phaseOf(phases, 'review')).toMatchObject({
       tools: ['source_control_create_change_request'],
-      exitTool: { id: 'source_control_create_change_request', outcome: 'approve' },
+      exitTool: { id: 'source_control_create_change_request', approved: 'approve' },
     });
     expect(phaseOf(phases, 'execute')?.tools).toBeUndefined();
     // Pull request review keeps the card on approval and sends requested changes back to Building.
@@ -447,7 +447,7 @@ describe('review outcomes migration', () => {
     expect(phaseOf(phases, 'execute')).toEqual(phaseOf(edited, 'execute'));
     expect(phaseOf(phases, 'review')?.exitTool).toEqual({
       id: 'source_control_create_change_request',
-      outcome: 'approve',
+      approved: 'approve',
     });
   });
 
@@ -473,7 +473,7 @@ describe('review outcomes migration', () => {
     ]);
     expect(phaseOf(phases, 'check')?.exitTool).toEqual({
       id: 'source_control_create_change_request',
-      outcome: 'approve',
+      approved: 'approve',
     });
     expect(phaseOf(phases, 'build')?.tools).toBeUndefined();
   });
