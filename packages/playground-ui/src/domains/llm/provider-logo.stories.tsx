@@ -204,7 +204,7 @@ const GatewayCatalog = () => (
           {vendors.map(vendor => (
             <div key={vendor} className="flex items-center gap-2">
               <ProviderLogo providerId={vendor} size="lg" />
-              <Txt as="span" variant="label" tone="ink" className="truncate">
+              <Txt as="span" variant="label" tone="ink" truncate>
                 {vendor}
               </Txt>
             </div>

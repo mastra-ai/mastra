@@ -84,23 +84,29 @@ The [`chunk()` reference documentation](/reference/rag/chunk) covers chunking st
 
 Transform chunks into embeddings using your preferred provider. Mastra supports embedding models through the model router.
 
-### Using the model router
+### Using an AI SDK provider
 
-The simplest way is to use Mastra's model router with `provider/model` strings:
+Pass an AI SDK provider's embedding model to `embedMany`:
+
+The Google example uses `@ai-sdk/google` and its own API key instead. Examples on this page that use `openai.embedding()` from `@ai-sdk/openai` call OpenAI directly through the AI SDK. For those, install `ai@7` and `@ai-sdk/openai@4` (the provider major that matches `ai` v7, see the [embeddings reference](/reference/rag/embeddings)), and set `OPENAI_API_KEY`:
+
+```bash npm2yarn
+npm install ai@7 @ai-sdk/openai@4
+```
 
 ```ts
-import { ModelRouterEmbeddingModel } from '@mastra/core/llm'
+import { openai } from '@ai-sdk/openai'
 import { embedMany } from 'ai'
 
 const { embeddings } = await embedMany({
-  model: new ModelRouterEmbeddingModel('__GATEWAY_OPENAI_EMBEDDING_MODEL__'),
+  model: openai.embedding('__AI_SDK_OPENAI_EMBEDDING_MODEL__'),
   values: chunks.map(chunk => chunk.text),
 })
 ```
 
 Mastra supports OpenAI and Google embedding models. For a complete list of supported embedding models, see the [embeddings reference](/reference/rag/embeddings).
 
-The model router automatically handles API key detection from environment variables.
+The OpenAI provider reads your API key from `OPENAI_API_KEY`.
 
 The embedding functions return vectors, arrays of numbers representing the semantic meaning of your text, ready for similarity searches in your vector database.
 
@@ -117,12 +123,13 @@ Here are some supported models:
 OpenAI (text-embedding-3 models):
 
 ```ts
-import { ModelRouterEmbeddingModel } from '@mastra/core/llm'
+import { openai } from '@ai-sdk/openai'
+import { embedMany } from 'ai'
 
 const { embeddings } = await embedMany({
-  model: new ModelRouterEmbeddingModel('__GATEWAY_OPENAI_EMBEDDING_MODEL__'),
-  options: {
-    dimensions: 256, // Only supported in text-embedding-3 and later
+  model: openai.embedding('__AI_SDK_OPENAI_EMBEDDING_MODEL__'),
+  providerOptions: {
+    openai: { dimensions: 256 }, // Only supported in text-embedding-3 and later
   },
   values: chunks.map(chunk => chunk.text),
 })
@@ -148,7 +155,7 @@ When storing embeddings, configure the vector database index to match the output
 Here's an example showing document processing, embedding generation, and vector storage:
 
 ```ts
-import { ModelRouterEmbeddingModel } from '@mastra/core/llm'
+import { openai } from '@ai-sdk/openai'
 import { PgVector } from '@mastra/pg'
 import { MDocument } from '@mastra/rag'
 import { embedMany } from 'ai'
@@ -165,7 +172,7 @@ const chunks = await doc.chunk({
 })
 
 const { embeddings } = await embedMany({
-  model: new ModelRouterEmbeddingModel('__GATEWAY_OPENAI_EMBEDDING_MODEL__'),
+  model: openai.embedding('__AI_SDK_OPENAI_EMBEDDING_MODEL__'),
   values: chunks.map(chunk => chunk.text),
 })
 

@@ -255,12 +255,11 @@ export function RuleEditor({
           orders: own.map(line => ({
             event: line.event,
             label: laneText(line.event).label,
-            after: isOpenedLane(line.event) && order?.evaluator === 'intake-order' ? before : [],
+            after: isOpenedLane(line.event) ? before : [],
             fallback: triggerFallback(line.event, {
               boardKey: board.id,
               boardRules,
               order: order?.boards,
-              evaluator: order?.evaluator,
               phaseName: key => phaseName(board, key ?? null),
               flow: board.flow,
             }),

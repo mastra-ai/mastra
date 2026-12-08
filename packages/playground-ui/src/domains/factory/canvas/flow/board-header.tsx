@@ -31,7 +31,7 @@ interface BoardHeaderProps {
 }
 
 /** The header's box, shared with the canvas skeleton so a loading board holds the same shape. */
-export const BOARD_HEADER = 'mb-10 flex max-w-2xl flex-col gap-1';
+export const BOARD_HEADER = 'mb-8 flex max-w-2xl flex-col gap-1';
 
 /**
  * The board's icon, name and description as the page's title, edited where they're shown, and why the board can't

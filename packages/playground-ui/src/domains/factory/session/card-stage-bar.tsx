@@ -56,7 +56,7 @@ export function CardStageBar({
         value={phase.id}
         closeOnClick
         aria-label={own ? `${phase.name}, current stage` : `Move to ${phase.name}`}
-        className="items-start"
+        multiline
         disabled={!own && phase.blockedReason !== undefined}
       >
         {icon(phase)}
@@ -146,11 +146,11 @@ export function CardStageSummary({ phase, note }: { phase: CardStagePhase; note?
     <div role="group" aria-label="Card stage" className={headerCapsuleClass}>
       <span className="flex min-w-0 items-center gap-1.5 px-2 py-1">
         <PhaseIcon kind={phase.kind} icon={phase.icon} decorative />
-        <Txt as="span" variant="label" className="truncate">
+        <Txt as="span" variant="label" truncate>
           {phase.name}
         </Txt>
         {note ? (
-          <Txt as="span" variant="meta" tone="muted" className="truncate">
+          <Txt as="span" variant="meta" tone="muted" truncate>
             {note}
           </Txt>
         ) : null}

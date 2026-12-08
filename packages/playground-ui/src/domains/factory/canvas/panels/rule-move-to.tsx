@@ -15,7 +15,7 @@ function PhasePill({ board, phaseKey }: { board: RuleTargetBoard | undefined; ph
       {board && phase ? (
         <PhaseIcon kind={phase.kind} icon={phase.icon} decorative />
       ) : (
-        <IconCircleDashed className="size-icon-xs shrink-0 text-muted-foreground" aria-hidden />
+        <IconCircleDashed tone="muted" className="size-icon-xs shrink-0" aria-hidden />
       )}
       <span className={cn('truncate', !phase && 'text-muted-foreground')}>
         {board && phase ? phase.name : 'Pick a phase'}

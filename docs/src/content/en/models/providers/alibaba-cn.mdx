@@ -7,7 +7,7 @@ description: "Browse Alibaba (China) model IDs, capabilities, context windows, a
 
 # <img src="https://models.dev/logos/alibaba-cn.svg" alt="Alibaba (China) logo" className="inline w-8 h-8 mr-2 align-middle dark:invert dark:brightness-0 dark:contrast-200" />Alibaba (China)
 
-Access 60 Alibaba (China) models through Mastra's model router. Authentication is handled automatically using the `DASHSCOPE_API_KEY` environment variable.
+Access 71 Alibaba (China) models through Mastra's model router. Authentication is handled automatically using the `DASHSCOPE_API_KEY` environment variable.
 
 Learn more in the [Alibaba (China) documentation](https://www.alibabacloud.com/help/en/model-studio/models).
 
@@ -190,6 +190,30 @@ Mastra uses the OpenAI-compatible `/chat/completions` endpoint. Some provider-sp
     "outputCost": 20.361418
   },
   {
+    "model": "alibaba-cn/kimi/kimi-k3",
+    "imageInput": true,
+    "audioInput": false,
+    "videoInput": true,
+    "toolUsage": true,
+    "reasoning": true,
+    "contextWindow": 1048576,
+    "maxOutput": 1048576,
+    "inputCost": 2.99373,
+    "outputCost": 14.968648
+  },
+  {
+    "model": "alibaba-cn/kimi/kimi-k3.1-pro",
+    "imageInput": true,
+    "audioInput": false,
+    "videoInput": true,
+    "toolUsage": true,
+    "reasoning": true,
+    "contextWindow": 1048576,
+    "maxOutput": 1048576,
+    "inputCost": 1.945924,
+    "outputCost": 10.178681
+  },
+  {
     "model": "alibaba-cn/kimi/kimi-k3.1-pro-highspeed",
     "imageInput": true,
     "audioInput": false,
@@ -250,6 +274,18 @@ Mastra uses the OpenAI-compatible `/chat/completions` endpoint. Some provider-sp
     "outputCost": 0.599252
   },
   {
+    "model": "alibaba-cn/MiniMax/MiniMax-M4",
+    "imageInput": true,
+    "audioInput": false,
+    "videoInput": false,
+    "toolUsage": true,
+    "reasoning": true,
+    "contextWindow": 1048576,
+    "maxOutput": 262144,
+    "inputCost": 0.748432,
+    "outputCost": 2.99373
+  },
+  {
     "model": "alibaba-cn/qwen-deep-research",
     "imageInput": false,
     "audioInput": false,
@@ -308,6 +344,30 @@ Mastra uses the OpenAI-compatible `/chat/completions` endpoint. Some provider-sp
     "maxOutput": 4096,
     "inputCost": 0.043,
     "outputCost": 0.072
+  },
+  {
+    "model": "alibaba-cn/qwen3.5-omni-flash",
+    "imageInput": true,
+    "audioInput": true,
+    "videoInput": true,
+    "toolUsage": true,
+    "reasoning": false,
+    "contextWindow": 262144,
+    "maxOutput": 65536,
+    "inputCost": 0.32931,
+    "outputCost": 1.99083
+  },
+  {
+    "model": "alibaba-cn/qwen3.5-omni-plus",
+    "imageInput": true,
+    "audioInput": true,
+    "videoInput": true,
+    "toolUsage": true,
+    "reasoning": false,
+    "contextWindow": 262144,
+    "maxOutput": 65536,
+    "inputCost": 1.047805,
+    "outputCost": 5.987459
   },
   {
     "model": "alibaba-cn/qwen3.6-27b",
@@ -514,6 +574,18 @@ Mastra uses the OpenAI-compatible `/chat/completions` endpoint. Some provider-sp
     "outputCost": 1.213485
   },
   {
+    "model": "alibaba-cn/stepfun/step-5",
+    "imageInput": true,
+    "audioInput": false,
+    "videoInput": true,
+    "toolUsage": true,
+    "reasoning": true,
+    "contextWindow": 1048576,
+    "maxOutput": 65536,
+    "inputCost": 1.047805,
+    "outputCost": 2.99373
+  },
+  {
     "model": "alibaba-cn/tongyi-intent-detect-v3",
     "imageInput": false,
     "audioInput": false,
@@ -524,6 +596,42 @@ Mastra uses the OpenAI-compatible `/chat/completions` endpoint. Some provider-sp
     "maxOutput": 1024,
     "inputCost": 0.058,
     "outputCost": 0.144
+  },
+  {
+    "model": "alibaba-cn/vanchin/deepseek-v4-pro",
+    "imageInput": false,
+    "audioInput": false,
+    "videoInput": false,
+    "toolUsage": true,
+    "reasoning": true,
+    "contextWindow": 1048576,
+    "maxOutput": 393216,
+    "inputCost": 1.796238,
+    "outputCost": 3.592476
+  },
+  {
+    "model": "alibaba-cn/vanchin/deepseek-v4-pro-0813",
+    "imageInput": false,
+    "audioInput": false,
+    "videoInput": false,
+    "toolUsage": true,
+    "reasoning": true,
+    "contextWindow": 1048576,
+    "maxOutput": 393216,
+    "inputCost": 1.347178,
+    "outputCost": 4.041535
+  },
+  {
+    "model": "alibaba-cn/vanchin/deepseek-v4.1-flash",
+    "imageInput": true,
+    "audioInput": false,
+    "videoInput": false,
+    "toolUsage": true,
+    "reasoning": true,
+    "contextWindow": 1048576,
+    "maxOutput": 393216,
+    "inputCost": 0.299373,
+    "outputCost": 1.197492
   },
   {
     "model": "alibaba-cn/xiaomi/mimo-v2.6-pro-ultraspeed",
@@ -538,6 +646,18 @@ Mastra uses the OpenAI-compatible `/chat/completions` endpoint. Some provider-sp
     "outputCost": 8.988775
   },
   {
+    "model": "alibaba-cn/ZHIPU/GLM-5.3",
+    "imageInput": false,
+    "audioInput": false,
+    "videoInput": false,
+    "toolUsage": true,
+    "reasoning": true,
+    "contextWindow": 1048576,
+    "maxOutput": 131072,
+    "inputCost": 1.197492,
+    "outputCost": 4.191221
+  },
+  {
     "model": "alibaba-cn/ZHIPU/GLM-5.3-Flash",
     "imageInput": true,
     "audioInput": false,
@@ -548,6 +668,18 @@ Mastra uses the OpenAI-compatible `/chat/completions` endpoint. Some provider-sp
     "maxOutput": 131072,
     "inputCost": 0.11985,
     "outputCost": 0.419476
+  },
+  {
+    "model": "alibaba-cn/ZHIPU/GLM-5.3-FlashX",
+    "imageInput": true,
+    "audioInput": false,
+    "videoInput": true,
+    "toolUsage": true,
+    "reasoning": true,
+    "contextWindow": 1048576,
+    "maxOutput": 131072,
+    "inputCost": 0.299373,
+    "outputCost": 1.047805
   },
   {
     "model": "alibaba-cn/ZHIPU/GLM-5.4",

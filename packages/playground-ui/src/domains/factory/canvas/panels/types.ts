@@ -199,8 +199,6 @@ export interface IntakeTestResultInfo {
   placement: { place: string; boardName: string; boardHref: string } | null;
   /** Why the item isn't routed. */
   reason: string | null;
-  /** The project still files new items with the old route list. */
-  legacyEvaluator: boolean;
   note: string | null;
   /** What each board answered, in the order intake asks them. */
   boards: readonly IntakeTestBoardAnswer[];

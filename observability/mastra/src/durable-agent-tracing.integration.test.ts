@@ -12,13 +12,15 @@
 import { MockLanguageModelV2, convertArrayToReadableStream } from '@internal/ai-sdk-v5/test';
 import { Agent } from '@mastra/core/agent';
 import { createDurableAgent, createEventedAgent } from '@mastra/core/agent/durable';
+import { InMemoryServerCache } from '@mastra/core/cache';
+import { EventEmitterPubSub } from '@mastra/core/events';
 import { Mastra } from '@mastra/core/mastra';
 import { SpanType, TracingEventType, getTimeToFirstChunkMs } from '@mastra/core/observability';
 import type { Processor, ProcessOutputStreamArgs } from '@mastra/core/processors';
-import { MockStore } from '@mastra/core/storage';
+import { InMemoryStore, MockStore } from '@mastra/core/storage';
 import type { ChunkType } from '@mastra/core/stream';
 import { createTool } from '@mastra/core/tools';
-import { describe, it, expect, beforeEach } from 'vitest';
+import { describe, it, expect, beforeEach, afterEach } from 'vitest';
 import { z } from 'zod';
 import { Observability } from './default';
 import { TestExporter } from './exporters';
@@ -898,3 +900,271 @@ describe('durable-agent observability — full span tree (real exporter)', () =>
     },
   );
 });
+
+/** Calls `get_weather` `calls` times in one step until the prompt holds the results, then answers. */
+function parallelWeatherModel(calls: number) {
+  return new MockLanguageModelV2({
+    doStream: async ({ prompt }) => {
+      const answered = prompt.some(message => message.role === 'tool');
+      return {
+        stream: convertArrayToReadableStream([
+          { type: 'stream-start', warnings: [] },
+          { type: 'response-metadata', id: 'id-0', modelId: 'mock-model-id', timestamp: new Date(0) },
+          ...(answered
+            ? [
+                { type: 'text-start', id: 'text-1' },
+                { type: 'text-delta', id: 'text-1', delta: 'Sunny everywhere.' },
+                { type: 'text-end', id: 'text-1' },
+              ]
+            : Array.from({ length: calls }, (_, i) => ({
+                type: 'tool-call',
+                toolCallType: 'function',
+                toolCallId: `call-${i + 1}`,
+                toolName: 'get_weather',
+                input: JSON.stringify({ city: `City ${i + 1}` }),
+                providerExecuted: false,
+              }))),
+          {
+            type: 'finish',
+            finishReason: answered ? 'stop' : 'tool-calls',
+            usage: { inputTokens: 10, outputTokens: 20, totalTokens: 30 },
+          },
+        ] as any),
+        rawCall: { rawPrompt: null, rawSettings: {} },
+        warnings: [],
+      };
+    },
+  });
+}
+
+/**
+ * The input a span was exported with before it ended. Exporters that only handle the end (OTel,
+ * Langfuse, PostHog, ClickHouse, DuckDB) take the input from the end, so the end must carry the same.
+ */
+function inputBeforeEnd(exporter: TestExporter, spanId: string) {
+  return exporter
+    .getBySpanId(spanId)
+    .events.find(event => event.type !== TracingEventType.SPAN_ENDED && event.exportedSpan.input !== undefined)
+    ?.exportedSpan.input;
+}
+
+/**
+ * Every MODEL_STEP ends with the prompt it sent, every TOOL_CALL nests under the MODEL_STEP that
+ * made it, and nothing is left open.
+ */
+function expectToolStepTraced(exporter: TestExporter, toolCalls: number) {
+  const steps = byStart(exporter.getSpansByType(SpanType.MODEL_STEP)) as any[];
+  expect(steps).toHaveLength(2);
+  for (const step of steps) {
+    expect(step.input).toBeDefined();
+    expect(step.input).toEqual(inputBeforeEnd(exporter, idOf(step)));
+  }
+  const calls = exporter.getSpansByType(SpanType.TOOL_CALL);
+  expect(calls).toHaveLength(toolCalls);
+  expect(calls.map(parentOf)).toEqual(calls.map(() => idOf(steps[0])));
+  expect(exporter.getIncompleteSpans()).toEqual([]);
+}
+
+// The tool step looks up the MODEL_STEP span it nests under, and ends on suspension: the copy its
+// process kept when it ran the model step, or the model step's stored result on any other worker.
+describe('durable-agent observability: tool calls under their model step (real exporter)', () => {
+  let testExporter: TestExporter;
+  const hosts: Mastra[] = [];
+  beforeEach(() => {
+    testExporter = new TestExporter();
+  });
+  afterEach(async () => {
+    await Promise.all(hosts.splice(0).map(host => host.shutdown()));
+  });
+
+  function weatherAgent(calls: number) {
+    return new Agent({
+      id: 'a',
+      name: 'a',
+      instructions: 'use the tool',
+      model: parallelWeatherModel(calls) as any,
+      tools: { get_weather: weatherTool },
+    });
+  }
+
+  it.each([
+    ['durable', 1],
+    ['evented', 1],
+    ['durable', 3],
+    ['evented', 3],
+  ] as const)('%s agent, %i tool calls in one step, in one process', async (variant, calls) => {
+    const { wrapped } = buildMastra(testExporter, weatherAgent(calls), variant);
+    await runToCompletion(wrapped, 'weather?', testExporter);
+
+    expectToolStepTraced(testExporter, calls);
+  });
+
+  // `api` starts the run and runs no steps; the workers take step events in turn, so some tool
+  // steps run on a worker that did not run the model step that called them.
+  it.each([1, 2] as const)(
+    'evented agent on storage v%i, tool calls on a worker that did not run the model step',
+    async storageVersion => {
+      const storage = new InMemoryStore();
+      const pubsub = new SerializingPubSub();
+      const cache = new InMemoryServerCache();
+      const model = parallelWeatherModel(3);
+      const modelSteps: string[] = [];
+      const toolSteps: string[] = [];
+      const instance = async (host: string) => {
+        const agent = new Agent({
+          id: 'weather',
+          name: 'weather',
+          instructions: 'use the tool',
+          model: model as any,
+          inputProcessors: [{ id: 'records-model-step', processInputStep: () => void modelSteps.push(host) }],
+          tools: {
+            get_weather: createTool({
+              id: 'get_weather',
+              description: 'Get the weather for a city',
+              inputSchema: z.object({ city: z.string() }),
+              execute: async ({ city }) => {
+                toolSteps.push(host);
+                return { city, tempC: 21 };
+              },
+            }),
+          },
+          durable: { executionEngine: 'evented', storageVersion },
+        });
+        const mastra = new Mastra({
+          agents: { weather: agent },
+          storage,
+          pubsub,
+          cache,
+          logger: false,
+          observability: new Observability({
+            configs: { test: { serviceName: 'durable-tracing-it', exporters: [testExporter] } },
+          }),
+          ...(host === 'api' ? { workers: false as const } : {}),
+        });
+        hosts.push(mastra);
+        if (host !== 'api') await mastra.startWorkers();
+        return mastra;
+      };
+      const api = await instance('api');
+      await instance('w1');
+      await instance('w2');
+
+      const output = await api.getAgent('weather').stream('weather?', { maxSteps: 3 });
+      expect(await output.text).toBe('Sunny everywhere.');
+      await settle(testExporter);
+
+      expect(modelSteps).toHaveLength(2);
+      expect(toolSteps).toHaveLength(3);
+      expect(toolSteps.filter(host => host !== modelSteps[0]).length).toBeGreaterThan(0);
+      expectToolStepTraced(testExporter, 3);
+    },
+  );
+
+  it.each(['durable', 'evented'] as const)(
+    '%s agent: the MODEL_STEP that asks for approval ends with its input, and the resume closes the rest',
+    async variant => {
+      const agent = new Agent({
+        id: 'a',
+        name: 'a',
+        instructions: 'use the tool',
+        model: toolThenTextModel('get_weather', { city: 'Paris' }, 'It is 21C in Paris.') as any,
+        tools: {
+          get_weather: createTool({
+            id: 'get_weather',
+            description: 'Get the weather',
+            inputSchema: z.object({ city: z.string() }),
+            requireApproval: true,
+            execute: async ({ city }) => ({ forecast: `Sunny in ${city}` }),
+          }),
+        },
+      });
+      const { wrapped } = buildMastra(testExporter, agent, variant);
+      const res = await wrapped.stream('weather in paris?');
+      for await (const chunk of res.fullStream) {
+        if (chunk.type === 'tool-call-approval') break;
+      }
+      await settle(testExporter);
+      const [suspended] = testExporter.getSpansByType(SpanType.MODEL_STEP) as any[];
+      expect(suspended.endTime).toBeDefined();
+      expect(suspended.input).toBeDefined();
+      expect(suspended.input).toEqual(inputBeforeEnd(testExporter, idOf(suspended)));
+
+      const resumed = await wrapped.approveToolCall({ runId: res.runId });
+      for await (const _chunk of resumed.fullStream) {
+        // Drain the resumed segment.
+      }
+      await settle(testExporter);
+
+      const ends = testExporter
+        .getBySpanId(idOf(suspended))
+        .events.filter(event => event.type === TracingEventType.SPAN_ENDED)
+        .map(event => event.exportedSpan.outcome);
+      expect(ends).toEqual(['suspend']);
+      // A resumed execution did not open the step that suspended, so its tool call nests under its own generation.
+      const generations = byStart(testExporter.getSpansByType(SpanType.MODEL_GENERATION));
+      const calls = testExporter.getSpansByType(SpanType.TOOL_CALL);
+      expect(calls.map(parentOf)).toEqual([idOf(generations[1])]);
+      expect(testExporter.getIncompleteSpans()).toEqual([]);
+    },
+  );
+
+  // A foreach over the tool calls sends every call on each call's event, so a copy of the model
+  // step's span, whose input is the whole prompt, on each call was published once per pair of calls.
+  it('evented agent on storage v2: tool calls and their results do not carry the model step span on the bus', async () => {
+    const pubsub = new RecordingPubSub();
+    const agent = new Agent({
+      id: 'weather',
+      name: 'weather',
+      instructions: 'use the tool',
+      model: parallelWeatherModel(3) as any,
+      tools: { get_weather: weatherTool },
+      durable: { executionEngine: 'evented', storageVersion: 2 },
+    });
+    const mastra = new Mastra({
+      agents: { weather: agent },
+      storage: new InMemoryStore(),
+      pubsub,
+      logger: false,
+      observability: new Observability({
+        configs: { test: { serviceName: 'durable-tracing-it', exporters: [testExporter] } },
+      }),
+    });
+    hosts.push(mastra);
+    await mastra.startWorkers();
+
+    const output = await mastra.getAgent('weather').stream('weather?', { maxSteps: 3 });
+    expect(await output.text).toBe('Sunny everywhere.');
+    await settle(testExporter);
+
+    const copies = { onToolCalls: 0, elsewhere: 0 };
+    const walk = (value: unknown) => {
+      if (value === null || typeof value !== 'object') return;
+      if (!Array.isArray(value) && 'stepSpanData' in value) {
+        if ('toolCallId' in value) copies.onToolCalls++;
+        else copies.elsewhere++;
+      }
+      for (const child of Object.values(value)) walk(child);
+    };
+    for (const event of pubsub.workflowEvents) walk(JSON.parse(event));
+    expect(copies.elsewhere).toBeGreaterThan(0);
+    expect(copies.onToolCalls).toBe(0);
+    expectToolStepTraced(testExporter, 3);
+  });
+});
+
+/** A real broker sends events as JSON; `EventEmitterPubSub` alone would share objects between instances. */
+class SerializingPubSub extends EventEmitterPubSub {
+  async publish(...[topic, event, options]: Parameters<EventEmitterPubSub['publish']>) {
+    return super.publish(topic, JSON.parse(JSON.stringify(event)), options);
+  }
+}
+
+/** Serializes like a broker and keeps every `workflows` event as it was sent. */
+class RecordingPubSub extends EventEmitterPubSub {
+  workflowEvents: string[] = [];
+  async publish(...[topic, event, options]: Parameters<EventEmitterPubSub['publish']>) {
+    const json = JSON.stringify(event);
+    if (topic === 'workflows') this.workflowEvents.push(json);
+    return super.publish(topic, JSON.parse(json), options);
+  }
+}

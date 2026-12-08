@@ -51,6 +51,39 @@ export function createKnowledgePageStoreTests(createStore: () => Promise<Knowled
       name: string,
       extra: Partial<{ key: string; description: string; body: string; position: string }> = {},
     ) => store.createPage({ parentId, name, provenance: alex, ...extra });
+    /**
+     * Seeds `count` children under `parent` (at `depth`) for the move-cap tests: in batches on stores
+     * with `applyPageWrites`, else as concurrent creates with positions worked out up front.
+     */
+    const seedChildren = async (
+      parent: { id: string; scopeId: string },
+      depth: number,
+      count: number,
+      prefix: string,
+    ) => {
+      const positions: string[] = [];
+      for (let i = 0; i < count; i++) positions.push(knowledgePositionBetween(positions[i - 1]));
+      const batch = store.applyPageWrites ? 1000 : 50;
+      for (let start = 0; start < count; start += batch) {
+        const chunk = positions.slice(start, start + batch).map((position, i) => ({ position, n: start + i }));
+        if (store.applyPageWrites) {
+          await store.applyPageWrites({
+            writes: chunk.map(({ position, n }) => ({
+              op: 'create' as const,
+              id: `${prefix}-${n}`,
+              scopeId: parent.scopeId,
+              parentId: parent.id,
+              name: `${prefix}${n}`,
+              position,
+              depth,
+              provenance: alex,
+            })),
+          });
+        } else {
+          await Promise.all(chunk.map(({ position, n }) => page(parent.id, `${prefix}${n}`, { position })));
+        }
+      }
+    };
 
     describe('scopes', () => {
       it('materializes a scope once, with its template children and keyed pages', async () => {
@@ -1680,7 +1713,7 @@ export function createKnowledgePageStoreTests(createStore: () => Promise<Knowled
         const acme = await scope('org:acme', ORG);
         const globex = await scope('org:globex', ORG);
         const root = await page(acme.id, 'root');
-        for (let i = 0; i < MAX_KNOWLEDGE_MOVE_PAGES; i++) await page(root.id, `c${i}`);
+        await seedChildren(root, 2, MAX_KNOWLEDGE_MOVE_PAGES, 'c');
         await rejectsNamed(
           store.movePage({ id: root.id, expectedVersion: 1, parentId: globex.id, provenance: host }),
           'KnowledgeMoveTooLargeError',
@@ -1854,7 +1887,7 @@ export function createKnowledgePageStoreTests(createStore: () => Promise<Knowled
 
         const big = await page(acme.id, 'Big');
         const shallow = await page(globex.id, 'Shallow');
-        for (let i = 0; i < MAX_KNOWLEDGE_MOVE_PAGES + 1; i++) await page(big.id, `b${i}`);
+        await seedChildren(big, 2, MAX_KNOWLEDGE_MOVE_PAGES + 1, 'b');
         await rejectsNamed(
           store.mergePages({ sourceId: big.id, sourceVersion: 1, targetId: shallow.id, provenance: host }),
           'KnowledgeMoveTooLargeError',
@@ -2322,6 +2355,34 @@ export function createKnowledgePageStoreTests(createStore: () => Promise<Knowled
           await rejectsNamed(store.searchPages({ query: `long ${word}`, read: r }), 'KnowledgeInvalidSearchError');
           await rejectsNamed(store.searchPages({ query: word, read: r }), /at most 128 characters/);
         }
+      });
+
+      it('finds Chinese, Japanese and Korean pages from sentences written without spaces (#32361)', async () => {
+        const acme = await scope('org:acme', ORG);
+        const invoice = await page(acme.id, 'client-a-invoice-spec', {
+          description: '客户 A 开票抬头与备注规范',
+          body: '在财务系统为客户 A 开具增值税专用发票时，抬头必须填写完整工商全称，备注栏必须填写合同编号，否则系统自动退单。',
+        });
+        const japanese = await page(acme.id, '請求書の発行手順', { body: '経理システムで請求書を発行します。' });
+        const korean = await page(acme.id, '환불 정책', { body: '환불은 구매 후 30일 이내에 요청해야 합니다.' });
+        const english = await page(acme.id, 'Invoice process', { body: 'How we send an invoice to a client.' });
+        const r = read(['org:acme']);
+        const ids = async (query: string) =>
+          (await store.searchPages({ query, read: r })).map(hit => (hit.type === 'page' ? hit.page.id : hit.note.id));
+
+        expect((await ids('帮我给客户A开张专票'))[0]).toBe(invoice.id);
+        expect(await ids('发票为什么被退单了')).toEqual([invoice.id]);
+        expect(await ids('請求書を発行したい')).toEqual([japanese.id]);
+        expect(await ids('환불받으려면')).toEqual([korean.id]);
+        // A single CJK word still matches as before.
+        expect(await ids('开票')).toEqual([invoice.id]);
+        // English queries rank as before: the page named by the whole query first, then the page whose
+        // name has "invoice" in it.
+        expect(await ids('invoice process')).toEqual([english.id, invoice.id]);
+        // A mixed query finds both.
+        expect((await ids('invoice 退单')).sort()).toEqual([invoice.id, english.id].sort());
+        // Full-width punctuation next to a Latin word is not part of the word.
+        expect(await ids('说明（Process）')).toEqual([english.id]);
       });
 
       it('treats % and _ in the query as literal characters', async () => {

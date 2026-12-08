@@ -1,6 +1,6 @@
 {
-  "attachment": ["deepseek-4-1-flash-1017", "kimi-k3-1-pro"],
-  "temperature": ["deepseek-4-1-flash-1017"],
+  "attachment": ["deepseek-4-1-flash-1017", "glm-5-4", "kimi-k3-1-pro"],
+  "temperature": ["deepseek-4-1-flash-1017", "glm-5-4"],
   "reasoning": {
     "kimi-k3-1-pro": [
       {
@@ -12,6 +12,12 @@
       {
         "type": "effort",
         "values": ["none", "low", "high", "max"]
+      }
+    ],
+    "glm-5-4": [
+      {
+        "type": "effort",
+        "values": ["low", "medium", "high", "max"]
       }
     ]
   }

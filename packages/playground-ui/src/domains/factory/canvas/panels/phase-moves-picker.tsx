@@ -40,7 +40,7 @@ export function PhaseMovesPicker({
     );
 
   return (
-    <div className="flex flex-wrap items-center gap-1.25">
+    <div className="flex flex-wrap items-center gap-1.5">
       {allowed.length === 0 && (
         <Txt as="p" variant="caption" tone="muted">
           Cards stay here; no move is allowed.
@@ -53,15 +53,15 @@ export function PhaseMovesPicker({
             const chip = (
               <span
                 tabIndex={locked ? 0 : undefined}
-                className="inline-flex h-6 max-w-full min-w-0 items-center gap-1.25 rounded-xl bg-fill pr-2 pl-1.5 text-foreground"
+                className="inline-flex h-6 max-w-full min-w-0 items-center gap-1.5 rounded-xl bg-fill pr-2 pl-1.5 text-foreground"
               >
                 <PhaseIcon kind={other.kind} icon={other.icon} decorative />
-                <Txt as="span" variant="caption" className="truncate">
+                <Txt as="span" variant="caption" truncate>
                   {other.name}
                 </Txt>
                 {locked && (
                   <>
-                    <IconLock aria-hidden className="size-icon-xs shrink-0 text-muted-foreground" />
+                    <IconLock aria-hidden tone="muted" className="size-icon-xs shrink-0" />
                     <span className="sr-only">(locked)</span>
                   </>
                 )}
@@ -87,8 +87,8 @@ export function PhaseMovesPicker({
           <PopoverTrigger size="icon-sm" variant="ghost" tooltip={`Change moves from ${phase.name}`}>
             <IconPlusMedium />
           </PopoverTrigger>
-          <PopoverContent align="start" className="w-72 p-1.5">
-            <Txt as="p" variant="caption" tone="muted" className="px-2 pt-0.5 pb-1.5">
+          <PopoverContent align="start" padding="menu">
+            <Txt as="p" variant="caption" tone="muted" className="mx-2 mt-0.5 mb-1.5">
               {phase.name} can move cards to
             </Txt>
             <ul aria-label={`Moves from ${phase.name}`} className="flex flex-col gap-0.5">
@@ -97,7 +97,7 @@ export function PhaseMovesPicker({
                   return (
                     <li key={other.key} className="flex h-7.5 items-center gap-2 px-2">
                       <PhaseIcon kind={other.kind} icon={other.icon} decorative />
-                      <Txt as="span" variant="body-sm" tone="muted" className="truncate">
+                      <Txt as="span" variant="body-sm" tone="muted" truncate>
                         {other.name}
                       </Txt>
                       <Txt as="span" variant="caption" tone="muted" className="ml-auto shrink-0">
@@ -120,7 +120,7 @@ export function PhaseMovesPicker({
                       className={cn(menuItemClass, 'w-full', locked && 'cursor-default')}
                     >
                       <PhaseIcon kind={other.kind} icon={other.icon} decorative />
-                      <Txt as="span" variant="body-sm" tone={on ? 'ink' : 'muted'} className="truncate">
+                      <Txt as="span" variant="body-sm" tone={on ? 'ink' : 'muted'} truncate>
                         {other.name}
                       </Txt>
                       <span aria-hidden className="ml-auto grid shrink-0 place-items-center text-muted-foreground">
@@ -137,7 +137,7 @@ export function PhaseMovesPicker({
                 );
               })}
             </ul>
-            <Txt as="p" variant="caption" tone="muted" className="px-2 pt-1.5">
+            <Txt as="p" variant="caption" tone="muted" className="mx-2 mt-1.5">
               Waits for the board's Save.
             </Txt>
           </PopoverContent>

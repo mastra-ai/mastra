@@ -81,12 +81,12 @@ export function BoardPhaseSetupCard({
       agent={
         <>
           {agent && (
-            <Txt as="span" variant="caption" tone="ink" className="truncate">
+            <Txt as="span" variant="caption" tone="ink" truncate>
               {agent}
             </Txt>
           )}
           {phase.skill && (
-            <Txt as="span" variant="caption" tone="ink" className="truncate">
+            <Txt as="span" variant="caption" tone="ink" truncate>
               {phase.skill}
             </Txt>
           )}

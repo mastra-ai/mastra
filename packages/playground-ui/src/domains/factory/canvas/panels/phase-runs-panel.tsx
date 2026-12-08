@@ -24,8 +24,6 @@ import { Switch } from '@/ds/components/Switch';
 import { Txt } from '@/ds/components/Txt';
 import { IconChainLink3 } from '@/ds/icons/central/IconChainLink3';
 import { IconChevronLeftMedium } from '@/ds/icons/central/IconChevronLeftMedium';
-import { fieldErrorRimWithin, inputSurfaceAndFocusWithinStyle } from '@/ds/primitives/form-element';
-import { cn } from '@/lib/utils';
 
 /** A Factory tool a phase can grant the session working a card there. */
 export interface PhaseToolOption<Tool extends string = string> {
@@ -76,7 +74,7 @@ export function PhaseRunsPanel<Tool extends string>({
           <IconChevronLeftMedium />
         </Button>
         <PhaseIcon kind={phase.kind} icon={phase.icon} decorative />
-        <Txt as="h2" variant="card-title-strong" className="min-w-0 truncate">
+        <Txt as="h2" variant="card-title-strong" truncate className="min-w-0">
           {phase.name}
         </Txt>
         <Txt as="span" variant="caption" tone="muted" className="shrink-0">
@@ -153,13 +151,15 @@ export function PhaseRunsPanel<Tool extends string>({
             onChange={event => onRunner({ context: event.target.value })}
           />
         </PanelRow>
-        <Txt as="p" variant="caption" tone="muted" className="flex items-center gap-1.5">
-          <IconChainLink3 aria-hidden className="size-icon-xs shrink-0" />
-          {sharing.length > 0 ? `Shared with ${sharing.join(', ')}, one per card` : 'One per card'}
-        </Txt>
+        <p className="flex items-center gap-1.5">
+          <IconChainLink3 aria-hidden tone="muted" className="size-icon-xs shrink-0" />
+          <Txt as="span" variant="caption" tone="muted">
+            {sharing.length > 0 ? `Shared with ${sharing.join(', ')}, one per card` : 'One per card'}
+          </Txt>
+        </p>
       </div>
 
-      <div role="group" aria-label="Factory tools" className="flex flex-col gap-2.5 px-1">
+      <div role="group" aria-label="Factory tools" className="flex flex-col gap-2 px-1">
         <Txt as="span" variant="caption" tone="muted">
           Factory tools
         </Txt>
@@ -222,15 +222,9 @@ function LimitedText({
           onChange={onChange}
           language="markdown"
           font="body"
-          variant="inline"
+          variant="prose"
           lineNumbers={false}
           showCopyButton={false}
-          className={cn(
-            inputSurfaceAndFocusWithinStyle,
-            fieldErrorRimWithin,
-            'rounded-xl px-2 py-1.5',
-            disabled && 'bg-field-disabled',
-          )}
           data-base-ui-swipe-ignore=""
         />
         {over && <FieldError>Too long to save.</FieldError>}

@@ -318,7 +318,7 @@ export const FACTORY_API_ROUTE_METADATA = {
     "contractKey": "intakeOrderGet",
     "method": "GET",
     "path": "/web/factory/projects/:id/intake-order",
-    "description": "The order a Factory project's boards are asked to take a new item, and the evaluator in use",
+    "description": "The order a Factory project's boards are asked to take a new item",
     "pathParams": [
       "id"
     ],
@@ -1216,14 +1216,13 @@ export const FACTORY_API_ROUTE_METADATA = {
     "contractKey": "intakeOrderUpdate",
     "method": "PUT",
     "path": "/web/factory/projects/:id/intake-order",
-    "description": "Set the order a Factory project's boards are asked to take a new item, or its evaluator",
+    "description": "Set the order a Factory project's boards are asked to take a new item",
     "pathParams": [
       "id"
     ],
     "queryParams": [],
     "bodyParams": [
-      "boardKeys",
-      "evaluator"
+      "boardKeys"
     ],
     "hasQuery": false,
     "hasBody": true,
@@ -3696,60 +3695,6 @@ export const FACTORY_API_ROUTE_SCHEMAS = {
             "explicit"
           ]
         },
-        "evaluator": {
-          "type": "string",
-          "enum": [
-            "route-list",
-            "intake-order"
-          ]
-        },
-        "evaluatorSource": {
-          "type": "string",
-          "enum": [
-            "env",
-            "project",
-            "legacy"
-          ]
-        },
-        "projectEvaluator": {
-          "anyOf": [
-            {
-              "type": "string",
-              "enum": [
-                "route-list",
-                "intake-order"
-              ]
-            },
-            {
-              "type": "null"
-            }
-          ]
-        },
-        "comparison": {
-          "type": "object",
-          "properties": {
-            "compared": {
-              "type": "integer",
-              "minimum": -9007199254740991,
-              "maximum": 9007199254740991
-            },
-            "differing": {
-              "type": "integer",
-              "minimum": -9007199254740991,
-              "maximum": 9007199254740991
-            },
-            "notRouted": {
-              "type": "integer",
-              "minimum": -9007199254740991,
-              "maximum": 9007199254740991
-            }
-          },
-          "required": [
-            "compared",
-            "differing",
-            "notRouted"
-          ]
-        },
         "canEdit": {
           "type": "boolean"
         }
@@ -3757,10 +3702,6 @@ export const FACTORY_API_ROUTE_SCHEMAS = {
       "required": [
         "boards",
         "origin",
-        "evaluator",
-        "evaluatorSource",
-        "projectEvaluator",
-        "comparison",
         "canEdit"
       ]
     }
@@ -3858,9 +3799,6 @@ export const FACTORY_API_ROUTE_SCHEMAS = {
                       "null"
                     ]
                   },
-                  "joinClosedIssue": {
-                    "type": "boolean"
-                  },
                   "moveToBoardKey": {
                     "type": [
                       "string",
@@ -3871,7 +3809,6 @@ export const FACTORY_API_ROUTE_SCHEMAS = {
                 "required": [
                   "boardKey",
                   "phaseKey",
-                  "joinClosedIssue",
                   "moveToBoardKey"
                 ]
               },
@@ -4200,9 +4137,6 @@ export const FACTORY_API_ROUTE_SCHEMAS = {
                     "null"
                   ]
                 },
-                "joinClosedIssue": {
-                  "type": "boolean"
-                },
                 "moveToBoardKey": {
                   "type": [
                     "string",
@@ -4213,7 +4147,6 @@ export const FACTORY_API_ROUTE_SCHEMAS = {
               "required": [
                 "boardKey",
                 "phaseKey",
-                "joinClosedIssue",
                 "moveToBoardKey"
               ]
             },
@@ -8241,9 +8174,6 @@ export const FACTORY_API_ROUTE_SCHEMAS = {
                 }
               ]
             },
-            "joinClosedIssue": {
-              "type": "boolean"
-            },
             "moveToBoardKey": {
               "anyOf": [
                 {
@@ -8360,9 +8290,6 @@ export const FACTORY_API_ROUTE_SCHEMAS = {
                     "null"
                   ]
                 },
-                "joinClosedIssue": {
-                  "type": "boolean"
-                },
                 "moveToBoardKey": {
                   "type": [
                     "string",
@@ -8373,7 +8300,6 @@ export const FACTORY_API_ROUTE_SCHEMAS = {
               "required": [
                 "boardKey",
                 "phaseKey",
-                "joinClosedIssue",
                 "moveToBoardKey"
               ]
             },
@@ -11041,9 +10967,6 @@ export const FACTORY_API_ROUTE_SCHEMAS = {
                 }
               ]
             },
-            "joinClosedIssue": {
-              "type": "boolean"
-            },
             "moveToBoardKey": {
               "anyOf": [
                 {
@@ -11326,9 +11249,6 @@ export const FACTORY_API_ROUTE_SCHEMAS = {
                     "null"
                   ]
                 },
-                "joinClosedIssue": {
-                  "type": "boolean"
-                },
                 "moveToBoardKey": {
                   "type": [
                     "string",
@@ -11339,7 +11259,6 @@ export const FACTORY_API_ROUTE_SCHEMAS = {
               "required": [
                 "boardKey",
                 "phaseKey",
-                "joinClosedIssue",
                 "moveToBoardKey"
               ]
             },
@@ -11691,9 +11610,6 @@ export const FACTORY_API_ROUTE_SCHEMAS = {
                       "null"
                     ]
                   },
-                  "joinClosedIssue": {
-                    "type": "boolean"
-                  },
                   "moveToBoardKey": {
                     "type": [
                       "string",
@@ -11704,7 +11620,6 @@ export const FACTORY_API_ROUTE_SCHEMAS = {
                 "required": [
                   "boardKey",
                   "phaseKey",
-                  "joinClosedIssue",
                   "moveToBoardKey"
                 ]
               },
@@ -12112,9 +12027,6 @@ export const FACTORY_API_ROUTE_SCHEMAS = {
                       "type": "null"
                     }
                   ]
-                },
-                "joinClosedIssue": {
-                  "type": "boolean"
                 }
               },
               "additionalProperties": false
@@ -12320,13 +12232,6 @@ export const FACTORY_API_ROUTE_SCHEMAS = {
       "$schema": "https://json-schema.org/draft/2020-12/schema",
       "type": "object",
       "properties": {
-        "evaluator": {
-          "type": "string",
-          "enum": [
-            "route-list",
-            "intake-order"
-          ]
-        },
         "sampled": {
           "type": "integer",
           "minimum": -9007199254740991,
@@ -12497,7 +12402,6 @@ export const FACTORY_API_ROUTE_SCHEMAS = {
         }
       },
       "required": [
-        "evaluator",
         "sampled",
         "boards",
         "notRouted",
@@ -12735,9 +12639,6 @@ export const FACTORY_API_ROUTE_SCHEMAS = {
                       "type": "null"
                     }
                   ]
-                },
-                "joinClosedIssue": {
-                  "type": "boolean"
                 }
               },
               "additionalProperties": false
@@ -13108,13 +13009,6 @@ export const FACTORY_API_ROUTE_SCHEMAS = {
             "null"
           ]
         },
-        "evaluator": {
-          "type": "string",
-          "enum": [
-            "route-list",
-            "intake-order"
-          ]
-        },
         "boards": {
           "type": "array",
           "items": {
@@ -13439,7 +13333,6 @@ export const FACTORY_API_ROUTE_SCHEMAS = {
         "placement",
         "reason",
         "note",
-        "evaluator",
         "boards",
         "current",
         "moves"
@@ -14140,33 +14033,23 @@ export const FACTORY_API_ROUTE_SCHEMAS = {
       "type": "object",
       "properties": {
         "boardKeys": {
-          "$ref": "#/$defs/__schema0"
-        },
-        "evaluator": {
-          "$ref": "#/$defs/__schema2"
-        }
-      },
-      "additionalProperties": false,
-      "$defs": {
-        "__schema0": {
           "minItems": 1,
           "maxItems": 10000,
           "type": "array",
           "items": {
-            "$ref": "#/$defs/__schema1"
+            "$ref": "#/$defs/__schema0"
           }
-        },
-        "__schema1": {
+        }
+      },
+      "required": [
+        "boardKeys"
+      ],
+      "additionalProperties": false,
+      "$defs": {
+        "__schema0": {
           "type": "string",
           "minLength": 1,
           "maxLength": 128
-        },
-        "__schema2": {
-          "type": "string",
-          "enum": [
-            "route-list",
-            "intake-order"
-          ]
         }
       }
     },
@@ -14199,60 +14082,6 @@ export const FACTORY_API_ROUTE_SCHEMAS = {
             "explicit"
           ]
         },
-        "evaluator": {
-          "type": "string",
-          "enum": [
-            "route-list",
-            "intake-order"
-          ]
-        },
-        "evaluatorSource": {
-          "type": "string",
-          "enum": [
-            "env",
-            "project",
-            "legacy"
-          ]
-        },
-        "projectEvaluator": {
-          "anyOf": [
-            {
-              "type": "string",
-              "enum": [
-                "route-list",
-                "intake-order"
-              ]
-            },
-            {
-              "type": "null"
-            }
-          ]
-        },
-        "comparison": {
-          "type": "object",
-          "properties": {
-            "compared": {
-              "type": "integer",
-              "minimum": -9007199254740991,
-              "maximum": 9007199254740991
-            },
-            "differing": {
-              "type": "integer",
-              "minimum": -9007199254740991,
-              "maximum": 9007199254740991
-            },
-            "notRouted": {
-              "type": "integer",
-              "minimum": -9007199254740991,
-              "maximum": 9007199254740991
-            }
-          },
-          "required": [
-            "compared",
-            "differing",
-            "notRouted"
-          ]
-        },
         "canEdit": {
           "type": "boolean"
         }
@@ -14260,10 +14089,6 @@ export const FACTORY_API_ROUTE_SCHEMAS = {
       "required": [
         "boards",
         "origin",
-        "evaluator",
-        "evaluatorSource",
-        "projectEvaluator",
-        "comparison",
         "canEdit"
       ]
     }
