@@ -612,20 +612,27 @@ describe('getDynamicModel model route', () => {
 
   // COR-1702: the host resolves its route from a selection the user can change during a run. A
   // server that rebuilt the run for a later step resolved it again and answered with another model.
-  it('keeps the host route a run started with when the host would now resolve another', async () => {
-    const pickedAtStart = [{ modelId: 'anthropic/claude-fable-5' }, { modelId: 'openai/gpt-5.6-sol' }];
+  it.each([
+    {
+      started: 'the host route',
+      pickedAtStart: [{ modelId: 'anthropic/claude-fable-5' }, { modelId: 'openai/gpt-5.6-sol' }],
+      runsOn: ['anthropic/claude-fable-5', 'openai/gpt-5.6-sol'],
+    },
+    // Without a host route the run is on the session model alone.
+    { started: 'no host route', pickedAtStart: undefined, runsOn: ['anthropic/claude-fable-5'] },
+  ])('keeps $started a run started with when the host would now resolve another', async ({ pickedAtStart, runsOn }) => {
     const pickedDuringTheRun = [{ modelId: 'github-copilot/gpt-4.1' }];
 
     const start = requestWithSession('anthropic/claude-fable-5');
     const saved = withRunPins(start);
     await resolveRunHostModelRoute(start.requestContext, () => pickedAtStart);
-    expect(modelIds(getDynamicModel(start))).toEqual(['anthropic/claude-fable-5', 'openai/gpt-5.6-sol']);
+    expect(modelIds(getDynamicModel(start))).toEqual(runsOn);
 
     // Another server gets the run's pins as a JSON copy, after the user picked another pack.
     const rebuilt = requestWithSession('anthropic/claude-fable-5');
     withRunPins(rebuilt, JSON.parse(JSON.stringify(saved)));
     await resolveRunHostModelRoute(rebuilt.requestContext, () => pickedDuringTheRun);
-    expect(modelIds(getDynamicModel(rebuilt))).toEqual(['anthropic/claude-fable-5', 'openai/gpt-5.6-sol']);
+    expect(modelIds(getDynamicModel(rebuilt))).toEqual(runsOn);
 
     // The next run starts with no pins and takes the new pick.
     const next = requestWithSession('anthropic/claude-fable-5');

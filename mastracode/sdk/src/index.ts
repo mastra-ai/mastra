@@ -1476,13 +1476,15 @@ export async function createMastraCodeAgentController(config?: MastraCodeConfig)
     const controller = ctx.requestContext.get('controller') as
       | AgentControllerRequestContext<{ thinkingLevel?: unknown }>
       | undefined;
-    const hasLevel =
-      isThinkingLevelSetting(runStartThinkingState(controller)?.thinkingLevel) || !!pinnedRunThinkingLevel(controller);
+    // Read once: the level is resolved from this same state after the awaits below.
+    const thinkingState = runStartThinkingState(controller);
+    const hasLevel = isThinkingLevelSetting(thinkingState?.thinkingLevel) || !!pinnedRunThinkingLevel(controller);
     await resolveRunHostModelRoute(ctx.requestContext, () => config?.resolveModelRoute?.(ctx));
     return getDynamicModel(ctx, config?.settingsPath, {
       modeless,
       defaultThinkingLevel: hasLevel ? undefined : await config?.resolveDefaultThinkingLevel?.(ctx),
       pinThinkingLevel: true,
+      thinkingState,
     });
   });
   const baseCodeAgent: Agent = createCodingAgent({

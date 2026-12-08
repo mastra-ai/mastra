@@ -605,10 +605,12 @@ export async function resolveRunHostModelRoute(
     requestContext.delete(HOST_MODEL_ROUTE_POSITION_CONTEXT_KEY);
     requestContext.delete(HOST_MODEL_ROUTE_START_CONTEXT_KEY);
     requestContext.set(HOST_MODEL_ROUTE_CONTEXT_KEY, pinned);
+  } else if (pinned === null) {
+    // The run started without a host route, and keeps none if the host has one by now.
+    setHostModelRoute(requestContext, undefined);
   } else {
     setHostModelRoute(requestContext, await resolveRoute());
-    const resolved = storedHostModelRoute(requestContext);
-    if (resolved) runPins?.set(HOST_MODEL_ROUTE_RUN_PIN, resolved);
+    runPins?.set(HOST_MODEL_ROUTE_RUN_PIN, storedHostModelRoute(requestContext) ?? null);
   }
   await startHostModelRouteOnRecentFallback(requestContext);
 }
@@ -764,11 +766,17 @@ export function getDynamicModel(
     modeless = false,
     defaultThinkingLevel,
     pinThinkingLevel = false,
+    thinkingState,
   }: {
     modeless?: boolean;
     defaultThinkingLevel?: ThinkingLevelSetting;
     /** Resolve the thinking level once per run and reuse it on every server; see {@link pinnedRunThinkingLevel}. */
     pinThinkingLevel?: boolean;
+    /**
+     * The session state to resolve the level from, when the caller already read it to choose
+     * `defaultThinkingLevel`. Reading it twice could see two different levels.
+     */
+    thinkingState?: { thinkingLevel?: unknown };
   } = {},
 ): IdentifiedModelConfig | ModelWithRetries[] {
   const controller = requestContext.get('controller') as AgentControllerRequestContext<any> | undefined;
@@ -787,7 +795,7 @@ export function getDynamicModel(
   }
 
   const pinnedThinkingLevel = pinThinkingLevel ? pinnedRunThinkingLevel(controller) : undefined;
-  const levelState = pinThinkingLevel ? runStartThinkingState(controller) : controller?.state;
+  const levelState = thinkingState ?? (pinThinkingLevel ? runStartThinkingState(controller) : controller?.state);
   const thinkingLevel =
     pinnedThinkingLevel ??
     resolveRequestThinkingLevel(
