@@ -19,6 +19,17 @@
     "kimi-k3"
   ],
   "reasoning": {
+    "deepseek-v4.1-flash": [
+      {
+        "type": "effort",
+        "values": ["none", "low", "high", "max"]
+      }
+    ],
+    "claude-haiku-4.5": [
+      {
+        "type": "toggle"
+      }
+    ],
     "claude-sonnet-5": [
       {
         "type": "toggle"
@@ -34,21 +45,10 @@
         "values": ["none", "low", "medium", "high", "xhigh", "max"]
       }
     ],
-    "deepseek-v4.1-flash": [
-      {
-        "type": "effort",
-        "values": ["none", "low", "high", "max"]
-      }
-    ],
     "kimi-k3": [
       {
         "type": "effort",
         "values": ["low", "high", "max"]
-      }
-    ],
-    "claude-haiku-4.5": [
-      {
-        "type": "toggle"
       }
     ]
   }

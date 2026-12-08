@@ -453,7 +453,7 @@ describe('serverDeployAction', () => {
     const { serverDeployAction } = await import('./deploy.js');
 
     await expect(serverDeployAction(undefined, {})).rejects.toThrow(
-      'MASTRA_ORG_ID and MASTRA_PROJECT_ID (or --org/--project flags, or .mastra-project.json) are required when MASTRA_API_TOKEN is set',
+      'MASTRA_ORG_ID (or --org or .mastra-project.json) and MASTRA_PROJECT_ID (or --project or .mastra-project.json) are required when MASTRA_API_TOKEN is set.',
     );
   });
 
@@ -464,9 +464,12 @@ describe('serverDeployAction', () => {
 
     const { serverDeployAction } = await import('./deploy.js');
 
-    await expect(serverDeployAction(undefined, {})).rejects.toThrow(
-      'MASTRA_ORG_ID and MASTRA_PROJECT_ID (or --org/--project flags, or .mastra-project.json) are required when MASTRA_API_TOKEN is set',
+    const error = await serverDeployAction(undefined, {}).catch((e: Error) => e);
+    expect(error).toBeInstanceOf(Error);
+    expect((error as Error).message.split('\n')[0]).toBe(
+      'MASTRA_PROJECT_ID (or --project or .mastra-project.json) is required when MASTRA_API_TOKEN is set.',
     );
+    expect((error as Error).message).toContain('https://mastra.ai/reference/cli/mastra#cicd-usage');
   });
 
   it('allows headless mode to rely on .mastra-project.json without env vars or flags', async () => {
