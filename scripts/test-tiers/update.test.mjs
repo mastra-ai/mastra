@@ -111,12 +111,15 @@ test('a catch restarts the clock and brings an out file in', () => {
     since: '2026-12-02',
     last_failure: '2026-12-02',
     reason: 'pr-catch',
+    admitted_by: 'pr-catch',
   });
   assert.deepEqual(t.files['packages/core/src/b.test.ts'], {
     tier: 'in',
     since: '2026-09-10',
     last_failure: '2026-11-05',
     reason: 'pr-catch',
+    admitted_by: 'pr-fail',
+    prior_last_failure: '2026-09-10',
   });
   // The caught file is no longer 30 days clean on the day the old clock would have run out.
   assert.deepEqual(moveOut(t, '2026-11-10'), []);
@@ -1053,49 +1056,10 @@ test('a waiting run is ready once its branch has a later green run, or its faile
     ...over,
   });
   const seen = { day: '2026-11-10', attempt: 1, waiting: true };
-  const now = '2026-11-20T06:17:00Z';
-  assert.equal(waitingRunReady([failed, green()], failed, seen, now), true);
-  assert.equal(waitingRunReady([failed, green({ head_sha: 'a' })], failed, seen, now), true);
-  assert.equal(waitingRunReady([failed, green({ head_branch: 'y' })], failed, seen, now), false);
-  assert.equal(waitingRunReady([failed, green({ conclusion: 'failure' })], failed, seen, now), false);
-  // A failed job waits 24 hours from when it finished, however old the run is.
-  const job = { ...seen, recheck_after: '2026-11-20T08:00:00Z' };
-  assert.equal(waitingRunReady([failed], failed, job, now), false);
-  assert.equal(waitingRunReady([failed], failed, job, '2026-11-21T06:17:00Z'), true);
-});
-
-test('a rerun whose failed job is too young to call is checked again once it is 24 hours old', () => {
-  const t = tiers({});
-  // Attempt 2 of a Nov 5 run failed a job on Nov 16 at 08:00.
-  const young = {
-    file: 'job:e2e/x',
-    jobId: '9',
-    date: '2026-11-16',
-    verdict: 'unresolved',
-    settlesAt: '2026-11-17T08:00:00Z',
-  };
-  settleDay(
-    t,
-    inspectRuns(t, [run(1, '05', 2)], () => [young], { deadline: Infinity }),
-    '2026-11-16',
-    14,
-    [],
-  );
-  assert.deepEqual(t.inspected_runs, {
-    1: { day: '2026-11-05', attempt: 2, waiting: true, recheck_after: '2026-11-17T08:00:00Z' },
-  });
-  const fetched = [];
-  const on = nowIso =>
-    inspectRuns(t, [run(1, '05', 2)], r => (fetched.push(r.id), [{ ...young, verdict: 'fail' }]), {
-      deadline: Infinity,
-      ready: (r, seen) => waitingRunReady([], r, seen, nowIso),
-    });
-  on('2026-11-17T06:17:00Z');
-  assert.deepEqual(fetched, []);
-  settleDay(t, on('2026-11-18T06:17:00Z'), '2026-11-18', 14, []);
-  assert.deepEqual(fetched, [1]);
-  assert.equal(t.files['job:e2e/x'].tier, 'in');
-  assert.deepEqual(t.inspected_runs, { 1: { day: '2026-11-05', attempt: 2 } });
+  assert.equal(waitingRunReady([failed, green()], failed, seen), true);
+  assert.equal(waitingRunReady([failed, green({ head_sha: 'a' })], failed, seen), true);
+  assert.equal(waitingRunReady([failed, green({ head_branch: 'y' })], failed, seen), false);
+  assert.equal(waitingRunReady([failed, green({ conclusion: 'failure' })], failed, seen), false);
 });
 
 test('a remembered run is never fetched again; remembered runs leave with the window', () => {
@@ -1807,6 +1771,10 @@ test('classifyJobFailure requires a PR source fix to promote a whole job', () =>
     classifyJobFailure({ rerunPassed: false, nextGreenHead: 'b', diffFiles: ['e2e-tests/monorepo/a.test.ts'] }),
     'test-fix',
   );
+  assert.equal(
+    classifyJobFailure({ rerunPassed: false, nextGreenHead: 'b', diffFiles: ['scripts/test-tiers/update.test.mjs'] }),
+    'test-fix',
+  );
   // Empty own diff (e.g. merged main's fix) or docs-only does not promote the job.
   assert.equal(classifyJobFailure({ rerunPassed: false, nextGreenHead: 'b', diffFiles: [] }), 'other');
   assert.equal(classifyJobFailure({ rerunPassed: false, nextGreenHead: 'b', diffFiles: ['README.md'] }), 'other');
@@ -1859,31 +1827,37 @@ test('markRunWideJobFailures downgrades non-flake job failures when a run trips 
   assert.equal(over.find(f => f.file === 'packages/core/src/a.test.ts').verdict, 'catch');
 });
 
-test('scrubJobWideCatches retroactively reverts files poisoned solely by >= JOB_WIDE_FILES jobs', () => {
+test('scrubJobWideCatches respects explicit provenance, preserves prior failures, and guards legacy reverts', () => {
   const files = {};
-  // 20 files brought in solely on 2026-11-30 by one wide job
+  // 20 files admitted solely by `pr-catch` on 2026-11-30 from one wide job
   for (let i = 0; i < JOB_WIDE_FILES; i++) {
     files[`packages/core/src/f${i}.test.ts`] = {
       tier: 'in',
       since: '2026-11-30',
       last_failure: '2026-11-30',
       reason: 'pr-catch',
+      admitted_by: 'pr-catch',
       pr_failures: { 999: { date: '2026-11-30', verdict: 'catch' } },
     };
   }
-  // One file that also had an earlier real catch stays in with the real catch date
+  // f0 also had an earlier real catch -> stays in with the real catch date
   files['packages/core/src/f0.test.ts'].pr_failures['111'] = { date: '2026-11-25', verdict: 'catch' };
-  // One file that was already `in` since 2026-10-20 keeps its `since` so moveOut can retire it
+  // f1 was already `in` since 2026-10-20 (admitted_by: 'new') -> keeps `since`, retired by moveOut (>30d clean)
   files['packages/core/src/f1.test.ts'].since = '2026-10-20';
-  // One file that was already `in` recently (2026-11-20) keeps its `since` and stays in after moveOut
-  files['packages/core/src/f2.test.ts'].since = '2026-11-20';
+  files['packages/core/src/f1.test.ts'].admitted_by = 'new';
+  // f2 was added as `new` on the SAME day (2026-11-30) -> admitted_by: 'new' prevents early revert!
+  files['packages/core/src/f2.test.ts'].admitted_by = 'new';
+  // f3 had a prior versioning-fail on 2026-11-20 -> stays in with restored last_failure 2026-11-20
+  files['packages/core/src/f3.test.ts'].since = '2026-10-15';
+  files['packages/core/src/f3.test.ts'].admitted_by = 'versioning-fail';
+  files['packages/core/src/f3.test.ts'].prior_last_failure = '2026-11-20';
 
   const t = tiers(files);
   const res = scrubJobWideCatches(t, '2026-12-07');
   assert.equal(res.jobs, 1);
   assert.equal(res.verdicts, JOB_WIDE_FILES);
-  assert.equal(res.revertedOut.length, JOB_WIDE_FILES - 3);
-  assert.equal(res.updated.length, 3);
+  assert.equal(res.revertedOut.length, JOB_WIDE_FILES - 4);
+  assert.equal(res.updated.length, 4);
 
   // f0 had real catch on 2026-11-25 -> stays in with last_failure 2026-11-25
   assert.equal(t.files['packages/core/src/f0.test.ts'].tier, 'in');
@@ -1893,22 +1867,112 @@ test('scrubJobWideCatches retroactively reverts files poisoned solely by >= JOB_
   // f1 was in since 2026-10-20 -> still in until moveOut retires it (>30d clean)
   assert.equal(t.files['packages/core/src/f1.test.ts'].tier, 'in');
   assert.equal(t.files['packages/core/src/f1.test.ts'].last_failure, null);
+  assert.equal(t.files['packages/core/src/f1.test.ts'].reason, 'new');
 
-  // f2 was in since 2026-11-20 -> stays in even after moveOut
+  // f2 was added as `new` on 2026-11-30 -> NOT reverted out even though since === oldLastFailure
   assert.equal(t.files['packages/core/src/f2.test.ts'].tier, 'in');
-  assert.equal(t.files['packages/core/src/f2.test.ts'].since, '2026-11-20');
+  assert.equal(t.files['packages/core/src/f2.test.ts'].since, '2026-11-30');
+  assert.equal(t.files['packages/core/src/f2.test.ts'].reason, 'new');
+  assert.equal(t.files['packages/core/src/f2.test.ts'].last_failure, null);
 
-  // f3 was brought in solely by job 999 -> immediately reverted to out
-  assert.equal(t.files['packages/core/src/f3.test.ts'].tier, 'out');
-  assert.equal(t.files['packages/core/src/f3.test.ts'].reason, 'scrub-job-wide');
-  assert.equal(t.files['packages/core/src/f3.test.ts'].last_failure, null);
+  // f3 had prior_last_failure 2026-11-20 -> stays in even after moveOut on 2026-12-07
+  assert.equal(t.files['packages/core/src/f3.test.ts'].tier, 'in');
+  assert.equal(t.files['packages/core/src/f3.test.ts'].last_failure, '2026-11-20');
+  assert.equal(t.files['packages/core/src/f3.test.ts'].reason, 'versioning-fail');
+
+  // f4 was admitted solely by pr-catch -> immediately reverted to out with provenance cleared
+  assert.equal(t.files['packages/core/src/f4.test.ts'].tier, 'out');
+  assert.equal(t.files['packages/core/src/f4.test.ts'].reason, 'scrub-job-wide');
+  assert.equal(t.files['packages/core/src/f4.test.ts'].last_failure, null);
+  assert.equal(t.files['packages/core/src/f4.test.ts'].admitted_by, undefined);
 
   const movedOut = moveOut(t, '2026-12-07');
   assert.deepEqual(movedOut, ['packages/core/src/f1.test.ts']);
   assert.equal(t.files['packages/core/src/f2.test.ts'].tier, 'in');
+  assert.equal(t.files['packages/core/src/f3.test.ts'].tier, 'in');
 
   // Idempotent on second run
   const second = scrubJobWideCatches(t, '2026-12-07');
   assert.equal(second.jobs, 0);
   assert.equal(second.verdicts, 0);
+});
+
+test('scrubJobWideCatches never guesses provenance on legacy entries unless revertLegacy is set, and respects addedSinceCutoff', () => {
+  const makeLegacy = () => {
+    const files = {};
+    for (let i = 0; i < JOB_WIDE_FILES; i++) {
+      files[`packages/core/src/l${i}.test.ts`] = {
+        tier: 'in',
+        since: '2026-11-30',
+        last_failure: '2026-11-30',
+        reason: 'pr-catch',
+        pr_failures: { 888: { date: '2026-11-30', verdict: 'catch' } },
+      };
+    }
+    return tiers(files);
+  };
+
+  // Default (daily automatic run): rewrites verdicts & clears last_failure, never guesses revert-out.
+  const conservative = makeLegacy();
+  const resDefault = scrubJobWideCatches(conservative, '2026-12-07');
+  assert.equal(resDefault.revertedOut.length, 0);
+  assert.equal(resDefault.updated.length, JOB_WIDE_FILES);
+  assert.equal(conservative.files['packages/core/src/l0.test.ts'].tier, 'in');
+
+  // Explicit one-time backfill with addedSinceCutoff protects newly-added files.
+  const legacy = makeLegacy();
+  const resLegacy = scrubJobWideCatches(legacy, '2026-12-07', JOB_WIDE_FILES, {
+    revertLegacy: true,
+    addedSinceCutoff: new Set(['packages/core/src/l0.test.ts']),
+  });
+  assert.equal(resLegacy.revertedOut.length, JOB_WIDE_FILES - 1);
+  assert.equal(legacy.files['packages/core/src/l0.test.ts'].tier, 'in');
+  assert.equal(legacy.files['packages/core/src/l1.test.ts'].tier, 'out');
+});
+
+test('recordPrFailures retains catch verdicts for WINDOW_DAYS while pruning non-catch verdicts at LOOKBACK_DAYS', () => {
+  const t = tiers({
+    'packages/core/src/a.test.ts': {
+      tier: 'in',
+      since: '2026-10-01',
+      last_failure: '2026-11-20',
+      reason: 'pr-catch',
+      pr_failures: {
+        1: { date: '2026-11-20', verdict: 'catch' },
+        2: { date: '2026-11-20', verdict: 'flake' },
+        3: { date: '2026-11-01', verdict: 'catch' },
+      },
+    },
+  });
+  // On 2026-12-07 (17 days after Nov 20): flake is pruned (>14d), Nov 20 catch is kept (<=30d), Nov 1 catch is pruned (>30d).
+  recordPrFailures(t, [], '2026-12-07');
+  assert.deepEqual(t.files['packages/core/src/a.test.ts'].pr_failures, {
+    1: { date: '2026-11-20', verdict: 'catch' },
+  });
+});
+
+test('settleDay skips scrubJobWideCatches when runs are still left uninspected', () => {
+  const files = {};
+  for (let i = 0; i < JOB_WIDE_FILES; i++) {
+    files[`packages/core/src/s${i}.test.ts`] = {
+      tier: 'in',
+      since: '2026-11-30',
+      last_failure: '2026-11-30',
+      reason: 'pr-catch',
+      admitted_by: 'pr-catch',
+      pr_failures: { 777: { date: '2026-11-30', verdict: 'catch' } },
+    };
+  }
+  const t = tiers(files);
+  const res = settleDay(
+    t,
+    { failures: [], settled: [], waiting: [], deferred: [], left: 2 },
+    '2026-12-07',
+    14,
+    Object.keys(files),
+  );
+  assert.equal(res.scrubbed.jobs, 0);
+  assert.equal(res.out.length, 0);
+  assert.equal(t.files['packages/core/src/s0.test.ts'].tier, 'in');
+  assert.equal(t.files['packages/core/src/s0.test.ts'].pr_failures['777'].verdict, 'catch');
 });

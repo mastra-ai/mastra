@@ -6,7 +6,7 @@ import { describe, expect, test } from 'vitest';
 import { parse } from 'yaml';
 import selection from './select-affected-tests.cjs';
 
-const { routeTests, diffLockfiles } = selection;
+const { routeTests, diffLockfiles, discoverStorePackages, readDistTestPaths } = selection;
 
 const workspacePackages = [
   { id: 's3', name: '@mastra/s3', dependencies: {} },
@@ -17,6 +17,7 @@ const route = (input: {
   affectedTests?: string[];
   fullSuite?: boolean;
   storeNames?: string[];
+  storePackages?: { id: string; name: string; dependencies: Record<string, string> }[];
   distTestPaths?: string[];
 }) => routeTests({ affectedTests: [], fullSuite: false, workspacePackages, ...input });
 
@@ -137,10 +138,28 @@ describe('Prebuild test routing', () => {
       experiment_worker_e2e_changed: false,
     });
 
-    const mcpOnly = route({ changedFiles: ['packages/core/src/mcp/index.ts'] });
-    expect(mcpOnly.flags).toMatchObject({
+    const registryOnly = route({ changedFiles: ['e2e-tests/monorepo/index.test.ts'] });
+    expect(registryOnly.flags).toMatchObject({
       e2e_changed: true,
       studio_e2e_changed: false,
+    });
+
+    const localRegistrySetup = route({ changedFiles: ['e2e-tests/_local-registry-setup/verdaccio.yaml'] });
+    expect(localRegistrySetup.flags).toMatchObject({
+      e2e_changed: true,
+      experiment_worker_e2e_changed: true,
+      studio_e2e_changed: false,
+    });
+
+    const mcpCoreEdit = route({ changedFiles: ['packages/core/src/mcp/index.ts'] });
+    expect(mcpCoreEdit.flags).toMatchObject({
+      e2e_changed: true,
+      studio_e2e_changed: true,
+    });
+
+    const mcpPackageEdit = route({ changedFiles: ['packages/mcp/src/server/index.ts'] });
+    expect(mcpPackageEdit.flags).toMatchObject({
+      studio_e2e_changed: true,
     });
 
     const serverEdit = route({ changedFiles: ['packages/server/src/index.ts'] });
@@ -150,30 +169,61 @@ describe('Prebuild test routing', () => {
     });
   });
 
-  test('routes Combined Store Tests to only changed/affected stores unless shared store infra changes', () => {
-    const storeNames = ['libsql', 'pg', 'mongodb'];
+  test('routes Combined Store Tests to changed/affected stores plus transitive dependent stores', () => {
+    const storePackages: { id: string; name: string; dependencies: Record<string, string> }[] = [
+      { id: 'libsql', name: '@mastra/libsql', dependencies: { '@mastra/pg': 'workspace:*' } },
+      { id: 'mongodb', name: '@mastra/mongodb', dependencies: {} },
+      { id: 'pg', name: '@mastra/pg', dependencies: {} },
+      { id: 'turso', name: '@mastra/turso', dependencies: { '@mastra/libsql': 'workspace:*' } },
+    ];
 
-    const pgOnly = route({
-      changedFiles: ['stores/pg/src/storage/index.ts'],
-      storeNames,
+    const mongoOnly = route({
+      changedFiles: ['stores/mongodb/src/storage/index.ts'],
+      storePackages,
     });
-    expect(pgOnly.flags.stores_changed).toBe(true);
-    expect(pgOnly.selectedStores).toEqual(['pg']);
+    expect(mongoOnly.flags.stores_changed).toBe(true);
+    expect(mongoOnly.selectedStores).toEqual(['mongodb']);
+
+    const libsqlPullsTurso = route({
+      changedFiles: ['stores/libsql/package.json'],
+      storePackages,
+    });
+    expect(libsqlPullsTurso.flags.stores_changed).toBe(true);
+    expect(libsqlPullsTurso.selectedStores).toEqual(['libsql', 'turso']);
+
+    const pgPullsTransitiveDependents = route({
+      changedFiles: ['stores/pg/src/storage/index.ts'],
+      storePackages,
+    });
+    expect(pgPullsTransitiveDependents.flags.stores_changed).toBe(true);
+    expect(pgPullsTransitiveDependents.selectedStores).toEqual(['libsql', 'pg', 'turso']);
 
     const coreHitsTwo = route({
       changedFiles: ['packages/core/src/storage/base.ts'],
-      affectedTests: ['stores/pg/src/a.test.ts', 'stores/libsql/src/b.test.ts'],
-      storeNames,
+      affectedTests: ['stores/mongodb/src/a.test.ts', 'stores/libsql/src/b.test.ts'],
+      storePackages,
     });
     expect(coreHitsTwo.flags.stores_changed).toBe(true);
-    expect(coreHitsTwo.selectedStores).toEqual(['libsql', 'pg']);
+    expect(coreHitsTwo.selectedStores).toEqual(['libsql', 'mongodb', 'turso']);
 
     const sharedUtils = route({
       changedFiles: ['stores/_test-utils/src/index.ts'],
-      storeNames,
+      storePackages,
     });
     expect(sharedUtils.flags.stores_changed).toBe(true);
     expect(sharedUtils.selectedStores).toEqual([]);
+
+    // Live repo store discovery includes turso -> @mastra/libsql dependency.
+    const liveStores = discoverStorePackages();
+    expect(liveStores.find((pkg: { id: string }) => pkg.id === 'turso')?.dependencies).toHaveProperty('@mastra/libsql');
+  });
+
+  test('readDistTestPaths reads vitest.dist-tests.json from headSha when available', () => {
+    const fakeGit = (...args: string[]) => {
+      expect(args).toEqual(['show', 'abc123:vitest.dist-tests.json']);
+      return JSON.stringify({ 'packages/core/src/from-head.test.ts': 'from PR head' });
+    };
+    expect(readDistTestPaths(fakeGit, 'abc123')).toEqual(['packages/core/src/from-head.test.ts']);
   });
 
   test('runs Build-required UNIT Test only when affected unit tests include typecheck or dist tests', () => {
@@ -352,8 +402,9 @@ describe('Prebuild test tiers', () => {
     const npmImport = jobs['e2e-light'].steps.filter(step => step.name?.startsWith('E2E npm import'));
     expect(npmImport).toHaveLength(2);
     for (const step of npmImport) expect(step.if ?? '').not.toContain('skip_jobs');
-    expect(jobs['publish-e2e-registry'].if).toContain('inputs.run_registry_e2e');
-    expect(jobs['publish-e2e-registry'].if).toContain('inputs.experiment_worker_e2e_changed');
+    expect(jobs['publish-e2e-registry'].if).toMatch(
+      /inputs\.run_registry_e2e\s*\|\|\s*inputs\.experiment_worker_e2e_changed/,
+    );
     expect(jobs['publish-e2e-registry'].if).not.toContain('skip_jobs');
   });
 

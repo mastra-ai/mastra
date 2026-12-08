@@ -15,7 +15,7 @@
  * BFS to find all transitively-dependent test files.
  */
 
-import { execSync } from 'node:child_process';
+import { execFileSync, execSync } from 'node:child_process';
 import { existsSync } from 'node:fs';
 import { createRequire } from 'node:module';
 import { resolve, relative, dirname, sep } from 'node:path';
@@ -42,11 +42,13 @@ const flags = {
   ignoreTypeOnlySymbols: true,
   includeTypeOnlyTypeTests: true,
   warmCache: false,
+  baseRef: null,
   help: false,
 };
 const positional = [];
 
-for (const arg of args) {
+for (let i = 0; i < args.length; i++) {
+  const arg = args[i];
   if (arg === '--git') flags.git = true;
   else if (arg === '--json') flags.json = true;
   else if (arg === '--verbose') flags.verbose = true;
@@ -57,6 +59,8 @@ for (const arg of args) {
   else if (arg === '--ignore-type-only-symbols') flags.ignoreTypeOnlySymbols = true;
   else if (arg === '--no-type-only-type-tests') flags.includeTypeOnlyTypeTests = false;
   else if (arg === '--warm-cache') flags.warmCache = true;
+  else if (arg === '--base-ref' && i + 1 < args.length) flags.baseRef = args[++i];
+  else if (arg.startsWith('--base-ref=')) flags.baseRef = arg.slice('--base-ref='.length);
   else if (arg === '--help' || arg === '-h') flags.help = true;
   else positional.push(arg);
 }
@@ -71,6 +75,7 @@ Usage:
 
 Options:
   --git                      Detect changed files via git diff (staged + unstaged + vs base)
+  --base-ref <ref>           Git ref to compare changed files against for removed exports
   --json                     Output structured JSON instead of newline-separated paths
   --verbose                  Show dependency chain for each affected test
   --symbol-aware              Use symbol-aware barrel traversal for affected tests (default)
@@ -79,6 +84,7 @@ Options:
   --include-type-only-symbols Include type-only edges in the main symbol traversal
   --ignore-type-only-symbols  Ignore type-only edges in the main symbol traversal (default)
   --no-type-only-type-tests   Disable the type-only follow-up pass for Vitest type-test files
+  --warm-cache                Parse every graph node to warm the extraction cache before BFS
   -h, --help                  Show this help message
 
 Examples:
@@ -345,14 +351,86 @@ for (const [node, deps] of Object.entries(graph)) {
 function parseFile(root, file) {
   const fullPath = resolve(root, file);
   const parsed = extractionCache.get(fullPath, 'symbols', text => {
-    const { exportedNames, moduleEdges, hasStarReexport } = parseFileText(fullPath, file, text);
-    return { exportedNames: [...exportedNames], moduleEdges, hasStarReexport };
+    const { exportedNames, moduleEdges, hasStarReexport, hasTopLevelSideEffects } = parseFileText(fullPath, file, text);
+    return { exportedNames: [...exportedNames], moduleEdges, hasStarReexport, hasTopLevelSideEffects };
   });
-  if (!parsed) return { exportedNames: new Set(), moduleEdges: [], hasStarReexport: false };
+  if (!parsed) {
+    return { exportedNames: new Set(), moduleEdges: [], hasStarReexport: false, hasTopLevelSideEffects: false };
+  }
   return {
     exportedNames: new Set(parsed.exportedNames),
     moduleEdges: parsed.moduleEdges,
     hasStarReexport: Boolean(parsed.hasStarReexport),
+    hasTopLevelSideEffects: Boolean(parsed.hasTopLevelSideEffects),
+  };
+}
+
+function resolveDefaultBaseRef() {
+  if (flags.baseRef) return flags.baseRef;
+  if (flags.git) {
+    try {
+      const mergeBase = execFileSync('git', ['merge-base', 'HEAD', 'main'], {
+        cwd: ROOT,
+        encoding: 'utf-8',
+        stdio: ['ignore', 'pipe', 'ignore'],
+      }).trim();
+      if (mergeBase) return mergeBase;
+    } catch {
+      // Fall through to HEAD.
+    }
+  }
+  return 'HEAD';
+}
+
+function createPreviousFileInfoLoader(baseRef) {
+  let baseCommitValid = false;
+  if (baseRef) {
+    try {
+      execFileSync('git', ['rev-parse', '--verify', '--quiet', `${baseRef}^{commit}`], {
+        cwd: ROOT,
+        stdio: 'ignore',
+      });
+      baseCommitValid = true;
+    } catch {
+      baseCommitValid = false;
+    }
+  }
+
+  const cache = new Map();
+  return file => {
+    if (cache.has(file)) return cache.get(file);
+    if (!baseCommitValid) {
+      cache.set(file, 'unavailable');
+      return 'unavailable';
+    }
+    try {
+      const listed = execFileSync('git', ['ls-tree', '--name-only', baseRef, '--', file], {
+        cwd: ROOT,
+        encoding: 'utf-8',
+        stdio: ['ignore', 'pipe', 'ignore'],
+      }).trim();
+      if (!listed) {
+        cache.set(file, null);
+        return null;
+      }
+      const text = execFileSync('git', ['show', `${baseRef}:${file}`], {
+        cwd: ROOT,
+        encoding: 'utf-8',
+        maxBuffer: 1 << 28,
+        stdio: ['ignore', 'pipe', 'ignore'],
+      });
+      const parsed = parseFileText(resolve(ROOT, file), file, text);
+      const info = {
+        exportedNames: parsed.exportedNames,
+        hasStarReexport: Boolean(parsed.hasStarReexport),
+        hasTopLevelSideEffects: Boolean(parsed.hasTopLevelSideEffects),
+      };
+      cache.set(file, info);
+      return info;
+    } catch {
+      cache.set(file, 'unavailable');
+      return 'unavailable';
+    }
   };
 }
 
@@ -439,6 +517,8 @@ if (!flags.fileLevel || flags.compareSymbols) {
     for (const node of Object.keys(graph)) symbolIndex.getFileInfo(node);
   }
 
+  const getPreviousFileInfo = createPreviousFileInfoLoader(resolveDefaultBaseRef());
+
   symbolAwareResult = collectSymbolAwareAffected({
     symbolIndex,
     reverseIndex,
@@ -446,6 +526,7 @@ if (!flags.fileLevel || flags.compareSymbols) {
     testSet,
     verbose: flags.verbose,
     ignoreTypeOnlySymbols: flags.ignoreTypeOnlySymbols,
+    getPreviousFileInfo,
   });
 
   if (flags.includeTypeOnlyTypeTests && flags.ignoreTypeOnlySymbols) {
@@ -457,6 +538,7 @@ if (!flags.fileLevel || flags.compareSymbols) {
       verbose: flags.verbose,
       ignoreTypeOnlySymbols: false,
       includeAffectedTest: isVitestTypeTest,
+      getPreviousFileInfo,
     });
 
     for (const testFile of typeOnlyTypeTestResult.affected) {

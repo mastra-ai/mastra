@@ -41,10 +41,11 @@ function collectBindingNames(name, out) {
 
 function exportedDeclarationNames(node) {
   if (!hasModifier(node, ts.SyntaxKind.ExportKeyword)) return [];
+  // `export default function MyFn()` / `export default class MyCls` only exports `default`,
+  // not a named `MyFn` / `MyCls` binding.
+  if (hasModifier(node, ts.SyntaxKind.DefaultKeyword)) return ['default'];
 
   const names = [];
-  if (hasModifier(node, ts.SyntaxKind.DefaultKeyword)) names.push('default');
-
   if (ts.isVariableStatement(node)) {
     for (const declaration of node.declarationList.declarations) {
       collectBindingNames(declaration.name, names);
@@ -68,6 +69,27 @@ function exportedDeclarationNames(node) {
   return names;
 }
 
+function isTopLevelSideEffectStatement(statement) {
+  if (ts.isImportDeclaration(statement)) return !statement.importClause;
+  if (
+    ts.isExportDeclaration(statement) ||
+    ts.isExportAssignment(statement) ||
+    ts.isInterfaceDeclaration(statement) ||
+    ts.isTypeAliasDeclaration(statement) ||
+    ts.isFunctionDeclaration(statement) ||
+    ts.isEnumDeclaration(statement) ||
+    ts.isModuleDeclaration(statement) ||
+    ts.isVariableStatement(statement) ||
+    ts.isEmptyStatement(statement)
+  ) {
+    return false;
+  }
+  if (ts.isClassDeclaration(statement)) {
+    return statement.members.some(member => ts.isClassStaticBlockDeclaration(member));
+  }
+  return true;
+}
+
 function addNamedEdge(edges, moduleName, kind, names, typeOnly = false) {
   if (names.length === 0) return;
   edges.push({ moduleName, kind, names, typeOnly });
@@ -77,9 +99,12 @@ export function parseFileText(fullPath, file, text) {
   const source = ts.createSourceFile(fullPath, text, ts.ScriptTarget.Latest, true, scriptKindFor(file));
   const exportedNames = new Set();
   const moduleEdges = [];
+  const dynamicAllModules = new Set();
   let hasStarReexport = false;
+  let hasTopLevelSideEffects = false;
 
   for (const statement of source.statements) {
+    if (isTopLevelSideEffectStatement(statement)) hasTopLevelSideEffects = true;
     for (const name of exportedDeclarationNames(statement)) exportedNames.add(name);
 
     if (ts.isExportAssignment(statement)) {
@@ -162,7 +187,28 @@ export function parseFileText(fullPath, file, text) {
     addNamedEdge(moduleEdges, moduleName, 'import-named', typeNames, true);
   }
 
-  return { exportedNames, moduleEdges, hasStarReexport };
+  // Record dynamic `import('./x')` and `require('./x')` calls with string-literal specifiers
+  // as all-symbol edges so a file that mixes static named imports with dynamic imports of the
+  // same module still treats the dynamic load as depending on every export.
+  function visitDynamicImports(node) {
+    if (
+      ts.isCallExpression(node) &&
+      node.arguments.length >= 1 &&
+      ts.isStringLiteralLike(node.arguments[0]) &&
+      (node.expression.kind === ts.SyntaxKind.ImportKeyword ||
+        (ts.isIdentifier(node.expression) && node.expression.text === 'require'))
+    ) {
+      const moduleName = node.arguments[0].text;
+      if (!dynamicAllModules.has(moduleName)) {
+        dynamicAllModules.add(moduleName);
+        moduleEdges.push({ moduleName, kind: 'all', typeOnly: false });
+      }
+    }
+    ts.forEachChild(node, visitDynamicImports);
+  }
+  visitDynamicImports(source);
+
+  return { exportedNames, moduleEdges, hasStarReexport, hasTopLevelSideEffects };
 }
 
 function candidateFiles(base) {
@@ -221,6 +267,7 @@ export function createLazySymbolIndex({ graph, root, aliasMap, parseFile }) {
     fileSymbols.set(node, {
       exportedNames: parsed.exportedNames,
       hasStarReexport: Boolean(parsed.hasStarReexport),
+      hasTopLevelSideEffects: Boolean(parsed.hasTopLevelSideEffects),
     });
 
     const deps = graph[node] || [];
@@ -247,7 +294,9 @@ export function createLazySymbolIndex({ graph, root, aliasMap, parseFile }) {
     },
     getFileInfo(node) {
       ensureNode(node);
-      return fileSymbols.get(node) ?? { exportedNames: new Set(), hasStarReexport: false };
+      return (
+        fileSymbols.get(node) ?? { exportedNames: new Set(), hasStarReexport: false, hasTopLevelSideEffects: false }
+      );
     },
     getEdges(from, to) {
       ensureNode(from);
@@ -260,10 +309,22 @@ export function isAllSymbols(symbols) {
   return symbols === SYMBOL_ALL;
 }
 
-export function initialSymbolsForFile(symbolIndex, file) {
+export function initialSymbolsForFile(symbolIndex, file, previousInfo = null) {
+  if (previousInfo === 'unavailable') return SYMBOL_ALL;
   const info = symbolIndex.getFileInfo(file);
-  if (info.hasStarReexport) return SYMBOL_ALL;
-  if (info.exportedNames.size) return new Set(info.exportedNames);
+  if (
+    info.hasStarReexport ||
+    info.hasTopLevelSideEffects ||
+    previousInfo?.hasStarReexport ||
+    previousInfo?.hasTopLevelSideEffects
+  ) {
+    return SYMBOL_ALL;
+  }
+  const combined = new Set(info.exportedNames);
+  if (previousInfo?.exportedNames) {
+    for (const name of previousInfo.exportedNames) combined.add(name);
+  }
+  if (combined.size) return combined;
   return SYMBOL_ALL;
 }
 
@@ -318,7 +379,7 @@ export function nextSymbolsForEdges(edges, currentSymbols, options) {
 }
 
 function symbolStateKey(file, symbols) {
-  return `${file}\0${isAllSymbols(symbols) ? SYMBOL_ALL : [...symbols].sort().join(',')}`;
+  return JSON.stringify([file, isAllSymbols(symbols) ? SYMBOL_ALL : [...symbols].sort()]);
 }
 
 function addSymbolState(seenSymbolsByFile, file, symbols) {
@@ -352,6 +413,7 @@ export function collectSymbolAwareAffected({
   verbose = false,
   ignoreTypeOnlySymbols = true,
   includeAffectedTest = () => true,
+  getPreviousFileInfo = () => null,
 }) {
   const affected = new Set();
   const chains = new Map();
@@ -361,7 +423,12 @@ export function collectSymbolAwareAffected({
   const queue = [];
 
   for (const changedFile of changedFiles) {
-    const symbols = addSymbolState(seenSymbolsByFile, changedFile, initialSymbolsForFile(symbolIndex, changedFile));
+    const previousInfo = getPreviousFileInfo(changedFile);
+    const symbols = addSymbolState(
+      seenSymbolsByFile,
+      changedFile,
+      initialSymbolsForFile(symbolIndex, changedFile, previousInfo),
+    );
     if (!symbols) continue;
 
     const key = symbolStateKey(changedFile, symbols);
@@ -376,8 +443,10 @@ export function collectSymbolAwareAffected({
       affected.add(current.file);
       if (verbose && !chains.has(current.file)) {
         const chain = [];
+        const visitedKeys = new Set();
         let key = current.key;
-        while (key !== null) {
+        while (key !== null && !visitedKeys.has(key)) {
+          visitedKeys.add(key);
           chain.push(fileByState.get(key));
           key = parentByState.get(key) ?? null;
         }
@@ -399,8 +468,10 @@ export function collectSymbolAwareAffected({
       if (!symbolsToQueue) continue;
 
       const key = symbolStateKey(dependent, symbolsToQueue);
-      parentByState.set(key, current.key);
-      fileByState.set(key, dependent);
+      if (!parentByState.has(key)) {
+        parentByState.set(key, current.key);
+        fileByState.set(key, dependent);
+      }
       queue.push({ file: dependent, symbols: symbolsToQueue, key });
     }
   }

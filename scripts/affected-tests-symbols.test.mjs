@@ -230,5 +230,134 @@ test('parseFileText captures default function/class exports and destructured var
       'export const [first, second] = tuple;',
     ].join('\n'),
   );
-  assert.deepEqual([...parsed.exportedNames].sort(), ['MyFn', 'alpha', 'default', 'first', 'renamed', 'second']);
+  assert.deepEqual([...parsed.exportedNames].sort(), ['alpha', 'default', 'first', 'renamed', 'second']);
+});
+
+test('removed exports in a changed file still select tests importing the removed name via export *', () => {
+  const files = {
+    'src/a.ts': 'export const Keep = 1;',
+    'src/b.ts': 'export const Other = 2;',
+    'src/barrel.ts': "export * from './a';\nexport * from './b';",
+    'src/removed.test.ts': "import { Removed } from './barrel';",
+    'src/other.test.ts': "import { Other } from './barrel';",
+  };
+  const graph = {
+    'src/a.ts': [],
+    'src/b.ts': [],
+    'src/barrel.ts': ['src/a.ts', 'src/b.ts'],
+    'src/removed.test.ts': ['src/barrel.ts'],
+    'src/other.test.ts': ['src/barrel.ts'],
+  };
+  const { reverseIndex, symbolIndex } = buildFixture(files, graph);
+  const testSet = new Set(['src/removed.test.ts', 'src/other.test.ts']);
+
+  const { affected } = collectSymbolAwareAffected({
+    symbolIndex,
+    reverseIndex,
+    changedFiles: ['src/a.ts'],
+    testSet,
+    getPreviousFileInfo: file =>
+      file === 'src/a.ts'
+        ? parseFileText('/repo/src/a.ts', 'src/a.ts', 'export const Keep = 1;\nexport const Removed = 2;')
+        : null,
+  });
+
+  assert.deepEqual([...affected], ['src/removed.test.ts']);
+
+  // If the previous revision cannot be read, broaden conservatively to all symbols.
+  const fallback = collectSymbolAwareAffected({
+    symbolIndex,
+    reverseIndex,
+    changedFiles: ['src/a.ts'],
+    testSet,
+    getPreviousFileInfo: () => 'unavailable',
+  });
+  assert.deepEqual([...fallback.affected].sort(), ['src/other.test.ts', 'src/removed.test.ts']);
+});
+
+test('dynamic import() and require() alongside a static named import treat the module as all-symbol', () => {
+  const files = {
+    'src/a.ts': 'export const Alpha = 1;',
+    'src/b.ts': 'export const Beta = 2;',
+    'src/barrel.ts': "export * from './a';\nexport * from './b';",
+    'src/mixed-import.test.ts':
+      "import { Beta } from './barrel';\nexport async function run() { const m = await import('./barrel'); return [Beta, m.Alpha]; }",
+    'src/mixed-require.test.ts':
+      "import { Beta } from './barrel';\nexport function run() { const m = require('./barrel'); return [Beta, m.Alpha]; }",
+    'src/static-only.test.ts': "import { Beta } from './barrel';",
+  };
+  const graph = {
+    'src/a.ts': [],
+    'src/b.ts': [],
+    'src/barrel.ts': ['src/a.ts', 'src/b.ts'],
+    'src/mixed-import.test.ts': ['src/barrel.ts'],
+    'src/mixed-require.test.ts': ['src/barrel.ts'],
+    'src/static-only.test.ts': ['src/barrel.ts'],
+  };
+  const { reverseIndex, symbolIndex } = buildFixture(files, graph);
+  const testSet = new Set(['src/mixed-import.test.ts', 'src/mixed-require.test.ts', 'src/static-only.test.ts']);
+
+  const { affected } = collectSymbolAwareAffected({
+    symbolIndex,
+    reverseIndex,
+    changedFiles: ['src/a.ts'],
+    testSet,
+  });
+
+  assert.deepEqual([...affected].sort(), ['src/mixed-import.test.ts', 'src/mixed-require.test.ts']);
+});
+
+test('top-level side effects in a star-reexported module broaden propagation through barrels', () => {
+  const files = {
+    'src/state.ts': 'export const state = { flag: false };',
+    'src/a.ts': "import { state } from './state';\nstate.flag = true;\nexport const Alpha = 1;",
+    'src/b.ts': "import { state } from './state';\nexport const readFlag = () => state.flag;",
+    'src/barrel.ts': "export * from './a';\nexport * from './b';",
+    'src/observes-flag.test.ts': "import { readFlag } from './barrel';",
+  };
+  const graph = {
+    'src/state.ts': [],
+    'src/a.ts': ['src/state.ts'],
+    'src/b.ts': ['src/state.ts'],
+    'src/barrel.ts': ['src/a.ts', 'src/b.ts'],
+    'src/observes-flag.test.ts': ['src/barrel.ts'],
+  };
+  const { reverseIndex, symbolIndex } = buildFixture(files, graph);
+  const testSet = new Set(['src/observes-flag.test.ts']);
+
+  const { affected } = collectSymbolAwareAffected({
+    symbolIndex,
+    reverseIndex,
+    changedFiles: ['src/a.ts'],
+    testSet,
+  });
+
+  assert.deepEqual([...affected], ['src/observes-flag.test.ts']);
+});
+
+test('verbose chain reconstruction terminates on export * cycles', () => {
+  const files = {
+    'src/leaf.ts': 'export const Alpha = 1;',
+    'src/b1.ts': "export * from './leaf';\nexport * from './b2';",
+    'src/b2.ts': "export * from './b1';",
+    'src/cycle.test.ts': "import { Alpha } from './b2';",
+  };
+  const graph = {
+    'src/leaf.ts': [],
+    'src/b1.ts': ['src/leaf.ts', 'src/b2.ts'],
+    'src/b2.ts': ['src/b1.ts'],
+    'src/cycle.test.ts': ['src/b2.ts'],
+  };
+  const { reverseIndex, symbolIndex } = buildFixture(files, graph);
+
+  const { affected, chains } = collectSymbolAwareAffected({
+    symbolIndex,
+    reverseIndex,
+    changedFiles: ['src/leaf.ts'],
+    testSet: new Set(['src/cycle.test.ts']),
+    verbose: true,
+  });
+
+  assert.deepEqual([...affected], ['src/cycle.test.ts']);
+  assert.deepEqual(chains.get('src/cycle.test.ts'), ['src/leaf.ts', 'src/b1.ts', 'src/b2.ts', 'src/cycle.test.ts']);
 });

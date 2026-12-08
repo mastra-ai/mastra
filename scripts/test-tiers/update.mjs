@@ -28,7 +28,7 @@ const GH_GRACE_MINUTES = 8;
 
 // Same file classes E4 used to call the fix a test-only change or a source change.
 const TEST_PATH =
-  /\.(test|spec)\.(ts|tsx|mts|js)$|\/__tests__\/|\/test-utils\/|\/_test-utils\/|\/fixtures?\/|\/__fixtures__\/|vitest\.config|__mocks__|\/test\/|\.snap$|^e2e-tests\//;
+  /\.(test|spec)\.(ts|tsx|mts|js|mjs)$|\/__tests__\/|\/test-utils\/|\/_test-utils\/|\/fixtures?\/|\/__fixtures__\/|vitest\.config|__mocks__|\/test\/|\.snap$|^e2e-tests\//;
 const NON_CODE = /\.md$|^\.changeset\/|\.mdx$/;
 const TEST_FILE = /\.(test|spec)\.(ts|tsx|mts|js|mjs)$/;
 
@@ -44,8 +44,9 @@ export function applyVersioningFailures(tiers, files, date) {
   const moved = [];
   for (const file of new Set(files)) {
     if (isExternalE2eTest(file)) continue;
+    const { admitted_by: _admittedBy, prior_last_failure: _priorLastFailure, ...rest } = tiers.files[file] ?? {};
     tiers.files[file] = {
-      ...tiers.files[file],
+      ...rest,
       tier: 'in',
       since: date,
       last_failure: date,
@@ -112,10 +113,17 @@ export function markRunWideJobFailures(failures, threshold = RUN_WIDE_JOBS) {
  * Retroactively scrubs `catch` verdicts from job IDs that tripped >= `threshold` files in
  * `tiers.json` (for example, broken-main runs recorded before JOB_WIDE_FILES existed).
  * Rewrites those verdicts to `job-wide` and recomputes each affected entry's `last_failure`
- * and tier: files that were brought `in` solely by scrubbed verdicts return to `out`, while
- * files that were already `in` earlier keep their `since` so `moveOut` can retire them if clean.
+ * and tier: files with explicit `admitted_by === 'pr-catch'` provenance (or legacy entries when
+ * `revertLegacy` is explicitly enabled and not in `addedSinceCutoff`) return to `out` when no
+ * other failure remains, while files already `in` earlier keep their `since` so `moveOut`
+ * retires them only after the full clean window.
  */
-export function scrubJobWideCatches(tiers, today, threshold = JOB_WIDE_FILES) {
+export function scrubJobWideCatches(
+  tiers,
+  today,
+  threshold = JOB_WIDE_FILES,
+  { revertLegacy = false, addedSinceCutoff = null } = {},
+) {
   const countsByJob = new Map();
   for (const [file, entry] of Object.entries(tiers.files)) {
     if (isJobKey(file) || !entry.pr_failures) continue;
@@ -146,12 +154,21 @@ export function scrubJobWideCatches(tiers, today, threshold = JOB_WIDE_FILES) {
     for (const info of Object.values(entry.pr_failures)) {
       if (info.verdict === 'catch') latestRemainingCatch = later(latestRemainingCatch, info.date);
     }
-    if (latestRemainingCatch && entry.last_failure && latestRemainingCatch >= entry.last_failure) continue;
+    const latestRemainingFailure = later(entry.prior_last_failure, latestRemainingCatch);
+    if (latestRemainingFailure && entry.last_failure && latestRemainingFailure >= entry.last_failure) continue;
 
     const oldLastFailure = entry.last_failure;
-    if (!latestRemainingCatch && entry.since === oldLastFailure) {
+    const admittedOnlyByCatch =
+      entry.admitted_by === 'pr-catch' ||
+      (revertLegacy &&
+        entry.admitted_by === undefined &&
+        entry.since === oldLastFailure &&
+        !addedSinceCutoff?.has(file));
+
+    if (!latestRemainingFailure && admittedOnlyByCatch) {
+      const { admitted_by: _admittedBy, prior_last_failure: _priorLastFailure, ...rest } = entry;
       tiers.files[file] = {
-        ...entry,
+        ...rest,
         tier: 'out',
         since: today,
         last_failure: null,
@@ -159,10 +176,15 @@ export function scrubJobWideCatches(tiers, today, threshold = JOB_WIDE_FILES) {
       };
       revertedOut.push(file);
     } else {
+      const restoredReason = latestRemainingCatch
+        ? 'pr-catch'
+        : entry.admitted_by && entry.admitted_by !== 'pr-catch'
+          ? entry.admitted_by
+          : 'scrub-job-wide';
       tiers.files[file] = {
         ...entry,
-        last_failure: latestRemainingCatch,
-        reason: latestRemainingCatch ? 'pr-catch' : 'scrub-job-wide',
+        last_failure: latestRemainingFailure,
+        reason: restoredReason,
       };
       updated.push(file);
     }
@@ -177,12 +199,29 @@ export function applyCatches(tiers, catches) {
     if (isExternalE2eTest(file)) continue;
     const entry = tiers.files[file];
     if (entry?.tier === 'in' && entry.last_failure && entry.last_failure >= date) continue;
+    const reason = isJobKey(file) ? 'pr-job-fail' : 'pr-catch';
+    const wasIn = entry?.tier === 'in';
+    const admittedBy = wasIn ? (entry.admitted_by ?? entry.reason) : reason;
+    // Preserve any existing `last_failure` that isn't represented by an active pr_failures catch/fail
+    // (for example, a versioning-fail or a legacy failure before catch retention) so scrubbing a later
+    // job-wide catch never drops an earlier real failure.
+    const recordedCatchMatchesLast =
+      entry?.last_failure &&
+      Object.values(entry.pr_failures ?? {}).some(
+        v => (v.verdict === 'catch' || v.verdict === 'fail') && v.date === entry.last_failure,
+      );
+    const priorLastFailure =
+      wasIn && entry.last_failure && !recordedCatchMatchesLast
+        ? later(entry.prior_last_failure, entry.last_failure)
+        : entry?.prior_last_failure;
     tiers.files[file] = {
       ...entry,
       tier: 'in',
-      since: entry?.tier === 'in' ? entry.since : date,
+      since: wasIn ? entry.since : date,
       last_failure: later(entry?.last_failure, date),
-      reason: isJobKey(file) ? 'pr-job-fail' : 'pr-catch',
+      reason,
+      admitted_by: admittedBy,
+      ...(priorLastFailure ? { prior_last_failure: priorLastFailure } : {}),
     };
     changed.push(file);
   }
@@ -195,9 +234,11 @@ export function applyCatches(tiers, catches) {
  * A failure is (failing job, file). Its verdict is recorded on the file's entry under
  * `pr_failures[<job id>]` the first time it is final (anything but `unresolved`), so a later
  * run over the same window never counts it again; an unresolved failure is retried each day
- * until its branch goes green or it leaves the window. Verdicts older than the window are
- * pruned. Only catches change a tier; other verdicts are recorded only on files the list
- * already has (an unlisted file runs on every PR anyway).
+ * until its branch goes green or it leaves the window. Non-catch verdicts older than the
+ * lookback window are pruned, while `catch`/`fail` verdicts are retained for the full
+ * `WINDOW_DAYS` tier window so scrubbing a job-wide catch still sees earlier real catches.
+ * Only catches change a tier; other verdicts are recorded only on files the list already has
+ * (an unlisted file runs on every PR anyway).
  *
  * A failed job tiered as a whole (`job:<key>`) arrives with its verdict already set: `flake`
  * when the same job passed on a later attempt or run of that head, `unresolved` while that
@@ -205,6 +246,7 @@ export function applyCatches(tiers, catches) {
  */
 export function recordPrFailures(tiers, failures, today, lookbackDays = LOOKBACK_DAYS) {
   const windowStart = daysBefore(today, lookbackDays);
+  const catchRetentionStart = daysBefore(today, Math.max(lookbackDays, WINDOW_DAYS));
   const tally = {};
   const catches = [];
   const record = (file, jobId, date, verdict) => {
@@ -229,8 +271,10 @@ export function recordPrFailures(tiers, failures, today, lookbackDays = LOOKBACK
   for (const c of catches) record(c.file, c.jobId, c.date, c.verdict);
   for (const entry of Object.values(tiers.files)) {
     if (!entry.pr_failures) continue;
-    for (const [jobId, v] of Object.entries(entry.pr_failures))
-      if (v.date < windowStart) delete entry.pr_failures[jobId];
+    for (const [jobId, v] of Object.entries(entry.pr_failures)) {
+      const cutoff = v.verdict === 'catch' || v.verdict === 'fail' ? catchRetentionStart : windowStart;
+      if (v.date < cutoff) delete entry.pr_failures[jobId];
+    }
     if (!Object.keys(entry.pr_failures).length) delete entry.pr_failures;
   }
   return { tally, caught };
@@ -264,8 +308,9 @@ export function moveOut(tiers, today, days = WINDOW_DAYS) {
     if (entry.tier !== 'in') continue;
     if (entry.since > cutoff) continue;
     if (entry.last_failure && entry.last_failure > cutoff) continue;
+    const { admitted_by: _admittedBy, prior_last_failure: _priorLastFailure, ...rest } = entry;
     tiers.files[file] = {
-      ...entry,
+      ...rest,
       tier: 'out',
       since: today,
       last_failure: entry.last_failure,
@@ -516,14 +561,13 @@ export function runsToInspect(runs) {
  * Fetches each run's failures, newest first, until the deadline (a backlog then drains from its
  * newest end while each new day is covered at once). A run whose current attempt is in
  * `tiers.inspected_runs` is skipped: either every failure it held was settled, or it is `waiting`
- * on something that hasn't happened yet (a later green head, or a failed job reaching
- * `recheck_after`, when it is old enough to call) and `ready` says nothing could settle it now. So runs that stay unresolved are not fetched
- * again every day, and cannot use up the budget ahead of runs never looked at. A rerun keeps the
- * run id but bumps the attempt, so it is inspected again. A run whose transient GitHub error
- * outlasts the retries is tried once more after the rest; one still failing then is `deferred`:
- * left for the next day, like a run the deadline cut off, so no files move out (settleDay counts
- * the days in a row and stops waiting on it after MAX_DEFERRALS). A deferred run is tried again
- * the next day; one marked `unreadable` is not, until a rerun bumps its attempt.
+ * on a later green head and `ready` says nothing could settle it now. So runs that stay unresolved
+ * are not fetched again every day, and cannot use up the budget ahead of runs never looked at. A
+ * rerun keeps the run id but bumps the attempt, so it is inspected again. A run whose transient
+ * GitHub error outlasts the retries is tried once more after the rest; one still failing then is
+ * `deferred`: left for the next day, like a run the deadline cut off, so no files move out
+ * (settleDay counts the days in a row and stops waiting on it after MAX_DEFERRALS). A deferred run
+ * is tried again the next day; one marked `unreadable` is not, until a rerun bumps its attempt.
  * Returns the failures, the runs that settled, the runs still waiting, the deferred runs with the
  * error, and how many were left (deferred or cut off by the deadline).
  */
@@ -568,15 +612,7 @@ export function inspectRuns(tiers, runs, inspectRun, { deadline, now = Date.now,
     failures.push(...found);
     const open = found.filter(f => (f.verdict ?? classifyPrFailure(f)) === 'unresolved');
     if (!open.length) settled.push(run);
-    else
-      waiting.push({
-        run,
-        recheckAfter: open
-          .map(f => f.settlesAt)
-          .filter(Boolean)
-          .sort()
-          .at(-1),
-      });
+    else waiting.push({ run });
   }
   return { failures, settled, waiting, deferred, left: deferred.length };
 }
@@ -589,8 +625,9 @@ export function inspectRuns(tiers, runs, inspectRun, { deadline, now = Date.now,
 export const MAX_DEFERRALS = 3;
 
 /**
- * Records the day's failures and settled runs, then syncs the file list. Files move out only
- * when every run was inspected: a run left for tomorrow may hold the catch that keeps a file in.
+ * Records the day's failures and settled runs, then syncs the file list. Files move out (and
+ * job-wide catches are scrubbed) only when every run was inspected: a run left for tomorrow may
+ * hold the catch that keeps a file in.
  * A run GitHub failed on (`deferred`) is remembered with how many days in a row that happened;
  * on the MAX_DEFERRALS-th it is `unreadable`, skipped from then on for that attempt, and no
  * longer counts as left. Runs the deadline cut off never count as deferred.
@@ -600,12 +637,11 @@ export function settleDay(tiers, { failures, settled, waiting = [], deferred = [
   const { tally, caught } = recordPrFailures(tiers, failures, date, days);
   const remembered = { ...tiers.inspected_runs };
   for (const run of settled) remembered[run.id] = { day: run.created_at.slice(0, 10), attempt: run.run_attempt };
-  for (const { run, recheckAfter } of waiting)
+  for (const { run } of waiting)
     remembered[run.id] = {
       day: run.created_at.slice(0, 10),
       attempt: run.run_attempt,
       waiting: true,
-      ...(recheckAfter && { recheck_after: recheckAfter }),
     };
   const unreadable = [];
   for (const { run, reason } of deferred) {
@@ -626,8 +662,10 @@ export function settleDay(tiers, { failures, settled, waiting = [], deferred = [
   for (const [id, seen] of Object.entries(remembered)) if (!seen.day || seen.day < windowStart) delete remembered[id];
   tiers.inspected_runs = remembered;
   const { removed, added } = syncFiles(tiers, testFiles, date);
-  const scrubbed = scrubJobWideCatches(tiers, date);
   const stillLeft = left - unreadable.length;
+  const scrubbed = stillLeft
+    ? { jobs: 0, verdicts: 0, revertedOut: [], updated: [] }
+    : scrubJobWideCatches(tiers, date);
   const out = stillLeft ? [] : moveOut(tiers, date);
   return { tally, caught, removed, added, out, left: stillLeft, unreadable, scrubbed };
 }
@@ -647,20 +685,16 @@ export function nextGreenRun(runs, run) {
 
 /**
  * Whether a run left `waiting` could settle now: its branch has a later green run (a fix to
- * diff against, or a pass that makes it a flake), or a failed job it held has reached
- * `recheck_after` (24 hours after the job finished), when it is old enough to call.
+ * diff against, or a pass that makes it a flake).
  */
-export function waitingRunReady(runs, run, seen, nowIso = new Date().toISOString()) {
-  return (
-    (seen.recheck_after !== undefined && seen.recheck_after <= nowIso) ||
-    runs.some(
-      r =>
-        r.workflow_id === run.workflow_id &&
-        r.head_repo === run.head_repo &&
-        r.head_branch === run.head_branch &&
-        r.created_at > run.created_at &&
-        r.conclusion === 'success',
-    )
+export function waitingRunReady(runs, run) {
+  return runs.some(
+    r =>
+      r.workflow_id === run.workflow_id &&
+      r.head_repo === run.head_repo &&
+      r.head_branch === run.head_branch &&
+      r.created_at > run.created_at &&
+      r.conclusion === 'success',
   );
 }
 
@@ -1231,6 +1265,7 @@ if (process.argv[1] === fileURLToPath(import.meta.url)) {
     date: new Date().toISOString().slice(0, 10),
     budgetMinutes: String(DAILY_BUDGET_MINUTES),
     escapesOut: null,
+    revertLegacy: 'false',
   };
   for (const arg of rest) {
     const m = /^--([a-z-]+)=(.*)$/.exec(arg);
@@ -1246,7 +1281,18 @@ if (process.argv[1] === fileURLToPath(import.meta.url)) {
   } else if (command === 'daily') {
     dailyCommand(tiers, args);
   } else if (command === 'scrub') {
-    const scrubbed = scrubJobWideCatches(tiers, args.date);
+    const revertLegacy = args.revertLegacy === 'true';
+    let addedSinceCutoff = null;
+    if (revertLegacy) {
+      const cutoff = daysBefore(args.date, WINDOW_DAYS);
+      const output = execFileSync(
+        'git',
+        ['log', `--since=${cutoff}T00:00:00Z`, '--diff-filter=A', '--name-only', '--pretty=format:'],
+        { encoding: 'utf8', maxBuffer: 1 << 28 },
+      );
+      addedSinceCutoff = new Set(output.split('\n').filter(Boolean));
+    }
+    const scrubbed = scrubJobWideCatches(tiers, args.date, JOB_WIDE_FILES, { revertLegacy, addedSinceCutoff });
     const out = moveOut(tiers, args.date);
     console.error(
       `scrubbed job-wide catches: ${scrubbed.jobs} jobs, ${scrubbed.verdicts} verdicts (${scrubbed.revertedOut.length} reverted out, ${scrubbed.updated.length} updated); moved out: ${out.length}`,
