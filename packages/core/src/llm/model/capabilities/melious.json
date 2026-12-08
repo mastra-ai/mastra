@@ -1,12 +1,5 @@
 {
-  "attachment": [
-    "deepseek-v4.1-flash",
-    "deepseek-v4.1-flash-1017",
-    "glm-5.3-flash",
-    "kimi-k2.6",
-    "kimi-k2.7-code",
-    "kimi-k3"
-  ],
+  "attachment": ["deepseek-v4.1-flash", "deepseek-v4.1-flash-1017", "glm-5.3-flash", "kimi-k2.6", "kimi-k2.7-code"],
   "temperature": [
     "deepseek-v4-flash-0731",
     "deepseek-v4.1-flash",
@@ -22,20 +15,13 @@
     "glm-5.3",
     "glm-5.3-flash",
     "kimi-k2.6",
-    "kimi-k2.7-code",
-    "kimi-k3"
+    "kimi-k2.7-code"
   ],
   "reasoning": {
-    "deepseek-v4.1-flash-1017": [
+    "glm-5.3-flash": [
       {
         "type": "effort",
-        "values": ["none", "low", "high", "max"]
-      }
-    ],
-    "deepseek-v4-flash-0731": [
-      {
-        "type": "effort",
-        "values": ["none", "low", "high", "max"]
+        "values": ["low", "high", "max"]
       }
     ],
     "kimi-k2.6": [
@@ -43,10 +29,9 @@
         "type": "toggle"
       }
     ],
-    "glm-5.3-flash": [
+    "kimi-k2.7-code": [
       {
-        "type": "effort",
-        "values": ["low", "high", "max"]
+        "type": "toggle"
       }
     ],
     "deepseek-v4.1-flash": [
@@ -55,9 +40,10 @@
         "values": ["none", "low", "high", "max"]
       }
     ],
-    "kimi-k2.7-code": [
+    "deepseek-v4.1-flash-1017": [
       {
-        "type": "toggle"
+        "type": "effort",
+        "values": ["none", "low", "high", "max"]
       }
     ],
     "glm-5.3": [
@@ -66,7 +52,7 @@
         "values": ["low", "high", "max"]
       }
     ],
-    "kimi-k3": [
+    "deepseek-v4-flash-0731": [
       {
         "type": "effort",
         "values": ["none", "low", "high", "max"]
