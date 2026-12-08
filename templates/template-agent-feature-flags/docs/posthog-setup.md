@@ -11,6 +11,8 @@ Create the flags below in the demo's PostHog project. Set the evaluation runtime
 | `workflow-v2`                | Boolean      | `true`          | `false`     | `false`             |
 | `beta-runtime-enabled`       | Boolean      | `true`          | `true`      | `false`             |
 
+Remove any pre-populated release conditions from each flag before adding the rules below, including a 100% **Everyone** condition.
+
 For each boolean flag, add a 100% release condition with the `distinct_id equals` filter for each user marked `true`. Leave the `beta-runtime-enabled` payload empty. These rules use person targeting. [PostHog release conditions](https://posthog.com/docs/feature-flags/creating-feature-flags).
 
 For `experimental-model`, set the distribution to 100% `stable` and 0% `beta`. Put Alice's 100% condition first and override its variant to `beta`. Add a 100% **Everyone** condition that uses the default distribution.
