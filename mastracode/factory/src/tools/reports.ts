@@ -2,7 +2,7 @@
  * Reports from sessions doing the work back to whoever follows it: a side
  * session's origin, or every subscriber of a work item. The agent reports with
  * `factory_message_origin`; when a run ends without one, the run-end backstop
- * sends it, so each run produces exactly one final report per recipient.
+ * sends it.
  */
 
 import type {
@@ -146,16 +146,21 @@ export async function repeatsLastFailure(
 
 /**
  * Whether the newest report `senderSessionId` put on the recipient thread
- * already says it is done. A session woken again after it finished (a PR it
- * subscribed to gets comments, reviews and CI results) ends each of those runs
- * with nothing new to say, so the follower hears "finished" once, not per wake.
+ * already says it finished under `role`. A session woken again after it
+ * finished (a PR it subscribed to gets comments, reviews and CI results) ends
+ * each of those runs with nothing new to say, so the follower hears "finished"
+ * once, not per wake. A card runs all its stages in one session, so a `done`
+ * under another role belongs to an earlier stage and this stage's end still
+ * needs reporting. A side session's reports carry no role, so one `done` covers
+ * its later runs.
  */
 async function alreadyReportedDone(
   notifications: FactoryReporting['notifications'],
-  target: { senderSessionId: string; recipientThreadId: string },
+  target: { senderSessionId: string; recipientThreadId: string; role: string | undefined },
 ): Promise<boolean> {
   const last = await lastReport(notifications, target);
-  return last?.kind === 'done' || (last?.kind === 'reply' && last.attributes?.status === 'done');
+  const saidDone = last?.kind === 'done' || (last?.kind === 'reply' && last.attributes?.status === 'done');
+  return saidDone && last?.attributes?.role === target.role;
 }
 
 export function reportNotification({
@@ -322,6 +327,7 @@ export async function sendRunEndReport(
       (await alreadyReportedDone(reporting.notifications, {
         senderSessionId: sender.sessionId,
         recipientThreadId: recipient.threadId,
+        role: attributes.role,
       }))
     ) {
       continue;

@@ -419,6 +419,46 @@ describe('createWorkItemRunEndReporter', () => {
     });
   });
 
+  it('tells a follower once when a later stage of the card ends', async () => {
+    vi.useFakeTimers({ toFake: ['Date'], now: 0 });
+    onTestFinished(() => void vi.useRealTimers());
+    const tick = () => vi.setSystemTime(Date.now() + 1000);
+    const env = reporting();
+    const report = createWorkItemRunEndReporter({
+      workItems: workItems([subscriber('item-7', PARENT.sessionId)]),
+      reporting: async () => env.reporting,
+    });
+    const runEnds = (role: string) => {
+      tick();
+      return report({
+        orgId: 'org-1',
+        factoryProjectId: 'project-1',
+        workItemId: 'item-7',
+        role,
+        sender: SENDER,
+        since: new Date(),
+        outcome: { status: 'done' },
+      });
+    };
+    // The build stage's agent says it is done. The card's later stages run in the same session.
+    tick();
+    await env.notifications.createNotification({
+      ...reportNotification({
+        sender: SENDER,
+        status: 'done',
+        message: 'Build pushed.',
+        attributes: { 'work-item': '#7', role: 'work' },
+      }),
+      source: 'factory-session',
+      threadId: PARENT.threadId,
+      resourceId: PARENT.sessionId,
+    });
+    await runEnds('review');
+    // A comment on the pull request wakes the session again, with nothing new to say.
+    await runEnds('review');
+    expect(env.deliveries.map(entry => entry.notification.summary)).toEqual(['The review session for #7 finished.']);
+  });
+
   it('tells the run-end hook first, with the same input', async () => {
     const env = reporting();
     const order: string[] = [];
