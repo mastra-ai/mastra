@@ -906,6 +906,14 @@ type AgentThreadRuntimeState = {
    * signal id, since callers may choose signal ids and two threads can queue the same one.
    */
   claimedQueuedMessages: ReturnType<typeof createRecentRequests<ClaimedQueuedMessage>>;
+  /**
+   * Streams this process registered on a thread. A retained backend replays a registration to every later
+   * subscription, including one opened after the run ended here and its record was dropped, and the ending process
+   * of a produced run may not have published the run's end yet. Such a replay names a run nothing consumes: it is
+   * still shown, but never becomes the thread's active run again. The suspended-run sweep drops a record without
+   * ending its run, so it removes the stream from this set.
+   */
+  registeredStreamIds: ReturnType<typeof createRecentRequests<true>>;
   claimedThreadOwners: Map<string, ClaimedThreadOwner<any>>;
   advertisedThreadPeers: Map<string, AdvertisedThreadPeer>;
   watchedThreadStreamIds: Set<string>;
@@ -1271,6 +1279,7 @@ function createRuntimeState(): AgentThreadRuntimeState {
     handledIdleSignals: createRecentRequests<HandledIdleSignal>(),
     acceptedIdleMessagesByIdentity: createRecentRequests<AcceptedIdleMessage>(),
     claimedQueuedMessages: createRecentRequests<ClaimedQueuedMessage>(),
+    registeredStreamIds: createRecentRequests<true>(),
     claimedThreadOwners: new Map(),
     advertisedThreadPeers: new Map(),
     watchedThreadStreamIds: new Set(),
@@ -5552,6 +5561,7 @@ export class AgentThreadStreamRuntime {
     state.handledIdleSignals.clear();
     state.acceptedIdleMessagesByIdentity.clear();
     state.claimedQueuedMessages.clear();
+    state.registeredStreamIds.clear();
     for (const claim of [...state.claimedThreadOwners.values()]) {
       claim.unsubscribe();
     }
@@ -6436,6 +6446,7 @@ export class AgentThreadStreamRuntime {
 
     state.threadRunsById.set(runId, record);
     state.threadRunsByStreamId.set(streamId, record);
+    state.registeredStreamIds.set(streamId, true);
     state.threadKeysByRunId.set(runId, key);
     state.activeThreadStreamIds.set(key, streamId);
     const registered = this.#publishAndWait(pubsub, key, {
@@ -6527,6 +6538,8 @@ export class AgentThreadStreamRuntime {
       if (now - record.suspendedAt <= AGENT_SUSPENDED_RUN_TTL_MS) continue;
       state.threadRunsByStreamId.delete(streamId);
       state.watchedThreadStreamIds.delete(streamId);
+      // Dropping the record is not the run's end, so its stream keeps no ended-here mark.
+      state.registeredStreamIds.delete(streamId);
       // A same-instance resume re-registers the run under a newer streamId, so a
       // record that is no longer the run's current record is just the superseded
       // older stream: dropping its stream entry above is enough. Only the current
@@ -7208,6 +7221,7 @@ export class AgentThreadStreamRuntime {
     }
     state.threadRunsById.set(output.runId, record);
     state.threadRunsByStreamId.set(streamId, record);
+    state.registeredStreamIds.set(streamId, true);
     state.threadKeysByRunId.set(output.runId, key);
     state.activeThreadRunIds.set(key, output.runId);
     state.activeThreadStreamIds.set(key, streamId);
@@ -7382,6 +7396,7 @@ export class AgentThreadStreamRuntime {
 
     state.threadRunsById.set(output.runId, record);
     state.threadRunsByStreamId.set(streamId, record);
+    state.registeredStreamIds.set(streamId, true);
     state.threadKeysByRunId.set(output.runId, key);
     state.activeThreadRunIds.set(key, output.runId);
     state.activeThreadStreamIds.set(key, streamId);
@@ -9185,6 +9200,7 @@ export class AgentThreadStreamRuntime {
     const noteRemoteSignalsStored = (runId: string, signalsStored: boolean) =>
       state.storedSignals.noteRemoteRun(runId, signalsStored);
     const markActiveIfLive = async (runId: string, streamId: string, local: boolean): Promise<boolean> => {
+      if (!local && state.registeredStreamIds.get(streamId)) return false;
       if (!local && !(await this.#hasLiveThreadLease(resolvedPubSub, key, runId))) return false;
       state.activeThreadRunIds.set(key, runId);
       state.activeThreadStreamIds.set(key, streamId);
@@ -9537,10 +9553,15 @@ export class AgentThreadStreamRuntime {
         // A later registration of the run (a recovery by another release) can say otherwise.
         if (!local && data.signalsStored === true) remoteStoredRegisteredRunIds.add(data.runId);
         else if (!local) remoteStoredRegisteredRunIds.delete(data.runId);
+        // A stream this process registered and no longer holds a record of ended here: the replay is still shown,
+        // but the run takes no sends.
+        const endedHere = !localRecord && state.registeredStreamIds.get(data.streamId) === true;
         if (live) {
-          state.activeThreadRunIds.set(key, data.runId);
-          state.activeThreadStreamIds.set(key, data.streamId);
-          if (!local) {
+          if (!endedHere) {
+            state.activeThreadRunIds.set(key, data.runId);
+            state.activeThreadStreamIds.set(key, data.streamId);
+          }
+          if (!local && !endedHere) {
             state.remoteThreadKeysByRunId.set(data.runId, key);
             if (state.threadControlSubscriptions.get(key)?.observers) state.unobservedRemoteRunIds.delete(data.runId);
             if (data.agentId) state.remoteAgentIdsByRunId.set(data.runId, data.agentId);
