@@ -26,6 +26,15 @@ export const srcListing: WorkspaceFsListResponse = {
   entries: [{ name: 'index.ts', type: 'file', size: 18 }],
 };
 
+/** `src` once the user has created `src/utils/helpers` from it. */
+export const srcWithUtilsListing: WorkspaceFsListResponse = {
+  path: 'src',
+  entries: [
+    { name: 'index.ts', type: 'file', size: 18 },
+    { name: 'utils', type: 'directory' },
+  ],
+};
+
 export const docsListing: WorkspaceFsListResponse = {
   path: 'docs',
   entries: [{ name: 'guides', type: 'directory' }],

@@ -23,6 +23,7 @@ import {
   skillSearchResponse,
   skillsShHandlers,
   srcListing,
+  srcWithUtilsListing,
 } from './fixtures/workspace';
 import { server } from '@/test/msw-server';
 import { renderWithProviders } from '@/test/render';
@@ -668,11 +669,7 @@ describe('WorkspaceBrowser', () => {
         http.get(`${WORKSPACE_URL}/fs/list`, ({ request }) => {
           const path = new URL(request.url).searchParams.get('path');
           if (path !== 'src') return HttpResponse.json(rootListing);
-          if (!created) return HttpResponse.json(srcListing);
-          return HttpResponse.json({
-            ...srcListing,
-            entries: [...srcListing.entries, { name: 'utils', type: 'directory' }],
-          });
+          return HttpResponse.json(created ? srcWithUtilsListing : srcListing);
         }),
       );
       const onCreateDirectory = vi.fn(() => {
