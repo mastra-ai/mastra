@@ -12,11 +12,33 @@ The Redis storage implementation provides a high-performance storage solution us
 
 ## Installation
 
-```bash
-npm install @mastra/redis
+```bash npm2yarn
+npm install @mastra/redis@latest
 ```
 
 ## Usage
+
+Add the Redis connection string to `.env`:
+
+```bash title=".env"
+REDIS_URL=redis://localhost:6379
+```
+
+`RedisStore` reads only the options you pass. Register it as `storage` on the Mastra instance:
+
+```typescript title="src/mastra/index.ts"
+import { Mastra } from '@mastra/core'
+import { RedisStore } from '@mastra/redis'
+
+export const mastra = new Mastra({
+  storage: new RedisStore({
+    id: 'redis-storage',
+    connectionString: process.env.REDIS_URL!,
+  }),
+})
+```
+
+Mastra calls `init()` when the store is registered. If you use the store directly without Mastra, call `await storage.init()` first.
 
 ### Using connection string
 
@@ -70,6 +92,41 @@ const storage = new RedisStore({
   client,
 })
 ```
+
+## Verify the setup
+
+Run a short script that saves a thread through the registered store, reads it back, and deletes it:
+
+```typescript title="src/verify-storage.ts"
+import { mastra } from './mastra'
+
+const storage = mastra.getStorage()
+if (!storage) throw new Error('No storage is registered on the Mastra instance')
+
+await storage.init()
+const memoryStore = await storage.getStore('memory')
+if (!memoryStore) throw new Error('This store has no memory domain')
+
+const now = new Date()
+await memoryStore.saveThread({
+  thread: {
+    id: 'verify-storage',
+    resourceId: 'verify-storage',
+    title: 'Storage check',
+    createdAt: now,
+    updatedAt: now,
+  },
+})
+const thread = await memoryStore.getThreadById({ threadId: 'verify-storage' })
+console.log(thread?.title === 'Storage check' ? 'Storage works' : 'Thread not found')
+await memoryStore.deleteThread({ threadId: 'verify-storage' })
+```
+
+```bash
+npx tsx --env-file=.env src/verify-storage.ts
+```
+
+The script prints `Storage works`. If it throws, check `REDIS_URL` and that the Redis server is reachable.
 
 ## Parameters
 

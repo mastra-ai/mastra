@@ -18,15 +18,61 @@ npm install @mastra/pg@latest
 
 ## Usage
 
-```typescript
+Add the connection string to `.env`. The user needs permission to create tables in the target schema:
+
+```bash title=".env"
+DATABASE_URL=postgresql://user:password@localhost:5432/mastra
+```
+
+`PostgresStore` reads only the options you pass. Register it as `storage` on the Mastra instance:
+
+```typescript title="src/mastra/index.ts"
+import { Mastra } from '@mastra/core'
 import { PostgresStore } from '@mastra/pg'
 
-const storage = new PostgresStore({
-  id: 'pg-storage',
-  connectionString: process.env.DATABASE_URL,
-  pipeline: true,
+export const mastra = new Mastra({
+  storage: new PostgresStore({
+    id: 'pg-storage',
+    connectionString: process.env.DATABASE_URL!,
+    pipeline: true,
+  }),
 })
 ```
+
+## Verify the setup
+
+Run a short script that saves a thread through the registered store, reads it back, and deletes it:
+
+```typescript title="src/verify-storage.ts"
+import { mastra } from './mastra'
+
+const storage = mastra.getStorage()
+if (!storage) throw new Error('No storage is registered on the Mastra instance')
+
+await storage.init()
+const memoryStore = await storage.getStore('memory')
+if (!memoryStore) throw new Error('This store has no memory domain')
+
+const now = new Date()
+await memoryStore.saveThread({
+  thread: {
+    id: 'verify-storage',
+    resourceId: 'verify-storage',
+    title: 'Storage check',
+    createdAt: now,
+    updatedAt: now,
+  },
+})
+const thread = await memoryStore.getThreadById({ threadId: 'verify-storage' })
+console.log(thread?.title === 'Storage check' ? 'Storage works' : 'Thread not found')
+await memoryStore.deleteThread({ threadId: 'verify-storage' })
+```
+
+```bash
+npx tsx --env-file=.env src/verify-storage.ts
+```
+
+The script prints `Storage works`. If it throws, check `DATABASE_URL` and that the user can create tables.
 
 ## Parameters
 
@@ -533,7 +579,7 @@ export const pgAgent = new Agent({
 
 ### Using the agent
 
-Use `memoryOptions` to scope recall for this request. Set `lastMessages: 5` to limit recency-based recall, and use `semanticRecall` to fetch the `topK: 3` most relevant messages, including `messageRange: 2` neighboring messages for context around each match.
+Use `memoryOptions` to scope recall for this request. `lastMessages: 5` limits recall to the five most recent messages. Semantic recall also needs a vector store and an embedder on `Memory`. See [PgVector](/integrations/vectors/pg) to add them.
 
 ```typescript title="src/test-pg-agent.ts" 
 import 'dotenv/config'
@@ -561,10 +607,6 @@ const stream = await agent.stream("What's my name?", {
   },
   memoryOptions: {
     lastMessages: 5,
-    semanticRecall: {
-      topK: 3,
-      messageRange: 2,
-    },
   },
 })
 

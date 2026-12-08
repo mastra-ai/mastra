@@ -46,7 +46,7 @@ function familyLines(family: Family, product: string): FamilyLines {
         register:
           'Register the store as `storage` on the `Mastra` instance in src/mastra/index.ts, as the guide shows.',
         verify:
-          'Typically: start `mastra dev`, chat with an agent that has memory, and confirm the thread persists after a restart.',
+          "Run the guide's verification step. Usually that's a short script that saves a test thread through the store, reads it back, and prints `Storage works`. For stores that only hold traces, send a message to an agent in Studio and confirm the trace appears.",
       }
     case 'vector':
       return {
@@ -99,7 +99,8 @@ function familyLines(family: Family, product: string): FamilyLines {
     case 'workspace':
       return {
         register: `Add ${product} to the agent or workspace as the guide shows.`,
-        verify: 'Typically: start `mastra dev` and run one minimal action from Studio or a short script.',
+        verify:
+          "Run the guide's verification step, usually a short script or Studio action that performs one minimal operation, such as writing and reading back a test file, and confirm it succeeds.",
       }
     case 'tool':
       return {

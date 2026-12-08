@@ -54,7 +54,7 @@ Compare new and edited pages against the gold standard for their category.
 | Category      | Gold-standard page                                         | Status    |
 | ------------- | ---------------------------------------------------------- | --------- |
 | frameworks    | `express.mdx` (server adapter), `vite-react.mdx` (UI)      | proposed  |
-| databases     | `libsql.mdx`                                               | proposed  |
+| databases     | `libsql.mdx`                                               | confirmed |
 | vectors       | `libsql.mdx`                                               | confirmed |
 | voice         | `gladia.mdx`                                               | confirmed |
 | observability | `langfuse.mdx`                                             | proposed  |
@@ -62,7 +62,7 @@ Compare new and edited pages against the gold standard for their category.
 | deploy        | `vercel.mdx` (deployer), `kubernetes.mdx` (infrastructure) | proposed  |
 | channels      | `telegram.mdx`                                             | proposed  |
 | sandboxes     | `e2b.mdx`                                                  | proposed  |
-| file-storage  | `amazon-s3.mdx`                                            | proposed  |
+| file-storage  | `amazon-s3.mdx`                                            | confirmed |
 | browsers      | `stagehand.mdx`                                            | proposed  |
 | tools         | `firecrawl.mdx`                                            | proposed  |
 | agentic-ui    | `ai-sdk-ui.mdx`                                            | proposed  |

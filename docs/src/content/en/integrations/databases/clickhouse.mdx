@@ -15,15 +15,30 @@ ClickHouse is most commonly used as the dedicated observability backend in a [co
 
 Production observability for traces, logs, metrics, scores, and feedback.
 
-For local development, use a composite store that combines [LibSQL](/integrations/databases/libsql) (for memory and workflows) and `@mastra/duckdb` (for observability). Neither alone covers a development setup: LibSQL doesn't implement the observability domain, and DuckDB doesn't implement the other domains. See the [observability overview](/docs/observability/overview) for an example.
+For local development, use a composite store that combines [LibSQL](/integrations/databases/libsql) (for memory and workflows) and `@mastra/duckdb` (for observability). LibSQL stores traces, but metrics need an analytics-capable store such as DuckDB, and DuckDB doesn't implement the other domains. See the [observability overview](/docs/observability/overview) for an example.
 
 ## Installation
 
 ```bash npm2yarn
-npm install @mastra/clickhouse@latest
+npm install @mastra/clickhouse@latest @mastra/observability@latest
 ```
 
-You will also need a running ClickHouse server. See [Hosting options](#hosting-options) for managed and self-hosted choices.
+The composite examples below use PostgreSQL for the other domains, so they also need `@mastra/pg`:
+
+```bash npm2yarn
+npm install @mastra/pg@latest
+```
+
+You will also need a running ClickHouse server. See [Hosting options](#hosting-options) for managed and self-hosted choices. Add its connection details, and the PostgreSQL connection string for the default store, to `.env`:
+
+```bash title=".env"
+CLICKHOUSE_URL=https://your-instance.clickhouse.cloud:8443
+CLICKHOUSE_USERNAME=default
+CLICKHOUSE_PASSWORD=your-password
+DATABASE_URL=postgresql://user:password@localhost:5432/mastra
+```
+
+The ClickHouse classes read only the options you pass, so read these variables in the constructor.
 
 ## Usage
 
@@ -174,6 +189,22 @@ const storage = new ClickhouseStore({ id: 'clickhouse-storage', client })
 ```
 
 The same `client` form is accepted by `ObservabilityStorageClickhouse` and `ObservabilityStorageClickhouseVNext`.
+
+## Verify the setup
+
+Start the development server and send a message to any agent in Studio:
+
+```bash
+npx mastra dev
+```
+
+Open **Traces** in Studio and select the run. It's listed once the run finishes, because the insert-only strategy writes each span when it ends. To confirm ClickHouse stored the spans, query the vNext span table:
+
+```sql
+SELECT count() FROM mastra_span_events;
+```
+
+A count above zero means ClickHouse is storing traces. If the run is missing, check `CLICKHOUSE_URL`, the credentials, and that `observability` on the Mastra instance includes `MastraStorageExporter`.
 
 ## Configuration
 

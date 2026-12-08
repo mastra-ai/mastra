@@ -100,7 +100,7 @@ describe('buildSetupPrompt', () => {
         "2. Install the packages the guide lists with the project's package manager, skipping any that are already installed.",
         "3. Add any environment variables the guide lists that aren't set yet, and the model provider API key if it isn't set, to .env. Ask me for the values. Never invent credentials.",
         "4. Register the store as \`storage\` on the \`Mastra\` instance in src/mastra/index.ts, as the guide shows.",
-        "5. Verify the setup as the guide's verification section describes. Typically: start \`mastra dev\`, chat with an agent that has memory, and confirm the thread persists after a restart.",
+        "5. Verify the setup as the guide's verification section describes. Run the guide's verification step. Usually that's a short script that saves a test thread through the store, reads it back, and prints \`Storage works\`. For stores that only hold traces, send a message to an agent in Studio and confirm the trace appears.",
         "Only make the changes the guide describes. When you're done, list the files you changed and tell me how to check the result.",
       ]
     `)
@@ -212,7 +212,7 @@ describe('buildSetupPrompt', () => {
         "2. Install the packages the guide lists with the project's package manager, skipping any that are already installed.",
         "3. Add any environment variables the guide lists that aren't set yet, and the model provider API key if it isn't set, to .env. Ask me for the values. Never invent credentials.",
         "4. Add E2B to the agent or workspace as the guide shows.",
-        "5. Verify the setup as the guide's verification section describes. Typically: start \`mastra dev\` and run one minimal action from Studio or a short script.",
+        "5. Verify the setup as the guide's verification section describes. Run the guide's verification step, usually a short script or Studio action that performs one minimal operation, such as writing and reading back a test file, and confirm it succeeds.",
         "Only make the changes the guide describes. When you're done, list the files you changed and tell me how to check the result.",
       ]
     `)
