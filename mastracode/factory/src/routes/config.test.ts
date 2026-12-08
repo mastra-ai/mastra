@@ -1196,6 +1196,26 @@ describe('Mastra Gateway routes with a tenant', () => {
       expect(fetch.mock.calls[0]?.[1]?.headers).toEqual({ Authorization: 'Bearer msk-gateway-org' });
     });
 
+    it("never reads the server's key, whose balance and organization are the deployment's", async () => {
+      serverGatewayKey.mockReturnValue('msk-gateway-server');
+      const fetch = gatewayAnswers({
+        object: 'credits',
+        remaining_usd: 40,
+        byok: false,
+        out_of_credits: false,
+        top_up_url: 'https://projects.mastra.ai/add-credits/org_deploy',
+      });
+
+      const res = await buildApp(fakePlatform(emptyBalance)).request('/web/config/providers/mastra/credits');
+
+      expect(fetch).not.toHaveBeenCalled();
+      expect(await res.json()).toMatchObject({
+        remaining: 0,
+        outOfCredits: true,
+        addCreditsUrl: 'https://projects.mastra.ai/add-credits/org1',
+      });
+    });
+
     it.each([
       ['factory', 'msk-gateway-org'],
       ['hybrid', 'msk-gateway-org'],

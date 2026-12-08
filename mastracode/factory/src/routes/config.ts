@@ -1367,8 +1367,9 @@ export class ProviderRoutes {
             const factoryProjectId = c.req.query('factoryId')?.trim() || undefined;
             const scopes = await gatewayKeyScopes(ctx, factoryProjectId, options.factoryProjects);
             if ('response' in scopes) return scopes.response;
-            // The key the runs use: the tenant's own wins over the server's, as in Mastra Code's model resolver.
-            const apiKey = (await tenantGatewayKey(ctx, scopes.tenants)) ?? MastraCodeGateway.getMastraGatewayApiKey();
+            // The tenant's key the runs use. Never the server's: its balance and organization belong to the deployment,
+            // not to this member, who then gets their own organization's billing.
+            const apiKey = await tenantGatewayKey(ctx, scopes.tenants);
             return c.json(await getGatewayCredits(auth, loose(c), ctx.orgId, apiKey));
           } catch (error) {
             return gatewayFailure(loose(c), error);
