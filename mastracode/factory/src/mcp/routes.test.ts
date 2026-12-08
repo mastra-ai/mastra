@@ -283,7 +283,7 @@ async function setup(
       });
     }
   };
-  return { ...seed, project, item, base, authServer, url: mcpUrl(base), createSessions };
+  return { ...seed, project, item, base, authServer, url: mcpUrl(base), createSessions, github: sourceControl };
 }
 
 const servers: Server[] = [];
@@ -539,7 +539,11 @@ describe('Factory MCP server', () => {
       sk_reader: { userId: 'alice', orgId: 'org-1', access: 'read' },
       sk_nothing: { userId: 'alice', orgId: 'org-1', access: null },
     };
-    const { url, item, authServer } = await setup({ authenticateBearer: async token => keys[token] ?? null });
+    const { url, item, project, authServer, createSessions, github } = await setup({
+      authenticateBearer: async token => keys[token] ?? null,
+    });
+    // With a repository linked, a caller's first request files their connector session.
+    await createSessions([]);
     const names = (body: { result: { tools: Array<{ name: string }> } } | undefined) =>
       body?.result.tools.map(tool => tool.name) ?? [];
 
@@ -557,6 +561,9 @@ describe('Factory MCP server', () => {
       'sk_reader',
     );
     expect(call.body?.error ?? call.body?.result.isError).toBeTruthy();
+    // Looking around files nothing: a reader gets no connector session of their own.
+    const connector = connectorSessionId('org-1', 'alice', project.id);
+    expect(await github.sessions.getBySessionId(connector)).toBeNull();
 
     // A key whose scope grants nothing in the Factory is refused outright.
     expect((await claudeRequest(url, 'tools/list', {}, 'sk_nothing')).status).toBe(403);
@@ -566,6 +573,7 @@ describe('Factory MCP server', () => {
     expect(names((await claudeRequest(url, 'tools/list', {}, viewer)).body)).not.toContain('factory_update_work_item');
     const member = await authServer.sign({ sub: 'alice', org_id: 'org-1', role: 'member' });
     expect(names((await claudeRequest(url, 'tools/list', {}, member)).body)).toContain('factory_update_work_item');
+    expect(await github.sessions.getBySessionId(connector)).not.toBeNull();
   });
 
   it("serves an organization's first project when it has created others since", async () => {

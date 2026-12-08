@@ -117,10 +117,12 @@ export function connectorSessionId(orgId: string, userId: string, factoryProject
  */
 async function ensureConnectorSession(
   deps: FactoryMcpRoutesDeps,
-  args: { orgId: string; userId: string; factoryProjectId: string },
+  args: { orgId: string; userId: string; factoryProjectId: string; readOnly: boolean },
 ): Promise<{ sessionId: string; persisted: boolean }> {
   const sessionId = connectorSessionId(args.orgId, args.userId, args.factoryProjectId);
   if (await deps.tools.sessions.getBySessionId(sessionId)) return { sessionId, persisted: true };
+  // Filing the session is a change; a read-only caller's lookups need none.
+  if (args.readOnly) return { sessionId, persisted: false };
   for (const sourceControl of deps.sourceControls) {
     try {
       await ensureFactorySourceSession({
@@ -285,6 +287,7 @@ async function handleMcp(deps: FactoryMcpRoutesDeps, c: Context): Promise<Respon
     orgId: tenant.orgId,
     userId: tenant.userId,
     factoryProjectId,
+    readOnly: tenant.access === 'read',
   });
   const actorProfile = auditActorProfile(tenant.profile);
   const scope: FactoryToolScope = {
