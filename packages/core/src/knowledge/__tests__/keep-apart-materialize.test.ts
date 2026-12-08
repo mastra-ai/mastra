@@ -83,6 +83,11 @@ describe('keep-apart: write-run materialization', () => {
     const project = await scope('project:p1');
     expect(project).not.toBeNull();
     expect(project!.parentId ?? null).toBeNull();
+
+    await runtime.materializeScopes(['project:p1', 'team:acme:eng'], ['project:p1', 'team:acme:eng'], provenance);
+    const team = await scope('team:acme:eng');
+    expect(team).not.toBeNull();
+    expect((await scope('project:p1'))!.parentId).toBe(team!.id);
   });
 
   it('creates no row for a belongsTo scope whose none rule binds through its parent', async () => {
