@@ -102,6 +102,27 @@ describe.each(CONVERSATION_PATHS)('Experiment scenario: multi-turn conversation 
     expect(results[1]!.output).not.toHaveProperty('turns');
   });
 
+  // A message is not a conversation, whatever its other fields: it has a role.
+  it('runs a message that happens to have a turns field as a single-turn item, and scores it', async () => {
+    let scorerCalls = 0;
+    const scorer = createScorer({ id: 'message-capture', description: 'Counts its runs' }).generateScore(() => {
+      scorerCalls += 1;
+      return 1;
+    });
+
+    const { results } = await runConversationScenario({
+      path,
+      model: conversationModel(),
+      scorers: [scorer],
+      items: [{ input: { role: 'user', content: 'Just one question', turns: 42 } }],
+    });
+
+    expect(results[0]!.error).toBeNull();
+    expect(results[0]!.output).toMatchObject({ text: 're: Just one question' });
+    expect(results[0]!.output).not.toHaveProperty('turns');
+    expect(scorerCalls).toBe(1);
+  });
+
   it('fails the item at the failing turn, keeps the turns that ran and stops the conversation', async () => {
     const model = conversationModel({ failOn: 'It is 4521' });
 

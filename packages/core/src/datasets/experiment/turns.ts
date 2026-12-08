@@ -100,11 +100,12 @@ export type ExperimentTurnsInput = z.infer<typeof experimentTurnsInputSchema>;
 export type ExperimentTurnsGroundTruth = z.infer<typeof experimentTurnsGroundTruthSchema>;
 
 /**
- * Whether an agent item declares a conversation. Only the presence of `turns` decides
- * (no message has that key); {@link parseTurnsItem} then holds the item to the contract.
+ * Whether an agent item declares a conversation: an object with `turns` that isn't a message
+ * (a message has a `role`, whatever its other fields). {@link parseTurnsItem} then holds the
+ * item to the contract, so an envelope with a missing or unsupported version is refused.
  */
 export function isTurnsItemInput(input: unknown): boolean {
-  return typeof input === 'object' && input !== null && !Array.isArray(input) && 'turns' in input;
+  return typeof input === 'object' && input !== null && !Array.isArray(input) && 'turns' in input && !('role' in input);
 }
 
 /** Validate a multi-turn item, returning a readable reason when it doesn't match the contract. */
