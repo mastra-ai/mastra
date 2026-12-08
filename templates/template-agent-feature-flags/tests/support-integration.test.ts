@@ -2295,7 +2295,15 @@ test('stops_protected_tool_and_workflow_actions_without_changing_assignment', { 
     };
     const modelBefore = services.requests.length;
     const ordinaryBefore = services.evaluations.length;
-    const stopped = await run('resume', { runId: saved.runId }).finally(services.assertCriticalResponses);
+    // The flag fixture waits for a separate process to inspect the persisted checkpoint before replying.
+    const observationEnv = {
+      ...services.env,
+      CRITICAL_REQUEST_TIMEOUT_MS: '20000',
+      CRITICAL_MAX_AGE_MS: '30000',
+    };
+    const stopped = await checkpointProcess(observationEnv, 'resume', { runId: saved.runId }).finally(
+      services.assertCriticalResponses,
+    );
     observe = undefined;
     const reason = failure === 'active' ? 'kill-switch-active' : 'provider-error';
     assert.equal(stopped.result.status, 'success');
