@@ -496,6 +496,8 @@ A command returns when its main process exits, even if a child it started in the
 
 Every command has a time limit, as with the E2B provider: the command's `timeout`, else the sandbox's, else 5 minutes. At the limit `sandboxd` sends `SIGTERM` to everything the command started, background jobs included, then `SIGKILL` 2 seconds later, and the command exits with code 124 and `timedOut: true`. Pass `timeout: 0` for a process that should run until you kill it, such as a dev server.
 
+A job started with `setsid` runs in a session of its own, so the time limit doesn't end it.
+
 A handle reads its process's output with long polls through the VM's endpoint, and that traffic counts for the idle policy. The VM's own CPU doesn't count. An attached handle of a running process keeps the VM from being suspended as idle. A long build therefore runs to its time limit. Release the handle with `processes.release(pid)`, or kill the process, to let the VM idle. A process that nothing reads, such as one started with `setsid`, doesn't keep the VM awake: it's suspended with the VM and runs on when the VM resumes. `stop()` pauses every handle's polls until the next `start()`, and a handle never resumes a VM that was suspended: it waits until the VM runs again.
 
 See [`SandboxProcessManager` reference](/reference/workspace/process-manager) for the full API.
