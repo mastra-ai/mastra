@@ -13,38 +13,38 @@ const sourceThread = {
   id: SOURCE_THREAD_ID,
   title: 'Source thread',
   resourceId: 'resource-1',
-  createdAt: new Date('2026-09-01T10:00:00.000Z'),
-  updatedAt: new Date('2026-09-01T11:00:00.000Z'),
+  createdAt: '2026-09-01T10:00:00.000Z',
+  updatedAt: '2026-09-01T11:00:00.000Z',
 };
 
 const childThread = {
   id: CHILD_THREAD_ID,
   title: 'Child branch',
   resourceId: 'resource-1',
-  createdAt: new Date('2026-09-02T10:00:00.000Z'),
-  updatedAt: new Date('2026-09-02T10:00:00.000Z'),
+  createdAt: '2026-09-02T10:00:00.000Z',
+  updatedAt: '2026-09-02T10:00:00.000Z',
 };
 
 const secondChildThread = {
   id: SECOND_CHILD_THREAD_ID,
   title: 'Second branch',
   resourceId: 'resource-1',
-  createdAt: new Date('2026-09-03T10:00:00.000Z'),
-  updatedAt: new Date('2026-09-03T10:00:00.000Z'),
+  createdAt: '2026-09-03T10:00:00.000Z',
+  updatedAt: '2026-09-03T10:00:00.000Z',
 };
 
 const childBranch = {
   parentThreadId: SOURCE_THREAD_ID,
   branchPointMessageId: FORK_MESSAGE_ID,
-  branchPointCreatedAt: new Date('2026-09-01T10:30:00.000Z'),
-  branchCreatedAt: new Date('2026-09-02T10:00:00.000Z'),
+  branchPointCreatedAt: '2026-09-01T10:30:00.000Z',
+  branchCreatedAt: '2026-09-02T10:00:00.000Z',
 };
 
 const secondChildBranch = {
   parentThreadId: SOURCE_THREAD_ID,
   branchPointMessageId: FORK_MESSAGE_ID,
-  branchPointCreatedAt: new Date('2026-09-01T10:30:00.000Z'),
-  branchCreatedAt: new Date('2026-09-03T10:00:00.000Z'),
+  branchPointCreatedAt: '2026-09-01T10:30:00.000Z',
+  branchCreatedAt: '2026-09-03T10:00:00.000Z',
 };
 
 export const branchHistoryFromChild: GetMemoryThreadBranchHistoryResponse = {

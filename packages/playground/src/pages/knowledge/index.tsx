@@ -2,22 +2,29 @@ import type { KnowledgeGraphResponse } from '@mastra/client-js';
 import { EmptyState } from '@mastra/playground-ui/components/EmptyState';
 import { PageLayout } from '@mastra/playground-ui/components/PageLayout';
 import { PermissionDenied } from '@mastra/playground-ui/domains/auth/components/permission-denied';
-import { SessionExpired } from '@mastra/playground-ui/domains/auth/components/session-expired';
 import { KnowledgeGraphLoader } from '@mastra/playground-ui/domains/knowledge/components/KnowledgeGraphLoader';
 import { KnowledgePageExplorer } from '@mastra/playground-ui/domains/knowledge/components/KnowledgePageExplorer';
 import type {
   KnowledgeExplorerSource,
+  KnowledgeExplorerTimelinePage,
+  KnowledgeExplorerTimelineRequest,
   KnowledgeExplorerView,
 } from '@mastra/playground-ui/domains/knowledge/components/KnowledgePageExplorer';
 import { SEQUENCE_PREVIEW_LIMIT } from '@mastra/playground-ui/domains/knowledge/lib/sequencePreview';
 import { is401UnauthorizedError, is403ForbiddenError, is404NotFoundError } from '@mastra/playground-ui/utils/errors';
-import { useKnowledgeSequencePreviews } from '@mastra/react/hooks/knowledge';
+import {
+  useKnowledgeItemLinks,
+  useKnowledgeSequence,
+  useKnowledgeSequencePreviews,
+} from '@mastra/react/hooks/knowledge';
 import { useEffect, useMemo, useRef, useState } from 'react';
 import { useSearchParams } from 'react-router';
 import { KnowledgeSetup } from './knowledge-setup';
 import { KnowledgeSequenceView } from './sequence';
 import { PageBreadcrumbs } from '@/components/ui/page-breadcrumbs';
+import { StudioSessionExpired } from '@/domains/auth/components/studio-session-expired';
 import {
+  knowledgePollInterval,
   useKnowledgeActivity,
   useKnowledgeLinkCounts,
   useKnowledgePageLinks,
@@ -86,6 +93,7 @@ function Explorer({
     states: new Map(previewIds.map((id, index) => [id, previewResults[index]])),
     onIdsChange: setPreviewIds,
   };
+  const timelineCard = useTimelineCard(knowledgeKey, live);
   // Chat cards link pages by the reference a tool named them with (`site:mastra#pricing`); the server reads
   // the page by it, and the URL then switches to the page's id so the tree and graph can mark it.
   const selectedPageById = useKnowledgePage(knowledgeKey, live, selectedPageId).data?.page.id;
@@ -127,8 +135,83 @@ function Explorer({
       view={view}
       onViewChange={next => update('view', next)}
       sequencePreviews={sequencePreviews}
+      timelineCard={timelineCard}
     />
   );
+}
+
+/** Rows on the graph's timeline card. */
+const TIMELINE_CARD_ITEMS = 5;
+
+/** Reads the page of the selected timeline the explorer asks for, then the links of exactly those items. */
+function useTimelineCard(knowledgeKey: string, live: boolean) {
+  const [request, setRequest] = useState<KnowledgeExplorerTimelineRequest | null>(null);
+  const [items] = useKnowledgeSequence({
+    knowledgeKey,
+    pageId: request?.pageId ?? '',
+    refetchInterval: knowledgePollInterval(live),
+    requests: request
+      ? [{ limit: TIMELINE_CARD_ITEMS, includeDeleted: false, ...(request.cursor ? { cursor: request.cursor } : {}) }]
+      : [],
+  });
+  const itemIds = useMemo(() => items?.data?.items.map(item => item.id) ?? [], [items?.data]);
+  const links = useKnowledgeItemLinks({
+    knowledgeKey,
+    pageId: request?.pageId,
+    itemIds,
+    refetchInterval: knowledgePollInterval(live),
+  });
+  const data = useMemo<KnowledgeExplorerTimelinePage | undefined>(() => {
+    if (!request || !items?.data) return undefined;
+    const titles = new Map(links.data?.endItems.map(end => [`${end.pageId}@${end.itemId}`, end.title]));
+    const title = (pageId: string, itemId: string | null) =>
+      itemId ? (titles.get(`${pageId}@${itemId}`) ?? null) : null;
+    return {
+      pageId: request.pageId,
+      items: items.data.items.map(item => ({
+        id: item.id,
+        title: item.title,
+        type: item.type,
+        occurredAt: item.occurredAt,
+      })),
+      nextCursor: items.data.nextCursor,
+      links: (links.data?.items ?? []).flatMap(item => [
+        ...item.out.edges.map(edge => ({
+          itemId: item.itemId,
+          direction: 'out' as const,
+          pageId: edge.to.pageId,
+          endItemId: edge.to.itemId,
+          endTitle: title(edge.to.pageId, edge.to.itemId),
+          count: edge.count,
+        })),
+        ...item.in.edges.map(edge => ({
+          itemId: item.itemId,
+          direction: 'in' as const,
+          pageId: edge.from.pageId,
+          endItemId: edge.from.itemId,
+          endTitle: title(edge.from.pageId, edge.from.itemId),
+          count: edge.count,
+        })),
+      ]),
+      // Each item lists at most 20 links a way; past that its row count is a lower bound.
+      moreLinks: (links.data?.items ?? []).flatMap(item => [
+        ...(item.in.more ? [{ itemId: item.itemId, direction: 'in' as const }] : []),
+        ...(item.out.more ? [{ itemId: item.itemId, direction: 'out' as const }] : []),
+      ]),
+      // A failed refetch keeps the links it already has; only links never read are unavailable.
+      linksFailed: links.isError && !links.data,
+    };
+  }, [request, items?.data, links.data, links.isError]);
+  return {
+    state: {
+      data,
+      isPending: !items || items.isPending || (itemIds.length > 0 && links.isPending),
+      // Only a failed item read fails the card; without links the items still list and the card says links failed.
+      isError: !!items?.isError,
+      error: items?.error ?? null,
+    },
+    onRequestChange: setRequest,
+  };
 }
 
 export default function KnowledgePage() {
@@ -142,7 +225,7 @@ export default function KnowledgePage() {
   if (error && is401UnauthorizedError(error)) {
     return (
       <Shell>
-        <SessionExpired variant="fill" />
+        <StudioSessionExpired variant="fill" />
       </Shell>
     );
   }

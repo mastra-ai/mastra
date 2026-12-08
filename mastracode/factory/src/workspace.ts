@@ -2012,8 +2012,9 @@ export function createWorkspaceFactory(options: CreateWorkspaceFactoryOptions = 
     // command, whose setup was interrupted, or whose already-failed command
     // was skipped is left as it was. When setup runs only in the environment
     // build, the status reports that build: `configured` when its setup
-    // succeeded, `failed` when it failed there, and nothing about this
-    // session's own sync failures or a setup the build doesn't have yet.
+    // succeeded or it cloned a repository with no setup command, `failed`
+    // when it failed there, and nothing about this session's own sync
+    // failures or a setup the build doesn't have yet.
     const recordSetupResults = async (
       repos: SessionEnvironmentRepo[],
       states: SessionEnvironmentRepositoryState[],
@@ -2024,7 +2025,8 @@ export function createWorkspaceFactory(options: CreateWorkspaceFactoryOptions = 
     ) => {
       try {
         for (const state of states) {
-          if (state.setupStatus === 'skipped' || state.setupStatus === 'not built') continue;
+          if (state.setupStatus === 'not built') continue;
+          if (state.setupStatus === 'skipped' && !setupOnlyInBuild) continue;
           if (setupOnlyInBuild) {
             const repo = repos.find(candidate => candidate.slug === state.slug);
             const gate = gates.find(candidate => candidate.slug === state.slug)?.gate;

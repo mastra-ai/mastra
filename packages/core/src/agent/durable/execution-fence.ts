@@ -22,7 +22,7 @@
  *   single-process behavior.
  */
 import { ErrorCategory, ErrorDomain, MastraError, MastraNonRetryableError } from '../../error';
-import { isLeaseProvider, NoopLeaseProvider } from '../../events/pubsub';
+import { NoopLeaseProvider, resolveLeaseProvider } from '../../events/pubsub';
 import type { LeaseProvider, PubSub } from '../../events/pubsub';
 import type { IMastraLogger } from '../../logger';
 import type { Mastra } from '../../mastra';
@@ -233,17 +233,7 @@ export function executionLeaseKey(agentId: string, runId: string): string {
   return `mastra:durable-agent-execution:v1:${JSON.stringify([agentId, runId])}`;
 }
 
-/**
- * Resolve the lease backend behind a pubsub. `CachingPubSub` exposes its
- * inner's capability through `getLeaseProvider()`; backends without leasing
- * fall back to the always-win {@link NoopLeaseProvider}.
- */
-export function resolveLeaseProvider(pubsub: PubSub | undefined): LeaseProvider {
-  if (!pubsub) return NoopLeaseProvider;
-  const unwrap = (pubsub as { getLeaseProvider?: () => LeaseProvider | undefined }).getLeaseProvider;
-  if (typeof unwrap === 'function') return unwrap.call(pubsub) ?? NoopLeaseProvider;
-  return isLeaseProvider(pubsub) ? pubsub : NoopLeaseProvider;
-}
+export { resolveLeaseProvider };
 
 /**
  * Whether a store implements run fencing. Tolerates stores built against an

@@ -2357,6 +2357,34 @@ export function createKnowledgePageStoreTests(createStore: () => Promise<Knowled
         }
       });
 
+      it('finds Chinese, Japanese and Korean pages from sentences written without spaces (#32361)', async () => {
+        const acme = await scope('org:acme', ORG);
+        const invoice = await page(acme.id, 'client-a-invoice-spec', {
+          description: '客户 A 开票抬头与备注规范',
+          body: '在财务系统为客户 A 开具增值税专用发票时，抬头必须填写完整工商全称，备注栏必须填写合同编号，否则系统自动退单。',
+        });
+        const japanese = await page(acme.id, '請求書の発行手順', { body: '経理システムで請求書を発行します。' });
+        const korean = await page(acme.id, '환불 정책', { body: '환불은 구매 후 30일 이내에 요청해야 합니다.' });
+        const english = await page(acme.id, 'Invoice process', { body: 'How we send an invoice to a client.' });
+        const r = read(['org:acme']);
+        const ids = async (query: string) =>
+          (await store.searchPages({ query, read: r })).map(hit => (hit.type === 'page' ? hit.page.id : hit.note.id));
+
+        expect((await ids('帮我给客户A开张专票'))[0]).toBe(invoice.id);
+        expect(await ids('发票为什么被退单了')).toEqual([invoice.id]);
+        expect(await ids('請求書を発行したい')).toEqual([japanese.id]);
+        expect(await ids('환불받으려면')).toEqual([korean.id]);
+        // A single CJK word still matches as before.
+        expect(await ids('开票')).toEqual([invoice.id]);
+        // English queries rank as before: the page named by the whole query first, then the page whose
+        // name has "invoice" in it.
+        expect(await ids('invoice process')).toEqual([english.id, invoice.id]);
+        // A mixed query finds both.
+        expect((await ids('invoice 退单')).sort()).toEqual([invoice.id, english.id].sort());
+        // Full-width punctuation next to a Latin word is not part of the word.
+        expect(await ids('说明（Process）')).toEqual([english.id]);
+      });
+
       it('treats % and _ in the query as literal characters', async () => {
         const acme = await scope('org:acme', ORG);
         const percent = await page(acme.id, 'Discount 50% off');

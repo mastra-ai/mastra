@@ -1,6 +1,9 @@
+import { createHmac } from 'node:crypto';
+
 import { Agent } from '@mastra/core/agent';
 import { Mastra } from '@mastra/core/mastra';
 import { InMemoryStore } from '@mastra/core/storage';
+import { createMockModel } from '@mastra/core/test-utils/llm-mock';
 import { afterEach, describe, it, expect, vi } from 'vitest';
 
 import { SlackManifestClient } from './client';
@@ -225,6 +228,104 @@ describe('disconnect', () => {
     // must delete it rather than orphaning it in the workspace.
     expect(deleteApp).toHaveBeenCalledWith('A-PENDING');
     expect(await provider.listInstallations()).toHaveLength(0);
+  });
+});
+
+describe('slash commands across workers', () => {
+  afterEach(() => {
+    vi.restoreAllMocks();
+    vi.unstubAllGlobals();
+  });
+
+  function worker(store: InMemoryStore, modelCalls: unknown[]) {
+    const provider = new SlackProvider({
+      baseUrl: 'https://example.com',
+      tokenResolver: async () => 'token',
+      encryptionKey: 'k'.repeat(32),
+    });
+    const agent = new Agent({
+      id: 'agent-1',
+      name: 'Helper',
+      instructions: 'Helps',
+      model: createMockModel({ mockText: 'Answer from the agent', spyGenerate: p => modelCalls.push(p) }),
+    });
+    const mastra = new Mastra({ storage: store, agents: { agent }, logger: false });
+    provider.__attach(mastra);
+    return { provider, mastra };
+  }
+
+  async function callRoute(provider: SlackProvider, mastra: Mastra, path: string, c: Record<string, unknown>) {
+    const route = provider.getRoutes().find(r => r.path === path)!;
+    const handler = await route.createHandler!({ mastra });
+    // SAFETY: the OAuth and slash command handlers only read the req/json/redirect members this stub provides.
+    return handler(c as never);
+  }
+
+  it('runs a slash command on a worker that started before another worker finished the install', async () => {
+    vi.spyOn(SlackManifestClient.prototype, 'createApp').mockResolvedValue({
+      appId: 'A1',
+      clientId: 'client-id',
+      clientSecret: 'client-secret',
+      signingSecret: 'signing-secret',
+      oauthAuthorizeUrl: 'https://slack.com/oauth/v2/authorize?client_id=client-id',
+    });
+    const delayedResponses: Array<{ url: string; body: { text: string } }> = [];
+    vi.stubGlobal(
+      'fetch',
+      vi.fn(async (input: string | URL | Request, init?: RequestInit) => {
+        const url = String(input);
+        if (url.endsWith('/oauth.v2.access')) {
+          return Response.json({
+            ok: true,
+            access_token: 'xoxb-1',
+            bot_user_id: 'U1',
+            team: { id: 'T1', name: 'Team' },
+          });
+        }
+        if (url.startsWith('https://hooks.slack.com/commands/')) {
+          delayedResponses.push({ url, body: JSON.parse(String(init?.body)) });
+          return new Response('ok');
+        }
+        throw new Error(`Unexpected Slack call: ${url}`);
+      }),
+    );
+
+    const store = new InMemoryStore();
+    const modelCalls: unknown[] = [];
+    const a = worker(store, modelCalls);
+    const b = worker(store, modelCalls);
+
+    // Worker B is already serving traffic before the app is installed.
+    await b.provider.initialize();
+
+    const connected = await a.provider.connect('agent-1', { slashCommands: ['/ask'] });
+    if (connected.type !== 'oauth') throw new Error(`expected an OAuth connect, got ${connected.type}`);
+    const oauth = await callRoute(a.provider, a.mastra, '/slack/oauth/callback', {
+      req: { url: `https://example.com/slack/oauth/callback?code=code-1&state=${connected.installationId}` },
+      json: (body: Record<string, string>, status?: number) => Response.json(body, { status }),
+      redirect: (location: string) => new Response(null, { status: 302, headers: { location } }),
+    });
+    expect(oauth.status).toBe(302);
+    const { webhookId } = (await a.provider.getInstallation('agent-1'))!;
+
+    const body = new URLSearchParams({
+      command: '/ask',
+      text: 'what is up',
+      response_url: 'https://hooks.slack.com/commands/T1/1/abc',
+    }).toString();
+    const timestamp = String(Math.floor(Date.now() / 1000));
+    const signature = `v0=${createHmac('sha256', 'signing-secret').update(`v0:${timestamp}:${body}`).digest('hex')}`;
+    const headers: Record<string, string> = { 'x-slack-request-timestamp': timestamp, 'x-slack-signature': signature };
+
+    const response = await callRoute(b.provider, b.mastra, '/slack/commands/:webhookId', {
+      req: { param: () => webhookId, text: async () => body, header: (name: string) => headers[name] },
+      json: (payload: Record<string, string>, status?: number) => Response.json(payload, { status }),
+    });
+
+    expect(await response.json()).toEqual({ response_type: 'ephemeral', text: 'Processing...' });
+    await vi.waitFor(() => expect(delayedResponses).toHaveLength(1));
+    expect(delayedResponses[0]!.body).toEqual({ response_type: 'in_channel', text: 'Answer from the agent' });
+    expect(modelCalls).toHaveLength(1);
   });
 });
 

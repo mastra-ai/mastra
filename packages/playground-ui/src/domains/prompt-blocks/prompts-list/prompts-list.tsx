@@ -1,6 +1,7 @@
 import type { StoredPromptBlockResponse } from '@mastra/client-js';
 import { useMemo } from 'react';
-import { DataList, DataListSkeleton, useDataListKeyboard } from '@/ds/components/DataList';
+import { PROMPTS_LIST_COLUMNS } from './prompts-list-columns';
+import { DataList, useDataListKeyboard } from '@/ds/components/DataList';
 import type { DataListSort } from '@/ds/components/DataList';
 import { IconCheckmark2Medium } from '@/ds/icons/central/IconCheckmark2Medium';
 import { useLinkComponent } from '@/lib/framework';
@@ -9,7 +10,6 @@ import { truncateString } from '@/utils/truncate-string';
 
 export interface PromptsListProps {
   promptBlocks: StoredPromptBlockResponse[];
-  isLoading: boolean;
   search?: string;
   currentPage?: number;
   hasMore?: boolean;
@@ -19,11 +19,8 @@ export interface PromptsListProps {
   onSortChange?: (sort: DataListSort, key: string) => void;
 }
 
-const COLUMNS = 'auto 1fr auto auto auto';
-
 export function PromptsList({
   promptBlocks,
-  isLoading,
   search = '',
   currentPage,
   hasMore,
@@ -47,12 +44,8 @@ export function PromptsList({
 
   const { containerRef, getRowProps } = useDataListKeyboard({ count: filteredData.length, global: true });
 
-  if (isLoading) {
-    return <DataListSkeleton columns={COLUMNS} />;
-  }
-
   return (
-    <DataList columns={COLUMNS} scrollRef={containerRef}>
+    <DataList columns={PROMPTS_LIST_COLUMNS} scrollRef={containerRef}>
       <DataList.Top>
         <DataList.TopCell>Name</DataList.TopCell>
         <DataList.TopCell>Description</DataList.TopCell>

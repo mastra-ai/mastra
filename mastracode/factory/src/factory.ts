@@ -58,6 +58,7 @@ import {
   getFactoryAuthOrgId,
   getFactoryAuthUserFromContext,
   getFactoryAuthUserId,
+  authenticateFactoryBearer,
 } from './auth.js';
 import { publishBoardChange, subscribeBoardChanges } from './board-changes.js';
 import { adoptOpenCards } from './board-engine/adopt-open-cards.js';
@@ -78,7 +79,6 @@ import {
   REVIEW_CONTEXT,
 } from './boards/index.js';
 import type { BoardRegistry, InstalledBoard } from './boards/index.js';
-import { intakeEvaluatorFrom } from './boards/intake-routing.js';
 import { createIntegrationBoardSetup } from './boards/integration-board-setup.js';
 import type { IntegrationBoardSetup } from './boards/integration-board-setup.js';
 import { occupiedPhasesOf, ownReviewBoard, ProjectBoardCache, toBoardSource } from './boards/project-boards.js';
@@ -134,7 +134,7 @@ import { createSessionAsRowOwner, prepareSessionRunContext } from './integration
 import { SELECT_VANTA_VULNERABILITIES_MIGRATION, vantaOrgsSyncingWithoutSource } from './integrations/vanta/sync.js';
 import { shareLinkedRepositoryChanges } from './linked-repositories-changed.js';
 import { createWorkosMcpCallerResolver } from './mcp/caller.js';
-import { buildFactoryMcpRoutes, factoryMcpResource, resolveMcpAuthorizationServers } from './mcp/routes.js';
+import { buildFactoryMcpRoutes, factoryMcpResources, resolveMcpAuthorizationServers } from './mcp/routes.js';
 import type { FactoryMcpConfig } from './mcp/routes.js';
 import { createMcpTokenVerifier } from './mcp/token.js';
 import { resolveFactoryEmbedder } from './memory-embedder.js';
@@ -232,12 +232,7 @@ import { observeAgentGitAction } from './storage/domains/audit/agent-audit.js';
 import { AuditStorage } from './storage/domains/audit/base.js';
 import { AuditDomain } from './storage/domains/audit/domain.js';
 import { StoredBoardsStorage } from './storage/domains/boards/base.js';
-import type {
-  IntakeEvaluator,
-  StoredBoardInput,
-  StoredBoardRecord,
-  StoredBoardScope,
-} from './storage/domains/boards/base.js';
+import type { StoredBoardInput, StoredBoardRecord, StoredBoardScope } from './storage/domains/boards/base.js';
 import { ChannelIdentityStorage } from './storage/domains/channel-identity/base.js';
 import { ModelCredentialsStorage } from './storage/domains/credentials/base.js';
 import { CustomProvidersStorage } from './storage/domains/custom-providers/base.js';
@@ -391,10 +386,11 @@ export interface MastraFactoryConfig {
    */
   publicUrl?: string;
   /**
-   * The Factory MCP server at `<publicUrl>/mcp`, which lets MCP clients such
+   * The Factory MCP server at `<publicUrl>/api/mcp`, which lets MCP clients such
    * as Claude and ChatGPT use the Factory tools as the signed-in user. It
    * serves the organization's only Factory project, and accepts only access
-   * tokens issued for this URL (RFC 8707 Resource Indicators).
+   * tokens issued for this URL (RFC 8707 Resource Indicators). It replaces the
+   * framework's built-in MCP server, and the old `<publicUrl>/mcp` redirects to it.
    * On by default with Mastra Platform auth; other providers need
    * `authorizationServers` set. Pass `false` to turn it off.
    */
@@ -728,8 +724,6 @@ export class MastraFactory {
   readonly #boards: BoardRegistry;
   /** Each project's boards: the code boards plus the boards it stored. Undefined until `prepare()` or when the boards domain is down. */
   #projectBoards: ProjectBoardCache | undefined;
-  /** The evaluator forced on every project by `FACTORY_INTAKE_EVALUATOR`, if set. */
-  readonly #forcedIntake: IntakeEvaluator | undefined;
   /** Writes to stored boards for `upsertBoard()`; undefined until `prepare()` or when the boards domain is down. */
   #boardStore:
     | { writes: BoardWrites; boards: ProjectBoardCache; projects: FactoryProjectsStorage; audit: AuditDomain }
@@ -802,12 +796,16 @@ export class MastraFactory {
     if (config.platform?.github) assertNoRuleOverrides('MastraFactory platform.github', config.platform.github);
     if ('intake' in config) {
       throw new Error(
-        "MastraFactory: 'intake' was removed. New projects use the intake order; to force an evaluator on every " +
-          'project set FACTORY_INTAKE_EVALUATOR (`intake-order` or `route-list`) on every replica.',
+        "MastraFactory: 'intake' was removed. Every project files new items by its intake order and intake rules.",
       );
     }
     this.#skills = assertFactorySkills(config.skills);
-    this.#forcedIntake = intakeEvaluatorFrom(process.env);
+    if (process.env.FACTORY_INTAKE_EVALUATOR) {
+      console.warn(
+        '[factory] FACTORY_INTAKE_EVALUATOR is no longer read: every project files new items by its intake order. ' +
+          'An item no intake rule takes is Not routed.',
+      );
+    }
     for (const problem of findBoardSkillProblems(this.#boards, this.#skills)) {
       console.warn(`[factory] ${problem}`);
     }
@@ -1007,7 +1005,7 @@ export class MastraFactory {
     // Tokens issued for the MCP endpoint are refused on every other route, and
     // so is any audience-bound token where the provider doesn't check `aud`.
     const authOptions = {
-      mcpResource: factoryMcpResource(publicOrigin),
+      mcpResources: factoryMcpResources(publicOrigin),
       refuseAudienceBoundTokens: (provider: IMastraAuthProvider) =>
         provider instanceof MastraAuthWorkos || provider instanceof MastraAuthStudio,
     };
@@ -1791,7 +1789,6 @@ export class MastraFactory {
       audit: auditStorage,
       boards: boards,
       // Kept without stored boards too, so intake order refuses rather than files where it can't decide.
-      intakeEvaluator: this.#forcedIntake,
       ...(this.#projectBoards
         ? {
             intakeRoutes: storedBoardsStorage,
@@ -2077,6 +2074,7 @@ export class MastraFactory {
       resolveReviewedChangeRequest({
         requestContext,
         providers: sourceControlToolProviders,
+        workItems: workItemsStorage,
         boundChangeRequestId: async () => {
           const resolution = await resolveFactorySessionAddress({ requestContext, storage: workItemsStorage });
           if (!resolution) return undefined;
@@ -2550,11 +2548,23 @@ export class MastraFactory {
             ? buildFactoryMcpRoutes({
                 verifyAccessToken: createMcpTokenVerifier({
                   authorizationServers: mcpAuthorizationServers,
-                  resource: authOptions.mcpResource,
+                  resources: authOptions.mcpResources,
                   ...(workosAuth
                     ? { resolveCaller: createWorkosMcpCallerResolver(workosAuth.getWorkOS().userManagement) }
                     : {}),
                 }),
+                ...(auth
+                  ? {
+                      authenticateBearer: async (token: string, request: Request) => {
+                        const user = await authenticateFactoryBearer(auth, token, request, authOptions);
+                        const userId = getFactoryAuthUserId(user ?? undefined);
+                        if (!user || !userId) return null;
+                        const orgId = getFactoryAuthOrgId(user);
+                        const profile = { name: user.name, email: user.email, avatarUrl: user.avatarUrl };
+                        return { userId, ...(orgId ? { orgId } : {}), profile };
+                      },
+                    }
+                  : {}),
                 publicOrigin,
                 authorizationServers: mcpAuthorizationServers,
                 ...(pinnedOrganizationId ? { organizationId: pinnedOrganizationId } : {}),
@@ -2645,7 +2655,6 @@ export class MastraFactory {
             knowledgeScopes: this.#config.scopes,
             configVersion,
             boardRegistry: boards,
-            intakeEvaluator: this.#forcedIntake,
             ...(this.#projectBoards
               ? {
                   storedBoards: {
@@ -2671,7 +2680,6 @@ export class MastraFactory {
                 openRuns: openRunsStorage,
                 boards: boards,
                 // Kept without stored boards too, so intake order defers arrivals it can't decide.
-                intakeEvaluator: this.#forcedIntake,
                 ...(this.#projectBoards
                   ? {
                       intakeRoutes: storedBoardsStorage,
@@ -2800,9 +2808,14 @@ export class MastraFactory {
               (await this.#prepared?.base.controller.getSession(sessionId))?.stream.isActive() ?? false,
           });
           const boardRunGuard = createBoardRunGuard(() => Object.keys(this.#boardEngineWorkflows ?? {}));
-          // The host's built-in MCP endpoint reads workflow runs without passing the guard, so
+          // The Factory's own MCP server takes `/api/mcp`, so the host's built-in one is off.
+          // Otherwise the built-in endpoint reads workflow runs without passing the guard, so
           // the board engine's workflows are left out of it as well.
-          const boardRunsOffMcp = { mcp: { exclude: { workflows: Object.keys(this.#boardEngineWorkflows ?? {}) } } };
+          const builtinMcp = {
+            mcp: mcpEnabled
+              ? { enabled: false }
+              : { exclude: { workflows: Object.keys(this.#boardEngineWorkflows ?? {}) } },
+          };
           if (!auth) {
             // Auth disabled: no gate. Still prime the sentinel-local custom
             // provider snapshot so model calls see DB rows, then SPA + CORS.
@@ -2818,7 +2831,7 @@ export class MastraFactory {
               ],
               ...cors,
               ...onError,
-              ...boardRunsOffMcp,
+              ...builtinMcp,
             };
           }
 
@@ -2864,7 +2877,7 @@ export class MastraFactory {
             ],
             ...cors,
             ...onError,
-            ...boardRunsOffMcp,
+            ...builtinMcp,
           };
         },
       }),

@@ -1,7 +1,7 @@
 import { knowledgeSearchWords } from '@internal/core/knowledge-compat';
 import { createKnowledgeUlid, KnowledgeNotFoundError } from './base';
-import { knowledgePositionBetween } from './pages';
-import type { KnowledgePage, KnowledgeProvenance, KnowledgeReadScope } from './pages';
+import { knowledgeItemTypeHidden, knowledgePositionBetween } from './pages';
+import type { KnowledgePage, KnowledgePageBodyLink, KnowledgeProvenance, KnowledgeReadScope } from './pages';
 import {
   checkKnowledgeSequenceLightItem,
   checkKnowledgeSequenceMark,
@@ -34,6 +34,7 @@ import type {
   KnowledgeSequenceItemRemoveInput,
   KnowledgeSequenceItemRemoveResult,
   KnowledgeSequenceItemBatchResult,
+  KnowledgeSequenceItemLinkSource,
   KnowledgeSequenceItemUpsertResult,
   KnowledgeSequencePurgeResult,
   KnowledgeSequenceSummary,
@@ -46,6 +47,8 @@ interface State {
   sequences: Map<string, KnowledgeSequenceRecord & { createdAt: Date }>;
   /** By `JSON.stringify([sequenceId, externalId])`. */
   items: Map<string, KnowledgeSequenceItemRecord>;
+  /** Item body links by `JSON.stringify([sequenceId, itemId])`. */
+  itemLinks: Map<string, KnowledgePageBodyLink[]>;
 }
 
 type PageLookup = (id: string, read?: KnowledgeReadScope) => { page: KnowledgePage; readable: boolean } | undefined;
@@ -95,7 +98,7 @@ function compare(a: OrderKey, b: OrderKey): number {
  * rolls them back by restoring {@link snapshot}.
  */
 export class InMemoryKnowledgeSequencesStorage extends KnowledgeSequencesStorage {
-  #s: State = { sequences: new Map(), items: new Map() };
+  #s: State = { sequences: new Map(), items: new Map(), itemLinks: new Map() };
   /** Page placement and item writes share the same per-sequence queue. */
   #writes = new Map<string, Promise<void>>();
 
@@ -208,13 +211,14 @@ export class InMemoryKnowledgeSequencesStorage extends KnowledgeSequencesStorage
     return {
       sequences: structuredClone(this.#s.sequences),
       items: new Map([...this.#s.items].map(([key, item]) => [key, copy(item)])),
+      itemLinks: structuredClone(this.#s.itemLinks),
     };
   }
   restore(state: State): void {
     this.#s = state;
   }
   clear(): void {
-    this.#s = { sequences: new Map(), items: new Map() };
+    this.#s = { sequences: new Map(), items: new Map(), itemLinks: new Map() };
   }
 
   #liveSequence(sequenceId: string): KnowledgeSequenceRecord {
@@ -275,9 +279,17 @@ export class InMemoryKnowledgeSequencesStorage extends KnowledgeSequencesStorage
     return this.getSequence({ pageId: sequenceId });
   }
 
-  /** Unstamped, or a stamp scope is live and readable under `read`. */
+  /**
+   * Its type isn't hidden in its sequence's home scope, and it is unstamped or a stamp scope is live
+   * and readable under `read`.
+   */
   #stampVisible(item: KnowledgeSequenceItemRecord, read: KnowledgeReadScope): boolean {
-    if (read === 'all' || item.stampScopeIds === null) return true;
+    if (read === 'all') return true;
+    if (item.type && read.hiddenItemTypes?.length) {
+      const home = this.lookup(this.lookup(item.sequenceId)?.page.scopeId ?? '')?.page;
+      if (!home || knowledgeItemTypeHidden(home, item.type, read)) return false;
+    }
+    if (item.stampScopeIds === null) return true;
     return item.stampScopeIds.some(id => {
       const found = this.lookup(id, read);
       return !!found?.readable && found.page.isScope && !found.page.deletedAt;
@@ -372,7 +384,10 @@ export class InMemoryKnowledgeSequencesStorage extends KnowledgeSequencesStorage
         },
         { refusals: input.refusals },
       );
-      for (const { item } of writes) this.#s.items.set(keyOf(sequenceId, item.externalId), copy(item));
+      for (const { item, bodyLinks } of writes) {
+        this.#s.items.set(keyOf(sequenceId, item.externalId), copy(item));
+        if (bodyLinks) this.#setItemLinks(sequenceId, item.id, bodyLinks);
+      }
       if (input.activity && knowledgeSequenceWriteChanged(results))
         this.pages.logSequenceUpdated(sequenceId, input.activity);
       return results;
@@ -515,9 +530,119 @@ export class InMemoryKnowledgeSequencesStorage extends KnowledgeSequencesStorage
     }
     const batch = [...this.#s.items.entries()].filter(([, item]) => item.sequenceId === input.sequenceId);
     const purged = batch.slice(0, input.limit);
-    for (const [key] of purged) this.#s.items.delete(key);
+    for (const [key, item] of purged) {
+      this.#s.items.delete(key);
+      this.#s.itemLinks.delete(keyOf(input.sequenceId, item.id));
+    }
     const done = purged.length === batch.length;
     if (done) this.#s.sequences.delete(input.sequenceId);
     return { purgedIds: purged.map(([, item]) => item.id), done };
+  }
+
+  #setItemLinks(sequenceId: string, itemId: string, bodyLinks: KnowledgePageBodyLink[]): void {
+    const key = keyOf(sequenceId, itemId);
+    if (bodyLinks.length === 0) this.#s.itemLinks.delete(key);
+    else
+      this.#s.itemLinks.set(
+        key,
+        bodyLinks.map(link => ({ ...link })),
+      );
+  }
+
+  async replaceItemLinks(input: {
+    sequenceId: string;
+    itemId: string;
+    expectedVersion?: number;
+    bodyLinks: KnowledgePageBodyLink[];
+  }) {
+    if (input.expectedVersion !== undefined) {
+      const item = [...this.#s.items.values()].find(
+        item => item.sequenceId === input.sequenceId && item.id === input.itemId,
+      );
+      if (!item || item.version !== input.expectedVersion) return;
+    }
+    this.#setItemLinks(input.sequenceId, input.itemId, input.bodyLinks);
+  }
+
+  async listItemLinkSources(input: {
+    refs?: string[];
+    toPageIds?: string[];
+    sequenceIds?: string[];
+    after?: KnowledgeSequenceItemLinkSource;
+    limit?: number;
+  }): Promise<KnowledgeSequenceItemLinkSource[]> {
+    const refs = new Set(input.refs ?? []);
+    const targets = new Set(input.toPageIds ?? []);
+    const sequenceIds = new Set(input.sequenceIds ?? []);
+    const after = input.after;
+    const sources: KnowledgeSequenceItemLinkSource[] = [];
+    // A removed item keeps its link rows but is never re-resolved, so it must not take a repair slot.
+    const live = new Set<string>();
+    for (const item of this.#s.items.values()) if (!item.deletedAt) live.add(keyOf(item.sequenceId, item.id));
+    for (const [key, links] of this.#s.itemLinks) {
+      if (!live.has(key)) continue;
+      if (
+        (links.length > 0 && sequenceIds.has((JSON.parse(key) as [string, string])[0])) ||
+        links.some(
+          link =>
+            [...refs].some(ref => link.ref === ref || link.ref.startsWith(`${ref}@`)) ||
+            (link.toPageId !== null && targets.has(link.toPageId)),
+        )
+      ) {
+        const [sequenceId, itemId] = JSON.parse(key) as [string, string];
+        if (after && (sequenceId < after.sequenceId || (sequenceId === after.sequenceId && itemId <= after.itemId)))
+          continue;
+        sources.push({ sequenceId, itemId });
+      }
+    }
+    sources.sort((a, b) =>
+      a.sequenceId === b.sequenceId ? (a.itemId < b.itemId ? -1 : 1) : a.sequenceId < b.sequenceId ? -1 : 1,
+    );
+    return input.limit === undefined ? sources : sources.slice(0, input.limit);
+  }
+
+  /** Live items `read` may see, with their resolved body links. */
+  #linkingItems(
+    read: KnowledgeReadScope,
+  ): Array<{ item: KnowledgeSequenceItemRecord; links: KnowledgePageBodyLink[] }> {
+    const byId = new Map<string, KnowledgeSequenceItemRecord>();
+    for (const item of this.#s.items.values()) byId.set(keyOf(item.sequenceId, item.id), item);
+    const found: Array<{ item: KnowledgeSequenceItemRecord; links: KnowledgePageBodyLink[] }> = [];
+    for (const [key, links] of this.#s.itemLinks) {
+      const item = byId.get(key);
+      if (item && !item.deletedAt && this.#s.sequences.has(item.sequenceId) && this.#stampVisible(item, read)) {
+        found.push({ item, links });
+      }
+    }
+    return found;
+  }
+
+  itemLinks(read: KnowledgeReadScope): Array<{ sequenceId: string; itemId: string; links: KnowledgePageBodyLink[] }> {
+    return this.#linkingItems(read).map(({ item, links }) => ({ sequenceId: item.sequenceId, itemId: item.id, links }));
+  }
+
+  /** Whether a link's target is still there for `read`: a link to an item needs the item live and readable. */
+  targetVisible(read: KnowledgeReadScope): (link: KnowledgePageBodyLink) => boolean {
+    const visible = new Set<string>();
+    for (const item of this.#s.items.values()) {
+      if (!item.deletedAt && this.#s.sequences.has(item.sequenceId) && this.#stampVisible(item, read)) {
+        visible.add(keyOf(item.sequenceId, item.id));
+      }
+    }
+    return link => !link.toItemId || (link.toPageId !== null && visible.has(keyOf(link.toPageId, link.toItemId)));
+  }
+
+  itemLinkEdges(read: KnowledgeReadScope): Array<{ fromPageId: string; toPageId: string; count: number }> {
+    const targetVisible = this.targetVisible(read);
+    // One edge per linking item and target, whatever the ref's count: an item links a page or doesn't.
+    return this.#linkingItems(read).flatMap(({ item, links }) =>
+      [...new Set(links.flatMap(link => (link.toPageId === null || !targetVisible(link) ? [] : [link.toPageId])))].map(
+        toPageId => ({
+          fromPageId: item.sequenceId,
+          toPageId,
+          count: 1,
+        }),
+      ),
+    );
   }
 }

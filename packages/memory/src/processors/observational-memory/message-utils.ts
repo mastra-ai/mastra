@@ -27,7 +27,7 @@ export function withDurableObservationCursor(record: ObservationalMemoryRecord):
   const messageIds = [
     ...new Set([
       ...(existing?.lastObservedAt === lastObservedAt ? existing.messageIds : []),
-      ...(record.observedMessageIds ?? []),
+      ...(Array.isArray(record.observedMessageIds) ? record.observedMessageIds : []),
     ]),
   ];
   return {

@@ -2,14 +2,12 @@
 //
 //   // oxlint.config.ts
 //   import { recommended } from '@mastra/playground-ui/oxlint';
-//   export default defineConfig({
-//     jsPlugins: ['@mastra/playground-ui/oxlint'],
-//     rules: { ...recommended },
-//   });
+//   export default defineConfig({ extends: [recommended] });
 //
 // Rules (plugin name `playground-ui`):
 //   playground-ui/icon-button-size   a <Button> holding only an icon uses an `icon-*` size
 //   playground-ui/button-icon-prop   an icon beside a <Button>'s label is its `icon` / `iconEnd`, not a child
+//   playground-ui/icon-size-from-parent  an icon takes its size from its parent, an <Icon size> or size-icon-*
 //   playground-ui/button-loading     a <Button> shows loading through `loading`, not a Spinner or spinning icon inside
 //   playground-ui/text-role          typography comes from a DS text role, not Tailwind's text-sm / text-[13px]
 //   playground-ui/txt-tone           ink on <Txt> is its `tone` prop, not a text-* colour class
@@ -20,12 +18,17 @@
 //   playground-ui/no-text-layout-spacing  layout comes from a gap, not repeated spaces or NBSPs in copy
 //   playground-ui/no-page-width      a page takes its width from PageLayout, not a centred max-w-* column
 //   playground-ui/page-layout-props  every PageLayout names a variant and passes only the props that variant takes
+//   playground-ui/no-page-spacing    a page adds no padding around PageLayout's body; sections stack with gap-6
 //   playground-ui/date-locale        dates and times follow the browser's locale and clock, not a pinned one
 //   playground-ui/spacing-scale      padding, margin and gap step along the spacing ladder (gap-4, not gap-5 or p-[13px])
 //   playground-ui/no-ds-class-override  a design system component's className only places it; its look comes from its props
 //   playground-ui/disclosure-chevron a chevron that moves as its trigger opens is <DisclosureChevron>, not a hand-rotated icon
 
+import { fileURLToPath } from 'node:url';
 import { noTextLayoutSpacing, noTextSeparators } from './copy-rules.js';
+import { spacingScale } from './spacing-scale.js';
+
+export { spacingScale };
 
 // Each option is { selector, message }: report every node an esquery selector matches.
 function selectorRule(selectors) {
@@ -592,7 +595,7 @@ function disclosureChevron(context) {
 // Typography must come from a DS text role (text-title, text-body, text-label…, or <Txt>). Tailwind's own
 // sizes stay defined as a safety net only; the roles live in playground-ui's theme/typography.css.
 const TEXT_ROLE_PATTERN = '(^|\\s|:)text-(xs|sm|base|lg|xl|\\dxl)(\\s|$)|text-\\[\\d[^\\]]*(px|rem)\\]';
-const TEXT_ROLE_MESSAGE = 'Use a DS text role (text-title / text-body / text-label / text-caption…) — see Txt.';
+const TEXT_ROLE_MESSAGE = 'Use a DS text role (text-title / text-body / text-label / text-caption…). See Txt.';
 const textRole = selectorRule(() =>
   classStrings(TEXT_ROLE_PATTERN).map(selector => ({ selector, message: TEXT_ROLE_MESSAGE })),
 );
@@ -1007,7 +1010,6 @@ function dateLocale(context) {
 // Allowed off the ladder: auto, a CSS variable (`p-(--gutter)`, `p-[var(--gutter)]`), calc(), and an em
 // offset that aligns to the text beside it (`-mt-[.3em]`).
 // Options: { scale: ['0', 'px', '0.5', …] }, the rungs to allow.
-export const spacingScale = ['0', 'px', '0.5', '1', '1.5', '2', '3', '4', '6', '8', '12', '16'];
 
 const SPACING_CLASS = /^(-?)(p[xytrblse]?|m[xytrblse]?|gap-[xy]|gap|space-[xy])-(.+)$/;
 const CLASS_CALLEES = new Set(['cn', 'clsx', 'cva', 'cx', 'twMerge', 'twJoin', 'classNames']);
@@ -1386,45 +1388,42 @@ const plugin = {
   },
 };
 
-export const copyRules = {
-  'playground-ui/no-text-separators': 'error',
-  'playground-ui/no-text-layout-spacing': 'error',
-};
+const withLevel = (rules, level) => Object.fromEntries(rules.map(rule => [`playground-ui/${rule}`, level]));
 
-export const pageRules = {
-  'playground-ui/no-page-width': 'error',
-};
-
-// Part of `recommended`. Still exported for configs that list it on its own.
-export const spacingRules = {
-  'playground-ui/spacing-scale': 'error',
-};
-
-export const copyRuleExclusions = {
-  files: ['**/*.{test,spec,stories,story}.*', '**/{test,tests,__tests__,__mocks__,__fixtures__,fixtures,generated}/**'],
-  rules: Object.fromEntries(Object.keys(copyRules).map(rule => [rule, 'off'])),
-};
-
-// Every rule at its default options. Spread into `rules`, then turn rules off per glob in `overrides`
-// (tests and stories, for example).
+// Every rule on. An app extends this config and lists only its opt-outs, each with a reason:
+//
+//   import { recommended } from '@mastra/playground-ui/oxlint';
+//   export default defineConfig({
+//     extends: [recommended],
+//     overrides: [{ files: ['src/legacy/**'], rules: { 'playground-ui/text-role': 'off' } }],
+//   });
 export const recommended = {
-  'playground-ui/icon-button-size': 'error',
-  'playground-ui/button-icon-prop': 'error',
-  'playground-ui/button-loading': 'error',
-  'playground-ui/icon-size-from-parent': 'error',
-  'playground-ui/text-role': 'error',
-  'playground-ui/txt-tone': 'error',
-  'playground-ui/font-mono': 'error',
-  'playground-ui/no-barrel-imports': 'error',
-  'playground-ui/placeholder-text': 'error',
-  'playground-ui/page-layout-props': 'error',
-  'playground-ui/date-locale': 'error',
-  'playground-ui/no-page-spacing': 'error',
-  'playground-ui/spacing-scale': 'error',
-  // Off inside the design system itself, which styles its own parts.
-  'playground-ui/no-ds-class-override': 'error',
-  'playground-ui/disclosure-chevron': 'error',
-  ...copyRules,
+  // Absolute, so the plugin loads from this package whichever config extends it.
+  jsPlugins: [fileURLToPath(new URL('./index.js', import.meta.url))],
+  rules: withLevel(Object.keys(plugin.rules), 'error'),
+  overrides: [
+    {
+      // A story frames a component for the canvas: a centred demo column, sample copy, a glyph at a raw size.
+      files: ['**/*.{stories,story}.*'],
+      rules: withLevel(
+        [
+          'text-role',
+          'txt-tone',
+          'font-mono',
+          'icon-size-from-parent',
+          'no-page-width',
+          'no-text-separators',
+          'no-text-layout-spacing',
+        ],
+        'off',
+      ),
+    },
+    {
+      // Tests, mocks, fixtures and generated code aren't UI anyone sees.
+      files: ['**/*.{test,spec}.*', '**/{e2e,test,tests,__tests__,__mocks__,__fixtures__,fixtures,generated}/**'],
+      rules: withLevel(Object.keys(plugin.rules), 'off'),
+    },
+  ],
 };
 
 export default plugin;

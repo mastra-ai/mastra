@@ -4,6 +4,7 @@ import type { KnowledgeStorage, KnowledgeSequencesStorage } from '../../storage/
 import { InMemoryStore } from '../../storage/mock';
 import { knowledgeMemoryScopes } from '../declarations';
 import { Knowledge } from '../index';
+import { refreshKnowledgeLinksTo } from '../links';
 import { KnowledgeSchemaRuntime } from '../schema-runtime';
 import { agentRunContext } from './agent-run-context';
 
@@ -87,6 +88,79 @@ describe('knowledge_sequence: agents write their own items', () => {
     expect(await sam()('knowledge_sequence', { op: 'remove', item: direct.ref, version: direct.version })).toEqual({
       removed: direct.ref,
     });
+  });
+
+  it('indexes [[links]] in the item body on append and edit', async () => {
+    const log = await sequence('Deploys');
+    const runbook = (await sam()('knowledge_page', { op: 'write', scope: 'org:acme', name: 'Runbook', body: 'Steps.' }))
+      .page;
+    const rota = (await sam()('knowledge_page', { op: 'write', scope: 'org:acme', name: 'Rota', body: 'Who.' })).page;
+    const into = async (pageId: string) =>
+      (await store.listPageLinks({ pageIds: [pageId], read: 'all' as never, direction: 'in' })).map(link => [
+        link.fromPageId,
+        link.kind,
+      ]);
+    const { item } = await sam()('knowledge_sequence', { op: 'append', in: log.ref, body: 'see [[Runbook]]' });
+    expect(await into(runbook.id)).toEqual([[log.id, 'body']]);
+    await sam()('knowledge_sequence', { op: 'edit', item: item.ref, version: item.version, body: 'ask [[Rota]]' });
+    expect(await into(runbook.id)).toEqual([]);
+    expect(await into(rota.id)).toEqual([[log.id, 'body']]);
+  });
+
+  it.each(['append', 'edit'])('returns the saved item when the link refresh after it fails (%s)', async op => {
+    const log = await sequence('Deploys');
+    const previous =
+      op === 'edit' ? (await sam()('knowledge_sequence', { op: 'append', in: log.ref, body: 'initial' })).item : null;
+    const warnings: string[] = [];
+    (knowledge as any).logger = {
+      warn: (message: string) => warnings.push(message),
+      debug() {},
+      info() {},
+      error() {},
+    };
+    // The item and its first links commit inside the transaction; only the refresh after it fails.
+    sequences.replaceItemLinks = async () => {
+      throw new Error('store went away');
+    };
+    const written =
+      op === 'append'
+        ? await sam()('knowledge_sequence', { op: 'append', in: log.ref, body: 'see [[Runbook]]' })
+        : await sam()('knowledge_sequence', {
+            op: 'edit',
+            item: previous.ref,
+            version: previous.version,
+            body: 'see [[Runbook]]',
+          });
+    expect(written.item).toMatchObject({ body: 'see [[Runbook]]' });
+    expect(written.warning).toContain('knowledge.reindexLinks()');
+    expect(warnings.some(message => message.includes('knowledge.reindexLinks()'))).toBe(true);
+  });
+
+  it.each(['append', 'edit'])('reconciles links when a target renames before the item publishes (%s)', async op => {
+    const log = await sequence('Deploys');
+    const runbook = (await sam()('knowledge_page', { op: 'write', scope: 'org:acme', name: 'Runbook', body: 'Steps.' }))
+      .page;
+    const previous =
+      op === 'edit' ? (await sam()('knowledge_sequence', { op: 'append', in: log.ref, body: 'initial' })).item : null;
+    const transaction = store.transaction.bind(store);
+    store.transaction = async fn => {
+      store.transaction = transaction;
+      const target = (await store.getPage({ id: runbook.id, read: 'all' }))!;
+      const renamed = await store.updatePage({
+        id: target.id,
+        expectedVersion: target.version,
+        name: 'Renamed',
+        provenance: { author: 'user:alex' },
+      });
+      await refreshKnowledgeLinksTo(store, [renamed]);
+      return transaction(fn);
+    };
+    await sam()('knowledge_sequence', {
+      op,
+      ...(previous ? { item: previous.ref, version: previous.version } : { in: log.ref }),
+      body: 'see [[Runbook]]',
+    });
+    expect(await store.listPageLinks({ pageIds: [runbook.id], read: 'all', direction: 'in' })).toEqual([]);
   });
 
   it('refuses a write when the sequence page moves to another scope after the role check', async () => {
