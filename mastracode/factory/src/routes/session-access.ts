@@ -215,13 +215,17 @@ export function createSessionAccessGuard({
   return async (c, next) => {
     if (!auth.enabled()) return next();
     const ctx = c as unknown as Context;
+    // A read-scoped key only reads: it watches a session through the session's
+    // GET routes, which resume one without starting a conversation. Opening one
+    // can start a session, a thread, or switch the shared session's thread.
+    if (ctx.req.method === 'POST' && CREATE_SESSION_PATH.test(ctx.req.path) && isReadScopedKey(ctx)) {
+      return c.json(READ_ONLY_REFUSAL, 403);
+    }
     const target = await addressed(ctx);
     if (!target) return c.json({ error: 'The query and body must name the same session' }, 400);
     const isMemory = MEMORY_PATH.test(ctx.req.path);
     const isActiveRuns = ctx.req.method === 'GET' && ACTIVE_RUNS_PATH.test(ctx.req.path);
-    const readKeyOpens = ctx.req.method === 'POST' && CREATE_SESSION_PATH.test(ctx.req.path) && isReadScopedKey(ctx);
-    if (!target.sessionIds.length && !target.resourceIds.length && !isMemory && !isActiveRuns && !readKeyOpens)
-      return next();
+    if (!target.sessionIds.length && !target.resourceIds.length && !isMemory && !isActiveRuns) return next();
 
     await auth.ensureUser(ctx);
     const viewer = auth.tenant(ctx);
@@ -231,18 +235,6 @@ export function createSessionAccessGuard({
     }
     for (const resourceId of target.resourceIds) {
       if (!(await canReachResource(resourceId, viewer))) return c.json({ error: 'Session not found' }, 404);
-    }
-    if (readKeyOpens) {
-      // Opening a session is how a read-only caller watches one. A read-scoped
-      // key may only attach to a session that is running, on the thread it's
-      // on: opening any other starts one (or brings a stored one back), and
-      // naming a thread switches the shared session's thread.
-      const running = async (sessionId: string) => Boolean(await controller()?.getSession(sessionId));
-      const opensRunning =
-        target.sessionIds.length > 0 && (await Promise.all(target.sessionIds.map(running))).every(Boolean);
-      if ((await bodyValue(ctx, 'threadId')) !== undefined || !opensRunning) {
-        return c.json(READ_ONLY_REFUSAL, 403);
-      }
     }
     if (await switchesModel(ctx)) {
       for (const sessionId of target.sessionIds) {

@@ -4,7 +4,7 @@
 
 The Factory now gives every caller one of three access levels, and refuses what their level doesn't allow:
 
-- **Read:** look at the Factory. Readers can make `GET` requests, mark their own attention items read, archived or restored, dry-run intake, and open a session to watch it (a `factory:read` key only a running session, without naming a thread). Over MCP they get only the lookup tools. Anything else answers `403 { "error": "read_only" }`.
+- **Read:** look at the Factory. Readers can make `GET` requests, mark their own attention items read, archived or restored, dry-run intake, and open a session to watch it (a `factory:read` key watches through the session's `GET` routes instead, since opening can start a session or a thread). Over MCP they get only the lookup tools. Anything else answers `403 { "error": "read_only" }`.
 - **Write:** also start sessions, move cards, answer approvals, and change their own settings.
 - **Admin:** also change the Factory's settings: the project, its environment, sandbox variables and source control. Others get `403 { "error": "organization_admin_required" }`.
 

@@ -65,7 +65,7 @@ function buildApp(
     apiKeyPermissions?: string[];
     organizationRoles?: Record<string, string[]>;
   },
-  options: { authEnabled?: boolean; running?: string[] } = {},
+  options: { authEnabled?: boolean } = {},
 ) {
   const app = new Hono();
   app.use('*', async (c, next) => {
@@ -89,16 +89,7 @@ function buildApp(
           return projects.get(id) === orgId ? ({ id, orgId } as never) : null;
         },
       },
-      controller: () =>
-        options.running
-          ? {
-              ...controller,
-              getSession: async (id: string) =>
-                options.running?.includes(id)
-                  ? ({ identity: { getResourceId: () => threadResources.get(id) ?? id } } as never)
-                  : undefined,
-            }
-          : controller,
+      controller: () => controller,
     }),
   );
   // Downstream handlers echo the body the way the Mastra server adapter reads
@@ -172,11 +163,8 @@ describe('canViewSourceControlSession', () => {
 });
 
 describe('createSessionAccessGuard', () => {
-  it('lets a read-scoped key watch a running session, but not switch its thread, start one, or bring one back', async () => {
-    const reader = buildApp(
-      { workosId: 'teammate', organizationId: 'org-1', apiKeyPermissions: ['factory:read'] },
-      { running: [SHARED_ID] },
-    );
+  it('keeps a read-scoped key to watching sessions, never opening one', async () => {
+    const reader = buildApp({ workosId: 'teammate', organizationId: 'org-1', apiKeyPermissions: ['factory:read'] });
     const open = (body: Record<string, unknown>) =>
       reader.request('/api/agent-controller/code/sessions', {
         method: 'POST',
@@ -184,10 +172,10 @@ describe('createSessionAccessGuard', () => {
         body: JSON.stringify(body),
       });
 
-    expect((await open({ sessionId: SHARED_ID })).status).toBe(200);
+    // Opening can start a session or a thread, or switch the shared session's thread, so it's refused whatever it names.
     for (const body of [
+      { sessionId: SHARED_ID },
       { sessionId: SHARED_ID, threadId: 'another-thread' },
-      // Saved but not running: opening it would start it again.
       { sessionId: FACTORY_OWNED_ID },
       { sessionId: '00000000-0000-4000-8000-0000000000b1' },
       { resourceId: FACTORY_ID },
@@ -200,6 +188,8 @@ describe('createSessionAccessGuard', () => {
         message: 'Your access to this Factory is read-only.',
       });
     }
+    // Watching goes through the session's GET routes.
+    expect((await reader.request(`/api/agent-controller/code/sessions/${SHARED_ID}/stream`)).status).toBe(200);
 
     // People act as themselves: a viewer opens sessions the way the UI does, and a writing key isn't held back.
     const viewer = buildApp({
