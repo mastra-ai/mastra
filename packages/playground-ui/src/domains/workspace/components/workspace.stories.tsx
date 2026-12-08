@@ -1,12 +1,11 @@
-import { MastraReactProvider } from '@mastra/react';
 import type { Meta, StoryObj } from '@storybook/react-vite';
-import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
 import { useState } from 'react';
-import { WorkspaceTreeView } from './workspace-tree-view';
+import { ROOT_PATH } from '../path';
+import { useWorkspaceContext } from './use-workspace-context';
+import { Workspace } from './workspace';
+import type { WorkspaceImageSourceProps } from './workspace-file-preview';
+import type { WorkspaceFolderListing } from './workspace-tree-rows';
 import { TooltipProvider } from '@/ds/components/Tooltip';
-
-const BASE_URL = 'http://localhost:4111';
-const WORKSPACE_ID = 'story-workspace';
 
 const day = (index: number) => `2026-11-${String(index + 1).padStart(2, '0')}`;
 
@@ -111,7 +110,7 @@ for (let i = 0; i < LOG_COUNT; i++) {
 }
 
 function listDirectory(dir: string) {
-  const prefix = dir === '.' ? '' : `${dir}/`;
+  const prefix = dir === ROOT_PATH ? '' : `${dir}/`;
   const entries = new Map<string, 'file' | 'directory'>();
   for (const path of [...files.keys(), UNREADABLE_FILE]) {
     if (!path.startsWith(prefix)) continue;
@@ -121,45 +120,62 @@ function listDirectory(dir: string) {
   return [...entries].map(([name, type]) => ({ name, type }));
 }
 
-const storyFetch: typeof fetch = async input => {
-  const url = new URL(new Request(input).url);
-  const path = url.searchParams.get('path') ?? '.';
-  if (url.pathname.endsWith('/fs/list')) return Response.json({ path, entries: listDirectory(path) });
-  if (url.pathname.endsWith('/fs/read')) {
-    await new Promise(resolve => setTimeout(resolve, 150));
-    const file = files.get(path);
-    return file
-      ? Response.json({ path, type: 'file', ...file })
-      : Response.json({ error: `${path} could not be read` }, { status: 500 });
-  }
-  return Response.json({ error: 'Unsupported' }, { status: 501 });
-};
+/** Plays the host: every open folder is listed at once. */
+function StoryTree() {
+  const { expandedFolders } = useWorkspaceContext();
+  const listings = new Map(
+    expandedFolders.map((path): [string, WorkspaceFolderListing] => [
+      path,
+      { status: 'loaded', entries: listDirectory(path) },
+    ]),
+  );
+  return <Workspace.Tree root={listDirectory(ROOT_PATH)} listings={listings} onCreateDirectory={() => {}} />;
+}
+
+/** Plays the host's image loader for the images a markdown file links. */
+function StoryImage({ path, ...props }: WorkspaceImageSourceProps) {
+  const file = files.get(path);
+  if (!file) return <Workspace.ImagePlaceholder alt={props.alt} />;
+  return <Workspace.Image file={file} {...props} />;
+}
+
+/** Plays the host: reads the open file, or says it could not. */
+function StoryFile({ path }: { path: string }) {
+  const file = files.get(path);
+  if (!file) return <Workspace.FileError error={new Error(`${path} could not be read`)} />;
+  return <Workspace.FilePreview file={{ path, ...file }} workspaceImage={StoryImage} />;
+}
 
 function Explorer({ initialFile }: { initialFile?: string }) {
-  const [queryClient] = useState(() => new QueryClient({ defaultOptions: { queries: { retry: false } } }));
   const [activeFilePath, setActiveFilePath] = useState(initialFile);
   return (
-    <MastraReactProvider baseUrl={BASE_URL} customFetch={storyFetch}>
-      <QueryClientProvider client={queryClient}>
-        <TooltipProvider>
-          <div className="h-screen">
-            <WorkspaceTreeView
-              workspaceId={WORKSPACE_ID}
-              activeFilePath={activeFilePath}
-              onActiveFileChange={setActiveFilePath}
-              searchFiles={false}
-              searchSkills={false}
-              onCreateDirectory={() => {}}
-            />
-          </div>
-        </TooltipProvider>
-      </QueryClientProvider>
-    </MastraReactProvider>
+    <TooltipProvider>
+      <div className="h-screen">
+        <Workspace.Root activeFilePath={activeFilePath} onActiveFileChange={setActiveFilePath}>
+          <Workspace.Panes>
+            <Workspace.Aside>
+              <Workspace.AsideHeader actions={<Workspace.CreateDirectory onCreateDirectory={() => {}} />}>
+                <Workspace.AsideTitle />
+              </Workspace.AsideHeader>
+              <StoryTree />
+            </Workspace.Aside>
+            <Workspace.ActiveFile>
+              <Workspace.ActiveFileHeader>
+                <Workspace.FilePath />
+              </Workspace.ActiveFileHeader>
+              <Workspace.ActiveFileContent>
+                {activeFilePath ? <StoryFile key={activeFilePath} path={activeFilePath} /> : null}
+              </Workspace.ActiveFileContent>
+            </Workspace.ActiveFile>
+          </Workspace.Panes>
+        </Workspace.Root>
+      </div>
+    </TooltipProvider>
   );
 }
 
 const meta: Meta<typeof Explorer> = {
-  title: 'Domains/Workspace/TreeView',
+  title: 'Domains/Workspace/Workspace',
   component: Explorer,
   parameters: { layout: 'fullscreen' },
 };
@@ -188,3 +204,5 @@ export const ReadError: Story = { args: { initialFile: 'missing.json' } };
 export const HostileStrings: Story = { args: { initialFile: 'edge/hostile-strings.json' } };
 
 export const LargeFolder: Story = { args: { initialFile: 'logs/run-04999.json' } };
+
+export const NoFileOpen: Story = { args: {} };

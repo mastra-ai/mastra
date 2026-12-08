@@ -7,10 +7,10 @@ import type {
   WorkspaceSearchResponse,
 } from '@mastra/client-js';
 import { http, HttpResponse } from 'msw';
+import { TEST_BASE_URL } from '@/test/render';
 
-export const BASE_URL = 'http://localhost:4111';
 export const WORKSPACE_ID = 'ws-1';
-export const WORKSPACE_URL = `${BASE_URL}/api/workspaces/${WORKSPACE_ID}`;
+export const WORKSPACE_URL = `${TEST_BASE_URL}/api/workspaces/${WORKSPACE_ID}`;
 
 export const rootListing: WorkspaceFsListResponse = {
   path: '.',
@@ -83,18 +83,19 @@ export const fileSearchResponse: WorkspaceSearchResponse = {
   results: [{ id: 'README.md#chunk-0', content: '# Hello workspace', score: 0.4 }],
 };
 
+const reviewSkill: SkillSearchResult = {
+  skillName: 'review',
+  source: 'skills/review/SKILL.md',
+  content: '# Review skill',
+  score: 0.9,
+};
+
 /** The server also returns `skillPath`, which the client type does not declare yet. */
+const reviewSkillHit = { ...reviewSkill, skillPath: 'skills/review' };
+
 export const skillSearchResponse: SearchSkillsResponse = {
   query: 'hello',
-  results: [
-    {
-      skillName: 'review',
-      skillPath: 'skills/review',
-      source: 'skills/review/SKILL.md',
-      content: '# Review skill',
-      score: 0.9,
-    } as SkillSearchResult,
-  ],
+  results: [reviewSkillHit],
 };
 
 export const listHandler = (listings: Record<string, WorkspaceFsListResponse>) =>
@@ -140,3 +141,16 @@ export const skillsShHandlers = [
   http.get(`${WORKSPACE_URL}/skills-sh/popular`, () => HttpResponse.json(popularSkills)),
   http.get(`${WORKSPACE_URL}/skills-sh/preview`, () => HttpResponse.json(skillPreview)),
 ];
+
+export const skillsShSearchResponse: RouteResponse<'GET /workspaces/:workspaceId/skills-sh/search'> = {
+  query: 'review',
+  searchType: 'fuzzy',
+  skills: [{ id: 'acme/tools/code-review', name: 'code-review', installs: 1_234, topSource: 'acme/tools' }],
+  count: 1,
+};
+
+export const noSkillsShMatch: RouteResponse<'GET /workspaces/:workspaceId/skills-sh/search'> = {
+  ...skillsShSearchResponse,
+  skills: [],
+  count: 0,
+};
