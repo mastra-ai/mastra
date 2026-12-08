@@ -17,7 +17,7 @@ For each boolean flag, add a 100% release condition with the `distinct_id equals
 
 For `experimental-model`, set the distribution to 100% `stable` and 0% `beta`. Put Alice's 100% condition first and override its variant to `beta`. Add a 100% **Everyone** condition that uses the default distribution.
 
-The agent can take up to three steps by default. To change the limit, set a variant payload with an integer `maxSteps` between 1 and 10. Allow at least two steps for a tool call followed by an answer.
+The agent can take up to three steps by default. To change the limit, set a variant payload with only an integer `maxSteps` between 1 and 10. An invalid payload falls back to the stable variant and the default step limit. Allow at least two steps for a tool call followed by an answer.
 
 ```json
 { "maxSteps": 5 }
