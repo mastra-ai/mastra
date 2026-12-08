@@ -226,6 +226,7 @@ function toViewLine(
   number: number,
   running: boolean,
   repos: Map<string, RepoInfo>,
+  stepFailed: boolean,
 ): BuildLogViewLine {
   const level = (LEVELS as readonly string[]).includes(line.level ?? '') ? (line.level as LogLevel) : undefined;
   const base = {
@@ -250,6 +251,16 @@ function toViewLine(
     return {
       ...base,
       message: `${stepMark(line.result)}${words}${line.result.error ? `: ${line.result.error}` : ''}`,
+    };
+  }
+  // Tools also write progress to stderr, so it reads as a warning unless its step failed.
+  if (line.kind === 'stderr') {
+    return {
+      ...base,
+      message: line.text,
+      content: (
+        <span className={stepFailed ? 'text-destructive-indicator' : 'text-warning-indicator'}>{line.text}</span>
+      ),
     };
   }
   if (!header) return { ...base, message: line.text };
@@ -314,8 +325,17 @@ export function EnvironmentBuildLog({
         repos.set(repoStep.repo, { name: repoName(url), icon: hostIcon(url) });
       }
     }
+    // Whether the step each line belongs to failed, so its stderr reads as the error.
+    let step: BuildLogLine | undefined;
+    const failedStep = parsed.map(line => {
+      if (line.kind === 'step') step = line;
+      return step?.outcome?.status === 'failed';
+    });
     return parsed
-      .map((line, index) => ({ line, view: toViewLine(line, index + 1, line === running, repos) }))
+      .map((line, index) => ({
+        line,
+        view: toViewLine(line, index + 1, line === running, repos, failedStep[index] === true),
+      }))
       .filter(({ line }) => !line.paired || (line.result?.status === 'failed' && line.result.error))
       .map(({ view }) => view);
   }, [lines, live]);
