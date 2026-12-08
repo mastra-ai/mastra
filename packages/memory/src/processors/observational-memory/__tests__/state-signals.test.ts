@@ -1,7 +1,10 @@
 import { MockLanguageModelV2, convertArrayToReadableStream } from '@internal/ai-sdk-v5/test';
 import { Agent, MessageList } from '@mastra/core/agent';
 import { setThreadOMMetadata } from '@mastra/core/memory';
+import { ProcessorStepSchema } from '@mastra/core/processors';
+import type { ProcessorWorkflow } from '@mastra/core/processors';
 import { InMemoryStore } from '@mastra/core/storage';
+import { createStep, createWorkflow } from '@mastra/core/workflows';
 import { describe, expect, it } from 'vitest';
 
 import { Memory } from '../../../index';
@@ -176,6 +179,48 @@ describe('observationalMemory.stateSignals', () => {
     const configured = new ObservationalMemoryStateProcessor(engine);
     const withOwn = await memory.getInputProcessors([omProcessor, configured]);
     expect(withOwn.some(p => p.id === 'observational-memory-state')).toBe(false);
+  });
+
+  it('refuses stateSignals for an OM processor inside a processor workflow instead of dropping the hints', async () => {
+    const storage = new InMemoryStore();
+    const memory = new Memory({ storage });
+    await memory.createThread({ threadId, resourceId });
+    const engine = new ObservationalMemory({
+      storage: (await storage.getStore('memory'))!,
+      memory,
+      model: createCapturingModel([]) as any,
+      stateSignals: true,
+    });
+    const workflow = createWorkflow({
+      id: 'om-workflow',
+      type: 'processor',
+      inputSchema: ProcessorStepSchema,
+      outputSchema: ProcessorStepSchema,
+      options: { validateInputs: false },
+    })
+      .then(createStep(new ObservationalMemoryProcessor(engine, memory)))
+      .commit() as ProcessorWorkflow;
+
+    // Memory cannot read the workflow's engine, so it must not guess one for a state processor.
+    const processors = await memory.getInputProcessors([workflow]);
+    expect(processors.some(p => p.id === 'observational-memory-state')).toBe(false);
+
+    const prompts: PromptMessage[][] = [];
+    const agent = new Agent({
+      id: 'workflow-agent',
+      name: 'workflow-agent',
+      instructions: 'Static instructions',
+      model: createCapturingModel(prompts) as any,
+      memory,
+      inputProcessors: [workflow],
+    });
+    const runOnce = async () => {
+      const stream = await agent.stream('hello', { memory: { thread: threadId, resource: resourceId } });
+      await stream.consumeStream();
+      if (stream.error) throw stream.error;
+    };
+    await expect(runOnce()).rejects.toThrow('`stateSignals` needs Memory to deliver the extracted values');
+    expect(prompts).toHaveLength(0);
   });
 
   it('leaves the system prompt unchanged when only the extracted values change', async () => {

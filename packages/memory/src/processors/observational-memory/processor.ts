@@ -28,6 +28,7 @@ import { getPartKeys } from './observation-turn/step';
 import type { ObservationalMemory } from './observational-memory';
 import { isOmReproCaptureEnabled, safeCaptureJson, writeProcessInputStepReproCapture } from './repro-capture';
 import { idsMarkedForResave, resaveCountedMessagesFor, withMessagesMarkedForResave } from './resave-counted-messages';
+import { hasOMStateDelivery } from './state-processor';
 import { insertTemporalGapMarkers } from './temporal-markers';
 import type { TokenCounterModelContext } from './token-counter';
 import type { ObservationModelContext } from './types';
@@ -348,6 +349,17 @@ export class ObservationalMemoryProcessor implements Processor<'observational-me
         });
 
         return messageList;
+      }
+
+      // With `stateSignals`, this processor leaves extracted values out of its context. Without a paired state
+      // processor they would never reach the model, so refuse instead of dropping them.
+      if (this.engine.stateSignals && !hasOMStateDelivery(this)) {
+        throw new Error(
+          'Observational Memory `stateSignals` needs Memory to deliver the extracted values, but this ' +
+            'ObservationalMemoryProcessor has no state processor. Memory cannot read the engine of an OM processor ' +
+            'inside a processor workflow: configure the ObservationalMemoryProcessor directly in inputProcessors, ' +
+            'or turn `stateSignals` off for its engine.',
+        );
       }
 
       // ── Create turn on first step (or when state is reset) ──

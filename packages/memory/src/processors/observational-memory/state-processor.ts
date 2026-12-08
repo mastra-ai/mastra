@@ -8,6 +8,18 @@ import type { ObservationalMemory } from './observational-memory';
 export const OBSERVATIONAL_MEMORY_STATE_ID = 'observational-memory';
 export const OBSERVATIONAL_MEMORY_STATE_PROCESSOR_ID = 'observational-memory-state';
 
+const omProcessorsWithStateDelivery = new WeakSet<object>();
+
+/** Records that a state processor delivers the extracted values of this OM processor's engine. */
+export function markOMStateDelivery(omProcessor: object): void {
+  omProcessorsWithStateDelivery.add(omProcessor);
+}
+
+/** Whether Memory paired this OM processor with a state processor for its engine. */
+export function hasOMStateDelivery(omProcessor: object): boolean {
+  return omProcessorsWithStateDelivery.has(omProcessor);
+}
+
 /**
  * Delivers Observational Memory's extracted values (current task, suggested response and custom
  * extractors) as a state signal, so they stay out of the system prompt. Enabled by
