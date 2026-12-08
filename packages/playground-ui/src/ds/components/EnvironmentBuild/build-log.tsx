@@ -88,8 +88,15 @@ function repoStepWords(
   return `${text[status]}${command}`;
 }
 
-/** What a repository step does, written after the repository's badge. */
-const ACTIONS: Record<string, string> = { clone: 'Clone', checkout: 'Check out', setup: 'Repo setup', done: 'Finish' };
+type StepState = 'running' | 'ok' | 'failed' | 'none';
+
+/** What a repository step does, written after the repository's badge, in words for how far it got. */
+const ACTIONS: Record<string, Record<StepState, string>> = {
+  clone: { running: 'Cloning', ok: 'Cloned', failed: 'Failed to clone', none: 'Clone' },
+  checkout: { running: 'Checking out', ok: 'Checked out', failed: 'Failed to check out', none: 'Check out' },
+  setup: { running: 'Running setup', ok: 'Ran setup', failed: 'Setup failed', none: 'Repo setup' },
+  done: { running: 'Finish', ok: 'Finish', failed: 'Finish', none: 'Finish' },
+};
 
 type RepoInfo = { name: string; icon: ReactNode };
 
@@ -110,7 +117,7 @@ function RepoBadge({ dir, repo }: { dir: string; repo: RepoInfo | undefined }) {
 }
 
 /** How a step went, in a fixed-width slot at the start of every step line so the step numbers line up. */
-function StepStatus({ status }: { status: 'running' | 'ok' | 'failed' | 'none' }) {
+function StepStatus({ status }: { status: StepState }) {
   return (
     <span className="mr-2 inline-flex w-4 shrink-0 justify-center">
       {status === 'running' && <Spinner size="sm" aria-label="Running" />}
@@ -158,7 +165,7 @@ function StepContent({
       {repoStep ? (
         <>
           <RepoBadge dir={repoStep.repo ?? ''} repo={repo} />
-          <span>{ACTIONS[repoStep.action]}</span>
+          <span>{ACTIONS[repoStep.action]?.[status]}</span>
           {repoStep.action === 'clone' && outcome?.path && <span>&nbsp;into {outcome.path}</span>}
           {repoStep.action === 'checkout' && <span>&nbsp;@ {shortSha(repoStep.args[1])}</span>}
           {repoStep.action === 'setup' && repoStep.args[0] && (
@@ -166,10 +173,8 @@ function StepContent({
               {repoStep.args[0]}
             </Badge>
           )}
-          {status === 'failed' && (
-            <span className="ml-2 font-semibold">
-              failed{outcome?.exitCode !== undefined ? ` with exit code ${outcome.exitCode}` : ''}
-            </span>
+          {repoStep.action === 'setup' && outcome?.exitCode !== undefined && (
+            <span className="ml-2">exit code {outcome.exitCode}</span>
           )}
         </>
       ) : step?.action === 'workspace-setup' || step?.action === 'workspace-done' ? (
