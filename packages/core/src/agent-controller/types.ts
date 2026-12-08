@@ -1298,9 +1298,9 @@ export interface AgentControllerRequestContext<TState = unknown> {
    * the run, or resumes it, reads back what was set here, so a setting changed while the run is in
    * progress cannot give its steps different answers. `set` stores the value's JSON copy and throws
    * for a value that has none. Pins are saved with the run only when set before its first step, for
-   * example from the agent's `model` function. A context derived from this one, such as a forked
-   * subagent's, shares them. Absent when the request is not tied to a run, and for runs started
-   * before pins were recorded.
+   * example from the agent's `model` function. Another run that starts from this run's request
+   * context, such as a woken thread or a subagent run, gets pins of its own. Absent when the request
+   * is not tied to a run, and for runs started before pins were recorded.
    */
   runPins?: {
     get: (key: string) => unknown;

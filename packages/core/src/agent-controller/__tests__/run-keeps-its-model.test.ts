@@ -1,7 +1,7 @@
 import { EventEmitter } from 'node:events';
 
 import { createOpenAI } from '@ai-sdk/openai-v5';
-import { expect, it, vi } from 'vitest';
+import { describe, expect, it, vi } from 'vitest';
 
 import { Agent } from '../../agent';
 import { LeasePubSub } from '../../agent/__tests__/thread-stream-test-utils';
@@ -12,6 +12,7 @@ import { EventEmitterPubSub } from '../../events';
 import { anyToolResult, useLoopScenarioAimock } from '../../loop/test-utils/aimock/aimock-scenario';
 import { Mastra } from '../../mastra';
 import { MockMemory } from '../../memory/mock';
+import type { RequestContext } from '../../request-context';
 import { InMemoryStore } from '../../storage/mock';
 import { AgentController } from '../agent-controller';
 import { createMockWorkspace } from '../test-utils';
@@ -318,14 +319,35 @@ it('a parked run resumed by another server after a model switch continues on its
   }
 }, 30_000);
 
-// A follow-up sent during a run has its options built then, and runs after it. A model fixed when
-// the options were built would give that later run the model selected before the switch.
-it('a follow-up queued during a run takes the model switched to before it starts', async () => {
+// The run after the one that was switched away from is a new run and takes the switch, however it
+// starts. Each of these starts it from something built for, or copied from, the earlier run:
+// - a session follow-up has its options built while the earlier run is in progress;
+// - a message queued on the agent with no options of its own inherits the active run's;
+// - a finished background task wakes the thread with a copy of the request context of the run
+//   that dispatched it.
+// A model fixed when options were built, or kept in a request context that a later run reuses,
+// would give that run the model selected before the switch.
+describe.each(['default', 'evented'] as const)('the run after a model switch (%s engine)', engine => {
+  it.each([
+    'a follow-up queued by the session during the run',
+    'a message queued on the agent during the run',
+    'a background task of the run that finishes after it',
+  ] as const)('takes the new model: %s', startedBy => runAfterSwitch(engine, startedBy), 30_000);
+});
+
+async function runAfterSwitch(
+  engine: 'default' | 'evented',
+  startedBy:
+    | 'a follow-up queued by the session during the run'
+    | 'a message queued on the agent during the run'
+    | 'a background task of the run that finishes after it',
+) {
   const llm = getMock();
   llm.on({ endpoint: 'chat' }, { content: 'Done.' });
   const provider = createOpenAI({ apiKey: 'aimock', baseURL: `${llm.url.replace(/\/+$/, '')}/v1` });
   const storage = new InMemoryStore();
-  let whileTheFirstRunIsPrepared: (() => Promise<void>) | undefined;
+  let whileTheFirstRunIsInItsStep: (() => Promise<void>) | undefined;
+  let firstRunRequestContext: RequestContext | undefined;
   const agent = new Agent({
     id: 'coder',
     name: 'Coder',
@@ -335,12 +357,14 @@ it('a follow-up queued during a run takes the model switched to before it starts
       return provider(controller?.session.modelId || 'no-session');
     },
     memory: new MockMemory({ storage }),
+    ...(engine === 'evented' && { durable: { executionEngine: 'evented' as const } }),
     inputProcessors: [
       {
-        id: 'prepared-run',
-        processInput: async ({ messages }) => {
-          await whileTheFirstRunIsPrepared?.();
-          return messages;
+        id: 'first-run-step',
+        // Runs in each model step, once the run is registered as the thread's active run.
+        processInputStep: async ({ requestContext }) => {
+          firstRunRequestContext ??= requestContext;
+          await whileTheFirstRunIsInItsStep?.();
         },
       },
     ],
@@ -350,24 +374,50 @@ it('a follow-up queued during a run takes the model switched to before it starts
     workspace: createMockWorkspace(),
     modes: [{ id: 'build', name: 'Build', default: true, agent, defaultModelId: 'run-model' }],
   });
-  const mastra = new Mastra({ agents: { agent }, agentControllers: { controller }, storage, logger: false });
+  const mastra = new Mastra({
+    agents: { agent },
+    agentControllers: { controller },
+    storage,
+    ...(engine === 'evented' && { cache: new InMemoryServerCache(), pubsub: new EventEmitterPubSub() }),
+    logger: false,
+  });
   await controller.init();
   const session = await controller.createSession({ id: 'session', ownerId: 'owner', resourceId: 'resource' });
   await session.thread.create();
   const modelsCalled = () => llm.getRequests().map(request => (request.body as { model?: string }).model);
 
+  const thread = { threadId: session.thread.requireId(), resourceId: 'resource' };
+
+  if (engine === 'evented') await mastra.startWorkers();
   try {
-    // With the first run under way, the user queues a follow-up and then picks another model.
-    whileTheFirstRunIsPrepared = async () => {
-      whileTheFirstRunIsPrepared = undefined;
-      await session.followUp({ content: 'And then?' });
+    // With the first run under way, the next one is queued and then the user picks another model.
+    whileTheFirstRunIsInItsStep = async () => {
+      whileTheFirstRunIsInItsStep = undefined;
+      if (startedBy === 'a follow-up queued by the session during the run') {
+        await session.followUp({ content: 'And then?' });
+      }
+      if (startedBy === 'a message queued on the agent during the run') {
+        await agent.queueMessage('And then?', thread).accepted;
+      }
       await session.model.switch('switched-model');
     };
     await session.sendMessage({ content: 'Say done.' });
 
+    if (startedBy === 'a background task of the run that finishes after it') {
+      await agent.__notifyBackgroundTaskFinished({
+        ...thread,
+        taskId: 'task-1',
+        toolCallId: 'call-1',
+        toolName: 'research',
+        status: 'completed',
+        requestContext: firstRunRequestContext,
+      });
+    }
+
     await vi.waitFor(() => expect(modelsCalled()).toHaveLength(2), { timeout: 10_000 });
     expect(modelsCalled()).toEqual(['run-model', 'switched-model']);
   } finally {
+    if (engine === 'evented') await mastra.stopWorkers();
     await mastra.shutdown();
   }
-}, 30_000);
+}

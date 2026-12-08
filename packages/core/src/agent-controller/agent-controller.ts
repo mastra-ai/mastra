@@ -88,7 +88,11 @@ import type {
 } from './types';
 import { createEmptyTokenUsage } from './types';
 import type { ControllerRunBinding, ControllerRunPins } from './worker-run-binding';
-import { CONTROLLER_RUN_BINDING_KEY, restoredWorkerControllerContexts } from './worker-run-binding';
+import {
+  CONTROLLER_ENTRY_FOR_RUN,
+  CONTROLLER_RUN_BINDING_KEY,
+  restoredWorkerControllerContexts,
+} from './worker-run-binding';
 
 type RawThreadBranchMetadata = { state: 'pending' | 'ready'; parentThreadId: string };
 
@@ -2790,11 +2794,6 @@ export class AgentController<TState = {}> {
       run: binding,
       fixRunModelOnRead: () => handedOut,
     });
-    // The binding is saved with the run when the run is prepared. Reading the model then fixes it
-    // for a run whose agent has not read it by that point, such as one with a static model, so
-    // another server still finds the model the run started with.
-    const runSession = (requestContext.get('controller') as AgentControllerRequestContext<TState>).session;
-    Object.defineProperty(binding, 'toJSON', { value: () => (void runSession.modelId, { ...binding }) });
     // Resolve mode-aware instructions at call time so the agent's own
     // instructions are never mutated by the harness.
     // When mode/harness instructions exist, combine them with the agent's
@@ -3349,24 +3348,13 @@ export class AgentController<TState = {}> {
     // A context built for a run reads the model the run started with, not the session's or the
     // thread's current selection: a switch made during the run applies from the next run. The same
     // value reaches the server that started the run, one that rebuilds it and one that resumes it.
-    const run = scope?.run;
-    const fixRunModelOnRead = scope?.fixRunModelOnRead;
-    const runPins = run?.pins;
-    const controllerContext: AgentControllerRequestContext<TState> = {
-      controllerId: this.id,
-      harnessId: this.id,
-      state: view.get(),
-      getState: view.get,
-      setState: view.set,
-      updateState: view.update,
-      getThreadSetting: async key => (await readMetadata())[key],
-      setThreadSetting: persistSetting,
-      isThreadActive: () => session.thread.getId() === threadId && session.identity.getResourceId() === resourceId,
-      threadId,
-      threadOwnerId,
-      resourceId,
-      sessionId: session.identity.getId(),
-      session: {
+    /** The parts of the controller entry that read and write one run's model and pins. */
+    const runParts = (
+      run: ControllerRunPins | undefined,
+      fixRunModelOnRead?: () => boolean,
+    ): Pick<AgentControllerRequestContext<TState>, 'session' | 'runPins'> => {
+      const runPins = run?.pins;
+      const runSession: AgentControllerRequestContext<TState>['session'] = {
         id: session.identity.getId(),
         ownerId: session.identity.getOwnerId(),
         get modeId() {
@@ -3385,7 +3373,46 @@ export class AgentController<TState = {}> {
           set: view.set,
           update: view.update,
         },
-      },
+      };
+      if (run && fixRunModelOnRead) {
+        // The binding is saved with the run when the run is prepared. Reading the model then
+        // fixes it for a run whose agent has not read it by that point, such as one with a static
+        // model, so another server still finds the model the run started with.
+        Object.defineProperty(run, 'toJSON', {
+          configurable: true,
+          value: () => (void runSession.modelId, { ...run }),
+        });
+      }
+      return {
+        session: runSession,
+        ...(runPins && {
+          runPins: {
+            get: key => (Object.hasOwn(runPins, key) ? runPins[key] : undefined),
+            set: (key, value) => {
+              // Stored as its JSON copy, which is what another server reads. A value with no JSON
+              // form would also drop the whole binding from the saved run, so it is refused here.
+              const json = boundedStringify(value);
+              if (json === undefined) throw new Error(`Run pin "${key}" must be JSON-serializable`);
+              runPins[key] = JSON.parse(json);
+            },
+          },
+        }),
+      };
+    };
+    const controllerContext: AgentControllerRequestContext<TState> = {
+      controllerId: this.id,
+      harnessId: this.id,
+      state: view.get(),
+      getState: view.get,
+      setState: view.set,
+      updateState: view.update,
+      getThreadSetting: async key => (await readMetadata())[key],
+      setThreadSetting: persistSetting,
+      isThreadActive: () => session.thread.getId() === threadId && session.identity.getResourceId() === resourceId,
+      threadId,
+      threadOwnerId,
+      resourceId,
+      sessionId: session.identity.getId(),
       abortSignal: scope?.abortSignal ?? (view.isActive() ? session.run.getAbortSignal() : undefined),
       emitEvent: view.emit,
       getSubagentModelId: params => {
@@ -3394,19 +3421,17 @@ export class AgentController<TState = {}> {
         if (typeof perType === 'string') return perType;
         return typeof state.subagentModelId === 'string' ? state.subagentModelId : null;
       },
-      ...(runPins && {
-        runPins: {
-          get: key => (Object.hasOwn(runPins, key) ? runPins[key] : undefined),
-          set: (key, value) => {
-            // Stored as its JSON copy, which is what another server reads. A value with no JSON
-            // form would also drop the whole binding from the saved run, so it is refused here.
-            const json = boundedStringify(value);
-            if (json === undefined) throw new Error(`Run pin "${key}" must be JSON-serializable`);
-            runPins[key] = JSON.parse(json);
-          },
-        },
-      }),
+      ...runParts(scope?.run, scope?.fixRunModelOnRead),
     };
+    // A run that starts from this run's request context reads through an entry of its own; see
+    // `claimControllerRunContext`. Enumerable, so the copies core makes of an entry keep it.
+    Object.assign(controllerContext, {
+      [CONTROLLER_ENTRY_FOR_RUN]: (entry: AgentControllerRequestContext<TState>, run: ControllerRunBinding) => {
+        const own = { ...entry, ...runParts(run, () => true) };
+        this.#executionViews.set(own, executionView);
+        return own;
+      },
+    });
 
     this.#executionViews.set(controllerContext, executionView);
     requestContext.set('controller', controllerContext);
