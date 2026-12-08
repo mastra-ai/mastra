@@ -192,11 +192,16 @@ async function openCheckpoint(settings: Settings, ctx: OuterContext, code: strin
   const evidence = await callEvidence(ctx, toolCallId, code);
   // The latest invocation with this program is this call, when the conversation holds it.
   const current = evidence?.latest?.sameProgram ? evidence : undefined;
+  // The agent runs a tool as soon as the model streams its call, before the step's message joins the
+  // conversation, so a first run usually finds no open invocation of this call yet. It is then the
+  // next one, and the checkpoint must say so: an approved rerun finds the call in the conversation and
+  // compares counts.
+  const holdsThisCall = current !== undefined && !FINISHED_STATES.has(current.latest!.state);
   const store = createCheckpointStore({
     cache: resolveCache(settings.cache, ctx.mastra),
     key: checkpointKey({ resourceId: ctx.agent?.resourceId, runId: ctx.runId, toolCallId, code }),
     ttls: { runningTtlMs: settings.runningCheckpointTtlMs, suspendedTtlMs: settings.suspendedCheckpointTtlMs },
-    invocation: current?.count,
+    invocation: evidence && (holdsThisCall ? evidence.count : evidence.count + 1),
   });
 
   if (current && FINISHED_STATES.has(current.latest!.state)) {
