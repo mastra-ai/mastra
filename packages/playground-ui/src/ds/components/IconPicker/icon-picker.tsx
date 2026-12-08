@@ -21,6 +21,7 @@ import { Tooltip, TooltipContent, TooltipProvider, TooltipTrigger } from '@/ds/c
 import { Txt } from '@/ds/components/Txt';
 import { iconSizeClasses } from '@/ds/icons/icon-size-classes';
 import type { IconSize } from '@/ds/icons/icon-size-classes';
+import { iconTones } from '@/ds/icons/icon-tones';
 import { focusRing, focusRingInset } from '@/ds/primitives/transitions';
 import { cn } from '@/lib/utils';
 
@@ -458,7 +459,7 @@ export function IconPickerGrid({
                   // Dashed, so the default reads as "no icon chosen" even when it draws the same glyph as a catalog icon.
                   className={cn(
                     'border border-dashed border-border',
-                    ICON_COLOR_STYLES.neutral.glyph,
+                    iconTones[ICON_COLOR_STYLES.neutral.tone],
                     !value && ICON_COLOR_STYLES.neutral.tile,
                   )}
                 >
@@ -477,7 +478,7 @@ export function IconPickerGrid({
                     label={iconLabel}
                     pressed={pressed}
                     onPick={() => pickIcon(name)}
-                    className={cn(ICON_COLOR_STYLES[color].glyph, pressed && ICON_COLOR_STYLES[color].tile)}
+                    className={cn(iconTones[ICON_COLOR_STYLES[color].tone], pressed && ICON_COLOR_STYLES[color].tile)}
                   >
                     <Glyph />
                   </GridCell>

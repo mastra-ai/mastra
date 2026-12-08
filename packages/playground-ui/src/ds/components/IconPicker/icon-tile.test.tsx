@@ -32,6 +32,14 @@ describe('IconTile', () => {
     expect([...tileIn(container).classList]).toEqual(expect.arrayContaining(expectedClasses(color)));
   });
 
+  // A control (Button, menu row) inks every glyph inside it that has no tone of its own.
+  it.each(ICON_COLORS)('keeps the %s glyph in its color inside a control', color => {
+    const { container } = render(<IconTile appearance={{ name: 'rocket', color }} fallback={null} />);
+    expect(tileIn(container).querySelector('svg')?.getAttribute('data-tone')).toBe(
+      color === 'neutral' ? 'muted' : color,
+    );
+  });
+
   it('draws the fallback on a neutral tile when there is no appearance', () => {
     const { container } = render(<IconTile appearance={undefined} fallback={<svg data-testid="host-default" />} />);
     expect(screen.getByTestId('host-default')).toBeDefined();

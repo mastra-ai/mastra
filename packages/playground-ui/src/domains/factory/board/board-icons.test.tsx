@@ -2,7 +2,14 @@
 import { cleanup, render, screen } from '@testing-library/react';
 import { afterEach, describe, expect, it } from 'vitest';
 
-import { PhaseIcon, laneHeaderTintClass, laneTintClass, phaseAppearance, phaseColorClass } from './board-icons';
+import {
+  BoardIcon,
+  PhaseIcon,
+  laneHeaderTintClass,
+  laneTintClass,
+  phaseAppearance,
+  phaseColorClass,
+} from './board-icons';
 import type { BoardPhaseKind } from './board-icons';
 
 afterEach(() => {
@@ -88,6 +95,32 @@ describe('PhaseIcon', () => {
     render(<PhaseIcon kind="working" icon={{ name: 'rocket', color: 'orange' }} />);
 
     expect(screen.getByRole('img', { name: 'working phase' })).toBeDefined();
+  });
+
+  // A control (Button, menu row) inks every glyph inside it that has no tone of its own.
+  it.each([
+    [{ name: 'rocket', color: 'orange' }, 'orange'],
+    [null, 'blue'],
+    [{ name: 'rocket', color: 'neutral' }, 'muted'],
+  ] as const)('keeps its color inside a control (%o)', (icon, tone) => {
+    const { container } = render(<PhaseIcon kind="working" icon={icon} decorative />);
+
+    expect(container.querySelector('svg')?.getAttribute('data-tone')).toBe(tone);
+  });
+});
+
+describe('BoardIcon', () => {
+  it('keeps the stored color inside a control', () => {
+    const { container } = render(<BoardIcon icon={{ name: 'bug', color: 'red' }} />);
+
+    expect(container.querySelector('svg')?.getAttribute('data-tone')).toBe('red');
+  });
+
+  it('draws the board glyph in its control ink while the board has no icon', () => {
+    const { container } = render(<BoardIcon icon={null} />);
+
+    expect(glyphOf(container)).toBe('IconKanbanView');
+    expect(container.querySelector('svg')?.hasAttribute('data-tone')).toBe(false);
   });
 });
 

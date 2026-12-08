@@ -4,6 +4,7 @@ import { BOARD_LIST_GROUP_HEADER_SURFACE_CLASS } from './board-layout';
 import { ICON_CATALOG } from '@/ds/components/IconPicker/icon-catalog';
 import { ICON_COLOR_STYLES } from '@/ds/components/IconPicker/icon-color-styles';
 import { IconKanbanView } from '@/ds/icons/central/IconKanbanView';
+import { iconTones } from '@/ds/icons/icon-tones';
 import { cn } from '@/utils/cn';
 
 /** How a phase behaves: waiting on someone, being worked, or finished. Mirrors `@mastra/factory/boards`. */
@@ -92,7 +93,7 @@ export function laneHeaderTintClass(appearance: IconAppearance): string {
 /** A phase's color as text, for marks drawn in `currentColor`. */
 // eslint-disable-next-line react-refresh/only-export-components -- helper intentionally co-located with the components that use it
 export function phaseColorClass(appearance: IconAppearance): string {
-  return ICON_COLOR_STYLES[appearance.color].glyph;
+  return iconTones[ICON_COLOR_STYLES[appearance.color].tone];
 }
 
 export const unfocusedStageClass = 'opacity-30';
@@ -107,7 +108,7 @@ export function PhaseIcon({
 }) {
   const appearance = phaseAppearance({ kind, icon });
   const { Glyph } = ICON_CATALOG[appearance.name];
-  const glyph = <Glyph className={cn('size-icon-md shrink-0', phaseColorClass(appearance))} />;
+  const glyph = <Glyph tone={ICON_COLOR_STYLES[appearance.color].tone} className="size-icon-md shrink-0" />;
   if (decorative || !kind) return glyph;
   return (
     <span role="img" aria-label={`${kind} phase`} className="inline-flex shrink-0">
@@ -121,5 +122,5 @@ export function BoardIcon({ icon, className }: { icon?: StoredIcon | null; class
   const appearance = parseIconAppearance(icon);
   if (!appearance) return <IconKanbanView aria-hidden className={className} />;
   const { Glyph } = ICON_CATALOG[appearance.name];
-  return <Glyph aria-hidden className={cn(ICON_COLOR_STYLES[appearance.color].glyph, className)} />;
+  return <Glyph aria-hidden tone={ICON_COLOR_STYLES[appearance.color].tone} className={className} />;
 }

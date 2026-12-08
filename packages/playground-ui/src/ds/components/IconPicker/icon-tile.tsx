@@ -4,6 +4,7 @@ import { ICON_CATALOG } from './icon-catalog';
 import { ICON_COLOR_STYLES } from './icon-color-styles';
 import { iconSizeClasses } from '@/ds/icons/icon-size-classes';
 import type { IconSize } from '@/ds/icons/icon-size-classes';
+import { iconTones } from '@/ds/icons/icon-tones';
 import { cn } from '@/lib/utils';
 
 export type IconTileProps = Omit<HTMLAttributes<HTMLSpanElement>, 'children'> & {
@@ -30,12 +31,12 @@ export function IconTile({ appearance, fallback, size = 'md', label, className, 
         'inline-flex shrink-0 items-center justify-center rounded-md p-1',
         iconSizeClasses[size],
         style.tile,
-        style.glyph,
+        iconTones[style.tone],
         className,
       )}
       {...props}
     >
-      {Glyph ? <Glyph /> : fallback}
+      {Glyph ? <Glyph tone={style.tone} /> : fallback}
     </span>
   );
 }
