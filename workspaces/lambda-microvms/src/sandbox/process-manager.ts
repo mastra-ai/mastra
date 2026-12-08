@@ -259,7 +259,11 @@ export class LambdaMicrovmProcessHandle extends ProcessHandle {
   /** The VM was destroyed: the process went with it. */
   ended(note: string): void {
     if (this.#exitCode !== undefined) return;
-    this.emitStderr(`\n[${note}]\n`);
+    try {
+      this.emitStderr(`\n[${note}]\n`);
+    } catch {
+      // A caller's onStderr that throws must not stop the VM's other handles ending, or the registry cleanup after them.
+    }
     this.#stopped = true;
     this.#end(137);
     this.#paused?.resume();
@@ -332,8 +336,8 @@ export class LambdaMicrovmProcessManager extends SandboxProcessManager<LambdaMic
 
   override async get(pid: string): Promise<ProcessHandle | undefined> {
     const tracked = this._tracked.get(pid);
-    // A handle on a VM since replaced (ended, 137) comes after a process with that pid in the VM in use now. A stopped
-    // sandbox is not woken for this: its handles stand.
+    // A handle on a VM since replaced (ended, 137) comes after a process with that pid in the VM in use now. Core's
+    // get() starts a stopped sandbox before this runs (resuming its VM), so a handle found here is on the VM in use.
     const now = this.sandbox.microvmId;
     const stale =
       tracked instanceof LambdaMicrovmProcessHandle && now !== undefined && tracked.endpoint.target.microvmId !== now;

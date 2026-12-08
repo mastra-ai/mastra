@@ -696,6 +696,9 @@ describe('LambdaMicrovmSandbox start', () => {
     await expect(make().start({ abortSignal: controller.signal })).rejects.toThrow();
     expect(Date.now() - t).toBeLessThan(1_500);
     expect(count('ResumeMicrovm')).toBe(1);
+    // The abort leaves the shared resume running: a start joins it and returns once it is done, so the next test's
+    // mvm-1 doesn't wait on this one.
+    await make().start();
   });
 
   it("runs the owner's onStart hook on each start, with the outcome, before Mastra uses the VM", async () => {
@@ -768,6 +771,40 @@ describe('LambdaMicrovmSandbox start', () => {
 });
 
 describe('LambdaMicrovmSandbox when the VM ends', () => {
+  it("destroys the VM and forgets it though a handle's onStderr throws at the shutdown notice", async () => {
+    const sandbox = make();
+    const loud = await sandbox.processes.spawn('sleep 30', {
+      onStderr: () => {
+        throw new Error('caller bug');
+      },
+    });
+    const quiet = await sandbox.processes.spawn('sleep 30');
+    await sandbox._destroy();
+    expect(sandbox.status).toBe('destroyed');
+    expect(loud.exitCode).toBe(137);
+    expect(quiet.exitCode).toBe(137);
+    expect(await registry.get('sandbox-1')).toBeUndefined();
+  });
+
+  it('refuses a mount path that is not canonical, before mounting anything', async () => {
+    const sandbox = make();
+    await sandbox.start();
+    const s3 = {
+      id: 'fs-1',
+      name: 'TestFS',
+      provider: 's3',
+      status: 'ready',
+      getMountConfig: () => ({ type: 's3', bucket: 'b', region: 'eu-west-1' }),
+    } as never;
+    for (const [given, canonical] of [
+      ['/data/', '/data'],
+      ['/data/.', '/data'],
+      ['//data', '/data'],
+    ]) {
+      await expect(sandbox.mount(s3, given)).rejects.toThrow(`Use its canonical form, ${canonical}.`);
+    }
+  });
+
   it('cuts what ran there and starts a new VM for the next call', async () => {
     const sandbox = make();
     const h = await sandbox.processes.spawn('sleep 30');
@@ -877,6 +914,20 @@ describe('LambdaMicrovmSandbox when the VM ends', () => {
     });
     expect(count('RunMicrovm')).toBe(1);
     expect(fs.readFileSync(f, 'utf8')).toBe('one\n');
+  });
+
+  it('sends an append cut by a suspend again to the same VM once, and sandboxd applies it once', async () => {
+    const sandbox = make();
+    await sandbox.start();
+    const f = path.join(tmp, 'log.txt');
+    await sandbox.filesystem.writeFile(f, 'one\n');
+    // sandboxd appends, then the VM suspends before its answer gets back: the provider resumes the same VM and sends the
+    // append again with the same request id, which sandboxd answers from the first attempt.
+    aws.vm('mvm-1').suspendBeforeReply = (method, p) => method === 'PUT' && p === '/v1/fs/file';
+    await sandbox.filesystem.appendFile(f, 'two\n');
+    expect(count('ResumeMicrovm')).toBe(1);
+    expect(sandbox.microvmId).toBe('mvm-1');
+    expect(fs.readFileSync(f, 'utf8')).toBe('one\ntwo\n');
   });
 
   it('does not send a write with expectedMtime to a new VM once it may have reached the ended one', async () => {

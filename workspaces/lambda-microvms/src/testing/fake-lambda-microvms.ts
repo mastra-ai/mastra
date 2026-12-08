@@ -240,6 +240,11 @@ export interface FakeVm extends LocalSandboxd {
   inFlight: Set<http.ServerResponse>;
   /** The VM can't be reached though AWS says it runs (stopAnswering): the gateway drops every request unanswered. */
   unreachable?: boolean;
+  /**
+   * The next request this matches reaches sandboxd, then the VM suspends before sandboxd's answer gets back: the
+   * provider sees the connection cut, as when a suspend lands mid-request.
+   */
+  suspendBeforeReply?: (method: string, path: string) => boolean;
 }
 
 /**
@@ -410,9 +415,16 @@ export function createFakeLambdaMicrovms(options: FakeLambdaMicrovmsOptions = {}
       v.inFlight.add(res);
       res.on('close', () => v.inFlight.delete(res));
       const status = isStatus && fake.rewriteStatus;
+      const drop = v.suspendBeforeReply?.(req.method ?? 'GET', new URL(req.url ?? '/', 'http://x').pathname);
+      if (drop) v.suspendBeforeReply = undefined;
       const upstream = http.request(
         { host: '127.0.0.1', port: upstreamPort, method: req.method, path: req.url, headers },
         up => {
+          if (drop) {
+            up.resume();
+            up.on('end', () => void suspend(v));
+            return;
+          }
           if (status && up.statusCode === 200) {
             const chunks: Buffer[] = [];
             up.on('data', (c: Buffer) => chunks.push(c));

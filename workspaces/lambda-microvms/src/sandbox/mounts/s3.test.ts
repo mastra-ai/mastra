@@ -100,6 +100,10 @@ describe('mountS3', () => {
     const mount = c.runs.findIndex(r => r.command.startsWith('s3fs'));
     expect(probed).toBeGreaterThan(mount);
     expect(c.runs.slice(probed).some(r => r.command.includes('/proc/self/mountinfo'))).toBe(false);
+    // And it takes the mount down, so the path isn't left as a mount that fails every call.
+    expect(c.runs.slice(probed + 1).map(r => r.command)).toContain(
+      'fusermount -u /data 2>/dev/null || umount -l /data',
+    );
   });
 
   it('waits for s3fs to start with a bounded stat of the mount root, never a listing, then checks mountinfo', async () => {

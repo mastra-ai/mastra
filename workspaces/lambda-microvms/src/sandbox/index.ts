@@ -35,6 +35,7 @@
  */
 import { AsyncLocalStorage } from 'node:async_hooks';
 import crypto from 'node:crypto';
+import { posix as posixPath } from 'node:path';
 import {
   GetMicrovmCommand,
   LambdaMicrovmsClient,
@@ -88,6 +89,12 @@ function validateMountPath(mountPath: string): void {
     throw new Error(
       `Invalid mount path: ${mountPath}. Must be an absolute path with alphanumeric, dash, dot, underscore, or slash characters only.`,
     );
+  }
+  // The kernel lists a mount by its canonical path: one given otherwise (`/data/`, `/data/.`, `//data`) would mount, then
+  // never match /proc/self/mountinfo, so it would be reported failed and never found again.
+  const canonical = posixPath.normalize(mountPath).replace(/(.)\/$/, '$1');
+  if (canonical !== mountPath) {
+    throw new Error(`Invalid mount path: ${mountPath}. Use its canonical form, ${canonical}.`);
   }
 }
 
@@ -1199,6 +1206,11 @@ export class LambdaMicrovmSandbox extends MastraSandbox {
         }
       }
     } catch (error) {
+      // A mount that attached and then failed its check, and could not be unmounted, is still this sandbox's: its marker
+      // lets reconciliation unmount it, and the next mount() here replace it, rather than leave it as someone else's.
+      if ((await ctx.run(isMountPointCommand(mountPath)).catch(() => undefined))?.exitCode === 0) {
+        await this.writeMarkerFile(ctx, mountPath).catch(() => {});
+      }
       await ctx.run(`rmdir "${mountPath}" 2>/dev/null || true`).catch(() => {});
       if (error instanceof MountToolMissingError) {
         this.logger.warn(error.message);

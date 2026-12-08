@@ -228,6 +228,11 @@ export async function mountS3(mountPath: string, config: LambdaMicrovmS3MountCon
     { timeoutMs: (INIT_WAIT_SECONDS + 5) * 1000 },
   );
   if (probe.exitCode !== 0) {
+    // Take the mount down (a daemon that is still starting keeps it attached), so the path isn't left as a mount that
+    // fails every call. One that can't be unmounted is left for the caller to record as this sandbox's.
+    await ctx
+      .run(`fusermount -u ${shellQuote(mountPath)} 2>/dev/null || umount -l ${shellQuote(mountPath)}`)
+      .catch(() => undefined);
     throw new Error(
       `s3fs mounted ${mountPath}, but it doesn't answer (${(probe.stderr || probe.stdout).trim() || `exit ${probe.exitCode}`}). ` +
         `The s3fs daemon likely exited during its startup check (common causes: region mismatch, invalid credentials, ` +
