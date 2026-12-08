@@ -258,11 +258,11 @@ import { createRunCleanup } from './durable/run-cleanup';
 import { recordRunSavedMessages } from './durable/run-message-refs';
 import {
   getRunRegistryEntry,
+  ExtendedRunRegistry,
   markResumeInFlight,
   deleteRunRegistryEntry,
   setRunRegistryEntry,
 } from './durable/run-registry';
-import type { ExtendedRunRegistry } from './durable/run-registry';
 import { DurableRunRuntime } from './durable/run-runtime';
 import {
   carrySegmentAutoResume,
@@ -527,6 +527,32 @@ function rebindRecoveredModelList(
 
 const RESOLVED_EXECUTION_OPTIONS = Symbol('mastra.durable.resolvedExecutionOptions');
 const RESOLVED_DEFAULT_OPTIONS = Symbol('mastra.durable.resolvedDefaultOptions');
+/** Scopes an until-idle run resolved for its first turn, which its continuation turns keep. */
+const IDLE_RUN_SCOPES = Symbol('mastra.agent.idleRunScopes');
+
+/**
+ * Keeps an until-idle run's continuation turns on the thread, resource and scopes the run resolved, so a change to
+ * defaultOptions between turns can't move them off the thread the wrapper watches. Everything else still comes from
+ * the caller's options and the current defaults.
+ */
+function idleContinuationOptions(
+  callerMemory: AgentMemoryOption | undefined,
+  runMemory: AgentMemoryOption | undefined,
+  resolved: ResolvedAgentScopes,
+) {
+  // Reuse the run's own thread value when it names the resolved thread, so object metadata is kept.
+  const runThread = runMemory?.thread;
+  const runThreadId = typeof runThread === 'string' ? runThread : runThread?.id;
+  return {
+    [IDLE_RUN_SCOPES]: resolved,
+    memory: {
+      ...callerMemory,
+      thread: runThread && runThreadId === resolved.threadId ? runThread : resolved.threadId,
+      resource: resolved.resourceId,
+    },
+  };
+}
+
 function createLocalRequestReader(runId: string, entry: RunRegistryEntry, mastra: Mastra | undefined) {
   const scope = (entry.runScope ??= createRunScope());
   scope.delete(LOCAL_MODEL_REQUEST_KEY);
@@ -2174,7 +2200,7 @@ export class Agent<
    * @internal
    */
   __getRunOwner(runId: string): AgentRunOwner | undefined {
-    return this.#engine().getRunOwner(runId, this.#runtime?.registry);
+    return this.#engine().getRunOwner(runId, this.executionRunRegistry);
   }
 
   /**
@@ -10128,13 +10154,18 @@ export class Agent<
     });
     const defaultOptions = await this.getDefaultOptions({ requestContext: options?.requestContext });
     this.#warnInheritedExecutionOptions(defaultOptions);
-    const { options: mergedOptions, resolved: resolvedScopes } = await this.#resolveRunScopes(
-      deepMerge(
-        withDefaultToolCallConcurrencyLimit(defaultOptions, options) as Record<string, unknown>,
-        (withDefinedToolHooks(options) ?? {}) as Record<string, unknown>,
-      ) as AgentExecutionOptions<OUTPUT> & { model?: DynamicArgument<MastraModelConfig> },
-      { callScopes: options?.scopes, defaultScopes: defaultOptions?.scopes },
-    );
+    const merged = deepMerge(
+      withDefaultToolCallConcurrencyLimit(defaultOptions, options) as Record<string, unknown>,
+      (withDefinedToolHooks(options) ?? {}) as Record<string, unknown>,
+    ) as AgentExecutionOptions<OUTPUT> & { model?: DynamicArgument<MastraModelConfig> };
+    // Read from the caller's options: merging drops symbol keys.
+    const idleRunScopes = (options as { [IDLE_RUN_SCOPES]?: ResolvedAgentScopes } | undefined)?.[IDLE_RUN_SCOPES];
+    const { options: mergedOptions, resolved: resolvedScopes } = idleRunScopes
+      ? {
+          options: applyResolvedAgentScopes(merged, idleRunScopes, merged.requestContext ?? new RequestContext()),
+          resolved: idleRunScopes,
+        }
+      : await this.#resolveRunScopes(merged, { callScopes: options?.scopes, defaultScopes: defaultOptions?.scopes });
     validateModelTimeoutSettings(mergedOptions.modelSettings?.timeout);
     return { defaultOptions, mergedOptions, resolvedScopes };
   }
@@ -10770,7 +10801,7 @@ export class Agent<
     if (aborted && runId && !options.localOnly && !parkedProduced) {
       const engine = this.#engine();
       if (engine.abortsRemoteExecutors) {
-        engine.abortLocalExecution(runId, this.#runtime?.registry, this.#mastra);
+        engine.abortLocalExecution(runId, this.executionRunRegistry, this.#mastra);
         if (this.#producesThreadStream(false)) void this.#stopRunOnWorkers(runId);
         else void this.requestRemoteAbort(runId);
       }
@@ -10903,7 +10934,7 @@ export class Agent<
     void this.requestRemoteAbort(runId);
     return (
       this.#engine().abortsRemoteExecutors &&
-      (this.#runtime?.registry.has(runId) ||
+      (this.executionRunRegistry.has(runId) ||
         getRunRegistryEntry(runId, this.#mastra) !== undefined ||
         agentThreadStreamRuntime.hasThreadRun(runId, this.getPubSub()))
     );
@@ -10924,7 +10955,7 @@ export class Agent<
       else void this.#deleteAbortedSuspendedRun(runId, closing);
     }
     const engine = this.#engine();
-    const heldController = engine.abortLocalExecution(runId, this.#runtime?.registry, this.#mastra);
+    const heldController = engine.abortLocalExecution(runId, this.executionRunRegistry, this.#mastra);
     return aborted || (engine.confirmsLocalAbort(this.logger) && heldController);
   }
 
@@ -10962,7 +10993,7 @@ export class Agent<
       closeStoredRun: () => (parkedCancel = this.#cancelAndCloseParkedRun(runId)).then(() => undefined),
     });
     if (held) {
-      engine.abortLocalExecution(runId, this.#runtime?.registry, this.#mastra);
+      engine.abortLocalExecution(runId, this.executionRunRegistry, this.#mastra);
       void this.requestRemoteAbort(runId);
       // The runtime closes only a storage-backed parked run, through `closeStoredRun`.
       if (parkedCancel ? await parkedCancel : await engine.cancelParkedRun(runId)) {
@@ -10982,7 +11013,7 @@ export class Agent<
       if (canceled) await releaseRemoteAbortListener(runId, this.#mastra);
       return acknowledged || canceled;
     } finally {
-      engine.abortLocalExecution(runId, this.#runtime?.registry, this.#mastra);
+      engine.abortLocalExecution(runId, this.executionRunRegistry, this.#mastra);
     }
   }
 
@@ -11534,6 +11565,7 @@ export class Agent<
           activeStreams: this.activeStreamUntilIdle,
           bgManager: this.#mastra?.backgroundTaskManager,
           resolvedOptions: { ...rest, requestContext: streamOptions?.requestContext ?? defaultOptions?.requestContext },
+          continuationOptions: idleContinuationOptions(streamOptions?.memory, mergedOptions.memory, resolvedScopes),
         },
       );
     }
@@ -11798,7 +11830,8 @@ export class Agent<
     const actor = mergedStreamOptions.actor;
     delete loopStreamOptions.actor;
 
-    const runId = streamOptions?.runId ?? '';
+    // An until-idle resume also takes the run ID from defaultOptions, as the idle wrapper always has.
+    const runId = (mergedStreamOptions.untilIdle ? mergedStreamOptions.runId : streamOptions?.runId) ?? '';
     const existingSnapshot = await this.#loadAgenticLoopSnapshotOrThrow({ runId, method });
     const snapshotMemoryInfo = getSnapshotMemoryInfo(existingSnapshot);
 
@@ -11809,31 +11842,38 @@ export class Agent<
       const { untilIdle, ...rest } = mergedStreamOptions;
       const maxIdleMs = typeof untilIdle === 'object' ? untilIdle.maxIdleMs : undefined;
       const runThreadId = snapshotMemoryInfo?.threadId;
-      const runResourceId = snapshotMemoryInfo?.resourceId;
+      // The resume runs on the caller's thread and resource, or else the run's own.
+      const memory = runThreadId
+        ? {
+            ...streamOptions?.memory,
+            thread: streamOptions?.memory?.thread ?? runThreadId,
+            resource: streamOptions?.memory?.resource ?? snapshotMemoryInfo?.resourceId,
+          }
+        : streamOptions?.memory;
+      // Resolved as the resume will resolve them, before the wrapper takes another wrapper's place: a resume that
+      // would be rejected throws here, and the wrapper watches the thread the resume runs on.
+      const { options: runOptions, resolved: runScopes } = await this.#resolveRunScopes(
+        memory ? { ...mergedStreamOptions, memory: { ...mergedStreamOptions.memory, ...memory } } : mergedStreamOptions,
+        { callScopes: streamOptions?.scopes, defaultScopes: defaultOptions?.scopes, existingSnapshot },
+      );
       return runResumeStreamUntilIdle<OUTPUT>(
         this,
         resumeData,
         // Each turn gets only the caller's options: defaults merged in above would read as the call's own and
-        // replace the run's scopes, `returnScorerData` and `autoResumeSuspendedTools` (#30190). The run's thread
-        // keeps the resume and its continuations where the wrapper is watching.
-        {
-          ...streamOptions,
-          memory: runThreadId
-            ? {
-                ...streamOptions?.memory,
-                thread: streamOptions?.memory?.thread ?? runThreadId,
-                resource: streamOptions?.memory?.resource ?? runResourceId,
-              }
-            : streamOptions?.memory,
-          maxIdleMs,
-        },
+        // replace the run's scopes, `returnScorerData` and `autoResumeSuspendedTools` (#30190).
+        { ...streamOptions, runId, memory, maxIdleMs },
         {
           activeStreams: this.activeStreamUntilIdle,
           bgManager: this.#mastra?.backgroundTaskManager,
           resolvedOptions: rest,
           scope: runThreadId
-            ? { threadId: runThreadId, resourceId: runResourceId, scopeKey: `${runThreadId}|${runResourceId ?? ''}` }
+            ? {
+                threadId: runScopes.threadId,
+                resourceId: runScopes.resourceId,
+                scopeKey: `${runScopes.threadId}|${runScopes.resourceId ?? ''}`,
+              }
             : undefined,
+          continuationOptions: idleContinuationOptions(streamOptions?.memory, runOptions.memory, runScopes),
         },
         recover ? opts => this.#resumeStream<OUTPUT>(undefined, opts, true) : undefined,
       );
@@ -12918,12 +12958,15 @@ export class Agent<
     });
   }
 
+  protected readonly executionRunRegistry = new ExtendedRunRegistry();
+
   #runtime?: DurableRunRuntime;
 
   /** The durable runs this agent drives. Creating it resolves nothing, so it never freezes the execution policy. */
   get #durableRuntime(): DurableRunRuntime {
     return (this.#runtime ??= new DurableRunRuntime({
       agent: this,
+      registry: this.executionRunRegistry,
       getMastra: () => this.#mastra,
       engine: () => this.executionEngine,
       streamBus: () => this.#executionStreamBus,
@@ -12936,11 +12979,6 @@ export class Agent<
         deleteRunSnapshots: runId => this.deleteRunSnapshots(runId),
       },
     }));
-  }
-
-  /** The local run registry of the durable runs this agent drives. @internal */
-  protected get executionRunRegistry(): ExtendedRunRegistry {
-    return this.#durableRuntime.registry;
   }
 
   /**
