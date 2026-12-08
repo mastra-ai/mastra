@@ -71,6 +71,7 @@ export const KNOWLEDGE_SEQUENCE_DDL = [
     placementIdentity TEXT,
     pageId TEXT,
     stampScopeIds TEXT,
+    linkRevision INTEGER NOT NULL DEFAULT 0,
     UNIQUE (sequenceId, externalId)
   )`,
   `CREATE INDEX IF NOT EXISTS idx_kseq_items_order ON "${T.items}" (sequenceId, occurredAt, id)`,
@@ -94,13 +95,18 @@ export const KNOWLEDGE_SEQUENCE_DDL = [
   `DROP INDEX IF EXISTS idx_kseq_item_links_to`,
 ];
 
-/** Adds the columns an item table from before page items, placement identity and stamps lacks. */
+/**
+ * Adds the columns an item table from before page items, placement identity, stamps and link
+ * revisions lacks.
+ */
 export async function upgradeKnowledgeSequenceItemColumns(tx: Executor): Promise<void> {
   const columns = await tx.execute(`SELECT name FROM pragma_table_info('${T.items}')`);
+  const missing = (column: string) => !columns.rows.some(row => String(row.name) === column);
   for (const column of ['placementIdentity', 'pageId', 'stampScopeIds']) {
-    if (!columns.rows.some(row => String(row.name) === column)) {
-      await tx.execute(`ALTER TABLE "${T.items}" ADD COLUMN ${column} TEXT`);
-    }
+    if (missing(column)) await tx.execute(`ALTER TABLE "${T.items}" ADD COLUMN ${column} TEXT`);
+  }
+  if (missing('linkRevision')) {
+    await tx.execute(`ALTER TABLE "${T.items}" ADD COLUMN linkRevision INTEGER NOT NULL DEFAULT 0`);
   }
 }
 
@@ -278,7 +284,8 @@ export class LibSQLKnowledgeSequences implements KnowledgeSequencesStorage {
 
   /**
    * Replaces the body-link rows of each item in `entries`: at most one delete and one insert. An item
-   * stored for the first time by this call (`stored: false`) has no rows to delete.
+   * stored for the first time by this call (`stored: false`) has no rows to delete; each other item's
+   * link revision goes up by one.
    */
   async #writeItemLinks(
     tx: Executor,
@@ -289,6 +296,10 @@ export class LibSQLKnowledgeSequences implements KnowledgeSequencesStorage {
     if (replaced.length > 0) {
       await tx.execute({
         sql: `DELETE FROM "${T.itemLinks}" WHERE sequenceId = ? AND itemId IN (SELECT value FROM json_each(?))`,
+        args: [sequenceId, JSON.stringify(replaced)],
+      });
+      await tx.execute({
+        sql: `UPDATE "${T.items}" SET linkRevision = linkRevision + 1 WHERE sequenceId = ? AND id IN (SELECT value FROM json_each(?))`,
         args: [sequenceId, JSON.stringify(replaced)],
       });
     }
@@ -997,18 +1008,35 @@ export class LibSQLKnowledgeSequences implements KnowledgeSequencesStorage {
     sequenceId: string;
     itemId: string;
     expectedVersion?: number;
+    expectedLinkRevision?: number;
     bodyLinks: KnowledgePageBodyLink[];
-  }) {
-    await this.#transaction(async tx => {
-      if (input.expectedVersion !== undefined) {
-        const { rows } = await tx.execute({
-          sql: `SELECT version FROM "${T.items}" WHERE sequenceId = ? AND id = ?`,
-          args: [input.sequenceId, input.itemId],
-        });
-        if (!rows[0] || Number(rows[0].version) !== input.expectedVersion) return;
+  }): Promise<boolean> {
+    return this.#transaction(async tx => {
+      if (input.expectedVersion !== undefined || input.expectedLinkRevision !== undefined) {
+        const [item] = (
+          await tx.execute({
+            sql: `SELECT version, linkRevision FROM "${T.items}" WHERE sequenceId = ? AND id = ?`,
+            args: [input.sequenceId, input.itemId],
+          })
+        ).rows;
+        if (!item) return false;
+        if (input.expectedVersion !== undefined && Number(item.version) !== input.expectedVersion) return false;
+        if (input.expectedLinkRevision !== undefined && Number(item.linkRevision) !== input.expectedLinkRevision) {
+          return false;
+        }
       }
       await this.#writeItemLinks(tx, input.sequenceId, [{ itemId: input.itemId, bodyLinks: input.bodyLinks }]);
+      return true;
     });
+  }
+
+  async getItemLinkRevisions(input: { sequenceId: string; itemIds: string[] }): Promise<Map<string, number>> {
+    if (input.itemIds.length === 0) return new Map();
+    const { rows } = await this.#read.execute({
+      sql: `SELECT id, linkRevision FROM "${T.items}" WHERE sequenceId = ? AND id IN (SELECT value FROM json_each(?))`,
+      args: [input.sequenceId, JSON.stringify(input.itemIds)],
+    });
+    return new Map(rows.map(row => [String(row.id), Number(row.linkRevision)]));
   }
 
   async listItemLinkSources(input: {

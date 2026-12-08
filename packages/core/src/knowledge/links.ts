@@ -509,11 +509,7 @@ export async function refreshKnowledgeLinksTo(
     })) ?? [];
   const now = itemSources.slice(0, itemBudget);
   for (let start = 0; start < now.length; start += MAX_KNOWLEDGE_LINK_REFRESH_SOURCES) {
-    await refreshKnowledgeItemLinks(
-      storage,
-      now.slice(start, start + MAX_KNOWLEDGE_LINK_REFRESH_SOURCES),
-      new BodyLinkResolver(storage),
-    );
+    await refreshKnowledgeItemLinks(storage, now.slice(start, start + MAX_KNOWLEDGE_LINK_REFRESH_SOURCES));
   }
   done += now.length;
   const left = sources.length + itemSources.length - done;
@@ -586,17 +582,7 @@ export async function reindexKnowledgeItemLinks(storage: KnowledgeStorage, page:
         limit: LIST_PAGE,
         ...(cursor ? { cursor } : {}),
       });
-    // One resolver per listed page: its answer cache stays bounded on a long timeline.
-    const resolver = new BodyLinkResolver(storage);
-    for (const item of items) {
-      const bodyLinks = await bodyLinksOf(item.body, page.scopeId, resolver);
-      await sequences.replaceItemLinks({
-        sequenceId: page.id,
-        itemId: item.id,
-        expectedVersion: item.version,
-        bodyLinks,
-      });
-    }
+    await rewriteItemLinks(storage, page.id, items);
     cursor = nextCursor;
   } while (cursor);
 }
@@ -1039,7 +1025,6 @@ export async function repairKnowledgeItemLinks(
   if (!sequences) return { repaired: 0, left: { refs: [], toPageIds: [] } };
   const refs = [...targets.refs];
   const toPageIds = [...targets.toPageIds];
-  const resolver = new BodyLinkResolver(storage);
   let current = targets.current;
   let repaired = 0;
   while ((current || refs.length || toPageIds.length) && repaired < options.limit) {
@@ -1055,7 +1040,7 @@ export async function repairKnowledgeItemLinks(
       ...(current ? { after: current.after } : {}),
       limit,
     });
-    await refreshKnowledgeItemLinks(storage, sources, resolver);
+    await refreshKnowledgeItemLinks(storage, sources);
     repaired += sources.length;
     // A full page may have more after it: the next repair resumes this chunk past its last item.
     const last = sources.at(-1);
@@ -1168,21 +1153,52 @@ async function resolveKnowledgeBodyLinks(
 export async function refreshKnowledgeItemLinks(
   storage: KnowledgeStorage,
   sources: Array<{ sequenceId: string; itemId: string }>,
-  resolver = new BodyLinkResolver(storage),
+): Promise<void> {
+  const bySequence = new Map<string, string[]>();
+  for (const { sequenceId, itemId } of sources) {
+    bySequence.set(sequenceId, [...(bySequence.get(sequenceId) ?? []), itemId]);
+  }
+  for (const [sequenceId, itemIds] of bySequence) await rewriteItemLinks(storage, sequenceId, itemIds);
+}
+
+/**
+ * Re-resolves and rewrites the body links of the items of one timeline, given by id or as listed.
+ * It reads their link revisions before the timeline's scope and any page lookup, and writes each
+ * only if its revision and version are unchanged, so a re-resolution that a newer one overtook
+ * (a page created, renamed or moved, or the timeline moved, meanwhile) can't overwrite it. An item
+ * it lost that race on is re-read and re-resolved once more; a second loss leaves the newer links.
+ * A removed item, or one whose timeline is gone, keeps its rows: reads hide them.
+ */
+async function rewriteItemLinks(
+  storage: KnowledgeStorage,
+  sequenceId: string,
+  items: Array<string | KnowledgeSequenceItemRecord>,
+  retry = true,
 ): Promise<void> {
   const sequences = storage.sequences;
-  if (!sequences) return;
-  const timelines = new Map<string, KnowledgePage | null>();
-  for (const { sequenceId, itemId } of sources) {
-    if (!timelines.has(sequenceId)) timelines.set(sequenceId, await storage.getPage({ id: sequenceId, read: 'all' }));
-    const timeline = timelines.get(sequenceId);
-    const item = timeline ? await sequences.getItem({ sequenceId, id: itemId, read: 'all' }) : null;
-    if (!timeline || !item || item.deletedAt) continue;
-    await sequences.replaceItemLinks({
+  if (!sequences || items.length === 0) return;
+  const revisions = await sequences.getItemLinkRevisions({
+    sequenceId,
+    itemIds: items.map(item => (typeof item === 'string' ? item : item.id)),
+  });
+  const timeline = await storage.getPage({ id: sequenceId, read: 'all' });
+  if (!timeline) return;
+  // A fresh resolver: an answer cached before the revisions were read could be the stale one.
+  const resolver = new BodyLinkResolver(storage);
+  const lost: string[] = [];
+  for (const listed of items) {
+    const item = typeof listed === 'string' ? await sequences.getItem({ sequenceId, id: listed, read: 'all' }) : listed;
+    if (!item || item.deletedAt) continue;
+    const linkRevision = revisions.get(item.id);
+    if (linkRevision === undefined) continue;
+    const written = await sequences.replaceItemLinks({
       sequenceId,
-      itemId,
+      itemId: item.id,
       expectedVersion: item.version,
+      expectedLinkRevision: linkRevision,
       bodyLinks: await bodyLinksOf(item.body, timeline.scopeId, resolver),
     });
+    if (!written) lost.push(item.id);
   }
+  if (retry) await rewriteItemLinks(storage, sequenceId, lost, false);
 }
