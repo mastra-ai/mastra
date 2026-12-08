@@ -1,5 +1,6 @@
 import { describe, expect, it } from 'vitest';
 
+import type { Card } from '../../storage/domains/work-items/base.js';
 import { createFactoryStorageForTests } from '../../storage/test-utils.js';
 import { githubIntakeLookup } from './intake-lookup.js';
 import type { ReconcileIssueState, ReconcilePullRequestState } from './rules.js';
@@ -155,5 +156,26 @@ describe('githubIntakeLookup', () => {
       'github-issue:12',
       'github:7:issue:12',
     ]);
+  });
+
+  it('finds a card under the older number-only key only when it is this repository\u2019s issue', async () => {
+    const seeded = await setup();
+    const found = await seeded.lookup.lookup(seeded.scope, 'https://github.com/mastra-ai/mastra/issues/12');
+    if (found?.status !== 'found') throw new Error('expected the issue');
+    const card = (id: string, externalId: string, githubRepositoryId: number, url?: string) =>
+      ({
+        id,
+        externalSource: { integrationId: 'github', type: 'issue', externalId, ...(url ? { url } : {}) },
+        workItem: { metadata: { githubRepositoryId } },
+      }) as unknown as Card;
+    // Issue 12 of another linked repository holds the same number-only key.
+    const elsewhere = card('elsewhere', 'github-issue:12', 8, 'https://github.com/mastra-ai/platform/issues/12');
+    expect(found.matchCard?.([elsewhere], () => false)).toBeUndefined();
+    const older = card('older', 'github-issue:12', 7);
+    expect(found.matchCard?.([elsewhere, older], () => false)).toEqual({ status: 'tracked', card: older });
+    // A finished card is still the issue's card, but a live one wins.
+    const current = card('current', 'github:7:issue:12', 7);
+    expect(found.matchCard?.([older], () => true)).toEqual({ status: 'tracked', card: older });
+    expect(found.matchCard?.([older, current], card => card === older)).toEqual({ status: 'tracked', card: current });
   });
 });

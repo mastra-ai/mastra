@@ -323,6 +323,7 @@ describe.each(['libsql', ...(postgresUrl ? ['postgres'] : [])])(
           workItems,
           boards,
         }),
+        reuse?: CreateFactoryWorkItemArgs['reuse'],
       ): Promise<CreateFactoryWorkItemResult> =>
         createFactoryWorkItem({
           workItems,
@@ -332,6 +333,7 @@ describe.each(['libsql', ...(postgresUrl ? ['postgres'] : [])])(
           intakeRoutes,
           ...scope,
           input,
+          ...(reuse ? { reuse } : {}),
         });
 
       /**
@@ -344,11 +346,11 @@ describe.each(['libsql', ...(postgresUrl ? ['postgres'] : [])])(
         step: Step,
         first: CreateWorkItemInput,
         secondInput: CreateWorkItemInput,
-        { transitions = true, edit = false } = {},
+        { transitions = true, edit = false, reuse }: { transitions?: boolean; edit?: boolean; reuse?: 'preserve' } = {},
       ) {
         let second: Promise<CreateFactoryWorkItemResult> | undefined;
         const interleave = async () => {
-          second ??= create(secondInput).then(async reused => {
+          second ??= create(secondInput, undefined, reuse).then(async reused => {
             if (edit && reused.status === 'reused') {
               const edited = await update({
                 orgId,
@@ -514,6 +516,23 @@ describe.each(['libsql', ...(postgresUrl ? ['postgres'] : [])])(
       expect(second.status).toBe('reused');
       expect(await list()).toMatchObject([
         { id: second.status === 'reused' ? second.item.id : '', title: 'Second filing', stages: ['inbox'] },
+      ]);
+    });
+
+    it('keeps a refused card that a concurrent create took over unchanged before the rollback', async () => {
+      const { race, list } = await setup();
+
+      const { first, second } = await race(
+        'initial-entry',
+        { title: 'First filing', board: 'gated', externalSource: source },
+        { title: 'Second filing', board: 'gated', externalSource: source },
+        { reuse: 'preserve' },
+      );
+
+      expect(first).toMatchObject({ status: 'rejected', code: 'forbidden' });
+      expect(second.status).toBe('reused');
+      expect(await list()).toMatchObject([
+        { id: second.status === 'reused' ? second.item.id : '', title: 'First filing', stages: ['inbox'] },
       ]);
     });
 

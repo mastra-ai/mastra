@@ -3,7 +3,7 @@ import { cardRuleFacts } from '../../boards/card-facts.js';
 import type { IntakeItemLookup } from '../../boards/intake-lookup.js';
 import type { SourceControlStorageHandle } from '../../storage/domains/source-control/base.js';
 import type { GithubIssueFetcher, GithubPullRequestFetcher, GithubRulesIntegration } from './rules.js';
-import { githubItemSources, trustedCollaborator } from './rules.js';
+import { cardBelongsToRepository, githubItemSources, trustedCollaborator } from './rules.js';
 
 const GITHUB_ITEM_URL = /^https?:\/\/(?:www\.)?github\.com\/([^/]+)\/([^/]+)\/(issues|pull)\/(\d+)(?:[/?#].*)?$/i;
 
@@ -72,6 +72,11 @@ export function githubIntakeLookup(deps: GithubIntakeLookupDeps): IntakeItemLook
       };
       const sourceKey = `github:${linked.repository.externalId}:${asPullRequest ? 'pull-request' : 'issue'}:${number}`;
       const externalSource = externalSourceForWorkItem(kind, sourceKey, item.url);
+      const repositoryId = Number(linked.repository.externalId);
+      // Cards filed before keys named the repository hold the canonical `github-issue:N` key.
+      const candidateSources = githubItemSources(repositoryId, asPullRequest ? 'pull-request' : 'issue', number).map(
+        source => ({ ...source, url: item.url }),
+      );
       return {
         status: 'found',
         title: item.title,
@@ -82,12 +87,19 @@ export function githubIntakeLookup(deps: GithubIntakeLookupDeps): IntakeItemLook
           description: issue?.body ?? null,
           externalSource,
           metadata,
-          // Cards filed before keys named the repository hold the canonical `github-issue:N` key.
-          candidateSources: githubItemSources(
-            Number(linked.repository.externalId),
-            asPullRequest ? 'pull-request' : 'issue',
-            number,
-          ).map(source => ({ ...source, url: item.url })),
+          candidateSources,
+        },
+        matchCard(cards, isTerminal) {
+          const keys = new Set(candidateSources.map(source => source.externalId));
+          // The canonical key repeats across repositories, so a card under it must be this repository's.
+          const matches = cards.filter(
+            card =>
+              card.externalSource?.integrationId === 'github' &&
+              keys.has(card.externalSource.externalId) &&
+              (card.externalSource.externalId === sourceKey || cardBelongsToRepository(card, repositoryId, repository)),
+          );
+          const card = matches.find(match => !isTerminal(match)) ?? matches[0];
+          return card ? { status: 'tracked', card } : undefined;
         },
       };
     },

@@ -397,6 +397,28 @@ describe('linking an issue', () => {
     expect(await linkedCards(workItems, 'github')).toHaveLength(1);
   });
 
+  it('returns an issue’s finished card when it has no live one', async () => {
+    const { run, workItems } = await setup({ intakeLookups: [githubLookup()] });
+    const finished = await workItems.upsert({
+      orgId: 'org-1',
+      userId: 'someone-else',
+      factoryProjectId: 'project-1',
+      input: {
+        title: 'Issue 12',
+        board: 'work',
+        stages: ['done'],
+        externalSource: { ...githubSource, externalId: 'github-issue:12' },
+        metadata: {},
+      },
+    });
+
+    await expect(run('factory_create_work_item', { issue: githubIssueUrl })).resolves.toMatchObject({
+      id: finished.item.id,
+      alreadyTracked: true,
+    });
+    expect(await linkedCards(workItems, 'github')).toHaveLength(1);
+  });
+
   it("files a Linear issue's card, with the source and metadata Linear sync files it under", async () => {
     const lookup = linearLookup();
     const { run, workItems } = await setup({ intakeLookups: [lookup] });
@@ -534,6 +556,34 @@ describe('linking an issue', () => {
       description: 'Synced description',
     });
     expect(await linkedCards(workItems, 'github')).toHaveLength(1);
+  });
+
+  it('refuses a card another workspace’s issue was filed under since the check', async () => {
+    const { run, workItems } = await setup({ intakeLookups: [linearLookup()] });
+    const listShared = workItems.listShared.bind(workItems);
+    let racing: Awaited<ReturnType<typeof workItems.upsert>> | undefined;
+    vi.spyOn(workItems, 'listShared').mockImplementation(async (...args) => {
+      const cards = await listShared(...args);
+      racing ??= await workItems.upsert({
+        orgId: 'org-1',
+        userId: 'someone-else',
+        factoryProjectId: 'project-1',
+        input: {
+          title: 'ENG-42: Another workspace',
+          stages: ['intake'],
+          externalSource: { integrationId: 'linear', type: 'issue', externalId: 'linear:ENG-42' },
+          metadata: { linearIssueId: 'issue-elsewhere' },
+        },
+      });
+      return cards;
+    });
+
+    await expect(run('factory_create_work_item', { issue: 'ENG-42' })).rejects.toThrow(
+      /already tracks a different Linear issue with key ENG-42/,
+    );
+    expect(await linkedCards(workItems, 'linear')).toMatchObject([
+      { id: racing!.item.id, title: 'ENG-42: Another workspace' },
+    ]);
   });
 
   it('takes the title, description and repository the person gives over the issue’s', async () => {

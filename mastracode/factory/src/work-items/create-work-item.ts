@@ -159,7 +159,8 @@ export async function createFactoryWorkItem({
       board: boardId,
       stages: initialStages,
     },
-    reuseMode: reuse,
+    // A preserved card still moves its time, so a concurrent creator's rollback leaves it alone.
+    reuseMode: reuse === 'preserve' ? 'claim' : reuse,
   });
   // A reused card keeps its own placement, so only a card this call created records the route.
   if (!result.created) return { status: 'reused', item: result.item };

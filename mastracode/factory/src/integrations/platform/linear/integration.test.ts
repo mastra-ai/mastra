@@ -944,7 +944,16 @@ describe('PlatformLinearIntegration', () => {
     fake.connect(
       linearWorkspace('workspace-2', {
         urlKey: 'other',
-        issues: [linearIssue({ id: uuid, title: 'Other workspace', url: 'https://linear.app/other/issue/ENG-42' })],
+        issues: [
+          linearIssue({ id: uuid, title: 'Other workspace', url: 'https://linear.app/other/issue/ENG-42' }),
+          linearIssue({
+            id: 'issue-7',
+            identifier: 'ENG-7',
+            number: 7,
+            title: 'Only here',
+            url: 'https://linear.app/other/issue/ENG-7',
+          }),
+        ],
       }),
     );
     const integration = createIntegration();
@@ -970,6 +979,15 @@ describe('PlatformLinearIntegration', () => {
       status: 'refused',
       message: expect.stringContaining('more than one connected Linear workspace'),
     });
+    // A key only one workspace holds is that workspace's issue.
+    await expect(integration.intakeLookup.lookup(scope, 'ENG-7')).resolves.toMatchObject({
+      status: 'found',
+      filing: { metadata: { linearIssueId: 'issue-7' } },
+    });
+    // Missing from every workspace it could read: with one out of reach, that is not "not found".
+    await expect(integration.intakeLookup.lookup(scope, 'ENG-404')).rejects.toThrow(
+      /not found in a reachable workspace/,
+    );
     await expect(integration.intakeLookup.lookup(scope, uuid)).resolves.toMatchObject({
       status: 'found',
       filing: { metadata: { linearIssueId: uuid } },

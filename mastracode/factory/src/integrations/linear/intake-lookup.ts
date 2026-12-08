@@ -80,7 +80,8 @@ export function linearIntakeLookup(linear: LinearIssueSource): IntakeItemLookup 
         filing: { description: result.issue.description, externalSource, metadata },
         matchCard(cards, isTerminal) {
           const card = findLinearIssueCard(cards, ingress, isTerminal);
-          if (card && !isTerminal(card)) return { status: 'tracked', card };
+          // A finished card is still the issue's card, as it is for sync.
+          if (card) return { status: 'tracked', card };
           const sameKey = cards.findLast(item => item.externalSource?.externalId === externalSource.externalId);
           const knownIssueId = sameKey?.workItem.metadata?.linearIssueId;
           if (sameKey && typeof knownIssueId === 'string' && knownIssueId !== ingress.id) {

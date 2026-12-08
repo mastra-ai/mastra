@@ -232,17 +232,18 @@ export function createFactoryWorkItemTools(
       if (match?.status === 'conflict') throw new Error(match.message);
       return match?.card;
     }
-    return cards.find(
+    const matches = cards.filter(
       card =>
-        !isTerminal(card) &&
-        ((card.externalSource !== null &&
+        (card.externalSource !== null &&
           sources.some(
             source =>
               source.integrationId === card.externalSource!.integrationId &&
               source.externalId === card.externalSource!.externalId,
           )) ||
-          card.workItem.sources.some(source => source.url !== null && sameUrl(source.url, linked.url))),
+        card.workItem.sources.some(source => source.url !== null && sameUrl(source.url, linked.url)),
     );
+    // A live card wins; a finished one is still the issue's card when it is the only one.
+    return matches.find(card => !isTerminal(card)) ?? matches[0];
   };
   /** An issue that already has its card: hand that card back, unchanged, and follow it. */
   const alreadyTracked = async (item: Card) => {
@@ -346,8 +347,13 @@ export function createFactoryWorkItemTools(
         });
         if (created.status === 'refused') throw new Error(created.message);
         if (created.status === 'rejected') throw new Error(`The board refused the new item: ${created.reason}`);
-        // The provider's sync filed the issue's card between the check and the upsert.
-        if (created.status === 'reused' && linked) return alreadyTracked(created.item);
+        if (created.status === 'reused' && linked) {
+          // A sync filed a card under this source between the check and the upsert. It is this
+          // issue's card unless it tracks another issue under the same key.
+          const match = linked.matchCard?.([created.item], card => isTerminalWorkItem(boards, card));
+          if (match?.status === 'conflict') throw new Error(match.message);
+          return alreadyTracked(created.item);
+        }
         const { item } = created;
         // The card exists from here on: report follow-up failures alongside it
         // rather than failing the call, so the agent doesn't file it twice.

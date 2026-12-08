@@ -120,6 +120,8 @@ describe('linearIntakeLookup', () => {
     // Renamed since: the issue id still finds its card.
     const renamed = card('renamed', 'linear:ENG-7', uuid);
     expect(found.matchCard?.([renamed], () => false)).toEqual({ status: 'tracked', card: renamed });
+    // Finished and renamed, it is still the issue's card, so linking it again files no second one.
+    expect(found.matchCard?.([renamed], () => true)).toEqual({ status: 'tracked', card: renamed });
     expect(found.matchCard?.([card('other', 'linear:ENG-42', 'issue-elsewhere')], () => false)).toMatchObject({
       status: 'conflict',
       message: expect.stringContaining('different Linear issue with key ENG-42'),

@@ -72,6 +72,7 @@ export const FACTORY_ERROR_NAMES: ReadonlySet<string> = new Set([
   'IncidentioApiError',
   'JiraApiError',
   'LinearGraphqlError',
+  'LinearIssueAmbiguousError',
   'LinearReauthRequiredError',
   'MastraGatewayError',
   'MaterializeError',

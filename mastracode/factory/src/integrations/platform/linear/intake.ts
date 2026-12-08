@@ -364,7 +364,7 @@ export class PlatformLinearIntake extends PlatformIntakeCapability {
       issueId,
       undefined,
       undefined,
-      requireDisambiguation === true && workspaceUrlKey === undefined,
+      requireDisambiguation === true && workspaceUrlKey === undefined ? 'when-several-match' : false,
       workspaceUrlKey,
     );
     if (!located) return null;
@@ -682,7 +682,11 @@ export class PlatformLinearIntake extends PlatformIntakeCapability {
     issueId: string,
     sourceIds?: string[],
     routedSourceIds?: string[],
-    requireDisambiguation = false,
+    /**
+     * For an unscoped key (not a UUID) across several workspaces: `true` refuses before reading,
+     * `'when-several-match'` reads every workspace and refuses only when more than one holds the key.
+     */
+    requireDisambiguation: boolean | 'when-several-match' = false,
     /** Search only the connected workspace with this URL key (from a linear.app link). */
     workspaceUrlKey?: string,
   ): Promise<LocatedIssue | null> {
@@ -694,6 +698,18 @@ export class PlatformLinearIntake extends PlatformIntakeCapability {
     const inventory = await this.inventory();
     const workspaces = inventory.workspaces;
     if (requireDisambiguation && !scopedSources && !/^[\da-f]{8}(?:-[\da-f]{4}){3}-[\da-f]{12}$/i.test(issueId)) {
+      if (workspaces.length > 1 && requireDisambiguation === 'when-several-match') {
+        const found: LocatedIssue[] = [];
+        for (const workspace of workspaces) {
+          const issue = await getIssue(this.#transport(workspace), issueId, { commentsFirst: COMMENT_PAGE_SIZE });
+          if (issue) found.push({ workspace, issue });
+        }
+        if (found.length > 1) throw new LinearIssueAmbiguousError();
+        if (found[0]) return found[0];
+        // Not found anywhere reachable is not gone while a workspace is out of reach.
+        this.#assertEveryWorkspaceReachable(issueId, inventory, unreachable);
+        return null;
+      }
       if (workspaces.length > 1) {
         throw new LinearIssueAmbiguousError();
       }
