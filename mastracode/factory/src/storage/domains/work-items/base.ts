@@ -4135,7 +4135,8 @@ export class WorkItemsStorage extends FactoryStorageDomain {
           () => ({}),
           { touch: true },
         );
-        return { created: false, item: toWorkItem(touched ?? existing), previous: priorState(existing) };
+        // Rolled back since the read: there is no card to hand over, so file a new one.
+        return touched ? { created: false, item: toWorkItem(touched), previous: priorState(existing) } : null;
       }
 
       let previous = emptyPrior();

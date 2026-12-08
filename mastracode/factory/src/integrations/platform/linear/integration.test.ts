@@ -1009,6 +1009,20 @@ describe('PlatformLinearIntegration', () => {
     });
   });
 
+  it('links a bare key the one reachable workspace holds while another needs a fresh connect', async () => {
+    fake.connect(linearWorkspace());
+    fake.connect(linearWorkspace('workspace-2'), { status: 'needs_reauth' });
+    const integration = createIntegration();
+    await integration.migration.refreshStatus();
+    const scope = { orgId: 'org-1', factoryProjectId: 'project-1' };
+    await expect(integration.intakeLookup.lookup(scope, 'ENG-42')).resolves.toMatchObject({
+      status: 'found',
+      filing: { metadata: { linearIssueId: 'issue-1' } },
+    });
+    // Found nowhere it can read: with a workspace out of reach, that is not "not found".
+    await expect(integration.intakeLookup.lookup(scope, 'ENG-404')).rejects.toThrow(/fresh connect/);
+  });
+
   it('refuses to report an unscoped issue as gone while a connection fails to identify its workspace', async () => {
     fake.connect(linearWorkspace());
     fake.connect(linearWorkspace('workspace-2', { issues: [linearIssue({ id: 'issue-2', identifier: 'OPS-1' })] }));

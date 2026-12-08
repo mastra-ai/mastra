@@ -698,7 +698,7 @@ export class PlatformLinearIntake extends PlatformIntakeCapability {
     const inventory = await this.inventory();
     const workspaces = inventory.workspaces;
     if (requireDisambiguation && !scopedSources && !/^[\da-f]{8}(?:-[\da-f]{4}){3}-[\da-f]{12}$/i.test(issueId)) {
-      if (workspaces.length > 1 && requireDisambiguation === 'when-several-match') {
+      if (requireDisambiguation === 'when-several-match') {
         const found: LocatedIssue[] = [];
         for (const workspace of workspaces) {
           const issue = await getIssue(this.#transport(workspace), issueId, { commentsFirst: COMMENT_PAGE_SIZE });
