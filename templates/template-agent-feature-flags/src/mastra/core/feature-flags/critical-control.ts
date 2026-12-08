@@ -103,6 +103,7 @@ export async function checkCriticalAdmission(
   const controller = new AbortController();
   let timer: ReturnType<typeof setTimeout> | undefined;
   let reason: CriticalReason = 'provider-unavailable';
+  let permitStartedAt = started;
   let mode: CriticalAdmission['mode'] = 'unsupported';
   let cancel: (() => void) | undefined;
   try {
@@ -159,7 +160,10 @@ export async function checkCriticalAdmission(
           else if (observation.failure !== undefined)
             reason = criticalFailures.includes(observation.failure) ? observation.failure : 'provider-error';
           else if (typeof observation.value !== 'boolean') reason = 'invalid-value';
-          else reason = observation.value ? 'permit' : 'kill-switch-active';
+          else if (observation.value) {
+            reason = 'permit';
+            permitStartedAt = observation.startedAtMs;
+          } else reason = 'kill-switch-active';
         }
       }
     }
@@ -171,11 +175,18 @@ export async function checkCriticalAdmission(
     // Also cancel transport when an adapter completes with invalid evidence.
     controller.abort();
   }
+  // Aborting the provider runs its cleanup listeners before the permit can be used.
+  const finished = nowMs();
+  if (reason === 'permit') {
+    if (signal?.aborted) reason = 'cancelled';
+    else if (finished - started > policy.requestTimeoutMs) reason = 'timeout';
+    else if (finished - permitStartedAt > policy.maxAgeMs) reason = 'stale';
+  }
   return Object.freeze({
     outcome: reason === 'permit' ? 'allowed' : reason === 'kill-switch-active' ? 'stopped' : 'uncertain',
     reason,
     mode,
     boundary,
-    durationMs: Math.max(0, nowMs() - started),
+    durationMs: Math.max(0, finished - started),
   });
 }

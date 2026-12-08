@@ -627,3 +627,34 @@ test('rejects_critical_permits_without_fresh_remote_evidence', async t => {
     assert.equal(late.outcome, 'uncertain');
   });
 });
+
+test('rejects a critical permit that expires during provider cleanup', async () => {
+  const flag = criticalFlag('cleanup-permit');
+  for (const [policy, reason] of [
+    [{ requestTimeoutMs: 10, maxAgeMs: 20 }, 'timeout'],
+    [{ requestTimeoutMs: 20, maxAgeMs: 10 }, 'stale'],
+  ] as const) {
+    let now = 100;
+    const admission = await checkCriticalAdmission(
+      flag,
+      {
+        async evaluateCritical(_subject, { signal }) {
+          signal.addEventListener(
+            'abort',
+            () => {
+              now = 111;
+            },
+            { once: true },
+          );
+          now = 105;
+          return { mode: 'remote', startedAtMs: 100, completedAtMs: now, value: true };
+        },
+      },
+      { userId: 'alice' },
+      { policy, nowMs: () => now },
+    );
+    assert.equal(admission.durationMs, 11);
+    assert.equal(admission.reason, reason);
+    assert.equal(admission.outcome, 'uncertain');
+  }
+});
