@@ -1,4 +1,3 @@
-import { Check, X } from 'lucide-react';
 import { useEffect, useMemo, useRef } from 'react';
 import { z } from 'zod/v4';
 import { pairRepoResults, parseBuildLogLine } from './build-log-line';
@@ -8,7 +7,6 @@ import { LogView } from '@/domains/logs/components/log-view';
 import type { LogViewListHandle } from '@/domains/logs/components/log-view';
 import type { LogLevel, LogViewLine } from '@/domains/logs/types';
 import { Notice } from '@/ds/components/Notice';
-import { Spinner } from '@/ds/components/Spinner';
 import { Txt } from '@/ds/components/Txt';
 import { useLocalStorageState } from '@/hooks/use-local-storage-state';
 
@@ -79,15 +77,11 @@ function repoStepWords(
   return `${text[status]}${command}`;
 }
 
-function stepIcon(outcome: BuildLogLine['outcome'], running: boolean): LogViewLine['icon'] {
-  if (outcome?.status === 'ok') {
-    return { label: 'Succeeded', element: <Check className="text-badge-green-foreground" strokeWidth={3} /> };
-  }
-  if (outcome?.status === 'failed') {
-    return { label: 'Failed', element: <X className="text-destructive-indicator" strokeWidth={3} /> };
-  }
-  if (running) return { label: 'Running', element: <Spinner size="sm" /> };
-  return undefined;
+/** A green ✓ or red ✗ once a repository step's result arrived, written in ANSI so it sits after the step label. */
+function stepMark(outcome: BuildLogLine['outcome']): string {
+  if (outcome?.status === 'ok') return `${ESC}[1;32m✓${ESC}[0m `;
+  if (outcome?.status === 'failed') return `${ESC}[1;31m✗${ESC}[0m `;
+  return '';
 }
 
 /** One parsed build log line as a LogView line: its step label, CACHED mark, and repository steps in words. */
@@ -99,7 +93,9 @@ function toViewLine(line: BuildLogLine, number: number, running: boolean): Build
     ...(level ? { level } : {}),
   };
   const header = line.kind === 'step';
-  const prefix = [line.label && muted(line.label), header && line.cached && cachedMark].filter(Boolean).join(' ');
+  const prefix = [header && line.label && muted(line.label), header && line.cached && cachedMark]
+    .filter(Boolean)
+    .join(' ');
   const withPrefix = (text: string) => (prefix ? `${prefix} ${text}` : text);
   const stepId = line.step ? `${line.step.index}/${line.step.total}` : undefined;
 
@@ -112,8 +108,7 @@ function toViewLine(line: BuildLogLine, number: number, running: boolean): Build
         : `${line.result.repo} ${RESULT_STEP[line.result.step]?.[line.result.status] ?? line.result.step}`;
     return {
       ...base,
-      message: `${words}${line.result.error ? `: ${line.result.error}` : ''}`,
-      icon: stepIcon(line.result, false),
+      message: `${stepMark(line.result)}${words}${line.result.error ? `: ${line.result.error}` : ''}`,
     };
   }
   if (header && line.repoStep) {
@@ -121,8 +116,7 @@ function toViewLine(line: BuildLogLine, number: number, running: boolean): Build
     return {
       ...base,
       ...(stepId ? { step: stepId } : {}),
-      message: withPrefix(repoStepWords(line.repoStep, line.outcome, stepRunning)),
-      icon: stepIcon(line.outcome, stepRunning),
+      message: withPrefix(`${stepMark(line.outcome)}${repoStepWords(line.repoStep, line.outcome, stepRunning)}`),
     };
   }
   return { ...base, ...(header && stepId ? { step: stepId } : {}), message: withPrefix(line.text) };
