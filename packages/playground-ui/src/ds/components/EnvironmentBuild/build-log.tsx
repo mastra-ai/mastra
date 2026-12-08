@@ -1,5 +1,5 @@
 import { Check, CircleAlert, FolderGit2, X } from 'lucide-react';
-import { useEffect, useMemo, useRef } from 'react';
+import { useEffect, useMemo, useRef, useState } from 'react';
 import type { ReactNode } from 'react';
 import { z } from 'zod/v4';
 import { pairRepoResults, parseBuildLogLine } from './build-log-line';
@@ -150,6 +150,18 @@ function statusLabel(status: StepState, step: BuildLogLine['repoStep'], outcome:
   return undefined;
 }
 
+/** Seconds a running step has taken so far, ticking every tenth of a second. */
+function RunningFor({ since }: { since: number }) {
+  const [now, setNow] = useState(() => Date.now());
+  useEffect(() => {
+    const timer = setInterval(() => setNow(Date.now()), 100);
+    return () => clearInterval(timer);
+  }, []);
+  return (
+    <span className="ml-2 text-muted-foreground tabular-nums">{(Math.max(0, now - since) / 1000).toFixed(1)}s</span>
+  );
+}
+
 /** A build step line: how it went, its number, and for a repository step the repository's badge before what it did. */
 function StepContent({
   label,
@@ -159,6 +171,7 @@ function StepContent({
   running,
   repo,
   text,
+  at,
 }: {
   label: string | undefined;
   cached: boolean;
@@ -167,6 +180,7 @@ function StepContent({
   running: boolean;
   repo: RepoInfo | undefined;
   text: string;
+  at: number | undefined;
 }) {
   const repoStep = step && step.action in ACTIONS ? step : undefined;
   const status = outcome?.status === 'failed' ? 'failed' : outcome ? 'ok' : running ? 'running' : 'none';
@@ -215,6 +229,7 @@ function StepContent({
       ) : (
         <span>{text}</span>
       )}
+      {status === 'running' && at !== undefined && <RunningFor since={at} />}
     </span>
   );
 }
@@ -314,6 +329,7 @@ function toViewLine(
         running={stepRunning}
         repo={line.repoStep?.repo ? repos.get(line.repoStep.repo) : undefined}
         text={line.repoStep ? stripAnsi(words) : line.text}
+        at={line.at}
       />
     ),
   };
