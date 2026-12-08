@@ -586,7 +586,10 @@ it.skipIf(!postgresUrl || !redisUrl || !!workerPrefix).each([false, true])(
             ownerId: 'phase-user',
             requestContext,
           });
-          expect(session.approval.isArmed({ toolCallId: approvalCallId })).toBe(false);
+          // The owner turned Auto-approve off before the call parked, so the rebuilt session restores
+          // that and the replayed approval waits for the user instead of running on its own.
+          expect(session.state.get().yolo).toBe(false);
+          await expect.poll(() => session.approval.isArmed({ toolCallId: approvalCallId })).toBe(true);
           expect(session.resolveToolApproval('task_write', requestContext)).toBe('ask');
           expect(await session.hasPersistedToolApproval(approvalCallId)).toBe(true);
           await session.respondToPersistedToolApproval({ toolCallId: approvalCallId, approved: true, requestContext });
