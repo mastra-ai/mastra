@@ -2,6 +2,7 @@ import { describe, expect, it, vi } from 'vitest';
 
 import { InMemoryDB } from '../storage/domains/inmemory-db';
 import { InMemoryKnowledgeStorage } from '../storage/domains/knowledge/inmemory';
+import type { KnowledgePage } from '../storage/domains/knowledge';
 import { knowledgeLinkRefKey, MAX_KNOWLEDGE_PAGE_BODY_LINKS } from '../storage/domains/knowledge/pages';
 import { readKnowledgeItemLinks } from './explorer-pages';
 import { moveKnowledgePageAndRelink } from './host-writes';
@@ -451,7 +452,17 @@ describe('timeline item body links', () => {
     expect(await edges(named.id)).toEqual([[source.id, 'body', 1]]);
   });
 
-  it('keeps a valid item link when the same body also names the item id in another case', async () => {
+  it.each([
+    [
+      'a page sync',
+      (storage: InMemoryKnowledgeStorage, notes: KnowledgePage) => syncKnowledgePageBodyLinks(storage, notes),
+    ],
+    [
+      'an importer flush repair',
+      (storage: InMemoryKnowledgeStorage, notes: KnowledgePage) =>
+        repairKnowledgeLinks(storage, { synced: [notes], refreshed: [] }),
+    ],
+  ])('keeps a valid item link when the same body also names the item id in another case, after %s', async (_, link) => {
     const { storage, scope, timeline, write } = await setup();
     const item = await write('m1', 'the decision');
     const renamed = await storage.updatePage({
@@ -468,7 +479,7 @@ describe('timeline item body links', () => {
       body: `[[Incidents@${item.id.toLowerCase()}]] then [[incidents@${item.id}]]`,
       provenance,
     });
-    await syncKnowledgePageBodyLinks(storage, notes);
+    await link(storage, notes);
     const [window] = await storage.listItemLinkWindow({ pageId: renamed.id, itemIds: [item.id], read: 'all' });
     expect(window!.in.edges.map(edge => edge.from.pageId)).toEqual([notes.id]);
   });

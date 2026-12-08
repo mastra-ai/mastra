@@ -191,24 +191,39 @@ async function bodyLinksOf(
   homeScopeId: string,
   resolver: BodyLinkResolver,
 ): Promise<KnowledgePageBodyLink[]> {
-  const refs = [...knowledgeBodyLinkRefs(body ?? undefined)].filter(
-    ([ref]) => knowledgeLinkRefKey(ref).length <= MAX_KNOWLEDGE_PAGE_LINK_REF_LENGTH,
-  );
+  const refs = linkableBodyRefs(body);
   const resolved = await resolver.resolveTargets(
     refs.map(([ref]) => ref),
     homeScopeId,
   );
-  // Refs that share a match key (differ only in case or spacing) share one row, resolved as first written.
-  // An item id is case-sensitive, so a ref that resolved to an item keeps its id as written in the key.
+  return groupBodyLinks(refs, ref => resolved.get(ref));
+}
+
+/** A body's `[[ref]]`s whose key fits a link row, with how often each spelling is written. */
+function linkableBodyRefs(body: string | null | undefined): Array<[string, number]> {
+  return [...knowledgeBodyLinkRefs(body ?? undefined)].filter(
+    ([ref]) => knowledgeLinkRefKey(ref).length <= MAX_KNOWLEDGE_PAGE_LINK_REF_LENGTH,
+  );
+}
+
+/**
+ * The body-link rows for refs already resolved. Refs that share a match key (differ only in case or
+ * spacing) share one row, resolved as first written. An item id is case-sensitive, so a ref that
+ * resolved to an item keeps its id as written in the key. Page syncs and repairs both build rows here.
+ */
+function groupBodyLinks(
+  refs: Array<[string, number]>,
+  targetOf: (ref: string) => { toPageId: string | null; toItemId: string | null } | undefined,
+): KnowledgePageBodyLink[] {
   const byKey = new Map<string, { ref: string; count: number }>();
   for (const [ref, count] of refs) {
-    const key = resolved.get(ref)?.toItemId ? itemLinkRefKey(ref) : knowledgeLinkRefKey(ref);
+    const key = targetOf(ref)?.toItemId ? itemLinkRefKey(ref) : knowledgeLinkRefKey(ref);
     const entry = byKey.get(key);
     if (entry) entry.count += count;
     else byKey.set(key, { ref, count });
   }
   return [...byKey].map(([key, { ref, count }]) => {
-    const target = resolved.get(ref);
+    const target = targetOf(ref);
     return { ref: key, toPageId: target?.toPageId ?? null, toItemId: target?.toItemId ?? null, count };
   });
 }
@@ -934,21 +949,11 @@ export async function repairKnowledgeLinks(
 
   // Chunks of up to MAX_KNOWLEDGE_LINK_REFRESH_SOURCES pages and MAX_KNOWLEDGE_PAGE_BODY_LINKS
   // lookups (a page never has more), each resolved and written in a few statements.
-  type Entries = Array<[string, { ref: string; count: number }]>;
+  type Entries = Array<[string, number]>;
   const chunks: Array<Array<[string, Entries]>> = [[]];
   let looked = 0;
   for (const [id, page] of rewrite) {
-    const byKey = new Map<string, { ref: string; count: number }>();
-    if (page && !page.deletedAt) {
-      for (const [ref, count] of knowledgeBodyLinkRefs(page.body)) {
-        const key = knowledgeLinkRefKey(ref);
-        if (key.length > MAX_KNOWLEDGE_PAGE_LINK_REF_LENGTH) continue;
-        const entry = byKey.get(key);
-        if (entry) entry.count += count;
-        else byKey.set(key, { ref, count });
-      }
-    }
-    const entries = [...byKey];
+    const entries = page && !page.deletedAt ? linkableBodyRefs(page.body) : [];
     let chunk = chunks.at(-1)!;
     if (
       chunk.length &&
@@ -965,7 +970,7 @@ export async function repairKnowledgeLinks(
     const lookups: Array<{ ref: string; home: string }> = [];
     for (const [id, entries] of chunk) {
       const page = rewrite.get(id);
-      if (page) for (const [, { ref }] of entries) lookups.push({ ref, home: page.scopeId });
+      if (page) for (const [ref] of entries) lookups.push({ ref, home: page.scopeId });
     }
     const resolved = await resolveKnowledgeBodyLinks(storage, lookups);
     await storage.applyPageWrites!({
@@ -974,12 +979,14 @@ export async function repairKnowledgeLinks(
         return {
           op: 'replace-links' as const,
           pageId,
-          links: entries.map(([key, { ref, count }]) => ({
-            ref: key,
-            toPageId: home === undefined ? null : (resolved.pages.get(`${home}\u0000${ref}`) ?? null),
-            toItemId: home === undefined ? null : (resolved.items.get(`${home}\u0000${ref}`) ?? null),
-            count,
-          })),
+          links: groupBodyLinks(entries, ref =>
+            home === undefined
+              ? undefined
+              : {
+                  toPageId: resolved.pages.get(`${home}\u0000${ref}`) ?? null,
+                  toItemId: resolved.items.get(`${home}\u0000${ref}`) ?? null,
+                },
+          ),
         };
       }),
     });
