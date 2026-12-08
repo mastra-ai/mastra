@@ -32,6 +32,14 @@ async function collectExperimentTraceIds(args: {
 }): Promise<string[]> {
   const traceIds = new Set<string>();
   let page = 0;
+  // Only the runner writes an agent conversation, so only an agent target's output is trusted
+  // to name turn traces. Other targets' outputs are whatever their author returns. Results
+  // ingested without a target already carry caller-supplied trace ids, so they gain nothing.
+  const experiment = await args.experimentsStore.getExperimentById({
+    id: args.experimentId,
+    ...(args.filters !== undefined ? { filters: args.filters } : {}),
+  });
+  const readsTurnTraces = experiment !== null && (experiment.targetType === 'agent' || experiment.targetType == null);
 
   for (;;) {
     const { results, pagination } = await args.experimentsStore.listExperimentResults({
@@ -43,7 +51,9 @@ async function collectExperimentTraceIds(args: {
     for (const result of results) {
       if (result.traceId) traceIds.add(result.traceId);
       // A multi-turn result records one trace per turn; the row's traceId is only the first.
-      for (const turnTraceId of conversationTraceIds(result.output)) traceIds.add(turnTraceId);
+      if (readsTurnTraces) {
+        for (const turnTraceId of conversationTraceIds(result.output)) traceIds.add(turnTraceId);
+      }
     }
 
     if (!pagination.hasMore || results.length === 0) break;

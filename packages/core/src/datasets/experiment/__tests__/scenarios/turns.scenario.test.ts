@@ -443,6 +443,36 @@ describe('Experiment scenario: deleting a multi-turn experiment', () => {
     expect(await observability.getTrace({ traceId: 'trace-turn-1' })).toBeNull();
     expect(await observability.getTrace({ traceId: 'trace-turn-2' })).toBeNull();
   });
+
+  // A workflow's output is whatever its author returns, so a conversation-shaped output must
+  // not let it name traces for deletion: only the runner writes an agent conversation.
+  it("leaves alone the traces a workflow's conversation-shaped output names", async () => {
+    const lookalike = createStep({
+      id: 'lookalike',
+      inputSchema: z.any(),
+      outputSchema: z.any(),
+      execute: async () => ({ version: 1, turns: [{ input: 'Hi', output: { traceId: 'unrelated-trace' } }] }),
+    });
+    const workflow = createWorkflow({ id: 'lookalike-workflow', inputSchema: z.any(), outputSchema: z.any() })
+      .then(lookalike)
+      .commit();
+    const storage = new InMemoryStore();
+    const mastra = new Mastra({ workflows: { 'lookalike-workflow': workflow }, storage, logger: false });
+    const dataset = await mastra.datasets.create({ name: 'workflow outputs' });
+    await dataset.addItem({ input: 'Hi' });
+    const { experimentId, succeededCount } = await dataset.startExperiment({
+      targetType: 'workflow',
+      targetId: 'lookalike-workflow',
+      scorers: [],
+    });
+    expect(succeededCount).toBe(1);
+    const observability = (await storage.getStore('observability'))!;
+    await observability.createSpan({ span: rootSpan('unrelated-trace') });
+
+    await dataset.deleteExperiment({ experimentId });
+
+    expect(await observability.getTrace({ traceId: 'unrelated-trace' })).not.toBeNull();
+  });
 });
 
 function rootSpan(traceId: string) {
