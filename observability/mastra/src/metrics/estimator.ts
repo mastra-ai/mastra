@@ -1,5 +1,5 @@
 import type { CostContext, UsageStats } from '@mastra/core/observability';
-import type { LanguageModelUsage } from '@mastra/core/stream';
+import type { LanguageModelUsage, ProviderMetadata } from '@mastra/core/stream';
 import { extractUsageMetrics } from '../usage';
 import type { PricingTier, PricingModel } from './pricing-model';
 import { PricingRegistry } from './pricing-registry';
@@ -15,7 +15,7 @@ export interface ModelCostEstimate {
   totalCost: number;
   /** Currency of the costs, such as `USD`. */
   costUnit: string;
-  /** `true` when Mastra has no price for some of the tokens, such as cache reads. The costs leave those tokens out. */
+  /** `true` when Mastra has no price for some of the tokens, such as cache reads. The costs aren't exact then. */
   partial: boolean;
 }
 
@@ -28,8 +28,11 @@ export function estimateModelCost(args: {
   model: string;
   /** The usage of a model result, such as `result.usage`, or the `UsageStats` of a span. */
   usage: Partial<LanguageModelUsage> | UsageStats;
+  /** The provider metadata of a model result, such as `result.providerMetadata`. Some providers report cache tokens only there. */
+  providerMetadata?: ProviderMetadata;
 }): ModelCostEstimate | undefined {
-  const costs = estimateCosts({ ...args, usage: toUsageStats(args.usage) });
+  const { provider, model, usage, providerMetadata } = args;
+  const costs = estimateCosts({ provider, model, usage: toUsageStats(usage, providerMetadata) });
   const totals = [costs.get(TokenMetrics.TOTAL_INPUT), costs.get(TokenMetrics.TOTAL_OUTPUT)];
   const costUnit = totals.find(total => total?.costUnit)?.costUnit;
   if (!costUnit) {
@@ -37,13 +40,17 @@ export function estimateModelCost(args: {
   }
 
   const [inputCost, outputCost] = totals.map(total => total?.estimatedCost ?? 0) as [number, number];
-  const partial = totals.some(total => total && (total.estimatedCost === undefined || total.costMetadata?.error));
+  // A total can fall back to the input price when no detail has a price, so check every row.
+  const partial = [...costs.values()].some(cost => cost.costMetadata?.error !== undefined);
   return { inputCost, outputCost, totalCost: inputCost + outputCost, costUnit, partial };
 }
 
-function toUsageStats(usage: Partial<LanguageModelUsage> | UsageStats): UsageStats {
+function toUsageStats(
+  usage: Partial<LanguageModelUsage> | UsageStats,
+  providerMetadata?: ProviderMetadata,
+): UsageStats {
   if (!('inputDetails' in usage) && !('outputDetails' in usage)) {
-    return extractUsageMetrics(usage as LanguageModelUsage);
+    return extractUsageMetrics(usage as LanguageModelUsage, providerMetadata);
   }
 
   // Usage on spans always counts text tokens. Without that count, only the listed details would be priced.

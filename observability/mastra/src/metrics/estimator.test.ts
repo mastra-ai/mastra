@@ -941,6 +941,30 @@ describe('estimateModelCost', () => {
     );
   });
 
+  it('prices cache tokens that only the provider metadata reports', () => {
+    const provider = 'anthropic';
+    const model = 'claude-opus-5-5';
+    // An AI SDK v5 Anthropic result. Its `inputTokens` leaves out the 10,500 tokens written to the cache.
+    const usage = {
+      inputTokens: 9,
+      outputTokens: 5,
+      cachedInputTokens: 0,
+      cacheCreationInputTokens5m: 10_500,
+      cacheCreationInputTokens1h: 0,
+    };
+    const providerMetadata = { anthropic: { cacheCreationInputTokens: 10_500 } };
+    const spanUsage = {
+      inputTokens: 10_509,
+      outputTokens: 5,
+      inputDetails: { text: 9, cacheWrite: 10_500, cacheWrite5m: 10_500 },
+      outputDetails: { text: 5 },
+    };
+
+    expect(estimateModelCost({ provider, model, usage, providerMetadata })).toEqual(
+      estimateModelCost({ provider, model, usage: spanUsage }),
+    );
+  });
+
   it('prices the text tokens that the usage details leave out', () => {
     const provider = 'anthropic';
     const model = 'claude-opus-5-5';
@@ -1005,6 +1029,14 @@ describe('estimateModelCost', () => {
       costUnit: 'USD',
       partial: true,
     });
+    // When no input detail has a price, every input token gets the input price.
+    expect(
+      estimateModelCost({
+        provider: 'acme',
+        model: 'no-cache-price',
+        usage: { inputTokens: 1_000_000, outputTokens: 0, cachedInputTokens: 1_000_000 },
+      }),
+    ).toMatchObject({ inputCost: expect.closeTo(1), partial: true });
   });
 
   it('returns undefined for a model with no price', () => {

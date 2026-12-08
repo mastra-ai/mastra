@@ -26,7 +26,7 @@ const estimate = estimateModelCost({
 console.log(estimate)
 ```
 
-To price a call that already ran, pass its usage directly:
+To price a call that already ran, pass its usage and provider metadata directly:
 
 ```typescript
 const result = await agent.generate('Summarize this report.')
@@ -35,6 +35,7 @@ const cost = estimateModelCost({
   provider: 'anthropic',
   model: 'claude-opus-5-5',
   usage: result.usage,
+  providerMetadata: result.providerMetadata,
 })
 ```
 
@@ -61,6 +62,13 @@ The result depends on the prices Mastra has when you call the function. To learn
     description:
       "Token counts to price. Pass the usage of a model result directly, such as `result.usage` from `agent.generate()` or the usage that a scorer's judge call reports. You can also pass usage in the [`UsageStats`](/reference/observability/tracing/interfaces#usagestats) shape, such as the usage on a model span. Mastra prices input only when `inputTokens` is set, and output only when `outputTokens` is set. Cache reads, cache writes, and reasoning tokens get their own rates, and the remaining tokens get the text rate.",
   },
+  {
+    name: 'providerMetadata',
+    type: 'ProviderMetadata',
+    isOptional: true,
+    description:
+      'Provider metadata of a model result, such as `result.providerMetadata`. Some provider packages report cache tokens only in this metadata, so pass it with `result.usage`.',
+  },
 ]}
 />
 
@@ -73,8 +81,7 @@ Returns a `ModelCostEstimate`, or `undefined` when Mastra has no price for the p
   {
     name: 'inputCost',
     type: 'number',
-    description:
-      'Cost of the input tokens, including cache reads and cache writes. Tokens that have no price are left out, and `partial` is `true`.',
+    description: 'Cost of the input tokens, including cache reads and cache writes.',
   },
   {
     name: 'outputCost',
@@ -95,7 +102,7 @@ Returns a `ModelCostEstimate`, or `undefined` when Mastra has no price for the p
     name: 'partial',
     type: 'boolean',
     description:
-      '`true` when Mastra has no price for some of the tokens, such as cache reads on a model without a cache price. The costs leave out those tokens, so the real cost can be higher.',
+      "`true` when Mastra has no price for some of the tokens, such as cache reads on a model without a cache price. The costs leave out those tokens or price them at the input rate, so they aren't exact.",
   },
 ]}
 />
