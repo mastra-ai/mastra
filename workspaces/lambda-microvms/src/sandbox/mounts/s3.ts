@@ -19,8 +19,8 @@ import type { MountContext, MountOwner } from './types';
 /**
  * S3 mount config for the Lambda MicroVM sandbox (mounted via s3fs-fuse), as `@mastra/s3`'s `getMountConfig()` gives it.
  *
- * If credentials are not provided, the bucket will be mounted as read-only
- * using the `public_bucket=1` option (for public AWS S3 buckets only).
+ * If credentials are not provided, the bucket is mounted anonymously with the `public_bucket=1` option (public AWS S3
+ * buckets only). Writes then depend on the bucket policy: set `readOnly` to keep the mount read-only.
  *
  * Note: S3-compatible services (R2, MinIO, etc.) always require credentials.
  */
@@ -155,9 +155,9 @@ export async function mountS3(mountPath: string, config: LambdaMicrovmS3MountCon
   if (hasCredentials) {
     mountOptions.push(useSessionToken ? 'use_session_token' : `passwd_file=${credentialsPath}`);
   } else {
-    // Public bucket mode - read-only access without credentials
+    // Public bucket mode: anonymous access, writable only where the bucket policy allows it
     mountOptions.push('public_bucket=1');
-    logger.debug(`${LOG_PREFIX} No credentials provided, mounting as public bucket (read-only)`);
+    logger.debug(`${LOG_PREFIX} No credentials provided, mounting as public bucket (anonymous)`);
   }
 
   mountOptions.push('allow_other'); // Allow non-root users to access the mount
