@@ -218,7 +218,7 @@ Moving or deleting a sequence page moves or hides all its items with it.
 
 ### Set access per item type
 
-To give one item type other rules, list it in the scope's `itemTypes`. Each entry has an `access` list in the same shape as the scope's `access`:
+To give one item type other rules, list it in the scope's `itemTypeAccess`. Each entry has an `access` list in the same shape as the scope's `access`:
 
 ```typescript oxfmt:false
 'ops:$orgId': {
@@ -228,7 +228,7 @@ To give one item type other rules, list it in the scope's `itemTypes`. Each entr
     { principal: 'org:$orgId', role: 'viewer' },
     { principal: 'team:$orgId:sre', role: 'contributor' },
   ],
-  itemTypes: {
+  itemTypeAccess: {
     // On-call can also log rollbacks.
     rollback: {
       access: [{ principal: 'team:$orgId:oncall', role: 'contributor' }],
@@ -250,7 +250,7 @@ With this declaration:
 
 A type starts from the scope's rules. A type rule replaces the scope rule for the same principal, written the same way. Principals the type doesn't name keep their scope role. With `inheritAccess: false`, the type starts empty, and only the principals it names reach its items.
 
-A type rule can give a higher role than the scope does, for that type's items only. It never opens a page: every item read or write still needs read on the sequence page's scope. Types that `itemTypes` doesn't list keep the scope's rules.
+A type rule can give a higher role than the scope does, for that type's items only. It never opens a page: every item read or write still needs read on the sequence page's scope. Types that `itemTypeAccess` doesn't list keep the scope's rules.
 
 A run with no role on a type doesn't see its items. Reads, search and item links leave them out, and a direct read of one returns not found. A refused write names the type:
 
@@ -259,7 +259,7 @@ Appending a "rollback" item needs contributor on "rollback" items in "ops:acme";
 Appending a "postmortem" item isn't allowed in "ops:acme" for this run.
 ```
 
-For sensitive types, limits and startup errors, see [Item type access with `itemTypes`](/reference/knowledge/scope-declarations#item-type-access-with-itemtypes).
+For sensitive types, limits and startup errors, see [Item type access with `itemTypeAccess`](/reference/knowledge/scope-declarations#item-type-access-with-itemtypeaccess).
 
 ## Related
 
