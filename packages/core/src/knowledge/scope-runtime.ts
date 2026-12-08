@@ -5,8 +5,14 @@ import type {
   KnowledgeStorage,
 } from '../storage/domains/knowledge';
 import { parseKnowledgePageRef } from '../storage/domains/knowledge';
-import { knowledgeAccessGrants, knowledgeReadScopeFor, knowledgeRoleOn } from './access';
-import type { KnowledgeAccessGrant } from './access';
+import {
+  assertKnowledgeExclusive,
+  knowledgeAccessDenials,
+  knowledgeAccessGrants,
+  knowledgeReadScopeFor,
+  knowledgeRoleOn,
+} from './access';
+import type { KnowledgeAccessDenial, KnowledgeAccessGrant } from './access';
 import {
   compileKnowledgeScopes,
   KnowledgeDeclarationError,
@@ -25,12 +31,17 @@ import { refreshKnowledgeLinksTo, updateKnowledgeLinks } from './links';
 export interface KnowledgeAccessExplanation {
   /** The run's strongest role on the target's scope; null when it can't read it. */
   role: KnowledgeRole | null;
-  /** Every rule that gives one of the run's principals a role there. */
+  /** Every rule that gives one of the run's principals a role there, including grants a denial overrides. */
   reasons: KnowledgeAccessGrant[];
+  /** Every `none` rule that hides the target's scope from one of the run's principals; [] when none does. */
+  denials: KnowledgeAccessDenial[];
   /** The resolved page and its home scope address, for page targets that exist. */
   page?: { id: string; scope: string };
-  /** `missing`: no such page. `hidden`: the page exists but the run can't read its scope. `no-rule`: a scope no rule gives the run. */
-  reason?: 'missing' | 'hidden' | 'no-rule';
+  /**
+   * `missing`: no such page. `hidden`: the page exists but the run can't read its scope. `no-rule`: a
+   * scope no rule gives the run. `denied`: a `none` rule hides the scope from one of the run's principals.
+   */
+  reason?: 'missing' | 'hidden' | 'no-rule' | 'denied';
 }
 
 type ScopeMatch = NonNullable<ReturnType<CompiledKnowledgeScopes['match']>>;
@@ -168,6 +179,7 @@ export class KnowledgeScopeRuntime {
         throw new KnowledgeDeclarationError(`Knowledge run scope "${principal}" does not match a declared scope type.`);
       }
     }
+    assertKnowledgeExclusive(this.compiled, principals);
   }
 
   /**
@@ -343,24 +355,30 @@ export class KnowledgeScopeRuntime {
             : ((await storage.getPage({ id: page.scopeId, read: 'all' })) ?? undefined)
           : undefined;
       }
-      if (!page || !scope?.address) return { role: null, reasons: [], reason: 'missing' };
+      if (!page || !scope?.address) return { role: null, reasons: [], denials: [], reason: 'missing' };
     }
 
     const address = scope?.address ?? (target as { scope: string }).scope;
-    const reasons =
-      scope && !this.#isCurrent(scope)
-        ? []
-        : knowledgeAccessGrants(this.compiled, principals, {
-            address,
-            parentAddress: scope ? await this.#currentParentAddress(storage, scope) : undefined,
-          });
+    const current = !scope || this.#isCurrent(scope);
+    const where = current
+      ? { address, parentAddress: scope ? await this.#currentParentAddress(storage, scope) : undefined }
+      : undefined;
+    // 'any' lists the declared grants for held principals without the denial check, so a denied scope
+    // still shows what the denial overrides.
+    const denials = where ? knowledgeAccessDenials(this.compiled, principals, where) : [];
+    const reasons = where
+      ? knowledgeAccessGrants(this.compiled, 'any', where).filter(grant => principals.includes(grant.principal))
+      : [];
     let role: KnowledgeRole | null = null;
-    for (const reason of reasons) role = strongerKnowledgeRole(role, reason.role);
+    if (!denials.length) for (const reason of reasons) role = strongerKnowledgeRole(role, reason.role);
     return {
       role,
       reasons,
+      denials,
       ...(page ? { page: { id: page.id, scope: address } } : {}),
-      ...(role ? {} : { reason: page ? ('hidden' as const) : ('no-rule' as const) }),
+      ...(role
+        ? {}
+        : { reason: denials.length ? ('denied' as const) : page ? ('hidden' as const) : ('no-rule' as const) }),
     };
   }
 
