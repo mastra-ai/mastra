@@ -119,7 +119,7 @@ function RepoBadge({ dir, repo }: { dir: string; repo: RepoInfo | undefined }) {
 
 /**
  * How a step went, in a fixed-width slot at the start of every step line so the step numbers line up.
- * A step with no outcome to show can put its own `idle` icon there instead.
+ * A step with no outcome to show can put its own `idle` icon there instead, such as the cached mark.
  */
 function StepStatus({ status, label, idle }: { status: StepState; label: string | undefined; idle?: ReactNode }) {
   const icon =
@@ -207,21 +207,21 @@ function StepContent({
         label={
           stopped && !outcome
             ? 'The build stopped during this step'
-            : setupStep && status === 'none'
-              ? 'Setup command'
-              : statusLabel(status, step, outcome)
+            : cached && status === 'none'
+              ? 'Cached'
+              : setupStep && status === 'none'
+                ? 'Setup command'
+                : statusLabel(status, step, outcome)
         }
-        idle={setupStep ? <WorkspacesIcon aria-label="Setup command" className="size-icon-sm" /> : undefined}
+        idle={
+          cached ? (
+            <IconZap aria-label="Cached" className="size-icon-sm text-badge-green-foreground" />
+          ) : setupStep ? (
+            <WorkspacesIcon aria-label="Setup command" className="size-icon-sm" />
+          ) : undefined
+        }
       />
       {label && <span className="mr-2 text-muted-foreground">{label}</span>}
-      {cached && (
-        <Tooltip>
-          <TooltipTrigger
-            render={<IconZap aria-label="Cached" className="mr-2 size-icon-sm shrink-0 text-badge-green-foreground" />}
-          />
-          <TooltipContent side="top">Cached</TooltipContent>
-        </Tooltip>
-      )}
       {repoStep ? (
         <>
           <RepoBadge dir={repoStep.repo ?? ''} repo={repo} />
