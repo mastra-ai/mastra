@@ -198,6 +198,14 @@ describe('trimming the workflow queue topics', () => {
     60_000,
   );
 
+  // Trimming skips groups shaped like a private fan-out group's, so a caller can't take such a name.
+  it('refuses a group named like a subscription without a group', async () => {
+    const pubsub = makePubSub(`trim-reserved-${randomUUID()}`);
+    await expect(
+      pubsub.subscribe('workflows', async () => {}, { group: '__fanout-123e4567-e89b-42d3-a456-426614174000' }),
+    ).rejects.toThrow(/reserved/);
+  });
+
   it('keeps a backlog no worker has read yet, and warns once that the stream is over the cap', async () => {
     const keyPrefix = `trim-backlog-${randomUUID()}`;
     const key = `${keyPrefix}:workflows`;

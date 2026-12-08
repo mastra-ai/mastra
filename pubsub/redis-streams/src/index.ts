@@ -70,6 +70,8 @@ const EXTEND_IF_OWNED_SCRIPT = `
  * named group, and keeps its entries from being trimmed.
  */
 const FANOUT_GROUP_LUA_PATTERN = `^__fanout%-${[8, 4, 4, 4, 12].map(n => '%x'.repeat(n)).join('%-')}$`;
+/** The same shape, to refuse it as a caller's `group`. */
+const FANOUT_GROUP_NAME = /^__fanout-[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 
 /**
  * Lua helpers. Stream id parts can exceed 2^53, so they are compared as digit
@@ -1133,6 +1135,14 @@ export class RedisStreamsPubSub extends PubSub implements LeaseProvider {
     groupAnchor: '0' | '$',
   ): Promise<Subscription> {
     const isGrouped = groupName !== undefined;
+    // Trimming tells a private fan-out group from a caller's by this shape, and
+    // skips the private ones. A caller's group under such a name would lose
+    // entries it still needs.
+    if (groupName !== undefined && FANOUT_GROUP_NAME.test(groupName)) {
+      throw new Error(
+        `redis-streams: group "${groupName}" is reserved: names of the form __fanout-<uuid> belong to subscriptions without a group`,
+      );
+    }
     const group = groupName ?? `__fanout-${globalThis.crypto.randomUUID()}`;
     const consumer = `${group}-${globalThis.crypto.randomUUID()}`;
     const streamKey = this.#streamKey(topic);
