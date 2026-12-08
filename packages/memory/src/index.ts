@@ -5497,11 +5497,13 @@ Notes:
     const om = await this.createOMProcessor(configuredProcessors, context);
     if (om) {
       processors.push(om);
-      const engine = await this.omEngine;
-      if (engine?.stateSignals) {
-        const { ObservationalMemoryStateProcessor } = await import('./processors/observational-memory/state-processor');
-        processors.push(new ObservationalMemoryStateProcessor(engine));
-      }
+    }
+    // With `stateSignals`, the OM processor leaves extracted values out of its context, so this processor
+    // must deliver them whether Memory added the OM processor or the user configured it.
+    const stateEngine = await this.findOMStateSignalEngine(om, configuredProcessors);
+    if (stateEngine) {
+      const { ObservationalMemoryStateProcessor } = await import('./processors/observational-memory/state-processor');
+      processors.push(new ObservationalMemoryStateProcessor(stateEngine));
     }
 
     const wm = await this.createWorkingMemoryStateProcessor(configuredProcessors, context);
@@ -5556,6 +5558,33 @@ Notes:
     }
 
     return processors;
+  }
+
+  /**
+   * Returns the OM engine whose extracted values need a state processor: Memory's engine when Memory added
+   * the OM processor, or the engine of an OM processor the user configured. Returns null when the engine
+   * doesn't use `stateSignals` or the user already configured a state processor.
+   */
+  private async findOMStateSignalEngine(
+    om: InputProcessor | null,
+    configuredProcessors: InputProcessorOrWorkflow[],
+  ): Promise<ObservationalMemory | null> {
+    const { OBSERVATIONAL_MEMORY_STATE_PROCESSOR_ID } =
+      await import('./processors/observational-memory/state-processor');
+    if (hasConfiguredProcessorId(configuredProcessors, OBSERVATIONAL_MEMORY_STATE_PROCESSOR_ID)) return null;
+    let engine: ObservationalMemory | null = null;
+    if (om) {
+      engine = await this.omEngine;
+    } else {
+      const configured = configuredProcessors.find(
+        (p): p is InputProcessor & { engine: ObservationalMemory } =>
+          !isProcessorWorkflow(p) && p.id === 'observational-memory' && 'engine' in p,
+      );
+      if (configured) engine = configured.engine;
+      // An OM processor inside a processor workflow hides its engine; Memory's engine is the likely one.
+      else if (hasConfiguredProcessorId(configuredProcessors, 'observational-memory')) engine = await this.omEngine;
+    }
+    return engine?.stateSignals ? engine : null;
   }
 
   /**

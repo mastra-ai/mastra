@@ -7,6 +7,8 @@ import { describe, expect, it } from 'vitest';
 import { Memory } from '../../../index';
 import { loadMemoryContextMessages } from '../observation-turn/load-memory-context';
 import { ObservationalMemory, isObservationalMemoryStateSnapshot } from '../observational-memory';
+import { ObservationalMemoryProcessor } from '../processor';
+import { ObservationalMemoryStateProcessor } from '../state-processor';
 
 type PromptMessage = { role: string; content: unknown };
 
@@ -43,10 +45,13 @@ async function setup({
   stateSignals,
   storage = new InMemoryStore(),
   scope,
+  configureOM = false,
 }: {
   stateSignals?: boolean;
   storage?: InMemoryStore;
   scope?: 'thread' | 'resource';
+  /** Configure the OM processor on the agent explicitly, as discovered from `memory.getInputProcessors()`. */
+  configureOM?: boolean;
 }) {
   const prompts: PromptMessage[][] = [];
   const memory = new Memory({
@@ -80,12 +85,16 @@ async function setup({
   }
   await setHints({ currentTask: 'Ship the report', suggestedResponse: 'Ask about the deadline' });
 
+  const omProcessor = configureOM
+    ? (await memory.getInputProcessors()).find(p => p.id === 'observational-memory')!
+    : undefined;
   const agent = new Agent({
     id: 'state-agent',
     name: 'state-agent',
     instructions: 'Static instructions',
     model: createCapturingModel(prompts) as any,
     memory,
+    ...(omProcessor ? { inputProcessors: [omProcessor], outputProcessors: [omProcessor as any] } : {}),
   });
 
   async function run(
@@ -135,6 +144,38 @@ describe('observationalMemory.stateSignals', () => {
     expect(signal).toMatch(/^<observational-memory>/);
     expect(signal).toContain('<current-task>\nShip the report\n</current-task>');
     expect(signal).toContain('<suggested-response>\nAsk about the deadline\n</suggested-response>');
+  });
+
+  it('delivers the state signal when the OM processor is configured explicitly', async () => {
+    const { run } = await setup({ stateSignals: true, configureOM: true });
+    const prompt = await run();
+
+    expect(system(prompt).join('\n')).not.toContain('Ship the report');
+    const signal = conversation(prompt).find(m => m.includes('Ship the report'));
+    expect(signal).toMatch(/^<observational-memory>/);
+    expect(signal).toContain('<suggested-response>\nAsk about the deadline\n</suggested-response>');
+  });
+
+  it("adds a state processor for a configured OM processor's own engine", async () => {
+    const storage = new InMemoryStore();
+    const memory = new Memory({ storage });
+    const engine = new ObservationalMemory({
+      storage: (await storage.getStore('memory'))!,
+      memory,
+      model: createCapturingModel([]) as any,
+      stateSignals: true,
+    });
+    const omProcessor = new ObservationalMemoryProcessor(engine, memory);
+
+    const processors = await memory.getInputProcessors([omProcessor]);
+    const stateProcessor = processors.find(p => p.id === 'observational-memory-state') as any;
+    expect(stateProcessor).toBeDefined();
+    expect(stateProcessor.engine).toBe(engine);
+
+    // Memory adds none when the user configured a state processor.
+    const configured = new ObservationalMemoryStateProcessor(engine);
+    const withOwn = await memory.getInputProcessors([omProcessor, configured]);
+    expect(withOwn.some(p => p.id === 'observational-memory-state')).toBe(false);
   });
 
   it('leaves the system prompt unchanged when only the extracted values change', async () => {

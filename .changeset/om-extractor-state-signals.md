@@ -2,7 +2,7 @@
 '@mastra/memory': minor
 ---
 
-Added `observationalMemory.stateSignals`. When it's on, Observational Memory gives the agent the current task, suggested response and custom extractor values as a state signal in the conversation, instead of as sections at the end of the system prompt. The Observer updates these values every time it buffers, so the sections changed the system prompt between observations and invalidated any prompt cache placed after them. With `stateSignals` the system prompt stays the same until the observation log itself changes. Off by default.
+Added `observationalMemory.stateSignals`. When it's on, Observational Memory gives the agent the current task, suggested response and custom extractor values as a state signal in the conversation, instead of as sections at the end of the system prompt. When the Observer updated these values, the sections changed the system prompt and invalidated any prompt cache placed after them. With `stateSignals`, an update to these values leaves the system prompt unchanged; it still changes when the observation log changes. This also works when you add `ObservationalMemoryProcessor` to the agent yourself. Off by default.
 
 ```ts
 const memory = new Memory({
