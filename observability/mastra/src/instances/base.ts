@@ -49,10 +49,13 @@ import { addUsageStats } from '../usage';
 import { isMastraDeprecatedStorageExporter, shouldSkipStorageExporterOnPlatform } from './platform-policy';
 
 /** What the token and cost metrics of a MODEL_GENERATION span need, kept for spans that are not exported. */
-type GenerationUsage = { usage: UsageStats } & Pick<
-  ModelGenerationAttributes,
-  'provider' | 'model' | 'usageIncomplete' | 'fastMode'
->;
+type GenerationUsage = {
+  usage: UsageStats;
+  provider?: string;
+  model?: string;
+  usageIncomplete?: boolean;
+  fastMode?: boolean;
+};
 
 function hasMetadataKey(metadata: unknown, key: string): boolean {
   if (!metadata || typeof metadata !== 'object') {

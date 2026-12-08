@@ -61,7 +61,7 @@ export function emitTokenMetrics(span: AnySpan, metrics: MetricsContext): void {
  */
 export function emitTokenMetricsForUsage(
   usage: UsageStats,
-  attrs: Pick<ModelGenerationAttributes, 'provider' | 'model' | 'usageIncomplete' | 'fastMode'>,
+  attrs: { provider?: string; model?: string; usageIncomplete?: boolean; fastMode?: boolean },
   metrics: MetricsContext,
 ): void {
   emitUsageMetrics(attrs, usage, metrics);
