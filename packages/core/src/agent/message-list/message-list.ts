@@ -2543,6 +2543,16 @@ export class MessageList {
   }
 
   /**
+   * Hold `tag`'s place in the system message order, so messages added under it later come before
+   * the tags added in between. An empty slot adds no message.
+   * @internal
+   */
+  public reserveSystemSlot(tag: string): this {
+    this.taggedSystemMessages[tag] ||= [];
+    return this;
+  }
+
+  /**
    * Replace the untagged system message bucket with the provided array while
    * leaving tagged system message buckets (owned by other processors) intact.
    * @param messages - Array of system messages to set as untagged

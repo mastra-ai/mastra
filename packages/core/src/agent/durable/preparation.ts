@@ -460,19 +460,9 @@ async function prepareInScope<OUTPUT>(
   });
 
   addSystemMessage(messageList, instructions);
-  // Resolve the agent's own tools once: MCP guidance reads them here and tool
-  // conversion below reuses them, so a dynamic `tools` resolver runs once per
-  // start. If resolution fails, tool conversion retries it and logs the error.
-  const agentTools = await typedAgent.listTools({ requestContext, resolveWebSearch: false }).catch(() => undefined);
-  addSystemMessage(
-    messageList,
-    getMcpServerGuidance({
-      agentTools,
-      toolsets: execOptions?.toolsets,
-      clientTools: execOptions?.clientTools,
-    }),
-    'mcp-guidance',
-  );
+  // MCP guidance is built from the tools resolved after input processors (step 7)
+  // but keeps its place right after the instructions, as on non-durable agents.
+  messageList.reserveSystemSlot('mcp-guidance');
   if (workspaceInstructions) {
     messageList.addSystem({ role: 'system', content: workspaceInstructions });
   }
@@ -748,6 +738,21 @@ async function prepareInScope<OUTPUT>(
       : mastra?.backgroundTaskManager;
 
   // 7. Convert tools to CoreTool format for execution
+  // Resolve the agent's own tools once, after input processors could change the
+  // request context: MCP guidance reads them and tool conversion reuses them, so a
+  // dynamic `tools` resolver runs once per start. If resolution fails, tool
+  // conversion retries it and logs the error.
+  const agentTools = await typedAgent.listTools({ requestContext, resolveWebSearch: false }).catch(() => undefined);
+  addSystemMessage(
+    messageList,
+    getMcpServerGuidance({
+      agentTools,
+      toolsets: execOptions?.toolsets,
+      clientTools: execOptions?.clientTools,
+    }),
+    'mcp-guidance',
+  );
+  if (messageList.getSystemMessages('mcp-guidance').length === 0) messageList.clearSystemMessages('mcp-guidance');
   let tools: Record<string, CoreTool> = {};
   try {
     tools = await typedAgent.getToolsForExecution({
