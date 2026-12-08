@@ -124,7 +124,7 @@ On a timeline, `occurredAt` defaults to now. An agent can set it to at most a mi
 
 The append returns the item with its `ref` and `version`. To edit or remove an item, the agent passes both. An edit replaces the whole item. The agent passes every field it wants to keep. A call with an old `version` is refused. The agent then reads the item again and retries.
 
-Items belong to the agent that wrote them, by agent ID. An agent edits and removes only its own items, and another agent's item reads as not found when it tries. Agents can't edit items an importer wrote. Every change logs a `sequence-updated` event on the sequence page, which [`knowledge_activity`](/reference/knowledge/knowledge-tools) returns.
+Items belong to the agent that wrote them, by agent ID. An agent edits only its own items. It removes another writer's item only with `owner`, as [Who can read and write items](#who-can-read-and-write-items) shows; otherwise that item reads as not found. Agents can't edit items an importer wrote. Every change logs a `sequence-updated` event on the sequence page, which [`knowledge_activity`](/reference/knowledge/knowledge-tools) returns.
 
 ## Write items from an importer
 
@@ -251,6 +251,8 @@ With this declaration:
 A type starts from the scope's rules. A type rule replaces the scope rule for the same principal. At `ops:acme`, `team:$orgId:sre` and `team:acme:sre` name the same principal. Principals the type doesn't name keep their scope role. With `inheritAccess: false`, the type starts empty, and only the principals it names reach its items.
 
 A type rule can give a higher role than the scope does, for that type's items only. It never opens a page: every item read or write still needs read on the sequence page's scope. Types that `itemTypeAccess` doesn't list keep the scope's rules.
+
+For a listed type, the type's roles take the place of the scope's in the [table above](#who-can-read-and-write-items). Removing another writer's `postmortem` item needs `owner` on `postmortem` items, so a scope owner that the type leaves out can't remove it. An edit that changes an item's type needs `contributor` on both the old type and the new one.
 
 A run with no role on a type doesn't see its items. Reads, search and item links leave them out, and a direct read of one returns not found. A refused write names the type:
 
