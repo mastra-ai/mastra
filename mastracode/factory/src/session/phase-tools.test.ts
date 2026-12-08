@@ -57,10 +57,11 @@ describe('phase tools on a board definition', () => {
     expect(exitResultOutcome(board, 'qa', 'refused')).toBeUndefined();
   });
 
-  it('names the outcomes an exit tool may report when no approved outcome follows from the phase', () => {
-    expect(() => deliveryBoard({ exitTool: { id: OPEN } })).toThrow(
-      'Phase "qa" exitTool needs approved: the outcome an approved source_control_create_change_request reports (fix, ship).',
-    );
+  it('leaves the outcome to the session when no approved outcome follows from the phase', () => {
+    const board = deliveryBoard({ exitTool: { id: OPEN } });
+    expect(board.phases.qa).toMatchObject({ exitTool: { id: OPEN } });
+    expect(board.phases.qa?.kind === 'working' && board.phases.qa.exitTool).not.toHaveProperty('approved');
+    expect(exitResultOutcome(board, 'qa', 'approved')).toBeUndefined();
   });
 
   it.each([

@@ -765,11 +765,13 @@ export class FactoryTransitionService {
           // A phase with an exit tool holds the move its approved result reports until the tool
           // approved (for submit_plan, the plan's answer; autoApprove only decides who answers).
           // Then the agent, or the board's own rule for the tool, moves the card. Sending the card
-          // back, where a refusal goes, is never held. A person can move it any time.
+          // back, where a refusal goes, is never held. A person can move it any time. An approval
+          // that maps to no outcome holds every move into a working phase until the tool approved.
           const fromPhase = fromBoard.phases[fromStage];
           const exitTool = fromPhase?.kind === 'working' ? fromPhase.exitTool : undefined;
           if (
-            exitResultOutcome(fromBoard, fromStage, 'approved')?.to === request.stage &&
+            (exitTool?.approved === undefined ||
+              exitResultOutcome(fromBoard, fromStage, 'approved')?.to === request.stage) &&
             request.actor.type !== 'human' &&
             // A start lands the card where its run already is; it is not the agent leaving a phase.
             request.cause !== 'run_start' &&
