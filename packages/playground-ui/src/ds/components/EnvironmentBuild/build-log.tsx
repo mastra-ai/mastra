@@ -59,6 +59,7 @@ function repoStepWords(
   const command = step.action === 'setup' && step.args[0] ? `: ${step.args[0]}` : '';
   if (step.action === 'install') return 'Install build helpers';
   if (step.action === 'workspace-done') return muted('Finish workspace setup');
+  if (step.action === 'workspace-setup') return `Workspace setup: ${step.args[0] ?? ''}`;
   if (step.action === 'done') return muted(`Finish ${repo}`);
   const words: Record<string, { running: string; ok: string; failed: string; plain: string }> = {
     clone: {
@@ -164,6 +165,13 @@ function StepContent({
               {repoStep.args[0]}
             </Badge>
           )}
+        </>
+      ) : step?.action === 'workspace-setup' ? (
+        <>
+          <span>Workspace setup</span>
+          <Badge size="xs" emphasis="outline" className="ml-2 font-mono">
+            {step.args[0]}
+          </Badge>
         </>
       ) : (
         <span>{text}</span>

@@ -156,10 +156,19 @@ function shellWords(input: string): string[] {
  * show how it went, and marks those result lines as paired. A result belongs
  * to the nearest helper step above it for the same repository and step.
  */
+/**
+ * Pairs each helper step with the result line it printed, and names the workspace setup commands that follow them.
+ */
 export function pairRepoResults(lines: BuildLogLine[]): BuildLogLine[] {
   const out = lines.map(line => ({ ...line }));
   let open: BuildLogLine | undefined;
+  let afterHelpers = false;
   for (const line of out) {
+    // The template runs the workspace's setup commands as plain `RUN` steps after every repository step.
+    if (line.kind === 'step' && !line.repoStep && afterHelpers && line.text.startsWith('RUN ')) {
+      line.repoStep = { action: 'workspace-setup', args: [line.text.slice('RUN '.length)] };
+    }
+    if (line.repoStep) afterHelpers = true;
     if (line.kind === 'step') open = line.repoStep ? line : undefined;
     else if (line.result && open?.repoStep?.action === line.result.step && open.repoStep.repo === line.result.repo) {
       open.outcome = line.result;
