@@ -267,6 +267,9 @@ async function buildScenarioAgent({
     if (typeof instructions === 'function') {
       throw new Error("the 'fs' agent variant requires a static `instructions` string (the instructions.md body).");
     }
+    if (typeof tools === 'function') {
+      throw new Error("the 'fs' agent variant requires static `tools` (one file per tool under tools/).");
+    }
     const fsTools = tools
       ? Object.entries(tools as Record<string, any>).map(([key, tool]) => ({ key, tool }))
       : undefined;

@@ -93,10 +93,6 @@ export class MastraLLMVNext extends MastraBase {
     return this.#firstModel.model;
   }
 
-  getModels() {
-    return this.#models;
-  }
-
   getProviderOptions() {
     return this.#firstModel.providerOptions;
   }

@@ -3,7 +3,9 @@ import { isAbortError } from '@ai-sdk/provider-utils-v6';
 import type { LanguageModelV2Usage } from '@ai-sdk/provider-v5';
 import { APICallError } from '@internal/ai-sdk-v5';
 import type { StepResult, ToolChoice, ToolSet } from '@internal/ai-sdk-v5';
+import { wrapSchemaWithNullTransform } from '@mastra/schema-compat';
 import type { Agent, StructuredOutputOptions } from '../../../agent';
+import { needsNullToUndefined } from '../../../agent/durable/structured-output-null-transform';
 import type { MessageList } from '../../../agent/message-list';
 import { isDownloadAssetsError } from '../../../agent/message-list/prompt/download-assets';
 import { startRunStep } from '../../../agent/run-lease-fence';
@@ -1817,6 +1819,7 @@ export function createLLMExecutionStep<TOOLS extends ToolSet = ToolSet, OUTPUT =
         // of that fresh id cannot take the committed record with it.
         await commitCarriedEagerWork(currentMessageId);
 
+        const attemptProviderOptions = mergeProviderOptions(providerOptions, modelConfig.providerOptions);
         const currentStep: {
           messageId: string;
           model: MastraLanguageModel;
@@ -1833,9 +1836,16 @@ export function createLLMExecutionStep<TOOLS extends ToolSet = ToolSet, OUTPUT =
           tools,
           toolChoice,
           activeTools,
-          providerOptions: mergeProviderOptions(providerOptions, modelConfig.providerOptions),
+          providerOptions: attemptProviderOptions,
           modelSettings: resolvedModelSettings,
-          structuredOutput,
+          // OpenAI strict mode answers optional fields with null, which schemas like Zod's
+          // .optional() reject, so a strict model's nulls become undefined before validation. Decided
+          // per attempt: a strict fallback must not rewrite the nulls a non-strict model sent. Skipped
+          // with structuredOutput.model, whose own agent call applies it.
+          structuredOutput:
+            structuredOutput?.schema && !structuredOutput.model && needsNullToUndefined(model, attemptProviderOptions)
+              ? { ...structuredOutput, schema: wrapSchemaWithNullTransform(structuredOutput.schema as any) as any }
+              : structuredOutput,
           workspace,
         };
         const rotateResponseMessageId = () => {
