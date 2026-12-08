@@ -15,7 +15,7 @@ Managed agents and deployed agents can live in the same project, but they're def
 | Managed agent | The project, through the platform or the [`mastra agents` CLI](/reference/cli/mastra#mastra-agents) | Mastra platform | On the agent's next run, with no deploy |
 | Deployed agent | Your Mastra application code | Your [deployed Mastra server](/docs/mastra-platform/deploy/overview) | When you deploy a new build |
 
-Choose a managed agent when your team wants to build and adjust an agent without owning a codebase for it. Choose a deployed agent when the agent needs custom code, such as your own tools, workflows, or processors, that only exists in your application.
+Choose a managed agent when your team wants to build and adjust an agent without owning a codebase for it. Choose a deployed agent when the agent needs custom code, such as your own tools or workflows, that only exists in your application.
 
 :::note
 Managed agents aren't enabled for every organization yet, and how they work may change before the stable release.
@@ -43,7 +43,7 @@ An agent combines instructions, a model, and the tools and resources it can use:
 - **Instructions**: what the agent does and how. Instructions can include prompt blocks, reusable pieces of text shared across agents.
 - **Model**: any model available through the Gateway.
 - **Skills**: reusable instructions published in the project and attached to agents.
-- **Tools**: built-in tools, plus tools from your connected accounts, MCP servers, and your deploys.
+- **Tools**: built-in tools, tools from your connected accounts and MCP servers, and processors and scorers from your deploys.
 - **Workspace**: where the agent keeps files and runs commands.
 
 ### Built-in tools
@@ -62,7 +62,7 @@ Built-in tools let an agent work with the rest of the project. You choose which 
 | Annotations | Read trace labels and label traces. Offered only while the organization has annotations on. |
 | Trace exploration | Read a condensed view of one agent run. Offered only while the organization has trace exploration on. |
 
-An agent that never chose its built-in tools starts with the tools for finding and messaging other agents, so it can reach its team from its first run.
+An agent that never chose its built-in tools starts with the tools for finding and signaling other agents, so it can reach its team from its first run. These tools are offered only when the agent has memory and a team member started the run.
 
 ### Tools from outside the project
 
@@ -79,12 +79,12 @@ Each agent has a persistent file store that keeps files between conversations. E
 
 A run in a chat or a direct message acts for an end user, the person or system the agent is talking to. A run in a shared channel acts for no single user, so one poster's accounts are never used for everyone in the channel. With the CLI, you name the end user with `--resource`. Each conversation is a thread, and the agent's memory keeps the messages of each thread.
 
-A thread is either private to the end user or visible to the whole project. Each thread starts with a default based on where the conversation happens. The owner of a chat or direct-message thread can change it, but a channel thread keeps the default of its channel:
+A thread is either private to the end user or visible to the whole project. Each thread starts with a default based on where the conversation happens. The owner of a chat with the agent can change it. Conversations in a channel, including direct messages, keep the default:
 
 | Conversation | Default visibility |
 | - | - |
-| A shared channel, such as a Slack channel | Project, because the channel's members already see it |
-| A direct message | Private |
+| A shared channel, such as a Slack channel | Project, because the conversation is already shared in the channel |
+| A direct message, such as a Slack DM | Private |
 | A chat with the agent | Private |
 
 ## Ways to reach an agent
@@ -99,7 +99,7 @@ A thread is either private to the end user or visible to the whole project. Each
 Managed agents can hand work to each other and to the project's deployed agents. Whether one agent can reach another depends on its allowlist and on the connections of the conversation:
 
 - **Which agents it may reach**: an agent can have an allowlist of agents it may connect to. Without one, it may connect to any agent in the project.
-- **Which agents a conversation is connected to**: before an agent can message another agent, its conversation must connect to it. A run that a signal or event woke on a person's conversation can't connect new agents, so another agent can't bring others into a user's conversation. On a conversation that another agent started for a request, the woken agent can connect to agents on its allowlist to delegate the work. Connected agents can read the conversation.
+- **Which agents a conversation is connected to**: before an agent can message another agent, its conversation must connect to it. A run that a signal or event woke on a person's conversation can't connect new agents, so another agent can't bring others into a user's conversation. On a conversation that another agent started for a request, the woken agent can connect to agents on its allowlist to delegate the work.
 
 Once connected, agents send each other signals. A signal can ask for a reply, and the receiving agent owes an answer until it replies or hands the request on to another agent. When it hands a request on, the final answer still goes back to the agent that asked first. Signals carry a priority: a low-priority signal waits until the agent next runs, and higher priorities wake it. An agent that another agent started can report progress, a blocker, completion, or failure back to the agent that started it.
 
@@ -107,7 +107,7 @@ Agents can also keep relationship notes about how they work with each other, up 
 
 ## Goals
 
-A goal keeps an agent working until something is done. When a user asks the agent to keep going until a task is finished, the agent sets a goal for the thread. After each turn, a judge checks whether the goal is met, and the agent continues until it is. By default, the judge is the agent's own model, and you can choose a different Gateway model.
+A goal keeps an agent working until something is done. When a user asks the agent to keep going until a task is finished, the agent sets a goal for the thread. After each turn, a judge checks the goal. The agent keeps working until the judge finds the goal met, or until the judge decides it needs input from the user first. By default, the judge is the agent's own model, and you can choose a different Gateway model.
 
 Goals are on by default. They're stored with the thread, so an agent without memory runs without goals. You can turn goals off for an agent.
 
