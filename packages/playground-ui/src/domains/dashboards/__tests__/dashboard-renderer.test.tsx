@@ -139,7 +139,6 @@ function renderDashboard(
     scope,
     environment,
     filterTokens = environment ? [{ fieldId: 'environment', value: environment }] : [],
-    preset = '24h',
     onDrilldown,
     expand,
     dragHandle,
@@ -155,12 +154,11 @@ function renderDashboard(
     scope?: { metrics: MetricsScope; dashboard: DashboardScope };
     environment?: string;
     filterTokens?: { fieldId: string; value: string }[];
-    preset?: '24h' | '7d' | '14d';
   } = {},
 ) {
   const wrap = (ui: ReactNode) => (
     <MetricsProvider
-      preset={preset}
+      preset="24h"
       filterTokens={filterTokens}
       onPresetChange={() => {}}
       onFilterTokensChange={() => {}}
@@ -1469,90 +1467,5 @@ describe('DashboardRenderer', () => {
     expect(await within(cell(container, 'agent-runs')).findByText('No data in this range')).toBeDefined();
     server.events.removeAllListeners();
     expect(sent.filter(path => path.includes('/metrics/'))).toEqual([]);
-  });
-});
-
-describe('a chart whose trace read leaves groups out', () => {
-  const NOTE = /Showing the top/;
-  const costByAgent = (limit?: number): DashboardWidget => ({
-    id: 'cost',
-    span: 6,
-    kind: 'timeseries',
-    title: 'Cost by agent',
-    views: [
-      {
-        queries: [
-          {
-            id: 'cost',
-            source: 'traceAggregate',
-            measures: ['cost.sum'],
-            groupBy: ['entityName'],
-            ...(limit && { limit }),
-          },
-        ],
-        options: {
-          chart: 'stackedBar',
-          format: 'usd',
-          series: [{ dataKey: 'cost', label: 'Cost', value: { query: 'cost', measure: 'cost.sum' } }],
-        },
-      },
-    ],
-  });
-  const answer = (request: TraceAggregateRequest, truncated: boolean) => ({
-    rows: [
-      {
-        bucket: new Date(Date.parse(request.timeRange.to) - 3_600_000).toISOString(),
-        dimensions: { entityName: 'Code Agent' },
-        measures: { 'cost.sum': 1.5 },
-      },
-    ],
-    truncated,
-  });
-
-  beforeEach(() => serveCapabilities(traceAggregateCapabilities));
-
-  it('names how many groups it drew, as the request asked for them', async () => {
-    const limits: number[] = [];
-    serveTraceAggregate(request => {
-      limits.push(request.limit);
-      return answer(request, true);
-    });
-    const { container } = renderDashboard(definition(costByAgent()), { preset: '7d' });
-    const note = await within(cell(container, 'cost')).findByText(NOTE);
-    // An hourly week fits fewer than the default 100 groups under the row cap.
-    expect(limits[0]).toBeLessThan(100);
-    expect(note.textContent).toBe(`Showing the top ${limits[0]}; the rest aren't drawn.`);
-  });
-
-  it('names a limit the query set itself', async () => {
-    serveTraceAggregate(request => answer(request, true));
-    const { container } = renderDashboard(definition(costByAgent(100)));
-    expect((await within(cell(container, 'cost')).findByText(NOTE)).textContent).toBe(
-      "Showing the top 100; the rest aren't drawn.",
-    );
-  });
-
-  it('says nothing when every group was drawn', async () => {
-    serveTraceAggregate(request => answer(request, false));
-    const { container } = renderDashboard(definition(costByAgent()), { preset: '7d' });
-    const card = within(cell(container, 'cost'));
-    await waitFor(() => expect(card.queryByText('Cost')).not.toBeNull());
-    await waitFor(() => expect(container.querySelector('[aria-busy="true"]')).toBeNull());
-    expect(card.queryByText(NOTE)).toBeNull();
-  });
-
-  it('says nothing while the read loads', async () => {
-    serveTraceAggregate(() => new Promise<never>(() => {}));
-    const { container } = renderDashboard(definition(costByAgent()), { preset: '7d' });
-    await waitFor(() => expect(cell(container, 'cost').textContent).toContain('Cost by agent'));
-    expect(within(cell(container, 'cost')).queryByText(NOTE)).toBeNull();
-  });
-
-  it('says nothing when the read fails', async () => {
-    serveTraceAggregate(() => HttpResponse.json({ error: 'down' }, { status: 500 }));
-    const { container } = renderDashboard(definition(costByAgent()), { preset: '7d' });
-    const card = within(cell(container, 'cost'));
-    expect(await card.findByText(LOAD_ERROR, undefined, { timeout: 5000 })).toBeDefined();
-    expect(card.queryByText(NOTE)).toBeNull();
   });
 });

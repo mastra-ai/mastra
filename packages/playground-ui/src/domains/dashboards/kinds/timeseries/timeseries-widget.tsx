@@ -3,7 +3,6 @@ import { ChartArea } from '../../../metrics/components/chart-area';
 import { ChartCard, ChartCardTotalSkeleton } from '../../../metrics/components/chart-card';
 import { ChartCardError } from '../../../metrics/components/chart-card-error';
 import { BUCKET_AXIS, EDGE_BUCKET_AXIS } from '../../../metrics/lib/chart-axis';
-import { formatCount } from '../../../metrics/lib/chart-format';
 import { bucketWindow } from '../../../metrics/lib/metrics-buckets';
 import { PendingChartCard } from '../../components/widget-chrome';
 import { DrilldownAction, ExpandAction } from '../../components/widget-controls';
@@ -16,12 +15,10 @@ import { shapeTimeseries, timeseriesAlertValues } from '../../lib/timeseries';
 import type { TimeseriesOptions } from '../../lib/timeseries';
 import { answersById } from '../../lib/values';
 import type { ResolvedView, WidgetKindProps } from '../../widget-kind';
-import { truncatedLimit } from './timeseries-plan';
 import { MetricsCard } from '@/ds/components/MetricsCard';
 import { MetricsLineChart, MetricsLineChartLegend } from '@/ds/components/MetricsLineChart';
 import type { MetricsLineChartSeries } from '@/ds/components/MetricsLineChart';
 import { MetricsStackedBarChart } from '@/ds/components/MetricsStackedBarChart';
-import { Txt } from '@/ds/components/Txt';
 
 type Props = WidgetKindProps<TimeseriesOptions>;
 type ViewProps = Props & {
@@ -63,15 +60,6 @@ export function TimeseriesWidget(props: Props) {
       />
     );
   return <TimeseriesView {...props} view={view} heading={heading} name={name} page={gate.page} />;
-}
-
-/** Says a chart draws only the groups its read kept, as a table's note does. */
-function TruncationNote({ kept }: { kept: number }) {
-  return (
-    <Txt variant="caption" tone="muted" className="mt-2 shrink-0">
-      Showing the top {formatCount(kept)}; the rest aren't drawn.
-    </Txt>
-  );
 }
 
 function TimeseriesView({
@@ -172,19 +160,15 @@ function TimeseriesView({
     ...(options.xLabels ? EDGE_BUCKET_AXIS : BUCKET_AXIS),
   };
   const yDomain = shaped.flat && options.flatYDomain ? options.flatYDomain : options.yDomain;
-  const kept = isLoading ? undefined : truncatedLimit(view, page, results);
 
   const body = (
-    <>
-      <ChartArea isEmpty={!isLoading && shaped.empty}>
-        {options.chart === 'stackedBar' ? (
-          <MetricsStackedBarChart {...chart} />
-        ) : (
-          <MetricsLineChart {...chart} yDomain={yDomain} lineStyle="thin" />
-        )}
-      </ChartArea>
-      {kept !== undefined && <TruncationNote kept={kept} />}
-    </>
+    <ChartArea isEmpty={!isLoading && shaped.empty}>
+      {options.chart === 'stackedBar' ? (
+        <MetricsStackedBarChart {...chart} />
+      ) : (
+        <MetricsLineChart {...chart} yDomain={yDomain} lineStyle="thin" />
+      )}
+    </ChartArea>
   );
   // A card with a total shows a skeleton in its place while it loads; the card stays, drag handle and all.
   const shownTotal = isLoading && total !== undefined ? <ChartCardTotalSkeleton /> : total;

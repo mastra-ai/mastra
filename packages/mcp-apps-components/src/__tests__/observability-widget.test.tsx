@@ -218,18 +218,6 @@ it.each(['7d', '14d'] as const)("reads a %s trace chart within the server's row 
   expect(rowsAsked(mcp.calls[0])).toBeLessThanOrEqual(TRACE_AGGREGATE_MAX_ROWS);
   expect(await screen.findByText('No data in this range')).toBeTruthy();
   expect(screen.queryByText("Couldn't load")).toBeNull();
-  expect(screen.queryByText(/Showing the top/)).toBeNull();
-});
-
-it('says how many groups a chart drew when its read left some out', async () => {
-  const mcp = observabilityServer({ answers: { aggregateTraces: { data: { rows: [], truncated: true } } } });
-
-  await openWidget(mcp, { dashboard: costByAgent, datePreset: '7d' });
-
-  await waitFor(() => expect(mcp.calls).toHaveLength(1));
-  const { limit } = seriesArgs.parse(mcp.calls[0]?.args);
-  expect(limit).toBeLessThan(100);
-  expect(await screen.findByText(`Showing the top ${limit}; the rest aren't drawn.`)).toBeTruthy();
 });
 
 it('shows why the server refused a read, without offering a retry', async () => {
