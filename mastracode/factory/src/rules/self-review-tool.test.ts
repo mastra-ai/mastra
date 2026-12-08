@@ -144,7 +144,10 @@ describe('factory_self_review', () => {
     const { call, ingest } = await setup({ openChangeRequest });
 
     const result = await call(approve, { resumeData: { action: 'approved' } });
-    expect(openChangeRequest).toHaveBeenCalledWith({ title: 'Ship the thing', body: 'Closes #1' }, expect.anything());
+    expect(openChangeRequest).toHaveBeenCalledWith(
+      { title: 'Ship the thing', body: 'Closes #1', headSha: HEAD },
+      expect.anything(),
+    );
     expect(result).toMatchObject({
       factoryExit: 'approved',
       headSha: HEAD,

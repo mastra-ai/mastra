@@ -116,15 +116,15 @@ function reportedOutcome(metadata: Record<string, unknown>) {
     );
 }
 
-/** The newest outcome another phase reported with details when it sent the card to `stage`. */
+/**
+ * The outcome that sent the card to `stage` from another phase, when it carried details: only the
+ * card's latest outcome, so details an older pass left behind never follow a later move here.
+ */
 function handedOutcome(metadata: Record<string, unknown>, stage: string) {
-  return Object.entries(storedOutcomeRecords(metadata))
-    .filter(([phase, record]) => phase !== stage && record.to === stage && text(record.details))
-    .map(([phase, record]) => ({ phase, record }))
-    .reduce<{ phase: string; record: OutcomeRecord } | undefined>(
-      (latest, entry) => (!latest || Date.parse(entry.record.at) > Date.parse(latest.record.at) ? entry : latest),
-      undefined,
-    );
+  const latest = reportedOutcome(metadata);
+  return latest && latest.phase !== stage && latest.record.to === stage && text(latest.record.details)
+    ? latest
+    : undefined;
 }
 
 function fenced(tag: string, body: string, note: string): string {
@@ -308,7 +308,7 @@ function renderWorkItem(input: {
       fenced(
         'outcome-details',
         handed.record.details!,
-        `What ${board?.phases[handed.phase]?.name ?? handed.phase} reported with "${handed.record.label}" when it sent the card here; verify each point against the code before acting on it.`,
+        `What ${board?.phases[handed.phase]?.name ?? handed.phase} reported with "${escapeText(handed.record.label)}" when it sent the card here; verify each point against the code before acting on it.`,
       ),
     );
   } else {
@@ -403,7 +403,8 @@ function headLine(
 ): string | undefined {
   const head = commitSha(metadata.pullRequestHeadSha)?.toLowerCase();
   const reviewed = review ? commitSha(review.headSha)?.toLowerCase() : undefined;
-  const recorded = review?.label;
+  // Labels are board text: escaped, so one can't close a tag around it.
+  const recorded = review?.label === undefined ? undefined : escapeText(review.label);
   if (outcomeReportedThisRun && reviewed && (!head || head === reviewed)) {
     return (
       `Your outcome for this review pass is reported: ${recorded !== undefined ? `"${recorded}"` : 'an outcome'} on \`${reviewed}\`. ` +

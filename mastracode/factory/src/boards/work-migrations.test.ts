@@ -578,6 +578,16 @@ describe('review outcomes migration', () => {
     expect(migrated?.filter(phase => phase.tools)).toEqual([]);
   });
 
+  it('leaves a review-context phase that never held a review tool with the outcomes it reports', () => {
+    const phases: StoredPhaseInput[] = [
+      { key: 'inbox', name: 'Inbox', kind: 'resting' },
+      { key: 'audit', name: 'Audit', kind: 'working', runner: { context: 'review' }, nextPhases: ['done', 'inbox'] },
+      { key: 'done', name: 'Done', kind: 'terminal' },
+    ];
+
+    expect(withReviewOutcomes(phases)).toBeUndefined();
+  });
+
   it("leaves a board stored after review tools were retired alone, such as a new project's Work", () => {
     expect(withReviewOutcomes(boardDefinitionOf(workBoard).phases)).toBeUndefined();
   });

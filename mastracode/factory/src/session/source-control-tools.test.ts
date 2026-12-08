@@ -423,6 +423,30 @@ describe('createSourceControlTools', () => {
     );
   });
 
+  it('closes a change request that opened at another commit than the one it was to open at, and fails', async () => {
+    const setup = await fixture();
+    const tools = await createSourceControlTools({
+      requestContext: requestContext(),
+      providers: [{ id: 'gitlab', storage: setup.storage, versionControl: setup.versionControl }],
+      audit: setup.audit,
+    });
+    const create = tools.source_control_create_change_request!.execute as any;
+
+    await expect(create({ title: 'Ship it', headSha: 'b'.repeat(40) })).rejects.toThrow(
+      `The change request was to open at ${'b'.repeat(40)}, but the pushed branch is at abc; it was closed.`,
+    );
+    expect(setup.closePullRequest).toHaveBeenCalledWith(expect.objectContaining({ pullRequestId: '17' }));
+    expect(setup.emitAgent).not.toHaveBeenCalled();
+
+    setup.createPullRequest.mockResolvedValueOnce({
+      ...(await setup.createPullRequest({ sourceId: 'acme/repo', baseBranch: 'main' })),
+      headSha: 'C'.repeat(40),
+    });
+    setup.closePullRequest.mockClear();
+    await expect(create({ title: 'Ship it', headSha: 'c'.repeat(40) })).resolves.toMatchObject({ id: '17' });
+    expect(setup.closePullRequest).not.toHaveBeenCalled();
+  });
+
   it.each(['user-1', 'slack-requester'])(
     'assigns linked Slack requester %s without changing credentials',
     async senderId => {
@@ -883,7 +907,7 @@ describe('createSourceControlTools', () => {
       expect(Object.keys(pushSchema.shape)).toEqual(['repository', 'workItem']);
       expect(pushSchema.safeParse({ workItem: 'refs/heads/main' }).success).toBe(false);
       const crSchema = built.source_control_create_change_request!.inputSchema as any;
-      expect(Object.keys(crSchema.shape).sort()).toEqual(['body', 'draft', 'repository', 'title']);
+      expect(Object.keys(crSchema.shape).sort()).toEqual(['body', 'draft', 'headSha', 'repository', 'title']);
     });
 
     it('reads, comments on and merges a change request in another environment repository', async () => {

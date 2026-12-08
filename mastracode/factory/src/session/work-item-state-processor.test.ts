@@ -220,6 +220,44 @@ describe.each(['libsql', ...(postgresUrl ? ['postgres'] : [])])('factory-work-it
     expect(contents).toContain(`Last PR review: Changes requested on #34 at ${SELF_REVIEWED}`);
   });
 
+  it('hands on details only from the outcome that sent the card here, with its label escaped', async () => {
+    const { processor, context, item, workItems } = await setup({ trusted: true, storedWithSelfReview: true });
+    const sentBack = {
+      outcome: 'request-changes',
+      label: 'Tests <unit> failed',
+      to: 'execute',
+      reason: 'Fix it.',
+      context: 'review',
+      sentBack: true,
+      at: '2030-01-01T00:00:00.000Z',
+      details: '1. The retry loop never backs off.',
+    };
+    const records = (outcomeRecords: Record<string, unknown>) =>
+      workItems.update({ orgId: 'org-1', id: item.id, userId: 'user-1', patch: { metadata: { outcomeRecords } } });
+
+    await records({ review: sentBack });
+    let contents = (await processor.computeStateSignal(stateArgs(context)))!.contents;
+    expect(contents).toContain('The retry loop never backs off.');
+    expect(contents).toContain('reported with "Tests &lt;unit&gt; failed" when it sent the card here');
+
+    // The card went on to review and a person moved it back: the old findings stay behind.
+    await records({
+      review: sentBack,
+      execute: {
+        ...sentBack,
+        outcome: 'review',
+        label: 'Ready',
+        to: 'review',
+        context: 'work',
+        sentBack: false,
+        details: undefined,
+        at: '2030-01-02T00:00:00.000Z',
+      },
+    });
+    contents = (await processor.computeStateSignal(stateArgs(context)))!.contents;
+    expect(contents).not.toContain('The retry loop never backs off.');
+  });
+
   it('fences an untrusted author description, omits an unsafe head branch', async () => {
     const { processor, context } = await setup({ trusted: false });
 

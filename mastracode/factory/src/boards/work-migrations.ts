@@ -536,7 +536,9 @@ export function withReviewOutcomes(phases: readonly StoredPhaseInput[]): StoredP
       { key: LEGACY_SELF_REVIEW_PARK, label: 'Needs a person', to: phases[0]?.key },
     ]);
   }
-  if (pullRequestReview) {
+  // Only a phase granted a retired review tool reported reviews through it: a review-context phase
+  // on any other board reports the outcomes it declares, and keeps them.
+  if (pullRequestReview && retired) {
     const back = build && storedNextPhases(pullRequestReview, phases).includes(build.key) ? build : pullRequestReview;
     add(pullRequestReview, [
       { key: LEGACY_SELF_REVIEW_APPROVE, label: 'Approved', to: pullRequestReview.key },

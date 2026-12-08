@@ -3712,8 +3712,10 @@ describe('outcome counts', () => {
     const service = new FactoryTransitionService({ storage, configVersion: 'rules-v1', boards: olderWork() });
     const item = await reviewing(storage, {});
 
-    await service.transition(request(item, { stage: 'intake' }));
+    await expect(service.transition(request(item, { stage: 'intake' }))).resolves.toMatchObject({ status: 'accepted' });
 
-    expect((await storage.get({ orgId: 'org-1', id: item.id }))?.metadata).not.toHaveProperty('outcomeCounts');
+    const moved = await storage.get({ orgId: 'org-1', id: item.id });
+    expect(moved?.stages).toEqual(['intake']);
+    expect(moved?.metadata).not.toHaveProperty('outcomeCounts');
   });
 });
