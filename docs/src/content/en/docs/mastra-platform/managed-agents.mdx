@@ -52,7 +52,7 @@ Built-in tools let an agent work with the rest of the project. You choose which 
 
 | Group | Lets the agent |
 | - | - |
-| Agents | Create, update, find, and message other agents in the project |
+| Agents | Create, update, and find other agents in the project, and send them signals |
 | Skills | List, create, update, and attach skills |
 | Prompts | Read and write prompt blocks |
 | Datasets | Read and create datasets and their items |
@@ -67,7 +67,7 @@ An agent that never chose its built-in tools starts with the tools for finding a
 ### Tools from outside the project
 
 - **Connected accounts**: attach [Mastra Connect](/docs/mastra-platform/connect) connections to give the agent tools for the services you connected. For each connection, you choose which tools the agent gets and which ones pause for approval before they run.
-- **MCP servers**: add any HTTP MCP server by URL, or one exposed by one of the project's deploys.
+- **MCP servers**: add a public HTTP MCP server by URL, or one exposed by one of the project's deploys.
 - **Deploys**: use processors and scorers from the project's deployed Mastra servers.
 - **Code mode**: instead of calling connection tools one step at a time, the agent writes one program that calls them. Intermediate results stay in the program instead of filling the model's context, which suits work that chains many tool calls.
 
@@ -77,9 +77,9 @@ Each agent has a persistent file store that keeps files between conversations. E
 
 ## Conversations and end users
 
-Every run acts for an end user, the person or system the agent is talking to. With the CLI, you name the end user with `--resource`. Each conversation is a thread, and the agent's memory keeps the messages of each thread.
+A run in a chat or a direct message acts for an end user, the person or system the agent is talking to. A run in a shared channel acts for no single user, so one poster's accounts are never used for everyone in the channel. With the CLI, you name the end user with `--resource`. Each conversation is a thread, and the agent's memory keeps the messages of each thread.
 
-A thread is either private to the end user or visible to the whole project. The thread's owner can choose. Otherwise, the platform picks a default based on where the conversation happens:
+A thread is either private to the end user or visible to the whole project. Each thread starts with a default based on where the conversation happens. The owner of a chat or direct-message thread can change it, but a channel thread keeps the default of its channel:
 
 | Conversation | Default visibility |
 | - | - |
@@ -92,18 +92,18 @@ A thread is either private to the end user or visible to the whole project. The 
 - **Chat**: talk to the agent in the project, or from a terminal with `mastra agents chat`.
 - **CLI**: create, update, and run agents from scripts with the [`mastra agents` commands](/reference/cli/mastra#mastra-agents).
 - **Channels**: connect the agent to Slack, Microsoft Teams, or Telegram through Mastra Connect, so people can message it where they already work.
-- **Events**: subscribe a thread to events from a connected service. A matching event wakes the thread so the agent can act on it. An optional handler script, kept in the agent's sandbox, can run first.
+- **Events**: subscribe a thread to events from a connected service. A matching event wakes the thread so the agent can act on it. An optional handler script can run first. Handler scripts are saved with the agent's files, so they outlive the sandbox.
 
 ## Agents working together
 
 Managed agents can hand work to each other and to the project's deployed agents. Whether one agent can reach another depends on its allowlist and on the connections of the conversation:
 
 - **Which agents it may reach**: an agent can have an allowlist of agents it may connect to. Without one, it may connect to any agent in the project.
-- **Which agents a conversation is connected to**: before an agent can message another agent, its conversation must connect to it. Only a run a person started can connect a conversation. A run woken by another agent or by an event can only reach agents the thread is already connected to. Connected agents can read the conversation.
+- **Which agents a conversation is connected to**: before an agent can message another agent, its conversation must connect to it. A run that a signal or event woke on a person's conversation can't connect new agents, so another agent can't bring others into a user's conversation. On a conversation that another agent started for a request, the woken agent can connect to agents on its allowlist to delegate the work. Connected agents can read the conversation.
 
 Once connected, agents send each other signals. A signal can ask for a reply, and the receiving agent owes an answer until it replies or hands the request on to another agent. When it hands a request on, the final answer still goes back to the agent that asked first. Signals carry a priority: a low-priority signal waits until the agent next runs, and higher priorities wake it. An agent that another agent started can report progress, a blocker, completion, or failure back to the agent that started it.
 
-Agents can also keep relationship notes about how they work with each other, up to 2000 characters per agent and 200 agents. The notes are added to the agent's instructions on each run.
+Agents can also keep relationship notes about how they work with each other, up to 2000 characters per agent and 200 agents. Up to 8000 characters of notes are added to the agent's instructions on each run, and the agent can look up the rest.
 
 ## Goals
 
