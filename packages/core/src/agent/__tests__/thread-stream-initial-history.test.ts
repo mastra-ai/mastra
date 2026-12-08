@@ -695,6 +695,75 @@ describe('subscribeToThread withInitialHistory', () => {
     });
   }
 
+  // A resume's registration can reach a follower before the parked half's `run-suspended`, and the follower can start
+  // reading the resume's stream meanwhile. Reading it is not evidence that it ran, so the half's suspension still counts
+  // when the resume is discarded. (#32529)
+  it('keeps a parked prompt when a discardable resume is read before the suspension arrives (#32529)', async () => {
+    const { emit, pubsub, runtime, agent } = setup(() => []);
+    pubsub.owners.set([resourceId, threadId].join('\u0000'), runId);
+    const subscription = await runtime.subscribeToThread(agent, { threadId, resourceId, withRunStatus: true }, pubsub);
+    const approval = { type: 'tool-call-approval', payload: { toolCallId: 'call-1', toolName: 'deploy', args: {} } };
+    const collected: any[] = [];
+    const consumed = (async () => {
+      for await (const part of subscription.stream) collected.push(part);
+    })();
+    try {
+      await emit({ type: 'run-registered', runId, streamId: 'a-2', streamSeq: 2, sourceId: 'a', generation: 2 });
+      await emit({ type: 'stream-part', runId, streamId: 'a-2', sourceId: 'a', part: approval });
+      await emit({
+        type: 'run-registered',
+        runId,
+        streamId: 'b-1',
+        streamSeq: 1,
+        sourceId: 'b',
+        generation: 3,
+        discardable: true,
+      });
+      await nextTicks(10);
+      await emit({ type: 'run-suspended', runId, streamId: 'a-2' });
+      await nextTicks(10);
+      await emit({ type: 'run-discarded', runId, streamId: 'b-1' });
+      await nextTicks(10);
+      expect(collected.filter(p => p.type === 'tool-call-approval')).toHaveLength(1);
+      expect(collected.filter(p => p.type === 'thread-run-status').map(p => p.payload.status)).toEqual(['suspended']);
+    } finally {
+      subscription.unsubscribe();
+      await consumed;
+    }
+  });
+
+  it('keeps the parked status when the follower reads a discardable resume first (#32529)', async () => {
+    const { emit, pubsub, runtime, agent } = setup(() => []);
+    const subscription = await runtime.subscribeToThread(agent, { threadId, resourceId, withRunStatus: true }, pubsub);
+    const collected: any[] = [];
+    const consumed = (async () => {
+      for await (const part of subscription.stream) collected.push(part);
+    })();
+    try {
+      await emit({ type: 'run-registered', runId, streamId: 'a-2', streamSeq: 2, sourceId: 'a', generation: 2 });
+      // The parked half isn't live here, so the follower reads the resume's stream first.
+      pubsub.owners.set([resourceId, threadId].join('\u0000'), runId);
+      await emit({
+        type: 'run-registered',
+        runId,
+        streamId: 'b-1',
+        streamSeq: 1,
+        sourceId: 'b',
+        generation: 3,
+        discardable: true,
+      });
+      await nextTicks(10);
+      await emit({ type: 'run-suspended', runId, streamId: 'a-2' });
+      await nextTicks(10);
+      await emit({ type: 'run-discarded', runId, streamId: 'b-1' });
+      await nextTicks(10);
+      expect(collected.filter(p => p.type === 'thread-run-status').map(p => p.payload.status)).toEqual(['suspended']);
+    } finally {
+      subscription.unsubscribe();
+      await consumed;
+    }
+  });
+
   // A restored prompt is a shown prompt: if its run is then aborted, a subscriber without run statuses still gets the
   // abort that closes it. (#32529)
   it('closes a restored prompt when its run is aborted (#32529)', async () => {

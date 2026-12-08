@@ -9586,8 +9586,10 @@ export class AgentThreadStreamRuntime {
           // under the same runId would otherwise keep it looking alive and
           // queue the new segment behind it forever. Order by arrival, not
           // streamSeq: sequences restart at 1 in a recovering process, and
-          // redeliveries of a segment never retire others.
-          for (const staleStreamId of firstRegistration ? (registeredSeqsByRunId.get(data.runId)?.keys() ?? []) : []) {
+          // redeliveries of a segment never retire others. A discardable registration resumes a parked segment, which
+          // did not die and may still be delivering its suspension; that segment stays if the resume is discarded.
+          const retiresStale = firstRegistration && !data.discardable;
+          for (const staleStreamId of retiresStale ? (registeredSeqsByRunId.get(data.runId)?.keys() ?? []) : []) {
             if (staleStreamId === data.streamId || terminalEventStreamIds.has(staleStreamId)) continue;
             const staleRun = remoteRuns.get(staleStreamId);
             if (!staleRun || staleRun.done) continue;
@@ -9961,7 +9963,8 @@ export class AgentThreadStreamRuntime {
                 sourceId: known.sourceId ?? sourceId,
                 generation: known.generation ?? generation,
                 provisional: known.provisional && provisional,
-                tentative: known.tentative && tentative,
+                // Only a sighting that says whether the stream can still be discarded changes it.
+                tentative: tentative === undefined ? known.tentative : known.tentative && tentative,
               }
             : { streamSeq, sourceId, generation, order: ++registrationOrder, provisional, tentative },
         );
@@ -10284,8 +10287,9 @@ export class AgentThreadStreamRuntime {
               generation: run.generation,
               // A remote run seen before its registration carries a placeholder sequence.
               provisional: !run.createSubscriberStream,
-              // A local resume whose registration is still pending can be discarded.
-              tentative: run.replacedParkedRecord !== undefined,
+              // A local resume whose registration is still pending can be discarded. Reading a remote run says nothing
+              // about whether it ran; its own parts and end events do.
+              tentative: run.createSubscriberStream ? run.replacedParkedRecord !== undefined : undefined,
             });
             // Local registered runs expose createSubscriberStream, while remote runs are
             // already per-subscription streams. Do not silently skip locked streams here:
