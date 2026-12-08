@@ -56,22 +56,30 @@ import {
   sandboxBuildContext,
 } from './sandbox/sandbox-env.js';
 import {
+  clearFailedSetupCommands,
+  clearFailedSetupMarkers,
   createEnvironmentSetupHook,
   createSessionSetupHook,
+  dropFailedSetupMarkersOnNextStart,
   evictSessionSandbox,
   getSessionSandbox,
   hasFailedSetupCommand,
   readCheckoutHeads,
   recordFailedSetupCommand,
   resolveSessionWorkdir,
+  seedSessionSandboxVmId,
+  swapSessionSandboxVmId,
+  takeFailedSetupMarkerDrop,
 } from './sandbox/session-sandbox.js';
 import type { FactorySandboxContext, SessionEnvironmentGate, SessionSetupGate } from './sandbox/session-sandbox.js';
 import { repositoryDirectoryName } from './sandbox/workdir.js';
 import {
+  beginSessionEnvironmentBoot,
   clearSessionEnvironment,
   recordSessionEnvironment,
   setSessionEnvironmentBuildNote,
   setSessionEnvironmentNote,
+  setSessionSandboxNote,
 } from './session/environment-state-processor.js';
 import type { SessionEnvironmentRepositoryState } from './session/environment-state-processor.js';
 import type { FactoryProject, FactoryProjectsStorage } from './storage/domains/projects/base.js';
@@ -134,6 +142,7 @@ export function resolveLocalFactorySkillsPath(cwd: string = process.cwd()): stri
 }
 export const FACTORY_SKILLS_MOUNT = path.resolve(path.parse(process.cwd()).root, '__mastracode_factory_skills__');
 export const FACTORY_SKILL_NAMES = new Set([
+  'alert-triage',
   'configure-factory-rules',
   'factory-build',
   'factory-gitlab-rereview',
@@ -224,6 +233,34 @@ export interface FactorySkillOverride {
   content: string;
   updatedAt: Date;
   created?: boolean;
+  /**
+   * The skill's other files by skill-relative path, for a created skill or an edit that has its own copy of the
+   * files. `null` serves the original's bytes for that path (binary files, which the project can't edit). An edit
+   * without `files` keeps its original's files.
+   */
+  files?: Readonly<Record<string, string | null>>;
+}
+
+type OwnedSkillEntry = { content: string } | { original: true } | { entries: SkillSourceEntry[] };
+
+/**
+ * What `inner` names inside a skill folder the project owns (`''` for the folder): a file's content, a file the
+ * original serves, a folder's entries, or nothing.
+ */
+function ownedSkillEntry(override: FactorySkillOverride, inner: string): OwnedSkillEntry | undefined {
+  const files: Record<string, string | null> = { ...override.files, 'SKILL.md': override.content };
+  if (Object.hasOwn(files, inner)) {
+    const content = files[inner];
+    return content === null ? { original: true } : { content: content! };
+  }
+  const prefix = inner === '' ? '' : `${inner}/`;
+  const entries = new Map<string, SkillSourceEntry>();
+  for (const filePath of Object.keys(files)) {
+    if (!filePath.startsWith(prefix)) continue;
+    const [name, ...deeper] = filePath.slice(prefix.length).split('/');
+    entries.set(name!, { name: name!, type: deeper.length > 0 ? 'directory' : 'file' });
+  }
+  return inner === '' || entries.size > 0 ? { entries: [...entries.values()] } : undefined;
 }
 
 const NO_SKILL_OVERRIDES: ReadonlyMap<string, FactorySkillOverride> = new Map();
@@ -302,7 +339,7 @@ export class FactorySkillSource implements SkillSource {
     return this.#bundledSource.exists(skillFile);
   }
 
-  /** Names of the skills the project created that no layer serves; each is a directory holding only its SKILL.md. */
+  /** Names of the skills the project created that no layer serves; each is a directory of its SKILL.md and files. */
   async #createdSkillNames(): Promise<string[]> {
     const names: string[] = [];
     for (const [name, override] of await this.skillOverrides()) {
@@ -311,37 +348,45 @@ export class FactorySkillSource implements SkillSource {
     return names;
   }
 
-  /** The created skill this mount-relative path is in (its directory or its SKILL.md), when no layer serves it. */
-  async #createdSkillAt(relativePath: string): Promise<{ file: boolean; override: FactorySkillOverride } | undefined> {
-    const [skillName, file, ...rest] = relativePath.split(path.sep);
-    if (!skillName || rest.length > 0 || (file !== undefined && file !== 'SKILL.md')) return undefined;
+  /**
+   * The skill folder the project owns that this mount-relative path is in, with the path inside it: a created skill
+   * no layer serves, or an edit with its own copy of the files. The project then owns the whole folder, so files
+   * the app has in a folder of that name never mix in.
+   */
+  async #ownedSkillOf(relativePath: string): Promise<{ override: FactorySkillOverride; inner: string } | undefined> {
+    const [skillName, ...rest] = relativePath.split(path.sep);
+    if (!skillName) return undefined;
     const override = (await this.skillOverrides()).get(skillName);
-    if (!override?.created || (await this.#servedByLayer(skillName))) return undefined;
-    return { file: file !== undefined, override };
+    if (!override) return undefined;
+    const served = await this.#servedByLayer(skillName);
+    if (override.created ? served : !override.files || !served) return undefined;
+    return { override: await this.#withoutMissingOriginals(skillName, override), inner: rest.join('/') };
   }
 
-  /** A created skill's folder: its SKILL.md, plus whatever an app skill left in a folder of the same name. */
-  async #createdSkillEntries(relativePath: string): Promise<SkillSourceEntry[]> {
-    const entries = new Map<string, SkillSourceEntry>();
-    for (const source of [this.#bundledSource, this.#localSource]) {
-      try {
-        for (const entry of (await source?.readdir(relativePath)) ?? []) entries.set(entry.name, entry);
-      } catch {
-        // Nothing under the name in this layer, or a file rather than a folder.
-      }
+  /** Drops files an edit serves from the original once the original no longer has them, so listings match reads. */
+  async #withoutMissingOriginals(skillName: string, override: FactorySkillOverride): Promise<FactorySkillOverride> {
+    if (!override.files || override.created) return override;
+    const files: Record<string, string | null> = {};
+    for (const [filePath, content] of Object.entries(override.files)) {
+      const relative = path.join(skillName, ...filePath.split('/'));
+      if (content !== null || (await (await this.#layerFor(relative)).exists(relative))) files[filePath] = content;
     }
-    entries.set('SKILL.md', { name: 'SKILL.md', type: 'file' });
-    return [...entries.values()];
+    return { ...override, files };
   }
 
   async exists(skillPath: string): Promise<boolean> {
     if (!this.#isFactoryPath(skillPath)) return this.fallback.exists(skillPath);
     const relative = this.#factoryPath(skillPath);
     if (await this.#isHiddenReviewPath(relative)) return false;
+    const owned = await this.#ownedSkillOf(relative);
+    if (owned) {
+      const entry = ownedSkillEntry(owned.override, owned.inner);
+      if (entry && 'original' in entry) return (await this.#layerFor(relative)).exists(relative);
+      return entry !== undefined;
+    }
     if (await this.#ownedByCode(relative)) return this.#codeSource!.exists(relative);
     if (this.#localSource && (await this.#localSource.exists(relative))) return true;
-    if (await this.#bundledSource.exists(relative)) return true;
-    return (await this.#createdSkillAt(relative)) !== undefined;
+    return this.#bundledSource.exists(relative);
   }
 
   async stat(skillPath: string): Promise<SkillSourceStat> {
@@ -358,14 +403,19 @@ export class FactorySkillSource implements SkillSource {
         modifiedAt: override.updatedAt,
       };
     }
-    const created = await this.#createdSkillAt(relative);
-    if (created) {
+    const owned = await this.#ownedSkillOf(relative);
+    if (owned) {
+      const entry = ownedSkillEntry(owned.override, owned.inner);
+      if (!entry) throw skillSourceEnoent(skillPath);
+      if ('original' in entry) return (await this.#layerFor(relative)).stat(relative);
+      const { updatedAt } = owned.override;
       return {
-        name: relative,
-        type: 'directory',
-        size: 0,
-        createdAt: created.override.updatedAt,
-        modifiedAt: created.override.updatedAt,
+        name: path.basename(relative),
+        ...('content' in entry
+          ? { type: 'file' as const, size: Buffer.byteLength(entry.content) }
+          : { type: 'directory' as const, size: 0 }),
+        createdAt: updatedAt,
+        modifiedAt: updatedAt,
       };
     }
     return (await this.#layerFor(relative)).stat(relative);
@@ -377,6 +427,13 @@ export class FactorySkillSource implements SkillSource {
     if (await this.#isHiddenReviewPath(relative)) throw skillSourceEnoent(skillPath);
     const override = await this.#overrideFor(relative);
     if (override) return override.content;
+    const owned = await this.#ownedSkillOf(relative);
+    if (owned) {
+      const entry = ownedSkillEntry(owned.override, owned.inner);
+      if (entry && 'original' in entry) return (await this.#layerFor(relative)).readFile(relative);
+      if (entry && 'content' in entry) return entry.content;
+      throw skillSourceEnoent(skillPath);
+    }
     return (await this.#layerFor(relative)).readFile(relative);
   }
 
@@ -384,12 +441,13 @@ export class FactorySkillSource implements SkillSource {
     if (this.#isFactoryPath(skillPath)) {
       const relative = this.#factoryPath(skillPath);
       if (await this.#isHiddenReviewPath(relative)) throw skillSourceEnoent(skillPath);
-      if (relative !== '' && (await this.#ownedByCode(relative))) return this.#codeSource!.readdir(relative);
-      const created = relative === '' ? undefined : await this.#createdSkillAt(relative);
-      if (created) {
-        if (created.file) throw skillSourceEnoent(skillPath);
-        return this.#createdSkillEntries(relative);
+      const owned = await this.#ownedSkillOf(relative);
+      if (owned) {
+        const entry = ownedSkillEntry(owned.override, owned.inner);
+        if (!entry || !('entries' in entry)) throw skillSourceEnoent(skillPath);
+        return entry.entries;
       }
+      if (relative !== '' && (await this.#ownedByCode(relative))) return this.#codeSource!.readdir(relative);
       const [bundledExists, localExists] = await Promise.all([
         this.#bundledSource.exists(relative),
         this.#localSource?.exists(relative) ?? Promise.resolve(false),
@@ -517,7 +575,12 @@ function createFactorySkillExtension(
   };
 }
 
-function isActiveReviewBinding(
+/**
+ * The single rule for "is this an active Review session of this org". The
+ * sandbox's `gh` credential choice and the brokered review tool both decide
+ * from it, so the two cannot drift apart on who signs a review.
+ */
+export function isActiveReviewBinding(
   runBinding: { role: string; status: string; orgId: string } | null | undefined,
   orgId: string | undefined,
 ): boolean {
@@ -1154,12 +1217,70 @@ export function createWorkspaceFactory(options: CreateWorkspaceFactoryOptions = 
               return spawn(...args);
             };
           }
+          seedSessionSandboxVmId(session.id, session.sandboxId ?? null);
+          // Recreate stores an empty workdir. A local sandbox keeps its disk,
+          // so the first start after it drops the old failure markers. Only
+          // that start: later ones must keep the markers this instance wrote.
+          // A Reset or Recreate in this process asks for the same through
+          // `takeFailedSetupMarkerDrop`, but a Recreate run by another process
+          // leaves only the empty workdir behind, so both are needed.
+          let dropFailureMarkers = !session.sandboxWorkdir;
           // Attached inside the construction closure, so exactly once per
           // instance: `constructSessionEntry` runs on every open and would
           // stack a wrapper per call. Factory's setup runs first: a hook the
           // callback installed itself expects a prepared workspace.
           sandbox.setOnStart(previous => async args => {
             recordSandboxAcquired(args.sandbox, args.outcome);
+            // A retired instance, such as one built from a row read before a
+            // Recreate or one whose start settles after the Recreate gave up
+            // waiting, changes nothing the current workspace relies on: not
+            // the last VM id, the note, the failed commands or their markers.
+            if (workspaceRegistry.generation(session.sessionId) === workspaceGeneration) {
+              // A created start on a different VM from the last one means the
+              // old VM's files may be gone; a reconnect or a first start is not news.
+              const previousVmId = swapSessionSandboxVmId(session.id, args.sandbox.sandboxId);
+              const replaced =
+                args.outcome === 'created' && previousVmId !== null && args.sandbox.sandboxId !== previousVmId;
+              if (replaced) {
+                console.warn('[Mastra Factory] Session sandbox was replaced by a new VM', {
+                  orgId: session.orgId,
+                  sessionId: session.sessionId,
+                  previousSandboxId: previousVmId,
+                  sandboxId: args.sandbox.sandboxId,
+                });
+              }
+              setSessionSandboxNote(
+                session.sessionId,
+                replaced
+                  ? 'Your sandbox now runs on a different VM from its last start, and files from the old VM may be gone. Before you continue, check your working tree with git status and confirm that your unpushed commits are still there. Processes you started earlier are no longer running.'
+                  : null,
+                // Tells two replacements in a row apart; only its digest reaches the cache key.
+                args.sandbox.sandboxId,
+              );
+              // Failures recorded against an earlier VM say nothing about a
+              // created one. The setup hook reloads those its markers still record.
+              if (args.outcome === 'created') clearFailedSetupCommands(session.id);
+              // Before the setup hook reads the markers back. Only a sandbox
+              // whose workdir is known before setup, a local one, can carry
+              // markers from before; a remote VM after a Recreate is empty.
+              // A removal that fails is asked of the next start again, and
+              // the request ends once one succeeds, so later starts keep the
+              // failures they record. A successful one also forgets what an
+              // earlier start read back from those markers.
+              if (takeFailedSetupMarkerDrop(session.id) || dropFailureMarkers) {
+                dropFailureMarkers = false;
+                if (sessionEntry.workdir) {
+                  const removed = await clearFailedSetupMarkers(sessionEntry);
+                  // A Recreate during the removal retires this start; the
+                  // failed commands and a queued drop then belong to the
+                  // replacement workspace.
+                  if (workspaceRegistry.generation(session.sessionId) === workspaceGeneration) {
+                    if (removed) clearFailedSetupCommands(session.id);
+                    else dropFailedSetupMarkersOnNextStart(session.id);
+                  }
+                }
+              }
+            }
             if (args.outcome === 'created' && builtHeads && sessionEnvironment) {
               options.onSandboxCreated?.(sessionEnvironment.project);
             }
@@ -1315,7 +1436,12 @@ export function createWorkspaceFactory(options: CreateWorkspaceFactoryOptions = 
               o =>
                 [
                   o.skillName,
-                  { content: o.content, updatedAt: o.updatedAt, ...(o.kind === 'created' ? { created: true } : {}) },
+                  {
+                    content: o.content,
+                    updatedAt: o.updatedAt,
+                    ...(o.kind === 'created' ? { created: true } : {}),
+                    ...(o.files ? { files: o.files } : {}),
+                  },
                 ] as const,
             ),
           ),
@@ -1710,6 +1836,7 @@ export function createWorkspaceFactory(options: CreateWorkspaceFactoryOptions = 
             // agent what happens next. Infra failures (transport, clone)
             // rethrow untouched and retry in full.
             recordFailedSetupCommand(session.id, projectRepository.setupCommand);
+            await gate.markSetupFailed();
             throw new SetupCommandError(
               `${setupError.message}. The sandbox stays usable: this setup command is skipped for the rest of the session — retry your command, then fix the setup command in the repository settings or run it manually.`,
               setupError.code,
@@ -1719,13 +1846,17 @@ export function createWorkspaceFactory(options: CreateWorkspaceFactoryOptions = 
         }
       }
     };
-    // The environment boot: the session's own repository keeps today's path
-    // (materialize, session branch, gated setup); every other environment
-    // repository is materialized beneath the workspace root, synced by the
-    // conservative remote rule, and set up behind its own marker. A failure
-    // on a secondary repository is logged and the boot continues, so one
-    // broken link never wedges the whole environment. The workspace setup
-    // command runs last, once, and is fatal like the template build.
+    /**
+     * The environment boot: the session's own repository keeps today's path
+     * (materialize, session branch, gated setup); every other environment
+     * repository is materialized beneath the workspace root, synced by the
+     * conservative remote rule, and set up behind its own marker. A failure
+     * on a secondary repository is logged and the boot continues, so one
+     * broken link never wedges the whole environment. The workspace setup
+     * command runs last, once, and is fatal like the template build. The
+     * recorded state carries each repository's stored change request URL,
+     * read while the setup work runs.
+     */
     const runSessionEnvironmentSetup = async (target: SessionSandbox, gate: SessionEnvironmentGate): Promise<void> => {
       const repos = environment!.repos;
       const primaryDir = `${gate.root}/${repositoryDirectoryName(repoFullName)}`;
@@ -1737,6 +1868,26 @@ export function createWorkspaceFactory(options: CreateWorkspaceFactoryOptions = 
       // session: the boot that ran it recorded the real error on the link.
       const repeated = new Set<string>();
       let primaryError: unknown;
+      // The change requests the session opened, possibly in another process,
+      // read while the setup work runs and applied before `record()`. The
+      // guard catches a synchronous throw too (a store without the API), so
+      // the read can neither fail nor delay the boot, and a boot that throws
+      // first leaves no rejection unhandled. The boot boundary is set right
+      // before, with no await between, and only for the current workspace,
+      // so a retired boot never drops what the current boot collected.
+      if (workspaceRegistry.generation(session.sessionId) === workspaceGeneration) {
+        beginSessionEnvironmentBoot(session.sessionId);
+      }
+      const storedRepositories = Promise.resolve()
+        .then(() => storage.sessionRepositories.listBySession({ sessionId: session.sessionId }))
+        .catch(error => {
+          console.warn('[Mastra Factory] Could not read the session change requests; continuing the boot', {
+            orgId: session.orgId,
+            sessionId: session.sessionId,
+            error: error instanceof Error ? error.message : String(error),
+          });
+          return [];
+        });
       // Failed setup still publishes usable state, but a retired boot must
       // never restore cleared state or overwrite its replacement.
       const record = () => {
@@ -1877,6 +2028,7 @@ export function createWorkspaceFactory(options: CreateWorkspaceFactoryOptions = 
           } catch (error) {
             if (!(error instanceof SetupCommandError)) throw error;
             recordFailedSetupCommand(session.id, `${repo.slug}:${repo.setupCommand}`);
+            await entry.gate.markSetupFailed();
             state.setupStatus = 'failed';
             failures.set(repo.slug, error.message);
             console.warn('[Mastra Factory] Environment repository setup command failed; continuing the boot', {
@@ -1933,6 +2085,7 @@ export function createWorkspaceFactory(options: CreateWorkspaceFactoryOptions = 
             } catch (error) {
               if (!(error instanceof SetupCommandError)) throw error;
               recordFailedSetupCommand(session.id, `workspace:${workspaceCommand}`);
+              await gate.workspace.markSetupFailed();
               throw new SetupCommandError(
                 `${error.message}. The sandbox stays usable: the workspace setup command is skipped for the rest of the session. Retry your command, then fix it in the environment settings or run it manually.`,
                 error.code,
@@ -1941,6 +2094,16 @@ export function createWorkspaceFactory(options: CreateWorkspaceFactoryOptions = 
           }
         }
       } finally {
+        // Every boot records the state afresh, so the change requests come
+        // back from the repository rows. A row for another branch is not this
+        // session's. A change request opened in this process during the boot
+        // is merged in by `recordSessionEnvironment`.
+        const rows = await storedRepositories;
+        for (const state of states) {
+          const linkId = repos.find(repo => repo.slug === state.slug)?.projectRepositoryId;
+          const row = rows.find(candidate => candidate.projectRepositoryId === linkId);
+          if (row?.changeRequestUrl && row.branch === session.branch) state.changeRequestUrl = row.changeRequestUrl;
+        }
         record();
         await recordSetupResults(repos, states, failures, inFlight, repeated, gate.repos);
       }
@@ -1952,8 +2115,9 @@ export function createWorkspaceFactory(options: CreateWorkspaceFactoryOptions = 
     // command, whose setup was interrupted, or whose already-failed command
     // was skipped is left as it was. When setup runs only in the environment
     // build, the status reports that build: `configured` when its setup
-    // succeeded, `failed` when it failed there, and nothing about this
-    // session's own sync failures or a setup the build doesn't have yet.
+    // succeeded or it cloned a repository with no setup command, `failed`
+    // when it failed there, and nothing about this session's own sync
+    // failures or a setup the build doesn't have yet.
     const recordSetupResults = async (
       repos: SessionEnvironmentRepo[],
       states: SessionEnvironmentRepositoryState[],
@@ -1964,7 +2128,8 @@ export function createWorkspaceFactory(options: CreateWorkspaceFactoryOptions = 
     ) => {
       try {
         for (const state of states) {
-          if (state.setupStatus === 'skipped' || state.setupStatus === 'not built') continue;
+          if (state.setupStatus === 'not built') continue;
+          if (state.setupStatus === 'skipped' && !setupOnlyInBuild) continue;
           if (setupOnlyInBuild) {
             const repo = repos.find(candidate => candidate.slug === state.slug);
             const gate = gates.find(candidate => candidate.slug === state.slug)?.gate;

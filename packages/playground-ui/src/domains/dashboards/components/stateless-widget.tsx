@@ -21,6 +21,8 @@ export type StatelessWidgetProps = {
   results?: (DashboardResult | undefined)[];
   /** Asks the host to send the failed requests again. */
   onRetry: () => void;
+  /** Shown in place of a failed request's error when the session expired (a 401), e.g. `SessionExpired`. */
+  sessionExpired?: ReactNode;
   scope: DashboardScope;
   onDrilldown?: OnDashboardDrilldown;
   expand?: DashboardExpand;
@@ -38,6 +40,8 @@ export type StatelessWidgetProps = {
    * waits for the card's hover (e.g. `onCardHover`) or stays in view.
    */
   actions?: ReactNode;
+  /** The host's control beside each column header of a table; see `WidgetKindProps['columnActions']`. */
+  columnActions?: (columnId: string) => ReactNode;
 };
 
 /**

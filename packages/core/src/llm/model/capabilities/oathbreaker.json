@@ -18,6 +18,12 @@
         "values": ["low", "high", "max"]
       }
     ],
+    "oathbreaker-kimi-k3.1-pro": [
+      {
+        "type": "effort",
+        "values": ["low", "high", "max"]
+      }
+    ],
     "oathbreaker-glm-5.3": [
       {
         "type": "effort",
@@ -25,12 +31,6 @@
       }
     ],
     "oathbreaker-glm-5.3-flash": [
-      {
-        "type": "effort",
-        "values": ["low", "high", "max"]
-      }
-    ],
-    "oathbreaker-kimi-k3.1-pro": [
       {
         "type": "effort",
         "values": ["low", "high", "max"]

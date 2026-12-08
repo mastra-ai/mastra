@@ -35,6 +35,11 @@ const sidebars = {
         },
         {
           type: 'doc',
+          id: 'gateways/cloudflare-ai-gateway',
+          label: 'Cloudflare AI Gateway',
+        },
+        {
+          type: 'doc',
           id: 'gateways/mastra',
           label: 'Mastra',
         },
@@ -191,11 +196,6 @@ const sidebars = {
         },
         {
           type: 'doc',
-          id: 'providers/ai21',
-          label: 'AI21 Labs',
-        },
-        {
-          type: 'doc',
           id: 'providers/aigrow',
           label: 'AIGROW',
         },
@@ -262,7 +262,12 @@ const sidebars = {
         {
           type: 'doc',
           id: 'providers/amd',
-          label: 'AMD',
+          label: 'AMD Token Factory (China)',
+        },
+        {
+          type: 'doc',
+          id: 'providers/amd-tokenlab',
+          label: 'AMD Token Lab (Global)',
         },
         {
           type: 'doc',
@@ -283,6 +288,11 @@ const sidebars = {
           type: 'doc',
           id: 'providers/arcee',
           label: 'Arcee',
+        },
+        {
+          type: 'doc',
+          id: 'providers/liquid',
+          label: 'Architect Inference',
         },
         {
           type: 'doc',
@@ -391,11 +401,6 @@ const sidebars = {
         },
         {
           type: 'doc',
-          id: 'providers/clarifai',
-          label: 'Clarifai',
-        },
-        {
-          type: 'doc',
           id: 'providers/claudinio',
           label: 'Claudinio',
         },
@@ -413,11 +418,6 @@ const sidebars = {
           type: 'doc',
           id: 'providers/cloudferro-sherlock',
           label: 'CloudFerro Sherlock',
-        },
-        {
-          type: 'doc',
-          id: 'providers/cloudflare-ai-gateway',
-          label: 'Cloudflare AI Gateway',
         },
         {
           type: 'doc',
@@ -601,6 +601,11 @@ const sidebars = {
         },
         {
           type: 'doc',
+          id: 'providers/gnani',
+          label: 'Gnani AI',
+        },
+        {
+          type: 'doc',
           id: 'providers/google-vertex',
           label: 'Google Vertex AI',
         },
@@ -741,11 +746,6 @@ const sidebars = {
         },
         {
           type: 'doc',
-          id: 'providers/jad-ai',
-          label: 'Jad AI',
-        },
-        {
-          type: 'doc',
           id: 'providers/jalapeno',
           label: 'Jalapeno Cloud',
         },
@@ -778,6 +778,11 @@ const sidebars = {
           type: 'doc',
           id: 'providers/kilo',
           label: 'Kilo Gateway',
+        },
+        {
+          type: 'doc',
+          id: 'providers/kimchi',
+          label: 'Kimchi Inference',
         },
         {
           type: 'doc',
@@ -826,11 +831,6 @@ const sidebars = {
         },
         {
           type: 'doc',
-          id: 'providers/liquid',
-          label: 'Liquid Inference',
-        },
-        {
-          type: 'doc',
           id: 'providers/lithosai',
           label: 'LithosAI',
         },
@@ -838,11 +838,6 @@ const sidebars = {
           type: 'doc',
           id: 'providers/llmgateway-providers',
           label: 'LLM Gateway',
-        },
-        {
-          type: 'doc',
-          id: 'providers/llmtech',
-          label: 'LLM Tech',
         },
         {
           type: 'doc',
@@ -1187,7 +1182,7 @@ const sidebars = {
         {
           type: 'doc',
           id: 'providers/privatemode-ai',
-          label: 'Privatemode AI',
+          label: 'Privatemode',
         },
         {
           type: 'doc',
@@ -1273,6 +1268,11 @@ const sidebars = {
           type: 'doc',
           id: 'providers/sarvam',
           label: 'Sarvam AI',
+        },
+        {
+          type: 'doc',
+          id: 'providers/saygm',
+          label: 'SayGM',
         },
         {
           type: 'doc',
@@ -1371,6 +1371,11 @@ const sidebars = {
         },
         {
           type: 'doc',
+          id: 'providers/subq',
+          label: 'SubQ',
+        },
+        {
+          type: 'doc',
           id: 'providers/superbot-gg',
           label: 'superbot',
         },
@@ -1453,6 +1458,11 @@ const sidebars = {
           type: 'doc',
           id: 'providers/togetherai',
           label: 'Together AI',
+        },
+        {
+          type: 'doc',
+          id: 'providers/tokenharbor',
+          label: 'Token Harbor',
         },
         {
           type: 'doc',

@@ -40,14 +40,15 @@ export function ChangeRequestLink({
       render={<a href={request.url} target="_blank" rel="noreferrer" />}
       variant="ghost"
       size="sm"
-      className="group/outbound w-full min-w-0 justify-start"
+      align="start"
+      className="group/outbound w-full min-w-0"
       aria-label={changeRequestLinkLabel(reference, request.status)}
     >
       <span className={label === 'number' ? 'shrink-0' : 'min-w-0 truncate'}>
         {label === 'number' ? (changeRequestNumberLabel(request) ?? reference) : reference}
       </span>
       {elsewhere ? (
-        <Txt as="span" variant="caption" tone="muted" className="min-w-0 truncate">
+        <Txt as="span" variant="caption" tone="muted" truncate className="min-w-0">
           {elsewhere.split('/').at(-1)}
         </Txt>
       ) : null}

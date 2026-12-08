@@ -1,3 +1,4 @@
+import { FeedEventsProvider, pullRequestSubscriptionsQueryOptions, useFactoryWeb } from '@mastra/react/hooks/factory';
 import { useQuery } from '@tanstack/react-query';
 import { act, waitFor } from '@testing-library/react';
 import { http, HttpResponse } from 'msw';
@@ -7,8 +8,6 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { pushableFeedStream } from '../../../e2e/ui/feed-stream';
 import { server } from '../../../e2e/ui/msw-server';
 import { renderHookWithProviders, TEST_BASE_URL } from '../../../e2e/ui/render';
-import { FeedEventsProvider } from '../../ui/domains/factory/context/FeedEventsProvider';
-import { pullRequestSubscriptionsQuery } from '../../ui/domains/factory/services/githubSubscriptions';
 import type { SessionPullRequestTarget } from '../useSessionPullRequestSubscriptions';
 import { useSessionPullRequestSubscriptions } from '../useSessionPullRequestSubscriptions';
 
@@ -48,7 +47,7 @@ function countSubscriptionReads(subscriptions = [openSubscription]) {
 async function renderQuietSidebarSession(subscriptions = [openSubscription]) {
   const { stream, reads } = countSubscriptionReads(subscriptions);
   const { result } = renderHookWithProviders(
-    () => useSessionPullRequestSubscriptions({ baseUrl: TEST_BASE_URL, targets: [target], enabled: true }),
+    () => useSessionPullRequestSubscriptions({ targets: [target], enabled: true }),
     { inner },
   );
   await waitFor(() => expect(stream.open).toBe(true));
@@ -103,7 +102,7 @@ describe('useSessionPullRequestSubscriptions', () => {
       ),
     );
     const { result } = renderHookWithProviders(
-      () => useSessionPullRequestSubscriptions({ baseUrl: TEST_BASE_URL, targets: [target], enabled: true }),
+      () => useSessionPullRequestSubscriptions({ targets: [target], enabled: true }),
       { inner },
     );
     await waitFor(() => expect(stream.open).toBe(true));
@@ -124,10 +123,26 @@ describe('useSessionPullRequestSubscriptions', () => {
     expect(reads.count).toBe(before);
   });
 
-  it("leaves a session page's own read of its subscriptions alone when the feed announces a change", async () => {
+  it('reads a session shown in the sidebar and on its own page once', async () => {
+    const { reads } = countSubscriptionReads();
+    const { result } = renderHookWithProviders(() => ({
+      sidebar: useSessionPullRequestSubscriptions({ targets: [target], enabled: true }),
+      page: useQuery(
+        pullRequestSubscriptionsQueryOptions(useFactoryWeb(), target.sessionId, target.threadId, target.provider),
+      ),
+    }));
+    await waitFor(() => expect(result.current.page.data).toHaveLength(1));
+    expect(result.current.sidebar[target.sessionId]).toHaveLength(1);
+    await act(() => vi.advanceTimersByTimeAsync(WITHIN_A_SECOND_MS));
+
+    expect(reads.count).toBe(1);
+  });
+
+  it("reads a session page's own subscriptions again when the feed announces a change", async () => {
     const { stream, reads } = countSubscriptionReads();
     const { result } = renderHookWithProviders(
-      () => useQuery(pullRequestSubscriptionsQuery(TEST_BASE_URL, target.sessionId, target.threadId, 'github', true)),
+      () =>
+        useQuery(pullRequestSubscriptionsQueryOptions(useFactoryWeb(), target.sessionId, target.threadId, 'github')),
       { inner },
     );
     await waitFor(() => expect(stream.open).toBe(true));
@@ -136,8 +151,8 @@ describe('useSessionPullRequestSubscriptions', () => {
     const before = reads.count;
 
     stream.push();
-    await act(() => vi.advanceTimersByTimeAsync(PAST_ONE_REFRESH_GAP_MS));
+    await act(() => vi.advanceTimersByTimeAsync(WITHIN_A_SECOND_MS));
 
-    expect(reads.count).toBe(before);
+    await waitFor(() => expect(reads.count).toBe(before + 1));
   });
 });

@@ -6,6 +6,7 @@ export const FACTORY_DISPATCH_FAILURE_CODES = [
   'source_repository_missing',
   'source_repository_ambiguous',
   'unsupported_provider_item',
+  'unsupported_agent',
   'notification_delivery_failed',
   'run_terminal_event_missing',
   'run_incomplete',
@@ -24,6 +25,7 @@ export const FACTORY_DISPATCH_FAILURE_CODES = [
   'run_credentials_unavailable',
   'run_user_unauthenticated',
   'factory_org_key_missing',
+  'run_provider_limited',
   'run_failed',
   'unknown',
 ] as const;

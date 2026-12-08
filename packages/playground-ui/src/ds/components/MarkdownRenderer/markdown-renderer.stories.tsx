@@ -4,7 +4,7 @@ import { TooltipProvider } from '../Tooltip';
 import { MarkdownRenderer } from './markdown-renderer';
 
 const meta: Meta<typeof MarkdownRenderer> = {
-  title: 'Composite/MarkdownRenderer',
+  title: 'Design System/Composite/MarkdownRenderer',
   component: MarkdownRenderer,
   decorators: [
     Story => (
@@ -180,6 +180,15 @@ const agent = new Agent({
 > Note: Make sure you have your API keys configured before running.
 
 For more details, check out the [documentation](https://mastra.ai/docs).`,
+  },
+};
+
+/** `size="caption"` for markdown inside a detail or a fold; `tone="muted"` for text that steps back. Bold text and links keep their ink. */
+export const CaptionMuted: Story = {
+  args: {
+    size: 'caption',
+    tone: 'muted',
+    children: 'A suggested reply, **set back** from the answer, with a [link](https://mastra.ai) that keeps its ink.',
   },
 };
 

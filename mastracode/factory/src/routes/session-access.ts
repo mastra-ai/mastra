@@ -2,10 +2,13 @@ import { MASTRA_RESOURCE_ID_KEY } from '@mastra/core/request-context';
 import type { RequestContext } from '@mastra/core/request-context';
 import type { Context, MiddlewareHandler } from 'hono';
 
+import { factoryAccess } from '../access.js';
+import { READ_ONLY_REFUSAL, factoryAccessSubject, getFactoryAuthUser } from '../auth.js';
 import type { SourceControlSessionLookup } from '../session/factory-session.js';
 import { isFactoryPrincipalId } from '../storage/domains/projects/base.js';
 import type { FactoryProjectsStorage } from '../storage/domains/projects/base.js';
 import type { SourceControlSession } from '../storage/domains/source-control/base.js';
+import { FACTORY_SESSION_NOTIFICATION_SOURCE } from '../tools/deliver.js';
 import { UUID_PATTERN } from './contracts.js';
 import type { RouteAuth } from './route.js';
 
@@ -65,6 +68,7 @@ const ACTIVE_RUNS_PATH = /\/agent-controller\/[^/]+\/active-runs\/?$/;
 const SWITCH_MODEL_PATH = /\/agent-controller\/[^/]+\/sessions\/[^/]+\/model\/?$/;
 const SET_STATE_PATH = /\/agent-controller\/[^/]+\/sessions\/[^/]+\/state\/?$/;
 const SESSION_MODEL_PATH = /^\/web\/config\/session-model\/?$/;
+const SESSION_NOTIFICATIONS_PATH = /\/agent-controller\/[^/]+\/sessions\/[^/]+\/notifications\/?$/;
 
 /** A form field as the server adapter reads it: JSON when it parses, else the raw text. */
 function parseFormField(value: string): unknown {
@@ -213,6 +217,12 @@ export function createSessionAccessGuard({
   return async (c, next) => {
     if (!auth.enabled()) return next();
     const ctx = c as unknown as Context;
+    // A read-scoped key only reads: it watches a session through the session's
+    // GET routes, which resume one without starting a conversation. Opening one
+    // can start a session, a thread, or switch the shared session's thread.
+    if (ctx.req.method === 'POST' && CREATE_SESSION_PATH.test(ctx.req.path) && isReadScopedKey(ctx)) {
+      return c.json(READ_ONLY_REFUSAL, 403);
+    }
     const target = await addressed(ctx);
     if (!target) return c.json({ error: 'The query and body must name the same session' }, 400);
     const isMemory = MEMORY_PATH.test(ctx.req.path);
@@ -250,6 +260,34 @@ export function createSessionAccessGuard({
     if (!isActiveRuns) return next();
     await next();
     await filterActiveRuns(ctx, resourceId => canReachResource(resourceId, viewer));
+  };
+}
+
+/** A Platform API key whose scope lets it read the Factory but not change it. */
+function isReadScopedKey(c: Context): boolean {
+  const user = getFactoryAuthUser(c);
+  if (!user?.apiKeyPermissions) return false;
+  return factoryAccess(factoryAccessSubject(user)) === 'read';
+}
+
+/**
+ * Keeps `factory-session` notifications to Factory's messaging tools. The rate
+ * check and the reply tool trust the sender attributes and rate slots on those
+ * records, and the agent controller's notifications route would otherwise let
+ * anyone who can reach a session write them with any values. That route takes
+ * `source` as sent, without trimming or case folding, and the stores match it
+ * exactly, so an exact comparison refuses every record the rate check would
+ * read. Installed with and without auth: the source is reserved either way.
+ */
+export function createReservedNotificationSourceGuard(): MiddlewareHandler {
+  return async (c, next) => {
+    const ctx = c as unknown as Context;
+    if (ctx.req.method !== 'POST' || !SESSION_NOTIFICATIONS_PATH.test(ctx.req.path)) return next();
+    if ((await bodyValue(ctx, 'source')) !== FACTORY_SESSION_NOTIFICATION_SOURCE) return next();
+    return c.json(
+      { error: `Only Factory's messaging tools can send ${FACTORY_SESSION_NOTIFICATION_SOURCE} notifications` },
+      403,
+    );
   };
 }
 

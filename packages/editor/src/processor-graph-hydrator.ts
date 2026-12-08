@@ -148,8 +148,8 @@ function buildWorkflow(
   workflowId: string,
   ctx: HydrationContext,
 ): ProcessorWorkflow | undefined {
-  // Resolve all steps and convert to workflow steps. The graph is stored data, so each step's types are only known
-  // at runtime: the chain is typed as any workflow rather than threading step types through `.then()` and `.map()`.
+  // Resolve all steps and convert to workflow steps. Each `.then()` and `.map()` changes the builder's previous
+  // step output type, and the loop keeps every stage in this one variable, so that type stays open here.
   let workflow: AnyWorkflow = createWorkflow({
     id: workflowId,
     inputSchema: ProcessorStepSchema,

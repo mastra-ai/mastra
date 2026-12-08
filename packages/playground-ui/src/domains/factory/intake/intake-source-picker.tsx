@@ -24,6 +24,7 @@ import { IconCrossMedium } from '@/ds/icons/central/IconCrossMedium';
 import { IconPlusMedium } from '@/ds/icons/central/IconPlusMedium';
 import { TrashIcon } from '@/ds/icons/TrashIcon';
 import { SettingsRow, SettingsSkeleton } from '@/ds/new/settings';
+import { scoreSearch } from '@/lib/search/search-score';
 import { cn } from '@/utils/cn';
 
 /** A source row in the picker drawer, which has no settings card around it to space its rows. */
@@ -100,21 +101,21 @@ function SourceItemSummary({
         </span>
       )}
       <div className="flex min-w-0 flex-1 flex-col">
-        <Txt as="span" variant="caption" className="wrap-anywhere">
+        <Txt as="span" variant="caption" wrap="anywhere">
           <Metadata>
             {item.detail && <Metadata.Item>{item.detail}</Metadata.Item>}
             <Metadata.Item>{item.label}</Metadata.Item>
           </Metadata>
         </Txt>
         {context.some(Boolean) && (
-          <Txt as="p" variant="meta" tone="muted" className="wrap-anywhere">
+          <Txt as="p" variant="meta" tone="muted" wrap="anywhere">
             <Metadata>
               {context.map((entry, position) => entry && <Metadata.Item key={position}>{entry}</Metadata.Item>)}
             </Metadata>
           </Txt>
         )}
         {description && (
-          <Txt as="p" variant="meta" tone="muted" className="wrap-anywhere">
+          <Txt as="p" variant="meta" tone="muted" wrap="anywhere">
             {description}
           </Txt>
         )}
@@ -212,7 +213,7 @@ export function SourcePicker(props: SourcePickerProps) {
         </div>
         {!open && error && (
           <div className="flex items-center gap-2 pt-2">
-            <Txt as="p" variant="caption" tone="muted" role="alert" className="min-w-0 flex-1 wrap-anywhere">
+            <Txt as="p" variant="caption" tone="muted" role="alert" wrap="anywhere" className="min-w-0 flex-1">
               {error}
             </Txt>
             {onRetry && (
@@ -247,7 +248,7 @@ function SourcePickerDrawer({
   const searchInput = useRef<HTMLInputElement>(null);
   const addedHeading = useId();
   const normalizedQuery = query.trim().toLowerCase();
-  const matches = (item: SourcePickerItem) => sourcePickerItemText(item).toLowerCase().includes(normalizedQuery);
+  const matches = (item: SourcePickerItem) => scoreSearch(sourcePickerItemText(item), query) > 0;
   const selected = new Set(selectedIds);
   const added = resolveSelected(groups, selectedIds ?? [], fallbackLabel).filter(({ item }) => matches(item));
   const available = groups
@@ -258,7 +259,7 @@ function SourcePickerDrawer({
   const focusSearch = () => searchInput.current?.focus();
 
   return (
-    <DrawerContent initialFocus={searchInput} finalFocus={trigger} className="overflow-hidden">
+    <DrawerContent initialFocus={searchInput} finalFocus={trigger}>
       <DrawerHeader className="shrink-0">
         <DrawerTitle>{addLabel}</DrawerTitle>
         <div className="mt-3">
@@ -272,7 +273,7 @@ function SourcePickerDrawer({
           />
         </div>
       </DrawerHeader>
-      <DrawerBody className="min-h-0 overflow-x-hidden overflow-y-auto">
+      <DrawerBody>
         {error ? (
           <SettingsRow label={label} description={error}>
             {onRetry && (
@@ -382,7 +383,7 @@ function SourcePickerDrawer({
 
 function SectionHeading({ id, children }: { id?: string; children: ReactNode }) {
   return (
-    <Txt as="h3" id={id} variant="meta" tone="muted" className="m-0 px-4 pt-4 pb-1">
+    <Txt as="h3" id={id} variant="meta" tone="muted" className="mx-4 mt-4 mb-1">
       {children}
     </Txt>
   );

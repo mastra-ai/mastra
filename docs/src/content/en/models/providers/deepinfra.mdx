@@ -7,7 +7,7 @@ description: "Browse Deep Infra model IDs, capabilities, context windows, and pr
 
 # <img src="https://models.dev/logos/deepinfra.svg" alt="Deep Infra logo" className="inline w-8 h-8 mr-2 align-middle dark:invert dark:brightness-0 dark:contrast-200" />Deep Infra
 
-Access 80 Deep Infra models through Mastra's model router. Authentication is handled automatically using the `DEEPINFRA_API_KEY` environment variable.
+Access 81 Deep Infra models through Mastra's model router. Authentication is handled automatically using the `DEEPINFRA_API_KEY` environment variable.
 
 Learn more in the [Deep Infra documentation](https://deepinfra.com/models).
 
@@ -30,7 +30,7 @@ const response = await agent.generate("Hello!");
 
 // Stream a response
 const stream = await agent.stream("Tell me a story");
-for await (const chunk of stream) {
+for await (const chunk of stream.textStream) {
   console.log(chunk);
 }
 ```
@@ -70,8 +70,8 @@ for await (const chunk of stream) {
     "videoInput": false,
     "toolUsage": true,
     "reasoning": true,
-    "contextWindow": 256000,
-    "maxOutput": 128000,
+    "contextWindow": 262144,
+    "maxOutput": 131072,
     "inputCost": 0.5,
     "outputCost": 3
   },
@@ -156,8 +156,8 @@ for await (const chunk of stream) {
     "reasoning": true,
     "contextWindow": 1048576,
     "maxOutput": 384000,
-    "inputCost": 0.44,
-    "outputCost": 1.32
+    "inputCost": 0.2156,
+    "outputCost": 0.6468
   },
   {
     "model": "deepinfra/deepseek-ai/DeepSeek-V4-Pro",
@@ -192,8 +192,8 @@ for await (const chunk of stream) {
     "reasoning": true,
     "contextWindow": 1048576,
     "maxOutput": 384000,
-    "inputCost": 0.2,
-    "outputCost": 0.6
+    "inputCost": 0.14,
+    "outputCost": 0.42
   },
   {
     "model": "deepinfra/deepseek-ai/DeepSeek-V4.1-Flash-1017",
@@ -204,8 +204,8 @@ for await (const chunk of stream) {
     "reasoning": true,
     "contextWindow": 1048576,
     "maxOutput": 384000,
-    "inputCost": 0.2,
-    "outputCost": 0.6
+    "inputCost": 0.098,
+    "outputCost": 0.294
   },
   {
     "model": "deepinfra/google/gemma-3-12b-it",
@@ -292,28 +292,16 @@ for await (const chunk of stream) {
     "outputCost": 0.76
   },
   {
-    "model": "deepinfra/inclusionAI/Ling-3.0-flash",
-    "imageInput": false,
-    "audioInput": false,
-    "videoInput": false,
-    "toolUsage": true,
-    "reasoning": true,
-    "contextWindow": 131072,
-    "maxOutput": 32768,
-    "inputCost": 0.06,
-    "outputCost": 0.18
-  },
-  {
-    "model": "deepinfra/inclusionAI/Ling-3.0-flash-VL",
+    "model": "deepinfra/inclusionAI/Ling-3.2-flash",
     "imageInput": true,
     "audioInput": false,
     "videoInput": true,
     "toolUsage": true,
     "reasoning": true,
-    "contextWindow": 131072,
+    "contextWindow": 262144,
     "maxOutput": 32768,
-    "inputCost": 0.06,
-    "outputCost": 0.18
+    "inputCost": 0.3,
+    "outputCost": 0.9
   },
   {
     "model": "deepinfra/inclusionAI/LingSante-3.1-air-VL",
@@ -324,8 +312,8 @@ for await (const chunk of stream) {
     "reasoning": true,
     "contextWindow": 131072,
     "maxOutput": 32768,
-    "inputCost": 0.06,
-    "outputCost": 0.18
+    "inputCost": 0.12,
+    "outputCost": 0.36
   },
   {
     "model": "deepinfra/meta-llama/Llama-3.3-70B-Instruct-Turbo",
@@ -388,18 +376,6 @@ for await (const chunk of stream) {
     "outputCost": 1.2
   },
   {
-    "model": "deepinfra/microsoft/phi-4",
-    "imageInput": false,
-    "audioInput": false,
-    "videoInput": false,
-    "toolUsage": false,
-    "reasoning": false,
-    "contextWindow": 16384,
-    "maxOutput": 16384,
-    "inputCost": 0.07,
-    "outputCost": 0.14
-  },
-  {
     "model": "deepinfra/MiniMaxAI/MiniMax-M3",
     "imageInput": true,
     "audioInput": false,
@@ -407,7 +383,7 @@ for await (const chunk of stream) {
     "toolUsage": true,
     "reasoning": true,
     "contextWindow": 524288,
-    "maxOutput": 512000,
+    "maxOutput": 524288,
     "inputCost": 0.28,
     "outputCost": 1.1
   },
@@ -480,8 +456,8 @@ for await (const chunk of stream) {
     "reasoning": true,
     "contextWindow": 1048576,
     "maxOutput": 943718,
-    "inputCost": 2,
-    "outputCost": 10
+    "inputCost": 1.9,
+    "outputCost": 9.5
   },
   {
     "model": "deepinfra/nvidia/NVIDIA-Nemotron-3-Super-120B-A12B",
@@ -767,9 +743,9 @@ for await (const chunk of stream) {
     "toolUsage": true,
     "reasoning": true,
     "contextWindow": 262144,
-    "maxOutput": 32768,
-    "inputCost": 0.2,
-    "outputCost": 2.5
+    "maxOutput": 131072,
+    "inputCost": 0.15,
+    "outputCost": 1.875
   },
   {
     "model": "deepinfra/Qwen/Qwen3.8-Flash",
@@ -808,28 +784,16 @@ for await (const chunk of stream) {
     "outputCost": 4.24
   },
   {
-    "model": "deepinfra/Sao10K/L3-8B-Lunaris-v1-Turbo",
-    "imageInput": false,
-    "audioInput": false,
-    "videoInput": false,
-    "toolUsage": false,
-    "reasoning": false,
-    "contextWindow": 8192,
-    "maxOutput": 7372,
-    "inputCost": 0.04,
-    "outputCost": 0.05
-  },
-  {
-    "model": "deepinfra/Sao10K/L3.1-70B-Euryale-v2.2",
-    "imageInput": false,
+    "model": "deepinfra/RadixArk/DaisyRose-27B",
+    "imageInput": true,
     "audioInput": false,
     "videoInput": false,
     "toolUsage": true,
-    "reasoning": false,
-    "contextWindow": 131072,
-    "maxOutput": 16384,
-    "inputCost": 0.85,
-    "outputCost": 0.85
+    "reasoning": true,
+    "contextWindow": 262144,
+    "maxOutput": 262144,
+    "inputCost": 0.15,
+    "outputCost": 1.875
   },
   {
     "model": "deepinfra/tencent/Hy4",
@@ -875,9 +839,9 @@ for await (const chunk of stream) {
     "toolUsage": true,
     "reasoning": true,
     "contextWindow": 1048576,
-    "maxOutput": 131072,
-    "inputCost": 0.3,
-    "outputCost": 1
+    "maxOutput": 262144,
+    "inputCost": 0.285,
+    "outputCost": 0.95
   },
   {
     "model": "deepinfra/thinkingmachines/Inkling-Small",
@@ -912,8 +876,8 @@ for await (const chunk of stream) {
     "reasoning": true,
     "contextWindow": 1048576,
     "maxOutput": 131072,
-    "inputCost": 0.43,
-    "outputCost": 0.87
+    "inputCost": 0.387,
+    "outputCost": 0.783
   },
   {
     "model": "deepinfra/zai-org/GLM-4.6",
@@ -948,8 +912,8 @@ for await (const chunk of stream) {
     "reasoning": true,
     "contextWindow": 1048576,
     "maxOutput": 32768,
-    "inputCost": 0.75,
-    "outputCost": 2.4
+    "inputCost": 0.5625,
+    "outputCost": 1.8
   },
   {
     "model": "deepinfra/zai-org/GLM-5.3",
@@ -960,8 +924,8 @@ for await (const chunk of stream) {
     "reasoning": true,
     "contextWindow": 1048576,
     "maxOutput": 131072,
-    "inputCost": 0.9,
-    "outputCost": 4
+    "inputCost": 0.5625,
+    "outputCost": 2.5
   },
   {
     "model": "deepinfra/zai-org/GLM-5.3-Flash",
@@ -990,6 +954,7 @@ import { Agent } from "@mastra/core/agent";
 const agent = new Agent({
   id: "custom-agent",
   name: "custom-agent",
+  instructions: "You are a helpful assistant",
   model: {
     id: "deepinfra/ByteDance/Seed-2.0-code",
     apiKey: process.env.DEEPINFRA_API_KEY,
@@ -1008,8 +973,9 @@ import { Agent } from "@mastra/core/agent";
 const agent = new Agent({
   id: "dynamic-agent",
   name: "Dynamic Agent",
+  instructions: "You are a helpful assistant",
   model: ({ requestContext }) => {
-    const useAdvanced = requestContext.task === "complex";
+    const useAdvanced = requestContext.get("task") === "complex";
     return useAdvanced
       ? "deepinfra/zai-org/GLM-5.3-Flash"
       : "deepinfra/ByteDance/Seed-2.0-code";

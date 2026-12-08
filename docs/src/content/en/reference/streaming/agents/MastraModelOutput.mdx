@@ -186,7 +186,7 @@ These properties resolve to final values after the stream completes:
     name: 'usage',
     type: 'Promise<LanguageModelUsage>',
     description:
-      'Token usage statistics including input tokens, output tokens, total tokens, and reasoning tokens (for reasoning models).',
+      "Token usage summed across every step of the run. A field is `undefined` when the provider doesn't report it. For a single step, read `steps[i].usage`.",
     properties: [
       {
         type: 'Record',
@@ -218,9 +218,21 @@ These properties resolve to final values after the stream completes:
             isOptional: true,
             description: 'Number of input tokens that were a cache hit',
           },
+          {
+            name: 'cacheCreationInputTokens',
+            type: 'number',
+            isOptional: true,
+            description: 'Number of input tokens written to the provider cache',
+          },
         ],
       },
     ],
+  },
+  {
+    name: 'totalUsage',
+    type: 'Promise<LanguageModelUsage>',
+    description:
+      'Token usage summed across every step of the run, with the same fields as `usage`. When the provider omits `totalTokens` and reports both `inputTokens` and `outputTokens`, Mastra fills it in as their sum. If either count is missing, `totalTokens` stays undefined.',
   },
   {
     name: 'finishReason',
@@ -354,8 +366,13 @@ These properties resolve to final values after the stream completes:
           },
           {
             name: 'usage',
-            type: 'Record<string, number>',
-            description: 'Token usage statistics',
+            type: 'LanguageModelUsage',
+            description: 'Token usage summed across every step. Same value as the `usage` promise',
+          },
+          {
+            name: 'totalUsage',
+            type: 'LanguageModelUsage',
+            description: 'Token usage summed across every step. Same value as the `totalUsage` promise',
           },
           {
             name: 'reasoning',

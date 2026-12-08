@@ -18,10 +18,9 @@ import type { DraftModelGuards, MissingCredentialGuard } from '../hooks/useDraft
 import { useGlobalShortcuts } from '@mastra/playground-ui/domains/factory/session/thread/chat/hooks/useGlobalShortcuts';
 import { ComposerPanel } from './ComposerPanel';
 import { TranscriptEntries } from '@mastra/playground-ui/domains/factory/session/thread/chat/components/Transcript';
+import { draftPageClass } from '@mastra/playground-ui/domains/factory/card-session';
 
 const draftStartClass = 'flex min-w-0 w-full flex-col items-stretch gap-6';
-
-export const draftPageClass = 'mx-auto flex w-full max-w-3xl min-w-0 flex-col gap-10 px-4 pt-[14vh] pb-16 md:px-6';
 
 export function DraftStart({
   heading,

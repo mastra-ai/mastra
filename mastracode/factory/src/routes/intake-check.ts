@@ -1,8 +1,7 @@
 /**
  * The intake dry run and "Where would this go?" tester behind the intake routes. Both decide with
- * the intake order evaluator's own code ({@link traceIntakeOrder}), so they answer what filing
- * does under `intake-order`; a project still on `route-list` files differently, and the responses
- * say which evaluator it runs. Both use saved rules or a draft of them, and write nothing: no
+ * the code filing uses ({@link traceIntakeOrder}), so they answer what filing does. Both use saved
+ * rules or a draft of them, and write nothing: no
  * decision rows, no cards, no audit events, and no provider writes.
  */
 
@@ -49,10 +48,7 @@ import type { Card, WorkItemsStorage } from '../storage/domains/work-items/base.
 type DryRunBody = z.infer<typeof intakeDryRunBodySchema>;
 type TestBody = z.infer<typeof intakeTestBodySchema>;
 type Draft = Pick<DryRunBody, 'boards' | 'order'>;
-type DraftRoute = Pick<
-  StoredIntakeRouteRecord,
-  'id' | 'name' | 'enabled' | 'when' | 'target' | 'on' | 'outsiderPullRequestsGated'
->;
+type DraftRoute = Pick<StoredIntakeRouteRecord, 'id' | 'name' | 'enabled' | 'when' | 'target' | 'on'>;
 type LinkedDecision = Extract<FactoryCommitDecision, { type: 'upsertLinkedWorkItem' }>;
 
 /** How many of a card's newest status events the tester replays. */
@@ -104,8 +100,6 @@ export class IntakeCheck {
   /** The saved rules with each drafted board's rules swapped for its draft, and the draft order if any. */
   #draft(saved: { routes: readonly DraftRoute[]; order: string[] }, body: Draft, registry: BoardRegistry) {
     let routes: DraftRoute[] = [...saved.routes];
-    // A draft of a stored gated rule keeps its gate: editing it doesn't widen it, so the preview must not either.
-    const savedGated = new Set(saved.routes.filter(route => route.outsiderPullRequestsGated).map(route => route.id));
     for (const board of body.boards ?? []) {
       if (!registry.has(board.boardKey)) {
         throw new IntakeCheckRefusal(422, 'intake_board_not_found', `No board "${board.boardKey}" in this project.`);
@@ -118,11 +112,9 @@ export class IntakeCheck {
         target: {
           boardKey: board.boardKey,
           phaseKey: route.target.phaseKey ?? null,
-          joinClosedIssue: route.target.joinClosedIssue ?? false,
           moveToBoardKey: route.target.moveToBoardKey ?? null,
         },
         on: route.on ?? [...DEFAULT_ROUTE_EVENTS],
-        ...(route.id !== undefined && savedGated.has(route.id) && { outsiderPullRequestsGated: true as const }),
       }));
       // Held to the checks saving it would face, so a typo'd phase can't quietly land on the first one.
       for (const route of drafts) {

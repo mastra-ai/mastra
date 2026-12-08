@@ -25,7 +25,7 @@ export function RuleStats({ ruleId, dryRun }: { ruleId: string; dryRun: RuleDryR
             </Txt>
           </dt>
           <dd>
-            <Txt as="span" variant="caption" className="tabular-nums">
+            <Txt as="span" variant="caption" numeric>
               {value}
             </Txt>
           </dd>

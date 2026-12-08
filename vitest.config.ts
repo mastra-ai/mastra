@@ -20,7 +20,6 @@ const EXCLUDED_DIRS = new Set([
 const PROJECT_GLOBS = [
   'packages/*/vitest.config.ts',
   'packages/_internals/*/vitest.config.ts',
-  'packages/playground/vercel-preview/vitest.config.ts',
   'stores/*/vitest.config.ts',
   'deployers/*/vitest.config.ts',
   'voice/*/vitest.config.ts',

@@ -23,6 +23,7 @@ import {
   CLOSE_REASONS,
   INTAKE_ROUTE_RULE_FIELDS,
   intakeRouteTargetSchema,
+  MODEL_PACK_ID_PATTERN,
   PULL_REQUEST_STATUSES,
   ROUTE_EVENTS,
   routeEventsProblem,
@@ -201,8 +202,6 @@ export const intakeRouteInputSchema = z
     on: intakeRouteFields.on.optional(),
     /** Restores a route read with `pullRequestOpenedMovesOnly` as it was: moving cards on `pull_request.opened`, filing none. */
     pullRequestOpenedMovesOnly: z.literal(true).optional(),
-    /** Restores a route read with `outsiderPullRequestsGated` as it was: its card moves skipping outside authors' pull requests. */
-    outsiderPullRequestsGated: z.literal(true).optional(),
   })
   .strict();
 /** Changes the named fields; send the `revision` you read so a concurrent edit is not overwritten. */
@@ -213,12 +212,6 @@ export const intakeRoutePatchSchema = z
     when: intakeRouteFields.when.optional(),
     target: intakeRouteFields.target.optional(),
     on: intakeRouteFields.on.optional(),
-    /**
-     * `false` lets outside authors' pull requests match an older rule's card moves, like every rule
-     * written since rules decided them. No other edit changes it, so an edit and its Undo can't
-     * quietly widen the rule.
-     */
-    outsiderPullRequestsGated: z.literal(false).optional(),
     expectedRevision: boardRevisionSchema,
   })
   .strict()
@@ -253,7 +246,6 @@ const intakeRouteSchema = z.object({
   target: z.object({
     boardKey: z.string(),
     phaseKey: z.string().nullable(),
-    joinClosedIssue: z.boolean(),
     moveToBoardKey: z.string().nullable(),
   }),
   on: z.array(z.enum(ROUTE_EVENTS)),
@@ -262,12 +254,6 @@ const intakeRouteSchema = z.object({
    * files no pull request, through every edit. Add a route to file pull requests.
    */
   pullRequestOpenedMovesOnly: z.literal(true).optional(),
-  /**
-   * True on a route stored before card-move rules decided outsiders' pull requests: its card moves
-   * skip an outside author's pull request unless its conditions test `pullRequest.trusted`. Edits
-   * keep it; only an explicit `outsiderPullRequestsGated: false` patch clears it.
-   */
-  outsiderPullRequestsGated: z.literal(true).optional(),
   /** Send it back as `expectedRevision` when editing or deleting. */
   revision: z.number().int(),
   createdBy: z.string(),
@@ -302,21 +288,6 @@ const intakeOrderResponseSchema = z.object({
    * created with intake order has its own order from the start, so it is `explicit` from the start.
    */
   origin: z.enum(['derived', 'explicit']),
-  /** Which evaluator places the project's new items now: `route-list` (the old one) or `intake-order`. */
-  evaluator: z.enum(['route-list', 'intake-order']),
-  /**
-   * What decided `evaluator`: `FACTORY_INTAKE_EVALUATOR` (forced on every project), the project's
-   * own setting, or none (a project from before the setting, on `route-list`).
-   */
-  evaluatorSource: z.enum(['env', 'project', 'legacy']),
-  /** The project's own setting, used unless one is forced; null for a project from before the setting. */
-  projectEvaluator: z.enum(['route-list', 'intake-order']).nullable(),
-  /** Both evaluators run over the project's newest 200 items against this order, worked out on each read. */
-  comparison: z.object({
-    compared: z.number().int(),
-    differing: z.number().int(),
-    notRouted: z.number().int(),
-  }),
   /** Whether the caller may change the order. */
   canEdit: z.boolean(),
 });
@@ -327,18 +298,13 @@ export const intakeOrderBodySchema = z
       .array(z.string().min(1).max(MAX_BOARD_IDENTIFIER_LENGTH))
       .min(1)
       .max(MAX_PROJECT_INTAKE_ROUTES)
-      .refine(keys => new Set(keys).size === keys.length, { message: 'Each board may appear only once.' })
-      .optional(),
-    /** Switches the project's evaluator; a forced one still wins until it is unset. */
-    evaluator: z.enum(['route-list', 'intake-order']).optional(),
+      .refine(keys => new Set(keys).size === keys.length, { message: 'Each board may appear only once.' }),
   })
-  .strict()
-  .refine(body => body.boardKeys !== undefined || body.evaluator !== undefined, {
-    message: 'Name the boardKeys, the evaluator, or both.',
-  });
+  .strict();
 const intakeDecisionSchema = z.object({
   id: z.string(),
   outcome: z.enum(['placed', 'not_routed', 'rule_skipped', 'rule_retired']),
+  /** How it was decided: `route-list` only on decisions older releases made by the whole route list. */
   evaluator: z.enum(['route-list', 'intake-order']),
   boardKey: z.string().nullable(),
   routeId: z.string().nullable(),
@@ -394,8 +360,6 @@ const intakeDraftBoardSchema = z
                 phaseKey: z.string().min(1).max(MAX_BOARD_IDENTIFIER_LENGTH).nullable().optional(),
                 /** On a card-move rule: the board the card moves to; unset keeps it on this board. */
                 moveToBoardKey: intakeRouteTargetSchema.shape.moveToBoardKey,
-                /** On a pull request rule: join the card of the issue it closes, as the saved rule does. */
-                joinClosedIssue: z.boolean().optional(),
               })
               .strict(),
             on: intakeRouteFields.on.optional(),
@@ -421,11 +385,6 @@ export const intakeDryRunBodySchema = z.object(intakeDraftFields).strict();
 const intakePlacementSchema = z.object({ boardKey: z.string(), routeId: z.string(), phase: z.string() });
 const intakeKeysByBoardSchema = z.array(z.object({ boardKey: z.string(), keys: z.array(z.string()) }));
 const intakeDryRunResponseSchema = z.object({
-  /**
-   * The evaluator that files this project's items. Both endpoints always answer as `intake-order`;
-   * under `route-list` filing can land items elsewhere, such as on the default board.
-   */
-  evaluator: z.enum(['route-list', 'intake-order']),
   /** How many of the project's newest items (at most 200) were decided, from their stored facts. */
   sampled: z.number().int(),
   /** Every board in intake order, with what it and each of its rules would take. */
@@ -529,11 +488,6 @@ const intakeTestResponseSchema = z.object({
   reason: z.string().nullable(),
   /** What this answer leaves out, such as a fetched pull request joining an existing card instead. */
   note: z.string().nullable(),
-  /**
-   * The evaluator that files this project's items. Both endpoints always answer as `intake-order`;
-   * under `route-list` filing can land items elsewhere, such as on the default board.
-   */
-  evaluator: z.enum(['route-list', 'intake-order']),
   /** Every board in intake order and every placing rule on it, with what it answered. */
   boards: z.array(
     z.object({
@@ -599,8 +553,6 @@ const intakeTestResponseSchema = z.object({
 });
 const workItemPathSchema = z.object({ id: uuidSchema });
 const transitionPathSchema = z.object({ id: uuidSchema, workItemId: uuidSchema });
-
-const MODEL_PACK_ID_PATTERN = /^[A-Za-z0-9_-]{1,64}$/;
 
 const modelPackSchema = z
   .object({
@@ -1319,22 +1271,75 @@ function refineSkillContent(content: string, context: z.RefinementCtx, directory
 
 const skillContentSchema = z.string().min(1).max(MAX_SKILL_OVERRIDE_LENGTH);
 
+/** Most files a created skill may hold besides its SKILL.md. */
+export const MAX_SKILL_FILES = 50;
+/** Largest total size of a created skill's files, in characters. */
+export const MAX_SKILL_FILES_LENGTH = 1_000_000;
+
+/** A created skill's file path: relative, inside `references/`, `scripts/`, or `assets/`. */
+export const skillFilePathSchema = z
+  .string()
+  .max(512)
+  .refine(
+    filePath => {
+      const [dir, ...rest] = filePath.split('/');
+      return (
+        (dir === 'references' || dir === 'scripts' || dir === 'assets') &&
+        rest.length > 0 &&
+        rest.every(segment => segment !== '' && segment !== '.' && segment !== '..' && !segment.includes('\\'))
+      );
+    },
+    { message: 'File paths must be relative paths inside references/, scripts/, or assets/' },
+  );
+
+/** A created skill's files by path. A path can't be both a file and the folder of another. */
+const skillFilesSchema = z
+  .record(skillFilePathSchema, z.string().max(MAX_SKILL_OVERRIDE_LENGTH))
+  .superRefine((files, context) => {
+    const paths = Object.keys(files);
+    if (paths.length > MAX_SKILL_FILES) {
+      // Stop here: the request is refused anyway, and the checks below shouldn't scale with an oversized body.
+      context.addIssue({ code: 'custom', message: `A skill can hold at most ${MAX_SKILL_FILES} files` });
+      return;
+    }
+    const length = Object.values(files).reduce((total, content) => total + content.length, 0);
+    if (length > MAX_SKILL_FILES_LENGTH) {
+      context.addIssue({
+        code: 'custom',
+        message: `A skill's files can total at most ${MAX_SKILL_FILES_LENGTH} characters`,
+      });
+    }
+    const filePaths = new Set(paths);
+    const clashes = new Set<string>();
+    for (const filePath of paths) {
+      const segments = filePath.split('/');
+      for (let depth = 1; depth < segments.length; depth++) {
+        const folder = segments.slice(0, depth).join('/');
+        if (filePaths.has(folder)) clashes.add(folder);
+      }
+    }
+    for (const filePath of clashes) {
+      context.addIssue({ code: 'custom', message: `"${filePath}" is both a file and a folder`, path: [filePath] });
+    }
+  });
+
 export const skillOverrideBodySchema = z
-  .object({ content: skillContentSchema })
+  .object({ content: skillContentSchema, files: skillFilesSchema.optional() })
   .strict()
   .superRefine((input, context) => refineSkillContent(input.content, context));
 
 /**
  * The full save request: the edited SKILL.md must load under the skill's own
- * name, exactly as the runtime validates it.
+ * name, exactly as the runtime validates it. `files` replaces a created skill's
+ * files; leaving it out keeps them.
  */
 export const skillOverrideSaveRequestSchema = skillPathSchema
-  .extend({ content: skillContentSchema })
+  .extend({ content: skillContentSchema, files: skillFilesSchema.optional() })
   .superRefine((input, context) => refineSkillContent(input.content, context, input.name));
 
 /** A new skill's SKILL.md must load under the name it is created with, exactly as the runtime validates it. */
 export const skillCreateBodySchema = z
-  .object({ name: skillNameSchema, content: skillContentSchema })
+  .object({ name: skillNameSchema, content: skillContentSchema, files: skillFilesSchema.optional() })
   .strict()
   .superRefine((input, context) => refineSkillContent(input.content, context, input.name));
 
@@ -1577,14 +1582,14 @@ export const FACTORY_ROUTE_CONTRACTS = {
   intakeOrderGet: {
     method: 'GET',
     path: '/web/factory/projects/:id/intake-order',
-    description: "The order a Factory project's boards are asked to take a new item, and the evaluator in use",
+    description: "The order a Factory project's boards are asked to take a new item",
     pathSchema: projectPathSchema,
     responseSchema: intakeOrderResponseSchema,
   },
   intakeOrderUpdate: {
     method: 'PUT',
     path: '/web/factory/projects/:id/intake-order',
-    description: "Set the order a Factory project's boards are asked to take a new item, or its evaluator",
+    description: "Set the order a Factory project's boards are asked to take a new item",
     pathSchema: projectPathSchema,
     bodySchema: intakeOrderBodySchema,
     responseSchema: intakeOrderResponseSchema,

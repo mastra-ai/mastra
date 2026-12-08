@@ -7,7 +7,7 @@ import { LibSQLFactoryStorage } from '@mastra/libsql';
 import { PgFactoryStorage } from '@mastra/pg';
 import { describe, expect, it, onTestFinished, vi } from 'vitest';
 
-import { placesArrival, resolveIntakePlacement } from '../../../boards/intake-routing.js';
+import { placesArrival, resolveIntake } from '../../../boards/intake-routing.js';
 import { createTriageWorkRegistry } from '../../../boards/test-utils.js';
 import { createIsolatedFactoryPostgresForTests } from '../../test-utils.js';
 import {
@@ -23,6 +23,7 @@ import {
   PULL_REQUEST_CLOSED_ROUTE,
   PULL_REQUEST_INTAKE_ROUTE,
   PULL_REQUEST_MERGED_ROUTE,
+  PULL_REQUEST_OPENED_ROUTE,
   PULL_REQUEST_REVIEW_REQUESTED_ROUTE,
   PULL_REQUEST_UPDATED_ROUTE,
   REOPENED_ROUTE,
@@ -36,6 +37,7 @@ const PULL_REQUEST_EVENT_ROUTES = [
   PULL_REQUEST_CLOSED_ISSUE_ROUTE,
   PULL_REQUEST_UPDATED_ROUTE,
   PULL_REQUEST_REVIEW_REQUESTED_ROUTE,
+  PULL_REQUEST_OPENED_ROUTE,
 ];
 /** The defaults added after the placement routes, in order: the event routes, then the catch-all. */
 const LATER_ROUTE_NAMES = [
@@ -126,7 +128,7 @@ describe.each(['libsql', ...(postgresUrl ? ['postgres'] : [])])('intake routes o
       position: 0,
       when: DEFAULT_INTAKE_ROUTE.when,
       on: ['work_item.opened'],
-      target: { boardKey: 'work', phaseKey: 'intake', joinClosedIssue: false },
+      target: { boardKey: 'work', phaseKey: 'intake' },
       revision: 1,
       createdBy: 'factory',
     });
@@ -137,7 +139,7 @@ describe.each(['libsql', ...(postgresUrl ? ['postgres'] : [])])('intake routes o
       position: 1,
       when: OUTSIDE_PULL_REQUEST_INTAKE_ROUTE.when,
       on: ['pull_request.opened'],
-      target: { boardKey: 'work', phaseKey: 'intake', joinClosedIssue: false },
+      target: { boardKey: 'work', phaseKey: 'intake' },
       createdBy: 'factory',
     });
     expect(pullRequests).toMatchObject({
@@ -145,7 +147,7 @@ describe.each(['libsql', ...(postgresUrl ? ['postgres'] : [])])('intake routes o
       position: 2,
       when: PULL_REQUEST_INTAKE_ROUTE.when,
       on: ['pull_request.opened'],
-      target: { boardKey: 'work', phaseKey: 'pr-review', joinClosedIssue: false },
+      target: { boardKey: 'work', phaseKey: 'pr-review' },
       createdBy: 'factory',
     });
     // Closing and reopening an issue move its Work card through routes the admin can edit.
@@ -171,7 +173,7 @@ describe.each(['libsql', ...(postgresUrl ? ['postgres'] : [])])('intake routes o
       when: null,
       target: { boardKey: 'work', phaseKey: 'intake' },
     });
-    // A pull request's merge, close, push and review request move its Work card through routes too.
+    // A pull request's merge, close, push, review request and opening by a card's session move its Work card through routes too.
     expect(pullRequestEvents).toMatchObject([
       { position: 6, on: ['pull_request.merged'], when: null, target: { boardKey: 'work', phaseKey: 'done' } },
       {
@@ -189,30 +191,38 @@ describe.each(['libsql', ...(postgresUrl ? ['postgres'] : [])])('intake routes o
       {
         position: 9,
         on: ['pull_request.synchronized'],
+        when: PULL_REQUEST_UPDATED_ROUTE.when,
         target: { boardKey: 'work', phaseKey: 'pr-review' },
       },
       {
         position: 10,
         on: ['pull_request.review_requested'],
+        when: PULL_REQUEST_REVIEW_REQUESTED_ROUTE.when,
+        target: { boardKey: 'work', phaseKey: 'pr-review' },
+      },
+      {
+        position: 11,
+        on: ['pull_request.opened'],
+        when: PULL_REQUEST_OPENED_ROUTE.when,
         target: { boardKey: 'work', phaseKey: 'pr-review' },
       },
     ]);
     // A pull request linked to the card of the issue it closes takes a waiting card to Review.
     expect(linkedPullRequests).toMatchObject({
       name: LINKED_PULL_REQUEST_ROUTE.name,
-      position: 11,
+      position: 12,
       on: ['pull_request.opened'],
       when: LINKED_PULL_REQUEST_ROUTE.when,
-      target: { boardKey: 'work', phaseKey: 'pr-review', joinClosedIssue: false },
+      target: { boardKey: 'work', phaseKey: 'pr-review' },
       createdBy: 'factory',
     });
     // Every new issue no route above placed lands in Work › Intake, through a route the admin can re-point.
     expect(catchAll).toMatchObject({
       name: CATCH_ALL_INTAKE_ROUTE.name,
-      position: 12,
+      position: 13,
       on: ['work_item.opened'],
       when: null,
-      target: { boardKey: 'work', phaseKey: 'intake', joinClosedIssue: false },
+      target: { boardKey: 'work', phaseKey: 'intake' },
       createdBy: 'factory',
     });
     const all = [
@@ -279,6 +289,23 @@ describe.each(['libsql', ...(postgresUrl ? ['postgres'] : [])])('intake routes o
     expect((await names(boards, scope)).slice(-2)).toEqual([CATCH_ALL_INTAKE_ROUTE.name, 'Merged docs']);
   });
 
+  it('adds a route by name once when two clients ask unless named, and returns the one there', async () => {
+    const { boards, scope, secondClient } = await setup({ seeded: true });
+    const other = await secondClient();
+
+    const [a, b] = await Promise.all([
+      boards.createIntakeRouteUnlessNamed(scope, route('Alerts'), 'factory'),
+      other.createIntakeRouteUnlessNamed(scope, route('Alerts'), 'factory'),
+    ]);
+
+    expect(a.route.id).toBe(b.route.id);
+    expect([a.created, b.created].sort()).toEqual([false, true]);
+    expect((await names(boards, scope)).filter(name => name === 'Alerts')).toHaveLength(1);
+    // Without it, a same-named route is a second route, as before.
+    await boards.createIntakeRoute(scope, route('Alerts'), 'u');
+    expect((await names(boards, scope)).filter(name => name === 'Alerts')).toHaveLength(2);
+  });
+
   it('seeds the default routes once when two clients read a new project at once', async () => {
     const { boards, scope, secondClient } = await setup({ seeded: true });
     const other = await secondClient();
@@ -314,13 +341,17 @@ describe.each(['libsql', ...(postgresUrl ? ['postgres'] : [])])('intake routes o
     });
   }
 
-  it("switches off a project's join routes once it gets the linked pull request rule, and logs each one an admin had changed", async () => {
+  it("switches off a project's join routes and drops their join, once, and logs each one an admin had changed and still had on", async () => {
     const { storage, boards, scope } = await setup({ seeded: true });
     const where = { org_id: scope.orgId, factory_project_id: scope.factoryProjectId };
     await boards.listIntakeRoutes(scope);
     // A project from before pull requests linked on their own: no linked rule yet.
     await storage.ops.updateMany('factory_intake_route_locks', where, {
       seeded_defaults: DEFAULT_INTAKE_ROUTES.map(({ key }) => key).filter(key => key !== 'linked-pull-request'),
+      route_migrations: ['pull-request-trust-conditions', 'pull-request-close-working'],
+      // An order derived while the join routes still placed cards.
+      intake_order: ['work'],
+      intake_order_origin: null,
     });
     await storage.ops.deleteMany('factory_intake_routes', { ...where, name: LINKED_PULL_REQUEST_ROUTE.name });
     const shippedWhen = {
@@ -357,14 +388,29 @@ describe.each(['libsql', ...(postgresUrl ? ['postgres'] : [])])('intake routes o
         condition.field === 'closedIssue.phase' ? { ...condition, value: ['intake', 'planning'] } : condition,
       ),
     });
+    // One an older release already switched off: it loses the join too, and isn't logged again.
+    const switchedOff = {
+      ...joinRoute('Pull requests join their issue anywhere', null),
+      enabled: false,
+      position: 102,
+    };
     await storage.ops.insertOne('factory_intake_routes', shipped);
     await storage.ops.insertOne('factory_intake_routes', { ...widened, position: 101 });
+    await storage.ops.insertOne('factory_intake_routes', switchedOff);
 
     const routes = await boards.listIntakeRoutes(scope);
-    expect(routes.filter(route => route.target.joinClosedIssue).map(route => [route.name, route.enabled])).toEqual([
-      [shipped.name, false],
-      [widened.name, false],
-    ]);
+    const byName = new Map(routes.map(route => [route.name, route]));
+    for (const name of [shipped.name, widened.name, switchedOff.name]) {
+      expect(byName.get(name)).toMatchObject({ enabled: false, target: { boardKey: 'work', phaseKey: 'pr-review' } });
+    }
+    const stored = await storage.ops.findMany<{ join_closed_issue: boolean | null }>('factory_intake_routes', {
+      ...where,
+      board_key: 'work',
+      phase_key: 'pr-review',
+    });
+    expect(stored.filter(row => row.join_closed_issue)).toEqual([]);
+    // Switching rules off forgets the derived order, so it is worked out again from the rules left on.
+    expect(await storage.ops.findOne('factory_intake_route_locks', where)).toMatchObject({ intake_order: null });
     // Only the route an admin had changed is named in the decision log: the linked rule doesn't do what it did.
     const logged = await storage.ops.findMany<{ outcome: string; route_id: string; reason: string }>(
       'factory_intake_decisions',
@@ -385,6 +431,7 @@ describe.each(['libsql', ...(postgresUrl ? ['postgres'] : [])])('intake routes o
     const onWork = (await boards.listIntakeRoutes(scope)).filter(route => route.target.boardKey === 'work').length;
     await storage.ops.updateMany('factory_intake_route_locks', where, {
       seeded_defaults: DEFAULT_INTAKE_ROUTES.map(({ key }) => key).filter(key => key !== 'linked-pull-request'),
+      route_migrations: ['pull-request-trust-conditions', 'pull-request-close-working'],
     });
     await storage.ops.deleteMany('factory_intake_routes', { ...where, name: LINKED_PULL_REQUEST_ROUTE.name });
     const row = (name: string, position: number, join: boolean) => ({
@@ -427,7 +474,11 @@ describe.each(['libsql', ...(postgresUrl ? ['postgres'] : [])])('intake routes o
     const routes = await boards.listIntakeRoutes(scope);
     expect(routes.filter(route => route.target.boardKey === 'work')).toHaveLength(MAX_INTAKE_ROUTES_PER_BOARD + 1);
     expect(routes.find(route => route.name === LINKED_PULL_REQUEST_ROUTE.name)).toMatchObject({ enabled: true });
-    expect(routes.find(route => route.target.joinClosedIssue)).toMatchObject({ enabled: false });
+    expect(routes.find(route => route.name === 'Pull requests that close a waiting issue join its card')).toMatchObject(
+      {
+        enabled: false,
+      },
+    );
   });
 
   it('adds each route added since once: the pull request route at the end, the closing-issue route first', async () => {
@@ -462,7 +513,6 @@ describe.each(['libsql', ...(postgresUrl ? ['postgres'] : [])])('intake routes o
     expect((await boards.listIntakeRoutes(scope))[0]!.target).toEqual({
       boardKey: 'work',
       phaseKey: 'intake',
-      joinClosedIssue: false,
       moveToBoardKey: null,
     });
 
@@ -712,7 +762,7 @@ describe.each(['libsql', ...(postgresUrl ? ['postgres'] : [])])('intake routes o
   it('keeps a board-only target without a phase', async () => {
     const { boards, scope } = await setup();
     const created = await boards.createIntakeRoute(scope, route('Docs', { target: { boardKey: 'docs' } }), 'u');
-    expect(created.target).toEqual({ boardKey: 'docs', phaseKey: null, joinClosedIssue: false, moveToBoardKey: null });
+    expect(created.target).toEqual({ boardKey: 'docs', phaseKey: null, moveToBoardKey: null });
   });
 
   it('keeps the board a card-move route sends cards to, apart from the board whose cards it moves', async () => {
@@ -728,7 +778,6 @@ describe.each(['libsql', ...(postgresUrl ? ['postgres'] : [])])('intake routes o
     expect(created.target).toEqual({
       boardKey: 'work',
       phaseKey: 'ready',
-      joinClosedIssue: false,
       moveToBoardKey: 'ship',
     });
     const edited = await boards.updateIntakeRoute(
@@ -737,7 +786,7 @@ describe.each(['libsql', ...(postgresUrl ? ['postgres'] : [])])('intake routes o
       { target: { boardKey: 'work', phaseKey: 'done' } },
       { expectedRevision: created.revision, actor: 'u' },
     );
-    expect(edited.target).toEqual({ boardKey: 'work', phaseKey: 'done', joinClosedIssue: false, moveToBoardKey: null });
+    expect(edited.target).toEqual({ boardKey: 'work', phaseKey: 'done', moveToBoardKey: null });
   });
 
   it('keeps two projects apart', async () => {
@@ -979,10 +1028,14 @@ describe.each(['libsql', ...(postgresUrl ? ['postgres'] : [])])('intake routes o
     // It keeps filing issues and pull requests with no card.
     expect(placesArrival(stored, { 'source.kind': 'issue' })).toBe(true);
     expect(placesArrival(stored, { 'source.kind': 'pull_request' })).toBe(true);
-    expect(resolveIntakePlacement([stored], { 'source.kind': 'issue' }, createTriageWorkRegistry())).toMatchObject({
-      board: 'work',
-      routeId: id,
-    });
+    expect(
+      resolveIntake({
+        routes: [stored],
+        order: [],
+        facts: { 'source.kind': 'issue' },
+        registry: createTriageWorkRegistry(),
+      }),
+    ).toMatchObject({ outcome: 'placed', board: 'work', routeId: id });
     // Still a catch-all for both: a new issue rule and a new pull request rule each go ahead of it.
     for (const on of [['work_item.opened'], ['pull_request.opened']] as const) {
       const placed = await boards.createIntakeRoute(

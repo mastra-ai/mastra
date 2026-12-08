@@ -116,8 +116,7 @@ function buildApp(
       projects: seed.projects,
       workItems: seed.workItems,
       boardRegistry,
-      // No intake rules to read: the route list, as before intake order.
-      intakeEvaluator: 'route-list',
+      intakeRoutes: seed.boards,
       queueHealth: seed.queueHealth,
       // Absent when a test turns it off: a host that wired no way to tell the board.
       get announceMove() {
@@ -381,7 +380,8 @@ describe('installed board catalog', () => {
   it('supports an empty installation', async () => {
     const app = buildApp(orgUser, undefined, undefined, boardRegistryOf([]));
     const response = await app.request(`/web/factory/projects/${PROJECT_ID}/boards`);
-    expect(await response.json()).toEqual({ boards: [] });
+    // A project with no agents of its own: the only agent a phase may name is Factory's.
+    expect(await response.json()).toEqual({ boards: [], agents: [{ id: 'code-agent', name: 'Code agent' }] });
   });
 
   it('requires authentication and project membership', async () => {

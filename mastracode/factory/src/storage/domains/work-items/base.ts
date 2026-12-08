@@ -37,6 +37,7 @@ import {
 import type { LegacyWatermark, WorkItemSplitReport } from '../../../work-items/split-migration.js';
 import { AnnouncedLists } from '../../announced-lists.js';
 import { ensureLegacyCollections } from '../../legacy-collections.js';
+import { enterBoardEngineEra, FACTORY_BOARD_ENGINE_ERA_SCHEMA, readBoardEngineEra } from './board-engine-era.js';
 import {
   BoardScopes,
   bumpBoardVersions,
@@ -53,6 +54,7 @@ import type { FactoryClaimableWorkScope } from './claimable-work.js';
 import {
   LEGACY_REST_PHASE,
   LEGACY_REVIEW_BOARD,
+  mayReadAsLegacyReview,
   LEGACY_TRIAGE_PHASE,
   LEGACY_WORK_BOARD,
   readReviewBoardInUse,
@@ -108,6 +110,7 @@ function isWorkItemSource(value: unknown): value is WorkItemSource {
     value === 'github-dependabot-alert' ||
     value === 'vanta-vulnerability' ||
     value === 'detail-finding' ||
+    value === 'platform-alert' ||
     value === 'manual'
   );
 }
@@ -445,6 +448,7 @@ export interface CommitFactoryTransitionInput {
   factoryProjectId: string;
   workItemId: string;
   expectedRevision: number;
+  activeBindingId?: string;
   destinationStage: string;
   /** The board the card moves to with this transition, when a card-move rule sends it to another one. */
   destinationBoard?: string;
@@ -472,6 +476,13 @@ export type CommitFactoryTransitionResult =
 export class FactoryRunBindingSupersededError extends Error {
   constructor() {
     super('Factory run binding was superseded before preparation.');
+  }
+}
+
+/** Thrown when a write scoped to a run binding lands after that binding was revoked or replaced. */
+export class FactoryRunBindingRevokedError extends Error {
+  constructor() {
+    super('Factory run binding is no longer active.');
   }
 }
 
@@ -512,6 +523,12 @@ export interface Card extends BoardItemRow {
   title: string;
   /** What the card is about, in the words of whoever filed it; handed to agent runs at kickoff. */
   description: string | null;
+}
+
+/** Where a card sits, as {@link WorkItemsStorage.listPlacements} reads it. */
+export interface CardPlacement extends Pick<BoardItemRow, 'id' | 'orgId' | 'factoryProjectId' | 'board' | 'stages'> {
+  /** Stored on the retired Review board or in its stage, which {@link WorkItemsStorage.list} may read otherwise. */
+  storedAsLegacy: boolean;
 }
 
 export interface BoardItemRow {
@@ -727,7 +744,8 @@ function toWorkItem(row: WorkItemDbRow): Card {
   const fallback = row.work_item ? null : splitCardRows(row, { workItemId: row.id });
   const work = row.work_item ?? fallback!.workItem;
   const sources = (row.work_item_sources ?? (fallback?.source ? [fallback.source] : [])).map(toSource);
-  const source = primarySource({ workItem: { sources } });
+  // Sources read origin first; a card with no origin (`external_source` null) has no primary one.
+  const source = row.external_source ? primarySource({ workItem: { sources } }) : null;
   return {
     workItem: {
       sources,
@@ -1458,6 +1476,7 @@ export class WorkItemsStorage extends FactoryStorageDomain {
       FACTORY_BOARD_VERSIONS_SCHEMA,
       ...FACTORY_GOVERNANCE_SCHEMAS,
       FACTORY_WORK_ITEM_SUBSCRIPTIONS_SCHEMA,
+      FACTORY_BOARD_ENGINE_ERA_SCHEMA,
     ]);
     if (this.#legacyMode && (await super.ops.findOne(FACTORY_BOARD_ITEMS_SCHEMA.name, {}))) {
       throw new WorkItemSplitModeError(
@@ -1737,7 +1756,7 @@ export class WorkItemsStorage extends FactoryStorageDomain {
       if (expectedRevision !== undefined && current.revision !== expectedRevision) throw new CardRevisionMoved();
       previous = priorState(current);
       const item = toWorkItem(current);
-      const source = primarySource(item);
+      const source = item.externalSource ? primarySource(item) : null;
       if (this.#legacyMode || !source) {
         const metadata = fillOnly
           ? Object.fromEntries(
@@ -1795,6 +1814,19 @@ export class WorkItemsStorage extends FactoryStorageDomain {
     // `row` was read before the source's sync stamped it; a write of the card itself stamps later.
     const changedAt = stamped && !(item.changedAt && item.changedAt > stamped) ? stamped : item.changedAt;
     return { item: { ...item, changedAt }, previous };
+  }
+
+  /**
+   * Enters the board engine era of this boot: the deployment's current one when the processes
+   * last booted kept board-run records as this one's engine does (or didn't), else a new one.
+   */
+  enterBoardEngineEra(keepsRecords: boolean): Promise<string> {
+    return enterBoardEngineEra(super.ops, keepsRecords);
+  }
+
+  /** The deployment's current board-engine era, without entering one. */
+  readBoardEngineEra(): Promise<string | undefined> {
+    return readBoardEngineEra(super.ops);
   }
 
   async dangerouslyClearAll(): Promise<void> {
@@ -2106,6 +2138,30 @@ export class WorkItemsStorage extends FactoryStorageDomain {
   }
 
   /**
+   * Where every card of every project sits, in one read, for a walk over all cards that needs no
+   * more of them. A card stored on the retired Review board, or in its stage with no board, reads
+   * here as it is stored, not as {@link list} shows it. Nothing while legacy cards may still lack split rows.
+   */
+  async listPlacements(): Promise<CardPlacement[] | undefined> {
+    if (this.#legacyMode || this.#split.pending) return undefined;
+    const rows = await super.ops.findMany<{
+      id: string;
+      org_id: string;
+      factory_project_id: string;
+      board: string | null;
+      stages: WorkItemStage[];
+    }>(FACTORY_BOARD_ITEMS_SCHEMA.name, {});
+    return rows.map(row => ({
+      id: row.id,
+      orgId: row.org_id,
+      factoryProjectId: String(row.factory_project_id),
+      board: row.board,
+      stages: row.stages,
+      storedAsLegacy: mayReadAsLegacyReview(row.board, row.stages),
+    }));
+  }
+
+  /**
    * {@link listShared} for a reader that keeps the board between reads. `cursor` names this read.
    * Sent back as `since`, it adds what moved since that read: `changed`, the listed cards written
    * since, and `removed`, the ids no longer listed. Without them only the whole list answers: no
@@ -2390,12 +2446,17 @@ export class WorkItemsStorage extends FactoryStorageDomain {
             org_id: input.orgId,
             factory_project_id: input.factoryProjectId,
           },
-          row => {
+          async row => {
             const existing = toRow(row);
             item = existing;
             if (existing.revision !== input.expectedRevision) {
               code = 'stale';
               reason = REVISION_CONFLICT_REASON;
+              return null;
+            }
+            if (input.activeBindingId && !(await this.#lockActiveBinding(ops, existing, input.activeBindingId))) {
+              code = 'binding_revoked';
+              reason = 'Factory run binding is no longer active.';
               return null;
             }
             if (input.evaluation.outcome === 'rejected') {
@@ -4163,6 +4224,26 @@ export class WorkItemsStorage extends FactoryStorageDomain {
     });
   }
 
+  async #lockActiveBinding(ops: FactoryStorageOps, item: Card, bindingId: string) {
+    // Lock the binding in the same transaction as the card mutation, without changing it.
+    let active = false;
+    await ops.updateAtomic(
+      'factory_run_bindings',
+      {
+        id: bindingId,
+        org_id: item.orgId,
+        factory_project_id: item.factoryProjectId,
+        work_item_id: item.id,
+        status: 'active',
+      },
+      () => {
+        active = true;
+        return null;
+      },
+    );
+    return active;
+  }
+
   async update({
     orgId,
     id,
@@ -4170,6 +4251,7 @@ export class WorkItemsStorage extends FactoryStorageDomain {
     patch,
     expectedRevision,
     expectedBoard,
+    activeBindingId,
     check,
   }: {
     orgId: string;
@@ -4178,6 +4260,7 @@ export class WorkItemsStorage extends FactoryStorageDomain {
     patch: UpdateWorkItemInput;
     expectedRevision?: number;
     expectedBoard?: string | null;
+    activeBindingId?: string;
     /**
      * Runs on the card as locked for the write, sources included; throw to refuse it. Source syncs
      * lock the card first, so what it reads can't change before the write lands.
@@ -4194,7 +4277,11 @@ export class WorkItemsStorage extends FactoryStorageDomain {
         if (expectedRevision !== undefined && current.revision !== expectedRevision) {
           throw new WorkItemUpdateConflictError('revision');
         }
-        check?.(toWorkItem(current));
+        const item = toWorkItem(current);
+        if (activeBindingId && !(await this.#lockActiveBinding(ops, item, activeBindingId))) {
+          throw new FactoryRunBindingRevokedError();
+        }
+        check?.(item);
         if (patch.parentWorkItemId !== undefined) {
           await this.#copyLegacyParent(ops, orgId, patch.parentWorkItemId);
           validateParentRelation(

@@ -64,7 +64,7 @@ export function SkillUpload({ onLoad }: SkillUploadProps) {
           error && 'border-destructive-edge',
         )}
       >
-        <IconCloudUpload aria-hidden="true" className="size-icon-lg text-muted-foreground" />
+        <IconCloudUpload aria-hidden="true" tone="muted" className="size-icon-lg" />
         <SkillUploadMessage error={error} />
         <div className="flex flex-wrap justify-center gap-2">
           <Button onClick={() => fileInput.current?.click()}>

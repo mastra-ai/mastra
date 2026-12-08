@@ -16,6 +16,9 @@ import {
   twoUsageCallsReportedAtShutdown,
   activeProcesses,
   removeOutputDir,
+  transpiledRouteSource,
+  transpiledRouteBody,
+  withTranspiledRoute,
 } from './helpers';
 
 describe.for([['pnpm'] as const])(`%s monorepo`, { concurrent: false }, ([pkgManager]) => {
@@ -346,7 +349,8 @@ console.log(JSON.stringify({ reads, routes: server.apiRoutes.map(route => route.
           )
           .replace('bundler: {', 'bundler: {\n    sourcemap: true,');
         await Promise.all([
-          writeFile(mastraIndexPath, mastraIndex),
+          writeFile(mastraIndexPath, withTranspiledRoute(mastraIndex)),
+          writeFile(join(inputFile, 'src', 'mastra', 'api', 'route', 'transpiled.ts'), transpiledRouteSource),
           writeFile(
             join(inputFile, 'src', 'mastra', 'api', 'route', 'versionless.ts'),
             `import { registerApiRoute } from '@mastra/core/server';
@@ -410,7 +414,7 @@ export const environmentRoute = registerApiRoute('/environment', {
               // Ignore punycode warning
               return;
             }
-            if (errMsg && errMsg.includes('falling back to an in-memory store')) {
+            if (errMsg && errMsg.includes('using in-memory storage')) {
               // Ignore in-memory storage fallback warning (no storage configured in fixture)
               return;
             }
@@ -457,6 +461,12 @@ export const environmentRoute = registerApiRoute('/environment', {
       const res = await fetch(`http://localhost:${port}/versionless`);
       expect(res.status).toBe(200);
       await expect(res.json()).resolves.toEqual({ value: 'versionless-workspace-package' });
+    });
+
+    it('should transpile a node_modules TypeScript package listed in transpilePackages (#19380)', async () => {
+      const res = await fetch(`http://localhost:${port}/transpiled`);
+      expect(res.status, 'mastra dev ignored bundler.transpilePackages (#19380)').toBe(200);
+      await expect(res.json()).resolves.toEqual(transpiledRouteBody);
     });
 
     it('should load an api route that imports a raw TypeScript workspace package (#26540)', async () => {
@@ -831,8 +841,12 @@ export const optimizedDependenciesRoute = registerApiRoute('/optimized-dependenc
 `,
         );
         await writeFile(
+          join(fixturePath, 'apps', 'custom', 'src', 'mastra', 'api', 'route', 'transpiled.ts'),
+          transpiledRouteSource,
+        );
+        await writeFile(
           mastraConfigPath,
-          originalMastraConfig
+          withTranspiledRoute(originalMastraConfig)
             .replace(
               "externals: ['bcrypt', '@inner/subpath-only']",
               "externals: ['bcrypt', '@inner/subpath-only', 'unicorn-magic']",
@@ -891,7 +905,7 @@ export const optimizedDependenciesRoute = registerApiRoute('/optimized-dependenc
             // Ignore punycode warning
             return;
           }
-          if (errMsg && errMsg.includes('falling back to an in-memory store')) {
+          if (errMsg && errMsg.includes('using in-memory storage')) {
             // Ignore in-memory storage fallback warning (no storage configured in fixture)
             return;
           }
@@ -906,6 +920,12 @@ export const optimizedDependenciesRoute = registerApiRoute('/optimized-dependenc
         });
       });
     }, timeout);
+
+    it('should transpile a node_modules TypeScript package listed in transpilePackages (#19380)', async () => {
+      const res = await fetch(`http://localhost:${port}/transpiled`);
+      expect(res.status, 'mastra build ignored bundler.transpilePackages (#19380)').toBe(200);
+      await expect(res.json()).resolves.toEqual(transpiledRouteBody);
+    });
 
     it('should resolve tsconfig paths with TypeScript 7 installed', async () => {
       const appDir = join(fixturePath, 'apps', 'custom');
@@ -1016,6 +1036,19 @@ export const optimizedDependenciesRoute = registerApiRoute('/optimized-dependenc
 
       expect(bundleFiles.length).toBeGreaterThan(0);
       expect(output).not.toMatch(/['"]lodash\/kebabCase(\.js)?['"]/);
+    });
+
+    it('should retain the custom-route request retention through production bundling (#31937)', async () => {
+      const outputDir = join(fixturePath, 'apps', 'custom', '.mastra', 'output');
+      const bundleFiles = await glob('**/*.mjs', { cwd: outputDir, ignore: ['node_modules/**'] });
+      const output = (await Promise.all(bundleFiles.map(file => readFile(join(outputDir, file), 'utf-8')))).join('\n');
+
+      // `@mastra/server/*` is inlined into the built output (the deployer does not externalize it),
+      // and the production Rollup tree-shaking passes previously dropped the write-only request
+      // retention, so a client disconnect stopped reaching custom-route handlers after a build.
+      // The fix makes the retention observable on the replacement body; if that property is
+      // missing from the built output, the retention was tree-shaken away again (#31937).
+      expect(output).toContain('__mastraRetainedRequest');
     });
 
     it('should keep deprecated externals out of optimized dependency bundles', async () => {
@@ -1382,9 +1415,15 @@ export const mastra = new Mastra({
       timeout,
     );
 
-    it(
-      'lets an in-flight evented workflow run finish before the generated server exits on SIGTERM',
-      async () => {
+    // `server.drain: 'step'` hands runs to another process, which the in-process pubsub cannot
+    // reach. The generated server must forward it, and Mastra must warn and still drain the run.
+    const drainStepIgnored = 'needs a pubsub that redelivers unacknowledged events';
+    it.each([
+      { mode: 'the default drain', drain: undefined },
+      { mode: "server.drain: 'step' on the in-process pubsub", drain: 'step' },
+    ])(
+      'lets an in-flight evented workflow run finish before the generated server exits on SIGTERM ($mode)',
+      async ({ drain }) => {
         // The route starts the run without awaiting it and responds at once, so
         // there is no open HTTP connection for the request drain to hold the
         // process open. Only `mastra.shutdown({ drainTimeout })` — which the
@@ -1399,13 +1438,19 @@ export const mastra = new Mastra({
           env: {
             OPENAI_API_KEY: process.env.OPENAI_API_KEY,
             MASTRA_PORT: drainPort.toString(),
+            MASTRA_E2E_SERVER_DRAIN: drain,
           },
         });
         activeProcesses.push({ controller: drainController, proc: server });
 
         let stdout = '';
+        let output = '';
         server.stdout?.on('data', (chunk: Buffer) => {
           stdout += chunk.toString();
+          output += chunk.toString();
+        });
+        server.stderr?.on('data', (chunk: Buffer) => {
+          output += chunk.toString();
         });
 
         try {
@@ -1431,6 +1476,7 @@ export const mastra = new Mastra({
 
           await expect(server).resolves.toMatchObject({ exitCode: 0 });
           expect(stdout).toContain('shutdown-drain-workflow:finished');
+          expect(output.includes(drainStepIgnored)).toBe(drain === 'step');
         } finally {
           server.kill('SIGKILL');
           await Promise.race([server.catch(() => {}), new Promise(resolve => setTimeout(resolve, 5_000))]);
@@ -1600,7 +1646,7 @@ export const mastra = new Mastra({
           if (errMsg && errMsg.includes('punycode')) {
             return;
           }
-          if (errMsg && errMsg.includes('falling back to an in-memory store')) {
+          if (errMsg && errMsg.includes('using in-memory storage')) {
             return;
           }
 

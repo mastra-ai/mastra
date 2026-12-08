@@ -1,4 +1,5 @@
 /* oxlint-disable react/only-export-components -- provider and its hooks intentionally share this module */
+import type { MastraDBMessage } from '@mastra/core/agent/message-list';
 import { createContext, useContext, useMemo, useState } from 'react';
 import type { ComponentType, Dispatch, ReactNode, SetStateAction } from 'react';
 import type { ComposerAttachment } from './attachments/composer-attachments';
@@ -50,6 +51,16 @@ export interface AgentChatSlots {
   speechInput?: (props: { agentId?: string; onTranscript: (text: string) => void }) => ReactNode;
   voiceCallPanel?: ReactNode;
   voiceCallButton?: ReactNode;
+  /** Rendered inside a message row, under its actions (a per-message action such as branching). */
+  messageFooter?: (message: MastraDBMessage) => ReactNode;
+  /** Rendered right after a message row inside its turn (e.g. an inline fork marker). */
+  afterMessage?: (message: MastraDBMessage) => ReactNode;
+  /** A status line under the composer: where the run happens, what it costs, what it remembers. */
+  composerStatus?: ReactNode;
+  /** Above the first message, such as where a channel thread started. */
+  transcriptStart?: ReactNode;
+  /** In place of the agent's name in an empty thread's greeting, such as a picker of other agents to talk to. */
+  welcomeAgentName?: ReactNode;
 }
 
 export interface AgentChatObservationalMemory {
@@ -71,6 +82,11 @@ export interface AgentChatFeatures {
   modelOverride?: string;
   settings?: AgentSettingsType;
   mcpAppTools?: ThreadProps['mcpAppTools'];
+  /**
+   * Where an empty thread's greeting and composer sit: `center` (the default) in the middle of the chat, or `bottom`
+   * where an open thread docks its composer, for a chat flanked by open side panels.
+   */
+  landing?: 'center' | 'bottom';
 }
 
 const EMPTY_FEATURES: AgentChatFeatures = { canExecute: true };

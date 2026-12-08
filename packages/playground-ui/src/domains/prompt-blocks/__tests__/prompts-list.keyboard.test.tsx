@@ -7,16 +7,27 @@ import { expectArrowNavigation, expectRovingTabindex, interactiveRows } from '@/
 import { TestLinkProvider } from '@/test/link-provider';
 import { renderWithProviders } from '@/test/render';
 
+const promptBlock = (id: string, name: string, description: string): StoredPromptBlockResponse => ({
+  id,
+  status: 'published',
+  activeVersionId: `${id}-v1`,
+  createdAt: '2026-06-16T00:00:00.000Z',
+  updatedAt: '2026-06-17T00:00:00.000Z',
+  name,
+  description,
+  content: '',
+});
+
 const promptBlocks = [
-  { id: 'block-a', name: 'Greeting', description: 'Says hello' },
-  { id: 'block-b', name: 'Summary', description: 'Summarizes text' },
-  { id: 'block-c', name: 'Refusal', description: 'Politely declines' },
-] as unknown as StoredPromptBlockResponse[];
+  promptBlock('block-a', 'Greeting', 'Says hello'),
+  promptBlock('block-b', 'Summary', 'Summarizes text'),
+  promptBlock('block-c', 'Refusal', 'Politely declines'),
+];
 
 const renderList = () =>
   renderWithProviders(
     <TestLinkProvider>
-      <PromptsList promptBlocks={promptBlocks} isLoading={false} />
+      <PromptsList promptBlocks={promptBlocks} />
     </TestLinkProvider>,
   );
 

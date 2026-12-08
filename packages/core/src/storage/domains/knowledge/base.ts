@@ -10,6 +10,7 @@ import type {
   KnowledgePageWrite,
   KnowledgeReadScope,
 } from './pages';
+import type { KnowledgeSequencesStorage } from './sequences';
 
 /** @experimental Knowledge APIs are experimental and may change without notice. */
 export const KNOWLEDGE_STORAGE_CONTRACT_VERSION = 4 as const;
@@ -124,9 +125,14 @@ export class KnowledgeConflictError extends Error {
 }
 
 export class KnowledgeNotFoundError extends Error {
+  /** What was missing (`page`, `note`, ...) and the id or ref it was looked up by. */
+  readonly type: string;
+  readonly id: string;
   constructor(type: string, id: string) {
     super(`Knowledge ${type} not found: ${id}`);
     this.name = 'KnowledgeNotFoundError';
+    this.type = type;
+    this.id = id;
   }
 }
 
@@ -310,6 +316,16 @@ export abstract class KnowledgeStorage extends StorageDomain implements Knowledg
     return undefined;
   }
 
+  /**
+   * Sequence items on the same database and namespace as the pages, or undefined when the adapter
+   * has none. On a {@link transaction} view it belongs to that transaction.
+   *
+   * @experimental
+   */
+  get sequences(): KnowledgeSequencesStorage | undefined {
+    return undefined;
+  }
+
   async inspectSchema(): Promise<KnowledgeSchemaInspection> {
     return {
       status: 'unavailable',
@@ -331,6 +347,18 @@ export abstract class KnowledgeStorage extends StorageDomain implements Knowledg
    * @experimental
    */
   async getScopeDeclarations(): Promise<KnowledgeScopeDeclarations> {
+    return {};
+  }
+
+  /**
+   * Named property schemas the store supplies itself, such as the ones a hosted store keeps in its
+   * instance config. Knowledge checks each entry, skips an invalid one with a warning, and merges the
+   * rest under its config's `propertySchemas` (a name the config declares keeps the config's schema),
+   * reusing the answer for a short window. None by default.
+   *
+   * @experimental
+   */
+  async getSchemas(): Promise<Record<string, unknown>> {
     return {};
   }
 
@@ -484,6 +512,14 @@ export abstract class KnowledgeStorage extends StorageDomain implements Knowledg
     scopeId?: string;
     limit?: number;
   }): Promise<Record<string, KnowledgePage[]>>;
+  /**
+   * Source page ids (distinct, any order, unfiltered: core-internal) of body links with a `ref` in
+   * `refs` that resolved to a page in `toPageIds`. Core uses it to find the pages that link to a
+   * namesake by name, without reading the bodies of the pages that link to it by id or path.
+   *
+   * @experimental
+   */
+  listPageBodyLinkSourcesByRef?(input: { refs: string[]; toPageIds: string[] }): Promise<string[]>;
 
   /**
    * Applies `writes` in one transaction with the end state, activity rows and versions of making
@@ -558,6 +594,16 @@ export abstract class KnowledgeStorage extends StorageDomain implements Knowledg
     _input: Parameters<KnowledgePageStore['listPageLinks']>[0],
   ): ReturnType<KnowledgePageStore['listPageLinks']> {
     return Promise.reject(new KnowledgeUnsupportedCapabilityError('listPageLinks'));
+  }
+  listItemLinkWindow(
+    _input: Parameters<KnowledgePageStore['listItemLinkWindow']>[0],
+  ): ReturnType<KnowledgePageStore['listItemLinkWindow']> {
+    return Promise.reject(new KnowledgeUnsupportedCapabilityError('listItemLinkWindow'));
+  }
+  listItemLinksTo(
+    _input: Parameters<KnowledgePageStore['listItemLinksTo']>[0],
+  ): ReturnType<KnowledgePageStore['listItemLinksTo']> {
+    return Promise.reject(new KnowledgeUnsupportedCapabilityError('listItemLinksTo'));
   }
   countNotes(_input: Parameters<KnowledgePageStore['countNotes']>[0]): ReturnType<KnowledgePageStore['countNotes']> {
     return Promise.reject(new KnowledgeUnsupportedCapabilityError('countNotes'));

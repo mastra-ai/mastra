@@ -28,6 +28,7 @@ import {
   reviewedChangeRequest,
 } from '../boards/index.js';
 import type { BoardRegistry, InstalledBoard } from '../boards/index.js';
+import type { IntegrationBoardSetup } from '../boards/integration-board-setup.js';
 import { legacyPlanRoleFor, workLaneForRole } from '../boards/legacy-plan-role.js';
 import { toBoardSource } from '../boards/project-boards.js';
 import type { ProjectBoardCache, ProjectBoardSource } from '../boards/project-boards.js';
@@ -54,7 +55,7 @@ import type { LiveSessions } from '../session/live-sessions.js';
 import { repositoryChosenByRun, resolveRunRepositoryFromIntake } from '../session/work-item-repository.js';
 import type { StateSigner } from '../state-signing.js';
 import type { AuditEmitter, AuditRecorder } from '../storage/domains/audit/domain.js';
-import type { IntakeEvaluator, StoredBoardsStorage } from '../storage/domains/boards/base.js';
+import type { StoredBoardsStorage } from '../storage/domains/boards/base.js';
 import type { ChannelIdentityStorage } from '../storage/domains/channel-identity/base.js';
 import type { ModelCredentialsStorage } from '../storage/domains/credentials/base.js';
 import type { CustomProvidersStorage } from '../storage/domains/custom-providers/base.js';
@@ -164,10 +165,8 @@ export interface FactoryApiRoutesDeps {
   knowledgeScopes?: string[];
   /** Resolved Factory rule set, threaded from the host (no service locator). */
   configVersion: string;
-  /** Each project's boards; integrations use the code boards (`codeRegistry`). */
+  /** Board source for project routes and integration events. */
   boardRegistry: BoardRegistry | ProjectBoardSource;
-  /** Forces an evaluator on every project; without it each project uses its own setting. */
-  intakeEvaluator?: IntakeEvaluator;
   /** Stored boards and their cache; mounts the board management routes when present. */
   storedBoards?: {
     storage: StoredBoardsStorage;
@@ -610,6 +609,7 @@ export function buildIntegrationContext(
     keptCards?: CardSource;
     /** Which items intake turned away, so integrations run intake again when one changes. */
     notRouted?: NotRoutedLookup;
+    boardSetup?: IntegrationBoardSetup;
     factoryReady: boolean;
     domains: Pick<
       FactoryApiRoutesDeps['domains'],
@@ -665,6 +665,7 @@ export function buildIntegrationContext(
             boards: deps.boardRegistry,
             ...(deps.keptCards ? { keptCards: deps.keptCards } : {}),
             ...(deps.notRouted ? { notRouted: deps.notRouted } : {}),
+            ...(deps.boardSetup ? { boardSetup: deps.boardSetup } : {}),
           },
         }
       : {}),
@@ -847,8 +848,6 @@ export function assembleFactoryApiRoutes(deps: FactoryApiRoutesDeps): ApiRoute[]
     const context = buildIntegrationContext(
       {
         ...deps,
-        // Integrations evaluate code behaviors and place new cards with the code boards.
-        boardRegistry: toBoardSource(deps.boardRegistry).codeRegistry,
         ...(deps.storedBoards ? { notRouted: deps.storedBoards.storage } : {}),
         stateSigner: deps.stateSigner,
         emitAudit,
@@ -971,6 +970,8 @@ export function assembleFactoryApiRoutes(deps: FactoryApiRoutesDeps): ApiRoute[]
         sessions: sourceControlSessions,
         controller: deps.controller,
         ...(deps.factoryReady ? { workItems: deps.domains.workItems } : {}),
+        ...(deps.sandbox ? { sandbox: deps.sandbox } : {}),
+        projects: deps.domains.projects,
       },
     }),
     ...new ConfigRoutes({
@@ -981,6 +982,7 @@ export function assembleFactoryApiRoutes(deps: FactoryApiRoutesDeps): ApiRoute[]
       modelDefaults: deps.domains.modelDefaults,
       sourceControlSessions,
       workItems: deps.domains.workItems,
+      boards: deps.boardRegistry,
       memorySettings: deps.domains.memorySettings,
       factoryProjects: deps.domains.projects,
       customProviders: deps.domains.customProviders,
@@ -1052,7 +1054,6 @@ export function assembleFactoryApiRoutes(deps: FactoryApiRoutesDeps): ApiRoute[]
           workItems: deps.domains.workItems,
           boardRegistry: deps.boardRegistry,
           intakeRoutes: deps.storedBoards?.storage,
-          intakeEvaluator: deps.intakeEvaluator,
           queueHealth: deps.domains.queueHealth,
           boardEngine,
           announceMove: deps.announceMove,
@@ -1098,7 +1099,6 @@ export function assembleFactoryApiRoutes(deps: FactoryApiRoutesDeps): ApiRoute[]
           workItems: deps.domains.workItems,
           storage: deps.storedBoards.storage,
           boards: deps.storedBoards.cache,
-          intakeEvaluator: deps.intakeEvaluator,
           intakeLookups: (deps.integrations ?? []).flatMap(({ integration, ready }) =>
             ready && integration.intakeLookup ? [integration.intakeLookup] : [],
           ),

@@ -33,13 +33,14 @@ import type {
   UpdateIntakeIssueInput,
 } from '../../capabilities/intake.js';
 import type { RouteAuth } from '../../routes/route.js';
+import { assertNoRuleOverrides } from '../../rules/event-rules.js';
 import type { IntegrationStorageHandle } from '../../storage/domains/integrations/base.js';
 import type { FactoryProjectsStorage } from '../../storage/domains/projects/base.js';
 import type { FactoryIntegration, IntegrationContext, IntegrationTools } from '../base.js';
 import { IssueReconcileWorker } from '../issue-reconcile-worker.js';
 import { buildLinearAgentTools } from './agent-tools.js';
-import type { LinearEventRules, LinearRuleOverrides } from './default-rules.js';
-import { resolveLinearRules } from './default-rules.js';
+import type { LinearEventRules } from './default-rules.js';
+import { defaultLinearRules } from './default-rules.js';
 import {
   collectIssueComments,
   createComment,
@@ -54,7 +55,7 @@ import {
   resolveIssueId,
   updateIssueState,
 } from './graphql.js';
-import type { LinearGraphqlIssue } from './graphql.js';
+import type { LinearGraphqlIssue, LinearIssueTarget } from './graphql.js';
 import { attachLinearIssueReconciler } from './issue-reconciler.js';
 import { linearIssueReconciliationInterval } from './reconciliation-config.js';
 import { buildLinearRoutes } from './routes.js';
@@ -63,10 +64,9 @@ import type { LinearConnectionRow, LinearStorageHandle, UpsertLinearConnectionIn
 const LINEAR_TOKEN_URL = 'https://api.linear.app/oauth/token';
 const LINEAR_AUTHORIZE_URL = 'https://linear.app/oauth/authorize';
 
-/** Credentials and optional event rules for the Linear OAuth application. */
+/** Credentials for the Linear OAuth application. */
 export interface LinearIntegrationConfig {
-  /** Per-event replacements; omitted events retain defaults, null disables. */
-  rules?: LinearRuleOverrides;
+
   /** OAuth client id of the Linear application. */
   clientId: string;
   /** OAuth client secret of the Linear application. */
@@ -314,6 +314,28 @@ export class LinearIntegration implements FactoryIntegration {
     return scopes.some(scope => scope === 'comments:create' || scope === 'write' || scope === 'admin');
   }
 
+  canEditIssues(connection: LinearConnectionRow): boolean {
+    return (connection.scope ?? '')
+      .split(/[\s,]+/)
+      .some(scope => scope === 'issues:create' || scope === 'write' || scope === 'admin');
+  }
+
+  async resolveIssueTarget(
+    connection: LinearConnectionRow,
+    issueId: string,
+    sourceId?: string,
+  ): Promise<LinearIssueTarget | null> {
+    const transport = linearHttpTransport(await this.getFreshAccessToken(connection));
+    const issue = await getIssue(transport, issueId, { commentsFirst: 1 });
+    if (
+      !issue ||
+      (sourceId && !this.sourceMatchesIssue(sourceId, { projectId: issue.project?.id ?? null, teamId: issue.team.id }))
+    ) {
+      return null;
+    }
+    return { transport, id: issue.id, teamId: issue.team.id };
+  }
+
   /**
    * In-flight refreshes keyed by org. Linear rotates refresh tokens, so two
    * concurrent refreshes with the same token would invalidate each other —
@@ -541,7 +563,8 @@ export class LinearIntegration implements FactoryIntegration {
   }
 
   constructor(config: LinearIntegrationConfig) {
-    this.#rules = resolveLinearRules(config.rules);
+    assertNoRuleOverrides('LinearIntegration', config);
+    this.#rules = defaultLinearRules;
     const missing = (['clientId', 'clientSecret'] as const).filter(key => !config[key]);
     if (missing.length > 0) {
       throw new Error(`LinearIntegration is missing required config: ${missing.join(', ')}.`);
@@ -562,9 +585,8 @@ export class LinearIntegration implements FactoryIntegration {
     url.searchParams.set('client_id', this.#clientId);
     url.searchParams.set('redirect_uri', redirectUri);
     url.searchParams.set('response_type', 'code');
-    // `comments:create` lets the agent's linear_create_comment tool post
-    // comments; everything else the integration does is read-only.
-    url.searchParams.set('scope', 'read,comments:create');
+    // Linear's issue-specific scope allows updates without broad write access.
+    url.searchParams.set('scope', 'read,comments:create,issues:create');
     url.searchParams.set('state', state);
     url.searchParams.set('prompt', 'consent');
     return url.toString();

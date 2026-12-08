@@ -67,6 +67,15 @@ describe('knowledge_search body snippets (r397, in-memory store)', () => {
     expect(result.more[0]).toContain('knowledge_read { page, match: ["reimbursement"] }');
   });
 
+  it('tells the agent a search word over 128 characters is too long', async () => {
+    const { mine } = run();
+    const outcome = await mine('knowledge_search', { query: `refund ${'x'.repeat(129)}` }).then(
+      result => JSON.stringify(result),
+      (error: Error) => `${error.name}: ${error.message}`,
+    );
+    expect(outcome).toContain('Knowledge search words can be at most 128 characters; one word has 129');
+  });
+
   it('only puts a match array in the read-on hint that knowledge_read accepts (at most 10 words)', async () => {
     const { mine } = run();
     await mine('knowledge_page', {

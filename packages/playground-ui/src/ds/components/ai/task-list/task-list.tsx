@@ -1,13 +1,19 @@
 import type { TaskItem } from '@mastra/core/signals';
 import { useId, useState } from 'react';
-import type { ComponentProps } from 'react';
+import type { ComponentProps, CSSProperties } from 'react';
 import { TaskGraphLines } from './task-graph';
-import { TASK_ROW_HEIGHT, taskGraphLaneShift, taskGraphMotion, taskGraphNodeClass } from './task-graph-node';
+import {
+  TASK_LANE_SHIFT,
+  TASK_ROW_HEIGHT,
+  taskGraphLaneShift,
+  taskGraphMotion,
+  taskGraphNodeClass,
+} from './task-graph-node';
 import { taskWindowHeight, useFocusedRowScroll } from './use-focused-row-scroll';
+import { DisclosureChevron } from '@/ds/components/DisclosureChevron';
 import { ScrollArea, ScrollAreaViewport } from '@/ds/components/ScrollArea';
 import { Tooltip, TooltipContent, TooltipProvider, TooltipTrigger } from '@/ds/components/Tooltip';
 import { Txt } from '@/ds/components/Txt';
-import { IconChevronDownMedium } from '@/ds/icons/central/IconChevronDownMedium';
 import { raisedSurfaceStyle } from '@/ds/primitives/raised-surface';
 import { focusRing, transitions } from '@/ds/primitives/transitions';
 import { cn } from '@/lib/utils';
@@ -144,7 +150,11 @@ export interface TaskListRowProps extends ComponentProps<'li'> {
 }
 
 export const TaskListRow = ({ task, className, style, ...props }: TaskListRowProps) => (
-  <li className={cn('relative flex items-center', className)} style={{ height: TASK_ROW_HEIGHT, ...style }} {...props}>
+  <li
+    className={cn('relative flex items-center', className)}
+    style={{ height: TASK_ROW_HEIGHT, '--task-lane-shift': `${TASK_LANE_SHIFT}px`, ...style } as CSSProperties}
+    {...props}
+  >
     <TaskListStatusIcon
       status={task.status}
       className={cn(
@@ -158,7 +168,10 @@ export const TaskListRow = ({ task, className, style, ...props }: TaskListRowPro
       className={cn(
         'flex min-w-0 transition-[padding-left]',
         taskGraphMotion,
-        task.status === 'in_progress' ? 'pl-10 group-data-collapsed/task-list:pl-6' : 'pl-6',
+        // On the lane, the label moves right with its node: the trunk's 24px inset plus the lane shift.
+        task.status === 'in_progress'
+          ? 'pl-[calc(--spacing(6)+var(--task-lane-shift))] group-data-collapsed/task-list:pl-6'
+          : 'pl-6',
       )}
     >
       <TaskListLabel task={task} />
@@ -278,9 +291,7 @@ export const TaskList = ({
             !open && 'group-hover/task-list:text-foreground',
           )}
         >
-          <IconChevronDownMedium
-            className={cn('size-icon-sm transition-[rotate]', taskGraphMotion, open ? 'rotate-180' : 'rotate-0')}
-          />
+          <DisclosureChevron open={open} className="size-icon-sm" />
         </button>
       </div>
     </TaskListContainer>
