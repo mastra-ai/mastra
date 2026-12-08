@@ -72,15 +72,15 @@
         "values": ["low", "medium", "xhigh"]
       }
     ],
-    "xiaomi/mimo-v2.6-pro": [
-      {
-        "type": "toggle"
-      }
-    ],
     "openai/gpt-oss-120b": [
       {
         "type": "effort",
         "values": ["low", "medium", "high"]
+      }
+    ],
+    "xiaomi/mimo-v2.6-pro": [
+      {
+        "type": "toggle"
       }
     ],
     "minimax/minimax-m3.1-flash": [

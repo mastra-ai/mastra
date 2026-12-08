@@ -25,6 +25,16 @@
         "values": ["low", "high", "max"]
       }
     ],
+    "gemma-4-26b-a4b-it": [
+      {
+        "type": "toggle"
+      }
+    ],
+    "gemma-4-31b-it": [
+      {
+        "type": "toggle"
+      }
+    ],
     "glm-5.2": [
       {
         "type": "effort",
@@ -46,16 +56,6 @@
       {
         "type": "effort",
         "values": ["none", "low", "medium", "xhigh"]
-      }
-    ],
-    "gemma-4-31b-it": [
-      {
-        "type": "toggle"
-      }
-    ],
-    "gemma-4-26b-a4b-it": [
-      {
-        "type": "toggle"
       }
     ]
   }

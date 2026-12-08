@@ -768,6 +768,9 @@ export class AgentController<TState = {}> {
               throw new Error(`Thread not found: ${threadId}`);
             }
             await session.thread.switch({ threadId, requestContext });
+          } else if (resumeOnly) {
+            // The thread was deleted after the resume was checked: resuming never creates one.
+            throw new SessionNotStartedError(effectiveResourceId);
           } else {
             await session.thread.create({ id: threadId, requestContext });
           }
@@ -940,6 +943,9 @@ export class AgentController<TState = {}> {
         session.thread.set({ threadId: existingThread.id });
         await session.thread.loadMetadata({ preserveTokenUsageOnFailure: false });
         await session.thread.ensureCurrentSubscription(requestContext);
+      } else if (overrides.resumeOnly) {
+        // The thread was deleted after #requireRecoverableThread checked it: resuming never creates one.
+        throw new SessionNotStartedError(effectiveResourceId);
       } else {
         await session.thread.create({ id: overrides.threadId, requestContext });
       }

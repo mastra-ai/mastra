@@ -48,6 +48,7 @@ import type { MastraWorker } from '@mastra/core/worker';
 import type { AnyWorkflow } from '@mastra/core/workflows';
 import { describeFactorySandbox, isFactorySandbox } from '@mastra/core/workspace';
 import type { FactorySandbox, FactorySandboxDescription, WorkspaceSandbox } from '@mastra/core/workspace';
+import { factoryAccess } from './access.js';
 import {
   buildAuthDisabledRoutes,
   buildAuthRoutes,
@@ -59,6 +60,7 @@ import {
   getFactoryAuthUserFromContext,
   getFactoryAuthUserId,
   authenticateFactoryBearer,
+  factoryAccessSubject,
 } from './auth.js';
 import { publishBoardChange, subscribeBoardChanges } from './board-changes.js';
 import { adoptOpenCards } from './board-engine/adopt-open-cards.js';
@@ -1004,6 +1006,12 @@ export class MastraFactory {
     }
     const secretEncryption = this.#config.secretEncryption ?? createPlaintextFactorySecretEncryption();
     const deploymentModelProviders = resolveDeploymentModelProviders(this.#config.deploymentModelProviders);
+    const mcpConfig = this.#config.mcp;
+    const mcpAuthorizationServers =
+      mcpConfig === false || mcpConfig?.enabled === false ? [] : resolveMcpAuthorizationServers(auth?.name, mcpConfig);
+    // The MCP endpoint authenticates callers itself, so it needs an auth
+    // provider and somewhere for clients to get tokens.
+    const mcpEnabled = Boolean(auth) && mcpAuthorizationServers.length > 0;
     // One RouteAuth seam per boot, closed over the resolved provider. Every
     // factory route module receives this handle — no service locator.
     // Tokens issued for the MCP endpoint are refused on every other route, and
@@ -1012,6 +1020,7 @@ export class MastraFactory {
       mcpResources: factoryMcpResources(publicOrigin),
       refuseAudienceBoundTokens: (provider: IMastraAuthProvider) =>
         provider instanceof MastraAuthWorkos || provider instanceof MastraAuthStudio,
+      factoryMcp: mcpEnabled,
     };
     // Inside a `CompositeAuth` too: the MCP endpoint resolves WorkOS callers
     // through WorkOS, and honors Platform auth's pinned organization.
@@ -1020,12 +1029,6 @@ export class MastraFactory {
       (p): p is MastraAuthStudio => p instanceof MastraAuthStudio,
     )?.pinnedOrganizationId;
     const routeAuth = createFactoryRouteAuth(auth, authOptions);
-    const mcpConfig = this.#config.mcp;
-    const mcpAuthorizationServers =
-      mcpConfig === false || mcpConfig?.enabled === false ? [] : resolveMcpAuthorizationServers(auth?.name, mcpConfig);
-    // The MCP endpoint authenticates callers itself, so it needs an auth
-    // provider and somewhere for clients to get tokens.
-    const mcpEnabled = Boolean(auth) && mcpAuthorizationServers.length > 0;
 
     // Explicit integrations win. Platform credentials fill only missing
     // provider slots so callers can override each integration independently.
@@ -2565,7 +2568,8 @@ export class MastraFactory {
                         if (!user || !userId) return null;
                         const orgId = getFactoryAuthOrgId(user);
                         const profile = { name: user.name, email: user.email, avatarUrl: user.avatarUrl };
-                        return { userId, ...(orgId ? { orgId } : {}), profile };
+                        const access = factoryAccess(factoryAccessSubject(user));
+                        return { userId, ...(orgId ? { orgId } : {}), profile, access };
                       },
                     }
                   : {}),

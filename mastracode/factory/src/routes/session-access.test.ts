@@ -62,7 +62,15 @@ const projects = new Map([
   [OTHER_FACTORY_ID, 'org-2'],
 ]);
 
-function buildApp(user?: { workosId: string; organizationId: string }, options: { authEnabled?: boolean } = {}) {
+function buildApp(
+  user?: {
+    workosId: string;
+    organizationId: string;
+    apiKeyPermissions?: string[];
+    organizationRoles?: Record<string, string[]>;
+  },
+  options: { authEnabled?: boolean } = {},
+) {
   const app = new Hono();
   app.use('*', async (c, next) => {
     if (user) c.set('factoryAuthUser' as never, user as never);
@@ -159,6 +167,51 @@ describe('canViewSourceControlSession', () => {
 });
 
 describe('createSessionAccessGuard', () => {
+  it('keeps a read-scoped key to watching sessions, never opening one', async () => {
+    const reader = buildApp({ workosId: 'teammate', organizationId: 'org-1', apiKeyPermissions: ['factory:read'] });
+    const open = (body: Record<string, unknown>) =>
+      reader.request('/api/agent-controller/code/sessions', {
+        method: 'POST',
+        headers: { 'content-type': 'application/json' },
+        body: JSON.stringify(body),
+      });
+
+    // Opening can start a session or a thread, or switch the shared session's thread, so it's refused whatever it names.
+    for (const body of [
+      { sessionId: SHARED_ID },
+      { sessionId: SHARED_ID, threadId: 'another-thread' },
+      { sessionId: FACTORY_OWNED_ID },
+      { sessionId: '00000000-0000-4000-8000-0000000000b1' },
+      { resourceId: FACTORY_ID },
+      {},
+    ]) {
+      const res = await open(body);
+      expect(res.status, JSON.stringify(body)).toBe(403);
+      await expect(res.json()).resolves.toEqual({
+        error: 'read_only',
+        message: 'Your access to this Factory is read-only.',
+      });
+    }
+    // Watching goes through the session's GET routes.
+    expect((await reader.request(`/api/agent-controller/code/sessions/${SHARED_ID}/stream`)).status).toBe(200);
+
+    // People act as themselves: a viewer opens sessions the way the UI does, and a writing key isn't held back.
+    const viewer = buildApp({
+      workosId: 'teammate',
+      organizationId: 'org-1',
+      organizationRoles: { 'org-1': ['viewer'] },
+    });
+    const writer = buildApp({ workosId: 'teammate', organizationId: 'org-1', apiKeyPermissions: ['factory:write'] });
+    for (const app of [viewer, writer]) {
+      const res = await app.request('/api/agent-controller/code/sessions', {
+        method: 'POST',
+        headers: { 'content-type': 'application/json' },
+        body: JSON.stringify({ sessionId: SHARED_ID, threadId: 'another-thread' }),
+      });
+      expect(res.status).toBe(200);
+    }
+  });
+
   const sessionRoutes = [
     ['GET', 'stream'],
     ['POST', 'messages'],

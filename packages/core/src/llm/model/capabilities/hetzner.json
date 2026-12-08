@@ -1,26 +1,8 @@
 {
-  "attachment": ["Qwen/Qwen3.6-35B-A3B-FP8", "Qwen3.8-27B", "zai-org/GLM-5.3-Flash"],
-  "temperature": [
-    "Aleph-Alpha/Kolibri-1",
-    "Qwen/Qwen3.6-35B-A3B-FP8",
-    "Qwen3.8-27B",
-    "zai-org/GLM-5.3",
-    "zai-org/GLM-5.3-Flash"
-  ],
-  "structuredOutput": [
-    "Aleph-Alpha/Kolibri-1",
-    "Qwen/Qwen3.6-35B-A3B-FP8",
-    "Qwen3.8-27B",
-    "zai-org/GLM-5.3",
-    "zai-org/GLM-5.3-Flash"
-  ],
+  "attachment": ["zai-org/GLM-5.3-Flash"],
+  "temperature": ["Aleph-Alpha/Kolibri-1", "zai-org/GLM-5.3", "zai-org/GLM-5.3-Flash"],
+  "structuredOutput": ["Aleph-Alpha/Kolibri-1", "zai-org/GLM-5.3", "zai-org/GLM-5.3-Flash"],
   "reasoning": {
-    "Aleph-Alpha/Kolibri-1": [
-      {
-        "type": "effort",
-        "values": ["none", "low", "medium", "high"]
-      }
-    ],
     "zai-org/GLM-5.3-Flash": [
       {
         "type": "effort",
@@ -31,6 +13,12 @@
       {
         "type": "effort",
         "values": ["low", "high", "max"]
+      }
+    ],
+    "Aleph-Alpha/Kolibri-1": [
+      {
+        "type": "effort",
+        "values": ["none", "low", "medium", "high"]
       }
     ]
   }
