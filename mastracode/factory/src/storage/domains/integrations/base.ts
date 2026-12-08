@@ -244,7 +244,7 @@ export class IntegrationStorage extends FactoryStorageDomain {
       // The failed DDL left the collection unregistered, and ops refuse unregistered collections.
       await this.ensureCollections([INTEGRATION_SUBSCRIPTIONS_TABLE]);
       console.warn(
-        `[factory] integration subscriptions stay without their unique index until a later start creates it: ${error instanceof Error ? error.message : error}`,
+        `[factory] could not create the unique index on integration subscriptions; the next start tries again: ${error instanceof Error ? error.message : error}`,
       );
     }
   }

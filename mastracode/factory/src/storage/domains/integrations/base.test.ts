@@ -273,7 +273,7 @@ describe.each(['libsql', ...(postgresUrl ? ['postgres'] : [])])('IntegrationStor
     expect(storage.isDomainReady('integrations')).toBe(true);
     expect((await github.subscriptions.listByTarget(target)).map(row => row.id).sort()).toEqual([...duplicates].sort());
     // The log line is the only sign an operator gets that the index is missing.
-    expect(warn).toHaveBeenCalledWith(expect.stringContaining('without their unique index'));
+    expect(warn).toHaveBeenCalledWith(expect.stringContaining('could not create the unique index'));
   });
 });
 
