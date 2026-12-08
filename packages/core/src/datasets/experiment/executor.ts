@@ -159,6 +159,8 @@ export async function executeTarget(
   },
 ): Promise<ExecutionResult> {
   let traceId: string | null = null;
+  // The turns a multi-turn item has run so far, kept when the item times out mid-conversation.
+  let partialConversation: AgentConversationOutput | null = null;
 
   try {
     const signal = options?.signal;
@@ -174,8 +176,8 @@ export async function executeTarget(
         : undefined;
     let executionPromise: Promise<ExecutionResult>;
     switch (targetType) {
-      case 'agent':
-        executionPromise = (isTurnsItemInput(item.input) ? executeAgentTurns : executeAgent)(
+      case 'agent': {
+        const agentArgs = [
           target as Agent,
           item,
           signal,
@@ -184,12 +186,18 @@ export async function executeTarget(
           options?.versions,
           options?.toolMocks,
           options?.unmockedToolPolicy,
-          assignedTraceId => {
+          (assignedTraceId: string) => {
             traceId = assignedTraceId;
           },
           options?.agentModel,
-        );
+        ] as const;
+        executionPromise = isTurnsItemInput(item.input)
+          ? executeAgentTurns(...agentArgs, conversation => {
+              partialConversation = conversation;
+            })
+          : executeAgent(...agentArgs);
         break;
+      }
       case 'agent-controller':
         executionPromise = executeAgentController(target as AgentController<any>, item, {
           signal,
@@ -225,7 +233,7 @@ export async function executeTarget(
     return await executionPromise;
   } catch (error) {
     return {
-      output: null,
+      output: partialConversation,
       error: {
         message: error instanceof Error ? error.message : String(error),
         stack: error instanceof Error ? error.stack : undefined,
@@ -517,9 +525,13 @@ async function executeAgent(
  *
  * The item is checked against the turns contract first; an invalid item, an agent without
  * memory, or a request context that opts out of the memory thread fails without calling
- * the agent. When a turn fails the conversation
- * stops there: the item fails and keeps the turns that completed. The item's trace is the
- * first turn's; each turn's own trace id is on its output.
+ * the agent. When a turn fails the conversation stops there: the item fails and keeps the
+ * turns that ran, the failed one last with its error. The item's trace is the first turn's;
+ * each turn's own trace id is on its output, so every turn's trace can be found and is
+ * deleted with the experiment.
+ *
+ * `onProgress` receives the conversation so far whenever it changes, the turn in flight
+ * included, so a caller that stops waiting (an item timeout) still has every trace id.
  */
 async function executeAgentTurns(
   agent: Agent,
@@ -532,6 +544,7 @@ async function executeAgentTurns(
   unmockedToolPolicy?: UnmockedToolPolicy,
   onTraceIdAssigned?: (traceId: string) => void,
   agentModel?: MastraModelConfig,
+  onProgress?: (conversation: AgentConversationOutput) => void,
 ): Promise<ExecutionResult> {
   const parsed = parseTurnsItem(item);
   if (!parsed.success) {
@@ -571,19 +584,32 @@ async function executeAgentTurns(
     };
   }
   const { turns } = parsed.input;
-  const completed: AgentConversationOutput['turns'] = [];
-  const conversation = (): AgentConversationOutput => ({ version: EXPERIMENT_TURNS_VERSION, turns: completed });
+  const turnsRun: AgentConversationOutput['turns'] = [];
+  const conversation = (inFlight?: AgentConversationOutput['turns'][number]): AgentConversationOutput => ({
+    version: EXPERIMENT_TURNS_VERSION,
+    turns: inFlight ? [...turnsRun, inFlight] : [...turnsRun],
+  });
   let traceId: string | null = null;
 
   for (const [index, turn] of turns.entries()) {
+    const label = `Turn ${index + 1} of ${turns.length}`;
+    let turnTraceId: string | null = null;
     let turnResult: ExecutionResult;
     try {
       signal?.throwIfAborted();
       turnResult = await generateAgentTurn(agent, turn.input as MessageListInput, run, assignedTraceId => {
+        turnTraceId = assignedTraceId;
         if (index === 0) {
           traceId = assignedTraceId;
           onTraceIdAssigned?.(assignedTraceId);
         }
+        // Until the turn returns it counts as unfinished, so a timeout still keeps its trace id.
+        onProgress?.(
+          conversation({
+            input: turn.input,
+            output: { traceId: assignedTraceId, error: { message: `${label} did not finish` } },
+          }),
+        );
       });
     } catch (error) {
       turnResult = {
@@ -598,17 +624,20 @@ async function executeAgentTurns(
 
     if (index === 0 && turnResult.traceId) traceId = turnResult.traceId;
     if (turnResult.error) {
+      const { message, stack } = turnResult.error;
+      turnsRun.push({
+        input: turn.input,
+        output: { traceId: turnResult.traceId ?? turnTraceId, error: { message, ...(stack ? { stack } : {}) } },
+      });
       return {
         output: conversation(),
-        error: {
-          ...turnResult.error,
-          message: `Turn ${index + 1} of ${turns.length} failed: ${turnResult.error.message}`,
-        },
+        error: { ...turnResult.error, message: `${label} failed: ${message}` },
         traceId,
         ...(turnResult.toolMockReport ? { toolMockReport: turnResult.toolMockReport } : {}),
       };
     }
-    completed.push({ input: turn.input, output: turnResult.output as AgentExperimentOutput });
+    turnsRun.push({ input: turn.input, output: turnResult.output as AgentExperimentOutput });
+    onProgress?.(conversation());
   }
 
   return {

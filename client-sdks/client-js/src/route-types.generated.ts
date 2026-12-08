@@ -4782,7 +4782,7 @@ type Shared_Type_98 = {
 type Shared_Type_99 = {
   /** Version of the multi-turn contract the item used */
   version: 1;
-  /** Turns that ran, in order. When a turn fails, the turns before it are kept */
+  /** Turns that ran, in order. A turn that failed or did not finish is last, with its error and trace id */
   turns: {
     /** What the user said on this turn */
     input: unknown;

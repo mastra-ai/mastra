@@ -723,7 +723,7 @@ export const agentConversationOutputSchema = z.object({
         output: agentExperimentOutputSchema,
       }),
     )
-    .describe('Turns that ran, in order. When a turn fails, the turns before it are kept'),
+    .describe('Turns that ran, in order. A turn that failed or did not finish is last, with its error and trace id'),
 });
 
 export const scorerExperimentOutputSchema = z

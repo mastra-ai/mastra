@@ -346,7 +346,8 @@ export interface AgentExperimentOutput {
 /**
  * Persisted output of an agent target for a multi-turn item
  * (`input: { version: 1, turns: [...] }`): one entry per turn that ran, each holding
- * exactly what a single-turn item stores. When a turn fails, the turns before it are kept.
+ * exactly what a single-turn item stores. A turn that failed or did not finish (item
+ * timeout) is last, with its error and trace id, after the turns that completed.
  */
 export interface AgentConversationOutput {
   /** Version of the multi-turn contract the item used. */

@@ -101,7 +101,8 @@ export function parseTurnsItem(item: {
   return { success: false, message: `Invalid multi-turn item. ${reasons.join('; ')}` };
 }
 
-function isConversationOutput(output: unknown): output is AgentConversationOutput {
+/** Whether an experiment output is a multi-turn conversation (`{ version, turns }`). */
+export function isConversationOutput(output: unknown): output is AgentConversationOutput {
   return (
     typeof output === 'object' &&
     output !== null &&

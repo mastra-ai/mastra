@@ -1,7 +1,7 @@
 import { AGENT_CONTROLLER_TOOL_BLOCKED, AGENT_CONTROLLER_UNSUPPORTED } from './executor';
 import type { ExecutionResult } from './executor';
 import { TOOL_MOCK_EXHAUSTED, TOOL_MOCK_MISMATCH, TOOL_MOCK_NOT_DECLARED } from './tool-mocks';
-import { EXPERIMENT_TURNS_INVALID, EXPERIMENT_TURNS_REQUIRE_MEMORY } from './turns';
+import { EXPERIMENT_TURNS_INVALID, EXPERIMENT_TURNS_REQUIRE_MEMORY, isConversationOutput } from './turns';
 
 /**
  * Failures a retry can't fix: tool-mock failures (the matcher state can't change between
@@ -65,7 +65,8 @@ export async function executeWithRetries(
       return {
         execResult: {
           ...execResult,
-          output: null,
+          // A multi-turn item keeps the turns it ran, whose trace ids are deleted with the experiment.
+          output: isConversationOutput(execResult.output) ? execResult.output : null,
           error: {
             message: reason instanceof Error ? reason.message : String(reason),
             stack: reason instanceof Error ? reason.stack : undefined,

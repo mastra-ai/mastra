@@ -24,7 +24,10 @@ const conversation = (...messages: string[]) => ({
 
 type TurnsOutput = {
   version: number;
-  turns: { input: unknown; output: { text?: string; traceId?: string | null; toolResults?: unknown[] } }[];
+  turns: {
+    input: unknown;
+    output: { text?: string; traceId?: string | null; toolResults?: unknown[]; error?: { message: string } | null };
+  }[];
 };
 const turnsOf = (output: unknown) => (output as TurnsOutput).turns;
 
@@ -99,7 +102,7 @@ describe.each(CONVERSATION_PATHS)('Experiment scenario: multi-turn conversation 
     expect(results[1]!.output).not.toHaveProperty('turns');
   });
 
-  it('fails the item at the failing turn, keeps the turns that completed and stops the conversation', async () => {
+  it('fails the item at the failing turn, keeps the turns that ran and stops the conversation', async () => {
     const model = conversationModel({ failOn: 'It is 4521' });
 
     const { summary, results } = await runConversationScenario({
@@ -112,10 +115,19 @@ describe.each(CONVERSATION_PATHS)('Experiment scenario: multi-turn conversation 
     const [row] = results;
     expect(row!.error?.message).toMatch(/turn 2 of 3/i);
     expect(row!.error?.message).toContain('provider failed on "It is 4521"');
-    // The reviewer still sees how the conversation went up to the failure.
+    // The reviewer still sees how the conversation went up to the failure, and the failed
+    // turn keeps its error and its trace id, so its trace can be found.
     expect(turnsOf(row!.output)).toMatchObject([
       { input: 'I want to cancel my order', output: { text: 're: I want to cancel my order' } },
+      {
+        input: 'It is 4521',
+        output: {
+          traceId: expect.any(String),
+          error: { message: expect.stringContaining('provider failed on "It is 4521"') },
+        },
+      },
     ]);
+    expect(turnsOf(row!.output)[1]!.output).not.toHaveProperty('text');
     // Turn 3 never ran.
     expect(
       promptsSent(model)
@@ -159,6 +171,52 @@ describe.each(CONVERSATION_PATHS)('Experiment scenario: multi-turn conversation 
     expect(results[0]!.error?.message).toMatch(/timeout/i);
     // Each turn fits in the timeout on its own; only the conversation as a whole exceeds it.
     expect(promptsSent(model).length).toBeGreaterThanOrEqual(2);
+    // The turns that finished keep their replies, and the turn the timeout interrupted is
+    // last, with its trace id, so its trace is not lost.
+    const turnsRun = turnsOf(results[0]!.output);
+    expect(turnsRun.length).toBeGreaterThanOrEqual(2);
+    for (const turn of turnsRun.slice(0, -1)) expect(turn.output.text).toBe(`re: ${turn.input}`);
+    expect(turnsRun.at(-1)).toMatchObject({
+      output: { traceId: expect.any(String), error: { message: expect.stringMatching(/did not finish/) } },
+    });
+  });
+
+  it('keeps the turns that ran when the item times out while waiting to retry', async () => {
+    // The first attempt fails fast at turn 2; the item times out during the backoff (1s at least).
+    const { results } = await runConversationScenario({
+      path,
+      model: conversationModel({ failOn: 'Bye' }),
+      maxRetries: 1,
+      itemTimeout: 700,
+      items: [{ input: conversation('Hello', 'Bye') }],
+    });
+
+    expect(results[0]!.error?.message).toMatch(/timeout/i);
+    expect(results[0]!.retryCount).toBe(0);
+    expect(results[0]!.output).toMatchObject({
+      turns: [
+        { input: 'Hello', output: { text: 're: Hello' } },
+        { input: 'Bye', output: { traceId: expect.any(String), error: { message: expect.stringContaining('Bye') } } },
+      ],
+    });
+  });
+
+  it('deletes the trace of the turn that failed along with the experiment', async () => {
+    const { mastra, storage, datasetId, experimentId, results } = await runConversationScenario({
+      path,
+      model: conversationModel({ failOn: 'Bye' }),
+      items: [{ input: conversation('Hello', 'Bye') }],
+    });
+    const failedTurnTraceId = turnsOf(results[0]!.output)[1]?.output.traceId;
+    expect(failedTurnTraceId).toEqual(expect.any(String));
+    // Core has no tracer, so the trace the agent run would write under that id is seeded.
+    const observability = (await storage.getStore('observability'))!;
+    await observability.createSpan({ span: rootSpan(failedTurnTraceId!) });
+
+    const dataset = await mastra.datasets.get({ id: datasetId });
+    await dataset.deleteExperiment({ experimentId });
+
+    expect(await observability.getTrace({ traceId: failedTurnTraceId! })).toBeNull();
   });
 
   it("consumes the item's tool mocks in order across the whole conversation", async () => {
