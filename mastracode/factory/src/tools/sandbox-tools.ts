@@ -6,6 +6,7 @@ import { z } from 'zod';
 
 import type { IntegrationTools } from '../integrations/base.js';
 import type { RecreateSessionSandboxInput } from '../sandbox/session-retirement.js';
+import { describeSetupInProgress, runningSetup } from '../sandbox/setup-progress.js';
 import type { SourceControlSessionLookup } from '../session/factory-session.js';
 import type { FactoryToolScope } from './scope.js';
 
@@ -38,6 +39,12 @@ export function createFactorySandboxTools(
     reset: async ({ reason }) => {
       const sourceControl = await deps.sessions.getSourceControlBySessionId(scope.sessionId);
       if (!sourceControl) throw new Error('This session has no sandbox to recreate.');
+      const setup = runningSetup(await sourceControl.sessions.getBySessionId(scope.sessionId));
+      if (setup) {
+        throw new Error(
+          `${describeSetupInProgress(setup)} Recreating now would throw that setup away and start it again from scratch.`,
+        );
+      }
       console.warn('[Mastra Factory] Session agent is recreating its sandbox', {
         orgId: scope.orgId,
         sessionId: scope.sessionId,
@@ -50,6 +57,11 @@ export function createFactorySandboxTools(
       }
     },
   });
+  // A running setup command makes commands slow on purpose, so scope the shared timeout advice to when none runs.
+  recreate.description = recreate.description.replace(
+    'errors like "onStart hook failed".',
+    'errors like "onStart hook failed". While your environment says a setup command is running, slow or timed-out commands are expected: wait for setup instead.',
+  );
 
   const portUrl = createTool({
     id: 'factory_sandbox_port_url',
