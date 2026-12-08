@@ -43,7 +43,14 @@ it('looks up exact and item refs through indexes instead of scanning all item li
     }
     const execute = vi.spyOn(client, 'execute');
     const sources = await sequences.listItemLinkSources({ refs: ['runbook'], toPageIds: ['p9'], limit: 101 });
-    const call = execute.mock.calls.find(
+    // A repair pages through sources with a cursor: every arm must seek past it, not build all matches first.
+    const after = await sequences.listItemLinkSources({
+      refs: ['runbook'],
+      toPageIds: ['p9'],
+      after: { sequenceId: page.id, itemId: ids[0]! },
+      limit: 101,
+    });
+    const calls = execute.mock.calls.filter(
       ([statement]) =>
         typeof statement === 'object' && statement.sql.includes('SELECT') && statement.sql.includes('_item_links'),
     );
@@ -52,15 +59,23 @@ it('looks up exact and item refs through indexes instead of scanning all item li
       { sequenceId: page.id, itemId: ids[0] },
       { sequenceId: page.id, itemId: ids[1] },
     ]);
-    expect(call).toBeDefined();
-    const statement = call![0];
-    if (typeof statement === 'string') throw new Error('Expected a parameterized lookup');
-    const plan = (await client.execute({ ...statement, sql: `EXPLAIN QUERY PLAN ${statement.sql}` })).rows
-      .map(row => String(row.detail))
-      .join('\n');
-    expect(plan).toContain('idx_kseq_item_links_by_ref (ref=?)');
-    expect(plan).toContain('idx_kseq_item_links_by_ref (ref>? AND ref<?)');
-    expect(plan).toContain('idx_kseq_item_links_to');
+    expect(after).toEqual([{ sequenceId: page.id, itemId: ids[1] }]);
+    expect(calls).toHaveLength(2);
+    const planOf = async (statement: unknown) => {
+      if (typeof statement !== 'object' || !statement || !('sql' in statement))
+        throw new Error('Expected a parameterized lookup');
+      const { sql, args } = statement as { sql: string; args: Array<string | number> };
+      return (await client.execute({ sql: `EXPLAIN QUERY PLAN ${sql}`, args })).rows
+        .map(row => String(row.detail))
+        .join('\n');
+    };
+    const plan = await planOf(calls[0]![0]);
+    expect(plan).toContain('idx_kseq_item_links_ref_item (ref=?)');
+    expect(plan).toContain('idx_kseq_item_links_ref_item (ref>? AND ref<?)');
+    expect(plan).toContain('idx_kseq_item_links_to_item_order (toPageId=?)');
+    const paged = await planOf(calls[1]![0]);
+    expect(paged).toContain('idx_kseq_item_links_ref_item (ref=? AND (sequenceId,itemId)>(?,?))');
+    expect(paged).toContain('idx_kseq_item_links_to_item_order (toPageId=? AND (sequenceId,itemId)>(?,?))');
   } finally {
     client.close();
   }

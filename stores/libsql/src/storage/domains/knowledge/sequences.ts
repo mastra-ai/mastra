@@ -86,8 +86,12 @@ export const KNOWLEDGE_SEQUENCE_DDL = [
     PRIMARY KEY (sequenceId, itemId, ref)
   )`,
   // Every row by ref, resolved or not: a page claiming a name finds the item links resolved to a namesake.
-  `CREATE INDEX IF NOT EXISTS idx_kseq_item_links_by_ref ON "${T.itemLinks}" (ref)`,
-  `CREATE INDEX IF NOT EXISTS idx_kseq_item_links_to ON "${T.itemLinks}" (toPageId)`,
+  // Both lookups carry (sequenceId, itemId), so a repair's cursor seeks inside them instead of after a full read.
+  `CREATE INDEX IF NOT EXISTS idx_kseq_item_links_ref_item ON "${T.itemLinks}" (ref, sequenceId, itemId)`,
+  `CREATE INDEX IF NOT EXISTS idx_kseq_item_links_to_item_order ON "${T.itemLinks}" (toPageId, sequenceId, itemId)`,
+  // Replaced by the two above.
+  `DROP INDEX IF EXISTS idx_kseq_item_links_by_ref`,
+  `DROP INDEX IF EXISTS idx_kseq_item_links_to`,
 ];
 
 /** Adds the columns an item table from before page items, placement identity and stamps lacks. */
@@ -1008,27 +1012,38 @@ export class LibSQLKnowledgeSequences implements KnowledgeSequencesStorage {
     const targets = input.toPageIds ?? [];
     const sequenceIds = input.sequenceIds ?? [];
     if (refs.length === 0 && targets.length === 0 && sequenceIds.length === 0) return [];
-    const args: Array<string | number> = [JSON.stringify(refs), JSON.stringify(targets), JSON.stringify(sequenceIds)];
-    let after = '';
-    if (input.after) {
-      args.push(input.after.sequenceId, input.after.sequenceId, input.after.itemId);
-      after = ' AND (h.sequenceId > ? OR (h.sequenceId = ? AND h.itemId > ?))';
-    }
-    let limit = '';
-    if (input.limit !== undefined) {
-      args.push(input.limit);
-      limit = ' LIMIT ?';
-    }
-    // A removed item keeps its link rows but is never re-resolved, so it must not take a repair slot.
+    // Each arm applies the cursor and the limit itself, live items only, so a repair paging through many
+    // matches reads about one page per arm instead of every match after the cursor.
+    const cursor = input.after ? ' AND (l.sequenceId, l.itemId) > (?, ?)' : '';
+    const at = input.after ? [input.after.sequenceId, input.after.itemId] : [];
+    const bound = input.limit !== undefined ? ' LIMIT ?' : '';
+    const cap = input.limit !== undefined ? [input.limit] : [];
+    const arm = (from: string, where: string) =>
+      `SELECT * FROM (SELECT l.sequenceId, l.itemId FROM ${from}
+          JOIN "${T.items}" i ON i.id = l.itemId AND i.sequenceId = l.sequenceId AND i.deletedAt IS NULL
+          WHERE ${where}${cursor} ORDER BY l.sequenceId, l.itemId${bound})`;
+    const args: Array<string | number> = [
+      JSON.stringify(refs),
+      ...at,
+      ...cap,
+      JSON.stringify(refs),
+      ...at,
+      ...cap,
+      JSON.stringify(targets),
+      ...at,
+      ...cap,
+      JSON.stringify(sequenceIds),
+      ...at,
+      ...cap,
+      ...cap,
+    ];
     return withoutSequenceTables(async () => {
       const { rows } = await this.#read.execute({
-        sql: `WITH r AS (SELECT value AS v FROM json_each(?)), hits AS (
-        SELECT l.sequenceId, l.itemId FROM r CROSS JOIN "${T.itemLinks}" l WHERE l.ref = r.v
-        UNION SELECT l.sequenceId, l.itemId FROM r CROSS JOIN "${T.itemLinks}" l WHERE l.ref >= r.v || '@' AND l.ref < r.v || 'A'
-        UNION SELECT sequenceId, itemId FROM "${T.itemLinks}" WHERE toPageId IN (SELECT value FROM json_each(?))
-        UNION SELECT sequenceId, itemId FROM "${T.itemLinks}" WHERE sequenceId IN (SELECT value FROM json_each(?))
-      ) SELECT h.sequenceId, h.itemId FROM hits h JOIN "${T.items}" i ON i.id = h.itemId AND i.sequenceId = h.sequenceId AND i.deletedAt IS NULL
-        WHERE 1 = 1${after} ORDER BY h.sequenceId, h.itemId${limit}`,
+        sql: `${arm(`json_each(?) r CROSS JOIN "${T.itemLinks}" l`, 'l.ref = r.value')}
+        UNION ${arm(`json_each(?) r CROSS JOIN "${T.itemLinks}" l`, "l.ref >= r.value || '@' AND l.ref < r.value || 'A'")}
+        UNION ${arm(`"${T.itemLinks}" l`, 'l.toPageId IN (SELECT value FROM json_each(?))')}
+        UNION ${arm(`"${T.itemLinks}" l`, 'l.sequenceId IN (SELECT value FROM json_each(?))')}
+        ORDER BY 1, 2${bound}`,
         args,
       });
       return rows.map(row => ({ sequenceId: String(row.sequenceId), itemId: String(row.itemId) }));
