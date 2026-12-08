@@ -228,7 +228,7 @@ const vectorQueryTool = createVectorQueryTool({
 })
 ```
 
-`vectorStoreName` must match a vector store registered on your `Mastra` instance under `vectors`. If the tool runs without that instance, it returns no results. To pass a store directly instead, see [`createVectorQueryTool()`](/reference/tools/vector-query-tool).
+Register the vector store referenced by `vectorStoreName` on the same Mastra instance as the agent. Otherwise the tool returns no results. To pass a store directly instead, see [`createVectorQueryTool()`](/reference/tools/vector-query-tool).
 
 To embed many document chunks directly with the AI SDK, see [Embed](/reference/rag/embeddings).
 
