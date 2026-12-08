@@ -17,7 +17,7 @@ Managed agents aren't enabled for every organization yet, and how they work may 
 ## Before you begin
 
 - Check your role. Admins and members can create, change, and run managed agents. Viewers can see agents but can't run or change them. See [team members](/docs/mastra-platform/team-members) for roles.
-- The project needs a one-time setup that adds a database for its agents. `mastra agents create` runs it for you the first time.
+- Turn on managed agents for the project. This one-time setup adds a database for the project's agents. You can turn them on in the platform, and `mastra agents create` does it for you the first time.
 
 ## Build an agent
 
@@ -27,14 +27,14 @@ An agent is instructions, a model, and what it can use:
 - **Your accounts**: attach [Mastra Connect](/docs/mastra-platform/connect) connections to give the agent tools for the services you connected, such as your issue tracker or CRM. For each connection, you choose which tools the agent gets and which ones pause for your approval before they run.
 - **MCP servers**: add any public MCP server, or one from the project's deploys.
 - **Skills and prompt blocks**: reuse instructions across the project's agents instead of copying them into each one.
-- **Workspace**: a file store that keeps files between conversations, a sandbox for running commands, a hosted browser, and, for coding agents, an environment with your repositories cloned in. See [Workspaces](/docs/mastra-platform/workspaces).
+- **Workspace**: a file store that keeps files between conversations and a sandbox for running commands, built on [Workspaces](/docs/mastra-platform/workspaces). An agent can also use a hosted browser, and a coding agent can work in an environment with your repositories cloned in.
 - **Built-in tools**: tools that let the agent work with the rest of the project, such as managing other agents, running experiments, or querying traces. You pick which ones each agent gets.
 
 Every change publishes a new version of the agent and applies from its next run, so you can adjust an agent while your team is using it.
 
 ## Put it where your team works
 
-- **Chat**: talk to the agent in the platform, or from a terminal with `mastra agents chat`.
+- **Chat**: talk to the agent in the platform, or from a terminal with `mastra agents chat --resource <user>`.
 - **Channels**: connect the agent to Slack, Microsoft Teams, or Telegram, so people can message it where they already work.
 - **Events**: subscribe a conversation to events from a connected service. Each matching event wakes the agent to act on it, without anyone sending a message.
 - **Scripts**: create, update, and run agents from scripts and CI with the [`mastra agents` commands](/reference/cli/mastra#mastra-agents).
@@ -47,11 +47,11 @@ Each conversation is a thread in the agent's memory. A thread is either private 
 | - | - |
 | A shared channel, such as a Slack channel | Project |
 | A direct message, such as a Slack DM | Private |
-| A chat with the agent | Private |
+| A chat with the agent in the platform | Private |
 
 The owner of a chat can change its visibility. Conversations in a channel keep the default.
 
-An agent acts for the person it's talking to in a chat or a direct message, so it uses that person's connected accounts. In a shared channel, it acts for no single person, so one poster's accounts are never used for everyone in the channel. With the CLI, you name the person with `--resource`.
+In a chat in the platform, the agent uses the accounts connected to the agent, shared by everyone who chats with it. In a direct message, it acts for the person who sent it. In a shared channel, it acts for no single person, so one poster's accounts are never used for everyone in the channel. With the CLI, you name the person a run acts for with `--resource`.
 
 ## Build a team of agents
 
@@ -61,7 +61,7 @@ Give the coordinator the built-in tools for managing agents. It can then create 
 
 Agents work together through [signals](/docs/signals/overview):
 
-- A conversation connects to the agents it works with, and only those agents can be signaled from it. Each agent can also have an allowlist of the agents it may connect to.
+- An agent can have an allowlist of the agents it may connect to. Without one, it may connect to any agent in the project. In a person's conversation, the first signal to an allowed agent connects the conversation to it.
 - A signal can ask for a reply. The receiving agent owes an answer until it replies or hands the request on, and the answer goes back to the agent that asked first.
 - Signals carry a priority. A low-priority update waits for the receiving agent's next run. Higher priorities, and any request for a reply, wake it.
 - An agent another agent started can report progress, a blocker, completion, or failure back to it.
@@ -79,7 +79,7 @@ Agents can also improve each other. With the matching built-in tools, an agent c
 
 ## Keep long tasks going
 
-When someone asks an agent to keep going until a task is done, the agent sets a [goal](/docs/harness/goals) for the conversation. After each turn, a judge checks the goal, and the agent keeps working until the goal is met or it needs input. Goals are on by default and need memory. You can turn them off for an agent.
+When someone asks an agent to keep going until a task is done, the agent sets a [goal](/docs/harness/goals) for the conversation. After each turn, a judge checks the goal, and the agent keeps working until the goal is met, it needs input, or it reaches its limit of turns. Goals are on by default and need memory. You can turn them off for an agent.
 
 ## What the platform handles
 
