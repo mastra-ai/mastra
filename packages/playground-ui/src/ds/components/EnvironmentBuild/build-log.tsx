@@ -1,4 +1,4 @@
-import { Check, FolderGit2, X } from 'lucide-react';
+import { Check, CircleAlert, FolderGit2, X } from 'lucide-react';
 import { useEffect, useMemo, useRef } from 'react';
 import type { ReactNode } from 'react';
 import { z } from 'zod/v4';
@@ -253,15 +253,27 @@ function toViewLine(
       message: `${stepMark(line.result)}${words}${line.result.error ? `: ${line.result.error}` : ''}`,
     };
   }
-  // Tools also write progress to stderr, so it reads as a warning unless its step failed.
-  if (line.kind === 'stderr') {
+  // A step's output lines up under the step's number, the status slot left open. Tools also write progress to
+  // stderr, so stderr reads as a warning unless its step failed, and its icon says where the line came from.
+  if (line.kind === 'stdout' || line.kind === 'stderr') {
+    const stderr = line.kind === 'stderr';
+    const tone = stepFailed ? 'text-destructive-indicator' : 'text-warning-indicator';
     return {
       ...base,
       message: line.text,
       content: (
-        <span>
-          <span className="mr-2 text-muted-foreground">stderr</span>
-          <span className={stepFailed ? 'text-destructive-indicator' : 'text-warning-indicator'}>{line.text}</span>
+        <span className="inline-flex items-center">
+          <span className="mr-2 inline-flex w-4 shrink-0 justify-center">
+            {stderr && (
+              <Tooltip>
+                <TooltipTrigger
+                  render={<CircleAlert aria-label="Written to stderr" className={cn('size-icon-sm', tone)} />}
+                />
+                <TooltipContent side="top">Written to stderr</TooltipContent>
+              </Tooltip>
+            )}
+          </span>
+          <span className={cn(stderr && tone)}>{line.text}</span>
         </span>
       ),
     };
