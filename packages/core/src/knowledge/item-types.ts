@@ -99,7 +99,17 @@ export async function knowledgeHiddenItemTypes(
   lookupScopes: KnowledgeScopeLookup,
 ): Promise<KnowledgeHiddenItemTypes[]> {
   const hidden: KnowledgeHiddenItemTypes[] = [];
-  const reach = (sources: KnowledgeRuleSource[]) => knowledgeReach(compiled, principals, sources, lookupScopes);
+  // Every type of a declaration can reach the same belongsTo parents: look each one up once.
+  const found = new Map<string, { id: string; address?: string } | null>();
+  const lookupOnce: KnowledgeScopeLookup = async addresses => {
+    const missing = addresses.filter(address => !found.has(address));
+    if (missing.length) {
+      for (const address of missing) found.set(address, null);
+      for (const scope of await lookupScopes(missing)) if (scope.address) found.set(scope.address, scope);
+    }
+    return addresses.flatMap(address => found.get(address) ?? []);
+  };
+  const reach = (sources: KnowledgeRuleSource[]) => knowledgeReach(compiled, principals, sources, lookupOnce);
 
   for (const declaration of compiled.declarations.values()) {
     const concrete = [...compiled.concrete].filter(
