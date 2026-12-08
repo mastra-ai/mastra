@@ -232,6 +232,33 @@ async function supportServices(
       return;
     }
 
+    if (request.url === '/v1/chat/completions') {
+      const body = JSON.parse(Buffer.concat(chunks).toString()) as { model: string; messages: unknown[] };
+      requests.push({ model: body.model, input: body.messages });
+      response.setHeader('content-type', 'text/event-stream');
+      const send = (choice: object) =>
+        response.write(`data: ${JSON.stringify({ id: 'chat_support', model: body.model, choices: [choice] })}\n\n`);
+      send({
+        index: 0,
+        delta: {
+          role: 'assistant',
+          content: 'I will look up the shipment.',
+          tool_calls: [
+            {
+              index: 0,
+              id: 'call_client_lookup',
+              type: 'function',
+              function: { name: 'lookupShipment', arguments: '{}' },
+            },
+          ],
+        },
+        finish_reason: null,
+      });
+      send({ index: 0, delta: {}, finish_reason: 'stop' });
+      response.end('data: [DONE]\n\n');
+      return;
+    }
+
     if (request.url !== '/v1/responses') {
       response.writeHead(404).end();
       return;
@@ -1290,6 +1317,17 @@ test('runs a configured workflow using its Mastra registration key in Studio', {
   assert.deepEqual(run.result, { label: 'Shipment TRACK-123' });
   await requireStatus(await request(runPath, bob), 403);
   await requireStatus(await request(stream, alice, body), 409);
+});
+
+test('withholds a durable reply when a stopped model still needs a client tool', { timeout: 20_000 }, async t => {
+  const { env, requests } = await supportServices(t, () => ({ [experimentalModel]: 'stable' }), {});
+  const { request } = await startSupportServer(t, { ...env, SUPPORT_TEST_CHAT_COMPLETIONS: 'true' }, 'custom-studio');
+  const studio = { ...studioHeaders, ...bearer(demoTokens.DEMO_ALICE_TOKEN) };
+  const response = await request(routerPath, studio, studioAgentTurn('alice', 'Look up the shipment in the client.'));
+  const chunks = studioStreamChunks(await requireStatus(response, 200));
+  assert.equal(requests.length, 1);
+  assert.ok(chunks.some(chunk => chunk.type === 'tripwire'));
+  assert.ok(!chunks.some(chunk => chunk.type === 'text-delta' || chunk.type === 'finish'));
 });
 
 test('routes_custom_agents_with_a_configured_flag_policy', { timeout: 40_000 }, async t => {

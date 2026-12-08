@@ -209,9 +209,10 @@ export async function streamRoutedAgent(agent: RoutedAgent, message: string, opt
       const cannotVerifyTools = !observed && Boolean(output.processorRunner?.outputProcessors.length);
       const pendingTool =
         (wrapped ? durableStepHasPendingTools(finish) : undefined) ??
-        finalCalls.some(
-          call => !call.providerExecuted && (cannotVerifyTools || outcomes.get(call.toolCallId) !== call.toolName),
-        );
+        (cannotVerifyTools
+          ? undefined
+          : finalCalls.some(call => !call.providerExecuted && outcomes.get(call.toolCallId) !== call.toolName));
+      const unverifiedTools = pendingTool === undefined && finalCalls.some(call => !call.providerExecuted);
       const toolTurn = result.finishReason === 'tool-calls';
       const stopCause = finish?.stopCause;
       // Mastra can end a completed tool turn with `other` after a reactive update.
@@ -222,7 +223,8 @@ export async function streamRoutedAgent(agent: RoutedAgent, message: string, opt
       if (
         result.tripwire ||
         !completed ||
-        (pendingTool && (toolTurn || stopCause === 'stop_condition')) ||
+        pendingTool ||
+        (unverifiedTools && (toolTurn || stopCause === 'stop_condition')) ||
         typeof result.text !== 'string' ||
         !result.text.trim()
       ) {

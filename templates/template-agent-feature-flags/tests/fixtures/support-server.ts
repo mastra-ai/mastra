@@ -176,7 +176,10 @@ function createShippingDemo() {
     agent: new Agent({
       id: 'shipping-standard',
       name: 'Standard Shipping',
-      model: 'openai/gpt-5-nano',
+      model:
+        process.env.SUPPORT_TEST_CHAT_COMPLETIONS === 'true'
+          ? { id: 'openai/gpt-5-nano', api: 'chat', url: process.env.OPENAI_BASE_URL }
+          : 'openai/gpt-5-nano',
       instructions: 'Handle standard shipping requests.',
       requestContextSchema: flagRequestContextSchema,
       defaultOptions,
