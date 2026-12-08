@@ -63,6 +63,8 @@ export class LambdaMicrovmProcessHandle extends ProcessHandle {
   /** sandboxd's id for the process. */
   readonly ref: string;
   #exitCode: number | undefined;
+  /** The exit code sandboxd reported, once it has: what `wait()` returned, kept even if the VM ends before the output closes. */
+  #reported: number | undefined;
   #exited: Promise<number>;
   #reportExit!: (code: number) => void;
   #startedAt = Date.now();
@@ -94,8 +96,9 @@ export class LambdaMicrovmProcessHandle extends ProcessHandle {
     return this.#exitCode;
   }
 
+  /** End the handle: with the exit code sandboxd already reported, else `code` (137 when the VM or process went away). */
   #end(code: number): number {
-    this.#setExit(code);
+    this.#setExit(this.#reported ?? code);
     this.#reportExit(this.#exitCode!);
     return this.#exitCode!;
   }
@@ -106,7 +109,15 @@ export class LambdaMicrovmProcessHandle extends ProcessHandle {
    */
   #setExit(code: number): void {
     this.#exitCode ??= code;
-    this.notifyExited();
+    this.#notifyExited();
+  }
+
+  /**
+   * Tell the base class the process is gone, where it can be told: `notifyExited()` is in `@mastra/core` 1.88.0-alpha.6
+   * and later, and the peer range starts at 1.80.0, where the process manager drops its abort listener at `wait()`.
+   */
+  #notifyExited(): void {
+    (this as unknown as { notifyExited?: () => void }).notifyExited?.();
   }
 
   /** Wait while paused, or until `ms` passes (or the reader is paused, resumed or stopped meanwhile). */
@@ -168,7 +179,10 @@ export class LambdaMicrovmProcessHandle extends ProcessHandle {
       if (r.timedOut) this.#timedOut = true;
       if (r.exitCode !== undefined) {
         // wait() returns at the exit; the handle counts as running until the output closes too.
-        if (!exitKnown) this.#reportExit(r.exitCode);
+        if (!exitKnown) {
+          this.#reported = r.exitCode;
+          this.#reportExit(r.exitCode);
+        }
         exitKnown = true;
         if (r.running === false) {
           this.#setExit(r.exitCode);
@@ -216,9 +230,13 @@ export class LambdaMicrovmProcessHandle extends ProcessHandle {
     await this.endpoint.json(`/v1/processes/${this.ref}/stdin/close`, { json: {} });
   }
 
-  /** Stop reading (the handle is released); the process itself is left alone. */
+  /**
+   * Stop reading (the handle is released); the process itself is left alone. Nothing will learn its exit now, so the
+   * base class is told the handle is done with, and drops the run's abort listener.
+   */
   detach(): void {
     this.#stopped = true;
+    this.#notifyExited();
     this.#paused?.resume();
     this.#wake?.();
   }
@@ -327,6 +345,17 @@ export class LambdaMicrovmProcessManager extends SandboxProcessManager<LambdaMic
       .filter(p => p.pid === pid)
       .sort((a, b) => Number(b.running) - Number(a.running) || Number(b.id) - Number(a.id))[0];
     if (!known) return tracked;
+    // Another get() for the same process may have installed its handle while this one listed: use it, rather than start
+    // a second reader that pauseReaders() and release() would never reach.
+    const current = this._tracked.get(pid);
+    if (
+      current instanceof LambdaMicrovmProcessHandle &&
+      current !== tracked &&
+      current.ref === known.id &&
+      current.endpoint.target.microvmId === endpoint.target.microvmId
+    ) {
+      return current;
+    }
     const handle = new LambdaMicrovmProcessHandle(pid, known.id, endpoint, undefined);
     handle.command = known.command;
     this._tracked.set(pid, handle);

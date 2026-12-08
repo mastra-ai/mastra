@@ -172,6 +172,59 @@ describe('LambdaMicrovmSandbox commands and files', () => {
     await found!.kill();
   });
 
+  it('gives two lookups of one pid at once the same handle, so stopping the sandbox pauses its only reader', async () => {
+    const sandbox = make();
+    const h = await sandbox.processes.spawn('sleep 30');
+    const again = make();
+    await again.start();
+    const [a, b] = await Promise.all([again.processes.get(h.pid), again.processes.get(h.pid)]);
+    expect(a).toBeDefined();
+    expect(b).toBe(a);
+    expect(again.processes['_tracked'].get(h.pid)).toBe(a);
+    await h.kill();
+  });
+
+  it('keeps the exit code wait() returned when the VM ends before a left-behind child closes the output', async () => {
+    const sandbox = make();
+    const h = await sandbox.processes.spawn('sleep 30 & exit 3');
+    expect((await h.wait()).exitCode).toBe(3);
+    aws.endOnItsOwn('mvm-1');
+    await until(() => h.exitCode !== undefined);
+    expect(h.exitCode).toBe(3);
+  });
+
+  it('settles whenExited() when a handle is released while its process runs, so the abort listener goes', async () => {
+    const sandbox = make();
+    const run = new AbortController();
+    const h = await sandbox.processes.spawn('sleep 30', { abortSignal: run.signal });
+    sandbox.processes.release(h.pid);
+    const settled = await Promise.race([
+      h.whenExited().then(() => true),
+      new Promise<boolean>(resolve => setTimeout(resolve, 3_000, false)),
+    ]);
+    expect(settled).toBe(true);
+  });
+
+  it('records an exit learned after wait() on a @mastra/core without notifyExited (1.80 to 1.87)', async () => {
+    const unhandled: unknown[] = [];
+    const onUnhandled = (e: unknown) => unhandled.push(e);
+    process.on('unhandledRejection', onUnhandled);
+    try {
+      const sandbox = make();
+      const h = await sandbox.processes.spawn('sleep 1 & exit 0');
+      // As on core before 1.88.0-alpha.6, which has no notifyExited(). Core's own call (when an exit is known at wait())
+      // doesn't run here: the left-behind child holds the output past wait().
+      Object.defineProperty(h, 'notifyExited', { value: undefined });
+      expect((await h.wait()).exitCode).toBe(0);
+      await until(() => h.exitCode !== undefined, 8_000);
+      expect(h.exitCode).toBe(0);
+      await new Promise(resolve => setTimeout(resolve, 50));
+      expect(unhandled).toEqual([]);
+    } finally {
+      process.off('unhandledRejection', onUnhandled);
+    }
+  }, 15_000);
+
   it('works on files through sandboxd', async () => {
     const fsys = make().filesystem;
     const f = path.join(tmp, 'notes', 'a.md');
