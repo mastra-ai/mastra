@@ -1,12 +1,15 @@
+import { useUnsavedEdits } from '@mastra/react/hooks/factory';
+import type { UnsavedEdits } from '@mastra/react/hooks/factory';
 import { useMemo } from 'react';
 import {
   BoardSettingsHostContext,
+  boardLeaveRequest,
   isIntakeProvider,
   MODEL_DEFAULTS_ANCHORS,
 } from '@mastra/playground-ui/domains/factory';
-import type { BoardSettingsHost, BoardSettingsLeaveGuard, IntakeProvider } from '@mastra/playground-ui/domains/factory';
+import type { BoardLeaveRequest, BoardSettingsHost, IntakeProvider } from '@mastra/playground-ui/domains/factory';
 import type { ReactNode } from 'react';
-import { useBeforeUnload, useBlocker, useLocation, useNavigate, useSearchParams } from 'react-router';
+import { useBlocker, useLocation, useNavigate, useSearchParams } from 'react-router';
 
 import { useFactorySkillsQuery } from '../../../hooks/useFactorySkills';
 import { useIntakeBindingsQuery } from '../../../hooks/useIntakeConfig';
@@ -24,24 +27,29 @@ import { SettingsHrefLink } from '../../domains/settings/components/SettingsHref
 import { newSkillPath, settingsSectionPath, skillPath } from '../../domains/settings/settingsSections';
 import { HrefLink } from '../../ui/HrefLink';
 
-function useRouterLeaveGuard(boardId: string, changed: () => boolean): BoardSettingsLeaveGuard {
-  const blocker = useBlocker(({ currentLocation, nextLocation }) => {
-    if (!changed()) return false;
-    const factoryId = parseBoardConfigPath(currentLocation.pathname)?.factoryId;
-    const next = parseBoardConfigPath(nextLocation.pathname);
-    if (!next) return true;
-    // Routing has no save bar, so leaving for it counts as leaving the board's settings.
-    return next.factoryId !== factoryId || next.boardId !== boardId || next.intake === true;
-  });
-  // Reloading or closing the tab would drop the edits too.
-  useBeforeUnload(event => {
-    if (changed()) event.preventDefault();
-  });
-  return {
-    blocked: blocker.state === 'blocked',
-    stay: () => blocker.reset?.(),
-    leave: () => blocker.proceed?.(),
-  };
+/** What `useBoardSettingsLeaveGuard` hands the board's canvas. */
+export interface BoardSettingsLeaveGuard extends Pick<UnsavedEdits, 'onDirtyChange' | 'release'> {
+  /** Set while a navigation away from unsaved edits is held. */
+  leaveRequest: BoardLeaveRequest | undefined;
+}
+
+/** The board settings page a path shows, as `factory/board`; undefined off it, routing included. */
+function settingsPage(pathname: string): string | undefined {
+  const page = parseBoardConfigPath(pathname);
+  // Routing has no save bar, so leaving for it counts as leaving the board's settings.
+  return page && !page.intake ? `${page.factoryId}/${page.boardId}` : undefined;
+}
+
+/**
+ * Holds navigation away from a board's settings while its canvas reports unsaved edits. Moving between the board's
+ * phases, rules and tests stays.
+ */
+export function useBoardSettingsLeaveGuard(): BoardSettingsLeaveGuard {
+  const edits = useUnsavedEdits();
+  const blocker = useBlocker(({ currentLocation, nextLocation }) =>
+    edits.blocksLeave(settingsPage(currentLocation.pathname), settingsPage(nextLocation.pathname)),
+  );
+  return { onDirtyChange: edits.onDirtyChange, release: edits.release, leaveRequest: boardLeaveRequest(blocker) };
 }
 
 const NO_REPOSITORIES: readonly { provider?: IntakeProvider }[] = [];
@@ -111,7 +119,6 @@ export function RouterBoardSettingsHost({
       SettingsLinkComponent: SettingsHrefLink,
       skills,
       sourceSuggestions,
-      useLeaveGuard: useRouterLeaveGuard,
     }),
     [factoryId, navigate, searchParams, skills, sourceSuggestions, hash, intakeProviders, intakeProvidersFailed],
   );

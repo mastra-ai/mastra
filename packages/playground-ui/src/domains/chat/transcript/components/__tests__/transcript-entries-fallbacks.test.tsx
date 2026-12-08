@@ -188,6 +188,139 @@ describe('a transcript drawn by a host that plugs in no slots', () => {
     expect(screen.getByRole('textbox', { name: 'Which branch should I deploy?' })).toBeTruthy();
     expect(screen.queryByRole('group', { name: /^Waiting for input/ })).toBeNull();
   });
+
+  it('lets the reader answer a question with a resume schema through its form, and sends what the schema describes', async () => {
+    const user = userEvent.setup();
+    const onRespond = vi.fn();
+    render(
+      <TranscriptEntries
+        entries={[
+          assistantCalling('assistant-1', 'call-size', 'pick_size', { question: 'Which size?' }),
+          {
+            kind: 'suspension',
+            id: 'suspension-size',
+            toolCallId: 'call-size',
+            toolName: 'pick_size',
+            args: { question: 'Which size?' },
+            suspendPayload: { question: 'Which size?' },
+            resumeSchema: JSON.stringify({ type: 'object', properties: { size: { type: 'string' } } }),
+          },
+        ]}
+        onApprove={noop}
+        onRespond={onRespond}
+      />,
+    );
+
+    const form = screen.getByRole('region', { name: 'Answer pick_size' });
+    expect(within(form).getByTestId('tool-resume-payload').textContent).toContain('Which size?');
+    expect(screen.queryByRole('group', { name: /^Waiting for input/ })).toBeNull();
+    await user.type(within(form).getByRole('textbox', { name: /size/i }), 'L');
+    await user.click(within(form).getByRole('button', { name: 'Resume' }));
+
+    expect(onRespond).toHaveBeenCalledExactlyOnceWith('call-size', { size: 'L' }, 'suspension-size');
+  });
+
+  // A free-text answer starting with "y" grants access, so a nested request_access is shown the way a
+  // direct one is: marked as waiting, with no form to approve it from.
+  it('marks a Code Mode program parked on a nested request_access as waiting, without a form to approve it', () => {
+    const args = { code: 'await tools.request_access({ path: "/srv/shared" });' };
+    drawWithoutSlots([
+      assistantCalling('assistant-1', 'call-exec', 'execute', args),
+      {
+        kind: 'suspension',
+        id: 'suspension-exec',
+        toolCallId: 'call-exec',
+        toolName: 'execute',
+        args,
+        suspendPayload: {
+          type: 'code-mode-suspended',
+          checkpoint: 'ckpt-1',
+          call: { key: 'k1', tool: 'request_access' },
+          suspendPayload: { kind: 'sandbox_access_request', path: '/srv/shared', reason: 'Read logs' },
+          toolCalls: [],
+          resumeSchema: { anyOf: [{ type: 'string' }, { type: 'array', items: { type: 'string' } }] },
+        },
+      },
+    ]);
+
+    const row = screen.getByRole('group', { name: 'Waiting for input: Request access' });
+    expect(within(row).getByText('/srv/shared')).toBeTruthy();
+    expect(screen.getAllByRole('button', { name: /execute/i })).toHaveLength(1);
+    expect(screen.queryByRole('region', { name: /^Answer / })).toBeNull();
+    expect(screen.queryByRole('button', { name: /allow|deny/i })).toBeNull();
+  });
+
+  describe('when the suspended call has no tool row on screen', () => {
+    const standalone = (resumeSchema: object): TimelineEntry => ({
+      kind: 'suspension',
+      id: 'suspension-size',
+      toolCallId: 'call-size',
+      toolName: 'pick_size',
+      args: {},
+      suspendPayload: { question: 'Which size?' },
+      resumeSchema: JSON.stringify(resumeSchema),
+    });
+
+    it('asks through the resume schema form and sends the object it describes', async () => {
+      const user = userEvent.setup();
+      const onRespond = vi.fn();
+      render(
+        <TranscriptEntries
+          entries={[standalone({ type: 'object', properties: { size: { type: 'string' } } })]}
+          onApprove={noop}
+          onRespond={onRespond}
+        />,
+      );
+
+      const form = screen.getByRole('region', { name: 'Answer pick_size' });
+      expect(within(form).getByTestId('tool-resume-payload').textContent).toContain('Which size?');
+      await user.type(within(form).getByRole('textbox', { name: /size/i }), 'L');
+      await user.click(within(form).getByRole('button', { name: 'Resume' }));
+
+      expect(onRespond).toHaveBeenCalledExactlyOnceWith('call-size', { size: 'L' }, 'suspension-size');
+    });
+
+    it('sends an answer that is not an object as is', async () => {
+      const user = userEvent.setup();
+      const onRespond = vi.fn();
+      render(<TranscriptEntries entries={[standalone({ type: 'number' })]} onApprove={noop} onRespond={onRespond} />);
+
+      const form = screen.getByRole('region', { name: 'Answer pick_size' });
+      await user.type(within(form).getByRole('spinbutton'), '3');
+      await user.click(within(form).getByRole('button', { name: 'Resume' }));
+
+      expect(onRespond).toHaveBeenCalledExactlyOnceWith('call-size', 3, 'suspension-size');
+    });
+  });
+
+  it('sends an answer that is not an object as is, when the resume schema asks for one', async () => {
+    const user = userEvent.setup();
+    const onRespond = vi.fn();
+    render(
+      <TranscriptEntries
+        entries={[
+          assistantCalling('assistant-1', 'call-count', 'pick_count', { question: 'How many?' }),
+          {
+            kind: 'suspension',
+            id: 'suspension-count',
+            toolCallId: 'call-count',
+            toolName: 'pick_count',
+            args: { question: 'How many?' },
+            suspendPayload: { question: 'How many?' },
+            resumeSchema: JSON.stringify({ type: 'number' }),
+          },
+        ]}
+        onApprove={noop}
+        onRespond={onRespond}
+      />,
+    );
+
+    const form = screen.getByRole('region', { name: 'Answer pick_count' });
+    await user.type(within(form).getByRole('spinbutton'), '3');
+    await user.click(within(form).getByRole('button', { name: 'Resume' }));
+
+    expect(onRespond).toHaveBeenCalledExactlyOnceWith('call-count', 3, 'suspension-count');
+  });
 });
 
 describe('a transcript drawn by a host that draws its own data parts', () => {

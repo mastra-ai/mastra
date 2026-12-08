@@ -1,7 +1,8 @@
+import { SessionExpired } from '@mastra/playground-ui/domains/auth/components/session-expired';
 import { ThreadTrace } from '@mastra/playground-ui/domains/traces/components/thread-trace';
 import type { ThreadTraceSelectedSpan } from '@mastra/playground-ui/domains/traces/components/thread-trace';
-import { useTracesListSource } from '@mastra/playground-ui/domains/traces/hooks/use-traces-list-source';
 import { useFeedbackAvailable } from '@mastra/react/hooks/capabilities';
+import { useTracesListSource } from '@mastra/react/hooks/traces';
 import { LoadedTurns } from './loaded-turns';
 
 // `query_traces` requires a time range; start at the epoch so it covers the whole thread.
@@ -17,7 +18,14 @@ export type ThreadTurnsProps = {
 
 /** The thread's turns: its skeleton until the first page lands, why it failed, or the turns. */
 export function ThreadTurns({ threadId, selectedSpan, onSelectedSpanChange }: ThreadTurnsProps) {
-  const { rows, isLoading, error, hasNextPage, isFetchingNextPage, fetchNextPage } = useTracesListSource({
+  const {
+    data: traces = [],
+    isLoading,
+    error,
+    hasNextPage,
+    isFetchingNextPage,
+    fetchNextPage,
+  } = useTracesListSource({
     autoRefetch: false,
     withQueryTrace: true,
     limit: PAGE_SIZE,
@@ -31,15 +39,15 @@ export function ThreadTurns({ threadId, selectedSpan, onSelectedSpanChange }: Th
 
   if (isLoading) return <ThreadTrace.Skeleton withFeedback={withFeedback} />;
   // A failed older page keeps the turns already shown and says so above them, with a retry.
-  const firstPageFailed = !!error && rows.length === 0;
-  if (firstPageFailed) return <ThreadTrace.Error error={error} />;
+  const firstPageFailed = !!error && traces.length === 0;
+  if (firstPageFailed) return <ThreadTrace.Error sessionExpired={<SessionExpired />} error={error} />;
   const olderTurnsFailed = !!error && !isFetchingNextPage;
-  if (rows.length === 0) return <ThreadTrace.Empty />;
+  if (traces.length === 0) return <ThreadTrace.Empty />;
 
   return (
     <LoadedTurns
       // Pages come newest first; the conversation reads oldest first.
-      traceIds={rows.map(trace => trace.traceId).reverse()}
+      traceIds={traces.map(trace => trace.traceId).reverse()}
       onLoadOlder={() => {
         if (hasNextPage && !isFetchingNextPage) fetchNextPage();
       }}

@@ -273,6 +273,20 @@ The `evented` selection also fails at startup unless the agent is registered on 
 
 This experiment does not make controller-local approvals or adopted background-operation handles restart-safe. Restarting the TUI still ends in-flight background operations, stale task recovery remains disabled, and distributed ownership, lease-loss, and pubsub limitations remain unchanged.
 
+### Experimental Code Mode
+
+Code Mode gives the coding agent an `execute` tool that runs a JavaScript program calling the agent's other tools, using [`@mastra/psychoscript`](https://mastra.ai/docs/agents/psychoscript-code-mode). The experiment is off by default. Turn it on from `/settings` in the TUI, or in the Mastra Code settings file:
+
+```json
+{
+  "experimentalCodeMode": true
+}
+```
+
+`createMastraCode({ experimentalCodeMode })` overrides the setting. Changes apply after a restart.
+
+The `execute` call itself does not ask for approval. Each tool call inside the program follows your approval rules and PreToolUse hooks under its own tool name, so a shell command run from a program asks for approval the same way a direct one does. A per-tool rule for `execute` still applies: set it to `ask` to approve each program, or `deny` to block programs.
+
 ## Documentation
 
 - [@mastra/code-sdk documentation](https://mastra.ai/reference/code-sdk/mount-agent-controller)

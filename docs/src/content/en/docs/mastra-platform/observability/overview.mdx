@@ -161,6 +161,66 @@ Platform adds these fields and grouping options:
 
 All traces are retained for six months. This retention period is subject to change for all month-to-month plans. See [pricing](https://mastra.ai/pricing) for current plan limits.
 
+### Search span content
+
+Word search finds traces and spans by the words in span input, output, and error text. In the filter bar, pick a content field with the **contains words** operator: **Any span content**, **Span input**, **Span output**, or **Span error** on the **Traces** page, and **Any Content**, **Input**, **Output**, or **Error** on the **Spans** page. A search over more than 7 days can take up to a minute.
+
+Through the API, use the [`hasAllTokens` predicate](/reference/observability/tracing/advanced-queries#search-span-content-by-token). This query finds failed tool calls whose error contains both "connection" and "refused":
+
+```bash
+npx mastra api span query '{
+  "timeRange": {
+    "from": "2026-08-07T00:00:00.000Z",
+    "to": "2026-08-08T00:00:00.000Z"
+  },
+  "where": {
+    "op": "and",
+    "args": [
+      { "op": "eq", "left": { "path": "spanType" }, "right": { "literal": "tool_call" } },
+      { "op": "hasAllTokens", "left": { "path": "error" }, "right": { "literal": "connection refused" } }
+    ]
+  },
+  "page": { "limit": 25 }
+}'
+```
+
+In `trace query` and `trace aggregate`, put `hasAllTokens` inside `spans.some`. `span query` and `span aggregate` accept it directly in `where`.
+
+Platform matches words this way:
+
+- A span matches when the field contains every word, in any order. Phrase search isn't supported: `"connection refused"` also matches `refused connection`.
+- Words match whole. `time` doesn't match `timeout`.
+- Any ASCII character other than a letter or digit separates words, including spaces, quotes, `-`, `_`, and `.`. `user_id` searches for `user` and `id`. Other characters, such as accented letters and CJK text, don't separate words.
+- Matching ignores the case of ASCII letters.
+- With `all`, one field must contain every word. Words found in different fields don't combine.
+
+Word search has these limits:
+
+| Limit | Value |
+| - | - |
+| Words per request | 5 distinct words, counted across all `hasAllTokens` predicates |
+| Search text | 256 characters per predicate |
+| Time range | 120 days |
+| Request time, up to 7 days | Same as other queries |
+| Request time, over 7 days | Up to 60 seconds |
+| Searches over 7 days at once | 2 running and 4 waiting per organization |
+
+A span is searched when it starts within the time range. A span that runs longer than 30 days can be missed.
+
+`mastra api` stops waiting after 30 seconds by default. For a search over more than 7 days, pass a longer timeout in milliseconds, such as `--timeout 90000`.
+
+Word search returns these errors:
+
+| Status | Response | What to do |
+| - | - | - |
+| `404` | `Text search is not available` | Word search isn't enabled for your organization. Check the capabilities below. |
+| `422` | `TRACE_QUERY_INVALID` with issue `time_range_too_large` | Search at most 120 days. |
+| `422` | `TRACE_QUERY_INVALID` with issue `invalid_literal` | Search at most 5 words. |
+| `422` or `504` | `name: "search_too_expensive"` | Narrow the time range or select one project. |
+| `429` | `name: "search_busy"` with `Retry-After: 60` | Other searches over 7 days are running in your organization. Retry after a minute or search a shorter range. |
+
+Check `traceQueryTokenSearch`, `traceAggregateTokenSearch`, `spanQueryTokenSearch`, and `spanAggregateTokenSearch` from `getObservabilityCapabilities()` before searching. A `false` value means the operation doesn't accept word search for your organization. The [Platform MCP server](/docs/mastra-platform/mcp) doesn't offer word search.
+
 ### Other observability data
 
 You can query exported feedback over HTTP. See the [Feedback API](/docs/mastra-platform/api#feedback-api) for its current status, regional endpoints, authentication, project scoping, and supported query parameters such as `traceId` and `environment`.

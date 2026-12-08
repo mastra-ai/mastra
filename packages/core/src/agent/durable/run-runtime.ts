@@ -22,7 +22,7 @@ import type { AgentStreamBus } from '../streams/bus';
 import { AGENT_STREAM_TOPIC } from '../streams/constants';
 import { releaseRemoteAbortListener } from './abort-transport';
 import { AgentStreamEventTypes, DurableStepIds, shouldRejectStream } from './constants';
-import type { DefaultAgentExecutionEngine } from './execution-engine';
+import type { DefaultAgentExecutionEngine, TerminalPublishWrapper } from './execution-engine';
 import type { ExecutionFence, UntrackedRunLiveness } from './execution-fence';
 import {
   assertExecutionOwned,
@@ -65,10 +65,10 @@ export interface DurableRunRuntimeOptions {
   hooks: DurableRunHooks;
 }
 
-export type DurableRunOutcome = { status?: string; error?: Error; state?: unknown };
+export type DurableRunOutcome = { status?: string; error?: Error; state?: unknown; ran?: boolean };
 
 export interface DurableRunHooks {
-  emitError(runId: string, error: Error, generation?: number): Promise<void>;
+  emitError(runId: string, error: Error, generation?: number, thread?: 'end' | 'none'): Promise<void>;
   settleExecution(runId: string, fence: ExecutionFence | undefined, outcome: DurableRunOutcome): Promise<void>;
   deleteRunSnapshots(runId: string): Promise<void>;
 }
@@ -145,10 +145,11 @@ export class DurableRunRuntime {
    * the approval. Only the call that won the cancel publishes. A failed publish does
    * not undo the abort: the cancel is already stored, and a refused resume on this
    * server retries the publish.
+   * @param aroundPublish - Runs the publish, so a produced thread stream gets the abort before it and its end after it
    */
-  async announceCanceledRun(runId: string, pubsub: PubSub): Promise<void> {
+  async announceCanceledRun(runId: string, pubsub: PubSub, aroundPublish?: TerminalPublishWrapper): Promise<void> {
     try {
-      await this.publishCanceledRunTerminal(runId, pubsub);
+      await this.publishCanceledRunTerminal(runId, pubsub, aroundPublish);
     } catch (error) {
       this.#mastra?.getLogger?.()?.warn?.(`Failed to publish the abort of canceled run ${runId}`, { runId, error });
     }
@@ -158,15 +159,22 @@ export class DurableRunRuntime {
    * Publish the abort terminal of a canceled run once per process. Reserved before the
    * publish, so concurrent callers publish once; released if the publish fails, so the
    * next caller retries it.
+   * @param aroundPublish - Runs the publish, so a produced thread stream gets the abort before it and its end after it
    */
-  async publishCanceledRunTerminal(runId: string, pubsub: PubSub): Promise<void> {
+  async publishCanceledRunTerminal(
+    runId: string,
+    pubsub: PubSub,
+    aroundPublish?: TerminalPublishWrapper,
+  ): Promise<void> {
     if (this.#canceledRunTerminals.has(runId)) return;
     this.#canceledRunTerminals.add(runId);
     if (this.#canceledRunTerminals.size > 1000) {
       this.#canceledRunTerminals.delete(this.#canceledRunTerminals.values().next().value!);
     }
     try {
-      await emitAbortEvent(pubsub, runId, { steps: [], text: '' });
+      const data = { steps: [], text: '' };
+      const publish = () => emitAbortEvent(pubsub, runId, data);
+      await (aroundPublish ? aroundPublish(publish, { type: AgentStreamEventTypes.ABORT, runId, data }) : publish());
     } catch (error) {
       this.#canceledRunTerminals.delete(runId);
       throw error;
@@ -641,22 +649,38 @@ export class DurableRunRuntime {
   }
 
   /** Publishes a run's error. Backs the agent's `emitError` hook. */
-  async publishError(runId: string, error: Error, generation?: number): Promise<void> {
+  async publishError(
+    runId: string,
+    error: Error,
+    generation?: number,
+    aroundPublish?: TerminalPublishWrapper,
+  ): Promise<void> {
     // End the root spans on error so the trace exports (mirrors the non-durable map-results-step).
     const bus = this.#mastra?.pubsub ?? this.#agent.getPubSub();
     endRunSpansWithError(runId, error, {
       mastra: this.#mastra,
       endStep: this.#engine.endsStepOnRunError(bus, this.#logger),
     });
-    await runOutsideRunFenceScope(() =>
-      emitErrorEvent(
-        this.#executionStreamBus.forRun(this.#agent.__usesSharedRunLog()).pubsub,
-        runId,
-        error,
-        generation,
-        shouldRejectStream(error) ? 'reject' : undefined,
-      ),
-    );
+    const delivery = shouldRejectStream(error) ? ('reject' as const) : undefined;
+    const event = {
+      type: AgentStreamEventTypes.ERROR,
+      runId,
+      data: {
+        error: { ...(error instanceof MastraError ? { id: error.id } : {}), name: error.name, message: error.message },
+        ...(delivery ? { delivery } : {}),
+      },
+    };
+    const publish = () =>
+      runOutsideRunFenceScope(() =>
+        emitErrorEvent(
+          this.#executionStreamBus.forRun(this.#agent.__usesSharedRunLog()).pubsub,
+          runId,
+          error,
+          generation,
+          delivery,
+        ),
+      );
+    await (aroundPublish ? aroundPublish(publish, event) : publish());
   }
 
   /** Ends an execution segment. Backs the agent's `settleExecution` hook, which documents it. */
@@ -665,9 +689,13 @@ export class DurableRunRuntime {
     if (fence && this.#timedOutExecutions.has(fence)) return;
     const totalTimeout = isMastraTimeoutError(error) && error.timeoutType === 'total';
     if (fence && totalTimeout) this.#timedOutExecutions.add(fence);
+    // A workflow that ran ends a produced thread stream from the worker that handled its end. The total deadline is
+    // decided here instead: settling it here settles the run's claim, so the workers' later writes and their settle
+    // are refused, and this process's error is the stream's end. So is a failure before anything was dispatched.
+    const thread = totalTimeout || !outcome.ran ? 'end' : 'none';
     const reportError = async (reported: Error) => {
       try {
-        await this.#hooks.emitError(runId, reported, fence?.generation);
+        await this.#hooks.emitError(runId, reported, fence?.generation, thread);
       } catch (publishError) {
         this.#logger.warn(`Failed to publish error event for run ${runId}`, { runId, error: publishError });
       }

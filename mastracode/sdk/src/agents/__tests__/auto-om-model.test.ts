@@ -46,7 +46,7 @@ describe('Auto memory model follows the credentials resolveModel can use', () =>
     requestContext.set('user', { workosId: 'user-1', organizationId: 'org-1' });
 
     expect(canUseProvider('google', { requestContext })).toBe(false);
-    expect(autoModelFor('anthropic/claude-opus-4-6', requestContext)).toBe('anthropic/claude-haiku-4-5');
+    expect(autoModelFor('anthropic/claude-opus-4-6', requestContext)).toBe('anthropic/claude-haiku-5-5');
   });
 
   it('still picks Gemini for a local user whose Google key is only in the environment', () => {
@@ -64,6 +64,6 @@ describe('Auto memory model follows the credentials resolveModel can use', () =>
 
   it('does not treat an empty environment as a usable Google credential', () => {
     expect(canUseProvider('google')).toBe(false);
-    expect(autoModelFor('anthropic/claude-opus-4-6')).toBe('anthropic/claude-haiku-4-5');
+    expect(autoModelFor('anthropic/claude-opus-4-6')).toBe('anthropic/claude-haiku-5-5');
   });
 });

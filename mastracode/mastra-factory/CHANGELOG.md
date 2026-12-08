@@ -1,5 +1,54 @@
 # create-factory
 
+## 0.5.4-alpha.7
+
+### Patch Changes
+
+- Updated dependencies:
+  - mastra@1.42.0-alpha.7
+
+## 0.5.4-alpha.6
+
+### Patch Changes
+
+- Updated dependencies [[`96abf27`](https://github.com/mastra-ai/mastra/commit/96abf2714048d81348c26ab1a859c1184b41062f), [`c2e7f27`](https://github.com/mastra-ai/mastra/commit/c2e7f2788dca4e7414e8900abc7a54cdf4b9cc55), [`86efa1f`](https://github.com/mastra-ai/mastra/commit/86efa1ff06e9863dc8f73955db733bf6037dbc62), [`23b38f5`](https://github.com/mastra-ai/mastra/commit/23b38f561f69b6c97c58d72a5eb9df0d52e19408), [`d41b19d`](https://github.com/mastra-ai/mastra/commit/d41b19de4d1a357f26e92e406fd4ceb1449b7bf7), [`b2291f8`](https://github.com/mastra-ai/mastra/commit/b2291f86f51c916da6ec3a6b6bf60f8c2cf6f853)]:
+  - mastra@1.42.0-alpha.6
+
+## 0.5.4-alpha.5
+
+### Patch Changes
+
+- Updated dependencies [[`f78e6d9`](https://github.com/mastra-ai/mastra/commit/f78e6d9f5668bc8421c58143e399d6ae39f83c6f)]:
+  - mastra@1.42.0-alpha.5
+
+## 0.5.4-alpha.4
+
+### Patch Changes
+
+- Updated dependencies:
+  - mastra@1.42.0-alpha.4
+
+## 0.5.4-alpha.3
+
+### Patch Changes
+
+- Updated dependencies [[`2060a03`](https://github.com/mastra-ai/mastra/commit/2060a034a435451666f8c81a5fb2bc2cb005cba6), [`b8e38b9`](https://github.com/mastra-ai/mastra/commit/b8e38b9de090542c1d2719228fdf805dc3a68581)]:
+  - mastra@1.42.0-alpha.3
+
+## 0.5.4-alpha.2
+
+### Patch Changes
+
+- Updated dependencies [[`7dd3fdf`](https://github.com/mastra-ai/mastra/commit/7dd3fdf131ccfb6e19149f4c5dc7027cd3c1d826)]:
+  - mastra@1.42.0-alpha.2
+
+## 0.5.4-alpha.1
+
+### Patch Changes
+
+- Updated dependencies [[`71528fe`](https://github.com/mastra-ai/mastra/commit/71528fe26b6303be4e3b8ee322c38b512e6fbc4f), [`7187b71`](https://github.com/mastra-ai/mastra/commit/7187b71eef57833784e47a8f0aca13ccb5646d47), [`d33f369`](https://github.com/mastra-ai/mastra/commit/d33f3691440d4fb723899c1b28b25bbed0747a85), [`b19fe20`](https://github.com/mastra-ai/mastra/commit/b19fe20803a1211b524a9a982cf520554421ff73)]:
+  - mastra@1.42.0-alpha.1
+
 ## 0.5.4-alpha.0
 
 ### Patch Changes

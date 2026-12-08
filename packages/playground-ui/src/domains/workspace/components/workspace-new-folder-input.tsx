@@ -30,7 +30,7 @@ export function WorkspaceNewFolderInput({ parent, onDone }: { parent: string; on
   return (
     <>
       <TreeIcon>
-        <FolderIcon className="text-muted-foreground" />
+        <FolderIcon tone="muted" />
       </TreeIcon>
       <input
         type="text"

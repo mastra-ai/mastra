@@ -1,24 +1,12 @@
 import type { Page } from '@playwright/test';
 import { test, expect } from '@playwright/test';
+import { modelTrigger, pickModel } from '../../../__utils__/model-picker';
 import { resetStorage } from '../../../__utils__/reset-storage';
 import { expectCurrentBreadcrumb } from '../../../__utils__/route-header';
 
 // Helper to generate unique scorer names
 function uniqueScorerName(prefix = 'Test Scorer') {
   return `${prefix} ${Date.now().toString(36)}`;
-}
-
-async function selectComboboxOption(page: Page, comboboxIndex: number, preferredOption?: string) {
-  const combobox = page.getByRole('combobox').nth(comboboxIndex);
-  await combobox.click();
-
-  const preferred = preferredOption ? page.getByRole('option', { name: preferredOption }) : null;
-  if (preferred && (await preferred.count()) > 0) {
-    await preferred.click();
-    return;
-  }
-
-  await page.getByRole('option').first().click();
 }
 
 // Helper to fill scorer form fields
@@ -48,12 +36,8 @@ async function fillScorerFields(
     await descInput.fill(options.description);
   }
 
-  if (options.provider !== undefined) {
-    await selectComboboxOption(page, 0, options.provider);
-  }
-
   if (options.model !== undefined) {
-    await selectComboboxOption(page, 1, options.model);
+    await pickModel(page, options.provider ?? '', options.model);
   }
 
   if (options.scoreRangeMin !== undefined) {
@@ -150,47 +134,6 @@ test.describe('CMS create scorer page', () => {
     });
   });
 
-  test.describe('when the scorer provider is not selected', () => {
-    test.beforeEach(async ({ page }) => {
-      await page.goto('/cms/scorers/create');
-    });
-
-    test('shows validation error when provider is not selected', async ({ page }) => {
-      await fillScorerFields(page, {
-        name: uniqueScorerName(),
-        description: 'Test description',
-        instructions: 'Test instructions',
-      });
-
-      await page.getByRole('button', { name: 'Create scorer' }).click();
-
-      await expect(page.getByText(/provider is required/i).or(page.getByText(/fill in all required/i))).toBeVisible({
-        timeout: 5000,
-      });
-    });
-  });
-
-  test.describe('when the scorer model is not selected', () => {
-    test.beforeEach(async ({ page }) => {
-      await page.goto('/cms/scorers/create');
-    });
-
-    test('shows validation error when model is not selected', async ({ page }) => {
-      await fillScorerFields(page, {
-        name: uniqueScorerName(),
-        description: 'Test description',
-        provider: 'OpenAI',
-        instructions: 'Test instructions',
-      });
-
-      await page.getByRole('button', { name: 'Create scorer' }).click();
-
-      await expect(page.getByText(/model is required/i).or(page.getByText(/fill in all required/i))).toBeVisible({
-        timeout: 5000,
-      });
-    });
-  });
-
   test.describe('when the empty scorer form is submitted', () => {
     test.beforeEach(async ({ page }) => {
       await page.goto('/cms/scorers/create');
@@ -257,8 +200,7 @@ test.describe('CMS create scorer page', () => {
       await expect(page.getByRole('textbox', { name: /^Description/ })).toHaveValue(description);
 
       // Verify provider/model selections persisted on the edit page (the fields show the picked values).
-      await expect(page.getByRole('combobox').nth(1)).toHaveValue('OpenAI');
-      await expect(page.getByRole('combobox').nth(2)).toHaveValue('gpt-4o-mini');
+      await expect(modelTrigger(page)).toHaveAttribute('title', 'openai/gpt-4o-mini');
 
       // Verify score range
       await expect(page.getByPlaceholder('Min')).toHaveValue('0');
@@ -351,19 +293,14 @@ test.describe('CMS create scorer page', () => {
     });
   });
 
-  test.describe('when selecting a provider and model', () => {
-    test('provider selection updates available models', async ({ page }) => {
+  test.describe('when picking a model', () => {
+    test("lists a provider's models when searching for it", async ({ page }) => {
       await page.goto('/cms/scorers/create');
 
-      // Select an available provider from the kitchen-sink fixture.
-      await selectComboboxOption(page, 0, 'OpenAI');
+      await modelTrigger(page).click();
+      await page.getByPlaceholder('Search models').fill('OpenAI gpt-4');
 
-      // Open model dropdown
-      const modelCombobox = page.getByRole('combobox').nth(1);
-      await modelCombobox.click();
-
-      // Should have GPT models
-      await expect(page.getByRole('option', { name: /gpt-4/i }).first()).toBeVisible();
+      await expect(page.locator('[role="option"][title^="gpt-4"]').first()).toBeVisible();
     });
   });
 });

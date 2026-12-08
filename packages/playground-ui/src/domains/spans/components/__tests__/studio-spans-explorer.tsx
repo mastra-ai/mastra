@@ -1,28 +1,35 @@
 import type { GetObservabilityCapabilitiesResponse } from '@mastra/client-js';
 import { useObservabilityCapabilities } from '@mastra/react/hooks/capabilities';
+import {
+  useSpanFilterSuggestions,
+  useSpansHistogram,
+  useSpansListSource,
+  useTraceColumnPreferencesStorageKey,
+  useTraceColumnsSupport,
+} from '@mastra/react/hooks/traces';
 import { useMemo } from 'react';
 import type { ReactNode } from 'react';
 import { useSpansFilterBarFields } from '../../hooks/use-spans-filter-bar-fields';
-import { useSpansHistogramQuery } from '../../hooks/use-spans-histogram-query';
-import type { UseSpansHistogramQueryArgs } from '../../hooks/use-spans-histogram-query';
+import { useSpansHistogramRequest } from '../../hooks/use-spans-histogram-request';
+import type { UseSpansHistogramRequestArgs } from '../../hooks/use-spans-histogram-request';
 import { useSpansListRequest, resolveSpansSupport } from '../../hooks/use-spans-list-request';
-import { useSpansListSource } from '../../hooks/use-spans-list-source';
 import type { SpanSelection } from '../../span-selection';
 import { SpansExplorer } from '../spans-explorer';
+import { SessionExpired } from '@/domains/auth/components/session-expired';
 import { useObservabilityListFilters } from '@/domains/observability/hooks/use-observability-list-filters';
 import type { ObservabilityListUrlState } from '@/domains/observability/hooks/use-observability-list-filters';
 import { SPAN_LIST_SORT_FIELDS } from '@/domains/observability/observability-list-url-state';
 import { ObservabilitySavedViews, useObservabilitySavedViews } from '@/domains/observability/saved-views';
 import type { SavedViewColumnsControl } from '@/domains/observability/saved-views';
+import { useHostSavedViewRecords } from '@/domains/observability/saved-views/__tests__/fixtures/use-host-saved-view-records';
 import { ColumnsMenuSkeleton } from '@/domains/traces/components/columns-menu';
 import { TracesPageSkeleton } from '@/domains/traces/components/traces-page-skeleton';
-import { useColumnsMenuSupport } from '@/domains/traces/hooks/use-columns-menu-support';
 import { useTraceColumnPreferences } from '@/domains/traces/hooks/use-trace-column-preferences';
 import { ActionRow } from '@/ds/components/ActionRow';
 
 /*
- * The spans page composed the way Studio composes it: the Studio data hooks, through the Mastra client,
- * feed the explorer's parts, which never fetch themselves. Specs that check Studio end to end render it
+ * The spans page composed the way Studio composes it: the data hooks of `@mastra/react/hooks/traces`, through
+ * the Mastra client, feed the explorer's parts, which never fetch themselves. Specs that check Studio end to end render it
  * against MSW.
  */
 
@@ -67,11 +74,15 @@ function LoadedSpansExplorer({
 }: StudioSpansExplorerProps & { capabilities: GetObservabilityCapabilitiesResponse }) {
   const { withTokenSearch } = resolveSpansSupport(capabilities);
   const filters = useObservabilityListFilters(urlState, { sortFields: SPAN_LIST_SORT_FIELDS, withTokenSearch });
-  const columns = useTraceColumnPreferences({ scope: 'spans' });
+  const columns = useTraceColumnPreferences({
+    scope: 'spans',
+    storageKey: useTraceColumnPreferencesStorageKey('spans'),
+  });
   const { query, where } = useSpansListRequest({ filters, capabilities, columns: columns.preferences });
   const list = useSpansListSource({ query, rolling: filters.rolling, fixedStart: filters.datePreset === 'custom' });
-  const fields = useSpansFilterBarFields({ timeRange: filters.timeRange, withTokenSearch });
-  const columnsMenu = useColumnsMenuSupport({ scope: 'spans' });
+  const suggestions = useSpanFilterSuggestions({ timeRange: filters.timeRange });
+  const fields = useSpansFilterBarFields({ capabilities, suggestions, withTokenSearch });
+  const columnsMenu = useTraceColumnsSupport({ scope: 'spans' });
   // Stable across unrelated renders, so the host's panel can compare it.
   const panelSpans = useMemo(
     () => (list.spans ?? []).map(span => ({ traceId: span.traceId, spanId: span.spanId })),
@@ -128,7 +139,12 @@ function LoadedSpansExplorer({
             </>
           }
           chart={<SpansHistogram timeRange={filters.timeRange} where={where} />}
-          fallback={list.isError && !list.isFetchNextPageError && <SpansExplorer.ListError error={list.error} />}
+          fallback={
+            list.isError &&
+            !list.isFetchNextPageError && (
+              <SpansExplorer.ListError sessionExpired={<SessionExpired />} error={list.error} />
+            )
+          }
         >
           {list.isLoading ? <SpansExplorer.ListSkeleton /> : spansList}
         </SpansExplorer.Body>
@@ -144,8 +160,8 @@ function LoadedSpansExplorer({
 }
 
 /** The histogram with the store's counts: its skeleton while they load, its error when they failed. */
-function SpansHistogram({ timeRange, where }: UseSpansHistogramQueryArgs) {
-  const { data, isLoading, isUpdating, error } = useSpansHistogramQuery({ timeRange, where });
+function SpansHistogram({ timeRange, where }: UseSpansHistogramRequestArgs) {
+  const { data, isLoading, isUpdating, error } = useSpansHistogram(useSpansHistogramRequest({ timeRange, where }));
   if (isLoading) return <SpansExplorer.HistogramSkeleton />;
   if (error) return <SpansExplorer.HistogramError />;
   // The store can't count this window: no chart.
@@ -162,7 +178,8 @@ function SpansSavedViews({
   urlState: ObservabilityListUrlState;
   columns: SavedViewColumnsControl;
 }) {
-  const views = useObservabilitySavedViews({ page: 'spans', ...urlState, columns });
+  const store = useHostSavedViewRecords('spans');
+  const views = useObservabilitySavedViews({ page: 'spans', store, ...urlState, columns });
   if (!views) return null;
   return <ObservabilitySavedViews page="spans" views={views} />;
 }

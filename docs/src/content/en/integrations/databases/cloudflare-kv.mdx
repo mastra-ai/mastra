@@ -100,11 +100,7 @@ const storageRest = new CloudflareKVStorage({
 
 ### Schema management
 
-The storage implementation handles schema creation and updates automatically. It creates the following tables:
-
-- `threads`: Stores conversation threads
-- `messages`: Stores individual messages
-- `metadata`: Stores additional metadata for threads and messages
+Cloudflare KV is schemaless, so the storage implementation doesn't create tables. Records are stored as keys, as described in [Key structure & namespacing](#key-structure--namespacing).
 
 ### Consistency & propagation
 
@@ -189,7 +185,7 @@ Durable Objects storage uses SQLite under the hood, enabling efficient queries, 
 
 ## Schema management
 
-Both storage implementations handle schema creation and updates automatically. They create the following tables:
+The Durable Objects storage implementation handles schema creation and updates automatically. It creates the following tables:
 
 - `threads`: Stores conversation threads
 - `messages`: Stores individual messages
