@@ -77,6 +77,7 @@ import type { ExecuteFunctionParams } from '../../../../workflows/step';
 import type { DefaultEngineType } from '../../../../workflows/types';
 import { createStep } from '../../../../workflows/workflow';
 import { isDownloadAssetsError } from '../../../message-list/prompt/download-assets';
+import { addRunHookUsage, runHookError, runHookEventId, runHookUsage } from '../../../run-hooks';
 import { startRunStep } from '../../../run-lease-fence';
 import { narrowDurableRunScopeGrant, restoreRunAgentScopes } from '../../../scopes';
 import { createSignal } from '../../../signals';
@@ -110,6 +111,7 @@ import type {
   SerializableDurableState,
 } from '../../types';
 import { leavesOutputProcessorsToCaller } from '../../utils/call-output-processors';
+import { fireDurableRunHooks } from '../../utils/fire-run-hooks';
 import {
   resolveRuntimeDependencies,
   resolveModelFromListEntry,
@@ -122,7 +124,12 @@ import { carriedSpanClocks } from '../shared/iteration-state';
 import { readMessageListState, storeMessageListState } from '../shared/message-list-state';
 import { reportedCost } from '../shared/reported-cost';
 import { loadRunConstants } from '../shared/run-constants';
-import { baseIterationStateSchema, durableOptionsSchema, responseRecordSchema } from '../shared/schemas';
+import {
+  accumulatedUsageSchema,
+  baseIterationStateSchema,
+  durableOptionsSchema,
+  responseRecordSchema,
+} from '../shared/schemas';
 
 /**
  * Detect a run-level budget expiry (`modelSettings.timeout.totalMs`, #21724
@@ -213,6 +220,8 @@ const durableLLMInputSchema = z.object({
   signalPreempted: z.boolean().optional(),
   // Step results from previous iterations, passed to processor hooks as `steps`
   accumulatedSteps: z.array(z.any()).optional(),
+  // Usage of the run's earlier steps, reported with a failure that ends the run here
+  accumulatedUsage: accumulatedUsageSchema.optional(),
 });
 
 /**
@@ -368,19 +377,15 @@ export function createDurableLLMExecutionStep(_options?: DurableLLMExecutionStep
         stepSegment: getStepSegment(runId, params.requestContext),
         logger,
       });
+      const runRequestContext = () =>
+        restoreRequestContext(typedInput.requestContextEntries, params.requestContext, liveRequestContext, scopeGrant);
       const decisionCallbacks = await resolveRunDecisionCallbacks({
         mastra: mastra as Mastra | undefined,
         runId,
         agentId,
         agentVersionId: typedInput.agentVersionId,
         fromDefaults: execOptions?.callbacksFromDefaults,
-        requestContext: () =>
-          restoreRequestContext(
-            typedInput.requestContextEntries,
-            params.requestContext,
-            liveRequestContext,
-            scopeGrant,
-          ),
+        requestContext: runRequestContext,
         logger,
       });
 
@@ -612,11 +617,13 @@ export function createDurableLLMExecutionStep(_options?: DurableLLMExecutionStep
         });
 
         // Emit the deferred error chunk so consumers see it
+        let reportedError: unknown = fatalError;
         if (pubsub) {
           const errorChunk = await processTerminalChunk(
             { type: 'error', runId, from: ChunkFrom.AGENT, payload: { error: fatalError } },
             processed => processed.payload?.error instanceof Error,
           );
+          reportedError = errorChunk.chunk.payload.error;
           await emitChunkEvent(
             pubsub,
             runId,
@@ -655,6 +662,27 @@ export function createDurableLLMExecutionStep(_options?: DurableLLMExecutionStep
             });
           }
         }
+
+        // The run ends here, before its FINISH reports the failure to the caller. The failed attempt's own
+        // usage is added to the run's usage so far.
+        await fireDurableRunHooks(
+          {
+            mastra: mastra as Mastra | undefined,
+            runId,
+            agentId,
+            agentVersionId: typedInput.agentVersionId,
+            threadId: typedInput.state?.threadId,
+            resourceId: typedInput.state?.resourceId,
+            requestContext: runRequestContext,
+            logger,
+          },
+          'onError',
+          runHookEventId(runId, 'error'),
+          () => ({
+            error: runHookError(reportedError),
+            totalUsage: addRunHookUsage(runHookUsage(typedInput.accumulatedUsage), runHookUsage(attemptUsage)),
+          }),
+        );
 
         return {
           ...(await storeStepTranscript()),

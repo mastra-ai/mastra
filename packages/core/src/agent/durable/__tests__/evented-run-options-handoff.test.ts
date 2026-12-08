@@ -6,6 +6,7 @@
  *   for one the call replaced: a call that passed its own error processors gets none of the Agent's.
  * - Decision callbacks the run took from the Agent's `defaultOptions` (`stopWhen`, `prepareStep`,
  *   `requireToolApproval`, `onIterationComplete`) apply on every process.
+ * - Run hooks on the Agent and on Mastra report each step from the process that ran it, once.
  *
  * Two Mastra instances share one storage and one pubsub. A starts the run and reads its stream; to
  * hand the rest of the run to B, A stops its workers while its first model step is still running.
@@ -20,11 +21,14 @@ import { InMemoryServerCache } from '../../../cache';
 import { EventEmitterPubSub } from '../../../events/event-emitter';
 import { noopLogger } from '../../../logger/noop-logger';
 import { Mastra } from '../../../mastra';
+import { MockMemory } from '../../../memory/mock';
 import type { ErrorProcessor, InputProcessor, OutputProcessor } from '../../../processors';
 import { ModelSelectionProcessor, TokenLimiter } from '../../../processors';
+import { RequestContext } from '../../../request-context';
 import { InMemoryStore } from '../../../storage';
 import { createTool } from '../../../tools';
 import { Agent } from '../../agent';
+import type { RunHooks } from '../../run-hooks';
 import type { AgentConfig, PublicAgentExecutionOptions } from '../../types';
 
 /**
@@ -113,6 +117,9 @@ describe('evented run whose later steps run on a process that did not start it',
       inputProcessors?: InputProcessor[];
       outputProcessors?: OutputProcessor[];
       defaultOptions?: AgentConfig['defaultOptions'];
+      memory?: AgentConfig['memory'];
+      runHooks?: RunHooks;
+      mastraRunHooks?: RunHooks;
     };
     streamOptions: Record<string, unknown>;
   }) {
@@ -128,7 +135,16 @@ describe('evented run whose later steps run on a process that did not start it',
       { failAfterFirst, text },
     );
     const instance = (host: string) => {
-      const { model, errorProcessors, inputProcessors, outputProcessors, defaultOptions } = agentConfig(host, llm);
+      const {
+        model,
+        errorProcessors,
+        inputProcessors,
+        outputProcessors,
+        defaultOptions,
+        memory,
+        runHooks,
+        mastraRunHooks,
+      } = agentConfig(host, llm);
       const agent = new Agent({
         id: 'call-options-agent',
         name: 'Call options agent',
@@ -146,9 +162,18 @@ describe('evented run whose later steps run on a process that did not start it',
         inputProcessors,
         outputProcessors,
         defaultOptions,
+        memory,
+        runHooks,
         durable: { executionEngine: 'evented' },
       });
-      const mastra = new Mastra({ agents: { 'call-options-agent': agent }, storage, pubsub, cache, logger: false });
+      const mastra = new Mastra({
+        agents: { 'call-options-agent': agent },
+        storage,
+        pubsub,
+        cache,
+        logger: false,
+        runHooks: mastraRunHooks,
+      });
       cleanup.push(() => mastra.shutdown());
       return mastra;
     };
@@ -159,9 +184,12 @@ describe('evented run whose later steps run on a process that did not start it',
 
     const output = await a.getAgent('call-options-agent').stream('Take a note.', streamOptions);
     const chunks: any[] = [];
+    let streamError: Error | undefined;
     const read = (async () => {
       for await (const chunk of output.fullStream) chunks.push(chunk);
-    })();
+    })().catch(error => {
+      streamError = error;
+    });
     if (handOff) {
       await modelStarted;
       // A stops consuming workflow events before its model step publishes the tool step.
@@ -173,7 +201,7 @@ describe('evented run whose later steps run on a process that did not start it',
     }
     await read;
     const warnings = warn.mock.calls.map(([message]) => String(message));
-    return { chunks, modelCalls: calls(), warnings };
+    return { chunks, streamError, modelCalls: calls(), warnings, runId: output.runId };
   }
 
   describe('options passed to the call', () => {
@@ -321,50 +349,6 @@ describe('evented run whose later steps run on a process that did not start it',
     });
   });
 
-  describe("processors from the Agent's defaultOptions", () => {
-    const defaultsRun = async ({ handOff, failAfterFirst }: { handOff: boolean; failAfterFirst: boolean }) => {
-      const ran: string[] = [];
-      const result = await run({
-        handOff,
-        failAfterFirst,
-        agentConfig: host => ({
-          inputProcessors: [inputRecorder('agent-input', ran, host)],
-          errorProcessors: [recorder('agent-errors', ran, host)],
-          defaultOptions: {
-            inputProcessors: [inputRecorder('default-input', ran, host)],
-            errorProcessors: [recorder('default-errors', ran, host)],
-          },
-        }),
-        streamOptions: { maxSteps: 2 },
-      });
-      const handOffWarnings = result.warnings.filter(message =>
-        message.includes('continues in a process that did not start it'),
-      );
-      return { ...result, ran, handOffWarnings };
-    };
-
-    const where = [
-      { where: 'when one process runs every step', handOff: false, later: 'A' },
-      { where: 'on the other process', handOff: true, later: 'B' },
-    ];
-
-    it.each(where)("runs the input processors in place of the Agent's $where", async ({ handOff, later }) => {
-      const { modelCalls, ran, handOffWarnings } = await defaultsRun({ handOff, failAfterFirst: false });
-
-      expect(modelCalls).toBe(2);
-      expect(ran).toEqual(['default-input@A:0', `default-input@${later}:1`]);
-      expect(handOffWarnings).toEqual([]);
-    });
-
-    it.each(where)("runs the error processors in place of the Agent's $where", async ({ handOff, later }) => {
-      const { chunks, ran, handOffWarnings } = await defaultsRun({ handOff, failAfterFirst: true });
-
-      expect(chunks.some(chunk => chunk.type === 'error')).toBe(true);
-      expect(ran).toEqual(['default-input@A:0', `default-input@${later}:1`, `default-errors@${later}`]);
-      expect(handOffWarnings).toEqual([]);
-    });
-  });
-
   describe("decision callbacks from the Agent's defaultOptions", () => {
     const defaultsRun = async ({
       handOff,
@@ -447,6 +431,208 @@ describe('evented run whose later steps run on a process that did not start it',
 
       expect(result.modelCalls).toBe(2);
       expect(result.prepared).toEqual(['0@call']);
+    });
+  });
+
+  describe("processors from the Agent's defaultOptions", () => {
+    const defaultsRun = async ({ handOff, failAfterFirst }: { handOff: boolean; failAfterFirst: boolean }) => {
+      const ran: string[] = [];
+      const result = await run({
+        handOff,
+        failAfterFirst,
+        agentConfig: host => ({
+          inputProcessors: [inputRecorder('agent-input', ran, host)],
+          errorProcessors: [recorder('agent-errors', ran, host)],
+          defaultOptions: {
+            inputProcessors: [inputRecorder('default-input', ran, host)],
+            errorProcessors: [recorder('default-errors', ran, host)],
+          },
+        }),
+        streamOptions: { maxSteps: 2 },
+      });
+      const handOffWarnings = result.warnings.filter(message =>
+        message.includes('continues in a process that did not start it'),
+      );
+      return { ...result, ran, handOffWarnings };
+    };
+
+    const where = [
+      { where: 'when one process runs every step', handOff: false, later: 'A' },
+      { where: 'on the other process', handOff: true, later: 'B' },
+    ];
+
+    it.each(where)("runs the input processors in place of the Agent's $where", async ({ handOff, later }) => {
+      const { modelCalls, ran, handOffWarnings } = await defaultsRun({ handOff, failAfterFirst: false });
+
+      expect(modelCalls).toBe(2);
+      expect(ran).toEqual(['default-input@A:0', `default-input@${later}:1`]);
+      expect(handOffWarnings).toEqual([]);
+    });
+
+    it.each(where)("runs the error processors in place of the Agent's $where", async ({ handOff, later }) => {
+      const { chunks, ran, handOffWarnings } = await defaultsRun({ handOff, failAfterFirst: true });
+
+      expect(chunks.some(chunk => chunk.type === 'error')).toBe(true);
+      expect(ran).toEqual(['default-input@A:0', `default-input@${later}:1`, `default-errors@${later}`]);
+      expect(handOffWarnings).toEqual([]);
+    });
+  });
+
+  describe('run hooks on the Agent and on Mastra', () => {
+    const titleModel = new MockLanguageModelV2({
+      doGenerate: async () => ({
+        content: [{ type: 'text', text: 'Note Title' }],
+        finishReason: 'stop',
+        usage: { inputTokens: 1, outputTokens: 1, totalTokens: 2 },
+        warnings: [],
+        rawCall: { rawPrompt: null, rawSettings: {} },
+      }),
+    });
+
+    const recording =
+      (log: { entry: string; event: any }[]) =>
+      (level: string, process: string): RunHooks => {
+        const record = (hook: keyof RunHooks) => (event: any) => {
+          log.push({ entry: `${level}:${hook}@${process}`, event });
+        };
+        return {
+          onStepFinish: record('onStepFinish'),
+          onFinish: record('onFinish'),
+          onError: record('onError'),
+          onSuspend: record('onSuspend'),
+          onTitleGenerated: record('onTitleGenerated'),
+        };
+      };
+
+    it.each([
+      { handOff: false, host: 'A' },
+      { handOff: true, host: 'B' },
+    ])('report each step once, from the process that ran it (hand off: $handOff)', async ({ handOff, host }) => {
+      const log: { entry: string; event: any }[] = [];
+      const hooks = recording(log);
+      // Both processes share the memory's storage, as servers share one database.
+      const memory = new MockMemory({
+        options: { generateTitle: { model: titleModel as unknown as LanguageModelV2, emitEvent: true } },
+      });
+
+      const { chunks, runId } = await run({
+        handOff,
+        failAfterFirst: false,
+        agentConfig: process => ({
+          defaultOptions: { maxSteps: 5, stopWhen: stepCountIs(2) },
+          memory,
+          runHooks: hooks('agent', process),
+          mastraRunHooks: hooks('mastra', process),
+        }),
+        streamOptions: {
+          memory: { thread: 'thread-hooks', resource: 'user-1' },
+          requestContext: new RequestContext([['tenant', 'acme']]),
+        },
+      });
+
+      // The title is saved alongside the finish, so its hooks may run on either side of onFinish.
+      const reports = log.filter(({ entry }) => !entry.includes('onTitleGenerated'));
+      expect(reports.map(({ entry }) => entry)).toEqual([
+        `mastra:onStepFinish@${host}`,
+        `agent:onStepFinish@${host}`,
+        `mastra:onStepFinish@${host}`,
+        `agent:onStepFinish@${host}`,
+        `mastra:onFinish@${host}`,
+        `agent:onFinish@${host}`,
+      ]);
+      expect(reports.map(({ event }) => event.eventId)).toEqual([
+        `${runId}:step:1`,
+        `${runId}:step:1`,
+        `${runId}:step:2`,
+        `${runId}:step:2`,
+        `${runId}:finish`,
+        `${runId}:finish`,
+      ]);
+      expect(reports.map(({ event }) => event.totalUsage.totalTokens)).toEqual([2, 2, 4, 4, 4, 4]);
+      expect(reports[2]!.event).toMatchObject({
+        finishReason: 'tool-calls',
+        toolCalls: [{ toolCallId: 'call-2', toolName: 'note', args: { text: 'hi' } }],
+        toolResults: [{ toolCallId: 'call-2', toolName: 'note', result: { noted: 'hi' } }],
+        usage: { inputTokens: 1, outputTokens: 1, totalTokens: 2 },
+      });
+      for (const { event } of log) {
+        expect(event).toMatchObject({
+          runId,
+          agentId: 'call-options-agent',
+          threadId: 'thread-hooks',
+          resourceId: 'user-1',
+        });
+        expect(event.requestContext.get('tenant')).toBe('acme');
+      }
+
+      await vi.waitFor(() =>
+        expect(log.filter(({ entry }) => entry.includes('onTitleGenerated')).map(({ entry }) => entry)).toEqual([
+          `mastra:onTitleGenerated@${host}`,
+          `agent:onTitleGenerated@${host}`,
+        ]),
+      );
+      expect(log.find(({ entry }) => entry.includes('onTitleGenerated'))!.event).toMatchObject({
+        eventId: `${runId}:title`,
+        title: 'Note Title',
+      });
+      // The stream that started the run still gets the title, whichever process generated it.
+      expect(chunks.find(chunk => chunk.type === 'data-thread-title')?.data).toEqual({
+        threadId: 'thread-hooks',
+        title: 'Note Title',
+      });
+    });
+
+    it('report a step that fails on the other process once, from that process', async () => {
+      const log: { entry: string; event: any }[] = [];
+      const hooks = recording(log);
+
+      const { chunks, runId } = await run({
+        handOff: true,
+        failAfterFirst: true,
+        agentConfig: process => ({ runHooks: hooks('agent', process), mastraRunHooks: hooks('mastra', process) }),
+        streamOptions: {},
+      });
+
+      expect(chunks.some(chunk => chunk.type === 'error')).toBe(true);
+      expect(log.map(({ entry }) => entry)).toEqual([
+        'mastra:onStepFinish@B',
+        'agent:onStepFinish@B',
+        'mastra:onError@B',
+        'agent:onError@B',
+      ]);
+      expect(log[3]!.event).toMatchObject({
+        eventId: `${runId}:error`,
+        error: { name: 'AI_APICallError', message: 'Invalid request' },
+        totalUsage: { inputTokens: 1, outputTokens: 1, totalTokens: 2 },
+      });
+    });
+
+    it('report a run whose stopWhen throws on the other process once, and end its stream with the error', async () => {
+      const log: { entry: string; event: any }[] = [];
+      const hooks = recording(log);
+      const evaluated: string[] = [];
+
+      const { streamError, runId } = await run({
+        handOff: true,
+        failAfterFirst: false,
+        agentConfig: process => ({
+          defaultOptions: {
+            maxSteps: 5,
+            stopWhen: () => {
+              evaluated.push(process);
+              throw new Error('stop condition broke');
+            },
+          },
+          runHooks: hooks('agent', process),
+        }),
+        streamOptions: {},
+      });
+
+      expect(evaluated).toEqual(['B']);
+      expect(streamError?.message).toContain('stop condition broke');
+      // The starting process is still there, so it settles the failed run and reports it.
+      expect(log.map(({ entry }) => entry)).toEqual(['agent:onError@A']);
+      expect(log[0]!.event).toMatchObject({ eventId: `${runId}:error`, error: { message: 'stop condition broke' } });
     });
   });
 });

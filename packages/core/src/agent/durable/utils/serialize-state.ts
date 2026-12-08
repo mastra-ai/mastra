@@ -322,6 +322,7 @@ export function serializeDurableOptions(options: {
   callOutputProcessors?: boolean;
   callOnlyOptions?: string[];
   callbacksFromDefaults?: string[];
+  streamThreadTitle?: boolean;
   providerOptions?: SerializableDurableOptions['providerOptions'];
   structuredOutput?: SerializableDurableOptions['structuredOutput'];
   skipBgTaskWait?: boolean;
@@ -367,6 +368,7 @@ export function serializeDurableOptions(options: {
     callOutputProcessors: options.callOutputProcessors,
     callOnlyOptions: options.callOnlyOptions,
     callbacksFromDefaults: options.callbacksFromDefaults,
+    streamThreadTitle: options.streamThreadTitle,
     providerOptions: options.providerOptions,
     structuredOutput: options.structuredOutput,
     skipBgTaskWait: options.skipBgTaskWait,

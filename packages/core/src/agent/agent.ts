@@ -330,6 +330,7 @@ import type {
   RunRegistryEntry,
   SerializableModelListEntry,
 } from './durable/types';
+import { fireDurableRunHooks } from './durable/utils/fire-run-hooks';
 import {
   callReplacedErrorProcessors,
   DurableProcessorRebuildError,
@@ -371,6 +372,7 @@ import { createStoredMessageLoader } from './message-list/memory-message-refs';
 import { modelSpanAttributes } from './model-span-attributes';
 import { throwAgentRequestContextValidationError } from './request-context-validation';
 import { buildResumeSpanInput } from './resume-span-input';
+import { runHookError, runHookEventId } from './run-hooks';
 import type { RunHooks } from './run-hooks';
 import { whenRunStepsSettle } from './run-lease-fence';
 import { AGENT_LEASE_RENEW_INTERVAL_MS, AGENT_LEASE_TTL_MS } from './run-ownership';
@@ -14474,6 +14476,25 @@ export class Agent<
       endStep: !evented || !bus || !reachesOtherProcesses(bus),
     });
     const delivery = shouldRejectStream(error) ? ('reject' as const) : undefined;
+    // Before the ERROR event reports the failure to the caller, as on the regular loop.
+    const entry = getRunRegistryEntry(runId, this.#mastra);
+    const claim = getExecutionClaim(entry?.requestContext, runId);
+    const memoryInfo = this.executionRunRegistry.getMemoryInfo(runId);
+    await fireDurableRunHooks(
+      {
+        mastra: this.#mastra,
+        agent: this,
+        runId,
+        agentId: this.id,
+        threadId: memoryInfo?.threadId ?? claim?.threadId,
+        resourceId: memoryInfo?.resourceId ?? claim?.resourceId,
+        requestContext: () => entry?.requestContext ?? new RequestContext(),
+        logger: this.logger,
+      },
+      'onError',
+      runHookEventId(runId, 'error'),
+      () => ({ error: runHookError(error), totalUsage: {} }),
+    );
     const event = {
       type: AgentStreamEventTypes.ERROR,
       runId,

@@ -142,6 +142,7 @@ type PhantomSerializedKeys = Exclude<
   | 'callOutputProcessors' // derived from call-time outputProcessors (replace the agent's own)
   | 'callOnlyOptions' // names of call-time functions/instances that exist only in the starting process
   | 'callbacksFromDefaults' // names of decision callbacks taken from the agent's defaultOptions
+  | 'streamThreadTitle' // derived from the merged memory generateTitle.emitEvent config of a stream() run
   | 'skipBgTaskWait' // derived from _skipBgTaskWait
   | 'agentMaxRetries' // derived from the agent's maxRetries config
   | 'agentMaxRetriesConfigured' // preserves omitted vs explicitly configured maxRetries
