@@ -778,7 +778,8 @@ describe('mountFactoryAuth gate: Platform sign-ins', () => {
       'fetch',
       vi.fn(async (input: string | URL | Request) => {
         const url = String(input instanceof Request ? input.url : input);
-        if (url.endsWith('/auth/me')) {
+        // The browser session and a bearer token both sign the user in.
+        if (url.endsWith('/auth/me') || url.endsWith('/auth/verify')) {
           return Response.json({
             user: { id: 'user_p', email: 'p@example.com', firstName: 'P', lastName: 'P' },
             organizationId: 'org_home',
@@ -796,10 +797,10 @@ describe('mountFactoryAuth gate: Platform sign-ins', () => {
     });
     app.get('/web/factory/projects/p1/work-items', c => c.json({ ok: true }));
     app.post('/web/factory/projects/p1/work-items', c => c.json({ ok: true }));
-    const request = (method: string) =>
+    const request = (method: string, headers: Record<string, string> = {}) =>
       app.request('/web/factory/projects/p1/work-items', {
         method,
-        headers: { Accept: 'application/json', Cookie: 'wos-session=sealed; __Host-wos-session=sealed' },
+        headers: { Accept: 'application/json', Cookie: 'wos-session=sealed; __Host-wos-session=sealed', ...headers },
       });
     return { request };
   }
@@ -812,9 +813,12 @@ describe('mountFactoryAuth gate: Platform sign-ins', () => {
     ]) {
       const { request } = pinnedFactory(orgs);
       for (const method of ['GET', 'POST']) {
-        const refused = await request(method);
-        expect(refused.status).toBe(403);
-        expect(await refused.json()).toEqual({ error: 'forbidden' });
+        // Sending a bearer token alongside the session cookie changes nothing.
+        for (const headers of [{}, { Authorization: 'Bearer platform-token' }]) {
+          const refused = await request(method, headers);
+          expect(refused.status, `${method} ${JSON.stringify(headers)}`).toBe(403);
+          expect(await refused.json()).toEqual({ error: 'forbidden' });
+        }
       }
     }
   });
