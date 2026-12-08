@@ -180,7 +180,19 @@ export function isSessionPreferenceKey(key: string): boolean {
 
 /** Prefix of every thread metadata key holding session preference data. */
 const SESSION_PREFERENCES_KEY_PREFIX = 'sessionPreferences';
-type SessionPreferencesSnapshot = { sessionId: string; savedAt: number } & Record<string, unknown>;
+/**
+ * `savedAt` orders snapshots; `savedAts` records when each value was last changed, which differs
+ * from `savedAt` for a value carried over from an earlier save on the same thread.
+ */
+type SessionPreferencesSnapshot = { sessionId: string; savedAt: number; savedAts?: Record<string, number> } & Record<
+  string,
+  unknown
+>;
+
+function preferenceSavedAt(snapshot: SessionPreferencesSnapshot, key: string): number {
+  const savedAt = snapshot.savedAts?.[key];
+  return typeof savedAt === 'number' ? savedAt : snapshot.savedAt;
+}
 
 /**
  * Per-session thread metadata keys: `sessionPreferences_<hash>` holds the snapshot and
@@ -681,6 +693,7 @@ export class SessionThread {
   #sessionPreferencesRestored = false;
   /** Last snapshot time saved or restored, so each save orders after it even within one millisecond. */
   #sessionPreferencesSavedAt = 0;
+  #pendingPreferenceSaves: Promise<void> = Promise.resolve();
 
   constructor(getResourceId: () => string) {
     this.#getResourceId = getResourceId;
@@ -727,9 +740,10 @@ export class SessionThread {
         if (!snapshot) continue;
         savedAt = Math.max(savedAt, snapshot.savedAt);
         for (const key of SESSION_PERSISTED_STATE_KEYS) {
-          if (snapshot[key] === undefined || snapshot.savedAt <= (keySavedAt[key] ?? -Infinity)) continue;
+          const keyTime = preferenceSavedAt(snapshot, key);
+          if (snapshot[key] === undefined || keyTime <= (keySavedAt[key] ?? -Infinity)) continue;
           values[key] = snapshot[key];
-          keySavedAt[key] = snapshot.savedAt;
+          keySavedAt[key] = keyTime;
         }
       }
       return { found: true, values, savedAt };
@@ -755,14 +769,24 @@ export class SessionThread {
     return Object.keys(values).length > 0 ? values : undefined;
   }
 
-  #sessionPreferencesMetadata(values: Record<string, unknown>): Record<string, unknown> {
+  #sessionPreferencesMetadata(
+    values: Record<string, unknown>,
+    carried?: SessionPreferencesSnapshot,
+  ): Record<string, unknown> {
     const sessionId = this.#owner.identity.getId();
     const keys = this.#sessionPreferenceKeys();
     this.#sessionPreferencesSavedAt = Math.max(Date.now(), this.#sessionPreferencesSavedAt + 1);
-    return {
-      [keys.snapshot]: { ...values, sessionId, savedAt: this.#sessionPreferencesSavedAt },
-      [keys.owner]: sessionId,
-    };
+    const savedAt = this.#sessionPreferencesSavedAt;
+    const snapshot: Record<string, unknown> = { ...values };
+    const savedAts: Record<string, number> = {};
+    for (const key of SESSION_PERSISTED_STATE_KEYS) {
+      if (key in values) savedAts[key] = savedAt;
+      else if (carried?.[key] !== undefined) {
+        snapshot[key] = carried[key];
+        savedAts[key] = preferenceSavedAt(carried, key);
+      }
+    }
+    return { [keys.snapshot]: { ...snapshot, sessionId, savedAt, savedAts }, [keys.owner]: sessionId };
   }
 
   /**
@@ -772,8 +796,34 @@ export class SessionThread {
    */
   async saveSessionPreferences({ threadId }: { threadId: string }): Promise<void> {
     const values = this.#savableSessionPreferences();
-    if (!values || !this.#store?.hasStorage()) return;
-    await this.setSettingsOn({ threadId, settings: this.#sessionPreferencesMetadata(values) });
+    const store = this.#store;
+    if (!values || !store?.hasStorage()) return;
+    if (this.#sessionPreferencesRestored) {
+      await this.setSettingsOn({ threadId, settings: this.#sessionPreferencesMetadata(values) });
+      return;
+    }
+    // Before restoration, the save holds only the keys this session changed. Keep the thread's
+    // other saved values, with the times they were saved, so the partial write can't erase them.
+    // Serialized so a slower read can't let an earlier capture overwrite a later one.
+    const save = this.#pendingPreferenceSaves.then(async () => {
+      const thread = await (store.getStorageById ?? store.getById)({ threadId });
+      const carried = readSessionPreferences(
+        thread?.metadata,
+        this.#sessionPreferenceKeys().snapshot,
+        this.#owner.identity.getId(),
+      );
+      await this.setSettingsOn({ threadId, settings: this.#sessionPreferencesMetadata(values, carried) });
+    });
+    this.#pendingPreferenceSaves = save.catch(() => {});
+    await save;
+  }
+
+  /**
+   * Restore this session's saved preferences without binding a thread, as a durable worker does
+   * when it rebuilds a session for one step.
+   */
+  async restoreSessionPreferences(): Promise<void> {
+    await this.#restoreSessionPreferences(() => true);
   }
 
   /**

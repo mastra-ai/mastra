@@ -3226,7 +3226,12 @@ export class AgentController<TState = {}> {
     // session was already hydrated when this process first rebuilt it, or is the live session
     // itself. Hydration runs before buildRequestContext because the controller entry snapshots
     // state when it is built.
-    if (!reused) await this.#notifyWorkerRestore(session);
+    if (!reused) {
+      // The session isn't bound to a thread here, so restore its saved Auto-approve and smart
+      // editing directly; otherwise the view would report the defaults.
+      await session.thread.restoreSessionPreferences();
+      await this.#notifyWorkerRestore(session);
+    }
     const restored = await this.buildRequestContext(session, requestContext, {
       resourceId,
       threadId,

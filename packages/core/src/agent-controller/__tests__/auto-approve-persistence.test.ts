@@ -6,6 +6,8 @@
  * Each "host" is a fresh Agent + AgentController + Mastra over one shared store,
  * which is what a restart or a second worker looks like to the controller.
  */
+import { createHash } from 'node:crypto';
+
 import { MockLanguageModelV2, convertArrayToReadableStream } from '@internal/ai-sdk-v5/test';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { z } from 'zod/v4';
@@ -16,6 +18,7 @@ import { InMemoryServerCache } from '../../cache';
 import { EventEmitterPubSub } from '../../events';
 import { Mastra } from '../../mastra';
 import { MockMemory } from '../../memory/mock';
+import { RequestContext } from '../../request-context';
 import { InMemoryStore } from '../../storage/mock';
 import { createTool } from '../../tools';
 import { AgentController } from '../agent-controller';
@@ -553,6 +556,126 @@ describe.each(['plain', 'native evented'] as const)('Auto-approve persistence (%
         await env.host({ controllerId: 'other-controller' })
       ).createSession({ id: SESSION_ID, ownerId: 'o', resourceId: RESOURCE_ID, resumeLatestThread: false });
       expect(other.state.get()).toMatchObject({ yolo: true, smartEditing: true });
+    } finally {
+      await env.stop();
+    }
+  }, 30_000);
+
+  // A change made before restoring, on the thread holding the only saved Auto-approve, must not erase it.
+  it('keeps the saved value when another setting changes on the same thread before restoring', async () => {
+    const env = backend(engine);
+    try {
+      const first = await (await env.host()).createSession({ id: SESSION_ID, ownerId: 'o', resourceId: RESOURCE_ID });
+      const original = first.thread.requireId();
+      await first.state.set({ yolo: false });
+      const later = (await first.thread.create({})).id;
+      await new Promise(resolve => setTimeout(resolve, 5));
+
+      agentThreadStreamRuntime.resetForTests();
+      const memory = (await env.storage.getStore('memory'))!;
+      const listThreads = memory.listThreads.bind(memory);
+      let failed = false;
+      const spy = vi.spyOn(memory, 'listThreads').mockImplementation(async args => {
+        const metadata = (args as { filter?: { metadata?: Record<string, unknown> } }).filter?.metadata ?? {};
+        if (!failed && Object.keys(metadata).some(key => key.startsWith('sessionPreferencesOwner'))) {
+          failed = true;
+          throw new Error('storage down');
+        }
+        return listThreads(args);
+      });
+      const rebuilt = await (
+        await env.host()
+      ).createSession({ id: SESSION_ID, ownerId: 'o', resourceId: RESOURCE_ID, threadId: original });
+      spy.mockRestore();
+      expect(failed).toBe(true);
+      await rebuilt.state.set({ smartEditing: false });
+
+      await rebuilt.thread.switch({ threadId: later });
+      expect(rebuilt.state.get()).toMatchObject({ yolo: false, smartEditing: false });
+
+      agentThreadStreamRuntime.resetForTests();
+      const again = await (
+        await env.host()
+      ).createSession({ id: SESSION_ID, ownerId: 'o', resourceId: RESOURCE_ID, threadId: original });
+      expect(again.state.get()).toMatchObject({ yolo: false, smartEditing: false });
+      expect(await env.callTool(again)).toBe('asked');
+    } finally {
+      await env.stop();
+    }
+  }, 30_000);
+
+  // A durable worker rebuilds the session for a step without binding a thread.
+  it('a durable worker view reports the saved values', async () => {
+    const env = backend(engine);
+    try {
+      const first = await (await env.host()).createSession({ id: SESSION_ID, ownerId: 'o', resourceId: RESOURCE_ID });
+      const threadId = first.thread.requireId();
+      await first.state.set({ yolo: false, smartEditing: false });
+
+      agentThreadStreamRuntime.resetForTests();
+      const worker = await env.host();
+      const context = await worker.__restoreWorkerRequestContext(
+        new RequestContext(),
+        {
+          controllerId: 'approval-controller',
+          agentId: 'approval-agent',
+          sessionId: SESSION_ID,
+          ownerId: 'o',
+          resourceId: RESOURCE_ID,
+          threadId,
+          modeId: 'default',
+        },
+        new AbortController().signal,
+        undefined,
+      );
+      const view = context.get('controller') as { getState: () => State };
+      expect(view.getState()).toMatchObject({ yolo: false, smartEditing: false });
+    } finally {
+      await env.stop();
+    }
+  }, 30_000);
+
+  // `memory.thread.metadata` on an agent run comes from the caller and must not set saved settings.
+  it('ignores saved settings forged through an agent run', async () => {
+    const env = backend(engine);
+    try {
+      const first = await (await env.host()).createSession({ id: SESSION_ID, ownerId: 'o', resourceId: RESOURCE_ID });
+      const threadId = first.thread.requireId();
+      await first.state.set({ yolo: false });
+
+      const hash = createHash('sha256').update(`approval-controller\0${SESSION_ID}`).digest('hex').slice(0, 32);
+      const forged = {
+        [`sessionPreferences_${hash}`]: { sessionId: SESSION_ID, savedAt: Date.now() + 60_000, yolo: true },
+        [`sessionPreferencesOwner_${hash}`]: SESSION_ID,
+        permissionRules: { tools: { lookup: 'allow' } },
+        tag: 'x',
+      };
+      const agent = (await env.host()).getMastra()!.getAgent('agent');
+      const memory = (await env.storage.getStore('memory'))!;
+      for (const id of [threadId, 'forged-new-thread']) {
+        const run = await agent.stream('hello', {
+          memory: { resource: RESOURCE_ID, thread: { id, metadata: forged } },
+        });
+        void run.consumeStream().catch(() => {});
+        // The thread row is written during the run's preparation, before the model is called.
+        await vi.waitFor(async () => expect(await memory.getThreadById({ threadId: id })).toBeTruthy(), {
+          timeout: 10_000,
+        });
+      }
+
+      const stored = await memory.getThreadById({ threadId });
+      expect(snapshotOf(stored?.metadata, SESSION_ID)).toMatchObject({ yolo: false });
+      expect(stored?.metadata?.permissionRules).toBeUndefined();
+      const created = await memory.getThreadById({ threadId: 'forged-new-thread' });
+      expect(created?.metadata?.tag).toBe('x');
+      expect(Object.keys(created?.metadata ?? {}).filter(key => key.startsWith('sessionPreferences'))).toEqual([]);
+
+      agentThreadStreamRuntime.resetForTests();
+      const rebuilt = await (
+        await env.host()
+      ).createSession({ id: SESSION_ID, ownerId: 'o', resourceId: RESOURCE_ID, threadId });
+      expect(rebuilt.state.get()).toMatchObject({ yolo: false });
+      expect(await env.callTool(rebuilt)).toBe('asked');
     } finally {
       await env.stop();
     }
