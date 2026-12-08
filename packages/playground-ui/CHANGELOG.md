@@ -1,5 +1,28 @@
 # @mastra/playground-ui
 
+## 73.0.0-alpha.10
+
+### Minor Changes
+
+- The RuleBuilder can test the items of an array field. An array field offers "any item where" and "every item where", with the item conditions shown below the rule: a field picker for object items, or the item itself for plain values. Array fields also offer `contains`, `not contains`, `exists` and `not exists`, and an array of arrays starts its item conditions on `contains`. ([#32024](https://github.com/mastra-ai/mastra/pull/32024))
+
+  Array fields no longer offer a dotted path into their items or `in` / `not in`. Neither tested the items, so each gave the same answer whatever the array held.
+
+### Patch Changes
+
+- Fixed the Factory card stage bar starting or stopping work on a card after a single click. The arrows beside the stage name look like links to view a phase, so a stray click could start a run or stop one. A move into a phase where Factory works on the card, or into a phase that ends the card, now opens a dialog that names both phases and says what the move does. The card moves only after you confirm. Moves that just park the card in a waiting phase still happen right away. Hosts choose which phases need confirmation by setting `confirmMove` on a `CardStagePhase`. ([#32750](https://github.com/mastra-ai/mastra/pull/32750))
+
+  Fixes #32302
+
+- Fixed trace and span dashboard charts over 7 or 14 days failing with "Couldn't load this data". These charts now show as many of their top groups as the server allows instead of erroring. Fixes [#32804](https://github.com/mastra-ai/mastra/issues/32804). ([#32802](https://github.com/mastra-ai/mastra/pull/32802))
+
+- Updated dependencies [[`eb84cbd`](https://github.com/mastra-ai/mastra/commit/eb84cbd79af80c0748498131a848f4b269cf59e6), [`9f69314`](https://github.com/mastra-ai/mastra/commit/9f6931419805733adb7f25061b3fe43b5184373e), [`7e32655`](https://github.com/mastra-ai/mastra/commit/7e326558c1bdec0b80c84a5cc8842f33aa8a2873), [`7e32655`](https://github.com/mastra-ai/mastra/commit/7e326558c1bdec0b80c84a5cc8842f33aa8a2873), [`7e32655`](https://github.com/mastra-ai/mastra/commit/7e326558c1bdec0b80c84a5cc8842f33aa8a2873), [`d31b8a4`](https://github.com/mastra-ai/mastra/commit/d31b8a4737b06d5cfd94afb865e2d3e0c1e07c24), [`0258b67`](https://github.com/mastra-ai/mastra/commit/0258b6754b4dceece5d28f90ba1724f75abefdee), [`cfc94ad`](https://github.com/mastra-ai/mastra/commit/cfc94ad261e873e244e950d06590ef8fc4e6bc6c), [`9b115fe`](https://github.com/mastra-ai/mastra/commit/9b115feb9d0d0f375d82f9bb075ca574ec90651b), [`975fb0d`](https://github.com/mastra-ai/mastra/commit/975fb0dec6235ba9841c42b4a3c7b9d2a0bd20f6), [`975fb0d`](https://github.com/mastra-ai/mastra/commit/975fb0dec6235ba9841c42b4a3c7b9d2a0bd20f6), [`9f69314`](https://github.com/mastra-ai/mastra/commit/9f6931419805733adb7f25061b3fe43b5184373e)]:
+  - @mastra/core@1.88.0-alpha.10
+  - @mastra/client-js@1.64.0-alpha.10
+  - @mastra/react@1.18.0-alpha.10
+  - @mastra/memory@1.43.0-alpha.7
+  - @mastra/ai-sdk@1.12.3-alpha.0
+
 ## 73.0.0-alpha.9
 
 ### Minor Changes

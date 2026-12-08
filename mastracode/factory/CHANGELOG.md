@@ -1,5 +1,23 @@
 # @mastra/factory
 
+## 0.33.0-alpha.10
+
+### Patch Changes
+
+- Fixed the Files and Changes panels of a session saying the sandbox isn't running after a server restart, on another replica, or after an idle session was unloaded. On Platform and E2B sandboxes they now show the session's files and changes without waking the workspace first. ([#32749](https://github.com/mastra-ai/mastra/pull/32749))
+
+- Fixed Factory sessions forgetting session state after a server restart or an idle unload. The agent still knows the pull request it opened. A setup command that already failed is not run again on every start. The agent is now told when its sandbox runs on a new VM, so it can check for lost work. A setup command that runs past the 15 minute limit now counts as failed instead of delaying every later start. ([#32746](https://github.com/mastra-ai/mastra/pull/32746))
+
+- Fixed session messages past the rate cap being lost on a restart or deploy. They now wait in the notification store instead of server memory and are delivered after the restart, usually within about a minute of the time the sender was given, as long as the storage has the schedules domain, which every bundled storage has. A session still gets 10 delivery slots per 10 minutes on one session thread, but after a dispatcher outage overdue messages can arrive together. With auth disabled, a held message for a session that isn't loaded waits until something else loads that session. ([#32747](https://github.com/mastra-ai/mastra/pull/32747))
+
+  The agent controller notifications route (`POST /api/agent-controller/:controllerId/sessions/:sessionId/notifications`) now answers 403 to a notification with source `factory-session`. Only Factory's messaging tools can send those, so a caller can no longer forge messages that count against another session's rate cap.
+
+- Updated dependencies [[`d31b8a4`](https://github.com/mastra-ai/mastra/commit/d31b8a4737b06d5cfd94afb865e2d3e0c1e07c24), [`eb84cbd`](https://github.com/mastra-ai/mastra/commit/eb84cbd79af80c0748498131a848f4b269cf59e6), [`0258b67`](https://github.com/mastra-ai/mastra/commit/0258b6754b4dceece5d28f90ba1724f75abefdee), [`9f69314`](https://github.com/mastra-ai/mastra/commit/9f6931419805733adb7f25061b3fe43b5184373e), [`7e32655`](https://github.com/mastra-ai/mastra/commit/7e326558c1bdec0b80c84a5cc8842f33aa8a2873), [`7e32655`](https://github.com/mastra-ai/mastra/commit/7e326558c1bdec0b80c84a5cc8842f33aa8a2873), [`7e32655`](https://github.com/mastra-ai/mastra/commit/7e326558c1bdec0b80c84a5cc8842f33aa8a2873), [`ea6960b`](https://github.com/mastra-ai/mastra/commit/ea6960b02b524ea181d7426e3f2e8d72b69277ff), [`cfc94ad`](https://github.com/mastra-ai/mastra/commit/cfc94ad261e873e244e950d06590ef8fc4e6bc6c), [`9b115fe`](https://github.com/mastra-ai/mastra/commit/9b115feb9d0d0f375d82f9bb075ca574ec90651b), [`d31b8a4`](https://github.com/mastra-ai/mastra/commit/d31b8a4737b06d5cfd94afb865e2d3e0c1e07c24), [`975fb0d`](https://github.com/mastra-ai/mastra/commit/975fb0dec6235ba9841c42b4a3c7b9d2a0bd20f6), [`9f69314`](https://github.com/mastra-ai/mastra/commit/9f6931419805733adb7f25061b3fe43b5184373e)]:
+  - @mastra/code-sdk@1.23.0-alpha.10
+  - @mastra/core@1.88.0-alpha.10
+  - @mastra/platform-workspace@2.0.0-alpha.2
+  - @mastra/mcp@2.13.0-alpha.1
+
 ## 0.33.0-alpha.9
 
 ### Minor Changes

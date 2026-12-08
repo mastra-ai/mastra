@@ -1,5 +1,16 @@
 # @mastra/pg
 
+## 1.40.0-alpha.5
+
+### Patch Changes
+
+- Timeline item links no longer go stale when two link refreshes overlap. Each timeline item now keeps a link revision that every link write checks and moves on. A refresh that resolved its links before a newer write (a page created or renamed meanwhile, or the timeline moved to another scope) no longer overwrites that newer write; it resolves again once instead. LibSQL and Postgres add the column on startup, at 0 for stored items. ([#32776](https://github.com/mastra-ai/mastra/pull/32776))
+
+  Upgrade `@mastra/core`, `@mastra/libsql` and `@mastra/pg` together: a newer `@mastra/core` with an older LibSQL or Postgres store fails every timeline item link refresh.
+
+- Updated dependencies [[`eb84cbd`](https://github.com/mastra-ai/mastra/commit/eb84cbd79af80c0748498131a848f4b269cf59e6), [`7e32655`](https://github.com/mastra-ai/mastra/commit/7e326558c1bdec0b80c84a5cc8842f33aa8a2873), [`7e32655`](https://github.com/mastra-ai/mastra/commit/7e326558c1bdec0b80c84a5cc8842f33aa8a2873), [`7e32655`](https://github.com/mastra-ai/mastra/commit/7e326558c1bdec0b80c84a5cc8842f33aa8a2873), [`cfc94ad`](https://github.com/mastra-ai/mastra/commit/cfc94ad261e873e244e950d06590ef8fc4e6bc6c), [`9b115fe`](https://github.com/mastra-ai/mastra/commit/9b115feb9d0d0f375d82f9bb075ca574ec90651b), [`975fb0d`](https://github.com/mastra-ai/mastra/commit/975fb0dec6235ba9841c42b4a3c7b9d2a0bd20f6), [`9f69314`](https://github.com/mastra-ai/mastra/commit/9f6931419805733adb7f25061b3fe43b5184373e)]:
+  - @mastra/core@1.88.0-alpha.10
+
 ## 1.40.0-alpha.4
 
 ### Minor Changes

@@ -1,5 +1,24 @@
 # mastra
 
+## 1.42.0-alpha.10
+
+### Patch Changes
+
+- Headless deploys (`MASTRA_API_TOKEN` set) that are missing `MASTRA_ORG_ID` or `MASTRA_PROJECT_ID` now name only the missing variable, say where to find each ID (`mastra auth orgs`, `.mastra-project.json`, `mastra projects list`, or the dashboard), and link to the CI/CD docs. ([#32795](https://github.com/mastra-ai/mastra/pull/32795))
+
+  ```
+  MASTRA_PROJECT_ID is required when MASTRA_API_TOKEN is set.
+    MASTRA_PROJECT_ID: copy `projectId` from .mastra-project.json, run `mastra projects list`, or copy it from the Mastra dashboard.
+  See https://mastra.ai/reference/cli/mastra#cicd-usage
+  ```
+
+- The Factory UI now says why a session's files are unavailable, and only offers Wake sandbox when waking can help. ([#32749](https://github.com/mastra-ai/mastra/pull/32749))
+
+- Updated dependencies [[`9f69314`](https://github.com/mastra-ai/mastra/commit/9f6931419805733adb7f25061b3fe43b5184373e), [`eb84cbd`](https://github.com/mastra-ai/mastra/commit/eb84cbd79af80c0748498131a848f4b269cf59e6), [`7e32655`](https://github.com/mastra-ai/mastra/commit/7e326558c1bdec0b80c84a5cc8842f33aa8a2873), [`7e32655`](https://github.com/mastra-ai/mastra/commit/7e326558c1bdec0b80c84a5cc8842f33aa8a2873), [`7e32655`](https://github.com/mastra-ai/mastra/commit/7e326558c1bdec0b80c84a5cc8842f33aa8a2873), [`cfc94ad`](https://github.com/mastra-ai/mastra/commit/cfc94ad261e873e244e950d06590ef8fc4e6bc6c), [`9b115fe`](https://github.com/mastra-ai/mastra/commit/9b115feb9d0d0f375d82f9bb075ca574ec90651b), [`975fb0d`](https://github.com/mastra-ai/mastra/commit/975fb0dec6235ba9841c42b4a3c7b9d2a0bd20f6), [`9f69314`](https://github.com/mastra-ai/mastra/commit/9f6931419805733adb7f25061b3fe43b5184373e)]:
+  - @mastra/platform@0.4.0-alpha.10
+  - @mastra/core@1.88.0-alpha.10
+  - @mastra/deployer@1.88.0-alpha.10
+
 ## 1.42.0-alpha.9
 
 ### Minor Changes

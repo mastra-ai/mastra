@@ -1,5 +1,34 @@
 # @mastra/client-js
 
+## 1.64.0-alpha.10
+
+### Minor Changes
+
+- The rule schema accepts the `some` and `every` operators. Their value must be `{ operator: 'AND' | 'OR', conditions }`, where each condition is a plain rule: nested groups, `some`, `every` and extra keys are refused. ([#32024](https://github.com/mastra-ai/mastra/pull/32024))
+
+  ```ts
+  // Valid: every review is approved
+  {
+    field: 'reviews',
+    operator: 'every',
+    value: { operator: 'AND', conditions: [{ field: 'state', operator: 'equals', value: 'approved' }] },
+  }
+  ```
+
+### Patch Changes
+
+- Workspace file listings and changes now say why a workspace is unavailable in a new optional `reason` field: `not-started`, `gone`, `unsupported`, `attach-failed` or `unreadable`. ([#32749](https://github.com/mastra-ai/mastra/pull/32749))
+
+  ```ts
+  const listing = await client.getFactoryWeb().workspaceTree(sessionId, '');
+  if (!listing.available && listing.reason === 'gone') {
+    // The session's sandbox no longer exists.
+  }
+  ```
+
+- Updated dependencies [[`eb84cbd`](https://github.com/mastra-ai/mastra/commit/eb84cbd79af80c0748498131a848f4b269cf59e6), [`7e32655`](https://github.com/mastra-ai/mastra/commit/7e326558c1bdec0b80c84a5cc8842f33aa8a2873), [`7e32655`](https://github.com/mastra-ai/mastra/commit/7e326558c1bdec0b80c84a5cc8842f33aa8a2873), [`7e32655`](https://github.com/mastra-ai/mastra/commit/7e326558c1bdec0b80c84a5cc8842f33aa8a2873), [`cfc94ad`](https://github.com/mastra-ai/mastra/commit/cfc94ad261e873e244e950d06590ef8fc4e6bc6c), [`9b115fe`](https://github.com/mastra-ai/mastra/commit/9b115feb9d0d0f375d82f9bb075ca574ec90651b), [`975fb0d`](https://github.com/mastra-ai/mastra/commit/975fb0dec6235ba9841c42b4a3c7b9d2a0bd20f6), [`9f69314`](https://github.com/mastra-ai/mastra/commit/9f6931419805733adb7f25061b3fe43b5184373e)]:
+  - @mastra/core@1.88.0-alpha.10
+
 ## 1.64.0-alpha.9
 
 ### Minor Changes

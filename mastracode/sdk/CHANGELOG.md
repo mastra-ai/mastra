@@ -1,5 +1,41 @@
 # @mastra/code-sdk
 
+## 1.23.0-alpha.10
+
+### Minor Changes
+
+- Added a not-before time for notifications. Put an ISO timestamp under `NOTIFICATION_NOT_BEFORE_METADATA_KEY` in a notification's metadata, and the code agent's delivery policy holds the notification until that time instead of delivering it now. Without the key, or once the time has passed, notifications are delivered as before. ([#32747](https://github.com/mastra-ai/mastra/pull/32747))
+
+  ```ts
+  import { NOTIFICATION_NOT_BEFORE_METADATA_KEY } from '@mastra/code-sdk';
+
+  await codeAgent.sendNotificationSignal(
+    {
+      source: 'my-app',
+      kind: 'reminder',
+      summary: 'Check the deploy',
+      metadata: { [NOTIFICATION_NOT_BEFORE_METADATA_KEY]: new Date(Date.now() + 10 * 60_000).toISOString() },
+    },
+    { resourceId, threadId },
+  );
+  ```
+
+### Patch Changes
+
+- Fixed model calls that failed with "No usable credential" when two calls prepared tenant credentials on the same request at the same time. Each call now reads a resolved credential policy, whichever lookup finishes first, and an older lookup that finishes late can no longer replace a newer result. ([#32080](https://github.com/mastra-ai/mastra/pull/32080))
+
+- Fixed Factory sessions in Mastra Code showing a thread's history newest-first when the whole thread is read without a limit. ([#32771](https://github.com/mastra-ai/mastra/pull/32771))
+
+- Fixed intermittent "No usable credential" failures when Observational Memory and the main agent used the same model at once. Calls such as the provider lookup no longer reuse the request copy of another model call that is still running; each call now prepares credentials on its own copy. ([#32080](https://github.com/mastra-ai/mastra/pull/32080))
+
+- Updated dependencies [[`eb84cbd`](https://github.com/mastra-ai/mastra/commit/eb84cbd79af80c0748498131a848f4b269cf59e6), [`9f69314`](https://github.com/mastra-ai/mastra/commit/9f6931419805733adb7f25061b3fe43b5184373e), [`7e32655`](https://github.com/mastra-ai/mastra/commit/7e326558c1bdec0b80c84a5cc8842f33aa8a2873), [`7e32655`](https://github.com/mastra-ai/mastra/commit/7e326558c1bdec0b80c84a5cc8842f33aa8a2873), [`7e32655`](https://github.com/mastra-ai/mastra/commit/7e326558c1bdec0b80c84a5cc8842f33aa8a2873), [`7e32655`](https://github.com/mastra-ai/mastra/commit/7e326558c1bdec0b80c84a5cc8842f33aa8a2873), [`d31b8a4`](https://github.com/mastra-ai/mastra/commit/d31b8a4737b06d5cfd94afb865e2d3e0c1e07c24), [`0258b67`](https://github.com/mastra-ai/mastra/commit/0258b6754b4dceece5d28f90ba1724f75abefdee), [`cfc94ad`](https://github.com/mastra-ai/mastra/commit/cfc94ad261e873e244e950d06590ef8fc4e6bc6c), [`9b115fe`](https://github.com/mastra-ai/mastra/commit/9b115feb9d0d0f375d82f9bb075ca574ec90651b), [`975fb0d`](https://github.com/mastra-ai/mastra/commit/975fb0dec6235ba9841c42b4a3c7b9d2a0bd20f6), [`975fb0d`](https://github.com/mastra-ai/mastra/commit/975fb0dec6235ba9841c42b4a3c7b9d2a0bd20f6), [`9f69314`](https://github.com/mastra-ai/mastra/commit/9f6931419805733adb7f25061b3fe43b5184373e)]:
+  - @mastra/core@1.88.0-alpha.10
+  - @mastra/client-js@1.64.0-alpha.10
+  - @mastra/libsql@1.34.0-alpha.5
+  - @mastra/pg@1.40.0-alpha.5
+  - @mastra/memory@1.43.0-alpha.7
+  - @mastra/mcp@2.13.0-alpha.1
+
 ## 1.23.0-alpha.9
 
 ### Minor Changes

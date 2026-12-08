@@ -1,5 +1,63 @@
 # @mastra/core
 
+## 1.88.0-alpha.10
+
+### Minor Changes
+
+- Rules can now test the items of an array with two new operators, `some` and `every`. Their value holds the conditions each item is tested against, with fields inside the item (an empty field is the item itself): ([#32024](https://github.com/mastra-ai/mastra/pull/32024))
+
+  ```ts
+  // A pull request with a label named "bug"
+  {
+    field: 'pull_request.labels',
+    operator: 'some',
+    value: { operator: 'AND', conditions: [{ field: 'name', operator: 'equals', value: 'bug' }] },
+  }
+
+  // No changed file path containing "migrations/"
+  {
+    field: 'pull_request.changed_files',
+    operator: 'every',
+    value: { operator: 'AND', conditions: [{ field: '', operator: 'not_contains', value: 'migrations/' }] },
+  }
+  ```
+
+  `some` passes when at least one item matches and `every` when all of them do. A missing field or one that is not an array fails both, and an empty array passes `every` but not `some`. Item conditions are plain rules: a nested group, `some` or `every` inside them fails rather than throwing.
+
+- Added `reattach` to `FactorySandboxContext`. Set to `'required'`, it asks the provider to attach to the sandbox stored in `sandboxId` or fail, never to create a new one. Factory uses it to read a session's files from a server that didn't start the session. The field is optional, so existing providers compile unchanged. A provider that can reattach by id should forward it to its sandbox: ([#32749](https://github.com/mastra-ai/mastra/pull/32749))
+
+  ```ts
+  class MyFactorySandbox extends FactorySandbox {
+    readonly provider = 'my-provider';
+
+    create(ctx: FactorySandboxContext) {
+      return new MySandbox({ id: ctx.sessionId, sandboxId: ctx.sandboxId, reattach: ctx.reattach });
+    }
+  }
+  ```
+
+### Patch Changes
+
+- Fixed `subscribeToThread({ withRunStatus: true })` missing the final run status when a durable run continued in a different process, either because that process resumed the run or because it force-recovered it. Subscribers got the run's text and `finish` chunk but never its `success` status, so a UI waiting for that status stayed on "running". Fixes [#32529](https://github.com/mastra-ai/mastra/issues/32529). ([#32739](https://github.com/mastra-ai/mastra/pull/32739))
+
+- Timeline item links no longer go stale when two link refreshes overlap. Each timeline item now keeps a link revision that every link write checks and moves on. A refresh that resolved its links before a newer write (a page created or renamed meanwhile, or the timeline moved to another scope) no longer overwrites that newer write; it resolves again once instead. LibSQL and Postgres add the column on startup, at 0 for stored items. ([#32776](https://github.com/mastra-ai/mastra/pull/32776))
+
+  Upgrade `@mastra/core`, `@mastra/libsql` and `@mastra/pg` together: a newer `@mastra/core` with an older LibSQL or Postgres store fails every timeline item link refresh.
+
+- A Knowledge page or timeline item that links one item twice with different id casing, such as `[[Runbook@abc]]` and `[[Runbook@ABC]]`, now keeps both links. Before, the two shared one link row, so the valid one could be dropped. Links stored before this change are re-keyed the next time their page or item is written, or by `knowledge.reindexLinks()`. ([#32776](https://github.com/mastra-ai/mastra/pull/32776))
+
+- A Knowledge timeline item link written with extra slashes in its page path, such as `[[org:acme#/archive//incidents@<item id>]]`, now links once a timeline moves to that path. Before, it stayed unresolved until `knowledge.reindexLinks()` ran. ([#32776](https://github.com/mastra-ai/mastra/pull/32776))
+
+- Fixed a run that was aborted during a sub-agent delegation ending as a tripwire instead of aborted. The run now ends before the next step starts, so input processors (such as Observational Memory) no longer prepare a stopped run, and the stream ends with an `abort` chunk and `finishReason: 'aborted'`, like any other aborted run. ([#32573](https://github.com/mastra-ai/mastra/pull/32573))
+
+  When an input processor stops a step because the run was aborted, its message is now on the `abort` chunk as `payload.reason` (for example `Agent execution was aborted: Thread run … lost its lease before publishing a terminal event`). Read it there instead of from `result.tripwire.reason`, which is no longer set for these runs.
+
+  `onDelegationComplete` now reports a sub-agent that was aborted (`result.finishReason: 'aborted'`) with `success: false`, so hooks no longer treat a cancelled delegation as completed.
+
+- Evented `AgentController` runs read their thread from storage once when a server first restores the run's session, where they read it before every step. In a run with one tool call that removes 22 thread reads. This applies with a pubsub that delivers across processes, such as Redis Streams, and a workflows store that supports run fencing, such as Postgres. Other setups still read the thread before every step. ([#32758](https://github.com/mastra-ai/mastra/pull/32758))
+
+  Deleting a session's current thread still stops its run. A thread row removed another way, such as a direct `memory.deleteThread` call, no longer ends an evented run at its next step.
+
 ## 1.88.0-alpha.9
 
 ### Minor Changes

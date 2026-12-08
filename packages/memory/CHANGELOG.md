@@ -1,5 +1,16 @@
 # @mastra/memory
 
+## 1.43.0-alpha.7
+
+### Patch Changes
+
+- Fixed Observational Memory `model: 'auto'` reusing the main model for the Observer and Reflector when the main model is a router that exposes no `id`, such as a router with a custom gateway. When you pass `resolveModel`, `auto` now reads the router's provider and model name and resolves the provider's low-cost model through your `resolveModel`, for example `anthropic/claude-haiku-4-5` for `anthropic/claude-opus-5-5`. Without `resolveModel`, such a router is still reused as configured. ([#32080](https://github.com/mastra-ai/mastra/pull/32080))
+
+- Fixed `memory.recall()` ignoring the `include` option. Messages named in `include`, with the context requested around them, now come back next to the page, also when history is limited by tokens. On a branch thread this includes messages the branch inherits. An included message from any other thread, or context from another thread, is left out, whatever the semantic recall scope. `include` is still not read when history is turned off (`lastMessages: false`) and no `perPage` is passed. ([#32771](https://github.com/mastra-ai/mastra/pull/32771))
+
+- Updated dependencies [[`eb84cbd`](https://github.com/mastra-ai/mastra/commit/eb84cbd79af80c0748498131a848f4b269cf59e6), [`7e32655`](https://github.com/mastra-ai/mastra/commit/7e326558c1bdec0b80c84a5cc8842f33aa8a2873), [`7e32655`](https://github.com/mastra-ai/mastra/commit/7e326558c1bdec0b80c84a5cc8842f33aa8a2873), [`7e32655`](https://github.com/mastra-ai/mastra/commit/7e326558c1bdec0b80c84a5cc8842f33aa8a2873), [`cfc94ad`](https://github.com/mastra-ai/mastra/commit/cfc94ad261e873e244e950d06590ef8fc4e6bc6c), [`9b115fe`](https://github.com/mastra-ai/mastra/commit/9b115feb9d0d0f375d82f9bb075ca574ec90651b), [`975fb0d`](https://github.com/mastra-ai/mastra/commit/975fb0dec6235ba9841c42b4a3c7b9d2a0bd20f6), [`9f69314`](https://github.com/mastra-ai/mastra/commit/9f6931419805733adb7f25061b3fe43b5184373e)]:
+  - @mastra/core@1.88.0-alpha.10
+
 ## 1.43.0-alpha.6
 
 ### Patch Changes

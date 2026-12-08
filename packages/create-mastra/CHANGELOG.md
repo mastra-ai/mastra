@@ -1,5 +1,7 @@
 # create-mastra
 
+## 1.42.0-alpha.10
+
 ## 1.42.0-alpha.9
 
 ### Patch Changes

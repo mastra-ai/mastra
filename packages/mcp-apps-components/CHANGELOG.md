@@ -1,5 +1,19 @@
 # @mastra/mcp-apps-components
 
+## 0.3.2-alpha.3
+
+### Patch Changes
+
+- Observability widget charts now show why the server refused a read, instead of offering a retry that fails the same way. Your `queryObservability` tool can report a refusal: ([#32802](https://github.com/mastra-ai/mastra/pull/32802))
+
+  ```ts
+  outputSchema: z.object({ data: z.unknown(), refused: z.string().optional() }),
+  execute: async () => ({ data: null, refused: 'The query is too large' }),
+  ```
+
+- Updated dependencies [[`eb84cbd`](https://github.com/mastra-ai/mastra/commit/eb84cbd79af80c0748498131a848f4b269cf59e6), [`7e32655`](https://github.com/mastra-ai/mastra/commit/7e326558c1bdec0b80c84a5cc8842f33aa8a2873), [`7e32655`](https://github.com/mastra-ai/mastra/commit/7e326558c1bdec0b80c84a5cc8842f33aa8a2873), [`7e32655`](https://github.com/mastra-ai/mastra/commit/7e326558c1bdec0b80c84a5cc8842f33aa8a2873), [`cfc94ad`](https://github.com/mastra-ai/mastra/commit/cfc94ad261e873e244e950d06590ef8fc4e6bc6c), [`9b115fe`](https://github.com/mastra-ai/mastra/commit/9b115feb9d0d0f375d82f9bb075ca574ec90651b), [`975fb0d`](https://github.com/mastra-ai/mastra/commit/975fb0dec6235ba9841c42b4a3c7b9d2a0bd20f6), [`9f69314`](https://github.com/mastra-ai/mastra/commit/9f6931419805733adb7f25061b3fe43b5184373e)]:
+  - @mastra/core@1.88.0-alpha.10
+
 ## 0.3.2-alpha.2
 
 ### Patch Changes

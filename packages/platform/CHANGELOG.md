@@ -1,5 +1,32 @@
 # @mastra/platform
 
+## 0.4.0-alpha.10
+
+### Minor Changes
+
+- A sandbox from `getSandbox()` that is destroyed while you use it is no longer replaced by a new one. Its commands and file calls now throw a `SandboxError` with code `SANDBOX_REATTACH_FAILED` where they used to throw `SandboxDestroyedError`, and every later call fails the same way. ([#32749](https://github.com/mastra-ai/mastra/pull/32749))
+
+  ```ts
+  // Before
+  if (error instanceof SandboxDestroyedError) {
+    // ...
+  }
+
+  // After
+  if (error instanceof SandboxError && error.code === 'SANDBOX_REATTACH_FAILED') {
+    // ...
+  }
+  ```
+
+### Patch Changes
+
+- Updated dependencies [[`eb84cbd`](https://github.com/mastra-ai/mastra/commit/eb84cbd79af80c0748498131a848f4b269cf59e6), [`9f69314`](https://github.com/mastra-ai/mastra/commit/9f6931419805733adb7f25061b3fe43b5184373e), [`9f69314`](https://github.com/mastra-ai/mastra/commit/9f6931419805733adb7f25061b3fe43b5184373e), [`7e32655`](https://github.com/mastra-ai/mastra/commit/7e326558c1bdec0b80c84a5cc8842f33aa8a2873), [`7e32655`](https://github.com/mastra-ai/mastra/commit/7e326558c1bdec0b80c84a5cc8842f33aa8a2873), [`7e32655`](https://github.com/mastra-ai/mastra/commit/7e326558c1bdec0b80c84a5cc8842f33aa8a2873), [`7e32655`](https://github.com/mastra-ai/mastra/commit/7e326558c1bdec0b80c84a5cc8842f33aa8a2873), [`cfc94ad`](https://github.com/mastra-ai/mastra/commit/cfc94ad261e873e244e950d06590ef8fc4e6bc6c), [`9b115fe`](https://github.com/mastra-ai/mastra/commit/9b115feb9d0d0f375d82f9bb075ca574ec90651b), [`975fb0d`](https://github.com/mastra-ai/mastra/commit/975fb0dec6235ba9841c42b4a3c7b9d2a0bd20f6), [`975fb0d`](https://github.com/mastra-ai/mastra/commit/975fb0dec6235ba9841c42b4a3c7b9d2a0bd20f6), [`9f69314`](https://github.com/mastra-ai/mastra/commit/9f6931419805733adb7f25061b3fe43b5184373e)]:
+  - @mastra/core@1.88.0-alpha.10
+  - @mastra/client-js@1.64.0-alpha.10
+  - @mastra/platform-workspace@2.0.0-alpha.2
+  - @mastra/libsql@1.34.0-alpha.5
+  - @mastra/pg@1.40.0-alpha.5
+
 ## 0.4.0-alpha.9
 
 ### Patch Changes

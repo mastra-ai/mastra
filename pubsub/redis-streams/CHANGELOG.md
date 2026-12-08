@@ -1,5 +1,36 @@
 # @mastra/redis-streams
 
+## 0.10.0-alpha.2
+
+### Minor Changes
+
+- Fixed the `workflows` stream filling Redis with events that were already handled. Entries on `workflows` and `workflows-finish` are now deleted once every consumer group has acknowledged them, instead of staying until `maxStreamLength` (10,000 by default) trims them. The evented workflow engine publishes large events to these topics, so 10,000 handled events could hold several gigabytes. ([#32737](https://github.com/mastra-ai/mastra/pull/32737))
+
+  Every other topic keeps acknowledged entries as before, so late subscribers can still replay them. Use the new `deleteAcknowledgedTopics` option to change which topics are cleaned up:
+
+  ```ts
+  new RedisStreamsPubSub({
+    url: process.env.REDIS_URL,
+    // Also delete handled entries on your own queue topic
+    deleteAcknowledgedTopics: ['workflows', 'workflows-finish', 'jobs'],
+    // Or keep acknowledged entries on every topic, as before
+    // deleteAcknowledgedTopics: [],
+  });
+  ```
+
+### Patch Changes
+
+- Fixed two ways an evented workflow step could be lost in Redis, leaving its run `running` forever. ([#32753](https://github.com/mastra-ai/mastra/pull/32753))
+
+  **Trimming kept only the newest entries.** `maxStreamLength` trimmed `workflows` and `workflows-finish` without checking whether a worker was still running a step or had not read it yet. On the topics in `deleteAcknowledgedTopics`, trimming now never removes an entry a consumer group still needs. Such a stream can grow past `maxStreamLength` while workers catch up, and a warning with its length is logged at most once a minute. Subscribers without a `group` don't hold back trimming. Other topics trim as before.
+
+  **A worker that lost a step could still acknowledge it.** When a worker stalled and another worker took over its step, the stalled worker's late `ack` or `nack` still removed the step from the worker now running it, and a late `nack` also published a second copy. Now only the worker that holds a step can acknowledge it, and a late `ack` or `nack` does nothing.
+
+  Deprecated `inFlightTimeoutMs`. It redelivers an event while its handler may still be running, so the handler and the redelivery run at the same time. Setting it above `0` now logs a warning; its behavior is unchanged. Renew long-running handlers with `extend` instead, and rely on reclaim (`reclaimIdleMs`) to redeliver the events of a worker that stopped.
+
+- Updated dependencies [[`eb84cbd`](https://github.com/mastra-ai/mastra/commit/eb84cbd79af80c0748498131a848f4b269cf59e6), [`7e32655`](https://github.com/mastra-ai/mastra/commit/7e326558c1bdec0b80c84a5cc8842f33aa8a2873), [`7e32655`](https://github.com/mastra-ai/mastra/commit/7e326558c1bdec0b80c84a5cc8842f33aa8a2873), [`7e32655`](https://github.com/mastra-ai/mastra/commit/7e326558c1bdec0b80c84a5cc8842f33aa8a2873), [`cfc94ad`](https://github.com/mastra-ai/mastra/commit/cfc94ad261e873e244e950d06590ef8fc4e6bc6c), [`9b115fe`](https://github.com/mastra-ai/mastra/commit/9b115feb9d0d0f375d82f9bb075ca574ec90651b), [`975fb0d`](https://github.com/mastra-ai/mastra/commit/975fb0dec6235ba9841c42b4a3c7b9d2a0bd20f6), [`9f69314`](https://github.com/mastra-ai/mastra/commit/9f6931419805733adb7f25061b3fe43b5184373e)]:
+  - @mastra/core@1.88.0-alpha.10
+
 ## 0.9.3-alpha.1
 
 ### Patch Changes

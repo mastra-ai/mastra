@@ -1,5 +1,18 @@
 # @mastra/convex
 
+## 1.9.4-alpha.0
+
+### Patch Changes
+
+- Reading messages one page at a time no longer loads the whole thread or resource for every page. When a caller pages a single thread, or all of a resource's messages, by `createdAt` and passes `includeTotal: false` (Observational Memory does this when it first reads a long history), Convex now reads only the rows up to the requested page. In a 1,000-message thread or resource, the first three 50-row pages read 51, 101 and 151 documents instead of 1,000 each. ([#32761](https://github.com/mastra-ai/mastra/pull/32761))
+
+  Resource reads use a new `by_resource_created` index on the messages table. Convex builds it when you deploy the schema. Messages with the same `createdAt` in a resource read now come in creation order, oldest first for `ASC` and newest first for `DESC`, in both the paged and the full read.
+
+  If your deployed Convex functions are older than this package, reads fall back to the previous full read. Run `npx convex deploy`, then restart the Mastra process or recreate the storage instance. The instance remembers an unsupported window read, so deploying the functions alone does not enable faster reads in an already-running instance.
+
+- Updated dependencies [[`eb84cbd`](https://github.com/mastra-ai/mastra/commit/eb84cbd79af80c0748498131a848f4b269cf59e6), [`7e32655`](https://github.com/mastra-ai/mastra/commit/7e326558c1bdec0b80c84a5cc8842f33aa8a2873), [`7e32655`](https://github.com/mastra-ai/mastra/commit/7e326558c1bdec0b80c84a5cc8842f33aa8a2873), [`7e32655`](https://github.com/mastra-ai/mastra/commit/7e326558c1bdec0b80c84a5cc8842f33aa8a2873), [`cfc94ad`](https://github.com/mastra-ai/mastra/commit/cfc94ad261e873e244e950d06590ef8fc4e6bc6c), [`9b115fe`](https://github.com/mastra-ai/mastra/commit/9b115feb9d0d0f375d82f9bb075ca574ec90651b), [`975fb0d`](https://github.com/mastra-ai/mastra/commit/975fb0dec6235ba9841c42b4a3c7b9d2a0bd20f6), [`9f69314`](https://github.com/mastra-ai/mastra/commit/9f6931419805733adb7f25061b3fe43b5184373e)]:
+  - @mastra/core@1.88.0-alpha.10
+
 ## 1.9.3
 
 ### Patch Changes
