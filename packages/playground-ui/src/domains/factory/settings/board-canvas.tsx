@@ -23,6 +23,7 @@ import {
   movePhase,
   phaseHasProblem,
   removePhase,
+  withExitOutcome,
   withNextPhases,
   boardName,
   boardParts,
@@ -146,7 +147,7 @@ function BoardCanvasRoot({
   // A half-filled condition counts as an edit: leaving would lose it.
   const changed = !readOnly && (draftChanged(draft, board) || unfinished.fields.length > 0);
   const toFix = draft.phases.filter(
-    candidate => phaseHasProblem(candidate) || (candidate === phase && unfinished.fields.length > 0),
+    candidate => phaseHasProblem(candidate, draft.phases) || (candidate === phase && unfinished.fields.length > 0),
   );
   const hold = saveHold(draft, toFix);
   const stale = save.refusal?.code === 'revision_mismatch';
@@ -298,7 +299,9 @@ function BoardCanvasRoot({
                       setDraft(current => ({
                         ...current,
                         phases: current.phases.map(candidate =>
-                          candidate.key === key ? withNextPhases(candidate, nextPhases) : candidate,
+                          candidate.key === key
+                            ? withExitOutcome(withNextPhases(candidate, nextPhases), current.phases)
+                            : candidate,
                         ),
                       })),
                     onReorder: (from, to) =>

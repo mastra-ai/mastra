@@ -6,6 +6,7 @@ import type { AvailableModelOption } from '../../models/model-packs';
 import { SidePanel } from '../canvas-frame';
 import { LimitCount, PanelRow, PanelSection } from '../panel-parts';
 import { PhaseAgent } from './phase-agent';
+import { PhaseExitOutcome } from './phase-exit-outcome';
 import { PhaseHeader } from './phase-header';
 import { PhaseModel } from './phase-model';
 import { PhaseMovesPicker } from './phase-moves-picker';
@@ -13,12 +14,14 @@ import { PhaseOutcomesList } from './phase-outcomes-list';
 import type { PhaseOutcomesInfo } from './phase-outcomes-list';
 import { PhaseRunsPanel } from './phase-runs-panel';
 import { PhaseSkill } from './phase-skill';
+import { PhaseToolsPicker } from './phase-tools-picker';
 import type {
   PanelAgent,
   PanelModelPacks,
   PanelPhase,
   PanelPhaseOutcome,
   PanelPhaseRunner,
+  PanelPhaseTool,
   PanelRuleGroup,
   PanelSkill,
   PhaseRuleField,
@@ -31,6 +34,7 @@ import { IconChevronRightMedium } from '@/ds/icons/central/IconChevronRightMediu
 import { IconDirection1 } from '@/ds/icons/central/IconDirection1';
 import { IconExclamationTriangle } from '@/ds/icons/central/IconExclamationTriangle';
 import { IconFlag2 } from '@/ds/icons/central/IconFlag2';
+import { IconLock } from '@/ds/icons/central/IconLock';
 import { IconPlay } from '@/ds/icons/central/IconPlay';
 import { IconRobot } from '@/ds/icons/central/IconRobot';
 import { IconTarget } from '@/ds/icons/central/IconTarget';
@@ -70,6 +74,8 @@ export interface PhaseSettingsPanelProps {
   skillBadges: readonly string[];
   /** What the board's rules work out about the phase's outcomes. */
   outcomes: PhaseOutcomesInfo;
+  /** The restricted tools a working phase can grant. */
+  phaseTools: readonly PanelPhaseTool[];
   /** The session a phase that names none works in. */
   defaultSession: string;
   boardId: string;
@@ -94,6 +100,10 @@ export interface PhaseSettingsPanelProps {
   /** The exit tool's id, trimmed; empty takes the exit tool away. */
   onExitTool: (id: string) => void;
   onAutoApprove: (on: boolean) => void;
+  /** The outcome the exit tool's success reports; undefined takes the default. */
+  onExitOutcome: (result: 'approved' | 'refused', outcome: string | undefined) => void;
+  /** The restricted tools the phase grants; empty grants none. */
+  onTools: (tools: string[]) => void;
   onNextPhases: (nextPhases: string[]) => void;
   onOutcomes: (outcomes: PanelPhaseOutcome[] | null) => void;
   /** A rule editor has a half-filled condition row, which holds the save. */
@@ -124,6 +134,7 @@ export function PhaseSettingsPanel({
   newSkillHref,
   skillBadges,
   outcomes,
+  phaseTools,
   defaultSession,
   boardId,
   disabled,
@@ -140,6 +151,8 @@ export function PhaseSettingsPanel({
   onRunner,
   onExitTool,
   onAutoApprove,
+  onExitOutcome,
+  onTools,
   onNextPhases,
   onOutcomes,
   onUnfinished,
@@ -288,6 +301,18 @@ export function PhaseSettingsPanel({
             {runProblems}
           </PanelSection>
 
+          {phaseTools.length > 0 && (
+            <PanelSection icon={<IconLock />} title="Tools">
+              <PhaseToolsPicker
+                phaseName={phase.name}
+                tools={phaseTools}
+                granted={phase.tools ?? []}
+                disabled={disabled}
+                onChange={onTools}
+              />
+            </PanelSection>
+          )}
+
           <PanelSection icon={<IconFlag2 />} title="Ends">
             <PanelRow label="Exit tool">
               <Input
@@ -306,6 +331,19 @@ export function PhaseSettingsPanel({
             </PanelRow>
             {exitToolId !== '' && (
               <>
+                {(['approved', 'refused'] as const).map(result => (
+                  <PhaseExitOutcome
+                    key={result}
+                    result={result}
+                    phaseName={phase.name}
+                    exitToolId={exitToolId}
+                    outcome={phase.exitTool?.[result]}
+                    outcomes={phase.outcomes?.length ? phase.outcomes : outcomes.defaults}
+                    phases={phases}
+                    disabled={disabled}
+                    onChange={outcome => onExitOutcome(result, outcome)}
+                  />
+                ))}
                 <PanelRow label="Approve on its own">
                   <Switch
                     aria-label={`${phase.name}: approve ${exitToolId} on its own`}
