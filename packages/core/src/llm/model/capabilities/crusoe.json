@@ -33,7 +33,7 @@
     "zai/GLM-5.2"
   ],
   "reasoning": {
-    "zai/GLM-5.2": [
+    "moonshotai/Kimi-K2.6": [
       {
         "type": "toggle"
       }
@@ -50,6 +50,11 @@
         "values": ["low", "medium", "high"]
       }
     ],
+    "zai/GLM-5.2": [
+      {
+        "type": "toggle"
+      }
+    ],
     "google/gemma-4-31b-it": [
       {
         "type": "toggle"
@@ -61,12 +66,7 @@
         "values": ["none", "low", "high", "max"]
       }
     ],
-    "moonshotai/Kimi-K2.6": [
-      {
-        "type": "toggle"
-      }
-    ],
-    "nvidia/NVIDIA-Nemotron-3-Super-120B-A12B": [
+    "nvidia/NVIDIA-Nemotron-3.5-Super-VL": [
       {
         "type": "toggle"
       }
@@ -76,7 +76,7 @@
         "type": "toggle"
       }
     ],
-    "nvidia/NVIDIA-Nemotron-3.5-Super-VL": [
+    "nvidia/NVIDIA-Nemotron-3-Super-120B-A12B": [
       {
         "type": "toggle"
       }

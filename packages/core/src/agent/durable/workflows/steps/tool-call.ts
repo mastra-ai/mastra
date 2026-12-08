@@ -150,6 +150,7 @@ import {
 } from '../shared/background-results';
 import { calculateAccumulatedUsage, carriedSpanClocks } from '../shared/iteration-state';
 import { readMessageListState } from '../shared/message-list-state';
+import { loadRunConstants } from '../shared/run-constants';
 import { responseRecordSchema } from '../shared/schemas';
 import type { AccumulatedUsage, BaseIterationState } from '../shared/schemas';
 
@@ -592,6 +593,7 @@ export function createDurableToolCallStep() {
       }>();
 
       const { runId, options: agentOptions, state } = initData;
+      const runSpans = { ...initData, agentSpanData: (await loadRunConstants(params, initData)).agentSpanData };
       const liveContext = getLiveRunRequestContext(
         getRunRegistryEntry(params.runId, mastra as Mastra | undefined),
         params.runId,
@@ -663,7 +665,7 @@ export function createDurableToolCallStep() {
           // The pair this execution reports under: the run's first, or the one a resume or
           // recovery carried on the request context.
           const reg = getRunRegistryEntry(runId, mastra as Mastra | undefined);
-          const segment = segmentSpanData(requestContext, runId, initData, reg);
+          const segment = segmentSpanData(requestContext, runId, runSpans, reg);
           if (typedInput.sideBySide && !segment.carried) {
             const claimed = await claimSegmentEnd({
               mastra: mastra as Mastra,
@@ -820,7 +822,7 @@ export function createDurableToolCallStep() {
 
       // Tracing context for per-chunk PROCESSOR_RUN spans: the run's AGENT_RUN span (live
       // in-process, rebuilt cross-process). Without it they export as orphan trace roots.
-      const processorAgentSpanData = segmentSpanData(requestContext, runId, initData, registryEntry).agentSpanData;
+      const processorAgentSpanData = segmentSpanData(requestContext, runId, runSpans, registryEntry).agentSpanData;
       const processorAgentSpan =
         liveSegmentSpan(processorAgentSpanData, registryEntry?.resumeAgentSpan, registryEntry?.agentSpan) ??
         (processorAgentSpanData && observability ? observability.rebuildSpan(processorAgentSpanData) : undefined);
@@ -1835,7 +1837,7 @@ export function createDurableToolCallStep() {
       // The TOOL_CALL span nests under the forwarded model_step (matches the non-durable path). A
       // resumed execution did not open the step that suspended, so its tool call nests under its
       // own generation instead, as the non-durable resume does.
-      const toolSegment = segmentSpanData(requestContext, runId, initData, registryEntry);
+      const toolSegment = segmentSpanData(requestContext, runId, runSpans, registryEntry);
       const stepSpanData = observability ? await readStepSpanData() : undefined;
       const toolParentData =
         stepSpanData && segmentOwnsStep(toolSegment, stepSpanData) ? stepSpanData : toolSegment.modelSpanData;

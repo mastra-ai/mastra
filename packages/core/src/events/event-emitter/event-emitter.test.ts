@@ -299,6 +299,20 @@ describe('EventEmitterPubSub', () => {
       expect(await pubsub.getLeaseOwner('thread-1')).toBe('owner-b');
     });
 
+    it('sweeps expired one-shot leases instead of keeping them forever', async () => {
+      await pubsub.acquireLease('held', 'owner-a', 60_000);
+      for (let i = 0; i < 1500; i++) await pubsub.acquireLease(`dedupe:${i}`, `attempt-${i}`, 1000);
+      vi.advanceTimersByTime(1001);
+      for (let i = 1500; i < 2000; i++) await pubsub.acquireLease(`dedupe:${i}`, `attempt-${i}`, 1000);
+
+      expect(pubsub['leases'].size).toBeLessThan(600);
+      expect(await pubsub.getLeaseOwner('held')).toBe('owner-a');
+      expect(await pubsub.acquireLease('dedupe:1999', 'someone-else', 1000)).toEqual({
+        acquired: false,
+        owner: 'attempt-1999',
+      });
+    });
+
     it('returns undefined owner once the lease has expired', async () => {
       await pubsub.acquireLease('thread-1', 'owner-a', 1000);
       vi.advanceTimersByTime(1001);

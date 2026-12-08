@@ -12,6 +12,7 @@ import {
   KnowledgeSequencePurgeRefusedError,
   KnowledgeSequenceSchemaInvalidError,
   KnowledgeSequenceTooManyChildrenError,
+  knowledgeItemTypeHidden,
   MAX_KNOWLEDGE_SEQUENCE_ITEM_STAMPS,
   MAX_KNOWLEDGE_SEQUENCE_JSON_DEPTH,
   MAX_KNOWLEDGE_SEQUENCE_MARK_CHILDREN,
@@ -792,8 +793,9 @@ export function createKnowledgeSequenceTests(createStore: () => Promise<Knowledg
         const { page } = await call('knowledge_page', { op: 'write', scope: `resource:${resourceId}`, name: 'Log' });
         await sequencesOf(store).markSequence({ pageId: page.id, orderBy: 'timeline' });
         const { item } = await call('knowledge_sequence', { op: 'append', in: page.ref, body: 'mine' });
+        const transaction = store.transaction.bind(store);
         const flush = () =>
-          store.transaction<unknown>(tx =>
+          transaction<unknown>(tx =>
             sequencesOf(tx).upsertItems({
               sequenceId: page.id,
               items: [
@@ -810,8 +812,22 @@ export function createKnowledgeSequenceTests(createStore: () => Promise<Knowledg
           );
         const proto = Object.getPrototypeOf(sequencesOf(store)) as KnowledgeSequencesStorage;
         const read = proto.getItemsByExternalId;
+        const upsert = proto.upsertItems;
+        const remove = proto.removeItems;
         let flushed: Promise<unknown> | undefined;
         let flushedDuringWrite = false;
+        // Whether the flush had finished when the transaction holding the agent's own write committed;
+        // work the tool does after that commit (link refresh, embedding) may overlap the flush and doesn't count.
+        let flushedFirst: boolean | undefined;
+        let agentWrote = false;
+        const agentWrite = (items: { writtenBy: string }[]) => {
+          if (items.some(written => written.writtenBy !== importer)) agentWrote = true;
+        };
+        store.transaction = async operation => {
+          const result = await transaction(operation);
+          if (agentWrote) flushedFirst ??= flushedDuringWrite;
+          return result;
+        };
         proto.getItemsByExternalId = async function (this: KnowledgeSequencesStorage, input) {
           const found = await read.call(this, input);
           if (!flushed) {
@@ -820,13 +836,22 @@ export function createKnowledgeSequenceTests(createStore: () => Promise<Knowledg
           }
           return found;
         };
+        proto.upsertItems = async function (this: KnowledgeSequencesStorage, input) {
+          const written = await Reflect.apply(upsert, this, [input]);
+          agentWrite(input.items);
+          return written;
+        };
+        proto.removeItems = async function (this: KnowledgeSequencesStorage, input) {
+          const removed = await remove.call(this, input);
+          agentWrite(input.items);
+          return removed;
+        };
         try {
           const input =
             op === 'edit'
               ? { op, item: item.ref, version: item.version, body: 'agent edit' }
               : { op, item: item.ref, version: item.version };
           const result = await call('knowledge_sequence', input);
-          const flushedFirst = flushedDuringWrite;
           await flushed;
           const now = await sequencesOf(store).getItemsByExternalId({
             sequenceId: page.id,
@@ -835,6 +860,9 @@ export function createKnowledgeSequenceTests(createStore: () => Promise<Knowledg
           return { result, flushedFirst, now: now.get(item.externalId)! };
         } finally {
           proto.getItemsByExternalId = read;
+          proto.upsertItems = upsert;
+          proto.removeItems = remove;
+          store.transaction = transaction;
         }
       }
 
@@ -2151,6 +2179,642 @@ export function createKnowledgeSequenceTests(createStore: () => Promise<Knowledg
       });
     });
 
+    describe('item body links', () => {
+      const link = (toPageId: string | null, ref: string, count = 1) => ({ ref, toPageId, count });
+      const sources = async (
+        sequences: KnowledgeSequencesStorage,
+        input: { refs?: string[]; toPageIds?: string[]; sequenceIds?: string[] },
+      ) => (await sequences.listItemLinkSources(input)).map(source => [source.sequenceId, source.itemId]).sort();
+
+      async function linked() {
+        const base = await setup();
+        const { store, scope } = base;
+        const target = await store.createPage({ parentId: scope.id, name: 'Runbook', provenance: host });
+        const rota = await store.createPage({ parentId: scope.id, name: 'Rota', provenance: host });
+        return { ...base, target, rota };
+      }
+
+      it('writes body links with the item, keeps them when left out, clears them with an empty list', async () => {
+        const { sequences, page, item, target, rota } = await linked();
+        const first = await item('m1', 1, {
+          body: 'see [[Runbook]] and [[Missing]]',
+          links: [{ url: 'https://example.com/a', title: 'A' }],
+          bodyLinks: [link(target.id, 'runbook'), link(null, 'missing', 2)],
+        });
+        expect(first.status).toBe('created');
+        // The item's own title/url links are stored on their own, untouched by body links.
+        expect(first.item.links).toEqual([{ url: 'https://example.com/a', title: 'A' }]);
+        expect(await sources(sequences, { toPageIds: [target.id] })).toEqual([[page.id, first.item.id]]);
+        expect(await sources(sequences, { refs: ['missing'] })).toEqual([[page.id, first.item.id]]);
+        expect(await sources(sequences, { refs: ['runbook'] })).toEqual([[page.id, first.item.id]]);
+
+        // Body changed with no body links given: the rows stay.
+        const edited = await item('m1', 1, { body: 'edited, still [[Runbook]]', editedAt: at(2) });
+        expect(edited.status).toBe('updated');
+        expect(await sources(sequences, { toPageIds: [target.id] })).toEqual([[page.id, first.item.id]]);
+
+        // A new list replaces every row.
+        await item('m1', 1, { body: 'now [[Rota]]', editedAt: at(3), bodyLinks: [link(rota.id, 'rota')] });
+        expect(await sources(sequences, { toPageIds: [target.id] })).toEqual([]);
+        expect(await sources(sequences, { refs: ['missing'] })).toEqual([]);
+        expect(await sources(sequences, { toPageIds: [rota.id] })).toEqual([[page.id, first.item.id]]);
+
+        await item('m1', 1, { body: 'no links', editedAt: at(4), bodyLinks: [] });
+        expect(await sources(sequences, { toPageIds: [rota.id] })).toEqual([]);
+      });
+
+      it('pages the items that link a target in (sequenceId, itemId) order after a cursor', async () => {
+        const { sequences, item, target, rota } = await linked();
+        for (let i = 0; i < 5; i++)
+          await item(`m${i}`, i, { body: `[[Runbook]] ${i}`, bodyLinks: [link(target.id, 'runbook')] });
+        await item('other', 9, { body: '[[Rota]]', bodyLinks: [link(rota.id, 'rota')] });
+        const all = await sequences.listItemLinkSources({ toPageIds: [target.id] });
+        expect(all).toHaveLength(5);
+        expect(all.map(s => [s.sequenceId, s.itemId])).toEqual(
+          all.map(s => [s.sequenceId, s.itemId]).sort((a, b) => (a.join('\u0000') < b.join('\u0000') ? -1 : 1)),
+        );
+        const first = await sequences.listItemLinkSources({ toPageIds: [target.id], limit: 2 });
+        expect(first).toEqual(all.slice(0, 2));
+        const second = await sequences.listItemLinkSources({ toPageIds: [target.id], after: first[1]!, limit: 2 });
+        expect(second).toEqual(all.slice(2, 4));
+        const last = await sequences.listItemLinkSources({ toPageIds: [target.id], after: second[1]!, limit: 2 });
+        expect(last).toEqual(all.slice(4));
+        expect(await sequences.listItemLinkSources({ toPageIds: [target.id], after: all[4]! })).toEqual([]);
+      });
+
+      it('leaves removed items out of the items that link a target, so they take no repair slot', async () => {
+        const { sequences, page, item, target } = await linked();
+        // Created first, so its id sorts first and would take the only slot of a limit of 1.
+        await item('gone', 1, { body: '[[Runbook]]', bodyLinks: [link(target.id, 'runbook')] });
+        const kept = await item('kept', 2, { body: '[[Runbook]]', bodyLinks: [link(target.id, 'runbook')] });
+        await sequences.removeItem({ sequenceId: page.id, externalId: 'gone', writtenBy: importer });
+        const live = [[page.id, kept.item.id]];
+        expect(await sources(sequences, { toPageIds: [target.id] })).toEqual(live);
+        expect(await sources(sequences, { refs: ['runbook'] })).toEqual(live);
+        expect(await sources(sequences, { sequenceIds: [page.id] })).toEqual(live);
+        expect(await sequences.listItemLinkSources({ toPageIds: [target.id], limit: 1 })).toEqual([
+          { sequenceId: page.id, itemId: kept.item.id },
+        ]);
+      });
+
+      it('lists the items of a sequence that hold body links, skipping items without any, with bounded continuation', async () => {
+        const { sequences, page, item, target, rota } = await linked();
+        const first = await item('a', 1, { body: '[[Runbook]]', bodyLinks: [link(target.id, 'runbook')] });
+        await item('plain', 2, { body: 'no links' });
+        const second = await item('b', 3, { body: '[[Missing]]', bodyLinks: [link(null, 'missing')] });
+        const expected = [first.item.id, second.item.id].sort();
+        const one = await sequences.listItemLinkSources({ sequenceIds: [page.id], limit: 1 });
+        expect(one).toEqual([{ sequenceId: page.id, itemId: expected[0] }]);
+        const two = await sequences.listItemLinkSources({ sequenceIds: [page.id], after: one[0]!, limit: 1 });
+        expect(two).toEqual([{ sequenceId: page.id, itemId: expected[1] }]);
+        expect(await sequences.listItemLinkSources({ sequenceIds: [page.id], after: two[0]! })).toEqual([]);
+        expect(await sequences.listItemLinkSources({ sequenceIds: [rota.id] })).toEqual([]);
+      });
+
+      it('discovers unresolved composite refs by literal page prefix with bounded continuation', async () => {
+        const { sequences, item } = await linked();
+        const prefix = 'future_%@archive';
+        const firstItem = await item('first', 1, { bodyLinks: [link(null, `${prefix}@I1`)] });
+        const secondItem = await item('second', 2, { bodyLinks: [link(null, `${prefix}@I2`)] });
+        await item('other', 3, { bodyLinks: [link(null, 'future-xx@archive@I3')] });
+        const expected = [firstItem.item.id, secondItem.item.id].sort();
+        const first = await sequences.listItemLinkSources({ refs: [prefix], limit: 1 });
+        expect(first.map(source => source.itemId)).toEqual(expected.slice(0, 1));
+        const second = await sequences.listItemLinkSources({ refs: [prefix], after: first[0]!, limit: 1 });
+        expect(second.map(source => source.itemId)).toEqual(expected.slice(1));
+        expect(await sequences.listItemLinkSources({ refs: [prefix], after: second[0]!, limit: 1 })).toEqual([]);
+      });
+
+      it('finds resolved name refs as bounded repair sources without including unrelated path refs', async () => {
+        const { sequences, item, target, rota } = await linked();
+        const named = await item('name', 1, { bodyLinks: [link(target.id, 'runbook')] });
+        const unresolved = await item('missing', 2, { bodyLinks: [link(null, 'runbook')] });
+        await item('path', 3, { bodyLinks: [link(target.id, 'org:acme#runbook')] });
+        await item('other', 4, { bodyLinks: [link(rota.id, 'rota')] });
+        const expected = [named.item.id, unresolved.item.id].sort();
+        const first = await sequences.listItemLinkSources({ refs: ['runbook'], limit: 1 });
+        expect(first.map(source => source.itemId)).toEqual(expected.slice(0, 1));
+        const second = await sequences.listItemLinkSources({ refs: ['runbook'], after: first[0]!, limit: 1 });
+        expect(second.map(source => source.itemId)).toEqual(expected.slice(1));
+        expect(await sequences.listItemLinkSources({ refs: ['runbook'], after: second[0]!, limit: 1 })).toEqual([]);
+      });
+
+      it('writes no body links for an unchanged, ignored or refused item', async () => {
+        const { sequences, page, item, target, rota } = await linked();
+        const first = await item('m1', 1, { body: 'b', editedAt: at(5), bodyLinks: [link(target.id, 'runbook')] });
+
+        const replay = await item('m1', 1, { body: 'b', editedAt: at(5), bodyLinks: [link(rota.id, 'rota')] });
+        expect(replay.status).toBe('unchanged');
+        const stale = await item('m1', 1, { body: 'older', editedAt: at(4), bodyLinks: [link(rota.id, 'rota')] });
+        expect(stale).toMatchObject({ status: 'ignored', reason: 'stale' });
+        const results = await sequences.upsertItems({
+          sequenceId: page.id,
+          refusals: 'report',
+          items: [
+            // No occurredAt on a timeline sequence: refused.
+            {
+              externalId: 'bad',
+              body: 'x',
+              writtenBy: importer,
+              resolvedSchema: null,
+              bodyLinks: [link(rota.id, 'rota')],
+            },
+          ],
+        });
+        expect(results[0]!.status).toBe('refused');
+
+        expect(await sources(sequences, { toPageIds: [rota.id] })).toEqual([]);
+        expect(await sources(sequences, { toPageIds: [target.id] })).toEqual([[page.id, first.item.id]]);
+      });
+
+      it('writes the body links of the last input that wrote an item in one call', async () => {
+        const { sequences, page, target, rota } = await linked();
+        const put = (body: string, minute: number, bodyLinks?: ReturnType<typeof link>[]) => ({
+          externalId: 'm1',
+          occurredAt: at(1),
+          editedAt: at(minute),
+          body,
+          writtenBy: importer,
+          resolvedSchema: null,
+          ...(bodyLinks ? { bodyLinks } : {}),
+        });
+        const results = await sequences.upsertItems({
+          sequenceId: page.id,
+          items: [put('one', 1, [link(target.id, 'runbook')]), put('two', 2, [link(rota.id, 'rota')]), put('three', 3)],
+        });
+        expect(results.map(result => result.status)).toEqual(['created', 'updated', 'updated']);
+        expect(await sources(sequences, { toPageIds: [target.id] })).toEqual([]);
+        expect(await sources(sequences, { toPageIds: [rota.id] })).toEqual([[page.id, results[0]!.item.id]]);
+      });
+
+      it('does not overwrite current links with a repair from an older item version', async () => {
+        const { sequences, page, item, target, rota } = await linked();
+        const first = await item('m1', 1, { bodyLinks: [link(target.id, 'runbook')] });
+        const edited = await item('m1', 2, { body: '[[Rota]]', bodyLinks: [link(rota.id, 'rota')] });
+        expect(edited.item.version).toBeGreaterThan(first.item.version);
+        await sequences.replaceItemLinks({
+          sequenceId: page.id,
+          itemId: first.item.id,
+          expectedVersion: first.item.version,
+          bodyLinks: [link(target.id, 'runbook')],
+        });
+        expect(await sources(sequences, { toPageIds: [target.id] })).toEqual([]);
+        expect(await sources(sequences, { toPageIds: [rota.id] })).toEqual([[page.id, first.item.id]]);
+      });
+
+      it('replaces one item’s rows without a version bump', async () => {
+        const { sequences, page, item, target, rota } = await linked();
+        const first = await item('m1', 1, { bodyLinks: [link(null, 'runbook')] });
+        await sequences.replaceItemLinks({
+          sequenceId: page.id,
+          itemId: first.item.id,
+          bodyLinks: [link(target.id, 'runbook')],
+        });
+        expect(await sources(sequences, { refs: ['runbook'] })).toEqual([[page.id, first.item.id]]);
+        expect(await sources(sequences, { toPageIds: [target.id] })).toEqual([[page.id, first.item.id]]);
+        const stored = await sequences.getItem({ sequenceId: page.id, id: first.item.id, read: 'all' });
+        expect(stored?.version).toBe(1);
+        await sequences.replaceItemLinks({ sequenceId: page.id, itemId: first.item.id, bodyLinks: [] });
+        expect(await sources(sequences, { toPageIds: [target.id, rota.id] })).toEqual([]);
+      });
+
+      it('counts item links as body edges from the sequence page, summed with its own body links', async () => {
+        const { store, sequences, page, item, target } = await linked();
+        const edge = async (read: typeof acme | 'all' = acme) =>
+          (await store.listPageLinks({ pageIds: [target.id], read, direction: 'in' })).map(found => [
+            found.fromPageId,
+            found.kind,
+            found.count,
+          ]);
+        await store.replacePageBodyLinks({ pageId: page.id, links: [link(target.id, 'runbook', 2)] });
+        for (const [externalId, minute] of [
+          ['a', 1],
+          ['b', 2],
+          ['c', 3],
+        ] as const) {
+          await item(externalId, minute, { bodyLinks: [link(target.id, 'runbook')] });
+        }
+        // One edge per (from, to, kind): the page body's 2 plus one per linking item.
+        expect(await edge()).toEqual([[page.id, 'body', 5]]);
+        expect(await store.countPageLinks({ pageIds: [page.id, target.id], read: acme })).toEqual({
+          [page.id]: { in: 0, out: 1 },
+          [target.id]: { in: 1, out: 0 },
+        });
+
+        // Removed items stop counting.
+        await sequences.removeItems({
+          sequenceId: page.id,
+          items: ['a', 'b', 'c'].map(externalId => ({ externalId, writtenBy: importer })),
+        });
+        expect(await edge()).toEqual([[page.id, 'body', 2]]);
+
+        // Without the page-body ref, only the items count.
+        await item('d', 4, { bodyLinks: [link(target.id, 'runbook')] });
+        await store.replacePageBodyLinks({ pageId: page.id, links: [] });
+        expect(await edge()).toEqual([[page.id, 'body', 1]]);
+        expect(
+          await store.listPageLinks({ pageIds: [page.id], read: acme, direction: 'out', kinds: ['note'] }),
+        ).toEqual([]);
+
+        // Unresolved item links and self-links are no edges; a hidden sequence hides its item edges.
+        await item('e', 5, { bodyLinks: [link(null, 'nothing'), link(page.id, '#general')] });
+        expect(await store.listPageLinks({ pageIds: [page.id], read: acme, direction: 'out' })).toEqual([
+          { fromPageId: page.id, toPageId: target.id, kind: 'body', count: 1 },
+        ]);
+        expect(await edge({ addresses: ['org:other'], prefixes: [], children: [] })).toEqual([]);
+        const live = await store.getPage({ id: page.id, read: 'all' });
+        await store.deletePage({ id: page.id, expectedVersion: live!.version, deletedBy: 'host' });
+        expect(await edge('all')).toEqual([]);
+      });
+
+      it("counts a stamped item's links only for readers who can read one of its stamp scopes", async () => {
+        const { store, sequences, page, item, target } = await linked();
+        const { scope: eng } = await store.materializeScope({
+          address: 'team:eng',
+          declaration: 'team:$teamId',
+          name: 'Eng',
+          provenance: host,
+        });
+        const engReader = { addresses: ['org:acme', 'team:eng'], prefixes: [], children: [] };
+        await item('open', 1, { bodyLinks: [link(target.id, 'runbook')] });
+        await item('eng', 2, { stampScopeIds: [eng.id], bodyLinks: [link(target.id, 'runbook')] });
+        const edge = async (read: typeof acme) =>
+          (await store.listPageLinks({ pageIds: [target.id], read, direction: 'in' })).map(found => found.count);
+
+        expect(await edge(acme)).toEqual([1]);
+        expect(await edge(engReader)).toEqual([2]);
+
+        // With only the stamped item left, a reader without its stamp sees no edge and no count.
+        await sequences.removeItems({ sequenceId: page.id, items: [{ externalId: 'open', writtenBy: importer }] });
+        expect(await edge(acme)).toEqual([]);
+        expect(await store.countPageLinks({ pageIds: [target.id], read: acme })).toEqual({
+          [target.id]: { in: 0, out: 0 },
+        });
+        expect(await edge(engReader)).toEqual([1]);
+      });
+
+      it('lists links in and out of each item in a fair bounded window, both ends live and readable', async () => {
+        const { store, sequences, page, item, scope, other, target, rota } = await linked();
+        const { scope: eng } = await store.materializeScope({
+          address: 'team:eng',
+          declaration: 'team:$teamId',
+          name: 'Eng',
+          provenance: host,
+        });
+        const engReader = { addresses: ['org:acme', 'team:eng'], prefixes: [], children: [] };
+        const decision = (await item('decision', 1)).item;
+        const secret = (await item('secret', 2, { stampScopeIds: [eng.id] })).item;
+        const toItem = (itemId: string, count = 1) => ({
+          ref: `#general@${itemId}`,
+          toPageId: page.id,
+          toItemId: itemId,
+          count,
+        });
+        // A page body links the decision twice and the stamped item once; a plain timeline link has no item.
+        await store.replacePageBodyLinks({
+          pageId: target.id,
+          links: [toItem(decision.id, 2), toItem(secret.id), link(page.id, '#general')],
+        });
+        // Items link the decision too: one on the same timeline, one stamped.
+        const reply = (await item('reply', 3, { bodyLinks: [toItem(decision.id)] })).item;
+        const engReply = (await item('eng-reply', 4, { stampScopeIds: [eng.id], bodyLinks: [toItem(decision.id)] }))
+          .item;
+        // The decision links out: to a page, to the reply, to the stamped item and to a missing page.
+        await item('decision', 1, {
+          body: 'decision with links',
+          bodyLinks: [link(rota.id, 'rota'), toItem(reply.id), toItem(secret.id), link(null, 'missing')],
+        });
+        // A page another scope holds links the decision; readers of acme alone never see it.
+        const outside = await store.createPage({ parentId: other.id, name: 'Outside', provenance: host });
+        await store.replacePageBodyLinks({ pageId: outside.id, links: [toItem(decision.id)] });
+
+        type Read = typeof acme | 'all';
+        type After = Parameters<typeof store.listItemLinkWindow>[0]['after'];
+        const window = (read: Read, itemIds: string[], limit?: number, after?: After) =>
+          store.listItemLinkWindow({
+            pageId: page.id,
+            itemIds,
+            read,
+            ...(limit ? { limit } : {}),
+            ...(after ? { after } : {}),
+          });
+        const ends = (
+          edges: {
+            from: { pageId: string; itemId: string | null };
+            to: { pageId: string; itemId: string | null };
+            count: number;
+          }[],
+          side: 'from' | 'to',
+        ) => edges.map(edge => [edge[side].pageId, edge[side].itemId, edge.count]);
+        const byEnd = (rows: unknown[][]) =>
+          [...rows].sort((a, b) =>
+            String(a[0]) < String(b[0])
+              ? -1
+              : String(a[0]) > String(b[0])
+                ? 1
+                : a[1] === null
+                  ? -1
+                  : b[1] === null
+                    ? 1
+                    : String(a[1]) < String(b[1])
+                      ? -1
+                      : 1,
+          );
+
+        // Acme can't read the stamped items: they are left out as items and as ends.
+        const [own, ...rest] = await window(acme, [decision.id, secret.id, 'unknown']);
+        expect(rest).toEqual([]);
+        expect(own!.itemId).toBe(decision.id);
+        expect(ends(own!.in.edges, 'from')).toEqual(
+          byEnd([
+            [target.id, null, 2],
+            [page.id, reply.id, 1],
+          ]),
+        );
+        expect(own!.in.edges.every(edge => edge.to.pageId === page.id && edge.to.itemId === decision.id)).toBe(true);
+        expect(ends(own!.out.edges, 'to')).toEqual(
+          byEnd([
+            [rota.id, null, 1],
+            [page.id, reply.id, 1],
+          ]),
+        );
+        expect(own!.in.more || own!.out.more).toBe(false);
+
+        // Eng sees the stamped ends too; 'all' sees the outside page.
+        const [engOwn, engSecret] = await window(engReader, [decision.id, secret.id]);
+        expect(ends(engOwn!.in.edges, 'from')).toEqual(
+          byEnd([
+            [target.id, null, 2],
+            [page.id, reply.id, 1],
+            [page.id, engReply.id, 1],
+          ]),
+        );
+        expect(ends(engOwn!.out.edges, 'to')).toEqual(
+          byEnd([
+            [rota.id, null, 1],
+            [page.id, reply.id, 1],
+            [page.id, secret.id, 1],
+          ]),
+        );
+        expect(ends(engSecret!.in.edges, 'from')).toEqual(
+          byEnd([
+            [target.id, null, 1],
+            [page.id, decision.id, 1],
+          ]),
+        );
+        expect(ends((await window('all', [decision.id]))[0]!.in.edges, 'from').map(row => row[0])).toContain(
+          outside.id,
+        );
+
+        // Each item gets its own share: the busy decision can't push the reply's link out.
+        const [busy, quiet] = await window(engReader, [decision.id, reply.id], 2);
+        expect(busy!.in.edges).toHaveLength(1);
+        expect(busy!.in.more).toBe(true);
+        expect(ends(quiet!.in.edges, 'from')).toEqual([[page.id, decision.id, 1]]);
+        expect(quiet!.in.more).toBe(false);
+
+        // Walking one edge at a time from each last end reads every edge once, in order.
+        const walked: unknown[][] = [];
+        let after: After;
+        for (let step = 0; step < 10; step++) {
+          const [found] = await window(engReader, [decision.id], 1, after);
+          walked.push(...ends(found!.in.edges, 'from'));
+          if (!found!.in.more) break;
+          after = { [decision.id]: { in: found!.in.edges.at(-1)!.from } };
+        }
+        expect(walked).toEqual(ends(engOwn!.in.edges, 'from'));
+
+        // Removed items drop out at both ends; links to them never fall back to their page.
+        await sequences.removeItems({
+          sequenceId: page.id,
+          items: ['reply', 'eng-reply'].map(externalId => ({ externalId, writtenBy: importer })),
+        });
+        const [after1] = await window(engReader, [decision.id, reply.id]);
+        expect(after1!.itemId).toBe(decision.id);
+        expect(ends(after1!.in.edges, 'from')).toEqual([[target.id, null, 2]]);
+        expect(ends(after1!.out.edges, 'to')).toEqual(
+          byEnd([
+            [rota.id, null, 1],
+            [page.id, secret.id, 1],
+          ]),
+        );
+
+        // A deleted linking page drops out; a page that isn't a timeline has no items.
+        const live = await store.getPage({ id: target.id, read: 'all' });
+        await store.deletePage({ id: target.id, expectedVersion: live!.version, deletedBy: 'host' });
+        expect((await window(engReader, [decision.id]))[0]!.in.edges).toEqual([]);
+        expect(await store.listItemLinkWindow({ pageId: scope.id, itemIds: [decision.id], read: 'all' })).toEqual([]);
+
+        // Out-of-range reads are refused.
+        await expect(window('all', [])).rejects.toThrow(RangeError);
+        await expect(
+          window(
+            'all',
+            Array.from({ length: 21 }, (_, i) => `i${i}`),
+          ),
+        ).rejects.toThrow(RangeError);
+        await expect(window('all', [decision.id], 101)).rejects.toThrow(RangeError);
+      });
+
+      it('lists the items that link a page, paged, each item live and readable', async () => {
+        const { store, sequences, page, item, scope, target, rota } = await linked();
+        const { scope: eng } = await store.materializeScope({
+          address: 'team:eng',
+          declaration: 'team:$teamId',
+          name: 'Eng',
+          provenance: host,
+        });
+        const engReader = { addresses: ['org:acme', 'team:eng'], prefixes: [], children: [] };
+        const ops = await store.createPage({ parentId: scope.id, key: 'ops', name: '#ops', provenance: host });
+        await sequences.markSequence({ pageId: ops.id });
+        const decision = (await item('decision', 1)).item;
+        const twice = (await item('twice', 2, { bodyLinks: [link(target.id, 'runbook', 2)] })).item;
+        const secret = (await item('secret', 3, { stampScopeIds: [eng.id], bodyLinks: [link(target.id, 'runbook')] }))
+          .item;
+        // Links to the rota, to an item on the target's own page, and from a page body: none link the page itself.
+        await item('elsewhere', 4, {
+          bodyLinks: [
+            link(rota.id, 'rota'),
+            { ref: `#general@${decision.id}`, toPageId: page.id, toItemId: decision.id, count: 1 },
+          ],
+        });
+        await store.replacePageBodyLinks({ pageId: rota.id, links: [link(target.id, 'runbook')] });
+        const fromOps = (
+          await sequences.upsertItem({
+            resolvedSchema: null,
+            sequenceId: ops.id,
+            externalId: 'ops-1',
+            occurredAt: at(5),
+            body: 'see runbook',
+            bodyLinks: [link(target.id, 'runbook')],
+            writtenBy: importer,
+          })
+        ).item;
+
+        type Read = typeof acme | 'all';
+        const linksTo = (
+          read: Read,
+          pageId: string,
+          limit?: number,
+          after?: { pageId: string; itemId: string | null },
+        ) => store.listItemLinksTo({ pageId, read, ...(limit ? { limit } : {}), ...(after ? { after } : {}) });
+        const froms = (found: Awaited<ReturnType<typeof linksTo>>) =>
+          found.edges.map(edge => [edge.from.pageId, edge.from.itemId, edge.count]);
+        const sorted = (rows: unknown[][]) =>
+          [...rows].sort((a, b) =>
+            String(a[0]) === String(b[0])
+              ? String(a[1]) < String(b[1])
+                ? -1
+                : 1
+              : String(a[0]) < String(b[0])
+                ? -1
+                : 1,
+          );
+
+        const forAcme = await linksTo(acme, target.id);
+        expect(froms(forAcme)).toEqual(
+          sorted([
+            [page.id, twice.id, 2],
+            [ops.id, fromOps.id, 1],
+          ]),
+        );
+        expect(forAcme.more).toBe(false);
+        expect(forAcme.edges.every(edge => edge.to.pageId === target.id && edge.to.itemId === null)).toBe(true);
+        const forEng = await linksTo(engReader, target.id);
+        expect(froms(forEng)).toEqual(
+          sorted([
+            [page.id, twice.id, 2],
+            [page.id, secret.id, 1],
+            [ops.id, fromOps.id, 1],
+          ]),
+        );
+
+        // Walking one edge at a time from each last end reads every edge once, in order.
+        const walked: unknown[][] = [];
+        let after: { pageId: string; itemId: string | null } | undefined;
+        for (let step = 0; step < 10; step++) {
+          const found = await linksTo(engReader, target.id, 1, after);
+          walked.push(...froms(found));
+          if (!found.more) break;
+          after = found.edges.at(-1)!.from;
+        }
+        expect(walked).toEqual(froms(forEng));
+
+        // A source linking both a page and one of its items counts toward the page only by the page link.
+        const both = (
+          await sequences.upsertItem({
+            resolvedSchema: null,
+            sequenceId: ops.id,
+            externalId: 'ops-both',
+            occurredAt: at(6),
+            body: 'see general and its decision',
+            bodyLinks: [
+              link(page.id, '#general', 2),
+              { ref: `#general@${decision.id}`, toPageId: page.id, toItemId: decision.id, count: 3 },
+            ],
+            writtenBy: importer,
+          })
+        ).item;
+        expect(froms(await linksTo('all', page.id)).filter(([pageId]) => pageId === ops.id)).toEqual([
+          [ops.id, both.id, 2],
+        ]);
+
+        // Removed items, deleted timelines and an unreadable or deleted target drop out.
+        await sequences.removeItems({ sequenceId: page.id, items: [{ externalId: 'twice', writtenBy: importer }] });
+        const live = await store.getPage({ id: ops.id, read: 'all' });
+        await store.deletePage({ id: ops.id, expectedVersion: live!.version, deletedBy: 'host' });
+        expect(froms(await linksTo(engReader, target.id))).toEqual([[page.id, secret.id, 1]]);
+        expect((await linksTo({ addresses: ['org:other'], prefixes: [], children: [] }, target.id)).edges).toEqual([]);
+        const gone = await store.getPage({ id: target.id, read: 'all' });
+        await store.deletePage({ id: target.id, expectedVersion: gone!.version, deletedBy: 'host' });
+        expect(await linksTo('all', target.id)).toEqual({ edges: [], more: false });
+
+        await expect(linksTo('all', rota.id, 101)).rejects.toThrow(RangeError);
+        await expect(store.listItemLinksTo({ pageId: rota.id, read: 'all', limit: 0 })).rejects.toThrow(RangeError);
+      });
+
+      it('counts a link to an item in page edges and totals only while the item is live and readable', async () => {
+        const { store, sequences, page, item, scope, target, rota } = await linked();
+        const { scope: eng } = await store.materializeScope({
+          address: 'team:eng',
+          declaration: 'team:$teamId',
+          name: 'Eng',
+          provenance: host,
+        });
+        const engReader = { addresses: ['org:acme', 'team:eng'], prefixes: [], children: [] };
+        const decision = (await item('decision', 1)).item;
+        const secret = (await item('secret', 2, { stampScopeIds: [eng.id] })).item;
+        const toItem = (itemId: string, count = 1) => ({
+          ref: `#general@${itemId}`,
+          toPageId: page.id,
+          toItemId: itemId,
+          count,
+        });
+        // A page body links the open item twice; another page links only the stamped item.
+        await store.replacePageBodyLinks({ pageId: target.id, links: [toItem(decision.id, 2)] });
+        await store.replacePageBodyLinks({ pageId: rota.id, links: [toItem(secret.id)] });
+        // An item on a second timeline links the stamped item.
+        const log = await store.createPage({ parentId: scope.id, name: 'Log', provenance: host });
+        await sequences.markSequence({ pageId: log.id });
+        await sequences.upsertItem({
+          resolvedSchema: null,
+          sequenceId: log.id,
+          externalId: 'note',
+          occurredAt: at(3),
+          body: 'see secret',
+          writtenBy: importer,
+          bodyLinks: [toItem(secret.id)],
+        });
+
+        const edges = async (read: typeof acme) =>
+          (await store.listPageLinks({ pageIds: [page.id], read, direction: 'in' })).map(found => [
+            found.fromPageId,
+            found.count,
+          ]);
+        const totals = async (read: typeof acme) => (await store.countPageLinks({ pageIds: [page.id], read }))[page.id];
+        const byId = (rows: unknown[][]) => rows.sort((a, b) => String(a[0]).localeCompare(String(b[0])));
+
+        // A reader who can't see the stamped item sees no link to it, in edges or totals.
+        expect(await edges(acme)).toEqual([[target.id, 2]]);
+        expect(await totals(acme)).toEqual({ in: 1, out: 0 });
+        expect(byId(await edges(engReader))).toEqual(
+          byId([
+            [target.id, 2],
+            [rota.id, 1],
+            [log.id, 1],
+          ]),
+        );
+        expect(await totals(engReader)).toEqual({ in: 3, out: 0 });
+        expect(
+          (await store.listPageLinks({ pageIds: [rota.id, log.id], read: acme, direction: 'out' })).map(
+            found => found.toPageId,
+          ),
+        ).toEqual([]);
+
+        // A removed item stops counting and never falls back to its page.
+        await sequences.removeItems({
+          sequenceId: page.id,
+          items: ['decision', 'secret'].map(externalId => ({ externalId, writtenBy: importer })),
+        });
+        expect(await edges(engReader)).toEqual([]);
+        expect(await totals(engReader)).toEqual({ in: 0, out: 0 });
+        expect(await store.countPageLinks({ pageIds: [target.id, rota.id, log.id], read: engReader })).toEqual({
+          [target.id]: { in: 0, out: 0 },
+          [rota.id]: { in: 0, out: 0 },
+          [log.id]: { in: 0, out: 0 },
+        });
+      });
+
+      it('purging a deleted sequence clears its item link rows', async () => {
+        const { store, sequences, page, item, target } = await linked();
+        await item('a', 1, { bodyLinks: [link(target.id, 'runbook')] });
+        await store.deletePage({ id: page.id, expectedVersion: page.version, deletedBy: 'host' });
+        expect(await sources(sequences, { toPageIds: [target.id] })).toHaveLength(1);
+        await sequences.purgeItems({ sequenceId: page.id, deletedBefore: new Date(Date.now() + 60_000), limit: 10 });
+        expect(await sources(sequences, { toPageIds: [target.id] })).toEqual([]);
+      });
+    });
+
     describe('item stamps', () => {
       async function stamped() {
         const base = await setup();
@@ -2473,6 +3137,187 @@ export function createKnowledgeSequenceTests(createStore: () => Promise<Knowledg
           'v2',
           'v1',
         ]);
+      });
+    });
+
+    describe('hidden item types (scope itemTypeAccess)', () => {
+      const ids = (items: { externalId: string }[]) => items.map(item => item.externalId).sort();
+      const hiding = (entry: Record<string, unknown>) => ({ ...acme, hiddenItemTypes: [entry] as never });
+      async function typed() {
+        const base = await setup();
+        await base.item('note', 1, { type: 'note' });
+        await base.item('plain', 2);
+        await base.item('refund', 3, { type: 'refund' });
+        await base.item('salary', 4, { type: 'salary' });
+        return base;
+      }
+
+      it('hides the listed types in the matching home scopes on every read, before the limit, and never untyped items', async () => {
+        const { page, sequences } = await typed();
+        const read = hiding({ declaration: 'org:$orgId', types: ['refund', 'salary'] });
+        expect(ids((await sequences.listItems({ sequenceId: page.id, read, limit: 100 })).items)).toEqual([
+          'note',
+          'plain',
+        ]);
+        const first = await sequences.listItems({ sequenceId: page.id, read, limit: 1, order: 'desc' });
+        expect(ids(first.items)).toEqual(['plain']);
+        const second = await sequences.listItems({
+          sequenceId: page.id,
+          read,
+          limit: 1,
+          order: 'desc',
+          cursor: first.nextCursor!,
+        });
+        expect(ids(second.items)).toEqual(['note']);
+        expect(second.nextCursor).toBeNull();
+        const refund = (await sequences.listItems({ sequenceId: page.id, read: 'all', limit: 100 })).items.find(
+          item => item.externalId === 'refund',
+        )!;
+        expect(await sequences.getItem({ sequenceId: page.id, id: refund.id, read })).toBeNull();
+        expect(await sequences.getItem({ sequenceId: page.id, id: refund.id, read: acme })).toMatchObject({
+          externalId: 'refund',
+        });
+        expect(ids(await sequences.searchItems({ sequenceIds: [page.id], query: 'message', read, limit: 2 }))).toEqual([
+          'note',
+          'plain',
+        ]);
+        expect(
+          ids(await sequences.searchItems({ sequenceIds: [page.id], query: 'message', read: 'all', limit: 10 })),
+        ).toEqual(['note', 'plain', 'refund', 'salary']);
+      });
+
+      it('matches entries the way knowledgeItemTypeHidden does: declaration, only, and except by address, prefix and parent', async () => {
+        const { page, sequences, scope } = await typed();
+        const cases: Array<[Record<string, unknown>, string[]]> = [
+          [{ declaration: 'team:$teamId', types: ['refund'] }, ['note', 'plain', 'refund', 'salary']],
+          [
+            { declaration: 'org:$orgId', types: ['refund'], only: ['org:other'] },
+            ['note', 'plain', 'refund', 'salary'],
+          ],
+          [{ declaration: 'org:$orgId', types: ['refund'], only: ['org:acme'] }, ['note', 'plain', 'salary']],
+          [
+            {
+              declaration: 'org:$orgId',
+              types: ['refund'],
+              except: { addresses: ['org:acme'], prefixes: [], parentIds: [] },
+            },
+            ['note', 'plain', 'refund', 'salary'],
+          ],
+          [
+            {
+              declaration: 'org:$orgId',
+              types: ['refund'],
+              except: { addresses: [], prefixes: ['org:ac'], parentIds: [] },
+            },
+            ['note', 'plain', 'refund', 'salary'],
+          ],
+          [
+            {
+              declaration: 'org:$orgId',
+              types: ['refund'],
+              except: { addresses: [], prefixes: ['org:AC', 'org:acme_'], parentIds: [] },
+            },
+            ['note', 'plain', 'salary'],
+          ],
+          [
+            {
+              declaration: 'org:$orgId',
+              types: ['refund'],
+              except: { addresses: ['org:ACME'], prefixes: [], parentIds: ['nope'] },
+            },
+            ['note', 'plain', 'salary'],
+          ],
+        ];
+        for (const [entry, visible] of cases) {
+          const read = hiding(entry);
+          expect({
+            entry,
+            visible: ids((await sequences.listItems({ sequenceId: page.id, read, limit: 100 })).items),
+          }).toEqual({
+            entry,
+            visible,
+          });
+          expect(knowledgeItemTypeHidden(scope, 'refund', read)).toBe(!visible.includes('refund'));
+        }
+      });
+
+      it('drops links to and from a hidden-type item at both ends: edges, totals and item links', async () => {
+        const { store, sequences, page, item, scope } = await setup();
+        const target = await store.createPage({ parentId: scope.id, name: 'Runbook', provenance: host });
+        const memo = await store.createPage({ parentId: scope.id, name: 'Memo', provenance: host });
+        const note = (await item('note', 1, { type: 'note' })).item;
+        const refund = (
+          await item('refund', 2, { type: 'refund', bodyLinks: [{ ref: 'runbook', toPageId: target.id, count: 1 }] })
+        ).item;
+        const toItem = (itemId: string) => ({
+          ref: `#general@${itemId}`,
+          toPageId: page.id,
+          toItemId: itemId,
+          count: 1,
+        });
+        // A page body links both items; the refund item links a page from its own body.
+        await store.replacePageBodyLinks({ pageId: memo.id, links: [toItem(note.id), toItem(refund.id)] });
+        const read = hiding({ declaration: 'org:$orgId', types: ['refund'] });
+
+        const itemLinks = async (r: typeof acme) =>
+          (await store.listItemLinkWindow({ pageId: page.id, itemIds: [note.id, refund.id], read: r }))
+            .filter(window => window.in.edges.length > 0)
+            .map(window => window.itemId)
+            .sort();
+        const itemsLinking = async (r: typeof acme) =>
+          (await store.listItemLinksTo({ pageId: target.id, read: r })).edges.map(edge => edge.from.itemId);
+        const pageOut = async (r: typeof acme) =>
+          (await store.listPageLinks({ pageIds: [page.id], read: r, direction: 'out' })).map(found => found.toPageId);
+        const totals = async (r: typeof acme) =>
+          store.countPageLinks({ pageIds: [page.id, target.id, memo.id], read: r });
+
+        // Without hiding, both ends count.
+        expect(await itemLinks(acme)).toEqual([note.id, refund.id].sort());
+        expect(await itemsLinking(acme)).toEqual([refund.id]);
+        expect(await pageOut(acme)).toEqual([target.id]);
+        expect(await totals(acme)).toEqual({
+          [page.id]: { in: 1, out: 1 },
+          [target.id]: { in: 1, out: 0 },
+          [memo.id]: { in: 0, out: 1 },
+        });
+        // Hiding refund: no link to it (target end), and none from its body (source end).
+        expect(await itemLinks(read)).toEqual([note.id]);
+        expect(await itemsLinking(read)).toEqual([]);
+        expect(await pageOut(read)).toEqual([]);
+        expect(await totals(read)).toEqual({
+          [page.id]: { in: 1, out: 0 },
+          [target.id]: { in: 0, out: 0 },
+          [memo.id]: { in: 0, out: 1 },
+        });
+      });
+
+      it('counts only the items a full list returns, stamped or not', async () => {
+        const { store, page, sequences, item } = await typed();
+        const { scope: eng } = await store.materializeScope({
+          address: 'team:eng',
+          declaration: 'team:$teamId',
+          name: 'Eng',
+          provenance: host,
+        });
+        await item('stamped-refund', 5, { type: 'refund', stampScopeIds: [eng.id] });
+        await item('stamped-note', 6, { type: 'note', stampScopeIds: [eng.id] });
+        await sequences.removeItem({ sequenceId: page.id, externalId: 'salary', writtenBy: importer });
+        const engReader = { addresses: ['org:acme', 'team:eng'], prefixes: [], children: [] };
+        const counts: number[] = [];
+        for (const read of [
+          acme,
+          engReader,
+          { ...engReader, hiddenItemTypes: [{ declaration: 'org:$orgId', types: ['refund', 'salary'] }] },
+          hiding({ declaration: 'org:$orgId', types: ['refund', 'salary', 'note'] }),
+        ]) {
+          const [summary] = await sequences.listSequenceSummaries({ pageIds: [page.id], read: read as never });
+          const all = await sequences.listItems({ sequenceId: page.id, read: read as never, limit: 100 });
+          expect({ read, count: summary!.itemCount }).toEqual({ read, count: all.items.length });
+          counts.push(summary!.itemCount);
+        }
+        // Hiding drops stamped and unstamped items from the count.
+        expect(counts[2]).toBeLessThan(counts[1]!);
+        expect(counts[3]).toBeLessThan(counts[0]!);
       });
     });
   });

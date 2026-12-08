@@ -3,6 +3,7 @@ import type {
   KnowledgePage,
   KnowledgePageActivityEvent,
   KnowledgePageLinkCounts,
+  KnowledgeItemLinkWindowItem,
   KnowledgePageLinkEdge,
   KnowledgePageSearchHit,
   KnowledgePageStore,
@@ -675,4 +676,47 @@ export async function readKnowledgePageLinks(
     );
   }
   return { edges, pages, truncated };
+}
+
+/** Links in and out of some items on one timeline, with the pages at their other ends so a UI can name and place them. */
+export interface KnowledgeItemLinks {
+  items: KnowledgeItemLinkWindowItem[];
+  /** The pages at the other ends of the items' links, other than the timeline itself, that `read` can reach. */
+  pages: KnowledgePage[];
+}
+
+/**
+ * The links in and out of up to 20 items on one readable timeline, by `[[page@item]]` in page or item
+ * bodies, each item's share bounded as {@link KnowledgePageStore.listItemLinkWindow} describes. A link
+ * counts only while `read` can reach both ends; an item a reader can't see is left out. Pass an item's
+ * last ends as `after` to read on. Returns `null` when the store has no link index.
+ */
+export async function readKnowledgeItemLinks(
+  store: KnowledgePageStore,
+  input: Parameters<KnowledgePageStore['listItemLinkWindow']>[0],
+): Promise<KnowledgeItemLinks | null> {
+  let items: KnowledgeItemLinkWindowItem[];
+  try {
+    items = await store.listItemLinkWindow(input);
+  } catch (error) {
+    if (error instanceof KnowledgeUnsupportedCapabilityError) return null;
+    throw error;
+  }
+  const others = [
+    ...new Set(
+      items
+        .flatMap(item => [
+          ...item.in.edges.map(edge => edge.from.pageId),
+          ...item.out.edges.map(edge => edge.to.pageId),
+        ])
+        .filter(id => id !== input.pageId),
+    ),
+  ];
+  const pages: KnowledgePage[] = [];
+  for (let start = 0; start < others.length; start += MAX_KNOWLEDGE_PAGE_LIST_LIMIT) {
+    pages.push(
+      ...(await store.getPages({ ids: others.slice(start, start + MAX_KNOWLEDGE_PAGE_LIST_LIMIT), read: input.read })),
+    );
+  }
+  return { items, pages };
 }

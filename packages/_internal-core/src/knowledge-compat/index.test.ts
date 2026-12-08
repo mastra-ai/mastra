@@ -3,6 +3,7 @@ import {
   KNOWLEDGE_PAGES_SCHEMA_VERSION,
   KNOWLEDGE_PAGES_TABLE_NAMES,
   KNOWLEDGE_RESETTABLE_TABLE_NAMES,
+  compareKnowledgeItemLinkEnds,
   compareKnowledgeSearchHits,
   createKnowledgePagesCoreLoader,
   inspectKnowledgePagesSchema,
@@ -217,5 +218,23 @@ describe('search words', () => {
     expect(knowledgeSearchWords([...words, 'x'.repeat(128)].join(' '))).toEqual(words);
     expect(() => knowledgeSearchWords([...words, 'x'.repeat(129)].join(' '))).toThrow(/one word has 129$/);
     expect(() => knowledgeSearchWords([...words, 'w0', 'x'.repeat(129)].join(' '))).toThrow(/one word has 129$/);
+  });
+});
+
+describe('compareKnowledgeItemLinkEnds', () => {
+  it('orders ids by code point, as SQLite BINARY and Postgres COLLATE "C" do', () => {
+    // U+FF5E sorts before U+1F600 by code point, but after it by UTF-16 unit (0xD83D).
+    const wide = { pageId: 'p～', itemId: null };
+    const astral = { pageId: 'p😀', itemId: null };
+    expect(compareKnowledgeItemLinkEnds(wide, astral)).toBeLessThan(0);
+    expect(compareKnowledgeItemLinkEnds(astral, wide)).toBeGreaterThan(0);
+    expect(
+      compareKnowledgeItemLinkEnds({ pageId: 'p', itemId: 'i😀' }, { pageId: 'p', itemId: 'i～' }),
+    ).toBeGreaterThan(0);
+    expect(compareKnowledgeItemLinkEnds({ pageId: 'a', itemId: null }, { pageId: 'a', itemId: 'x' })).toBeLessThan(0);
+    expect(compareKnowledgeItemLinkEnds({ pageId: 'ab', itemId: null }, { pageId: 'a', itemId: null })).toBeGreaterThan(
+      0,
+    );
+    expect(compareKnowledgeItemLinkEnds(astral, { ...astral })).toBe(0);
   });
 });
