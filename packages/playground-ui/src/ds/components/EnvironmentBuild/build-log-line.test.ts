@@ -137,4 +137,25 @@ describe('parseBuildLogLine', () => {
     expect(lines[0]?.outcome).toEqual({ repo: 'web', step: 'setup', status: 'failed' });
     expect(lines.map(line => line.paired ?? false)).toEqual([false, false, true]);
   });
+
+  it('names the plain RUN steps after the repository steps as workspace setup commands', () => {
+    const lines = pairRepoResults(
+      [
+        '[2026-12-08T12:00:00Z] [info] [builder 2/5] RUN pnpm --version',
+        "[2026-12-08T12:00:01Z] [info] [builder 3/5] RUN sh .mastra-sandbox/mastra-repo done mastra 'abc'",
+        '[2026-12-08T12:00:02Z] [info] [builder 4/5] RUN pnpm -r build',
+        '[2026-12-08T12:00:03Z] [info] [builder 5/5] RUN mkdir -p "$(dirname ".mastra-sandbox/workspace-setup")" && printf x > ".mastra-sandbox/workspace-setup"',
+      ].map(parseBuildLogLine),
+    );
+    expect(lines.map(line => line.repoStep?.action)).toEqual([undefined, 'done', 'workspace-setup', 'workspace-done']);
+    expect(lines[2]?.repoStep?.args).toEqual(['pnpm -r build']);
+  });
+
+  it("reads a failed setup's exit code from its result line", () => {
+    expect(
+      parseBuildLogLine(
+        '[2026-12-08T12:00:00Z] [info] [builder 9/12] [stdout]: ::mastra-repo-result {"repo":"site","step":"setup","status":"failed","path":"/workspace/site","exitCode":3}',
+      ).result,
+    ).toEqual({ repo: 'site', step: 'setup', status: 'failed', path: '/workspace/site', exitCode: 3 });
+  });
 });
