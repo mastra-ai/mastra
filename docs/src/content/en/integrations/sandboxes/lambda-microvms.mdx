@@ -610,8 +610,9 @@ RUN git clone --depth 1 --branch v1.95 https://github.com/s3fs-fuse/s3fs-fuse.gi
     && cd /src && ./autogen.sh && ./configure --prefix=/usr && make -j"$(nproc)" && make install DESTDIR=/out
 
 FROM public.ecr.aws/lambda/microvms:al2023-minimal
-# fuse provides fusermount and the FUSE library. libcurl-minimal, already in the image, provides libcurl.
-RUN dnf install -y nodejs24 fuse fuse-libs libxml2 && dnf clean all
+# fuse provides fusermount and the FUSE library, which runs /bin/mount from util-linux: the minimal image has neither.
+# libcurl-minimal, already in the image, provides libcurl.
+RUN dnf install -y nodejs24 fuse fuse-libs libxml2 util-linux && dnf clean all
 COPY --from=s3fs /out/usr/bin/s3fs /usr/bin/s3fs
 RUN mkdir -p /workspace
 COPY sandboxd.mjs /opt/sandboxd/sandboxd.mjs
