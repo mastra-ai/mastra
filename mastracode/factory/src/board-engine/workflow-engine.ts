@@ -1,4 +1,4 @@
-import { phaseMayStartRun } from '@internal/factory-contract';
+import { CREATE_CHANGE_REQUEST_TOOL, phaseMayStartRun, workItemSource } from '@internal/factory-contract';
 
 import type { FactoryTransitionResult } from '@internal/factory-contract';
 import { isRunFenceConflictError, runOutsideRunFenceScope } from '@mastra/core/storage';
@@ -7,6 +7,7 @@ import { startsInAutoPhase } from '../boards/phase-automation.js';
 import { outcomeStays, pendingPhaseOutcome } from '../boards/phase-outcomes.js';
 import { toBoardSource } from '../boards/project-boards.js';
 import { moveCardToBoard } from '../boards/relocate.js';
+import { grantsTool, hasPullRequest } from '../boards/semantics.js';
 import { FactoryRuleRejectedError } from '../rules/dispatch-errors.js';
 import { applyPhaseOutcome } from '../rules/phase-outcome-move.js';
 import { failureLabel } from '../rules/public-failure-reason.js';
@@ -687,8 +688,24 @@ export class WorkflowBoardEngine implements FactoryBoardEngine {
     const exitTool = working?.kind === 'working' ? working.exitTool : undefined;
     // An approved exit tool whose outcome keeps the card here ended the phase all the same: the
     // card waits for what moves it on (the change request the tool opened, say), not another run.
-    if (outcome && exitTool && outcome.outcome === exitTool.approved)
+    if (outcome && exitTool && outcome.outcome === exitTool.approved) {
+      // A change request the tool opened that isn't on the card once the run ended may never move
+      // it (no provider event, or a change request filed on its own card): a person takes over.
+      if (
+        grantsTool(working, CREATE_CHANGE_REQUEST_TOOL) &&
+        !hasPullRequest({ workItem: item.workItem, source: workItemSource(item.externalSource) })
+      ) {
+        return {
+          state: 'needs_attention',
+          ...at,
+          probes,
+          lastOutcome: outcome.outcome,
+          ...counted,
+          reason: `${exitTool.id} opened the change request, but it isn't on this card yet. Factory moves the card once it sees it; if it doesn't, move the card on yourself.`,
+        };
+      }
       return { state: 'awaiting_start', ...at, probes, lastOutcome: outcome.outcome, ...counted };
+    }
     // Any other outcome that keeps the card in place ends the run like no outcome at all.
     // An end already counted, even on the phase the card has since left, and an end of a session
     // that doesn't work this phase, say nothing about how the phase is going.

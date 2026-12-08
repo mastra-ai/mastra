@@ -176,10 +176,7 @@ export function createSelfReviewTool(options: {
   });
 }
 
-/**
- * Opens a change request through the session's `source_control_create_change_request`, so
- * self-review's approval runs the same grant check, assignment and audit as the tool does.
- */
+/** Marks the calls an approved factory_self_review makes to open its change request. */
 const selfReviewOpening = new AsyncLocalStorage<true>();
 
 /** Whether the current call runs inside an approved factory_self_review, the only path a phase ending with it opens by. */
@@ -187,6 +184,10 @@ export function openingForSelfReview(): boolean {
   return selfReviewOpening.getStore() === true;
 }
 
+/**
+ * Opens a change request through the session's `source_control_create_change_request`, so
+ * self-review's approval runs the same grant check, assignment and audit as the tool does.
+ */
 export function openChangeRequestWith(tool: NonNullable<IntegrationTools[string]>): OpenChangeRequest {
   return async (input, execution) => {
     if (typeof tool.execute !== 'function') throw new Error('This session cannot open change requests.');

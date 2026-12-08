@@ -51,6 +51,10 @@ export type {
 } from './factory.js';
 export { DispatcherBoardEngine, createDispatcherBoardEngine } from './board-engine/engine.js';
 export { createFactoryOutcomeTools } from './rules/tools.js';
+export { openChangeRequestWith } from './rules/self-review-tool.js';
+export type { OpenChangeRequest } from './rules/self-review-tool.js';
+export { exitApproved, exitRefused, readExitResult } from './rules/exit-result.js';
+export type { FactoryExitResult } from './rules/exit-result.js';
 export { applyPhaseOutcome } from './rules/phase-outcome-move.js';
 export { adoptOpenCards } from './board-engine/adopt-open-cards.js';
 export { WorkflowBoardEngine, createWorkflowBoardEngine } from './board-engine/workflow-engine.js';

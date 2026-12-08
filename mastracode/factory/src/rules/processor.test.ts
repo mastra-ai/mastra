@@ -579,6 +579,52 @@ describe('FactoryPhaseStateProcessor', () => {
       expect(card.metadata).not.toHaveProperty('phaseOutcome');
       expect(card.stages).toEqual(['qa']);
     });
+
+    it("never ends a later visit with a result the session's thread holds from an earlier one", async () => {
+      const storage = (await createFactoryStorageForTests()).workItems;
+      const prepared = await prepare(storage, 'review', 'issue', { id: 'delivery', stage: 'qa' });
+      const entered = Date.parse(prepared.item.stageHistory.at(-1)!.enteredAt);
+      // The previous round's refusal, still on the thread a new run of the same session reads.
+      const earlier = toolMessage({
+        id: 'assistant-round-1',
+        toolCallId: 'round-1',
+        toolName: 'task_check',
+        createdAt: new Date(entered - 60_000),
+        result: exitRefused({ reason: 'Round one needs work.' }),
+      });
+      const reader = { listMessages: vi.fn(async () => ({ messages: [earlier], hasMore: false })) };
+      const boards = boardRegistryOf([delivery]);
+      const processor = new FactoryPhaseStateProcessor({
+        configVersion: 'rules-v1',
+        boards,
+        storage,
+        messageReader: reader as never,
+      });
+      await processor.reconcileBinding(prepared.binding);
+      // A new run's step sees the same history before it calls anything.
+      await processor.processInputStep(inputArgs(requestContext(), [earlier]));
+      const card = (await storage.get({ orgId: 'org-1', id: prepared.item.id }))!;
+      expect(card.metadata).not.toHaveProperty('phaseOutcome');
+      expect(card.metadata).not.toHaveProperty('outcomeCounts');
+
+      // This visit's own call still ends it.
+      await processor.processInputStep(
+        inputArgs(requestContext(), [
+          earlier,
+          toolMessage({
+            id: 'assistant-round-2',
+            toolCallId: 'round-2',
+            toolName: 'task_check',
+            createdAt: new Date(entered + 1_000),
+            result: exitRefused({ reason: 'Round two needs work.' }),
+          }),
+        ]),
+      );
+      expect((await storage.get({ orgId: 'org-1', id: prepared.item.id }))!.metadata).toMatchObject({
+        phaseOutcome: { outcome: 'fix', reason: 'Round two needs work.' },
+        outcomeCounts: { qa: { fix: 1 } },
+      });
+    });
   });
 
   describe('board-owned tool-result rules', () => {
@@ -657,7 +703,10 @@ describe('FactoryPhaseStateProcessor', () => {
       // A run continued after submit_plan's approval: its steps hold the tool call without its result.
       const signal = { id: 'signal-1', role: 'signal', createdAt: new Date(), content: { format: 2, parts: [] } };
       await processor.processInputStep({
-        ...(inputArgs(requestContext(), [approved(), signal]) as object),
+        ...(inputArgs(requestContext(), [
+          toolMessage({ createdAt: new Date(), result: { content: 'Plan approved. Proceed with implementation.' } }),
+          signal,
+        ]) as object),
         steps: [{ content: [{ type: 'tool-call', toolCallId: 'tool-call-1' }] }],
       } as never);
       const card = await storage.get({ orgId: 'org-1', id: prepared.item.id });

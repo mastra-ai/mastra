@@ -854,7 +854,7 @@ export class FactoryPhaseStateProcessor implements Processor<'factory-phase'> {
         } catch {
           // Provenance is supporting evidence and must not block authoritative rule ingress.
         }
-        await this.ingestToolResult(binding, item, toolResult);
+        await this.ingestToolResult(binding, item, toolResult, toolCallIds !== undefined);
       }
     }
   }
@@ -863,6 +863,7 @@ export class FactoryPhaseStateProcessor implements Processor<'factory-phase'> {
     binding: FactoryRunBindingRecord,
     loaded: Card,
     toolResult: CompletedToolResult,
+    thisStep = false,
   ): Promise<void> {
     let item = loaded;
     const board = boardForWorkItem(item);
@@ -872,9 +873,13 @@ export class FactoryPhaseStateProcessor implements Processor<'factory-phase'> {
     // way factory_report_outcome records one. A result read again later (the step, then the
     // thread) records once: the record names its tool call.
     const definition = boards.get(board);
-    if (exited && definition) {
+    const entry = exited ? openEntry(item, exited.stage) : undefined;
+    // A session keeps its thread across runs, so a later visit's run reads the results an earlier
+    // visit's runs left there (its transcript walk starts afresh, its first step sees the history).
+    // Only a call of this visit ends it; a call the current step just finished always is one.
+    const thisVisit = thisStep || entry === undefined || toolResult.messageCreatedAt.getTime() >= Date.parse(entry);
+    if (exited && definition && thisVisit) {
       const { stage, result } = exited;
-      const entry = openEntry(item, stage);
       for (let attempt = 1; ; attempt++) {
         const stampedCall = (item.metadata?.[PHASE_EXIT_METADATA_KEY] as { toolCallId?: unknown } | undefined)
           ?.toolCallId;
