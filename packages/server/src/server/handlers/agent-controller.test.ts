@@ -3,6 +3,7 @@ import { createHash } from 'node:crypto';
 import { Agent } from '@mastra/core/agent';
 import { AgentController } from '@mastra/core/agent-controller';
 import { Mastra } from '@mastra/core/mastra';
+import { MockMemory } from '@mastra/core/memory';
 import { RequestContext } from '@mastra/core/request-context';
 import { InMemoryStore } from '@mastra/core/storage';
 import { Workspace } from '@mastra/core/workspace';
@@ -41,16 +42,27 @@ import {
   GET_AGENT_CONTROLLER_RESOURCE_IDS_ROUTE,
   GET_AGENT_CONTROLLER_GOAL_ROUTE,
   GET_AGENT_CONTROLLER_PERMISSIONS_ROUTE,
+  SET_AGENT_CONTROLLER_RESOURCE_ID_ROUTE,
+  SET_AGENT_CONTROLLER_GOAL_ROUTE,
+  UPDATE_AGENT_CONTROLLER_GOAL_ROUTE,
+  CLEAR_AGENT_CONTROLLER_GOAL_ROUTE,
+  SET_AGENT_CONTROLLER_CATEGORY_PERMISSION_ROUTE,
+  SET_AGENT_CONTROLLER_TOOL_PERMISSION_ROUTE,
 } from './agent-controller';
 
 function makeAgent(id = 'test-agent') {
   return new Agent({ id, name: id, instructions: 'test', model: {} as any });
 }
 
-function makeControllerOn(storage: InMemoryStore) {
+/**
+ * Builds the `code` controller on the given storage.
+ * @param memory The controller's memory, static or a dynamic factory. Omit it for a controller without memory.
+ */
+function makeControllerOn(storage: InMemoryStore, memory?: ConstructorParameters<typeof AgentController>[0]['memory']) {
   return new AgentController({
     id: 'code',
     storage,
+    memory,
     workspace: new Workspace({ name: 'test-workspace', skills: ['/tmp/test-skills'] }),
     modes: [
       { id: 'build', name: 'Build', default: true, agent: makeAgent() },
@@ -2914,6 +2926,184 @@ describe('agent-controller routes', () => {
         spy.mockRestore();
         createSession.mockRestore();
       }
+    });
+  });
+
+  describe('session routes with a memory factory that needs the caller', () => {
+    const missingUserError = 'Memory factory needs an authenticated user';
+    const user = { id: 'user-memory-factory' };
+
+    /**
+     * Starts one session on a controller whose memory factory throws without a `user`, as a factory that
+     * prepares per-user model credentials does.
+     */
+    async function setup() {
+      const storage = new InMemoryStore();
+      const memory = new MockMemory({ storage });
+      const seenUsers: unknown[] = [];
+      const controller = makeControllerOn(storage, ({ requestContext }) => {
+        const caller = requestContext.get('user');
+        seenUsers.push(caller);
+        if (!caller) throw new Error(missingUserError);
+        return memory;
+      });
+      const mastra = new Mastra({ agentControllers: { code: controller }, storage });
+      await controller.init();
+      const session = await controller.createSession({
+        id: 'caller-session',
+        resourceId: 'caller-resource',
+        ownerId: controller.id,
+        requestContext: makeCallerContext(),
+      });
+      seenUsers.length = 0;
+      return { mastra, controller, session, seenUsers };
+    }
+
+    /** Builds the request context an authenticated request carries. */
+    function makeCallerContext() {
+      const requestContext = new RequestContext();
+      requestContext.set('user', user);
+      return requestContext;
+    }
+
+    const ok = { value: { ok: true } };
+
+    it.each([
+      {
+        name: 'GET session state',
+        route: GET_AGENT_CONTROLLER_SESSION_STATE_ROUTE,
+        body: {},
+        expected: {
+          value: expect.objectContaining({
+            sessionId: 'caller-session',
+            resourceId: 'caller-resource',
+            threadId: expect.any(String),
+          }),
+        },
+      },
+      {
+        name: 'GET permissions',
+        route: GET_AGENT_CONTROLLER_PERMISSIONS_ROUTE,
+        body: {},
+        expected: { value: { categories: {}, tools: {} } },
+      },
+      {
+        name: 'GET om',
+        route: GET_AGENT_CONTROLLER_OM_RECORD_ROUTE,
+        body: {},
+        expected: { value: { record: undefined } },
+      },
+      { name: 'GET goal', route: GET_AGENT_CONTROLLER_GOAL_ROUTE, body: {}, expected: { value: { goal: undefined } } },
+      { name: 'POST abort', route: ABORT_AGENT_CONTROLLER_SESSION_ROUTE, body: {}, expected: ok },
+      {
+        name: 'POST tool-approval',
+        route: AGENT_CONTROLLER_TOOL_APPROVAL_ROUTE,
+        body: { toolCallId: 'call-1', approved: true },
+        expected: { value: { ok: false, reason: 'not_pending' } },
+      },
+      {
+        name: 'POST tool-suspension',
+        route: AGENT_CONTROLLER_TOOL_SUSPENSION_ROUTE,
+        body: { toolCallId: 'call-1', resumeData: 'yes' },
+        expected: { value: { ok: false, reason: 'no_pending_suspension' } },
+      },
+      {
+        name: 'POST steer',
+        route: STEER_AGENT_CONTROLLER_SESSION_ROUTE,
+        body: { message: 'steer' },
+        expected: ok,
+        background: 'steer',
+      },
+      {
+        name: 'POST follow-up',
+        route: FOLLOW_UP_AGENT_CONTROLLER_SESSION_ROUTE,
+        body: { message: 'follow up' },
+        expected: ok,
+        background: 'followUp',
+      },
+      { name: 'POST mode', route: SWITCH_AGENT_CONTROLLER_MODE_ROUTE, body: { modeId: 'plan' }, expected: ok },
+      {
+        name: 'POST model',
+        route: SWITCH_AGENT_CONTROLLER_MODEL_ROUTE,
+        body: { modelId: 'openai/gpt-4o' },
+        expected: ok,
+      },
+      {
+        name: 'POST notifications',
+        route: SEND_AGENT_CONTROLLER_NOTIFICATION_ROUTE,
+        body: { source: 'ci', kind: 'build', summary: 'done' },
+        expected: { value: expect.objectContaining({ decision: 'deliver', notificationId: expect.any(String) }) },
+      },
+      {
+        name: 'POST resource',
+        route: SET_AGENT_CONTROLLER_RESOURCE_ID_ROUTE,
+        body: { newResourceId: 'caller-resource-2' },
+        expected: ok,
+      },
+      {
+        name: 'POST goal',
+        route: SET_AGENT_CONTROLLER_GOAL_ROUTE,
+        body: { objective: 'ship it' },
+        expected: { value: { goal: expect.objectContaining({ objective: 'ship it', status: 'active' }) } },
+      },
+      {
+        name: 'PUT goal',
+        route: UPDATE_AGENT_CONTROLLER_GOAL_ROUTE,
+        body: { maxRuns: 2 },
+        expected: { value: { goal: undefined } },
+      },
+      { name: 'DELETE goal', route: CLEAR_AGENT_CONTROLLER_GOAL_ROUTE, body: {}, expected: ok },
+      {
+        name: 'PUT permissions/category',
+        route: SET_AGENT_CONTROLLER_CATEGORY_PERMISSION_ROUTE,
+        body: { category: 'edit', policy: 'allow' },
+        expected: ok,
+      },
+      {
+        name: 'PUT permissions/tool',
+        route: SET_AGENT_CONTROLLER_TOOL_PERMISSION_ROUTE,
+        body: { toolName: 'view', policy: 'allow' },
+        expected: ok,
+      },
+    ] as const)('$name hands the memory factory the caller', async ({ route, body, expected, ...row }) => {
+      const { mastra, controller, session, seenUsers } = await setup();
+      const accessCheck = vi.spyOn(controller, 'resolveSessionMemory');
+      const background = 'background' in row ? vi.spyOn(session, row.background) : undefined;
+
+      const outcome = await (route.handler as (input: unknown) => Promise<unknown>)({
+        mastra,
+        controllerId: 'code',
+        sessionId: 'caller-session',
+        requestContext: makeCallerContext(),
+        ...body,
+      }).then(
+        value => ({ value }),
+        (error: Error) => ({ error: error.message }),
+      );
+      // Acked work keeps running after the response and may resolve memory again.
+      await Promise.allSettled(background?.mock.results.map(result => result.value) ?? []);
+
+      expect(outcome).toEqual(expected);
+      // The run a route starts afterwards also reaches the factory with the user, so check the access check itself.
+      expect(accessCheck.mock.calls[0]?.[1]?.get('user')).toBe(user);
+      expect(seenUsers).toContain(user);
+      expect(seenUsers).not.toContain(undefined);
+    });
+
+    // Listing threads resolves memory through the session's thread store, which resolves it once per session
+    // without a caller context.
+    it.fails('GET resources lists the known resources for a caller whose memory factory needs the user', async () => {
+      const { mastra, seenUsers } = await setup();
+
+      const res = await GET_AGENT_CONTROLLER_RESOURCE_IDS_ROUTE.handler({
+        mastra,
+        controllerId: 'code',
+        sessionId: 'caller-session',
+        requestContext: makeCallerContext(),
+      } as any);
+
+      expect(res).toEqual({ resourceIds: ['caller-resource'] });
+      expect(seenUsers).not.toContain(undefined);
     });
   });
 

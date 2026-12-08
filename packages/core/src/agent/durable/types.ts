@@ -13,7 +13,6 @@ import type { ActorSignal } from '../../auth/ee/fga-check';
 import type { BackgroundTaskManager } from '../../background-tasks/manager';
 import type { AgentBackgroundConfig } from '../../background-tasks/types';
 import type { ScoringFilter } from '../../evals/predicate';
-import type { SystemMessage } from '../../llm';
 import type { MastraLanguageModel, MastraModelConfig, SharedProviderOptions } from '../../llm/model/shared.types';
 import type { ToolResultCommitOutcome } from '../../loop/shared/steps/tool-result-commit-core';
 import type { ToolCallConcurrency } from '../../loop/types';
@@ -23,6 +22,7 @@ import type { MastraMemory } from '../../memory/memory';
 import type { MemoryConfig } from '../../memory/types';
 import type {
   AIModelGenerationSpan,
+  ExportedSpan,
   Span,
   SpanTermination,
   SpanType,
@@ -321,10 +321,6 @@ export interface SerializableDurableOptions {
    * Used by FGA checks and propagated to tool execution.
    */
   actor?: ActorSignal;
-  /** Per-call instructions override (replaces the agent's default instructions for this run). */
-  instructionsOverride?: SystemMessage;
-  /** Per-call extra system message appended after context but before user messages. */
-  systemMessage?: SystemMessage;
   /**
    * Serializable shadow of the per-call `transform` policy. Only the
    * JSON-safe `targets` array is carried here; the actual
@@ -514,8 +510,13 @@ export interface DurableToolCallInput {
   requireApproval?: boolean;
   /** @see requireApproval */
   hasSuspendSchema?: boolean;
-  /** Exported model_step span data so the TOOL_CALL span nests under the LLM call */
+  /**
+   * Exported model_step span data so the TOOL_CALL span nests under the LLM call. Only Inngest and
+   * runs started by earlier versions set it; otherwise the tool step reads it from the model step's result.
+   */
   stepSpanData?: unknown;
+  /** Id of that span. The process that ran the model step matches it against the copy it kept. */
+  stepSpanId?: string;
   /** Model usage of the step that produced this call, reported on its suspension chunk */
   stepUsage?: LanguageModelUsage;
   /** Response of that step: the model that answered and the cost its provider reported */
@@ -828,6 +829,8 @@ export interface RegistryModelListEntry {
 export interface RunRegistryEntry {
   /** MODEL_STEP a tool-calling iteration leaves open until its mapping step, so a failed run can end it. */
   openStepSpan?: Span<SpanType.MODEL_STEP>;
+  /** What `openStepSpan` was rebuilt from, so a tool step in this process nests under it without a storage read. */
+  openStepSpanData?: ExportedSpan<SpanType.MODEL_STEP>;
   /** In-process copy of a tracing fact the iteration state carries across workers; not in the finish payload. */
   tracingTermination?: SpanTermination;
   tracingDelegationFailure?: SpanTermination;

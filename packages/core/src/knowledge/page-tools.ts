@@ -38,13 +38,16 @@ import { knowledgeRoleOn } from './access';
 import { knowledgeRoleAtLeast } from './declarations';
 import type { KnowledgeRole } from './declarations';
 import { moveKnowledgePageAndRelink } from './host-writes';
+import { KNOWLEDGE_LINK_INSTRUCTION } from './instructions';
 import {
   knowledgeBodyLinkRefs,
   knowledgeSubtree,
   refreshKnowledgeLinksTo,
+  resolveKnowledgeBodyKeyRefs,
   syncKnowledgePageBodyLinks,
   updateKnowledgeLinks,
 } from './links';
+import type { KnowledgeWrittenBodyLinks } from './links';
 import {
   KNOWLEDGE_READ_BODY_TOKENS,
   KNOWLEDGE_READ_INLINE_TOKENS,
@@ -1788,7 +1791,12 @@ const NUMBERED_LINE = /^\s*\d+\u2502/;
  * Without one, a body longer than one read returns is refused: the writer can only have seen part
  * of it, and writing that part back would drop the rest.
  */
-function writtenBody(args: PageInput, page: KnowledgePage, maxTokens: number, canRead: boolean): string | undefined {
+function writtenBody(
+  args: PageInput,
+  page: KnowledgePage,
+  maxTokens: number,
+  canRead: boolean,
+): { body: string | undefined; span?: { start: number; end: number } } {
   const read = canRead ? 'knowledge_read' : 'read';
   const stored = page.body ?? '';
   if (args.body !== undefined) {
@@ -1805,7 +1813,7 @@ function writtenBody(args: PageInput, page: KnowledgePage, maxTokens: number, ca
       throw new Error('A range write needs expectedVersion, the version the range was read at.');
     }
     // At another version the store refuses the write anyway; the range only means something at this one.
-    if (args.expectedVersion !== page.version) return args.body;
+    if (args.expectedVersion !== page.version) return { body: args.body };
     const lines = new KnowledgeBodyLines(stored);
     let start = lines.startOffset(args.range.start);
     let end = lines.endOffset(args.range.end);
@@ -1825,7 +1833,11 @@ function writtenBody(args: PageInput, page: KnowledgePage, maxTokens: number, ca
       if (end < stored.length) end++;
       else if (start > 0) start--;
     }
-    return stored.slice(0, start) + args.body + stored.slice(end);
+    // The span is the text this write brings; links outside it were written before and stay as they are.
+    return {
+      body: stored.slice(0, start) + args.body + stored.slice(end),
+      span: { start, end: start + args.body.length },
+    };
   }
   if (args.body !== undefined && estimateTokenCount(stored) > maxTokens) {
     throw new Error(
@@ -1836,7 +1848,7 @@ function writtenBody(args: PageInput, page: KnowledgePage, maxTokens: number, ca
           : 'Without a read there is no range to write it back with, so leave this page unchanged.'),
     );
   }
-  return args.body;
+  return { body: args.body };
 }
 
 type PageInput = {
@@ -1901,7 +1913,9 @@ function pageTool(host: KnowledgePageToolHost, canRead: boolean) {
         body: {
           type: 'string',
           description:
-            'The curated long-form summary, in markdown, without line numbers. Replaces the whole body, or with `range` only those lines.',
+            'The curated long-form summary, in markdown, without line numbers. Replaces the whole body, or with `range` only those lines. ' +
+            `${KNOWLEDGE_LINK_INSTRUCTION} ` +
+            'A [[key]] that names one nearby page is rewritten to its full ref (`rewrittenLinks`); links that name no page come back in `unresolvedLinks`; when the nearby search stops at its budget, the entry carries `incomplete: true` and the page may still exist.',
         },
         range: {
           type: 'object',
@@ -1968,15 +1982,47 @@ function pageTool(host: KnowledgePageToolHost, canRead: boolean) {
       }
       const run = await start(host, context, true);
       const { storage, provenance } = run;
+      // A bare [[key]] is rewritten before the write; the rest is checked against the body as saved.
+      let links: KnowledgeWrittenBodyLinks | undefined;
+      const linkBody = async (
+        written: { body: string | undefined; span?: { start: number; end: number } },
+        scopeId: string,
+        parentId: string,
+        self?: { id?: string; key?: string; name: string; was?: string },
+      ) => {
+        const { body, span } = written;
+        if (body === undefined) return body;
+        links = await resolveKnowledgeBodyKeyRefs(storage, run.read, {
+          body,
+          scopeId,
+          parentId,
+          span,
+          self,
+        });
+        return links.body;
+      };
       // Checks the body as saved, so a range edit's links are read in the context around them (a code fence, say).
       const bodyLinks = (page: KnowledgePage) =>
         bestEffort(host, 'link', () =>
           checkLinks(run, knowledgeBodyLinkRefs(page.body).keys(), MAX_FEEDBACK_LINKS, page.scopeId),
         );
-      const done = async (page: KnowledgePage, feedback?: { links?: Awaited<ReturnType<typeof checkLinks>> }) => ({
-        page: { ...pageSummary(page, await pageRefs(run, [page])), version: page.version },
-        ...linkFeedbackResult(feedback?.links),
-      });
+      const done = async (page: KnowledgePage, feedback?: { links?: Awaited<ReturnType<typeof checkLinks>> }) => {
+        // A bare key's nearby candidates, or a search cut short, say more than the saved-body check can.
+        const keyRefs = new Map(
+          (links?.unresolved ?? [])
+            .filter(entry => entry.candidates.length || entry.incomplete)
+            .map(entry => [entry.ref, entry]),
+        );
+        const checked = feedback?.links && {
+          ...feedback.links,
+          unresolved: feedback.links.unresolved.map(entry => keyRefs.get(entry.ref) ?? entry),
+        };
+        return {
+          page: { ...pageSummary(page, await pageRefs(run, [page])), version: page.version },
+          ...(links?.rewritten.length ? { rewrittenLinks: links.rewritten } : {}),
+          ...linkFeedbackResult(checked),
+        };
+      };
 
       if (args.op === 'write') {
         if (args.page) {
@@ -1998,7 +2044,12 @@ function pageTool(host: KnowledgePageToolHost, canRead: boolean) {
             expectedVersion: args.expectedVersion ?? page.version,
             name: args.name,
             description: args.description,
-            body: writtenBody(args, page, maxTokensOf(host), canRead),
+            body: await linkBody(
+              writtenBody(args, page, maxTokensOf(host), canRead),
+              page.scopeId,
+              page.isScope ? page.id : (page.parentId ?? page.scopeId),
+              { id: page.id, key: page.key ?? undefined, name: args.name ?? page.name, was: page.name },
+            ),
             provenance,
           });
           await embed(host, index => index.indexPage(updated), pageEmbedFailed(storage, updated));
@@ -2039,14 +2090,21 @@ function pageTool(host: KnowledgePageToolHost, canRead: boolean) {
           }
         }
         const sequence = orderBy ? { orderBy, itemSchema } : undefined;
-        const pageInput = parent && {
-          parentId: parent.id,
-          key: args.key,
-          name: args.name,
-          description: args.description,
-          body: args.body,
-          provenance,
-        };
+        // A path create's leaf sits under pages it may create itself, so its bare keys are only checked once saved.
+        const pageInput =
+          parent && !isPath
+            ? {
+                parentId: parent.id,
+                key: args.key,
+                name: args.name,
+                description: args.description,
+                body: await linkBody({ body: args.body }, parent.isScope ? parent.id : parent.scopeId, parent.id, {
+                  key: args.key,
+                  name: args.name,
+                }),
+                provenance,
+              }
+            : undefined;
         // The page and its sequence mark commit together.
         const { created, made } = isPath
           ? await createKnowledgePageAtPath(run, parent ?? args.scope, args as typeof args & { name: string }, sequence)
@@ -2190,7 +2248,8 @@ function noteTool(host: KnowledgePageToolHost) {
     description:
       'Add a discrete, durable piece of knowledge to a page: something true or useful that someone else should be able to rely on later. Not for scratch work, to-dos, or comments about the page itself. ' +
       'Good, on "Refund Policy": "Refunds over $500 need a manager\'s approval (confirmed with finance, May 2026)." Bad: "Need to look into refunds later." ' +
-      'Link other pages with [[ref]], using the ref a Knowledge result or pinned page shows (e.g. [[org:acme#policies/refund]]). `scope` lists the stamp scopes that may see the note (any of them); a note on a shared page stamped with a narrower scope stays private to that scope. ' +
+      `${KNOWLEDGE_LINK_INSTRUCTION} ` +
+      '`scope` lists the stamp scopes that may see the note (any of them); a note on a shared page stamped with a narrower scope stays private to that scope. ' +
       'op "add": adds `text` to `page`, stamped with the page\'s own scope unless `scope` is given. op "restamp": replaces a note\'s stamp scopes. op "remove": removes a note. Removing then re-adding creates a new note id and resets its history.',
     inputSchema: {
       type: 'object',
