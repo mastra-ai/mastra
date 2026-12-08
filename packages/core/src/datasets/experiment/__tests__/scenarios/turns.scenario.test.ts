@@ -344,6 +344,14 @@ describe.each(CONVERSATION_PATHS)('Experiment scenario: multi-turn conversation 
     ['has an empty turn', { version: 1, turns: [{ input: '' }] }, undefined],
     ['has a later turn that is not a message', { version: 1, turns: [{ input: 'Hello' }, { input: {} }] }, undefined],
     ['has a message without content', { version: 1, turns: [{ input: { role: 'user' } }] }, undefined],
+    [
+      "has a later message in a format the agent can't read",
+      {
+        version: 1,
+        turns: [{ input: 'Hello' }, { input: { role: 'system', parts: [{ type: 'text', text: 'Be brief' }] } }],
+      },
+      undefined,
+    ],
     ['has a list with a message without a role', { version: 1, turns: [{ input: [{ content: 'Hello' }] }] }, undefined],
     [
       'has a turn field the contract does not define',

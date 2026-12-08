@@ -1,4 +1,6 @@
 import { z } from 'zod/v4';
+import { MessageList } from '../../agent/message-list';
+import type { MessageListInput } from '../../agent/message-list';
 import type { AgentConversationOutput } from './types';
 
 /**
@@ -44,8 +46,25 @@ const turnInputSchema = z.union(
   },
 );
 
+/**
+ * Why the agent couldn't read a turn input, if it couldn't. The input goes through the message
+ * list the agent builds its prompt with, so the check follows every format the agent reads
+ * (and its rules, such as the formats a system message may take) instead of restating them.
+ */
+function unreadableInputReason(input: unknown): string | undefined {
+  try {
+    new MessageList().add(input as MessageListInput, 'input');
+    return undefined;
+  } catch (error) {
+    return error instanceof Error ? error.message : String(error);
+  }
+}
+
 /** One turn of a scripted conversation. */
-export const experimentTurnSchema = z.strictObject({ input: turnInputSchema });
+export const experimentTurnSchema = z.strictObject({ input: turnInputSchema }).superRefine((turn, ctx) => {
+  const reason = unreadableInputReason(turn.input);
+  if (reason) ctx.addIssue({ code: 'custom', path: ['input'], message: `the agent can't read this input: ${reason}` });
+});
 
 /**
  * Input of a multi-turn dataset item for agent targets: the user's side of a conversation,
