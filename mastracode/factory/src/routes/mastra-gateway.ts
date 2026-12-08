@@ -150,13 +150,14 @@ export async function getGatewayCredits(
   c: Context,
   orgId: string,
   apiKey: string | undefined,
+  { runsOnServerKey = false }: { runsOnServerKey?: boolean } = {},
 ): Promise<MastraGatewayCredits> {
   const keyGateway = apiKey ? new MastraGateway({ apiKey }) : undefined;
   const [member, gateway] = await Promise.all([platformMember(auth, c, orgId), keyGateway?.fetchCredits()]);
   const canAddCredits = member.isAdmin;
-  // A v2 key's status is the gateway's alone: billing can't see its BYOK links, so a gateway that doesn't answer
-  // leaves it unknown rather than out of credits.
-  if (keyGateway?.isV2() && !gateway) {
+  // Unknown rather than out of credits when nothing here describes the key the runs use: a v2 key the gateway doesn't
+  // answer for (billing can't see its BYOK links), or the deployment's server key, whose balance isn't this member's.
+  if ((keyGateway?.isV2() && !gateway) || (!apiKey && runsOnServerKey)) {
     return { unlimited: false, outOfCredits: false, canAddCredits, addCreditsUrl: addCreditsUrl(orgId) };
   }
   if (gateway) {

@@ -1196,7 +1196,7 @@ describe('Mastra Gateway routes with a tenant', () => {
       expect(fetch.mock.calls[0]?.[1]?.headers).toEqual({ Authorization: 'Bearer msk-gateway-org' });
     });
 
-    it("never reads the server's key, whose balance and organization are the deployment's", async () => {
+    it("leaves credits unknown for runs on the server's key, never reading its balance or the organization's billing", async () => {
       serverGatewayKey.mockReturnValue('msk-gateway-server');
       const fetch = gatewayAnswers({
         object: 'credits',
@@ -1206,14 +1206,18 @@ describe('Mastra Gateway routes with a tenant', () => {
         top_up_url: 'https://projects.mastra.ai/add-credits/org_deploy',
       });
 
-      const res = await buildApp(fakePlatform(emptyBalance)).request('/web/config/providers/mastra/credits');
+      const platform = fakePlatform(emptyBalance);
+
+      const res = await buildApp(platform).request('/web/config/providers/mastra/credits');
 
       expect(fetch).not.toHaveBeenCalled();
-      expect(await res.json()).toMatchObject({
-        remaining: 0,
-        outOfCredits: true,
+      expect(platform.requests.map(request => request.path)).not.toContain('/billing/customer');
+      const credits = await res.json();
+      expect(credits).toMatchObject({
+        outOfCredits: false,
         addCreditsUrl: 'https://projects.mastra.ai/add-credits/org1',
       });
+      expect(credits).not.toHaveProperty('remaining');
     });
 
     it.each([
