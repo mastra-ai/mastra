@@ -359,12 +359,12 @@ vi.mock('../agents/model.js', () => ({
   createMastraCodeModelCatalogProvider: createMastraCodeModelCatalogProviderMock,
   getDynamicModel: vi.fn(),
   getGoalJudgeModel: vi.fn(),
+  pinnedRunThinkingLevel: vi.fn(),
   prepareProviderWebSearchRoute: vi.fn(() => undefined),
   requestModelRoute: requestModelRouteMock,
   resolveModel: resolveModelMock,
   resolveProviderWebSearchRoute: resolveProviderWebSearchRouteMock,
-  setHostModelRoute: vi.fn(),
-  startHostModelRouteOnRecentFallback: vi.fn(),
+  resolveRunHostModelRoute: vi.fn(),
 }));
 
 vi.mock('../agents/tools.js', () => ({

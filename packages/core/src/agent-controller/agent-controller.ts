@@ -43,6 +43,7 @@ import type {
 import { validateStorageMetadataFilter } from '../storage/utils';
 import type { DynamicArgument } from '../types';
 import { resolveDynamicArgument } from '../utils/dynamic-argument';
+import { boundedStringify } from '../utils/safe-stringify';
 import type { Workspace } from '../workspace/workspace';
 
 import { SessionNotStartedError } from './errors';
@@ -86,7 +87,7 @@ import type {
   ToolCategory,
 } from './types';
 import { createEmptyTokenUsage } from './types';
-import type { ControllerRunBinding } from './worker-run-binding';
+import type { ControllerRunBinding, ControllerRunPins } from './worker-run-binding';
 import { CONTROLLER_RUN_BINDING_KEY, restoredWorkerControllerContexts } from './worker-run-binding';
 
 type RawThreadBranchMetadata = { state: 'pending' | 'ready'; parentThreadId: string };
@@ -1937,9 +1938,10 @@ export class AgentController<TState = {}> {
 
   /**
    * Switch the model of a resource's stored thread without creating a session.
-   * A live session bound to that thread switches immediately; otherwise the
-   * selection is persisted and applies when a session next loads the thread.
-   * Returns whether the switch reached a live session.
+   * A live session bound to that thread takes the selection immediately; otherwise
+   * it is persisted and applies when a session next loads the thread. Either way
+   * it applies from the thread's next run: a run in progress finishes on the model
+   * it started with. Returns whether the switch reached a live session.
    */
   async setThreadModel({
     resourceId,
@@ -2761,6 +2763,23 @@ export class AgentController<TState = {}> {
     // thread) may have persisted a different model; the per-instance cache would
     // otherwise run with a stale selection. No-op when already in sync.
     await session.model.syncFromPersisted();
+    // Saved with the run, so another server can rebuild it. It also holds the run's own copy of the
+    // model and of what the host pins: the request context reads and writes this object, so the
+    // model this server resolves and the one another server resolves for a later step are the same.
+    const binding: ControllerRunBinding = {
+      controllerId: this.id,
+      agentId: this.getCurrentAgent(session).id,
+      sessionId: session.identity.getId(),
+      ownerId: session.identity.getOwnerId(),
+      resourceId,
+      threadId: runThreadId,
+      modeId,
+      pins: {},
+    };
+    // These options can wait in a queue behind another run. The run takes the model selected when
+    // it starts, not the one selected when it was queued, so nothing read while they are built
+    // fixes it.
+    let handedOut = false;
     const requestContext = await this.buildRequestContext(session, requestContextInput, {
       abortSignal,
       resourceId,
@@ -2768,6 +2787,8 @@ export class AgentController<TState = {}> {
       threadOwnerId,
       modeId,
       execution: true,
+      run: binding,
+      fixRunModelOnRead: () => handedOut,
     });
     // Resolve mode-aware instructions at call time so the agent's own
     // instructions are never mutated by the harness.
@@ -2830,15 +2851,7 @@ export class AgentController<TState = {}> {
       ...(callTimeInstructions && { instructions: callTimeInstructions }),
     };
     streamOptions.toolsets = await this.buildToolsets(session, requestContext);
-    requestContext.setRaw(CONTROLLER_RUN_BINDING_KEY, {
-      controllerId: this.id,
-      agentId: this.getCurrentAgent(session).id,
-      sessionId: session.identity.getId(),
-      ownerId: session.identity.getOwnerId(),
-      resourceId,
-      threadId: runThreadId,
-      modeId,
-    } satisfies ControllerRunBinding);
+    requestContext.setRaw(CONTROLLER_RUN_BINDING_KEY, binding);
 
     // Apply mode-level tool visibility via `activeTools` — the same mechanism
     // the execution pipeline already enforces at tool-call time.  Only set
@@ -2849,6 +2862,7 @@ export class AgentController<TState = {}> {
       streamOptions.activeTools = activeTools;
     }
 
+    handedOut = true;
     return streamOptions;
   }
 
@@ -3228,6 +3242,7 @@ export class AgentController<TState = {}> {
       modeId,
       runId,
       abortSignal,
+      run: binding,
     });
     const context = restored.get('controller') as AgentControllerRequestContext<TState>;
     restoredWorkerControllerContexts.add(context);
@@ -3256,6 +3271,10 @@ export class AgentController<TState = {}> {
       modeId?: string;
       runId?: string;
       execution?: boolean;
+      /** The run's own model and host pins, read and written in place. */
+      run?: ControllerRunPins;
+      /** Whether a read of the model fixes it for a run that has none yet. */
+      fixRunModelOnRead?: () => boolean;
     },
   ): Promise<RequestContext> {
     const inheritedControllerContext = requestContext?.get('controller') as
@@ -3322,6 +3341,12 @@ export class AgentController<TState = {}> {
         ? scope.threadOwnerId
         : (inheritedControllerContext?.threadOwnerId ??
           (typeof persistedThreadOwnerId === 'string' ? persistedThreadOwnerId : undefined));
+    // A context built for a run reads the model the run started with, not the session's or the
+    // thread's current selection: a switch made during the run applies from the next run. The same
+    // value reaches the server that started the run, one that rebuilds it and one that resumes it.
+    const run = scope?.run;
+    const fixRunModelOnRead = scope?.fixRunModelOnRead;
+    const runPins = run?.pins;
     const controllerContext: AgentControllerRequestContext<TState> = {
       controllerId: this.id,
       harnessId: this.id,
@@ -3343,7 +3368,12 @@ export class AgentController<TState = {}> {
           return view.selection().modeId;
         },
         get modelId() {
-          return view.selection().modelId;
+          const selected = view.selection().modelId;
+          if (!run) return selected;
+          // The run starts when its model is first read, by the agent's model function. That read
+          // fixes the model, before the binding is saved with the run.
+          if (!run.modelId && selected && fixRunModelOnRead?.()) run.modelId = selected;
+          return run.modelId || selected;
         },
         state: {
           get: view.get,
@@ -3359,6 +3389,18 @@ export class AgentController<TState = {}> {
         if (typeof perType === 'string') return perType;
         return typeof state.subagentModelId === 'string' ? state.subagentModelId : null;
       },
+      ...(runPins && {
+        runPins: {
+          get: key => (Object.hasOwn(runPins, key) ? runPins[key] : undefined),
+          set: (key, value) => {
+            // Stored as its JSON copy, which is what another server reads. A value with no JSON
+            // form would also drop the whole binding from the saved run, so it is refused here.
+            const json = boundedStringify(value);
+            if (json === undefined) throw new Error(`Run pin "${key}" must be JSON-serializable`);
+            runPins[key] = JSON.parse(json);
+          },
+        },
+      }),
     };
 
     this.#executionViews.set(controllerContext, executionView);

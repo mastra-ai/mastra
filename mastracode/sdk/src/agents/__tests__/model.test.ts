@@ -742,6 +742,49 @@ describe('resolveModel', () => {
         );
       },
     );
+
+    // COR-1702: a server that runs a later step of a run resolves the model again, from the
+    // session level as the thread holds it by then.
+    it('given a run that started thinking at high, when another server resolves its model after the level changed, then it still thinks at high', () => {
+      mockAuthStorageInstance.get.mockReturnValue({
+        type: 'oauth',
+        access: 'openai-oauth-access-token',
+        refresh: 'openai-oauth-refresh-token',
+        expires: Date.now() + 60_000,
+      });
+      /** A request of a run whose pins hold `saved`, on a session that thinks at `level` now. */
+      const request = (level: string, saved: Record<string, unknown>) => {
+        const values = new Map<string, unknown>();
+        values.set('controller', {
+          session: { modelId: 'openai/gpt-5.2' },
+          state: { thinkingLevel: level },
+          runPins: {
+            get: (key: string) => saved[key],
+            set: (key: string, value: unknown) => {
+              saved[key] = value;
+            },
+          },
+        });
+        return {
+          get: (key: string) => values.get(key),
+          set: (key: string, value: unknown) => values.set(key, value),
+        } as any;
+      };
+      const levelsSent = () =>
+        openaiCodexProvider.mock.calls.map(call => (call[1] as { thinkingLevel?: string }).thinkingLevel);
+      openaiCodexProvider.mockClear();
+
+      const saved: Record<string, unknown> = {};
+      getDynamicModel({ requestContext: request('high', saved) }, undefined, { pinThinkingLevel: true });
+      // The other server gets the run's pins as a JSON copy, after the user lowered the level.
+      getDynamicModel({ requestContext: request('low', JSON.parse(JSON.stringify(saved))) }, undefined, {
+        pinThinkingLevel: true,
+      });
+      // The next run has no pins yet and takes the new level.
+      getDynamicModel({ requestContext: request('low', {}) }, undefined, { pinThinkingLevel: true });
+
+      expect(levelsSent()).toEqual(['high', 'high', 'low']);
+    });
   });
 
   describe('moonshotai/* models', () => {

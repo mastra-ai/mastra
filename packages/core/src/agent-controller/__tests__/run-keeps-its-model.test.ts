@@ -1,0 +1,346 @@
+import { EventEmitter } from 'node:events';
+
+import { createOpenAI } from '@ai-sdk/openai-v5';
+import { expect, it, vi } from 'vitest';
+
+import { Agent } from '../../agent';
+import { LeasePubSub } from '../../agent/__tests__/thread-stream-test-utils';
+import { createEventedAgent } from '../../agent/durable';
+import type { ToolsInput } from '../../agent/types';
+import { InMemoryServerCache } from '../../cache';
+import { EventEmitterPubSub } from '../../events';
+import { anyToolResult, useLoopScenarioAimock } from '../../loop/test-utils/aimock/aimock-scenario';
+import { Mastra } from '../../mastra';
+import { MockMemory } from '../../memory/mock';
+import { InMemoryStore } from '../../storage/mock';
+import { AgentController } from '../agent-controller';
+import { createMockWorkspace } from '../test-utils';
+import type { AgentControllerEvent, AgentControllerRequestContext } from '../types';
+
+const getMock = useLoopScenarioAimock();
+
+/** One bus for both servers. Every event is a JSON copy and reports cross-process delivery, as Redis Streams does. */
+class SharedSerializingPubSub extends EventEmitterPubSub {
+  override get deliversAcrossProcesses(): boolean {
+    return true;
+  }
+
+  async publish(topic: string, event: Parameters<EventEmitterPubSub['publish']>[1]) {
+    return super.publish(topic, JSON.parse(JSON.stringify(event)));
+  }
+}
+
+// COR-1702: the server that starts a run resolves its model once. A server that runs a later step
+// without the run in memory rebuilds it, and used to read the model, and anything the host resolved,
+// from the thread as it was by then. A switch made after the run started gave that server's steps
+// the new model, so one run answered with two.
+it('a run started before a model switch finishes on its model when another server runs its steps', async () => {
+  const llm = getMock();
+  llm.on({ endpoint: 'chat' }, { content: 'Done.' });
+  const provider = createOpenAI({ apiKey: 'aimock', baseURL: `${llm.url.replace(/\/+$/, '')}/v1` });
+  const storage = new InMemoryStore();
+  const cache = new InMemoryServerCache();
+  const bus = new EventEmitter();
+
+  /** What the agent's model function read on each server, in call order. */
+  const resolutions: Array<{ server: string; modelId: string; route: unknown }> = [];
+  let routesResolved = 0;
+  let whileThePreparedRunWaits: (() => Promise<void>) | undefined;
+
+  const createServer = (server: 'origin' | 'worker') => {
+    const pubsub = new SharedSerializingPubSub(bus);
+    const agent = new Agent({
+      id: 'coder',
+      name: 'Coder',
+      instructions: 'Answer.',
+      // Stands in for a host model function: it reads the session's selection, and resolves a
+      // route once per run that the other server must reuse rather than resolve again.
+      model: ({ requestContext }) => {
+        const controller = requestContext.get('controller') as AgentControllerRequestContext | undefined;
+        if (!controller) return provider('no-session');
+        if (controller.runPins && controller.runPins.get('route') === undefined) {
+          controller.runPins.set('route', `route ${++routesResolved} resolved on ${server}`);
+        }
+        const { modelId } = controller.session;
+        resolutions.push({ server, modelId, route: controller.runPins?.get('route') });
+        return provider(modelId);
+      },
+      memory: new MockMemory({ storage }),
+      durable: { executionEngine: 'evented' },
+      inputProcessors: [
+        {
+          id: 'prepared-run',
+          // Runs while the run is prepared, after its model was resolved and before any step.
+          processInput: async ({ messages }) => {
+            await whileThePreparedRunWaits?.();
+            return messages;
+          },
+        },
+      ],
+    });
+    const controller = new AgentController({
+      id: 'coding',
+      workspace: createMockWorkspace(),
+      modes: [{ id: 'build', name: 'Build', default: true, agent, defaultModelId: 'run-model' }],
+    });
+    const mastra = new Mastra({
+      agents: { agent },
+      agentControllers: { controller },
+      storage,
+      cache,
+      pubsub,
+      logger: false,
+      ...(server === 'origin' ? { workers: false as const } : {}),
+    });
+    return { controller, mastra, pubsub };
+  };
+
+  // The origin accepts the request and runs no steps; the worker runs every step.
+  const origin = createServer('origin');
+  const worker = createServer('worker');
+  /** The model each chat request of the last run was sent to. */
+  let counted = 0;
+  const modelsCalled = () => {
+    const requests = llm.getRequests().slice(counted);
+    counted += requests.length;
+    return requests.map(request => (request.body as { model?: string }).model);
+  };
+  const readOn = (server: string) => [
+    ...new Set(resolutions.filter(r => r.server === server).map(r => `${r.modelId} / ${r.route}`)),
+  ];
+
+  await origin.controller.init();
+  await worker.controller.init();
+  const session = await origin.controller.createSession({ id: 'session', ownerId: 'owner', resourceId: 'resource' });
+  await session.thread.create();
+
+  await worker.mastra.startWorkers();
+  try {
+    // The user picks another model once the run is prepared, before the worker takes its first step.
+    whileThePreparedRunWaits = async () => {
+      whileThePreparedRunWaits = undefined;
+      await session.model.switch('switched-model');
+    };
+    await session.sendMessage({ content: 'Say done.' });
+
+    expect(session.model.get()).toBe('switched-model');
+    expect(modelsCalled()).toEqual(['run-model']);
+    expect(readOn('origin')).toEqual(['run-model / route 1 resolved on origin']);
+    // Not empty: the worker rebuilt the run and resolved the model itself.
+    expect(readOn('worker')).toEqual(['run-model / route 1 resolved on origin']);
+
+    // The switch applies from the next run, on both servers, with a route of its own.
+    resolutions.length = 0;
+    await session.sendMessage({ content: 'Again.' });
+
+    expect(modelsCalled()).toEqual(['switched-model']);
+    expect(readOn('origin')).toEqual(['switched-model / route 2 resolved on origin']);
+    expect(readOn('worker')).toEqual(['switched-model / route 2 resolved on origin']);
+  } finally {
+    await worker.mastra.stopWorkers();
+    await origin.mastra.shutdown();
+    await worker.mastra.shutdown();
+    await origin.pubsub.close();
+    await worker.pubsub.close();
+  }
+}, 30_000);
+
+// A server that resumes a parked run it does not hold in memory prepares the run again, and used to
+// resolve the model from the session's current selection. With the run's own model saved in its
+// binding, that server has to read it too: otherwise it would answer with the new model while a
+// server rebuilding one of the run's steps answers with the old one.
+it('a parked run resumed by another server after a model switch continues on its model', async () => {
+  const llm = getMock();
+  llm.on({ endpoint: 'chat', predicate: anyToolResult }, { content: 'Plan agent finished.' });
+  llm.on(
+    { endpoint: 'chat' },
+    { toolCalls: [{ id: 'plan-call', name: 'submit_plan', arguments: { path: 'plan.md' } }] },
+  );
+  const provider = createOpenAI({ apiKey: 'aimock', baseURL: `${llm.url.replace(/\/+$/, '')}/v1` });
+  const storage = new InMemoryStore();
+  const cache = new InMemoryServerCache();
+  // Keeps the thread's events, so the second server reads the parked run's suspension back.
+  const firstPubSub = new LeasePubSub();
+  firstPubSub.retain = true;
+  firstPubSub.delayBacklog = true;
+
+  /** The route each server's model function read from the run's pins, having pinned its own when none was there. */
+  const routesRead: string[] = [];
+
+  const createServer = (server: 'first' | 'second', pubsub: LeasePubSub) => {
+    const plan = new Agent<'planner', ToolsInput, unknown>({
+      id: 'planner',
+      name: 'Planner',
+      instructions: 'Create a plan.',
+      model: ({ requestContext }) => {
+        const controller = requestContext.get('controller') as AgentControllerRequestContext | undefined;
+        if (!controller) return provider('no-session');
+        if (controller.runPins && controller.runPins.get('route') === undefined) {
+          controller.runPins.set('route', `resolved on ${server}`);
+        }
+        routesRead.push(`${server} read ${controller.runPins?.get('route')}`);
+        return provider(controller.session.modelId);
+      },
+      memory: new MockMemory({ storage }),
+    });
+    const build = new Agent({
+      id: 'builder',
+      name: 'Builder',
+      instructions: 'Implement plans.',
+      model: provider('build-model'),
+      memory: new MockMemory({ storage }),
+    });
+    const planner = createEventedAgent({ agent: plan, cache, pubsub });
+    const controller = new AgentController({
+      id: 'parked-run-model',
+      workspace: createMockWorkspace(),
+      modes: [
+        {
+          id: 'plan',
+          name: 'Plan',
+          default: true,
+          transitionsTo: 'build',
+          agent: planner,
+          defaultModelId: 'run-model',
+        },
+        { id: 'build', name: 'Build', agent: build },
+      ],
+    });
+    const mastra = new Mastra({
+      agents: { planner, builder: build },
+      agentControllers: { controller },
+      storage,
+      cache,
+      pubsub,
+      logger: false,
+    });
+    return { controller, mastra };
+  };
+
+  const first = createServer('first', firstPubSub);
+  await first.controller.init();
+  const session = await first.controller.createSession({ id: 'planning', ownerId: 'owner', resourceId: 'resource' });
+  await session.thread.create();
+  await session.permissions.setForTool({ toolName: 'submit_plan', policy: 'allow' });
+  const events: AgentControllerEvent[] = [];
+  const output = () =>
+    events
+      .flatMap(event =>
+        event.type === 'message_update' && event.event.type === 'text-delta' ? [event.event.delta] : [],
+      )
+      .join('');
+
+  await first.mastra.startWorkers();
+  let second: ReturnType<typeof createServer> | undefined;
+  try {
+    await session.sendMessage({ content: 'Create a plan.' });
+    const parked = session.suspensions.get({ toolCallId: 'plan-call' });
+    if (!parked) throw new Error('Expected the run to park on the plan');
+
+    // While the plan waits, the user picks another model. The answer then reaches a server that
+    // never held the run: a fresh process on the same storage and stream backend.
+    await session.model.switch('switched-model');
+    const threadId = session.thread.requireId();
+    session.thread.detachFromCurrent();
+
+    second = createServer('second', firstPubSub.restart());
+    expect(second.mastra.__getRunScope(parked.runId)).toBeUndefined();
+    const observer = await second.controller.createSession({
+      id: 'observer',
+      ownerId: 'owner',
+      resourceId: 'resource',
+      createInitialThread: false,
+    });
+    const unsubscribe = observer.subscribe(event => events.push(event));
+    try {
+      await second.mastra.startWorkers();
+      await observer.thread.switch({ threadId });
+      expect(observer.model.get()).toBe('switched-model');
+      await vi.waitFor(
+        () => {
+          expect(events).toContainEqual(expect.objectContaining({ type: 'tool_suspended', toolCallId: 'plan-call' }));
+        },
+        { timeout: 10_000 },
+      );
+      events.length = 0;
+      await observer.respondToToolSuspension({ toolCallId: 'plan-call', resumeData: { action: 'approved' } });
+      await vi.waitFor(
+        () => {
+          expect(events.filter(event => event.type === 'error').map(event => event.error.message)).toEqual([]);
+          expect(output()).toBe('Plan agent finished.');
+        },
+        { timeout: 10_000 },
+      );
+    } finally {
+      unsubscribe();
+      observer.thread.detachFromCurrent();
+    }
+
+    // The call that parked the run and the one that continued it after the approval.
+    expect(llm.getRequests().map(request => (request.body as { model?: string }).model)).toEqual([
+      'run-model',
+      'run-model',
+    ]);
+    // The second server resolved the model itself, with what the first one pinned for the run.
+    expect([...new Set(routesRead)]).toEqual(['first read resolved on first', 'second read resolved on first']);
+  } finally {
+    await second?.mastra.stopWorkers();
+    await first.mastra.stopWorkers();
+    await second?.mastra.shutdown();
+    await first.mastra.shutdown();
+  }
+}, 30_000);
+
+// A follow-up sent during a run has its options built then, and runs after it. A model fixed when
+// the options were built would give that later run the model selected before the switch.
+it('a follow-up queued during a run takes the model switched to before it starts', async () => {
+  const llm = getMock();
+  llm.on({ endpoint: 'chat' }, { content: 'Done.' });
+  const provider = createOpenAI({ apiKey: 'aimock', baseURL: `${llm.url.replace(/\/+$/, '')}/v1` });
+  const storage = new InMemoryStore();
+  let whileTheFirstRunIsPrepared: (() => Promise<void>) | undefined;
+  const agent = new Agent({
+    id: 'coder',
+    name: 'Coder',
+    instructions: 'Answer.',
+    model: ({ requestContext }) => {
+      const controller = requestContext.get('controller') as AgentControllerRequestContext | undefined;
+      return provider(controller?.session.modelId || 'no-session');
+    },
+    memory: new MockMemory({ storage }),
+    inputProcessors: [
+      {
+        id: 'prepared-run',
+        processInput: async ({ messages }) => {
+          await whileTheFirstRunIsPrepared?.();
+          return messages;
+        },
+      },
+    ],
+  });
+  const controller = new AgentController({
+    id: 'coding',
+    workspace: createMockWorkspace(),
+    modes: [{ id: 'build', name: 'Build', default: true, agent, defaultModelId: 'run-model' }],
+  });
+  const mastra = new Mastra({ agents: { agent }, agentControllers: { controller }, storage, logger: false });
+  await controller.init();
+  const session = await controller.createSession({ id: 'session', ownerId: 'owner', resourceId: 'resource' });
+  await session.thread.create();
+  const modelsCalled = () => llm.getRequests().map(request => (request.body as { model?: string }).model);
+
+  try {
+    // With the first run under way, the user queues a follow-up and then picks another model.
+    whileTheFirstRunIsPrepared = async () => {
+      whileTheFirstRunIsPrepared = undefined;
+      await session.followUp({ content: 'And then?' });
+      await session.model.switch('switched-model');
+    };
+    await session.sendMessage({ content: 'Say done.' });
+
+    await vi.waitFor(() => expect(modelsCalled()).toHaveLength(2), { timeout: 10_000 });
+    expect(modelsCalled()).toEqual(['run-model', 'switched-model']);
+  } finally {
+    await mastra.shutdown();
+  }
+}, 30_000);
