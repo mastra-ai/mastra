@@ -533,14 +533,14 @@ describe('Environment builds', () => {
     const view = await screen.findByRole('region', { name: 'Build log' });
     await waitFor(() =>
       expect(logMessages(view)).toEqual([
-        '11/14 site Setup failed echo reading && cat site.json',
+        '11/14 site Setup echo reading && cat site.json',
         '[stdout] reading',
         '[stderr] cat: site.json: No such file or directory',
-        'Exited with code 1',
+        'Setup command exited with code 1',
       ]),
     );
     expect(
-      within(logRow(view, 'site Setup failed') as HTMLElement).getByLabelText('Setup failed with exit code 1'),
+      within(logRow(view, 'site Setup') as HTMLElement).getByLabelText('Setup failed with exit code 1'),
     ).toBeInTheDocument();
   });
 
@@ -695,7 +695,7 @@ describe('Environment builds', () => {
     await waitFor(() => expect(view.querySelectorAll('[data-index]')).toHaveLength(7));
     expect(logMessages(view)).toEqual([
       '4/9 hello Cloned into /home/user/hello',
-      '5/9 hello Ran setup pnpm i && pnpm build',
+      '5/9 hello Setup pnpm i && pnpm build',
       '[stdout] built',
       '6/9 docs Failed to clone into /home/user/docs',
       'fatal: repository not found',

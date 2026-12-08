@@ -95,7 +95,7 @@ type StepState = 'running' | 'ok' | 'failed' | 'none';
 const ACTIONS: Record<string, Record<StepState, string>> = {
   clone: { running: 'Cloning', ok: 'Cloned', failed: 'Failed to clone', none: 'Clone' },
   checkout: { running: 'Checking out', ok: 'Checked out', failed: 'Failed to check out', none: 'Check out' },
-  setup: { running: 'Running setup', ok: 'Ran setup', failed: 'Setup failed', none: 'Repo setup' },
+  setup: { running: 'Setup', ok: 'Setup', failed: 'Setup', none: 'Setup' },
   done: { running: 'Finish', ok: 'Finish', failed: 'Finish', none: 'Finish' },
 };
 
@@ -153,9 +153,17 @@ function StepStatus({ status, label, idle }: { status: StepState; label: string 
   );
 }
 
+/** Setup lines read `Setup <command>` whatever happened, so their icon's tooltip says how it went. */
+const SETUP_TOOLTIPS: Record<StepState, string> = {
+  running: 'Running setup',
+  ok: 'Setup succeeded',
+  failed: 'Setup failed',
+  none: 'Setup',
+};
+
 /** The tooltip on a step's status icon: what happened, with a failed setup's exit code. */
 function statusLabel(status: StepState, step: BuildLogLine['repoStep'], outcome: BuildLogLine['outcome']) {
-  const words = step ? ACTIONS[step.action]?.[status] : undefined;
+  const words = step?.action === 'setup' ? SETUP_TOOLTIPS[status] : step ? ACTIONS[step.action]?.[status] : undefined;
   if (status === 'running') return words ?? 'Running';
   if (status === 'ok') return words ?? 'Succeeded';
   if (status === 'failed') {
@@ -246,7 +254,7 @@ function StepContent({
           <span>
             {/* A step the build died in never reported, so say what it was doing rather than that it failed. */}
             {stopped && !outcome
-              ? `Stopped while ${ACTIONS[repoStep.action]?.running.toLowerCase()}`
+              ? `Stopped while ${(repoStep.action === 'setup' ? SETUP_TOOLTIPS : ACTIONS[repoStep.action])?.running.toLowerCase()}`
               : ACTIONS[repoStep.action]?.[status]}
           </span>
           {repoStep.action === 'clone' && outcome?.path && <span>&nbsp;into {outcome.path}</span>}
@@ -325,7 +333,7 @@ function toViewLine(
   if (line.paired && line.result?.error) return { ...base, level: 'error', message: line.result.error };
   // A failed setup's exit code reads as the last line of its output, like a terminal would end.
   if (line.paired && line.result?.exitCode !== undefined) {
-    const message = `Exited with code ${line.result.exitCode}`;
+    const message = `Setup command exited with code ${line.result.exitCode}`;
     return {
       ...base,
       message,
