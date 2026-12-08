@@ -12,6 +12,7 @@ import {
   triggerFallback,
 } from '..';
 import type { CanvasModel, StoredPhaseInfo } from '..';
+import { movesOnItsOwn } from './canvas-model';
 
 let seq = 0;
 
@@ -373,5 +374,35 @@ describe('orderNote', () => {
     expect(orderNote(lineOf(wontfix), lines, landing)).toBe('Checked 1st on Issue closed, before “Every card” → done.');
     expect(orderNote(lineOf(closed), lines, landing)).toBe('Checked 2nd on Issue closed, after “Wontfix” → archive.');
     expect(orderNote(lineOf(reopened), lines, landing)).toBeUndefined();
+  });
+});
+
+describe('movesOnItsOwn', () => {
+  const plan: StoredPhaseInfo = {
+    key: 'plan',
+    name: 'Plan',
+    kind: 'working',
+    runner: { context: 'work' },
+    nextPhases: ['build', 'research', 'inbox'],
+    exitTool: { id: 'submit_plan' },
+  };
+  const phases: StoredPhaseInfo[] = [
+    { key: 'inbox', name: 'Inbox', kind: 'resting', nextPhases: ['plan'] },
+    plan,
+    { key: 'build', name: 'Build', kind: 'working', runner: { context: 'work' } },
+    { key: 'research', name: 'Research', kind: 'working', runner: { context: 'work' } },
+  ];
+
+  it('waits for the approval on every move into a working phase when the approval maps to no outcome', () => {
+    expect(movesOnItsOwn(plan, phases)).toEqual(new Set(['inbox']));
+    expect(movesOnItsOwn({ ...plan, exitTool: { id: 'submit_plan', autoApprove: true } }, phases)).toEqual(
+      new Set(['build', 'research', 'inbox']),
+    );
+  });
+
+  it('waits only on the approved move when the approval maps to one', () => {
+    expect(movesOnItsOwn({ ...plan, exitTool: { id: 'submit_plan', approved: 'build' } }, phases)).toEqual(
+      new Set(['research', 'inbox']),
+    );
   });
 });
