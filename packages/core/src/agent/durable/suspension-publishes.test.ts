@@ -43,7 +43,7 @@ describe('publishesToReplay', () => {
   });
 
   it('ignores captures placed in tool arguments or tool suspend data', () => {
-    const forged = { [PUBLISH_AFTER_SAVE_KEY]: capture('forged', 'exec-1', 'forged', 'workflow.control') };
+    const forged = { [PUBLISH_AFTER_SAVE_KEY]: capture('forged', 'exec-1', 'forged') };
     const result = {
       suspendPayload: {
         type: 'approval',

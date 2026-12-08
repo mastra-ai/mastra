@@ -1125,6 +1125,16 @@ export function createDurableToolCallStep(options?: { publishSuspensionAfterSave
               }),
             }
           : {};
+      // A background task's tool suspends after this step has returned. Its prompt waits for
+      // the task to be stored as suspended, then goes out from the task's suspend hook.
+      let capturingBackgroundSuspension = false;
+      const backgroundSuspensionPublishes: CapturedPublish[] = [];
+      const publishBackgroundSuspension = async () => {
+        if (!pubsub) return;
+        for (const { topic, event } of backgroundSuspensionPublishes.splice(0)) {
+          await pubsub.publish(topic, event as any);
+        }
+      };
       const publishAfterPersist = async (publish: (target: PubSub) => Promise<void>) => {
         const entry = getRunRegistryEntry(runId, mastra as Mastra | undefined);
         // Once the new suspension is saved, a later resume of the tool call is a decision on
@@ -1137,6 +1147,10 @@ export function createDurableToolCallStep(options?: { publishSuspensionAfterSave
         };
         // The native evented engine saves the suspension after this step returns, maybe in another
         // process, which then publishes what is captured here (see onSuspendPersisted).
+        if (capturingBackgroundSuspension && pubsub) {
+          await clearAndPublish(capturingPubSub(pubsub, backgroundSuspensionPublishes));
+          return;
+        }
         if (options?.publishSuspensionAfterSave && pubsub) {
           await clearAndPublish(capturingPubSub(pubsub, publishAfterSave));
           return;
@@ -2490,9 +2504,14 @@ export function createDurableToolCallStep(options?: { publishSuspensionAfterSave
                       // The run may have settled and stopped fencing its writes. The suspension's
                       // memory save carries the run's claim, so storage rejects it once a successor
                       // raised the memory fence, even when it lands after the ownership check (#30182).
-                      await runFencedToClaim(claimFenceArgs, () =>
-                        suspendToolCall(data, options, assertSuspensionNotSuperseded),
-                      );
+                      capturingBackgroundSuspension = true;
+                      try {
+                        await runFencedToClaim(claimFenceArgs, () =>
+                          suspendToolCall(data, options, assertSuspensionNotSuperseded),
+                        );
+                      } finally {
+                        capturingBackgroundSuspension = false;
+                      }
                       return taskContext?.suspend?.(data, options);
                     },
                     outputWriter: async (chunk: any) => {
@@ -2729,7 +2748,11 @@ export function createDurableToolCallStep(options?: { publishSuspensionAfterSave
           },
 
           onExecution: async (params: any) => {
-            if (!messageList) return;
+            // Called with `suspendedAt` once the task is stored as suspended.
+            if (!messageList) {
+              if (params.suspendedAt) await publishBackgroundSuspension();
+              return;
+            }
 
             await applyBackgroundToolExecution({
               params,
@@ -2766,6 +2789,7 @@ export function createDurableToolCallStep(options?: { publishSuspensionAfterSave
                 });
               }
             }
+            if (params.suspendedAt) await publishBackgroundSuspension();
           },
 
           onComplete: toolBgConfig?.onComplete ?? bgConfig?.onTaskComplete,

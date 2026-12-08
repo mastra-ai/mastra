@@ -17,6 +17,7 @@ import { MockStore } from '../../../storage/mock';
 import { createTool } from '../../../tools';
 import { Agent } from '../../agent';
 import { createDurableAgent } from '../create-durable-agent';
+import { createEventedAgent } from '../create-evented-agent';
 import { DurableAgent } from '../durable-agent';
 import { globalRunRegistry } from '../run-registry';
 import type { DurableAgentStreamOptions } from '../types';
@@ -657,6 +658,72 @@ describe('DurableAgent background tasks via stream()', () => {
 
     cleanup();
   }, 15_000);
+
+  it.each([
+    { name: 'durable agent', create: createDurableAgent },
+    { name: 'evented agent', create: createEventedAgent },
+  ])(
+    '$name: a background tool that suspends shows its prompt once the task is stored as suspended',
+    async ({ create }) => {
+      const researchTool = createTool({
+        id: 'research',
+        description: 'Research a topic. Suspends until an analyst approves.',
+        inputSchema: z.object({ topic: z.string() }),
+        execute: async ({ topic }, options) => {
+          const suspend = (options as { agent?: { suspend?: (data?: unknown) => Promise<void> } })?.agent?.suspend;
+          await suspend?.({ awaiting: 'analyst-approval', topic });
+          return { summary: '' };
+        },
+        background: { enabled: true },
+      });
+      const baseAgent = new Agent({
+        id: 'bg-suspend-prompt',
+        name: 'BG Suspend Prompt',
+        instructions: 'Research when asked',
+        model: createToolCallThenTextModel('research', { topic: 'solana' }, 'Done') as LanguageModelV2,
+        tools: { research: researchTool },
+        backgroundTasks: { tools: { research: true } },
+      });
+      // Its own bus and store: the run is left suspended, which must not reach later tests.
+      const localPubsub = new EventEmitterPubSub();
+      const agent = create({ agent: baseAgent, pubsub: localPubsub });
+      const localMastra = new Mastra({
+        logger: false,
+        storage: new MockStore(),
+        pubsub: localPubsub,
+        backgroundTasks: { enabled: true },
+        agents: { 'bg-suspend-prompt': agent as any },
+      });
+      await localMastra.startWorkers();
+      const manager = localMastra.backgroundTaskManager!;
+
+      const chunks: any[] = [];
+      const statusWhenSeen: Promise<string | undefined>[] = [];
+      const { cleanup } = await agent.stream('Research solana', {
+        onChunk: chunk => {
+          chunks.push(chunk);
+          if (chunk.type === 'tool-call-suspended') {
+            const taskId = chunks.find(c => c.type === 'background-task-started')?.payload.taskId;
+            statusWhenSeen.push(manager.getTask(taskId).then(task => task?.status));
+          }
+        },
+      });
+
+      try {
+        await vi.waitFor(() => expect(statusWhenSeen).toHaveLength(1), { timeout: 10_000, interval: 10 });
+        expect(await statusWhenSeen[0]).toBe('suspended');
+        expect(chunks.find(c => c.type === 'tool-call-suspended')?.payload.suspendPayload).toMatchObject({
+          awaiting: 'analyst-approval',
+        });
+      } finally {
+        cleanup();
+        await localMastra.backgroundTaskManager?.shutdown();
+        await localMastra.stopWorkers?.();
+        await localPubsub.close();
+      }
+    },
+    15_000,
+  );
 
   it('bg check step allows loop continuation when bg task completes', async () => {
     let callCount = 0;
