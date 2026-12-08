@@ -1,21 +1,14 @@
 ---
 title: "Managed agents | Mastra platform"
-description: "Learn how managed agents run on Mastra platform: versions, tools, conversations with end users, channels and events, agents working together, and goals."
+description: "Build, run, and improve agents from the Mastra platform with your whole team, then put them to work in chat, Slack, Teams, and Telegram, alone or as a team."
 draft: true
 ---
 
 # Managed agents
 
-A managed agent is an agent that Mastra platform stores and runs for you inside a project. You define its instructions, model, and tools in the project, and the platform runs it. You don't write or deploy server code. Your team can change the agent at any time, and the next run uses the change.
+Managed agents let your whole team build, run, and improve agents from the Mastra platform, without writing or deploying code. You create an agent in the platform UI, give it instructions, a model, and the tools and accounts it needs, and start talking to it. Mastra platform stores the agent and runs it for you.
 
-Managed agents and deployed agents can live in the same project, but they're defined and run in different places:
-
-| Kind | Defined in | Runs on | Changes take effect |
-| - | - | - | - |
-| Managed agent | The project, through the platform or the [`mastra agents` CLI](/reference/cli/mastra#mastra-agents) | Mastra platform | On the agent's next run, with no deploy |
-| Deployed agent | Your Mastra application code | Your [deployed Mastra server](/docs/mastra-platform/deploy/overview) | When you deploy a new build |
-
-Choose a managed agent when your team wants to build and adjust an agent without owning a codebase for it. Choose a deployed agent when the agent needs custom code, such as your own tools or workflows, that only exists in your application.
+Managed agents use the same building blocks as agents you write with the Mastra framework: [memory](/docs/memory/overview), [tools](/docs/agents/tools), [skills](/docs/skills), [MCP servers](/docs/connections/mcp), [sandboxes](/docs/sandbox/overview), [channels](/docs/channels), [signals](/docs/signals/overview), and [goals](/docs/harness/goals). The platform puts them together for you, and the UI explains each setting as you build. This page covers what you can do with managed agents.
 
 :::note
 Managed agents aren't enabled for every organization yet, and how they work may change before the stable release.
@@ -23,99 +16,83 @@ Managed agents aren't enabled for every organization yet, and how they work may 
 
 ## Before you begin
 
-- Check your role. Managed agents have three permissions: read an agent, run it, and change how it's built. Admins and members hold all three. Viewers can read agents but can't run or change them. See [team members](/docs/mastra-platform/team-members) for roles.
-- Set up the project once. Setup attaches a database that stores the project's agents. Running setup again is safe, and `mastra agents create` runs it for you the first time.
+- Check your role. Admins and members can create, change, and run managed agents. Viewers can see agents but can't run or change them. See [team members](/docs/mastra-platform/team-members) for roles.
+- The project needs a one-time setup that adds a database for its agents. `mastra agents create` runs it for you the first time.
 
-## How a managed agent runs
+## Build an agent
 
-The platform stores each agent's definition. Every change publishes a new version of the agent, and a change takes effect from the agent's next run. A run that's already going finishes with the version it started with.
+An agent is instructions, a model, and what it can use:
 
-When you create an agent, the platform adds a Memory instance to keep conversations and a Knowledge instance to the project, unless the project already has them.
+- **Model**: any model available through the [Gateway](/docs/mastra-platform/gateway/overview).
+- **Your accounts**: attach [Mastra Connect](/docs/mastra-platform/connect) connections to give the agent tools for the services you connected, such as your issue tracker or CRM. For each connection, you choose which tools the agent gets and which ones pause for your approval before they run.
+- **MCP servers**: add any public MCP server, or one from the project's deploys.
+- **Skills and prompt blocks**: reuse instructions across the project's agents instead of copying them into each one.
+- **Workspace**: a file store that keeps files between conversations, a sandbox for running commands, a hosted browser, and, for coding agents, an environment with your repositories cloned in. See [Workspaces](/docs/mastra-platform/workspaces).
+- **Built-in tools**: tools that let the agent work with the rest of the project, such as managing other agents, running experiments, or querying traces. You pick which ones each agent gets.
 
-Each agent gets its own [Gateway](/docs/mastra-platform/gateway/overview) key when you create it, and every model call in its runs goes through the Gateway with that key. Deleting the agent revokes the key, deletes the agent's stored files, and can't be undone.
+Every change publishes a new version of the agent and applies from its next run, so you can adjust an agent while your team is using it.
 
-Runs send traces to [Observability](/docs/mastra-platform/observability/overview), so you can inspect, score, and alert on managed agents in the same way as your deployed agents.
+## Put it where your team works
 
-## What an agent is made of
+- **Chat**: talk to the agent in the platform, or from a terminal with `mastra agents chat`.
+- **Channels**: connect the agent to Slack, Microsoft Teams, or Telegram, so people can message it where they already work.
+- **Events**: subscribe a conversation to events from a connected service. Each matching event wakes the agent to act on it, without anyone sending a message.
+- **Scripts**: create, update, and run agents from scripts and CI with the [`mastra agents` commands](/reference/cli/mastra#mastra-agents).
 
-An agent combines instructions, a model, and the tools and resources it can use:
+### Who sees a conversation
 
-- **Instructions**: what the agent does and how. Instructions can include prompt blocks, reusable pieces of text shared across agents.
-- **Model**: any model available through the Gateway.
-- **Skills**: reusable instructions published in the project and attached to agents.
-- **Tools**: built-in tools, tools from your connected accounts and MCP servers, and processors and scorers from your deploys.
-- **Workspace**: where the agent keeps files and runs commands.
-
-### Built-in tools
-
-Built-in tools let an agent work with the rest of the project. You choose which groups each agent gets:
-
-| Group | Lets the agent |
-| - | - |
-| Agents | Create, update, and find other agents in the project, and send them signals |
-| Skills | List, create, update, and attach skills |
-| Prompts | Read and write prompt blocks |
-| Datasets | Read and create datasets and their items |
-| Experiments | Run a dataset's items through another managed agent and read the results |
-| Environment | Manage agent environments and sandbox builds |
-| Observability | Query traces, spans, logs, scores, and metrics in the project |
-| Annotations | Read trace labels and label traces. Offered only while the organization has annotations on. |
-| Trace exploration | Read a condensed view of one agent run. Offered only while the organization has trace exploration on. |
-
-An agent that never chose its built-in tools starts with the tools for finding and signaling other agents, so it can reach its team from its first run. These tools are offered only when the agent has memory and a team member started the run.
-
-### Tools from outside the project
-
-- **Connected accounts**: attach [Mastra Connect](/docs/mastra-platform/connect) connections to give the agent tools for the services you connected. For each connection, you choose which tools the agent gets and which ones pause for approval before they run.
-- **MCP servers**: add a public HTTP MCP server by URL, or one exposed by one of the project's deploys.
-- **Deploys**: use processors and scorers from the project's deployed Mastra servers.
-- **Code mode**: instead of calling connection tools one step at a time, the agent writes one program that calls them. Intermediate results stay in the program instead of filling the model's context, which suits work that chains many tool calls.
-
-### Workspace
-
-Each agent has a persistent file store that keeps files between conversations. Each conversation can also get a sandbox, started on the agent's first command, where the agent runs a shell and edits files. The file store and the sandbox are separate: files in one aren't visible from the other. An agent can also open a hosted browser, and a coding agent can work in an environment with your repositories cloned in. See [Workspaces](/docs/mastra-platform/workspaces).
-
-## Conversations and end users
-
-A run in a chat or a direct message acts for an end user, the person or system the agent is talking to. A run in a shared channel acts for no single user, so one poster's accounts are never used for everyone in the channel. With the CLI, you name the end user with `--resource`. Each conversation is a thread, and the agent's memory keeps the messages of each thread.
-
-A thread is either private to the end user or visible to the whole project. Each thread starts with a default based on where the conversation happens. The owner of a chat with the agent can change it. Conversations in a channel, including direct messages, keep the default:
+Each conversation is a thread in the agent's memory. A thread is either private to the person talking to the agent or visible to the whole project:
 
 | Conversation | Default visibility |
 | - | - |
-| A shared channel, such as a Slack channel | Project, because the conversation is already shared in the channel |
+| A shared channel, such as a Slack channel | Project |
 | A direct message, such as a Slack DM | Private |
 | A chat with the agent | Private |
 
-## Ways to reach an agent
+The owner of a chat can change its visibility. Conversations in a channel keep the default.
 
-- **Chat**: talk to the agent in the project, or from a terminal with `mastra agents chat`.
-- **CLI**: create, update, and run agents from scripts with the [`mastra agents` commands](/reference/cli/mastra#mastra-agents).
-- **Channels**: connect the agent to Slack, Microsoft Teams, or Telegram through Mastra Connect, so people can message it where they already work.
-- **Events**: subscribe a thread to events from a connected service. A matching event wakes the thread so the agent can act on it. An optional handler script can run first. Handler scripts are saved with the agent's files, so they outlive the sandbox.
+An agent acts for the person it's talking to in a chat or a direct message, so it uses that person's connected accounts. In a shared channel, it acts for no single person, so one poster's accounts are never used for everyone in the channel. With the CLI, you name the person with `--resource`.
 
-## Agents working together
+## Build a team of agents
 
-Managed agents can hand work to each other and to the project's deployed agents. Whether one agent can reach another depends on its allowlist and on the connections of the conversation:
+Instead of one agent that does everything, you can build a team: specialist agents that each do one job well, and a coordinator agent that runs the team.
 
-- **Which agents it may reach**: an agent can have an allowlist of agents it may connect to. Without one, it may connect to any agent in the project.
-- **Which agents a conversation is connected to**: before an agent can message another agent, its conversation must connect to it. A run that a signal or event woke on a person's conversation can't connect new agents, so another agent can't bring others into a user's conversation. On a conversation that another agent started for a request, the woken agent can connect to agents on its allowlist to delegate the work.
+Give the coordinator the built-in tools for managing agents. It can then create new agents, and change the instructions, model, connections, skills, and tools of the others. The specialists only get the tools for their own job. When the coordinator learns that a specialist needs a new skill or tighter instructions, it updates that agent, and the change applies on the specialist's next run.
 
-Once connected, agents send each other signals. A signal can ask for a reply, and the receiving agent owes an answer until it replies or hands the request on to another agent. When it hands a request on, the final answer still goes back to the agent that asked first. Signals carry a priority: a low-priority signal waits until the agent next runs, and higher priorities wake it. An agent that another agent started can report progress, a blocker, completion, or failure back to the agent that started it.
+Agents work together through [signals](/docs/signals/overview):
 
-Agents can also keep relationship notes about how they work with each other, up to 2000 characters per agent and 200 agents. Up to 8000 characters of notes are added to the agent's instructions on each run, and the agent can look up the rest.
+- A conversation connects to the agents it works with, and only those agents can be signaled from it. Each agent can also have an allowlist of the agents it may connect to.
+- A signal can ask for a reply. The receiving agent owes an answer until it replies or hands the request on, and the answer goes back to the agent that asked first.
+- Signals carry a priority. A low-priority update waits for the receiving agent's next run. Higher priorities, and any request for a reply, wake it.
+- An agent another agent started can report progress, a blocker, completion, or failure back to it.
+- Agents keep notes about how they work with each other, so they remember how to work together across conversations.
 
-## Goals
+An agent woken by a signal can't bring new agents into a person's conversation. That keeps who reads a person's conversation in the hands of the people in it.
 
-A goal keeps an agent working until something is done. When a user asks the agent to keep going until a task is finished, the agent sets a goal for the thread. After each turn, a judge checks the goal. The agent keeps working until the judge finds the goal met, or until the judge decides it needs input from the user first. By default, the judge is the agent's own model, and you can choose a different Gateway model.
+Managed agents can also signal the project's deployed agents, so a team can mix agents built in the platform with agents written in code.
 
-Goals are on by default. They're stored with the thread, so an agent without memory runs without goals. You can turn goals off for an agent.
+## Improve your agents
+
+Every run sends traces to [Observability](/docs/mastra-platform/observability/overview), next to your deployed agents, where you can inspect, score, and alert on them.
+
+Agents can also improve each other. With the matching built-in tools, an agent can query traces and scores, build datasets, and run experiments that send a dataset's items to another managed agent and read the results. Combined with the tools for managing agents, a coordinator can measure a specialist against a dataset before and after it changes it.
+
+## Keep long tasks going
+
+When someone asks an agent to keep going until a task is done, the agent sets a [goal](/docs/harness/goals) for the conversation. After each turn, a judge checks the goal, and the agent keeps working until the goal is met or it needs input. Goals are on by default and need memory. You can turn them off for an agent.
+
+## What the platform handles
+
+- **Models**: each agent gets its own Gateway key when you create it, and all of its model calls go through the Gateway with that key.
+- **Memory and knowledge**: creating an agent adds a Memory and a Knowledge instance to the project, unless it already has them.
+- **Versions**: a run that's already going finishes with the version it started with.
+- **Deletion**: deleting an agent revokes its Gateway key and deletes its stored files. This can't be undone.
 
 ## Related
 
 - [`mastra agents` CLI reference](/reference/cli/mastra#mastra-agents)
-- [Gateway](/docs/mastra-platform/gateway/overview)
 - [Mastra Connect](/docs/mastra-platform/connect)
 - [Workspaces](/docs/mastra-platform/workspaces)
 - [Observability](/docs/mastra-platform/observability/overview)
-- [Deploy overview](/docs/mastra-platform/deploy/overview)
+- [Signals](/docs/signals/overview)
+- [Goals](/docs/harness/goals)
