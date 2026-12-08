@@ -153,6 +153,7 @@ delay=\${MASTRA_REPO_RETRY_DELAY:-5}
 mkdir -p "${CLONE_FAILED_MARKER_DIR}"
 
 url=
+exit_code=
 result() {
   where=',"path":"'"$PWD/$dir"'"'
   if [ -n "\${exit_code:-}" ]; then where="$where"',"exitCode":'"$exit_code"; fi

@@ -255,7 +255,7 @@ describe('guardedRepoSteps', () => {
         execFileSync('sh', ['-c', step], {
           cwd: build,
           stdio: 'pipe',
-          env: { ...process.env, PATH: path, GIT_TERMINAL_PROMPT: '0', REPO_TOKEN: 's3cr3t' },
+          env: { ...process.env, PATH: path, GIT_TERMINAL_PROMPT: '0', REPO_TOKEN: 's3cr3t', exit_code: 'oops' },
         })
           .toString()
           .split('\n')
