@@ -574,7 +574,6 @@ it.skipIf(!postgresUrl || !redisUrl || !!workerPrefix).each([false, true])(
           const requestContext = phaseUserContext();
           controller!.onSessionCreated(
             async session => {
-              await session.state.set({ yolo: false });
               await session.permissions.setForTool({ toolName: 'task_write', policy: 'ask' });
             },
             { blocking: true },
