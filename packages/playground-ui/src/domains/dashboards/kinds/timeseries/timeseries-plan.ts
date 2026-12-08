@@ -1,7 +1,9 @@
 import { bucketPlan } from '../../../metrics/lib/metrics-buckets';
+import { rowsOf } from '../../lib/answers';
 import { buildRequest } from '../../lib/requests';
+import type { DashboardPageContext, DashboardResult } from '../../lib/requests';
 import type { TimeseriesOptions } from '../../lib/timeseries';
-import type { WidgetPlanContext, WidgetState } from '../../widget-kind';
+import type { ResolvedView, WidgetPlanContext, WidgetState } from '../../widget-kind';
 
 const openView = (views: WidgetPlanContext<TimeseriesOptions>['views'], state: WidgetState) =>
   views[state.view ?? 0] ?? views[0];
@@ -10,12 +12,31 @@ const openView = (views: WidgetPlanContext<TimeseriesOptions>['views'], state: W
 export const timeseriesGatedQueries = (views: WidgetPlanContext<TimeseriesOptions>['views'], state: WidgetState) =>
   openView(views, state).queries;
 
-/** The open view's requests; totals span the whole window, so they ask for no buckets. */
-export function timeseriesRequests({ views, page, state }: WidgetPlanContext<TimeseriesOptions>) {
-  const view = openView(views, state);
+/** A view's requests; totals span the whole window, so they ask for no buckets. */
+function viewRequests(view: ResolvedView<TimeseriesOptions>, page: DashboardPageContext) {
   const { interval } = bucketPlan(page.window.start, page.window.end);
   const totals = new Set(view.options.totals ?? []);
   return view.queries.map(q =>
     buildRequest(q, page, { interval: q.id !== undefined && totals.has(q.id) ? undefined : interval }),
   );
+}
+
+/** The open view's requests. */
+export function timeseriesRequests({ views, page, state }: WidgetPlanContext<TimeseriesOptions>) {
+  return viewRequests(openView(views, state), page);
+}
+
+/**
+ * The groups a trace or span read of `view` kept when its answer left some out, as the request sent
+ * it (lowered to fit the server's row cap), else `undefined`.
+ */
+export function truncatedLimit(
+  view: ResolvedView<TimeseriesOptions>,
+  page: DashboardPageContext,
+  results: readonly (DashboardResult | undefined)[],
+): number | undefined {
+  const requests = viewRequests(view, page);
+  const i = results.findIndex(r => rowsOf(r?.data)?.truncated === true);
+  const request = requests[i];
+  return request && 'limit' in request.args && typeof request.args.limit === 'number' ? request.args.limit : undefined;
 }

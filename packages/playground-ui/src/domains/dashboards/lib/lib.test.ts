@@ -219,20 +219,20 @@ describe('buildRequest', () => {
     );
 
     it.each(['traceAggregate', 'spanAggregate'] as const)(
-      '%s: caps a stored query, whose schema fills in the default limit',
+      '%s: caps a query whose limit parsing filled in, as MCP tools write them',
       source => {
-        const stored = dashboardQuerySchema.parse({ source, groupBy: ['entityName'], measures: ['cost.sum'] });
-        expect(stored).toMatchObject({ limit: TRACE_AGGREGATE_DEFAULT_LIMIT });
+        const parsed = dashboardQuerySchema.parse({ source, groupBy: ['entityName'], measures: ['cost.sum'] });
+        expect(parsed).toMatchObject({ limit: TRACE_AGGREGATE_DEFAULT_LIMIT });
         for (const [over, at] of [
           [week, weekPage],
           [twoWeeks, twoWeeksPage],
         ] as const) {
-          const request = buildRequest(stored, at, { interval: '1h' });
+          const request = buildRequest(parsed, at, { interval: '1h' });
           if (!request) throw new Error('no request');
           expect(rowsOf(request, over)).toBeLessThanOrEqual(TRACE_AGGREGATE_MAX_ROWS);
         }
-        expect(buildRequest(stored, weekPage, { interval: '1h' })?.args).toMatchObject({ limit: 59 });
-        expect(buildRequest(stored, twoWeeksPage, { interval: '1h' })?.args).toMatchObject({ limit: 29 });
+        expect(buildRequest(parsed, weekPage, { interval: '1h' })?.args).toMatchObject({ limit: 59 });
+        expect(buildRequest(parsed, twoWeeksPage, { interval: '1h' })?.args).toMatchObject({ limit: 29 });
       },
     );
 

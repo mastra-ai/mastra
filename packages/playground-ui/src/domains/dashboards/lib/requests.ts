@@ -100,7 +100,8 @@ function bucketOf<I extends string>(own: I | undefined, interval: Interval | und
 /**
  * The groups a bucketed trace or span query asks for: its own limit (the server's default when it sets
  * none), lowered so `limit × buckets` stays under the server's row cap (an hourly week fits 59 groups).
- * Stored queries always carry a limit, since the query schema defaults it, so the cap applies to it too.
+ * A set limit is lowered too: widgets written through MCP tools carry `limit: 100`, filled in from core's
+ * read schema.
  */
 function seriesLimit(limit: number | undefined, interval: TraceAggregateInterval | undefined, window: Window) {
   if (interval === undefined) return limit;
