@@ -39,4 +39,17 @@ describe('RemoteStreamFilters', () => {
     filters.forget('lapsed');
     expect(filters.sizes).toEqual({ ended: 0, tracked: 0 });
   });
+
+  // A release of held suspension parts that runs again after a partial write (COR-1627) writes the same keys.
+  it('shows a held suspension part written again under the same key once', () => {
+    const filters = new RemoteStreamFilters();
+    const approval = { type: 'tool-call-approval', payload: { toolCallId: 'call-1' } };
+    expect(filters.accept('s', approval, '7:0')).toBe(true);
+    expect(filters.accept('s', approval, '7:0')).toBe(false);
+    // The same call suspending again after its resume is a new log entry, so it is shown.
+    expect(filters.accept('s', approval, '12:0')).toBe(true);
+    expect(filters.accept('other', approval, '7:0')).toBe(true);
+    // Prompts written live, without a key, are left to the tool-call rules.
+    expect(filters.accept('s', approval)).toBe(true);
+  });
 });

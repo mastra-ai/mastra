@@ -225,6 +225,7 @@ async function cluster(script: ModelScript = {}, { fencing = true } = {}) {
       refuseUndispatchedSettle = false,
       holdWorkflowsCalls,
       ownPubSub = false,
+      localCache = false,
     }: {
       workers: boolean;
       engine?: 'evented' | 'default' | 'plain';
@@ -255,10 +256,13 @@ async function cluster(script: ModelScript = {}, { fencing = true } = {}) {
       holdWorkflowsCalls?: (method: string, args: unknown[]) => Promise<unknown> | undefined;
       /** The agent gets a pubsub of its own, a second connection to the same broker. */
       ownPubSub?: boolean;
+      /** The process keeps its own in-memory server cache, so its run logs stay in it while the broker reaches others. */
+      localCache?: boolean;
     },
   ) {
     vi.resetModules();
     const { Mastra } = await import('../../mastra');
+    const { InMemoryServerCache: ProcessCache } = await import('../../cache');
     const { Agent } = await import('../agent');
     const { createTool } = await import('../../tools');
     const { MockMemory } = await import('../../memory/mock');
@@ -266,7 +270,7 @@ async function cluster(script: ModelScript = {}, { fencing = true } = {}) {
     const process = killableProcess({
       storage: fencing ? storage : withoutRunFencing(storage),
       pubsub: connection,
-      cache,
+      cache: localCache ? new ProcessCache() : cache,
     });
     const tool = (id: string, requireApproval: boolean) =>
       createTool({
@@ -1927,6 +1931,103 @@ describe('stopping a produced run while its suspension is being saved', () => {
     await waitFor(() => expect(follower.statuses().at(-1)).toBe('aborted'));
     const ends = c.threadEvents().filter(event => event.type === 'run-completed' || event.type === 'run-aborted');
     expect(ends.map(event => [event.type, event.data.status])).toEqual([['run-completed', 'canceled']]);
+  }, 60_000);
+});
+
+describe('the approval of a produced run whose run logs stay in each process', () => {
+  // The worker that saves the suspension cannot read the run's log from another process to release the approval, so
+  // the worker that held it writes it once the run's marker reaches it over the broker (COR-1627).
+  it('reaches followers only once the suspension is saved', async () => {
+    const c = await cluster({ toolCalls: 1, approval: true });
+    const saved = Promise.withResolvers<void>();
+    const held = Promise.withResolvers<void>();
+    const api = await c.boot('api', { workers: false, localCache: true });
+    await c.boot('worker', {
+      workers: true,
+      localCache: true,
+      holdSuspension: saved.promise,
+      onSuspensionHeld: () => held.resolve(),
+    });
+    const session = await c.boot('session', { workers: false, localCache: true });
+    const follower = await follow(session.agent, c.threadId);
+    c.openTools();
+
+    await startRun(api.agent, c.threadId);
+    await held.promise;
+    await new Promise(resolve => setTimeout(resolve, 200));
+    expect(follower.types()).not.toContain('tool-call-approval');
+
+    saved.resolve();
+    await waitFor(() => expect(follower.types()).toContain('tool-call-approval'));
+    await waitFor(() => expect(follower.statuses().at(-1)).toBe('suspended'));
+    expect(follower.types().filter(type => type === 'tool-call-approval')).toHaveLength(1);
+  }, 60_000);
+});
+
+describe('the approval of a produced run released twice', () => {
+  // A release that wrote the held approval to the thread but died before the run's log recorded it (no marker, no
+  // cursor) runs again on the save's redelivery and writes it a second time (COR-1627). Followers show it once.
+  it('followers show the approval once', async () => {
+    const c = await cluster({ toolCalls: 1, approval: true });
+    const saved = Promise.withResolvers<void>();
+    const held = Promise.withResolvers<void>();
+    const api = await c.boot('api', { workers: false });
+    const worker = await c.boot('worker', {
+      workers: true,
+      holdSuspension: saved.promise,
+      onSuspensionHeld: () => held.resolve(),
+    });
+    const session = await c.boot('session', { workers: false });
+    const follower = await follow(session.agent, c.threadId);
+    c.openTools();
+
+    const { runId } = await startRun(api.agent, c.threadId);
+    await held.promise;
+    const approvalWrites = () =>
+      c.threadEvents().filter(event => event.data?.part?.type === 'tool-call-approval' && event.data?.heldPartKey);
+    const streamId = c.threadEvents().find(event => event.data?.streamId)!.data.streamId;
+
+    // The first release, which writes the approval and dies before recording how far it got.
+    const { CachingPubSub } = await import('../../events/caching-pubsub');
+    const { releaseHeldThreadParts } = await import('../durable/execution-stream-publisher');
+    const cache = worker.mastra.serverCache!;
+    await releaseHeldThreadParts({
+      runId,
+      pubsub: new CachingPubSub(worker.mastra.pubsub, cache),
+      claim: {
+        executionId: 'first-release',
+        agentId: 'agent',
+        threadStream: { streamId, mode: 'produced', threadId: c.threadId, resourceId: RESOURCE },
+      },
+      mastra: worker.mastra,
+    });
+    await cache.delete(`agent.stream.suspension-released.${runId}`);
+    await waitFor(() => expect(approvalWrites()).toHaveLength(1));
+
+    // The save goes on and releases the parts again.
+    saved.resolve();
+    await waitFor(() => expect(follower.statuses().at(-1)).toBe('suspended'));
+    await waitFor(() => expect(approvalWrites()).toHaveLength(2));
+    await new Promise(resolve => setTimeout(resolve, 200));
+    expect(follower.types().filter(type => type === 'tool-call-approval')).toHaveLength(1);
+
+    // A later release reads the run's log only from where the last one got, and finds nothing left to write.
+    const cursor = await cache.get(`agent.stream.suspension-released.${runId}`);
+    expect(cursor).toBeGreaterThan(0);
+    const pubsub = new CachingPubSub(worker.mastra.pubsub, cache);
+    const getHistory = vi.spyOn(pubsub, 'getHistory');
+    await releaseHeldThreadParts({
+      runId,
+      pubsub,
+      claim: {
+        executionId: 'later-release',
+        agentId: 'agent',
+        threadStream: { streamId, mode: 'produced', threadId: c.threadId, resourceId: RESOURCE },
+      },
+      mastra: worker.mastra,
+    });
+    expect(getHistory).toHaveBeenCalledWith(`agent.stream.${runId}`, cursor);
+    expect(approvalWrites()).toHaveLength(2);
   }, 60_000);
 });
 

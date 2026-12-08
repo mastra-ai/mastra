@@ -26,6 +26,7 @@ const RUNS_ON_WRAPPER = new Set([
   '__inheritMastraForFork',
   '__initializeDurableExecution',
   '__isStoredVersionApplied',
+  '__isSuspensionSaved',
   '__markStoredVersionApplied',
   '__notifyBackgroundTaskFinished',
   '__ownsPlainStreamPublisher',

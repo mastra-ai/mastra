@@ -176,3 +176,89 @@ describe.each(engines)('deferred suspension events (#26435): $name', ({ fallback
     }
   });
 });
+
+/**
+ * The evented engine announces a saved suspension with a `suspension-persisted` marker. Readers that never get it — the
+ * save ran on a worker that predates the marker, or the marker's cache write failed so a replay lacks it — still show
+ * the suspension once storage has the run parked.
+ */
+describe('evented engine: suspension without a persisted marker (COR-1627)', () => {
+  const pubsub = new EventEmitterPubSub();
+
+  afterEach(() => {
+    globalRunRegistry.clear();
+    vi.restoreAllMocks();
+  });
+
+  async function setup(lose: { live: boolean }) {
+    const storage = new InMemoryStore();
+    const workflows = (await storage.getStore('workflows'))!;
+    const writes = interceptSuspendedWrites(workflows, 'delay');
+    const askUser = createTool({
+      id: 'askUser',
+      description: 'Ask the user',
+      inputSchema: z.object({ question: z.string() }),
+      suspendSchema: z.object({ question: z.string() }),
+      resumeSchema: z.object({ answer: z.string() }),
+      execute: async (input, context: any) => context.agent.suspend({ question: input.question }),
+    });
+    const agent = new Agent({
+      id: 'support',
+      name: 'support',
+      instructions: 'help',
+      model: toolCallModel() as LanguageModelV2,
+      tools: { askUser },
+    });
+    const durableAgent = createEventedAgent({ agent, pubsub });
+    const mastra = new Mastra({ agents: { durableAgent }, storage, logger: false });
+
+    const isMarker = (event: unknown) => (event as { type?: string })?.type === 'suspension-persisted';
+    const cache = mastra.serverCache!;
+    const push = cache.listPushIndexed.bind(cache);
+    vi.spyOn(cache, 'listPushIndexed').mockImplementation((key, counterKey, value, ttl) =>
+      isMarker(value) ? Promise.reject(new Error('cache down')) : push(key, counterKey, value, ttl),
+    );
+    if (lose.live) {
+      const publish = EventEmitterPubSub.prototype.publish;
+      vi.spyOn(EventEmitterPubSub.prototype, 'publish').mockImplementation(function (
+        this: EventEmitterPubSub,
+        ...args
+      ) {
+        return isMarker(args[1]) ? Promise.resolve() : publish.apply(this, args);
+      });
+    }
+    return { durableAgent, mastra, writes };
+  }
+
+  it('shows a closeOnSuspend reader the saved suspension when no marker comes', async () => {
+    const { durableAgent, mastra, writes } = await setup({ live: true });
+    try {
+      const result = await durableAgent.stream('where is my order', { maxSteps: 3, closeOnSuspend: true });
+      let savedWhenSeen: boolean | undefined;
+      for await (const chunk of result.fullStream) {
+        if (chunk.type === 'tool-call-suspended') savedWhenSeen = writes.saved;
+      }
+
+      expect(savedWhenSeen).toBe(true);
+    } finally {
+      await mastra.shutdown();
+    }
+  });
+
+  it('shows an observer joining after the save the suspension when the replay lacks the marker', async () => {
+    const { durableAgent, mastra, writes } = await setup({ live: false });
+    try {
+      const result = await durableAgent.stream('where is my order', { maxSteps: 3, closeOnSuspend: true });
+      await result.output.consumeStream();
+      expect(writes.saved).toBe(true);
+
+      const observed = await durableAgent.observe(result.runId, { closeOnSuspend: true });
+      const types: string[] = [];
+      for await (const chunk of observed.fullStream) types.push(chunk.type);
+
+      expect(types).toContain('tool-call-suspended');
+    } finally {
+      await mastra.shutdown();
+    }
+  });
+});

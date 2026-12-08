@@ -430,6 +430,11 @@ export interface DurableStreamAdapterOptions<OUTPUT = undefined> {
   processorStates?: Map<string, ProcessorState>;
   /** The agent running this run, passed to output processors as `agent`. */
   agent?: Agent<any, any, any, any>;
+  /**
+   * Whether storage has the run parked, asked when a held suspension's `suspension-persisted` marker does not arrive.
+   * Defaults to asking `agent`.
+   */
+  confirmSuspensionSaved?: () => Promise<boolean>;
   /** When true, `getFullOutput()` includes `scoringData` assembled from the MessageList. */
   returnScorerData?: boolean;
   /** Run context passed to output processors for every streamed chunk. */
@@ -1151,7 +1156,13 @@ export function createDurableAgentStream<OUTPUT = undefined>(
     for (const release of [...logIndexWaiters]) release();
   };
   // A native evented run announces a suspension before its engine saves it; hold it until saved.
-  const handleEvent = gateUnpersistedSuspensions<Event & { awaitsPersist?: boolean }>(deliverEvent);
+  const confirmSuspensionSaved =
+    options.confirmSuspensionSaved ??
+    (options.agent?.__isSuspensionSaved ? () => options.agent!.__isSuspensionSaved(runId) : undefined);
+  const handleEvent = gateUnpersistedSuspensions<Event & { awaitsPersist?: boolean; generation?: number }>(
+    deliverEvent,
+    { confirmPersisted: confirmSuspensionSaved },
+  );
   const ackingHandleEvent = withAck(handleEvent);
   // Once this reader has handled a terminal event, handleEvent drops every later
   // delivery, so the subscription only holds a transport resource (a dedicated
@@ -1329,6 +1340,7 @@ export function createDurableAgentStream<OUTPUT = undefined>(
     readLocalRequest = undefined;
     markTerminated();
     cancelled = true;
+    handleEvent.dispose();
     releaseLogIndexWaiters();
     if (isSubscribed) {
       isSubscribed = false;

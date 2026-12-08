@@ -1075,6 +1075,11 @@ export type ProducedThreadPart = {
   generation?: number;
   /** When the part was produced (ms epoch); defaults to the stamp the chunk carries. */
   producedAt?: number;
+  /**
+   * Identifies a held suspension part by its place in the run's log, for one written after the suspension was saved
+   * (COR-1627). A release that runs again after a crash writes the same key, and followers show it once.
+   */
+  heldPartKey?: string;
 };
 
 type SerializableAgentSignal = AgentSignal & Pick<CreatedAgentSignal, 'id' | 'createdAt'>;
@@ -1106,6 +1111,8 @@ type AgentThreadStreamRuntimeEvent =
       producedAt?: number;
       /** Kept by save-time trims; removed only when the whole run is trimmed. */
       pinned?: boolean;
+      /** See {@link ProducedThreadPart.heldPartKey}. */
+      heldPartKey?: string;
     }
   | {
       type: 'run-completed';
@@ -7458,6 +7465,7 @@ export class AgentThreadStreamRuntime {
       sourceId: produced.sourceId,
       ...(produced.generation === undefined ? {} : { generation: produced.generation }),
       producedAt: produced.producedAt ?? getChunkProducedAt(produced.part) ?? Date.now(),
+      ...(produced.heldPartKey === undefined ? {} : { heldPartKey: produced.heldPartKey }),
       // Kept until the whole run is trimmed, so a follower that joins mid-run still sees the run begin and its prompts.
       ...(partType === 'start' || partType === 'tool-call-approval' || partType === 'tool-call-suspended'
         ? { pinned: true }
@@ -9643,7 +9651,7 @@ export class AgentThreadStreamRuntime {
         // A produced stream reaches followers as each step published it, without the reader in between that shows a
         // tool call once: a redelivered or retried step repeats its calls. The reader's own rule drops them here. A
         // relayed stream is already filtered by it, and the rule changes nothing a second time.
-        if (!remoteStreams.accept(data.streamId, data.part)) return;
+        if (!remoteStreams.accept(data.streamId, data.part, data.heldPartKey)) return;
         stampPartProducedAt(data.part, data.producedAt ?? new Date(event.createdAt ?? Date.now()).getTime());
         const typedPart = data.part as { type?: string } | undefined;
         if (typedPart?.type === 'tool-call-approval' || typedPart?.type === 'tool-call-suspended') {

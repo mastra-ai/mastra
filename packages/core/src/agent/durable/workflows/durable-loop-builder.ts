@@ -1205,7 +1205,11 @@ export class DurableAgenticLoopBuilder extends BaseAgenticLoopBuilder {
             ? {
                 onSuspendPersisted: async ({ runId, pubsub, requestContext, mastra }) => {
                   await releaseHeldThreadParts({ runId, pubsub, requestContext, mastra });
-                  await emitSuspensionPersistedEvent(pubsub, runId);
+                  await emitSuspensionPersistedEvent(
+                    pubsub,
+                    runId,
+                    getExecutionClaim(requestContext, runId)?.generation,
+                  );
                 },
               }
             : {}),

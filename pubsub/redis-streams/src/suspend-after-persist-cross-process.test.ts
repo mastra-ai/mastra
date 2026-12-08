@@ -4,7 +4,8 @@
  * Two processes share Postgres and Redis. The owner starts a run that parks on a tool approval while the
  * write recording the run as suspended is slowed down; the answerer approves the run from its own process
  * the moment the owner's `closeOnSuspend` reader sees the approval prompt. The prompt must only appear once
- * the suspended run is saved, so the approval resumes it and the run finishes.
+ * the suspended run is saved, so the approval resumes it and the run finishes. The answerer also follows the
+ * run's thread, and the approval it shows there must be saved too.
  *
  * Requires Postgres at POSTGRES_CONNECTION_STRING and Redis at REDIS_URL (`docker compose up`).
  */
@@ -75,5 +76,9 @@ describe.each(cases)('approval answered from another process: $engine agent, sto
     expect(answered.error).toBeUndefined();
     expect(answered.chunks).toContain('tool-result');
     expect(answered.chunks.at(-1)).toBe('finish');
+
+    await waitForLine(answerer, 'thread-approval:', 10_000);
+    const threadApproval = JSON.parse(answerer.stdout.match(/thread-approval:(.*)/)![1]!);
+    expect(threadApproval.savedWhenSeen).toBe(true);
   });
 });

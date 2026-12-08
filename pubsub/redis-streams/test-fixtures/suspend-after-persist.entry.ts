@@ -124,6 +124,19 @@ if (role === 'owner') {
   }
   setInterval(() => {}, 1000);
 } else {
+  // Also follow the thread: the approval it shows must be saved too, which this process can only learn from storage.
+  const workflows = (await storage.getStore('workflows'))!;
+  const thread = await agent.subscribeToThread({ resourceId: memory.resource, threadId: memory.thread });
+  void (async () => {
+    for await (const part of thread.stream as AsyncIterable<{ type: string }>) {
+      if (part.type !== 'tool-call-approval') continue;
+      const { runs } = await workflows.listWorkflowRuns({ workflowName: 'durable-agentic-loop' });
+      const statuses = await Promise.all(
+        runs.map(run => workflows.loadWorkflowRunStatus({ workflowName: 'durable-agentic-loop', runId: run.runId })),
+      );
+      console.info(`thread-approval:${JSON.stringify({ savedWhenSeen: statuses.includes('suspended') })}`);
+    }
+  })();
   console.info('ready');
   while (!existsSync(parkedFile)) await new Promise(resolve => setTimeout(resolve, 5));
   const { runId, toolCallId } = JSON.parse(readFileSync(parkedFile, 'utf8'));
@@ -140,5 +153,6 @@ if (role === 'owner') {
     error = err instanceof Error ? err.message : String(err);
   }
   console.info(`answered:${JSON.stringify({ chunks, error })}`);
-  process.exit(0);
+  // Give the thread follower time to report the approval it saw.
+  setTimeout(() => process.exit(0), 3_000);
 }

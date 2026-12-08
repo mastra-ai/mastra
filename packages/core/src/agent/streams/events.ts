@@ -269,25 +269,46 @@ export function holdUntilSuspensionPersisted(pubsub: PubSub, runId: string): Pub
  * {@link holdUntilSuspensionPersisted} marked them. Published on the run's stream topic so live
  * and replaying readers see it in the same order.
  */
-export async function emitSuspensionPersistedEvent(pubsub: PubSub, runId: string): Promise<void> {
+export async function emitSuspensionPersistedEvent(pubsub: PubSub, runId: string, generation?: number): Promise<void> {
   await pubsub.publish(AGENT_STREAM_TOPIC(runId), {
     type: AgentStreamEventTypes.SUSPENSION_PERSISTED,
     runId,
     data: {},
+    ...generationTag(runId, generation),
   });
 }
+
+/** How long a reader holds a suspension before asking storage whether it was saved without a marker it saw. */
+export const SUSPENSION_PERSIST_CONFIRM_MS = 1_000;
+const SUSPENSION_PERSIST_CONFIRM_MAX_MS = 10_000;
+
+/** A reader's delivery wrapped by {@link gateUnpersistedSuspensions}. */
+export type SuspensionGate<E> = ((event: E) => Promise<void>) & {
+  /** Stop asking storage; the reader is gone. */
+  dispose: () => void;
+};
 
 /**
  * Wraps a run-stream reader's delivery so events marked `awaitsPersist` reach it only after the
  * run's `suspension-persisted` event. While any are held, later events queue behind them to keep
  * the log's order. A run that ends without the marker (its save failed) drops the held events and
  * delivers the rest. The marker itself is never delivered.
+ *
+ * A marker releases the events of its own generation and older ones; a newer execution's suspension
+ * stays held for that execution's marker.
+ *
+ * A reader can miss the marker even though the suspension was saved: its replay log lost the entry,
+ * or the worker that saved it predates the marker. So while events are held, the gate asks
+ * `confirmPersisted` after a while (backing off) and releases them once storage has the run suspended.
  */
-export function gateUnpersistedSuspensions<E extends { type: string; awaitsPersist?: boolean }>(
+export function gateUnpersistedSuspensions<E extends { type: string; awaitsPersist?: boolean; generation?: number }>(
   deliver: (event: E) => void | Promise<void>,
-): (event: E) => Promise<void> {
+  options: { confirmPersisted?: () => Promise<boolean>; confirmAfterMs?: number } = {},
+): SuspensionGate<E> {
   let held: E[] | undefined;
   let tail: Promise<void> | undefined;
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  let disposed = false;
   const send = (events: E[]): Promise<void> => {
     const run = (tail ?? Promise.resolve()).then(async () => {
       for (const event of events) await deliver(event);
@@ -299,13 +320,46 @@ export function gateUnpersistedSuspensions<E extends { type: string; awaitsPersi
     run.then(clear, clear);
     return run;
   };
-  return async event => {
-    if (event.type === AgentStreamEventTypes.SUSPENSION_PERSISTED) {
-      const released = held ?? [];
-      held = undefined;
-      return send(released);
+  const stopConfirming = () => {
+    if (timer) clearTimeout(timer);
+    timer = undefined;
+  };
+  /** Release the held events up to the first suspension of an execution newer than `generation`. */
+  const release = (generation: number | undefined): Promise<void> => {
+    const queue = held ?? [];
+    let kept = queue.findIndex(
+      event =>
+        event.awaitsPersist &&
+        generation !== undefined &&
+        event.generation !== undefined &&
+        event.generation > generation,
+    );
+    if (kept === -1) kept = queue.length;
+    held = kept < queue.length ? queue.slice(kept) : undefined;
+    if (!held) stopConfirming();
+    return send(queue.slice(0, kept));
+  };
+  const confirmLater = (delayMs: number) => {
+    const { confirmPersisted } = options;
+    if (!confirmPersisted || timer || disposed) return;
+    timer = setTimeout(() => {
+      timer = undefined;
+      void confirmPersisted()
+        .catch(() => false)
+        .then(saved => {
+          if (disposed || !held) return;
+          if (saved) return release(undefined);
+          confirmLater(Math.min(delayMs * 2, SUSPENSION_PERSIST_CONFIRM_MAX_MS));
+        });
+    }, delayMs);
+    (timer as { unref?: () => void }).unref?.();
+  };
+  const gate = async (event: E) => {
+    if (event.type === AgentStreamEventTypes.SUSPENSION_PERSISTED) return release(event.generation);
+    if (event.awaitsPersist && !held) {
+      held = [];
+      confirmLater(options.confirmAfterMs ?? SUSPENSION_PERSIST_CONFIRM_MS);
     }
-    if (event.awaitsPersist) held ??= [];
     if (held) {
       if (
         event.type !== AgentStreamEventTypes.ERROR &&
@@ -317,11 +371,18 @@ export function gateUnpersistedSuspensions<E extends { type: string; awaitsPersi
       }
       const released = held.filter(heldEvent => !heldEvent.awaitsPersist);
       held = undefined;
+      stopConfirming();
       return send([...released, event]);
     }
     if (tail) return send([event]);
     await deliver(event);
   };
+  return Object.assign(gate, {
+    dispose: () => {
+      disposed = true;
+      stopConfirming();
+    },
+  });
 }
 
 /**
