@@ -205,6 +205,46 @@ describe('deploy option validation', () => {
   });
 });
 
+describe('headless deploy without org or project ID', () => {
+  let projectDir: string;
+
+  beforeEach(() => {
+    projectDir = mkdtempSync(join(tmpdir(), 'mastra-headless-ids-test-'));
+    vi.stubEnv('MASTRA_API_TOKEN', 'sk_env_token');
+    vi.stubEnv('MASTRA_ORG_ID', undefined);
+    vi.stubEnv('MASTRA_PROJECT_ID', undefined);
+  });
+
+  afterEach(() => {
+    vi.unstubAllEnvs();
+    rmSync(projectDir, { recursive: true, force: true });
+  });
+
+  it('names both IDs, says where to find each, and links the docs', async () => {
+    const error = await unifiedDeployAction(projectDir, {}).catch((e: Error) => e);
+
+    expect(error).toBeInstanceOf(Error);
+    const message = (error as Error).message;
+    expect(message.split('\n')[0]).toBe(
+      'MASTRA_ORG_ID and MASTRA_PROJECT_ID are required when MASTRA_API_TOKEN is set.',
+    );
+    expect(message).toContain('mastra auth orgs');
+    expect(message).toContain('mastra projects list');
+    expect(message).toContain('https://mastra.ai/reference/cli/mastra#cicd-usage');
+  });
+
+  it('names only the org ID when the project ID is set', async () => {
+    vi.stubEnv('MASTRA_PROJECT_ID', 'project-1');
+
+    const error = await unifiedDeployAction(projectDir, {}).catch((e: Error) => e);
+
+    expect(error).toBeInstanceOf(Error);
+    const message = (error as Error).message;
+    expect(message.split('\n')[0]).toBe('MASTRA_ORG_ID is required when MASTRA_API_TOKEN is set.');
+    expect(message).not.toContain('MASTRA_PROJECT_ID');
+  });
+});
+
 describe('project creation', () => {
   beforeEach(() => {
     createProjectMock.mockReset();
