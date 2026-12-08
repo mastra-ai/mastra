@@ -3279,12 +3279,40 @@ describe('MastraFactory.prepare', () => {
     expect(await status(await sign())).toBe(403);
 
     // A caller naming no org whose memberships couldn't be listed isn't taken
-    // for the owner of having none, nor of the org they're then given (one they view).
+    // for the owner of having none.
     expect(await status(await sign(undefined, {}))).toBe(403);
-    memberships.mockRejectedValueOnce(new Error('WorkOS is down')).mockResolvedValue({
-      autoPagination: async () => [{ organizationId: 'org_2', role: { slug: 'viewer' } }],
-    } as never);
-    expect(await status(await sign(undefined, {}))).toBe(403);
+
+    // Nor of the org WorkOS then gives them, whether their memberships failed
+    // to list or listed none (stale) before it: their role there decides.
+    if (wrap(provider) !== provider) return;
+    const write = async (token: string) => {
+      const res = await app.request('http://localhost/web/factory/projects/p1/work-items', {
+        method: 'POST',
+        headers: { Authorization: `Bearer ${token}`, 'Content-Type': 'application/json' },
+        body: '{}',
+      });
+      return { status: res.status, body: await res.json() };
+    };
+    const viewerOfOrg2 = { autoPagination: async () => [{ organizationId: 'org_2', role: { slug: 'viewer' } }] };
+    for (const before of [
+      Promise.resolve({ autoPagination: async () => [] }),
+      Promise.reject(new Error('WorkOS is down')),
+    ]) {
+      before.catch(() => {});
+      memberships
+        .mockReset()
+        .mockReturnValueOnce(before as never)
+        .mockResolvedValue(viewerOfOrg2 as never);
+      expect(await status(await sign(undefined, {}))).toBe(200);
+      memberships
+        .mockReset()
+        .mockReturnValueOnce(before as never)
+        .mockResolvedValue(viewerOfOrg2 as never);
+      expect(await write(await sign(undefined, {}))).toEqual({
+        status: 403,
+        body: { error: 'read_only', message: 'Your access to this Factory is read-only.' },
+      });
+    }
   });
 
   it('registers the per-tenant credential resolver when auth is configured', async () => {

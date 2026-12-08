@@ -26,9 +26,9 @@ const mockGetLogoutUrl = vi.fn(async () => 'https://workos.example/logout');
 const mockGetClearSessionHeaders = vi.fn(() => ({ 'Set-Cookie': 'wos_session=; Path=/; HttpOnly; Max-Age=0' }));
 // Personal-org bootstrap (IOrganizationsProvider). The WorkOS-specific
 // bootstrap mechanics live in @mastra/auth-workos and are covered there; here
-// the mock models "no org → org_new".
+// the mock models "no org → org_new", a personal org the user administers.
 const mockEnsureOrganization = vi.fn(async (_userId: string) => 'org_new');
-const mockIsOrganizationAdmin = vi.fn(async () => false);
+const mockIsOrganizationAdmin = vi.fn(async (organizationId: string, _userId: string) => organizationId === 'org_new');
 const mockConsumePendingResponseHeaders = vi.fn((_req: Request): Record<string, string> | undefined => undefined);
 
 vi.mock('@mastra/auth-workos', () => ({

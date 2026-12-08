@@ -11,7 +11,7 @@ import {
   isSessionProvider,
   isSSOProvider,
 } from '@mastra/core/server';
-import type { ApiRoute, IMastraAuthProvider, ISessionProvider } from '@mastra/core/server';
+import type { ApiRoute, IMastraAuthProvider, IOrganizationsProvider, ISessionProvider } from '@mastra/core/server';
 import type { Context, Hono } from 'hono';
 import { HTTPException } from 'hono/http-exception';
 
@@ -538,6 +538,32 @@ export function authProviders(provider: IMastraAuthProvider | undefined): IMastr
  * Best-effort: providers swallow their own bootstrap failures, and any
  * unexpected throw leaves the user no-org.
  */
+/**
+ * `user`'s roles in the org `ensureOrganization` gave them: an admin (the owner
+ * of a personal org they just made) owns it; on WorkOS, otherwise the role of
+ * their membership, read fresh. Unknown when neither says.
+ */
+async function bootstrappedOrgRoles(
+  provider: IMastraAuthProvider & IOrganizationsProvider,
+  user: FactoryAuthUser,
+  orgId: string,
+  userId: string,
+): Promise<string[] | undefined> {
+  try {
+    if (await provider.isOrganizationAdmin(orgId, userId)) return ['owner'];
+    if (!(provider instanceof MastraAuthWorkos) || !user.workosId) return undefined;
+    const page = await provider.getWorkOS().userManagement.listOrganizationMemberships({
+      userId: user.workosId,
+      organizationId: orgId,
+      statuses: ['active'],
+    });
+    const roles = userOrganizationRoles({ memberships: await page.autoPagination() }, undefined)?.[orgId];
+    return roles?.length ? roles : undefined;
+  } catch {
+    return undefined;
+  }
+}
+
 async function ensureUserOrg(provider: IMastraAuthProvider, user: FactoryAuthUser): Promise<void> {
   if (getFactoryAuthOrgId(user)) return;
   if (!isOrganizationsProvider(provider)) return;
@@ -546,14 +572,11 @@ async function ensureUserOrg(provider: IMastraAuthProvider, user: FactoryAuthUse
   try {
     const orgId = await provider.ensureOrganization(userId);
     if (!orgId) return;
-    // An org the sign-in didn't list is the personal one just made for the user,
-    // who owns it. When it listed none, the org may be one they only view.
-    if (
-      user.membershipsListed &&
-      !user.organizationMembershipIds?.includes(orgId) &&
-      !user.organizationRoles?.[orgId]
-    ) {
-      user.organizationRoles = { ...user.organizationRoles, [orgId]: ['owner'] };
+    // The org may be a personal one just made or one the user already belongs
+    // to (a provider's cached memberships can predate it), so ask their role in it.
+    if (!user.organizationRoles?.[orgId]) {
+      const roles = await bootstrappedOrgRoles(provider, user, orgId, userId);
+      if (roles) user.organizationRoles = { ...user.organizationRoles, [orgId]: roles };
     }
     user.organizationId = orgId;
   } catch {
