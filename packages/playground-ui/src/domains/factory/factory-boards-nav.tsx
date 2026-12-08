@@ -2,7 +2,7 @@ import type { InstalledBoardInfo } from '@mastra/client-js';
 import type { ReactNode } from 'react';
 
 import { BoardIcon } from './board/board-icons';
-import { orderedBoards } from './board/ordered-boards';
+import { defaultBoard, orderedBoards } from './board/ordered-boards';
 import { SidebarEmptyNote, SidebarLoadError, SidebarNavigationSkeleton } from './sidebar-list-states';
 import { Sidebar, useMaybeSidebarState } from '@/ds/components/Sidebar';
 import { IconPlusMedium } from '@/ds/icons/central/IconPlusMedium';
@@ -22,7 +22,7 @@ export type FactoryBoardsNavProps = {
   isActive?: (href: string) => boolean;
   /** Shown only to people who may add a board. */
   newBoardHref?: string;
-  /** Beside the Boards header, e.g. board settings, for the board in view or else the first board. */
+  /** Beside the Boards header, e.g. board settings, for the board in view or else the default board. */
   headerAction?: (board: FactoryBoardsNavBoard) => ReactNode;
   /** Revealed beside a board on hover or focus. */
   boardAction?: (board: FactoryBoardsNavBoard) => ReactNode;
@@ -52,7 +52,7 @@ export function FactoryBoardsNav({
   const sidebarLink = useMaybeSidebarState()?.LinkComponent;
   const Link: LinkComponent = LinkComponent ?? sidebarLink ?? 'a';
   const listed = boards && orderedBoards(boards);
-  const inView = listed && boardInView(listed, boardHref, isActive);
+  const inView = boards && boardInView(boards, boardHref, isActive);
   return (
     <section className="flex flex-col gap-1" aria-label="Boards">
       <Sidebar.NavHeader className="mt-0" action={inView && headerAction?.(inView)}>
@@ -106,11 +106,11 @@ export function FactoryBoardsNav({
   );
 }
 
-/** The board whose page is open, or else the first board. */
+/** The board whose page is open, or else the project's default board. */
 function boardInView(
   boards: readonly FactoryBoardsNavBoard[],
   boardHref: (board: FactoryBoardsNavBoard) => string,
   isActive: ((href: string) => boolean) | undefined,
 ): FactoryBoardsNavBoard | undefined {
-  return boards.find(board => isActive?.(boardHref(board))) ?? boards[0];
+  return boards.find(board => isActive?.(boardHref(board))) ?? defaultBoard(boards);
 }
