@@ -473,6 +473,37 @@ describe('timeline item body links', () => {
     expect(window!.in.edges.map(edge => edge.from.pageId)).toEqual([notes.id]);
   });
 
+  it('links a slash-padded item path once the timeline moves to that path', async () => {
+    const { storage, scope, timeline, write } = await setup();
+    const other = await storage.createPage({ parentId: scope.id, key: 'other', name: '#other', provenance });
+    await storage.sequences.markSequence({ pageId: other.id });
+    const [placed] = await storage.sequences.upsertItems({
+      sequenceId: other.id,
+      items: [
+        {
+          externalId: 'o1',
+          occurredAt: new Date(Date.UTC(2026, 0, 1)),
+          body: 'the decision',
+          writtenBy: 'importer:slack',
+          resolvedSchema: null,
+          bodyLinks: [],
+        },
+      ],
+    });
+    const item = placed!.item!;
+    const linker = await write('m1', `see [[org:acme#/archive//other@${item.id}]]`);
+    const archive = await storage.createPage({ parentId: scope.id, key: 'archive', name: 'Archive', provenance });
+    await moveKnowledgePageAndRelink(
+      storage,
+      message => {
+        throw new Error(message);
+      },
+      { id: other.id, expectedVersion: other.version, parentId: archive.id, provenance },
+    );
+    const [window] = await storage.listItemLinkWindow({ pageId: other.id, itemIds: [item.id], read: 'all' });
+    expect(window!.in.edges.map(edge => [edge.from.pageId, edge.from.itemId])).toEqual([[timeline.id, linker.id]]);
+  });
+
   it('resolves <page>@<item> to the timeline page, unless a page has that whole name', async () => {
     const { storage, scope, timeline, write, edges } = await setup();
     const first = await write('m1', 'the decision');
