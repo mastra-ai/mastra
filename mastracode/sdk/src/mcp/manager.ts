@@ -178,6 +178,17 @@ class FileOAuthStorage implements OAuthStorage {
  */
 const DEFAULT_OAUTH_CONFIG: McpHttpOAuthConfig = { redirectUrl: DEFAULT_OAUTH_REDIRECT_URL };
 
+/**
+ * Mastra Code has no UI for answering MCP task input requests, and nothing resumes a tool call that
+ * suspends for them, so a task that needs input fails the call instead. No `inputRequests` handler
+ * is set: it would also advertise elicitation support, and servers would ask for input on ordinary
+ * calls that could only be declined.
+ */
+function taskDefs(cfg: McpServerConfig): Pick<MastraMCPServerDefinition, 'tasks'> {
+  if (!cfg.tasks) return {};
+  return { tasks: { ...(cfg.tasks === true ? {} : cfg.tasks), suspendOnInput: false } };
+}
+
 function getOAuthStoragePath(projectDir: string, name: string, cfg: McpHttpServerConfig): string {
   // The fingerprint always uses the resolved redirect URL so a bare `url`
   // entry keeps the same token file before and after zero-config provisioning.
@@ -397,6 +408,7 @@ export function createMcpManager(
           url: new URL(httpCfg.url),
           requestInit: httpCfg.headers ? { headers: httpCfg.headers } : undefined,
           authProvider: createOAuthProvider(name, httpCfg),
+          ...taskDefs(httpCfg),
         };
       } else {
         defs[name] = {
@@ -405,6 +417,7 @@ export function createMcpManager(
           env: cfg.env,
           ...(cfg.cwd ? { cwd: cfg.cwd } : {}),
           stderr: 'pipe',
+          ...taskDefs(cfg),
         };
       }
     }

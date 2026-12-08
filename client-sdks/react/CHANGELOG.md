@@ -1,5 +1,65 @@
 # @mastra/react
 
+## 1.18.0-alpha.9
+
+### Minor Changes
+
+- Added an in-graph timeline card to the Knowledge graph. When you select a timeline page, it opens in place as a card that lists 5 items, with Newer and Older buttons to page through the rest. Each item's links leave from a dot just outside the card at the middle of its row, on the side nearest the page at the other end, and end on a dot of the same colour beside that page. Each row shows its incoming count in orange and its outgoing count in green. Hover a row, or tap it on a touch screen, to bring its lines and their pages forward; a second tap opens the item. A link to an item on another timeline ends on a small tag named for that item. The graph pans just enough to show the whole card. ([#32592](https://github.com/mastra-ai/mastra/pull/32592))
+
+  Added `useKnowledgeItemLinks({ knowledgeKey, pageId, itemIds })` to `@mastra/react` to read the links of the items a timeline card shows.
+
+### Patch Changes
+
+- Keep timeline link counts visible while polling changes the shown items, without carrying links between timelines or Knowledge instances. Reset cancelled touch gestures so the next keyboard activation opens the timeline item. ([#32592](https://github.com/mastra-ai/mastra/pull/32592))
+
+- Updated dependencies [[`0bb5a7b`](https://github.com/mastra-ai/mastra/commit/0bb5a7bec594f5061c6b94889641145a70da6283), [`775b68c`](https://github.com/mastra-ai/mastra/commit/775b68ced9b9ff7faae9a0699fedb4b629cbe827), [`b591ba5`](https://github.com/mastra-ai/mastra/commit/b591ba5849d950f917fa2bcb8e262b698bc4d86a), [`79e3ba4`](https://github.com/mastra-ai/mastra/commit/79e3ba4e563ae28bade0f2a02d88c4d74660146d), [`007a1b0`](https://github.com/mastra-ai/mastra/commit/007a1b0b07adb339fd56432792bd9d666541ea0f), [`f41b669`](https://github.com/mastra-ai/mastra/commit/f41b6698de2c7a2df2153e469617f2857925e3c2), [`24b3f40`](https://github.com/mastra-ai/mastra/commit/24b3f40a8d4bf6faedcdf76871aa8c3b58055099), [`55be849`](https://github.com/mastra-ai/mastra/commit/55be8494dd5dbbcc38c192bad4d8bad4434eac2b), [`55be849`](https://github.com/mastra-ai/mastra/commit/55be8494dd5dbbcc38c192bad4d8bad4434eac2b), [`5d154bc`](https://github.com/mastra-ai/mastra/commit/5d154bc6b3b9cc323b2890bcd7bbf76e5de1f145), [`f41b669`](https://github.com/mastra-ai/mastra/commit/f41b6698de2c7a2df2153e469617f2857925e3c2), [`8959528`](https://github.com/mastra-ai/mastra/commit/8959528b5c97a7dd9153eab682f7590f3b93d61e), [`3922edf`](https://github.com/mastra-ai/mastra/commit/3922edf1c4ae0747b260180f41fc55af8182fcb4), [`5dea390`](https://github.com/mastra-ai/mastra/commit/5dea39087e5355437e2eee965b23ba2c66463004), [`74ed8ec`](https://github.com/mastra-ai/mastra/commit/74ed8ecec16a589d2adcee19ca7f886e97fc0b8e)]:
+  - @mastra/core@1.88.0-alpha.9
+  - @mastra/client-js@1.64.0-alpha.9
+
+## 1.18.0-alpha.8
+
+### Minor Changes
+
+- Added `useAllStoredAgents` to `@mastra/react/hooks/agents`. It reads every stored agent matching the filters, a page at a time, and returns them as one list. It stays pending until the last page arrives and fails if any page does, so a check across all agents never sees only part of them. ([#32694](https://github.com/mastra-ai/mastra/pull/32694))
+
+  ```tsx
+  import { useAllStoredAgents } from '@mastra/react/hooks/agents';
+
+  const { data: agents, isPending } = useAllStoredAgents({ status: 'published' });
+  ```
+
+- Added `usePublishPromptBlock` to `@mastra/react/hooks/prompt-blocks`. It saves a prompt block's edits and publishes them as its new version in one call, then refreshes the prompt block, its versions and the prompt block list. Publishing an earlier version with `useActivatePromptBlockVersion` now also refreshes the list, so it shows the right published state. ([#32694](https://github.com/mastra-ai/mastra/pull/32694))
+
+  Added `usePromptBlockWritePending`, which tells whether a save or a publish of a prompt block is on its way, whichever component started it. Use it to hold off a second write until the first one lands, even after the page shows another version.
+
+  ```tsx
+  import { usePromptBlockWritePending, usePublishPromptBlock } from '@mastra/react/hooks/prompt-blocks';
+
+  const publish = usePublishPromptBlock({ blockId });
+  const writing = usePromptBlockWritePending({ blockId });
+
+  <Button disabled={writing} onClick={() => publish.mutate({ name, content })}>
+    Publish
+  </Button>;
+  ```
+
+### Patch Changes
+
+- Expose `useInterruptedPhases` for custom Factory boards. Pass the IDs of cards eligible for Retry: ([#32691](https://github.com/mastra-ai/mastra/pull/32691))
+
+  ```tsx
+  import { useInterruptedPhases } from '@mastra/react/hooks/factory';
+
+  function useCanRetryPhase(projectId: string, itemId: string, phase: string) {
+    const interruptedPhases = useInterruptedPhases(projectId, [itemId]);
+    return interruptedPhases.get(itemId) === phase;
+  }
+  ```
+
+- Updated dependencies [[`5897470`](https://github.com/mastra-ai/mastra/commit/589747091082e3c9530e5318e59c27411a314e77), [`51d5e23`](https://github.com/mastra-ai/mastra/commit/51d5e231b62ea9af9e3385d0f641966f5bd9a1b4), [`edd08ee`](https://github.com/mastra-ai/mastra/commit/edd08eec34f54ab1f886f18512828251963ddc27), [`5897470`](https://github.com/mastra-ai/mastra/commit/589747091082e3c9530e5318e59c27411a314e77), [`0d798da`](https://github.com/mastra-ai/mastra/commit/0d798dab62607d73b05819b637d4e8ee01542c94), [`7094b86`](https://github.com/mastra-ai/mastra/commit/7094b86b968072c946e2477f55926f648e364cbc)]:
+  - @mastra/core@1.88.0-alpha.8
+  - @mastra/client-js@1.64.0-alpha.8
+
 ## 1.18.0-alpha.7
 
 ### Patch Changes

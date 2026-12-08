@@ -45,6 +45,15 @@ export interface FactorySandboxContext {
    * a session's first ever start.
    */
   sandboxId?: string;
+  /**
+   * What `start()` does when `sandboxId` names a VM the provider reports as
+   * gone. `'required'` makes the sandbox throw a `SandboxError` with code
+   * `SANDBOX_REATTACH_FAILED` instead of provisioning a replacement; Factory
+   * sets it when it only wants to read a VM that already exists. Undefined
+   * means the provider's configured default. Providers that cannot reattach
+   * by id ignore it.
+   */
+  reattach?: 'best-effort' | 'required';
   /** owner/name of the repository, when the session is repo-backed. */
   repoFullName?: string;
   /**
