@@ -64,6 +64,8 @@ import {
   normalizeResumeGenerateArgs,
   validateModelTimeoutSettings,
   DurableStepIds,
+  checkCallScopedOptions,
+  resolveCallScopedOptionsPolicy,
 } from '@mastra/core/agent/durable';
 import type {
   AgentStepFinishEventData,
@@ -206,6 +208,8 @@ class InngestAgentPubSubRouter extends PubSub {
  * the local stream subscription.
  */
 const STREAM_CLEANUP = Symbol('mastra.durable.inngest.streamCleanup');
+/** The Agent defaults `withDefaultOptions` merged under the call's options. */
+const RESOLVED_DEFAULTS = Symbol('mastra.durable.inngest.resolvedDefaults');
 
 const RESUME_SNAPSHOT_WAIT_MS = 10_000;
 const RESUME_SNAPSHOT_POLL_MS = 100;
@@ -259,9 +263,12 @@ async function withDefaultOptions<T extends { requestContext?: AgentExecutionOpt
   agent: Agent<any, any, any>,
   options: T | undefined,
 ): Promise<T & Pick<AgentExecutionOptions, 'modelSettings'>> {
-  const defaults = await agent.getDefaultOptions({ requestContext: options?.requestContext });
-  return deepMerge((defaults ?? {}) as Record<string, unknown>, (options ?? {}) as Record<string, unknown>) as T &
-    Pick<AgentExecutionOptions, 'modelSettings'>;
+  const defaults = (await agent.getDefaultOptions({ requestContext: options?.requestContext })) ?? {};
+  const merged = deepMerge(defaults as Record<string, unknown>, (options ?? {}) as Record<string, unknown>);
+  // Preparation tells the call's own functions from the defaults' by identity, so it needs this
+  // resolution rather than a fresh one: function-based defaults build new functions on every call.
+  Object.defineProperty(merged, RESOLVED_DEFAULTS, { value: defaults });
+  return merged as T & Pick<AgentExecutionOptions, 'modelSettings'>;
 }
 
 // =============================================================================
@@ -1597,6 +1604,9 @@ export function createInngestAgent<TOutput = undefined>(options: CreateInngestAg
         messages,
         options: callbackOptions as AgentExecutionOptions<TOutput>,
         optionsAreResolved: true,
+        resolvedDefaultOptions: (callbackOptions as { [RESOLVED_DEFAULTS]?: AgentExecutionOptions<TOutput> })[
+          RESOLVED_DEFAULTS
+        ],
         // `callbackOptions` include the Agent's defaults; only the call's own scopes are caller input.
         // `scopes` is not part of the typed stream options, but callers can still pass it through.
         callScopes: (streamOptions as { scopes?: string[] } | undefined)?.scopes,
@@ -1986,6 +1996,15 @@ export function createInngestAgent<TOutput = undefined>(options: CreateInngestAg
         ]),
       });
       validateModelTimeoutSettings(callbackOptions.modelSettings?.timeout);
+      checkCallScopedOptions({
+        agent,
+        agentId,
+        options: callbackOptions as Record<string, unknown>,
+        defaults: (callbackOptions as { [RESOLVED_DEFAULTS]?: Record<string, unknown> })[RESOLVED_DEFAULTS],
+        policy: resolveCallScopedOptionsPolicy(agent, mastra),
+        method: 'resume',
+        logger: mastra?.getLogger?.(),
+      });
       const {
         hasStore,
         snapshot: suspendedSnapshot,

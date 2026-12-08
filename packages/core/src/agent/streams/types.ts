@@ -93,6 +93,20 @@ export interface AgentStreamsConfig {
   shouldPersistSnapshot?: ShouldPersistSnapshotFn;
 
   /**
+   * What a durable run does with functions and processor instances passed to `stream()` or
+   * `generate()`, such as `onFinish`, `stopWhen` or `outputProcessors`. They exist only in the
+   * process that started the run, so steps that run on another process cannot use them.
+   *
+   * - `'warn'`: log a warning once per agent and option.
+   * - `'throw'`: reject the call.
+   * - `'off'`: say nothing.
+   *
+   * An Agent's setting overrides the Mastra instance's.
+   * @default 'warn'
+   */
+  callScopedOptions?: 'warn' | 'throw' | 'off';
+
+  /**
    * PubSub instance for streaming events.
    * Optional - if not provided, defaults to EventEmitterPubSub.
    */

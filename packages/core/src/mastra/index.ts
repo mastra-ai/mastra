@@ -1684,6 +1684,16 @@ export class Mastra<
   }
 
   /**
+   * The `durable` defaults passed to `new Mastra()`. Agents that do not register an execution
+   * policy (wrapped agents such as Inngest's) read their settings from here.
+   *
+   * @internal
+   */
+  __getExecutionEngineDefaults(): ExecutionEngineDefaults | undefined {
+    return this.#durable;
+  }
+
+  /**
    * Returns the global version overrides configured on this Mastra instance.
    * These are used as defaults when resolving sub-agent versions during delegation.
    */

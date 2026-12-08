@@ -140,6 +140,7 @@ type PhantomSerializedKeys = Exclude<
   | 'hasErrorProcessors' // derived from configured errorProcessors.length (no framework defaults)
   | 'emptyErrorProcessorOverride' // derived from a call-time errorProcessors: [] (replaces the defaults)
   | 'callOutputProcessors' // derived from call-time outputProcessors (replace the agent's own)
+  | 'callOnlyOptions' // names of call-time functions/instances that exist only in the starting process
   | 'skipBgTaskWait' // derived from _skipBgTaskWait
   | 'agentMaxRetries' // derived from the agent's maxRetries config
   | 'agentMaxRetriesConfigured' // preserves omitted vs explicitly configured maxRetries

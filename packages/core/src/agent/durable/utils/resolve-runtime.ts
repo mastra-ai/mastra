@@ -27,6 +27,7 @@ import { SaveQueueManager } from '../../save-queue';
 import { formatToolName, rawToolNamesOf } from '../../tool-name';
 import type { ToolsInput, ToolsetsInput } from '../../types';
 import { isDurableAgentLike } from '../../types';
+import { isCallOnly } from '../call-scoped-options';
 import { recordRunSavedMessages } from '../run-message-refs';
 import { getRunRegistryEntry, globalRunRegistry, setRunRegistryEntry } from '../run-registry';
 import type {
@@ -128,7 +129,7 @@ export interface ResolveRuntimeOptions {
    */
   stepSegment?: string;
   /** Logger for debugging */
-  logger?: { debug?: (...args: any[]) => void; error?: (...args: any[]) => void };
+  logger?: { debug?: (...args: any[]) => void; warn?: (...args: any[]) => void; error?: (...args: any[]) => void };
 }
 
 export { restoreRequestContext };
@@ -261,23 +262,31 @@ export async function resolveRunAgent(
   }
 }
 
+/**
+ * Whether the call that started the run replaced the error processors. Its own exist only in the
+ * process that started the run, so other processes run neither them nor the agent's.
+ */
+function callReplacedErrorProcessors(options: SerializableDurableOptions | undefined): boolean {
+  return options?.emptyErrorProcessorOverride === true || isCallOnly(options, 'errorProcessors');
+}
+
 async function rebuildProcessorPipeline(options: {
   agent: any;
   agentId: string;
   requestContext: RequestContext;
-  emptyErrorProcessorOverride?: boolean;
+  /** Set when the call passed `errorProcessors`: the agent's own are not used in their place. */
+  noErrorProcessors?: boolean;
   processorStates?: Map<string, ProcessorState>;
   /** Set for a run whose call replaced the output processors: the agent's own are neither listed nor used. */
   skipOutputProcessors?: boolean;
   logger?: { error?: (...args: any[]) => void };
 }) {
-  const { agent, agentId, requestContext, emptyErrorProcessorOverride, processorStates, skipOutputProcessors, logger } =
-    options;
+  const { agent, agentId, requestContext, noErrorProcessors, processorStates, skipOutputProcessors, logger } = options;
 
   try {
     const inputProcessors = await agent.listInputProcessors?.(requestContext);
     const outputProcessors = skipOutputProcessors ? undefined : await agent.listOutputProcessors?.(requestContext);
-    const errorProcessorOverride = emptyErrorProcessorOverride ? [] : undefined;
+    const errorProcessorOverride = noErrorProcessors ? [] : undefined;
     const errorProcessors = (await agent.__resolveRunErrorProcessors?.(requestContext, errorProcessorOverride))
       ?.errorProcessors;
     const llmRequestInputProcessors = await agent.__listLLMRequestProcessors?.(requestContext, errorProcessors);
@@ -577,7 +586,7 @@ export async function resolveRuntimeDependencies(options: ResolveRuntimeOptions)
         agent,
         agentId,
         requestContext: resolveRequestContext,
-        emptyErrorProcessorOverride: input.options?.emptyErrorProcessorOverride,
+        noErrorProcessors: callReplacedErrorProcessors(input.options),
         processorStates: globalEntry?.processorStates,
         // A run whose call replaced the output processors runs none here, so a failure to list the
         // agent's own must not fail it (the tool-call step skips them the same way).
@@ -592,6 +601,15 @@ export async function resolveRuntimeDependencies(options: ResolveRuntimeOptions)
 
       rehydratedFromMastra = true;
       toolsSegment = options.stepSegment;
+      // Rebuilt once per process: the write-back below lets later steps here skip this branch.
+      const callOnly = input.options?.callOnlyOptions;
+      if (callOnly?.length) {
+        logger?.warn?.(
+          `[DurableAgent:${agentId}] Run ${runId} continues in a process that did not start it. These options ` +
+            `passed to the call that started it exist only in that process and do not apply here: ` +
+            `${callOnly.join(', ')}.`,
+        );
+      }
     } catch (error) {
       if (error instanceof DurableProcessorRebuildError || error instanceof DurableAgentNotFoundError) throw error;
       if ((input.options?.toolsetToolNames?.length ?? 0) > 0) throw error;
@@ -804,7 +822,7 @@ export async function rebuildRunToolsFromMastra(options: {
               agent,
               agentId,
               requestContext: resolveRequestContext,
-              emptyErrorProcessorOverride: execOptions?.emptyErrorProcessorOverride,
+              noErrorProcessors: callReplacedErrorProcessors(execOptions),
               processorStates: existing?.processorStates,
               logger,
             });

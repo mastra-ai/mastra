@@ -32,6 +32,7 @@ import type { MastraServerCache } from '../../cache/base';
 import type { PubSub } from '../../events/pubsub';
 import type { ShouldPersistSnapshotFn } from '../../workflows/types';
 import type { Agent } from '../agent';
+import type { AgentStreamsConfig } from '../streams/types';
 
 import { EventedAgent } from './evented-agent';
 import type { EventedAgentConfig } from './evented-agent';
@@ -95,6 +96,14 @@ export interface CreateEventedAgentOptions<
    * @experimental
    */
   storageVersion?: 1 | 2;
+
+  /**
+   * What the agent's runs do with functions and instances passed to `stream()`/`generate()`,
+   * such as `onFinish` or `stopWhen`, which exist only in the process that started the run.
+   * See {@link AgentStreamsConfig.callScopedOptions}. Defaults to the Mastra instance's setting,
+   * else `'warn'`.
+   */
+  callScopedOptions?: AgentStreamsConfig['callScopedOptions'];
 }
 
 /**
@@ -135,7 +144,8 @@ export function createEventedAgent<
   TTools extends Record<string, any> = Record<string, any>,
   TOutput = undefined,
 >(options: CreateEventedAgentOptions<TAgentId, TTools, TOutput>): EventedAgent<TAgentId, TTools, TOutput> {
-  const { agent, pubsub, cache, maxSteps, shouldCache, shouldPersistSnapshot, storageVersion } = options;
+  const { agent, pubsub, cache, maxSteps, shouldCache, shouldPersistSnapshot, storageVersion, callScopedOptions } =
+    options;
 
   return new EventedAgent({
     agent,
@@ -145,6 +155,7 @@ export function createEventedAgent<
     shouldCache,
     shouldPersistSnapshot,
     storageVersion,
+    callScopedOptions,
   } as EventedAgentConfig<TAgentId, TTools, TOutput>);
 }
 

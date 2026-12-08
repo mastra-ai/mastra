@@ -301,6 +301,12 @@ export interface SerializableDurableOptions {
    * that the text it publishes is not final (see `RunRegistryEntry.holdsCallOutputProcessors`).
    */
   callOutputProcessors?: boolean;
+  /**
+   * Options the call set to functions or instances (`stopWhen`, `onFinish`, `errorProcessors`, ...)
+   * that exist only in the process that started the run, as option names or `option.member`. A
+   * worker that did not prepare the run never substitutes the Agent's own value for these.
+   */
+  callOnlyOptions?: string[];
   /** Provider-specific options passed to the language model */
   providerOptions?: SharedProviderOptions;
   /** Structured output configuration */

@@ -28,6 +28,7 @@ import type { MastraServerCache } from '../../cache/base';
 import type { PubSub } from '../../events/pubsub';
 import type { ShouldPersistSnapshotFn } from '../../workflows/types';
 import type { Agent } from '../agent';
+import type { AgentStreamsConfig } from '../streams/types';
 
 import { DurableAgent } from './durable-agent';
 import type { DurableAgentConfig } from './types';
@@ -104,6 +105,14 @@ export interface CreateDurableAgentOptions<
    * regardless of this option.
    */
   shouldCache?: (topic: string) => boolean;
+
+  /**
+   * What the agent's runs do with functions and instances passed to `stream()`/`generate()`,
+   * such as `onFinish` or `stopWhen`, which exist only in the process that started the run.
+   * See {@link AgentStreamsConfig.callScopedOptions}. Defaults to the Mastra instance's setting,
+   * else `'warn'`.
+   */
+  callScopedOptions?: AgentStreamsConfig['callScopedOptions'];
 }
 
 /**
@@ -166,6 +175,7 @@ export function createDurableAgent<
     shouldCache,
     shouldPersistSnapshot,
     storageVersion,
+    callScopedOptions,
   } = options;
 
   return new DurableAgent({
@@ -179,6 +189,7 @@ export function createDurableAgent<
     shouldCache,
     shouldPersistSnapshot,
     storageVersion,
+    callScopedOptions,
   } as DurableAgentConfig<TAgentId, TTools, TOutput>);
 }
 

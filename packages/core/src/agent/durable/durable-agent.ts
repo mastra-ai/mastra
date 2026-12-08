@@ -227,6 +227,7 @@ export class DurableAgent<
       shouldCache,
       shouldPersistSnapshot,
       storageVersion,
+      callScopedOptions,
     } = config;
 
     // Use provided id/name or fall back to agent.id/agent.name
@@ -242,7 +243,7 @@ export class DurableAgent<
       // Preserve dynamic model resolution until a request context is available.
       model: ({ requestContext }) => agent.getModel({ requestContext }),
       notifications: agent.__getNotificationConfig(),
-      durable: { executionEngine: (new.target as unknown as typeof DurableAgent).executionEngine },
+      durable: { executionEngine: (new.target as unknown as typeof DurableAgent).executionEngine, callScopedOptions },
     });
 
     this.#wrappedAgent = agent;

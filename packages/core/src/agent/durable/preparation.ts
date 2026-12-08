@@ -65,6 +65,8 @@ import {
   applyClientToolModelOutput,
   fireClientToolOutputHooks,
 } from '../workflows/prepare-stream/client-tool-output-hooks';
+import { checkCallScopedOptions, resolveCallScopedOptionsPolicy } from './call-scoped-options';
+import type { CallScopedOptionsPolicy } from './call-scoped-options';
 import { authorizeDurableMemory } from './memory-fga';
 import { recordRunSavedMessages } from './run-message-refs';
 import { setRunScorerInstances } from './run-registry';
@@ -103,6 +105,7 @@ interface DurablePreparationAgent {
   maxRetries?: number;
   requestContextSchema?: StandardSchemaWithJSON<unknown>;
   getDefaultOptions(opts: { requestContext: RequestContext }): AgentExecutionOptions | Promise<AgentExecutionOptions>;
+  __getLogger?(): IMastraLogger;
   getScopes?(opts: { requestContext: RequestContext; scopes?: string[] }): Promise<string[]>;
   getInstructions(opts: { requestContext: RequestContext }): AgentInstructions | Promise<AgentInstructions>;
   __getModelAndModelList(opts: { requestContext: RequestContext; model?: unknown }): Promise<{
@@ -220,6 +223,11 @@ export interface PreparationOptions<OUTPUT = undefined> {
    * `defaultOptions.scopes` are not treated as caller input.
    */
   callScopes?: string[];
+  /**
+   * What to do with functions and instances the call passed that exist only in this process.
+   * Defaults to the agent's `durable.callScopedOptions`, else the Mastra instance's, else `'warn'`.
+   */
+  callScopedOptions?: CallScopedOptionsPolicy;
   /** Run ID (will be generated if not provided) */
   runId?: string;
   /** Request context */
@@ -307,6 +315,7 @@ async function prepareInScope<OUTPUT>(
     resolvedDefaultOptions,
     scopesResolved = false,
     resumedSpanData,
+    callScopedOptions,
     runId: providedRunId,
     requestContext: providedRequestContext,
     logger,
@@ -364,6 +373,19 @@ async function prepareInScope<OUTPUT>(
         withDefaultToolCallConcurrencyLimit(await loadDefaultOptions(), rawExecOptions) as Record<string, unknown>,
         (rawExecOptions ?? {}) as Record<string, unknown>,
       ) as PreparationExecutionOptions<OUTPUT>);
+
+  // Functions and instances the call passed exist only in this process. Flag them before the run
+  // writes anything, and record them so steps on other processes leave them out.
+  const callOnlyOptions = checkCallScopedOptions({
+    agent,
+    agentId: publicAgentId,
+    options: execOptions as Record<string, unknown>,
+    defaults: (await loadDefaultOptions()) as Record<string, unknown>,
+    // A resume checks its own options; its preparation only rebuilds the run.
+    policy: resumedSpanData ? 'off' : (callScopedOptions ?? resolveCallScopedOptionsPolicy(agent, mastra)),
+    method: methodType,
+    logger: logger ?? typedAgent.__getLogger?.() ?? mastra?.getLogger?.(),
+  });
 
   // An explicit `callScopes`, even undefined, means `options` already carry the Agent defaults.
   const callScopes = 'callScopes' in options ? options.callScopes : rawExecOptions?.scopes;
@@ -1005,6 +1027,7 @@ async function prepareInScope<OUTPUT>(
       // Tells a worker that did not prepare the run that the call's output processors still apply
       // to its text, in the reader, so it must not build structured output from it.
       callOutputProcessors: execOptions?.outputProcessors ? true : undefined,
+      callOnlyOptions: callOnlyOptions.length ? callOnlyOptions : undefined,
       providerOptions: execOptions?.providerOptions,
       structuredOutput: serializedStructuredOutput,
       skipBgTaskWait: (execOptions as any)?._skipBgTaskWait,

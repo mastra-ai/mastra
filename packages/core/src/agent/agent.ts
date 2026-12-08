@@ -232,6 +232,8 @@ import type {
 import type { DelegationRefInput, DelegationRefRegistry } from './delegation-refs';
 import { createDelegationRefRegistry, resolveDelegationRefs } from './delegation-refs';
 import { releaseRemoteAbortListener } from './durable/abort-transport';
+import { checkCallScopedOptions, resolveCallScopedOptionsPolicy } from './durable/call-scoped-options';
+import type { CallScopedOptionsPolicy } from './durable/call-scoped-options';
 import {
   AgentStreamEventTypes,
   DurableStepIds,
@@ -2205,6 +2207,11 @@ export class Agent<
   /** @internal Configured policy, not a claim of active durable execution. */
   __getExecutionEnginePolicy() {
     return this.#executionEnginePolicy.engine;
+  }
+
+  /** @internal This agent's `durable.callScopedOptions`, else its Mastra instance's, else `'warn'`. */
+  __getCallScopedOptionsPolicy(): CallScopedOptionsPolicy {
+    return resolveCallScopedOptionsPolicy({ durable: this.#executionEnginePolicy.durable }, this.#mastra);
   }
 
   /** @internal Only Mastra's stored native-agent registration applies defaults. */
@@ -16036,6 +16043,7 @@ export class Agent<
         agent: this.agentForExecution as Agent<string, any, TOutput>,
         messages,
         options: options as AgentExecutionOptions<TOutput>,
+        callScopedOptions: this.__getCallScopedOptionsPolicy(),
         runId,
         requestContext,
         optionsAreResolved: true,
@@ -16684,6 +16692,16 @@ export class Agent<
       resumeScopesSnapshot,
     )) as DurableAgentResumeOptions<TOutput>;
     validateModelTimeoutSettings(resolvedOptions.modelSettings?.timeout);
+    // A resume that reuses this process's registry entry skips preparation, which checks the rest.
+    checkCallScopedOptions({
+      agent: this,
+      agentId: this.id,
+      options: resolvedOptions as Record<string, unknown>,
+      defaults: (resolvedOptions as { [RESOLVED_DEFAULT_OPTIONS]?: Record<string, unknown> })[RESOLVED_DEFAULT_OPTIONS],
+      policy: this.__getCallScopedOptionsPolicy(),
+      method: 'resume',
+      logger: this.logger,
+    });
     // The first call's trace settings hold unless this resume call sets its own. The agent's
     // defaults are already part of them, so they must not win here.
     const { hideInput, hideOutput, requestContextKeys } = options?.tracingOptions ?? {};
@@ -18367,6 +18385,7 @@ export class Agent<
       agent: this.agentForExecution as Agent<string, any, TOutput>,
       messages,
       options,
+      callScopedOptions: this.__getCallScopedOptionsPolicy(),
       // Forward the caller-provided runId (mirrors stream()). Without this,
       // prepareForDurableExecution mints a fresh id, so prepare() registers a
       // different run than requested and a follow-up resume(runId) — e.g. when
