@@ -2407,14 +2407,15 @@ export class ObservationalMemory {
     // Reload the cursor timestamp inclusively, then use observed message IDs to remove
     // processed rows. This avoids losing distinct messages with the same timestamp.
     const startDate = record?.lastObservedAt ? new Date(record.lastObservedAt) : undefined;
+    // Resource scope reads every thread of the resource; a snapshot holds its own thread's values.
+    const keepSnapshot = (msg: MastraDBMessage) =>
+      opts?.keepStateSnapshot === true && isObservationalMemoryStateSnapshot(msg) && msg.threadId === threadId;
     const historyWindow =
       record && !startDate
         ? {
             tokenCounter: this.tokenCounter,
             windowTokens: this.getHistoryWindowTokens(record),
-            skip: (msg: MastraDBMessage) =>
-              msg.role === 'system' ||
-              (isOMOwnedStateSignal(msg) && !(opts?.keepStateSnapshot && isObservationalMemoryStateSnapshot(msg))),
+            skip: (msg: MastraDBMessage) => msg.role === 'system' || (isOMOwnedStateSignal(msg) && !keepSnapshot(msg)),
           }
         : undefined;
 
@@ -2504,11 +2505,7 @@ export class ObservationalMemory {
     // Exclude OM-owned state signals so storage-loaded paths (e.g. observe()
     // without explicit messages, buffering token counts) never re-observe stored
     // working memory (#21961). Context loads keep OM's own snapshot.
-    return messages.filter(
-      msg =>
-        msg.role !== 'system' &&
-        (!isOMOwnedStateSignal(msg) || (opts?.keepStateSnapshot === true && isObservationalMemoryStateSnapshot(msg))),
-    );
+    return messages.filter(msg => msg.role !== 'system' && (!isOMOwnedStateSignal(msg) || keepSnapshot(msg)));
   }
 
   /**

@@ -1,11 +1,12 @@
 import { MockLanguageModelV2, convertArrayToReadableStream } from '@internal/ai-sdk-v5/test';
-import { Agent } from '@mastra/core/agent';
+import { Agent, MessageList } from '@mastra/core/agent';
 import { setThreadOMMetadata } from '@mastra/core/memory';
 import { InMemoryStore } from '@mastra/core/storage';
 import { describe, expect, it } from 'vitest';
 
 import { Memory } from '../../../index';
-import { ObservationalMemory } from '../observational-memory';
+import { loadMemoryContextMessages } from '../observation-turn/load-memory-context';
+import { ObservationalMemory, isObservationalMemoryStateSnapshot } from '../observational-memory';
 
 type PromptMessage = { role: string; content: unknown };
 
@@ -41,9 +42,11 @@ function createCapturingModel(prompts: PromptMessage[][]) {
 async function setup({
   stateSignals,
   storage = new InMemoryStore(),
+  scope,
 }: {
   stateSignals?: boolean;
   storage?: InMemoryStore;
+  scope?: 'thread' | 'resource';
 }) {
   const prompts: PromptMessage[][] = [];
   const memory = new Memory({
@@ -51,6 +54,7 @@ async function setup({
     options: {
       observationalMemory: {
         enabled: true,
+        ...(scope ? { scope } : {}),
         // Keep every run below the thresholds so it only reads the seeded log and hints.
         observation: { model: createCapturingModel([]) as any, messageTokens: 100_000, bufferTokens: false },
         reflection: { model: createCapturingModel([]) as any, observationTokens: 100_000 },
@@ -84,9 +88,12 @@ async function setup({
     memory,
   });
 
-  async function run(text = 'hello', { readOnly = false }: { readOnly?: boolean } = {}) {
+  async function run(
+    text = 'hello',
+    { readOnly = false, thread = threadId }: { readOnly?: boolean; thread?: string } = {},
+  ) {
     const stream = await agent.stream(text, {
-      memory: { thread: threadId, resource: resourceId, ...(readOnly ? { options: { readOnly: true } } : {}) },
+      memory: { thread, resource: resourceId, ...(readOnly ? { options: { readOnly: true } } : {}) },
     });
     await stream.consumeStream();
     return prompts.at(-1)!;
@@ -249,5 +256,33 @@ describe('observationalMemory.stateSignals', () => {
     expect(JSON.stringify(context.messages)).not.toContain('<observational-memory>');
     expect(context.messages.some(m => m.role === 'user')).toBe(true);
     expect(after.messages).toEqual(before.messages);
+  });
+
+  // With resource scope the context load reads every thread of the resource; another thread's snapshot
+  // holds that thread's task and must not reach this thread's prompt.
+  it("keeps another thread's snapshot out of the prompt with resource scope", async () => {
+    const { run, memory } = await setup({ stateSignals: true, scope: 'resource' });
+    expect(conversation(await run('first')).join('\n')).toContain('Ship the report');
+
+    await memory.createThread({ threadId: 'thread-other', resourceId });
+    const prompt = await run('elsewhere', { thread: 'thread-other' });
+
+    expect(conversation(prompt).join('\n')).not.toContain('Ship the report');
+  });
+
+  // Semantic recall runs before OM and can add a stored snapshot as a neighbour of a matching message.
+  it('removes a snapshot already in the message list on a read-only load', async () => {
+    const { run, memory } = await setup({ stateSignals: true });
+    await run('first');
+    const { messages } = await memory.recall({ threadId, resourceId, perPage: false });
+    const snapshot = messages.find(isObservationalMemoryStateSnapshot)!;
+    expect(snapshot).toBeDefined();
+
+    const messageList = new MessageList({ threadId, resourceId });
+    messageList.add(snapshot, 'memory');
+    await loadMemoryContextMessages({ memory, messageList, threadId, resourceId, omitStateSnapshot: true });
+
+    expect(messageList.get.all.db().filter(isObservationalMemoryStateSnapshot)).toEqual([]);
+    expect(messageList.get.all.db().some(m => m.role === 'user')).toBe(true);
   });
 });

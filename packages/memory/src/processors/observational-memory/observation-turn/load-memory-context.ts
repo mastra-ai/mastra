@@ -22,6 +22,12 @@ export async function loadMemoryContextMessages({
 }): Promise<Awaited<ReturnType<MemoryContextProvider['getContext']>>> {
   const ctx = await memory.getContext({ threadId, resourceId, runState });
 
+  if (omitStateSnapshot) {
+    // Semantic recall runs first and can add a stored snapshot as a neighbour of a recalled message.
+    const recalled = messageList.get.all.db().filter(isObservationalMemoryStateSnapshot);
+    if (recalled.length) messageList.removeByIds(recalled.map(msg => msg.id));
+  }
+
   const messages = ctx.messages.filter(
     msg => msg.role !== 'system' && !(omitStateSnapshot && isObservationalMemoryStateSnapshot(msg)),
   );
