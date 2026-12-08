@@ -52,6 +52,9 @@ export interface LambdaMicrovmS3MountConfig extends FilesystemMountConfig {
   owner?: MountOwner;
 }
 
+/** How long the mount check waits for s3fs's startup check (its first requests to the bucket) to finish. */
+const INIT_WAIT_SECONDS = 60;
+
 /**
  * Mount an S3 bucket using s3fs-fuse.
  */
@@ -212,15 +215,21 @@ export async function mountS3(mountPath: string, config: LambdaMicrovmS3MountCon
     if (useSessionToken) await removeSessionCredentials();
   }
 
-  // s3fs daemonizes before running its FUSE init, where the bucket check happens.
+  // s3fs daemonizes before running its FUSE init (s3fs_init), where the bucket and prefix check happens.
   // If that check fails (wrong region, bad credentials, unsupported endpoint, a prefix it can't find),
   // the daemon exits but the parent has already returned exit code 0, and the mount point can still
-  // show in /proc/self/mountinfo until it does. Listing the mount waits for that init: a daemon that
-  // exits fails the listing ("Software caused connection abort"), so the mount is not reported live.
-  const list = await ctx.run(`ls -A ${shellQuote(mountPath)} >/dev/null`, { timeoutMs: 60_000 });
-  if (list.exitCode !== 0) {
+  // show in /proc/self/mountinfo until it does. The kernel holds every request on the mount until INIT
+  // is answered, so a stat of the mount root waits for that check, and fails ("Software caused
+  // connection abort") when the daemon exits. Unlike a listing, its cost doesn't grow with the bucket:
+  // s3fs's readdir fetches every listing page and a HEAD per uncached entry. SIGKILL, as a stat
+  // blocked on a dead FUSE mount may ignore SIGTERM; the limit covers the startup check's requests.
+  const probe = await ctx.run(
+    `timeout -s KILL ${INIT_WAIT_SECONDS} stat -c %i ${shellQuote(`${mountPath}/.`)} >/dev/null`,
+    { timeoutMs: (INIT_WAIT_SECONDS + 5) * 1000 },
+  );
+  if (probe.exitCode !== 0) {
     throw new Error(
-      `s3fs mounted ${mountPath}, but listing it failed (${(list.stderr || list.stdout).trim() || `exit ${list.exitCode}`}). ` +
+      `s3fs mounted ${mountPath}, but it doesn't answer (${(probe.stderr || probe.stdout).trim() || `exit ${probe.exitCode}`}). ` +
         `The s3fs daemon likely exited during its startup check (common causes: region mismatch, invalid credentials, ` +
         `or an S3-compatible endpoint that rejects the signature). ` +
         `Re-run inside the sandbox with '-f -o dbglevel=info' to see the underlying error.`,

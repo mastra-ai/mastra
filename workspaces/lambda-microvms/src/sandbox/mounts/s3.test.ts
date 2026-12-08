@@ -83,21 +83,34 @@ describe('mountS3', () => {
   });
 
   it('fails a mount whose s3fs daemon exits after mounting, though the mount point is still listed', async () => {
-    // As on a real MicroVM: s3fs returns 0, the mount point shows in mountinfo, then the daemon's startup check fails
-    // and it exits, so the first listing aborts.
+    // As on a real MicroVM with a prefix that has no folder marker: s3fs returns 0, the mount point shows in
+    // mountinfo, then the daemon's startup check fails and it exits, so the first request on the mount aborts.
     const c = ctx(cmd =>
-      cmd.startsWith('ls -A ')
-        ? { exitCode: 2, stderr: "ls: reading directory '/data': Software caused connection abort\n" }
+      / stat -c %i /.test(cmd)
+        ? { exitCode: 1, stderr: "stat: cannot statx '/data/.': Software caused connection abort\n" }
         : {},
     );
-    await expect(mountS3('/data', { type: 's3', bucket: 'my-bucket', region: 'eu-west-1' }, c)).rejects.toThrow(
-      /s3fs mounted \/data, but listing it failed \(ls: reading directory '\/data': Software caused connection abort\)/,
+    await expect(
+      mountS3('/data', { type: 's3', bucket: 'my-bucket', region: 'eu-west-1', prefix: 'no-marker' }, c),
+    ).rejects.toThrow(
+      /s3fs mounted \/data, but it doesn't answer \(stat: cannot statx '\/data\/\.': Software caused connection abort\)/,
     );
-    // The listing runs before the mountinfo check, which would pass, so it is what reports the failure.
-    const listed = c.runs.findIndex(r => r.command.startsWith('ls -A '));
+    // The probe runs before the mountinfo check, which would pass, so it is what reports the failure.
+    const probed = c.runs.findIndex(r => / stat -c %i /.test(r.command));
     const mount = c.runs.findIndex(r => r.command.startsWith('s3fs'));
-    expect(listed).toBeGreaterThan(mount);
-    expect(c.runs.slice(listed).some(r => r.command.includes('/proc/self/mountinfo'))).toBe(false);
+    expect(probed).toBeGreaterThan(mount);
+    expect(c.runs.slice(probed).some(r => r.command.includes('/proc/self/mountinfo'))).toBe(false);
+  });
+
+  it('waits for s3fs to start with a bounded stat of the mount root, never a listing, then checks mountinfo', async () => {
+    // A listing makes s3fs fetch every page of the prefix and a HEAD per entry: on a large bucket it outlasts any limit.
+    const c = ctx();
+    await mountS3('/data', { type: 's3', bucket: 'my-bucket', region: 'eu-west-1' }, c);
+    const commands = c.runs.map(r => r.command);
+    const probed = commands.findIndex(cmd => /^timeout -s KILL \d+ stat -c %i '?\/data\/\.'? >\/dev\/null$/.test(cmd));
+    expect(probed).toBeGreaterThan(commands.findIndex(cmd => cmd.startsWith('s3fs')));
+    expect(commands.findIndex(cmd => cmd.includes('/proc/self/mountinfo'))).toBeGreaterThan(probed);
+    expect(commands.some(cmd => /\bls\b/.test(cmd))).toBe(false);
   });
 
   it('fails when s3fs exits 0 but nothing was mounted', async () => {
