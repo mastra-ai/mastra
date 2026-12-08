@@ -588,7 +588,7 @@ export class FactoryPhaseStateProcessor implements Processor<'factory-phase'> {
         : `This phase ends with ${escapeText(exitTool.id)}. ${
             approvedOutcome
               ? `An approved call reports ${escapeText(approvedOutcome.key)} (${escapeText(approvedOutcome.label)}) → ${phaseName(approvedOutcome.to)}; `
-              : 'An approved call reports no outcome: once it is approved, report one with factory_report_outcome; '
+              : 'Its call reports the outcome it names; an approved call that names none lets you report one with factory_report_outcome; '
           }${
             refusedOutcome
               ? `a refused one reports ${escapeText(refusedOutcome.key)} (${escapeText(refusedOutcome.label)}) → ${phaseName(refusedOutcome.to)}.`
@@ -888,13 +888,11 @@ export class FactoryPhaseStateProcessor implements Processor<'factory-phase'> {
           reportedPhaseOutcome(item, stage)?.toolCallId === toolResult.toolCallId
         )
           break;
-        // A refusal may name another outcome (parking the card, say), never the one approval reports.
-        const approvedKey = exitResultOutcome(definition, stage, 'approved')?.key;
+        // A result naming its outcome reports that one, when the phase declares it; an approval or
+        // a refusal reports the outcome the board maps it to.
         const outcome =
-          result.outcome !== undefined && result.factoryExit === 'refused'
-            ? phaseOutcomes(definition, stage).find(
-                candidate => candidate.key === result.outcome && candidate.key !== approvedKey,
-              )
+          result.factoryExit === 'outcome'
+            ? phaseOutcomes(definition, stage).find(candidate => candidate.key === result.outcome)
             : exitResultOutcome(definition, stage, result.factoryExit);
         const at = new Date().toISOString();
         const approval =

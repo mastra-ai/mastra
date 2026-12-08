@@ -599,7 +599,7 @@ describe('createSourceControlTools', () => {
 
       const review = await boundTo('github-issue', 'review');
       await expect(review.run()).rejects.toThrow(
-        'Review opens its change request through factory_self_review: call it with verdict approve.',
+        'Review opens its change request through factory_self_review: call it with the change request.',
       );
       expect(review.setup.createPullRequest).not.toHaveBeenCalled();
       const open = openChangeRequestWith(review.tools.source_control_create_change_request!);

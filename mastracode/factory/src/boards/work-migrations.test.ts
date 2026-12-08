@@ -378,12 +378,8 @@ describe('review outcomes migration', () => {
     ]);
     expect(phaseOf(phases, 'review')).toMatchObject({
       tools: ['source_control_create_change_request'],
-      exitTool: {
-        id: 'factory_self_review',
-        autoApprove: true,
-        approved: 'approve',
-        refused: 'request-changes',
-      },
+      // factory_self_review names the outcome it reports, so nothing maps its approval or refusal.
+      exitTool: { id: 'factory_self_review', autoApprove: true },
     });
     expect(phaseOf(phases, 'execute')?.tools).toBeUndefined();
     // Pull request review keeps the card on approval and sends requested changes back to Building.
@@ -523,15 +519,10 @@ describe('review outcomes migration', () => {
     ]);
     // Two working phases to approve into: the exit tool stays as the person left it.
     expect(phaseOf(phases, 'execute')).toEqual(phaseOf(edited, 'execute'));
-    expect(phaseOf(phases, 'review')?.exitTool).toEqual({
-      id: 'factory_self_review',
-      autoApprove: true,
-      approved: 'approve',
-      refused: 'request-changes',
-    });
+    expect(phaseOf(phases, 'review')?.exitTool).toEqual({ id: 'factory_self_review', autoApprove: true });
   });
 
-  it('lets a self-review with no pull request review after it open the change request, approval keeping the card', () => {
+  it('lets a self-review with no pull request review after it open the change request, approve keeping the card', () => {
     const phases = withReviewOutcomes([
       { key: 'inbox', name: 'Inbox', kind: 'resting', nextPhases: ['build'] },
       { key: 'build', name: 'Build', kind: 'working', runner: { context: 'work' }, nextPhases: ['check'] },
@@ -551,12 +542,7 @@ describe('review outcomes migration', () => {
       { key: 'request-changes', label: 'Changes requested', to: 'build' },
       { key: 'park', label: 'Needs a person', to: 'inbox' },
     ]);
-    expect(phaseOf(phases, 'check')?.exitTool).toEqual({
-      id: 'factory_self_review',
-      autoApprove: true,
-      approved: 'approve',
-      refused: 'request-changes',
-    });
+    expect(phaseOf(phases, 'check')?.exitTool).toEqual({ id: 'factory_self_review', autoApprove: true });
     expect(phaseOf(phases, 'build')?.tools).toBeUndefined();
   });
 

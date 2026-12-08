@@ -506,8 +506,8 @@ export function legacyOutcomeCounts(
  * without the retired phase tools:
  * - self-review: `request-changes` goes back to the build phase, `approve` keeps the card until
  *   its change request is seen, `park` goes to the board's first phase for a person. It ends with
- *   `factory_self_review`, approving on its own: approval opens the change request and reports
- *   `approve`, needs-work reports `request-changes`. It alone opens change requests: it grants
+ *   `factory_self_review`, approving on its own, which reports the outcome it names (opening the
+ *   change request first for `approve`). It alone opens change requests: it grants
  *   `source_control_create_change_request`, which the build phase no longer does.
  * - pull request review: `approve` keeps the card where it is, `request-changes` sends it back to
  *   the build phase (a pull request's own card stays: it follows its pull request).
@@ -559,15 +559,8 @@ export function withReviewOutcomes(phases: readonly StoredPhaseInput[]): StoredP
     const tools = phase.tools?.filter(tool => !revoked(tool)) ?? [];
     if (phase === selfReview) {
       if (!tools.includes(CREATE_CHANGE_REQUEST_TOOL)) tools.push(CREATE_CHANGE_REQUEST_TOOL);
-      if (approves && !phase.exitTool) {
-        const keys = new Set([...(phase.outcomes ?? []), ...(added.get(phase) ?? [])].map(({ key }) => key));
-        next.exitTool = {
-          id: SELF_REVIEW_TOOL,
-          autoApprove: true,
-          approved: LEGACY_SELF_REVIEW_APPROVE,
-          ...(keys.has(LEGACY_SELF_REVIEW_REQUEST_CHANGES) ? { refused: LEGACY_SELF_REVIEW_REQUEST_CHANGES } : {}),
-        };
-      }
+      // factory_self_review names the outcome it reports, so its approval and refusal map to none.
+      if (approves && !phase.exitTool) next.exitTool = { id: SELF_REVIEW_TOOL, autoApprove: true };
     }
     if (tools.length) next.tools = tools;
     else if (phase.tools?.length) delete next.tools;
@@ -582,12 +575,14 @@ export function withReviewOutcomes(phases: readonly StoredPhaseInput[]): StoredP
 /**
  * Writes down the outcome each exit tool's approval reports where a phase leaves it to the
  * default compile picks (its `advance` outcome, else its only outcome into a working phase, else
- * its only outcome), so the board says it. A phase with no such outcome is left as it is.
+ * its only outcome), so the board says it. A phase with no such outcome is left as it is, and so is
+ * one ending with factory_self_review, whose call names the outcome it reports.
  */
 function withApprovedExits(phases: StoredPhaseInput[]): StoredPhaseInput[] {
   const kinds = new Map(phases.map(phase => [phase.key, phase.kind]));
   return phases.map(phase => {
-    if (!phase.exitTool || phase.exitTool.approved !== undefined) return phase;
+    if (!phase.exitTool || phase.exitTool.approved !== undefined || phase.exitTool.id === SELF_REVIEW_TOOL)
+      return phase;
     const outcomes =
       phase.outcomes ??
       storedNextPhases(phase, phases)

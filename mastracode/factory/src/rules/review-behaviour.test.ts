@@ -9,7 +9,7 @@ vi.mock('../integrations/github/acceptance-labels.js', () => ({
 import { DispatcherBoardEngine } from '../board-engine/engine.js';
 import { createBoardRegistry } from '../boards/index.js';
 import type { BoardRegistry } from '../boards/index.js';
-import { exitResultOutcome, storedOutcomeCounts } from '../boards/phase-outcomes.js';
+import { storedOutcomeCounts } from '../boards/phase-outcomes.js';
 import { selfReviewWorkBoard } from '../boards/test-utils.js';
 import { createGithubReviewStatusReporter } from '../integrations/github/review-status-reporter.js';
 import { workItemStarters } from '../routes/work-item-starters.js';
@@ -128,10 +128,10 @@ async function reviewRunReports(
   const execution = { requestContext: context, agent: { toolCallId } };
   const phase = boards.get(card!.board ?? 'work')!.phases[stage];
   if (phase?.kind === 'working' && phase.exitTool?.id === 'factory_self_review') {
-    // Self-review ends with its exit tool; needs-work reports the refused outcome, or parks.
+    // Self-review ends with its exit tool, which names the outcome: changes requested, or parked.
     expect(verdict).not.toBe('approve');
     const result = await (tools.factory_self_review as ExecutableTool).execute(
-      { verdict: 'needs-work', headSha: head, reason: `Result: ${verdict}`, ...(park ? { outcome: 'park' } : {}) },
+      { outcome: park ? 'park' : 'request-changes', headSha: head, reason: `Result: ${verdict}` },
       execution,
     );
     await ingestToolResult({
@@ -238,14 +238,13 @@ describe('Work self-review', () => {
     expect(await mayOpen(storage, boards)).toBe(false);
   });
 
-  it('opens the change request only from self-review, whose factory_self_review approval opens it', async () => {
+  it('opens the change request only from self-review, through factory_self_review', async () => {
     const storage = (await createFactoryStorageForTests()).workItems;
     const boards = selfReviewBoards();
     const { id } = await reviewedCard(storage, { source: 'issue', stage: 'review' });
 
     expect(await mayOpen(storage, boards)).toBe(false);
     expect(await mayOpen(storage, boards, true)).toBe(true);
-    expect(exitResultOutcome(boards.get('work')!, 'review', 'approved')?.key).toBe('approve');
 
     await storage.update({ orgId: 'org-1', id, userId: 'user-1', patch: { stages: ['execute'] } });
     expect(await mayOpen(storage, boards)).toBe(false);

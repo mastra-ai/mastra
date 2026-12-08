@@ -1,4 +1,4 @@
-import { CREATE_CHANGE_REQUEST_TOOL, phaseMayStartRun, workItemSource } from '@internal/factory-contract';
+import { phaseMayStartRun } from '@internal/factory-contract';
 
 import type { FactoryTransitionResult } from '@internal/factory-contract';
 import { isRunFenceConflictError, runOutsideRunFenceScope } from '@mastra/core/storage';
@@ -7,7 +7,6 @@ import { startsInAutoPhase } from '../boards/phase-automation.js';
 import { outcomeStays, pendingPhaseOutcome } from '../boards/phase-outcomes.js';
 import { toBoardSource } from '../boards/project-boards.js';
 import { moveCardToBoard } from '../boards/relocate.js';
-import { grantsTool, hasPullRequest } from '../boards/semantics.js';
 import { FactoryRuleRejectedError } from '../rules/dispatch-errors.js';
 import { applyPhaseOutcome } from '../rules/phase-outcome-move.js';
 import { failureLabel } from '../rules/public-failure-reason.js';
@@ -684,26 +683,10 @@ export class WorkflowBoardEngine implements FactoryBoardEngine {
     const outcome = pendingPhaseOutcome(board, item);
     if (outcome && !outcomeStays(board, item, outcome))
       return { state: 'running', ...at, probes, lastOutcome: outcome.outcome, ...counted };
-    const working = board.phases[phase];
-    const exitTool = working?.kind === 'working' ? working.exitTool : undefined;
-    // An approved exit tool whose outcome keeps the card here ended the phase all the same: the
-    // card waits for what moves it on (the change request the tool opened, say), not another run.
-    if (outcome && exitTool && outcome.outcome === exitTool.approved) {
-      // A change request the tool opened that isn't on the card once the run ended may never move
-      // it (no provider event, or a change request filed on its own card): a person takes over.
-      if (
-        grantsTool(working, CREATE_CHANGE_REQUEST_TOOL) &&
-        !hasPullRequest({ workItem: item.workItem, source: workItemSource(item.externalSource) })
-      ) {
-        return {
-          state: 'needs_attention',
-          ...at,
-          probes,
-          lastOutcome: outcome.outcome,
-          ...counted,
-          reason: `${exitTool.id} opened the change request, but it isn't on this card yet. Factory moves the card once it sees it; if it doesn't, move the card on yourself.`,
-        };
-      }
+    // An outcome the phase's exit tool reported that keeps the card here ended the phase all the
+    // same: the card waits for what moves it on (a rule on the change request the tool opened,
+    // say), not another run.
+    if (outcome?.exitTool !== undefined) {
       return { state: 'awaiting_start', ...at, probes, lastOutcome: outcome.outcome, ...counted };
     }
     // Any other outcome that keeps the card in place ends the run like no outcome at all.
@@ -718,6 +701,7 @@ export class WorkflowBoardEngine implements FactoryBoardEngine {
     if (definition?.kind !== 'working' || !(definition.runner.goal || definition.exitTool)) {
       return { state: 'awaiting_start', ...at, probes, ...kept, ...counted };
     }
+    const exitTool = definition.exitTool;
     // Only a teller that decides whether the phase is run again says how it is going; an end
     // nobody follows up (a person's chat turn with the session, or an end the dispatcher lets
     // stand) stays uncounted, so the teller that does follow up is still heard.

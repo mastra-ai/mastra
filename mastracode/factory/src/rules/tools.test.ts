@@ -1,7 +1,7 @@
 import { RequestContext } from '@mastra/core/request-context';
 import { describe, expect, it, vi } from 'vitest';
 
-import type { BoardTransitionPolicy } from '../boards/index.js';
+import type { BoardRegistry, BoardTransitionPolicy } from '../boards/index.js';
 import { boardRegistryOf, defineBoard, workBoard } from '../boards/index.js';
 import { PHASE_EXIT_METADATA_KEY } from '../boards/phase-automation.js';
 import { compileStoredBoard } from '../boards/stored-board.js';
@@ -9,6 +9,7 @@ import { createPolicyTestRegistry, selfReviewWorkBoard, createTriageWorkRegistry
 import { FactoryRunBindingRevokedError } from '../storage/domains/work-items/base.js';
 import type { WorkItemsStorage } from '../storage/domains/work-items/base.js';
 import { createFactoryStorageForTests } from '../storage/test-utils.js';
+import { ingestToolResult } from './test-utils.js';
 import { createFactoryOutcomeTools } from './tools.js';
 
 const PROJECT_ID = '11111111-2222-4333-8444-555555555555';
@@ -84,6 +85,24 @@ async function prepareBoundItem(
 
 async function execute(tool: ExecutableTool, context: RequestContext, input: unknown, toolCallId = 'tool-call-1') {
   return tool.execute(input, { requestContext: context, agent: { toolCallId } });
+}
+
+const HEAD_SHA = 'abc1234def000000000000000000000000000000';
+
+/** Ends a self-review with factory_self_review, its result reaching the session's processor. */
+async function selfReview(storage: WorkItemsStorage, boards: BoardRegistry, input: Record<string, unknown>) {
+  const context = requestContext();
+  const tools = await createFactoryOutcomeTools({ requestContext: context, storage, boards });
+  const toolCallId = `self-review-${Math.random()}`;
+  const result = await execute(tools.factory_self_review as ExecutableTool, context, input, toolCallId);
+  await ingestToolResult({
+    storage,
+    boards,
+    requestContext: context,
+    toolCallId,
+    toolName: 'factory_self_review',
+    result,
+  });
 }
 
 /** Puts the card in `stage`, the way a move the engine accepted leaves it. */
@@ -240,7 +259,7 @@ describe('factory_report_outcome', () => {
     ).factory_report_outcome as ExecutableTool;
 
     await expect(execute(tool, context, { outcome: 'execute', reason: 'Planned.' }, 'report-1')).rejects.toThrow(
-      'Planning ends with submit_plan; report an outcome once its call is approved.',
+      'Planning ends with submit_plan: its call reports the outcome, or approves so you report one here.',
     );
 
     await storage.update({
@@ -362,7 +381,7 @@ describe('factory_report_outcome', () => {
     });
 
     it('carries the self-review rounds of the current set into the counts of a card that has none', async () => {
-      const boards = new Map([['work', selfReviewWorkBoard]]);
+      const boards = boardRegistryOf([selfReviewWorkBoard]);
       for (const [rounds, counts] of [
         [2, { review: { 'request-changes': 2, park: 1 } }],
         // The third round parked the card and began a new set.
@@ -377,9 +396,7 @@ describe('factory_report_outcome', () => {
           userId: 'user-1',
           patch: { stages: ['review'], metadata: { selfReviewRounds: rounds } },
         });
-        const { report } = await tool(storage, boards);
-
-        await report({ outcome: 'park', reason: 'A person decides.' }, `report-${rounds}`);
+        await selfReview(storage, boards, { outcome: 'park', headSha: HEAD_SHA, reason: 'A person decides.' });
 
         expect((await card(storage, item.id)).metadata?.outcomeCounts, `${rounds} rounds`).toEqual(counts);
       }
@@ -697,8 +714,8 @@ describe('factory_report_outcome', () => {
       return prepared.item.id;
     }
 
-    it.each(['approve', 'request-changes'] as const)(
-      "refuses a self-review %s in words: only the self-review's exit tool reports it",
+    it.each(['approve', 'request-changes', 'park'] as const)(
+      "refuses a self-review %s in words: the self-review's exit tool names its outcome",
       async outcome => {
         const storage = (await createFactoryStorageForTests()).workItems;
         const id = await selfReviewingItem(storage);
@@ -711,50 +728,50 @@ describe('factory_report_outcome', () => {
             reason: 'Result: done',
             headSha: HEAD,
           }),
-        ).rejects.toThrow(`Review reports ${outcome} only through factory_self_review; call it to finish this phase.`);
+        ).rejects.toThrow(
+          'Review ends with factory_self_review: its call reports the outcome, or approves so you report one here.',
+        );
         expect((await storage.get({ orgId: 'org-1', id }))!.metadata?.phaseOutcome).toBeUndefined();
       },
     );
 
-    it.each([['park', 'intake', false]] as const)(
-      'records a self-review %s with the commit it covers, and leaves the move to the end of the run',
-      async (outcome, to, sentBack) => {
-        const storage = (await createFactoryStorageForTests()).workItems;
-        const id = await selfReviewingItem(storage);
-        const context = requestContext();
-        const tools = await createFactoryOutcomeTools({ requestContext: context, storage, boards: olderWork });
+    it('records a self-review park with the commit it covers, and leaves the move to the end of the run', async () => {
+      const storage = (await createFactoryStorageForTests()).workItems;
+      const id = await selfReviewingItem(storage);
 
-        await execute(tools.factory_report_outcome as ExecutableTool, context, {
-          outcome,
-          reason: 'Result: done',
+      await selfReview(storage, boardRegistryOf([selfReviewWorkBoard]), {
+        outcome: 'park',
+        reason: 'Result: done',
+        details: '| Check | Result |\n| --- | --- |',
+        headSha: HEAD.toUpperCase(),
+      });
+
+      const item = (await storage.get({ orgId: 'org-1', id }))!;
+      expect(item.stages).toEqual(['review']);
+      expect(item.metadata?.phaseOutcome).toMatchObject({
+        phase: 'review',
+        outcome: 'park',
+        to: 'intake',
+        headSha: HEAD,
+      });
+      expect(item.metadata?.outcomeRecords).toMatchObject({
+        review: {
+          outcome: 'park',
+          to: 'intake',
+          context: 'review',
+          sentBack: false,
+          headSha: HEAD,
           details: '| Check | Result |\n| --- | --- |',
-          headSha: HEAD.toUpperCase(),
-        });
-
-        const item = (await storage.get({ orgId: 'org-1', id }))!;
-        expect(item.stages).toEqual(['review']);
-        expect(item.metadata?.phaseOutcome).toMatchObject({ phase: 'review', outcome, to, headSha: HEAD });
-        expect(item.metadata?.outcomeRecords).toMatchObject({
-          review: {
-            outcome,
-            to,
-            context: 'review',
-            sentBack,
-            headSha: HEAD,
-            details: '| Check | Result |\n| --- | --- |',
-          },
-        });
-        expect(item.metadata?.outcomeCounts).toEqual({ review: { [outcome]: 1 } });
-      },
-    );
+        },
+      });
+      expect(item.metadata?.outcomeCounts).toEqual({ review: { park: 1 } });
+    });
 
     it('counts each round of requested changes, which the self-review skill reads to park the card', async () => {
       const storage = (await createFactoryStorageForTests()).workItems;
       const id = await selfReviewingItem(storage, { outcomeCounts: { review: { 'request-changes': 2 } } });
-      const context = requestContext();
-      const tools = await createFactoryOutcomeTools({ requestContext: context, storage, boards: olderWork });
 
-      await execute(tools.factory_report_outcome as ExecutableTool, context, {
+      await selfReview(storage, boardRegistryOf([selfReviewWorkBoard]), {
         outcome: 'park',
         reason: 'Self-review requested changes three times.',
         headSha: HEAD,

@@ -180,9 +180,12 @@ export async function createFactoryOutcomeTools(options: {
               `${phase.name} reports ${declared.key} only through ${exitTool.id}; call it to finish this phase.`,
             );
           }
-          // An approval that maps to no outcome leaves the report to the session, once it approved.
+          // With no outcome mapped to its approval, the exit tool's call names the outcome itself,
+          // or approves and leaves the report to the session, which reports only after that.
           if (exitTool && exitTool.approved === undefined && !exitToolSucceeded(item, stage, exitTool.id)) {
-            throw new Error(`${phase.name} ends with ${exitTool.id}; report an outcome once its call is approved.`);
+            throw new Error(
+              `${phase.name} ends with ${exitTool.id}: its call reports the outcome, or approves so you report one here.`,
+            );
           }
           // The commit the session worked at, as it names it: a push during a review must not
           // pass for reviewed, so a review of a change request has to name the head it checked.

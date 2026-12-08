@@ -3,8 +3,6 @@ import { mkdtempSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 
-import { CREATE_CHANGE_REQUEST_TOOL } from '@internal/factory-contract';
-import type { WorkItemSourceRow } from '@internal/factory-contract';
 import type { AgentControllerEvent } from '@mastra/core/agent-controller';
 import { Mastra } from '@mastra/core/mastra';
 import { LibSQLStore } from '@mastra/libsql';
@@ -13,6 +11,7 @@ import { beforeAll, describe, expect, it, onTestFinished, vi } from 'vitest';
 import { createBoardRegistry, defineBoard } from '../boards/index.js';
 import type { BoardRegistry } from '../boards/index.js';
 import { PHASE_EXIT_METADATA_KEY } from '../boards/phase-automation.js';
+import { PHASE_OUTCOME_METADATA_KEY } from '../boards/phase-outcomes.js';
 import { FactoryRuleRejectedError } from '../rules/dispatch-errors.js';
 import { observeSessionPhaseOutcome } from '../rules/phase-outcome-move.js';
 import { FactoryTransitionService } from '../rules/transition-service.js';
@@ -514,7 +513,7 @@ describe.each([1, 2] as const)('the workflow board engine (workflow storage v%s)
     expect((await storage.get({ orgId: ORG, id: item.id }))!.stages).toEqual(['planning']);
   });
 
-  it('asks a person to take over when the change request an approved exit tool opened is not on the card once its run ends', async () => {
+  it('waits, never probes, once an exit tool names an outcome that keeps the card in its phase, unlike one reported in words', async () => {
     const board = defineBoard({
       id: 'work',
       title: 'Self-reviewing work',
@@ -526,54 +525,41 @@ describe.each([1, 2] as const)('the workflow board engine (workflow storage v%s)
           kind: 'working',
           runner: { skill: 'factory-self-review', context: 'work' },
           nextPhases: ['intake'],
-          tools: [CREATE_CHANGE_REQUEST_TOOL],
           outcomes: [
             { key: 'approve', label: 'Approve', to: 'planning' },
             { key: 'fix', label: 'Fix', to: 'intake' },
           ],
-          exitTool: { id: 'factory_self_review', approved: 'approve', refused: 'fix' },
+          exitTool: { id: 'factory_self_review' },
         },
       },
     });
-    const { storage, engine, item, binding } = await setup({ boards: new Map([['work', board]]) });
-    await storage.update({
-      orgId: ORG,
-      id: item.id,
-      userId: 'agent:binding',
-      patch: {
-        metadata: {
-          [PHASE_EXIT_METADATA_KEY]: { phase: 'planning', tool: 'factory_self_review', at: new Date().toISOString() },
-        },
+    const reported = (exitTool?: string) => ({
+      [PHASE_OUTCOME_METADATA_KEY]: {
+        phase: 'planning',
+        outcome: 'approve',
+        to: 'planning',
+        reason: 'Every check passes.',
+        source: 'reported',
+        at: new Date().toISOString(),
+        bindingId: 'binding',
+        ...(exitTool ? { exitTool, toolCallId: 'call-1' } : {}),
       },
     });
+    for (const [exitTool, state] of [
+      ['factory_self_review', 'awaiting_start'],
+      [undefined, 'probing'],
+    ] as const) {
+      const { storage, engine, item, binding } = await setup({ boards: new Map([['work', board]]) });
+      await storage.update({
+        orgId: ORG,
+        id: item.id,
+        userId: 'agent:binding',
+        patch: { metadata: reported(exitTool) },
+      });
 
-    await engine.runEnded({ ...binding, runEnd: 'run-1' }, engine);
-    await expect(engine.describe({ workItemId: item.id })).resolves.toMatchObject({
-      state: 'needs_attention',
-      lastOutcome: 'approve',
-      reason:
-        "factory_self_review opened the change request, but it isn't on this card yet. Factory moves the card once it sees it; if it doesn't, move the card on yourself.",
-    });
-
-    // Once Factory attached it, the card just waits for the change request's event to move it.
-    const get = storage.get.bind(storage);
-    vi.spyOn(storage, 'get').mockImplementation(async input => {
-      const card = await get(input);
-      return (
-        card && {
-          ...card,
-          workItem: {
-            ...card.workItem,
-            sources: [{ sourceType: 'pull-request', externalId: 'github-pr:7' } as WorkItemSourceRow],
-          },
-        }
-      );
-    });
-    await engine.runEnded({ ...binding, runEnd: 'run-2' }, engine);
-    await expect(engine.describe({ workItemId: item.id })).resolves.toMatchObject({
-      state: 'awaiting_start',
-      lastOutcome: 'approve',
-    });
+      await engine.runEnded({ ...binding, runEnd: 'run-1' }, engine);
+      await expect(engine.describe({ workItemId: item.id }), exitTool ?? 'in words').resolves.toMatchObject({ state });
+    }
   });
 
   it("counts no probe for a run end nobody follows with another run, like a person's chat turn", async () => {
