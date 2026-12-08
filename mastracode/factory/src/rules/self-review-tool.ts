@@ -68,6 +68,12 @@ const inputSchema = z
       .object({
         title: z.string().trim().min(1).max(256),
         body: z.string().max(65_536).optional(),
+        repository: z
+          .string()
+          .trim()
+          .min(1)
+          .optional()
+          .describe('The repository to open it in, when the session is filed under another one.'),
       })
       .strict()
       .optional()

@@ -16,6 +16,7 @@ import { phaseToolRefusal } from '../session/self-review-gate.js';
 import type { Card, FactoryRunBindingRecord, WorkItemsStorage } from '../storage/domains/work-items/base.js';
 import { createFactoryStorageForTests, finishQueuedRunsForTests } from '../storage/test-utils.js';
 import { applyPhaseOutcome } from './phase-outcome-move.js';
+import { ingestToolResult } from './test-utils.js';
 import { createFactoryOutcomeTools } from './tools.js';
 import { FactoryTransitionService } from './transition-service.js';
 
@@ -120,11 +121,31 @@ async function reviewRunReports(
   const stage = card!.stages[0]!;
   // As the self-review skill does: the third requested change in a row parks the card for a person.
   const requested = storedOutcomeCounts(card!.metadata)?.[stage]?.['request-changes'] ?? 0;
-  const outcome =
-    verdict === 'approve' ? 'approve' : stage === 'review' && requested >= ROUND_LIMIT - 1 ? 'park' : 'request-changes';
+  const park = stage === 'review' && requested >= ROUND_LIMIT - 1;
+  const toolCallId = `call-${Math.random()}`;
+  const execution = { requestContext: context, agent: { toolCallId } };
+  const phase = boards.get(card!.board ?? 'work')!.phases[stage];
+  if (phase?.kind === 'working' && phase.exitTool?.id === 'factory_self_review') {
+    // Self-review ends with its exit tool; needs-work reports the refused outcome, or parks.
+    expect(verdict).not.toBe('approve');
+    const result = await (tools.factory_self_review as ExecutableTool).execute(
+      { verdict: 'needs-work', headSha: head, reason: `Result: ${verdict}`, ...(park ? { outcome: 'park' } : {}) },
+      execution,
+    );
+    await ingestToolResult({
+      storage,
+      boards,
+      requestContext: context,
+      toolCallId,
+      toolName: 'factory_self_review',
+      result,
+    });
+    return;
+  }
+  const outcome = verdict === 'approve' ? 'approve' : park ? 'park' : 'request-changes';
   const result = await (tools.factory_report_outcome as ExecutableTool).execute(
     { outcome, reason: `Result: ${verdict}`, headSha: head },
-    { requestContext: context, agent: { toolCallId: `call-${Math.random()}` } },
+    execution,
   );
   expect(result).not.toHaveProperty('error');
 }
@@ -194,7 +215,7 @@ describe('Work self-review', () => {
     expect(await mayOpen(storage, boards)).toBe(false);
   });
 
-  it('opens the change request only from self-review, which approves by opening it', async () => {
+  it('opens the change request only from self-review, whose factory_self_review approval opens it', async () => {
     const storage = (await createFactoryStorageForTests()).workItems;
     const boards = selfReviewBoards();
     const { id } = await reviewedCard(storage, { source: 'issue', stage: 'review' });

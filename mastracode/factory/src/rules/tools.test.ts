@@ -640,26 +640,26 @@ describe('factory_report_outcome', () => {
       return prepared.item.id;
     }
 
-    it("refuses a self-review approve in words: only the self-review's exit tool reports it", async () => {
-      const storage = (await createFactoryStorageForTests()).workItems;
-      const id = await selfReviewingItem(storage);
-      const context = requestContext();
-      const tools = await createFactoryOutcomeTools({ requestContext: context, storage, boards: olderWork });
+    it.each(['approve', 'request-changes'] as const)(
+      "refuses a self-review %s in words: only the self-review's exit tool reports it",
+      async outcome => {
+        const storage = (await createFactoryStorageForTests()).workItems;
+        const id = await selfReviewingItem(storage);
+        const context = requestContext();
+        const tools = await createFactoryOutcomeTools({ requestContext: context, storage, boards: olderWork });
 
-      await expect(
-        execute(tools.factory_report_outcome as ExecutableTool, context, {
-          outcome: 'approve',
-          reason: 'Result: done',
-          headSha: HEAD,
-        }),
-      ).rejects.toThrow(/^Review reports approve only through \S+; call it to finish this phase\.$/);
-      expect((await storage.get({ orgId: 'org-1', id }))!.metadata?.phaseOutcome).toBeUndefined();
-    });
+        await expect(
+          execute(tools.factory_report_outcome as ExecutableTool, context, {
+            outcome,
+            reason: 'Result: done',
+            headSha: HEAD,
+          }),
+        ).rejects.toThrow(`Review reports ${outcome} only through factory_self_review; call it to finish this phase.`);
+        expect((await storage.get({ orgId: 'org-1', id }))!.metadata?.phaseOutcome).toBeUndefined();
+      },
+    );
 
-    it.each([
-      ['request-changes', 'execute', true],
-      ['park', 'intake', false],
-    ] as const)(
+    it.each([['park', 'intake', false]] as const)(
       'records a self-review %s with the commit it covers, and leaves the move to the end of the run',
       async (outcome, to, sentBack) => {
         const storage = (await createFactoryStorageForTests()).workItems;

@@ -131,11 +131,12 @@ await factory.upsertBoard(
         runner: {
           skill: 'factory-self-review',
           context: 'review',
-          instructions: 'Review the branch against the card, then report an outcome.',
+          instructions: 'Review the branch against the card, then end the phase with factory_self_review.',
         },
-        // Only Checking may open a change request, and opening it reports `pass`.
+        // Only Checking may open a change request. factory_self_review ends the phase: approving
+        // opens the change request and reports `pass`, needs-work reports `fix`.
         tools: ['source_control_create_change_request'],
-        exitTool: { id: 'source_control_create_change_request', outcome: 'pass' },
+        exitTool: { id: 'factory_self_review', autoApprove: true, approved: 'pass', refused: 'fix' },
         // `pass` keeps the card here while its change request is open, and the merge moves it to Done.
         outcomes: [
           { key: 'pass', label: 'Passed', to: 'checking' },
