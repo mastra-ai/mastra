@@ -337,6 +337,8 @@ export interface ModelGenerationAttributes extends AIBaseAttributes {
   usage?: UsageStats;
   /** Whether one or more model steps omitted a primary token count */
   usageIncomplete?: boolean;
+  /** Whether every model call in this generation ran in Anthropic fast mode (`speed: "fast"`), which costs more */
+  fastMode?: boolean;
   /** Estimated cost context, when provided directly by an SDK or provider */
   costContext?: CostContext;
   /** Model parameters */
