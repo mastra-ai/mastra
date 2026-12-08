@@ -372,3 +372,30 @@ test('verbose chain reconstruction terminates on export * cycles', () => {
   assert.deepEqual([...affected], ['src/cycle.test.ts']);
   assert.deepEqual(chains.get('src/cycle.test.ts'), ['src/leaf.ts', 'src/b1.ts', 'src/b2.ts', 'src/cycle.test.ts']);
 });
+
+test('TypeScript ESM .js specifiers resolve to .ts graph deps alongside extensionless imports', () => {
+  const files = {
+    'src/a.ts': 'export const Alpha = 1;',
+    'src/b.ts': 'export const Beta = 2;',
+    'src/barrel.ts': "export * from './a.js';\nexport * from './b.js';",
+    'src/mixed.test.ts': "import { Beta } from './barrel';\nimport { Alpha } from './barrel.js';",
+    'src/beta-only.test.ts': "import { Beta } from './barrel.js';",
+  };
+  const graph = {
+    'src/a.ts': [],
+    'src/b.ts': [],
+    'src/barrel.ts': ['src/a.ts', 'src/b.ts'],
+    'src/mixed.test.ts': ['src/barrel.ts'],
+    'src/beta-only.test.ts': ['src/barrel.ts'],
+  };
+  const { reverseIndex, symbolIndex } = buildFixture(files, graph);
+
+  const { affected } = collectSymbolAwareAffected({
+    symbolIndex,
+    reverseIndex,
+    changedFiles: ['src/a.ts'],
+    testSet: new Set(['src/mixed.test.ts', 'src/beta-only.test.ts']),
+  });
+
+  assert.deepEqual([...affected], ['src/mixed.test.ts']);
+});

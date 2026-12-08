@@ -1897,37 +1897,57 @@ test('scrubJobWideCatches respects explicit provenance, preserves prior failures
   assert.equal(second.verdicts, 0);
 });
 
-test('scrubJobWideCatches never guesses provenance on legacy entries unless revertLegacy is set, and respects addedSinceCutoff', () => {
-  const makeLegacy = () => {
-    const files = {};
-    for (let i = 0; i < JOB_WIDE_FILES; i++) {
-      files[`packages/core/src/l${i}.test.ts`] = {
-        tier: 'in',
-        since: '2026-11-30',
-        last_failure: '2026-11-30',
-        reason: 'pr-catch',
-        pr_failures: { 888: { date: '2026-11-30', verdict: 'catch' } },
-      };
-    }
-    return tiers(files);
-  };
+test('scrubJobWideCatches preserves legacy entries on daily runs so a later revertLegacy scrub can revert them', () => {
+  const files = {};
+  const half = Math.floor(JOB_WIDE_FILES / 2);
+  for (let i = 0; i < JOB_WIDE_FILES; i++) {
+    files[`packages/core/src/l${i}.test.ts`] = {
+      tier: 'in',
+      since: '2026-11-30',
+      last_failure: '2026-11-30',
+      reason: 'pr-catch',
+      ...(i >= half ? { admitted_by: 'pr-catch' } : {}),
+      pr_failures: { 888: { date: '2026-11-30', verdict: 'catch' } },
+    };
+  }
+  const t = tiers(files);
 
-  // Default (daily automatic run): rewrites verdicts & clears last_failure, never guesses revert-out.
-  const conservative = makeLegacy();
-  const resDefault = scrubJobWideCatches(conservative, '2026-12-07');
-  assert.equal(resDefault.revertedOut.length, 0);
-  assert.equal(resDefault.updated.length, JOB_WIDE_FILES);
-  assert.equal(conservative.files['packages/core/src/l0.test.ts'].tier, 'in');
+  // Default (daily automatic run): scrubs explicit-provenance entries, leaves legacy entries intact.
+  const resDefault = scrubJobWideCatches(t, '2026-12-07');
+  assert.equal(resDefault.revertedOut.length, JOB_WIDE_FILES - half);
+  assert.equal(resDefault.updated.length, 0);
+  assert.equal(t.files['packages/core/src/l0.test.ts'].tier, 'in');
+  assert.equal(t.files['packages/core/src/l0.test.ts'].pr_failures[888].verdict, 'catch');
+  assert.equal(t.files[`packages/core/src/l${half}.test.ts`].tier, 'out');
 
-  // Explicit one-time backfill with addedSinceCutoff protects newly-added files.
-  const legacy = makeLegacy();
-  const resLegacy = scrubJobWideCatches(legacy, '2026-12-07', JOB_WIDE_FILES, {
+  // Later explicit one-time backfill on the SAME tiers object still sees the wide job and reverts
+  // the remaining legacy entries while protecting newly-added files.
+  const resLegacy = scrubJobWideCatches(t, '2026-12-07', JOB_WIDE_FILES, {
     revertLegacy: true,
     addedSinceCutoff: new Set(['packages/core/src/l0.test.ts']),
   });
-  assert.equal(resLegacy.revertedOut.length, JOB_WIDE_FILES - 1);
-  assert.equal(legacy.files['packages/core/src/l0.test.ts'].tier, 'in');
-  assert.equal(legacy.files['packages/core/src/l1.test.ts'].tier, 'out');
+  assert.equal(resLegacy.revertedOut.length, half - 1);
+  assert.equal(t.files['packages/core/src/l0.test.ts'].tier, 'in');
+  assert.equal(t.files['packages/core/src/l1.test.ts'].tier, 'out');
+
+  // Subsequent runs are idempotent.
+  const resThird = scrubJobWideCatches(t, '2026-12-07', JOB_WIDE_FILES, { revertLegacy: true });
+  assert.equal(resThird.jobs, 0);
+  assert.equal(resThird.verdicts, 0);
+});
+
+test('applyCatches does not invent admitted_by provenance from legacy pr-catch reason', () => {
+  const t = tiers({
+    'packages/core/src/legacy.test.ts': {
+      tier: 'in',
+      since: '2026-11-10',
+      last_failure: '2026-11-20',
+      reason: 'pr-catch',
+    },
+  });
+  applyCatches(t, [{ file: 'packages/core/src/legacy.test.ts', date: '2026-12-07' }]);
+  assert.equal(t.files['packages/core/src/legacy.test.ts'].admitted_by, undefined);
+  assert.equal(t.files['packages/core/src/legacy.test.ts'].prior_last_failure, '2026-11-20');
 });
 
 test('recordPrFailures retains catch verdicts for WINDOW_DAYS while pruning non-catch verdicts at LOOKBACK_DAYS', () => {

@@ -6,7 +6,13 @@ import { resolve, dirname, join } from 'node:path';
 import ts from 'typescript-classic';
 
 export const SYMBOL_ALL = '*';
-const EXTENSIONS = ['.ts', '.tsx', '.js', '.jsx', '.mjs', '.cjs'];
+const EXTENSIONS = ['.ts', '.tsx', '.mts', '.cts', '.js', '.jsx', '.mjs', '.cjs'];
+const JS_TO_TS_EXTENSIONS = {
+  '.js': ['.ts', '.tsx', '.js', '.jsx'],
+  '.jsx': ['.tsx', '.jsx'],
+  '.mjs': ['.mts', '.ts', '.mjs'],
+  '.cjs': ['.cts', '.ts', '.cjs'],
+};
 
 function toRel(root, filePath) {
   return filePath.replace(`${root}/`, '').replaceAll('\\', '/');
@@ -219,7 +225,13 @@ export function parseFileText(fullPath, file, text) {
 
 function candidateFiles(base) {
   const candidates = [];
-  if (EXTENSIONS.some(ext => base.endsWith(ext))) candidates.push(base);
+  const mappedExts = Object.entries(JS_TO_TS_EXTENSIONS).find(([ext]) => base.endsWith(ext));
+  if (mappedExts) {
+    const stem = base.slice(0, -mappedExts[0].length);
+    for (const ext of mappedExts[1]) candidates.push(`${stem}${ext}`);
+  } else if (EXTENSIONS.some(ext => base.endsWith(ext))) {
+    candidates.push(base);
+  }
   for (const ext of EXTENSIONS) candidates.push(`${base}${ext}`);
   for (const ext of EXTENSIONS) candidates.push(join(base, `index${ext}`));
   return candidates;
@@ -400,9 +412,8 @@ function addSymbolState(seenSymbolsByFile, file, symbols) {
   if (isAllSymbols(current)) return null;
 
   if (!current) {
-    const next = new Set(symbols);
-    seenSymbolsByFile.set(file, next);
-    return next;
+    seenSymbolsByFile.set(file, new Set(symbols));
+    return new Set(symbols);
   }
 
   const newSymbols = new Set([...symbols].filter(symbol => !current.has(symbol)));

@@ -402,8 +402,8 @@ describe('Prebuild test tiers', () => {
     const npmImport = jobs['e2e-light'].steps.filter(step => step.name?.startsWith('E2E npm import'));
     expect(npmImport).toHaveLength(2);
     for (const step of npmImport) expect(step.if ?? '').not.toContain('skip_jobs');
-    expect(jobs['publish-e2e-registry'].if).toMatch(
-      /inputs\.run_registry_e2e\s*\|\|\s*inputs\.experiment_worker_e2e_changed/,
+    expect(jobs['publish-e2e-registry'].if?.trim()).toBe(
+      '${{ inputs.run_registry_e2e || inputs.experiment_worker_e2e_changed }}',
     );
     expect(jobs['publish-e2e-registry'].if).not.toContain('skip_jobs');
   });

@@ -128,22 +128,29 @@ export function scrubJobWideCatches(
   for (const [file, entry] of Object.entries(tiers.files)) {
     if (isJobKey(file) || !entry.pr_failures) continue;
     for (const [jobId, info] of Object.entries(entry.pr_failures)) {
-      if (info.verdict === 'catch') countsByJob.set(jobId, (countsByJob.get(jobId) ?? 0) + 1);
+      if (info.verdict === 'catch' || info.verdict === 'job-wide') {
+        countsByJob.set(jobId, (countsByJob.get(jobId) ?? 0) + 1);
+      }
     }
   }
   const wideJobs = new Set([...countsByJob.entries()].filter(([, n]) => n >= threshold).map(([id]) => id));
   if (!wideJobs.size) return { jobs: 0, verdicts: 0, revertedOut: [], updated: [] };
 
   let verdicts = 0;
+  const scrubbedJobs = new Set();
   const revertedOut = [];
   const updated = [];
   for (const [file, entry] of Object.entries(tiers.files)) {
     if (isJobKey(file) || !entry.pr_failures) continue;
+    // Leave legacy entries (no recorded admission provenance) untouched during routine daily
+    // runs so a later opt-in `scrub --revert-legacy=true` still sees their wide catches and dates.
+    if (!revertLegacy && entry.admitted_by === undefined) continue;
     let scrubbedDate = null;
     for (const [jobId, info] of Object.entries(entry.pr_failures)) {
       if (info.verdict === 'catch' && wideJobs.has(jobId)) {
         info.verdict = 'job-wide';
         scrubbedDate = later(scrubbedDate, info.date);
+        scrubbedJobs.add(jobId);
         verdicts++;
       }
     }
@@ -189,7 +196,7 @@ export function scrubJobWideCatches(
       updated.push(file);
     }
   }
-  return { jobs: wideJobs.size, verdicts, revertedOut: revertedOut.sort(), updated: updated.sort() };
+  return { jobs: scrubbedJobs.size, verdicts, revertedOut: revertedOut.sort(), updated: updated.sort() };
 }
 
 /** A catch on a PR restarts the file's clock and keeps (or brings) it `in`. */
@@ -201,7 +208,10 @@ export function applyCatches(tiers, catches) {
     if (entry?.tier === 'in' && entry.last_failure && entry.last_failure >= date) continue;
     const reason = isJobKey(file) ? 'pr-job-fail' : 'pr-catch';
     const wasIn = entry?.tier === 'in';
-    const admittedBy = wasIn ? (entry.admitted_by ?? entry.reason) : reason;
+    const admittedBy = wasIn
+      ? (entry.admitted_by ??
+        (entry.reason === 'pr-catch' || entry.reason === 'pr-job-fail' ? undefined : entry.reason))
+      : reason;
     // Preserve any existing `last_failure` that isn't represented by an active pr_failures catch/fail
     // (for example, a versioning-fail or a legacy failure before catch retention) so scrubbing a later
     // job-wide catch never drops an earlier real failure.
@@ -220,7 +230,7 @@ export function applyCatches(tiers, catches) {
       since: wasIn ? entry.since : date,
       last_failure: later(entry?.last_failure, date),
       reason,
-      admitted_by: admittedBy,
+      ...(admittedBy ? { admitted_by: admittedBy } : {}),
       ...(priorLastFailure ? { prior_last_failure: priorLastFailure } : {}),
     };
     changed.push(file);
@@ -1287,7 +1297,7 @@ if (process.argv[1] === fileURLToPath(import.meta.url)) {
       const cutoff = daysBefore(args.date, WINDOW_DAYS);
       const output = execFileSync(
         'git',
-        ['log', `--since=${cutoff}T00:00:00Z`, '--diff-filter=A', '--name-only', '--pretty=format:'],
+        ['log', `--since=${cutoff}T00:00:00Z`, '--no-renames', '--diff-filter=A', '--name-only', '--pretty=format:'],
         { encoding: 'utf8', maxBuffer: 1 << 28 },
       );
       addedSinceCutoff = new Set(output.split('\n').filter(Boolean));
