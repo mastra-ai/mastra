@@ -200,6 +200,8 @@ export function knowledgeMemoryScopes(
     'resource:$resourceId': {
       access: [{ principal: 'self', role: 'owner' }],
       ...(org ? { belongsTo: org } : {}),
+      // One resource per run, so one user's memory never meets another's in the same run.
+      exclusive: { by: '$resourceId' },
       pinnedContextPriority: 1,
     },
   };
