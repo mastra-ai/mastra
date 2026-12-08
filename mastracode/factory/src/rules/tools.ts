@@ -11,6 +11,7 @@ import {
   workItemPhaseSemantics,
 } from '../boards/index.js';
 import type { BoardRegistry } from '../boards/index.js';
+import { exitToolSucceeded } from '../boards/phase-automation.js';
 import { outcomeStays, phaseOutcomes } from '../boards/phase-outcomes.js';
 import { toBoardSource } from '../boards/project-boards.js';
 import type { ProjectBoardSource } from '../boards/project-boards.js';
@@ -178,6 +179,10 @@ export async function createFactoryOutcomeTools(options: {
             throw new Error(
               `${phase.name} reports ${declared.key} only through ${exitTool.id}; call it to finish this phase.`,
             );
+          }
+          // An approval that maps to no outcome leaves the report to the session, once it approved.
+          if (exitTool && exitTool.approved === undefined && !exitToolSucceeded(item, stage, exitTool.id)) {
+            throw new Error(`${phase.name} ends with ${exitTool.id}; report an outcome once its call is approved.`);
           }
           // The commit the session worked at, as it names it: a push during a review must not
           // pass for reviewed, so a review of a change request has to name the head it checked.

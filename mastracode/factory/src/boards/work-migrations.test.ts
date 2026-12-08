@@ -481,6 +481,30 @@ describe('review outcomes migration', () => {
     expect(check?.kind === 'working' && check.outcomes).toHaveLength(20);
   });
 
+  it('still loads a stored board whose exit tool has no outcome to approve into', () => {
+    const ship: StoredPhaseInput[] = [
+      { key: 'inbox', name: 'Inbox', kind: 'resting', nextPhases: ['plan'] },
+      {
+        key: 'plan',
+        name: 'Plan',
+        kind: 'working',
+        runner: { context: 'work' },
+        exitTool: { id: 'submit_plan' },
+        nextPhases: ['build', 'research', 'inbox'],
+      },
+      { key: 'build', name: 'Build', kind: 'working', runner: { context: 'work' } },
+      { key: 'research', name: 'Research', kind: 'working', runner: { context: 'work' } },
+      { key: 'done', name: 'Done', kind: 'terminal' },
+    ];
+
+    const migrated = withReviewOutcomes(ship) ?? ship;
+
+    expect(phaseOf(migrated, 'plan')?.exitTool).toEqual({ id: 'submit_plan' });
+    const board = compileStoredBoard({ key: 'ship', name: 'Ship', phases: migrated });
+    const plan = board.phases.plan;
+    expect(plan?.kind === 'working' && plan.exitTool).toEqual({ id: 'submit_plan', autoApprove: false });
+  });
+
   it('keeps outcomes and an exit tool a person already declared, and adds only what is missing', () => {
     const edited = SEED.phases.map(phase =>
       phase.key === 'review'

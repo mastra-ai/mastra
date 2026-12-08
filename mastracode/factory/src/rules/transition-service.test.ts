@@ -14,8 +14,10 @@ import {
   workBoard,
   workItemPhaseSemantics,
 } from '../boards/index.js';
+import { PHASE_EXIT_METADATA_KEY } from '../boards/phase-automation.js';
 import type { BoardRegistry } from '../boards/registry.js';
 import { reviewBoard } from '../boards/review.js';
+import { compileStoredBoard } from '../boards/stored-board.js';
 import {
   createLifecycleTestRegistry,
   createTestBoard,
@@ -2117,6 +2119,64 @@ describe('phase semantics', () => {
         actor: agent,
       }),
     ).resolves.toMatchObject({ status: 'rejected', code: 'approval_required' });
+  });
+
+  it("holds an agent's every move into a working phase until an exit tool approved, when its approval maps to no outcome", async () => {
+    const storage = (await createFactoryStorageForTests()).workItems;
+    const board = compileStoredBoard({
+      key: 'work',
+      name: 'Work',
+      phases: [
+        { key: 'intake', name: 'Intake', kind: 'resting', nextPhases: ['planning'] },
+        {
+          key: 'planning',
+          name: 'Planning',
+          kind: 'working',
+          runner: { context: 'work' },
+          exitTool: { id: 'submit_plan' },
+          nextPhases: ['execute', 'research', 'intake'],
+        },
+        { key: 'execute', name: 'Execute', kind: 'working', runner: { context: 'work' } },
+        { key: 'research', name: 'Research', kind: 'working', runner: { context: 'work' } },
+        { key: 'done', name: 'Done', kind: 'terminal' },
+      ],
+    });
+    const item = await createItem(storage, { stages: ['planning'] });
+    const service = new FactoryTransitionService({
+      configVersion: 'rules-v1',
+      storage,
+      boards: new Map([['work', board]]),
+    });
+    const agent = { type: 'agent' as const, bindingId: 'agent', role: 'work' };
+
+    for (const stage of ['execute', 'research']) {
+      await expect(
+        service.transition({ ...request(item, { stage, identity: `held-${stage}` }), actor: agent }),
+      ).resolves.toMatchObject({ status: 'rejected', code: 'approval_required' });
+    }
+
+    await storage.update({
+      orgId: 'org-1',
+      id: item.id,
+      userId: 'user-1',
+      patch: {
+        metadata: {
+          [PHASE_EXIT_METADATA_KEY]: {
+            phase: 'planning',
+            tool: 'submit_plan',
+            toolCallId: 'plan-1',
+            at: new Date().toISOString(),
+          },
+        },
+      },
+    });
+    const approved = (await storage.get({ orgId: 'org-1', id: item.id }))!;
+    await expect(
+      service.transition({
+        ...request(approved, { stage: 'research', expectedRevision: approved.revision, identity: 'after' }),
+        actor: agent,
+      }),
+    ).resolves.toMatchObject({ status: 'accepted' });
   });
 
   describe('custom board declarations', () => {

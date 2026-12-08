@@ -160,7 +160,9 @@ export interface BoardPhaseExitTool {
   readonly autoApproveWhen?: RuleGroup;
   /**
    * The outcome the phase reports when the tool's call is approved: it ran and did not refuse.
-   * Defaults to the phase's `advance` outcome, else its only outcome into a working phase.
+   * Defaults to the phase's `advance` outcome, else its only outcome into a working phase, else its
+   * only outcome. With none of those, an approval reports nothing and the session reports the
+   * outcome with `factory_report_outcome`.
    */
   readonly approved?: string;
   /**
@@ -253,7 +255,8 @@ export type BoardPhase<PhaseId extends string> =
         id: string;
         autoApprove: boolean;
         autoApproveWhen?: RuleGroup;
-        approved: string;
+        /** Unset when no outcome follows from the phase: the session reports one after approval. */
+        approved?: string;
         refused?: string;
       }>;
       readonly tools?: readonly FactoryPhaseTool[];
@@ -864,12 +867,9 @@ function buildBoard<
               : keys.length === 1
                 ? keys[0]
                 : undefined);
-        if (approved === undefined) {
-          throw new BoardDefinitionError(
-            `${label} exitTool needs approved: the outcome an approved ${declaredExit.id} reports (${keys.join(', ')}).`,
-          );
-        }
-        exitTool = Object.freeze({ ...declaredExit, approved });
+        // With no outcome to default to, an approval only lifts the hold; the session then reports
+        // the outcome with factory_report_outcome, as phases did before exit tools mapped one.
+        exitTool = Object.freeze({ ...declaredExit, ...(approved !== undefined ? { approved } : {}) });
       }
       const tools = resolvePhaseTools(label, working?.tools);
       const name = resolveName(phase.name, phase.title, label);

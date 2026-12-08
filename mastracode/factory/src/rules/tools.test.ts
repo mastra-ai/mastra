@@ -3,6 +3,8 @@ import { describe, expect, it, vi } from 'vitest';
 
 import type { BoardTransitionPolicy } from '../boards/index.js';
 import { boardRegistryOf, defineBoard, workBoard } from '../boards/index.js';
+import { PHASE_EXIT_METADATA_KEY } from '../boards/phase-automation.js';
+import { compileStoredBoard } from '../boards/stored-board.js';
 import { createPolicyTestRegistry, selfReviewWorkBoard, createTriageWorkRegistry } from '../boards/test-utils.js';
 import { FactoryRunBindingRevokedError } from '../storage/domains/work-items/base.js';
 import type { WorkItemsStorage } from '../storage/domains/work-items/base.js';
@@ -205,6 +207,61 @@ describe('factory_report_outcome', () => {
     ).rejects.toThrow('Planning reports advance only through submit_plan; call it to finish this phase.');
     expect((await storage.get({ orgId: 'org-1', id: prepared.item.id }))!.metadata?.phaseOutcome).toMatchObject({
       outcome: 'rest',
+    });
+  });
+
+  it("waits for an exit tool's approval before taking an outcome its approval maps to none", async () => {
+    // A stored board can name an exit tool and leave the approval's outcome open, as before exit
+    // tools mapped one: the session reports it, but only once the tool approved.
+    const planning = compileStoredBoard({
+      key: 'work',
+      name: 'Work',
+      phases: [
+        { key: 'intake', name: 'Intake', kind: 'resting', nextPhases: ['planning'] },
+        {
+          key: 'planning',
+          name: 'Planning',
+          kind: 'working',
+          runner: { context: 'work' },
+          exitTool: { id: 'submit_plan' },
+          nextPhases: ['execute', 'research', 'intake'],
+        },
+        { key: 'execute', name: 'Execute', kind: 'working', runner: { context: 'work' } },
+        { key: 'research', name: 'Research', kind: 'working', runner: { context: 'work' } },
+        { key: 'done', name: 'Done', kind: 'terminal' },
+      ],
+    });
+    const storage = (await createFactoryStorageForTests()).workItems;
+    const { item } = await prepareBoundItem(storage);
+    await inPhase(storage, item.id, 'planning');
+    const context = requestContext();
+    const tool = (
+      await createFactoryOutcomeTools({ requestContext: context, storage, boards: new Map([['work', planning]]) })
+    ).factory_report_outcome as ExecutableTool;
+
+    await expect(execute(tool, context, { outcome: 'execute', reason: 'Planned.' }, 'report-1')).rejects.toThrow(
+      'Planning ends with submit_plan; report an outcome once its call is approved.',
+    );
+
+    await storage.update({
+      orgId: 'org-1',
+      id: item.id,
+      userId: 'user-1',
+      patch: {
+        metadata: {
+          [PHASE_EXIT_METADATA_KEY]: {
+            phase: 'planning',
+            tool: 'submit_plan',
+            toolCallId: 'plan-1',
+            at: new Date().toISOString(),
+          },
+        },
+      },
+    });
+    await execute(tool, context, { outcome: 'research', reason: 'Needs research first.' }, 'report-2');
+    expect((await storage.get({ orgId: 'org-1', id: item.id }))!.metadata?.phaseOutcome).toMatchObject({
+      outcome: 'research',
+      to: 'research',
     });
   });
 

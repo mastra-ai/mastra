@@ -588,7 +588,7 @@ export class FactoryPhaseStateProcessor implements Processor<'factory-phase'> {
         : `This phase ends with ${escapeText(exitTool.id)}. ${
             approvedOutcome
               ? `An approved call reports ${escapeText(approvedOutcome.key)} (${escapeText(approvedOutcome.label)}) → ${phaseName(approvedOutcome.to)}; `
-              : ''
+              : 'An approved call reports no outcome: once it is approved, report one with factory_report_outcome; '
           }${
             refusedOutcome
               ? `a refused one reports ${escapeText(refusedOutcome.key)} (${escapeText(refusedOutcome.label)}) → ${phaseName(refusedOutcome.to)}.`
