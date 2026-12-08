@@ -11,7 +11,6 @@ import { EntityIndexList } from './entity-index-list';
 import { filterAndSortEntities } from './entity-index-model';
 import type { TraceIntelligenceEntitySort, TraceIntelligenceEntityView } from './entity-index-model';
 import { PermissionDenied } from '@/domains/auth/components/permission-denied';
-import { SessionExpired } from '@/domains/auth/components/session-expired';
 import { Button } from '@/ds/components/Button';
 import { ButtonsGroup } from '@/ds/components/ButtonsGroup';
 import { DataListSkeleton } from '@/ds/components/DataList';
@@ -36,15 +35,13 @@ export interface TraceIntelligenceEntityIndexProps {
   onViewChange: (view: TraceIntelligenceEntityView) => void;
   getEntityHref: (entity: ThemeLearningEntity) => string;
   headerAction?: ReactNode;
+  /** Shown when the session expired, with the host's way to log in again, e.g. `SessionExpired`. Without it, the generic error. */
+  sessionExpired?: ReactNode;
 }
 
-function EntityIndexError({ error }: { error: Error }) {
-  if (is401UnauthorizedError(error)) {
-    return (
-      <div className="flex h-full items-center justify-center">
-        <SessionExpired />
-      </div>
-    );
+function EntityIndexError({ error, sessionExpired }: { error: Error; sessionExpired?: ReactNode }) {
+  if (sessionExpired && is401UnauthorizedError(error)) {
+    return <div className="flex h-full items-center justify-center">{sessionExpired}</div>;
   }
   if (is403ForbiddenError(error)) {
     return (
@@ -134,12 +131,13 @@ export function TraceIntelligenceEntityIndex({
   onViewChange,
   getEntityHref,
   headerAction,
+  sessionExpired,
 }: TraceIntelligenceEntityIndexProps) {
   const entitiesQuery = useThemeEntities(entityType);
   const { LinkComponent, signalCatalog: contextSignalCatalog, signalManagement } = useTraceIntelligence();
   const [settingsOpen, setSettingsOpen] = useState(false);
 
-  if (entitiesQuery.error) return <EntityIndexError error={entitiesQuery.error} />;
+  if (entitiesQuery.error) return <EntityIndexError error={entitiesQuery.error} sessionExpired={sessionExpired} />;
 
   const sourceEntities = entitiesQuery.data?.entities ?? [];
   const signalCatalog =

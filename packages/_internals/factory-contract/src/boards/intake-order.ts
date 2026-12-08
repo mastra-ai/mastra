@@ -8,12 +8,12 @@ interface OrderRoute {
   when: RuleGroup | null;
   on: RouteEvent[];
   pullRequestOpenedMovesOnly?: true;
-  target: { boardKey: string; joinClosedIssue: boolean };
+  target: { boardKey: string };
 }
 
-/** Whether the route can place a new card: enabled, handling arrivals, and not joining a closed issue's card. */
+/** Whether the route can place a new card: enabled and handling arrivals. */
 export function placesArrivals(route: OrderRoute): boolean {
-  return route.enabled && arrivalKinds(route).size > 0 && !route.target.joinClosedIssue;
+  return route.enabled && arrivalKinds(route).size > 0;
 }
 
 /**

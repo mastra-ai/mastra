@@ -39,6 +39,11 @@ export function getSignalColor(signalName: string) {
   return `var(--chart-${getSignalHue(signalName)})`;
 }
 
+/** The Badge hue of a signal, so a signal chip reads in the signal's own colour. */
+export function getSignalBadgeVariant(signalName: string): SignalHue {
+  return getSignalHue(signalName);
+}
+
 export function getSignalAreaClass(signalName: string) {
   return SIGNAL_AREA_CLASS[getSignalHue(signalName)];
 }

@@ -4,7 +4,7 @@ import { CodeEditor } from './code-editor';
 import type { JsonSchema } from '@/lib/json-schema';
 
 const meta: Meta<typeof CodeEditor> = {
-  title: 'Composite/CodeEditor',
+  title: 'Design System/Composite/CodeEditor',
   component: CodeEditor,
   decorators: [
     Story => (
@@ -32,7 +32,7 @@ const meta: Meta<typeof CodeEditor> = {
     },
     variant: {
       control: { type: 'select' },
-      options: ['default', 'embedded', 'inline'],
+      options: ['default', 'embedded', 'inline', 'prose', 'inset', 'raised'],
     },
   },
 };
@@ -143,7 +143,7 @@ export const FocusedEmbeddedInBlock: Story = {
     className: 'min-h-24',
   },
   render: args => (
-    <div className="w-150 rounded-md border border-border bg-card p-3 transition-colors focus-within:border-border-focus">
+    <div className="w-150 rounded-md border border-border bg-card p-3">
       <CodeEditor {...args} />
     </div>
   ),
@@ -180,7 +180,14 @@ export const LargeContent: Story = {
         },
       },
     },
-    className: 'w-[600px] max-h-[400px] overflow-auto',
+    className: 'w-[600px] max-h-[400px]',
+  },
+  parameters: {
+    docs: {
+      description: {
+        story: 'Capped with `max-h-*`, the editor scrolls as one box instead of clipping its last lines.',
+      },
+    },
   },
 };
 
@@ -230,7 +237,7 @@ export const WithoutLineWrapping: Story = {
         'https://example.com/search?q=this-is-a-very-long-url-with-structured-query-parameters-that-should-stay-on-one-line-for-inspection&filter=recent&sort=created_at_desc',
     },
     lineWrapping: false,
-    className: 'w-[400px] overflow-x-auto',
+    className: 'w-[400px]',
   },
 };
 
@@ -357,10 +364,58 @@ export const Prose: Story = {
     value: 'You are a helpful assistant.\n\nExplain your decisions clearly and ask for missing context when needed.',
     language: 'markdown',
     font: 'body',
+    variant: 'prose',
     lineNumbers: false,
     showCopyButton: false,
     'aria-label': 'Instructions',
     className: 'w-80 max-w-full',
+  },
+  parameters: {
+    docs: {
+      description: {
+        story: 'The `prose` variant: prose typed into a form, with the Textarea surface and radius and no gutter.',
+      },
+    },
+  },
+};
+
+const payload = {
+  runId: 'run_01J8Z3',
+  status: 'success',
+  output: { summary: 'Two invoices totalling 2060 USD.' },
+};
+
+export const Inset: Story = {
+  args: {
+    data: payload,
+    variant: 'inset',
+    editable: false,
+    lineNumbers: false,
+    className: 'w-[400px]',
+  },
+  parameters: {
+    docs: {
+      description: {
+        story: 'A read-only payload in a box inside a card or a panel, with the `CardInset` fill and radius.',
+      },
+    },
+  },
+};
+
+export const Raised: Story = {
+  args: {
+    data: payload,
+    variant: 'raised',
+    editable: false,
+    lineNumbers: false,
+    className: 'w-[400px]',
+  },
+  parameters: {
+    docs: {
+      description: {
+        story: 'A read-only payload that stands on its own as a raised card.',
+      },
+    },
   },
 };
 

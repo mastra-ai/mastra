@@ -24,6 +24,14 @@ export type MetricsTableColumn<Row> = {
   firstDirection?: MetricsTableSortDirection;
   /** Explains the column in a tooltip beside its header. */
   description?: ReactNode;
+  /**
+   * The host's control beside the header, e.g. an editor's column settings trigger. It sits after
+   * the label, or before it in an `end` column so the label stays over the figures, and outside the
+   * sort button: clicking it never sorts. A small icon button (`size="icon-sm"`) is centered on the
+   * label's line without making the header taller. Give the control an accessible name that names
+   * the column, e.g. `aria-label="Spend settings"`.
+   */
+  headerActions?: ReactNode;
 };
 
 export type MetricsTableProps<Row> = {
@@ -53,6 +61,13 @@ export type MetricsTableProps<Row> = {
   empty?: ReactNode;
   /** Rows per page; past it, pagination under the table. Without it every row shows. */
   pageSize?: number;
+  /**
+   * Controlled page (zero-based), e.g. kept by a host that swaps the table for its skeleton while it
+   * reloads. Without it the table keeps its own.
+   */
+  page?: number;
+  /** Called from the pagination, and with `0` when the sort changes. */
+  onPageChange?: (page: number) => void;
   /** Skeleton rows under the real header, so the card keeps its height when data lands. */
   isLoading?: boolean;
   'aria-label'?: string;

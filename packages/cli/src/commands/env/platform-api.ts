@@ -217,15 +217,16 @@ export async function createEnvironment(
 }
 
 /**
- * Restart an environment's running service so saved env vars take effect
- * immediately. 409 means the environment has never been deployed.
+ * Restart an environment's running service so saved env vars take effect once
+ * the returned restart deploy reaches `running`. 409 means the environment has
+ * never been deployed.
  */
 export async function restartEnvironment(
   token: string,
   orgId: string,
   projectId: string,
   envId: string,
-): Promise<void> {
+): Promise<{ id: string; status: string }> {
   const resp = await fetch(`${getApiUrl()}/v1/projects/${projectId}/environments/${envId}/restart`, {
     method: 'POST',
     headers: {
@@ -238,6 +239,12 @@ export async function restartEnvironment(
     const err = await resp.json().catch(() => ({}));
     throwApiError('Failed to restart environment', resp.status, extractApiErrorDetail(err));
   }
+
+  const data = (await resp.json().catch(() => ({}))) as { id?: unknown; status?: unknown };
+  if (typeof data.id !== 'string' || !data.id) {
+    throw new Error('Restart started, but the API returned no deploy ID to track');
+  }
+  return { id: data.id, status: typeof data.status === 'string' ? data.status : 'unknown' };
 }
 
 /**
@@ -274,7 +281,18 @@ export async function updateEnvironmentVars(
   return data.environment;
 }
 
-export async function deleteEnvironment(token: string, orgId: string, projectId: string, envId: string): Promise<void> {
+/** When a deleted environment can still be restored; `undoUntil` is null when it was torn down at once. */
+export interface DeletedEnvironment {
+  deletedAt?: string;
+  undoUntil: string | null;
+}
+
+export async function deleteEnvironment(
+  token: string,
+  orgId: string,
+  projectId: string,
+  envId: string,
+): Promise<DeletedEnvironment> {
   const resp = await fetch(`${getApiUrl()}/v1/projects/${projectId}/environments/${envId}`, {
     method: 'DELETE',
     headers: {
@@ -287,6 +305,33 @@ export async function deleteEnvironment(token: string, orgId: string, projectId:
     const err = await resp.json().catch(() => ({}));
     throwApiError('Failed to delete environment', resp.status, extractApiErrorDetail(err));
   }
+
+  const data = (await resp.json().catch(() => ({}))) as Partial<DeletedEnvironment>;
+  return { ...data, undoUntil: data.undoUntil ?? null };
+}
+
+/** Brings back an environment deleted within its undo window. */
+export async function restoreEnvironment(
+  token: string,
+  orgId: string,
+  projectId: string,
+  envId: string,
+): Promise<Environment> {
+  const resp = await fetch(`${getApiUrl()}/v1/projects/${projectId}/environments/${envId}/undelete`, {
+    method: 'POST',
+    headers: {
+      Authorization: `Bearer ${token}`,
+      'x-organization-id': orgId,
+    },
+  });
+
+  if (!resp.ok) {
+    const err = await resp.json().catch(() => ({}));
+    throwApiError('Failed to restore environment', resp.status, extractApiErrorDetail(err));
+  }
+
+  const data = (await resp.json()) as { environment: Environment };
+  return data.environment;
 }
 
 /**

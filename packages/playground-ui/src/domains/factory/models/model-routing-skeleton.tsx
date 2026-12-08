@@ -1,6 +1,6 @@
 import type { ReactNode } from 'react';
 
-import { DEFAULTS_CONTENT_CLASS, DEFAULTS_HEADER_CLASS, DefaultsIdentity } from './defaults-card';
+import { DEFAULTS_BODY_CLASS, DEFAULTS_HEADER_CLASS, DefaultsIdentity } from './defaults-card';
 import { ModelPackListSkeleton } from './model-pack-list-skeleton';
 import type { ModelDefaults } from './model-routes';
 import { Skeleton } from '@/ds/components/Skeleton';
@@ -16,16 +16,19 @@ export function ModelRoutingSkeleton({ providers }: { providers?: ReactNode }) {
           <section>
             <header className={DEFAULTS_HEADER_CLASS}>
               <DefaultsIdentity defaults={defaults} />
-              <Skeleton className="ml-auto h-6 w-28 rounded-md motion-reduce:before:animate-none" />
+              <Skeleton className="ml-auto h-6 w-28" />
             </header>
-            <div className={DEFAULTS_CONTENT_CLASS}>
-              <ModelPackListSkeleton label="Loading model packs" />
-              {providers && (
-                <>
-                  <hr className="h-px border-0 bg-border" />
-                  {providers}
-                </>
-              )}
+            {/* pt-3 matches the card's CollapsibleContent gap="list". */}
+            <div className="pt-3">
+              <div className={DEFAULTS_BODY_CLASS}>
+                <ModelPackListSkeleton label="Loading model packs" />
+                {providers && (
+                  <>
+                    <hr className="h-px border-0 bg-border" />
+                    {providers}
+                  </>
+                )}
+              </div>
             </div>
           </section>
         </SettingsContainer>

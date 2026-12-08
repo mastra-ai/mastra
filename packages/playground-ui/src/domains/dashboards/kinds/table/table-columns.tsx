@@ -1,3 +1,4 @@
+import type { ReactNode } from 'react';
 import { BreakdownChangeDescription } from '../../../metrics/components/breakdown/breakdown-change-description';
 import { BreakdownFigure } from '../../../metrics/components/breakdown/breakdown-figure';
 import type { Change, TableColumn, TableRow, ValueColumn } from '../../lib/table';
@@ -12,9 +13,15 @@ export function tableColumn(
   compared: ValueColumn | undefined,
   changeOf: (row: TableRow) => Change | undefined,
   projectLabel: ProjectLabel,
+  columnActions?: (columnId: string) => ReactNode,
 ): MetricsTableColumn<TableRow> {
   const o = column.options;
-  const base = { id: column.id, header: column.label, description: o.description };
+  const base = {
+    id: column.id,
+    header: column.label,
+    description: o.description,
+    headerActions: columnActions?.(column.id),
+  };
   switch (o.type) {
     case 'name':
       return {
@@ -46,8 +53,7 @@ export function tableColumn(
     }
     case 'change':
       return {
-        id: column.id,
-        header: column.label,
+        ...base,
         align: 'end',
         description: o.description ?? <BreakdownChangeDescription window={window} label={compared?.label ?? ''} />,
         // Sorted by the change shown: biggest rise first, biggest fall first the other way. New rows

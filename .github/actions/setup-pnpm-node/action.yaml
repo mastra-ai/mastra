@@ -1,5 +1,5 @@
 name: Setup pnpm and Node.js
-description: Setup pnpm with custom registry and Node.js with cache
+description: Setup pnpm with optional caching, registry auth config, and Node.js
 
 inputs:
   install-dependencies:
@@ -7,9 +7,21 @@ inputs:
     required: false
     default: 'true'
   package-manager-cache:
-    description: 'Should use package manager cache'
+    description: 'Should use GitHub Actions package manager cache'
     required: false
     default: 'true'
+  isolate-store:
+    description: 'Isolate pnpm store and cache in $RUNNER_TEMP (skips StarSling Disks and GitHub cache for production releases)'
+    required: false
+    default: 'false'
+  registry-url:
+    description: 'Registry URL passed to actions/setup-node (e.g. https://registry.npmjs.org)'
+    required: false
+    default: ''
+  upgrade-npm:
+    description: 'Install npm@latest globally (needed for npm 11.5.1+ OIDC trusted publishing)'
+    required: false
+    default: 'false'
   package-json-file:
     description: 'Path to package.json for reading packageManager version (useful when checkout is not at workspace root)'
     required: false
@@ -26,10 +38,12 @@ inputs:
 runs:
   using: composite
   steps:
-    - name: Setup Node.js 22.x
+    - name: Setup Node.js 24.x
       uses: actions/setup-node@04be95cf3511ea51ebf9f224ddfb99cc7ab87cd4
       with:
         node-version: 24.22.1
+        registry-url: ${{ inputs.registry-url }}
+        package-manager-cache: false
 
     # Let pnpm/action-setup handle store caching instead of actions/setup-node.
     # setup-node's cache: 'pnpm' runs `pnpm store path --silent` which returns
@@ -37,13 +51,22 @@ runs:
     # ~/setup-pnpm/node_modules/.bin/.
     # StarSling Disks: on StarSling runners, a job granted `id-token: write` gets the pnpm store and
     # cache that .github/workflows/starsling-disks.yml publishes from main, mounted before its first step.
-    # Install against them when they are there. Anywhere else (GitHub-hosted runners, fork PRs, jobs
-    # without `id-token: write`) nothing is mounted and the GitHub cache below works as before.
+    # Install against them when they are mounted unless `isolate-store: true` is set. Anywhere else
+    # (GitHub-hosted runners, fork PRs, jobs without `id-token: write`) nothing is mounted and the GitHub
+    # cache below works as before. Production release jobs pass `isolate-store: true` to skip both mounted
+    # disks and GitHub cache so they always install fresh into `$RUNNER_TEMP`.
     - name: Use the StarSling Disks pnpm store
       id: disks
       shell: bash
+      env:
+        ISOLATE_STORE: ${{ inputs.isolate-store }}
       run: |
-        if command -v mountpoint >/dev/null && mountpoint -q "$HOME/.local/share/pnpm/store"; then
+        if [ "$ISOLATE_STORE" = "true" ]; then
+          # Isolate pnpm's store and cache into $RUNNER_TEMP so production release
+          # jobs cannot read a pre-mounted runner disk or shared cache.
+          echo "pnpm_config_store_dir=$RUNNER_TEMP/pnpm-store" >> "$GITHUB_ENV"
+          echo "pnpm_config_cache_dir=$RUNNER_TEMP/pnpm-cache" >> "$GITHUB_ENV"
+        elif command -v mountpoint >/dev/null && mountpoint -q "$HOME/.local/share/pnpm/store"; then
           echo "pnpm_config_store_dir=$HOME/.local/share/pnpm/store" >> "$GITHUB_ENV"
           if mountpoint -q "$HOME/.cache/pnpm"; then
             echo "pnpm_config_cache_dir=$HOME/.cache/pnpm" >> "$GITHUB_ENV"
@@ -57,13 +80,18 @@ runs:
         version: ${{ inputs.version || '' }}
         run_install: false
         package_json_file: ${{ inputs.package-json-file || 'package.json' }}
-        cache: ${{ inputs.package-manager-cache == 'true' && steps.disks.outputs.mounted != 'true' }}
+        cache: ${{ inputs.package-manager-cache == 'true' && inputs.isolate-store != 'true' && steps.disks.outputs.mounted != 'true' }}
         cache_dependency_path: ${{ inputs.cache-dependency-path || 'pnpm-lock.yaml' }}
+
+    - name: Ensure npm 11.5.1+ for OIDC
+      if: ${{ inputs.upgrade-npm == 'true' }}
+      shell: bash
+      run: npm install -g npm@latest
 
     # A published disk is sealed and hash-checked, never a cache captured mid-write: nothing to reset.
     - name: Reset corrupt pnpm store cache
       id: reset-store
-      if: ${{ inputs.package-manager-cache == 'true' && steps.disks.outputs.mounted != 'true' }}
+      if: ${{ inputs.package-manager-cache == 'true' && inputs.isolate-store != 'true' && steps.disks.outputs.mounted != 'true' }}
       shell: bash
       run: |
         set +e

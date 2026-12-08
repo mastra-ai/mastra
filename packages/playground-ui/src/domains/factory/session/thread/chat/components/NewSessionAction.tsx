@@ -1,11 +1,11 @@
 import { useSessionHost } from '../context/SessionHostContext';
-import { useChatModelScope } from '../context/useChatModelScope';
+import { useChatModelFactoryId } from '../context/useChatModelCatalog';
 import { Button } from '@/ds/components/Button';
 import { useMaybeSidebar } from '@/ds/components/Sidebar';
 import { IconArrowRight } from '@/ds/icons/central/IconArrowRight';
 
 export function NewSessionAction() {
-  const { factoryId } = useChatModelScope();
+  const factoryId = useChatModelFactoryId();
   const { navigate, links } = useSessionHost();
   const sidebar = useMaybeSidebar();
   if (!factoryId) return null;

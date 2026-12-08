@@ -66,6 +66,66 @@ global.fetch = mockFetch as any;
 describe('ModelsDevGateway', () => {
   let gateway: ModelsDevGateway;
 
+  it.each([
+    {
+      id: 'cloudflare-ai-gateway',
+      npm: 'ai-gateway-provider',
+      key: 'CLOUDFLARE_API_TOKEN',
+      model: 'anthropic/claude-haiku-4.5',
+      template: 'https://gateway.ai.cloudflare.com/v1/${CLOUDFLARE_ACCOUNT_ID}/${CLOUDFLARE_GATEWAY_ID}/compat',
+      url: 'https://gateway.ai.cloudflare.com/v1/account/gateway/compat',
+      env: { CLOUDFLARE_ACCOUNT_ID: 'account', CLOUDFLARE_GATEWAY_ID: 'gateway' },
+    },
+    {
+      id: 'cohere',
+      npm: '@ai-sdk/cohere',
+      key: 'COHERE_API_KEY',
+      model: 'command-a-03-2025',
+      template: 'https://api.cohere.ai/compatibility/v1',
+      url: 'https://api.cohere.ai/compatibility/v1',
+      env: {},
+    },
+  ])(
+    'normalizes $id to the compatible endpoint without SDK hints',
+    async ({ id, npm, key, model, template, url, env }) => {
+      const baseUrlVar = `${id.toUpperCase().replaceAll('-', '_')}_BASE_URL`;
+      vi.stubEnv(baseUrlVar, undefined);
+      mockFetch.mockResolvedValueOnce(
+        Response.json({
+          [id]: {
+            npm,
+            env: [key, ...Object.keys(env)],
+            models: {
+              [model]: { provider: { npm: '@ai-sdk/anthropic', api: 'https://example.test/anthropic' } },
+              another: {},
+            },
+          },
+        }),
+      );
+      const providers = await gateway.fetchProviders();
+      expect(providers[id]).toMatchObject({ url: template, apiKeyEnvVar: key, models: ['another', model] });
+      expect(providers[id]?.npm).toBeUndefined();
+      expect(providers[id]?.modelOverrides).toBeUndefined();
+      const routerId = `${id}/${model}`;
+      expect(gateway.buildUrl(routerId, env)).toBe(url);
+      for (const value of [undefined, '', '   ']) {
+        vi.stubEnv(key, value);
+        expect(() => gateway.getApiKey(routerId)).toThrow(
+          `Could not find API key process.env.${key} for model id ${routerId}`,
+        );
+      }
+      for (const name of Object.keys(env)) {
+        vi.stubEnv(name, undefined);
+        for (const value of [undefined, '', '   ']) {
+          expect(() => gateway.buildUrl(routerId, { ...env, [name]: value })).toThrow(
+            `Missing environment variable ${name} required to build provider URL`,
+          );
+        }
+      }
+      expect(gateway.buildUrl(routerId, { [baseUrlVar]: 'https://proxy.example/v1' })).toBe('https://proxy.example/v1');
+    },
+  );
+
   beforeEach(() => {
     gateway = new ModelsDevGateway();
     mockFetch.mockClear();

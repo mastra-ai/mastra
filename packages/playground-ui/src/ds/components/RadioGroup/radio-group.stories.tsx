@@ -12,7 +12,7 @@ const SURFACES: { token: string; label: string; className: string }[] = [
 
 function SurfaceFrame({ className, label, children }: { className: string; label: string; children: ReactNode }) {
   return (
-    <div className={`rounded-2xl border border-border p-5 ${className}`}>
+    <div className={`rounded-2xl border border-border p-4 ${className}`}>
       <p className="mb-4 text-meta tracking-wide text-muted-foreground uppercase">{label}</p>
       {children}
     </div>
@@ -65,7 +65,7 @@ function RadioStateGrid({ idPrefix }: { idPrefix: string }) {
 }
 
 const meta: Meta<typeof RadioGroup> = {
-  title: 'Elements/RadioGroup',
+  title: 'Design System/Elements/RadioGroup',
   component: RadioGroup,
   parameters: {
     layout: 'centered',
@@ -142,7 +142,7 @@ export const OnSurfaces: Story = {
 
 export const Horizontal: Story = {
   render: () => (
-    <RadioGroup defaultValue="small" className="flex flex-row gap-4">
+    <RadioGroup defaultValue="small" orientation="horizontal">
       <FieldItem>
         <RadioGroupItem value="small" />
         <FieldLabel>Small</FieldLabel>
@@ -162,25 +162,25 @@ export const Horizontal: Story = {
 export const WithDescriptions: Story = {
   render: () => (
     <RadioGroup defaultValue="startup">
-      <FieldItem className="items-start">
-        <RadioGroupItem value="startup" className="mt-1" />
-        <FieldContent className="gap-1">
+      <FieldItem>
+        <RadioGroupItem value="startup" />
+        <FieldContent>
           <FieldLabel>Startup</FieldLabel>
-          <FieldDescription className="mt-0">Best for small teams just getting started</FieldDescription>
+          <FieldDescription>Best for small teams just getting started</FieldDescription>
         </FieldContent>
       </FieldItem>
-      <FieldItem className="items-start">
-        <RadioGroupItem value="business" className="mt-1" />
-        <FieldContent className="gap-1">
+      <FieldItem>
+        <RadioGroupItem value="business" />
+        <FieldContent>
           <FieldLabel>Business</FieldLabel>
-          <FieldDescription className="mt-0">For growing companies with advanced needs</FieldDescription>
+          <FieldDescription>For growing companies with advanced needs</FieldDescription>
         </FieldContent>
       </FieldItem>
-      <FieldItem className="items-start">
-        <RadioGroupItem value="enterprise" className="mt-1" />
-        <FieldContent className="gap-1">
+      <FieldItem>
+        <RadioGroupItem value="enterprise" />
+        <FieldContent>
           <FieldLabel>Enterprise</FieldLabel>
-          <FieldDescription className="mt-0">For large organizations requiring customization</FieldDescription>
+          <FieldDescription>For large organizations requiring customization</FieldDescription>
         </FieldContent>
       </FieldItem>
     </RadioGroup>

@@ -80,6 +80,13 @@ export const knowledge = new Knowledge({
     isOptional: true,
   },
   {
+    name: 'itemTypeAccess',
+    type: 'Record<string, { access: KnowledgeAccessRule[]; inheritAccess?: boolean }>',
+    description:
+      "Access to sequence items by item type: each key is an item type, each value its own `access` rules, in the same shape as the scope's. See [Item type access](#item-type-access-with-itemtypeaccess).",
+    isOptional: true,
+  },
+  {
     name: 'pinnedContext',
     type: 'Array<string | { list: string; depth?: number }>',
     description:
@@ -275,7 +282,79 @@ Declare the pattern first. A concrete address with no matching pattern fails at 
 Knowledge scope "feature:acme:a" doesn't match a declared pattern; declare its pattern first.
 ```
 
-A concrete address can add `description`, `displayLabel`, `access`, `pinnedContext` and `pinnedContextPriority`. Declare `belongsTo`, `children` and `pages` on the pattern.
+A concrete address can add `description`, `displayLabel`, `access`, `itemTypeAccess`, `pinnedContext` and `pinnedContextPriority`. Declare `belongsTo`, `children` and `pages` on the pattern.
+
+## Item type access with `itemTypeAccess`
+
+Items on a [sequence page](/reference/knowledge/knowledge-tools#knowledge_sequence) follow the rules of the page's scope. `itemTypeAccess` sets other rules for named item types. Each entry has its own `access` list, in the same shape as the scope's `access`, with `$params` bound the same way. Pages have no type yet, so `itemTypeAccess` applies to sequence items only.
+
+```typescript oxfmt:false
+scopes: {
+  'org:$orgId': {
+    access: [
+      { principal: 'self', role: 'contributor' },
+      { principal: 'admin:$orgId', role: 'owner' },
+    ],
+    itemTypeAccess: {
+      // Everyone in the org reads refunds. Only finance writes them.
+      refund: {
+        access: [
+          { principal: 'self', role: 'viewer' },
+          { principal: 'team:$orgId:finance', role: 'contributor' },
+        ],
+      },
+      // Only admins see or write admin notes.
+      admin_note: {
+        inheritAccess: false,
+        access: [{ principal: 'team:$orgId:admins', role: 'contributor' }],
+      },
+    },
+  },
+  'admin:$orgId': { access: [{ principal: 'self', role: 'owner' }] },
+  'team:$orgId:$teamId': { access: [{ principal: 'self', role: 'contributor' }] },
+},
+```
+
+A run holding `org:acme` reads `refund` items but can't write them. A run holding `org:acme` and `team:acme:finance` writes them too. `admin:acme` keeps `owner` on refunds, because the `refund` entry doesn't name it.
+
+How a type's rules combine with the scope's:
+
+- With `inheritAccess` (the default), a type starts from the scope's rules. A type rule replaces the scope's rule for the same principal. Principals the type doesn't name keep their scope role.
+- With `inheritAccess: false`, a type starts empty. Only the principals its entry names reach its items, so the scope's owners don't either.
+- A type rule may give a role above the principal's scope role, for that type's items only. A scope `viewer` with a `contributor` type rule can append items of that type.
+- Every item read or write still needs read on the sequence page's scope. A type rule never opens a page a run can't read. [Stamp scopes](/reference/knowledge/knowledge-tools#knowledge_sequence) can only narrow further.
+- Types `itemTypeAccess` doesn't list keep the scope's rules.
+
+A run with no role on a type doesn't see its items. Lists, search, single reads, page totals and item links leave them out before limits apply, and a direct read of one returns not found.
+
+| To | An item of a listed type needs |
+| - | - |
+| Read, search, count and link to it | read on the page's scope, and a role from the type's rules |
+| Append, edit or remove your own | read on the page's scope, and `contributor` from the type's rules |
+| Remove another writer's item | read on the page's scope, and `owner` from the type's rules |
+
+A refused write names the type:
+
+```text
+Appending a "refund" item needs contributor on "refund" items in "org:acme"; this run has viewer there.
+Appending a "admin_note" item isn't allowed in "org:acme" for this run.
+```
+
+The held-scopes signal shows `read only for "refund" items` on a scope where the run writes but only reads that type, and `can write "question" items` where it only reads the scope but writes that type. Types it can't read aren't listed.
+
+A declaration lists at most 50 types. A concrete address may add types for one scope, but may not redefine a type its pattern lists. Each of these fails at startup:
+
+```text
+Knowledge itemTypeAccess key "Bad Type" on "org:$orgId" must be an item type key: lowercase letters, digits, "_" or "-", at most 64.
+Knowledge itemTypeAccess "refund" on "org:$orgId" has a non-boolean inheritAccess.
+Knowledge itemTypeAccess "refund" on "org:acme" redefines a type "org:$orgId" already lists; a concrete address may only add types.
+```
+
+A rule with an unknown role, an undeclared principal, or a `$param` the scope can't bind fails at startup the same way it does in the scope's `access`.
+
+### Sensitive item types
+
+A type in a [property schema](/reference/knowledge/knowledge-class#constructor-options) can set `sensitive: true`, for example from an importer that knows the data is private. A sensitive type that no scope lists in `itemTypeAccess` is visible only to owners of the page's scope, and only owners can write it. List it in `itemTypeAccess` to give others access. `sensitive` only hides: it never grants access.
 
 ## Run scopes
 
@@ -283,7 +362,9 @@ A run's scopes come from host code: the `MASTRA_SCOPES_KEY` request context key,
 
 With Knowledge attached, every scope a run holds must match a declared type. A type that only names who a run is still needs a declaration, even an empty one such as `'role:$orgId:support': {}`.
 
-A run has exactly one Memory resource and one thread. `knowledgeMemoryScopes()` places a user's `resource:` scope under the org held by its first writing run, and that placement doesn't change. Give a user who works in several orgs a resource ID per org, such as `acme-dana` and `globex-dana`.
+A run that writes creates the scopes it holds when it starts, except a scope that doesn't exist yet and whose declaration, and any concrete-address declaration of it, set nothing besides `access`, `belongsTo` and `pinnedContextPriority`, with `access` granting `self` the `owner` role. Such a scope is created by the first write into it instead, placed by `belongsTo` as it would be at start. A scope with `children`, `pages`, `mint`, `pinnedContext`, a `description` or `displayLabel`, or a `self` role below `owner` is still created when the run starts. Until a deferred scope exists, a run holding it still lists it, treats its address, and names that normalize to it, as the scope: writes create it, searches scoped to it find nothing, and reading it by address finds nothing rather than a page with that name. A body link to the address points at a page with that name, if one exists, until the scope is created. Runs that only read create nothing.
+
+A run has exactly one Memory resource and one thread. `knowledgeMemoryScopes()` places a user's `resource:` scope under the org held by the run that first links it, and that placement doesn't change. Usually that's the first run that writes into the resource or its thread. A run that holds a scope declared to belong to the resource, and creates that scope when it starts, creates and places the resource then. If the run that creates the resource holds no org, the first later write run that holds the resource and an org links it. Give a user who works in several orgs a resource ID per org, such as `acme-dana` and `globex-dana`.
 
 `MASTRA_SCOPES_KEY` is reserved: the server ignores it in request bodies. It needs a `@mastra/server` release that reserves it.
 

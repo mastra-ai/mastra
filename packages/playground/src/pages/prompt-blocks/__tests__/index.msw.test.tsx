@@ -49,6 +49,96 @@ beforeEach(() => {
 });
 
 describe('Prompt Blocks page', () => {
+  describe('while the first page loads', () => {
+    it('shows the list loading until the blocks arrive', async () => {
+      let releaseFirstPage: () => void = () => {};
+      const gate = new Promise<void>(resolve => {
+        releaseFirstPage = resolve;
+      });
+      server.use(
+        http.get(`${TEST_BASE_URL}/api/stored/prompt-blocks`, async () => {
+          await gate;
+          return HttpResponse.json(fewPromptBlocks);
+        }),
+        http.get(`${TEST_BASE_URL}/api/system/packages`, () => HttpResponse.json(systemPackages)),
+      );
+      renderPage();
+
+      expect(await screen.findByRole('status', { name: 'Loading prompt blocks' })).not.toBeNull();
+
+      releaseFirstPage();
+
+      await waitFor(() => expect(screen.queryByRole('status', { name: 'Loading prompt blocks' })).toBeNull());
+      expect(screen.getByText('Prompt Block 1')).not.toBeNull();
+    });
+  });
+
+  describe('when the blocks fail to load', () => {
+    it('says why', async () => {
+      server.use(
+        http.get(`${TEST_BASE_URL}/api/stored/prompt-blocks`, () =>
+          HttpResponse.json({ error: 'boom' }, { status: 500 }),
+        ),
+        http.get(`${TEST_BASE_URL}/api/system/packages`, () => HttpResponse.json(systemPackages)),
+      );
+      renderPage();
+
+      // The client retries a failed read with backoff before it surfaces.
+      expect(
+        await screen.findByRole('heading', { name: 'Failed to load prompt blocks' }, { timeout: 5000 }),
+      ).not.toBeNull();
+    });
+  });
+
+  describe('when reloading the blocks fails', () => {
+    /** Loads the blocks, then answers the reload that coming back to the tab starts with `status`. */
+    const reloadFailingWith = async (status: number) => {
+      let requests = 0;
+      server.use(
+        http.get(`${TEST_BASE_URL}/api/stored/prompt-blocks`, () => {
+          requests += 1;
+          // A 4xx surfaces at once: the client only retries server errors.
+          return requests === 1
+            ? HttpResponse.json(fewPromptBlocks)
+            : HttpResponse.json({ error: 'Reload failed' }, { status });
+        }),
+        http.get(`${TEST_BASE_URL}/api/system/packages`, () => HttpResponse.json(systemPackages)),
+      );
+      const { queryClient } = renderPage();
+      expect(await screen.findByText('Prompt Block 1')).not.toBeNull();
+
+      fireEvent(window, new Event('visibilitychange'));
+
+      // The reload has failed once the list's query holds the error; nothing else on the page fails.
+      await waitFor(() =>
+        expect(
+          queryClient.getQueryCache().findAll({ predicate: query => query.state.status === 'error' }),
+        ).toHaveLength(1),
+      );
+    };
+
+    it('keeps showing the blocks it has', async () => {
+      await reloadFailingWith(400);
+
+      expect(screen.queryByRole('heading', { name: 'Failed to load prompt blocks' })).toBeNull();
+      expect(screen.getByText('Prompt Block 1')).not.toBeNull();
+    });
+
+    it('asks to log in again when the session ended', async () => {
+      await reloadFailingWith(401);
+
+      expect(await screen.findByRole('heading', { name: 'Session Expired' })).not.toBeNull();
+      expect(screen.queryByText('Prompt Block 1')).toBeNull();
+    });
+
+    it('says the blocks are off limits when access was taken away', async () => {
+      await reloadFailingWith(403);
+
+      expect(await screen.findByRole('heading', { name: 'Permission Denied' })).not.toBeNull();
+      expect(screen.queryByText('Prompt Block 1')).toBeNull();
+    });
+  });
+
   describe('when there are more blocks than one page', () => {
     it('requests 50 blocks per page', async () => {
       usePagedPromptBlocks();

@@ -32,30 +32,26 @@ function getFileIcon(name: string): ReactNode {
     case 'tsx':
     case 'js':
     case 'jsx':
-      return <IconScript className="text-badge-blue-indicator" />;
+      return <IconScript tone="blue" />;
     case 'json':
-      return <IconFileText className="text-badge-amber-indicator" />;
+      return <IconFileText tone="amber" />;
     case 'md':
     case 'mdx':
-      return <IconFileText className="text-muted-foreground" />;
+      return <IconFileText tone="muted" />;
     case 'png':
     case 'jpg':
     case 'jpeg':
     case 'gif':
     case 'svg':
     case 'webp':
-      return <IconImages1 className="text-badge-purple-indicator" />;
+      return <IconImages1 tone="purple" />;
     default:
-      return <IconFileBend className="text-muted-foreground" />;
+      return <IconFileBend tone="muted" />;
   }
 }
 
 function getFolderIcon(isOpen: boolean): ReactNode {
-  return isOpen ? (
-    <IconFolderOpen className="text-badge-amber-indicator" />
-  ) : (
-    <IconFolder1 className="text-badge-amber-indicator" />
-  );
+  return isOpen ? <IconFolderOpen tone="amber" /> : <IconFolder1 tone="amber" />;
 }
 
 function insertNode(nodes: InMemoryFileNode[], parentId: string, newNode: InMemoryFileNode): InMemoryFileNode[] {

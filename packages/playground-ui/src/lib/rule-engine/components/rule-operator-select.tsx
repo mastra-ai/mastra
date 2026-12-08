@@ -52,9 +52,7 @@ export const RuleOperatorSelect: React.FC<RuleOperatorSelectProps> = ({ value, o
         {operatorList.map(operator => (
           <SelectItem key={operator} value={operator}>
             <span className="flex items-center gap-2">
-              <Icon size="xs" className="text-muted-foreground">
-                {OPERATOR_ICONS[operator]}
-              </Icon>
+              <Icon size="xs">{OPERATOR_ICONS[operator]}</Icon>
               {OPERATOR_LABELS[operator]}
             </span>
           </SelectItem>
