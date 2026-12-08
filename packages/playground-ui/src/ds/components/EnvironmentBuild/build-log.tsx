@@ -354,6 +354,11 @@ export function EnvironmentBuildLog({
       .filter(({ line }) => !line.paired || (line.result?.status === 'failed' && line.result.error))
       .map(({ view }) => view);
   }, [lines, live]);
+  // Times read as seconds since the log's first line, like the build's own clock.
+  const startedAt = useMemo(() => {
+    const first = viewLines?.find(line => line.timestamp)?.timestamp;
+    return first instanceof Date ? first : undefined;
+  }, [viewLines]);
   const shown = useMemo(
     () => viewLines?.filter(line => !line.level || levels.includes(line.level)),
     [viewLines, levels],
@@ -410,6 +415,7 @@ export function EnvironmentBuildLog({
               logs={shown}
               logIdMap={logIdMap}
               order="oldest-first"
+              timeSince={startedAt}
               wrap={false}
               nextPage={live ? 'older' : 'newer'}
               hasNextPage={canLoadMore}
