@@ -1735,11 +1735,14 @@ test('exports_correlated_release_metrics_and_private_traces', { timeout: 40_000 
       );
     }
     if (variant === 'beta') {
-      assert.ok(
-        trace.some(
-          event => event.event === '$ai_trace' && String(event.properties.$ai_span_name).includes('support-workflow'),
-        ),
-      );
+      const names = trace.map(event => event.properties.$ai_span_name);
+      for (const name of [
+        "workflow run: 'support-workflow'",
+        "workflow run: 'support-workflow-beta'",
+        "workflow step: 'support-workflow-beta-response'",
+      ]) {
+        assert.ok(names.includes(name), `Missing ${name} in ${JSON.stringify(names)}`);
+      }
     }
   }
   assert.equal(tracedExecutions.size, 2);

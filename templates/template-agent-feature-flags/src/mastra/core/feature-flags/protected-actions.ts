@@ -8,13 +8,14 @@ import { z } from 'zod';
 import { recordProtectedAction } from '../observability.ts';
 import { protectedStopSchema, type CriticalAdmission, type ProtectedStop } from './critical-control.ts';
 import { featureFlags } from '../../../configs/feature-flags.ts';
+import { supportWorkflowIds } from '../../../configs/support-settings.ts';
 import { checkCriticalFlag } from './posthog.ts';
 import { createFlagRequestContext } from './request-context.ts';
 import type { FlagSnapshot, FlagSubject } from './resolver.ts';
 
 export { protectedStopSchema, type ProtectedStop } from './critical-control.ts';
 export type ProtectedAction = 'document-analysis' | 'workflow-response';
-export const supportWorkflowIds = { stable: 'support-workflow-stable', beta: 'support-workflow-beta' } as const;
+export { supportWorkflowIds };
 export const supportWorkflowIdSchema = z.enum([supportWorkflowIds.stable, supportWorkflowIds.beta]);
 
 /** Converts a denied or uncertain permit into the public stop result. */

@@ -4,6 +4,9 @@ export const supportAgentIds = {
   beta: 'support-agent-v2',
 } as const;
 
+/** Registered workflow IDs selected by the support rollout. */
+export const supportWorkflowIds = { stable: 'support-workflow-stable', beta: 'support-workflow-beta' } as const;
+
 /** Models, prompt text and default generation budget used by the two support agents. */
 export const supportSettings = {
   models: {

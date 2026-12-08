@@ -13,7 +13,7 @@ import {
 } from '@mastra/core/observability';
 import { MastraPlatformExporter, MastraStorageExporter, Observability } from '@mastra/observability';
 import { PosthogExporter } from '@mastra/posthog';
-import { supportAgentIds, supportSettings } from '../../configs/support-settings.ts';
+import { supportAgentIds, supportSettings, supportWorkflowIds } from '../../configs/support-settings.ts';
 import { featureFlags, isSupportRollout } from '../../configs/feature-flags.ts';
 import { fallbackReasons, type FlagSnapshot } from './feature-flags/resolver.ts';
 import { criticalAdmissionFor } from '../../configs/support-admission.ts';
@@ -28,6 +28,11 @@ const supportSpanNames = new Set([
   "workflow run: 'support-workflow'",
   "workflow run: 'support-workflow' (resumed)",
   "workflow step: 'respond-to-support-request'",
+  ...Object.values(supportWorkflowIds).flatMap(id => [
+    `workflow run: '${id}'`,
+    `workflow run: '${id}' (resumed)`,
+    `workflow step: '${id}-response'`,
+  ]),
   "tool: 'document-analysis'",
   'support-protected-action',
 ]);
@@ -39,7 +44,7 @@ const dimensions: Record<string, readonly string[]> = {
   release_outcome: ['success', 'error', 'blocked', 'suspended'],
   release_effective_route: Object.values(supportAgentIds),
   release_boundary: ['entry', 'checkpoint'],
-  release_workflow: ['support-workflow-stable', 'support-workflow-beta'],
+  release_workflow: Object.values(supportWorkflowIds),
   release_checkpoint: ['document-analysis', 'workflow-response'],
   release_action: ['completed', 'blocked'],
   release_critical_outcome: ['allowed', 'stopped', 'uncertain', 'skipped'],
