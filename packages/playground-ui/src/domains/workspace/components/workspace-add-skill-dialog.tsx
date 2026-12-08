@@ -7,6 +7,8 @@ import {
 import type { SkillsShSkill } from '@mastra/react/hooks/workspace';
 import { useState, useCallback, useMemo } from 'react';
 import { useDebouncedCallback } from 'use-debounce';
+import { Badge } from '@/ds/components/Badge';
+import { Card, CardContent } from '@/ds/components/Card';
 import {
   Dialog,
   DialogAction,
@@ -33,7 +35,6 @@ import { IconPackage } from '@/ds/icons/central/IconPackage';
 import { IconSquareArrowTopRight } from '@/ds/icons/central/IconSquareArrowTopRight';
 import { GithubIcon } from '@/ds/icons/GithubIcon';
 import { SkillIcon } from '@/ds/icons/SkillIcon';
-import { raisedSurfaceStyle } from '@/ds/primitives/raised-surface';
 import { controlStateColorTransition } from '@/ds/primitives/transitions';
 import { quietTextHover } from '@/ds/primitives/typography';
 import { cn } from '@/lib/utils';
@@ -217,17 +218,11 @@ export function WorkspaceAddSkillDialog({
               <Txt as="p" variant="eyebrow" tone="muted" className="mb-2">
                 {hasSearchResults ? 'Search Results' : 'Popular Skills'}
               </Txt>
-              <ScrollArea className="flex-1 rounded-lg border border-border">
-                <ScrollAreaViewport
-                  className={
-                    !isLoadingPopular && !isSearching && displaySkills.length === 0
-                      ? 'flex flex-col [&>div]:flex [&>div]:flex-1 [&>div]:flex-col'
-                      : undefined
-                  }
-                >
+              <ScrollArea frame="border" className="flex-1">
+                <ScrollAreaViewport fill={!isLoadingPopular && !isSearching && displaySkills.length === 0}>
                   {isLoadingPopular || isSearching ? (
-                    <div className="flex items-center justify-center py-5">
-                      <Spinner className="text-muted-foreground" />
+                    <div className="flex items-center justify-center py-6">
+                      <Spinner tone="muted" />
                     </div>
                   ) : displaySkills.length === 0 ? (
                     <EmptyState
@@ -256,21 +251,16 @@ export function WorkspaceAddSkillDialog({
                             <div className="flex items-start justify-between gap-2">
                               <div className="min-w-0 flex-1">
                                 <div className="flex items-center gap-2">
-                                  <Txt as="span" variant="subheading" tone="ink" className="truncate">
+                                  <Txt as="span" variant="subheading" tone="ink" truncate>
                                     {skill.name}
                                   </Txt>
                                   {isInstalled && (
-                                    <Txt
-                                      as="span"
-                                      variant="meta"
-                                      className="inline-flex items-center gap-1 rounded bg-info-subtle px-1.5 py-0.5 text-info-subtle-foreground"
-                                    >
-                                      <IconCheckmark2Medium className="size-icon-xs" />
+                                    <Badge variant="info" emphasis="subtle" size="sm" icon={<IconCheckmark2Medium />}>
                                       Installed
-                                    </Txt>
+                                    </Badge>
                                   )}
                                 </div>
-                                <Txt as="p" variant="caption" tone="muted" className="truncate">
+                                <Txt as="p" variant="caption" tone="muted" truncate>
                                   {skill.topSource}
                                 </Txt>
                               </div>
@@ -302,10 +292,10 @@ export function WorkspaceAddSkillDialog({
                     <div className="border-b border-border bg-card p-4">
                       <div className="flex items-start gap-3">
                         <div className="rounded-lg bg-muted p-2">
-                          <SkillIcon className="size-icon-lg text-muted-foreground" />
+                          <SkillIcon tone="muted" className="size-icon-lg" />
                         </div>
                         <div className="min-w-0 flex-1">
-                          <Txt as="h3" variant="subheading" tone="ink" className="truncate">
+                          <Txt as="h3" variant="subheading" tone="ink" truncate>
                             {selectedSkill.name}
                           </Txt>
                           <div className="mt-1 flex items-center gap-3 text-muted-foreground">
@@ -339,7 +329,7 @@ export function WorkspaceAddSkillDialog({
 
                     {isLoadingPreview ? (
                       <div className="flex flex-1 items-center justify-center">
-                        <Spinner className="text-muted-foreground" />
+                        <Spinner tone="muted" />
                       </div>
                     ) : previewContent ? (
                       <ScrollArea className="flex-1">
@@ -376,25 +366,29 @@ export function WorkspaceAddSkillDialog({
           </div>
 
           {selectedSkill && writableMounts && writableMounts.length > 1 && (
-            <Field orientation="horizontal" className={cn(raisedSurfaceStyle, 'gap-3 rounded-lg p-3')}>
-              <IconFolder1 className="size-icon-md shrink-0 text-muted-foreground" />
-              <FieldLabel className="whitespace-nowrap">Install to</FieldLabel>
-              <Select value={installMount} onValueChange={setSelectedMount}>
-                <SelectTrigger className="flex-1">
-                  <SelectValue />
-                </SelectTrigger>
-                <SelectContent>
-                  {writableMounts.map(m => {
-                    const name = m.displayName ?? m.name ?? m.provider ?? 'unknown';
-                    return (
-                      <SelectItem key={m.path} value={m.path}>
-                        {name} ({m.path})
-                      </SelectItem>
-                    );
-                  })}
-                </SelectContent>
-              </Select>
-            </Field>
+            <Card>
+              <CardContent>
+                <Field orientation="horizontal">
+                  <IconFolder1 tone="muted" className="size-icon-md shrink-0" />
+                  <FieldLabel>Install to</FieldLabel>
+                  <Select value={installMount} onValueChange={setSelectedMount}>
+                    <SelectTrigger className="flex-1">
+                      <SelectValue />
+                    </SelectTrigger>
+                    <SelectContent>
+                      {writableMounts.map(m => {
+                        const name = m.displayName ?? m.name ?? m.provider ?? 'unknown';
+                        return (
+                          <SelectItem key={m.path} value={m.path}>
+                            {name} ({m.path})
+                          </SelectItem>
+                        );
+                      })}
+                    </SelectContent>
+                  </Select>
+                </Field>
+              </CardContent>
+            </Card>
           )}
         </DialogBody>
 

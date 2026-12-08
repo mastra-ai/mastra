@@ -247,9 +247,9 @@ function json(body: unknown, init?: ResponseInit) {
   return new Response(JSON.stringify(body), { status: 200, headers: { 'content-type': 'application/json' }, ...init });
 }
 
-function e2bLease(jwt = 'envd-token-1', provider = 'e2b') {
+function e2bLease(jwt = 'envd-token-1') {
   return json({
-    provider,
+    provider: 'e2b',
     sandboxId: 'sbx_1',
     providerResourceId: 'e2b_sbx_1',
     jwt,
@@ -266,7 +266,6 @@ describe('PlatformSandbox.filesystem', () => {
   let root: string;
 
   beforeEach(async () => {
-    vi.stubEnv('SANDBOX_PROVIDER', 'e2b');
     vi.stubEnv('MASTRA_WORKSPACE_PROXY_URL', 'https://proxy.test');
     root = await mkdtemp(join(tmpdir(), 'platform-sandbox-fs-'));
     await writeFile(join(root, 'a.txt'), 'hello');
@@ -518,23 +517,5 @@ describe('PlatformSandbox.filesystem', () => {
     await expect(sandbox.filesystem.readFile('/missing')).rejects.toBeInstanceOf(FileNotFoundError);
     await sandbox.filesystem.readFile('/a.txt');
     expect(fetchMock.mock.calls.filter(isLeaseCall)).toHaveLength(1);
-  });
-
-  it('has no filesystem on a Railway-backed sandbox, so callers use executeCommand', () => {
-    const sandbox = new PlatformSandbox({
-      accessToken: 'sk_test',
-      projectId: 'proj_123',
-      environmentId: 'env_123',
-      sandboxProvider: 'railway',
-      fetch: vi.fn() as unknown as typeof fetch,
-    });
-    expect(sandbox.filesystem).toBeUndefined();
-  });
-
-  it('rejects a lease that is not E2B on an E2B-configured sandbox', async () => {
-    const fetchMock = vi.fn().mockResolvedValueOnce(created()).mockResolvedValueOnce(e2bLease('jwt', 'railway'));
-    const { sandbox, leases } = makeSandbox(fetchMock);
-    await expect(sandbox.filesystem.readFile('/a.txt')).rejects.toThrow(/requires an E2B-backed sandbox.*"railway"/);
-    expect(leases).toEqual([]);
   });
 });

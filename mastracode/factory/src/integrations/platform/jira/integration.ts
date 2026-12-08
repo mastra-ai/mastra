@@ -1,13 +1,14 @@
 import type { RequestContext } from '@mastra/core/request-context';
 import type { ApiRoute } from '@mastra/core/server';
-
 import type { RouteAuth } from '../../../routes/route.js';
+
+import { assertNoRuleOverrides } from '../../../rules/event-rules.js';
 import type { FactoryProjectsStorage } from '../../../storage/domains/projects/base.js';
 import type { IntegrationContext, IntegrationTools } from '../../base.js';
 import { DEFAULT_ISSUE_RECONCILE_INTERVAL_MS } from '../../issue-reconcile-worker.js';
 import type { IssueReconciler } from '../../issue-reconciler.js';
-import type { JiraEventRules, JiraRuleOverrides } from '../../jira/default-rules.js';
-import { resolveJiraRules } from '../../jira/default-rules.js';
+import type { JiraEventRules } from '../../jira/default-rules.js';
+import { defaultJiraRules } from '../../jira/default-rules.js';
 import type { JiraIntakeScope } from '../../jira/intake-jql.js';
 import { attachJiraIssueReconciler } from '../../jira/issue-reconciler.js';
 import { jiraReconciliationInterval } from '../../jira/reconciliation-config.js';
@@ -26,8 +27,7 @@ const PLATFORM_JIRA_PROVIDER_CONFIG_KEY = 'jira';
 export interface PlatformJiraIntegrationConfig {
   /** The Connect client, or options to build one; defaults to the platform environment. */
   connect?: PlatformConnectOption;
-  /** Per-event replacements; omitted events retain defaults, null disables. */
-  rules?: JiraRuleOverrides;
+
 }
 
 export class PlatformJiraIntegration extends PlatformConnectIntegration {
@@ -44,7 +44,6 @@ export class PlatformJiraIntegration extends PlatformConnectIntegration {
   }
 
   constructor(config: PlatformJiraIntegrationConfig = {}) {
-    const rules = resolveJiraRules(config.rules);
     const intervalMs = jiraReconciliationInterval();
     super({
       id: 'jira',
@@ -55,7 +54,8 @@ export class PlatformJiraIntegration extends PlatformConnectIntegration {
       ...(intervalMs ? { reconcileIntervalMs: intervalMs } : {}),
       reconcileDefaultIntervalMs: DEFAULT_ISSUE_RECONCILE_INTERVAL_MS,
     });
-    this.#rules = rules;
+    assertNoRuleOverrides('PlatformJiraIntegration', config);
+    this.#rules = defaultJiraRules;
     this.#endpointHost = new URL(this.connect.baseUrl).host;
   }
 

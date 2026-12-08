@@ -396,6 +396,8 @@ export function getDynamicMemory(
                   threadTitle: true,
                   instruction: observerInstruction,
                   observeAttachments,
+                  // Reasoning read as user text in the Observer's history; Mastra Code leaves it out.
+                  observeReasoning: false,
                 },
                 reflection: {
                   bufferActivation: isResourceScope ? undefined : 1 / 2,

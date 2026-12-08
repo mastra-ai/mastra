@@ -12,6 +12,7 @@ import { WorkflowDebugStepControls } from './workflow-debug-step-controls';
 import { WorkflowRunData } from './workflow-run-data';
 import { WorkflowRunError } from './workflow-run-error';
 import { RunWorkflowHeader } from './workflow-run-header';
+import { WorkflowRunResourceIdContext } from './workflow-run-resource-id';
 import { WorkflowTriggerForm } from './workflow-trigger-form';
 import type { WorkflowTriggerFormProps } from './workflow-trigger-form';
 import { InitialWorkflowHeader } from './workflow-trigger-header';
@@ -39,14 +40,10 @@ export type WorkflowTriggerProps = Pick<
   paramsRunStatus?: WorkflowRunStatus;
   observeWorkflowStream?: (params: { workflowId: string; runId: string }) => void;
   requestContext: Record<string, any>;
-  runActionsSlot?: (ctx: WorkflowRunActionsContext) => ReactNode;
+  /** Next to the Run button, e.g. the run options. It can read and change the run's resource with `useWorkflowRunResourceId`. */
+  runActions?: ReactNode;
   canExecute: boolean;
 };
-
-export interface WorkflowRunActionsContext {
-  resourceId: string;
-  setResourceId: (resourceId: string) => void;
-}
 
 export function WorkflowTrigger({
   workflowId,
@@ -61,7 +58,7 @@ export function WorkflowTrigger({
   isCancellingWorkflowRun,
   cancelWorkflowRun,
   requestContext,
-  runActionsSlot,
+  runActions,
   canExecute: canExecuteWorkflow,
 }: WorkflowTriggerProps) {
   const {
@@ -155,8 +152,8 @@ export function WorkflowTrigger({
 
   if (isLoading) {
     return (
-      <ScrollArea className="h-[calc(100vh-126px)] px-4 pt-2 pb-4">
-        <div className="space-y-4">
+      <ScrollArea className="h-[calc(100vh-126px)]">
+        <div className="space-y-4 px-4 pt-2 pb-4">
           <Skeleton className="h-10" />
           <Skeleton className="h-10" />
         </div>
@@ -195,14 +192,16 @@ export function WorkflowTrigger({
   return (
     <div className="pt-3">
       <div>
-        {isSuspendedSteps && isStreamingWorkflow && (
-          <div className="-mt-5 flex items-center gap-2 border-b border-border bg-card px-5 py-2">
-            <Icon>
-              <IconLoadingCircle className="animate-spin text-foreground" />
-            </Icon>
-            <Txt>Resuming workflow</Txt>
-          </div>
-        )}
+        {isSuspendedSteps &&
+          isStreamingWorkflow && (
+            // Cancels the wrapper's pt-3 so the banner meets the panel's divider.
+            <div className="-mt-3 flex items-center gap-2 border-b border-border bg-card px-4 py-2">
+              <Icon>
+                <IconLoadingCircle spin tone="ink" />
+              </Icon>
+              <Txt>Resuming workflow</Txt>
+            </div>
+          )}
 
         {canExecuteWorkflow && (
           <WorkflowTriggerForm
@@ -220,22 +219,30 @@ export function WorkflowTrigger({
             headingSlot={headingSlot}
             leftActions={!paramsRunId ? <WorkflowDebugModeSwitch /> : undefined}
             submitButtonLabel={isStarting ? 'Starting…' : 'Run'}
-            submitActions={runActionsSlot?.({ resourceId, setResourceId })}
+            submitActions={
+              runActions ? (
+                <WorkflowRunResourceIdContext value={{ resourceId, setResourceId }}>
+                  {runActions}
+                </WorkflowRunResourceIdContext>
+              ) : undefined
+            }
           />
         )}
 
         {!canExecuteWorkflow && (
-          <Txt variant="caption" tone="muted" className="px-5 py-2">
-            You don't have permission to execute workflows.
-          </Txt>
+          <div className="px-4 py-2">
+            <Txt variant="caption" tone="muted">
+              You don't have permission to execute workflows.
+            </Txt>
+          </div>
         )}
 
         {hasFinished && streamResultToUse && (
-          <WorkflowRunError result={streamResultToUse} workflowError={workflowError} className="mx-5 mb-4" />
+          <WorkflowRunError result={streamResultToUse} workflowError={workflowError} className="mx-4 mb-4" />
         )}
 
         {isPausedDebug && canExecuteWorkflow && (
-          <div className="px-5 pt-3 pb-4">
+          <div className="px-4 pt-3 pb-4">
             <WorkflowDebugStepControls
               requestContext={requestContext}
               isStreaming={isStreamingWorkflow}
@@ -247,7 +254,7 @@ export function WorkflowTrigger({
         )}
 
         {showsCancelButton && (
-          <div data-testid="workflow-cancel-action" className="flex justify-end px-5 pt-3 pb-4">
+          <div data-testid="workflow-cancel-action" className="flex justify-end px-4 pt-3 pb-4">
             {cancelAction}
           </div>
         )}

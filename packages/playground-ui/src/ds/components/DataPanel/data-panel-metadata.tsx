@@ -23,11 +23,13 @@ export interface DataPanelMetaProps extends Omit<React.HTMLAttributes<HTMLElemen
   icon?: React.ReactNode;
   /** Shown on hover/focus; for a static (non-link) meta a string tooltip also becomes the accessible name. */
   tooltip?: React.ReactNode;
+  /** No side padding, for a meta that holds a pill of its own (a status `Badge`): the pill's edge is the meta's. */
+  flush?: boolean;
   children: React.ReactNode;
   'data-testid'?: string;
 }
 
-export function DataPanelMeta({ as, icon, tooltip, children, className, ...props }: DataPanelMetaProps) {
+export function DataPanelMeta({ as, icon, tooltip, flush = false, children, className, ...props }: DataPanelMetaProps) {
   const Root = as ?? 'span';
   const isInteractive = Boolean(as || props.href || props.to || props.onClick);
 
@@ -39,8 +41,9 @@ export function DataPanelMeta({ as, icon, tooltip, children, className, ...props
       className={cn(
         // Same box as a `size="sm"` ghost `Button` (e.g. `TraceIdButton`), so pills line up
         // with the heading and the trace ID on the same header row.
-        'inline-flex min-w-0 items-center gap-1.5 overflow-hidden rounded-full px-2',
+        'inline-flex min-w-0 items-center gap-1.5 overflow-hidden rounded-full',
         controlSizeClasses.sm,
+        flush ? 'px-0' : 'px-2',
         controlStateColorTransition,
         isInteractive
           ? cn(quietTextHover, 'cursor-pointer hover:bg-fill-subtle active:bg-fill')
