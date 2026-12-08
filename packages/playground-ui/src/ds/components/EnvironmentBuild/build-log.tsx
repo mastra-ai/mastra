@@ -214,9 +214,7 @@ function StepContent({
               />
             }
           />
-          <TooltipContent side="top">
-            Loaded from cache: nothing this step uses changed since an earlier build
-          </TooltipContent>
+          <TooltipContent side="top">Cached</TooltipContent>
         </Tooltip>
       )}
       {repoStep ? (
