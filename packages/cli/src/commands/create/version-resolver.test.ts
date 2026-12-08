@@ -7,8 +7,29 @@ vi.mock('execa');
 
 const mockedExeca = vi.mocked(execa);
 
+const REGISTRY_ENV_NAMES = [
+  'pnpm_config_registry',
+  'PNPM_CONFIG_REGISTRY',
+  'npm_config_registry',
+  'NPM_CONFIG_REGISTRY',
+] as const;
+
+const savedRegistryEnv = new Map<string, string | undefined>();
+
 beforeEach(() => {
   mockedExeca.mockReset();
+  for (const name of REGISTRY_ENV_NAMES) {
+    savedRegistryEnv.set(name, process.env[name]);
+    delete process.env[name];
+  }
+});
+
+afterEach(() => {
+  for (const name of REGISTRY_ENV_NAMES) {
+    const value = savedRegistryEnv.get(name);
+    if (value === undefined) delete process.env[name];
+    else process.env[name] = value;
+  }
 });
 
 describe('resolveMastraPackageVersions', () => {
@@ -114,41 +135,30 @@ describe('resolveMastraPackageVersions', () => {
   }
 
   describe('pnpm_config_registry forwarding', () => {
-    const names = [
-      'pnpm_config_registry',
-      'PNPM_CONFIG_REGISTRY',
-      'npm_config_registry',
-      'NPM_CONFIG_REGISTRY',
-    ] as const;
-    const saved = new Map<string, string | undefined>();
-
-    beforeEach(() => {
-      for (const name of names) {
-        saved.set(name, process.env[name]);
-        delete process.env[name];
-      }
-    });
-
-    afterEach(() => {
-      for (const name of names) {
-        const value = saved.get(name);
-        if (value === undefined) delete process.env[name];
-        else process.env[name] = value;
-      }
-    });
-
-    it('forwards pnpm_config_registry as npm_config_registry to npm view', async () => {
+    it('forwards pnpm_config_registry to both npm_config_registry and NPM_CONFIG_REGISTRY in the spawned child process', async () => {
+      const { execa: realExeca } = await vi.importActual<typeof import('execa')>('execa');
       const previewRegistry = 'https://us-central1-npm.pkg.dev/mastra-cloud/mastra-npm-virtual/';
       process.env.pnpm_config_registry = previewRegistry;
       process.env.NPM_CONFIG_REGISTRY = 'https://registry.npmjs.org/';
-      mockedExeca.mockResolvedValue({ stdout: '0.0.0-snap-20261207151247\n' } as never);
+      let childEnv: { lower?: string; upper?: string } | undefined;
+
+      mockedExeca.mockImplementationOnce((async (_cmd: string, _args: string[], options?: Record<string, unknown>) => {
+        const { stdout } = await realExeca(
+          process.execPath,
+          [
+            '-e',
+            'console.log(JSON.stringify({ lower: process.env.npm_config_registry, upper: process.env.NPM_CONFIG_REGISTRY }))',
+          ],
+          options,
+        );
+        childEnv = JSON.parse(stdout);
+        return { stdout: '0.0.0-snap-20261207151247\n' };
+      }) as never);
 
       const result = await resolveMastraPackageVersions(['@mastra/core'], 'snap');
 
       expect(result).toEqual({ '@mastra/core': '0.0.0-snap-20261207151247' });
-      const callOptions = mockedExeca.mock.calls[0]?.[2] as { env?: NodeJS.ProcessEnv } | undefined;
-      expect(callOptions?.env?.npm_config_registry).toBe(previewRegistry);
-      expect(callOptions?.env?.NPM_CONFIG_REGISTRY).toBeUndefined();
+      expect(childEnv).toEqual({ lower: previewRegistry, upper: previewRegistry });
     });
   });
 });

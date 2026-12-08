@@ -49,8 +49,11 @@ function selectMatchingDistTag(version: string, output: string): string | undefi
 function npmRegistryEnv(): NodeJS.ProcessEnv | undefined {
   const pnpmRegistry = process.env.pnpm_config_registry || process.env.PNPM_CONFIG_REGISTRY;
   if (!pnpmRegistry) return undefined;
-  const { NPM_CONFIG_REGISTRY: _ignored, ...rest } = process.env;
-  return { ...rest, npm_config_registry: pnpmRegistry };
+  return {
+    ...process.env,
+    npm_config_registry: pnpmRegistry,
+    NPM_CONFIG_REGISTRY: pnpmRegistry,
+  };
 }
 
 export async function getCreateVersionTag(version: string): Promise<string> {

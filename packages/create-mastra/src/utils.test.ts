@@ -28,8 +28,28 @@ describe('getPackageVersion', () => {
 });
 
 describe('getCreateVersionTag', () => {
+  const registryEnvNames = [
+    'pnpm_config_registry',
+    'PNPM_CONFIG_REGISTRY',
+    'npm_config_registry',
+    'NPM_CONFIG_REGISTRY',
+  ] as const;
+  const savedRegistryEnv = new Map<string, string | undefined>();
+
   beforeEach(() => {
     vi.restoreAllMocks();
+    for (const name of registryEnvNames) {
+      savedRegistryEnv.set(name, process.env[name]);
+      delete process.env[name];
+    }
+  });
+
+  afterEach(() => {
+    for (const name of registryEnvNames) {
+      const value = savedRegistryEnv.get(name);
+      if (value === undefined) delete process.env[name];
+      else process.env[name] = value;
+    }
   });
 
   it.each([
@@ -108,39 +128,32 @@ describe('getCreateVersionTag', () => {
   });
 
   describe('pnpm_config_registry forwarding', () => {
-    const names = [
-      'pnpm_config_registry',
-      'PNPM_CONFIG_REGISTRY',
-      'npm_config_registry',
-      'NPM_CONFIG_REGISTRY',
-    ] as const;
-    const saved = new Map<string, string | undefined>();
-
-    beforeEach(() => {
-      for (const name of names) {
-        saved.set(name, process.env[name]);
-        delete process.env[name];
-      }
-    });
-
-    afterEach(() => {
-      for (const name of names) {
-        const value = saved.get(name);
-        if (value === undefined) delete process.env[name];
-        else process.env[name] = value;
-      }
-    });
-
-    it('forwards pnpm_config_registry as npm_config_registry to npm dist-tag ls', async () => {
+    it('forwards pnpm_config_registry to both npm_config_registry and NPM_CONFIG_REGISTRY in the spawned child process', async () => {
+      const { x: realX } = await vi.importActual<typeof import('tinyexec')>('tinyexec');
       const previewRegistry = 'https://us-central1-npm.pkg.dev/mastra-cloud/mastra-npm-virtual/';
       process.env.pnpm_config_registry = previewRegistry;
       process.env.NPM_CONFIG_REGISTRY = 'https://registry.npmjs.org/';
-      mockDistTags('feat-key: 0.0.0-feat-key-20261207151247');
+      let childEnv: { lower?: string; upper?: string } | undefined;
+
+      vi.mocked(x).mockImplementationOnce((async (
+        _cmd: string,
+        _args?: string[],
+        options?: Parameters<typeof realX>[2],
+      ) => {
+        const { stdout } = await realX(
+          process.execPath,
+          [
+            '-e',
+            'console.log(JSON.stringify({ lower: process.env.npm_config_registry, upper: process.env.NPM_CONFIG_REGISTRY }))',
+          ],
+          options,
+        );
+        childEnv = JSON.parse(stdout);
+        return { stdout: 'feat-key: 0.0.0-feat-key-20261207151247' } as Awaited<ReturnType<typeof x>>;
+      }) as never);
 
       await expect(getCreateVersionTag('0.0.0-feat-key-20261207151247')).resolves.toBe('feat-key');
-      const callOptions = vi.mocked(x).mock.calls[0]?.[2] as { nodeOptions?: { env?: NodeJS.ProcessEnv } } | undefined;
-      expect(callOptions?.nodeOptions?.env?.npm_config_registry).toBe(previewRegistry);
-      expect(callOptions?.nodeOptions?.env?.NPM_CONFIG_REGISTRY).toBeUndefined();
+      expect(childEnv).toEqual({ lower: previewRegistry, upper: previewRegistry });
     });
   });
 });
