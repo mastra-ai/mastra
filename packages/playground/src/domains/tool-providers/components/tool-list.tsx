@@ -37,7 +37,7 @@ export function ToolList({ providerId, toolkit, selectedIds, onToggle }: ToolLis
 
   return (
     <div className="grid h-full grid-rows-[auto_1fr] overflow-hidden">
-      <div className="border-b border-border px-3 py-2.5">
+      <div className="border-b border-border p-3">
         <SearchInput
           label="Search tools"
           size="sm"
@@ -88,7 +88,7 @@ export function ToolList({ providerId, toolkit, selectedIds, onToggle }: ToolLis
                       : undefined
                   }
                   className={cn(
-                    'flex items-start gap-3 rounded-md state-layer px-3 py-2.5',
+                    'flex items-start gap-3 rounded-md state-layer p-3',
                     onToggle && 'cursor-pointer',
                     isSelected && 'bg-fill-hover',
                   )}
@@ -111,7 +111,7 @@ export function ToolList({ providerId, toolkit, selectedIds, onToggle }: ToolLis
                       {toolkit === undefined && tool.toolkit && <Badge>{tool.toolkit}</Badge>}
                     </div>
                     {tool.description && (
-                      <Txt variant="caption" tone="muted" className="line-clamp-2">
+                      <Txt variant="caption" tone="muted" lines={2}>
                         {tool.description}
                       </Txt>
                     )}

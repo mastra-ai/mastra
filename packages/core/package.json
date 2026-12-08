@@ -1,6 +1,6 @@
 {
   "name": "@mastra/core",
-  "version": "1.88.0-alpha.4",
+  "version": "1.88.0-alpha.7",
   "license": "Apache-2.0",
   "type": "module",
   "main": "dist/index.js",
@@ -410,6 +410,16 @@
       "require": {
         "types": "./dist/memory/index.d.ts",
         "default": "./dist/memory/index.cjs"
+      }
+    },
+    "./memory/internal": {
+      "import": {
+        "types": "./dist/memory/internal.d.ts",
+        "default": "./dist/memory/internal.js"
+      },
+      "require": {
+        "types": "./dist/memory/internal.d.ts",
+        "default": "./dist/memory/internal.cjs"
       }
     },
     "./observability": {

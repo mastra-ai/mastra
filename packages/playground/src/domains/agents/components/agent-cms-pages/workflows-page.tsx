@@ -112,7 +112,7 @@ export function WorkflowsPage() {
                 const isDisabled = readOnly || !isSelected;
 
                 return (
-                  <Entity key={workflow.value} className="bg-nested">
+                  <Entity key={workflow.value} surface="nested">
                     <EntityContent>
                       <EntityName>{workflow.label}</EntityName>
                       <EntityDescription>

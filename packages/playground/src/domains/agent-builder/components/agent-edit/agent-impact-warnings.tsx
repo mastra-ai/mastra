@@ -58,7 +58,7 @@ export const AgentImpactWarnings = ({ agentId, variant, enabled = true }: AgentI
           <Txt as="p" variant="column">
             {copy.dependents}
           </Txt>
-          <ul className="mt-1 list-disc pl-5">
+          <ul className="mt-1 list-disc pl-4">
             {visible.map(dep => (
               <li key={dep.id} data-testid="agent-impact-dependent">
                 <Txt as="span" variant="caption" className="block">

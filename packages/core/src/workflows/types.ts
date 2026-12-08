@@ -721,6 +721,19 @@ export interface WorkflowOptions<TStorageVersion extends 1 | 2 = 1> {
   watchExecutionLoss?: (requestContext: RequestContext, runId: string, onLost: (error: Error) => void) => () => void;
 
   /**
+   * Whether a run of this workflow that is nested in another run publishes its
+   * end, suspend and failure to the `workflows-finish` topic. Defaults to `true`:
+   * a caller can resume a nested run by its own run id and wait for its result
+   * there. Set to `false` when nothing ever waits on the nested run itself. The
+   * parent still receives the outcome, which travels on the `workflows` topic.
+   * Evented engine only.
+   *
+   * @internal Set by durable agent workflows, whose finish events carry the
+   * whole conversation once per model step.
+   */
+  publishNestedFinish?: boolean;
+
+  /**
    * Transforms the run snapshot immediately before it is persisted.
    * Called at every snapshot persist site (both engines). Must be a pure
    * function returning JSON-safe data — the snapshot may cross a pubsub

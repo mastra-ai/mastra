@@ -7,7 +7,7 @@ description: "Browse Deep Infra model IDs, capabilities, context windows, and pr
 
 # <img src="https://models.dev/logos/deepinfra.svg" alt="Deep Infra logo" className="inline w-8 h-8 mr-2 align-middle dark:invert dark:brightness-0 dark:contrast-200" />Deep Infra
 
-Access 80 Deep Infra models through Mastra's model router. Authentication is handled automatically using the `DEEPINFRA_API_KEY` environment variable.
+Access 81 Deep Infra models through Mastra's model router. Authentication is handled automatically using the `DEEPINFRA_API_KEY` environment variable.
 
 Learn more in the [Deep Infra documentation](https://deepinfra.com/models).
 
@@ -316,6 +316,18 @@ for await (const chunk of stream.textStream) {
     "outputCost": 0.18
   },
   {
+    "model": "deepinfra/inclusionAI/Ling-3.2-flash",
+    "imageInput": true,
+    "audioInput": false,
+    "videoInput": true,
+    "toolUsage": true,
+    "reasoning": true,
+    "contextWindow": 262144,
+    "maxOutput": 32768,
+    "inputCost": 0.3,
+    "outputCost": 0.9
+  },
+  {
     "model": "deepinfra/inclusionAI/LingSante-3.1-air-VL",
     "imageInput": true,
     "audioInput": false,
@@ -324,8 +336,8 @@ for await (const chunk of stream.textStream) {
     "reasoning": true,
     "contextWindow": 131072,
     "maxOutput": 32768,
-    "inputCost": 0.06,
-    "outputCost": 0.18
+    "inputCost": 0.12,
+    "outputCost": 0.36
   },
   {
     "model": "deepinfra/meta-llama/Llama-3.3-70B-Instruct-Turbo",

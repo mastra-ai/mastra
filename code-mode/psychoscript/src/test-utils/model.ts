@@ -1,10 +1,27 @@
 /** Scripted models and stream helpers for the agent-level suites. */
-import { MockLanguageModelV2, convertArrayToReadableStream } from '@internal/ai-sdk-v5/test';
+import { MockLanguageModelV2 } from '@internal/ai-sdk-v5/test';
 
 export type PromptMessage = { role: string; content: unknown };
 export type ModelCall = { prompt: PromptMessage[]; tools: Array<{ name: string }> };
 
 const usage = { inputTokens: 1, outputTokens: 1, totalTokens: 2 };
+
+/**
+ * Streams `parts` with a gap before each one, as a real provider does. The agent runs a tool as soon
+ * as its call arrives, before the step's message joins the conversation, and a stream handed over
+ * all at once hides that ordering (#32731).
+ */
+function paced(parts: unknown[], gapMs = 10) {
+  return new ReadableStream({
+    async start(controller) {
+      for (const part of parts) {
+        await new Promise(resolve => setTimeout(resolve, gapMs));
+        controller.enqueue(part);
+      }
+      controller.close();
+    },
+  });
+}
 
 /**
  * A model that calls `execute` with `code` on its first turn and answers once it sees a tool result.
@@ -28,11 +45,11 @@ export function programModel(code: string, toolCallId = 'call-exec') {
             { type: 'finish', finishReason: 'tool-calls', usage },
           ];
       return {
-        stream: convertArrayToReadableStream([
+        stream: paced([
           { type: 'stream-start', warnings: [] },
           { type: 'response-metadata', id: `r-${calls.length}`, modelId: 'mock', timestamp: new Date(0) },
           ...parts,
-        ] as any[]),
+        ]),
         rawCall: { rawPrompt: null, rawSettings: {} },
         warnings: [],
       };
@@ -68,11 +85,11 @@ export function scriptedModel(script: (prompt: PromptMessage[], callIndex: numbe
               { type: 'finish', finishReason: 'tool-calls', usage },
             ];
       return {
-        stream: convertArrayToReadableStream([
+        stream: paced([
           { type: 'stream-start', warnings: [] },
           { type: 'response-metadata', id: `r-${calls.length}`, modelId: 'mock', timestamp: new Date(0) },
           ...parts,
-        ] as any[]),
+        ]),
         rawCall: { rawPrompt: null, rawSettings: {} },
         warnings: [],
       };

@@ -73,8 +73,8 @@ export function WorkspaceTree() {
           if (row.kind === 'error') {
             return (
               <>
-                <IconExclamationCircle className="size-icon-xs shrink-0 text-destructive-foreground" />
-                <Txt as="span" variant="caption" tone="muted" className="truncate">
+                <IconExclamationCircle tone="destructive" className="size-icon-xs shrink-0" />
+                <Txt as="span" variant="caption" tone="muted" truncate>
                   {describeWorkspaceError(row.error, 'Could not load folder.')}
                 </Txt>
               </>
@@ -147,9 +147,14 @@ function DeleteDialog({ entry, onClose }: { entry?: WorkspaceEntryRef; onClose: 
   );
 }
 
+/** Bars in line with the rows' icons: past each row's chevron slot (size-3) and gap-1.5. */
 function TreeSkeleton() {
   return (
-    <div data-testid="workspace-tree-skeleton" aria-busy="true" className="flex flex-col gap-2 py-2 pl-[18px]">
+    <div
+      data-testid="workspace-tree-skeleton"
+      aria-busy="true"
+      className="flex flex-col gap-2 py-2 pl-[calc(var(--spacing)*3+var(--spacing)*1.5)]"
+    >
       <Skeleton className="h-4 w-3/4" />
       <Skeleton className="h-4 w-1/2" />
       <Skeleton className="h-4 w-2/3" />

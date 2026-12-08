@@ -32,7 +32,7 @@ export function WorkspaceFilePath() {
   if (!activeFilePath) return null;
 
   return (
-    <Txt as="span" variant="body-sm" font="mono" tone="muted" className="truncate" data-testid="workspace-file-path">
+    <Txt as="span" variant="body-sm" font="mono" tone="muted" truncate data-testid="workspace-file-path">
       {activeFilePath}
     </Txt>
   );

@@ -517,11 +517,21 @@ Deletes an environment.
 mastra env delete <env>
 ```
 
-`<env>` can be an environment name, slug, or ID. The CLI prompts for confirmation unless `--yes` is passed.
+`<env>` can be an environment name, slug, or ID. The CLI prompts for confirmation unless `--yes` is passed. If the environment can still be restored, the CLI then prints the date until which [`mastra env restore`](#mastra-env-restore) can bring it back, and the command to do it. If the platform removed it immediately, it prints neither and the environment can't be restored.
 
 #### `-y, --yes`
 
 Skip the confirmation prompt.
+
+### `mastra env restore`
+
+Restores a deleted environment before its undo window closes.
+
+```bash
+mastra env restore <environmentId>
+```
+
+`mastra env list` leaves deleted environments out, so pass the ID from the restore command that `mastra env delete` printed rather than a name.
 
 ### `mastra env restart`
 
@@ -532,6 +542,8 @@ mastra env restart <env>
 ```
 
 `<env>` can be an environment name, slug, or ID. Fails with a conflict error if the environment has never been deployed.
+
+The command waits until the restarted service is running before reporting that saved env vars are live. It exits with an error if the restart fails or its status can't be confirmed.
 
 ### `mastra env vars pull`
 
@@ -573,6 +585,18 @@ Store every variable in the command as a secret, which is write-only and deliver
 #### `--config`
 
 Store every variable in the command as config, which stays readable and is stored on the hosting provider. Converting an existing secret into config requires passing its value in the same command, because the platform can't read the stored secret back.
+
+### `mastra env vars unset`
+
+Removes env vars from an environment, leaving every other variable at its stored value, secrets included. The change applies on the next deploy or `mastra env restart`.
+
+```bash
+mastra env vars unset <env> OLD_FLAG LEGACY_URL
+```
+
+`<env>` can be an environment name, slug, or ID, and can be omitted when the project has exactly one environment. When it's omitted, a first variable name that matches an environment's name, slug, or ID is read as the environment, so pass the environment explicitly in that case. The command fails without changing anything if one of the variables isn't set.
+
+Projects that still read env vars from legacy project settings can't change them with the CLI. The command refuses before changing anything; remove the variable in the Mastra dashboard instead.
 
 ### `mastra env db`
 
@@ -1118,6 +1142,281 @@ Use the [`list`](#list) command to get the correct ID.
 ### `list`
 
 List all available scorer templates. Use the ID for the `add` command.
+
+## Mastra platform commands
+
+`mastra projects`, `mastra agents`, `mastra memory`, `mastra knowledge`, `mastra filesystems`, `mastra sandboxes`, `mastra browsers`, `mastra datasets`, and `mastra gateway` manage a project on Mastra platform: the project itself, its managed agents, the hosted Memory, Knowledge, file systems, sandboxes, and browsers agents use, its datasets and experiments, and its Mastra Gateway keys. Environments and databases are managed with [`mastra env`](#mastra-env).
+
+These commands act as the signed-in user (run [`mastra auth login`](#mastra-auth-login) first, or set `MASTRA_API_TOKEN` in CI). The organization comes from `--org`, then `MASTRA_ORG_ID`, then the current organization. The project comes from `--project <id|slug>`, then `MASTRA_PROJECT_ID`, then the `.mastra-project.json` file in the current directory.
+
+Every option is available as a flag, and the commands run unattended in scripts and CI. The exceptions are deletes that can't be undone: `projects delete`, `agents delete`, `memory delete`, `knowledge delete`, `filesystems delete`, `datasets delete`, and `datasets experiments delete`. They ask you to confirm unless you pass `--yes`. Without `--yes` they fail and delete nothing when they can't ask: when stdin or stdout isn't a terminal, in CI, or with `--json`. `memory create`, `knowledge create`, and `filesystems create` wait until the resource is ready and exit with an error if provisioning fails. They also take `--no-wait`, which returns as soon as the request is accepted. Pass `--json` to print machine-readable output from every command except `agents chat`, which always prints the conversation as text, and `datasets experiments compare`, which always prints JSON.
+
+Creating and deleting Memory and Knowledge instances requires the `admin` role in the organization.
+
+## `mastra projects`
+
+Manages the organization's projects.
+
+```bash
+mastra projects list
+mastra projects create "Support Desk" --region eu
+mastra projects delete <project> [--yes]
+```
+
+`projects create` prints the new project's ID as `MASTRA_PROJECT_ID`. `projects delete` takes the project's ID or slug and deletes the project and everything in it. It asks you to confirm first. Pass `--yes` to skip the prompt, which scripts and CI need.
+
+## `mastra agents`
+
+Creates and runs managed agents in the current project.
+
+### `mastra agents setup`
+
+Sets the current project up to run managed agents and waits until it's ready. [`mastra agents create`](#mastra-agents-create) runs this step for you when the project isn't set up yet.
+
+```bash
+mastra agents setup
+```
+
+### `mastra agents create`
+
+Creates a managed agent and prints its ID.
+
+```bash
+mastra agents create --name Support --instructions "Answer billing questions." --model __MASTRA_GATEWAY_ANTHROPIC_MODEL_SONNET__
+```
+
+#### `--name`
+
+Agent name. Required.
+
+#### `--instructions`
+
+System instructions. Required.
+
+#### `--description`
+
+Agent description.
+
+#### `--model`
+
+Gateway model as `provider/model`. Defaults to `__MANAGED_AGENT_DEFAULT_MODEL__`.
+
+#### `--connection`
+
+ID of a Connect connection whose tools the agent can use. Repeat the flag for more than one.
+
+#### `--skill`
+
+ID of a stored skill to attach. Repeat the flag for more than one.
+
+#### `--builtin-tool`
+
+Built-in Platform tool to enable, for example `list_agents`. Repeat the flag for more than one.
+
+#### `--no-code-mode`
+
+Exposes the agent's tools directly instead of through code mode.
+
+### `mastra agents list`
+
+Lists the project's managed agents.
+
+### `mastra agents show`
+
+Prints a managed agent's name, description, model, tools, and instructions.
+
+```bash
+mastra agents show <agentId>
+```
+
+### `mastra agents update`
+
+Changes a managed agent. Only the fields you pass change.
+
+```bash
+mastra agents update <agentId> --instructions "Answer billing and refund questions."
+```
+
+Takes the same flags as [`mastra agents create`](#mastra-agents-create), all optional, plus `--code-mode` to switch code mode back on. `--connection`, `--skill`, and `--builtin-tool` replace the agent's whole list, so pass every value it should keep.
+
+### `mastra agents threads`
+
+Lists an end user's conversation threads with a managed agent, most recent first.
+
+```bash
+mastra agents threads <agentId> --resource user-1
+```
+
+### `mastra agents messages`
+
+Prints the messages in a conversation thread.
+
+```bash
+mastra agents messages <agentId> <threadId> --resource user-1
+```
+
+`--resource` must be the end user the thread belongs to.
+
+### `mastra agents delete`
+
+Deletes a managed agent with its stored files. A deleted agent can't be restored. The command asks you to confirm unless you pass `--yes`.
+
+```bash
+mastra agents delete <agentId> [--yes]
+```
+
+### `mastra agents run`
+
+Sends a message to a managed agent and streams its reply to stdout.
+
+```bash
+mastra agents run <agentId> "Where is my invoice?" --resource user-1 --thread thread-1
+```
+
+#### `--resource`
+
+End user the agent acts for. Required.
+
+#### `--thread`
+
+Conversation thread to continue or start. When set, the conversation is saved to memory under `--resource`.
+
+### `mastra agents chat`
+
+Chats with a managed agent. Each line you type is sent as a message, and the replies stream back. The whole conversation stays in one memory thread. Type `/exit` or press Ctrl+D to leave, and the CLI prints the command to continue the same conversation later. That command keeps the `--org` and `--project` you passed.
+
+```bash
+mastra agents chat <agentId> --resource user-1
+```
+
+Without a terminal, `chat` reads one message per line from stdin and prints only the replies. It also prints only the replies when stdout is redirected:
+
+```bash
+printf 'Where is my invoice?\nIt was for March\n' | mastra agents chat <agentId> --resource user-1
+```
+
+#### `--resource`
+
+End user the agent acts for. Defaults to `cli-` followed by your OS user name.
+
+#### `--thread`
+
+Conversation thread to continue. Defaults to a new thread.
+
+## `mastra memory`
+
+Provisions hosted Memory instances. `memory create` prints the instance ID as `MASTRA_MEMORY_INSTANCE_ID`. Pass `--env` to scope an instance to one environment. `memory delete` also deletes the data stored in the instance and can't be undone, so it asks you to confirm. Pass `--yes` to skip the prompt.
+
+```bash
+mastra memory list
+mastra memory create support-memory --env production
+mastra memory delete <instanceId> [--yes]
+```
+
+## `mastra knowledge`
+
+Provisions hosted Knowledge instances. `knowledge create` prints the instance ID as `MASTRA_KNOWLEDGE_INSTANCE_ID`. `knowledge delete` also deletes the data stored in the instance and can't be undone, so it asks you to confirm. Pass `--yes` to skip the prompt.
+
+```bash
+mastra knowledge list
+mastra knowledge create
+mastra knowledge delete <instanceId> [--yes]
+```
+
+## `mastra filesystems`
+
+Provisions file systems. A file system belongs to an environment: pass `--env`, or the CLI uses the production environment.
+
+```bash
+mastra filesystems list --env staging
+mastra filesystems create uploads --env staging
+mastra filesystems delete <filesystemId> [--yes]
+```
+
+## `mastra sandboxes`
+
+Starts sandboxes and runs commands in them. A sandbox belongs to an environment: pass `--env`, or the CLI uses the production environment.
+
+```bash
+mastra sandboxes create --idle-timeout 30
+mastra sandboxes list
+mastra sandboxes exec <sandboxId> --cwd /home/user --var DEBUG=1 -- ls -la
+mastra sandboxes destroy <sandboxId>
+```
+
+`sandboxes create` also accepts `--public-ports`, which lets anyone with a port's URL reach it without signing in, and `--network-isolation ISOLATED|PRIVATE`.
+
+Sandboxes run on E2B. `sandboxes exec` runs the command placed after `--` through Mastra Platform, with each word passed as typed. For pipes or other shell syntax, run it through a shell: `-- sh -c 'ls -la | wc -l'`. It prints the output when the command finishes and exits with the command's exit code. Pass `--var KEY=VALUE` (repeatable) to set environment variables for the command, and `--timeout <seconds>` to stop it after that many seconds, in which case the exit code is `124`. Output that's too long arrives cut short, with a note on stderr and `"truncated": true` in `--json` output. A sandbox ID that doesn't exist fails the command rather than starting a new sandbox. `sandboxes list` hides destroyed sandboxes unless you pass `--all`.
+
+## `mastra browsers`
+
+Starts and inspects hosted browser sessions. A session belongs to an environment: pass `--env`, or the CLI uses the production environment. To give an agent a hosted browser, use `createBrowser()` from [`@mastra/platform`](/integrations/browsers/mastra-platform) instead.
+
+```bash
+mastra browsers create --idle-timeout 600 --viewport 1280x720 --record
+mastra browsers live-view <sessionId>
+mastra browsers cdp-url <sessionId> --ttl 60
+mastra browsers activity <sessionId> --limit 50
+mastra browsers recordings <sessionId>
+mastra browsers end <sessionId>
+```
+
+A session ends after `--idle-timeout` seconds without a connection (default 300), after `--max-duration` seconds, or with `browsers end`. `browsers create` also accepts `--stealth`, where the provider supports it. It returns without waiting, so the session can still be `starting`: check `browsers show` for `running` before asking for a `cdp-url` or `live-view`.
+
+`browsers live-view` prints a URL to watch the session. Pass `--interactive` to let the viewer interact with the page as well. Some providers, such as Browserbase, only offer an interactive live view, so they need `--interactive`. `browsers cdp-url` prints a Chrome DevTools Protocol URL that tools such as Playwright can connect to. Anyone with either URL can reach the browser until it expires.
+
+`browsers list` hides ended and failed sessions unless you pass `--all`. `browsers show`, `browsers usage --days <days>`, and `browsers capabilities` print a session, the environment's browser usage, and what hosted browsers support in the project.
+
+## `mastra datasets`
+
+Manages the project's datasets and reads the experiments run on them.
+
+```bash
+mastra datasets create "Support questions" --description "Billing FAQ"
+mastra datasets items add <datasetId> --file items.jsonl
+mastra datasets items add <datasetId> --input "Where is my invoice?" --ground-truth "Billing > Invoices"
+mastra datasets items list <datasetId> --search invoice
+mastra datasets items delete <datasetId> <itemId>
+mastra datasets list
+mastra datasets show <datasetId>
+mastra datasets delete <datasetId> [--yes]
+```
+
+`items add --file` reads a JSON array or a JSONL file of items, each an object with an `input` and optionally a `groundTruth`. `--input` and `--ground-truth` add one item; their values are parsed as JSON when they're valid JSON and kept as text otherwise. Deleting items creates a new dataset version, and earlier versions keep them. Pass `--dataset-version <version>` to `items list` to see the items as they were at that version.
+
+```bash
+mastra datasets experiments list <datasetId>
+mastra datasets experiments show <experimentId>
+mastra datasets experiments results <experimentId> --status needs-review
+mastra datasets experiments compare <experimentId> <experimentId> --baseline <experimentId>
+mastra datasets experiments delete <experimentId> [--yes]
+```
+
+`experiments compare` compares the scores of experiments run on the same dataset, item by item, and prints the comparison as JSON. `items list`, `experiments list`, and `experiments results` show 20 rows at a time. Pass `--page` and `--limit` to page through.
+
+## `mastra gateway`
+
+Manages the project's Mastra Gateway keys and shows its usage.
+
+```bash
+mastra gateway keys create ci --model __MASTRA_GATEWAY_ANTHROPIC_MODEL_SONNET__ --spend-limit 25 --spend-reset month
+mastra gateway keys list
+mastra gateway keys budget <keyId>
+mastra gateway keys update <keyId> --label nightly --no-spend-limit
+mastra gateway keys revoke <keyId>
+```
+
+`gateway keys create` prints the new key as `MASTRA_GATEWAY_API_KEY`. It's shown only once. The key can call every model unless you pass `--model` (repeatable). Other flags: `--region us|eu` (fixed for the key's life), `--expires-on <YYYY-MM-DD>`, `--no-failover`, and `--zero-data-retention`. `--spend-limit` caps spend in USD, and `--spend-reset` resets the cap every `hour`, `day`, `week`, or `month`, or a multiple such as `7day`.
+
+`gateway keys update` changes a key's label or spend cap. Pass `--expected-revision <revision>` to refuse the change if someone else changed the key since you read its `policyRevision`. `gateway keys list` includes revoked keys.
+
+```bash
+mastra gateway models --region eu
+mastra gateway usage --group-by model --from 2026-11-01
+mastra gateway usage --attempts --key <keyId>
+```
+
+`gateway usage` reports the project's requests over the last 7 days by default. Pass `--from` and `--to` as ISO dates or times, `--group-by` as `total`, `hour`, `day`, `api_key`, `model`, or `endpoint`, `--key` or `--model` to filter, and `--attempts` to count provider attempts and tokens instead of requests.
 
 ## `mastra create`
 

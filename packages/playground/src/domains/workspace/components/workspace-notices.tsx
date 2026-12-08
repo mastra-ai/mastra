@@ -1,6 +1,6 @@
 import type { SkillMetadata } from '@mastra/client-js';
 import { Notice } from '@mastra/playground-ui/components/Notice';
-import { useWorkspaceDirectory } from '@mastra/playground-ui/domains/workspace';
+import { useWorkspaceDirectory } from '@mastra/react/hooks/workspace';
 
 const INSTALLED_SKILLS_PATH = '.agents/skills';
 

@@ -6,7 +6,7 @@ import { IconArrowLeft } from '@/ds/icons/central/IconArrowLeft';
 import { IconRobot } from '@/ds/icons/central/IconRobot';
 
 function StoryFrame({ children }: { children: React.ReactNode }) {
-  return <div className="w-[min(42rem,calc(100vw-7rem))] py-10">{children}</div>;
+  return <div className="w-[min(42rem,calc(100vw-7rem))] py-8">{children}</div>;
 }
 
 type PageHeaderStoryProps = {
@@ -170,7 +170,7 @@ export const EyebrowBackLink: Story = {
 
 export const EverySlotWrapping: Story = {
   render: () => (
-    <div className="w-80 py-10">
+    <div className="w-80 py-8">
       <PageHeader>
         <PageHeader.Eyebrow>
           <a href="#agents">
@@ -298,7 +298,7 @@ export const LargeAction: Story = {
 
 export const TallAction: Story = {
   render: () => (
-    <div className="grid w-[min(42rem,calc(100vw-7rem))] gap-6 py-10">
+    <div className="grid w-[min(42rem,calc(100vw-7rem))] gap-6 py-8">
       <PageHeader>
         <PageHeader.Title>Environment variables</PageHeader.Title>
       </PageHeader>
@@ -318,7 +318,7 @@ export const TallAction: Story = {
 export const Loading: Story = {
   render: () => (
     <StoryFrame>
-      <PageHeader className="overflow-x-auto">
+      <PageHeader>
         <PageHeader.Title isLoading />
         <PageHeader.Description isLoading />
       </PageHeader>

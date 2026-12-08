@@ -13,7 +13,13 @@ import {
   knowledgeRunScopes,
   strongerKnowledgeRole,
 } from './declarations';
-import type { CompiledKnowledgeScopes, KnowledgeRole, KnowledgeScopeDeclarations } from './declarations';
+import type {
+  CompiledKnowledgeScopes,
+  KnowledgeRole,
+  KnowledgeScopeDeclaration,
+  KnowledgeScopeDeclarations,
+} from './declarations';
+import { knowledgeHiddenItemTypes, knowledgeItemTypeRules } from './item-types';
 import { refreshKnowledgeLinksTo, updateKnowledgeLinks } from './links';
 
 /** Why a run can or can't reach a scope or page. See {@link Knowledge.explainAccess}. @experimental */
@@ -44,6 +50,9 @@ type MaterializeRun = {
 /** How long the store's scope declarations are reused before {@link KnowledgeScopeRuntime.resolve} reads them again. */
 export const KNOWLEDGE_STORE_DECLARATIONS_TTL_MS = 30_000;
 
+/** Declaration fields that read and authorize the same whether or not the scope exists yet. */
+const DEFERRABLE = new Set(['access', 'belongsTo', 'pinnedContextPriority']);
+
 /** Declaration-backed access and lazy scope creation shared by the Knowledge lifecycle and tools. @internal */
 export class KnowledgeScopeRuntime {
   readonly #config: KnowledgeScopeDeclarations;
@@ -58,6 +67,8 @@ export class KnowledgeScopeRuntime {
     declarations: KnowledgeScopeDeclarations,
     private readonly getStorage: () => Promise<KnowledgeStorage>,
     private readonly warn: (message: string) => void,
+    /** Item types some property schema marks `sensitive`. */
+    readonly sensitiveTypes: () => Promise<string[]> = async () => [],
   ) {
     this.#config = structuredClone(declarations);
     this.#configCompiled = compileKnowledgeScopes(structuredClone(declarations));
@@ -278,13 +289,45 @@ export class KnowledgeScopeRuntime {
     const read = await knowledgeReadScopeFor(this.compiled, principals, async addresses =>
       (await storage.getScopesByAddress(addresses)).filter(scope => this.#isCurrent(scope)),
     );
-    if (read.addresses.length === 0) return read;
     const stale = new Set(
-      (await storage.getScopesByAddress(read.addresses))
-        .filter(scope => !this.#isCurrent(scope))
-        .map(scope => scope.address!),
+      read.addresses.length
+        ? (await storage.getScopesByAddress(read.addresses))
+            .filter(scope => !this.#isCurrent(scope))
+            .map(scope => scope.address!)
+        : [],
     );
-    return stale.size ? { ...read, addresses: read.addresses.filter(address => !stale.has(address)) } : read;
+    const current = stale.size ? { ...read, addresses: read.addresses.filter(address => !stale.has(address)) } : read;
+    const hiddenItemTypes = await knowledgeHiddenItemTypes(
+      this.compiled,
+      principals,
+      await this.sensitiveTypes(),
+      async addresses =>
+        addresses.length ? (await storage.getScopesByAddress(addresses)).filter(scope => this.#isCurrent(scope)) : [],
+    );
+    return hiddenItemTypes.length ? { ...current, hiddenItemTypes } : current;
+  }
+
+  /**
+   * The role `principals` have on items of `type` in a scope, by that type's `itemTypeAccess` rules (or the
+   * `sensitive` rule), or `undefined` when the type isn't listed there and the scope's role applies.
+   */
+  async itemTypeRoleOn(
+    principals: readonly string[],
+    scope: KnowledgePage,
+    type: string,
+  ): Promise<KnowledgeRole | null | undefined> {
+    this.validatePrincipals(principals);
+    if (!scope.isScope || !scope.address) throw new Error('Knowledge roles require a scope page.');
+    const rules = knowledgeItemTypeRules(this.compiled, scope.address, type, await this.sensitiveTypes());
+    if (!rules) return undefined;
+    if (!this.#isCurrent(scope)) return null;
+    const storage = await this.getStorage();
+    return knowledgeRoleOn(
+      this.compiled,
+      principals,
+      { address: scope.address, parentAddress: await this.#currentParentAddress(storage, scope) },
+      rules,
+    );
   }
 
   async roleOn(principals: readonly string[], scope: KnowledgePage): Promise<KnowledgeRole | null> {
@@ -395,14 +438,16 @@ export class KnowledgeScopeRuntime {
    * roll back with the caller's transaction. Declarations must already be resolved
    * ({@link resolve}): nothing here reads the runtime's own storage, so a one-connection pool
    * can't deadlock against the open transaction. `wrote` is false only when no row can have changed.
+   * `principals` place it as {@link materializeScope} would, creating a held `belongsTo` parent in the same transaction.
    */
   async materializeScopeIn(
     storage: KnowledgeStorage,
     address: string,
     provenance: KnowledgeProvenance,
+    principals: readonly string[] = [],
   ): Promise<{ scope: KnowledgePage; wrote: boolean }> {
-    const run: MaterializeRun = { held: this.#held([]), storage, wrote: false };
-    const scope = await this.#materialize(address, [], provenance, [], run);
+    const run: MaterializeRun = { held: this.#held(principals), storage, wrote: false };
+    const scope = await this.#materialize(address, principals, provenance, [], run);
     return { scope, wrote: run.wrote === true };
   }
 
@@ -415,6 +460,7 @@ export class KnowledgeScopeRuntime {
     addresses: readonly string[],
     principals: readonly string[],
     provenance: KnowledgeProvenance,
+    options: { deferOnWrite?: boolean } = {},
   ): Promise<void> {
     this.validatePrincipals(principals);
     await this.checkDeclarations();
@@ -432,7 +478,27 @@ export class KnowledgeScopeRuntime {
       known.byId.set(row.id, row);
     }
     const run = { held: this.#held(principals), known };
-    for (const address of addresses) await this.#materialize(address, principals, provenance, [], run);
+    const now = options.deferOnWrite
+      ? addresses.filter(address => known.byAddress.has(address) || !this.defersOnWrite(address))
+      : addresses;
+    for (const address of now) await this.#materialize(address, principals, provenance, [], run);
+  }
+
+  /**
+   * Whether a write run leaves this held scope, if absent, for its first write instead of creating it
+   * at start. It waits only when its declaration and any concrete-address declaration set nothing
+   * besides `access`, `belongsTo` and `pinnedContextPriority` (fields whose effect doesn't need the
+   * scope's row), and `access` grants `self` the `owner` role (so no parent grant could add a role);
+   * otherwise it is created at start. Reads never create scopes either way.
+   */
+  defersOnWrite(address: string): boolean {
+    const match = this.compiled.match(address);
+    const declaration = match?.compiled.declaration;
+    return (
+      !!declaration &&
+      [declaration, match!.concrete ?? {}].every(entry => Object.keys(entry).every(key => DEFERRABLE.has(key))) &&
+      !!declaration.access?.some(rule => rule.principal === 'self' && rule.role === 'owner')
+    );
   }
 
   /**

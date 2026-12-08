@@ -28,7 +28,8 @@ const PASTE_PLACEHOLDER = `[
   { "input": "…", "groundTruth": "…" }
 ]`;
 
-const tabContentClassName = 'flex min-h-0 flex-1 flex-col py-0';
+// The open panel fills the space under the tabs; this column hands it to the dropzone or the editor.
+const panelColumnClassName = 'flex min-h-0 flex-col';
 
 export function JSONSourcePanel({
   tab,
@@ -42,32 +43,36 @@ export function JSONSourcePanel({
   disabled,
 }: JSONSourcePanelProps) {
   return (
-    <Tabs value={tab} defaultTab="upload" onValueChange={onTabChange} className="flex h-full flex-col gap-3">
+    <Tabs value={tab} defaultTab="upload" onValueChange={onTabChange} layout="fill" className="h-full">
       <TabList variant="pill">
         <Tab value="upload">Upload file</Tab>
         <Tab value="paste">Paste JSON</Tab>
       </TabList>
 
-      <TabContent value="upload" className={tabContentClassName}>
-        {file ? (
-          <FileCard file={file} validation={validation} onReplace={onReplace} disabled={disabled} />
-        ) : (
-          <Dropzone onFileSelect={onFileSelect} disabled={disabled} />
-        )}
+      <TabContent value="upload">
+        <div className={panelColumnClassName}>
+          {file ? (
+            <FileCard file={file} validation={validation} onReplace={onReplace} disabled={disabled} />
+          ) : (
+            <Dropzone onFileSelect={onFileSelect} disabled={disabled} />
+          )}
+        </div>
       </TabContent>
 
-      <TabContent value="paste" className={tabContentClassName}>
-        <CodeEditor
-          aria-label="JSON items"
-          language="json"
-          lineNumbers={false}
-          showCopyButton={false}
-          placeholder={PASTE_PLACEHOLDER}
-          value={pastedText}
-          onChange={onPastedTextChange}
-          editable={!disabled}
-          className="min-h-50 flex-1"
-        />
+      <TabContent value="paste">
+        <div className={panelColumnClassName}>
+          <CodeEditor
+            aria-label="JSON items"
+            language="json"
+            lineNumbers={false}
+            showCopyButton={false}
+            placeholder={PASTE_PLACEHOLDER}
+            value={pastedText}
+            onChange={onPastedTextChange}
+            editable={!disabled}
+            className="min-h-50 flex-1"
+          />
+        </div>
       </TabContent>
     </Tabs>
   );

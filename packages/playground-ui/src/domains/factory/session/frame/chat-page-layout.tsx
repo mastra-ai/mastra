@@ -28,7 +28,7 @@ export function ChatPageLayout({
   const slots = useSidebarHeaderSlots({
     breadcrumbs: title ? (
       <div className="flex h-control-sm min-w-0 items-center gap-0.5">
-        <Txt as="h1" variant="label" tone="ink" className="min-w-0 truncate px-3">
+        <Txt as="h1" variant="label" tone="ink" truncate className="mx-3 min-w-0">
           {title}
         </Txt>
         {titleMenu}
@@ -54,7 +54,7 @@ export function ChatPageLayout({
                 : 'grid-cols-[minmax(0,1fr)_auto]',
             )}
           >
-            <Header border={false} className={cn('grid grid-cols-subgrid px-0', dock ? 'col-[1/-2]' : 'col-span-full')}>
+            <Header border={false} layout="subgrid" className={dock ? 'col-[1/-2]' : 'col-span-full'}>
               {/* One shape with or without the center, so the actions keep their state when the stage bar arrives. */}
               <div className="flex min-w-0 items-center">
                 {slots.breadcrumbs && <div className={headerCapsuleClass}>{slots.breadcrumbs}</div>}
