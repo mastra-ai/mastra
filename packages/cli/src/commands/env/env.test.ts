@@ -2,12 +2,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { API_TOKEN_REJECTED_MESSAGE } from '../auth/client.js';
 import { isActiveDeployStatus, latestDeployByEnvironment } from './env.js';
 import type { EnvironmentDeploy } from './platform-api.js';
-import {
-  deleteEnvironment,
-  fetchEnvironmentList,
-  restartEnvironment,
-  restoreEnvironment,
-} from './platform-api.js';
+import { deleteEnvironment, fetchEnvironmentList, restartEnvironment, restoreEnvironment } from './platform-api.js';
 
 function deploy(overrides: Partial<EnvironmentDeploy>): EnvironmentDeploy {
   return {
