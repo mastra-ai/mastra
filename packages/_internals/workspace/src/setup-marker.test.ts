@@ -392,7 +392,12 @@ describe('guardedRepoSteps', () => {
           retryDelaySeconds: 0,
         }),
       );
-      expect(results.filter(result => result.step === 'setup').map(result => result.status)).toEqual(['failed', 'ok']);
+      expect(results.filter(result => result.step === 'setup').map(result => [result.status, result.exitCode])).toEqual(
+        [
+          ['failed', 3],
+          ['ok', undefined],
+        ],
+      );
       expect(readFileSync(join(build, SETUP_FAILED_MARKER_PATH), 'utf8')).toBe('widgets\n');
       expect(existsSync(join(build, 'widgets', 'second-ran'))).toBe(true);
     });

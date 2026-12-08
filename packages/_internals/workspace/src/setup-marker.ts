@@ -155,6 +155,7 @@ mkdir -p "${CLONE_FAILED_MARKER_DIR}"
 url=
 result() {
   where=',"path":"'"$PWD/$dir"'"'
+  if [ -n "\${exit_code:-}" ]; then where="$where"',"exitCode":'"$exit_code"; fi
   if [ -n "$url" ]; then where="$where"',"url":"'"$(printf '%s' "$url" | tr -d '"\\\\')"'"'; fi
   if [ $# -gt 2 ]; then
     printf '${REPO_RESULT_PREFIX}{"repo":"%s","step":"%s","status":"%s"%s,"error":"%s"}\\n' "$dir" "$1" "$2" "$where" "$(tail -c 500 "$3" | tr '\\n\\r\\t' '   ' | tr -d '"\\\\')"
@@ -215,6 +216,7 @@ case "$action" in
     if ( cd "$dir" && sh -c "$1" ); then
       result setup ok
     else
+      exit_code=$?
       result setup failed
       grep -qxF -- "$dir" "${SETUP_FAILED_MARKER_PATH}" 2>/dev/null || printf '%s\\n' "$dir" >> "${SETUP_FAILED_MARKER_PATH}"
     fi ;;
@@ -331,6 +333,8 @@ export interface RepoResult {
   path?: string;
   /** The URL a clone step cloned from. */
   url?: string;
+  /** The exit code of a failed setup command. */
+  exitCode?: number;
 }
 
 /** Shell that prints one setup result line, for the setup step outside the build helper. */
@@ -351,7 +355,7 @@ export function parseRepoResult(line: string): RepoResult | undefined {
     return undefined;
   }
   if (typeof value !== 'object' || value === null) return undefined;
-  const { repo, step, status, error, path, url } = value as Record<string, unknown>;
+  const { repo, step, status, error, path, url, exitCode } = value as Record<string, unknown>;
   if (typeof repo !== 'string' || typeof step !== 'string' || !REPO_RESULT_STEPS.has(step)) return undefined;
   if (status !== 'ok' && status !== 'failed') return undefined;
   return {
@@ -361,6 +365,7 @@ export function parseRepoResult(line: string): RepoResult | undefined {
     ...(typeof error === 'string' && error.trim() ? { error: error.trim() } : {}),
     ...(typeof path === 'string' && path ? { path } : {}),
     ...(typeof url === 'string' && url ? { url } : {}),
+    ...(typeof exitCode === 'number' ? { exitCode } : {}),
   };
 }
 
