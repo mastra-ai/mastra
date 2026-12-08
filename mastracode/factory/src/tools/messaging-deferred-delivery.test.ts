@@ -40,6 +40,10 @@ beforeEach(async () => {
   vi.stubEnv('OPENAI_BASE_URL', `${mock.url.replace(/\/+$/, '')}/v1`);
   vi.stubEnv('OPENAI_API_KEY', 'process-env-key-must-not-be-used');
   vi.stubEnv('MASTRA_APP_DATA_DIR', path.join(directory, 'app-data'));
+  // The prompt loads global agent instructions from the real home folder whatever `homeDir` says.
+  // A large one pushes the request past aimock's 64 KB log cap, which hides the body the test reads.
+  vi.stubEnv('HOME', directory);
+  vi.stubEnv('USERPROFILE', directory);
   vi.stubEnv('MASTRACODE_DISABLE_UNIX_SOCKET_PUBSUB', '1');
   vi.stubEnv('MASTRACODE_DISABLE_OBSERVATIONAL_MEMORY', '1');
   stops = [];
