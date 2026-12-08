@@ -1,8 +1,8 @@
 import { describe, expect, it, vi } from 'vitest';
 
 import { InMemoryDB } from '../storage/domains/inmemory-db';
-import { InMemoryKnowledgeStorage } from '../storage/domains/knowledge/inmemory';
 import type { KnowledgePage } from '../storage/domains/knowledge';
+import { InMemoryKnowledgeStorage } from '../storage/domains/knowledge/inmemory';
 import { knowledgeLinkRefKey, MAX_KNOWLEDGE_PAGE_BODY_LINKS } from '../storage/domains/knowledge/pages';
 import { readKnowledgeItemLinks } from './explorer-pages';
 import { moveKnowledgePageAndRelink } from './host-writes';
