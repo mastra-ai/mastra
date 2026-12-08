@@ -248,7 +248,7 @@ With this declaration:
 - Every run in `org:acme` still reads rollbacks, and SRE still writes them.
 - Only runs holding `team:acme:sre` see or write `postmortem` items.
 
-A type starts from the scope's rules. A type rule replaces the scope rule for the same principal, written the same way. Principals the type doesn't name keep their scope role. With `inheritAccess: false`, the type starts empty, and only the principals it names reach its items.
+A type starts from the scope's rules. A type rule replaces the scope rule for the same principal. At `ops:acme`, `team:$orgId:sre` and `team:acme:sre` name the same principal. Principals the type doesn't name keep their scope role. With `inheritAccess: false`, the type starts empty, and only the principals it names reach its items.
 
 A type rule can give a higher role than the scope does, for that type's items only. It never opens a page: every item read or write still needs read on the sequence page's scope. Types that `itemTypeAccess` doesn't list keep the scope's rules.
 
