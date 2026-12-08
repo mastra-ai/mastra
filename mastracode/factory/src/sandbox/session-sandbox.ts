@@ -470,15 +470,35 @@ function markerShellPath(workdir: string): string {
   return `${path.posix.dirname(workdir)}/${SETUP_MARKER_PATH}`;
 }
 
-async function markerMatches(sandbox: WorkspaceSandbox, workdir: string, content: string): Promise<boolean> {
+// Printed after the failure marker listing, so a listing the probe did not
+// finish is never read.
+const FAILED_MARKERS_LISTED = 'failed-markers-listed';
+
+/**
+ * Whether the setup marker matches, and the names of the session's failure
+ * markers, in one command. The exit code is the marker check's alone. The
+ * names count only when the listing finished, so a probe that fails reads as
+ * no failures recorded and no setup command is skipped by mistake. A probe
+ * that throws fails the start, as the marker check always has.
+ */
+async function probeSessionSetup(
+  sandbox: WorkspaceSandbox,
+  workdir: string,
+  content: string,
+): Promise<{ done: boolean; failedMarkers: Set<string> }> {
   // The marker sits beside the checkout, not inside it, so it can outlive a
   // removed checkout (a wiped local session dir, a recovered VM). Trust it
   // only when the checkout it describes exists and it names this command.
   const marker = markerShellPath(workdir);
+  const failedDir = `${path.posix.dirname(workdir)}/${SESSION_FAILED_MARKER_DIR}`;
   const probe = await sandbox.executeCommand!(
-    `test -d "${workdir}/.git" && test -f "${marker}" && [ "$(cat "${marker}")" = "${content}" ]`,
+    `for f in ${shellQuote(failedDir)}/*; do [ -f "$f" ] && printf '/%s\\n' "$(basename "$f")"; done; echo ${FAILED_MARKERS_LISTED}; ` +
+      `test -d "${workdir}/.git" && test -f "${marker}" && [ "$(cat "${marker}")" = "${content}" ]`,
   );
-  return probe.exitCode === 0;
+  const lines = (probe.stdout ?? '').split('\n').map(line => line.trim());
+  const listed = lines.includes(FAILED_MARKERS_LISTED);
+  const failedMarkers = new Set(listed ? lines.filter(line => line.startsWith('/')).map(line => line.slice(1)) : []);
+  return { done: probe.exitCode === 0, failedMarkers };
 }
 
 /** Write the done marker and remove the command's failure marker, in one command. */
@@ -523,18 +543,17 @@ export function createSessionSetupHook(
     const workdir = await resolveSessionWorkdir(sessionId, sandbox, repoFullName);
     // Probed before materialize so a wiped checkout reads as "not done" even
     // though materialize is about to restore it.
-    const setupDone = marker
-      ? await timedPhase('workspace.setup-marker', () => markerMatches(sandbox, workdir, marker))
-      : true;
+    const probe = marker
+      ? await timedPhase('workspace.setup-marker', () => probeSessionSetup(sandbox, workdir, marker))
+      : undefined;
+    const setupDone = probe?.done ?? true;
     if (marker) {
       process.stderr.write(
         `[factory:setup] ${setupDone ? 'marker matches, skipping setup command' : 'no matching marker, setup command will run'} (${markerShellPath(workdir)})\n`,
       );
     }
     const root = path.posix.dirname(workdir);
-    if (marker && !setupDone) {
-      restoreFailedSetupCommands(sessionId, [setupCommand!], await listFailedSetupMarkers(sandbox, root));
-    }
+    if (probe && !setupDone) restoreFailedSetupCommands(sessionId, [setupCommand!], probe.failedMarkers);
     await run(sandbox, workdir, {
       setupDone,
       markSetupDone: async () => {
@@ -545,20 +564,6 @@ export function createSessionSetupHook(
       markSetupFailed: () => (marker ? writeFailedSetupMarker(sandbox, root, setupCommand!) : Promise.resolve()),
     });
   };
-}
-
-/** The file names in the session's failure marker directory; none when it can't be listed. */
-async function listFailedSetupMarkers(sandbox: WorkspaceSandbox, root: string): Promise<Set<string>> {
-  const probe = await sandbox.executeCommand!(
-    `ls -1 ${shellQuote(`${root}/${SESSION_FAILED_MARKER_DIR}`)} 2>/dev/null || true`,
-  ).catch(() => undefined);
-  if (probe?.exitCode !== 0) return new Set();
-  return new Set(
-    probe.stdout
-      .split('\n')
-      .map(name => name.trim())
-      .filter(Boolean),
-  );
 }
 
 /**

@@ -715,7 +715,7 @@ describe('sandbox commands a start costs', () => {
       workingDirectory: '/home/user',
       executeCommand: vi.fn(async (command: string) => {
         commands.push(command);
-        return { exitCode: done || !command.startsWith('test ') ? 0 : 1, stdout: '', stderr: '' };
+        return { exitCode: done || !command.includes('test -') ? 0 : 1, stdout: '', stderr: '' };
       }),
     } as unknown as WorkspaceSandbox;
     return { sandbox, commands };
@@ -731,7 +731,7 @@ describe('sandbox commands a start costs', () => {
 
   it.each([
     [true, 1],
-    [false, 3],
+    [false, 2],
   ])('a single-repository start with setup done %s runs %i commands', async (done, expected) => {
     const { sandbox, commands } = countingSandbox(done);
     await createSessionSetupHook(runSetup, 'sess-count', 'acme/repo', 'pnpm install')({ sandbox });
@@ -782,7 +782,7 @@ describe('failure marker probes that fail', () => {
       ),
     }) as unknown as WorkspaceSandbox;
 
-  it.each(probes)('skips no setup command of a session when the probe %s', async (_label, probe) => {
+  it('skips no setup command of a session when the probe exits non-zero', async () => {
     let skipped: boolean | undefined;
     const hook = createSessionSetupHook(
       async () => {
@@ -793,9 +793,22 @@ describe('failure marker probes that fail', () => {
       SETUP,
     );
 
-    await hook({ sandbox: sandboxWith(probe), outcome: 'connected' });
+    await hook({ sandbox: sandboxWith(probes[0][1]), outcome: 'connected' });
 
     expect(skipped).toBe(false);
+  });
+
+  it('fails the start of a session when the probe throws, without recording a failure', async () => {
+    // The failure markers ride on the setup marker probe, whose errors have always failed the start.
+    const run = vi.fn();
+    const hook = createSessionSetupHook(run, 'sess-probe', 'acme/repo', SETUP);
+
+    await expect(hook({ sandbox: sandboxWith(probes[1][1]), outcome: 'connected' })).rejects.toThrow(
+      'sandbox connection lost',
+    );
+
+    expect(run).not.toHaveBeenCalled();
+    expect(hasFailedSetupCommand('sess-probe', SETUP)).toBe(false);
   });
 
   it.each(probes)('skips no setup command of an environment when the probe %s', async (_label, probe) => {
