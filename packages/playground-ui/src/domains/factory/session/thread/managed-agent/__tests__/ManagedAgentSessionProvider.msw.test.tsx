@@ -1244,6 +1244,25 @@ describe('ManagedAgentSessionProvider', () => {
       expect(within(screen.getByTestId('code-mode-result')).getByRole('textbox', { name: 'Code editor' })).toBeTruthy();
     });
 
+    it.each([
+      [0, '0'],
+      [false, 'false'],
+      [null, 'null'],
+      ['', ''],
+    ])('shows a program that returned %j as that value', async (value, shown) => {
+      const user = userEvent.setup();
+      const thread = serveThread([
+        question,
+        program({ state: 'result', result: { success: true, result: value, toolCalls: [getIssue] } }),
+      ]);
+      renderSession();
+      await thread.ready();
+
+      await user.click(await screen.findByRole('button', { name: /execute/i }));
+
+      expect((await screen.findByTestId('code-mode-result')).textContent).toBe(shown);
+    });
+
     it("answers a nested ask_user with ask_user's own card and resumes the program with that answer", async () => {
       const user = userEvent.setup();
       const thread = serveThread([
