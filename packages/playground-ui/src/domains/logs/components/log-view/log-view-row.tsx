@@ -32,6 +32,7 @@ export function LogViewRow<T extends LogViewLine>({
       fractionDigits={timeFractionDigits}
       level={log.level}
       icon={log.icon}
+      content={log.content}
       message={log.message}
       fields={log.data ?? undefined}
       wrap={wrap}

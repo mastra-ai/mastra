@@ -1,3 +1,4 @@
+import type { ReactNode } from 'react';
 import { logLevelTextClass } from './log-level-styles';
 import type { LogLevel } from './log-level-styles';
 import { LogStreamLineIcon } from './log-stream-icon';
@@ -13,6 +14,8 @@ export interface LogStreamLineProps {
   fractionDigits?: FractionDigits;
   level?: LogLevel;
   icon?: LogStreamIcon;
+  /** Rendered in place of `message`, for lines that need more than text. */
+  content?: ReactNode;
   fields?: Record<string, unknown>;
   wrap?: boolean;
   collapse?: boolean;
@@ -24,6 +27,7 @@ export function LogStreamLine({
   fractionDigits,
   level,
   icon,
+  content,
   fields,
   wrap = true,
   collapse = true,
@@ -43,7 +47,7 @@ export function LogStreamLine({
         )}
       >
         {icon && <LogStreamLineIcon element={icon.element} label={icon.label} />}
-        <LogStreamMessage message={message} collapse={collapse} />
+        {content ?? <LogStreamMessage message={message} collapse={collapse} />}
         {fieldEntries.length > 0 && (
           <span className="ml-3">
             <LogStreamFields entries={fieldEntries} />

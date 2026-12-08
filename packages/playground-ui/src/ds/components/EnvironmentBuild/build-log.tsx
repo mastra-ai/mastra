@@ -1,4 +1,4 @@
-import { FolderGit2 } from 'lucide-react';
+import { Check, FolderGit2, X } from 'lucide-react';
 import { useEffect, useMemo, useRef } from 'react';
 import type { ReactNode } from 'react';
 import { z } from 'zod/v4';
@@ -8,11 +8,15 @@ import type { EnvironmentBuild } from './environment-build';
 import { LogView } from '@/domains/logs/components/log-view';
 import type { LogViewListHandle } from '@/domains/logs/components/log-view';
 import type { LogLevel, LogViewLine } from '@/domains/logs/types';
+import { Badge } from '@/ds/components/Badge';
 import { Notice } from '@/ds/components/Notice';
+import { Spinner } from '@/ds/components/Spinner';
+import { Tooltip, TooltipContent, TooltipTrigger } from '@/ds/components/Tooltip';
 import { Txt } from '@/ds/components/Txt';
 import { GithubIcon } from '@/ds/icons/GithubIcon';
 import { GitlabIcon } from '@/ds/icons/GitlabIcon';
 import { useLocalStorageState } from '@/hooks/use-local-storage-state';
+import { cn } from '@/lib/utils';
 
 const LEVELS = ['debug', 'info', 'warn', 'error'] as const satisfies readonly LogLevel[];
 /** The levels the reader shows, kept across builds and visits. */
@@ -81,6 +85,71 @@ function repoStepWords(
   return `${text[status]}${command}`;
 }
 
+const VERBS: Record<string, { running: string; ok: string; failed: string; plain: string }> = {
+  clone: { running: 'Cloning', ok: 'Cloned', failed: 'Failed to clone', plain: 'Clone' },
+  checkout: { running: 'Checking out', ok: 'Checked out', failed: 'Failed to check out', plain: 'Check out' },
+  setup: { running: 'Setting up', ok: 'Set up', failed: 'Failed to set up', plain: 'Set up' },
+  done: { running: 'Finish', ok: 'Finish', failed: 'Finish', plain: 'Finish' },
+};
+
+type RepoInfo = { name: string; icon: ReactNode };
+
+/** The repository as a badge: its host's icon and folder name, with its full name on hover. */
+function RepoBadge({ dir, repo }: { dir: string; repo: RepoInfo | undefined }) {
+  const badge = (
+    <Badge size="xs" emphasis="subtle" icon={repo?.icon ?? <FolderGit2 />} className="mx-1 align-middle font-sans">
+      {dir}
+    </Badge>
+  );
+  if (!repo) return badge;
+  return (
+    <Tooltip>
+      <TooltipTrigger render={badge} />
+      <TooltipContent side="top">{repo.name}</TooltipContent>
+    </Tooltip>
+  );
+}
+
+/** A repository step: its label, how it went, and the repository as a badge. */
+function RepoStepContent({
+  label,
+  cached,
+  step,
+  outcome,
+  running,
+  repo,
+}: {
+  label: string | undefined;
+  cached: boolean;
+  step: NonNullable<BuildLogLine['repoStep']>;
+  outcome: BuildLogLine['outcome'];
+  running: boolean;
+  repo: RepoInfo | undefined;
+}) {
+  const verbs = VERBS[step.action];
+  const dir = step.repo ?? '';
+  const status = outcome?.status === 'failed' ? 'failed' : outcome ? 'ok' : running ? 'running' : 'plain';
+  const done = step.action === 'done';
+  return (
+    <span className={cn('inline-flex flex-wrap items-center', done && 'text-muted-foreground')}>
+      {label && <span className="mr-2 text-muted-foreground">{label}</span>}
+      {cached && <span className="mr-2 font-semibold text-badge-green-foreground">CACHED</span>}
+      {status === 'running' && <Spinner size="sm" aria-label="Running" className="mr-2" />}
+      {status === 'ok' && !done && (
+        <Check aria-label="Succeeded" className="mr-2 size-icon-sm text-badge-green-foreground" strokeWidth={3} />
+      )}
+      {status === 'failed' && (
+        <X aria-label="Failed" className="mr-2 size-icon-sm text-destructive-indicator" strokeWidth={3} />
+      )}
+      <span className={cn(status === 'failed' && 'text-destructive-indicator')}>{verbs?.[status] ?? step.action}</span>
+      <RepoBadge dir={dir} repo={repo} />
+      {step.action === 'clone' && outcome?.path && <span>into {outcome.path}</span>}
+      {step.action === 'checkout' && <span>@ {shortSha(step.args[1])}</span>}
+      {step.action === 'setup' && step.args[0] && <span className="text-muted-foreground">{step.args[0]}</span>}
+    </span>
+  );
+}
+
 /** A green ✓ or red ✗ once a repository step's result arrived, written in ANSI so it sits after the step label. */
 function stepMark(outcome: BuildLogLine['outcome']): string {
   if (outcome?.status === 'ok') return `${ESC}[1;32m✓${ESC}[0m `;
@@ -106,7 +175,7 @@ function toViewLine(
   line: BuildLogLine,
   number: number,
   running: boolean,
-  repos: Map<string, { name: string; icon: ReactNode }>,
+  repos: Map<string, RepoInfo>,
 ): BuildLogViewLine {
   const level = (LEVELS as readonly string[]).includes(line.level ?? '') ? (line.level as LogLevel) : undefined;
   const base = {
@@ -135,12 +204,23 @@ function toViewLine(
   }
   if (header && line.repoStep) {
     const stepRunning = running && !line.outcome;
-    const repo = line.repoStep.repo ? repos.get(line.repoStep.repo) : undefined;
+    const words = repoStepWords(line.repoStep, line.outcome, stepRunning);
+    if (!(line.repoStep.action in VERBS))
+      return { ...base, ...(stepId ? { step: stepId } : {}), message: withPrefix(words) };
     return {
       ...base,
-      ...(repo ? { icon: { label: repo.name, element: repo.icon } } : {}),
       ...(stepId ? { step: stepId } : {}),
-      message: withPrefix(`${stepMark(line.outcome)}${repoStepWords(line.repoStep, line.outcome, stepRunning)}`),
+      message: `${label ?? ''} ${words}`,
+      content: (
+        <RepoStepContent
+          label={label}
+          cached={line.cached === true}
+          step={line.repoStep}
+          outcome={line.outcome}
+          running={stepRunning}
+          repo={line.repoStep.repo ? repos.get(line.repoStep.repo) : undefined}
+        />
+      ),
     };
   }
   return { ...base, ...(header && stepId ? { step: stepId } : {}), message: withPrefix(line.text) };
@@ -180,7 +260,7 @@ export function EnvironmentBuildLog({
     const parsed = pairRepoResults(lines.map(parseBuildLogLine));
     const running = live ? parsed.findLast(line => line.kind === 'step') : undefined;
     // Each repository's owner/name, from the clone or checkout step that names its URL.
-    const repos = new Map<string, { name: string; icon: ReactNode }>();
+    const repos = new Map<string, RepoInfo>();
     for (const { repoStep } of parsed) {
       const url = repoStep?.args[0];
       if (repoStep?.repo && (repoStep.action === 'clone' || repoStep.action === 'checkout') && url) {
