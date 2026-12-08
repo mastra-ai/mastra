@@ -27,6 +27,10 @@ export function useFactoryEnvironmentQuery(factoryId: string | undefined) {
   });
 }
 
+/** How often, and how many times, the page looks for the build a save started. */
+const SAVED_BUILD_POLL_MS = 2_000;
+const SAVED_BUILD_MAX_READS = 10;
+
 /**
  * Persist environment changes. The response carries the whole environment, so
  * the cache is replaced from it and then refetched: the PATCH is not
@@ -37,13 +41,31 @@ export function useFactoryEnvironmentQuery(factoryId: string | undefined) {
 export function useSaveFactoryEnvironmentMutation() {
   const { baseUrl } = useApiConfig();
   const queryClient = useQueryClient();
+  // The server starts the build a save asks for after it answered, so the page reads the environment again until
+  // a new build shows up, or gives up quietly when the save changed nothing a build depends on.
+  const followSavedBuild = async (factoryId: string, before: string | undefined) => {
+    for (let read = 0; read < SAVED_BUILD_MAX_READS; read += 1) {
+      await new Promise(resolve => setTimeout(resolve, SAVED_BUILD_POLL_MS));
+      const environment = await queryClient.fetchQuery({
+        queryKey: queryKeys.factoryEnvironment(factoryId),
+        queryFn: () => getFactoryEnvironment(baseUrl, factoryId),
+        staleTime: 0,
+      });
+      if (environment.build?.buildId && environment.build.buildId !== before) {
+        void queryClient.invalidateQueries({ queryKey: queryKeys.factoryEnvironmentBuilds(factoryId) });
+        return;
+      }
+    }
+  };
   return useMutation({
     mutationFn: ({ factoryId, input }: { factoryId: string; input: FactoryEnvironmentPatch }) =>
       patchFactoryEnvironment(baseUrl, factoryId, input),
     onSuccess: (saved, { factoryId }) => {
+      const before = saved.environment.build?.buildId;
       queryClient.setQueryData(queryKeys.factoryEnvironment(factoryId), saved.environment);
       void queryClient.invalidateQueries({ queryKey: queryKeys.factoryEnvironment(factoryId) });
       void queryClient.invalidateQueries({ queryKey: queryKeys.factoryProject(factoryId) });
+      void followSavedBuild(factoryId, before);
     },
   });
 }
