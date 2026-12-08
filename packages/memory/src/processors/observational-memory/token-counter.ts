@@ -455,6 +455,11 @@ function readRouterCallsProviderDirectly(model: object): boolean | undefined {
 // Marks a model routed to a custom endpoint, so no provider count endpoint is called for it.
 const CUSTOM_ENDPOINT_GATEWAY = 'custom-endpoint';
 
+/** The `<PROVIDER>_BASE_URL` override the model router would send this provider's calls to. */
+function readProviderBaseUrlOverride(provider: string): string | undefined {
+  return process.env[`${provider.toUpperCase().replace(/-/g, '_')}_BASE_URL`] || undefined;
+}
+
 function parseModelContext(model?: string | TokenCounterModelContext): ParsedModelContext | undefined {
   if (!model) return undefined;
   if (typeof model === 'object') {
@@ -1849,6 +1854,9 @@ export class TokenCounter {
     const provider = resolveProviderId(modelContext);
     const modelId = modelContext?.modelId;
     if (modelContext?.gateway || !provider || !modelId) return undefined;
+    // A router model answers this itself (parseModelContext); string IDs and plain
+    // { provider, modelId } contexts carry no router, so read the override here, at count time.
+    if (!modelContext.model && readProviderBaseUrlOverride(provider)) return undefined;
 
     try {
       const apiKey = await resolveCountApiKey(provider, this.apiKeys, modelContext?.model);
