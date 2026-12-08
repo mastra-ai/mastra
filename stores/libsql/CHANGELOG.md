@@ -1,5 +1,52 @@
 # @mastra/libsql
 
+## 1.34.0-alpha.4
+
+### Minor Changes
+
+- Knowledge sequence reads now hide items of a type a reader has no role on under the scope's `itemTypeAccess`. Item lists, search, single-item reads, item counts and item links all leave them out. ([#32655](https://github.com/mastra-ai/mastra/pull/32655))
+
+- Stored the resolved `[[Page]]` links of timeline items, so backlinks, link counts and graph edges include them. A stamped item's links are hidden from readers who cannot read one of its stamp scopes. ([#32592](https://github.com/mastra-ai/mastra/pull/32592))
+
+  Link rows now keep the item a `[[page@itemId]]` link points at, in a new nullable `toItemId` column that is added on init. Existing rows get the item the next time their links are repaired or reindexed. If you run with `disableInit`, add the column first (run init once, or apply the migration yourself): until then, link reads and writes fail on a database created before this release.
+
+  Init adds indexes on the item link tables, so the links of one item, the items linking a page, and a page's link totals are read by index. On Postgres with a million timeline items and 100,000 links to one page, these reads take under 0.35 s.
+
+### Patch Changes
+
+- Knowledge search now finds Chinese, Japanese and Korean pages from sentences written without spaces. Before, a query such as `发票为什么被退单了` was searched as one long word and matched nothing. Now each run of Chinese, Japanese or Korean characters is split into overlapping two-character words (`发票`, `票为`, …), so a page that contains `发票` and `退单` ranks first. A single character stays one word, punctuation such as `，`, `。` and `（）` is dropped, also where it touches a Latin word, and Latin words and numbers inside or around those runs stay whole, so `API设计 v2` searches `api`, `设计` and `v2`, and `设计（v2）` searches `设计` and `v2`. Queries without these characters are split exactly as before. The 16-word limit applies to the split words, and the 128-character word limit still applies to each space-separated part of the query. ([#32735](https://github.com/mastra-ai/mastra/pull/32735))
+
+- `[[Page]]` links in timeline item text now resolve like links in a page body. They count toward the linked page's backlinks and link counts, and draw as edges from the timeline page. Links to a page that does not exist yet resolve once it is created, and a rename updates them. Importers repair these links in bounded steps after each run, so large imports stay within their per-flush statement budget. ([#32592](https://github.com/mastra-ai/mastra/pull/32592))
+
+  `[[page@itemId]]` points at that one item, never at its page. A page whose name is the whole `page@itemId` text wins when the link is resolved. If a page-body link already points at an item before that whole-name page is created, it keeps its old target until `knowledge.reindexLinks()` runs. A link to an item counts only while the item is live and readable: a link to a removed item drops out, with no fallback to the timeline page.
+
+  `readKnowledgeItemLinks(await knowledge.getStorage(), { pageId, itemIds, read })` reads the links in and out of up to 20 items of a timeline at once. The window holds up to 100 links per direction, split between the items with at least one each, so many items with a small limit can return more than the limit; each item and direction has a `more` flag and a cursor for the rest.
+
+  `knowledge_read` shows agents the links in and out of an item when they read `<page>@<itemId>`, and the timeline items linking a page when they read the page, 20 at a time with a `linksCursor` for more.
+
+  When a page moves, the timeline items linking it are re-resolved one chunk of 100 at a time, as on a rename; the page keeps its id, so links left for later still point at it. When a timeline moves to another scope, up to 100 of its items that hold links are re-resolved there; past that the move warns, and `knowledge.reindexLinks()` repairs the rest.
+
+  A stamped item's links count only for readers who can read one of its stamp scopes.
+
+  For example, read one item's links with the caller's held scopes:
+
+  ```ts
+  import { readKnowledgeItemLinks } from '@mastra/core/knowledge';
+
+  const links = await readKnowledgeItemLinks(await knowledge.getStorage(), {
+    pageId: timelinePageId,
+    itemIds: [itemId],
+    read: await knowledge.readScopeFor(principals),
+  });
+  ```
+
+  Agent sequence writes return a `warning` alongside the saved item if link repair fails. The item stays saved; `knowledge.reindexLinks()` repairs its links.
+
+- Fixed "object is not iterable" in Observational Memory after a reflection on older databases, where the observed message IDs column could hold `{}` instead of a list. ([#32733](https://github.com/mastra-ai/mastra/pull/32733))
+
+- Updated dependencies [[`0bb5a7b`](https://github.com/mastra-ai/mastra/commit/0bb5a7bec594f5061c6b94889641145a70da6283), [`775b68c`](https://github.com/mastra-ai/mastra/commit/775b68ced9b9ff7faae9a0699fedb4b629cbe827), [`b591ba5`](https://github.com/mastra-ai/mastra/commit/b591ba5849d950f917fa2bcb8e262b698bc4d86a), [`79e3ba4`](https://github.com/mastra-ai/mastra/commit/79e3ba4e563ae28bade0f2a02d88c4d74660146d), [`007a1b0`](https://github.com/mastra-ai/mastra/commit/007a1b0b07adb339fd56432792bd9d666541ea0f), [`24b3f40`](https://github.com/mastra-ai/mastra/commit/24b3f40a8d4bf6faedcdf76871aa8c3b58055099), [`55be849`](https://github.com/mastra-ai/mastra/commit/55be8494dd5dbbcc38c192bad4d8bad4434eac2b), [`55be849`](https://github.com/mastra-ai/mastra/commit/55be8494dd5dbbcc38c192bad4d8bad4434eac2b), [`5d154bc`](https://github.com/mastra-ai/mastra/commit/5d154bc6b3b9cc323b2890bcd7bbf76e5de1f145), [`f41b669`](https://github.com/mastra-ai/mastra/commit/f41b6698de2c7a2df2153e469617f2857925e3c2), [`3922edf`](https://github.com/mastra-ai/mastra/commit/3922edf1c4ae0747b260180f41fc55af8182fcb4), [`5dea390`](https://github.com/mastra-ai/mastra/commit/5dea39087e5355437e2eee965b23ba2c66463004), [`74ed8ec`](https://github.com/mastra-ai/mastra/commit/74ed8ecec16a589d2adcee19ca7f886e97fc0b8e)]:
+  - @mastra/core@1.88.0-alpha.9
+
 ## 1.34.0-alpha.3
 
 ### Minor Changes

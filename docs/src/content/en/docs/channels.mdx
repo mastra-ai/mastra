@@ -268,6 +268,24 @@ export const yourAgent = new Agent({
 
 `instructions` adds your own lines to the reply prompt. Pass a function, `({ canReply }) => string[]`, to vary them by whether the run can post. If you set `textDisplay: 'show'`, the agent's text posts directly and gets the same prompt, but no `reply_in_thread` tool. Settings you set on the adapter yourself, such as `toolDisplay`, win over the reply mode defaults.
 
+With a [durable agent](/docs/harness/durable-agents) whose steps can run on more than one server, register `reply_in_thread` on the agent as well. Mastra adds its own copy of the tool to each model step, and a different server that runs the tool call can't rebuild that copy. A tool you register on the agent is rebuilt wherever the call runs, and reply mode uses it in place of its own. Reply mode leaves the registered tool out of runs that can't post through it: runs with no chat thread, runs on an adapter without `replyMode`, and runs with `textDisplay: 'show'`:
+
+```typescript title="src/mastra/agents/your-agent.ts"
+import { createChannelReplyTool, resolveChannelRenderContext } from '@mastra/core/channels'
+
+export const yourAgent = new Agent({
+  // ...
+  tools: ({ requestContext }) =>
+    createChannelReplyTool(requestContext, {
+      resolveRender: context => resolveChannelRenderContext(context, () => yourAgent.getChannels()),
+      // Match the adapter's threadLink so the first reply keeps its link
+      link: { link: ({ threadId }) => `https://app.example.com/threads/${threadId}` },
+    }),
+})
+```
+
+A retried reply call usually posts once: when the run has a memory thread, the tool records each call on it before posting, so a call that already ran is skipped. The records are cleared when the run ends. Without a memory thread, or if recording the call fails, the tool posts without that protection. If a server stops after recording a call but before Slack accepts the post, that reply is lost rather than sent twice. Duplicate protection across servers needs a storage adapter that updates thread metadata atomically, such as PostgreSQL or LibSQL.
+
 Runs that didn't start from a message, such as a schedule or a web chat on a thread that started in a channel, find the thread from their memory thread and post there too.
 
 :::note
@@ -506,6 +524,10 @@ Channels route messages through the agent's [signal pipeline](/docs/signals/over
 The default in-memory pub/sub can't cross instance boundaries, so on serverless a follow-up message can be routed to a different instance than the one running the agent.
 
 Without a shared pub/sub, that instance can't reach the active run and starts its own, leaving the original run untouched and the thread processed twice.
+
+The same applies to duplicate deliveries. Slack sends both `app_mention` and `message.channels` for one mention, and a load balancer can route them to different instances. A pub/sub that every instance shares and that supports leases, such as Redis Streams, lets instances agree that only one of them handles each message. The default in-memory pub/sub leases only inside one process. Each instance then deduplicates on its own, and Mastra logs no warning. With a pub/sub that can't lease at all, Mastra logs a warning at startup.
+
+Interactions that span two requests need the server cache too. A modal opened on one instance can be submitted to another, and thread state set while handling one message can be read while handling the next. With a shared server cache, every instance reads the same modal context, thread and channel state, and button callbacks. Pair it with the shared pub/sub above. Each button callback fires at most once while the pub/sub is reachable: the lock that enforces this goes through the pub/sub, and if the pub/sub fails, Mastra logs a warning and falls back to a lock on each instance, so a callback could fire twice. With the default in-memory cache, each instance keeps its own, so a submit handler on another instance doesn't receive the thread the modal was opened from.
 
 Configure a shared pub/sub backed by Redis Streams on the `Mastra` instance so leases and signals coordinate across instances, and a server cache on the same Redis so every instance reads the same agent run streams:
 

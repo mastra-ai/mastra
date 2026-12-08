@@ -143,6 +143,28 @@ describe('Knowledge.movePage (host)', () => {
     expect(await out()).toEqual([part.id]);
   });
 
+  it('refreshes inbound page links even when moved item links fail', async () => {
+    const { knowledge, store } = setup();
+    const hub = (
+      await knowledge.upsertPage({ scope: 'org:acme', path: 'hub', name: 'Hub', body: '[[org:acme#new/doc]]' })
+    ).page;
+    const doc = (await knowledge.upsertPage({ scope: 'org:acme', path: 'old/doc', name: 'Doc' })).page;
+    await knowledge.upsertPage({ scope: 'org:acme', path: 'new', name: 'New' });
+    const s = await store();
+    const summaries = s.sequences!.listSequenceSummaries.bind(s.sequences);
+    s.sequences!.listSequenceSummaries = async () => {
+      throw new Error('item index unavailable');
+    };
+    try {
+      await knowledge.movePage({ scope: 'org:acme', path: 'old/doc', parent: 'new' });
+      expect(
+        (await s.listPageLinks({ pageIds: [hub.id], read: 'all', direction: 'out' })).map(link => link.toPageId),
+      ).toEqual([doc.id]);
+    } finally {
+      s.sequences!.listSequenceSummaries = summaries;
+    }
+  });
+
   it('re-resolves name links held by every page the move carries to another scope', async () => {
     const { knowledge, store } = setup();
     await knowledge.upsertPage({ scope: 'org:acme', path: 'target', name: 'Target' });

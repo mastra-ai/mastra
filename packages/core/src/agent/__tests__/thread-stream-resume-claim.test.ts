@@ -920,8 +920,9 @@ describe('thread identity on durable execution claims', () => {
     // The read that settles a failed call gets no answer within a renewal interval: nothing is known, so the parked
     // renewal is restored as before.
     { failure: 'fails and the owner read gets no answer', after: 'parked renewing' },
-    // The lease was lost meanwhile and is free: the parked renewal is restored, and finding the lease gone it stops.
-    { failure: 'fails after the lease was lost', after: 'parked renewal restored' },
+    // The lease was lost meanwhile and is free: the parked renewal is restored, and finding the lease gone it takes
+    // it back, since no other run holds the thread.
+    { failure: 'fails after the lease was lost', after: 'parked lease taken back' },
     // Another run took the thread meanwhile: its lease is left alone, and the parked run renews nothing.
     { failure: 'fails after another run took the thread', after: 'another holder' },
     // The same when the backend refuses the transfer because another run took the thread just before it.
@@ -974,11 +975,13 @@ describe('thread identity on durable execution claims', () => {
           timeout: 5 * LEASE_TTL_MS,
         });
         expect(await c.leaseOwner()).toBe(parkedOwner);
-      } else if (after === 'parked renewal restored') {
-        // The restored renewal of the parked owner goes out, finds the lease gone and is refused.
+      } else if (after === 'parked lease taken back') {
+        // The restored renewal of the parked owner goes out, finds the lease gone and is refused, and the parked run
+        // takes the free lease back under its owner.
         await vi.waitFor(() =>
           expect(api.connection.renewAnswers).toContainEqual({ owner: parkedOwner, renewed: false }),
         );
+        await vi.waitFor(async () => expect(await c.leaseOwner()).toBe(parkedOwner));
       } else {
         // Nobody in this process renews the thread lease, so the other holder keeps it. Only a bound can show that
         // no renewal goes out: two renewal intervals, enough for a restored renewal's first tick.
@@ -993,10 +996,9 @@ describe('thread identity on durable execution claims', () => {
       const resumed = drain(await api.agent.approveToolCall({ runId, toolCallId: 'call-step' }));
       await resumed.done;
       expectAnswered(resumed);
-      // `step` ran once, under the second resume. It continues the parked stream unless a refused parked renewal
-      // dropped the continuation, in which case it registers a new one.
+      // `step` ran once, under the second resume, which continues the parked stream.
       expect(c.executions.map(execution => execution.tool)).toEqual(['inspect', 'step']);
-      expect(c.registrations()).toHaveLength(after === 'parked renewal restored' ? 2 : 1);
+      expect(c.registrations()).toHaveLength(1);
       await vi.waitFor(async () => expect(await c.leaseOwner()).toBeUndefined(), { timeout: 5_000 });
     },
     30_000,

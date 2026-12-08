@@ -1876,9 +1876,9 @@ export class AgentThreadStreamRuntime {
 
   /**
    * Start a background timer that renews the cross-process lease at
-   * TTL/3 intervals while the run is still going. If the lease is lost
-   * (e.g. expired due to clock skew or pubsub outage) the renewal stops
-   * and the run is aborted, since a successor may already own the thread.
+   * TTL/3 intervals while the run is still going. A refused renewal takes
+   * back a lease nobody holds; once another owner holds it the renewal
+   * stops and the run is aborted, since a successor may own the thread.
    *
    * A renewal that rejects or never settles proves nothing either way, so
    * the run also keeps a local deadline one TTL after the send time of its
@@ -1913,15 +1913,10 @@ export class AgentThreadStreamRuntime {
             // A renewal that settles after the run ended or re-registered speaks for no live run, and must not
             // leave a rejecting fence behind for a later run with this id.
             if (state.leaseRenewalTimers.get(runId) !== timer) return;
-            // Answered after the lease had already run out by this process's own clock, the renewal may have found the
-            // lease lapsed only because this process was late (a stall under load, even one that began after the
-            // renewal went out); it can take it back if nobody else did. Answered while the lease should still have
-            // been live, it means the backend lost or gave away a live lease, and another process may already own the
-            // thread: stop this run instead of letting it keep calling the model and tools beside its successor.
-            const confirmed = state.leaseDeadlines.get(runId)?.confirmedSentAt;
-            const lapsedHere = confirmed === undefined || Date.now() >= confirmed + AGENT_THREAD_LEASE_TTL_MS;
-            const retaken = lapsedHere ? this.#retakeLease(pubsub, key, runId, timer) : Promise.resolve(false);
-            void retaken.then(kept => {
+            // The lease lapsed while this process was late (a stall under load), or the backend lost it while it
+            // was live (a Redis eviction, say). Either way the run takes it back if nobody else did, and stops
+            // only when another owner holds the thread.
+            void this.#retakeLease(pubsub, key, runId, timer).then(kept => {
               if (kept || state.leaseRenewalTimers.get(runId) !== timer) return;
               this.#stopLeaseRenewal(pubsub, runId, timer);
               this.#abortLeaseLostRun(state, runId);
@@ -1966,7 +1961,7 @@ export class AgentThreadStreamRuntime {
    * Checked before each tool call. Renewals run every TTL/3, so a lease that was
    * taken over is otherwise only noticed after the run may have called tools beside
    * its successor. A backend that can't answer leaves the decision to the deadline.
-   * A lease that lapsed past the run's deadline with no other owner is taken back rather than stopping the run.
+   * A lease with no owner, lapsed or lost by the backend, is taken back rather than stopping the run.
    */
   #leaseFence(
     pubsub: PubSub,
@@ -2020,11 +2015,9 @@ export class AgentThreadStreamRuntime {
         const covering = state.leaseDeadlines.get(runId);
         if (covering && Date.now() < covering.confirmedSentAt + AGENT_THREAD_LEASE_TTL_MS) return;
       }
-      // Past the deadline with no owner, or no answer: the lease lapsed while this process was late, and is this
-      // run's again if nobody took it. No owner before the deadline means the backend lost a live lease.
-      const current = state.leaseDeadlines.get(runId);
-      const pastDeadline = !current || Date.now() >= current.confirmedSentAt + AGENT_THREAD_LEASE_TTL_MS;
-      if (typeof owner !== 'string' && pastDeadline && (await this.#retakeLease(pubsub, key, runId, timer))) return;
+      // No owner, or no answer past the deadline: the lease lapsed while this process was late or the backend lost
+      // it, and is this run's again if nobody took it.
+      if (typeof owner !== 'string' && (await this.#retakeLease(pubsub, key, runId, timer))) return;
       // Only the registration that owns this fence may stop the run.
       if (state.leaseRenewalTimers.get(runId) === timer) {
         this.#stopLeaseRenewal(pubsub, runId, timer);
@@ -2073,8 +2066,9 @@ export class AgentThreadStreamRuntime {
   /**
    * Takes back a lease that lapsed while its run was still going because this process was late:
    * it stalled past the TTL, so a renewal went out after the lease had run out, or not at all
-   * before the deadline. A free lease is acquired under a token unique to this attempt and then
-   * handed to the run id; a lease still held under the run id is taken again under it. A run another process
+   * before the deadline. It also takes back a live lease the backend lost, as Redis evicts keys
+   * with a TTL under memory pressure. A free lease is acquired under a token unique to this
+   * attempt and then handed to the run id; a lease still held under the run id is taken again under it. A run another process
    * took over under a different id is still stopped. A retake granted after this run gave up
    * releases only a grant made under its own token: a lease under the run id may be a successor's
    * (a durable recover takes the run under the same id), so it is left to expire.
@@ -2244,6 +2238,16 @@ export class AgentThreadStreamRuntime {
           void leaseProvider.releaseLease(key, expectedOwner).catch(() => {});
         }
         return false;
+      }
+      // A lease that was still live by this process's clock was lost by the backend; keep that visible.
+      if (sentAt < lapsedAt) {
+        state.threadRunsById
+          .get(runId)
+          ?.agent.__getLogger?.()
+          ?.warn?.('Took back a thread lease the lease backend lost while it was live', {
+            thread: describeThreadKey(key),
+            runId,
+          });
       }
       this.#armLeaseDeadline(pubsub, key, runId, takenSentAt);
       return true;

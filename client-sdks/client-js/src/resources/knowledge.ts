@@ -6,6 +6,7 @@ import type {
   KnowledgeTreeChildren,
 } from '@mastra/core/knowledge';
 import type {
+  KnowledgeItemLinkWindowItem,
   KnowledgePageActivityEvent,
   KnowledgePageSearchHit,
   KnowledgeSequenceItemRecord,
@@ -37,6 +38,15 @@ export interface KnowledgePageLinksResponse {
   /** The readable pages at the other ends of `edges`. */
   pages: Serialized<KnowledgePageView['page']>[];
   truncated: boolean;
+}
+/** The links in and out of some items on one timeline, with what sits at their other ends. */
+export interface KnowledgeItemLinksResponse {
+  /** Each readable asked-for item once, in the order asked; `more` per direction says more links follow. */
+  items: KnowledgeItemLinkWindowItem[];
+  /** The readable pages at the other ends, other than the timeline itself. */
+  pages: Serialized<KnowledgePageView['page']>[];
+  /** Title and type of up to 40 readable items at the other ends. */
+  endItems: Array<{ pageId: string; itemId: string; title: string | null; type: string | null }>;
 }
 export interface KnowledgeSearchResponse {
   results: Serialized<KnowledgePageSearchHit>[];
@@ -118,6 +128,15 @@ export class Knowledge extends BaseResource {
     return this.request(`${this.base}/pages/${encodeURIComponent(pageId)}/links${query(params)}`);
   }
 
+  /**
+   * The links in and out of up to 20 items on one timeline page, `limit` per direction shared between the
+   * items. Rejects with 404 when the page is not a readable timeline, and 501 where there is no link index.
+   */
+  itemLinks(pageId: string, params: { itemIds: string[]; limit?: number }): Promise<KnowledgeItemLinksResponse> {
+    const search = query({ itemId: params.itemIds, limit: params.limit });
+    return this.request(`${this.base}/pages/${encodeURIComponent(pageId)}/item-links${search}`);
+  }
+
   /** Pages and notes matching `searchQuery`, optionally only within the given scope page ids. */
   search(searchQuery: string, params: { scopeIds?: string[]; limit?: number } = {}): Promise<KnowledgeSearchResponse> {
     return this.request(
@@ -143,6 +162,7 @@ export class Knowledge extends BaseResource {
   sequence(
     pageId: string,
     params: {
+      itemId?: string;
       since?: string;
       until?: string;
       order?: 'desc' | 'asc';

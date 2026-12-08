@@ -25,6 +25,7 @@ it('adds the page, placement and stamp columns to a sequence item table from bef
   const raw = createClient({ url });
   // A table that old had no index or count triggers on stamps either; init builds them again after the columns.
   await raw.execute('DROP INDEX IF EXISTS idx_kseq_items_stamped');
+  await raw.execute('DROP INDEX IF EXISTS idx_kseq_items_type');
   for (const trigger of ['insert', 'delete', 'update']) {
     await raw.execute(`DROP TRIGGER IF EXISTS trg_kseq_items_count_${trigger}`);
   }

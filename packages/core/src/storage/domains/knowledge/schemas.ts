@@ -56,6 +56,11 @@ export interface KnowledgeSequenceItemType {
   label?: string;
   description?: string;
   propertiesSchema?: KnowledgeSequencePropertiesSchema;
+  /**
+   * Hides items of this type from every run that isn't an owner of the sequence's scope, until that
+   * scope's `itemTypeAccess` lists the type. It can only hide, never grant, so any schema source may set it.
+   */
+  sensitive?: true;
 }
 
 /** Declared item types by type key. Items may also use types that aren't declared; those are free-form. */
@@ -268,7 +273,9 @@ export function checkKnowledgeSchema(input: unknown, path = 'schema'): Knowledge
       const entry = (types as Record<string, unknown>)[key];
       if (!entry || typeof entry !== 'object' || Array.isArray(entry)) schemaInvalid(at, 'must be an object.');
       const declared = entry as Record<string, unknown>;
-      checkKeys(declared, ['label', 'description', 'propertiesSchema'], at);
+      checkKeys(declared, ['label', 'description', 'propertiesSchema', 'sensitive'], at);
+      if (declared.sensitive !== undefined && declared.sensitive !== true)
+        schemaInvalid(`${at}.sensitive`, 'must be true.');
       if (
         declared.label !== undefined &&
         (typeof declared.label !== 'string' || declared.label.length > MAX_KNOWLEDGE_SEQUENCE_ITEM_TYPE_LABEL)
