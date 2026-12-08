@@ -10,7 +10,7 @@ The Factory now gives every caller one of three access levels, and refuses what 
 
 **People** get the level of their organization role: `viewer` reads, `admin` and `owner` administer, other roles write. When a Platform or WorkOS sign-in can't say the caller's role in the organization they act in, they're refused with `403 { "error": "forbidden" }` instead of being guessed at. MCP over OAuth acts as the signed-in person.
 
-**Platform API keys** need a Factory scope: `factory:read` reads, `factory:write` writes. A key can't do more than the person who made it, so an admin's `factory:write` key is a master key with admin access. Keys without a scope, or scoped to anything else (`org:read` and `org:write` included), are refused with `403 { "error": "forbidden" }`.
+**Platform API keys** need a Factory scope: `factory:read` reads, `factory:write` writes. A key can't do more than its owner, and Platform reports a key's owner as a member, so no key changes the Factory's settings. Keys without a scope, or scoped to anything else (`org:read` and `org:write` included), are refused with `403 { "error": "forbidden" }`.
 
 `GET /auth/me` now reports `user.access` (`read`, `write` or `admin`) so the UI can hide changes it would refuse.
 

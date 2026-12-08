@@ -3294,19 +3294,20 @@ describe('MastraFactory.prepare', () => {
       return { status: res.status, body: await res.json() };
     };
     const viewerOfOrg2 = { autoPagination: async () => [{ organizationId: 'org_2', role: { slug: 'viewer' } }] };
-    for (const before of [
-      Promise.resolve({ autoPagination: async () => [] }),
-      Promise.reject(new Error('WorkOS is down')),
-    ]) {
-      before.catch(() => {});
+    // Built per lookup, so no rejection exists before a mock hands it out.
+    const firstListings = [
+      () => Promise.resolve({ autoPagination: async () => [] }),
+      () => Promise.reject(new Error('WorkOS is down')),
+    ];
+    for (const firstListing of firstListings) {
       memberships
         .mockReset()
-        .mockReturnValueOnce(before as never)
+        .mockImplementationOnce(firstListing as never)
         .mockResolvedValue(viewerOfOrg2 as never);
       expect(await status(await sign(undefined, {}))).toBe(200);
       memberships
         .mockReset()
-        .mockReturnValueOnce(before as never)
+        .mockImplementationOnce(firstListing as never)
         .mockResolvedValue(viewerOfOrg2 as never);
       expect(await write(await sign(undefined, {}))).toEqual({
         status: 403,
