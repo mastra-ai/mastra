@@ -178,11 +178,13 @@ describe.each(engines)('deferred suspension events (#26435): $name', ({ fallback
 });
 
 /**
- * The evented engine announces a saved suspension with a `suspension-persisted` marker. Readers that never get it — the
- * save ran on a worker that predates the marker, or the marker's cache write failed so a replay lacks it — still show
- * the suspension once storage has the run parked.
+ * The native evented engine saves a suspension after the tool steps return, so their prompts are published by the
+ * worker that saves it. With several suspending calls, each prompt shows once, as on the default engine.
  */
-describe('evented engine: suspension without a persisted marker (COR-1627)', () => {
+describe.each([
+  { name: 'default engine', create: createDurableAgent },
+  { name: 'evented engine', create: createEventedAgent },
+])('prompts of several suspending calls (COR-1627): $name', ({ create }) => {
   const pubsub = new EventEmitterPubSub();
 
   afterEach(() => {
@@ -190,73 +192,101 @@ describe('evented engine: suspension without a persisted marker (COR-1627)', () 
     vi.restoreAllMocks();
   });
 
-  async function setup(lose: { live: boolean }) {
+  function twoCallsModel() {
+    let calls = 0;
+    return new MockLanguageModelV2({
+      doStream: async () => {
+        calls++;
+        const parts =
+          calls === 1
+            ? ['call-1', 'call-2'].map(toolCallId => ({
+                type: 'tool-call',
+                toolCallType: 'function',
+                toolCallId,
+                toolName: 'askUser',
+                input: `{"question":"${toolCallId}?"}`,
+                providerExecuted: false,
+              }))
+            : [
+                { type: 'text-start', id: 't' },
+                { type: 'text-delta', id: 't', delta: 'done' },
+                { type: 'text-end', id: 't' },
+              ];
+        return {
+          rawCall: { rawPrompt: null, rawSettings: {} },
+          warnings: [],
+          stream: convertArrayToReadableStream<any>([
+            { type: 'stream-start', warnings: [] },
+            { type: 'response-metadata', id: `id-${calls}`, modelId: 'mock', timestamp: new Date(0) },
+            ...parts,
+            {
+              type: 'finish',
+              finishReason: calls === 1 ? 'tool-calls' : 'stop',
+              usage: { inputTokens: 1, outputTokens: 1, totalTokens: 2 },
+            },
+          ]),
+        };
+      },
+    });
+  }
+
+  it('shows each prompt once its suspension is saved, and not again while another call is answered', async () => {
     const storage = new InMemoryStore();
-    const workflows = (await storage.getStore('workflows'))!;
-    const writes = interceptSuspendedWrites(workflows, 'delay');
+    const writes = interceptSuspendedWrites((await storage.getStore('workflows'))!, 'delay');
     const askUser = createTool({
       id: 'askUser',
       description: 'Ask the user',
       inputSchema: z.object({ question: z.string() }),
       suspendSchema: z.object({ question: z.string() }),
       resumeSchema: z.object({ answer: z.string() }),
-      execute: async (input, context: any) => context.agent.suspend({ question: input.question }),
+      execute: async (input, context: any) =>
+        context.agent.resumeData ? { answer: context.agent.resumeData.answer } : context.agent.suspend(input),
     });
     const agent = new Agent({
       id: 'support',
       name: 'support',
       instructions: 'help',
-      model: toolCallModel() as LanguageModelV2,
+      model: twoCallsModel() as LanguageModelV2,
       tools: { askUser },
     });
-    const durableAgent = createEventedAgent({ agent, pubsub });
+    const durableAgent = create({ agent, pubsub });
     const mastra = new Mastra({ agents: { durableAgent }, storage, logger: false });
-
-    const isMarker = (event: unknown) => (event as { type?: string })?.type === 'suspension-persisted';
-    const cache = mastra.serverCache!;
-    const push = cache.listPushIndexed.bind(cache);
-    vi.spyOn(cache, 'listPushIndexed').mockImplementation((key, counterKey, value, ttl) =>
-      isMarker(value) ? Promise.reject(new Error('cache down')) : push(key, counterKey, value, ttl),
-    );
-    if (lose.live) {
+    try {
+      // closeOnSuspend ends at the first prompt; count every one published.
+      const published: string[] = [];
       const publish = EventEmitterPubSub.prototype.publish;
       vi.spyOn(EventEmitterPubSub.prototype, 'publish').mockImplementation(function (
         this: EventEmitterPubSub,
         ...args
       ) {
-        return isMarker(args[1]) ? Promise.resolve() : publish.apply(this, args);
+        const data = (args[1] as { data?: { type?: string; payload?: { toolCallId?: string } } }).data;
+        if (args[0].startsWith('agent.stream.') && data?.type === 'tool-call-suspended') {
+          published.push(data.payload!.toolCallId!);
+        }
+        return publish.apply(this, args);
       });
-    }
-    return { durableAgent, mastra, writes };
-  }
 
-  it('shows a closeOnSuspend reader the saved suspension when no marker comes', async () => {
-    const { durableAgent, mastra, writes } = await setup({ live: true });
-    try {
-      const result = await durableAgent.stream('where is my order', { maxSteps: 3, closeOnSuspend: true });
+      const first = await durableAgent.stream('two questions', { maxSteps: 3, closeOnSuspend: true });
       let savedWhenSeen: boolean | undefined;
-      for await (const chunk of result.fullStream) {
-        if (chunk.type === 'tool-call-suspended') savedWhenSeen = writes.saved;
+      for await (const chunk of first.fullStream) {
+        if (chunk.type === 'tool-call-suspended') savedWhenSeen ??= writes.saved;
       }
-
       expect(savedWhenSeen).toBe(true);
-    } finally {
-      await mastra.shutdown();
-    }
-  });
+      expect(published).toEqual(['call-1']);
 
-  it('shows an observer joining after the save the suspension when the replay lacks the marker', async () => {
-    const { durableAgent, mastra, writes } = await setup({ live: false });
-    try {
-      const result = await durableAgent.stream('where is my order', { maxSteps: 3, closeOnSuspend: true });
-      await result.output.consumeStream();
-      expect(writes.saved).toBe(true);
-
-      const observed = await durableAgent.observe(result.runId, { closeOnSuspend: true });
-      const types: string[] = [];
-      for await (const chunk of observed.fullStream) types.push(chunk.type);
-
-      expect(types).toContain('tool-call-suspended');
+      // Answering the first call runs the second, which suspends in turn: its prompt shows, the first's not again.
+      writes.saved = false;
+      const resumed = await durableAgent.resume(
+        first.runId,
+        { answer: 'one' },
+        { toolCallId: 'call-1', closeOnSuspend: true },
+      );
+      savedWhenSeen = undefined;
+      for await (const chunk of resumed.fullStream) {
+        if (chunk.type === 'tool-call-suspended') savedWhenSeen ??= writes.saved;
+      }
+      expect(savedWhenSeen).toBe(true);
+      expect(published).toEqual(['call-1', 'call-2']);
     } finally {
       await mastra.shutdown();
     }

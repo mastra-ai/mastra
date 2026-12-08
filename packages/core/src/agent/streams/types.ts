@@ -15,8 +15,7 @@ export type AgentStreamEventType =
   | 'suspended'
   | 'abort'
   | 'iteration-complete'
-  | 'ownership-claimed'
-  | 'suspension-persisted';
+  | 'ownership-claimed';
 
 /**
  * Event emitted via pubsub for agent streaming
@@ -68,16 +67,6 @@ export interface AgentStreamEvent<T = unknown> {
    * @internal
    */
   notForThread?: boolean;
-  /**
-   * Published before the engine saved the suspension it announces. Readers hold it back until the
-   * run's `suspension-persisted` event, and drop it if the run ends without one. The readers that do are
-   * `createDurableAgentStream` (stream, observe, recover) and `Agent.__subscribeToRunStream` (the server's
-   * observe route); a direct subscriber to the run topic sees it unheld. Only the evented engine of a
-   * core that has this field sets it, so the server's direct-subscribe path for agents without
-   * `__subscribeToRunStream` never receives it.
-   * @internal
-   */
-  awaitsPersist?: boolean;
 }
 
 /**

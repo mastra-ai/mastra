@@ -127,6 +127,9 @@ if (role === 'owner') {
   // Also follow the thread: the approval it shows must be saved too, which this process can only learn from storage.
   const workflows = (await storage.getStore('workflows'))!;
   const thread = await agent.subscribeToThread({ resourceId: memory.resource, threadId: memory.thread });
+  // The answer waits for this check, so approving cannot move the run on before the status is read.
+  let threadChecked!: () => void;
+  const threadCheckedPromise = new Promise<void>(resolve => (threadChecked = resolve));
   void (async () => {
     for await (const part of thread.stream as AsyncIterable<{ type: string }>) {
       if (part.type !== 'tool-call-approval') continue;
@@ -135,11 +138,13 @@ if (role === 'owner') {
         runs.map(run => workflows.loadWorkflowRunStatus({ workflowName: 'durable-agentic-loop', runId: run.runId })),
       );
       console.info(`thread-approval:${JSON.stringify({ savedWhenSeen: statuses.includes('suspended') })}`);
+      threadChecked();
     }
   })();
   console.info('ready');
   while (!existsSync(parkedFile)) await new Promise(resolve => setTimeout(resolve, 5));
   const { runId, toolCallId } = JSON.parse(readFileSync(parkedFile, 'utf8'));
+  await Promise.race([threadCheckedPromise, new Promise(resolve => setTimeout(resolve, 10_000))]);
   const chunks: string[] = [];
   let error: string | undefined;
   try {

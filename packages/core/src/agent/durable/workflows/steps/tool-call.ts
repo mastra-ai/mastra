@@ -86,7 +86,6 @@ import {
   narrowDurableRunScopeGrant,
   restoreRunAgentScopes,
 } from '../../../scopes';
-import { holdUntilSuspensionPersisted } from '../../../streams/events';
 import { resolveDeclineReason } from '../../../tool-approval';
 import { TripWire } from '../../../trip-wire';
 import { ensureRemoteAbortListener, readRunDeadline } from '../../abort-transport';
@@ -95,6 +94,7 @@ import {
   assertExecutionNotSuperseded,
   assertExecutionNotSupersededInStorage,
   assertExecutionOwned,
+  getExecutionClaim,
   getExecutionOwnershipGuard,
   isExecutionFenceError,
   runFencedToClaim,
@@ -117,6 +117,8 @@ import {
   segmentSpanData,
 } from '../../segment-spans';
 import { emitSuspendedEvent, emitChunkEvent } from '../../stream-adapter';
+import { PUBLISH_AFTER_SAVE_KEY, capturedPublishes, capturingPubSub } from '../../suspension-publishes';
+import type { CapturedPublish } from '../../suspension-publishes';
 import type {
   DurableToolCallInput,
   DurableToolCallOutput,
@@ -525,11 +527,11 @@ function runAutoResumeSuspendPayload(
  * pending-tool plumbing applies here.
  */
 /**
- * @param options.holdUntilSuspensionPersisted - The step runs on the native evented engine, which saves a
- * suspension after this step returns and possibly in another process. Suspension events are then marked for
- * readers to hold until the engine announces the save, instead of waiting on this process's run registry.
+ * @param options.publishSuspensionAfterSave - The step runs on the native evented engine, which saves a
+ * suspension after this step returns and possibly in another process. Suspension events are then captured in the
+ * suspend payload for the worker that saves it to publish, instead of waiting on this process's run registry.
  */
-export function createDurableToolCallStep(options?: { holdUntilSuspensionPersisted?: boolean }) {
+export function createDurableToolCallStep(options?: { publishSuspensionAfterSave?: boolean }) {
   return createStep({
     id: DurableStepIds.TOOL_CALL,
     inputSchema: durableToolCallInputSchema,
@@ -1112,6 +1114,17 @@ export function createDurableToolCallStep(options?: { holdUntilSuspensionPersist
       };
       // Hold suspension chunks/events until the engine has saved the suspended
       // snapshot, when the running engine supports that (#26435).
+      const publishAfterSave: CapturedPublish[] = [];
+      /** The suspend payload's share of the publishes captured for after the save. */
+      const capturedForAfterSave = () =>
+        publishAfterSave.length > 0
+          ? {
+              [PUBLISH_AFTER_SAVE_KEY]: capturedPublishes(publishAfterSave, {
+                executionId: getExecutionClaim(stepRequestContext ?? requestContext, runId)?.executionId,
+                agentId: initData.agentId,
+              }),
+            }
+          : {};
       const publishAfterPersist = async (publish: (target: PubSub) => Promise<void>) => {
         const entry = getRunRegistryEntry(runId, mastra as Mastra | undefined);
         // Once the new suspension is saved, a later resume of the tool call is a decision on
@@ -1123,9 +1136,9 @@ export function createDurableToolCallStep(options?: { holdUntilSuspensionPersist
           if (target) await publish(target);
         };
         // The native evented engine saves the suspension after this step returns, maybe in another
-        // process, then announces it on the run's stream (see onSuspendPersisted).
-        if (options?.holdUntilSuspensionPersisted && pubsub) {
-          await clearAndPublish(holdUntilSuspensionPersisted(pubsub, runId));
+        // process, which then publishes what is captured here (see onSuspendPersisted).
+        if (options?.publishSuspensionAfterSave && pubsub) {
+          await clearAndPublish(capturingPubSub(pubsub, publishAfterSave));
           return;
         }
         const pending = entry?.pendingSuspensionEvents;
@@ -1642,6 +1655,7 @@ export function createDurableToolCallStep(options?: { holdUntilSuspensionPersist
             toolName,
             args,
             scopeGrant: effectiveScopeGrant(),
+            ...capturedForAfterSave(),
             ...runAutoResumeSuspendPayload(
               segmentAutoResume(requestContext, runId),
               getRunRegistryEntry(runId, mastra as Mastra | undefined),
@@ -2091,6 +2105,7 @@ export function createDurableToolCallStep(options?: { holdUntilSuspensionPersist
               // resume leg can recover it even if message metadata is stale.
               ...(delegatedRunId ? { suspendedToolRunId: delegatedRunId } : {}),
               scopeGrant: effectiveScopeGrant(),
+              ...capturedForAfterSave(),
               ...runAutoResumeSuspendPayload(
                 segmentAutoResume(requestContext, runId),
                 getRunRegistryEntry(runId, mastra as Mastra | undefined),
@@ -2165,6 +2180,7 @@ export function createDurableToolCallStep(options?: { holdUntilSuspensionPersist
             // restarting it (#20496; mirrors the approval branch above).
             ...(delegatedRunId ? { suspendedToolRunId: delegatedRunId } : {}),
             scopeGrant: effectiveScopeGrant(),
+            ...capturedForAfterSave(),
             ...runAutoResumeSuspendPayload(
               segmentAutoResume(requestContext, runId),
               getRunRegistryEntry(runId, mastra as Mastra | undefined),

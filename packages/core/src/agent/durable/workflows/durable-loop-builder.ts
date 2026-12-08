@@ -32,7 +32,6 @@ import type { SerializedMessageListState } from '../../message-list/state';
 import { normalizeToolOutput } from '../../message-list/utils/unwrap-legacy-tool-output';
 import { readDurableRunScopeGrant } from '../../scopes';
 import type { CreatedAgentSignal } from '../../signals';
-import { emitSuspensionPersistedEvent } from '../../streams/events';
 import { diffResponseMessages } from '../../streams/response-messages';
 import type { ResponseMessagesCursor } from '../../streams/response-messages';
 import {
@@ -49,7 +48,7 @@ import {
   watchExecutionLoss,
   withExecutionFence,
 } from '../execution-fence';
-import { releaseHeldThreadParts, withExecutionStreamProducer } from '../execution-stream-publisher';
+import { withExecutionStreamProducer } from '../execution-stream-publisher';
 import { getRunRegistryEntry, globalRunRegistry, takeRunScorerInstances } from '../run-registry';
 import { liveSegmentSpan, segmentSpanData } from '../segment-spans';
 import {
@@ -60,6 +59,7 @@ import {
 } from '../stored-signal-drain';
 import type { StoredSignalDrain } from '../stored-signal-drain';
 import { emitChunkEvent, emitFinishEvent, emitIterationCompleteEvent } from '../stream-adapter';
+import { publishesToReplay } from '../suspension-publishes';
 import type {
   DurableToolCallInput,
   DurableAgenticWorkflowInput,
@@ -458,7 +458,7 @@ export class DurableAgenticLoopBuilder extends BaseAgenticLoopBuilder {
 
   /** Each tool call runs as its own step with suspend support. */
   protected override toolCallStep() {
-    return createDurableToolCallStep({ holdUntilSuspensionPersisted: this.#options?.engine === 'evented' });
+    return createDurableToolCallStep({ publishSuspensionAfterSave: this.#options?.engine === 'evented' });
   }
 
   protected override llmMappingStep() {
@@ -1199,17 +1199,32 @@ export class DurableAgenticLoopBuilder extends BaseAgenticLoopBuilder {
           // is owned by the dedicated opt-in path (`recovery.durableAgents:
           // 'auto'`) with leasing/fencing (issue #22598).
           autoRestartActiveRuns: false,
-          // The native evented engine saves a suspension after the tool step that raised it has
-          // published its prompt, so readers hold the prompt until this marker (COR-1627).
+          // The native evented engine saves a suspension after the tool step that raised it returns, so
+          // the step captures its prompts and they are published here, once it can be answered (COR-1627).
           ...(this.#options?.engine === 'evented'
             ? {
-                onSuspendPersisted: async ({ runId, pubsub, requestContext, mastra }) => {
-                  await releaseHeldThreadParts({ runId, pubsub, requestContext, mastra });
-                  await emitSuspensionPersistedEvent(
-                    pubsub,
-                    runId,
-                    getExecutionClaim(requestContext, runId)?.generation,
-                  );
+                onSuspendPersisted: async ({ runId, pubsub, requestContext, result, mastra }) => {
+                  const claim = getExecutionClaim(requestContext, runId);
+                  const captured = publishesToReplay(result, claim?.executionId);
+                  if (captured.publishes.length === 0) return;
+                  const agentId = claim?.agentId ?? captured.agentId;
+                  // Through the producer the step would have published with, which also writes the thread.
+                  const target = agentId
+                    ? withExecutionStreamProducer(pubsub, {
+                        runId,
+                        agentId,
+                        mastra: mastra as Mastra | undefined,
+                        claim,
+                      })
+                    : pubsub;
+                  const publishes = captured.publishes;
+                  for (const { topic, event } of publishes) {
+                    try {
+                      await target.publish(topic, event as Parameters<PubSub['publish']>[1]);
+                    } catch (error) {
+                      mastra?.getLogger?.()?.error?.(`Couldn't publish a suspension event of run ${runId}`, { error });
+                    }
+                  }
                 },
               }
             : {}),

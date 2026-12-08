@@ -387,7 +387,6 @@ import { publishAbortRequest, requestAcknowledgedAbort } from './streams/abort-t
 import { AgentStreamBus } from './streams/bus';
 import { agentStreamsConfig, areAgentStreamsEnabled } from './streams/config';
 import { AGENT_STREAM_TOPIC } from './streams/constants';
-import { gateUnpersistedSuspensions } from './streams/events';
 import { ExecutionEnginePolicy } from './streams/execution-policy';
 import type { ExecutionEngineDefaults } from './streams/execution-policy';
 import type { AgentStreamPublisher } from './streams/publisher';
@@ -13928,7 +13927,6 @@ export class Agent<
         requestContext: registryEntry.requestContext,
         tracingContext: registryEntry.agentSpan ? { currentSpan: registryEntry.agentSpan } : undefined,
         returnScorerData: workflowInput.options?.returnScorerData,
-        confirmSuspensionSaved: () => this.__isSuspensionSaved(runId),
       });
       streamCleanup = stream.cleanup;
       streamOutput = stream.output;
@@ -17761,18 +17759,6 @@ export class Agent<
   }
 
   /**
-   * Whether storage has the run parked, so a suspension a reader holds can be answered: for a reader that missed the
-   * run's `suspension-persisted` marker (COR-1627). A failed read says no; the reader asks again later.
-   *
-   * @internal
-   */
-  async __isSuspensionSaved(runId: string): Promise<boolean> {
-    const store = await this.#mastra?.getStorage()?.getStore('workflows');
-    const status = await store?.loadWorkflowRunStatus({ workflowName: DurableStepIds.AGENTIC_LOOP, runId });
-    return status === 'suspended';
-  }
-
-  /**
    * Subscribe to a run's raw AgentStreamEvents, filtering out events from
    * executions that lost ownership and takeover markers. Callers must map
    * these events to the public frame contract produced by stream-adapter.ts's
@@ -17812,43 +17798,39 @@ export class Agent<
       }
     }
 
-    // A native evented run announces a suspension before its engine saves it; hold it until saved.
-    const deliver = gateUnpersistedSuspensions(
-      (event: AgentStreamEvent) => {
-        activityVersion++;
-        if (
-          !subscribed ||
-          event.type === AgentStreamEventTypes.OWNERSHIP_CLAIMED ||
-          event.type === AgentStreamEventTypes.ITERATION_START
-        )
-          return;
-        const chunk = event.type === AgentStreamEventTypes.CHUNK ? (event.data as AgentChunkEventData) : undefined;
-        if (chunk?.type === 'step-finish' && chunk.payload) {
-          event = {
-            ...event,
-            data: {
-              ...chunk,
-              payload: withRebuiltResponseMessages(
-                responseMessages,
-                chunk.payload as unknown as AgentStreamStepFinishPayload,
-              ),
-            },
-          };
-        }
-        // Keep `index`: the observe route forwards it on each frame so clients can resume at index + 1.
-        onEvent(event);
-      },
-      { confirmPersisted: () => this.__isSuspensionSaved(runId) },
-    );
+    const deliver = (event: AgentStreamEvent) => {
+      activityVersion++;
+      if (
+        !subscribed ||
+        event.type === AgentStreamEventTypes.OWNERSHIP_CLAIMED ||
+        event.type === AgentStreamEventTypes.ITERATION_START
+      )
+        return;
+      const chunk = event.type === AgentStreamEventTypes.CHUNK ? (event.data as AgentChunkEventData) : undefined;
+      if (chunk?.type === 'step-finish' && chunk.payload) {
+        event = {
+          ...event,
+          data: {
+            ...chunk,
+            payload: withRebuiltResponseMessages(
+              responseMessages,
+              chunk.payload as unknown as AgentStreamStepFinishPayload,
+            ),
+          },
+        };
+      }
+      // Keep `index`: the observe route forwards it on each frame so clients can resume at index + 1.
+      onEvent(event);
+    };
     const filterEvent = (streamEvent: AgentStreamEvent) => {
       const filterGeneration = () => {
         const keep = keepGeneration(streamEvent);
         if (typeof keep === 'boolean') {
-          if (keep) return deliver(streamEvent);
+          if (keep) deliver(streamEvent);
           return;
         }
         return keep.then(kept => {
-          if (kept) return deliver(streamEvent);
+          if (kept) deliver(streamEvent);
         });
       };
       const keepReplay = replayFloor.keepReplayEvent?.(streamEvent);
@@ -17876,7 +17858,6 @@ export class Agent<
     const unsubscribe = async () => {
       if (!subscribed) return;
       subscribed = false;
-      deliver.dispose();
       await pubsub.unsubscribe(topic, callback);
     };
 
@@ -18282,7 +18263,6 @@ export class Agent<
       attachedAtLogIndex: () => attachedAt,
       refreshReplayFilter,
       replayResponseMessagesBeforeOffset: true,
-      confirmSuspensionSaved: () => this.__isSuspensionSaved(runId),
       onChunk: options?.onChunk,
       onStepFinish: options?.onStepFinish,
       onFinish: options?.onFinish,

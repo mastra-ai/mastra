@@ -114,9 +114,7 @@ async function recordRun(getMock: () => any, engine: Engine, scenario: Scenario)
 async function recordBothEngines(getMock: () => any, scenario: Scenario) {
   const durable = await recordRun(getMock, 'durable', scenario);
   const evented = await recordRun(getMock, 'evented', scenario);
-  // Evented workers mark a suspension saved on the stream itself; readers hold the suspension until that marker
-  // and never deliver it. The default engine saves before publishing and needs no marker.
-  expect(evented.filter(label => label !== AgentStreamEventTypes.SUSPENSION_PERSISTED)).toEqual(durable);
+  expect(evented).toEqual(durable);
   // The default loop reports iterations through `onIterationComplete` only and
   // doesn't need the durable replay boundary; all other published events match.
   const plain = await recordRun(getMock, 'plain', scenario);

@@ -3,21 +3,18 @@ import type { Event } from '../../events/types';
 import type { Mastra } from '../../mastra';
 import { createRunScope, createRunScopeKey } from '../../mastra/run-scope';
 import { RequestContext } from '../../request-context';
-import { keepsRunLogsInProcess } from '../../workflows/evented/setup-warning';
 import type { Agent } from '../agent';
 import { AGENT_STREAM_TOPIC, AgentStreamEventTypes } from '../streams/constants';
 import type { AgentStreamProducer, AgentStreamPublisher } from '../streams/publisher';
-import { AGENT_RUN_RECORD_TTL_MS, durableReplayOwnerKey, readAgentRunRecord } from '../streams/run-records';
+import { durableReplayOwnerKey, readAgentRunRecord } from '../streams/run-records';
 import type { AgentStreamEvent } from '../streams/types';
 import { agentThreadStreamRuntime } from '../thread-stream-runtime';
-import { DurableStepIds } from './constants';
 import {
   assertExecutionGenerationCurrent,
   assertExecutionNotSuperseded,
   DurableExecutionFenceError,
   EXECUTION_SUPERSEDED_ERROR_ID,
   EXECUTION_UNVERIFIED_ERROR_ID,
-  getExecutionClaim,
   isExecutionFenceError,
   producedThreadStream,
   setExecutionClaim,
@@ -259,8 +256,6 @@ export function producedThreadWrite(options: {
 export async function writeProducedThreadParts(
   write: ProducedThreadWrite,
   event: Omit<Event, 'id' | 'createdAt'>,
-  /** The event's index in the run's log, for a held part written after the save; see `heldPartKey`. */
-  heldLogIndex?: number,
 ): Promise<void> {
   const stream = producedThreadStream(write.claim);
   if (!stream) return;
@@ -278,9 +273,7 @@ export async function writeProducedThreadParts(
   // A chunk its producer could not finish (a background completion published after the run parked or ended, or for
   // another run) is one the plain engine drops: it never reaches the thread.
   if (streamEvent.notForThread) return;
-  let ordinal = 0;
   for (const part of threadPartsOfEvent({ ...streamEvent, runId: write.runId })) {
-    const heldPartKey = heldLogIndex === undefined ? undefined : `${heldLogIndex}:${ordinal++}`;
     await agentThreadStreamRuntime.publishProducedPart(write.bus, stream, {
       runId: write.runId,
       streamId: stream.streamId,
@@ -288,196 +281,12 @@ export async function writeProducedThreadParts(
       sourceId: `exec:${write.claim.executionId}`,
       generation: streamEvent.generation ?? write.claim.generation,
       producedAt: producedAtOfEvent(streamEvent),
-      ...(heldPartKey === undefined ? {} : { heldPartKey }),
     });
     if ((part as { type?: string } | null)?.type === 'tripwire' && write.state) {
       write.state.closed = true;
       return;
     }
   }
-}
-
-/**
- * Whether the thread parts of a suspension can wait for its save (COR-1627). They are released by the worker that saves
- * the suspension, which reads them back from the run's log, so that log must be shared. With a process-local cache
- * that worker may not hold them, and the parts go out as the step publishes them, as before.
- */
-function holdsThreadPartsUntilPersisted(mastra: Mastra | undefined): boolean {
-  return !!mastra?.serverCache && !keepsRunLogsInProcess(mastra.pubsub, mastra.serverCache);
-}
-
-/** The run-log index the run's last thread release reached, so the next one reads only what came after. */
-const releasedThreadPartsKey = (runId: string) => `agent.stream.suspension-released.${runId}`;
-
-/**
- * The events of `runId`'s log a suspension held back from its thread and no release wrote yet: those marked
- * `awaitsPersist` after the last release and the last `suspension-persisted` marker, of the claim's generation.
- */
-async function unreleasedHeldEvents(
-  pubsub: PubSub,
-  cache: NonNullable<Mastra['serverCache']>,
-  runId: string,
-  claim: DurableExecutionClaim,
-): Promise<{ held: AgentStreamEvent[]; readTo?: number }> {
-  const released = await cache.get(releasedThreadPartsKey(runId));
-  const from = typeof released === 'number' ? released : 0;
-  const history = (await pubsub.getHistory(AGENT_STREAM_TOPIC(runId), from)) as unknown as AgentStreamEvent[];
-  let start = 0;
-  let readTo: number | undefined;
-  history.forEach((event, index) => {
-    if (event.type === AgentStreamEventTypes.SUSPENSION_PERSISTED) start = index + 1;
-    if (typeof event.index === 'number') readTo = Math.max(readTo ?? 0, event.index + 1);
-  });
-  const held = history
-    .slice(start)
-    .filter(
-      event =>
-        event.awaitsPersist &&
-        (claim.generation === undefined || event.generation === undefined || event.generation === claim.generation),
-    );
-  return { held, readTo };
-}
-
-/**
- * Write the thread parts a native evented step held back while its suspension was unsaved. Called by the worker that
- * saved the suspension, before it publishes the `suspension-persisted` marker, so followers of the thread see a prompt
- * only once it can be answered; and by the step's own worker if no release came (see {@link releaseIfNoOneDid}).
- *
- * Each part carries its place in the log, so a release that runs again (a redelivered save, or both workers) is shown
- * once. The log index read is recorded, so the next suspension reads only the log after it.
- */
-export async function releaseHeldThreadParts(options: {
-  runId: string;
-  pubsub: PubSub;
-  requestContext?: Parameters<typeof getExecutionClaim>[0];
-  claim?: DurableExecutionClaim;
-  mastra?: Mastra;
-}): Promise<void> {
-  const { runId, pubsub, mastra } = options;
-  if (!holdsThreadPartsUntilPersisted(mastra)) return;
-  const cache = mastra!.serverCache!;
-  const claim = options.claim ?? getExecutionClaim(options.requestContext, runId);
-  if (!claim?.agentId) return;
-  const write = producedThreadWrite({ runId, agentId: claim.agentId, mastra, claim });
-  if (!write) return;
-  const { held, readTo } = await unreleasedHeldEvents(pubsub, cache, runId, claim);
-  for (const event of held) {
-    await writeProducedThreadParts(write, event as unknown as Omit<Event, 'id' | 'createdAt'>, event.index);
-  }
-  if (readTo !== undefined) await cache.set(releasedThreadPartsKey(runId), readTo, AGENT_RUN_RECORD_TTL_MS);
-}
-
-/** How long a step that held back thread parts waits before checking that a release wrote them. */
-export const HELD_THREAD_PARTS_CHECK_MS = 5_000;
-const HELD_THREAD_PARTS_CHECK_MAX_MS = 30_000;
-const HELD_THREAD_PARTS_GIVE_UP_MS = 5 * 60_000;
-
-/**
- * Release a suspension's thread parts from the worker whose step held them back, in case the worker that saved the
- * suspension did not: it predates the release (a rolling deploy), or crashed in between. Waits, then writes whatever
- * is still unreleased once storage has the run parked; stops when nothing is left, the run went on, or after a while.
- */
-function releaseIfNoOneDid(options: { runId: string; pubsub: PubSub; claim: DurableExecutionClaim; mastra: Mastra }) {
-  const { runId, pubsub, claim, mastra } = options;
-  const cache = mastra.serverCache!;
-  const giveUpAt = Date.now() + HELD_THREAD_PARTS_GIVE_UP_MS;
-  const check = (delayMs: number) => {
-    const timer = setTimeout(async () => {
-      try {
-        if ((await unreleasedHeldEvents(pubsub, cache, runId, claim)).held.length === 0) return;
-        const store = await mastra.getStorage()?.getStore('workflows');
-        const status = await store?.loadWorkflowRunStatus({ workflowName: DurableStepIds.AGENTIC_LOOP, runId });
-        if (status === 'suspended') return await releaseHeldThreadParts({ runId, pubsub, claim, mastra });
-        // Still being saved, or saving failed and the run's end tells followers.
-        if (status && status !== 'running' && status !== 'pending') return;
-      } catch (error) {
-        mastra.getLogger?.()?.warn?.(`Couldn't check the held thread parts of run ${runId}`, { error });
-      }
-      if (Date.now() < giveUpAt) check(Math.min(delayMs * 2, HELD_THREAD_PARTS_CHECK_MAX_MS));
-    }, delayMs);
-    (timer as { unref?: () => void }).unref?.();
-  };
-  check(HELD_THREAD_PARTS_CHECK_MS);
-}
-
-type HeldInProcess = {
-  parts: Array<{ thread: ProducedThreadWrite; event: Omit<Event, 'id' | 'createdAt'> }>;
-  /** Write or drop the held parts, then stop watching. Settles once. */
-  settle: (write: boolean) => Promise<void>;
-};
-/** Thread parts held in the process that produced them, per run; see {@link holdInProcess}. */
-const heldInProcess = new Map<string, HeldInProcess>();
-
-/**
- * Hold a suspension's thread part in this process until the run's `suspension-persisted` marker reaches it, where the
- * worker that saves the suspension cannot read the run's log to release it: the server cache keeps run logs in one
- * process while the bus reaches others, or there is none. Written on the marker, or once storage has the run parked if
- * none comes; dropped if the run ends unsaved. A process that exits first loses them, as it loses its run logs.
- */
-function holdInProcess(options: {
-  runId: string;
-  thread: ProducedThreadWrite;
-  event: Omit<Event, 'id' | 'createdAt'>;
-  mastra?: Mastra;
-}): void {
-  const { runId, thread, mastra } = options;
-  // The owner's bus, which the run's marker crosses processes on (a produced run shares it with Mastra's).
-  const transport = thread.bus;
-  const existing = heldInProcess.get(runId);
-  if (existing) {
-    existing.parts.push({ thread, event: options.event });
-    return;
-  }
-  let timer: ReturnType<typeof setTimeout> | undefined;
-  let settled: Promise<void> | undefined;
-  const generation = thread.claim.generation;
-  const watch = (event: Event) => {
-    const { type, generation: eventGeneration } = event as unknown as AgentStreamEvent;
-    if (type === AgentStreamEventTypes.SUSPENSION_PERSISTED) {
-      if (generation !== undefined && eventGeneration !== undefined && eventGeneration < generation) return;
-      void held.settle(true);
-    } else if (
-      type === AgentStreamEventTypes.ERROR ||
-      type === AgentStreamEventTypes.FINISH ||
-      type === AgentStreamEventTypes.ABORT
-    ) {
-      void held.settle(false);
-    }
-  };
-  const held: HeldInProcess = {
-    parts: [{ thread, event: options.event }],
-    settle: write =>
-      (settled ??= (async () => {
-        if (timer) clearTimeout(timer);
-        heldInProcess.delete(runId);
-        await transport.unsubscribe(AGENT_STREAM_TOPIC(runId), watch).catch(() => {});
-        if (!write) return;
-        for (const part of held.parts) {
-          await writeProducedThreadParts(part.thread, part.event).catch(error =>
-            mastra?.getLogger?.()?.warn?.(`Couldn't write a held thread part of run ${runId}`, { error }),
-          );
-        }
-      })()),
-  };
-  heldInProcess.set(runId, held);
-  void transport.subscribe(AGENT_STREAM_TOPIC(runId), watch).catch(() => {});
-  const giveUpAt = Date.now() + HELD_THREAD_PARTS_GIVE_UP_MS;
-  const check = (delayMs: number) => {
-    timer = setTimeout(async () => {
-      try {
-        const store = await mastra?.getStorage()?.getStore('workflows');
-        const status = await store?.loadWorkflowRunStatus({ workflowName: DurableStepIds.AGENTIC_LOOP, runId });
-        if (status === 'suspended') return void held.settle(true);
-        if (status && status !== 'running' && status !== 'pending') return void held.settle(false);
-      } catch (error) {
-        mastra?.getLogger?.()?.warn?.(`Couldn't check the held thread parts of run ${runId}`, { error });
-      }
-      if (Date.now() < giveUpAt) check(Math.min(delayMs * 2, HELD_THREAD_PARTS_CHECK_MAX_MS));
-      else void held.settle(false);
-    }, delayMs);
-    (timer as { unref?: () => void }).unref?.();
-  };
-  check(HELD_THREAD_PARTS_CHECK_MS);
 }
 
 /**
@@ -537,24 +346,9 @@ export function withExecutionStreamProducer(
   const threadState = options.threadState ?? { closed: false };
   const innerLost = lostCheckOf(pubsub);
   const isLost = () => options.isLost?.() === true || innerLost?.() === true;
-  let checkingRelease = false;
   /** Write the thread part of `event` unless the step's guard, or a fence of the bus it wraps, was lost. */
-  const writeThread = (thread: ProducedThreadWrite, event: Omit<Event, 'id' | 'createdAt'>) => {
-    if (isLost()) return Promise.resolve();
-    if ((event as { awaitsPersist?: boolean }).awaitsPersist) {
-      if (!holdsThreadPartsUntilPersisted(options.mastra)) {
-        holdInProcess({ runId: options.runId, thread, event, mastra: options.mastra });
-        return Promise.resolve();
-      }
-      // Released by the worker that saves the suspension; see releaseHeldThreadParts.
-      if (!checkingRelease) {
-        checkingRelease = true;
-        releaseIfNoOneDid({ runId: options.runId, pubsub, claim: thread.claim, mastra: options.mastra! });
-      }
-      return Promise.resolve();
-    }
-    return writeProducedThreadParts(thread, event);
-  };
+  const writeThread = (thread: ProducedThreadWrite, event: Omit<Event, 'id' | 'createdAt'>) =>
+    isLost() ? Promise.resolve() : writeProducedThreadParts(thread, event);
   return new Proxy(pubsub, {
     get(target, property) {
       if (property === executionTransport) return transport;
