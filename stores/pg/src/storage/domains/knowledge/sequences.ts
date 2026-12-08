@@ -330,6 +330,11 @@ export class PgKnowledgeSequences implements KnowledgeSequencesStorage {
   readonly #client: DbClient;
   readonly #schemaName?: string;
   readonly #t: ReturnType<typeof tables>;
+  /**
+   * Set once the item link tables are known to exist: tables are never dropped outside a reset.
+   * Shared with the stores' transaction views, so a check is made once per store, not per write.
+   */
+  #provisioned = { itemLinks: false };
 
   constructor(config: { client: DbClient; schemaName?: string }) {
     this.#client = config.client;
@@ -344,10 +349,18 @@ export class PgKnowledgeSequences implements KnowledgeSequencesStorage {
       ]);
       for (const statement of pgKnowledgeSequencesDDL(this.#schemaName)) await tx.query(statement);
     });
+    this.#provisioned.itemLinks = true;
+  }
+
+  /** Takes `store`'s knowledge of which tables exist: a transaction view of the same tables. */
+  sharesTablesWith(store: PgKnowledgeSequences): this {
+    this.#provisioned = store.#provisioned;
+    return this;
   }
 
   /** For the store's reset: drop the sequence tables, if they were ever created. */
   async dropOnReset(): Promise<void> {
+    this.#provisioned.itemLinks = false;
     await this.#client.query(`DROP TABLE IF EXISTS ${this.#t.itemLinks}, ${this.#t.items}, ${this.#t.sequences}`);
   }
 
@@ -1125,11 +1138,21 @@ export class PgKnowledgeSequences implements KnowledgeSequencesStorage {
     const targets = [...new Set(input.toPageIds ?? [])];
     const sequenceIds = [...new Set(input.sequenceIds ?? [])];
     if (!refs.length && !targets.length && !sequenceIds.length) return [];
+    // A database provisioned before sequences has no item links. Check before querying: a missing
+    // relation would abort the caller's transaction (a page write or an importer flush).
+    if (!this.#provisioned.itemLinks) {
+      const { present } = await this.#client.one(
+        'SELECT to_regclass($1) IS NOT NULL AND to_regclass($2) IS NOT NULL AS "present"',
+        [this.#t.itemLinks, this.#t.items],
+      );
+      if (present !== true) return [];
+      this.#provisioned.itemLinks = true;
+    }
     const params: unknown[] = [refs, targets, sequenceIds];
     let after = '';
     if (input.after) {
       params.push(input.after.sequenceId, input.after.itemId);
-      after = ` WHERE ("sequenceId", "itemId") > ($4, $5)`;
+      after = ` AND (h."sequenceId", h."itemId") > ($4, $5)`;
     }
     let limit = '';
     if (input.limit !== undefined) {
@@ -1138,6 +1161,7 @@ export class PgKnowledgeSequences implements KnowledgeSequencesStorage {
     }
     // One indexed arm per way an item can match, merged by UNION: an OR across them scans the whole table.
     // A `<page>@<item>` ref starts with `<page>@`; in byte order those are exactly the refs from `<page>@` up to `<page>A`.
+    // A removed item keeps its link rows but is never re-resolved, so it must not take a repair slot.
     const rows = await this.#client.any(
       `WITH r AS (SELECT unnest($1::text[]) AS v), hits AS (
         SELECT l."sequenceId", l."itemId" FROM ${this.#t.itemLinks} l JOIN r ON l."ref" COLLATE "C" = r.v
@@ -1145,7 +1169,9 @@ export class PgKnowledgeSequences implements KnowledgeSequencesStorage {
           JOIN r ON l."ref" COLLATE "C" >= r.v || '@' AND l."ref" COLLATE "C" < r.v || 'A'
         UNION SELECT "sequenceId", "itemId" FROM ${this.#t.itemLinks} WHERE "toPageId" = ANY($2::text[])
         UNION SELECT "sequenceId", "itemId" FROM ${this.#t.itemLinks} WHERE "sequenceId" = ANY($3::text[])
-      ) SELECT "sequenceId", "itemId" FROM hits${after} ORDER BY "sequenceId", "itemId"${limit}`,
+      ) SELECT h."sequenceId", h."itemId" FROM hits h
+        JOIN ${this.#t.items} i ON i."id" = h."itemId" AND i."sequenceId" = h."sequenceId" AND i."deletedAt" IS NULL
+        WHERE TRUE${after} ORDER BY h."sequenceId", h."itemId"${limit}`,
       params,
     );
     return rows.map(row => ({ sequenceId: String(row.sequenceId), itemId: String(row.itemId) }));

@@ -14,6 +14,10 @@ import {
   createKnowledgeUnicodeCaseSearchTests,
   knowledgeStoreThroughTransactions,
 } from '@internal/storage-test-utils';
+import { Knowledge, KnowledgeImporter } from '@mastra/core/knowledge';
+import type { KnowledgeImporterContext } from '@mastra/core/knowledge';
+import { ConsoleLogger } from '@mastra/core/logger';
+import type { MastraCompositeStore } from '@mastra/core/storage';
 import { parseKnowledgeSequenceTime } from '@mastra/core/storage';
 import { Pool } from 'pg';
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
@@ -116,6 +120,33 @@ describe('KnowledgePG storage isolation', () => {
       expect(await knowledge.sequences!.getSequence({ pageId: parent.id })).toBeNull();
       expect(await knowledge.sequences!.listSequenceSummaries({ read: 'all', pageIds: [parent.id, other.id] })).toEqual(
         [],
+      );
+      // Page writes refresh the items linking a page; with no item tables none link it.
+      expect(
+        await knowledge.sequences!.listItemLinkSources({
+          refs: ['other'],
+          toPageIds: [other.id],
+          sequenceIds: [other.id],
+        }),
+      ).toEqual([]);
+    } finally {
+      await pool.query(`DROP SCHEMA IF EXISTS "${schemaName}" CASCADE`);
+    }
+  });
+
+  it('creates, renames and imports pages on a database provisioned before sequences existed', async () => {
+    const schemaName = 'knowledge_pre_sequence_host_test';
+    await pool.query(`DROP SCHEMA IF EXISTS "${schemaName}" CASCADE`);
+    await pool.query(`CREATE SCHEMA "${schemaName}"`);
+    try {
+      await pool.query(
+        [...KnowledgePG.getExportDDL(schemaName), ...KnowledgePG.getImportersExportDDL(schemaName)].join('\n'),
+      );
+      await pool.query(
+        `DROP TABLE "${schemaName}".mastra_knowledge_sequence_item_links, "${schemaName}".mastra_knowledge_sequence_items, "${schemaName}".mastra_knowledge_sequences`,
+      );
+      await hostWritesWithoutSequenceTables(
+        new PostgresStore({ id: 'pre-sequence-host', pool, schemaName, disableInit: true }),
       );
     } finally {
       await pool.query(`DROP SCHEMA IF EXISTS "${schemaName}" CASCADE`);
@@ -687,3 +718,33 @@ describe('KnowledgePG stored sequence item count', () => {
     expect(await count()).toBe(3);
   });
 });
+
+/**
+ * The host writes a pre-sequence database still takes: a page create, a rename, and an importer flush.
+ * Each asks for the timeline items linking the page; with no item tables none do, and nothing warns.
+ */
+async function hostWritesWithoutSequenceTables(storage: MastraCompositeStore) {
+  const warn = vi.spyOn(ConsoleLogger.prototype, 'warn');
+  try {
+    class Notes extends KnowledgeImporter({ id: 'notes', label: 'Notes' }) {
+      async import(ctx: KnowledgeImporterContext<Record<string, never>, never>) {
+        await ctx.items.upsert({ sourceId: 'n1', title: 'Note', body: 'see [[Guide v2]]' });
+      }
+    }
+    const knowledge = new Knowledge({
+      scopes: { 'docs:$orgId': {} },
+      storage,
+      importers: [new Notes({ id: 'b1', target: 'docs:acme#notes' })],
+    });
+    expect(await knowledge.upsertPage({ scope: 'docs:acme', path: 'guide', name: 'Guide' })).toMatchObject({
+      status: 'created',
+    });
+    expect(await knowledge.upsertPage({ scope: 'docs:acme', path: 'guide', name: 'Guide v2' })).toMatchObject({
+      status: 'updated',
+    });
+    expect(await knowledge.importers!.run('b1')).toMatchObject({ outcome: 'succeeded', counts: { created: 1 } });
+    expect(warn).not.toHaveBeenCalled();
+  } finally {
+    warn.mockRestore();
+  }
+}

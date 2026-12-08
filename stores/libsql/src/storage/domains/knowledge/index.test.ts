@@ -22,6 +22,9 @@ import {
   knowledgeStoreThroughTransactions,
 } from '@internal/storage-test-utils';
 import { createClient } from '@libsql/client';
+import { Knowledge, KnowledgeImporter } from '@mastra/core/knowledge';
+import type { KnowledgeImporterContext } from '@mastra/core/knowledge';
+import { ConsoleLogger } from '@mastra/core/logger';
 import {
   KNOWLEDGE_TABLE_NAMES,
   KnowledgeSchemaResetRequiredError,
@@ -29,7 +32,8 @@ import {
   TABLE_KNOWLEDGE_RECORDS,
 } from '@mastra/core/storage';
 import * as coreStorage from '@mastra/core/storage';
-import { afterAll, describe, expect, it } from 'vitest';
+import type { MastraCompositeStore } from '@mastra/core/storage';
+import { afterAll, describe, expect, it, vi } from 'vitest';
 
 import { withClientWriteLock } from '../../db/write-lock';
 import { LibSQLStore } from '../../index';
@@ -365,6 +369,27 @@ createKnowledgeImporterExportDDLTests(async () => {
 });
 
 describe('KnowledgeLibSQL before sequence tables', () => {
+  it('creates, renames and imports pages when the sequence tables are missing and init is disabled', async () => {
+    const dir = mkdtempSync(join(tmpdir(), 'knowledge-pre-sequence-host-'));
+    const url = `file:${join(dir, 'knowledge.db')}`;
+    const seeded = new LibSQLStore({ id: 'pre-sequence-host-seed', url });
+    await seeded.getStore('knowledge');
+    await seeded.init();
+    await seeded.close?.();
+    const client = createClient({ url });
+    await client.execute('DROP TABLE IF EXISTS "mastra_knowledge_sequence_item_links"');
+    await client.execute('DROP TABLE IF EXISTS "mastra_knowledge_sequence_items"');
+    await client.execute('DROP TABLE IF EXISTS "mastra_knowledge_sequences"');
+    client.close();
+    const storage = new LibSQLStore({ id: 'pre-sequence-host', url, disableInit: true });
+    try {
+      await hostWritesWithoutSequenceTables(storage);
+    } finally {
+      await storage.close?.();
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
   it('reads every page as a plain page when the sequence tables are missing and init is disabled', async () => {
     const dir = mkdtempSync(join(tmpdir(), 'knowledge-pre-sequence-'));
     const url = `file:${join(dir, 'knowledge.db')}`;
@@ -402,6 +427,14 @@ describe('KnowledgeLibSQL before sequence tables', () => {
         [page.id]: { in: 1, out: 0 },
       });
       expect(await knowledge.listItemLinkWindow({ pageId: page.id, itemIds: ['missing'], read: 'all' })).toEqual([]);
+      // Page writes refresh the items linking a page; with no item tables none link it.
+      expect(
+        await knowledge.sequences!.listItemLinkSources({
+          refs: ['plain'],
+          toPageIds: [page.id],
+          sequenceIds: [page.id],
+        }),
+      ).toEqual([]);
     } finally {
       await storage.close?.();
       rmSync(dir, { recursive: true, force: true });
@@ -649,3 +682,33 @@ describe('KnowledgeLibSQL stored sequence item count', () => {
     }
   });
 });
+
+/**
+ * The host writes a pre-sequence database still takes: a page create, a rename, and an importer flush.
+ * Each asks for the timeline items linking the page; with no item tables none do, and nothing warns.
+ */
+async function hostWritesWithoutSequenceTables(storage: MastraCompositeStore) {
+  const warn = vi.spyOn(ConsoleLogger.prototype, 'warn');
+  try {
+    class Notes extends KnowledgeImporter({ id: 'notes', label: 'Notes' }) {
+      async import(ctx: KnowledgeImporterContext<Record<string, never>, never>) {
+        await ctx.items.upsert({ sourceId: 'n1', title: 'Note', body: 'see [[Guide v2]]' });
+      }
+    }
+    const knowledge = new Knowledge({
+      scopes: { 'docs:$orgId': {} },
+      storage,
+      importers: [new Notes({ id: 'b1', target: 'docs:acme#notes' })],
+    });
+    expect(await knowledge.upsertPage({ scope: 'docs:acme', path: 'guide', name: 'Guide' })).toMatchObject({
+      status: 'created',
+    });
+    expect(await knowledge.upsertPage({ scope: 'docs:acme', path: 'guide', name: 'Guide v2' })).toMatchObject({
+      status: 'updated',
+    });
+    expect(await knowledge.importers!.run('b1')).toMatchObject({ outcome: 'succeeded', counts: { created: 1 } });
+    expect(warn).not.toHaveBeenCalled();
+  } finally {
+    warn.mockRestore();
+  }
+}
