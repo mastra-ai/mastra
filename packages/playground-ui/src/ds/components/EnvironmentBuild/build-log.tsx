@@ -174,6 +174,7 @@ function StepContent({
   step,
   outcome,
   running,
+  stopped,
   repo,
   text,
   at,
@@ -183,12 +184,14 @@ function StepContent({
   step: BuildLogLine['repoStep'];
   outcome: BuildLogLine['outcome'];
   running: boolean;
+  /** The build failed while this step ran, before it reported how it went. */
+  stopped: boolean;
   repo: RepoInfo | undefined;
   text: string;
   at: number | undefined;
 }) {
   const repoStep = step && step.action in ACTIONS ? step : undefined;
-  const status = outcome?.status === 'failed' ? 'failed' : outcome ? 'ok' : running ? 'running' : 'none';
+  const status = outcome?.status === 'failed' || stopped ? 'failed' : outcome ? 'ok' : running ? 'running' : 'none';
   const setupStep = step?.action === 'workspace-setup' || step?.action === 'workspace-done';
   return (
     <span
@@ -200,7 +203,13 @@ function StepContent({
     >
       <StepStatus
         status={status}
-        label={setupStep && status === 'none' ? 'Setup command' : statusLabel(status, step, outcome)}
+        label={
+          stopped && !outcome
+            ? 'The build stopped during this step'
+            : setupStep && status === 'none'
+              ? 'Setup command'
+              : statusLabel(status, step, outcome)
+        }
         idle={setupStep ? <WorkspacesIcon aria-label="Setup command" className="size-icon-sm" /> : undefined}
       />
       {label && <span className="mr-2 text-muted-foreground">{label}</span>}
@@ -280,6 +289,7 @@ function toViewLine(
   running: boolean,
   repos: Map<string, RepoInfo>,
   stepFailed: boolean,
+  stopped: boolean,
 ): BuildLogViewLine {
   const level = (LEVELS as readonly string[]).includes(line.level ?? '') ? (line.level as LogLevel) : undefined;
   const base = {
@@ -346,6 +356,7 @@ function toViewLine(
         step={line.repoStep}
         outcome={line.outcome}
         running={stepRunning}
+        stopped={stopped}
         repo={line.repoStep?.repo ? repos.get(line.repoStep.repo) : undefined}
         text={line.repoStep ? stripAnsi(words) : line.text}
         at={line.at}
@@ -378,6 +389,8 @@ export function EnvironmentBuildLog({
   onLoadMore: () => void;
 }) {
   const listRef = useRef<LogViewListHandle>(null);
+  const buildFailed = build?.status === 'failed';
+  const reportedStep = buildFailed ? build.failedStep : undefined;
   const [levels, setLevels] = useLocalStorageState<LogLevel[]>({
     initialKey: LEVELS_STORAGE_KEY,
     defaultValue: ['info', 'warn', 'error'],
@@ -386,7 +399,13 @@ export function EnvironmentBuildLog({
   const viewLines = useMemo(() => {
     if (!lines) return undefined;
     const parsed = pairRepoResults(lines.map(parseBuildLogLine));
-    const running = live ? parsed.findLast(line => line.kind === 'step') : undefined;
+    const lastStep = parsed.findLast(line => line.kind === 'step');
+    const running = live ? lastStep : undefined;
+    // The step a failed build stopped in: the one it names, or else the last one to start.
+    const stoppedIn = reportedStep
+      ? parsed.findLast(line => line.kind === 'step' && String(line.step?.index) === reportedStep.split('/')[0])
+      : lastStep;
+    const stopped = !live && buildFailed && !stoppedIn?.outcome ? stoppedIn : undefined;
     // Each repository's owner/name, from the clone or checkout step that names its URL.
     const repos = new Map<string, RepoInfo>();
     for (const { repoStep } of parsed) {
@@ -404,11 +423,11 @@ export function EnvironmentBuildLog({
     return parsed
       .map((line, index) => ({
         line,
-        view: toViewLine(line, index + 1, line === running, repos, failedStep[index] === true),
+        view: toViewLine(line, index + 1, line === running, repos, failedStep[index] === true, line === stopped),
       }))
       .filter(({ line }) => !line.paired || (line.result?.status === 'failed' && line.result.error))
       .map(({ view }) => view);
-  }, [lines, live]);
+  }, [lines, live, buildFailed, reportedStep]);
   // Times read as seconds since the log's first line, like the build's own clock.
   const startedAt = useMemo(() => {
     const first = viewLines?.find(line => line.timestamp)?.timestamp;

@@ -372,6 +372,9 @@ describe('Environment builds', () => {
     await waitFor(() => expect(log).toHaveTextContent('ERR_PNPM_FETCH 404'));
     expect(log).not.toHaveTextContent('[stderr]');
     expect(logMessages(log)).toContain('3/7 RUN pnpm install');
+    expect(
+      within(logRow(log, 'RUN pnpm install') as HTMLElement).getByLabelText('The build stopped during this step'),
+    ).toBeInTheDocument();
     expect(logReads).not.toContain('tpl-1:bld-1@0');
 
     await user.click(ready);
@@ -381,6 +384,44 @@ describe('Environment builds', () => {
     await user.click(failed);
     expect(failed).toHaveAttribute('aria-expanded', 'false');
     expect(screen.queryByText(/ERR_PNPM_FETCH/)).toBeNull();
+  });
+
+  it('marks the step a build stopped in when the build failed without naming one', async () => {
+    const holder = {
+      environment: environmentPayload({ build: { buildId: 'bld-1', attemptedAt: '2026-10-08T10:00:00Z' } }),
+    };
+    useFactory();
+    useEnvironment(holder);
+    const log = [
+      '[2026-10-08T10:00:00.000Z] [info] [builder 1/3] RUN pnpm install',
+      '[2026-10-08T10:00:05.000Z] [info] [builder 2/3] RUN pnpm build',
+      '[2026-10-08T10:00:09.000Z] [error] Build failed: An internal error occurred.',
+    ];
+    server.use(
+      http.get(`${ENVIRONMENT_URL}/builds/:buildId`, ({ params, request }) => {
+        const offset = new URL(request.url).searchParams.get('logsOffset');
+        const logs = offset === null ? undefined : log.slice(Number(offset));
+        return HttpResponse.json({
+          build: {
+            buildId: params.buildId,
+            status: 'failed',
+            error: 'An internal error occurred.',
+            ...(logs ? { logs } : {}),
+          },
+        });
+      }),
+    );
+
+    renderEnvironmentSettings();
+
+    const view = await screen.findByRole('region', { name: 'Build log' });
+    await waitFor(() => expect(logMessages(view)).toContain('2/3 RUN pnpm build'));
+    expect(
+      within(logRow(view, 'RUN pnpm build') as HTMLElement).getByLabelText('The build stopped during this step'),
+    ).toBeInTheDocument();
+    expect(
+      within(logRow(view, 'RUN pnpm install') as HTMLElement).queryByLabelText('The build stopped during this step'),
+    ).toBeNull();
   });
 
   it('streams a running build log by reading from where the last read ended', async () => {
