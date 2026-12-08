@@ -444,6 +444,127 @@ describe('Model provider onboarding', () => {
     });
   });
 
+  describe('when the Mastra Gateway is already connected for the account', () => {
+    function registerConnectedGateway() {
+      const connect = vi.fn();
+      server.use(
+        http.get(`${TEST_BASE_URL}/web/config/providers`, () =>
+          HttpResponse.json({
+            orgKeyAdmin: true,
+            providers: [
+              { provider: 'openai', source: 'stored-org', orgCredential: 'api_key', orgKey: true },
+              {
+                provider: 'mastra',
+                source: 'stored-org',
+                orgKey: true,
+                orgCredential: 'api_key',
+                userCredential: 'api_key',
+                connectWithMastraAccount: true,
+              },
+            ],
+          }),
+        ),
+        http.get(`${TEST_BASE_URL}/web/config/models`, () =>
+          HttpResponse.json({
+            models: [
+              ...openaiModels,
+              ...['anthropic/claude-sonnet-4.6', 'anthropic/claude-opus-5.5'].map(modelName => ({
+                id: `mastra/${modelName}`,
+                provider: 'mastra',
+                modelName,
+                hasApiKey: true,
+              })),
+            ],
+          }),
+        ),
+        http.get(`${TEST_BASE_URL}/web/config/default-model`, () =>
+          HttpResponse.json({ modelId: null, thinkingLevel: null, modelPacks: [], defaultModelPackId: null }),
+        ),
+        http.get(`${TEST_BASE_URL}/web/config/providers/mastra/credits`, () =>
+          HttpResponse.json({ remaining: 12.4, unlimited: false, canAddCredits: true }),
+        ),
+        http.post(`${TEST_BASE_URL}/web/config/providers/mastra/connect`, () => {
+          connect();
+          return HttpResponse.json({ ok: true });
+        }),
+      );
+      return { connect };
+    }
+
+    it.each([
+      ['factory', 'model'],
+      ['user', 'personal'],
+    ] as const)('starts %s setup on the gateway and its model without a click', async (modelScope, field) => {
+      registerAuthHandler();
+      const { connect } = registerConnectedGateway();
+      const user = userEvent.setup();
+
+      const { onCreate } = renderModelSection({ draft: { modelScope } });
+
+      expect(await screen.findByText('Connected')).toBeVisible();
+      expect(screen.getByRole('radio', { name: 'Mastra Gateway' })).toBeChecked();
+      expect(screen.queryByRole('button', { name: /Mastra Gateway$/ })).not.toBeInTheDocument();
+      expect(await screen.findByRole('combobox')).toHaveValue('Claude Opus 5.5');
+      const create = screen.getByRole('button', { name: 'Create factory' });
+      await waitFor(() => expect(create).toBeEnabled());
+      await user.click(create);
+      expect(onCreate).toHaveBeenCalledWith(
+        expect.objectContaining({
+          modelScope,
+          [field]: { providerId: 'mastra', method: 'api_key', modelId: 'mastra/anthropic/claude-opus-5.5' },
+        }),
+      );
+      expect(connect).not.toHaveBeenCalled();
+    });
+
+    it('stays on your own provider once the user switches to it', async () => {
+      registerAuthHandler();
+      registerConnectedGateway();
+      const user = userEvent.setup();
+
+      const { client } = renderModelSection();
+
+      expect(await screen.findByText('Connected')).toBeVisible();
+      await user.click(screen.getByRole('radio', { name: 'Your own provider' }));
+
+      expect(screen.getByRole('radio', { name: 'Your own provider' })).toBeChecked();
+      expect(screen.queryByText('Connected')).not.toBeInTheDocument();
+      expect(screen.getByRole('button', { name: 'Create factory' })).toBeDisabled();
+      await waitForMutationsIdle(client);
+      expect(screen.getByRole('radio', { name: 'Your own provider' })).toBeChecked();
+      expect(screen.getByRole('button', { name: 'Choose a provider' })).toBeVisible();
+    });
+
+    it('keeps a saved provider instead of switching it to the gateway', async () => {
+      registerAuthHandler();
+      registerConnectedGateway();
+      const user = userEvent.setup();
+      const savedModel = { providerId: 'openai', modelId: 'openai/gpt-5.6-sol', method: 'api_key' as const };
+
+      const { onCreate } = renderModelSection({ draft: { modelScope: 'factory', model: savedModel } });
+
+      const create = screen.getByRole('button', { name: 'Create factory' });
+      await waitFor(() => expect(create).toBeEnabled());
+      expect(screen.getByRole('radio', { name: 'Your own provider' })).toBeChecked();
+      await user.click(create);
+      expect(onCreate).toHaveBeenCalledWith(expect.objectContaining({ model: savedModel }));
+    });
+
+    it('does not offer the gateway to the personal account of a hybrid setup', async () => {
+      registerAuthHandler();
+      registerConnectedGateway();
+
+      renderModelSection({ draft: { modelScope: 'hybrid' } });
+
+      const company = within(await screen.findByRole('group', { name: 'Factory work' }));
+      expect(await company.findByText('Connected')).toBeVisible();
+      const personal = within(screen.getByRole('group', { name: 'Your sessions' }));
+      expect(personal.queryByRole('radio', { name: 'Mastra Gateway' })).not.toBeInTheDocument();
+      expect(personal.getByRole('button', { name: 'Choose a provider' })).toBeVisible();
+      expect(screen.getByRole('button', { name: 'Create factory' })).toBeDisabled();
+    });
+  });
+
   describe('when Factory auth cannot create Mastra Gateway keys', () => {
     it('offers the Mastra Gateway as an API-key provider instead of the one-click card', async () => {
       registerAuthHandler();

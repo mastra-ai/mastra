@@ -47,15 +47,17 @@ export function useOnboardingModelSetup({
     onSave: model => onDraftChange({ model }),
   });
   const companyLocked = !local && companyAccountNeedsAdmin(company.connection);
+  const scope = resolveScope({ local, companyLocked, stored: draft.modelScope });
   const personal = useOnboardingModelLane({
     scope: 'user',
     saved: draft.personal,
+    // Hybrid sessions run on the user's own account, which the organization-billed gateway doesn't fit.
+    offersGateway: scope !== 'hybrid',
     // Personal accounts are a locked member's only way forward, so it is stored with their choice: a
     // provider they add (a custom one counts for every scope) can unlock the company account, and the
     // scope must not then fall back to it.
     onSave: next => onDraftChange(companyLocked ? { personal: next, modelScope: 'user' } : { personal: next }),
   });
-  const scope = resolveScope({ local, companyLocked, stored: draft.modelScope });
   const effective: OnboardingDraft = {
     repository: draft.repository,
     name: draft.name,

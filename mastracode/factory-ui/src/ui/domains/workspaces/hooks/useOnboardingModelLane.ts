@@ -1,6 +1,8 @@
 import { useState } from 'react';
 import type { ProviderInfo } from '../../../../api/types';
 import type { OnboardingDraftModel } from '../services/onboardingFlow';
+import { useAccountSource } from './useAccountSource';
+import type { AccountSourceChoice } from './useAccountSource';
 import { useProviderConnection } from './useProviderConnection';
 import type { ProviderConnection, ProviderSelection } from './useProviderConnection';
 import { useProviderModels } from './useProviderModels';
@@ -16,6 +18,8 @@ export interface OnboardingLostConnection {
 /** One account (company or personal) with its connected provider and chosen model. */
 export interface OnboardingModelLane {
   connection: ProviderConnection;
+  /** Whether the lane is on the Mastra Gateway or the user's own provider, when it offers the gateway. */
+  source: AccountSourceChoice;
   connectedProvider?: ProviderInfo;
   catalog: ProviderModels;
   /** The model shown in the picker: the saved pick while it still exists, else the suggestion. */
@@ -59,9 +63,12 @@ function lostConnection(
 export function useOnboardingModelLane({
   scope,
   saved,
+  offersGateway = true,
   onSave,
 }: {
   scope: 'org' | 'user';
+  /** False when this account pays itself, so the organization-billed gateway doesn't fit it. */
+  offersGateway?: boolean;
   saved?: OnboardingDraftModel;
   onSave: (next?: OnboardingDraftModel) => void;
 }): OnboardingModelLane {
@@ -77,6 +84,7 @@ export function useOnboardingModelLane({
       onSave({ ...next, modelId: repicked ? saved.modelId : '' });
     },
   });
+  const source = useAccountSource(connection, { offersGateway });
   const connectedProvider = connection.connected ? connection.provider : undefined;
   const catalog = useProviderModels(connectedProvider?.provider, scope);
   const pickedId = savedPick(saved, connectedProvider?.provider);
@@ -88,6 +96,7 @@ export function useOnboardingModelLane({
 
   return {
     connection,
+    source,
     connectedProvider,
     catalog,
     modelId,
