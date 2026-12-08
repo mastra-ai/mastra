@@ -30,6 +30,7 @@ import type {
 import type { Agent } from '../agent';
 import type { AgentExecutionOptionsBase } from '../agent.types';
 import { MessageList } from '../message-list';
+import { gateUnpersistedSuspensions } from '../streams/events';
 import { rebuildResponseMessages, replayResponseMessages } from '../streams/response-messages';
 import type { ResponseMessagesReplay } from '../streams/response-messages';
 import type { AgentStreamStepFinishPayload } from '../streams/wire';
@@ -125,7 +126,13 @@ export function createSupersededEventFilter(history: AgentStreamEvent[]): (event
 export function newestLogIndex(history: AgentStreamEvent[]): number | undefined {
   let newest: number | undefined;
   for (const event of history) {
-    if (typeof event.index !== 'number' || event.type === AgentStreamEventTypes.OWNERSHIP_CLAIMED) continue;
+    if (
+      typeof event.index !== 'number' ||
+      event.type === AgentStreamEventTypes.OWNERSHIP_CLAIMED ||
+      event.type === AgentStreamEventTypes.SUSPENSION_PERSISTED
+    ) {
+      continue;
+    }
     if (newest === undefined || event.index > newest) newest = event.index;
   }
   return newest;
@@ -778,7 +785,7 @@ export function createDurableAgentStream<OUTPUT = undefined>(
     return !logRestarted && attachedAt !== undefined && typeof event.index === 'number' && event.index < attachedAt;
   };
 
-  const handleEvent = async (event: Event) => {
+  const deliverEvent = async (event: Event) => {
     // Deliveries resume in arrival order once the skipped events are folded.
     if (skippedEventsReplayed) await skippedEventsReplayed;
     // After a terminal event the stream is closed and its callbacks have fired.
@@ -1143,6 +1150,8 @@ export function createDurableAgentStream<OUTPUT = undefined>(
   const releaseLogIndexWaiters = () => {
     for (const release of [...logIndexWaiters]) release();
   };
+  // A native evented run announces a suspension before its engine saves it; hold it until saved.
+  const handleEvent = gateUnpersistedSuspensions<Event & { awaitsPersist?: boolean }>(deliverEvent);
   const ackingHandleEvent = withAck(handleEvent);
   // Once this reader has handled a terminal event, handleEvent drops every later
   // delivery, so the subscription only holds a transport resource (a dedicated

@@ -35,8 +35,8 @@ function toolCallModel() {
 }
 
 /**
- * Intercepts every write that records the run as suspended (storage v1 snapshot and
- * storage v2 run header) and either fails it or delays it. `saved` flips once a
+ * Intercepts every write that records the run as suspended (storage v1 snapshot or run
+ * state, storage v2 run header) and either fails it or delays it. `saved` flips once a
  * delayed write has actually landed.
  */
 function interceptSuspendedWrites(workflows: WorkflowsStorage, mode: 'fail' | 'delay') {
@@ -52,10 +52,15 @@ function interceptSuspendedWrites(workflows: WorkflowsStorage, mode: 'fail' | 'd
   const persist = workflows.persistWorkflowSnapshot.bind(workflows);
   workflows.persistWorkflowSnapshot = args =>
     intercept((args.snapshot as { status?: string })?.status === 'suspended', () => persist(args)) as Promise<void>;
-  for (const method of ['appendWorkflowRunEntries', 'writeWorkflowRunCheckpoint', 'updateWorkflowRunHeader'] as const) {
+  for (const method of [
+    'updateWorkflowState',
+    'appendWorkflowRunEntries',
+    'writeWorkflowRunCheckpoint',
+    'updateWorkflowRunHeader',
+  ] as const) {
     const write = (workflows[method] as (args: any) => Promise<unknown>).bind(workflows);
     (workflows[method] as (args: any) => Promise<unknown>) = args => {
-      const status = method === 'updateWorkflowRunHeader' ? args.opts?.status : args.header?.status;
+      const status = args.opts?.status ?? args.header?.status;
       return intercept(status === 'suspended', () => write(args));
     };
   }
@@ -66,6 +71,7 @@ const engines = [
   { name: 'default engine', fallback: false, create: createDurableAgent },
   // Storage without atomic concurrent updates makes an evented agent run on the default engine.
   { name: 'evented agent on the default-engine fallback', fallback: true, create: createEventedAgent },
+  { name: 'evented agent on the evented engine', fallback: false, create: createEventedAgent },
 ] as const;
 
 describe.each(engines)('deferred suspension events (#26435): $name', ({ fallback, create }) => {
@@ -121,6 +127,46 @@ describe.each(engines)('deferred suspension events (#26435): $name', ({ fallback
       const result = await durableAgent.stream('where is my order', { maxSteps: 3, closeOnSuspend: true });
       let savedWhenSeen: boolean | undefined;
       for await (const chunk of result.fullStream) {
+        if (chunk.type === 'tool-call-suspended') savedWhenSeen = writes.saved;
+      }
+
+      expect(savedWhenSeen).toBe(true);
+    } finally {
+      await mastra.shutdown();
+    }
+  });
+
+  it('shows an observer replaying the run the suspension only once it is saved', async () => {
+    const { durableAgent, mastra, writes } = await setup('delay');
+    try {
+      const result = await durableAgent.stream('where is my order', { maxSteps: 3, closeOnSuspend: true });
+      const observed = await durableAgent.observe(result.runId, { closeOnSuspend: true });
+      let savedWhenSeen: boolean | undefined;
+      const observing = (async () => {
+        for await (const chunk of observed.fullStream) {
+          if (chunk.type === 'tool-call-suspended') savedWhenSeen = writes.saved;
+        }
+      })();
+      await result.output.consumeStream();
+      await observing;
+
+      expect(savedWhenSeen).toBe(true);
+    } finally {
+      await mastra.shutdown();
+    }
+  });
+
+  it('shows a resumed run its next suspension only once it is saved', async () => {
+    const { durableAgent, mastra, writes } = await setup('delay');
+    try {
+      const first = await durableAgent.stream('where is my order', { maxSteps: 3, closeOnSuspend: true });
+      await first.output.consumeStream();
+      writes.saved = false;
+
+      // The model asks again, so the resumed run suspends a second time.
+      const resumed = await durableAgent.resume(first.runId, { answer: 'the blue one' }, { closeOnSuspend: true });
+      let savedWhenSeen: boolean | undefined;
+      for await (const chunk of resumed.fullStream) {
         if (chunk.type === 'tool-call-suspended') savedWhenSeen = writes.saved;
       }
 

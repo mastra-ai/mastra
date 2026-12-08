@@ -71,6 +71,12 @@ export const AgentStreamEventTypes = {
    * dropped.
    */
   OWNERSHIP_CLAIMED: 'ownership-claimed',
+  /**
+   * The run's suspension is saved and can be resumed. Carries no chunk: readers release the
+   * events marked `awaitsPersist` they held back until now.
+   * @internal Only Mastra publishes and handles it.
+   */
+  SUSPENSION_PERSISTED: 'suspension-persisted',
 } as const;
 
 /** How long a finished run's stream stays replayable before it is cleaned up. */

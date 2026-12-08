@@ -15,7 +15,8 @@ export type AgentStreamEventType =
   | 'suspended'
   | 'abort'
   | 'iteration-complete'
-  | 'ownership-claimed';
+  | 'ownership-claimed'
+  | 'suspension-persisted';
 
 /**
  * Event emitted via pubsub for agent streaming
@@ -67,6 +68,12 @@ export interface AgentStreamEvent<T = unknown> {
    * @internal
    */
   notForThread?: boolean;
+  /**
+   * Published before the engine saved the suspension it announces. Readers hold it back until the
+   * run's `suspension-persisted` event, and drop it if the run ends without one.
+   * @internal
+   */
+  awaitsPersist?: boolean;
 }
 
 /**

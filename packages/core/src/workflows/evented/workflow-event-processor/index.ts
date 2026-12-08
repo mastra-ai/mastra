@@ -2203,6 +2203,18 @@ export class WorkflowEventProcessor extends EventProcessor {
       });
     }
 
+    // The run's suspension is saved by now: every path that publishes workflow.suspend for a
+    // top-level run writes its suspended header first.
+    const onSuspendPersisted = parentWorkflow ? undefined : workflow?.options?.onSuspendPersisted;
+    if (onSuspendPersisted) {
+      await onSuspendPersisted({
+        runId,
+        pubsub: this.stepExecutor.getStepPubsub(),
+        requestContext: new RequestContext(Object.entries(requestContext ?? {})),
+        mastra: this.mastra,
+      });
+    }
+
     await this.publishFinishEvent(
       {
         type: 'workflow.suspend',

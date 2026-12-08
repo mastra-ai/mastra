@@ -86,6 +86,7 @@ import {
   narrowDurableRunScopeGrant,
   restoreRunAgentScopes,
 } from '../../../scopes';
+import { holdUntilSuspensionPersisted } from '../../../streams/events';
 import { resolveDeclineReason } from '../../../tool-approval';
 import { TripWire } from '../../../trip-wire';
 import { ensureRemoteAbortListener, readRunDeadline } from '../../abort-transport';
@@ -523,7 +524,12 @@ function runAutoResumeSuspendPayload(
  * this step and resumes with the decision/result — so none of main's
  * pending-tool plumbing applies here.
  */
-export function createDurableToolCallStep() {
+/**
+ * @param options.holdUntilSuspensionPersisted - The step runs on the native evented engine, which saves a
+ * suspension after this step returns and possibly in another process. Suspension events are then marked for
+ * readers to hold until the engine announces the save, instead of waiting on this process's run registry.
+ */
+export function createDurableToolCallStep(options?: { holdUntilSuspensionPersisted?: boolean }) {
   return createStep({
     id: DurableStepIds.TOOL_CALL,
     inputSchema: durableToolCallInputSchema,
@@ -1080,14 +1086,14 @@ export function createDurableToolCallStep() {
        * still parks. A processor that throws must not leave the caller without the prompt of a parked
        * call, so the prompt then goes out as it is, which is plain's fallback too.
        */
-      const publishApprovalPrompt = async (approvalChunk: ChunkType) => {
-        if (!pubsub) return;
+      const publishApprovalPrompt = async (approvalChunk: ChunkType, target = pubsub) => {
+        if (!target) return;
         try {
           await processChunkThroughOutputProcessors(
             approvalChunk,
             outputEntry(),
             requestContext,
-            pubsub,
+            target,
             runId,
             initData.agentId,
             logger,
@@ -1101,23 +1107,29 @@ export function createDurableToolCallStep() {
             runId,
             error,
           });
-          await emitChunkEvent(pubsub, runId, approvalChunk, finalMark);
+          await emitChunkEvent(target, runId, approvalChunk, finalMark);
         }
       };
       // Hold suspension chunks/events until the engine has saved the suspended
       // snapshot, when the running engine supports that (#26435).
-      const publishAfterPersist = async (publish: () => Promise<void>) => {
+      const publishAfterPersist = async (publish: (target: PubSub) => Promise<void>) => {
         const entry = getRunRegistryEntry(runId, mastra as Mastra | undefined);
         // Once the new suspension is saved, a later resume of the tool call is a decision on
         // that suspension, not a duplicate. Clearing earlier would let a duplicate approval
         // of the previous gate approve the new one (#27365).
         const resumedToolCallId = entry?.resumeToolCallId;
-        const clearAndPublish = async () => {
+        const clearAndPublish = async (target = pubsub) => {
           if (resumedToolCallId !== undefined) clearResumeInFlight(runId, resumedToolCallId);
-          await publish();
+          if (target) await publish(target);
         };
+        // The native evented engine saves the suspension after this step returns, maybe in another
+        // process, then announces it on the run's stream (see onSuspendPersisted).
+        if (options?.holdUntilSuspensionPersisted && pubsub) {
+          await clearAndPublish(holdUntilSuspensionPersisted(pubsub, runId));
+          return;
+        }
         const pending = entry?.pendingSuspensionEvents;
-        if (pending) pending.push(clearAndPublish);
+        if (pending) pending.push(() => clearAndPublish());
         else await clearAndPublish();
       };
       let resumeMessageList = messageList;
@@ -1603,13 +1615,13 @@ export function createDurableToolCallStep() {
               logger: logger as any,
             },
           );
-          await publishAfterPersist(() => publishApprovalPrompt(approvalChunk));
+          await publishAfterPersist(target => publishApprovalPrompt(approvalChunk, target));
         }
 
         // Emit suspended event for the stream adapter
         if (pubsub) {
-          await publishAfterPersist(() =>
-            emitSuspendedEvent(pubsub, runId, {
+          await publishAfterPersist(target =>
+            emitSuspendedEvent(target, runId, {
               toolCallId,
               toolName,
               args,
@@ -2053,12 +2065,12 @@ export function createDurableToolCallStep() {
                 logger: logger as any,
               },
             );
-            await publishAfterPersist(() => publishApprovalPrompt(approvalChunk));
+            await publishAfterPersist(target => publishApprovalPrompt(approvalChunk, target));
           }
 
           if (pubsub) {
-            await publishAfterPersist(() =>
-              emitSuspendedEvent(pubsub, runId, {
+            await publishAfterPersist(target =>
+              emitSuspendedEvent(target, runId, {
                 toolCallId,
                 toolName: approvalToolName,
                 args: approvalArgs,
@@ -2134,8 +2146,8 @@ export function createDurableToolCallStep() {
             },
           );
           // Marked processed: plain enqueues the suspension prompt past the output processors.
-          await publishAfterPersist(() => emitChunkEvent(pubsub, runId, suspensionChunk, finalMark));
-          await publishAfterPersist(() => emitSuspendedEvent(pubsub, runId, suspendedEventData));
+          await publishAfterPersist(target => emitChunkEvent(target, runId, suspensionChunk, finalMark));
+          await publishAfterPersist(target => emitSuspendedEvent(target, runId, suspendedEventData));
         }
 
         await endSpansAsSuspended({ toolCallId, toolName, reason: 'suspension' });

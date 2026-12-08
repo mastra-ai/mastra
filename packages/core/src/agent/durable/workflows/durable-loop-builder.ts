@@ -32,6 +32,7 @@ import type { SerializedMessageListState } from '../../message-list/state';
 import { normalizeToolOutput } from '../../message-list/utils/unwrap-legacy-tool-output';
 import { readDurableRunScopeGrant } from '../../scopes';
 import type { CreatedAgentSignal } from '../../signals';
+import { emitSuspensionPersistedEvent } from '../../streams/events';
 import { diffResponseMessages } from '../../streams/response-messages';
 import type { ResponseMessagesCursor } from '../../streams/response-messages';
 import {
@@ -48,7 +49,7 @@ import {
   watchExecutionLoss,
   withExecutionFence,
 } from '../execution-fence';
-import { withExecutionStreamProducer } from '../execution-stream-publisher';
+import { releaseHeldThreadParts, withExecutionStreamProducer } from '../execution-stream-publisher';
 import { getRunRegistryEntry, globalRunRegistry, takeRunScorerInstances } from '../run-registry';
 import { liveSegmentSpan, segmentSpanData } from '../segment-spans';
 import {
@@ -457,7 +458,7 @@ export class DurableAgenticLoopBuilder extends BaseAgenticLoopBuilder {
 
   /** Each tool call runs as its own step with suspend support. */
   protected override toolCallStep() {
-    return createDurableToolCallStep();
+    return createDurableToolCallStep({ holdUntilSuspensionPersisted: this.#options?.engine === 'evented' });
   }
 
   protected override llmMappingStep() {
@@ -1198,6 +1199,16 @@ export class DurableAgenticLoopBuilder extends BaseAgenticLoopBuilder {
           // is owned by the dedicated opt-in path (`recovery.durableAgents:
           // 'auto'`) with leasing/fencing (issue #22598).
           autoRestartActiveRuns: false,
+          // The native evented engine saves a suspension after the tool step that raised it has
+          // published its prompt, so readers hold the prompt until this marker (COR-1627).
+          ...(this.#options?.engine === 'evented'
+            ? {
+                onSuspendPersisted: async ({ runId, pubsub, requestContext, mastra }) => {
+                  await releaseHeldThreadParts({ runId, pubsub, requestContext, mastra });
+                  await emitSuspensionPersistedEvent(pubsub, runId);
+                },
+              }
+            : {}),
           // Internal durable-agent execution plumbing — see singleIterationWorkflow.
           tracingPolicy: {
             internal: InternalSpans.WORKFLOW,

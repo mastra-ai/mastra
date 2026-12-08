@@ -3,6 +3,7 @@ import type { Event } from '../../events/types';
 import type { Mastra } from '../../mastra';
 import { createRunScope, createRunScopeKey } from '../../mastra/run-scope';
 import { RequestContext } from '../../request-context';
+import { keepsRunLogsInProcess } from '../../workflows/evented/setup-warning';
 import type { Agent } from '../agent';
 import { AGENT_STREAM_TOPIC, AgentStreamEventTypes } from '../streams/constants';
 import type { AgentStreamProducer, AgentStreamPublisher } from '../streams/publisher';
@@ -15,6 +16,7 @@ import {
   DurableExecutionFenceError,
   EXECUTION_SUPERSEDED_ERROR_ID,
   EXECUTION_UNVERIFIED_ERROR_ID,
+  getExecutionClaim,
   isExecutionFenceError,
   producedThreadStream,
   setExecutionClaim,
@@ -290,6 +292,46 @@ export async function writeProducedThreadParts(
 }
 
 /**
+ * Whether the thread parts of a suspension can wait for its save (COR-1627). They are released by the worker that saves
+ * the suspension, which reads them back from the run's log, so that log must be shared. With a process-local cache
+ * that worker may not hold them, and the parts go out as the step publishes them, as before.
+ */
+function holdsThreadPartsUntilPersisted(mastra: Mastra | undefined): boolean {
+  return !!mastra?.serverCache && !keepsRunLogsInProcess(mastra.pubsub, mastra.serverCache);
+}
+
+/**
+ * Write the thread parts a native evented step held back while its suspension was unsaved: the events marked
+ * `awaitsPersist` since the run's last `suspension-persisted` marker. Called by the worker that saved the suspension,
+ * before it publishes the marker, so followers of the thread see a prompt only once it can be answered.
+ */
+export async function releaseHeldThreadParts(options: {
+  runId: string;
+  pubsub: PubSub;
+  requestContext: Parameters<typeof getExecutionClaim>[0];
+  mastra?: Mastra;
+}): Promise<void> {
+  const { runId, pubsub, requestContext, mastra } = options;
+  if (!holdsThreadPartsUntilPersisted(mastra)) return;
+  const claim = getExecutionClaim(requestContext, runId);
+  if (!claim?.agentId) return;
+  const write = producedThreadWrite({ runId, agentId: claim.agentId, mastra, claim });
+  if (!write) return;
+  const history = (await pubsub.getHistory(AGENT_STREAM_TOPIC(runId), 0)) as unknown as AgentStreamEvent[];
+  let start = 0;
+  history.forEach((event, index) => {
+    if (event.type === AgentStreamEventTypes.SUSPENSION_PERSISTED) start = index + 1;
+  });
+  for (const event of history.slice(start)) {
+    if (!event.awaitsPersist) continue;
+    if (claim.generation !== undefined && event.generation !== undefined && event.generation !== claim.generation) {
+      continue;
+    }
+    await writeProducedThreadParts(write, event as unknown as Omit<Event, 'id' | 'createdAt'>);
+  }
+}
+
+/**
  * How long a terminal thread write outside the producer queue may take before its caller goes on. Settle has the
  * snapshot delete and the claim and lease releases after it, and the agent its own run-stream terminal, which its
  * caller's stream waits for.
@@ -348,7 +390,11 @@ export function withExecutionStreamProducer(
   const isLost = () => options.isLost?.() === true || innerLost?.() === true;
   /** Write the thread part of `event` unless the step's guard, or a fence of the bus it wraps, was lost. */
   const writeThread = (thread: ProducedThreadWrite, event: Omit<Event, 'id' | 'createdAt'>) =>
-    isLost() ? Promise.resolve() : writeProducedThreadParts(thread, event);
+    isLost() ||
+    // Released by the worker that saves the suspension; see releaseHeldThreadParts.
+    ((event as { awaitsPersist?: boolean }).awaitsPersist && holdsThreadPartsUntilPersisted(options.mastra))
+      ? Promise.resolve()
+      : writeProducedThreadParts(thread, event);
   return new Proxy(pubsub, {
     get(target, property) {
       if (property === executionTransport) return transport;

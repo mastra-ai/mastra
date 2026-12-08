@@ -244,6 +244,87 @@ export async function emitSuspendedEvent(pubsub: PubSub, runId: string, data: Ag
 }
 
 /**
+ * Marks every event published on `runId`'s stream topic through the returned bus as
+ * `awaitsPersist`, so readers hold it until {@link emitSuspensionPersistedEvent}.
+ */
+export function holdUntilSuspensionPersisted(pubsub: PubSub, runId: string): PubSub {
+  const topic = AGENT_STREAM_TOPIC(runId);
+  return new Proxy(pubsub, {
+    get(target, property) {
+      const value = Reflect.get(target, property, target);
+      if (property !== 'publish' || typeof value !== 'function') return value;
+      return (publishedTopic: string, event: Record<string, unknown>, ...rest: unknown[]) =>
+        value.call(
+          target,
+          publishedTopic,
+          publishedTopic === topic ? { ...event, awaitsPersist: true } : event,
+          ...rest,
+        );
+    },
+  });
+}
+
+/**
+ * Announce that the run's suspension is saved, releasing the events readers held back since
+ * {@link holdUntilSuspensionPersisted} marked them. Published on the run's stream topic so live
+ * and replaying readers see it in the same order.
+ */
+export async function emitSuspensionPersistedEvent(pubsub: PubSub, runId: string): Promise<void> {
+  await pubsub.publish(AGENT_STREAM_TOPIC(runId), {
+    type: AgentStreamEventTypes.SUSPENSION_PERSISTED,
+    runId,
+    data: {},
+  });
+}
+
+/**
+ * Wraps a run-stream reader's delivery so events marked `awaitsPersist` reach it only after the
+ * run's `suspension-persisted` event. While any are held, later events queue behind them to keep
+ * the log's order. A run that ends without the marker (its save failed) drops the held events and
+ * delivers the rest. The marker itself is never delivered.
+ */
+export function gateUnpersistedSuspensions<E extends { type: string; awaitsPersist?: boolean }>(
+  deliver: (event: E) => void | Promise<void>,
+): (event: E) => Promise<void> {
+  let held: E[] | undefined;
+  let tail: Promise<void> | undefined;
+  const send = (events: E[]): Promise<void> => {
+    const run = (tail ?? Promise.resolve()).then(async () => {
+      for (const event of events) await deliver(event);
+    });
+    tail = run;
+    const clear = () => {
+      if (tail === run) tail = undefined;
+    };
+    run.then(clear, clear);
+    return run;
+  };
+  return async event => {
+    if (event.type === AgentStreamEventTypes.SUSPENSION_PERSISTED) {
+      const released = held ?? [];
+      held = undefined;
+      return send(released);
+    }
+    if (event.awaitsPersist) held ??= [];
+    if (held) {
+      if (
+        event.type !== AgentStreamEventTypes.ERROR &&
+        event.type !== AgentStreamEventTypes.FINISH &&
+        event.type !== AgentStreamEventTypes.ABORT
+      ) {
+        held.push(event);
+        return;
+      }
+      const released = held.filter(heldEvent => !heldEvent.awaitsPersist);
+      held = undefined;
+      return send([...released, event]);
+    }
+    if (tail) return send([event]);
+    await deliver(event);
+  };
+}
+
+/**
  * Helper to emit an abort event to pubsub
  */
 export async function emitAbortEvent(pubsub: PubSub, runId: string, data: AgentAbortEventData): Promise<void> {

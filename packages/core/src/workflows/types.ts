@@ -734,6 +734,22 @@ export interface WorkflowOptions<TStorageVersion extends 1 | 2 = 1> {
   publishNestedFinish?: boolean;
 
   /**
+   * Called once a top-level run of this workflow has saved its suspension, so a caller can resume
+   * it, and before the suspension is announced on `workflows-finish`. It runs in the worker that
+   * saved it; `pubsub` is the one steps receive. A throw fails the suspension's delivery like a
+   * failed save. Evented engine only.
+   *
+   * @internal Set by durable agent workflows, whose readers wait for this before showing a
+   * suspension that worker steps published.
+   */
+  onSuspendPersisted?: (args: {
+    runId: string;
+    pubsub: PubSub;
+    requestContext: RequestContext;
+    mastra?: Mastra;
+  }) => Promise<void>;
+
+  /**
    * Transforms the run snapshot immediately before it is persisted.
    * Called at every snapshot persist site (both engines). Must be a pure
    * function returning JSON-safe data — the snapshot may cross a pubsub

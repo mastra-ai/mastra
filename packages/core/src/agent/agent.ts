@@ -387,6 +387,7 @@ import { publishAbortRequest, requestAcknowledgedAbort } from './streams/abort-t
 import { AgentStreamBus } from './streams/bus';
 import { agentStreamsConfig, areAgentStreamsEnabled } from './streams/config';
 import { AGENT_STREAM_TOPIC } from './streams/constants';
+import { gateUnpersistedSuspensions } from './streams/events';
 import { ExecutionEnginePolicy } from './streams/execution-policy';
 import type { ExecutionEngineDefaults } from './streams/execution-policy';
 import type { AgentStreamPublisher } from './streams/publisher';
@@ -11651,6 +11652,11 @@ export class Agent<
     // A published run may be executing in another process; it listens on its
     // control topic.
     void this.requestRemoteAbort(runId);
+    // A native evented worker may be saving a suspension of a run this process holds, whose prompt only shows once
+    // saved. The workers are stopped, and a run that parked anyway is canceled, as the lease owner's stop does.
+    if (agentThreadStreamRuntime.hasThreadRun(runId, this.getPubSub()) && this.#producesThreadStream(false)) {
+      void this.#stopParkedProducedRun(runId);
+    }
     return (
       this.__hasDurableExecution() &&
       (this.executionRunRegistry.has(runId) ||
@@ -17793,7 +17799,8 @@ export class Agent<
       }
     }
 
-    const deliver = (event: AgentStreamEvent) => {
+    // A native evented run announces a suspension before its engine saves it; hold it until saved.
+    const deliver = gateUnpersistedSuspensions((event: AgentStreamEvent) => {
       activityVersion++;
       if (
         !subscribed ||
@@ -17816,16 +17823,16 @@ export class Agent<
       }
       // Keep `index`: the observe route forwards it on each frame so clients can resume at index + 1.
       onEvent(event);
-    };
+    });
     const filterEvent = (streamEvent: AgentStreamEvent) => {
       const filterGeneration = () => {
         const keep = keepGeneration(streamEvent);
         if (typeof keep === 'boolean') {
-          if (keep) deliver(streamEvent);
+          if (keep) return deliver(streamEvent);
           return;
         }
         return keep.then(kept => {
-          if (kept) deliver(streamEvent);
+          if (kept) return deliver(streamEvent);
         });
       };
       const keepReplay = replayFloor.keepReplayEvent?.(streamEvent);
