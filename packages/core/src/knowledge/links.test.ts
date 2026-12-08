@@ -432,6 +432,25 @@ describe('timeline item body links', () => {
     expect(await edges(runbook.id)).toEqual([[timeline.id, 'body', 2]]);
   });
 
+  // Known limitation: creating the whole-name page does not refresh page-body links already resolved to an item.
+  // The changeset directs callers to reindexLinks(); changing refresh semantics is outside this follow-up.
+  it.fails('refreshes an indexed item link when a whole-name page is created later', async () => {
+    const { storage, scope, write, edges } = await setup();
+    const targetItem = await write('target', 'decision');
+    const ref = `#general@${targetItem.id}`;
+    const source = await storage.createPage({
+      parentId: scope.id,
+      key: 'source',
+      name: 'Source',
+      body: `[[${ref}]]`,
+      provenance,
+    });
+    await syncKnowledgePageBodyLinks(storage, source);
+    const named = await storage.createPage({ parentId: scope.id, key: 'whole-name', name: ref, provenance });
+    await refreshKnowledgeLinksTo(storage, [named]);
+    expect(await edges(named.id)).toEqual([[source.id, 'body', 1]]);
+  });
+
   it('resolves <page>@<item> to the timeline page, unless a page has that whole name', async () => {
     const { storage, scope, timeline, write, edges } = await setup();
     const first = await write('m1', 'the decision');

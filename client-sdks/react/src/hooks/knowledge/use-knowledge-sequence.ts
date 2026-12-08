@@ -87,6 +87,10 @@ export function useKnowledgeItemLinks({
         ? () => client.getKnowledge(knowledgeKey).itemLinks(pageId, { itemIds })
         : skipToken,
     staleTime: 30_000,
+    placeholderData: (previousData, previousQuery) =>
+      itemIds.length > 0 && previousQuery?.queryKey[1] === knowledgeKey && previousQuery?.queryKey[3] === pageId
+        ? previousData
+        : undefined,
     refetchInterval,
   });
 }

@@ -156,7 +156,6 @@ export interface KnowledgeTimelineCardProps {
   style?: CSSProperties;
 }
 
-/** Link counts written as the graph's circles write them: `→in` first, then `out→`. */
 const linkWord = (n: number, more?: boolean) => (n === 1 && !more ? 'link' : 'links');
 const countWords = (n: number, more: boolean | undefined, way: string) =>
   `${n}${more ? ' or more' : ''} ${way} ${linkWord(n, more)}`;
@@ -280,13 +279,17 @@ export function KnowledgeTimelineCard({
                   onPointerEnter={event => {
                     if (event.pointerType === 'mouse') onPointItem?.(item.id);
                   }}
+                  onPointerCancel={() => {
+                    pointer.current = null;
+                  }}
                   onPointerLeave={event => {
+                    pointer.current = null;
                     if (event.pointerType === 'mouse') onPointItem?.(null);
                   }}
                   onClick={event => {
                     // The card sits in a graph node: a row opens its item, not the timeline page.
                     event.stopPropagation();
-                    const touched = pointer.current === 'touch' || pointer.current === 'pen';
+                    const touched = event.detail !== 0 && (pointer.current === 'touch' || pointer.current === 'pen');
                     pointer.current = null;
                     // A first tap shows the lines of a row that draws any; a row without lines opens at once.
                     if (touched && onTapItem && port && activeItemId !== item.id) onTapItem(item.id);
