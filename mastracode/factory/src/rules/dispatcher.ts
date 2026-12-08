@@ -36,6 +36,7 @@ import {
   pullRequestTrustKey,
   resolvePhaseSemantics,
   REVIEW_CONTEXT,
+  reviewedChangeRequest,
   reviewsPullRequest,
   trustedPullRequestSource,
   UNTRUSTED_PULL_REQUESTS_KEY,
@@ -1704,8 +1705,20 @@ export class FactoryDecisionDispatcher {
     if (!record.workItemId || (decision as { resume?: unknown }).resume !== true) return undefined;
     if (!(await this.#isReviewRun(record, decision))) return undefined;
     const item = await this.#storage.get({ orgId: record.orgId, id: record.workItemId });
-    const head = item?.metadata?.pullRequestHeadSha;
-    const review = item ? changeRequestReview(item.metadata, undefined) : undefined;
+    if (!item) return undefined;
+    // Only a pass of this decision's skill on the pull request it reviews covers it: a self-review
+    // of the same commit, or a review of another change request, never does.
+    const skill = reviewSeatSkill(decision)?.skillName;
+    const board = (await this.#boards.load(record)).get(boardForWorkItem(item));
+    const phases = Object.entries(board?.phases ?? {})
+      .filter(([, phase]) => phase.kind === 'working' && phase.runner.skill === skill)
+      .map(([key]) => key);
+    const head = item.metadata?.pullRequestHeadSha;
+    const review = changeRequestReview(
+      item.metadata,
+      reviewedChangeRequest({ ...item, source: workItemSource(item.externalSource) }),
+      phases,
+    );
     if (typeof head !== 'string' || review?.headSha === undefined || review.at === undefined) return undefined;
     if (head.toLowerCase() !== review.headSha.toLowerCase()) return undefined;
     const at = new Date(review.at);

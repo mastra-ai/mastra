@@ -9,9 +9,9 @@ import type {
   StoredPhaseOutcome,
   StoredPhaseRecord,
 } from '../storage/domains/boards/base.js';
-import { REVIEW_CONTEXT } from './define-board.js';
+import { MAX_OUTCOMES, REVIEW_CONTEXT } from './define-board.js';
 import type { OutcomeCounts } from './phase-outcomes.js';
-import { boardDefinitionOf } from './stored-board.js';
+import { boardDefinitionOf, storedNextPhases } from './stored-board.js';
 import { workSeedWithTriage } from './work-seeds.js';
 import { BUILD_OBJECTIVE, OWN_CARD_HAND_OFF, workBoard } from './work.js';
 
@@ -316,7 +316,7 @@ function reviewPhases<Phase extends StoredPhaseInput>(board: { phases: readonly 
           phase.kind === 'working' &&
           phase !== pullRequestReview &&
           phase !== selfReview &&
-          (phase.nextPhases ?? []).includes(handoff.key),
+          storedNextPhases(phase, board.phases).includes(handoff.key),
       )
     : undefined;
   return { pullRequestReview, selfReview, build, retired };
@@ -349,7 +349,7 @@ export function migrateSelfReviewSwitch(
   // Without the cards it could strand some in the phase: the project's next load runs it again.
   if (!context.occupiedPhases) throw new Error("the project's cards can't be read yet");
   if (context.occupiedPhases.get(board.key)?.has(phase)) return keep('cards sit in it, move them first');
-  if (build && !(pullRequestReview && (build.nextPhases ?? []).includes(pullRequestReview.key))) {
+  if (build && !(pullRequestReview && storedNextPhases(build, board.phases).includes(pullRequestReview.key))) {
     return keep(`"${build.key}" can't move to a pull request review without it, add that move first`);
   }
   const stranded = board.phases.find(
@@ -511,18 +511,21 @@ export function legacyOutcomeCounts(
  *   `source_control_create_change_request`, which the build phase no longer does.
  * - pull request review: `approve` keeps the card where it is, `request-changes` sends it back to
  *   the build phase (a pull request's own card stays: it follows its pull request).
- * Outcomes a phase already declares, or whose phase is not one of its moves, are left out.
+ * Outcomes a phase already declares, or whose phase is not one of its moves, are left out, and so
+ * are those past the compiler's outcome limit, in the order above.
  * Undefined when nothing changes.
  */
 export function withReviewOutcomes(phases: readonly StoredPhaseInput[]): StoredPhaseInput[] | undefined {
   const { pullRequestReview, selfReview, build, retired } = reviewPhases({ phases });
   const added = new Map<StoredPhaseInput, StoredPhaseOutcome[]>();
   const add = (phase: StoredPhaseInput, outcomes: { key: string; label: string; to: string | undefined }[]) => {
-    const moves = phase.nextPhases ?? phases.map(other => other.key).filter(key => key !== phase.key);
+    const moves = storedNextPhases(phase, phases);
     const declared = new Set((phase.outcomes ?? []).map(({ key }) => key));
-    const missing = outcomes.flatMap(({ key, label, to }) =>
-      to !== undefined && !declared.has(key) && (to === phase.key || moves.includes(to)) ? [{ key, label, to }] : [],
-    );
+    const missing = outcomes
+      .flatMap(({ key, label, to }) =>
+        to !== undefined && !declared.has(key) && (to === phase.key || moves.includes(to)) ? [{ key, label, to }] : [],
+      )
+      .slice(0, Math.max(0, MAX_OUTCOMES - declared.size));
     if (missing.length) added.set(phase, missing);
   };
   if (selfReview && build) {
@@ -534,7 +537,7 @@ export function withReviewOutcomes(phases: readonly StoredPhaseInput[]): StoredP
     ]);
   }
   if (pullRequestReview) {
-    const back = build && (pullRequestReview.nextPhases ?? []).includes(build.key) ? build : pullRequestReview;
+    const back = build && storedNextPhases(pullRequestReview, phases).includes(build.key) ? build : pullRequestReview;
     add(pullRequestReview, [
       { key: LEGACY_SELF_REVIEW_APPROVE, label: 'Approved', to: pullRequestReview.key },
       { key: LEGACY_SELF_REVIEW_REQUEST_CHANGES, label: 'Changes requested', to: back.key },
@@ -584,7 +587,10 @@ function withApprovedExits(phases: StoredPhaseInput[]): StoredPhaseInput[] {
   return phases.map(phase => {
     if (!phase.exitTool || phase.exitTool.approved !== undefined) return phase;
     const outcomes =
-      phase.outcomes ?? (phase.nextPhases ?? []).filter(to => to !== phase.key).map(to => ({ key: to, to }));
+      phase.outcomes ??
+      storedNextPhases(phase, phases)
+        .filter(to => to !== phase.key)
+        .map(to => ({ key: to, to }));
     const intoWorking = outcomes.filter(({ to }) => kinds.get(to) === 'working');
     const approved = outcomes.some(({ key }) => key === 'advance')
       ? 'advance'

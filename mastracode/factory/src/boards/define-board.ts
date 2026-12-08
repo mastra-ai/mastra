@@ -518,7 +518,7 @@ function resolveExitTool(
 }
 
 const OUTCOME_KEYS: ReadonlySet<string> = new Set(['key', 'label', 'to']);
-const MAX_OUTCOMES = 20;
+export const MAX_OUTCOMES = 20;
 
 /** A working phase's list of outcomes, each going to one of its next phases; undefined when it lists none. */
 function resolveOutcomes(

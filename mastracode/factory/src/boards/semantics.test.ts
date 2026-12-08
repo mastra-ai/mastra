@@ -21,6 +21,7 @@ import {
   resolveBoardClosure,
   resolveBoardToolRule,
   resolvePhaseSemantics,
+  reviewedChangeRequest,
   workItemPhaseSemantics,
 } from './semantics.js';
 import { createTestBoard } from './test-utils.js';
@@ -298,6 +299,19 @@ describe('the number of an attached change request', () => {
 
     expect(attached && pullRequestSourceNumber(attached)).toBe(17);
     expect(/(\d+)$/.exec(key)?.[1]).not.toBe('17');
+  });
+
+  it("reads a GitHub pull request card's number from its key when its facts don't carry one", () => {
+    const card = (externalId: string, metadata: Record<string, unknown>) => ({
+      source: 'github-pr',
+      externalSource: { externalId },
+      metadata: {},
+      workItem: { metadata },
+    });
+
+    expect(reviewedChangeRequest(card('github-pr:34', {}))?.number).toBe(34);
+    expect(reviewedChangeRequest(card('github-pr:34', { githubPullRequestNumber: 35 }))?.number).toBe(35);
+    expect(reviewedChangeRequest({ ...card('gitlab-pr:abc12', {}), source: 'gitlab-pr' })?.number).toBeUndefined();
   });
 });
 
