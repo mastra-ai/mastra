@@ -19,6 +19,7 @@ import { resolveLegacyWorkersManifestOverride } from '../../utils/workers-manife
 import { fetchOrgs } from '../auth/api.js';
 import { MASTRA_STUDIO_URL, MASTRA_PLATFORM_API_URL } from '../auth/client.js';
 import { getToken, getCurrentOrgId } from '../auth/credentials.js';
+import { getEnvOrgId } from '../auth/env-org-id.js';
 import { mergePreflightEnvVars, preflightBuildOutput, printPreflightIssues } from '../deploy-preflight.js';
 import { warnOnProjectNameMismatch } from '../project/name-mismatch.js';
 import { getProjectConfigToSave, loadProjectConfig, saveProjectConfig } from '../studio/project-config.js';
@@ -183,7 +184,7 @@ async function resolveOrg(
   flagOrg?: string,
 ): Promise<{ orgId: string; orgName: string }> {
   const isHeadless = Boolean(process.env.MASTRA_API_TOKEN);
-  const envOrgId = process.env.MASTRA_ORG_ID;
+  const envOrgId = getEnvOrgId();
   if (envOrgId) {
     return { orgId: envOrgId, orgName: envOrgId };
   }

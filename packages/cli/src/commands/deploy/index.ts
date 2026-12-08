@@ -40,6 +40,7 @@ import {
   MASTRA_STUDIO_URL,
 } from '../auth/client.js';
 import { getToken, getCurrentOrgId, loadCredentials } from '../auth/credentials.js';
+import { getEnvOrgId } from '../auth/env-org-id.js';
 import { fetchDatabases } from '../db/platform-api.js';
 import type { ProjectDatabase } from '../db/platform-api.js';
 import {
@@ -802,7 +803,7 @@ async function resolveOrg(
   projectConfig: { organizationId?: string } | null,
   flagOrg?: string,
 ): Promise<{ orgId: string; orgName: string }> {
-  const envOrgId = process.env.MASTRA_ORG_ID;
+  const envOrgId = getEnvOrgId();
   if (envOrgId) {
     return { orgId: envOrgId, orgName: envOrgId };
   }

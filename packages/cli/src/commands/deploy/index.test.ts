@@ -34,6 +34,9 @@ vi.mock('@clack/prompts', () => ({
   select: selectMock,
   isCancel: vi.fn(() => false),
   cancel: vi.fn(),
+  intro: vi.fn(),
+  outro: vi.fn(),
+  note: vi.fn(),
   log: { warn: vi.fn(), info: vi.fn(), step: vi.fn(), success: vi.fn() },
   S_BAR: '│',
 }));
@@ -202,6 +205,56 @@ describe('deploy option validation', () => {
     await expect(unifiedDeployAction(undefined, { workers: 'sometimes' as never })).rejects.toThrow(
       '--workers must be "dedicated" or "in-process"',
     );
+  });
+});
+
+// A headless deploy saved MASTRA_ORG_ID verbatim to .mastra-project.json, because the
+// platform accepted the deploy for the API token's org anyway. (#32508)
+describe('headless MASTRA_ORG_ID', () => {
+  const linkedConfig = {
+    projectId: 'proj_1',
+    projectName: 'my-app',
+    projectSlug: 'my-app',
+    organizationId: 'org_01LINKED',
+  };
+  let dir: string;
+
+  beforeEach(() => {
+    dir = mkdtempSync(join(tmpdir(), 'mastra-deploy-org-'));
+    writeFileSync(join(dir, 'package.json'), JSON.stringify({ name: 'my-app' }));
+    writeFileSync(join(dir, '.mastra-project.json'), JSON.stringify(linkedConfig, null, 2) + '\n');
+    process.env.MASTRA_API_TOKEN = 'sk_test';
+    fetchProjectsMock.mockReset();
+    fetchEnvironmentsMock.mockReset();
+  });
+
+  afterEach(() => {
+    rmSync(dir, { recursive: true, force: true });
+    delete process.env.MASTRA_API_TOKEN;
+    delete process.env.MASTRA_ORG_ID;
+    delete process.env.MASTRA_PROJECT_ID;
+  });
+
+  it('refuses a MASTRA_ORG_ID that is not an organization ID and leaves the project link alone', async () => {
+    writeFileSync(join(dir, '.env'), 'MASTRA_PROJECT_ID=proj_1\nMASTRA_ORG_ID=2027\n');
+
+    await expect(unifiedDeployAction(dir, { yes: true })).rejects.toThrow(
+      'MASTRA_ORG_ID must be an organization ID starting with "org_" (got "2027")',
+    );
+    expect(fetchProjectsMock).not.toHaveBeenCalled();
+    expect(JSON.parse(readFileSync(join(dir, '.mastra-project.json'), 'utf-8'))).toEqual(linkedConfig);
+  });
+
+  it('deploys to the organization a canonical MASTRA_ORG_ID names', async () => {
+    writeFileSync(join(dir, '.env'), 'MASTRA_PROJECT_ID=proj_1\nMASTRA_ORG_ID=org_01ABC\n');
+    fetchProjectsMock.mockResolvedValue([
+      { id: 'proj_1', name: 'my-app', slug: 'my-app', organizationId: 'org_01ABC' },
+    ]);
+    fetchEnvironmentsMock.mockRejectedValue(new Error('stop after project resolution'));
+
+    await expect(unifiedDeployAction(dir, { yes: true })).rejects.toThrow('stop after project resolution');
+    expect(fetchProjectsMock).toHaveBeenCalledWith('sk_test', 'org_01ABC');
+    expect(fetchEnvironmentsMock).toHaveBeenCalledWith('sk_test', 'org_01ABC', 'proj_1');
   });
 });
 
