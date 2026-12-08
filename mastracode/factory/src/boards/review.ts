@@ -13,11 +13,13 @@ export const reviewBoard = compileBoardDefinition({
     intake: {
       name: 'Intake',
       kind: 'resting',
+      icon: { name: 'circle-arrow', color: 'neutral' },
       nextPhases: ['review', 'done', 'canceled'],
     },
     review: {
       name: 'Reviewing',
       kind: 'working',
+      icon: { name: 'merge-request', color: 'green' },
       runner: { context: 'review', skill: 'factory-review' },
       tools: ['factory_record_review_verdict', 'factory_review_source'],
       nextPhases: ['intake', 'done', 'canceled'],
@@ -25,11 +27,13 @@ export const reviewBoard = compileBoardDefinition({
     done: {
       name: 'Done',
       kind: 'terminal',
+      icon: { name: 'circle-check', color: 'purple' },
       nextPhases: ['review'],
     },
     canceled: {
       name: 'Canceled',
       kind: 'terminal',
+      icon: { name: 'circle-x', color: 'red' },
       nextPhases: ['review'],
     },
   },

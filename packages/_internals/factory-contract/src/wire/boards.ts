@@ -1,4 +1,5 @@
 // Browser-safe: part of @internal/factory-contract, which Factory's server and UIs share.
+import { storedIconFormatSchema } from '@internal/icons';
 import { z } from 'zod';
 
 import { INTAKE_ROUTE_RULE_FIELDS, ROUTE_EVENTS } from '../boards/board-events.js';
@@ -51,6 +52,8 @@ export const storedPhaseInputSchema = z
     exitTool: storedExitToolSchema.nullish(),
     tools: z.array(z.enum(FACTORY_PHASE_TOOLS)).nullish(),
     outcomes: z.array(z.object({ key: z.string(), label: z.string(), to: z.string() }).strict()).nullish(),
+    /** The phase's icon and color; unset draws the default for its kind. Only the format is checked. */
+    icon: storedIconFormatSchema.nullish(),
   })
   .strict();
 
@@ -58,6 +61,8 @@ export function storedBoardFields() {
   return {
     name: z.string(),
     description: z.string().nullish(),
+    /** The board's icon and color; unset draws the default board icon. Only the format is checked. */
+    icon: storedIconFormatSchema.nullish(),
     phases: z.array(storedPhaseInputSchema).min(1, 'A board must define at least one phase.'),
   };
 }
@@ -94,6 +99,8 @@ export const boardCatalogResponseSchema = z.object({
       /** @deprecated Use `name`. */
       title: z.string(),
       description: z.string().optional(),
+      /** The board's icon and color; absent when unset and from servers older than icons. */
+      icon: storedIconFormatSchema.optional(),
       /** Where the board came from: Factory's built-ins, the app's code, or created through the API. */
       source: z.enum(['builtin', 'app', 'stored']).optional(),
       /** True for every board; only the retired Review board was read-only. */
@@ -123,6 +130,8 @@ export const boardCatalogResponseSchema = z.object({
           title: z.string(),
           description: z.string().optional(),
           kind: z.enum(['resting', 'working', 'terminal']),
+          /** The phase's icon and color; absent when unset and from servers older than icons. */
+          icon: storedIconFormatSchema.optional(),
           nextPhases: z.array(z.string()).optional(),
           /** The session context a working phase runs in. */
           context: z.string().optional(),
@@ -182,6 +191,8 @@ export const storedBoardResponseSchema = z.object({
     key: z.string(),
     name: z.string(),
     description: z.string().nullable(),
+    /** Absent from servers older than icons. */
+    icon: storedIconFormatSchema.nullish(),
     /** In order; the first phase is where cards start. */
     phases: z.array(storedPhaseInputSchema),
     /**

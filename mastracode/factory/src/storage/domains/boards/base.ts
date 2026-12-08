@@ -19,6 +19,7 @@ import type {
   FactoryPhaseTool,
   PhaseModel,
 } from '@internal/factory-contract';
+import type { StoredIcon } from '@internal/icons';
 
 import { FactoryStorageDomain, UniqueViolationError } from '@mastra/core/storage';
 import type { FactoryStorageOps } from '@mastra/core/storage';
@@ -87,6 +88,8 @@ export interface StoredPhaseInput {
   tools?: FactoryPhaseTool[] | null;
   /** On a working phase, the outcomes its session may report; unset means one per next phase. */
   outcomes?: StoredPhaseOutcome[] | null;
+  /** Unset draws the default for the phase's kind. */
+  icon?: StoredIcon | null;
 }
 
 /** An outcome a working phase's session may report, and the next phase it sends the card to. */
@@ -101,6 +104,8 @@ export interface StoredBoardInput {
   key: string;
   name: string;
   description?: string | null;
+  /** Unset draws the default board icon. */
+  icon?: StoredIcon | null;
   phases: StoredPhaseInput[];
 }
 
@@ -117,6 +122,7 @@ export interface StoredPhaseRecord {
   exitTool: StoredPhaseExitTool | null;
   tools: FactoryPhaseTool[] | null;
   outcomes: StoredPhaseOutcome[] | null;
+  icon: StoredIcon | null;
 }
 
 export interface StoredBoardRecord {
@@ -126,6 +132,7 @@ export interface StoredBoardRecord {
   key: string;
   name: string;
   description: string | null;
+  icon: StoredIcon | null;
   position: number;
   revision: number;
   createdBy: string;
@@ -344,6 +351,8 @@ interface BoardRow extends Record<string, unknown> {
   board_key: string;
   name: string;
   description: string | null;
+  /** Null on rows written before icons. */
+  icon?: StoredIcon | null;
   position: number;
   revision: number;
   created_by: string;
@@ -377,6 +386,8 @@ interface PhaseRow extends Record<string, unknown> {
   exit_tool: StoredPhaseExitTool | null;
   tools: FactoryPhaseTool[] | null;
   outcomes?: StoredPhaseOutcome[] | null;
+  /** Null on rows written before icons. */
+  icon?: StoredIcon | null;
 }
 
 interface IntakeRouteRow extends Record<string, unknown> {
@@ -505,6 +516,7 @@ function toPhaseRecord(row: PhaseRow): StoredPhaseRecord {
       : row.exit_tool,
     tools: row.tools ?? null,
     outcomes: row.outcomes ?? null,
+    icon: row.icon ?? null,
   };
 }
 
@@ -516,6 +528,7 @@ function toRecord(row: BoardRow, phases: PhaseRow[]): StoredBoardRecord {
     key: row.board_key,
     name: row.name,
     description: row.description,
+    icon: row.icon ?? null,
     position: row.position,
     revision: row.revision,
     createdBy: row.created_by,
@@ -1610,6 +1623,7 @@ async function insertPhases(ops: FactoryStorageOps, scope: StoredBoardScope, inp
       exit_tool: phase.exitTool ?? null,
       tools: phase.tools?.length ? phase.tools : null,
       outcomes: phase.outcomes?.length ? phase.outcomes : null,
+      icon: phase.icon ?? null,
     });
   }
 }
@@ -1626,6 +1640,7 @@ async function insertBoard(
     board_key: input.key,
     name: input.name,
     description: input.description ?? null,
+    icon: input.icon ?? null,
     position: options.position,
     revision: 1,
     created_by: options.actor,
@@ -1644,7 +1659,12 @@ async function writeBoard(
   input: StoredBoardInput,
   actor: string,
 ): Promise<void> {
-  await updateRow(ops, row, { name: input.name, description: input.description ?? null, updated_by: actor });
+  await updateRow(ops, row, {
+    name: input.name,
+    description: input.description ?? null,
+    icon: input.icon ?? null,
+    updated_by: actor,
+  });
   await ops.deleteMany(PHASES, { ...scopeWhere(scope), board_key: row.board_key });
   await insertPhases(ops, scope, { ...input, key: row.board_key });
 }

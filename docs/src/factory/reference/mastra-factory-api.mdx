@@ -378,6 +378,7 @@ Boards live in each Factory project's storage, so the UI is the usual place to m
 | `key` | Yes | Board identifier. A key Factory defines in code can't be created over, and the Work board can't be deleted. |
 | `name` | Yes | Display name in the UI. |
 | `description` | No | Text shown with the board. |
+| `icon` | No | `{ name, color }` drawn beside the board's name and in the boards nav. `null` or unset draws the board glyph. |
 | `phases` | Yes | Ordered list of phases. The first phase is where cards start. |
 | `sourceClosed` | No | Phases a card moves to when its source closes: `{ completed, canceled }`. Without it, a closed source leaves the card in place. |
 
@@ -393,6 +394,7 @@ Factory installs a Work board in every project, and that board also reviews pull
 | `name` | Yes | Phase display name. |
 | `kind` | Yes | `resting`, `working`, or `terminal`. |
 | `description` | No | Text shown with the phase. |
+| `icon` | No | `{ name, color }` drawn on the phase's lane, cards, and canvas node. The color also tints the lane. `null` or unset draws the default for the phase's `kind`. |
 | `runner` | No | Working-phase run settings: `agentId`, `model`, `skill`, `context`, `instructions`, and `goal`. |
 | `nextPhases` | No | Phases a card may move to from here. |
 | `autoStart` | No | Start the phase's run without anyone approving it. |
@@ -407,6 +409,8 @@ Resting phases wait for a person or an event, and terminal phases mark work as f
 `runner.model` sets what the code agent runs the phase on: `{ kind: 'pack', packId }` for one of the project's model packs, or `{ kind: 'model', modelId, thinkingLevel }` for one model. A phase without it runs on the default pack, and a model a person picks in the session still wins. Set it in the board editor or through the boards API: `upsertBoard()` checks boards against no project's packs, so it refuses any phase model with `unknown_model_pack`.
 
 An unset `nextPhases` on a resting or working phase allows every other phase, and `[]` allows none. Every destination must reference an existing phase. These fields declare allowed moves without performing them. The returned definition exposes `allowsTransition(from, to)` to check whether a move is declared.
+
+An icon `name` is one of the icon picker's names, such as `rocket`, `bug`, or `progress-half`, and `color` is one of `neutral`, `red`, `orange`, `amber`, `green`, `cyan`, `blue`, `purple`, and `pink`. Factory stores any lowercase slug up to 64 characters for the name and 32 for the color. An older server accepts icons a newer UI added. A name the UI doesn't know draws the kind's default, and an unknown color draws `neutral`. A malformed icon is refused with `invalid_board`. A phase without an icon draws a dashed circle in `neutral` when resting, a half-filled circle in `blue` when working, and a checked circle in `green` when terminal. The Work board declares its own icons, and existing projects receive them once, only on phases that have none.
 
 Deprecated fields still parse, but they no longer change behavior: `title` (use `name`), `role` (use `runner.context`), `next` (use `nextPhases`), `onEnter` and `onExit` (a phase starts its run from `runner.skill`), and `outcomes` (its targets count as allowed next phases). `transitionPolicy` remains in effect when set.
 

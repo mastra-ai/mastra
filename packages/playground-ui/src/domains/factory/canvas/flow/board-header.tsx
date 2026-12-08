@@ -1,15 +1,21 @@
+import type { IconAppearance, StoredIcon } from '@internal/icons';
+import { parseIconAppearance } from '@internal/icons';
+import { StoredIconPicker } from '../../board/stored-icon-picker';
 import { InlineText } from '../inline-text';
 import { BoardActionErrors, BoardActions } from './board-actions';
 import type { BoardActionErrorsProps, BoardActionsProps } from './board-actions';
+import { IconTile } from '@/ds/components/IconPicker';
 import { Notice } from '@/ds/components/Notice';
 import { Txt } from '@/ds/components/Txt';
+import { IconKanbanView } from '@/ds/icons/central/IconKanbanView';
 import { IconLock } from '@/ds/icons/central/IconLock';
 
 interface BoardHeaderProps {
   /** The board's name and description as drafted. */
   name: string;
   description: string | null;
-  /** Whether the name and description stay as they are, including while a write holds the board still. */
+  icon: StoredIcon | null;
+  /** Whether the name, description and icon stay as they are, including while a write holds the board still. */
   readOnly: boolean;
   /** Whether this user may change the board at all: reset it, delete it, edit it. */
   manageable: boolean;
@@ -21,16 +27,20 @@ interface BoardHeaderProps {
   /** The reset and delete beside the name, shown when the board is manageable. */
   actions: BoardActionsProps;
   errors: BoardActionErrorsProps;
-  onChange: (patch: { name: string } | { description: string | null }) => void;
+  onChange: (patch: { name: string } | { description: string | null } | { icon: IconAppearance | null }) => void;
 }
 
 /** The header's box, shared with the canvas skeleton so a loading board holds the same shape. */
 export const BOARD_HEADER = 'mb-8 flex max-w-2xl flex-col gap-1';
 
-/** The board's name and description as the page's title, edited where they're shown, and why the board can't change. */
+/**
+ * The board's icon, name and description as the page's title, edited where they're shown, and why the board can't
+ * change.
+ */
 export function BoardHeader({
   name,
   description,
+  icon,
   readOnly,
   manageable,
   editable,
@@ -43,6 +53,18 @@ export function BoardHeader({
   return (
     <header className={BOARD_HEADER}>
       <div className="flex items-center gap-2">
+        {readOnly ? (
+          // The trigger's 2px hover ring, kept as space so the title doesn't move when the board locks.
+          <IconTile appearance={parseIconAppearance(icon)} fallback={<IconKanbanView />} size="lg" className="m-0.5" />
+        ) : (
+          <StoredIconPicker
+            label="Board icon"
+            icon={icon}
+            fallback={<IconKanbanView />}
+            size="lg"
+            onChange={next => onChange({ icon: next })}
+          />
+        )}
         <Txt as="h1" variant="display" tone="ink" className="min-w-0">
           <InlineText
             value={name}

@@ -1,5 +1,7 @@
-import { BoardStageIcon, phaseIconKind } from '../../board/board-icons';
+import type { IconAppearance } from '@internal/icons';
+import { PhaseIcon, phaseAppearance } from '../../board/board-icons';
 import type { BoardPhaseKind } from '../../board/board-icons';
+import { StoredIconPicker } from '../../board/stored-icon-picker';
 import { InlineText } from '../inline-text';
 import type { PanelPhase } from './types';
 import { Badge } from '@/ds/components/Badge';
@@ -20,26 +22,30 @@ const KINDS: Record<BoardPhaseKind, { label: string; meaning: string }> = {
 
 const KIND_ORDER: readonly BoardPhaseKind[] = ['resting', 'working', 'terminal'];
 
-/** The phase's icon, name, kind and card count, its description below, and the panel's close button. */
+/**
+ * The phase's icon, name, kind and card count, its description below, and the panel's close button. While the phase
+ * can change, its icon opens the icon picker.
+ */
 export function PhaseHeader({
   phase,
-  boardId,
   total,
   readOnly,
   kindLocked,
   onName,
   onDescription,
   onKind,
+  onIcon,
   onClose,
 }: {
   phase: PanelPhase;
-  boardId: string;
   total: number | undefined;
   readOnly: boolean;
   kindLocked: boolean;
   onName: (name: string) => void;
   onDescription: (description: string | null) => void;
   onKind: (kind: BoardPhaseKind) => void;
+  /** `null` goes back to the default for the phase's kind. */
+  onIcon: (icon: IconAppearance | null) => void;
   onClose: () => void;
 }) {
   const kind = KINDS[phase.kind];
@@ -50,7 +56,20 @@ export function PhaseHeader({
       {/* The icon sits in the steps' column, so the title, the description and each step's settings share one edge. */}
       <div className="flex min-h-7 min-w-0 items-center gap-2 pl-1">
         <span className="grid size-icon-md shrink-0 place-items-center">
-          <BoardStageIcon stage={phase.key} kind={phaseIconKind(boardId, phase.kind)} decorative />
+          {readOnly ? (
+            <PhaseIcon kind={phase.kind} icon={phase.icon} decorative />
+          ) : (
+            // The trigger's tile is wider than the column; it overhangs evenly so the glyph stays centred on it.
+            <StoredIconPicker
+              label={`${phase.name} icon`}
+              icon={phase.icon}
+              fallback={<PhaseIcon kind={phase.kind} decorative />}
+              defaultColor={phaseAppearance({ kind: phase.kind }).color}
+              size="xs"
+              className="-m-1"
+              onChange={onIcon}
+            />
+          )}
         </span>
         <Txt as="h2" variant="card-title-strong" truncate className="min-w-0">
           <InlineText

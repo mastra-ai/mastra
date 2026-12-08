@@ -31,6 +31,7 @@ import {
   boardCatalogResponseSchema,
   STATUS_EVENTS,
 } from '@internal/factory-contract';
+import { storedIconFormatSchema } from '@internal/icons';
 
 export {
   BOARD_PHASES_SORTS,
@@ -143,6 +144,7 @@ const storedBoardResponseSchema = z.object({
     key: z.string(),
     name: z.string(),
     description: z.string().nullable(),
+    icon: storedIconFormatSchema.nullable(),
     /** In order; the first phase is where cards start. */
     phases: z.array(storedPhaseInputSchema),
     /**

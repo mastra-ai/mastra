@@ -1,6 +1,6 @@
 import type { ReactNode } from 'react';
-import { BoardStageIcon } from '../../board/board-icons';
-import type { BoardPhaseKind } from '../../board/board-icons';
+import { PhaseIcon } from '../../board/board-icons';
+import type { PhaseLook } from '../../board/board-icons';
 import { Txt } from '@/ds/components/Txt';
 import { IconExclamationTriangle } from '@/ds/icons/central/IconExclamationTriangle';
 import { focusRing } from '@/ds/primitives/transitions';
@@ -26,7 +26,7 @@ export function OrderRuleRow({
   /** Off, never reached, or filing no new items: the row dims. */
   skipped: boolean;
   /** The phase it files into, for its icon; unset when the board isn't known. */
-  stage?: { key: string; kind: BoardPhaseKind | undefined };
+  stage?: PhaseLook & { key: string };
   /** The name of the phase it files into. */
   phase: string | null | undefined;
   /** Items it filed in the last 30 days. */
@@ -52,7 +52,7 @@ export function OrderRuleRow({
           {label}
         </Txt>
         <span className="flex min-w-0 shrink-0 items-center gap-1.5">
-          {stage && <BoardStageIcon stage={stage.key} kind={stage.kind} decorative />}
+          {stage && <PhaseIcon kind={stage.kind} icon={stage.icon} decorative />}
           <Txt as="span" variant="caption" tone="muted" truncate>
             {phase}
           </Txt>

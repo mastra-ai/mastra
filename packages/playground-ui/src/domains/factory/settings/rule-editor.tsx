@@ -290,7 +290,12 @@ function targetBoardOf(board: InstalledBoardInfo): RuleTargetBoard {
     id: board.id,
     name: boardName(board),
     initialPhase: board.initialPhase,
-    phases: board.phases.map(phase => ({ id: phase.id, name: phase.name ?? phase.title, kind: phase.kind })),
+    phases: board.phases.map(phase => ({
+      id: phase.id,
+      name: phase.name ?? phase.title,
+      kind: phase.kind,
+      icon: phase.icon,
+    })),
   };
 }
 

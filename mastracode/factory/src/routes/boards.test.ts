@@ -883,6 +883,75 @@ describe.each(['libsql', ...(postgresUrl ? ['postgres'] : [])])('board managemen
     ]);
   });
 
+  it('stores icons on a board and its phases, a name a newer UI added included, lists them in the catalog, and refuses a malformed one naming the field', async () => {
+    const { base, replicaA } = await setup();
+    const created = await replicaA.send('POST', base, {
+      ...bugsBoard,
+      icon: { name: 'bug', color: 'red' },
+      phases: bugsBoard.phases.map(phase =>
+        phase.key === 'fixing' ? { ...phase, icon: { name: 'icon-from-a-newer-ui', color: 'teal' } } : phase,
+      ),
+    });
+    expect(created.status).toBe(201);
+
+    const stored = await getBoard(replicaA.send, base, 'bugs');
+    expect(stored).toMatchObject({ icon: { name: 'bug', color: 'red' } });
+    expect(stored.phases.map(phase => [phase.key, phase.icon])).toEqual([
+      ['reported', null],
+      ['fixing', { name: 'icon-from-a-newer-ui', color: 'teal' }],
+      ['fixed', null],
+    ]);
+    const catalog = await catalogBoard(replicaA.send, base, 'bugs');
+    expect(catalog).toMatchObject({ icon: { name: 'bug', color: 'red' } });
+    expect(catalog!.phases.map((phase: Record<string, unknown>) => [phase.id, phase.icon])).toEqual([
+      ['reported', undefined],
+      ['fixing', { name: 'icon-from-a-newer-ui', color: 'teal' }],
+      ['fixed', undefined],
+    ]);
+
+    const malformed = await replicaA.send(
+      'PATCH',
+      `${base}/bugs`,
+      editPhase(stored, 'reported', phase => ({ ...phase, icon: { name: 'IconRocket', color: '#ff0000' } })),
+    );
+    expect(malformed.status).toBe(422);
+    expect(malformed.body.error).toBe('invalid_board');
+    expect(malformed.body.message).toContain('phases.0.icon.name');
+    expect(malformed.body.message).toContain('phases.0.icon.color');
+    expect(await getBoard(replicaA.send, base, 'bugs')).toMatchObject({ revision: stored.revision });
+
+    const cleared = await replicaA.send('PATCH', `${base}/bugs`, {
+      ...editPhase(stored, 'fixing', phase => ({ ...phase, icon: null })),
+      icon: null,
+    });
+    expect(cleared.status).toBe(200);
+    expect(cleared.body.board.icon).toBeNull();
+    expect(cleared.body.board.phases.map((phase: StoredPhaseInput) => phase.icon)).toEqual([null, null, null]);
+  });
+
+  it("stores Work's code icons for a new project, and reset restores them after an admin changed one", async () => {
+    const { replicaA } = await setup();
+    const created = await replicaA.send('POST', '/web/factory/projects', { name: 'New' });
+    const base = `/web/factory/projects/${created.body.project.id}/boards`;
+    const codeIcons = boardDefinitionOf(workBoard).phases.map(phase => [phase.key, phase.icon]);
+    const work = await getBoard(replicaA.send, base, 'work');
+    expect(work.phases.map(phase => [phase.key, phase.icon])).toEqual(codeIcons);
+    expect(codeIcons.every(([, icon]) => icon)).toBe(true);
+
+    const edited = await replicaA.send(
+      'PATCH',
+      `${base}/work`,
+      editPhase(work, 'planning', phase => ({ ...phase, icon: { name: 'rocket', color: 'pink' } })),
+    );
+    expect(edited.body.board.phases.find((phase: StoredPhaseInput) => phase.key === 'planning').icon).toEqual({
+      name: 'rocket',
+      color: 'pink',
+    });
+
+    const reset = await replicaA.send('POST', `${base}/work/reset`, { expectedRevision: edited.body.board.revision });
+    expect(reset.body.board.phases.map((phase: StoredPhaseInput) => [phase.key, phase.icon])).toEqual(codeIcons);
+  });
+
   it("lists a project's agents, and stores a board only in a project that has the agent it names", async () => {
     const { a, orgId, scope, base } = await setup();
     const other = await a.projects.create({ orgId, userId: ADMIN, input: { name: 'Globex' } });

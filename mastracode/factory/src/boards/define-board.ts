@@ -29,6 +29,8 @@ import type {
   RuleFacts,
   RuleGroup,
 } from '@internal/factory-contract';
+import { storedIconFormatSchema } from '@internal/icons';
+import type { IconAppearance, StoredIcon } from '@internal/icons';
 import { CODE_AGENT_ID } from '@mastra/code-sdk/constants';
 import {
   isAgentId,
@@ -164,11 +166,14 @@ export interface BoardPhaseExitTool {
   readonly autoApproveWhen?: RuleGroup;
 }
 
-type BoardPhaseBase<PhaseId extends string> = {
+/** `Icon` is what the phase may name; see {@link BoardConfig}. */
+type BoardPhaseBase<PhaseId extends string, Icon extends StoredIcon> = {
   readonly name?: string;
   /** @deprecated Use `name`. */
   readonly title?: string;
   readonly description?: string;
+  /** The phase's icon and color; without one the phase draws the default for its kind. */
+  readonly icon?: Icon;
   /** Phases a card may move to from here. */
   readonly nextPhases?: readonly PhaseId[];
   /** @deprecated List the phase in `nextPhases`. */
@@ -214,16 +219,18 @@ type NonWorkingPhaseFields = {
 };
 
 /** A phase as a board declares it. */
-export type BoardPhaseDefinition<PhaseId extends string> =
-  | (BoardPhaseBase<PhaseId> & NonWorkingPhaseFields & { readonly kind: 'resting' })
-  | (BoardPhaseBase<PhaseId> & WorkingPhaseFields & { readonly kind: 'working' })
-  | (BoardPhaseBase<PhaseId> & NonWorkingPhaseFields & { readonly kind: 'terminal' });
+export type BoardPhaseDefinition<PhaseId extends string, Icon extends StoredIcon = IconAppearance> =
+  | (BoardPhaseBase<PhaseId, Icon> & NonWorkingPhaseFields & { readonly kind: 'resting' })
+  | (BoardPhaseBase<PhaseId, Icon> & WorkingPhaseFields & { readonly kind: 'working' })
+  | (BoardPhaseBase<PhaseId, Icon> & NonWorkingPhaseFields & { readonly kind: 'terminal' });
 
-type ResolvedPhaseBase<PhaseId extends string> = {
+type ResolvedPhaseBase<PhaseId extends string, Icon extends StoredIcon> = {
   readonly name: string;
   /** @deprecated Use `name`; kept equal to it for code written against older Factory versions. */
   readonly title: string;
   readonly description?: string;
+  /** Always well-formed; a stored board may name an icon this build does not know. */
+  readonly icon?: Icon;
   /** Every phase a card may move to from here. */
   readonly nextPhases: readonly PhaseId[];
   /** @deprecated Use `nextPhases`; set when the phase declared `next`. */
@@ -234,9 +241,9 @@ type ResolvedPhaseBase<PhaseId extends string> = {
  * A phase as the board resolved it: deprecated fields are replaced by their new names, so
  * only the new structure leaves `defineBoard()`, and a resolved phase can be declared again.
  */
-export type BoardPhase<PhaseId extends string> =
-  | (ResolvedPhaseBase<PhaseId> & { readonly kind: 'resting' })
-  | (ResolvedPhaseBase<PhaseId> & {
+export type BoardPhase<PhaseId extends string, Icon extends StoredIcon = StoredIcon> =
+  | (ResolvedPhaseBase<PhaseId, Icon> & { readonly kind: 'resting' })
+  | (ResolvedPhaseBase<PhaseId, Icon> & {
       readonly kind: 'working';
       readonly runner: Readonly<BoardPhaseRunner & { agentId: string; context: string }>;
       /** @deprecated Use `runner.context`; kept equal to it. */
@@ -248,7 +255,7 @@ export type BoardPhase<PhaseId extends string> =
       /** The outcomes the phase declares; {@link phaseOutcomes} gives the defaults when unset. */
       readonly outcomes?: readonly BoardPhaseOutcome[];
     })
-  | (ResolvedPhaseBase<PhaseId> & { readonly kind: 'terminal' });
+  | (ResolvedPhaseBase<PhaseId, Icon> & { readonly kind: 'terminal' });
 
 type ResolvedRunner = Extract<BoardPhase<string>, { kind: 'working' }>['runner'];
 type ResolvedExitTool = Extract<BoardPhase<string>, { kind: 'working' }>['exitTool'];
@@ -265,14 +272,16 @@ export interface BoardTransition<PhaseId extends string> {
  */
 export type BoardSourceClosed<PhaseId extends string> = Readonly<{ completed: PhaseId; canceled: PhaseId }>;
 
-export interface BoardDefinition<BoardId extends string, PhaseId extends string> {
+export interface BoardDefinition<BoardId extends string, PhaseId extends string, Icon extends StoredIcon = StoredIcon> {
   readonly id: BoardId;
   readonly name: string;
   /** @deprecated Use `name`; kept equal to it for code written against older Factory versions. */
   readonly title: string;
   readonly description?: string;
+  /** Always well-formed; a stored board may name an icon this build does not know. */
+  readonly icon?: Icon;
   readonly initialPhase: PhaseId;
-  readonly phases: Readonly<Record<PhaseId, BoardPhase<PhaseId>>>;
+  readonly phases: Readonly<Record<PhaseId, BoardPhase<PhaseId, Icon>>>;
   readonly transitions: Readonly<Record<PhaseId, readonly BoardTransition<PhaseId>[]>>;
   /** Tool-result rules keyed by tool name; empty when the board declares none. */
   readonly tools: BoardToolRules;
@@ -298,12 +307,22 @@ export interface BoardDefinition<BoardId extends string, PhaseId extends string>
   startsAutomatically(phase: string, facts?: RuleFacts): boolean;
 }
 
-type BoardConfig<BoardId extends string, Phases extends Record<string, BoardPhaseDefinition<keyof Phases & string>>> = {
+/**
+ * `Icon` is what the board may name: a known icon when an author declares it, any well-formed icon
+ * when a stored definition compiles through the same path.
+ */
+type BoardConfig<
+  BoardId extends string,
+  Phases extends Record<string, BoardPhaseDefinition<keyof Phases & string, Icon>>,
+  Icon extends StoredIcon = IconAppearance,
+> = {
   id: BoardId;
   name?: string;
   /** @deprecated Use `name`. */
   title?: string;
   description?: string;
+  /** The board's icon and color; without one the board draws the default board icon. */
+  icon?: Icon;
   initialPhase: keyof Phases & string;
   phases: Phases;
   tools?: Record<string, BoardToolRule>;
@@ -368,6 +387,21 @@ function optionalText(value: unknown, label: string, max: number): string | unde
   return value;
 }
 
+/**
+ * A declared icon, checked for format only: a stored board compiles through here too, and may name
+ * an icon a newer UI added.
+ */
+function resolveIcon<Icon extends StoredIcon>(value: Icon | undefined, label: string): Icon | undefined {
+  if (value === undefined) return undefined;
+  const parsed = storedIconFormatSchema.safeParse(value);
+  if (!parsed.success) {
+    throw new BoardDefinitionError(
+      `${label} must be { name, color }, both kebab-case: ${parsed.error.issues[0]?.message}`,
+    );
+  }
+  return Object.freeze({ ...value });
+}
+
 function ruleGroup(value: unknown, label: string): RuleGroup | undefined {
   if (value === undefined) return undefined;
   const parsed = cardRuleGroupSchema.safeParse(value);
@@ -381,7 +415,7 @@ function isContext(value: unknown): value is string {
   return typeof value === 'string' && value.length > 0 && value.length <= MAX_ROLE_LENGTH && IDENTIFIER_RE.test(value);
 }
 
-function resolveRunner(phaseId: string, phase: BoardPhaseDefinition<string>): ResolvedRunner {
+function resolveRunner(phaseId: string, phase: BoardPhaseDefinition<string, StoredIcon>): ResolvedRunner {
   const runner: unknown = phase.runner ?? {};
   if (!isPlainObject(runner) || Object.keys(runner).some(key => !RUNNER_KEYS.has(key))) {
     throw new BoardDefinitionError(
@@ -495,7 +529,7 @@ const MAX_OUTCOMES = 20;
 /** A working phase's list of outcomes, each going to one of its next phases; undefined when it lists none. */
 function resolveOutcomes(
   phaseId: string,
-  phase: BoardPhaseDefinition<string>,
+  phase: BoardPhaseDefinition<string, StoredIcon>,
   nextPhases: readonly string[],
 ): readonly BoardPhaseOutcome<string>[] | undefined {
   const value: unknown = phase.outcomes;
@@ -529,7 +563,7 @@ function resolveOutcomes(
   return Object.freeze(outcomes);
 }
 
-function validatePhaseSemantics(phaseId: string, phase: BoardPhaseDefinition<string>): void {
+function validatePhaseSemantics(phaseId: string, phase: BoardPhaseDefinition<string, StoredIcon>): void {
   if (!PHASE_KINDS.has(phase.kind as string)) {
     throw new BoardDefinitionError(`Phase "${phaseId}" must declare kind 'resting', 'working', or 'terminal'.`);
   }
@@ -571,7 +605,7 @@ function validateToolRules(tools: unknown): BoardToolRules {
 
 function validateSourceClosed(
   sourceClosed: unknown,
-  phases: Readonly<Record<string, BoardPhaseDefinition<string>>>,
+  phases: Readonly<Record<string, BoardPhaseDefinition<string, StoredIcon>>>,
 ): BoardSourceClosed<string> | undefined {
   if (sourceClosed === undefined) return undefined;
   if (!isPlainObject(sourceClosed)) throw new BoardDefinitionError('Board sourceClosed must be a plain object.');
@@ -624,7 +658,7 @@ type DeclaredBoard = {
   readonly name?: string;
   readonly title?: string;
   readonly transitionPolicy?: BoardTransitionPolicy;
-  readonly phases: Readonly<Record<string, BoardPhaseDefinition<string>>>;
+  readonly phases: Readonly<Record<string, BoardPhaseDefinition<string, StoredIcon>>>;
 };
 
 /**
@@ -695,7 +729,7 @@ const DEFINED_BOARD = Symbol('DefinedBoard');
 export function defineBoard<
   const BoardId extends string,
   const Phases extends Record<string, BoardPhaseDefinition<keyof Phases & string>>,
->(config: BoardConfig<BoardId, Phases>): BoardDefinition<BoardId, keyof Phases & string> {
+>(config: BoardConfig<BoardId, Phases>): BoardDefinition<BoardId, keyof Phases & string, IconAppearance> {
   return buildBoard(config, true);
 }
 
@@ -705,7 +739,7 @@ export function isDefinedBoard(board: object): boolean {
 }
 
 /** A board declaration as `defineBoard()` takes it, with any phase keys. */
-export type AnyBoardConfig = BoardConfig<string, Record<string, BoardPhaseDefinition<string>>>;
+export type AnyBoardConfig = BoardConfig<string, Record<string, BoardPhaseDefinition<string, StoredIcon>>, StoredIcon>;
 
 /** The declaration a board was built from, so a stored definition can reuse its code behaviour. */
 const BOARD_DECLARATION = Symbol('BoardDeclaration');
@@ -729,23 +763,29 @@ export function codeBoardOf<Board extends object>(board: Board): Board {
  */
 export function compileBoardDefinition<
   const BoardId extends string,
-  const Phases extends Record<string, BoardPhaseDefinition<keyof Phases & string>>,
->(config: BoardConfig<BoardId, Phases>, codeBoard?: object): BoardDefinition<BoardId, keyof Phases & string> {
+  const Phases extends Record<string, BoardPhaseDefinition<keyof Phases & string, Icon>>,
+  Icon extends StoredIcon = IconAppearance,
+>(
+  config: BoardConfig<BoardId, Phases, Icon>,
+  codeBoard?: object,
+): BoardDefinition<BoardId, keyof Phases & string, Icon> {
   return buildBoard(config, false, codeBoard);
 }
 
 function buildBoard<
   const BoardId extends string,
-  const Phases extends Record<string, BoardPhaseDefinition<keyof Phases & string>>,
+  const Phases extends Record<string, BoardPhaseDefinition<keyof Phases & string, Icon>>,
+  Icon extends StoredIcon,
 >(
-  config: BoardConfig<BoardId, Phases>,
+  config: BoardConfig<BoardId, Phases, Icon>,
   defined: boolean,
   codeBoard?: object,
-): BoardDefinition<BoardId, keyof Phases & string> {
+): BoardDefinition<BoardId, keyof Phases & string, Icon> {
   type PhaseId = keyof Phases & string;
   validateBoardIdentifier(config.id, 'Board id');
   const boardName = resolveName(config.name, config.title, `Board "${config.id}"`);
   const boardDescription = optionalText(config.description, `Board "${config.id}" description`, MAX_DESCRIPTION_LENGTH);
+  const boardIcon = resolveIcon(config.icon, `Board "${config.id}" icon`);
   if (config.transitionPolicy !== undefined && typeof config.transitionPolicy !== 'function') {
     throw new BoardDefinitionError('Board transitionPolicy must be a function.');
   }
@@ -817,12 +857,14 @@ function buildBoard<
         const outcomes = resolveOutcomes(phaseId, phase, nextPhases);
         const name = resolveName(phase.name, phase.title, label);
         const description = optionalText(phase.description, `${label} description`, MAX_DESCRIPTION_LENGTH);
+        const icon = resolveIcon(phase.icon, `${label} icon`);
         return [
           phaseId,
           Object.freeze({
             name,
             title: name,
             ...(description !== undefined ? { description } : {}),
+            ...(icon ? { icon } : {}),
             kind: phase.kind,
             nextPhases,
             ...(phase.next !== undefined ? { next: phase.next } : {}),
@@ -836,7 +878,7 @@ function buildBoard<
         ];
       }),
     ),
-  ) as Readonly<Record<PhaseId, BoardPhase<PhaseId>>>;
+  ) as Readonly<Record<PhaseId, BoardPhase<PhaseId, Icon>>>;
 
   const kinds = new Map<string, BoardPhaseKind>();
   const roles = new Map<string, string>();
@@ -853,6 +895,7 @@ function buildBoard<
     name: boardName,
     title: boardName,
     ...(boardDescription !== undefined ? { description: boardDescription } : {}),
+    ...(boardIcon ? { icon: boardIcon } : {}),
     initialPhase: config.initialPhase,
     phases,
     transitions: Object.freeze(transitions),

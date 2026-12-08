@@ -1,4 +1,4 @@
-import { BoardStageIcon, phaseIconKind } from '../../board/board-icons';
+import { PhaseIcon } from '../../board/board-icons';
 import type { PanelPhase } from './types';
 import { Popover, PopoverContent, PopoverTrigger } from '@/ds/components/Popover';
 import { Tooltip, TooltipContent, TooltipTrigger } from '@/ds/components/Tooltip';
@@ -20,7 +20,6 @@ export function PhaseMovesPicker({
   phases,
   next,
   required,
-  boardId,
   disabled,
   onChange,
 }: {
@@ -29,7 +28,6 @@ export function PhaseMovesPicker({
   /** Where cards in this phase may go now. */
   next: readonly string[];
   required: readonly string[];
-  boardId: string;
   disabled: boolean;
   onChange: (nextPhases: string[]) => void;
 }) {
@@ -57,7 +55,7 @@ export function PhaseMovesPicker({
                 tabIndex={locked ? 0 : undefined}
                 className="inline-flex h-6 max-w-full min-w-0 items-center gap-1.5 rounded-xl bg-fill pr-2 pl-1.5 text-foreground"
               >
-                <PhaseIcon phase={other} boardId={boardId} />
+                <PhaseIcon kind={other.kind} icon={other.icon} decorative />
                 <Txt as="span" variant="caption" truncate>
                   {other.name}
                 </Txt>
@@ -98,7 +96,7 @@ export function PhaseMovesPicker({
                 if (other.key === phase.key) {
                   return (
                     <li key={other.key} className="flex h-7.5 items-center gap-2 px-2">
-                      <PhaseIcon phase={other} boardId={boardId} />
+                      <PhaseIcon kind={other.kind} icon={other.icon} decorative />
                       <Txt as="span" variant="body-sm" tone="muted" truncate>
                         {other.name}
                       </Txt>
@@ -121,7 +119,7 @@ export function PhaseMovesPicker({
                       onClick={locked ? undefined : () => toggle(other.key)}
                       className={cn(menuItemClass, 'w-full', locked && 'cursor-default')}
                     >
-                      <PhaseIcon phase={other} boardId={boardId} />
+                      <PhaseIcon kind={other.kind} icon={other.icon} decorative />
                       <Txt as="span" variant="body-sm" tone={on ? 'ink' : 'muted'} truncate>
                         {other.name}
                       </Txt>
@@ -147,8 +145,4 @@ export function PhaseMovesPicker({
       )}
     </div>
   );
-}
-
-function PhaseIcon({ phase, boardId }: { phase: PanelPhase; boardId: string }) {
-  return <BoardStageIcon stage={phase.key} kind={phaseIconKind(boardId, phase.kind)} decorative />;
 }

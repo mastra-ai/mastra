@@ -2,7 +2,7 @@ import type { ReactNode } from 'react';
 import { useState } from 'react';
 import { BoardColumn, BoardColumnHeader } from './board-column';
 import type { DragPayload } from './board-drag';
-import type { BoardPhaseKind } from './board-icons';
+import type { PhaseLook } from './board-icons';
 import type { BoardLayout } from './board-layout';
 import { BOARD_SCROLL_SURFACE_CLASS } from './board-layout';
 import { BoardList, BoardListGroup } from './board-list';
@@ -14,7 +14,8 @@ import { cn } from '@/utils/cn';
 
 export interface BoardStageView {
   stage: { id: string; label: string };
-  phaseKind?: BoardPhaseKind;
+  /** What the phase is drawn from: its stored icon and its kind. */
+  phase?: PhaseLook;
   /** Who works the phase's cards and how its work ends, when it has an agent or an exit tool. */
   setup?: ReactNode;
   taskCount: number;
@@ -77,7 +78,7 @@ export function BoardStagesFrame({
                 {stageViews.map(stageView => (
                   <BoardColumnHeader
                     key={stageView.stage.id}
-                    phaseKind={stageView.phaseKind}
+                    phase={stageView.phase}
                     stage={stageView.stage.id}
                     label={stageView.stage.label}
                     taskCount={stageView.taskCount}
@@ -129,7 +130,7 @@ export function BoardStagesFrame({
                       key={stageView.stage.id}
                       stage={stageView.stage.id}
                       label={stageView.stage.label}
-                      phaseKind={stageView.phaseKind}
+                      phase={stageView.phase}
                       count={count(stageView)}
                       countLabel={countLabel(stageView)}
                       open={stageView.groupOpen}

@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { ICON_COLORS, ICON_NAMES, iconAppearanceSchema, parseIconAppearance } from './icon-appearance';
+import { ICON_COLORS, ICON_NAMES, iconAppearanceSchema, parseIconAppearance, storedIconFormatSchema } from './index';
 
 // Every slug that has ever shipped. Stored data refers to these, so each must
 // stay in the vocabulary forever. Add new slugs here when they ship; never remove one.
@@ -17,6 +17,7 @@ const SHIPPED_ICON_NAMES = [
   'branch',
   'bug',
   'buildings',
+  'burst',
   'calculator',
   'calendar',
   'camera',
@@ -24,6 +25,10 @@ const SHIPPED_ICON_NAMES = [
   'chat',
   'checklist',
   'chip',
+  'circle-arrow',
+  'circle-check',
+  'circle-dashed',
+  'circle-x',
   'clock',
   'cloud',
   'code',
@@ -75,6 +80,7 @@ const SHIPPED_ICON_NAMES = [
   'magic-wand',
   'map',
   'map-pin',
+  'merge-request',
   'microphone',
   'moon',
   'package',
@@ -84,6 +90,8 @@ const SHIPPED_ICON_NAMES = [
   'phone',
   'pin',
   'plugin',
+  'progress-half',
+  'progress-quarter',
   'pull-request',
   'puzzle',
   'radar',
@@ -188,5 +196,32 @@ describe('icon vocabulary', () => {
   it('keeps every shipped color', () => {
     const colors: readonly string[] = ICON_COLORS;
     expect(SHIPPED_ICON_COLORS.filter(color => !colors.includes(color))).toEqual([]);
+  });
+});
+
+describe('storedIconFormatSchema', () => {
+  it('accepts a well-formed name this build does not know, so an older server saves a newer UI icon', () => {
+    expect(storedIconFormatSchema.parse({ name: 'unicorn-2', color: 'teal' })).toEqual({
+      name: 'unicorn-2',
+      color: 'teal',
+    });
+  });
+
+  it.each([
+    ['a name with spaces', { name: 'big rocket', color: 'orange' }],
+    ['an uppercase name', { name: 'Rocket', color: 'orange' }],
+    ['a component name', { name: 'IconRocket', color: 'orange' }],
+    ['a CSS color', { name: 'rocket', color: '#ff6600' }],
+    ['an empty name', { name: '', color: 'orange' }],
+    ['a name over 64 characters', { name: 'a'.repeat(65), color: 'orange' }],
+    ['a color over 32 characters', { name: 'rocket', color: 'a'.repeat(33) }],
+    ['a missing color', { name: 'rocket' }],
+    ['an extra key', { name: 'rocket', color: 'orange', size: 'lg' }],
+  ])('rejects %s', (_case, raw) => {
+    expect(storedIconFormatSchema.safeParse(raw).success).toBe(false);
+  });
+
+  it('accepts the longest allowed slugs', () => {
+    expect(storedIconFormatSchema.safeParse({ name: 'a'.repeat(64), color: 'a'.repeat(32) }).success).toBe(true);
   });
 });

@@ -1,11 +1,11 @@
 import type { FactoryDecisionSummary, InstalledBoardInfo, WorkItem } from '@mastra/client-js';
 import type { ReactElement } from 'react';
 
-import { BoardStageIcon } from '../board';
+import { PhaseIcon } from '../board';
 import { CARD_SOURCES } from '../board/card-sources';
 import { canMoveTo, canStartRun } from './board-card-state';
 import type { BoardCardOwner } from './board-card-state';
-import { boardLoop } from './board-flow';
+import { boardLoop, phaseLookOf } from './board-flow';
 import { ActionIcon } from './board-icons';
 import { itemBoard, itemStageOptions } from './board-stages';
 import { awaitsTriageDecision, triageDecisions } from './card-primary-action';
@@ -72,8 +72,8 @@ export function WorkItemMenuItems({
   const stages = custom
     ? (board?.phases
         .filter(phase => targets.some(target => target.to === phase.id))
-        .map(phase => ({ id: phase.id, label: phase.name ?? phase.title, kind: phase.kind })) ?? [])
-    : itemStageOptions(item, board).map(stage => ({ ...stage, kind: undefined }));
+        .map(phase => ({ id: phase.id, label: phase.name ?? phase.title })) ?? [])
+    : itemStageOptions(item, board);
   const suggestionForThisBoard = custom && proposedRunLabel === undefined ? undefined : proposal;
   const decisions = triageDecisions(board);
   // Every run-starting action would accept a held card as a side effect, so triage choices replace them.
@@ -91,7 +91,7 @@ export function WorkItemMenuItems({
             disabled={!canMoveTo(owner.kind, phaseKind(choice.stage))}
             onClick={() => onMove(choice.stage)}
           >
-            <BoardStageIcon stage={choice.stage} />
+            <PhaseIcon {...phaseLookOf(board, choice.stage)} decorative />
             <span>{choice.label}</span>
           </DropdownMenu.Item>
         ))}
@@ -126,7 +126,7 @@ export function WorkItemMenuItems({
             disabled={!canMoveTo(owner.kind, phaseKind(stage.id))}
             onClick={() => onMove(stage.id)}
           >
-            <BoardStageIcon stage={stage.id} kind={stage.kind} decorative />
+            <PhaseIcon {...phaseLookOf(board, stage.id)} decorative />
             <span>
               {stage.id === board?.flow?.completed ? `Mark ${stage.label.toLowerCase()}` : `Move to ${stage.label}`}
             </span>
@@ -150,7 +150,7 @@ export function WorkItemMenuItems({
                     .filter(phase => phase.kind !== 'terminal')
                     .map(phase => (
                       <DropdownMenu.Item key={phase.id} onClick={() => onMoveToBoard(target.id, phase.id)}>
-                        <BoardStageIcon stage={phase.id} kind={phase.kind} decorative />
+                        <PhaseIcon kind={phase.kind} icon={phase.icon} decorative />
                         <span>{phase.name ?? phase.title}</span>
                       </DropdownMenu.Item>
                     ))}

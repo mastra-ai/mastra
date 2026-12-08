@@ -1,5 +1,7 @@
 // @vitest-environment jsdom
 
+import { ICON_NAMES, parseIconAppearance } from '@internal/icons';
+import type { IconAppearance, IconColor } from '@internal/icons';
 import { act, cleanup, render, screen, waitFor, within } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import { useState } from 'react';
@@ -13,8 +15,6 @@ import {
   IconPickerSearch,
   IconPickerTrigger,
 } from './icon-picker';
-import { ICON_NAMES, parseIconAppearance } from './lib/icon-appearance';
-import type { IconAppearance, IconColor } from './lib/icon-appearance';
 
 afterEach(cleanup);
 
@@ -162,6 +162,17 @@ describe('IconPicker', () => {
       18, 36, 36, 54,
     ]);
     expect(pulseDelays.size).toBe(cells.length - 1);
+  });
+
+  it('changes color without a pulse in a browser that has no Web Animations', async () => {
+    Reflect.deleteProperty(Element.prototype, 'animate');
+    const user = await open({ name: 'bot', color: 'blue' });
+
+    await user.click(screen.getByRole('button', { name: 'Color: Blue' }));
+    await user.click(screen.getByRole('radio', { name: 'Green' }));
+
+    expect(emitted).toHaveBeenLastCalledWith({ name: 'bot', color: 'green' });
+    expect(screen.getByRole('button', { name: 'Color: Green' })).toBeTruthy();
   });
 
   it('restarts the pulse wave when the color changes again mid-wave', async () => {

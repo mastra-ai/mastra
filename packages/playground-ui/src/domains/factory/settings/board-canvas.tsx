@@ -1,3 +1,4 @@
+// oxlint-disable react/only-export-components -- the parts are exported together as one compound component
 import type {
   InstalledBoardInfo,
   IntakeDryRunResponse,
@@ -19,6 +20,7 @@ import {
   LeaveDialog,
   TestInput,
   usePhoneLayout,
+  draftBody,
   draftChanged,
   movePhase,
   phaseHasProblem,
@@ -255,14 +257,7 @@ function BoardCanvasRoot({
                 stale={stale}
                 error={save.refusal?.reasons}
                 saving={save.running}
-                onSave={() =>
-                  save.send({
-                    name: draft.name,
-                    description: draft.description,
-                    phases: draft.phases,
-                    expectedRevision: board.revision ?? 0,
-                  })
-                }
+                onSave={() => save.send({ ...draftBody(draft), expectedRevision: board.revision ?? 0 })}
                 onDiscard={discardEdits}
                 onReload={onReload}
               />

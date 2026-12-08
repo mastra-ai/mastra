@@ -1,6 +1,6 @@
+import { ICON_COLORS, ICON_NAMES, parseIconAppearance } from '@internal/icons';
 import type { Meta, StoryObj } from '@storybook/react-vite';
 import { IconTile } from './icon-tile';
-import { ICON_COLORS, ICON_NAMES, parseIconAppearance } from './lib/icon-appearance';
 import { IconKanbanView } from '@/ds/icons/central/IconKanbanView';
 import type { IconSize } from '@/ds/icons/icon-size-classes';
 

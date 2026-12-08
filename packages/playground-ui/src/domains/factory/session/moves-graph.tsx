@@ -2,7 +2,7 @@ import { differenceInCalendarDays, format, isSameDay } from 'date-fns';
 import { useState } from 'react';
 import type { KeyboardEvent } from 'react';
 
-import { BoardStageIcon, stageColorClass } from '../board/board-icons';
+import { PhaseIcon, phaseAppearance, phaseColorClass } from '../board/board-icons';
 import { movesGraph } from './moves-graph-model';
 import type { MovesGraphEntry, MovesGraphLabels, MovesGraphPhase } from './moves-graph-model';
 import { elapsedLabel } from './session-layout';
@@ -54,7 +54,7 @@ export function MovesGraph({
   const { lanes, stays, ticks, timeAt } = movesGraph(history, phases, now);
   const describe = (stage: string) => {
     const phase = phases.find(candidate => candidate.id === stage);
-    return { name: phase?.name ?? stage, kind: phase?.kind };
+    return { name: phase?.name ?? stage, kind: phase?.kind, icon: phase?.icon };
   };
   const points = stays.map((stay, index) => {
     const current = !stay.entry.exitedAt;
@@ -98,7 +98,7 @@ export function MovesGraph({
     lane: point.entry.stage,
     start: point.start,
     end: point.start + point.width,
-    className: stageColorClass(point.entry.stage, point.kind),
+    className: phaseColorClass(phaseAppearance(point)),
     fill: point.working ? 'solid' : 'hatched',
     shape: point.ended ? 'point' : 'bar',
     marker: point.current && !point.ended ? (point.working ? 'pulse' : 'open') : undefined,
@@ -112,7 +112,7 @@ export function MovesGraph({
         <div aria-hidden className="flex min-w-0 items-center gap-1.5 [&>svg]:size-icon-sm">
           {shown ? (
             <>
-              <BoardStageIcon stage={shown.entry.stage} kind={shown.kind} decorative />
+              <PhaseIcon kind={shown.kind} icon={shown.icon} decorative />
               <Txt as="span" variant="caption" tone="ink" truncate className="min-w-0">
                 {shown.name}
               </Txt>
@@ -138,7 +138,7 @@ export function MovesGraph({
       >
         <HypnogramLaneLabels>
           {({ id }) => {
-            const { name, kind } = describe(id);
+            const { name, kind, icon } = describe(id);
             return (
               <span
                 className={cn(
@@ -146,7 +146,7 @@ export function MovesGraph({
                   shown && shown.entry.stage !== id && 'opacity-60',
                 )}
               >
-                <BoardStageIcon stage={id} kind={kind} decorative />
+                <PhaseIcon kind={kind} icon={icon} decorative />
                 <Txt as="span" variant="caption" tone="muted" truncate className="max-w-24">
                   {name}
                 </Txt>
