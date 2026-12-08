@@ -23,7 +23,6 @@ export type TraceScoresTabViewProps = {
 
 export function TraceScoresTabViewRoot({ scores, onScoreSelect, onPageChange }: TraceScoresTabViewProps) {
   const isEmpty = scores.scores.length === 0;
-  // An empty later page keeps its pager, so there is a way back.
   if (isEmpty && !scores.pagination?.page) return <TraceScoresTabViewEmpty />;
 
   return (

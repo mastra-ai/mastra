@@ -12,7 +12,6 @@ import { truncateString } from '@/utils/truncate-string';
 export interface PromptsListProps {
   promptBlocks: StoredPromptBlockResponse[];
   search?: string;
-  /** The page shown, from 0. */
   page?: number;
   pageCount?: number;
   onPageChange?: (page: number) => void;

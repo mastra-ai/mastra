@@ -19,7 +19,6 @@ export type TraceScoresListViewProps = {
 export function TraceScoresListViewRoot({ scores, onScoreSelect, onPageChange }: TraceScoresListViewProps) {
   const { pagination } = scores;
   const isEmpty = scores.scores.length === 0;
-  // An empty later page keeps its pager, so there is a way back.
   if (isEmpty && !pagination.page) return <TraceScoresListViewEmpty />;
 
   const pageCount = pagination.perPage ? Math.ceil(pagination.total / pagination.perPage) : 1;
