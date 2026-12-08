@@ -1,6 +1,10 @@
 import { describe, expect, it } from 'vitest';
 import { InMemoryStore } from '../../storage';
-import { checkKnowledgeSchemaRef, KnowledgeSequenceSchemaInvalidError } from '../../storage/domains/knowledge';
+import {
+  checkKnowledgeSchemaRef,
+  checkKnowledgeSchemas,
+  KnowledgeSequenceSchemaInvalidError,
+} from '../../storage/domains/knowledge';
 import { Knowledge } from '../index';
 import { KnowledgeImporter } from './define';
 import type { KnowledgeImporterContext } from './define';
@@ -67,6 +71,21 @@ const otherImporter = class extends KnowledgeImporter({
 };
 
 describe('importer property schemas', () => {
+  it('resolves qualified schemas supplied by a host without an importer instance', async () => {
+    const knowledge = new Knowledge({
+      storage: new InMemoryStore(),
+      scopes: { 'docs:$orgId': {} },
+      propertySchemas: { 'feedback/feedback': feedback, feedback: other },
+    });
+    expect(await knowledge.itemSchema('feedback/feedback')).toMatchObject({ resolved: feedback });
+    expect(await knowledge.itemSchema('feedback')).toMatchObject({ resolved: other });
+    expect(() => new Knowledge({ scopes: {}, propertySchemas: { 'feedback/extra/feedback': feedback } })).toThrow(
+      KnowledgeSequenceSchemaInvalidError,
+    );
+    expect(
+      () => new Knowledge({ scopes: {}, propertySchemas: { 'feedback/feedback': { types: { 'Bad Key': {} } } } }),
+    ).toThrow(/propertySchemas\.feedback\/feedback\.types\.Bad Key/);
+  });
   it('puts declared schemas on the definition and the manifest under their own names', () => {
     const Importer = feedbackImporter();
     expect(Importer.definition.propertySchemas).toEqual({ feedback });
@@ -151,8 +170,6 @@ describe('importer property schemas', () => {
       expect(() => checkKnowledgeSchemaRef(name)).not.toThrow();
     for (const name of ['slack/', '/message', 'a/b/c', 'Slack/message', '1slack/message'])
       expect(() => checkKnowledgeSchemaRef(name)).toThrow(KnowledgeSequenceSchemaInvalidError);
-    expect(
-      () => new Knowledge({ storage: new InMemoryStore(), scopes: {}, propertySchemas: { 'slack/message': feedback } }),
-    ).toThrow(/propertySchemas\.slack\/message/);
+    expect(() => checkKnowledgeSchemas({ 'slack/message': feedback })).toThrow(/propertySchemas\.slack\/message/);
   });
 });
