@@ -76,6 +76,11 @@ describe('phase tools on a board definition', () => {
       { exitTool: { id: OPEN, approved: 'ship', refused: 'reject' } },
       'exitTool.refused "reject" is not one of its outcomes (fix, ship)',
     ],
+    [
+      'a refusal reporting the approval outcome',
+      { exitTool: { id: OPEN, approved: 'ship', refused: 'ship' } },
+      'exitTool reports "ship" both when approved and when refused',
+    ],
     ['the retired exit outcome field', { exitTool: { id: OPEN, outcome: 'ship' } }, 'exitTool must be a tool name'],
   ])('rejects %s', (_case, qa, message) => {
     expect(() => deliveryBoard(qa)).toThrow(BoardDefinitionError);
@@ -173,6 +178,17 @@ describe('opening a change request from a card', () => {
     await boundCard(storage, 'make');
     const none: BoardRegistry = new Map([['delivery', deliveryBoard({})]]);
     expect(await refusal(storage, undefined, none)).toBeUndefined();
+  });
+
+  it('is refused outside factory_self_review in a phase ending with it, even on a board that grants it in none', async () => {
+    const storage = (await createFactoryStorageForTests()).workItems;
+    await boundCard(storage, 'qa');
+    const selfReviewing: BoardRegistry = new Map([
+      ['delivery', deliveryBoard({ exitTool: { id: 'factory_self_review', autoApprove: true } })],
+    ]);
+    expect(await refusal(storage, undefined, selfReviewing)).toBe(
+      'QA opens its change request through factory_self_review: call it with the change request.',
+    );
   });
 
   it('leaves the call alone where the grant does not apply', async () => {

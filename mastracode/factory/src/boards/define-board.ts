@@ -857,6 +857,11 @@ function buildBoard<
             );
           }
         }
+        if (declaredExit.approved !== undefined && declaredExit.approved === declaredExit.refused) {
+          throw new BoardDefinitionError(
+            `${label} exitTool reports "${declaredExit.approved}" both when approved and when refused; a refusal needs its own outcome, or none.`,
+          );
+        }
         exitTool = Object.freeze({ ...declaredExit });
       }
       const tools = resolvePhaseTools(label, working?.tools);

@@ -701,7 +701,7 @@ describe.each([1, 2] as const)('the workflow board engine (workflow storage v%s)
       state: 'needs_attention',
       phase: 'planning',
       probes: 2,
-      reason: "The agent's run ended twice without calling submit_plan.",
+      reason: "The agent's run ended twice before submit_plan ended the phase.",
     });
     expect((await storage.get({ orgId: ORG, id: item.id }))!.stages).toEqual(['planning']);
   });
@@ -729,7 +729,7 @@ describe.each([1, 2] as const)('the workflow board engine (workflow storage v%s)
       state: 'needs_attention',
       phase: 'planning',
       probes: 1,
-      reason: "The agent's run ended without calling submit_plan, and it will not be run again.",
+      reason: "The agent's run ended before submit_plan ended the phase, and it will not be run again.",
     });
   });
 
@@ -918,7 +918,7 @@ describe.each([1, 2] as const)('the workflow board engine (workflow storage v%s)
       phase: 'planning',
       probes: 1,
       attempts: 1,
-      reason: "The agent's run ended without calling submit_plan, and it will not be run again.",
+      reason: "The agent's run ended before submit_plan ended the phase, and it will not be run again.",
     });
     expect((await storage.get({ orgId: ORG, id: item.id }))!.stages).toEqual(['planning']);
   });
@@ -939,7 +939,7 @@ describe.each([1, 2] as const)('the workflow board engine (workflow storage v%s)
       phase: 'planning',
       probes: 2,
       attempts: 1,
-      reason: "The agent's run ended twice without calling submit_plan.",
+      reason: "The agent's run ended twice before submit_plan ended the phase.",
     });
   });
 

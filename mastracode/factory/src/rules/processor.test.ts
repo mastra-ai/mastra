@@ -14,7 +14,7 @@ import type { WorkItemsStorage } from '../storage/domains/work-items/base.js';
 import { createFactoryStorageForTests, finishQueuedRunsForTests } from '../storage/test-utils.js';
 import { setFactoryToolsRole } from './binding-context.js';
 import { FactoryDecisionDispatcher } from './dispatcher.js';
-import { exitOutcome, exitRefused } from './exit-result.js';
+import { exitApproved, exitOutcome, exitRefused } from './exit-result.js';
 import { FactoryPhaseStateProcessor } from './processor.js';
 import { FactoryTransitionService } from './transition-service.js';
 
@@ -640,6 +640,61 @@ describe('FactoryPhaseStateProcessor', () => {
       expect((await storage.get({ orgId: 'org-1', id: prepared.item.id }))!.metadata).toMatchObject({
         phaseOutcome: { outcome: 'fix', reason: 'Round two needs work.' },
         outcomeCounts: { qa: { fix: 1 } },
+      });
+    });
+
+    it("tells the session again when a board edit changes what its exit tool's results report", async () => {
+      const storage = (await createFactoryStorageForTests()).workItems;
+      await prepare(storage, 'review', 'issue', { id: 'delivery', stage: 'qa' });
+      const boards = new Map([['delivery', delivery]]);
+      const processor = new FactoryPhaseStateProcessor({ configVersion: 'rules-v1', boards, storage });
+      const context = requestContext();
+      const first = await processor.computeStateSignal(stateArgs(context));
+      expect(first?.contents).toContain('a refused one reports fix (Fix) → Make');
+
+      boards.set('delivery', deliveryBoard({ id: 'task_check', approved: 'ship', refused: 'park' }));
+      const next = await processor.computeStateSignal(
+        stateArgs(context, {
+          contextWindow: { hasSnapshot: true },
+          lastSnapshot: { metadata: { value: first?.metadata?.value } },
+          tracking: { currentCacheKey: first?.cacheKey },
+        }),
+      );
+      expect(next?.contents).toContain('a refused one reports park (Park) → Todo');
+    });
+
+    it('never lets an earlier call of the same visit, read again from the thread, replace the outcome a later one reported', async () => {
+      const storage = (await createFactoryStorageForTests()).workItems;
+      const prepared = await prepare(storage, 'review', 'issue', { id: 'delivery', stage: 'qa' });
+      const entered = Date.parse(prepared.item.stageHistory.at(-1)!.enteredAt);
+      const refused = toolMessage({
+        id: 'assistant-refused',
+        toolCallId: 'call-refused',
+        toolName: 'task_check',
+        createdAt: new Date(entered + 1_000),
+        result: exitRefused({ reason: 'Not yet.' }),
+      });
+      const approvedCall = toolMessage({
+        id: 'assistant-approved',
+        toolCallId: 'call-approved',
+        toolName: 'task_check',
+        createdAt: new Date(entered + 2_000),
+        result: exitApproved({ reason: 'Ship it.' }),
+      });
+      const reader = { listMessages: vi.fn(async () => ({ messages: [refused, approvedCall], hasMore: false })) };
+      const processor = new FactoryPhaseStateProcessor({
+        configVersion: 'rules-v1',
+        boards: boardRegistryOf([delivery]),
+        storage,
+        messageReader: reader as never,
+      });
+      // The step records the approval; the refusal before it was never read.
+      await processor.processInputStep(inputArgs(requestContext(), [approvedCall]));
+      // The run's end walks the whole thread.
+      await processor.reconcileBinding(prepared.binding);
+      expect((await storage.get({ orgId: 'org-1', id: prepared.item.id }))!.metadata).toMatchObject({
+        phaseOutcome: { outcome: 'ship', reason: 'Ship it.', toolCallId: 'call-approved' },
+        outcomeCounts: { qa: { ship: 1 } },
       });
     });
   });

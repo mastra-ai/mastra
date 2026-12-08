@@ -57,21 +57,22 @@ export async function phaseToolRefusal(options: {
   const board = boards.get(boardForWorkItem(item));
   if (!board || item.stages.length !== 1) return undefined;
   const stage = item.stages[0]!;
+  const here = board.phases[stage]?.name ?? stage;
+  // A phase ending with factory_self_review opens its change request only once that call is
+  // approved, whether or not any phase grants the tool.
+  const current = board.phases[stage];
+  if (current?.kind === 'working' && current.exitTool?.id === SELF_REVIEW_TOOL && !openingForSelfReview()) {
+    return `${here} opens its change request through ${SELF_REVIEW_TOOL}: call it with the change request.`;
+  }
   // A board that grants the tool in no phase leaves it to every phase.
   const granting = Object.values(board.phases)
     .filter(phase => grantsTool(phase, options.tool))
     .map(phase => phase.name);
   if (granting.length === 0) return undefined;
-  const here = board.phases[stage]?.name ?? stage;
   if (grantsTool(board.phases[stage], options.tool)) {
     // A session bound while the card was in an earlier phase stays bound after it moves on.
     if (!roleWorksPhase(board, stage, binding.role)) {
       return `${here} grants ${options.tool} only to the session working it; this session works the card in another phase.`;
-    }
-    // A phase ending with factory_self_review opens its change request only once that call is approved.
-    const current = board.phases[stage];
-    if (current?.kind === 'working' && current.exitTool?.id === SELF_REVIEW_TOOL && !openingForSelfReview()) {
-      return `${here} opens its change request through ${SELF_REVIEW_TOOL}: call it with the change request.`;
     }
     return undefined;
   }

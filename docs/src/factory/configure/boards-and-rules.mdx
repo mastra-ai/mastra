@@ -137,7 +137,7 @@ await factory.upsertBoard(
         // outcome it names: `pass` opens the change request first, `fix` sends the findings back.
         tools: ['source_control_create_change_request'],
         exitTool: { id: 'factory_self_review', autoApprove: true },
-        // `pass` keeps the card here until Factory sees its change request and moves it to Reviewing.
+        // `pass` keeps the card here until a route on `pull_request.opened` moves it to Reviewing.
         outcomes: [
           { key: 'pass', label: 'Passed', to: 'checking' },
           { key: 'fix', label: 'Needs fixes', to: 'building' },
@@ -167,6 +167,8 @@ await factory.upsertBoard(
 export const mastra = new Mastra(prepared)
 await factory.finalize()
 ```
+
+After a `pass` outcome, the card waits in Checking until a route moves it to Reviewing when its change request opens. On the board's **Routing** page, add a route on **Pull request opened** for trusted authors whose card isn't itself a pull request, with **Quality → Reviewing** as its target. Without that route, the card stays in Checking after the change request opens.
 
 `upsertBoard()` writes the board into the projects you list, or into every project and every project created later with `projects: 'all'`. It returns which projects were inserted, updated, or left unchanged, and audits each write. A project that refuses the write stops the call, and the projects before it keep the board. See [the API reference](/reference/mastra-factory-api#upsertboard) for the input fields and refusal codes.
 

@@ -117,14 +117,18 @@ function reportedOutcome(metadata: Record<string, unknown>) {
 }
 
 /**
- * The outcome that sent the card to `stage` from another phase, when it carried details: only the
- * card's latest outcome, so details an older pass left behind never follow a later move here.
+ * The outcome that sent the card on this visit to `stage` from another phase, when it carried
+ * details: only the card's latest outcome, and only while the card is still on the visit that
+ * outcome began, so details an older pass left behind never follow a later move here.
  */
-function handedOutcome(metadata: Record<string, unknown>, stage: string) {
+function handedOutcome(item: Card, metadata: Record<string, unknown>, stage: string) {
   const latest = reportedOutcome(metadata);
-  return latest && latest.phase !== stage && latest.record.to === stage && text(latest.record.details)
-    ? latest
-    : undefined;
+  if (!latest || latest.phase === stage || latest.record.to !== stage || !text(latest.record.details)) return undefined;
+  const reported = Date.parse(latest.record.at);
+  const visits = (item.stageHistory ?? []).filter(
+    entry => entry.stage === stage && Date.parse(entry.enteredAt) >= reported,
+  );
+  return visits.length === 1 && visits[0]!.exitedAt === undefined ? latest : undefined;
 }
 
 function fenced(tag: string, body: string, note: string): string {
@@ -302,7 +306,7 @@ function renderWorkItem(input: {
     `Factory state:\n${state.map(escapeText).join('\n')}`,
     reviewBlock(item, input.outcomeReportedThisRun),
   ];
-  const handed = handedOutcome(metadata, stage);
+  const handed = handedOutcome(item, metadata, stage);
   if (handed) {
     blocks.push(
       fenced(
@@ -311,8 +315,8 @@ function renderWorkItem(input: {
         `What ${board?.phases[handed.phase]?.name ?? handed.phase} reported with "${escapeText(handed.record.label)}" when it sent the card here; verify each point against the code before acting on it.`,
       ),
     );
-  } else {
-    // Findings a self-review recorded before reviews ended with outcomes.
+  } else if (!reportedOutcome(metadata)) {
+    // Findings a self-review recorded before reviews ended with outcomes, until the card reports one.
     const findings = text(metadata.selfReviewFindings);
     if (findings) {
       blocks.push(

@@ -719,8 +719,8 @@ export class WorkflowBoardEngine implements FactoryBoardEngine {
             state: 'needs_attention' as const,
             reason: exitTool
               ? probes === 0
-                ? `The agent's run ended without calling ${exitTool.id}, and it will not be run again.`
-                : `The agent's run ended twice without calling ${exitTool.id}.`
+                ? `The agent's run ended before ${exitTool.id} ended the phase, and it will not be run again.`
+                : `The agent's run ended twice before ${exitTool.id} ended the phase.`
               : probes === 0
                 ? NOT_RUN_AGAIN_REASON
                 : NO_OUTCOME_REASON,
