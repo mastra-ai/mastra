@@ -56,8 +56,22 @@ describe('isReadRequest', () => {
     expect(isReadRequest('POST', '/web/telemetry/activity')).toBe(true);
   });
 
-  it('leaves the MCP endpoint to decide per tool', () => {
-    expect(isReadRequest('POST', '/api/mcp')).toBe(true);
-    expect(isReadRequest('POST', '/mcp')).toBe(true);
+  it("leaves the Factory's MCP endpoint to decide per tool, but not the built-in one", () => {
+    expect(isReadRequest('POST', '/api/mcp', { factoryMcp: true })).toBe(true);
+    expect(isReadRequest('POST', '/mcp', { factoryMcp: true })).toBe(true);
+    expect(isReadRequest('POST', '/api/mcp')).toBe(false);
+    expect(isReadRequest('POST', '/mcp', { factoryMcp: false })).toBe(false);
+  });
+
+  it('treats connecting GitHub or Linear as a change', () => {
+    for (const path of [
+      '/auth/github/connect',
+      '/auth/github/callback',
+      '/auth/linear/connect',
+      '/auth/linear/callback',
+    ]) {
+      expect(isReadRequest('GET', path), path).toBe(false);
+    }
+    expect(isReadRequest('GET', '/auth/me')).toBe(true);
   });
 });

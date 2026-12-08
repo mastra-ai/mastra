@@ -18,7 +18,7 @@ import { Knowledge } from '@mastra/core/knowledge';
 import { Mastra } from '@mastra/core/mastra';
 import { RequestContext } from '@mastra/core/request-context';
 import type { ApiRoute, AuthInitContext, IMastraAuthProvider, ServerConfig } from '@mastra/core/server';
-import { CompositeAuth } from '@mastra/core/server';
+import { CompositeAuth, registerApiRoute } from '@mastra/core/server';
 import { createSkill } from '@mastra/core/skills';
 import { InMemoryStore } from '@mastra/core/storage';
 import { createTool } from '@mastra/core/tools';
@@ -48,6 +48,7 @@ import type { FactoryIntegration, IntegrationContext } from './integrations/base
 import type * as platformGithubModule from './integrations/platform/github/integration.js';
 import { invalidateCustomProvidersSnapshots } from './routes/custom-provider-source.js';
 import type * as projectRoutesModule from './routes/projects.js';
+import { loose } from './routes/route.js';
 import type * as surfaceModule from './routes/surface.js';
 import type * as tenantCredentialsModule from './routes/tenant-credentials.js';
 import { mountApiRoutes } from './routes/test-utils.js';
@@ -3037,6 +3038,73 @@ describe('MastraFactory.prepare', () => {
     const elsewhere = await call('roaming', 'POST', { 'X-Mastra-Organization-Id': 'org_2' });
     expect(elsewhere.status).toBe(403);
     expect(await elsewhere.json()).toMatchObject({ error: 'read_only' });
+  });
+
+  it("keeps read-only callers off the built-in MCP server, integration connects, and the Factory's config", async () => {
+    const users: Record<string, object> = {
+      viewer: { id: 'user_v', organizationId: 'org_1', role: 'viewer' },
+      member: { id: 'user_m', organizationId: 'org_1', role: 'member' },
+      stranger: {
+        id: 'key_s',
+        organizationId: 'org_1',
+        role: 'admin',
+        apiKey: { scope: { permissions: ['agents:read'] } },
+      },
+    };
+    // Stands in for the Linear integration's OAuth start, which saves the org's connection on callback.
+    const connect = fakeIntegration({
+      id: 'linear-probe',
+      routes: (ctx: IntegrationContext) => [
+        registerApiRoute('/auth/linear/connect', {
+          method: 'GET',
+          requiresAuth: false,
+          handler: async c => {
+            await ctx.auth.ensureUser(loose(c));
+            return c.json({ ok: true });
+          },
+        }),
+      ],
+    });
+    const config = await prepareFactory({
+      storage: fakeStorage(),
+      auth: fakeProvider({ authenticateToken: vi.fn(async (token: string) => users[token] ?? null) }),
+      // Mastra's built-in MCP server answers `/api/mcp` instead of the Factory's.
+      mcp: false,
+      integrations: [connect],
+    });
+    const server = (config.buildServerConfig as () => ServerConfig)();
+    const apiRoutes = (config.buildApiRoutes as (deps: object) => ApiRoute[])({
+      controller: sessionNotifierStub,
+      authStorage: {},
+    });
+    const app = await createHonoServer(new Mastra({ server: { ...server, apiRoutes } }), { tools: {} });
+    const request = (token: string, path: string, init: RequestInit = {}) =>
+      app.request(`http://localhost${path}`, {
+        ...init,
+        headers: { Authorization: `Bearer ${token}`, Accept: 'application/json', ...init.headers },
+      });
+    const listTools = (token: string) =>
+      request(token, '/api/mcp', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json', Accept: 'application/json, text/event-stream' },
+        body: JSON.stringify({ jsonrpc: '2.0', id: 1, method: 'tools/list', params: {} }),
+      });
+
+    const mcp = await listTools('viewer');
+    expect(mcp.status).toBe(403);
+    expect(await mcp.json()).toMatchObject({ error: 'read_only' });
+    expect((await listTools('member')).status).not.toBe(403);
+
+    const linear = await request('viewer', '/auth/linear/connect');
+    expect(linear.status).toBe(403);
+    expect(await linear.json()).toMatchObject({ error: 'read_only' });
+    expect((await request('member', '/auth/linear/connect')).status).toBe(200);
+
+    for (const path of ['/web/config/providers', '/web/config/models']) {
+      const refused = await request('stranger', path);
+      expect(refused.status, path).toBe(403);
+      expect(await refused.json(), path).toEqual({ error: 'forbidden' });
+    }
   });
 
   it('refuses tokens issued for the MCP endpoint on every other route', async () => {

@@ -59,14 +59,27 @@ const READ_ONLY_WRITES: RegExp[] = [
 ];
 
 /**
- * The MCP endpoint (and its old URL) decides per tool, so a read-only caller
- * can still list and call the lookups.
+ * GETs that change shared Factory state: connecting GitHub or Linear saves the
+ * org's installation or connection.
+ */
+const STATE_CHANGING_GETS: RegExp[] = [/^\/auth\/(?:github|linear)\//];
+
+/**
+ * The Factory's MCP endpoint (and its old URL) decides per tool, so a read-only
+ * caller can still list and call the lookups. Mastra's built-in MCP server,
+ * mounted there when the Factory's is off, doesn't — it's held to the method.
  */
 const PER_TOOL_PATHS = new Set(['/api/mcp', '/mcp']);
 
+export interface ReadRequestOptions {
+  /** Whether the Factory serves its own, access-filtered MCP endpoint. */
+  factoryMcp?: boolean;
+}
+
 /** Whether a caller with `read` access may make this request. */
-export function isReadRequest(method: string, path: string): boolean {
+export function isReadRequest(method: string, path: string, options: ReadRequestOptions = {}): boolean {
+  if (STATE_CHANGING_GETS.some(pattern => pattern.test(path))) return false;
   if (method === 'GET' || method === 'HEAD' || method === 'OPTIONS') return true;
-  if (PER_TOOL_PATHS.has(path)) return true;
+  if (options.factoryMcp && PER_TOOL_PATHS.has(path)) return true;
   return method === 'POST' && READ_ONLY_WRITES.some(pattern => pattern.test(path));
 }

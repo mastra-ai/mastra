@@ -341,10 +341,10 @@ export function factoryAccessSubject(user: FactoryAuthUser): FactoryAccessSubjec
 const READ_ONLY_REFUSAL = { error: 'read_only', message: 'Your access to this Factory is read-only.' } as const;
 
 /** The 403 body refusing `user` this request, or `undefined` when their access allows it. */
-function accessRefusal(user: FactoryAuthUser, method: string, path: string) {
+function accessRefusal(user: FactoryAuthUser, method: string, path: string, options: FactoryAuthOptions) {
   const access = factoryAccess(factoryAccessSubject(user));
   if (!access) return { error: 'forbidden' } as const;
-  if (access === 'read' && !isReadRequest(method, path)) return READ_ONLY_REFUSAL;
+  if (access === 'read' && !isReadRequest(method, path, { factoryMcp: options.factoryMcp })) return READ_ONLY_REFUSAL;
   return undefined;
 }
 
@@ -374,6 +374,11 @@ export interface FactoryAuthOptions {
    * asked about the wrapped provider that authenticated the token.
    */
   refuseAudienceBoundTokens?: (provider: IMastraAuthProvider) => boolean;
+  /**
+   * Whether the Factory serves its own MCP endpoint, which offers read-only
+   * callers just the lookups. Otherwise read-only callers can't use `/api/mcp`.
+   */
+  factoryMcp?: boolean;
 }
 
 /** The bearer token's `aud` claim, read unverified; only ever used to refuse. */
@@ -647,7 +652,7 @@ export async function ensureFactoryAuthUser(
   }
   // The framework runs no middleware — so not the gate — on these routes; hold
   // them to the same access the gate does.
-  const refusal = accessRefusal(user, c.req.method, c.req.path);
+  const refusal = accessRefusal(user, c.req.method, c.req.path, options);
   if (refusal) throw new HTTPException(403, { res: c.json(refusal, 403) });
 
   c.set(FACTORY_AUTH_USER_KEY, user);
@@ -1153,7 +1158,7 @@ export function createFactoryAuthGate(provider: IMastraAuthProvider, options: Fa
       if (!(await applyRequestedOrganization(provider, c, token, user))) {
         return c.json({ error: 'organization_forbidden' }, 403);
       }
-      const refusal = accessRefusal(user, c.req.method, path);
+      const refusal = accessRefusal(user, c.req.method, path, options);
       if (refusal) return c.json(refusal, 403);
       c.set(FACTORY_AUTH_USER_KEY, user);
       const requestContext = c.get('requestContext');

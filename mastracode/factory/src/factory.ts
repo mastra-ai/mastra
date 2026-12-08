@@ -1006,6 +1006,12 @@ export class MastraFactory {
     }
     const secretEncryption = this.#config.secretEncryption ?? createPlaintextFactorySecretEncryption();
     const deploymentModelProviders = resolveDeploymentModelProviders(this.#config.deploymentModelProviders);
+    const mcpConfig = this.#config.mcp;
+    const mcpAuthorizationServers =
+      mcpConfig === false || mcpConfig?.enabled === false ? [] : resolveMcpAuthorizationServers(auth?.name, mcpConfig);
+    // The MCP endpoint authenticates callers itself, so it needs an auth
+    // provider and somewhere for clients to get tokens.
+    const mcpEnabled = Boolean(auth) && mcpAuthorizationServers.length > 0;
     // One RouteAuth seam per boot, closed over the resolved provider. Every
     // factory route module receives this handle — no service locator.
     // Tokens issued for the MCP endpoint are refused on every other route, and
@@ -1014,6 +1020,7 @@ export class MastraFactory {
       mcpResources: factoryMcpResources(publicOrigin),
       refuseAudienceBoundTokens: (provider: IMastraAuthProvider) =>
         provider instanceof MastraAuthWorkos || provider instanceof MastraAuthStudio,
+      factoryMcp: mcpEnabled,
     };
     // Inside a `CompositeAuth` too: the MCP endpoint resolves WorkOS callers
     // through WorkOS, and honors Platform auth's pinned organization.
@@ -1022,12 +1029,6 @@ export class MastraFactory {
       (p): p is MastraAuthStudio => p instanceof MastraAuthStudio,
     )?.pinnedOrganizationId;
     const routeAuth = createFactoryRouteAuth(auth, authOptions);
-    const mcpConfig = this.#config.mcp;
-    const mcpAuthorizationServers =
-      mcpConfig === false || mcpConfig?.enabled === false ? [] : resolveMcpAuthorizationServers(auth?.name, mcpConfig);
-    // The MCP endpoint authenticates callers itself, so it needs an auth
-    // provider and somewhere for clients to get tokens.
-    const mcpEnabled = Boolean(auth) && mcpAuthorizationServers.length > 0;
 
     // Explicit integrations win. Platform credentials fill only missing
     // provider slots so callers can override each integration independently.

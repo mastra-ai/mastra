@@ -1662,12 +1662,12 @@ claude mcp add --transport http factory https://<your-factory>/api/mcp \
 
 #### Read-only access
 
-Some callers can look at the Factory but not change it. This applies on every route, the web UI and this endpoint alike:
+Some callers can look at the Factory but not change it, in the web UI and over this endpoint alike:
 
-- **Viewers**: people whose only role in the organization is `viewer` can read. Members, admins and custom roles can change things. When a caller acts in an organization whose role their sign-in didn't report (a Platform user switching away from their default organization with `X-Mastra-Organization-Id`), they're treated as a viewer there.
+- **Viewers**: people whose only role in the organization is `viewer` can read. Members, admins and custom roles can change things. Access comes from the roles your auth provider reports: a provider that reports none, such as a custom provider or WorkOS without memberships, gives everyone write access. When a caller acts in an organization whose role their sign-in didn't report (a Platform user switching away from their default organization with `X-Mastra-Organization-Id`), they're treated as a viewer there.
 - **Scoped Platform API keys**: a key created with a permission scope gets what the scope grants. `factory:write` (or `org:write`) can change things, `factory:read` (or `org:read`) can only read, and a scope with none of these can't use the Factory at all (`403 { "error": "forbidden" }`, `GET /auth/me` included). Unscoped keys act as a member.
 
-A read-only caller can make `GET` requests, open a session to watch it, mark their own attention items read or archived, and dry-run intake. Anything else answers `403 { "error": "read_only" }`. Over MCP they get the lookup tools alone (`factory_list_work_items`, `factory_inspect_work_item`, `factory_list_attention`, `factory_list_audit_events`, `search`, `fetch`). `GET /auth/me` reports `user.access` as `read` or `write`.
+A read-only caller can make `GET` requests, open a session to watch it, mark their own attention items read or archived, and dry-run intake. They can't connect GitHub or Linear. Anything else answers `403 { "error": "read_only" }`. Over this endpoint they get the lookup tools alone (`factory_list_work_items`, `factory_inspect_work_item`, `factory_list_attention`, `factory_list_audit_events`, `search`, `fetch`). With the Factory's MCP endpoint off, they can't use Mastra's built-in MCP server at `/api/mcp`. `GET /auth/me` reports `user.access` as `read` or `write`.
 
 To connect a client:
 
