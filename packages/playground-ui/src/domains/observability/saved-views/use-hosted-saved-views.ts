@@ -1,9 +1,9 @@
 import type { SavedViewPage, SavedViewState } from '@mastra/core/storage';
-import { useQuery, useQueryClient } from '@tanstack/react-query';
+import { SavedViewNameTakenError } from '@mastra/react/hooks/observability';
+import type { SavedViewRecord, SavedViewRecords } from '@mastra/react/hooks/observability';
 import { useRef, useState } from 'react';
 import { applySavedView, savedViewFromSearchParams } from '../saved-view-state';
-import { SavedViewNameTakenError, savedViewsQueryKey } from './saved-views-source';
-import type { SavedViewRecord, SavedViewsContextValue, SavedViewsSource } from './saved-views-source';
+import type { SavedViewsSettings } from './saved-views-settings';
 import type { TraceColumnPreferences } from '@/domains/traces/trace-list-columns';
 import type { FilterBarItem } from '@/ds/components/FilterBar/types';
 import { savedViewNameSchema } from '@/ds/components/SavedViews/saved-view-schema';
@@ -15,6 +15,7 @@ import type { SetURLSearchParamsLike } from '@/lib/sort/use-url-sort';
 export const SAVED_VIEW_STATE_MAX_BYTES = 16 * 1024;
 
 const NEW_VIEW_NAME = 'Untitled view';
+const NO_RECORDS: SavedViewRecord[] = [];
 export const SAVED_VIEW_TOO_LARGE_MESSAGE =
   'This view is too large to save (16 KiB max). Remove some filters or columns.';
 const SAVE_FAILED_MESSAGE = 'Could not save the view. Try again.';
@@ -30,9 +31,9 @@ export type SavedViewColumnsControl = {
   resetColumns: () => void;
 };
 
-export type UseHostedSavedViewsArgs = Omit<SavedViewsContextValue, 'source'> & {
-  /** Where the views are stored; without one, nothing is listed and every action is a no-op. */
-  source?: SavedViewsSource;
+export type UseHostedSavedViewsArgs = SavedViewsSettings & {
+  /** The page's stored views and their writes; without them, nothing is listed and every action is a no-op. */
+  store?: SavedViewRecords;
   page: SavedViewPage;
   searchParams: URLSearchParams;
   setSearchParams: SetURLSearchParamsLike;
@@ -91,14 +92,13 @@ const validName = (name: string) => {
 };
 
 /**
- * Saved views of one observability page, stored by the host's `SavedViewsSource`. The page URL is
- * the draft: picking a view writes its state to the URL (and its columns to the column picker), and
- * the view shows unsaved changes while the URL differs from it.
+ * Saved views of one observability page, over the views the host loaded and their writes (`store`). The page
+ * URL is the draft: picking a view writes its state to the URL (and its columns to the column picker), and
+ * the view shows unsaved changes while the URL differs from it. Never fetches: every write goes to `store`.
  */
 export function useHostedSavedViews({
   page,
-  source,
-  queryKeyScope,
+  store,
   searchParams,
   setSearchParams,
   columns,
@@ -106,13 +106,7 @@ export function useHostedSavedViews({
   canEdit = () => true,
   canCreate = true,
 }: UseHostedSavedViewsArgs): SavedViewsController<HostedSavedViewSettings> {
-  const queryClient = useQueryClient();
-  const queryKey = savedViewsQueryKey(queryKeyScope, page);
-  const { data: records = [] } = useQuery({
-    queryKey,
-    queryFn: () => (source ? source.list(page) : Promise.resolve([])),
-    enabled: !!source,
-  });
+  const records = store?.records ?? NO_RECORDS;
 
   // Nothing picked yet: the view matching the URL (e.g. after a reload) is active.
   // `{ id: undefined }`: the page default was picked.
@@ -165,13 +159,6 @@ export function useHostedSavedViews({
     if (applied.columns && columns) columns.setPreferences(applied.columns);
   };
 
-  const storeRecord = (record: SavedViewRecord) =>
-    queryClient.setQueryData<SavedViewRecord[]>(queryKey, (list = []) =>
-      list.some(item => item.id === record.id)
-        ? list.map(item => (item.id === record.id ? record : item))
-        : [record, ...list],
-    );
-
   const run = async <T>(task: () => Promise<T>, onError: (error: unknown) => string): Promise<T | undefined> => {
     setPending(true);
     setError(undefined);
@@ -182,7 +169,6 @@ export function useHostedSavedViews({
       return undefined;
     } finally {
       setPending(false);
-      void queryClient.invalidateQueries({ queryKey });
     }
   };
 
@@ -231,16 +217,15 @@ export function useHostedSavedViews({
       setCreatingName(name);
     },
     save: async () => {
-      if (!source || pending || !fitsSizeLimit(current)) return;
+      if (!store || pending || !fitsSizeLimit(current)) return;
       if (creatingName !== undefined) {
         const name = validName(creatingName) ?? NEW_VIEW_NAME;
         const choice = choiceRef.current;
         const record = await run(
-          () => source.create({ name, state: current }),
+          () => store.create({ name, state: current }),
           cause => errorMessage(cause, name),
         );
         if (!record) return;
-        storeRecord(record);
         if (choice !== choiceRef.current) return;
         setCreatingName(undefined);
         setPicked({ id: record.id });
@@ -248,11 +233,10 @@ export function useHostedSavedViews({
       }
       if (!activeRecord || !activeUnsaved || !canEdit(activeRecord)) return;
       const { id, name } = activeRecord;
-      const record = await run(
-        () => source.update(id, { state: current }),
+      await run(
+        () => store.update(id, { state: current }),
         cause => errorMessage(cause, name),
       );
-      if (record) storeRecord(record);
     },
     discard: () => {
       choiceRef.current += 1;
@@ -263,27 +247,24 @@ export function useHostedSavedViews({
     rename: async (viewId, rawName) => {
       const name = validName(rawName);
       const record = records.find(item => item.id === viewId);
-      if (!source || !name || !record || pending || !canEdit(record)) return false;
+      if (!store || !name || !record || pending || !canEdit(record)) return false;
       if (name === record.name) return true;
       const renamed = await run(
-        () => source.update(viewId, { name }),
+        () => store.update(viewId, { name }),
         cause => errorMessage(cause, name),
       );
-      if (!renamed) return false;
-      storeRecord(renamed);
-      return true;
+      return renamed !== undefined;
     },
     duplicate: async viewId => {
       const original = records.find(item => item.id === viewId);
-      if (!source || !canCreate || !original || pending || !fitsSizeLimit(original.state)) return;
+      if (!store || !canCreate || !original || pending || !fitsSizeLimit(original.state)) return;
       const name = validName(`${original.name} copy`) ?? original.name;
       const choice = choiceRef.current;
       const copy = await run(
-        () => source.create({ name, state: original.state }),
+        () => store.create({ name, state: original.state }),
         cause => errorMessage(cause, name),
       );
       if (!copy) return;
-      storeRecord(copy);
       if (choice !== choiceRef.current) return;
       setCreatingName(undefined);
       setPicked({ id: copy.id });
@@ -291,17 +272,16 @@ export function useHostedSavedViews({
     },
     remove: async viewId => {
       const record = records.find(item => item.id === viewId);
-      if (!source || !record || pending || !canEdit(record)) return;
+      if (!store || !record || pending || !canEdit(record)) return;
       choiceRef.current += 1;
       const removed = await run(
         async () => {
-          await source.remove(viewId);
+          await store.remove(viewId);
           return true;
         },
         () => DELETE_FAILED_MESSAGE,
       );
       if (!removed) return;
-      queryClient.setQueryData<SavedViewRecord[]>(queryKey, (list = []) => list.filter(item => item.id !== viewId));
       // The page keeps its filters; the default tab is picked so the deleted view is not re-matched.
       if (activeRecord?.id === viewId) setPicked({ id: undefined });
     },

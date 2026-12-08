@@ -586,10 +586,9 @@ export function createChannelSessionResolver(deps: SlackChannelDeps): ChannelSes
  * Apply the factory's configuration to a Slack-created session the first time
  * its thread reaches the controller.
  *
- * Without this a Slack session runs on the SDK's built-in mode default
- * (`openai/gpt-5.6-sol`), so a factory configured for any other provider fails every
- * message with a missing-credentials error. The web kickoff has always applied
- * the factory default; this brings Slack to the same footing.
+ * Without this, Slack uses the SDK's built-in mode default, which may be for
+ * a provider the factory hasn't connected. Web kickoff already applies the
+ * factory default; this does the same for Slack.
  *
  * Only repo-backed threads are configured. Their resourceId IS the Factory
  * session id, which the source-control rows turn back into a project — a

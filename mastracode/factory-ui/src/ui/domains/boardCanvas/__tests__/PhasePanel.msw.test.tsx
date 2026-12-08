@@ -1,3 +1,4 @@
+import { useBoardPhaseRunners } from '@mastra/react/hooks/factory';
 import { screen, within } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import { http, HttpResponse } from 'msw';
@@ -63,6 +64,7 @@ function Board({
   draft.phases = phases;
   const [unfinished, setUnfinished] = useState<Partial<Record<RuleField, boolean>>>({});
   draft.unfinished = unfinished;
+  const runners = useBoardPhaseRunners(FACTORY_ID, { phaseOpen: true });
   const phase = phases.find(candidate => candidate.key === phaseKey);
   if (!phase) return null;
 
@@ -74,7 +76,7 @@ function Board({
       kindLocked={kindLocked}
       skills={SKILLS}
       skillsEditable={skillsEditable}
-      factoryId={FACTORY_ID}
+      runners={runners}
       boardId="work"
       disabled={disabled}
       total={111}

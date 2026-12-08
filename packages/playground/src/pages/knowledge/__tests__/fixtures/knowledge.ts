@@ -3,8 +3,10 @@ import type {
   KnowledgeActivityResponse,
   KnowledgeGraphResponse,
   KnowledgeInstanceSummary,
+  KnowledgePageLinksResponse,
   KnowledgePageResponse,
   KnowledgeSearchResponse,
+  KnowledgeSequenceResponse,
   KnowledgeTreeResponse,
 } from '@mastra/client-js';
 
@@ -26,6 +28,8 @@ const page = (
 export const knowledgeInstances: { instances: KnowledgeInstanceSummary[] } = {
   instances: [{ key: 'main', id: 'kb' }],
 };
+
+export const noKnowledgeInstances: { instances: KnowledgeInstanceSummary[] } = { instances: [] };
 
 export const orgScope = page({
   id: 'scope-acme',
@@ -74,6 +78,37 @@ export const knowledgeGraph: KnowledgeGraphResponse = {
   ],
   pinnedIds: ['page-payments'],
   truncated: false,
+};
+
+/** The graph with Deploy Runbook as a timeline of 7 items. */
+export const knowledgeGraphWithTimeline: KnowledgeGraphResponse = {
+  ...knowledgeGraph,
+  pages: [orgScope, paymentsPage, { ...runbookPage, sequence: { orderBy: 'timeline', itemCount: 7 } }],
+};
+
+/** The newest items of the Deploy Runbook timeline. */
+export const runbookTimelineItems: KnowledgeSequenceResponse = {
+  items: ['Rolled out', 'Paused rollout'].map((title, index) => ({
+    id: `item-${index + 1}`,
+    sequenceId: 'page-runbook',
+    externalId: `item-${index + 1}`,
+    title,
+    body: title,
+    links: [],
+    properties: null,
+    type: 'status',
+    occurredAt: `2026-01-0${2 - index}T00:00:00.000Z`,
+    position: null,
+    writtenAt: at,
+    editedAt: null,
+    deletedAt: null,
+    pageId: null,
+    placementIdentity: null,
+    stampScopeIds: null,
+    version: 1,
+    writtenBy: 'agent:alex',
+  })),
+  nextCursor: null,
 };
 
 export const emptyKnowledgeGraph: KnowledgeGraphResponse = {
@@ -131,6 +166,11 @@ export const chargebacksPage = page({
   position: 'a9',
 });
 
+/** A tree level of the graph with Deploy Runbook as a timeline. */
+export const knowledgeTreeLevelWithTimeline = (parentId: string | null): KnowledgeTreeResponse => ({
+  pages: knowledgeGraphWithTimeline.pages.filter(candidate => candidate.parentId === parentId),
+  truncated: false,
+});
 /** The org scope's tree level after `chargebacksPage` was added. */
 export const knowledgeTreeLevelWithChargebacks = (parentId: string | null): KnowledgeTreeResponse =>
   parentId === 'scope-acme'
@@ -172,4 +212,25 @@ export const paymentsUpdatedNotice: KnowledgeChangeNotice = {
 export const knowledgeGraphWithGrants: KnowledgeGraphResponse = {
   ...knowledgeGraph,
   grants: [{ principal: 'role:acme:admin', principalLabel: 'acme admin', target: 'scope-acme', role: 'owner' }],
+};
+
+export const runbookPageView: KnowledgePageResponse = {
+  ...paymentsPageView,
+  page: runbookPage,
+  notes: [],
+  sequence: { orderBy: 'timeline', itemSchema: null },
+};
+
+export const noPageLinks: KnowledgePageLinksResponse = { pages: [], edges: [], truncated: false };
+
+/** An item older than the first page of the runbook timeline, read directly by its id. */
+export const runbookOldItem: KnowledgeSequenceResponse = {
+  ...runbookTimelineItems,
+  items: runbookTimelineItems.items.slice(0, 1).map(item => ({
+    ...item,
+    id: 'old',
+    title: 'First rollout months ago',
+    body: 'First rollout months ago',
+  })),
+  nextCursor: null,
 };

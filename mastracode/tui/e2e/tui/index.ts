@@ -21,6 +21,7 @@ import { approvalOverlayFocusScenario } from './approval-overlay-focus.js';
 import { askUserAdvancedPromptsScenario } from './ask-user-advanced-prompts.js';
 import { askUserAnswerHoldsPromptScenario } from './ask-user-answer-holds-prompt.js';
 import { askUserRecommendedOptionScenario } from './ask-user-recommended-option.js';
+import { askUserTypedAbortScenario } from './ask-user-typed-abort.js';
 import { autocompleteWrappingNavigationScenario } from './autocomplete-wrapping-navigation.js';
 import { automatedChatUnixPubSubScenario } from './automated-chat-unix-pubsub.js';
 import { automatedChatScenario } from './automated-chat.js';
@@ -37,6 +38,7 @@ import {
 import { backgroundSubagentsScenario } from './background-subagents.js';
 import { backgroundToolsSettingsScenario } from './background-tools-settings.js';
 import { bedrockModelDiscoveryScenario } from './bedrock-model-discovery.js';
+import { branchCommandsScenario } from './branch-commands.js';
 import { branchContextLongNameScenario } from './branch-context-long-name.js';
 import { browserActivePendingStatusScenario } from './browser-active-pending-status.js';
 import { browserModelPickerScenario } from './browser-model-picker.js';
@@ -52,6 +54,7 @@ import { browserWizardBrowserbaseScenario } from './browser-wizard-browserbase.j
 import { browserWizardExportScenario } from './browser-wizard-export.js';
 import { browserbaseStartupRestoreScenario } from './browserbase-startup-restore.js';
 import { clipboardImagePasteScenario } from './clipboard-image-paste.js';
+import { codeModeNestedCallsScenario, codeModePausedCallsScenario } from './code-mode-nested-calls.js';
 import { codexFastModelPickerScenario } from './codex-fast-model-picker.js';
 import { commitAttributionPromptScenario } from './commit-attribution-prompt.js';
 import { connectCommandScenario } from './connect-command.js';
@@ -73,6 +76,7 @@ import { customSlashCommandScenario } from './custom-slash-command.js';
 import { debugLoggingScenario } from './debug-logging.js';
 import { experimentalAgentDurableScenario, experimentalAgentEventedScenario } from './experimental-agent-runtime.js';
 import { experimentalAgentSettingsScenario } from './experimental-agent-settings.js';
+import { experimentalCodeModeRuntimeScenario, experimentalCodeModeSettingsScenario } from './experimental-code-mode.js';
 import { factoryClientModeScenario } from './factory-client-mode.js';
 import { fileAttachmentBlockedRetryScenario } from './file-attachment-blocked-retry.js';
 import { fileAttachmentHistoryReloadScenario } from './file-attachment-history-reload.js';
@@ -212,6 +216,7 @@ import { setupCompletionPersistenceScenario } from './setup-completion-persisten
 import { setupCustomPackCompletionScenario } from './setup-custom-pack-completion.js';
 import { setupLoginRefreshScenario } from './setup-login-refresh.js';
 import { setupNestedModelSelectorScenario } from './setup-nested-model-selector.js';
+import { shellBoxStreamingScrollbackScenario } from './shell-box-streaming-scrollback.js';
 import { shellDescriptionScenario } from './shell-description.js';
 import { shellGroupedScenario } from './shell-grouped.js';
 import { shellPassthroughConfiguredSettingsScenario } from './shell-passthrough-configured-settings.js';
@@ -222,6 +227,7 @@ import { shellPassthroughNonpersistentScenario } from './shell-passthrough-nonpe
 import { skillTabAutocompleteScenario } from './skill-tab-autocomplete.js';
 import { skillsCommandActivationScenario } from './skills-command-activation.js';
 import { skillsSymlinkDedupeScenario } from './skills-symlink-dedupe.js';
+import { slashSuggestionsPromptRowScenario } from './slash-suggestions-prompt-row.js';
 import { startupInterruptedScenario } from './startup-interrupted.js';
 import { startupScenario } from './startup.js';
 import { stateCommandsScenario } from './state-commands.js';
@@ -246,6 +252,7 @@ import { taskPatchToolsScenario } from './task-patch-tools.js';
 import { taskProgressEventsScenario } from './task-progress-events.js';
 import { taskPromptContextNextTurnScenario } from './task-prompt-context-next-turn.js';
 import { terminalResizeReflowScenario } from './terminal-resize-reflow.js';
+import { themeFocusRecheckScenario, themeLiveSwitchScenario } from './theme-live-switch.js';
 import { thinkPickerPerModelScenario } from './think-picker-per-model.js';
 import { threadHistoryScenario } from './thread-history.js';
 import { toolHistoryParityScenario } from './tool-history-parity.js';
@@ -279,6 +286,7 @@ export const scenarios: Record<ScenarioName, McE2eScenario> = {
   'abort-queued-followup': abortQueuedFollowupScenario,
   'startup-interrupted': startupInterruptedScenario,
   'branch-context-long-name': branchContextLongNameScenario,
+  'branch-commands': branchCommandsScenario,
   'active-signal-followup': activeSignalFollowupScenario,
   'agent-connections-cross-project': agentConnectionsCrossProjectScenario,
   'agent-connections-expected-reply-watchdog': agentConnectionsExpectedReplyWatchdogScenario,
@@ -286,6 +294,7 @@ export const scenarios: Record<ScenarioName, McE2eScenario> = {
   'agent-connections-tool-flow': agentConnectionsToolFlowScenario,
   'agents-md-autoload': agentsMdAutoloadScenario,
   'autocomplete-wrapping-navigation': autocompleteWrappingNavigationScenario,
+  'slash-suggestions-prompt-row': slashSuggestionsPromptRowScenario,
   'api-key-delete-env': apiKeyDeleteEnvScenario,
   'api-key-multi-provider-delete': apiKeyMultiProviderDeleteScenario,
   'approval-overlay-focus': approvalOverlayFocusScenario,
@@ -293,6 +302,7 @@ export const scenarios: Record<ScenarioName, McE2eScenario> = {
   'api-key-reopen-stored': apiKeyReopenStoredScenario,
   'ask-user-advanced-prompts': askUserAdvancedPromptsScenario,
   'ask-user-answer-holds-prompt': askUserAnswerHoldsPromptScenario,
+  'ask-user-typed-abort': askUserTypedAbortScenario,
   'ask-user-recommended-option': askUserRecommendedOptionScenario,
   'automated-chat': automatedChatScenario,
   'automated-chat-unix-pubsub': automatedChatUnixPubSubScenario,
@@ -307,6 +317,8 @@ export const scenarios: Record<ScenarioName, McE2eScenario> = {
   'experimental-agent-durable': experimentalAgentDurableScenario,
   'experimental-agent-evented': experimentalAgentEventedScenario,
   'experimental-agent-settings': experimentalAgentSettingsScenario,
+  'experimental-code-mode-runtime': experimentalCodeModeRuntimeScenario,
+  'experimental-code-mode-settings': experimentalCodeModeSettingsScenario,
   'browser-active-pending-status': browserActivePendingStatusScenario,
   'browser-profile-provider-mismatch': browserProfileProviderMismatchScenario,
   'browser-model-picker': browserModelPickerScenario,
@@ -321,6 +333,8 @@ export const scenarios: Record<ScenarioName, McE2eScenario> = {
   'browser-wizard-browserbase': browserWizardBrowserbaseScenario,
   'browser-wizard-export': browserWizardExportScenario,
   'clipboard-image-paste': clipboardImagePasteScenario,
+  'code-mode-nested-calls': codeModeNestedCallsScenario,
+  'code-mode-paused-calls': codeModePausedCallsScenario,
   'connect-command': connectCommandScenario,
   'commit-attribution-prompt': commitAttributionPromptScenario,
   'codex-fast-model-picker': codexFastModelPickerScenario,
@@ -458,6 +472,9 @@ export const scenarios: Record<ScenarioName, McE2eScenario> = {
   'legacy-settings-no-prompt': legacySettingsNoPromptScenario,
   'legacy-settings-upgrade': legacySettingsUpgradeScenario,
   'preview-lines-settings': previewLinesSettingsScenario,
+  'shell-box-streaming-scrollback': shellBoxStreamingScrollbackScenario,
+  'theme-live-switch': themeLiveSwitchScenario,
+  'theme-focus-recheck': themeFocusRecheckScenario,
   'shell-description': shellDescriptionScenario,
   'shell-grouped': shellGroupedScenario,
   'web-search-provider-settings': webSearchProviderSettingsScenario,

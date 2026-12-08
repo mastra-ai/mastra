@@ -1,6 +1,8 @@
 export { LogDataPanel, type LogDataPanelProps } from './log-data-panel';
 export { LogsErrorContent, type LogsErrorContentProps } from './logs-error-content';
 export { LogsListView, type LogsListViewProps } from './logs-list-view';
+export type { LogsListViewNextPageProps } from './logs-list-view-next-page';
+export type { LogsListViewLoadingMoreProps } from './logs-list-view-loading-more';
 export { LogsToolbar, type LogsToolbarProps } from './logs-toolbar';
 export { NoLogsInfo, type NoLogsInfoProps } from './no-logs-info';
 export { LogsSavedViews, type LogsSavedViewsProps } from './logs-saved-views';

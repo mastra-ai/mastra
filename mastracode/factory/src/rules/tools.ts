@@ -24,7 +24,7 @@ import { toBoardSource } from '../boards/project-boards.js';
 import type { ProjectBoardSource } from '../boards/project-boards.js';
 import type { IntegrationTools } from '../integrations/base.js';
 import { WorkItemUpdateConflictError } from '../storage/domains/work-items/base.js';
-import type { Card, WorkItemsStorage } from '../storage/domains/work-items/base.js';
+import type { Card, FactoryRunBindingRecord, WorkItemsStorage } from '../storage/domains/work-items/base.js';
 import type { FactorySessionSourceLookup } from './binding-context.js';
 import { resolveFactorySessionAddress, setFactoryToolsRole } from './binding-context.js';
 import { phaseGrantsTool } from './phase-tools.js';
@@ -55,12 +55,21 @@ export async function createFactoryOutcomeTools(options: {
   storage: WorkItemsStorage;
   sessions?: FactorySessionSourceLookup;
   boards?: BoardRegistry | ProjectBoardSource;
+  /** Hosted runs are scoped to a binding and phase; the host records and applies review verdicts. */
+  resolveBoundRun?: (context: RequestContext) => Promise<{
+    binding: FactoryRunBindingRecord;
+    phase: string;
+  } | null>;
 }): Promise<IntegrationTools> {
-  const resolution = await resolveFactorySessionAddress({
-    requestContext: options.requestContext,
-    storage: options.storage,
-    sessions: options.sessions,
-  });
+  const boundRun = await options.resolveBoundRun?.(options.requestContext);
+  if (options.resolveBoundRun && !boundRun) return {};
+  const resolution = boundRun
+    ? { address: boundRun.binding, binding: boundRun.binding }
+    : await resolveFactorySessionAddress({
+        requestContext: options.requestContext,
+        storage: options.storage,
+        sessions: options.sessions,
+      });
   if (!resolution) return {};
   const availableBinding = resolution.binding ?? (await options.storage.findActiveRunBinding(resolution.address));
   if (!availableBinding) {
@@ -94,7 +103,7 @@ export async function createFactoryOutcomeTools(options: {
     .catch(() => false);
 
   return {
-    ...(recordsVerdict ? createReviewVerdictTool(options, availableBinding.workItemId) : {}),
+    ...(!boundRun && recordsVerdict ? createReviewVerdictTool(options, availableBinding.workItemId) : {}),
     factory_report_outcome: createTool({
       id: 'factory_report_outcome',
       description:
@@ -102,27 +111,41 @@ export async function createFactoryOutcomeTools(options: {
       inputSchema: reportOutcomeInputSchema,
       requireApproval: false,
       execute: async ({ outcome, reason }, execution) => {
-        const currentResolution = await resolveFactorySessionAddress({
-          requestContext: execution.requestContext,
-          storage: options.storage,
-          sessions: options.sessions,
-        });
+        const currentBoundRun = await options.resolveBoundRun?.(execution.requestContext);
+        const currentResolution = options.resolveBoundRun
+          ? currentBoundRun && { address: currentBoundRun.binding }
+          : await resolveFactorySessionAddress({
+              requestContext: execution.requestContext,
+              storage: options.storage,
+              sessions: options.sessions,
+            });
         const currentAddress = currentResolution?.address ?? null;
         if (!currentAddress || !execution.agent?.toolCallId) {
           throw new Error('Factory outcomes require an authenticated bound agent tool call.');
         }
-        const binding = await options.storage.findActiveRunBinding(currentAddress);
-        // Authority is the work item this session is bound to, not the individual binding row:
-        // handing the next role its turn rotates the binding while this turn's tools stay live.
-        // Re-pointing a session at a different item is the hijack this guards against.
-        if (!binding || binding.workItemId !== availableBinding.workItemId) {
-          throw new Error('Factory agent binding is unavailable, revoked, or no longer matches this session.');
-        }
-        const boards = await toBoardSource(options.boards).load(binding);
         for (let attempt = 1; ; attempt++) {
+          const binding = await options.storage.findActiveRunBinding(currentAddress);
+          // For OSS sessions, authority is the work item this session is bound to, not the binding
+          // row: handing the next role its turn rotates the binding while this turn's tools stay
+          // live. Re-pointing a session at a different item is the hijack this guards against.
+          // Hosted runs are fixed to the binding and phase they were built for and checked below
+          // against both the build-time and the current resolution.
+          if (!binding || binding.workItemId !== availableBinding.workItemId) {
+            throw new Error('Factory agent binding is unavailable, revoked, or no longer matches this session.');
+          }
+          const boards = await toBoardSource(options.boards).load(binding);
           const item = await options.storage.get({ orgId: binding.orgId, id: binding.workItemId });
           if (!item) throw new Error('Bound Factory work item not found.');
           const stage = item.stages.length === 1 ? item.stages[0]! : undefined;
+          if (
+            currentBoundRun &&
+            (binding.id !== boundRun?.binding.id ||
+              binding.id !== currentBoundRun.binding.id ||
+              stage !== currentBoundRun.phase ||
+              stage !== boundRun?.phase)
+          ) {
+            throw new Error('Factory outcome no longer matches the bound run and phase.');
+          }
           const board = boards.get(boardForWorkItem(item));
           const phase = stage === undefined ? undefined : board?.phases[stage];
           if (!board || stage === undefined || phase?.kind !== 'working' || phase.runner.context !== binding.role) {
@@ -152,10 +175,10 @@ export async function createFactoryOutcomeTools(options: {
               id: item.id,
               userId: `agent:${binding.id}`,
               expectedRevision: item.revision,
+              activeBindingId: binding.id,
               patch: { metadata: { [PHASE_OUTCOME_METADATA_KEY]: stamp } },
             });
           } catch (error) {
-            // Something else wrote the card; read it again and report on what it is now.
             if (error instanceof WorkItemUpdateConflictError && attempt < 3) continue;
             throw error;
           }

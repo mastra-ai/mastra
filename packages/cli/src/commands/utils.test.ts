@@ -153,3 +153,38 @@ describe('getSourceMapNodeArgs', () => {
     expect(getSourceMapNodeArgs(true, '--max-old-space-size=4096')).toEqual(['--enable-source-maps']);
   });
 });
+
+describe('wrapAction', () => {
+  // A @mastra/client-js error: its message is the whole response body, its body says why.
+  function clientError(body: unknown) {
+    return Object.assign(new Error(`HTTP error! status: 404 - ${JSON.stringify(body)}`), {
+      name: 'MastraClientError',
+      status: 404,
+      body,
+    });
+  }
+
+  async function printed(error: Error) {
+    const { wrapAction } = await import('./utils');
+    const logged = vi.spyOn(console, 'error').mockImplementation(() => {});
+    const exited = new Promise<void>(resolve => {
+      vi.spyOn(process, 'exit').mockImplementation(() => {
+        resolve();
+        return undefined as never;
+      });
+    });
+    wrapAction(async () => Promise.reject(error))();
+    await exited;
+    const line = logged.mock.calls[0]?.[0];
+    vi.restoreAllMocks();
+    return line;
+  }
+
+  test('prints the reason the server gave, skipping blank fields', async () => {
+    expect(await printed(clientError({ detail: 'Thread not found' }))).toBe('Error: Thread not found (HTTP 404)');
+    expect(await printed(clientError({ detail: '  ', message: '', error: 'Agent not found' }))).toBe(
+      'Error: Agent not found (HTTP 404)',
+    );
+    expect(await printed(clientError({ detail: ' ' }))).toBe('Error: HTTP error! status: 404 - {"detail":" "}');
+  });
+});

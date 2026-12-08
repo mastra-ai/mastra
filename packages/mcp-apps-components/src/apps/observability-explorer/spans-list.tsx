@@ -1,4 +1,5 @@
 import type { GetObservabilityCapabilitiesResponse } from '@mastra/client-js';
+import { SessionExpired } from '@mastra/playground-ui/domains/auth/components/session-expired';
 import { useObservabilityListFilters } from '@mastra/playground-ui/domains/observability/hooks/use-observability-list-filters';
 import { SPAN_LIST_SORT_FIELDS } from '@mastra/playground-ui/domains/observability/observability-list-url-state';
 import { SpansExplorer } from '@mastra/playground-ui/domains/spans/components/spans-explorer';
@@ -7,11 +8,15 @@ import {
   resolveSpansSupport,
   useSpansListRequest,
 } from '@mastra/playground-ui/domains/spans/hooks/use-spans-list-request';
-import { useSpansListSource } from '@mastra/playground-ui/domains/spans/hooks/use-spans-list-source';
 import { ColumnsMenuSkeleton } from '@mastra/playground-ui/domains/traces/components/columns-menu';
 import type { TracesListErrorRow } from '@mastra/playground-ui/domains/traces/components/traces-list';
-import { useColumnsMenuSupport } from '@mastra/playground-ui/domains/traces/hooks/use-columns-menu-support';
 import { useTraceColumnPreferences } from '@mastra/playground-ui/domains/traces/hooks/use-trace-column-preferences';
+import {
+  useSpanFilterSuggestions,
+  useSpansListSource,
+  useTraceColumnPreferencesStorageKey,
+  useTraceColumnsSupport,
+} from '@mastra/react/hooks/traces';
 import { SpansHistogram } from './spans-histogram';
 import { TraceErrorHoverDetails } from './trace-error-hover-details';
 
@@ -28,11 +33,15 @@ export function SpansList({
 }) {
   const { withTokenSearch } = resolveSpansSupport(capabilities);
   const filters = useObservabilityListFilters(undefined, { sortFields: SPAN_LIST_SORT_FIELDS, withTokenSearch });
-  const columns = useTraceColumnPreferences({ scope: 'spans' });
+  const columns = useTraceColumnPreferences({
+    scope: 'spans',
+    storageKey: useTraceColumnPreferencesStorageKey('spans'),
+  });
   const { query, where } = useSpansListRequest({ filters, capabilities, columns: columns.preferences });
   const list = useSpansListSource({ query, rolling: filters.rolling, fixedStart: filters.datePreset === 'custom' });
-  const fields = useSpansFilterBarFields({ timeRange: filters.timeRange, withTokenSearch });
-  const columnsMenu = useColumnsMenuSupport({ scope: 'spans' });
+  const suggestions = useSpanFilterSuggestions({ timeRange: filters.timeRange });
+  const fields = useSpansFilterBarFields({ capabilities, suggestions, withTokenSearch });
+  const columnsMenu = useTraceColumnsSupport({ scope: 'spans' });
   // A refresh in flight waits: a next-page request would cancel it. The sentinel mounts again once it lands.
   const canLoadMore = list.hasNextPage && !list.isFetchNextPageError && !list.isFetching;
   // The rows loaded before a failed page stay above its retry.
@@ -72,7 +81,12 @@ export function SpansList({
           </div>
         }
         chart={<SpansHistogram timeRange={filters.timeRange} where={where} />}
-        fallback={list.isError && !list.isFetchNextPageError && <SpansExplorer.ListError error={list.error} />}
+        fallback={
+          list.isError &&
+          !list.isFetchNextPageError && (
+            <SpansExplorer.ListError sessionExpired={<SessionExpired />} error={list.error} />
+          )
+        }
       >
         {listSlot}
       </SpansExplorer.Body>

@@ -5597,6 +5597,27 @@ describe('factory environment sandbox context', () => {
         warn.mockRestore();
       });
 
+      it('clears an old failure on a repository with no setup command once the build cloned it', async () => {
+        const { resolver, github } = buildOnly([twoLinks[0]!, twoLinks[1]!]);
+        addProject({ setupCommand: 'pnpm i' });
+        addSession({ id: 'session-a', factoryProjectId: 'factory-1' });
+
+        await boot(resolver, { repos: { hello: true }, workspace: true });
+
+        expect(peekSessionEnvironment('session-a')?.repositories[1]).toMatchObject({
+          slug: 'octocat/docs',
+          setupStatus: 'skipped',
+        });
+        expect(
+          (github.sourceControlStorage.projectRepositories as any).setBuildStatus.mock.calls.map(
+            (call: [unknown]) => call[0],
+          ),
+        ).toEqual([
+          { orgId: 'org-1', id: 'project-1', status: 'configured', error: null },
+          { orgId: 'org-1', id: 'link-2', status: 'configured', error: null },
+        ]);
+      });
+
       it("skips a repository the build couldn't clone and says why on the repository and to the agent", async () => {
         const { resolver, github } = buildOnly();
         addProject({ setupCommand: 'pnpm i' });

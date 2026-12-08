@@ -6,6 +6,8 @@ import { Txt } from '../Txt';
 import type { ButtonVariant } from './Button';
 import { Button } from './Button';
 import { IconArrowUpRight } from '@/ds/icons/central/IconArrowUpRight';
+import { IconChevronRightMedium } from '@/ds/icons/central/IconChevronRightMedium';
+import { IconDotGrid2x3 } from '@/ds/icons/central/IconDotGrid2x3';
 import { IconPlusMedium } from '@/ds/icons/central/IconPlusMedium';
 import { IconSettingsGear5 } from '@/ds/icons/central/IconSettingsGear5';
 import { TrashIcon } from '@/ds/icons/TrashIcon';
@@ -22,7 +24,7 @@ const ALL_VARIANTS: ButtonVariant[] = [
 ];
 
 const meta: Meta<typeof Button> = {
-  title: 'Elements/Button',
+  title: 'Design System/Elements/Button',
   component: Button,
   decorators: [
     Story => (
@@ -313,7 +315,7 @@ export const VariantSizeMatrix: Story = {
     <div className="grid grid-cols-[6rem_repeat(3,max-content)_max-content] items-center gap-3">
       <span />
       {['sm', 'default', 'lg', 'with icon'].map(label => (
-        <Txt key={label} as="span" variant="meta" tone="muted" className="text-center">
+        <Txt key={label} as="span" variant="meta" tone="muted" align="center">
           {label}
         </Txt>
       ))}
@@ -414,5 +416,48 @@ export const WithIconEnd: Story = {
         </Button>
       ))}
     </div>
+  ),
+};
+
+/**
+ * `align="start"` lays a full-width button out as a row: content from the start edge, and an `iconEnd` at the far
+ * end (a "show more" row, a disclosure trigger, a menu-like action).
+ */
+export const AlignStart: Story = {
+  render: () => (
+    <div className="flex w-80 flex-col gap-1">
+      <Button variant="ghost" align="start" className="w-full" icon={<IconSettingsGear5 />}>
+        Settings
+      </Button>
+      <Button variant="ghost" align="start" className="w-full" iconEnd={<IconChevronRightMedium />}>
+        Auth scheme and headers
+      </Button>
+      <Button align="start" className="w-full" icon={<IconPlusMedium />} iconEnd={<IconArrowUpRight />}>
+        Add a provider
+      </Button>
+    </div>
+  ),
+};
+
+/** `wrap` lets a sentence-long label break onto more lines; the button grows to fit it. */
+export const Wrap: Story = {
+  render: () => (
+    <div className="flex w-72 flex-col gap-1">
+      <Button variant="ghost" align="start" wrap className="w-full">
+        Summarise the last three support tickets and draft a reply to the most urgent one
+      </Button>
+      <Button variant="ghost" align="start" wrap className="w-full">
+        What can you do?
+      </Button>
+    </div>
+  ),
+};
+
+/** `grip` makes a button a drag handle: the open hand at rest, the closed one while held. */
+export const Grip: Story = {
+  render: () => (
+    <Button variant="ghost" size="icon-sm" grip aria-label="Move row" tooltip="Drag to move">
+      <IconDotGrid2x3 />
+    </Button>
   ),
 };

@@ -118,8 +118,8 @@ export const FACTORY_INTAKE_ROUTE_LOCKS_SCHEMA: CollectionSchema = {
     // 'explicit' once an admin set the order; null while it is derived from the route list, which
     // re-derives it on every rule write.
     intake_order_origin: { type: 'text', nullable: true },
-    // Which evaluator places the project's new items: 'intake-order' for projects created since it
-    // shipped (stamped with the project), or set by an admin. Null on older projects: 'route-list'.
+    // Unread: older releases kept which evaluator placed the project's new items here. Every project
+    // now files by its intake order.
     intake_evaluator: { type: 'text', nullable: true },
     // Keys of the stored-route migrations applied to the project (`PULL_REQUEST_TRUST_MIGRATION`).
     // Null before the first one.
