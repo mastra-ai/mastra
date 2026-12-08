@@ -305,6 +305,56 @@ describe('itemTypeAccess: access to sequence items by type', () => {
     expect(bodies(await globex('knowledge_read', { page: other.page.ref }))).toEqual(['globex payroll']);
   });
 
+  it('replaces a scope rule with a type rule naming the same principal, as a pattern or a literal', async () => {
+    knowledge = build(
+      declarations({
+        'org:acme': {
+          access: [{ principal: 'team:acme:finance', role: 'owner' }],
+          itemTypeAccess: { payout: { access: [{ principal: 'admin:acme', role: 'viewer' }] } },
+        },
+      }),
+    );
+    const log = await incidentLog();
+    // `admin:acme` binds the scope's `admin:$orgId` rule here, so the payout rule replaces its owner.
+    await expect(
+      as('adm', ADMIN)('knowledge_sequence', { op: 'append', in: log.ref, type: 'payout', body: 'x' }),
+    ).rejects.toThrow(
+      'Appending a "payout" item needs contributor on "payout" items in "org:acme"; this run has viewer there.',
+    );
+    // The refund rule `team:$orgId:finance` replaces the address's literal owner rule for finance.
+    const mine = (await as('org', ORG)('knowledge_sequence', { op: 'append', in: log.ref, type: 'note', body: 'n' }))
+      .item;
+    await as('fin', FINANCE)('knowledge_sequence', { op: 'remove', item: mine.ref, version: 1 });
+    await expect(
+      as('fin2', FINANCE)('knowledge_sequence', { op: 'remove', item: log.refund.ref, version: 1 }),
+    ).rejects.toThrow(/not found/i);
+  });
+
+  it('keeps belongsTo rules for a type a concrete address adds', async () => {
+    knowledge = build(
+      declarations({
+        'resource:$resourceId': {
+          access: [
+            { principal: 'self', role: 'owner' },
+            { principal: 'admin:$orgId', role: 'owner' },
+          ],
+          belongsTo: 'org:$orgId',
+        },
+        'resource:alice': { itemTypeAccess: { secret: { access: [] } } },
+      }),
+    );
+    const alice = as('alice', ['org:acme', 'resource:alice']);
+    const written = await alice('knowledge_page', {
+      op: 'write',
+      scope: 'resource:alice',
+      name: 'Diary',
+      body: 'd',
+      sequence: { orderBy: 'timeline' },
+    });
+    await alice('knowledge_sequence', { op: 'append', in: written.page.ref, type: 'secret', body: 'the secret' });
+    expect(bodies(await as('adm', ADMIN)('knowledge_read', { page: written.page.ref }))).toEqual(['the secret']);
+  });
+
   it('hides an unlisted sensitive type from all but owners of the scope, until a scope lists it', async () => {
     const schemas = {
       incidents: { types: { secret: { label: 'Secret', sensitive: true as const }, note: { label: 'Note' } } },

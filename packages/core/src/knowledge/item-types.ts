@@ -15,16 +15,26 @@ import type { KnowledgeHiddenItemTypes, KnowledgeReadScope } from '../storage/do
 import { knowledgeReach } from './access';
 import type { KnowledgeRuleSource, KnowledgeScopeLookup, KnowledgeScopeRules } from './access';
 import type { CompiledKnowledgeItemType, CompiledKnowledgeRule, CompiledKnowledgeScopes } from './declarations';
+import { bindKnowledgePattern } from './declarations';
 
 type ScopeRead = Exclude<KnowledgeReadScope, 'all'>;
 
-const principalKey = (rule: CompiledKnowledgeRule) => rule.principal?.key ?? 'self';
+/** Who a rule names at a scope with `params`: its principal bound there, else its pattern, or `self`. */
+const principalAt = (rule: CompiledKnowledgeRule, params: Record<string, string>) =>
+  rule.principal ? (bindKnowledgePattern(rule.principal, params) ?? rule.principal.key) : 'self';
 
-/** The scope rules a type keeps: all but those for principals its own rules name, or none when sealed. */
-function inherited(base: CompiledKnowledgeRule[], type: CompiledKnowledgeItemType): CompiledKnowledgeRule[] {
+/**
+ * The scope rules a type keeps: all but those for principals its own rules name, or none when sealed.
+ * At an address (`params`), a pattern and a literal naming the same principal there match.
+ */
+function inherited(
+  base: CompiledKnowledgeRule[],
+  type: CompiledKnowledgeItemType,
+  params: Record<string, string> = {},
+): CompiledKnowledgeRule[] {
   if (!type.inheritAccess) return [];
-  const named = new Set(type.rules.map(principalKey));
-  return base.filter(rule => !named.has(principalKey(rule)));
+  const named = new Set(type.rules.map(rule => principalAt(rule, params)));
+  return base.filter(rule => !named.has(principalAt(rule, params)));
 }
 
 const ownersOnly = (rules: CompiledKnowledgeRule[]) => rules.filter(rule => rule.role === 'owner');
@@ -44,15 +54,15 @@ export function knowledgeItemTypeRules(
   const listed = match.compiled.itemTypeAccess.get(type);
   if (listed) {
     return {
-      rules: [...inherited(match.compiled.rules, listed), ...listed.rules],
-      concreteRules: inherited(match.concreteRules, listed),
+      rules: [...inherited(match.compiled.rules, listed, match.params), ...listed.rules],
+      concreteRules: inherited(match.concreteRules, listed, match.params),
     };
   }
   const added = compiled.concrete.get(address)?.itemTypeAccess.get(type);
   if (added) {
     return {
-      rules: inherited(match.compiled.rules, added),
-      concreteRules: [...inherited(match.concreteRules, added), ...added.rules],
+      rules: inherited(match.compiled.rules, added, match.params),
+      concreteRules: [...inherited(match.concreteRules, added, match.params), ...added.rules],
     };
   }
   if (sensitiveTypes.includes(type)) {
@@ -99,20 +109,25 @@ export async function knowledgeHiddenItemTypes(
     for (const [type, entry] of declaration.itemTypeAccess) {
       const sources: KnowledgeRuleSource[] = [
         { declaration, rules: [...inherited(declaration.rules, entry), ...entry.rules] },
-        ...concrete.map(([address, extra]) => ({ declaration, rules: inherited(extra.rules, entry), address })),
+        ...concrete.map(([address, extra]) => ({
+          declaration,
+          rules: inherited(extra.rules, entry, compiled.match(address)!.params),
+          address,
+        })),
       ];
       hidden.push({ declaration: declaration.key, types: [type], except: except(await reach(sources)) });
     }
 
-    // Types a concrete address adds: decided at that address alone.
+    // Types a concrete address adds: decided at that address alone. The declaration's rules reach it
+    // as they reach any scope of it (belongsTo included); `only` keeps the decision to the address.
     for (const [address, extra] of concrete) {
+      const { params } = compiled.match(address)!;
       for (const [type, entry] of extra.itemTypeAccess) {
         const visible = await reach([
-          { declaration, rules: inherited(declaration.rules, entry), address },
-          { declaration, rules: [...inherited(extra.rules, entry), ...entry.rules], address },
+          { declaration, rules: inherited(declaration.rules, entry, params) },
+          { declaration, rules: [...inherited(extra.rules, entry, params), ...entry.rules], address },
         ]);
-        if (!visible.addresses.includes(address))
-          hidden.push({ declaration: declaration.key, types: [type], only: [address] });
+        hidden.push({ declaration: declaration.key, types: [type], only: [address], except: except(visible) });
       }
     }
 

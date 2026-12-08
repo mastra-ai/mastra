@@ -509,7 +509,7 @@ Append needs `in`. Edit and remove need `item` and `version`. An item needs at l
 | Remove your own item | `contributor` on the sequence page's scope |
 | Remove another writer's item (not a child-page item) | `owner` on the sequence page's scope |
 
-A scope's [`itemTypeAccess`](/reference/knowledge/scope-declarations#item-type-access-with-itemtypeaccess) can set other rules for an item type. Writing an item of a listed type then needs `contributor` from that type's rules, and a run with no role on the type doesn't see those items. An item the run may not edit or remove reads as not found. Each call that changes an item logs one `sequence-updated` event on the sequence page, which `knowledge_activity` returns.
+A scope's [`itemTypeAccess`](/reference/knowledge/scope-declarations#item-type-access-with-itemtypeaccess) can set other rules for an item type. Writing an item of a listed type then needs `contributor` from that type's rules, and a run with no role on the type doesn't see those items. An item the run can't see, or can't edit or remove because another writer wrote it, reads as not found. A run that sees an item but has less than `contributor` on its type gets a role error instead, such as `Editing a "refund" item needs contributor on "refund" items in "org:acme"; this run has viewer there.` Each call that changes an item logs one `sequence-updated` event on the sequence page, which `knowledge_activity` returns.
 
 Errors:
 
