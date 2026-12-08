@@ -1810,6 +1810,20 @@ describe('FactoryPhaseStateProcessor', () => {
     expect(signal?.contents).not.toContain('Its result moves the card on.');
   });
 
+  it("tells a self-reviewer its exit tool names the outcome, and forbids no outcome when the tool's results map to none", async () => {
+    const storage = (await createFactoryStorageForTests()).workItems;
+    await prepare(storage, 'review', 'issue', { id: 'work', stage: 'review' });
+    const signal = await new FactoryPhaseStateProcessor({
+      configVersion: 'rules-v1',
+      boards: new Map([['work', selfReviewWorkBoard]]),
+      storage,
+    }).computeStateSignal(stateArgs(requestContext()));
+    expect(signal?.contents).toContain(
+      'This phase ends with factory_self_review. Its call reports the outcome it names; an approved call that names none lets you report one with factory_report_outcome; a refused one keeps the card here: address the refusal and call it again. A call that fails reports nothing.',
+    );
+    expect(signal?.contents).not.toContain('Never report those outcomes');
+  });
+
   it('emits, suppresses, re-emits after compaction, and retracts a revoked phase snapshot', async () => {
     const storage = (await createFactoryStorageForTests()).workItems;
     const prepared = await prepare(storage);

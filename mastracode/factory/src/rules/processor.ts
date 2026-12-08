@@ -593,7 +593,7 @@ export class FactoryPhaseStateProcessor implements Processor<'factory-phase'> {
             refusedOutcome
               ? `a refused one reports ${escapeText(refusedOutcome.key)} (${escapeText(refusedOutcome.label)}) → ${phaseName(refusedOutcome.to)}.`
               : 'a refused one keeps the card here: address the refusal and call it again.'
-          } Never report those outcomes with factory_report_outcome; a call that fails reports nothing.\n`
+          }${approvedOutcome || refusedOutcome ? ' Never report those outcomes with factory_report_outcome;' : ''} A call that fails reports nothing.\n`
       : '';
     const pending = definition && outcomes.length ? pendingPhaseOutcome(definition, item) : undefined;
     const outcomeText = outcomes.length
