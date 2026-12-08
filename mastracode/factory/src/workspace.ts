@@ -74,6 +74,7 @@ import {
 import type { FactorySandboxContext, SessionEnvironmentGate, SessionSetupGate } from './sandbox/session-sandbox.js';
 import { repositoryDirectoryName } from './sandbox/workdir.js';
 import {
+  beginSessionEnvironmentBoot,
   clearSessionEnvironment,
   recordSessionEnvironment,
   setSessionEnvironmentBuildNote,
@@ -1871,7 +1872,12 @@ export function createWorkspaceFactory(options: CreateWorkspaceFactoryOptions = 
       // read while the setup work runs and applied before `record()`. The
       // guard catches a synchronous throw too (a store without the API), so
       // the read can neither fail nor delay the boot, and a boot that throws
-      // first leaves no rejection unhandled.
+      // first leaves no rejection unhandled. The boot boundary is set right
+      // before, with no await between, and only for the current workspace,
+      // so a retired boot never drops what the current boot collected.
+      if (workspaceRegistry.generation(session.sessionId) === workspaceGeneration) {
+        beginSessionEnvironmentBoot(session.sessionId);
+      }
       const storedRepositories = Promise.resolve()
         .then(() => storage.sessionRepositories.listBySession({ sessionId: session.sessionId }))
         .catch(error => {

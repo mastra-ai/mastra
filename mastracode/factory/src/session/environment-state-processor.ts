@@ -53,16 +53,27 @@ export interface SessionEnvironmentTeardown {
   command: string;
 }
 
-// Change request URLs set in this process since the session's state was last
-// recorded, by repository slug in lower case. A boot builds its state from
-// rows it read earlier, so `recordSessionEnvironment` merges these over it and
-// a change request opened during the boot is not lost. Only the URL is kept:
+// Change request URLs set in this process since the session's current boot
+// began, by repository slug in lower case. A boot builds its state from rows
+// it read earlier, so `recordSessionEnvironment` merges these over it and a
+// change request opened during the boot is not lost. Only the URL is kept:
 // the boot reads the branch from the checkout itself.
 const unrecordedChangeRequests = new Map<string, Map<string, string>>();
 
 /**
+ * Mark the start of a boot, before it reads the stored rows. A URL set before
+ * this point was stored before it was set here, so the boot's read already
+ * has it; keeping it would let it override a newer row stored by another
+ * process. Call it only for the session's current workspace, right before the
+ * read starts.
+ */
+export function beginSessionEnvironmentBoot(sessionId: string): void {
+  unrecordedChangeRequests.delete(sessionId);
+}
+
+/**
  * Record the state a boot materialized, replacing the previous one. Change
- * request URLs set in this process since the last record are merged over it.
+ * request URLs set in this process since the boot began are merged over it.
  */
 export function recordSessionEnvironment(
   sessionId: string,
@@ -86,9 +97,10 @@ export function recordSessionEnvironment(
  * Record what a source-control tool did in one environment repository (the
  * branch it pushed, the change request it opened) so the next signal snapshot
  * tells the agent. A change request URL is also kept until the next
- * `recordSessionEnvironment`, which a boot in progress would otherwise
- * replace it with. Otherwise a no-op when the session's environment is not
- * recorded in this process or the slug is not part of it.
+ * `recordSessionEnvironment` or boot start, so a boot in progress does not
+ * replace it with older rows. Otherwise a no-op when the session's
+ * environment is not recorded in this process or the slug is not part of it.
+ * Callers store the row before calling this.
  */
 export function updateSessionEnvironmentRepository(
   sessionId: string,

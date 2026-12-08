@@ -5323,6 +5323,78 @@ describe('factory environment sandbox context', () => {
       });
     });
 
+    it('shows a pull request another server stored after an older one opened here', async () => {
+      const { resolver } = environmentFixture({ links: twoLinks });
+      addProject({ setupCommand: 'pnpm i' });
+      addSession({ id: 'session-a', factoryProjectId: 'factory-1', branch: 'factory/issue-7' });
+      const { workspace } = await boot(resolver);
+      // This process opens #4 and stores it; another server later stores #6.
+      updateSessionEnvironmentRepository('session-a', 'octocat/docs', {
+        changeRequestUrl: 'https://github.com/octocat/docs/pull/4',
+      });
+      mocks.sessionRepositories.push({
+        sessionId: 'session-a',
+        projectRepositoryId: 'link-2',
+        branch: 'factory/issue-7',
+        changeRequestUrl: 'https://github.com/octocat/docs/pull/6',
+      });
+
+      // The sandbox starts again in this process and the boot reads #6.
+      mocks.createSandbox.mock.results[0]!.value.status = 'stopped';
+      await workspace.sandbox.getInfo();
+
+      expect(peekSessionEnvironment('session-a')?.repositories[1]).toMatchObject({
+        changeRequestUrl: 'https://github.com/octocat/docs/pull/6',
+      });
+    });
+
+    it('keeps a pull request opened during the current boot while a retired boot runs alongside it', async () => {
+      const workspaceRegistry = new FactoryWorkspaceRegistry();
+      addProject({ setupCommand: 'pnpm i' });
+      addSession({ id: 'session-a', factoryProjectId: 'factory-1', branch: 'factory/issue-7' });
+      const requestContext = createGithubRequestContext('project-1', 'session-a');
+      const held = await environmentFixture({ links: twoLinks, workspaceRegistry }).resolver({ requestContext });
+      // The held start passes its generation check, then waits in its first probe.
+      const retired = mocks.createSandbox.mock.results[0]!.value;
+      const exec = retired.exec.getMockImplementation()!;
+      let enterProbe!: () => void;
+      let releaseProbe!: () => void;
+      const probeEntered = new Promise<void>(resolve => {
+        enterProbe = resolve;
+      });
+      const probeReleased = new Promise<void>(resolve => {
+        releaseProbe = resolve;
+      });
+      retired.exec.mockImplementation(async (command: string, ...rest: unknown[]) => {
+        if (command.includes('clone-failed')) {
+          enterProbe();
+          await probeReleased;
+        }
+        return exec(command, ...rest);
+      });
+      const retiredStart = held.sandbox.getInfo().catch((error: unknown) => error);
+      await probeEntered;
+      await workspaceRegistry.invalidateSession('session-a');
+
+      // The current boot sees a pull request opened mid-boot, then the retired
+      // boot reaches its own start of the environment boot and finishes.
+      mocks.syncEnvironmentRepository.mockImplementationOnce(async () => {
+        updateSessionEnvironmentRepository('session-a', 'octocat/docs', {
+          changeRequestUrl: 'https://github.com/octocat/docs/pull/5',
+        });
+        releaseProbe();
+        await retiredStart;
+        return { outcome: 'created' as const, branch: 'factory/issue-7' };
+      });
+      const current = await environmentFixture({ links: twoLinks, workspaceRegistry }).resolver({ requestContext });
+      await current.sandbox.getInfo();
+
+      await expect(retiredStart).resolves.toBeInstanceOf(Error);
+      expect(peekSessionEnvironment('session-a')?.repositories[1]).toMatchObject({
+        changeRequestUrl: 'https://github.com/octocat/docs/pull/5',
+      });
+    });
+
     it('still records the environment when the change requests cannot be read', async () => {
       const { resolver, github } = environmentFixture({ links: twoLinks });
       (github.sourceControlStorage.sessionRepositories.listBySession as any).mockRejectedValue(new Error('db down'));
