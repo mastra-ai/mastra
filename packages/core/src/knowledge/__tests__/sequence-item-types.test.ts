@@ -22,7 +22,7 @@ function declarations(extra: KnowledgeScopeDeclarations = {}): KnowledgeScopeDec
         { principal: 'admin:$orgId', role: 'owner' },
         { principal: 'team:$orgId:audit', role: 'viewer' },
       ],
-      itemTypes: {
+      itemTypeAccess: {
         refund: {
           access: [
             { principal: 'self', role: 'viewer' },
@@ -45,7 +45,7 @@ const HR = ['org:acme', 'team:acme:hr'];
 const AUDIT = ['team:acme:audit'];
 const ADMIN = ['admin:acme'];
 
-describe('itemTypes: access to sequence items by type', () => {
+describe('itemTypeAccess: access to sequence items by type', () => {
   let storage: InMemoryStore;
   let store: KnowledgeStorage;
   let sequences: KnowledgeSequencesStorage;
@@ -102,9 +102,9 @@ describe('itemTypes: access to sequence items by type', () => {
 
   describe('startup', () => {
     const refused =
-      (itemTypes: unknown, scope = 'org:$orgId') =>
+      (itemTypeAccess: unknown, scope = 'org:$orgId') =>
       () =>
-        build(declarations({ [scope]: { access: [{ principal: 'self', role: 'editor' }], itemTypes } as never }));
+        build(declarations({ [scope]: { access: [{ principal: 'self', role: 'editor' }], itemTypeAccess } as never }));
 
     it('refuses a key that is not an item type', () => {
       expect(refused({ 'Bad Type': { access: [] } })).toThrow(/"Bad Type"/);
@@ -127,10 +127,10 @@ describe('itemTypes: access to sequence items by type', () => {
       expect(refused(many)).toThrow(/50/);
     });
     it('refuses a concrete address redefining a type its pattern lists, and accepts one adding a type', () => {
-      expect(() => build(declarations({ 'org:acme': { itemTypes: { refund: { access: [] } } } }))).toThrow(
+      expect(() => build(declarations({ 'org:acme': { itemTypeAccess: { refund: { access: [] } } } }))).toThrow(
         /redefines a type/,
       );
-      expect(() => build(declarations({ 'org:acme': { itemTypes: { payroll: { access: [] } } } }))).not.toThrow();
+      expect(() => build(declarations({ 'org:acme': { itemTypeAccess: { payroll: { access: [] } } } }))).not.toThrow();
     });
   });
 
@@ -282,7 +282,7 @@ describe('itemTypes: access to sequence items by type', () => {
     knowledge = build(
       declarations({
         'org:acme': {
-          itemTypes: {
+          itemTypeAccess: {
             payroll: { inheritAccess: false, access: [{ principal: 'team:acme:hr', role: 'contributor' }] },
           },
         },
@@ -331,7 +331,7 @@ describe('itemTypes: access to sequence items by type', () => {
       declarations({
         'org:$orgId': {
           ...base,
-          itemTypes: {
+          itemTypeAccess: {
             secret: { inheritAccess: false, access: [{ principal: 'team:$orgId:finance', role: 'viewer' }] },
           },
         },
@@ -358,7 +358,7 @@ describe('itemTypes: access to sequence items by type', () => {
       declarations({
         'org:$orgId': {
           access: [{ principal: 'self', role: 'viewer' }],
-          itemTypes: { question: { access: [{ principal: 'self', role: 'contributor' }] } },
+          itemTypeAccess: { question: { access: [{ principal: 'self', role: 'contributor' }] } },
         },
       }),
     );

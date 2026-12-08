@@ -308,7 +308,7 @@ export class KnowledgeScopeRuntime {
   }
 
   /**
-   * The role `principals` have on items of `type` in a scope, by that type's `itemTypes` rules (or the
+   * The role `principals` have on items of `type` in a scope, by that type's `itemTypeAccess` rules (or the
    * `sensitive` rule), or `undefined` when the type isn't listed there and the scope's role applies.
    */
   async itemTypeRoleOn(

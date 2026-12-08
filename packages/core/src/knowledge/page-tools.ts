@@ -3104,7 +3104,7 @@ function sequenceTool(host: KnowledgePageToolHost, canRead: boolean) {
       const home = await run.scopeOf(page);
       const own = item.writtenBy === writer && item.externalId.startsWith(`agent:${encodeKnowledgeScopeId(agentId)}/`);
       const verb = args.op === 'edit' ? 'Editing' : 'Removing';
-      // An owner of the scope, or of the item's type where `itemTypes` lists it, may remove anyone's item.
+      // An owner of the scope, or of the item's type where `itemTypeAccess` lists it, may remove anyone's item.
       const moderating =
         args.op === 'remove' && knowledgeRoleAtLeast((await run.itemRole(home, item.type)).role, 'owner');
       // Not yours (and, to remove, not an owner here): reads as if it weren't there.

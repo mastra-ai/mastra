@@ -91,7 +91,7 @@ export type KnowledgeReadScope =
       children: KnowledgeScopeChildren[];
       /**
        * Sequence item types this read hides, by the home scope of the item's sequence page. Core
-       * fills it from scope `itemTypes` and `sensitive` item types; every store applies it in the
+       * fills it from scope `itemTypeAccess` and `sensitive` item types; every store applies it in the
        * same query as the read, before any limit. Untyped items are never hidden by type.
        */
       hiddenItemTypes?: KnowledgeHiddenItemTypes[];

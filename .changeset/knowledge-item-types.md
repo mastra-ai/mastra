@@ -2,14 +2,14 @@
 '@mastra/core': minor
 ---
 
-Added `itemTypes` to Knowledge scope declarations: access rules per sequence item type, in the same shape as the scope's `access`. Use it when everyone should read an item type but only one team should write it, or when a type should be sealed to a few principals.
+Added `itemTypeAccess` to Knowledge scope declarations: access rules per sequence item type, in the same shape as the scope's `access`. Use it when everyone should read an item type but only one team should write it, or when a type should be sealed to a few principals.
 
 ```ts
 const knowledge = new Knowledge({
   scopes: {
     'org:$orgId': {
       access: [{ principal: 'self', role: 'contributor' }],
-      itemTypes: {
+      itemTypeAccess: {
         // Everyone in the org reads refunds; only finance writes them.
         refund: {
           access: [

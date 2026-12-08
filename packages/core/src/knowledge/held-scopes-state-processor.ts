@@ -30,9 +30,9 @@ export const HELD_SCOPES_DELTA_TAG = 'knowledge-scopes-update';
 export interface HeldScopeEntry {
   address: string;
   role: KnowledgeRole;
-  /** Item types the run can read in this scope but not write, by the scope's `itemTypes` rules. */
+  /** Item types the run can read in this scope but not write, by the scope's `itemTypeAccess` rules. */
   readOnlyItemTypes?: string[];
-  /** Item types the run can write in this scope though its role here only reads, by `itemTypes` rules. */
+  /** Item types the run can write in this scope though its role here only reads, by `itemTypeAccess` rules. */
   writableItemTypes?: string[];
 }
 
@@ -93,7 +93,7 @@ function diffScopes(prior: HeldScopeEntry[], current: HeldScopeEntry[]): HeldSco
 
 const quoted = (types: string[]) => types.map(type => `"${type}"`).join(', ');
 
-function itemTypes(scope: HeldScopeEntry): string {
+function itemTypeAccess(scope: HeldScopeEntry): string {
   return (
     (scope.readOnlyItemTypes?.length ? `; read only for ${quoted(scope.readOnlyItemTypes)} items` : '') +
     (scope.writableItemTypes?.length ? `; can write ${quoted(scope.writableItemTypes)} items` : '')
@@ -101,7 +101,7 @@ function itemTypes(scope: HeldScopeEntry): string {
 }
 
 function line(scope: HeldScopeEntry): string {
-  return `${scope.address} (${scope.role}${itemTypes(scope)})`;
+  return `${scope.address} (${scope.role}${itemTypeAccess(scope)})`;
 }
 
 function renderSnapshot(scopes: HeldScopeEntry[]): string {
@@ -112,7 +112,8 @@ function renderSnapshot(scopes: HeldScopeEntry[]): string {
 function renderDelta(ops: HeldScopeDeltaOp[]): string {
   const lines = ops.map(op => {
     if (op.op === 'remove') return `  - ${op.address} was removed from your scopes`;
-    if (op.op === 'change') return `  ~ ${op.scope.address} role changed to ${op.scope.role}${itemTypes(op.scope)}`;
+    if (op.op === 'change')
+      return `  ~ ${op.scope.address} role changed to ${op.scope.role}${itemTypeAccess(op.scope)}`;
     return `  + ${line(op.scope)}`;
   });
   return `\n${lines.join('\n')}\n`;

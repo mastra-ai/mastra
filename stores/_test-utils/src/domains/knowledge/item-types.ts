@@ -6,12 +6,12 @@ import { beforeEach, describe, expect, it } from 'vitest';
 type Result = Record<string, any>;
 
 /**
- * Scope `itemTypes` on a real store: a type's rules decide the role on its items, read stays behind
+ * Scope `itemTypeAccess` on a real store: a type's rules decide the role on its items, read stays behind
  * the sequence page's scope, and hidden types drop out of every read the store answers (lists,
  * direct item reads, search, summaries, item links). `createStore` returns a fresh or cleared store.
  */
 export function createKnowledgeItemTypeTests(createStore: () => Promise<KnowledgeStorage> | KnowledgeStorage): void {
-  describe('Knowledge scope itemTypes', () => {
+  describe('Knowledge scope itemTypeAccess', () => {
     let store: KnowledgeStorage;
     let sequences: KnowledgeSequencesStorage;
     let knowledge: Knowledge;
@@ -35,7 +35,7 @@ export function createKnowledgeItemTypeTests(createStore: () => Promise<Knowledg
               { principal: 'admin:$orgId', role: 'owner' },
               { principal: 'team:$orgId:audit', role: 'viewer' },
             ],
-            itemTypes: {
+            itemTypeAccess: {
               refund: {
                 access: [
                   { principal: 'self', role: 'viewer' },

@@ -135,7 +135,7 @@ export class KnowledgeRun {
 
   /**
    * The run's role on items of `type` in a sequence whose home scope is `home`: by the type's
-   * `itemTypes` rules where the scope lists it (`listed`), else the scope's own role. Null wherever
+   * `itemTypeAccess` rules where the scope lists it (`listed`), else the scope's own role. Null wherever
    * the run's read filter hides the type, so writes never go where reads can't.
    */
   async itemRole(
@@ -152,7 +152,7 @@ export class KnowledgeRun {
 
   /**
    * Throws unless the run may write an item of `type` in a sequence whose home scope is `home`:
-   * contributor on the scope, or on the type where `itemTypes` lists it. Never names a role on a type
+   * contributor on the scope, or on the type where `itemTypeAccess` lists it. Never names a role on a type
    * the run can't read. `verb` starts the refusal, e.g. "Appending".
    */
   async requireItemWrite(home: KnowledgePage, type: string | null | undefined, verb: string): Promise<void> {

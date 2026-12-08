@@ -1,5 +1,5 @@
 /**
- * Scope `itemTypes`: access to sequence items by item type. One resolver gives the read filter a run
+ * Scope `itemTypeAccess`: access to sequence items by item type. One resolver gives the read filter a run
  * carries, the role a write must pass, and what the held-scopes signal shows, so the three can't
  * disagree.
  *
@@ -41,14 +41,14 @@ export function knowledgeItemTypeRules(
 ): KnowledgeScopeRules | null {
   const match = compiled.match(address);
   if (!match) return null;
-  const listed = match.compiled.itemTypes.get(type);
+  const listed = match.compiled.itemTypeAccess.get(type);
   if (listed) {
     return {
       rules: [...inherited(match.compiled.rules, listed), ...listed.rules],
       concreteRules: inherited(match.concreteRules, listed),
     };
   }
-  const added = compiled.concrete.get(address)?.itemTypes.get(type);
+  const added = compiled.concrete.get(address)?.itemTypeAccess.get(type);
   if (added) {
     return {
       rules: inherited(match.compiled.rules, added),
@@ -65,7 +65,7 @@ export function knowledgeItemTypeRules(
 export function knowledgeListedItemTypes(compiled: CompiledKnowledgeScopes, address: string): string[] {
   const match = compiled.match(address);
   if (!match) return [];
-  return [...match.compiled.itemTypes.keys(), ...(compiled.concrete.get(address)?.itemTypes.keys() ?? [])];
+  return [...match.compiled.itemTypeAccess.keys(), ...(compiled.concrete.get(address)?.itemTypeAccess.keys() ?? [])];
 }
 
 function except(reach: ScopeRead): NonNullable<KnowledgeHiddenItemTypes['except']> {
@@ -96,7 +96,7 @@ export async function knowledgeHiddenItemTypes(
       ([address]) => address !== declaration.key && compiled.match(address)?.compiled === declaration,
     );
 
-    for (const [type, entry] of declaration.itemTypes) {
+    for (const [type, entry] of declaration.itemTypeAccess) {
       const sources: KnowledgeRuleSource[] = [
         { declaration, rules: [...inherited(declaration.rules, entry), ...entry.rules] },
         ...concrete.map(([address, extra]) => ({ declaration, rules: inherited(extra.rules, entry), address })),
@@ -106,7 +106,7 @@ export async function knowledgeHiddenItemTypes(
 
     // Types a concrete address adds: decided at that address alone.
     for (const [address, extra] of concrete) {
-      for (const [type, entry] of extra.itemTypes) {
+      for (const [type, entry] of extra.itemTypeAccess) {
         const visible = await reach([
           { declaration, rules: inherited(declaration.rules, entry), address },
           { declaration, rules: [...inherited(extra.rules, entry), ...entry.rules], address },
@@ -116,7 +116,7 @@ export async function knowledgeHiddenItemTypes(
       }
     }
 
-    const sensitive = sensitiveTypes.filter(type => !declaration.itemTypes.has(type));
+    const sensitive = sensitiveTypes.filter(type => !declaration.itemTypeAccess.has(type));
     if (!sensitive.length) continue;
     const owners = except(
       await reach([
@@ -126,7 +126,7 @@ export async function knowledgeHiddenItemTypes(
     );
     // A concrete address that lists a sensitive type decides it there with that entry.
     for (const type of sensitive) {
-      const listedAt = concrete.filter(([, extra]) => extra.itemTypes.has(type)).map(([address]) => address);
+      const listedAt = concrete.filter(([, extra]) => extra.itemTypeAccess.has(type)).map(([address]) => address);
       hidden.push({
         declaration: declaration.key,
         types: [type],

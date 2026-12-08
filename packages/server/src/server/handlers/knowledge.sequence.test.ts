@@ -141,7 +141,7 @@ describe('Knowledge sequence route', () => {
     expect(direct.items[0].stampScopeIds).toEqual([support.id]);
   });
 
-  it('404s a directly requested item of a type the read hides (itemTypes)', async () => {
+  it('404s a directly requested item of a type the read hides (itemTypeAccess)', async () => {
     const { mastra, knowledge, channel } = await setup();
     const all = await call(GET_KNOWLEDGE_SEQUENCE_ROUTE, { mastra, knowledgeKey: 'main', pageId: channel.id });
     const byExternalId = (externalId: string) =>
