@@ -116,6 +116,7 @@ import { loadAccumulatedSteps } from '../shared/accumulated-steps';
 import { carriedSpanClocks } from '../shared/iteration-state';
 import { readMessageListState, storeMessageListState } from '../shared/message-list-state';
 import { reportedCost } from '../shared/reported-cost';
+import { loadRunConstants } from '../shared/run-constants';
 import { baseIterationStateSchema, durableOptionsSchema, responseRecordSchema } from '../shared/schemas';
 
 /**
@@ -160,7 +161,6 @@ const durableLLMInputSchema = z.object({
   signalsStored: z.boolean().optional(),
   messageListState: z.any(), // SerializedMessageListState
   initialUntaggedSystemMessages: z.array(z.any()).optional(),
-  toolsMetadata: z.array(z.any()),
   modelConfig: z.object({
     provider: z.string(),
     modelId: z.string(),
@@ -489,7 +489,7 @@ export function createDurableLLMExecutionStep(_options?: DurableLLMExecutionStep
 
       // The previous iteration's step has ended, maybe on another worker.
       const runEntry = getRunRegistryEntry(runId, mastra as Mastra | undefined);
-      if (runEntry) runEntry.openStepSpan = undefined;
+      if (runEntry) runEntry.openStepSpan = runEntry.openStepSpanData = undefined;
 
       let request: any = {};
 
@@ -896,6 +896,7 @@ export function createDurableLLMExecutionStep(_options?: DurableLLMExecutionStep
       // finishReason 'retry' and the tripwire that rejected it. Only consecutive retries count.
       // API-error retries happen inside this step and add to the same count, as in Agent.
       const previousSteps = await loadAccumulatedSteps(params, inputData);
+      const runConstants = await loadRunConstants(params, inputData);
       let processorRetryCount = 0;
       for (let i = previousSteps.length - 1; i >= 0 && previousSteps[i]?.finishReason === 'retry'; i--) {
         processorRetryCount++;
@@ -1110,10 +1111,15 @@ export function createDurableLLMExecutionStep(_options?: DurableLLMExecutionStep
             // and passed through each iteration. This ensures all steps are children of the same span.
             const observability = mastra?.observability?.getSelectedInstance({ requestContext });
 
-            // The run's first pair is threaded through the iteration state (seeded in preparation.ts);
-            // a resume or recovery carries its own pair on the request context.
+            // The run's first pair comes from the run's constants and the iteration state (seeded in
+            // preparation.ts); a resume or recovery carries its own pair on the request context.
             const resumeRegistry = getRunRegistryEntry(runId, mastra as Mastra | undefined);
-            const segment = segmentSpanData(requestContext, runId, inputData, resumeRegistry);
+            const segment = segmentSpanData(
+              requestContext,
+              runId,
+              { ...inputData, agentSpanData: runConstants.agentSpanData },
+              resumeRegistry,
+            );
             const inputModelSpanData = segment.modelSpanData;
             // Rebuilt spans come from the run-start snapshot, so re-apply the carried
             // first-chunk clocks before the tracker sees them; otherwise a later
@@ -1325,7 +1331,7 @@ export function createDurableLLMExecutionStep(_options?: DurableLLMExecutionStep
             // Match the plain loop: per-step system-message overrides are scoped
             // to one model attempt, while tagged processor-owned buckets remain.
             messageList.replaceAllSystemMessages(
-              typedInput.initialUntaggedSystemMessages ?? messageList.getSystemMessages(),
+              runConstants.initialUntaggedSystemMessages ?? messageList.getSystemMessages(),
             );
 
             if (needsTrailingAssistantGuard(currentModel, stepInputProcessors)) {
@@ -3603,7 +3609,10 @@ export function createDurableLLMExecutionStep(_options?: DurableLLMExecutionStep
             // Don't end the spans yet - they will be ended after tool execution
             const stepSpanData =
               hasToolCalls && !processOutputStepTripwire ? modelSpanTracker?.exportCurrentStep() : undefined;
-            if (registryEntry && stepSpanData) registryEntry.openStepSpan = observability?.rebuildSpan(stepSpanData);
+            if (registryEntry && stepSpanData) {
+              registryEntry.openStepSpan = observability?.rebuildSpan(stepSpanData);
+              registryEntry.openStepSpanData = stepSpanData;
+            }
             const stepFinishPayload =
               hasToolCalls && !processOutputStepTripwire ? modelSpanTracker?.getPendingStepFinishPayload() : undefined;
 

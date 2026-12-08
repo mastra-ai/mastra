@@ -1701,18 +1701,20 @@ export class WorkflowEventProcessor extends EventProcessor {
   }
 
   /**
-   * Publishes `event` to `workflows-finish`. A `terminal` event is reported to `onWorkflowTerminal` first; when that
-   * callback is configured, a failure of either step throws {@link WorkflowTerminalDeliveryError}.
+   * Publishes `event` to `workflows-finish`, unless `toTopic` is false. A `terminal` event is reported to
+   * `onWorkflowTerminal` first; when that callback is configured, a failure of either step throws
+   * {@link WorkflowTerminalDeliveryError}.
    */
-  private async publishFinishEvent(event: Pick<Event, 'type' | 'runId' | 'data'>, terminal = false) {
+  private async publishFinishEvent(event: Pick<Event, 'type' | 'runId' | 'data'>, terminal = false, toTopic = true) {
     if (!terminal || !this.onWorkflowTerminal) {
-      return this.#publishToFinishTopic(event);
+      return toTopic ? this.#publishToFinishTopic(event) : undefined;
     }
     try {
       await this.onWorkflowTerminal(event);
     } catch (cause) {
       throw new WorkflowTerminalDeliveryError('Workflow terminal callback failed', { cause });
     }
+    if (!toTopic) return;
     try {
       await this.#publishToFinishTopic(event);
     } catch (cause) {
@@ -1722,6 +1724,14 @@ export class WorkflowEventProcessor extends EventProcessor {
         { cause },
       );
     }
+  }
+
+  /**
+   * Whether a run of `workflow` publishes its outcome to `workflows-finish`: a nested run of a workflow that sets
+   * `publishNestedFinish: false` doesn't. A workflow this worker can't resolve publishes.
+   */
+  #publishesFinish(workflow: Workflow | undefined, parentWorkflow: ParentWorkflow | undefined): boolean {
+    return !parentWorkflow || workflow?.options?.publishNestedFinish !== false;
   }
 
   /**
@@ -1898,6 +1908,7 @@ export class WorkflowEventProcessor extends EventProcessor {
       });
     }
 
+    const publishesFinish = this.#publishesFinish(args.workflow, parentWorkflow);
     try {
       await this.publishFinishEvent(
         {
@@ -1911,6 +1922,7 @@ export class WorkflowEventProcessor extends EventProcessor {
           },
         },
         !paused,
+        publishesFinish,
       );
 
       await this.#afterTerminalDelivery(!paused, async () => {
@@ -1925,11 +1937,15 @@ export class WorkflowEventProcessor extends EventProcessor {
             if (isRunFenceConflictError(e)) throw e;
             this.mastra.getLogger()?.warn('Failed to clean up workflow snapshot', { workflowId, runId, error: e });
           }
-          await this.publishFinishEvent({
-            type: 'workflow.finish-cleanup-complete',
-            runId,
-            data: { workflowId, requestContext },
-          });
+          await this.publishFinishEvent(
+            {
+              type: 'workflow.finish-cleanup-complete',
+              runId,
+              data: { workflowId, requestContext },
+            },
+            false,
+            publishesFinish,
+          );
         }
 
         await this.assertCurrentRunFence(runId);
@@ -2187,11 +2203,15 @@ export class WorkflowEventProcessor extends EventProcessor {
       });
     }
 
-    await this.publishFinishEvent({
-      type: 'workflow.suspend',
-      runId,
-      data: { ...args, workflow: undefined, state: finalState },
-    });
+    await this.publishFinishEvent(
+      {
+        type: 'workflow.suspend',
+        runId,
+        data: { ...args, workflow: undefined, state: finalState },
+      },
+      false,
+      this.#publishesFinish(workflow, parentWorkflow),
+    );
 
     // Retain recovery records until suspend propagation succeeds. Once it is published, a cancel can
     // replace the record with a canceled one, and a newer execution can store the run id again; both
@@ -2322,6 +2342,7 @@ export class WorkflowEventProcessor extends EventProcessor {
       });
     }
 
+    const publishesFinish = this.#publishesFinish(workflow, parentWorkflow);
     await this.publishFinishEvent(
       {
         type: 'workflow.fail',
@@ -2334,6 +2355,7 @@ export class WorkflowEventProcessor extends EventProcessor {
         },
       },
       !ownershipLost,
+      publishesFinish,
     );
 
     await this.#afterTerminalDelivery(!ownershipLost, async () => {
@@ -2344,11 +2366,15 @@ export class WorkflowEventProcessor extends EventProcessor {
         } catch (e) {
           this.mastra.getLogger()?.warn('Failed to clean up workflow snapshot', { workflowId, runId, error: e });
         }
-        await this.publishFinishEvent({
-          type: 'workflow.finish-cleanup-complete',
-          runId,
-          data: { workflowId, requestContext },
-        });
+        await this.publishFinishEvent(
+          {
+            type: 'workflow.finish-cleanup-complete',
+            runId,
+            data: { workflowId, requestContext },
+          },
+          false,
+          publishesFinish,
+        );
       }
 
       // Clean up run-scoped internal workflow registrations (e.g. execution-workflow)
@@ -3713,7 +3739,6 @@ export class WorkflowEventProcessor extends EventProcessor {
             requestContext,
             actor,
             perStep,
-            initialState: currentState,
             state: currentState,
             outputOptions,
             guardedOnlySnapshotId,
@@ -3786,7 +3811,6 @@ export class WorkflowEventProcessor extends EventProcessor {
             requestContext,
             actor,
             perStep,
-            initialState: currentState,
             state: currentState,
             outputOptions,
             guardedOnlySnapshotId,
@@ -3844,7 +3868,6 @@ export class WorkflowEventProcessor extends EventProcessor {
             requestContext,
             actor,
             perStep,
-            initialState: currentState,
             state: currentState,
             outputOptions,
             guardedOnlySnapshotId,
@@ -3991,7 +4014,6 @@ export class WorkflowEventProcessor extends EventProcessor {
               requestContext,
               actor,
               perStep,
-              initialState: snapshot.value ?? currentState,
               state: snapshot.value ?? currentState,
               outputOptions,
               guardedOnlySnapshotId,
@@ -4036,7 +4058,6 @@ export class WorkflowEventProcessor extends EventProcessor {
             requestContext,
             actor,
             perStep,
-            initialState: restartParams.state,
             state: restartParams.state,
             outputOptions,
             guardedOnlySnapshotId,
@@ -4102,7 +4123,6 @@ export class WorkflowEventProcessor extends EventProcessor {
             requestContext,
             actor,
             perStep,
-            initialState: currentState,
             state: currentState,
             outputOptions,
             guardedOnlySnapshotId,
@@ -4345,6 +4365,16 @@ export class WorkflowEventProcessor extends EventProcessor {
         false,
       );
       return;
+    }
+
+    // Only a parallel or conditional branch's step end keeps its setState() delta, to merge it with
+    // its siblings' (#22319); `__state` already carries it.
+    const entry = workflow.stepGraph[executionPath[0]!];
+    if ((entry?.type !== 'parallel' && entry?.type !== 'conditional') || executionPath.length === 1) {
+      const { __stateDelta: _stateDelta, ...result } = stepResult as StepResult<any, any, any, any> & {
+        __stateDelta?: Record<string, any>;
+      };
+      stepResult = result as typeof stepResult;
     }
 
     if (stepResult.status === 'failed') {
@@ -6121,7 +6151,21 @@ export class WorkflowEventProcessor extends EventProcessor {
 
   async #dispatch(event: Event, prefetched?: PrefetchedRun) {
     const storageVersion = storageVersionOf(event.data);
-    return runInStorageScope(storageVersion, () => this.#dispatchInScope(event, storageVersion, prefetched));
+    return runInStorageScope(
+      storageVersion,
+      () => this.#dispatchInScope(event, storageVersion, prefetched),
+      data => this.#pastLastEntry(data),
+    );
+  }
+
+  /** Whether a step run with `data` ends its run, or `undefined` when its workflow can't be resolved here. */
+  #pastLastEntry(data: Record<string, any>): boolean | undefined {
+    try {
+      const workflow = this.#resolveLiveWorkflow(data as ProcessorArgs);
+      return workflow ? isPastLastEntry(workflow.stepGraph, data.executionPath) : undefined;
+    } catch {
+      return undefined;
+    }
   }
 
   /**

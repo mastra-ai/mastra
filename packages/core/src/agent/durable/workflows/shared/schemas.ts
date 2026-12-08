@@ -194,8 +194,10 @@ export const baseIterationStateSchema = z.object({
   messageListState: z.any().optional(),
   // Immutable untagged system-message baseline captured before the first
   // iteration. Each model attempt restores it before input-step processors run.
+  // This and `toolsMetadata` and `agentSpanData` are absent when the run keeps
+  // them in workflow state (see loadRunConstants).
   initialUntaggedSystemMessages: z.array(z.any()).optional(),
-  toolsMetadata: z.array(z.any()),
+  toolsMetadata: z.array(z.any()).optional(),
   modelConfig: z.any(),
   options: durableOptionsSchema,
   state: z.any(),

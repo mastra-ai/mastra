@@ -77,6 +77,19 @@ function renderEnvironmentSettings() {
   );
 }
 
+/**
+ * Picks a minimum level from the log's level menu. The menu from the last pick
+ * can still be in the page while it closes, so click inside the newest menu
+ * (the one this click opened), then wait for the filter to report the level.
+ */
+async function pickLevel(user: ReturnType<typeof userEvent.setup>, from: string, to: string) {
+  await user.click(screen.getByRole('button', { name: `Min level: ${from}` }));
+  const menu = (await screen.findAllByRole('menu')).at(-1);
+  if (!menu) throw new Error('The level menu did not open.');
+  await user.click(within(menu).getByRole('menuitemradio', { name: to }));
+  await screen.findByRole('button', { name: `Min level: ${to}` });
+}
+
 describe('Environment builds', () => {
   afterEach(() => {
     vi.unstubAllGlobals();
@@ -542,30 +555,25 @@ describe('Environment builds', () => {
     await waitFor(() => expect(view).toHaveTextContent('RUN pnpm install'));
     expect(view).not.toHaveTextContent('Uploading layer');
 
-    await user.click(screen.getByRole('button', { name: 'Min level: INFO' }));
-    await user.click(await screen.findByRole('menuitemradio', { name: 'DEBUG' }));
+    await pickLevel(user, 'INFO', 'DEBUG');
     await waitFor(() => expect(view).toHaveTextContent('Uploading layer'));
     expect(view.querySelector('[data-line="2"] [data-elapsed]')).toHaveAttribute('data-elapsed', '4.3s');
 
-    await user.click(screen.getByRole('button', { name: 'Min level: DEBUG' }));
-    await user.click(await screen.findByRole('menuitemradio', { name: 'WARN' }));
+    await pickLevel(user, 'DEBUG', 'WARN');
     await waitFor(() => expect(view).not.toHaveTextContent('Uploading layer'));
     expect(view).not.toHaveTextContent('RUN pnpm install');
     expect(view).toHaveTextContent('deprecated package');
 
-    await user.click(screen.getByRole('button', { name: 'Min level: WARN' }));
-    await user.click(await screen.findByRole('menuitemradio', { name: 'DEBUG' }));
+    await pickLevel(user, 'WARN', 'DEBUG');
     const order = () => [...view.querySelectorAll('[data-line]')].map(row => row.getAttribute('data-line'));
     await waitFor(() => expect(order()).toEqual(['1', '2', '3']));
     await user.click(screen.getByRole('button', { name: 'Time, oldest first' }));
     expect(order()).toEqual(['3', '2', '1']);
     expect(screen.getByRole('button', { name: 'Time, newest first' })).toBeInTheDocument();
 
-    await user.click(screen.getByRole('button', { name: 'Min level: DEBUG' }));
-    await user.click(await screen.findByRole('menuitemradio', { name: 'ERROR' }));
+    await pickLevel(user, 'DEBUG', 'ERROR');
     expect(await screen.findByText('No lines at this level.')).toBeInTheDocument();
-    await user.click(screen.getByRole('button', { name: 'Min level: ERROR' }));
-    await user.click(await screen.findByRole('menuitemradio', { name: 'DEBUG' }));
+    await pickLevel(user, 'ERROR', 'DEBUG');
     await waitFor(() => expect(order()).toEqual(['3', '2', '1']));
 
     const writeText = vi.spyOn(navigator.clipboard, 'writeText').mockResolvedValue();
@@ -596,8 +604,7 @@ describe('Environment builds', () => {
 
     const first = renderEnvironmentSettings();
     await user.click(await screen.findByRole('button', { name: 'Build bld-1' }));
-    await user.click(await screen.findByRole('button', { name: 'Min level: INFO' }));
-    await user.click(await screen.findByRole('menuitemradio', { name: 'DEBUG' }));
+    await pickLevel(user, 'INFO', 'DEBUG');
     await waitFor(() => expect(screen.getByRole('log', { name: 'Build log' })).toHaveTextContent('Uploading layer'));
     first.unmount();
 

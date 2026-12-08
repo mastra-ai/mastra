@@ -109,18 +109,14 @@ it('reloads a tool-heavy LibSQL thread in one batch without changing the model p
         expect(calls[i]).toMatchObject({ toolCallId: `call-${i}`, input: { query: `query-${i}` } });
         expect(JSON.stringify(results[i])).toContain(`result-${i}`);
       }
-      const historyLoads = add.mock.calls.filter(
-        ([messages, source]) =>
-          source === 'memory' &&
-          (Array.isArray(messages) ? messages : [messages]).some(
-            message => typeof message === 'object' && message !== null && 'id' in message && message.id === 'history-0',
-          ),
-      );
-      expect(historyLoads.length).toBeGreaterThan(0);
-      for (const [messages] of historyLoads) {
-        expect(Array.isArray(messages)).toBe(true);
-        expect((messages as MastraDBMessage[]).filter(message => message.id.startsWith('history-'))).toHaveLength(90);
-      }
+      // The store may read history in pages, but OM must insert it into the prompt as one batch,
+      // never one message at a time.
+      const historyLoads = add.mock.calls
+        .filter(([, source]) => source === 'memory')
+        .map(([messages]) => (Array.isArray(messages) ? messages : [messages]) as MastraDBMessage[])
+        .filter(messages => messages.some(message => message?.id === 'history-0'));
+      expect(historyLoads.some(messages => messages.filter(m => m.id.startsWith('history-')).length === 90)).toBe(true);
+      expect(historyLoads.filter(messages => messages.length === 1)).toHaveLength(0);
       await storage.close();
       stores.pop();
       memories.pop();

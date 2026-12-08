@@ -327,8 +327,6 @@ export function serializeDurableOptions(options: {
   backgroundTaskPolicy?: SerializableDurableOptions['backgroundTaskPolicy'];
   tracingOptions?: SerializableDurableOptions['tracingOptions'];
   actor?: SerializableDurableOptions['actor'];
-  instructionsOverride?: SerializableDurableOptions['instructionsOverride'];
-  systemMessage?: SerializableDurableOptions['systemMessage'];
   transform?: SerializableDurableOptions['transform'];
   isTaskComplete?: SerializableDurableOptions['isTaskComplete'];
 }): SerializableDurableOptions {
@@ -372,8 +370,6 @@ export function serializeDurableOptions(options: {
     backgroundTaskPolicy: options.backgroundTaskPolicy,
     tracingOptions: options.tracingOptions,
     actor: options.actor,
-    instructionsOverride: options.instructionsOverride,
-    systemMessage: options.systemMessage,
     transform: options.transform,
     isTaskComplete: options.isTaskComplete,
   };
