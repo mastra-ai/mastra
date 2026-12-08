@@ -143,6 +143,39 @@ describe('useChat sendMessage metadata', () => {
     expect(signals[0]!.signal.metadata).toEqual({ source: 'quick-action', clientMessageId: 'shown-1' });
   });
 
+  it('settles a new thread’s first message under its key when the subscription route is unavailable', async () => {
+    server.use(
+      http.post(`${TEST_BASE_URL}/api/agents/agent-1/threads/subscribe`, () =>
+        HttpResponse.json({ error: 'Not Found' }, { status: 404 }),
+      ),
+      http.post(
+        `${TEST_BASE_URL}/api/agents/agent-1/stream`,
+        () =>
+          new HttpResponse(new ReadableStream({ start: controller => controller.close() }), {
+            headers: { 'content-type': 'text/event-stream' },
+          }),
+      ),
+    );
+    const { result } = renderHookWithProviders(() =>
+      useChat({
+        agentId: 'agent-1',
+        resourceId: 'resource-1',
+        threadId: 'thread-1',
+        newThread: true,
+        enableThreadSignals: true,
+      }),
+    );
+
+    await act(async () => {
+      await result.current.sendMessage({ message: 'hello', threadId: 'thread-1', clientMessageId: 'shown-1' });
+    });
+
+    const userMessages = result.current.messages.filter(message => message.role === 'user');
+    expect(userMessages).toHaveLength(1);
+    expect(userMessages[0]!.content.metadata?.status).toBeUndefined();
+    expect(userMessages[0]!.content.metadata?.clientMessageId).toBe('shown-1');
+  });
+
   it('leaves the outgoing message unchanged when no metadata is provided', async () => {
     const { requests } = useThreadSignalRoutes();
     const { result } = renderChat();

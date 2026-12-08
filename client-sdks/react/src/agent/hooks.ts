@@ -1256,6 +1256,15 @@ export const useChat = ({
       releaseRunning();
     };
 
+    // The turn goes out on the legacy route instead: its bubble stays, no longer pending, under the same key.
+    const sendPendingOnLegacyRoute = async () => {
+      setMessages(prev => [
+        ...prev.filter(message => message.id !== signalId),
+        withClientMessageKey(fromCoreUserMessagesToMastraDBMessage(coreUserMessages), clientMessageId),
+      ]);
+      await streamWithLegacyRoute();
+    };
+
     if (!threadId || _threadSignalsUnsupportedRef.current || threadSignalsDisabled) {
       await streamWithLegacyRoute();
       return;
@@ -1266,7 +1275,7 @@ export const useChat = ({
     await ensureThreadSubscription({ threadId, resourceId: resourceId || agentId });
 
     if (_threadSignalsUnsupportedRef.current) {
-      await streamWithLegacyRoute();
+      await sendPendingOnLegacyRoute();
       return;
     }
 
@@ -1388,12 +1397,7 @@ export const useChat = ({
           }
           if (isThreadSignalUnsupportedError(signalError)) {
             markThreadSignalsUnsupported();
-            // The turn goes out on the legacy route instead: its bubble stays, no longer pending, under the same key.
-            setMessages(prev => [
-              ...prev.filter(message => message.id !== resolvedSignalId),
-              withClientMessageKey(fromCoreUserMessagesToMastraDBMessage(coreUserMessages), clientMessageId),
-            ]);
-            await streamWithLegacyRoute();
+            await sendPendingOnLegacyRoute();
             return;
           }
           throw signalError;
