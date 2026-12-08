@@ -662,30 +662,35 @@ describe('WorkspaceBrowser', () => {
       expect(screen.queryByPlaceholderText('Folder name')).toBeNull();
     });
 
-    it('relists the folder the user typed a nested name in', async () => {
-      let srcRequests = 0;
+    it('shows the new folder in the folder the user typed a nested name in', async () => {
+      let created = false;
       server.use(
         http.get(`${WORKSPACE_URL}/fs/list`, ({ request }) => {
           const path = new URL(request.url).searchParams.get('path');
-          if (path === 'src') {
-            srcRequests += 1;
-            return HttpResponse.json(srcListing);
-          }
-          return HttpResponse.json(rootListing);
+          if (path !== 'src') return HttpResponse.json(rootListing);
+          if (!created) return HttpResponse.json(srcListing);
+          return HttpResponse.json({
+            ...srcListing,
+            entries: [...srcListing.entries, { name: 'utils', type: 'directory' }],
+          });
         }),
       );
-      const onCreateDirectory = vi.fn();
+      const onCreateDirectory = vi.fn(() => {
+        created = true;
+      });
       renderView({ onCreateDirectory });
 
       fireEvent.click(await screen.findByRole('button', { name: 'New folder in src' }));
       const input = await screen.findByPlaceholderText('Folder name');
       await screen.findByRole('treeitem', { name: /^index\.ts/ });
-      const before = srcRequests;
       fireEvent.change(input, { target: { value: 'utils/helpers' } });
       fireEvent.keyDown(input, { key: 'Enter' });
 
-      await waitFor(() => expect(onCreateDirectory).toHaveBeenCalledWith('src/utils/helpers'));
-      await waitFor(() => expect(srcRequests).toBeGreaterThan(before));
+      expect(onCreateDirectory).toHaveBeenCalledWith('src/utils/helpers');
+      // The field names its row while it is open, so wait for it to close.
+      await waitFor(() => expect(screen.queryByPlaceholderText('Folder name')).toBeNull());
+      // Sooner than the 10 s poll would list it.
+      expect(await screen.findByRole('treeitem', { name: /^utils/ }, { timeout: 2000 })).not.toBeNull();
     });
   });
 
