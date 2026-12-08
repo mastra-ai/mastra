@@ -33,6 +33,55 @@ Integration pages do not share one mandatory section order. Use a feature-orient
 
 Integration tasks commonly add external-service setup, Mastra registration, production constraints, and verification in the destination product. Use only the sections the page needs.
 
+## Setup checklist
+
+Every handwritten integration page must have:
+
+1. A one-paragraph intro that says what the integration does in Mastra.
+2. An install command for every `@mastra/*` package and required third-party SDK, in a `bash npm2yarn` block. Deploy pages without a deployer package state what is installed instead.
+3. The credentials and environment variables, with the exact names the package reads. Never show real values.
+4. Mastra registration code with the file path in the code-fence title, for example `title="src/mastra/index.ts"`.
+5. A verification step under an H2 or H3 heading whose text contains "Verify" or "Test" (for example `## Verify the setup` or `## Test in Studio`), with the expected result.
+6. The category items listed in [Integration categories](#integration-categories).
+7. A `## Related` section when the links help the reader. Keep existing ones.
+
+Vector store and voice provider pages lead with the guide and keep their API reference below it, in this order: intro, `## Installation`, `## Usage` (registration and a minimal end-to-end example), `## Verify` (or `### Verify` as the last subsection of Usage), the configuration, method, and response-type sections, then `## Related`.
+
+### Gold-standard pages
+
+Compare new and edited pages against the gold standard for their category.
+
+| Category      | Gold-standard page                                         | Status   |
+| ------------- | ---------------------------------------------------------- | -------- |
+| frameworks    | `express.mdx` (server adapter), `vite-react.mdx` (UI)      | proposed |
+| databases     | `libsql.mdx`                                               | proposed |
+| vectors       | `libsql.mdx`                                               | proposed |
+| voice         | `openai.mdx` voice section or `gladia.mdx`                 | proposed |
+| observability | `langfuse.mdx`                                             | proposed |
+| auth          | `neon.mdx`                                                 | proposed |
+| deploy        | `vercel.mdx` (deployer), `kubernetes.mdx` (infrastructure) | proposed |
+| channels      | `telegram.mdx`                                             | proposed |
+| sandboxes     | `e2b.mdx`                                                  | proposed |
+| file-storage  | `amazon-s3.mdx`                                            | proposed |
+| browsers      | `stagehand.mdx`                                            | proposed |
+| tools         | `firecrawl.mdx`                                            | proposed |
+| agentic-ui    | `ai-sdk-ui.mdx`                                            | proposed |
+
+## Setup prompt
+
+Every integration page, unless it opts out, shows a generated "Copy prompt" callout directly below its H1. Users paste the prompt into a coding agent, which reads the page's `.md` twin and follows it to set the integration up in a new or existing Mastra project. That only works when the page meets the [setup checklist](#setup-checklist).
+
+- The remark plugin in `docs/src/plugins/remark-setup-prompt/` inserts `<SetupPrompt />` after the H1. It runs on the integrations docs instance only and skips `integrations/index.mdx`.
+- `docs/src/components/integrations/setup-prompt/` builds the text. `families.ts` maps each integrations directory to a template family, and `build-setup-prompt.ts` holds each family's registration and verification steps.
+- The product name is the part of the frontmatter `title` before `|`.
+- The Connect mode comes from the page's H2 ids. A page whose only H2 is `## Connect` (the Connect-generated pages) uses the `connect` family. A page with `## Connect` and `## Self-managed setup` (id `self-managed-setup`) offers two setups, so the prompt has the agent explain what each covers, as the page states it, and follow only the sections the user chooses. State on the page what each path covers. A page with `## Connect` and other H2s treats Connect as an addition, so the prompt asks whether the user wants it too. Keep these headings exact: the prompt depends on their ids.
+- `mastra connect add` signs in to the Mastra platform and may ask for credentials or open a browser, so the prompt has the agent complete the Connect section's prerequisites and then asks the user to run the command.
+- The prompt never contains the integration's install commands, package names, or Connect provider IDs. Apart from asking the user to run `mastra connect add`, its only commands are the non-interactive `npm create mastra` and `mastra init` forms for creating a project. The agent takes them from the page, so keep them accurate there.
+- Except on Connect-generated pages, the last step tells the agent to follow the page's verification section and only gives the family's usual check as a hint. Keep the verification section specific to the integration, for example the speech-to-text call for a provider that only transcribes.
+- The prompt tells the agent to pass flags or hand the user any command that prompts interactively. Show the non-interactive form of commands such as `mastra init` on the page where one exists.
+- Don't hand-write prompts or `CopyPrompt` blocks on integration pages. Change the family text in `build-setup-prompt.ts` instead.
+- Set `setup_prompt: false` in the frontmatter only for a page that isn't a setup guide, such as a page that only links elsewhere.
+
 ## Integration categories
 
 ### Frameworks
@@ -54,7 +103,7 @@ Usually cover:
 - transport, webhook, or polling setup;
 - storage or memory requirements;
 - message handling and platform limitations;
-- a concrete way to send or receive a test message.
+- a concrete way to send or receive a test message, or, for signal sources such as `@mastra/github-signals` and `@mastra/ring-signals`, to trigger the documented event and see the agent respond.
 
 ### Databases and storage providers
 
@@ -213,4 +262,4 @@ State the consequence and required action. Link to an alternative deployment pat
 - Verify the deployment through an endpoint, Studio route, workflow run, health check, log, or platform dashboard.
 - State the expected result.
 
-Verification may be the final task step or its own section.
+Put verification under its own H2 or H3 heading whose text contains "Verify" or "Test" (for example `## Verify the deployment`), and state the expected result.
