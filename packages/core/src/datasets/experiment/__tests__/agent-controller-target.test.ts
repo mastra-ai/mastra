@@ -18,6 +18,7 @@ import { MockMemory } from '../../../memory/mock';
 import type { RequestContext } from '../../../request-context';
 import { InMemoryStore } from '../../../storage/mock';
 import { createTool } from '../../../tools';
+import { AGENT_CONTROLLER_UNSUPPORTED } from '../executor';
 
 const usage = { inputTokens: 1, outputTokens: 1, totalTokens: 2 };
 
@@ -123,6 +124,26 @@ describe('agent-controller experiment target', () => {
     // The item's session is torn down once the item finishes.
     expect(sessionIds).toHaveLength(1);
     expect(await controller.getSession(sessionIds[0]!)).toBeUndefined();
+  });
+
+  it('refuses a multi-turn item, which only agent targets can replay for now', async () => {
+    const model = streamModel([
+      { type: 'text-start', id: 't' },
+      { type: 'text-delta', id: 't', delta: 'Fixed it.' },
+      { type: 'text-end', id: 't' },
+      { type: 'finish', finishReason: 'stop', usage },
+    ]);
+    const { dataset } = await setup(codeAgent(model, []));
+    const turns = { version: 1, turns: [{ input: 'Fix the bug' }, { input: 'Now update the docs' }] };
+    await dataset.addItem({ input: turns });
+
+    const summary = await dataset.startExperiment({ targetType: 'agent-controller', targetId: 'code', scorers: [] });
+
+    const refused = summary.results.find(result => JSON.stringify(result.input) === JSON.stringify(turns));
+    expect(refused?.error).toMatchObject({ code: AGENT_CONTROLLER_UNSUPPORTED });
+    expect(refused?.error?.message).toMatch(/multi-turn/i);
+    // Only the plain item from setup reached the model.
+    expect(model.doStreamCalls).toHaveLength(1);
   });
 
   it('fails the item when a tool needs approval nobody can give', async () => {

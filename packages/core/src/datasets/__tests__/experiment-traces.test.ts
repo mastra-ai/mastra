@@ -17,7 +17,8 @@ function makeExperimentsStore(pages: Array<Array<{ traceId: string | null }>>) {
       },
     };
   });
-  return { listExperimentResults } as unknown as ExperimentsStorage & {
+  const getExperimentById = vi.fn(async ({ id }: { id: string }) => ({ id, targetType: 'agent' }));
+  return { listExperimentResults, getExperimentById } as unknown as ExperimentsStorage & {
     listExperimentResults: ReturnType<typeof vi.fn>;
   };
 }

@@ -22,7 +22,14 @@ import { loadStepResults } from '../../workflows/run-journal';
 import { agentModelLabel } from './agent-model';
 import type { ItemToolMock, ToolMockReport, UnmockedToolPolicy } from './tool-mocks';
 import { ToolMockMatcher } from './tool-mocks';
-import type { AgentExperimentOutput, ScorerExperimentOutput } from './types';
+import {
+  EXPERIMENT_TURNS_INVALID,
+  EXPERIMENT_TURNS_REQUIRE_MEMORY,
+  EXPERIMENT_TURNS_VERSION,
+  isTurnsItemInput,
+  parseTurnsItem,
+} from './turns';
+import type { AgentConversationOutput, AgentExperimentOutput, ScorerExperimentOutput } from './types';
 
 /**
  * Common fields extracted from both FullOutput (v2/v3) and GenerateTextResult/GenerateObjectResult (v1).
@@ -152,6 +159,8 @@ export async function executeTarget(
   },
 ): Promise<ExecutionResult> {
   let traceId: string | null = null;
+  // The turns a multi-turn item has run so far, kept when the item times out mid-conversation.
+  let partialConversation: AgentConversationOutput | null = null;
 
   try {
     const signal = options?.signal;
@@ -167,8 +176,8 @@ export async function executeTarget(
         : undefined;
     let executionPromise: Promise<ExecutionResult>;
     switch (targetType) {
-      case 'agent':
-        executionPromise = executeAgent(
+      case 'agent': {
+        const agentArgs = [
           target as Agent,
           item,
           signal,
@@ -177,12 +186,18 @@ export async function executeTarget(
           options?.versions,
           options?.toolMocks,
           options?.unmockedToolPolicy,
-          assignedTraceId => {
+          (assignedTraceId: string) => {
             traceId = assignedTraceId;
           },
           options?.agentModel,
-        );
+        ] as const;
+        executionPromise = isTurnsItemInput(item.input)
+          ? executeAgentTurns(...agentArgs, conversation => {
+              partialConversation = conversation;
+            })
+          : executeAgent(...agentArgs);
         break;
+      }
       case 'agent-controller':
         executionPromise = executeAgentController(target as AgentController<any>, item, {
           signal,
@@ -218,7 +233,7 @@ export async function executeTarget(
     return await executionPromise;
   } catch (error) {
     return {
-      output: null,
+      output: partialConversation,
       error: {
         message: error instanceof Error ? error.message : String(error),
         stack: error instanceof Error ? error.stack : undefined,
@@ -257,43 +272,64 @@ function raceWithSignal<T>(promise: Promise<T>, signal: AbortSignal): Promise<T>
 }
 
 /**
- * Execute a dataset item against an agent.
- * Uses generate() for both v1 and v2 models.
+ * Everything one agent run needs that must stay the same across the turns of a conversation:
+ * the request context, the memory thread, and the tool-mock matcher (mocks are one queue
+ * for the whole item, consumed in order).
  */
-async function executeAgent(
+interface AgentRun {
+  reqCtx?: RequestContext;
+  useLegacy: boolean;
+  memoryOption?: Record<string, unknown>;
+  matcher: ToolMockMatcher;
+  shouldInterceptTools: boolean;
+  mockHooks?: ToolHooks;
+  generateSignal?: AbortSignal;
+  mockConcurrency?: { toolCallConcurrency: number };
+  experimentId?: string;
+  versions?: VersionOverrides;
+  agentModel?: MastraModelConfig;
+}
+
+/**
+ * Whether a run of this agent creates a memory thread for the item. Memory-enabled experiment
+ * runs need a thread even when the caller provides no memory identifiers. Explicit empty/null
+ * resource values retain their previous opt-out behavior, and explicit threads still win.
+ */
+function runCreatesMemoryThread(agent: Agent, requestContext?: Record<string, unknown>): boolean {
+  const contextResourceId = requestContext?.[MASTRA_RESOURCE_ID_KEY];
+  return (
+    (Boolean(contextResourceId) || contextResourceId === undefined) &&
+    !requestContext?.[MASTRA_THREAD_ID_KEY] &&
+    typeof agent.hasOwnMemory === 'function' &&
+    agent.hasOwnMemory()
+  );
+}
+
+async function prepareAgentRun(
   agent: Agent,
-  item: { id?: string; input: unknown; groundTruth?: unknown },
-  signal?: AbortSignal,
-  requestContext?: Record<string, unknown>,
-  experimentId?: string,
-  versions?: VersionOverrides,
-  toolMocks?: ItemToolMock[],
-  unmockedToolPolicy?: UnmockedToolPolicy,
-  onTraceIdAssigned?: (traceId: string) => void,
-  agentModel?: MastraModelConfig,
-): Promise<ExecutionResult> {
+  item: { id?: string },
+  options: {
+    signal?: AbortSignal;
+    requestContext?: Record<string, unknown>;
+    experimentId?: string;
+    versions?: VersionOverrides;
+    toolMocks?: ItemToolMock[];
+    unmockedToolPolicy?: UnmockedToolPolicy;
+    agentModel?: MastraModelConfig;
+  },
+): Promise<AgentRun> {
+  const { signal, requestContext, experimentId, versions, toolMocks, unmockedToolPolicy, agentModel } = options;
   const reqCtx: RequestContext | undefined = requestContext
     ? new RequestContext(Object.entries(requestContext))
     : undefined;
   // generateLegacy() has no per-call model, so an override always runs through generate().
   const useLegacy = !agentModel && !isSupportedLanguageModel(await agent.getModel({ requestContext: reqCtx }));
 
-  // Both generate() and generateLegacy() return different types (FullOutput vs GenerateTextResult)
-  // but share the fields we extract. Cast input to MessageListInput at the boundary.
-  const input = item.input as MessageListInput;
-
-  // Memory-enabled experiment runs need a thread even when the caller provides no
-  // memory identifiers. Use the caller's resource when present; otherwise isolate
-  // every item under an experiment-owned resource so resource-scoped memory cannot
-  // leak context between concurrently evaluated items. Explicit empty/null resource
-  // values retain their previous opt-out behavior, and explicit threads still win.
+  // Use the caller's resource when present; otherwise isolate every item under an
+  // experiment-owned resource so resource-scoped memory cannot leak context between
+  // concurrently evaluated items.
   const contextResourceId = requestContext?.[MASTRA_RESOURCE_ID_KEY];
-  const shouldInjectThread =
-    (Boolean(contextResourceId) || contextResourceId === undefined) &&
-    !requestContext?.[MASTRA_THREAD_ID_KEY] &&
-    typeof agent.hasOwnMemory === 'function' &&
-    agent.hasOwnMemory();
-  const injectedThreadId = shouldInjectThread ? globalThis.crypto.randomUUID() : undefined;
+  const injectedThreadId = runCreatesMemoryThread(agent, requestContext) ? globalThis.crypto.randomUUID() : undefined;
   const memoryOption = injectedThreadId
     ? {
         memory: {
@@ -341,6 +377,34 @@ async function executeAgent(
   // consumption of repeated (toolName, args) mocks. No cost for mock-free runs.
   const mockConcurrency = shouldInterceptTools ? { toolCallConcurrency: 1 } : undefined;
 
+  return {
+    reqCtx,
+    useLegacy,
+    memoryOption,
+    matcher,
+    shouldInterceptTools,
+    mockHooks,
+    generateSignal,
+    mockConcurrency,
+    experimentId,
+    versions,
+    agentModel,
+  };
+}
+
+/**
+ * Send one input to the agent and trim its result to what an experiment persists.
+ * Throws when the agent call fails for any reason other than a mis-called tool mock.
+ */
+async function generateAgentTurn(
+  agent: Agent,
+  input: MessageListInput,
+  run: AgentRun,
+  onTraceIdAssigned?: (traceId: string) => void,
+): Promise<ExecutionResult> {
+  const { reqCtx, memoryOption, matcher, shouldInterceptTools, mockHooks, generateSignal, mockConcurrency } = run;
+  const { experimentId, versions, agentModel } = run;
+
   const assignedTraceId = globalThis.crypto.randomUUID().replaceAll('-', '');
   onTraceIdAssigned?.(assignedTraceId);
   const tracingOptions = {
@@ -357,7 +421,7 @@ async function executeAgent(
 
   let rawResult: unknown;
   try {
-    rawResult = !useLegacy
+    rawResult = !run.useLegacy
       ? await agent.generate(input, {
           scorers: {},
           returnScorerData: true,
@@ -432,6 +496,170 @@ async function executeAgent(
   };
 }
 
+/**
+ * Execute a dataset item against an agent.
+ * Uses generate() for both v1 and v2 models.
+ */
+async function executeAgent(
+  agent: Agent,
+  item: { id?: string; input: unknown; groundTruth?: unknown },
+  signal?: AbortSignal,
+  requestContext?: Record<string, unknown>,
+  experimentId?: string,
+  versions?: VersionOverrides,
+  toolMocks?: ItemToolMock[],
+  unmockedToolPolicy?: UnmockedToolPolicy,
+  onTraceIdAssigned?: (traceId: string) => void,
+  agentModel?: MastraModelConfig,
+): Promise<ExecutionResult> {
+  const run = await prepareAgentRun(agent, item, {
+    signal,
+    requestContext,
+    experimentId,
+    versions,
+    toolMocks,
+    unmockedToolPolicy,
+    agentModel,
+  });
+  // Both generate() and generateLegacy() return different types (FullOutput vs GenerateTextResult)
+  // but share the fields we extract. Cast input to MessageListInput at the boundary.
+  return generateAgentTurn(agent, item.input as MessageListInput, run, onTraceIdAssigned);
+}
+
+/**
+ * Replay a multi-turn item (`input: { version: 1, turns }`) against an agent: send each
+ * turn in order on one memory thread, so every turn sees the turns before it, and record
+ * each turn's reply as a single-turn item would.
+ *
+ * The item is checked against the turns contract first; an invalid item, an agent without
+ * memory, or a request context that opts out of the run's memory thread (an empty resource
+ * id, or a thread of its own) fails without calling the agent. When a turn fails the conversation stops there: the item fails and keeps the
+ * turns that ran, the failed one last with its error. The item's trace is the first turn's;
+ * each turn's own trace id is on its output, so every turn's trace can be found and is
+ * deleted with the experiment.
+ *
+ * `onProgress` receives the conversation so far whenever it changes, the turn in flight
+ * included, so a caller that stops waiting (an item timeout) still has every trace id.
+ */
+async function executeAgentTurns(
+  agent: Agent,
+  item: { id?: string; input: unknown; groundTruth?: unknown },
+  signal?: AbortSignal,
+  requestContext?: Record<string, unknown>,
+  experimentId?: string,
+  versions?: VersionOverrides,
+  toolMocks?: ItemToolMock[],
+  unmockedToolPolicy?: UnmockedToolPolicy,
+  onTraceIdAssigned?: (traceId: string) => void,
+  agentModel?: MastraModelConfig,
+  onProgress?: (conversation: AgentConversationOutput) => void,
+): Promise<ExecutionResult> {
+  const parsed = parseTurnsItem(item);
+  if (!parsed.success) {
+    return { output: null, error: { message: parsed.message, code: EXPERIMENT_TURNS_INVALID }, traceId: null };
+  }
+  if (!(typeof agent.hasOwnMemory === 'function' && agent.hasOwnMemory())) {
+    return {
+      output: null,
+      error: {
+        message: `Agent "${agent.id}" has no memory, so it can't run a multi-turn item: each turn sees the turns before it through the agent's memory thread. Configure memory on the agent.`,
+        code: EXPERIMENT_TURNS_REQUIRE_MEMORY,
+      },
+      traceId: null,
+    };
+  }
+  // Turns share the conversation through the memory thread the run creates for the item, so
+  // every attempt starts on an empty thread. A thread the request context names outlives the
+  // attempt: a retry, or another item, would replay its turns after earlier ones. An empty or
+  // null resource id opts out of the thread, which would leave every turn on its own. Checked
+  // before the run is prepared, so nothing resolved at run time can fail first and be retried.
+  if (!runCreatesMemoryThread(agent, requestContext)) {
+    return {
+      output: null,
+      error: {
+        message: requestContext?.[MASTRA_THREAD_ID_KEY]
+          ? `The request context names a memory thread ("${MASTRA_THREAD_ID_KEY}"). A multi-turn item replays its conversation on a thread of its own, so that a retry or another item never sees earlier turns. Remove that key.`
+          : `The request context sets an empty resource id ("${MASTRA_RESOURCE_ID_KEY}"), which opts out of the memory thread a multi-turn item needs to share the conversation across turns. Remove that key or set a resource id.`,
+        code: EXPERIMENT_TURNS_REQUIRE_MEMORY,
+      },
+      traceId: null,
+    };
+  }
+
+  const run = await prepareAgentRun(agent, item, {
+    signal,
+    requestContext,
+    experimentId,
+    versions,
+    toolMocks,
+    unmockedToolPolicy,
+    agentModel,
+  });
+  const { turns } = parsed.input;
+  const turnsRun: AgentConversationOutput['turns'] = [];
+  const conversation = (inFlight?: AgentConversationOutput['turns'][number]): AgentConversationOutput => ({
+    version: EXPERIMENT_TURNS_VERSION,
+    turns: inFlight ? [...turnsRun, inFlight] : [...turnsRun],
+  });
+  let traceId: string | null = null;
+
+  for (const [index, turn] of turns.entries()) {
+    const label = `Turn ${index + 1} of ${turns.length}`;
+    let turnTraceId: string | null = null;
+    let turnResult: ExecutionResult;
+    try {
+      signal?.throwIfAborted();
+      turnResult = await generateAgentTurn(agent, turn.input as MessageListInput, run, assignedTraceId => {
+        turnTraceId = assignedTraceId;
+        if (index === 0) {
+          traceId = assignedTraceId;
+          onTraceIdAssigned?.(assignedTraceId);
+        }
+        // Until the turn returns it counts as unfinished, so a timeout still keeps its trace id.
+        onProgress?.(
+          conversation({
+            input: turn.input,
+            output: { traceId: assignedTraceId, error: { message: `${label} did not finish` } },
+          }),
+        );
+      });
+    } catch (error) {
+      turnResult = {
+        output: null,
+        error: {
+          message: error instanceof Error ? error.message : String(error),
+          stack: error instanceof Error ? error.stack : undefined,
+        },
+        traceId: null,
+      };
+    }
+
+    if (index === 0 && turnResult.traceId) traceId = turnResult.traceId;
+    if (turnResult.error) {
+      const { message, stack } = turnResult.error;
+      turnsRun.push({
+        input: turn.input,
+        output: { traceId: turnResult.traceId ?? turnTraceId, error: { message, ...(stack ? { stack } : {}) } },
+      });
+      return {
+        output: conversation(),
+        error: { ...turnResult.error, message: `${label} failed: ${message}` },
+        traceId,
+        ...(turnResult.toolMockReport ? { toolMockReport: turnResult.toolMockReport } : {}),
+      };
+    }
+    turnsRun.push({ input: turn.input, output: turnResult.output as AgentExperimentOutput });
+    onProgress?.(conversation());
+  }
+
+  return {
+    output: conversation(),
+    error: null,
+    traceId,
+    ...(run.shouldInterceptTools ? { toolMockReport: run.matcher.report() } : {}),
+  };
+}
+
 /** An agent-controller item that can't run as configured, so a retry would fail the same way. */
 export const AGENT_CONTROLLER_UNSUPPORTED = 'AGENT_CONTROLLER_UNSUPPORTED';
 /** A session tool needed approval or input that nobody can give during an experiment. */
@@ -476,6 +704,16 @@ async function executeAgentController(
   },
 ): Promise<ExecutionResult> {
   const { signal, experimentId, agentModel } = options;
+  if (isTurnsItemInput(item.input)) {
+    return {
+      output: null,
+      error: {
+        message: 'agent-controller targets cannot replay multi-turn items yet. Run the item against an agent target.',
+        code: AGENT_CONTROLLER_UNSUPPORTED,
+      },
+      traceId: null,
+    };
+  }
   // A session runs its tools live, so it can't honor mocks or a deny policy. Running anyway
   // would call the real tools the caller meant to keep out of the run.
   if (options.toolMocks?.length || options.unmockedToolPolicy === 'deny') {

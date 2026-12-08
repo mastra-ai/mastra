@@ -14,6 +14,7 @@ import type {
 } from '../../storage/types';
 import type { ExperimentEventObserver } from './events';
 import type { ItemToolMock, ToolMockReport, UnmockedToolPolicy } from './tool-mocks';
+import type { ExperimentTurn } from './turns';
 
 /**
  * A single data item for inline experiment data.
@@ -22,7 +23,10 @@ import type { ItemToolMock, ToolMockReport, UnmockedToolPolicy } from './tool-mo
 export interface DataItem<I = unknown, E = unknown> {
   /** Unique ID (auto-generated if omitted) */
   id?: string;
-  /** Input data passed to task */
+  /**
+   * Input data passed to task. For agent targets, `{ version: 1, turns: [{ input }, ...] }`
+   * replays a scripted conversation, one turn at a time on one memory thread.
+   */
   input: I;
   /** Ground truth for scoring */
   groundTruth?: E;
@@ -340,6 +344,18 @@ export interface AgentExperimentOutput {
 }
 
 /**
+ * Persisted output of an agent target for a multi-turn item
+ * (`input: { version: 1, turns: [...] }`): one entry per turn that ran, each holding
+ * exactly what a single-turn item stores. A turn that failed or did not finish (item
+ * timeout) is last, with its error and trace id, after the turns that completed.
+ */
+export interface AgentConversationOutput {
+  /** Version of the multi-turn contract the item used. */
+  version: 1;
+  turns: { input: ExperimentTurn['input']; output: AgentExperimentOutput }[];
+}
+
+/**
  * Persisted output of a scorer target.
  */
 export interface ScorerExperimentOutput {
@@ -352,7 +368,7 @@ export interface ScorerExperimentOutput {
  * Experiment result output discriminated by the parent experiment's target type.
  */
 export type ExperimentResultOutput =
-  | { targetType: 'agent'; output: AgentExperimentOutput | null }
+  | { targetType: 'agent'; output: AgentExperimentOutput | AgentConversationOutput | null }
   | { targetType: 'agent-controller'; output: Pick<AgentExperimentOutput, 'text'> | null }
   | { targetType: 'scorer'; output: ScorerExperimentOutput | null }
   | { targetType: 'workflow' | 'processor' | null; output: unknown };

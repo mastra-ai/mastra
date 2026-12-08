@@ -1,11 +1,13 @@
 import { AGENT_CONTROLLER_TOOL_BLOCKED, AGENT_CONTROLLER_UNSUPPORTED } from './executor';
 import type { ExecutionResult } from './executor';
 import { TOOL_MOCK_EXHAUSTED, TOOL_MOCK_MISMATCH, TOOL_MOCK_NOT_DECLARED } from './tool-mocks';
+import { EXPERIMENT_TURNS_INVALID, EXPERIMENT_TURNS_REQUIRE_MEMORY, isConversationOutput } from './turns';
 
 /**
  * Failures a retry can't fix: tool-mock failures (the matcher state can't change between
- * attempts), agent-controller items that can't run as configured, and session tools that wait for
- * an approval or input nobody can give. Retrying would fail the same way, and a blocked tool would
+ * attempts), agent-controller items that can't run as configured, session tools that wait for
+ * an approval or input nobody can give, and multi-turn items that break the turns contract or
+ * target an agent without memory. Retrying would fail the same way, and a blocked tool would
  * call the model again.
  */
 const NON_RETRYABLE_ERROR_CODES = new Set<string>([
@@ -14,6 +16,8 @@ const NON_RETRYABLE_ERROR_CODES = new Set<string>([
   TOOL_MOCK_NOT_DECLARED,
   AGENT_CONTROLLER_UNSUPPORTED,
   AGENT_CONTROLLER_TOOL_BLOCKED,
+  EXPERIMENT_TURNS_INVALID,
+  EXPERIMENT_TURNS_REQUIRE_MEMORY,
 ]);
 
 /** Resolves after `ms`, or as soon as `signal` aborts. */
@@ -61,7 +65,8 @@ export async function executeWithRetries(
       return {
         execResult: {
           ...execResult,
-          output: null,
+          // A multi-turn item keeps the turns it ran, whose trace ids are deleted with the experiment.
+          output: isConversationOutput(execResult.output) ? execResult.output : null,
           error: {
             message: reason instanceof Error ? reason.message : String(reason),
             stack: reason instanceof Error ? reason.stack : undefined,

@@ -53,6 +53,7 @@ type ExperimentItem = {
 
 // Re-export types and helpers
 export type {
+  AgentConversationOutput,
   AgentExperimentOutput,
   DataItem,
   ExperimentConfig,
@@ -98,6 +99,20 @@ export {
   type ToolMockFailureCode,
   type UnmockedToolPolicy,
 } from './tool-mocks';
+
+// Multi-turn items: the versioned contract agent targets replay as a conversation
+export {
+  EXPERIMENT_TURNS_INVALID,
+  EXPERIMENT_TURNS_REQUIRE_MEMORY,
+  EXPERIMENT_TURNS_VERSION,
+  experimentTurnSchema,
+  experimentTurnsGroundTruthSchema,
+  experimentTurnsInputSchema,
+  experimentTurnsItemSchema,
+  type ExperimentTurn,
+  type ExperimentTurnsGroundTruth,
+  type ExperimentTurnsInput,
+} from './turns';
 
 // Re-export analytics
 export * from './analytics';

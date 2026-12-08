@@ -17,6 +17,7 @@ import type { CorrelationContext } from '../../observability';
 import type { MastraCompositeStore } from '../../storage/base';
 import type { TargetType } from '../../storage/types';
 import type { StepResult } from '../../workflows';
+import { isTurnsItemInput } from './turns';
 import type { ExperimentConfig, ScorerResult } from './types';
 
 function toScorerTargetEntityType(targetType?: TargetType): EntityType | undefined {
@@ -337,6 +338,19 @@ export async function runScorersForItem(
   stableScoreKey?: string,
 ): Promise<ScorerResult[]> {
   if (scorers.length === 0) return [];
+
+  // What a scorer receives for a conversation isn't settled yet, so scorers don't run on
+  // multi-turn items rather than commit to a shape a later release would have to break.
+  if (targetType === 'agent' && isTurnsItemInput(item.input)) {
+    return scorers.map(scorer => ({
+      scorerId: scorer.id,
+      scorerName: scorer.name,
+      score: null,
+      reason: null,
+      error: `Scorers don't score multi-turn items yet; scorer ${scorer.id} was skipped`,
+      targetScope: scorer.type === 'trajectory' ? 'trajectory' : 'span',
+    }));
+  }
 
   // Pre-extract trajectory once for all trajectory scorers in this batch.
   // Try the trace store first (requires observability storage + traceId), then
