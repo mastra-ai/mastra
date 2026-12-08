@@ -17,23 +17,53 @@ export function cloneFailureMessage(gitError: string): string {
   );
 }
 
-const SETUP_FAILED_MESSAGE = 'The setup command failed in the environment build.';
+/** How many of a failed setup command's last output lines its badge shows. */
+const SETUP_OUTPUT_LINES = 5;
+
+/** `[builder 11/14] [stderr]: text` → the step and the stream it wrote to. */
+const STEP_OUTPUT = /\[builder (\d+)\/\d+\] \[(stdout|stderr)\]: (.*)$/;
+const STEP = /\[builder (\d+)\/\d+\]/;
+
+function setupFailureMessage(result: RepoResult, output: Array<{ stream: string; text: string }> = []): string {
+  const stderr = output.filter(line => line.stream === 'stderr');
+  const tail = (stderr.length ? stderr : output)
+    .slice(-SETUP_OUTPUT_LINES)
+    .map(line => line.text)
+    .join('\n');
+  const head =
+    result.exitCode === undefined ? 'Setup command failed' : `Setup command exited with code ${result.exitCode}`;
+  return redactCredentials(tail ? `${head}: ${tail}` : `${head}.`);
+}
 
 /**
  * Each repository's outcome in one build, keyed by clone directory: failed
- * when the last result of any of its steps failed. A repository whose steps
- * were all cached printed nothing, so it has no entry and keeps its badge.
+ * when the last result of any of its steps failed. A failed setup's error is
+ * its exit code and the last lines it wrote, preferring stderr. A repository
+ * whose steps were all cached printed nothing, so it has no entry and keeps
+ * its badge.
  */
 export function repositoryOutcomes(
   lines: string[],
 ): Map<string, { status: 'configured' | 'failed'; error: string | null }> {
   const latest = new Map<string, Map<RepoResult['step'], RepoResult>>();
+  const output = new Map<string, Array<{ stream: string; text: string }>>();
+  const setupOutput = new Map<string, Array<{ stream: string; text: string }>>();
   for (const line of lines) {
     const result = parseRepoResult(line);
-    if (!result) continue;
+    if (!result) {
+      const match = STEP_OUTPUT.exec(line);
+      if (match) {
+        const step = output.get(match[1]!) ?? [];
+        step.push({ stream: match[2]!, text: match[3]! });
+        output.set(match[1]!, step);
+      }
+      continue;
+    }
     const steps = latest.get(result.repo) ?? new Map();
     steps.set(result.step, result);
     latest.set(result.repo, steps);
+    const step = STEP.exec(line)?.[1];
+    if (result.step === 'setup' && step) setupOutput.set(result.repo, output.get(step) ?? []);
   }
   const outcomes = new Map<string, { status: 'configured' | 'failed'; error: string | null }>();
   for (const [repo, steps] of latest) {
@@ -42,7 +72,7 @@ export function repositoryOutcomes(
     if (checkout) {
       outcomes.set(repo, { status: 'failed', error: cloneFailureMessage(checkout.error ?? 'git failed.') });
     } else if (setup?.status === 'failed') {
-      outcomes.set(repo, { status: 'failed', error: SETUP_FAILED_MESSAGE });
+      outcomes.set(repo, { status: 'failed', error: setupFailureMessage(setup, setupOutput.get(repo)) });
     } else {
       outcomes.set(repo, { status: 'configured', error: null });
     }

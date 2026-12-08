@@ -1,5 +1,5 @@
 import { useId, useState } from 'react';
-import type { HTMLAttributes } from 'react';
+import type { HTMLAttributes, ReactNode } from 'react';
 
 import { Badge } from '@/ds/components/Badge';
 import { Button, buttonVariants } from '@/ds/components/Button';
@@ -33,6 +33,8 @@ export interface RepositoryListItem {
   teardownCommand?: string | null;
   lastBuildFailed?: boolean;
   lastBuildError?: string | null;
+  /** Shown under the last build's error, e.g. a link to the build's log. */
+  lastBuildErrorLink?: ReactNode;
 }
 
 export type RepositoryCommands = { setupCommand?: string | null; teardownCommand?: string | null };
@@ -289,6 +291,7 @@ function RepositoryRow({
           {repository.lastBuildFailed && repository.lastBuildError && (
             <Notice variant="destructive">
               <pre className="wrap-anywhere whitespace-pre-wrap">{repository.lastBuildError}</pre>
+              {repository.lastBuildErrorLink}
             </Notice>
           )}
           <SettingsRow label="Setup" description="Runs in this checkout after it is cloned, before the agent starts.">

@@ -95,9 +95,9 @@ function recordPatches(holder: { environment: FactoryEnvironmentPayload }) {
   return patches;
 }
 
-function renderEnvironmentSettings() {
+function renderEnvironmentSettings(search = '') {
   return renderWithProviders(
-    <MemoryRouter initialEntries={[`/factories/${FACTORY_ID}/settings/factory`]}>
+    <MemoryRouter initialEntries={[`/factories/${FACTORY_ID}/settings/factory${search}`]}>
       <Routes>
         <Route path="/factories/:factoryId/settings/factory" element={<FactoryManagementSection />} />
       </Routes>
@@ -546,6 +546,53 @@ describe('Environment builds', () => {
       within(logRow(view, 'cat: site.json') as HTMLElement).getByLabelText('Written to stderr'),
     ).toBeInTheDocument();
     expect(within(logRow(view, 'reading') as HTMLElement).queryByLabelText('Written to stderr')).toBeNull();
+  });
+
+  it("opens the latest build's log at a repository's failed step when a link asks for it", async () => {
+    const holder = {
+      environment: environmentPayload({ build: { buildId: 'bld-1', attemptedAt: '2026-10-08T10:00:00Z' } }),
+    };
+    useFactory();
+    useEnvironment(holder);
+    // The asked-for repository's steps are on the second page; nothing scrolls the reader there.
+    const pages: Record<string, string[]> = {
+      '0': [
+        "[2026-10-08T10:00:00.000Z] [info] [builder 9/14] RUN sh .mastra-sandbox/mastra-repo setup hello 'pnpm i'",
+        '[2026-10-08T10:00:00.300Z] [info] [builder 9/14] [stdout]: ::mastra-repo-result {"repo":"hello","step":"setup","status":"ok","path":"/workspace/hello"}',
+      ],
+      '2': [
+        "[2026-10-08T10:00:01.000Z] [info] [builder 11/14] RUN sh .mastra-sandbox/mastra-repo setup site 'cat site.json'",
+        '[2026-10-08T10:00:01.200Z] [info] [builder 11/14] [stderr]: cat: site.json: No such file or directory',
+        '[2026-10-08T10:00:01.300Z] [info] [builder 11/14] [stdout]: ::mastra-repo-result {"repo":"site","step":"setup","status":"failed","path":"/workspace/site","exitCode":1}',
+      ],
+    };
+    server.use(
+      http.get(`${ENVIRONMENT_URL}/builds/:buildId`, ({ params, request }) => {
+        const offset = new URL(request.url).searchParams.get('logsOffset');
+        const logs = offset === null ? undefined : (pages[offset] ?? []);
+        return HttpResponse.json({ build: { buildId: params.buildId, status: 'ready', ...(logs ? { logs } : {}) } });
+      }),
+    );
+    const scrollIntoView = vi.fn();
+    // The end of the log never comes into view, so only the link's request reads the next page.
+    vi.stubGlobal(
+      'IntersectionObserver',
+      class {
+        observe() {}
+        unobserve() {}
+        disconnect() {}
+      },
+    );
+    Object.defineProperty(HTMLElement.prototype, 'scrollIntoView', { configurable: true, value: scrollIntoView });
+
+    renderEnvironmentSettings('?repo=site');
+
+    // A ready build normally starts closed; the link opens it.
+    expect(await screen.findByRole('button', { name: 'Build bld-1' })).toHaveAttribute('aria-expanded', 'true');
+    const view = await screen.findByRole('region', { name: 'Build log' });
+    await waitFor(() => expect(logMessages(view)).toContain('11/14 site Setup cat site.json'));
+    expect(scrollIntoView).toHaveBeenCalled();
+    delete (HTMLElement.prototype as { scrollIntoView?: unknown }).scrollIntoView;
   });
 
   it('streams a running build log by reading from where the last read ended', async () => {

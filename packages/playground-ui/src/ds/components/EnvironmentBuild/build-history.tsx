@@ -22,17 +22,20 @@ export function EnvironmentBuildHistory({
   error,
   label = 'Build history',
   renderDetail,
+  openLatest = false,
 }: {
   builds: EnvironmentBuild[] | undefined;
   error: string | undefined;
   label?: string;
   renderDetail: (build: EnvironmentBuild) => ReactNode;
+  /** Opens the newest build whatever its status, e.g. when a link asked for its log. */
+  openLatest?: boolean;
 }) {
   // Only the loaded builds make a list; the error, skeleton and empty row are single rows of the same card.
   const listed = !error && builds !== undefined && builds.length > 0;
   return (
     <SettingsContainer role={listed ? 'list' : undefined} aria-label={listed ? label : undefined}>
-      <BuildHistoryRows builds={builds} error={error} renderDetail={renderDetail} />
+      <BuildHistoryRows builds={builds} error={error} renderDetail={renderDetail} openLatest={openLatest} />
     </SettingsContainer>
   );
 }
@@ -41,14 +44,16 @@ function BuildHistoryRows({
   builds,
   error,
   renderDetail,
+  openLatest,
 }: {
   builds: EnvironmentBuild[] | undefined;
   error: string | undefined;
   renderDetail: (build: EnvironmentBuild) => ReactNode;
+  openLatest: boolean;
 }) {
   // Rows the reader opened or closed, plus rows that opened on their own; the rest follow the default.
   const [toggled, setToggled] = useState<Record<string, boolean>>({});
-  const autoOpen = builds?.[0] && opensByDefault(builds[0]) ? builds[0].buildId : undefined;
+  const autoOpen = builds?.[0] && (openLatest || opensByDefault(builds[0])) ? builds[0].buildId : undefined;
   // A row that opened on its own stays open when its build finishes, so it doesn't close under the reader.
   useEffect(() => {
     if (autoOpen) setToggled(previous => (autoOpen in previous ? previous : { ...previous, [autoOpen]: true }));
@@ -68,7 +73,7 @@ function BuildHistoryRows({
     <>
       {builds.map((build, index) => {
         const status = ENVIRONMENT_BUILD_STATUS[build.status];
-        const expanded = toggled[build.buildId] ?? (index === 0 && opensByDefault(build));
+        const expanded = toggled[build.buildId] ?? (index === 0 && (openLatest || opensByDefault(build)));
         return (
           <div key={build.buildId} role="listitem" className="flex flex-col gap-3">
             <div className="flex items-center gap-1">

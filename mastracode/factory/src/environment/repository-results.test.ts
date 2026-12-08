@@ -1,4 +1,4 @@
-import { execFileSync } from 'node:child_process';
+import { execFileSync, spawnSync } from 'node:child_process';
 import { mkdirSync, mkdtempSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
@@ -36,10 +36,14 @@ function buildLog(build: string, repos: Array<{ dir: string; url: string; setup:
   ];
   const lines: string[] = [];
   steps.forEach((step, index) => {
+    const tag = `[2026-12-07T21:41:39.000Z] [info] [builder ${index + 1}/${steps.length}]`;
     lines.push(`[2026-12-07T21:41:38.000Z] [info] [builder ${index + 1}/${steps.length}] RUN ${step.slice(0, 40)}`);
-    const out = execFileSync('sh', ['-c', step], { cwd: build, stdio: 'pipe' }).toString();
-    for (const line of out.split('\n').filter(Boolean)) {
-      lines.push(`[2026-12-07T21:41:39.000Z] [info] [builder ${index + 1}/${steps.length}] [stdout]: ${line}`);
+    const run = spawnSync('sh', ['-c', step], { cwd: build, encoding: 'utf8' });
+    for (const [stream, text] of [
+      ['stdout', run.stdout],
+      ['stderr', run.stderr],
+    ] as const) {
+      for (const line of text.split('\n').filter(Boolean)) lines.push(`${tag} [${stream}]: ${line}`);
     }
   });
   return lines;
@@ -94,7 +98,8 @@ describe('recordBuildRepositoryResults', () => {
     const log = buildLog(build, [
       { dir: 'hello', url: `file://${origin}`, setup: 'echo ready' },
       { dir: 'docs', url: `file://${join(tmp, 'missing')}`, setup: 'echo never' },
-      { dir: 'legacy', url: `file://${origin}`, setup: 'exit 2' },
+      { dir: 'legacy', url: `file://${origin}`, setup: 'echo reading config && cat site.config.json' },
+      { dir: 'quiet', url: `file://${origin}`, setup: 'exit 2' },
     ]);
     // Long enough that the results span several log pages.
     const padded = [...Array.from({ length: 250 }, (_, n) => `[builder 0/9] [stdout]: noise ${n}`), ...log];
@@ -106,7 +111,7 @@ describe('recordBuildRepositoryResults', () => {
       settings: {},
       buildId: 'build-1',
       orgId: 'org-1',
-      environment: environment(['octocat/hello', 'octocat/docs', 'octocat/legacy', 'octocat/cached']),
+      environment: environment(['octocat/hello', 'octocat/docs', 'octocat/legacy', 'octocat/quiet', 'octocat/cached']),
       storage: { projectRepositories: { setBuildStatus } } as never,
     });
 
@@ -121,7 +126,15 @@ describe('recordBuildRepositoryResults', () => {
           /^The environment build couldn't clone this repository, so its setup command didn't run: .*Could not read from remote repository/,
         ),
       },
-      { orgId: 'org-1', id: 'link-3', status: 'failed', error: 'The setup command failed in the environment build.' },
+      // Its own error output, not the echo before it.
+      {
+        orgId: 'org-1',
+        id: 'link-3',
+        status: 'failed',
+        error: 'Setup command exited with code 1: cat: site.config.json: No such file or directory',
+      },
+      // Printed nothing, so only its exit code.
+      { orgId: 'org-1', id: 'link-4', status: 'failed', error: 'Setup command exited with code 2.' },
       // Its steps were cached, so they printed nothing and its badge stays as it was.
     ]);
   });
