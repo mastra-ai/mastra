@@ -1,4 +1,6 @@
+import { FolderGit2 } from 'lucide-react';
 import { useEffect, useMemo, useRef } from 'react';
+import type { ReactNode } from 'react';
 import { z } from 'zod/v4';
 import { pairRepoResults, parseBuildLogLine } from './build-log-line';
 import type { BuildLogLine } from './build-log-line';
@@ -9,6 +11,7 @@ import type { LogLevel, LogViewLine } from '@/domains/logs/types';
 import { Notice } from '@/ds/components/Notice';
 import { Txt } from '@/ds/components/Txt';
 import { GithubIcon } from '@/ds/icons/GithubIcon';
+import { GitlabIcon } from '@/ds/icons/GitlabIcon';
 import { useLocalStorageState } from '@/hooks/use-local-storage-state';
 
 const LEVELS = ['debug', 'info', 'warn', 'error'] as const satisfies readonly LogLevel[];
@@ -86,11 +89,24 @@ function stepMark(outcome: BuildLogLine['outcome']): string {
 }
 
 /** One parsed build log line as a LogView line: its step label, CACHED mark, and repository steps in words. */
+/** The icon for a repository hosted at `url`: GitHub, GitLab, or a plain git folder for any other host. */
+function hostIcon(url: string): ReactNode {
+  let host = '';
+  try {
+    host = new URL(url).hostname;
+  } catch {
+    return <FolderGit2 />;
+  }
+  if (host === 'github.com' || host.endsWith('.github.com')) return <GithubIcon />;
+  if (host === 'gitlab.com' || host.includes('gitlab')) return <GitlabIcon />;
+  return <FolderGit2 />;
+}
+
 function toViewLine(
   line: BuildLogLine,
   number: number,
   running: boolean,
-  fullNames: Map<string, string>,
+  repos: Map<string, { name: string; icon: ReactNode }>,
 ): BuildLogViewLine {
   const level = (LEVELS as readonly string[]).includes(line.level ?? '') ? (line.level as LogLevel) : undefined;
   const base = {
@@ -119,10 +135,10 @@ function toViewLine(
   }
   if (header && line.repoStep) {
     const stepRunning = running && !line.outcome;
-    const fullName = line.repoStep.repo ? fullNames.get(line.repoStep.repo) : undefined;
+    const repo = line.repoStep.repo ? repos.get(line.repoStep.repo) : undefined;
     return {
       ...base,
-      ...(fullName ? { icon: { label: fullName, element: <GithubIcon /> } } : {}),
+      ...(repo ? { icon: { label: repo.name, element: repo.icon } } : {}),
       ...(stepId ? { step: stepId } : {}),
       message: withPrefix(`${stepMark(line.outcome)}${repoStepWords(line.repoStep, line.outcome, stepRunning)}`),
     };
@@ -164,15 +180,15 @@ export function EnvironmentBuildLog({
     const parsed = pairRepoResults(lines.map(parseBuildLogLine));
     const running = live ? parsed.findLast(line => line.kind === 'step') : undefined;
     // Each repository's owner/name, from the clone or checkout step that names its URL.
-    const fullNames = new Map<string, string>();
+    const repos = new Map<string, { name: string; icon: ReactNode }>();
     for (const { repoStep } of parsed) {
       const url = repoStep?.args[0];
       if (repoStep?.repo && (repoStep.action === 'clone' || repoStep.action === 'checkout') && url) {
-        fullNames.set(repoStep.repo, repoName(url));
+        repos.set(repoStep.repo, { name: repoName(url), icon: hostIcon(url) });
       }
     }
     return parsed
-      .map((line, index) => ({ line, view: toViewLine(line, index + 1, line === running, fullNames) }))
+      .map((line, index) => ({ line, view: toViewLine(line, index + 1, line === running, repos) }))
       .filter(({ line }) => !line.paired || (line.result?.status === 'failed' && line.result.error))
       .map(({ view }) => view);
   }, [lines, live]);
