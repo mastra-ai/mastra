@@ -256,9 +256,6 @@ function StepContent({
               {repoStep.args[0]}
             </Badge>
           )}
-          {repoStep.action === 'setup' && outcome?.exitCode !== undefined && (
-            <span className="ml-2">exit code {outcome.exitCode}</span>
-          )}
         </>
       ) : setupStep ? (
         <span className={cn('inline-flex items-center', step.action === 'workspace-done' && 'text-muted-foreground')}>
@@ -326,6 +323,22 @@ function toViewLine(
   const stepId = line.step ? `${line.step.index}/${line.step.total}` : undefined;
 
   if (line.paired && line.result?.error) return { ...base, level: 'error', message: line.result.error };
+  // A failed setup's exit code reads as the last line of its output, like a terminal would end.
+  if (line.paired && line.result?.exitCode !== undefined) {
+    const message = `Exited with code ${line.result.exitCode}`;
+    return {
+      ...base,
+      message,
+      content: (
+        <span className="inline-flex items-center self-stretch">
+          <span className="mr-2 inline-flex w-4 shrink-0 justify-center self-stretch">
+            <span aria-hidden className="border-l border-border" />
+          </span>
+          <span className="text-destructive-indicator">{message}</span>
+        </span>
+      ),
+    };
+  }
   if (line.result) {
     const ok = line.result.status === 'ok';
     const words =
@@ -485,7 +498,11 @@ export function EnvironmentBuildLog({
           continues[index] === true,
         ),
       }))
-      .filter(({ line }) => !line.paired || (line.result?.status === 'failed' && line.result.error))
+      .filter(
+        ({ line }) =>
+          !line.paired ||
+          (line.result?.status === 'failed' && (line.result.error || line.result.exitCode !== undefined)),
+      )
       .map(({ view }) => view);
   }, [lines, live, buildFailed, reportedStep]);
   // Times read as seconds since the log's first line, like the build's own clock.
