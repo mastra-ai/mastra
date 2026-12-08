@@ -1,5 +1,7 @@
 import { it, expect } from 'vitest';
 import { z } from 'zod/v4';
+import type { ToolsInput } from '../../../../agent';
+import type { Processor } from '../../../../processors';
 import { createTool } from '../../../../tools';
 import { createSharedAgent, describeForAllEngines, useLoopScenarioAimock } from '../aimock-scenario';
 
@@ -20,6 +22,16 @@ const ticketTool = createTool({
   mcpMetadata: { serverName: 'tickets', serverInstructions: GUIDANCE, forwardInstructions: true },
   execute: async () => ({ ok: true }),
 });
+
+/** Selects the ticket tool through the request context and adds a system message of its own. */
+const selectTickets: Processor = {
+  id: 'select-tickets',
+  processInput: ({ messageList, requestContext }) => {
+    requestContext?.set('tickets', true);
+    messageList.addSystem('PROCESSOR_NOTE', 'processor-note');
+    return messageList;
+  },
+};
 
 describeForAllEngines('AIMock loop scenario: MCP server guidance', engine => {
   const getMock = useLoopScenarioAimock();
@@ -48,5 +60,35 @@ describeForAllEngines('AIMock loop scenario: MCP server guidance', engine => {
       .map(m => (typeof m.content === 'string' ? m.content : JSON.stringify(m.content)));
 
     expect(system).toEqual([INSTR, `## Guidance from MCP server "tickets"\n\n${GUIDANCE}`]);
+  });
+
+  // A file-routed agent's tools are static, so there is no `tools` resolver for a processor to steer.
+  // Non-durable agents resolve tools alongside input processors, so they never see the selection yet.
+  const itSelectsTools = engine === 'fs' ? it.skip : engine === 'normal' ? it.fails : it;
+  itSelectsTools('sends the tool an input processor selects with its guidance, in the guidance slot', async () => {
+    const llm = getMock();
+    llm.on({ endpoint: 'chat' }, { content: 'ok' });
+    const { agent } = await createSharedAgent(llm, {
+      engine,
+      instructions: INSTR,
+      tools: ({ requestContext }): ToolsInput => (requestContext.get('tickets') ? { lookupTicket: ticketTool } : {}),
+      inputProcessors: [selectTickets],
+    });
+
+    const result: any = await agent.stream('hi');
+    const output = result.output ?? result;
+    for await (const _ of result.fullStream) {
+      // drain
+    }
+    expect(await output.text).toBe('ok');
+
+    const requests = llm.getRequests();
+    expect(requests).toHaveLength(1);
+    const body = requests[0]!.body as any;
+    expect((body.tools ?? []).map((tool: any) => tool.function.name)).toEqual(['lookupTicket']);
+    const system = (body.messages as Array<{ role: string; content: unknown }>)
+      .filter(m => m.role === 'system' || m.role === 'developer')
+      .map(m => (typeof m.content === 'string' ? m.content : JSON.stringify(m.content)));
+    expect(system).toEqual([INSTR, `## Guidance from MCP server "tickets"\n\n${GUIDANCE}`, 'PROCESSOR_NOTE']);
   });
 });
