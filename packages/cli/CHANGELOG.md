@@ -1,5 +1,21 @@
 # mastra
 
+## 1.42.0-alpha.8
+
+### Patch Changes
+
+- `mastra env restart` now waits until the restarted service is running before saying saved env vars are live, and exits with an error if the restart fails or its status can't be confirmed. `mastra deploy` also stops waiting as soon as a deploy crashes or is cancelled, instead of polling until it times out. ([#32679](https://github.com/mastra-ai/mastra/pull/32679))
+
+- Fixed Studio missing agents beyond the first 100 when it shows which agents use a prompt block. The prompt block page and a shared prompt's menu in the agent editor now check every stored agent, and show the list loading until all of them have arrived. ([#32694](https://github.com/mastra-ai/mastra/pull/32694))
+
+- Fixed the Studio prompts page replacing the loaded prompts with an error when reloading them failed: it now keeps showing them. An ended session or a removed permission still replaces them, so you can log in again. ([#32694](https://github.com/mastra-ai/mastra/pull/32694))
+
+  Improved the prompt block editor in Studio: it shows the editor's outline while the prompt block loads, instead of a full-page loader, and Publish stays available when the prompt block's versions fail to load.
+
+- Updated dependencies [[`5897470`](https://github.com/mastra-ai/mastra/commit/589747091082e3c9530e5318e59c27411a314e77), [`51d5e23`](https://github.com/mastra-ai/mastra/commit/51d5e231b62ea9af9e3385d0f641966f5bd9a1b4), [`edd08ee`](https://github.com/mastra-ai/mastra/commit/edd08eec34f54ab1f886f18512828251963ddc27), [`5897470`](https://github.com/mastra-ai/mastra/commit/589747091082e3c9530e5318e59c27411a314e77), [`0d798da`](https://github.com/mastra-ai/mastra/commit/0d798dab62607d73b05819b637d4e8ee01542c94), [`7094b86`](https://github.com/mastra-ai/mastra/commit/7094b86b968072c946e2477f55926f648e364cbc)]:
+  - @mastra/core@1.88.0-alpha.8
+  - @mastra/deployer@1.88.0-alpha.8
+
 ## 1.42.0-alpha.7
 
 ### Patch Changes

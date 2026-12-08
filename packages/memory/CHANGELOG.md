@@ -1,5 +1,27 @@
 # @mastra/memory
 
+## 1.43.0-alpha.5
+
+### Patch Changes
+
+- Fixed lost agent turns when `observationalMemory` is turned on only in a call's `memory.options` and not on the `Memory` instance. Observational memory only runs when the instance configures it, so such a call now saves the turn through normal message history and logs a warning once per `Memory` instance that the per-call setting was ignored. Per-call opt-outs work as before. ([#30557](https://github.com/mastra-ai/mastra/pull/30557))
+
+  Before, the regular agent saved nothing for the turn and durable agents saved only the user message. Durable agents also need the matching `@mastra/core` release: an older `@mastra/core` still treats the call as an observational-memory run, so finalize skips the normal history flush and rethrows a failing output processor's error, which fails the completed turn.
+
+- Updated dependencies [[`5897470`](https://github.com/mastra-ai/mastra/commit/589747091082e3c9530e5318e59c27411a314e77), [`51d5e23`](https://github.com/mastra-ai/mastra/commit/51d5e231b62ea9af9e3385d0f641966f5bd9a1b4), [`edd08ee`](https://github.com/mastra-ai/mastra/commit/edd08eec34f54ab1f886f18512828251963ddc27), [`5897470`](https://github.com/mastra-ai/mastra/commit/589747091082e3c9530e5318e59c27411a314e77), [`0d798da`](https://github.com/mastra-ai/mastra/commit/0d798dab62607d73b05819b637d4e8ee01542c94), [`7094b86`](https://github.com/mastra-ai/mastra/commit/7094b86b968072c946e2477f55926f648e364cbc)]:
+  - @mastra/core@1.88.0-alpha.8
+
+## 1.43.0-alpha.5
+
+### Patch Changes
+
+- Fixed lost agent turns when `observationalMemory` is turned on only in a call's `memory.options` and not on the `Memory` instance. Observational memory only runs when the instance configures it, so such a call now saves the turn through normal message history and logs a warning once per `Memory` instance that the per-call setting was ignored. Per-call opt-outs work as before. ([#30557](https://github.com/mastra-ai/mastra/pull/30557))
+
+  Before, the regular agent saved nothing for the turn and durable agents saved only the user message. Durable agents also need the matching `@mastra/core` release: an older `@mastra/core` still treats the call as an observational-memory run, so finalize skips the normal history flush and rethrows a failing output processor's error, which fails the completed turn.
+
+- Updated dependencies [[`5897470`](https://github.com/mastra-ai/mastra/commit/589747091082e3c9530e5318e59c27411a314e77), [`51d5e23`](https://github.com/mastra-ai/mastra/commit/51d5e231b62ea9af9e3385d0f641966f5bd9a1b4), [`edd08ee`](https://github.com/mastra-ai/mastra/commit/edd08eec34f54ab1f886f18512828251963ddc27), [`5897470`](https://github.com/mastra-ai/mastra/commit/589747091082e3c9530e5318e59c27411a314e77), [`0d798da`](https://github.com/mastra-ai/mastra/commit/0d798dab62607d73b05819b637d4e8ee01542c94), [`7094b86`](https://github.com/mastra-ai/mastra/commit/7094b86b968072c946e2477f55926f648e364cbc)]:
+  - @mastra/core@1.88.0-alpha.8
+
 ## 1.43.0-alpha.4
 
 ### Minor Changes

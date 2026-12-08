@@ -1,5 +1,25 @@
 # @mastra/platform
 
+## 0.4.0-alpha.8
+
+### Patch Changes
+
+- Updated dependencies [[`5897470`](https://github.com/mastra-ai/mastra/commit/589747091082e3c9530e5318e59c27411a314e77), [`51d5e23`](https://github.com/mastra-ai/mastra/commit/51d5e231b62ea9af9e3385d0f641966f5bd9a1b4), [`edd08ee`](https://github.com/mastra-ai/mastra/commit/edd08eec34f54ab1f886f18512828251963ddc27), [`5897470`](https://github.com/mastra-ai/mastra/commit/589747091082e3c9530e5318e59c27411a314e77), [`0d798da`](https://github.com/mastra-ai/mastra/commit/0d798dab62607d73b05819b637d4e8ee01542c94), [`7094b86`](https://github.com/mastra-ai/mastra/commit/7094b86b968072c946e2477f55926f648e364cbc), [`7b6a965`](https://github.com/mastra-ai/mastra/commit/7b6a965d7cb31084f60284df30f331f671a73358), [`7b6a965`](https://github.com/mastra-ai/mastra/commit/7b6a965d7cb31084f60284df30f331f671a73358)]:
+  - @mastra/core@1.88.0-alpha.8
+  - @mastra/connect@1.6.1-alpha.3
+  - @mastra/client-js@1.64.0-alpha.8
+  - @mastra/libsql@1.34.0-alpha.3
+
+## 0.4.0-alpha.8
+
+### Patch Changes
+
+- Updated dependencies [[`5897470`](https://github.com/mastra-ai/mastra/commit/589747091082e3c9530e5318e59c27411a314e77), [`51d5e23`](https://github.com/mastra-ai/mastra/commit/51d5e231b62ea9af9e3385d0f641966f5bd9a1b4), [`edd08ee`](https://github.com/mastra-ai/mastra/commit/edd08eec34f54ab1f886f18512828251963ddc27), [`5897470`](https://github.com/mastra-ai/mastra/commit/589747091082e3c9530e5318e59c27411a314e77), [`0d798da`](https://github.com/mastra-ai/mastra/commit/0d798dab62607d73b05819b637d4e8ee01542c94), [`7094b86`](https://github.com/mastra-ai/mastra/commit/7094b86b968072c946e2477f55926f648e364cbc), [`7b6a965`](https://github.com/mastra-ai/mastra/commit/7b6a965d7cb31084f60284df30f331f671a73358), [`7b6a965`](https://github.com/mastra-ai/mastra/commit/7b6a965d7cb31084f60284df30f331f671a73358)]:
+  - @mastra/core@1.88.0-alpha.8
+  - @mastra/connect@1.6.1-alpha.3
+  - @mastra/client-js@1.64.0-alpha.8
+  - @mastra/libsql@1.34.0-alpha.3
+
 ## 0.4.0-alpha.7
 
 ### Patch Changes

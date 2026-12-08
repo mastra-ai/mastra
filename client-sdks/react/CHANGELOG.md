@@ -1,5 +1,49 @@
 # @mastra/react
 
+## 1.18.0-alpha.8
+
+### Minor Changes
+
+- Added `useAllStoredAgents` to `@mastra/react/hooks/agents`. It reads every stored agent matching the filters, a page at a time, and returns them as one list. It stays pending until the last page arrives and fails if any page does, so a check across all agents never sees only part of them. ([#32694](https://github.com/mastra-ai/mastra/pull/32694))
+
+  ```tsx
+  import { useAllStoredAgents } from '@mastra/react/hooks/agents';
+
+  const { data: agents, isPending } = useAllStoredAgents({ status: 'published' });
+  ```
+
+- Added `usePublishPromptBlock` to `@mastra/react/hooks/prompt-blocks`. It saves a prompt block's edits and publishes them as its new version in one call, then refreshes the prompt block, its versions and the prompt block list. Publishing an earlier version with `useActivatePromptBlockVersion` now also refreshes the list, so it shows the right published state. ([#32694](https://github.com/mastra-ai/mastra/pull/32694))
+
+  Added `usePromptBlockWritePending`, which tells whether a save or a publish of a prompt block is on its way, whichever component started it. Use it to hold off a second write until the first one lands, even after the page shows another version.
+
+  ```tsx
+  import { usePromptBlockWritePending, usePublishPromptBlock } from '@mastra/react/hooks/prompt-blocks';
+
+  const publish = usePublishPromptBlock({ blockId });
+  const writing = usePromptBlockWritePending({ blockId });
+
+  <Button disabled={writing} onClick={() => publish.mutate({ name, content })}>
+    Publish
+  </Button>;
+  ```
+
+### Patch Changes
+
+- Expose `useInterruptedPhases` for custom Factory boards. Pass the IDs of cards eligible for Retry: ([#32691](https://github.com/mastra-ai/mastra/pull/32691))
+
+  ```tsx
+  import { useInterruptedPhases } from '@mastra/react/hooks/factory';
+
+  function useCanRetryPhase(projectId: string, itemId: string, phase: string) {
+    const interruptedPhases = useInterruptedPhases(projectId, [itemId]);
+    return interruptedPhases.get(itemId) === phase;
+  }
+  ```
+
+- Updated dependencies [[`5897470`](https://github.com/mastra-ai/mastra/commit/589747091082e3c9530e5318e59c27411a314e77), [`51d5e23`](https://github.com/mastra-ai/mastra/commit/51d5e231b62ea9af9e3385d0f641966f5bd9a1b4), [`edd08ee`](https://github.com/mastra-ai/mastra/commit/edd08eec34f54ab1f886f18512828251963ddc27), [`5897470`](https://github.com/mastra-ai/mastra/commit/589747091082e3c9530e5318e59c27411a314e77), [`0d798da`](https://github.com/mastra-ai/mastra/commit/0d798dab62607d73b05819b637d4e8ee01542c94), [`7094b86`](https://github.com/mastra-ai/mastra/commit/7094b86b968072c946e2477f55926f648e364cbc)]:
+  - @mastra/core@1.88.0-alpha.8
+  - @mastra/client-js@1.64.0-alpha.8
+
 ## 1.18.0-alpha.7
 
 ### Patch Changes
