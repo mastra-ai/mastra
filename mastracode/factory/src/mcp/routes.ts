@@ -267,8 +267,8 @@ async function handleMcp(deps: FactoryMcpRoutesDeps, c: Context): Promise<Respon
     ? ((await deps.verifyAccessToken(token)) ?? (await deps.authenticateBearer?.(token, c.req.raw)) ?? null)
     : null;
   if (!tenant) return unauthorized(deps, Boolean(token));
-  if (tenant.access === null) return c.json({ error: 'forbidden' }, 403);
   if (!tenant.orgId) return c.json({ error: 'organization_required' }, 403);
+  if (tenant.access === null) return c.json({ error: 'forbidden' }, 403);
   if (deps.organizationId && tenant.orgId !== deps.organizationId) {
     return c.json({ error: 'organization_forbidden' }, 403);
   }

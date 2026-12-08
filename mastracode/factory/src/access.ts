@@ -1,38 +1,56 @@
 /**
- * What a signed-in caller may do in the Factory: look (`read`) or also change
- * things (`write`). `null` means the caller may not use the Factory at all.
+ * What a signed-in caller may do in the Factory:
+ * - `read`: look.
+ * - `write`: also work in it — start sessions, move cards, answer approvals,
+ *   change their own settings.
+ * - `admin`: also change the Factory's settings (the project, its environment,
+ *   sandboxes and source control, intake routes, boards, shared models and
+ *   integration settings).
+ * `null` means the caller may not use the Factory at all.
  *
- * Two kinds of callers are limited:
- * - Platform API keys created with a permission scope get what the scope grants.
- *   `factory:read` / `factory:write` grant the Factory directly; `org:read` /
- *   `org:write` stand in for them, so keys scoped before the Factory had its own
- *   permissions keep matching access. A scope naming none of them gets nothing.
- * - Users whose only role in the org is `viewer` can read.
+ * A Platform API key gets what its scope grants: `factory:read` reads,
+ * `factory:write` is a master key. A key whose scope grants neither, or that has
+ * no scope, is refused.
  *
- * Everyone else (members, admins, custom roles, unscoped keys) can write.
+ * A person gets what their role in the org they act in allows: `viewer` reads,
+ * `admin` and `owner` administer, any other role writes. When the sign-in
+ * reports roles but none for this org (a failed lookup, an org it didn't
+ * report), they're refused rather than guessed at. A sign-in that never reports
+ * roles (a custom auth provider) writes, and the provider decides who's an admin.
  */
-export type FactoryAccess = 'read' | 'write';
+export type FactoryAccess = 'read' | 'write' | 'admin';
 
 /** The parts of a signed-in caller that decide their access. */
 export interface FactoryAccessSubject {
-  /** The caller's roles in the org they act in; absent when the provider doesn't report them. */
+  /** The caller's roles in the org they act in; absent when they aren't known. */
   roles?: string[];
-  /** The permissions a scoped API key was limited to; absent for people and unscoped keys. */
-  scopedPermissions?: string[];
+  /** Whether the sign-in reports roles, so an absent role means it couldn't tell. */
+  rolesReported?: boolean;
+  /** The permissions a Platform API key's scope grants (empty when it has none); absent for people. */
+  apiKeyPermissions?: string[];
 }
 
-const WRITE_PERMISSIONS = ['factory:write', 'org:write'];
-const READ_PERMISSIONS = ['factory:read', 'org:read', ...WRITE_PERMISSIONS];
+const ADMIN_ROLES = new Set(['admin', 'owner']);
 
 export function factoryAccess(subject: FactoryAccessSubject): FactoryAccess | null {
-  const scoped = subject.scopedPermissions;
-  if (scoped) {
-    if (grantsAny(scoped, WRITE_PERMISSIONS)) return 'write';
-    if (grantsAny(scoped, READ_PERMISSIONS)) return 'read';
+  const key = subject.apiKeyPermissions;
+  if (key) {
+    if (grantsAny(key, ['factory:write'])) return 'admin';
+    if (grantsAny(key, ['factory:read', 'factory:write'])) return 'read';
     return null;
   }
-  if (subject.roles?.length && subject.roles.every(role => role === 'viewer')) return 'read';
+  const roles = subject.roles;
+  if (!roles?.length) return subject.rolesReported ? null : 'write';
+  if (roles.every(role => role === 'viewer')) return 'read';
+  if (roles.some(role => ADMIN_ROLES.has(role))) return 'admin';
   return 'write';
+}
+
+/** Whether `access` lets a caller act as one of `needed`. */
+export function allows(access: FactoryAccess | null, needed: FactoryAccess): boolean {
+  if (!access) return false;
+  const rank = { read: 0, write: 1, admin: 2 } as const;
+  return rank[access] >= rank[needed];
 }
 
 /** Platform scopes allow `*` and `resource:*` wildcards. */
@@ -83,4 +101,27 @@ export function isReadRequest(method: string, path: string, options: ReadRequest
   if (method === 'GET' || method === 'HEAD' || method === 'OPTIONS') return true;
   if (options.factoryMcp && PER_TOOL_PATHS.has(path)) return true;
   return method === 'POST' && READ_ONLY_WRITES.some(pattern => pattern.test(path));
+}
+
+/**
+ * Requests that change the Factory's own settings, refused to anyone short of
+ * `admin`. Settings with an admin check of their own (intake routes, boards,
+ * org-wide model keys, integration settings) are decided by their handlers.
+ */
+const ADMIN_REQUESTS: Array<[methods: string[], pattern: RegExp]> = [
+  [['POST'], /^\/web\/factory\/projects$/],
+  [['PATCH', 'DELETE'], /^\/web\/factory\/projects\/[^/]+$/],
+  [['PATCH'], /^\/web\/factory\/projects\/[^/]+\/environment$/],
+  [['POST'], /^\/web\/factory\/projects\/[^/]+\/environment\/build$/],
+  [['PUT', 'PATCH', 'DELETE'], /^\/web\/factory\/projects\/[^/]+\/sandbox-envs\/[^/]+$/],
+  [['POST'], /^\/web\/factory\/projects\/[^/]+\/source-control-connections$/],
+  [['DELETE'], /^\/web\/factory\/projects\/[^/]+\/source-control-connections\/[^/]+$/],
+  [['POST'], /^\/web\/factory\/projects\/[^/]+\/source-control-connections\/[^/]+\/repositories$/],
+  [['PATCH', 'DELETE'], /^\/web\/factory\/projects\/[^/]+\/repositories\/[^/]+$/],
+  [['POST'], /^\/web\/source-control\/projects\/[^/]+\/settings$/],
+];
+
+/** Whether only a caller with `admin` access may make this request. */
+export function isAdminRequest(method: string, path: string): boolean {
+  return ADMIN_REQUESTS.some(([methods, pattern]) => methods.includes(method) && pattern.test(path));
 }

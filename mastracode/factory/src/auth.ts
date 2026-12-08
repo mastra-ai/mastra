@@ -15,7 +15,7 @@ import type { ApiRoute, IMastraAuthProvider, ISessionProvider } from '@mastra/co
 import type { Context, Hono } from 'hono';
 import { HTTPException } from 'hono/http-exception';
 
-import { factoryAccess, isReadRequest } from './access.js';
+import { factoryAccess, isAdminRequest, isReadRequest } from './access.js';
 import type { FactoryAccessSubject } from './access.js';
 import {
   CUSTOM_DOMAIN_UNSUPPORTED_ERROR,
@@ -72,8 +72,10 @@ export interface FactoryAuthUser {
   organizationMembershipIds?: string[];
   /** Role slugs per organization id, for the organizations the provider reported them for. */
   organizationRoles?: Record<string, string[]>;
-  /** Permissions a scoped Platform API key was limited to; absent for people and unscoped keys. */
-  scopedPermissions?: string[];
+  /** Whether the sign-in reports roles, so a missing one means it couldn't tell. */
+  rolesReported?: boolean;
+  /** The permissions a Platform API key's scope grants (empty when it has none); absent for people. */
+  apiKeyPermissions?: string[];
 }
 
 /**
@@ -282,7 +284,7 @@ function toFactoryAuthUser(result: unknown): FactoryAuthUser | null {
   const organizationMembershipIds = [...new Set([...membershipOrganizationIds, ...memberOrgIds])];
   const organizationId = typeof flat.organizationId === 'string' ? flat.organizationId : undefined;
   const organizationRoles = userOrganizationRoles(flat, organizationId);
-  const scopedPermissions = apiKeyScopedPermissions(flat.apiKey);
+  const apiKeyPermissions = platformApiKeyPermissions(flat.apiKey);
   return {
     id,
     workosId,
@@ -292,7 +294,7 @@ function toFactoryAuthUser(result: unknown): FactoryAuthUser | null {
     organizationId,
     organizationMembershipIds,
     ...(organizationRoles ? { organizationRoles } : {}),
-    ...(scopedPermissions ? { scopedPermissions } : {}),
+    ...(apiKeyPermissions ? { apiKeyPermissions } : {}),
   };
 }
 
@@ -325,48 +327,71 @@ function userOrganizationRoles(
   return Object.keys(roles).length ? roles : undefined;
 }
 
-/**
- * A Platform sign-in always comes with the member's role in the org it acts in;
- * one without (Platform couldn't say which role they have in a pinned org) is
- * held to what a viewer can do rather than trusted to change things. API keys
- * and tokens are left alone: older Platform verifiers send no role for them.
- */
-function withPlatformRoleKnown(user: FactoryAuthUser): void {
-  const organizationId = user.organizationId;
-  if (!organizationId || user.organizationRoles?.[organizationId]) return;
-  user.organizationRoles = { ...user.organizationRoles, [organizationId]: ['viewer'] };
-}
-
 /** What decides `user`'s Factory access in the org they act in now. */
 export function factoryAccessSubject(user: FactoryAuthUser): FactoryAccessSubject {
-  const known = user.organizationId ? user.organizationRoles?.[user.organizationId] : undefined;
-  // The provider reported roles, just not for this org (a Platform user's role
-  // comes for their default org only, so switching orgs loses it): never assume
-  // more than a viewer could do.
-  const roles = known ?? (user.organizationRoles ? ['viewer'] : undefined);
+  // Only the roles for this org count: a Platform user's role comes for the org
+  // they signed in on, so one acting in another org has none here.
+  // Someone without an org works in their own personal space, which is theirs.
+  const roles = user.organizationId ? user.organizationRoles?.[user.organizationId] : ['owner'];
   return {
     ...(roles ? { roles } : {}),
-    ...(user.scopedPermissions ? { scopedPermissions: user.scopedPermissions } : {}),
+    // A sign-in that named a role anywhere reports roles, so it has none in an org it didn't name one for.
+    ...(user.rolesReported || Object.keys(user.organizationRoles ?? {}).length ? { rolesReported: true } : {}),
+    ...(user.apiKeyPermissions ? { apiKeyPermissions: user.apiKeyPermissions } : {}),
   };
 }
 
 export const READ_ONLY_REFUSAL = { error: 'read_only', message: 'Your access to this Factory is read-only.' } as const;
 
+const ADMIN_REFUSAL = {
+  error: 'organization_admin_required',
+  message: "Only an organization admin can change this Factory's settings.",
+} as const;
+
 /** The 403 body refusing `user` this request, or `undefined` when their access allows it. */
-function accessRefusal(user: FactoryAuthUser, method: string, path: string, options: FactoryAuthOptions) {
+async function accessRefusal(
+  provider: IMastraAuthProvider,
+  user: FactoryAuthUser,
+  method: string,
+  path: string,
+  options: FactoryAuthOptions,
+) {
   const access = factoryAccess(factoryAccessSubject(user));
   if (!access) return { error: 'forbidden' } as const;
   if (access === 'read' && !isReadRequest(method, path, { factoryMcp: options.factoryMcp })) return READ_ONLY_REFUSAL;
+  if (isAdminRequest(method, path) && !(await isAdminInCurrentOrg(provider, user))) return ADMIN_REFUSAL;
   return undefined;
 }
 
-/** A Platform API key's scope permissions, or `undefined` when the key is unscoped (or not a key). */
-function apiKeyScopedPermissions(apiKey: unknown): string[] | undefined {
+/**
+ * Whether `user` administers the org they act in: `admin` access, or — for a
+ * sign-in that reports no roles — the provider confirming an admin/owner role.
+ */
+async function isAdminInCurrentOrg(provider: IMastraAuthProvider | undefined, user: FactoryAuthUser): Promise<boolean> {
+  const subject = factoryAccessSubject(user);
+  const access = factoryAccess(subject);
+  if (access === 'admin') return true;
+  if (access !== 'write' || subject.rolesReported || subject.apiKeyPermissions) return false;
+  const organizationId = user.organizationId;
+  const userId = getFactoryAuthUserId(user);
+  if (!organizationId || !userId || !provider || !isOrganizationsProvider(provider)) return false;
+  try {
+    return await provider.isOrganizationAdmin(organizationId, userId);
+  } catch {
+    return false;
+  }
+}
+
+/**
+ * The permissions a Platform API key's scope grants, or `undefined` when the
+ * caller isn't a key. A key without a scope, or with a malformed one, grants
+ * nothing: the Factory needs a key scoped to it.
+ */
+function platformApiKeyPermissions(apiKey: unknown): string[] | undefined {
   if (!apiKey || typeof apiKey !== 'object') return undefined;
   const scope = (apiKey as { scope?: unknown }).scope;
-  if (!scope || typeof scope !== 'object') return undefined;
+  if (!scope || typeof scope !== 'object') return [];
   const permissions = (scope as { permissions?: unknown }).permissions;
-  // A malformed scope limits the key to nothing rather than to everything.
   if (!Array.isArray(permissions)) return [];
   return permissions.filter((permission): permission is string => typeof permission === 'string');
 }
@@ -405,6 +430,25 @@ function bearerAudience(token: string): unknown {
 }
 
 /**
+ * A WorkOS sign-in with its memberships, which carry the caller's roles. A
+ * provider built without `fetchMemberships` leaves them off, so they're looked
+ * up here; when that fails the caller has no roles and so no access.
+ */
+async function withWorkosMemberships(provider: MastraAuthWorkos, result: unknown): Promise<unknown> {
+  if (!result || typeof result !== 'object') return result;
+  const user = result as { workosId?: unknown; memberships?: unknown };
+  if (Array.isArray(user.memberships) || typeof user.workosId !== 'string') return result;
+  try {
+    const page = await provider
+      .getWorkOS()
+      .userManagement.listOrganizationMemberships({ userId: user.workosId, statuses: ['active'] });
+    return { ...user, memberships: await page.autoPagination() };
+  } catch {
+    return result;
+  }
+}
+
+/**
  * Resolve the authenticated user for a request via the provider. Never throws:
  * ordinary invalid/expired sessions, MCP access tokens and tokens for other
  * resources resolve to `null`.
@@ -434,8 +478,18 @@ async function authenticateRequest(
     ) {
       return null;
     }
-    const user = toFactoryAuthUser(result);
-    if (user && !token && authenticatedBy instanceof MastraAuthStudio) withPlatformRoleKnown(user);
+    const user = toFactoryAuthUser(
+      authenticatedBy instanceof MastraAuthWorkos ? await withWorkosMemberships(authenticatedBy, result) : result,
+    );
+    // Platform and WorkOS sign-ins name the caller's roles, so a missing one
+    // means the provider couldn't tell, never that it has no roles to give.
+    if (
+      user &&
+      !user.apiKeyPermissions &&
+      (authenticatedBy instanceof MastraAuthStudio || authenticatedBy instanceof MastraAuthWorkos)
+    ) {
+      user.rolesReported = true;
+    }
     return user;
   } catch {
     return null;
@@ -481,7 +535,12 @@ async function ensureUserOrg(provider: IMastraAuthProvider, user: FactoryAuthUse
   if (!userId) return;
   try {
     const orgId = await provider.ensureOrganization(userId);
-    if (orgId) user.organizationId = orgId;
+    if (!orgId) return;
+    // An org the sign-in didn't know of is the personal one just made for the user, who owns it.
+    if (!user.organizationMembershipIds?.includes(orgId) && !user.organizationRoles?.[orgId]) {
+      user.organizationRoles = { ...user.organizationRoles, [orgId]: ['owner'] };
+    }
+    user.organizationId = orgId;
   } catch {
     // Best-effort: the user stays no-org until a later request succeeds.
   }
@@ -559,8 +618,10 @@ function providerLegacySessionClearCookies(provider: IMastraAuthProvider): strin
 
 /**
  * Fail-closed authorization for organization-level administrative mutations.
- * The caller must belong to the same active organization and the provider must
- * explicitly confirm an admin/owner role.
+ * The caller must act in that organization with `admin` access: a Platform key
+ * scoped to `factory:write`, or a person whose role there is `admin` or
+ * `owner`. A sign-in that reports no roles is an admin only when the provider
+ * confirms it.
  */
 export async function isOrganizationAdmin(
   provider: IMastraAuthProvider | undefined,
@@ -569,16 +630,8 @@ export async function isOrganizationAdmin(
   options: FactoryAuthOptions = {},
 ): Promise<boolean> {
   const user = await ensureFactoryAuthUser(provider, c, options);
-  if (!user || user.organizationId !== organizationId || !provider || !isOrganizationsProvider(provider)) {
-    return false;
-  }
-  const userId = getFactoryAuthUserId(user);
-  if (!userId) return false;
-  try {
-    return await provider.isOrganizationAdmin(organizationId, userId);
-  } catch {
-    return false;
-  }
+  if (!user || user.organizationId !== organizationId) return false;
+  return isAdminInCurrentOrg(provider, user);
 }
 
 /**
@@ -670,7 +723,7 @@ export async function ensureFactoryAuthUser(
   }
   // The framework runs no middleware — so not the gate — on these routes; hold
   // them to the same access the gate does.
-  const refusal = accessRefusal(user, c.req.method, c.req.path, options);
+  const refusal = await accessRefusal(provider, user, c.req.method, c.req.path, options);
   if (refusal) throw new HTTPException(403, { res: c.json(refusal, 403) });
 
   c.set(FACTORY_AUTH_USER_KEY, user);
@@ -1176,7 +1229,7 @@ export function createFactoryAuthGate(provider: IMastraAuthProvider, options: Fa
       if (!(await applyRequestedOrganization(provider, c, token, user))) {
         return c.json({ error: 'organization_forbidden' }, 403);
       }
-      const refusal = accessRefusal(user, c.req.method, path, options);
+      const refusal = await accessRefusal(provider, user, c.req.method, path, options);
       if (refusal) return c.json(refusal, 403);
       c.set(FACTORY_AUTH_USER_KEY, user);
       const requestContext = c.get('requestContext');

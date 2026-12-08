@@ -62,10 +62,10 @@ function buildApp(
   user?: {
     workosId: string;
     organizationId: string;
-    scopedPermissions?: string[];
+    apiKeyPermissions?: string[];
     organizationRoles?: Record<string, string[]>;
   },
-  options: { authEnabled?: boolean } = {},
+  options: { authEnabled?: boolean; running?: string[] } = {},
 ) {
   const app = new Hono();
   app.use('*', async (c, next) => {
@@ -89,7 +89,16 @@ function buildApp(
           return projects.get(id) === orgId ? ({ id, orgId } as never) : null;
         },
       },
-      controller: () => controller,
+      controller: () =>
+        options.running
+          ? {
+              ...controller,
+              getSession: async (id: string) =>
+                options.running?.includes(id)
+                  ? ({ identity: { getResourceId: () => threadResources.get(id) ?? id } } as never)
+                  : undefined,
+            }
+          : controller,
     }),
   );
   // Downstream handlers echo the body the way the Mastra server adapter reads
@@ -163,8 +172,11 @@ describe('canViewSourceControlSession', () => {
 });
 
 describe('createSessionAccessGuard', () => {
-  it('lets a read-scoped key watch an existing session, but not switch its thread or start one', async () => {
-    const reader = buildApp({ workosId: 'teammate', organizationId: 'org-1', scopedPermissions: ['factory:read'] });
+  it('lets a read-scoped key watch a running session, but not switch its thread, start one, or bring one back', async () => {
+    const reader = buildApp(
+      { workosId: 'teammate', organizationId: 'org-1', apiKeyPermissions: ['factory:read'] },
+      { running: [SHARED_ID] },
+    );
     const open = (body: Record<string, unknown>) =>
       reader.request('/api/agent-controller/code/sessions', {
         method: 'POST',
@@ -175,6 +187,8 @@ describe('createSessionAccessGuard', () => {
     expect((await open({ sessionId: SHARED_ID })).status).toBe(200);
     for (const body of [
       { sessionId: SHARED_ID, threadId: 'another-thread' },
+      // Saved but not running: opening it would start it again.
+      { sessionId: FACTORY_OWNED_ID },
       { sessionId: '00000000-0000-4000-8000-0000000000b1' },
       { resourceId: FACTORY_ID },
       {},
@@ -193,7 +207,7 @@ describe('createSessionAccessGuard', () => {
       organizationId: 'org-1',
       organizationRoles: { 'org-1': ['viewer'] },
     });
-    const writer = buildApp({ workosId: 'teammate', organizationId: 'org-1', scopedPermissions: ['factory:write'] });
+    const writer = buildApp({ workosId: 'teammate', organizationId: 'org-1', apiKeyPermissions: ['factory:write'] });
     for (const app of [viewer, writer]) {
       const res = await app.request('/api/agent-controller/code/sessions', {
         method: 'POST',

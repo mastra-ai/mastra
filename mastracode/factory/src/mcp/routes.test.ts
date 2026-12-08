@@ -177,7 +177,10 @@ async function setup(
   const seed = await createFactoryStorageForTests();
   const authServer = await startAuthorizationServer({ path: options.issuerPath });
   for (const [name, user] of Object.entries(USERS)) {
-    signedTokens.set(name, await authServer.sign({ sub: user.userId, ...(user.orgId ? { org_id: user.orgId } : {}) }));
+    signedTokens.set(
+      name,
+      await authServer.sign({ sub: user.userId, ...(user.orgId ? { org_id: user.orgId, role: 'member' } : {}) }),
+    );
   }
   // The MCP endpoint checks its own tokens; the audit domain's route auth is never consulted here.
   const auth: RouteAuth = {
@@ -415,7 +418,7 @@ function workosDirectory(members: Record<string, string[]>, down = { users: fals
       return {
         data: (members[userId] ?? [])
           .filter(orgId => orgId === organizationId)
-          .map(orgId => ({ organizationId: orgId })),
+          .map(orgId => ({ organizationId: orgId, role: { slug: 'member' } })),
       };
     },
   };
@@ -449,7 +452,7 @@ describe('Factory MCP server', () => {
 
   it('refuses tokens not issued for this endpoint', async () => {
     const { url, authServer } = await setup();
-    const claims = { sub: 'alice', org_id: 'org-1' };
+    const claims = { sub: 'alice', org_id: 'org-1', role: 'member' };
     const refused = {
       // A Platform login: no audience, valid everywhere Platform accepts a login.
       'Platform login': await authServer.sign(claims, { audience: null }),
@@ -485,7 +488,10 @@ describe('Factory MCP server', () => {
   it('a client still set up with the old /mcp URL is redirected and keeps its token', async () => {
     const { base, authServer } = await setup();
     // Signed in before the endpoint moved, so the token names the old URL.
-    const token = await authServer.sign({ sub: 'alice', org_id: 'org-1' }, { audience: `${PUBLIC_ORIGIN}/mcp` });
+    const token = await authServer.sign(
+      { sub: 'alice', org_id: 'org-1', role: 'member' },
+      { audience: `${PUBLIC_ORIGIN}/mcp` },
+    );
 
     const redirect = await fetch(`${base}/mcp?toolsets=all`, { method: 'POST', redirect: 'manual' });
     expect(redirect.status).toBe(308);
@@ -626,7 +632,7 @@ describe('Factory MCP server', () => {
     expect((await claudeRequest(url, 'server/discover', {}, 'token-alice')).status).toBe(200);
 
     await authServer.rotateKeys('/oauth2/jwks-2026');
-    const token = await authServer.sign({ sub: 'alice', org_id: 'org-1' });
+    const token = await authServer.sign({ sub: 'alice', org_id: 'org-1', role: 'member' });
     // Once the metadata is read again, the Factory finds the new key at the new URL.
     await new Promise(resolve => setTimeout(resolve, 150));
     expect((await claudeRequest(url, 'server/discover', {}, token)).status).toBe(200);

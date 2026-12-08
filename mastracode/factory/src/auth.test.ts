@@ -36,7 +36,16 @@ vi.mock('@mastra/auth-workos', () => ({
     name = 'workos';
     getLoginUrl = mockGetLoginUrl;
     handleCallback = mockHandleCallback;
-    authenticateToken = mockAuthenticate;
+    // The Factory's WorkOS always fetches memberships, so a fixture that names
+    // no role or memberships is a member of each org it belongs to.
+    authenticateToken = async (...args: unknown[]) => {
+      const user = await mockAuthenticate(...args);
+      if (!user || typeof user !== 'object' || 'memberships' in user || 'role' in user || 'session' in user)
+        return user;
+      const { organizationId, memberOrgIds } = user as { organizationId?: string; memberOrgIds?: string[] };
+      const orgIds = [...new Set([organizationId, ...(memberOrgIds ?? [])].filter(Boolean))] as string[];
+      return { ...user, memberships: orgIds.map(orgId => ({ organizationId: orgId, role: { slug: 'member' } })) };
+    };
     authorizeUser = async () => true;
     getLogoutUrl = mockGetLogoutUrl;
     getClearSessionHeaders = mockGetClearSessionHeaders;
@@ -407,8 +416,11 @@ describe('mountFactoryAuth gate (enabled)', () => {
         avatarUrl: 'https://avatars.example/user.png',
       },
     });
+    // Session-shaped users come from a custom provider (better-auth), which reports no roles.
+    const { MastraAuthWorkos } = await import('@mastra/auth-workos');
+    const provider = { ...new (MastraAuthWorkos as unknown as new () => IMastraAuthProvider)() };
     const app = new Hono();
-    mountFactoryAuth(app, { redirectUri: 'http://localhost:4111/auth/callback' });
+    mountFactoryAuth(app, { provider: provider as IMastraAuthProvider });
     app.get('/web/whoami', c => {
       const user = getFactoryAuthUser(c);
       return c.json({
@@ -496,8 +508,8 @@ describe('mountFactoryAuth gate (enabled)', () => {
     mockAuthenticate.mockResolvedValue({
       workosId: 'user_123',
       memberships: [
-        { id: 'membership_1', organizationId: 'org_1' },
-        { id: 'membership_2', organizationId: 'org_2' },
+        { id: 'membership_1', organizationId: 'org_1', role: { slug: 'member' } },
+        { id: 'membership_2', organizationId: 'org_2', role: { slug: 'member' } },
       ],
     });
     const app = new Hono();
@@ -664,12 +676,12 @@ describe('mountFactoryAuth gate: read-only callers', () => {
     });
     const { app } = buildApp();
 
-    const inOrg1 = await app.request('/web/factory/projects', {
+    const inOrg1 = await app.request('/web/factory/projects/p1/work-items', {
       method: 'POST',
       headers: { ...json, Authorization: 'Bearer t' },
     });
     expect(inOrg1.status).toBe(403);
-    const inOrg2 = await app.request('/web/factory/projects', {
+    const inOrg2 = await app.request('/web/factory/projects/p1/work-items', {
       method: 'POST',
       headers: { ...json, Authorization: 'Bearer t', 'X-Mastra-Organization-Id': 'org_2' },
     });
@@ -686,30 +698,39 @@ describe('mountFactoryAuth gate: read-only callers', () => {
         apiKey: { id: 'api_key_1', scope: { permissions } },
       });
 
-    key(['org:read']);
-    expect((await app.request('/web/factory/projects', { headers: json })).status).toBe(200);
-    expect((await app.request('/web/factory/projects', { method: 'POST', headers: json })).status).toBe(403);
+    key(['factory:read']);
+    expect((await app.request('/web/factory/projects/p1/work-items', { headers: json })).status).toBe(200);
+    expect((await app.request('/web/factory/projects/p1/work-items', { method: 'POST', headers: json })).status).toBe(
+      403,
+    );
 
     key(['factory:write']);
-    expect((await app.request('/web/factory/projects', { method: 'POST', headers: json })).status).toBe(200);
+    expect((await app.request('/web/factory/projects/p1/work-items', { method: 'POST', headers: json })).status).toBe(
+      200,
+    );
 
-    key(['agents:read']);
-    const refused = await app.request('/web/factory/projects', { headers: json });
-    expect(refused.status).toBe(403);
-    expect(await refused.json()).toEqual({ error: 'forbidden' });
+    // Org-wide permissions, and keys for other parts of the Platform, don't reach the Factory.
+    for (const permissions of [['org:read'], ['org:write'], ['agents:read']]) {
+      key(permissions);
+      const refused = await app.request('/web/factory/projects/p1/work-items', { headers: json });
+      expect(refused.status, permissions.join()).toBe(403);
+      expect(await refused.json()).toEqual({ error: 'forbidden' });
+    }
   });
 
-  it('lets an unscoped key and a member change things', async () => {
+  it('refuses a key not scoped to the Factory, and lets a member change things', async () => {
     const { app } = buildApp();
     mockAuthenticate.mockResolvedValue({
       id: 'api_key_1',
       organizationId: 'org_1',
-      role: 'member',
+      role: 'owner',
       apiKey: { id: 'api_key_1', scope: null },
     });
-    expect((await app.request('/web/factory/projects', { method: 'POST', headers: json })).status).toBe(200);
+    expect((await app.request('/web/factory/projects/p1/work-items', { headers: json })).status).toBe(403);
     mockAuthenticate.mockResolvedValue({ id: 'user_m', organizationId: 'org_1', role: 'member' });
-    expect((await app.request('/web/factory/projects', { method: 'POST', headers: json })).status).toBe(200);
+    expect((await app.request('/web/factory/projects/p1/work-items', { method: 'POST', headers: json })).status).toBe(
+      200,
+    );
   });
 
   it('tells the SPA a viewer is read-only', async () => {
@@ -731,7 +752,7 @@ describe('mountFactoryAuth gate: read-only callers', () => {
     expect(refused.status).toBe(403);
     expect(await refused.json()).toEqual({ error: 'forbidden' });
 
-    // The Platform reports a role for the default org only; elsewhere the user is assumed a viewer.
+    // The Platform reports a role for the org signed in on only; elsewhere it can't say, so there's no access.
     mockAuthenticate.mockResolvedValue({
       id: 'user_x',
       organizationId: 'org_1',
@@ -741,7 +762,9 @@ describe('mountFactoryAuth gate: read-only callers', () => {
     const me = (org: string) =>
       app.request('/auth/me', { headers: { Authorization: 'Bearer t', 'X-Mastra-Organization-Id': org } });
     expect((await (await me('org_1')).json()).user.access).toBe('write');
-    expect((await (await me('org_2')).json()).user).toMatchObject({ organizationId: 'org_2', access: 'read' });
+    const elsewhere = await me('org_2');
+    expect(elsewhere.status).toBe(403);
+    expect(await elsewhere.json()).toEqual({ error: 'forbidden' });
     expect((await me('org_other')).status).toBe(403);
   });
 });
@@ -781,17 +804,18 @@ describe('mountFactoryAuth gate: Platform sign-ins', () => {
     return { request };
   }
 
-  it("holds a member to viewer access when the Platform can't say their role in the pinned org", async () => {
+  it("refuses a member whose role in the pinned org the Platform can't say", async () => {
     for (const orgs of [
       () => new Response(null, { status: 503 }),
       () => Response.json({ organizations: [{ id: 'org_pinned', role: null }] }),
       () => Response.json({ organizations: [] }),
     ]) {
       const { request } = pinnedFactory(orgs);
-      expect((await request('GET')).status).toBe(200);
-      const write = await request('POST');
-      expect(write.status).toBe(403);
-      expect(await write.json()).toMatchObject({ error: 'read_only' });
+      for (const method of ['GET', 'POST']) {
+        const refused = await request(method);
+        expect(refused.status).toBe(403);
+        expect(await refused.json()).toEqual({ error: 'forbidden' });
+      }
     }
   });
 
@@ -959,7 +983,8 @@ describe('mountFactoryAuth /auth routes (enabled)', () => {
         name: 'User',
         avatarUrl: 'https://avatars.example/user.png',
         organizationId: 'org_new',
-        access: 'write',
+        // The personal org was just made for them, so it's theirs.
+        access: 'admin',
       },
       provider: 'workos',
     });

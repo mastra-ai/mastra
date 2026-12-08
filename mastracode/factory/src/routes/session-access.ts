@@ -234,13 +234,13 @@ export function createSessionAccessGuard({
     }
     if (readKeyOpens) {
       // Opening a session is how a read-only caller watches one. A read-scoped
-      // key may only attach to a session that exists, on the thread it's on:
-      // naming a thread switches (or creates) the shared session's thread.
-      const exists = async (sessionId: string) =>
-        Boolean((await controller()?.getSession(sessionId)) ?? (await sessions.getBySessionId(sessionId)));
-      const opensExisting =
-        target.sessionIds.length > 0 && (await Promise.all(target.sessionIds.map(exists))).every(Boolean);
-      if ((await bodyValue(ctx, 'threadId')) !== undefined || !opensExisting) {
+      // key may only attach to a session that is running, on the thread it's
+      // on: opening any other starts one (or brings a stored one back), and
+      // naming a thread switches the shared session's thread.
+      const running = async (sessionId: string) => Boolean(await controller()?.getSession(sessionId));
+      const opensRunning =
+        target.sessionIds.length > 0 && (await Promise.all(target.sessionIds.map(running))).every(Boolean);
+      if ((await bodyValue(ctx, 'threadId')) !== undefined || !opensRunning) {
         return c.json(READ_ONLY_REFUSAL, 403);
       }
     }
@@ -272,7 +272,7 @@ export function createSessionAccessGuard({
 /** A Platform API key whose scope lets it read the Factory but not change it. */
 function isReadScopedKey(c: Context): boolean {
   const user = getFactoryAuthUser(c);
-  if (!user?.scopedPermissions) return false;
+  if (!user?.apiKeyPermissions) return false;
   return factoryAccess(factoryAccessSubject(user)) === 'read';
 }
 

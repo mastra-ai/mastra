@@ -1,40 +1,57 @@
 import { describe, expect, it } from 'vitest';
 
-import { factoryAccess, isReadRequest } from './access.js';
+import { allows, factoryAccess, isAdminRequest, isReadRequest } from './access.js';
 
 describe('factoryAccess', () => {
-  it('lets people and unscoped keys change things', () => {
-    expect(factoryAccess({})).toBe('write');
-    expect(factoryAccess({ roles: ['member'] })).toBe('write');
-    expect(factoryAccess({ roles: ['admin'] })).toBe('write');
-    expect(factoryAccess({ roles: ['custom-role'] })).toBe('write');
-  });
-
-  it('lets a viewer look but not change things', () => {
+  it('gives people what their role allows', () => {
     expect(factoryAccess({ roles: ['viewer'] })).toBe('read');
-    // A second, broader role wins.
+    expect(factoryAccess({ roles: ['member'] })).toBe('write');
+    expect(factoryAccess({ roles: ['custom-role'] })).toBe('write');
+    expect(factoryAccess({ roles: ['admin'] })).toBe('admin');
+    expect(factoryAccess({ roles: ['owner'] })).toBe('admin');
+    // The broadest role wins.
     expect(factoryAccess({ roles: ['viewer', 'member'] })).toBe('write');
+    expect(factoryAccess({ roles: ['member', 'admin'] })).toBe('admin');
   });
 
-  it('gives a scoped key what its permissions grant', () => {
-    expect(factoryAccess({ scopedPermissions: ['factory:write'] })).toBe('write');
-    expect(factoryAccess({ scopedPermissions: ['factory:read'] })).toBe('read');
-    // Keys scoped before the Factory had permissions of its own.
-    expect(factoryAccess({ scopedPermissions: ['org:write'] })).toBe('write');
-    expect(factoryAccess({ scopedPermissions: ['org:read'] })).toBe('read');
-    expect(factoryAccess({ scopedPermissions: ['factory:*'] })).toBe('write');
-    expect(factoryAccess({ scopedPermissions: ['*'] })).toBe('write');
+  it("refuses a person whose sign-in couldn't say their role, rather than guessing", () => {
+    expect(factoryAccess({ rolesReported: true })).toBeNull();
+    expect(factoryAccess({ roles: [], rolesReported: true })).toBeNull();
+    // A custom sign-in that never reports roles lets people work; its provider decides who's an admin.
+    expect(factoryAccess({})).toBe('write');
   });
 
-  it('refuses a scoped key whose permissions grant nothing in the Factory', () => {
-    expect(factoryAccess({ scopedPermissions: [] })).toBeNull();
-    expect(factoryAccess({ scopedPermissions: ['agents:read', 'datasets:write'] })).toBeNull();
+  it('makes a factory:write key a master key and a factory:read key a reader', () => {
+    expect(factoryAccess({ apiKeyPermissions: ['factory:write'] })).toBe('admin');
+    expect(factoryAccess({ apiKeyPermissions: ['factory:*'] })).toBe('admin');
+    expect(factoryAccess({ apiKeyPermissions: ['*'] })).toBe('admin');
+    expect(factoryAccess({ apiKeyPermissions: ['factory:read'] })).toBe('read');
+    // Write wins over read.
+    expect(factoryAccess({ apiKeyPermissions: ['factory:read', 'factory:write'] })).toBe('admin');
+  });
+
+  it('refuses a key not scoped to the Factory', () => {
+    expect(factoryAccess({ apiKeyPermissions: [] })).toBeNull();
+    expect(factoryAccess({ apiKeyPermissions: ['agents:read', 'datasets:write'] })).toBeNull();
+    // Org-wide permissions don't reach into the Factory.
+    expect(factoryAccess({ apiKeyPermissions: ['org:read', 'org:write', 'org:*'] })).toBeNull();
     // `factory:readonly` is not `factory:read`, and `fact*` is no wildcard.
-    expect(factoryAccess({ scopedPermissions: ['factory:readonly', 'fact*'] })).toBeNull();
+    expect(factoryAccess({ apiKeyPermissions: ['factory:readonly', 'fact*'] })).toBeNull();
   });
 
-  it('decides a key by its scope, not the member role the Platform reports for it', () => {
-    expect(factoryAccess({ roles: ['member'], scopedPermissions: ['org:read'] })).toBe('read');
+  it('decides a key by its scope, not the role the Platform reports for its owner', () => {
+    expect(factoryAccess({ roles: ['owner'], apiKeyPermissions: ['factory:read'] })).toBe('read');
+    expect(factoryAccess({ roles: ['owner'], apiKeyPermissions: ['agents:read'] })).toBeNull();
+  });
+});
+
+describe('allows', () => {
+  it('ranks read below write below admin', () => {
+    expect(allows('admin', 'write')).toBe(true);
+    expect(allows('write', 'write')).toBe(true);
+    expect(allows('write', 'admin')).toBe(false);
+    expect(allows('read', 'write')).toBe(false);
+    expect(allows(null, 'read')).toBe(false);
   });
 });
 
@@ -73,5 +90,39 @@ describe('isReadRequest', () => {
       expect(isReadRequest('GET', path), path).toBe(false);
     }
     expect(isReadRequest('GET', '/auth/me')).toBe(true);
+  });
+});
+
+describe('isAdminRequest', () => {
+  it("holds changes to the Factory's settings to admins", () => {
+    for (const [method, path] of [
+      ['POST', '/web/factory/projects'],
+      ['PATCH', '/web/factory/projects/p1'],
+      ['DELETE', '/web/factory/projects/p1'],
+      ['PATCH', '/web/factory/projects/p1/environment'],
+      ['POST', '/web/factory/projects/p1/environment/build'],
+      ['PUT', '/web/factory/projects/p1/sandbox-envs/API_KEY'],
+      ['DELETE', '/web/factory/projects/p1/sandbox-envs/API_KEY'],
+      ['POST', '/web/factory/projects/p1/source-control-connections'],
+      ['DELETE', '/web/factory/projects/p1/source-control-connections/c1'],
+      ['POST', '/web/factory/projects/p1/source-control-connections/c1/repositories'],
+      ['PATCH', '/web/factory/projects/p1/repositories/r1'],
+      ['POST', '/web/source-control/projects/p1/settings'],
+    ] as const) {
+      expect(isAdminRequest(method, path), `${method} ${path}`).toBe(true);
+    }
+  });
+
+  it('leaves looking at settings, working in the Factory and personal settings to everyone who writes', () => {
+    for (const [method, path] of [
+      ['GET', '/web/factory/projects/p1'],
+      ['GET', '/web/factory/projects/p1/sandbox-envs'],
+      ['POST', '/web/factory/projects/p1/work-items'],
+      ['POST', '/api/agent-controller/factory/sessions'],
+      ['PUT', '/web/config/default-model'],
+      ['PUT', '/web/config/om/thresholds'],
+    ] as const) {
+      expect(isAdminRequest(method, path), `${method} ${path}`).toBe(false);
+    }
   });
 });

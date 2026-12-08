@@ -45,7 +45,7 @@ export function createWorkosMcpCallerResolver(userManagement: UserManagement): M
         ...(user.email ? { email: user.email } : {}),
         ...(user.profilePictureUrl ? { avatarUrl: user.profilePictureUrl } : {}),
       },
-      access: factoryAccess({ roles }),
+      access: factoryAccess({ roles, rolesReported: true }),
     };
   };
 }

@@ -2,13 +2,16 @@
 '@mastra/factory': minor
 ---
 
-The Factory now honors read-only access. People whose only organization role is `viewer`, and Platform API keys whose scope grants `factory:read` or `org:read` but no write permission, can look at the Factory but not change it.
+The Factory now gives every caller one of three access levels, and refuses what their level doesn't allow:
 
-- **What they can do:** make `GET` requests, open a session to watch it (a read-scoped key only a session that exists, without naming a thread), mark their own attention items read, archived or restored, mark them all read, and dry-run intake. Over MCP they get only the lookup tools.
-- **What they can't:** anything else answers `403 { "error": "read_only" }`, including connecting GitHub or Linear, and Mastra's built-in MCP server when the Factory's own MCP endpoint is off.
-- **Keys:** `factory:write` or `org:write` can change things, even alongside a read permission. A scoped key granting none of these is refused with `403 { "error": "forbidden" }`.
-- **Roles:** when a sign-in reports roles but none for the organization the caller acts in, they're treated as a viewer there; so is a Platform sign-in whose role in the organization Platform couldn't report (a pinned Factory whose role lookup failed). A provider that reports no roles at all still grants write.
+- **Read:** look at the Factory. Readers can make `GET` requests, mark their own attention items read, archived or restored, dry-run intake, and open a session to watch it (a `factory:read` key only a running session, without naming a thread). Over MCP they get only the lookup tools. Anything else answers `403 { "error": "read_only" }`.
+- **Write:** also start sessions, move cards, answer approvals, and change their own settings.
+- **Admin:** also change the Factory's settings: the project, its environment, sandbox variables and source control. Others get `403 { "error": "organization_admin_required" }`.
 
-`GET /auth/me` now reports `user.access` (`read` or `write`) so the UI can hide changes it would refuse.
+**People** get the level of their organization role: `viewer` reads, `admin` and `owner` administer, other roles write. When a Platform or WorkOS sign-in can't say the caller's role in the organization they act in, they're refused with `403 { "error": "forbidden" }` instead of being guessed at. MCP over OAuth acts as the signed-in person.
 
-**Migrating:** viewers and read-scoped keys could change the Factory before; now they get `403`. If a person or integration needs to make changes, an organization admin gives the person a role other than `viewer`, or creates a key scoped to `factory:write`.
+**Platform API keys** need a Factory scope: `factory:read` reads, `factory:write` is a master key with admin access. Keys without a scope, or scoped to anything else (`org:read` and `org:write` included), are refused with `403 { "error": "forbidden" }`.
+
+`GET /auth/me` now reports `user.access` (`read`, `write` or `admin`) so the UI can hide changes it would refuse.
+
+**Migrating:** recreate Platform API keys used with the Factory with a `factory:read` or `factory:write` scope; unscoped and `org:*` keys stop working. Viewers can no longer change things, and members can no longer change the Factory's project, environment, sandbox variables or source control. Give people who need those an `admin` role.

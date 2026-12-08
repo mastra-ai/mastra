@@ -104,7 +104,11 @@ export function createMcpTokenVerifier(options: {
         : typeof payload.role === 'string'
           ? [payload.role]
           : [];
-      return { userId: payload.sub, ...(orgId ? { orgId } : {}), access: factoryAccess({ roles }) };
+      return {
+        userId: payload.sub,
+        ...(orgId ? { orgId } : {}),
+        access: factoryAccess({ roles, rolesReported: true }),
+      };
     } catch (error) {
       // A bad token is refused; keys that can't be fetched or read are an outage.
       if (

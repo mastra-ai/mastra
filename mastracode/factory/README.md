@@ -1660,14 +1660,19 @@ claude mcp add --transport http factory https://<your-factory>/api/mcp \
   --header "Authorization: Bearer $MASTRA_API_KEY"
 ```
 
-#### Read-only access
+#### Access levels
 
-Some callers can look at the Factory but not change it, in the web UI and over this endpoint alike:
+Every caller gets one of three levels, in the web UI and over this endpoint alike:
 
-- **Viewers**: people whose only role in the organization is `viewer` can read. Members, admins and custom roles can change things. Access comes from the roles your auth provider reports: a provider that reports none, such as a custom provider or WorkOS without memberships, gives everyone write access. When a caller acts in an organization whose role their sign-in didn't report (a Platform user switching away from their default organization with `X-Mastra-Organization-Id`), they're treated as a viewer there. So is a Platform sign-in without a role in the organization it acts in: a Factory pinned to an organization asks Platform for the user's role there, and if that lookup fails or names no role, the user can only read until it succeeds.
-- **Scoped Platform API keys**: a key created with a permission scope gets what the scope grants. `factory:write` (or `org:write`) can change things, `factory:read` (or `org:read`) without either of those can only read (wildcards count: `*`, `factory:*` and `org:*` grant write), and a scope with none of these can't use the Factory at all (`403 { "error": "forbidden" }`, `GET /auth/me` included). Unscoped keys act as a member.
+- **Read**: look at the Factory.
+- **Write**: also work in it: start sessions, move cards, answer approvals, and change their own settings (their default model, model packs, memory settings, personal keys).
+- **Admin**: also change the Factory's settings: the project, its environment, sandbox variables and source control, intake routes, boards, organization-wide model keys and integration settings. Anyone else gets `403 { "error": "organization_admin_required" }` for these.
 
-A read-only caller can make `GET` requests, open a session to watch it (a read-scoped key only a session that exists, without naming a thread), mark their own attention items read, archived or restored, mark them all read, dry-run intake, and send the web UI's activity telemetry. They can't connect GitHub or Linear. Anything else answers `403 { "error": "read_only" }`. Over this endpoint they get the lookup tools alone (`factory_list_work_items`, `factory_inspect_work_item`, `factory_list_attention`, `factory_list_audit_events`, `search`, `fetch`). With the Factory's MCP endpoint off, they can't use Mastra's built-in MCP server at `/api/mcp`. `GET /auth/me` reports `user.access` as `read` or `write`.
+**People** get the level of their role in the organization they act in: `viewer` reads, `admin` and `owner` administer, and any other role writes. Someone without an organization works in a personal one they own. Platform and WorkOS sign-ins report roles, so when one can't say a caller's role in the organization they act in (a Platform user switching organizations with `X-Mastra-Organization-Id`, a pinned Factory whose role lookup failed, or a WorkOS membership lookup that failed), the caller is refused with `403 { "error": "forbidden" }` rather than given a guess. A custom provider that reports no roles gives everyone write, and decides who's an admin. When you sign in to this endpoint with OAuth, it acts as you.
+
+**Platform API keys** need a scope for the Factory: `factory:read` reads, and `factory:write` is a master key with admin access (wildcards count: `*` and `factory:*` grant `factory:write`, which wins over `factory:read`). A key without a scope, or whose scope grants neither (`org:read` and `org:write` included), is refused with `403 { "error": "forbidden" }`, `GET /auth/me` included.
+
+A reader can make `GET` requests, mark their own attention items read, archived or restored, mark them all read, dry-run intake, and send the web UI's activity telemetry. A person who reads can open a session to watch it; a `factory:read` key only a session that's running, without naming a thread. Readers can't connect GitHub or Linear. Anything else answers `403 { "error": "read_only" }`. Over this endpoint they get the lookup tools alone (`factory_list_work_items`, `factory_inspect_work_item`, `factory_list_attention`, `factory_list_audit_events`, `search`, `fetch`). With the Factory's MCP endpoint off, they can't use Mastra's built-in MCP server at `/api/mcp`. `GET /auth/me` reports `user.access` as `read`, `write` or `admin`.
 
 To connect a client:
 

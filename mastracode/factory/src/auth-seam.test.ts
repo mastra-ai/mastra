@@ -387,6 +387,51 @@ describe('mountFactoryAuth with an explicit custom provider', () => {
   });
 });
 
+describe('Factory route auth admin checks', () => {
+  async function isAdmin(user: Record<string, unknown>, providerSaysAdmin = true, organizationId = 'org_1') {
+    const providerIsAdmin = vi.fn(async () => providerSaysAdmin);
+    const provider = fakeProvider({
+      authenticateToken: vi.fn(async () => user),
+      ensureOrganization: vi.fn(async () => 'org_1'),
+      isOrganizationAdmin: providerIsAdmin,
+    });
+    const auth = createFactoryRouteAuth(provider);
+    const app = new Hono();
+    app.get('/web/admin', async c => c.json({ admin: await auth.isOrganizationAdmin(c, organizationId) }));
+    const res = await app.request('/web/admin', { headers: { Authorization: 'Bearer t' } });
+    return {
+      admin: ((await res.json()) as { admin: boolean }).admin,
+      askedProvider: providerIsAdmin.mock.calls.length > 0,
+    };
+  }
+
+  it('makes a factory:write key an admin and a factory:read key never one', async () => {
+    const key = (permissions: string[]) => ({
+      id: 'key_1',
+      organizationId: 'org_1',
+      role: 'member',
+      apiKey: { id: 'key_1', scope: { permissions } },
+    });
+    expect(await isAdmin(key(['factory:write']), false)).toEqual({ admin: true, askedProvider: false });
+    expect(await isAdmin(key(['factory:read']))).toEqual({ admin: false, askedProvider: false });
+  });
+
+  it("decides a person by the role their sign-in reports, and doesn't ask the provider again", async () => {
+    const person = (role: string) => ({ id: 'user_1', organizationId: 'org_1', role });
+    expect(await isAdmin(person('owner'), false)).toEqual({ admin: true, askedProvider: false });
+    expect(await isAdmin(person('admin'), false)).toEqual({ admin: true, askedProvider: false });
+    expect(await isAdmin(person('member'))).toEqual({ admin: false, askedProvider: false });
+    expect(await isAdmin(person('viewer'))).toEqual({ admin: false, askedProvider: false });
+  });
+
+  it('lets a provider that reports no roles say who is an admin, in the org the caller acts in only', async () => {
+    const person = { id: 'user_1', organizationId: 'org_1' };
+    expect(await isAdmin(person, true)).toEqual({ admin: true, askedProvider: true });
+    expect(await isAdmin(person, false)).toEqual({ admin: false, askedProvider: true });
+    expect((await isAdmin(person, true, 'org_2')).admin).toBe(false);
+  });
+});
+
 describe('buildAuthRoutes', () => {
   it('derives SSO routes plus /auth/me as unauthenticated apiRoutes', () => {
     const routes = buildAuthRoutes(fakeProvider(ssoCapability()));
