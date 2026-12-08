@@ -2,7 +2,7 @@ import { afterEach, describe, expect, it } from 'vitest';
 import { z } from 'zod/v4';
 import { createScorer } from '../../../../evals/base';
 import { Mastra } from '../../../../mastra';
-import { MASTRA_RESOURCE_ID_KEY } from '../../../../request-context';
+import { MASTRA_RESOURCE_ID_KEY, MASTRA_THREAD_ID_KEY } from '../../../../request-context';
 import { InMemoryStore } from '../../../../storage';
 import { createStep, createWorkflow } from '../../../../workflows';
 import { EXPERIMENT_TURNS_INVALID, EXPERIMENT_TURNS_REQUIRE_MEMORY } from '../../index';
@@ -379,6 +379,34 @@ describe.each(CONVERSATION_PATHS)('Experiment scenario: multi-turn conversation 
       expect(promptsSent(model)).toEqual([]);
     },
   );
+
+  /**
+   * A thread the request context names outlives the run: a retry, or the next item, would
+   * replay its turns on a thread that already holds earlier ones, and see them.
+   */
+  it.each([
+    ['with a resource id', 'user-1'],
+    ['with an empty resource id', ''],
+  ])('refuses to replay a conversation on a thread the request context names, %s', async (_case, resourceId) => {
+    const model = conversationModel();
+
+    const { results } = await runConversationScenario({
+      path,
+      model,
+      maxRetries: 2,
+      items: [
+        {
+          input: conversation('Hello', 'Bye'),
+          requestContext: { [MASTRA_THREAD_ID_KEY]: 'shared-thread', [MASTRA_RESOURCE_ID_KEY]: resourceId },
+        },
+      ],
+    });
+
+    expect(results[0]!.error?.code).toBe(EXPERIMENT_TURNS_REQUIRE_MEMORY);
+    expect(results[0]!.error?.message).toMatch(/thread/i);
+    expect(results[0]!.retryCount).toBe(0);
+    expect(promptsSent(model)).toEqual([]);
+  });
 });
 
 describe('Experiment scenario: turns on a workflow target', () => {

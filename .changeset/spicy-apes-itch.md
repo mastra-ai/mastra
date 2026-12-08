@@ -16,7 +16,7 @@ const { results } = await dataset.startExperiment({ targetType: 'agent', targetI
 
 **How it behaves**
 
-- Items are checked against a versioned schema (`experimentTurnsInputSchema`, exported from `@mastra/core/datasets`) when they run. An invalid item fails without calling the agent and is not retried. So does an item whose turns can't share a memory thread: the agent has no memory, or the request context opts out of it with an empty resource id.
+- Items are checked against a versioned schema (`experimentTurnsInputSchema`, exported from `@mastra/core/datasets`) when they run. An invalid item fails without calling the agent and is not retried. So does an item whose turns can't share a memory thread of their own: the agent has no memory, or the request context sets an empty resource id or names a thread.
 - Item tool mocks are consumed in order across the whole conversation, and `itemTimeout` covers the whole conversation.
 - When a turn fails, the item fails and keeps the turns that ran: the failed turn is last, with its error and trace id. A retry replays the conversation from the first turn.
 - When `itemTimeout` ends the conversation, the item keeps the turns that finished and the turn that was interrupted, with its trace id.

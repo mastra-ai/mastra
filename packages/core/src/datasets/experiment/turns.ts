@@ -9,7 +9,10 @@ export const EXPERIMENT_TURNS_VERSION = 1;
 
 /** A multi-turn item doesn't match the contract. Deterministic, so never retried. */
 export const EXPERIMENT_TURNS_INVALID = 'EXPERIMENT_TURNS_INVALID';
-/** A multi-turn item ran against an agent without memory, so its turns couldn't share a conversation. */
+/**
+ * A multi-turn item's turns couldn't share a memory thread of their own: the agent has no
+ * memory, or the request context sets an empty resource id or names a thread.
+ */
 export const EXPERIMENT_TURNS_REQUIRE_MEMORY = 'EXPERIMENT_TURNS_REQUIRE_MEMORY';
 
 const versionSchema = z.literal(EXPERIMENT_TURNS_VERSION, {

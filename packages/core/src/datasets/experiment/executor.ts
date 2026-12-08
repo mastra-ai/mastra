@@ -524,8 +524,8 @@ async function executeAgent(
  * each turn's reply as a single-turn item would.
  *
  * The item is checked against the turns contract first; an invalid item, an agent without
- * memory, or a request context that opts out of the memory thread fails without calling
- * the agent. When a turn fails the conversation stops there: the item fails and keeps the
+ * memory, or a request context that opts out of the run's memory thread (an empty resource
+ * id, or a thread of its own) fails without calling the agent. When a turn fails the conversation stops there: the item fails and keeps the
  * turns that ran, the failed one last with its error. The item's trace is the first turn's;
  * each turn's own trace id is on its output, so every turn's trace can be found and is
  * deleted with the experiment.
@@ -570,14 +570,17 @@ async function executeAgentTurns(
     unmockedToolPolicy,
     agentModel,
   });
-  // Turns share the conversation through one memory thread: the one the run creates for the
-  // item, or the one the request context names. An empty or null resource id opts out of the
-  // first, which would leave every turn on its own, blind to the turns before it.
-  if (!run.memoryOption && !requestContext?.[MASTRA_THREAD_ID_KEY]) {
+  // Turns share the conversation through the memory thread the run creates for the item, so
+  // every attempt starts on an empty thread. A thread the request context names outlives the
+  // attempt: a retry, or another item, would replay its turns after earlier ones. An empty or
+  // null resource id opts out of the thread, which would leave every turn on its own.
+  if (!run.memoryOption) {
     return {
       output: null,
       error: {
-        message: `The request context sets an empty resource id ("${MASTRA_RESOURCE_ID_KEY}"), which opts out of the memory thread a multi-turn item needs to share the conversation across turns. Remove that key or set a resource id.`,
+        message: requestContext?.[MASTRA_THREAD_ID_KEY]
+          ? `The request context names a memory thread ("${MASTRA_THREAD_ID_KEY}"). A multi-turn item replays its conversation on a thread of its own, so that a retry or another item never sees earlier turns. Remove that key.`
+          : `The request context sets an empty resource id ("${MASTRA_RESOURCE_ID_KEY}"), which opts out of the memory thread a multi-turn item needs to share the conversation across turns. Remove that key or set a resource id.`,
         code: EXPERIMENT_TURNS_REQUIRE_MEMORY,
       },
       traceId: null,
