@@ -374,6 +374,40 @@ describe('agent-controller routes', () => {
       expect(state.threadId).toBe('lost-thread');
     });
 
+    it('rebuilds a session named after its first thread with the settings it changed on another thread', async () => {
+      const storage = new InMemoryStore();
+      const before = makeControllerOn(storage);
+      await before.init();
+      // Many sessions share one resource; each starts on a thread named after itself.
+      const other = await before.createSession({
+        resourceId: 'shared',
+        id: 'other',
+        ownerId: before.id,
+        threadId: 'other',
+      });
+      const session = await before.createSession({
+        resourceId: 'shared',
+        id: 'sess',
+        ownerId: before.id,
+        threadId: 'sess',
+      });
+      await session.thread.create();
+      await session.state.set({ yolo: false } as any);
+      await other.thread.create();
+
+      const controller = makeControllerOn(storage);
+      const restarted = new Mastra({ agentControllers: { code: controller }, storage });
+      const state = (await GET_AGENT_CONTROLLER_SESSION_STATE_ROUTE.handler({
+        mastra: restarted,
+        controllerId: 'code',
+        sessionId: 'sess',
+      } as any)) as { threadId: string };
+
+      // It resumes on its own thread, as before; that thread holds the session's settings.
+      expect(state.threadId).toBe('sess');
+      expect((await controller.getSession('sess'))?.state.get()).toMatchObject({ yolo: false });
+    });
+
     it('returns 404 instead of starting a session that was never created', async () => {
       const controller = mastra.getAgentController('code')!;
 

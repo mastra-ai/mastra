@@ -1,0 +1,401 @@
+/**
+ * COR-1681: a session's Auto-approve (`yolo`) and `smartEditing` choices must
+ * survive the session being rebuilt (restart, idle unload, another worker) and
+ * must not turn back on when the session moves to a new or another thread.
+ *
+ * Each "host" is a fresh Agent + AgentController + Mastra over one shared store,
+ * which is what a restart or a second worker looks like to the controller.
+ */
+import { MockLanguageModelV2, convertArrayToReadableStream } from '@internal/ai-sdk-v5/test';
+import { afterEach, describe, expect, it, vi } from 'vitest';
+import { z } from 'zod/v4';
+
+import { Agent } from '../../agent';
+import { agentThreadStreamRuntime } from '../../agent/thread-stream-runtime';
+import { InMemoryServerCache } from '../../cache';
+import { EventEmitterPubSub } from '../../events';
+import { Mastra } from '../../mastra';
+import { MockMemory } from '../../memory/mock';
+import { InMemoryStore } from '../../storage/mock';
+import { createTool } from '../../tools';
+import { AgentController } from '../agent-controller';
+import type { Session } from '../session';
+import { createMockWorkspace } from '../test-utils';
+import type { AgentControllerEvent } from '../types';
+
+type State = { yolo?: boolean; smartEditing?: boolean };
+
+const usage = { inputTokens: 1, outputTokens: 1, totalTokens: 2 };
+const SESSION_ID = 'auto-approve-session';
+const RESOURCE_ID = 'auto-approve-user';
+
+function model() {
+  let call = 0;
+  return new MockLanguageModelV2({
+    doStream: async ({ prompt }) => {
+      const answered = prompt.at(-1)?.role === 'tool';
+      const parts = answered
+        ? [
+            { type: 'text-start' as const, id: 't' },
+            { type: 'text-delta' as const, id: 't', delta: 'done' },
+            { type: 'text-end' as const, id: 't' },
+            { type: 'finish' as const, finishReason: 'stop' as const, usage },
+          ]
+        : [
+            { type: 'tool-call' as const, toolCallId: `call-${++call}`, toolName: 'lookup', input: '{"q":"x"}' },
+            { type: 'finish' as const, finishReason: 'tool-calls' as const, usage },
+          ];
+      return {
+        rawCall: { rawPrompt: null, rawSettings: {} },
+        warnings: [],
+        stream: convertArrayToReadableStream([
+          { type: 'stream-start' as const, warnings: [] },
+          { type: 'response-metadata' as const, id: 'r', modelId: 'mock', timestamp: new Date(0) },
+          ...parts,
+        ]),
+      };
+    },
+  });
+}
+
+type Engine = 'plain' | 'native evented';
+
+function backend(engine: Engine) {
+  const storage = new InMemoryStore();
+  const executed: string[] = [];
+  const hosts: Array<{ mastra: Mastra; controller: AgentController<State> }> = [];
+
+  /** Boot a fresh host (a restart, or another worker) over the shared store. */
+  const host = async ({
+    channelAutoApprove = false,
+    toolRequiresApproval = true,
+  }: { channelAutoApprove?: boolean; toolRequiresApproval?: boolean } = {}) => {
+    const lookup = createTool({
+      id: 'lookup',
+      description: 'look something up',
+      inputSchema: z.object({ q: z.string() }),
+      requireApproval: toolRequiresApproval,
+      execute: async () => {
+        executed.push('lookup');
+        return { found: true };
+      },
+    });
+    const agent = new Agent({
+      id: 'approval-agent',
+      name: 'approval-agent',
+      instructions: 'test',
+      model: model(),
+      memory: new MockMemory({ storage }),
+      tools: { lookup },
+      ...(engine === 'native evented' && { durable: { executionEngine: 'evented' as const } }),
+    });
+    const controller = new AgentController<State>({
+      workspace: createMockWorkspace(),
+      id: 'approval-controller',
+      // Mastra Code's default: a fresh session auto-approves.
+      initialState: { yolo: true, smartEditing: true },
+      modes: [{ id: 'default', name: 'Default', default: true, agent, defaultModelId: 'mock-model' }],
+      ...(channelAutoApprove && { channels: { adapters: { slack: { name: 'slack', userName: 'bot' } as any } } }),
+    });
+    const mastra = new Mastra({
+      agents: { agent },
+      agentControllers: { controller },
+      storage,
+      cache: new InMemoryServerCache(),
+      pubsub: new EventEmitterPubSub(),
+      logger: false,
+    });
+    await controller.init();
+    await mastra.startWorkers();
+    if (channelAutoApprove) {
+      // What an inbound message from an adapter that can't render approval
+      // buttons records: this resource's runs auto-approve.
+      (controller.getChannels() as unknown as { autoApproveResourceIds: Set<string> }).autoApproveResourceIds.add(
+        RESOURCE_ID,
+      );
+    }
+    hosts.push({ mastra, controller });
+    return controller;
+  };
+
+  /** Send a message that calls a `requireApproval` tool; report whether it asked or ran. */
+  const callTool = async (session: Session<State>): Promise<'asked' | 'ran'> => {
+    const before = executed.length;
+    const events: AgentControllerEvent[] = [];
+    const unsubscribe = session.subscribe(event => void events.push(event));
+    try {
+      void session.sendMessage({ content: 'use the tool' }).catch(() => {});
+      await vi.waitFor(
+        () =>
+          expect(
+            events.some(event => event.type === 'tool_approval_required') ||
+              events.some(event => event.type === 'agent_end'),
+          ).toBe(true),
+        { timeout: 10_000 },
+      );
+      const asked = events.find(event => event.type === 'tool_approval_required') as { toolCallId: string } | undefined;
+      if (asked) {
+        // Parked: no effect yet. Approving is what runs it.
+        expect(executed.length).toBe(before);
+        expect(session.respondToToolApproval({ decision: 'approve', toolCallId: asked.toolCallId })).toMatchObject({
+          accepted: true,
+        });
+        await vi.waitFor(() => expect(events.some(event => event.type === 'agent_end')).toBe(true), {
+          timeout: 10_000,
+        });
+        expect(executed.length).toBe(before + 1);
+        return 'asked';
+      }
+      if (executed.length === before) throw new Error('turn ended without asking or running the tool');
+      return 'ran';
+    } finally {
+      unsubscribe();
+    }
+  };
+
+  const stop = async () => {
+    for (const { mastra } of hosts) await mastra.stopWorkers().catch(() => {});
+  };
+
+  return { host, callTool, stop, storage };
+}
+
+afterEach(() => {
+  agentThreadStreamRuntime.resetForTests();
+});
+
+describe.each(['plain', 'native evented'] as const)('Auto-approve persistence (%s)', engine => {
+  it('stays off after a restart', async () => {
+    const env = backend(engine);
+    try {
+      const first = await (await env.host()).createSession({ id: SESSION_ID, ownerId: 'o', resourceId: RESOURCE_ID });
+      await first.state.set({ yolo: false, smartEditing: false });
+      const threadId = first.thread.requireId();
+
+      agentThreadStreamRuntime.resetForTests();
+      const restarted = await (
+        await env.host()
+      ).createSession({ id: SESSION_ID, ownerId: 'o', resourceId: RESOURCE_ID, threadId });
+
+      expect(await env.callTool(restarted)).toBe('asked');
+      expect(restarted.state.get()).toMatchObject({ yolo: false, smartEditing: false });
+    } finally {
+      await env.stop();
+    }
+  }, 30_000);
+
+  it('stays off after an idle unload on the same host', async () => {
+    const env = backend(engine);
+    try {
+      const controller = await env.host();
+      const first = await controller.createSession({ id: SESSION_ID, ownerId: 'o', resourceId: RESOURCE_ID });
+      await first.state.set({ yolo: false, smartEditing: false });
+      const threadId = first.thread.requireId();
+
+      await controller.deleteSession({ sessionId: SESSION_ID });
+      const reloaded = await controller.createSession({
+        id: SESSION_ID,
+        ownerId: 'o',
+        resourceId: RESOURCE_ID,
+        threadId,
+      });
+
+      expect(await env.callTool(reloaded)).toBe('asked');
+      expect(reloaded.state.get()).toMatchObject({ yolo: false, smartEditing: false });
+    } finally {
+      await env.stop();
+    }
+  }, 30_000);
+
+  it('stays off when resumed without a thread id (latest thread)', async () => {
+    const env = backend(engine);
+    try {
+      const first = await (await env.host()).createSession({ id: SESSION_ID, ownerId: 'o', resourceId: RESOURCE_ID });
+      await first.state.set({ yolo: false });
+
+      agentThreadStreamRuntime.resetForTests();
+      const resumed = await (
+        await env.host()
+      ).createSession({ id: SESSION_ID, ownerId: 'o', resourceId: RESOURCE_ID, resumeOnly: true });
+
+      expect(await env.callTool(resumed)).toBe('asked');
+      expect(resumed.state.get().yolo).toBe(false);
+    } finally {
+      await env.stop();
+    }
+  }, 30_000);
+
+  it('stays off on a new thread and after switching threads in a live session', async () => {
+    const env = backend(engine);
+    try {
+      const session = await (await env.host()).createSession({ id: SESSION_ID, ownerId: 'o', resourceId: RESOURCE_ID });
+      const threadA = session.thread.requireId();
+      await session.state.set({ yolo: false, smartEditing: false });
+
+      await session.thread.create();
+      expect(await env.callTool(session)).toBe('asked');
+      expect(session.state.get()).toMatchObject({ yolo: false, smartEditing: false });
+
+      await session.thread.switch({ threadId: threadA });
+      expect(await env.callTool(session)).toBe('asked');
+      expect(session.state.get()).toMatchObject({ yolo: false, smartEditing: false });
+    } finally {
+      await env.stop();
+    }
+  }, 30_000);
+
+  it('stays off after a rebuild onto a thread created after turning it off', async () => {
+    const env = backend(engine);
+    try {
+      const first = await (await env.host()).createSession({ id: SESSION_ID, ownerId: 'o', resourceId: RESOURCE_ID });
+      await first.state.set({ yolo: false, smartEditing: false });
+      const threadB = (await first.thread.create()).id;
+
+      agentThreadStreamRuntime.resetForTests();
+      const rebuilt = await (
+        await env.host()
+      ).createSession({ id: SESSION_ID, ownerId: 'o', resourceId: RESOURCE_ID, threadId: threadB });
+
+      expect(await env.callTool(rebuilt)).toBe('asked');
+      expect(rebuilt.state.get()).toMatchObject({ yolo: false, smartEditing: false });
+    } finally {
+      await env.stop();
+    }
+  }, 30_000);
+
+  it('stays off after a rebuild onto a thread the session switched back to', async () => {
+    const env = backend(engine);
+    try {
+      const first = await (await env.host()).createSession({ id: SESSION_ID, ownerId: 'o', resourceId: RESOURCE_ID });
+      const threadA = first.thread.requireId();
+      await first.thread.create();
+      // Turned off while on B; A was last written while auto-approve was on.
+      await first.state.set({ yolo: false, smartEditing: false });
+      await first.thread.switch({ threadId: threadA });
+
+      agentThreadStreamRuntime.resetForTests();
+      const rebuilt = await (
+        await env.host()
+      ).createSession({ id: SESSION_ID, ownerId: 'o', resourceId: RESOURCE_ID, threadId: threadA });
+
+      expect(await env.callTool(rebuilt)).toBe('asked');
+      expect(rebuilt.state.get()).toMatchObject({ yolo: false, smartEditing: false });
+    } finally {
+      await env.stop();
+    }
+  }, 30_000);
+
+  // How Factory reopens a session (e.g. starting its sandbox): always on the
+  // thread named after the session, even after the session moved elsewhere.
+  it('stays off after a rebuild onto its own thread when it was turned off on another thread', async () => {
+    const env = backend(engine);
+    try {
+      const first = await (
+        await env.host()
+      ).createSession({ id: SESSION_ID, ownerId: 'o', resourceId: RESOURCE_ID, threadId: SESSION_ID });
+      await first.thread.create();
+      await first.state.set({ yolo: false, smartEditing: false });
+
+      agentThreadStreamRuntime.resetForTests();
+      const rebuilt = await (
+        await env.host()
+      ).createSession({ id: SESSION_ID, ownerId: 'o', resourceId: RESOURCE_ID, threadId: SESSION_ID });
+
+      expect(rebuilt.thread.requireId()).toBe(SESSION_ID);
+      expect(await env.callTool(rebuilt)).toBe('asked');
+      expect(rebuilt.state.get()).toMatchObject({ yolo: false, smartEditing: false });
+    } finally {
+      await env.stop();
+    }
+  }, 30_000);
+
+  // Limit for a session with no thread named after it: the session left A
+  // before turning auto-approve off on B and never rebound A, so A still holds
+  // the old value, and a fresh session explicitly opened on A reads it.
+  it.fails('stays off after a rebuild onto a thread left before turning it off', async () => {
+    const env = backend(engine);
+    try {
+      const first = await (await env.host()).createSession({ id: SESSION_ID, ownerId: 'o', resourceId: RESOURCE_ID });
+      const threadA = first.thread.requireId();
+      await first.thread.create();
+      await first.state.set({ yolo: false });
+
+      agentThreadStreamRuntime.resetForTests();
+      const rebuilt = await (
+        await env.host()
+      ).createSession({ id: SESSION_ID, ownerId: 'o', resourceId: RESOURCE_ID, threadId: threadA });
+
+      expect(await env.callTool(rebuilt)).toBe('asked');
+    } finally {
+      await env.stop();
+    }
+  }, 30_000);
+
+  // A board run is a new session: it must keep the default even when another
+  // session on the same resource turned auto-approve off.
+  it('a new session on the same resource keeps the default auto-approve', async () => {
+    const env = backend(engine);
+    try {
+      const host = await env.host();
+      const first = await host.createSession({ id: SESSION_ID, ownerId: 'o', resourceId: RESOURCE_ID });
+      await first.state.set({ yolo: false, smartEditing: false });
+
+      agentThreadStreamRuntime.resetForTests();
+      const other = await (
+        await env.host()
+      ).createSession({ id: 'board-run', ownerId: 'o', resourceId: RESOURCE_ID, resumeLatestThread: false });
+
+      expect(other.state.get()).toMatchObject({ yolo: true, smartEditing: true });
+      expect(await env.callTool(other)).toBe('ran');
+      expect(first.state.get()).toMatchObject({ yolo: false, smartEditing: false });
+    } finally {
+      await env.stop();
+    }
+  }, 30_000);
+
+  // Channel auto-approve lifts the session's approval requirement for ordinary
+  // tools (as in the channels suite); it does not override a tool's own
+  // `requireApproval`, which is unchanged by COR-1681.
+  it('channel auto-approve still skips approval after a rebuild with auto-approve off', async () => {
+    const env = backend(engine);
+    try {
+      const first = await (await env.host()).createSession({ id: SESSION_ID, ownerId: 'o', resourceId: RESOURCE_ID });
+      await first.state.set({ yolo: false });
+      const threadId = first.thread.requireId();
+
+      agentThreadStreamRuntime.resetForTests();
+      const rebuilt = await (
+        await env.host({ channelAutoApprove: true, toolRequiresApproval: false })
+      ).createSession({ id: SESSION_ID, ownerId: 'o', resourceId: RESOURCE_ID, threadId });
+
+      expect(rebuilt.state.get().yolo).toBe(false);
+      expect(await env.callTool(rebuilt)).toBe('ran');
+    } finally {
+      await env.stop();
+    }
+  }, 30_000);
+
+  it('a rebuilt session that turns auto-approve back on keeps it on', async () => {
+    const env = backend(engine);
+    try {
+      const first = await (await env.host()).createSession({ id: SESSION_ID, ownerId: 'o', resourceId: RESOURCE_ID });
+      await first.state.set({ yolo: false });
+      const threadId = first.thread.requireId();
+
+      agentThreadStreamRuntime.resetForTests();
+      const second = await (
+        await env.host()
+      ).createSession({ id: SESSION_ID, ownerId: 'o', resourceId: RESOURCE_ID, threadId });
+      await second.state.set({ yolo: true });
+
+      agentThreadStreamRuntime.resetForTests();
+      const third = await (
+        await env.host()
+      ).createSession({ id: SESSION_ID, ownerId: 'o', resourceId: RESOURCE_ID, threadId });
+      expect(third.state.get().yolo).toBe(true);
+      expect(await env.callTool(third)).toBe('ran');
+    } finally {
+      await env.stop();
+    }
+  }, 30_000);
+});

@@ -162,6 +162,15 @@ export const ABORTED_BY_USER_REASON = 'Aborted by the user';
  * in-memory only).
  */
 const PERSISTED_STATE_KEYS = ['thinkingLevel', 'notifications', 'permissionRules'] as const;
+/**
+ * Session-wide preferences (not thread-derived). A live session keeps its value
+ * across new threads and thread switches. The thread named after the session
+ * (`threadId === sessionId`), when it exists, is the session's record: every
+ * change is written there, and a freshly built session restores from it whichever
+ * thread it binds. The value is also mirrored onto every thread the session
+ * writes or binds, for sessions without such a thread.
+ */
+const SESSION_PERSISTED_STATE_KEYS = ['yolo', 'smartEditing'] as const;
 const OM_STATE_KEYS = [
   'observerModelId',
   'reflectorModelId',
@@ -287,6 +296,7 @@ const RESERVED_THREAD_METADATA_KEYS = [
   'ownerId',
   'createdBy',
   ...PERSISTED_STATE_KEYS,
+  ...SESSION_PERSISTED_STATE_KEYS,
 ] as const;
 
 /** Packages that cannot import the list as a value pin their copy to it with `satisfies Record<ReservedThreadMetadataKey, true>`. */
@@ -619,6 +629,9 @@ export class SessionThread {
   /** Serializes create/clone/switch/delete so bindings and locks commit in call order. */
   #lifecycleQueue: Promise<void> | undefined;
   #hasBoundThread = false;
+  // Session-wide preferences are restored from the first thread this session
+  // binds; later binds mirror the live values onto the thread instead.
+  #sessionPreferencesRestored = false;
 
   constructor(getResourceId: () => string) {
     this.#getResourceId = getResourceId;
@@ -633,6 +646,27 @@ export class SessionThread {
   connect(store: ThreadDataStore | undefined, session: Session): void {
     this.#store = store;
     this.#session = session;
+  }
+
+  /**
+   * The thread named after this session when it exists under the session's resource: the session's
+   * record for session-wide preferences. Read failures count as absent.
+   */
+  async #sessionRecordThread(): Promise<{ id: string; metadata?: Record<string, unknown> } | undefined> {
+    if (!this.#store?.hasStorage()) return undefined;
+    try {
+      const thread = await this.#store.getById({ threadId: this.#owner.identity.getId() });
+      return thread?.resourceId === this.#getResourceId() ? thread : undefined;
+    } catch {
+      return undefined;
+    }
+  }
+
+  /** Write a session-wide preference to the session's record thread when the session is on another thread. */
+  async persistSessionPreference({ threadId, key, value }: { threadId: string; key: string; value: unknown }) {
+    if (threadId === this.#owner.identity.getId()) return;
+    const record = await this.#sessionRecordThread();
+    if (record) await this.setSettingOn({ threadId: record.id, key, value });
   }
 
   /** The owning session, throwing when accessed before {@link connect}. */
@@ -1158,12 +1192,16 @@ export class SessionThread {
       (preserveStartupSelection ? session.model.get() : session.model.getDefault()) || mode.defaultModelId;
 
     const metadata: Record<string, unknown> = { [MODE_ID_KEY]: modeId };
+    const state = session.state.get() as Record<string, unknown>;
     if (preserveStartupSelection) {
-      const state = session.state.get() as Record<string, unknown>;
       for (const key of threadDerivedStateKeys(state)) {
         if (state[key] !== undefined) metadata[key] = state[key];
       }
     }
+    for (const key of SESSION_PERSISTED_STATE_KEYS) {
+      if (state[key] !== undefined) metadata[key] = state[key];
+    }
+    this.#sessionPreferencesRestored = true;
     if (modelId) {
       metadata.currentModelId = modelId;
       metadata[MODEL_PERSISTENCE_VERSION_KEY] = MODEL_PERSISTENCE_VERSION;
@@ -1738,6 +1776,42 @@ export class SessionThread {
           );
         } catch {
           // Persisted preference no longer valid for the current state schema.
+        }
+        if (!this.#isCurrentBinding(threadId, bindingGeneration)) return;
+      }
+
+      if (!this.#sessionPreferencesRestored) {
+        // The session's record thread wins over whichever thread this rebuild bound: the session may have
+        // changed a preference while on another thread, leaving this thread's copy stale.
+        const record = threadId === session.identity.getId() ? undefined : await this.#sessionRecordThread();
+        if (!this.#isCurrentBinding(threadId, bindingGeneration)) return;
+        const restored: Record<string, unknown> = {};
+        for (const key of SESSION_PERSISTED_STATE_KEYS) {
+          const value = record?.metadata?.[key] ?? meta?.[key];
+          if (value !== undefined) restored[key] = value;
+        }
+        if (Object.keys(restored).length > 0) {
+          try {
+            await (session.state as SessionState).hydrate(restored, () =>
+              this.#isCurrentBinding(threadId, bindingGeneration),
+            );
+          } catch {
+            // Persisted preference no longer valid for the current state schema.
+          }
+        }
+        if (!this.#isCurrentBinding(threadId, bindingGeneration)) return;
+        this.#sessionPreferencesRestored = true;
+      }
+      const liveState = session.state.get() as Record<string, unknown>;
+      const mirrored: Record<string, unknown> = {};
+      for (const key of SESSION_PERSISTED_STATE_KEYS) {
+        if (liveState[key] !== undefined && meta?.[key] !== liveState[key]) mirrored[key] = liveState[key];
+      }
+      if (Object.keys(mirrored).length > 0) {
+        try {
+          await this.setSettingsOn({ threadId, settings: mirrored });
+        } catch {
+          // The live value still applies; the next write or bind retries the mirror.
         }
         if (!this.#isCurrentBinding(threadId, bindingGeneration)) return;
       }
@@ -3387,6 +3461,8 @@ class SessionState<TState = unknown> {
   readonly #initialState: TState;
   #updateQueue: Promise<void> = Promise.resolve();
   #source: StateSource;
+  /** Session-wide keys written by this session; restoring from a thread must not overwrite them. */
+  #writtenSessionKeys = new Set<string>();
   readonly #sources = new Set<WeakRef<StateSource>>();
   readonly #getBinding: () => { resourceId: string; threadId: string | null };
   readonly #schema: StandardSchemaWithJSON | undefined;
@@ -3581,6 +3657,11 @@ class SessionState<TState = unknown> {
       source.preferences[key] = state[key];
       if (!hydrating && changedKeys.includes(key)) source.writtenKeys.add(key);
     }
+    if (!hydrating) {
+      for (const key of SESSION_PERSISTED_STATE_KEYS) {
+        if (changedKeys.includes(key)) this.#writtenSessionKeys.add(key);
+      }
+    }
     // Only the host portion of a validated snapshot is shared across bindings.
     this.#state = validatedState;
     const visibleKeys = changedKeys.filter(
@@ -3618,7 +3699,9 @@ class SessionState<TState = unknown> {
     const source = this.#source;
     return this.#enqueue(source, async () => {
       const pending = Object.fromEntries(
-        Object.entries(updates as Record<string, unknown>).filter(([key]) => !source.writtenKeys.has(key)),
+        Object.entries(updates as Record<string, unknown>).filter(
+          ([key]) => !source.writtenKeys.has(key) && !this.#writtenSessionKeys.has(key),
+        ),
       ) as Partial<TState>;
       if (Object.keys(pending).length === 0) return false;
       return this.apply(source, pending, undefined, shouldApply, undefined, undefined, true);
@@ -3628,7 +3711,7 @@ class SessionState<TState = unknown> {
   async #persistSettings(updates: Partial<TState>, persistSetting?: PersistSettingFn): Promise<void> {
     if (!persistSetting) return;
     const values = updates as Record<string, unknown>;
-    for (const key of threadDerivedStateKeys(values)) {
+    for (const key of [...threadDerivedStateKeys(values), ...SESSION_PERSISTED_STATE_KEYS]) {
       if (!Object.prototype.hasOwnProperty.call(values, key)) continue;
       try {
         await persistSetting({ key, value: values[key] });
@@ -4640,7 +4723,12 @@ export class Session<TState = unknown> {
       () => {
         const threadId = this.thread.getId();
         if (threadId === null) return undefined;
-        return args => this.thread.setSettingOn({ threadId, ...args });
+        return async args => {
+          await this.thread.setSettingOn({ threadId, ...args });
+          if ((SESSION_PERSISTED_STATE_KEYS as readonly string[]).includes(args.key)) {
+            await this.thread.persistSessionPreference({ threadId, ...args });
+          }
+        };
       },
       () => ({ resourceId: this.identity.getResourceId(), threadId: this.thread.getId() }),
       () => ({ modeId: this.mode.get(), modelId: this.model.get() }),
