@@ -2,9 +2,9 @@ import { useState } from 'react';
 import { ROOT_PATH } from '../path';
 import { useWorkspaceContext } from './use-workspace-context';
 import type {
-  WorkspaceCreateDirectoryHandler,
   WorkspaceDeleteHandler,
   WorkspaceEntryRef,
+  WorkspaceTreeCreateDirectoryHandler,
 } from './use-workspace-context';
 import { WorkspaceDeleteDialog } from './workspace-delete-dialog';
 import { WorkspaceNewFolderInput } from './workspace-new-folder-input';
@@ -23,7 +23,7 @@ export interface WorkspaceTreeProps {
   /** Deletes an entry once the user confirms. Omit to offer no delete. */
   onDelete?: WorkspaceDeleteHandler;
   /** Creates the folder named inline in a tree folder. Omit to offer no new folder. */
-  onCreateDirectory?: WorkspaceCreateDirectoryHandler;
+  onCreateDirectory?: WorkspaceTreeCreateDirectoryHandler;
 }
 
 /** The workspace's files as a tree. Opening folders asks the host, through `expandedFolders`, for their listings. */

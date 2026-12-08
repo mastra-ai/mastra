@@ -11,6 +11,12 @@ export type WorkspaceDeleteHandler = (entry: WorkspaceEntryRef) => void | Promis
 /** Called with the workspace-relative path of the directory to create. */
 export type WorkspaceCreateDirectoryHandler = (path: string) => void | Promise<void>;
 
+/**
+ * Called with the path of a directory the user named inline in a tree folder, and that folder. The name may hold
+ * slashes, so `parent` is the listing that shows the new directory, not always the parent of `path`.
+ */
+export type WorkspaceTreeCreateDirectoryHandler = (path: string, parent: string) => void | Promise<void>;
+
 /** What the browser shows: the open file, the open folders and the search. It holds no workspace data. */
 export interface WorkspaceContextValue {
   activeFilePath?: string;

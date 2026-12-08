@@ -5,7 +5,7 @@ import { fireEvent, render, screen, waitFor, within } from '@testing-library/rea
 import { useState } from 'react';
 import { describe, expect, it, vi } from 'vitest';
 import { useWorkspaceContext } from '../use-workspace-context';
-import type { WorkspaceCreateDirectoryHandler, WorkspaceDeleteHandler } from '../use-workspace-context';
+import type { WorkspaceDeleteHandler, WorkspaceTreeCreateDirectoryHandler } from '../use-workspace-context';
 import { Workspace } from '../workspace';
 import type { WorkspaceFolderListing } from '../workspace-tree-rows';
 import { recordRequests } from '@/test/record-requests';
@@ -29,7 +29,7 @@ interface TreeProps {
   linkTo?: string;
   readOnlyPaths?: string[];
   onDelete?: WorkspaceDeleteHandler;
-  onCreateDirectory?: WorkspaceCreateDirectoryHandler;
+  onCreateDirectory?: WorkspaceTreeCreateDirectoryHandler;
 }
 
 /** Hands the tree the listings of the folders it shows, as a host does once it loaded them. */
@@ -186,21 +186,21 @@ describe('Workspace.Tree', () => {
   });
 
   describe('when the user names a new folder inline', () => {
-    it('hands its path to the host and closes the field once it resolves', async () => {
-      const onCreateDirectory = vi.fn<WorkspaceCreateDirectoryHandler>().mockResolvedValue(undefined);
+    it('hands the host its path and the folder it was typed in, and closes the field once it resolves', async () => {
+      const onCreateDirectory = vi.fn<WorkspaceTreeCreateDirectoryHandler>().mockResolvedValue(undefined);
       render(<Tree folders={{ src: { status: 'loaded', entries: src } }} onCreateDirectory={onCreateDirectory} />);
 
       fireEvent.click(screen.getByRole('button', { name: 'New folder in src' }));
       const input = screen.getByPlaceholderText('Folder name');
-      fireEvent.change(input, { target: { value: ' utils/ ' } });
+      fireEvent.change(input, { target: { value: ' utils/helpers/ ' } });
       fireEvent.keyDown(input, { key: 'Enter' });
 
-      expect(onCreateDirectory).toHaveBeenCalledWith('src/utils');
+      expect(onCreateDirectory).toHaveBeenCalledWith('src/utils/helpers', 'src');
       await waitFor(() => expect(screen.queryByPlaceholderText('Folder name')).toBeNull());
     });
 
     it('closes the field without a call when the name is empty', () => {
-      const onCreateDirectory = vi.fn<WorkspaceCreateDirectoryHandler>();
+      const onCreateDirectory = vi.fn<WorkspaceTreeCreateDirectoryHandler>();
       render(<Tree folders={{ src: { status: 'loaded', entries: src } }} onCreateDirectory={onCreateDirectory} />);
 
       fireEvent.click(screen.getByRole('button', { name: 'New folder in src' }));

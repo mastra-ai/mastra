@@ -1,6 +1,7 @@
 import { CrumbSkeleton, crumbSwitcherTriggerProps } from '@mastra/playground-ui/components/Breadcrumb';
 import { AgentCombobox } from '@mastra/playground-ui/domains/agents/agent-combobox';
 import { AgentComboboxError } from '@mastra/playground-ui/domains/agents/agent-combobox-error';
+import { AgentComboboxReloadError } from '@mastra/playground-ui/domains/agents/agent-combobox-reload-error';
 import { AgentComboboxSkeleton } from '@mastra/playground-ui/domains/agents/agent-combobox-skeleton';
 import { useAgents } from '@mastra/react/hooks/agents';
 import { useParams } from 'react-router';
@@ -20,10 +21,15 @@ function LoadedAgentSwitcher({ agentId }: { agentId: string }) {
   const trigger = { ...crumbSwitcherTriggerProps, 'aria-label': 'Switch agent' };
 
   if (isPending) return <AgentComboboxSkeleton {...trigger} />;
-  // A failed reload keeps the agents it already has.
   if (error && !agents) return <AgentComboboxError {...trigger} error={error} />;
   if (!agents) return null;
-  return <AgentCombobox {...trigger} agents={agents} value={agentId} />;
+  // A failed reload keeps the agents on screen, says why, and locks the picker until a reload succeeds.
+  return (
+    <>
+      {error ? <AgentComboboxReloadError error={error} /> : null}
+      <AgentCombobox {...trigger} agents={agents} value={agentId} disabled={Boolean(error)} />
+    </>
+  );
 }
 
 /** Switches to another agent. It lists the agents and picks the switcher's state. */

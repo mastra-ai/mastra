@@ -1,6 +1,6 @@
 import { useRef } from 'react';
 import { joinPath } from '../path';
-import type { WorkspaceCreateDirectoryHandler } from './use-workspace-context';
+import type { WorkspaceTreeCreateDirectoryHandler } from './use-workspace-context';
 import { TreeIcon } from '@/ds/components/Tree/tree-icon';
 import { FolderIcon } from '@/ds/icons/FolderIcon';
 import { passwordManagerOptOutProps } from '@/ds/primitives/password-manager-autofill';
@@ -8,7 +8,7 @@ import { passwordManagerOptOutProps } from '@/ds/primitives/password-manager-aut
 export interface WorkspaceNewFolderInputProps {
   /** The folder the new one goes in. */
   parent: string;
-  onCreateDirectory: WorkspaceCreateDirectoryHandler;
+  onCreateDirectory: WorkspaceTreeCreateDirectoryHandler;
   /** Called once the folder is created, or when the user leaves the field empty or presses Escape. */
   onDone: () => void;
 }
@@ -24,7 +24,7 @@ export function WorkspaceNewFolderInput({ parent, onCreateDirectory, onDone }: W
     if (!name) return onDone();
     submitted.current = true;
     try {
-      await onCreateDirectory(joinPath(parent, name));
+      await onCreateDirectory(joinPath(parent, name), parent);
     } catch {
       // The host reports the failure.
       submitted.current = false;

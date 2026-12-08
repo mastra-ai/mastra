@@ -661,6 +661,32 @@ describe('WorkspaceBrowser', () => {
       await waitFor(() => expect(srcRequests).toBeGreaterThan(before));
       expect(screen.queryByPlaceholderText('Folder name')).toBeNull();
     });
+
+    it('relists the folder the user typed a nested name in', async () => {
+      let srcRequests = 0;
+      server.use(
+        http.get(`${WORKSPACE_URL}/fs/list`, ({ request }) => {
+          const path = new URL(request.url).searchParams.get('path');
+          if (path === 'src') {
+            srcRequests += 1;
+            return HttpResponse.json(srcListing);
+          }
+          return HttpResponse.json(rootListing);
+        }),
+      );
+      const onCreateDirectory = vi.fn();
+      renderView({ onCreateDirectory });
+
+      fireEvent.click(await screen.findByRole('button', { name: 'New folder in src' }));
+      const input = await screen.findByPlaceholderText('Folder name');
+      await screen.findByRole('treeitem', { name: /^index\.ts/ });
+      const before = srcRequests;
+      fireEvent.change(input, { target: { value: 'utils/helpers' } });
+      fireEvent.keyDown(input, { key: 'Enter' });
+
+      await waitFor(() => expect(onCreateDirectory).toHaveBeenCalledWith('src/utils/helpers'));
+      await waitFor(() => expect(srcRequests).toBeGreaterThan(before));
+    });
   });
 
   describe('without onCreateDirectory', () => {

@@ -5,6 +5,7 @@ import userEvent from '@testing-library/user-event';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { AgentCombobox } from '../agent-combobox';
 import { AgentComboboxError } from '../agent-combobox-error';
+import { AgentComboboxReloadError } from '../agent-combobox-reload-error';
 import { AgentComboboxSkeleton } from '../agent-combobox-skeleton';
 import { agentCatalog, supportAgent } from '../chat/__tests__/fixtures/agent-page';
 import { Toaster, toast } from '@/lib/toast';
@@ -117,5 +118,18 @@ describe('AgentComboboxError', () => {
 
     expect(picker().disabled).toBe(true);
     expect(await screen.findByText('Error loading agents: Agents are unavailable')).not.toBeNull();
+  });
+});
+
+describe('AgentComboboxReloadError', () => {
+  it('says why loading the agents failed, beside a picker that still has them', async () => {
+    render(
+      <>
+        <Toaster />
+        <AgentComboboxReloadError error={new Error('Reload failed')} />
+      </>,
+    );
+
+    expect(await screen.findByText('Error loading agents: Reload failed')).not.toBeNull();
   });
 });

@@ -3,6 +3,7 @@ import type {
   WorkspaceCreateDirectoryHandler,
   WorkspaceDeleteHandler,
   WorkspaceFolderListing,
+  WorkspaceTreeCreateDirectoryHandler,
 } from '@mastra/playground-ui/domains/workspace';
 import { ROOT_PATH, parentOf } from '@mastra/playground-ui/domains/workspace/path';
 import { useWorkspaceDirectories, useWorkspaceDirectory } from '@mastra/react/hooks/workspace';
@@ -46,11 +47,11 @@ export function WorkspaceFileTree({ onDelete, onCreateDirectory }: WorkspaceFile
       }
     : undefined;
 
-  const createDirectory: WorkspaceCreateDirectoryHandler | undefined = onCreateDirectory
-    ? async path => {
+  const createDirectory: WorkspaceTreeCreateDirectoryHandler | undefined = onCreateDirectory
+    ? async (path, parent) => {
         await onCreateDirectory(path);
-        // The field closes at once; the new folder shows when its parent is listed again.
-        void listCache.relist(parentOf(path));
+        // The field closes at once; the new folder shows when the folder it was typed in is listed again.
+        void listCache.relist(parent);
       }
     : undefined;
 

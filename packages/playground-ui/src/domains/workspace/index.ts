@@ -24,6 +24,7 @@ export type {
   WorkspaceCreateDirectoryHandler,
   WorkspaceDeleteHandler,
   WorkspaceEntryRef,
+  WorkspaceTreeCreateDirectoryHandler,
 } from './components/use-workspace-context';
 export { WorkspaceMarkdownPreview } from './components/workspace-markdown-preview';
 export { WorkspaceAddSkill } from './components/workspace-add-skill';

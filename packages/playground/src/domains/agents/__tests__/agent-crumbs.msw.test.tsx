@@ -104,7 +104,7 @@ describe('agent crumbs', () => {
   });
 
   describe('when reloading the agents fails', () => {
-    it('keeps switching between the agents it already has', async () => {
+    it('keeps naming the agent, says why and locks the switcher until a reload succeeds', async () => {
       let requests = 0;
       server.use(
         http.get(`${TEST_BASE_URL}/api/agents`, () => {
@@ -114,22 +114,15 @@ describe('agent crumbs', () => {
             : HttpResponse.json({ error: 'Reload failed' }, { status: 400 });
         }),
       );
-      const navigate = vi.fn<(path: string) => void>();
-      const { queryClient } = renderCrumbs(AGENT_ID, navigate);
+      renderCrumbs();
       await waitFor(() => expect(switcher().hasAttribute('disabled')).toBe(false));
 
       // Coming back to the tab reloads the agents.
       fireEvent(window, new Event('visibilitychange'));
-      await waitFor(() =>
-        expect(
-          queryClient.getQueryCache().findAll({ predicate: query => query.state.status === 'error' }),
-        ).toHaveLength(1),
-      );
 
+      expect(await screen.findByText(/^Error loading agents: /)).not.toBeNull();
       expect(screen.getByTestId('crumb').textContent).toBe('Support Bot');
-      fireEvent.click(switcher());
-      fireEvent.click(await screen.findByRole('option', { name: 'Echo Bot' }));
-      expect(navigate).toHaveBeenCalledWith(`/agents/${OTHER_AGENT_ID}`);
+      expect(switcher().hasAttribute('disabled')).toBe(true);
     });
   });
 

@@ -7,10 +7,10 @@ The workspace browser and two agent components no longer load anything themselve
 **Why:** any app can host these components, each part loads on its own, and nothing is passed down through several components.
 
 - Removed `WorkspaceTreeView` and its `renderPreview` option. Compose `Workspace.Root` with `Workspace.Panes`, `Workspace.Aside`, `Workspace.Tree` and `Workspace.ActiveFile` instead. `Workspace.Tree` takes the top-level entries as `root` and the `listings` of the open folders, which `useWorkspaceContext().expandedFolders` names. `Workspace.FilePreview` takes the open file. `Workspace.Empty`, `Workspace.TreeSkeleton`, `Workspace.TreeError`, `Workspace.FileSkeleton`, `Workspace.FileError`, `Workspace.SearchResults`, `Workspace.SearchEmpty`, `Workspace.SearchError` and `Workspace.SearchResultsSkeleton` cover the other states.
-- `Workspace.CreateDirectory` takes `onCreateDirectory`, and `Workspace.Tree` takes `onDelete` and `onCreateDirectory`, instead of reading them from `Workspace.Root`.
+- `Workspace.CreateDirectory` takes `onCreateDirectory`, and `Workspace.Tree` takes `onDelete` and `onCreateDirectory`, instead of reading them from `Workspace.Root`. The tree's `onCreateDirectory` also gets the folder the user typed the name in, which is the listing to reload: a name can hold slashes.
 - Images a markdown file links inside the workspace are drawn by the component you pass to `Workspace.FilePreview` as `workspaceImage`. It gets the image's workspace `path`; draw it with `Workspace.Image`.
 - `WorkspaceAddSkill` takes `onQueryChange`, plus the `skills` to pick from and the `preview` of the picked skill as nodes. Build them with `WorkspaceAddSkillList`, `WorkspaceAddSkillPreview` and their skeletons. `useWorkspaceAddSkillContext()` gives the picked skill and whether the query searches skills.sh.
-- `AgentCombobox` takes the `agents` to pick from. Show `AgentComboboxSkeleton` or `AgentComboboxError` while they load or when they fail.
+- `AgentCombobox` takes the `agents` to pick from. Show `AgentComboboxSkeleton` or `AgentComboboxError` while they load or when they fail. When a reload fails but you still have the agents, render `AgentComboboxReloadError` and disable `AgentCombobox`.
 - `AgentMemoryConfig` takes the agent's memory `config` instead of `agentId`. Show `AgentMemoryConfigSkeleton`, `AgentMemoryConfigError` or `AgentMemoryConfigEmpty` while it loads, when it fails, or when the agent has no memory.
 
 ```tsx
@@ -77,6 +77,7 @@ function OpenFile({ workspaceId, path }: { workspaceId: string; path: string }) 
 // After
 import { AgentCombobox } from '@mastra/playground-ui/domains/agents/agent-combobox';
 import { AgentComboboxError } from '@mastra/playground-ui/domains/agents/agent-combobox-error';
+import { AgentComboboxReloadError } from '@mastra/playground-ui/domains/agents/agent-combobox-reload-error';
 import { AgentComboboxSkeleton } from '@mastra/playground-ui/domains/agents/agent-combobox-skeleton';
 import { AgentMemoryConfig } from '@mastra/playground-ui/domains/agents/config/agent-memory-config';
 import { AgentMemoryConfigEmpty } from '@mastra/playground-ui/domains/agents/config/agent-memory-config-empty';
@@ -88,7 +89,12 @@ import { useMemoryConfig } from '@mastra/react/hooks/memory';
 const { data: agents, isPending, isLoadingError, error } = useAgents();
 if (isPending) return <AgentComboboxSkeleton />;
 if (isLoadingError) return <AgentComboboxError error={error} />;
-return <AgentCombobox agents={agents} value={agentId} />;
+return (
+  <>
+    {error ? <AgentComboboxReloadError error={error} /> : null}
+    <AgentCombobox agents={agents} value={agentId} disabled={Boolean(error)} />
+  </>
+);
 
 const memory = useMemoryConfig({ agentId });
 if (memory.isPending) return <AgentMemoryConfigSkeleton />;
