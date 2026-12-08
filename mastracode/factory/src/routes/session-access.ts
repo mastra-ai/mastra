@@ -2,6 +2,8 @@ import { MASTRA_RESOURCE_ID_KEY } from '@mastra/core/request-context';
 import type { RequestContext } from '@mastra/core/request-context';
 import type { Context, MiddlewareHandler } from 'hono';
 
+import { factoryAccess } from '../access.js';
+import { READ_ONLY_REFUSAL, factoryAccessSubject, getFactoryAuthUser } from '../auth.js';
 import type { SourceControlSessionLookup } from '../session/factory-session.js';
 import { isFactoryPrincipalId } from '../storage/domains/projects/base.js';
 import type { FactoryProjectsStorage } from '../storage/domains/projects/base.js';
@@ -213,6 +215,12 @@ export function createSessionAccessGuard({
   return async (c, next) => {
     if (!auth.enabled()) return next();
     const ctx = c as unknown as Context;
+    // A read-scoped key only reads: it watches a session through the session's
+    // GET routes, which resume one without starting a conversation. Opening one
+    // can start a session, a thread, or switch the shared session's thread.
+    if (ctx.req.method === 'POST' && CREATE_SESSION_PATH.test(ctx.req.path) && isReadScopedKey(ctx)) {
+      return c.json(READ_ONLY_REFUSAL, 403);
+    }
     const target = await addressed(ctx);
     if (!target) return c.json({ error: 'The query and body must name the same session' }, 400);
     const isMemory = MEMORY_PATH.test(ctx.req.path);
@@ -251,6 +259,13 @@ export function createSessionAccessGuard({
     await next();
     await filterActiveRuns(ctx, resourceId => canReachResource(resourceId, viewer));
   };
+}
+
+/** A Platform API key whose scope lets it read the Factory but not change it. */
+function isReadScopedKey(c: Context): boolean {
+  const user = getFactoryAuthUser(c);
+  if (!user?.apiKeyPermissions) return false;
+  return factoryAccess(factoryAccessSubject(user)) === 'read';
 }
 
 /** Drops runs on resources the caller cannot reach from the controller-wide active-runs list. */

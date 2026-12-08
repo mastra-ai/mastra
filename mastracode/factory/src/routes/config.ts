@@ -55,6 +55,7 @@ import type { ApiRoute } from '@mastra/core/server';
 
 import { registerApiRoute } from '@mastra/core/server';
 import type { Context } from 'hono';
+import { HTTPException } from 'hono/http-exception';
 import { z } from 'zod';
 import type { ProjectBoardSource } from '../boards/project-boards.js';
 import type { BoardRegistry } from '../boards/registry.js';
@@ -1226,6 +1227,8 @@ export class ProviderRoutes {
               ...(orgKeyAdmin !== undefined ? { orgKeyAdmin } : {}),
             });
           } catch (error) {
+            // An access refusal from `ensureUser` keeps its 403.
+            if (error instanceof HTTPException) throw error;
             return c.json({ error: error instanceof Error ? error.message : String(error) }, 500);
           }
         },
@@ -1900,6 +1903,8 @@ export class ConfigRoutes extends Route<ConfigRoutesDeps> {
             const fallbackModelId = models.find(model => model.id === candidate)?.id ?? null;
             return c.json({ fallbackModelId, models });
           } catch (error) {
+            // An access refusal from `ensureUser` keeps its 403.
+            if (error instanceof HTTPException) throw error;
             return c.json({ error: error instanceof Error ? error.message : String(error) }, 500);
           }
         },
