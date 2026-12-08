@@ -257,7 +257,14 @@ function StepContent({
               ? `Stopped while ${(repoStep.action === 'setup' ? SETUP_TOOLTIPS : ACTIONS[repoStep.action])?.running.toLowerCase()}`
               : ACTIONS[repoStep.action]?.[status]}
           </span>
-          {repoStep.action === 'clone' && outcome?.path && <span>&nbsp;into {outcome.path}</span>}
+          {repoStep.action === 'clone' && outcome?.path && (
+            <>
+              <span>&nbsp;into</span>
+              <Badge size="xs" emphasis="outline" className="ml-2 font-mono">
+                {outcome.path}
+              </Badge>
+            </>
+          )}
           {repoStep.action === 'checkout' && <span>&nbsp;@ {shortSha(repoStep.args[1])}</span>}
           {repoStep.action === 'setup' && repoStep.args[0] && (
             <Badge size="xs" emphasis="outline" className="ml-2 font-mono">
