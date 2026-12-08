@@ -22,12 +22,26 @@ const versionSchema = z.literal(EXPERIMENT_TURNS_VERSION, {
       : `version ${JSON.stringify(issue.input)} is not supported; this @mastra/core supports version ${EXPERIMENT_TURNS_VERSION}`,
 });
 
-const messageSchema = z.record(z.string(), z.unknown());
+/**
+ * A message object in any format `agent.generate()` reads (AI SDK, Mastra): a role, and a
+ * `content` or `parts`, as the agent's message list requires. Checked up front so a malformed
+ * later turn fails the item before the first turn runs.
+ */
+const messageSchema = z
+  .looseObject({ role: z.string().min(1) })
+  .refine(
+    message =>
+      ('content' in message && (typeof message.content === 'string' || Boolean(message.content))) ||
+      ('parts' in message && Boolean(message.parts)),
+  );
 
 /** What the user says on one turn: anything `agent.generate()` accepts as input. */
 const turnInputSchema = z.union(
   [z.string().min(1), messageSchema, z.array(z.union([z.string().min(1), messageSchema])).min(1)],
-  { error: 'a turn input is a non-empty string, a message, or a non-empty list of them' },
+  {
+    error:
+      'a turn input is a non-empty string, a message (a role, and its content or parts), or a non-empty list of them',
+  },
 );
 
 /** One turn of a scripted conversation. */
