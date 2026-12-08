@@ -4780,6 +4780,17 @@ type Shared_Type_98 = {
 };
 
 type Shared_Type_99 = {
+  /** Version of the multi-turn contract the item used */
+  version: 1;
+  /** Turns that ran, in order. When a turn fails, the turns before it are kept */
+  turns: {
+    /** What the user said on this turn */
+    input: unknown;
+    output: Shared_Type_98;
+  }[];
+};
+
+type Shared_Type_100 = {
   id: string;
   experimentId: string;
   itemId: string;
@@ -4812,10 +4823,10 @@ type Shared_Type_99 = {
   toolMockReport?: (Shared_Type_97 | undefined) | null;
   createdAt: Date;
   targetType: 'agent';
-  output: Shared_Type_98 | null;
+  output: (Shared_Type_99 | Shared_Type_98) | null;
 };
 
-type Shared_Type_100 = {
+type Shared_Type_101 = {
   id: string;
   experimentId: string;
   itemId: string;
@@ -4854,7 +4865,7 @@ type Shared_Type_100 = {
   } | null;
 };
 
-type Shared_Type_101 = {
+type Shared_Type_102 = {
   id: string;
   experimentId: string;
   itemId: string;
@@ -4895,7 +4906,7 @@ type Shared_Type_101 = {
   } | null;
 };
 
-type Shared_Type_102 = {
+type Shared_Type_103 = {
   id: string;
   experimentId: string;
   itemId: string;
@@ -4931,7 +4942,7 @@ type Shared_Type_102 = {
   output: unknown | null;
 };
 
-type Shared_Type_103 = {
+type Shared_Type_104 = {
   id: string;
   status: 'pending' | 'running' | 'suspended' | 'completed' | 'failed' | 'cancelled' | 'timed_out';
   toolName: string;
@@ -4960,21 +4971,21 @@ type Shared_Type_103 = {
   suspendedAt?: Date | undefined;
 };
 
-type Shared_Type_104 =
-  | {
-      kind: 'custom';
-      provider: string;
-      modelId?: string | undefined;
-    }
-  | {
-      provider: string;
-      modelId?: string | undefined;
-    };
-
 type Shared_Type_105 =
   | {
       kind: 'custom';
       provider: string;
+      modelId?: string | undefined;
+    }
+  | {
+      provider: string;
+      modelId?: string | undefined;
+    };
+
+type Shared_Type_106 =
+  | {
+      kind: 'custom';
+      provider: string;
       modelId: string;
     }
   | {
@@ -4982,7 +4993,7 @@ type Shared_Type_105 =
       modelId: string;
     };
 
-type Shared_Type_106 = {
+type Shared_Type_107 = {
   behavior?: ('deliver' | 'persist' | 'discard') | undefined;
   attributes?:
     | {
@@ -4991,7 +5002,7 @@ type Shared_Type_106 = {
     | undefined;
 };
 
-type Shared_Type_107 = {
+type Shared_Type_108 = {
   behavior?: ('wake' | 'persist' | 'discard') | undefined;
   attributes?:
     | {
@@ -5010,7 +5021,7 @@ type Shared_Type_107 = {
   requireClaimedOwner?: boolean | undefined;
 };
 
-type Shared_Type_108 = {
+type Shared_Type_109 = {
   id: string;
   agentId: string;
   workflowId?: undefined | undefined;
@@ -5034,8 +5045,8 @@ type Shared_Type_108 = {
         [key: string]: (string | number | boolean | null) | undefined;
       }
     | undefined;
-  ifActive?: Shared_Type_106 | undefined;
-  ifIdle?: Shared_Type_107 | undefined;
+  ifActive?: Shared_Type_107 | undefined;
+  ifIdle?: Shared_Type_108 | undefined;
   providerOptions?:
     | {
         [key: string]: unknown;
@@ -5050,7 +5061,7 @@ type Shared_Type_108 = {
   updatedAt: number;
 };
 
-type Shared_Type_109 = {
+type Shared_Type_110 = {
   status:
     | 'running'
     | 'success'
@@ -5069,7 +5080,7 @@ type Shared_Type_109 = {
   error?: string | undefined;
 };
 
-type Shared_Type_110 = {
+type Shared_Type_111 = {
   id: string;
   workflowId: string;
   agentId?: undefined | undefined;
@@ -5081,7 +5092,7 @@ type Shared_Type_110 = {
   nextFireAt: number;
   lastFireAt?: number | undefined;
   lastRunId?: string | undefined;
-  lastRun?: Shared_Type_109 | undefined;
+  lastRun?: Shared_Type_110 | undefined;
   inputData?: unknown | undefined;
   initialState?: unknown | undefined;
   requestContext?:
@@ -5099,7 +5110,7 @@ type Shared_Type_110 = {
   updatedAt: number;
 };
 
-type Shared_Type_111 = {
+type Shared_Type_112 = {
   /** Installation identifier */
   id: string;
   /** Platform identifier */
@@ -22500,7 +22511,7 @@ export type PostDatasetsDatasetIdExperimentsExperimentIdItemsItemIdRun_Body = {
 };
 
 export type PostDatasetsDatasetIdExperimentsExperimentIdItemsItemIdRun_Response = {
-  result: Shared_Type_99 | Shared_Type_100 | Shared_Type_101 | Shared_Type_102;
+  result: Shared_Type_100 | Shared_Type_101 | Shared_Type_102 | Shared_Type_103;
   scores: {
     scorerId: string;
     scorerName: string;
@@ -22590,10 +22601,10 @@ export type PostDatasetsDatasetIdExperimentsExperimentIdResults_Body = {
 };
 
 export type PostDatasetsDatasetIdExperimentsExperimentIdResults_Response =
-  | Shared_Type_99
   | Shared_Type_100
   | Shared_Type_101
-  | Shared_Type_102;
+  | Shared_Type_102
+  | Shared_Type_103;
 
 export type PostDatasetsDatasetIdExperimentsExperimentIdResults_Request = Simplify<
   (PostDatasetsDatasetIdExperimentsExperimentIdResults_PathParams extends never
@@ -22764,7 +22775,7 @@ export type GetDatasetsDatasetIdExperimentsExperimentIdResults_QueryParams = {
 };
 
 export type GetDatasetsDatasetIdExperimentsExperimentIdResults_Response = {
-  results: (Shared_Type_99 | Shared_Type_100 | Shared_Type_101 | Shared_Type_102)[];
+  results: (Shared_Type_100 | Shared_Type_101 | Shared_Type_102 | Shared_Type_103)[];
   pagination: {
     total: number;
     page: number;
@@ -23066,7 +23077,7 @@ export type GetBackgroundTasks_QueryParams = {
 };
 
 export type GetBackgroundTasks_Response = {
-  tasks: Shared_Type_103[];
+  tasks: Shared_Type_104[];
   total: number;
 };
 
@@ -23096,7 +23107,7 @@ export type GetBackgroundTasksBackgroundTaskId_PathParams = {
   backgroundTaskId: string;
 };
 
-export type GetBackgroundTasksBackgroundTaskId_Response = Shared_Type_103;
+export type GetBackgroundTasksBackgroundTaskId_Response = Shared_Type_104;
 
 export type GetBackgroundTasksBackgroundTaskId_Request = Simplify<
   (GetBackgroundTasksBackgroundTaskId_PathParams extends never
@@ -23178,8 +23189,8 @@ export type GetEditorBuilderSettings_Response = {
           | {
               models?:
                 | {
-                    allowed?: Shared_Type_104[] | undefined;
-                    default?: Shared_Type_105 | undefined;
+                    allowed?: Shared_Type_105[] | undefined;
+                    default?: Shared_Type_106 | undefined;
                   }
                 | undefined;
               tools?:
@@ -23206,8 +23217,8 @@ export type GetEditorBuilderSettings_Response = {
     | {
         active: boolean;
         pickerVisible?: boolean | undefined;
-        allowed?: Shared_Type_104[] | undefined;
-        default?: Shared_Type_105 | undefined;
+        allowed?: Shared_Type_105[] | undefined;
+        default?: Shared_Type_106 | undefined;
       }
     | undefined;
   picker?:
@@ -23244,8 +23255,8 @@ export type GetEditorWorkflowBuilderSettings_Response = {
     | {
         active: boolean;
         pickerVisible?: boolean | undefined;
-        allowed?: Shared_Type_104[] | undefined;
-        default?: Shared_Type_105 | undefined;
+        allowed?: Shared_Type_105[] | undefined;
+        default?: Shared_Type_106 | undefined;
       }
     | undefined;
 };
@@ -24080,7 +24091,7 @@ export type GetSchedules_QueryParams = {
 };
 
 export type GetSchedules_Response = {
-  schedules: (Shared_Type_108 | Shared_Type_110)[];
+  schedules: (Shared_Type_109 | Shared_Type_111)[];
 };
 
 export type GetSchedules_Request = Simplify<
@@ -24109,7 +24120,7 @@ export type GetSchedulesScheduleId_PathParams = {
   scheduleId: string;
 };
 
-export type GetSchedulesScheduleId_Response = Shared_Type_108 | Shared_Type_110;
+export type GetSchedulesScheduleId_Response = Shared_Type_109 | Shared_Type_111;
 
 export type GetSchedulesScheduleId_Request = Simplify<
   (GetSchedulesScheduleId_PathParams extends never ? {} : { params: GetSchedulesScheduleId_PathParams }) &
@@ -24331,7 +24342,7 @@ export type GetSchedulesScheduleIdTriggers_Response = {
           [key: string]: unknown;
         }
       | undefined;
-    run?: Shared_Type_109 | undefined;
+    run?: Shared_Type_110 | undefined;
   }[];
 };
 
@@ -24467,7 +24478,7 @@ export type GetChannelsPlatformInstallations_PathParams = {
   platform: string;
 };
 
-export type GetChannelsPlatformInstallations_Response = Shared_Type_111[];
+export type GetChannelsPlatformInstallations_Response = Shared_Type_112[];
 
 export type GetChannelsPlatformInstallations_Request = Simplify<
   (GetChannelsPlatformInstallations_PathParams extends never
@@ -24555,7 +24566,7 @@ export type PostChannelsPlatformAgentIdReconcile_PathParams = {
   agentId: string;
 };
 
-export type PostChannelsPlatformAgentIdReconcile_Response = Shared_Type_111 | null;
+export type PostChannelsPlatformAgentIdReconcile_Response = Shared_Type_112 | null;
 
 export type PostChannelsPlatformAgentIdReconcile_Request = Simplify<
   (PostChannelsPlatformAgentIdReconcile_PathParams extends never

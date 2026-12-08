@@ -3,6 +3,7 @@ import type { MastraCompositeStore } from '../storage/base.js';
 import type { ExperimentsStorage } from '../storage/domains/experiments/base.js';
 import { BATCH_DELETE_TRACES_MAX_IDS } from '../storage/domains/observability/tracing.js';
 import type { ExperimentTenancyFilters } from '../storage/types.js';
+import { conversationTraceIds } from './experiment/turns.js';
 
 /** Page size used when walking an experiment's results to collect trace ids. */
 const TRACE_ID_COLLECTION_PAGE_SIZE = 100;
@@ -41,6 +42,8 @@ async function collectExperimentTraceIds(args: {
 
     for (const result of results) {
       if (result.traceId) traceIds.add(result.traceId);
+      // A multi-turn result records one trace per turn; the row's traceId is only the first.
+      for (const turnTraceId of conversationTraceIds(result.output)) traceIds.add(turnTraceId);
     }
 
     if (!pagination.hasMore || results.length === 0) break;

@@ -713,6 +713,19 @@ export const agentExperimentOutputSchema = z
   })
   .passthrough();
 
+// Output of an agent target for a multi-turn item: one single-turn output per turn that ran
+export const agentConversationOutputSchema = z.object({
+  version: z.literal(1).describe('Version of the multi-turn contract the item used'),
+  turns: z
+    .array(
+      z.object({
+        input: z.unknown().describe('What the user said on this turn'),
+        output: agentExperimentOutputSchema,
+      }),
+    )
+    .describe('Turns that ran, in order. When a turn fails, the turns before it are kept'),
+});
+
 export const scorerExperimentOutputSchema = z
   .object({
     score: z.number().nullable(),
@@ -754,7 +767,7 @@ const experimentResultBaseSchema = z.object({
 export const experimentResultResponseSchema = z.union([
   experimentResultBaseSchema.extend({
     targetType: z.literal('agent'),
-    output: agentExperimentOutputSchema.nullable(),
+    output: z.union([agentConversationOutputSchema, agentExperimentOutputSchema]).nullable(),
   }),
   experimentResultBaseSchema.extend({
     targetType: z.literal('agent-controller'),

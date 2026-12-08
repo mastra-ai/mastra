@@ -1,0 +1,24 @@
+---
+'@mastra/core': minor
+---
+
+Added multi-turn dataset items to experiments. An agent experiment can now replay a scripted conversation: each turn is sent in order on one memory thread, so the agent sees the earlier turns, and the result records the reply to every turn.
+
+```ts
+await dataset.addItem({
+  input: { version: 1, turns: [{ input: 'I want to cancel my order' }, { input: 'It is 4521' }] },
+  groundTruth: { version: 1, turns: ['Asks for the order number', null], final: 'Order 4521 cancelled' },
+});
+
+const { results } = await dataset.startExperiment({ targetType: 'agent', targetId: 'support-agent' });
+// results[0].output → { version: 1, turns: [{ input, output: { text, toolCalls, ... } }, ...] }
+```
+
+**How it behaves**
+
+- Items are checked against a versioned schema (`experimentTurnsInputSchema`, exported from `@mastra/core/datasets`) when they run. An invalid item, or an agent without memory, fails without calling the agent and is not retried.
+- Item tool mocks are consumed in order across the whole conversation, and `itemTimeout` covers the whole conversation.
+- When a turn fails, the item fails and keeps the turns that completed. A retry replays the conversation from the first turn.
+- Deleting the experiment deletes the trace of every turn.
+- Scorers don't score multi-turn items yet: each configured scorer reports that it skipped the item, and the run is still recorded.
+- Only agent targets replay conversations for now. Agent-controller targets refuse them, and other targets receive the input unchanged.

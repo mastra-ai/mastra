@@ -1,6 +1,7 @@
 import { Agent } from '@mastra/core/agent';
 import { AgentController } from '@mastra/core/agent-controller';
 import type { AgentControllerRequestContext } from '@mastra/core/agent-controller';
+import { EXPERIMENT_TURNS_INVALID } from '@mastra/core/datasets';
 import { createScorer } from '@mastra/core/evals';
 import { EventEmitterPubSub } from '@mastra/core/events';
 import type { Event } from '@mastra/core/events';
@@ -22,6 +23,7 @@ import {
   triggerExperimentBodySchema,
 } from '../schemas/datasets';
 import { invokeRoute } from '../server-adapter';
+import { schemaToJsonSchema } from '../server-adapter/openapi-utils';
 import { DATASETS_ROUTES } from '../server-adapter/routes/datasets';
 import {
   ADD_ITEM_ROUTE,
@@ -1457,6 +1459,114 @@ describe('Datasets Handlers', () => {
       } as any)) as any;
       expect(finalized.succeededCount).toBe(1);
       expect(finalized.skippedCount).toBe(1);
+    });
+
+    describe('multi-turn items', () => {
+      /** A model that answers every call with `re: <last user message>`. */
+      function echoModel() {
+        const lastUserText = (prompt: { role: string; content: unknown }[]) => {
+          const content = [...prompt].reverse().find(message => message.role === 'user')?.content;
+          return Array.isArray(content) ? content.map(part => part.text ?? '').join('') : String(content ?? '');
+        };
+        return {
+          specificationVersion: 'v2',
+          provider: 'test',
+          modelId: 'echo',
+          supportedUrls: {},
+          doGenerate: async ({ prompt }: { prompt: { role: string; content: unknown }[] }) => ({
+            content: [{ type: 'text', text: `re: ${lastUserText(prompt)}` }],
+            finishReason: 'stop',
+            usage: { inputTokens: 1, outputTokens: 1, totalTokens: 2 },
+            warnings: [],
+          }),
+          doStream: async ({ prompt }: { prompt: { role: string; content: unknown }[] }) => ({
+            stream: new ReadableStream({
+              start(controller) {
+                controller.enqueue({ type: 'stream-start', warnings: [] });
+                controller.enqueue({ type: 'text-start', id: 'text' });
+                controller.enqueue({ type: 'text-delta', id: 'text', delta: `re: ${lastUserText(prompt)}` });
+                controller.enqueue({ type: 'text-end', id: 'text' });
+                controller.enqueue({
+                  type: 'finish',
+                  finishReason: 'stop',
+                  usage: { inputTokens: 1, outputTokens: 1 },
+                });
+                controller.close();
+              },
+            }),
+          }),
+        } as any;
+      }
+
+      async function multiTurnExperiment(input: unknown) {
+        const storage = new InMemoryStore();
+        const agent = new Agent({
+          id: 'support-agent',
+          name: 'support-agent',
+          instructions: 'You help customers.',
+          model: echoModel(),
+          memory: new MockMemory({ storage }),
+        });
+        mastra = new Mastra({ logger: false, storage, agents: { 'support-agent': agent } });
+        const dataset = await mastra.datasets.create({ name: 'conversations' });
+        const item = await dataset.addItem({ input });
+        const { experimentId } = await dataset.createExperiment({ targetType: 'agent', targetId: 'support-agent' });
+        return { datasetId: dataset.id, experimentId, itemId: item.id };
+      }
+
+      it('runs every turn of a multi-turn item and returns each reply', async () => {
+        const ids = await multiTurnExperiment({
+          version: 1,
+          turns: [{ input: 'I want to cancel my order' }, { input: 'It is 4521' }],
+        });
+
+        const response = await invokeRoute(RUN_EXPERIMENT_ITEM_ROUTE, {
+          mastra,
+          requestContext: new RequestContext(),
+          pathParams: ids,
+          body: {},
+        });
+
+        expect(response.status).toBe(200);
+        const { result } = response.body as { result: { output: unknown; error: unknown } };
+        expect(result.error).toBeNull();
+        expect(result.output).toMatchObject({
+          version: 1,
+          turns: [
+            { input: 'I want to cancel my order', output: { text: 're: I want to cancel my order' } },
+            { input: 'It is 4521', output: { text: 're: It is 4521' } },
+          ],
+        });
+        expect(experimentResultResponseSchema.safeParse(result).success).toBe(true);
+      });
+
+      it('records an item that breaks the turns contract as a failed result, without running the agent', async () => {
+        const ids = await multiTurnExperiment({ version: 2, turns: [{ input: 'Hello' }] });
+
+        const response = await invokeRoute(RUN_EXPERIMENT_ITEM_ROUTE, {
+          mastra,
+          requestContext: new RequestContext(),
+          pathParams: ids,
+          body: {},
+        });
+
+        expect(response.status).toBe(200);
+        const { result } = response.body as { result: { output: unknown; error: { code?: string; message: string } } };
+        expect(result.output).toBeNull();
+        expect(result.error).toMatchObject({ code: EXPERIMENT_TURNS_INVALID });
+        expect(result.error.message).toMatch(/supports version 1/);
+      });
+
+      // Clients (client-js route types, the API CLI, OpenAPI) are generated from this schema.
+      it('publishes the multi-turn output shape in the run-item response contract', () => {
+        const published = schemaToJsonSchema(RUN_EXPERIMENT_ITEM_ROUTE.responseSchema!);
+
+        // An agent result's output can be a conversation: a list of turns, each holding a single-turn output.
+        const turns = findPropertySchema(published, 'turns', published) as { type?: string; items?: unknown };
+        expect(turns?.type).toBe('array');
+        const turnOutput = findPropertySchema(turns.items, 'output', published) as { properties?: object };
+        expect(Object.keys(turnOutput?.properties ?? {})).toEqual(expect.arrayContaining(['text', 'toolCalls']));
+      });
     });
 
     it('rejects run-item on a target-less experiment with 400', async () => {
@@ -2935,3 +3045,31 @@ describe('Datasets Handlers', () => {
     });
   });
 });
+
+/** The schema of the first property named `name` anywhere in a JSON schema, following local `$ref`s. */
+function findPropertySchema(schema: unknown, name: string, root: unknown, seen = new Set<unknown>()): unknown {
+  if (!schema || typeof schema !== 'object' || seen.has(schema)) return undefined;
+  seen.add(schema);
+  const node = schema as Record<string, any>;
+  if (typeof node.$ref === 'string') {
+    const target = node.$ref
+      .replace(/^#\//, '')
+      .split('/')
+      .reduce((parent: any, key: string) => parent?.[key], root);
+    return findPropertySchema(target, name, root, seen);
+  }
+  if (node.properties?.[name]) return resolveRef(node.properties[name], root);
+  for (const value of Object.values(node)) {
+    const found = findPropertySchema(value, name, root, seen);
+    if (found) return found;
+  }
+  return undefined;
+}
+
+function resolveRef(schema: any, root: unknown): unknown {
+  if (typeof schema?.$ref !== 'string') return schema;
+  return schema.$ref
+    .replace(/^#\//, '')
+    .split('/')
+    .reduce((parent: any, key: string) => parent?.[key], root);
+}
