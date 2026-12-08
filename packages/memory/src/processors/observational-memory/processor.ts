@@ -351,14 +351,14 @@ export class ObservationalMemoryProcessor implements Processor<'observational-me
         return messageList;
       }
 
-      // With `stateSignals`, this processor leaves extracted values out of its context. Without a paired state
-      // processor they would never reach the model, so refuse instead of dropping them.
-      if (this.engine.stateSignals && !hasOMStateDelivery(this, requestContext)) {
+      // With `stateSignals`, this processor leaves extracted values out of its context. Unless a state processor
+      // for this engine runs in this chain they would never reach the model, so refuse instead of dropping them.
+      if (this.engine.stateSignals && !hasOMStateDelivery(messageList, this.engine)) {
         throw new Error(
-          'Observational Memory `stateSignals` needs Memory to deliver the extracted values, but this ' +
-            'ObservationalMemoryProcessor has no state processor. Memory cannot read the engine of an OM processor ' +
-            'inside a processor workflow: configure the ObservationalMemoryProcessor directly in inputProcessors, ' +
-            'or turn `stateSignals` off for its engine.',
+          'Observational Memory `stateSignals` needs Memory to deliver the extracted values, but no state processor ' +
+            'for this ObservationalMemoryProcessor runs ahead of it in this chain. Memory cannot read the engine of ' +
+            'an OM processor inside a processor workflow: configure the ObservationalMemoryProcessor directly in ' +
+            'inputProcessors, or turn `stateSignals` off for its engine.',
         );
       }
 

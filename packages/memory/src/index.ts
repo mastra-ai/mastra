@@ -5500,7 +5500,7 @@ Notes:
     }
     // With `stateSignals`, the OM processor leaves extracted values out of its context, so a state processor
     // must deliver them whether Memory added the OM processor or the user configured it.
-    await this.attachOMStateDelivery(om, configuredProcessors, processors, context);
+    await this.attachOMStateDelivery(om, configuredProcessors, processors);
 
     const wm = await this.createWorkingMemoryStateProcessor(configuredProcessors, context);
     if (wm) {
@@ -5557,49 +5557,33 @@ Notes:
   }
 
   /**
-   * Pairs the OM processor whose engine uses `stateSignals` with a state processor for that engine: the one Memory
-   * added, or one the user configured directly in the list. A user-configured state processor is trusted to cover it.
-   * An OM processor inside a processor workflow hides its engine, so it stays unpaired and refuses to run with
-   * `stateSignals` rather than drop the extracted values. The pairing is recorded for this request's context only:
-   * the run uses the same context, and a pairing made for another request's processors does not carry over. When
-   * the list hides an OM processor in a workflow, earlier pairings on this context are dropped too, so a reused
-   * context cannot authorize that processor; an affected chain refuses rather than lose the values.
+   * Adds a state processor for the engine of the OM processor that uses `stateSignals`: the one Memory added, or one
+   * the user configured directly in the list. A user-configured state processor is left to cover it. The OM processor
+   * checks at run time that a state processor for its engine ran ahead of it in the same chain, so an OM processor
+   * inside a processor workflow, whose engine Memory cannot read, refuses to run rather than drop the extracted values.
    */
   private async attachOMStateDelivery(
     om: InputProcessor | null,
     configuredProcessors: InputProcessorOrWorkflow[],
     processors: InputProcessor[],
-    context: RequestContext | undefined,
   ): Promise<void> {
-    const hidesOM = configuredProcessors.some(
-      p => isProcessorWorkflow(p) && hasConfiguredProcessorId([p], 'observational-memory'),
-    );
-    if (context && hidesOM) {
-      (await import('./processors/observational-memory/state-processor')).clearOMStateDelivery(context);
-    }
-
-    let omProcessor: InputProcessor | undefined;
-    let engine: ObservationalMemory | null = null;
-    if (om) {
-      omProcessor = om;
-      engine = await this.omEngine;
-    } else {
-      const configured = configuredProcessors.find(
-        (p): p is InputProcessor & { engine: ObservationalMemory } =>
-          !isProcessorWorkflow(p) && p.id === 'observational-memory' && 'engine' in p,
-      );
-      omProcessor = configured;
-      engine = configured?.engine ?? null;
-    }
-    if (!omProcessor || !engine?.stateSignals) return;
+    const engine = om
+      ? await this.omEngine
+      : (configuredProcessors.find(
+          (p): p is InputProcessor & { engine: ObservationalMemory } =>
+            !isProcessorWorkflow(p) && p.id === 'observational-memory' && 'engine' in p,
+        )?.engine ?? null);
+    if (!engine?.stateSignals) return;
 
     const stateDelivery = await import('./processors/observational-memory/state-processor');
-    if (!hasConfiguredProcessorId(configuredProcessors, stateDelivery.OBSERVATIONAL_MEMORY_STATE_PROCESSOR_ID)) {
-      processors.push(new stateDelivery.ObservationalMemoryStateProcessor(engine));
+    if (hasConfiguredProcessorId(configuredProcessors, stateDelivery.OBSERVATIONAL_MEMORY_STATE_PROCESSOR_ID)) return;
+
+    if (om) {
+      // Memory's OM processor runs before its state processor, so record the delivery ahead of it.
+      processors.splice(processors.indexOf(om), 0, new stateDelivery.ObservationalMemoryStatePairing(engine));
     }
-    if (context) {
-      stateDelivery.markOMStateDelivery(omProcessor, context);
-    }
+    // Memory's processors run before the user's, so this also runs ahead of a configured OM processor.
+    processors.push(new stateDelivery.ObservationalMemoryStateProcessor(engine));
   }
 
   /**

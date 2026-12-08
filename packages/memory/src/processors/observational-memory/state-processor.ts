@@ -1,35 +1,52 @@
 import { createHash } from 'node:crypto';
 
+import type { MessageList } from '@mastra/core/agent';
 import { parseMemoryRequestContext } from '@mastra/core/memory';
-import type { ComputeStateSignalArgs, ComputeStateSignalResult, Processor } from '@mastra/core/processors';
+import type {
+  ComputeStateSignalArgs,
+  ComputeStateSignalResult,
+  ProcessInputStepArgs,
+  Processor,
+} from '@mastra/core/processors';
 
 import type { ObservationalMemory } from './observational-memory';
 
 export const OBSERVATIONAL_MEMORY_STATE_ID = 'observational-memory';
 export const OBSERVATIONAL_MEMORY_STATE_PROCESSOR_ID = 'observational-memory-state';
 
-// Keyed by the request context that Memory resolved the processors for and the run then uses, so a pairing made
-// for one request never authorizes the same OM processor in another request's chain.
-const omStateDeliveryByRequest = new WeakMap<object, WeakSet<object>>();
+export const OBSERVATIONAL_MEMORY_STATE_PAIRING_ID = 'observational-memory-state-pairing';
 
-/** Records that this request's processors include a state processor for this OM processor's engine. */
-export function markOMStateDelivery(omProcessor: object, requestContext: object): void {
-  let paired = omStateDeliveryByRequest.get(requestContext);
-  if (!paired) {
-    paired = new WeakSet();
-    omStateDeliveryByRequest.set(requestContext, paired);
+// Keyed by the run's message list, so a delivery seen in one chain never authorizes an OM processor in another chain,
+// even when both chains share a request context or the same processor instance.
+const omStateDeliveryByRun = new WeakMap<object, WeakSet<ObservationalMemory>>();
+
+function markOMStateDelivery(messageList: object, engine: ObservationalMemory): void {
+  let delivered = omStateDeliveryByRun.get(messageList);
+  if (!delivered) {
+    delivered = new WeakSet();
+    omStateDeliveryByRun.set(messageList, delivered);
   }
-  paired.add(omProcessor);
+  delivered.add(engine);
 }
 
-/** Drops this request's pairings, for a list where Memory cannot see which OM processor runs. */
-export function clearOMStateDelivery(requestContext: object): void {
-  omStateDeliveryByRequest.delete(requestContext);
+/** Whether a state processor for this engine ran earlier in this run's chain, before the OM processor. */
+export function hasOMStateDelivery(messageList: object, engine: ObservationalMemory): boolean {
+  return omStateDeliveryByRun.get(messageList)?.has(engine) ?? false;
 }
 
-/** Whether Memory paired this OM processor with a state processor when it resolved this request's processors. */
-export function hasOMStateDelivery(omProcessor: object, requestContext: object | undefined): boolean {
-  return requestContext ? (omStateDeliveryByRequest.get(requestContext)?.has(omProcessor) ?? false) : false;
+/**
+ * Runs ahead of the OM processor Memory adds, to record that this chain delivers the engine's extracted values.
+ * The state processor itself runs after the OM processor, so its values include what this step observed.
+ */
+export class ObservationalMemoryStatePairing implements Processor<typeof OBSERVATIONAL_MEMORY_STATE_PAIRING_ID> {
+  readonly id = OBSERVATIONAL_MEMORY_STATE_PAIRING_ID;
+
+  constructor(private readonly engine: ObservationalMemory) {}
+
+  processInputStep({ messageList }: ProcessInputStepArgs): MessageList {
+    markOMStateDelivery(messageList, this.engine);
+    return messageList;
+  }
 }
 
 /**
@@ -42,7 +59,13 @@ export class ObservationalMemoryStateProcessor implements Processor<typeof OBSER
   readonly id = OBSERVATIONAL_MEMORY_STATE_PROCESSOR_ID;
   readonly stateId = OBSERVATIONAL_MEMORY_STATE_ID;
 
-  constructor(private readonly engine: ObservationalMemory) {}
+  constructor(readonly engine: ObservationalMemory) {}
+
+  // Records the delivery for an OM processor that runs later in the chain, such as one the user configured.
+  processInputStep({ messageList }: ProcessInputStepArgs): MessageList {
+    markOMStateDelivery(messageList, this.engine);
+    return messageList;
+  }
 
   async computeStateSignal(args: ComputeStateSignalArgs): Promise<ComputeStateSignalResult> {
     // A state signal is saved to the thread, so read-only calls keep the sections in the system prompt instead.

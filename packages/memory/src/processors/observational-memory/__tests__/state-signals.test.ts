@@ -224,7 +224,7 @@ describe('observationalMemory.stateSignals', () => {
     expect(prompts).toHaveLength(0);
   });
 
-  it('refuses a workflow-wrapped OM processor even after the same instance was paired for another request', async () => {
+  it('refuses a workflow-wrapped OM processor even after the same instance ran with delivery in another chain', async () => {
     const storage = new InMemoryStore();
     const memory = new Memory({ storage });
     await memory.createThread({ threadId, resourceId });
@@ -236,7 +236,7 @@ describe('observationalMemory.stateSignals', () => {
     });
     const omProcessor = new ObservationalMemoryProcessor(engine, memory);
 
-    // A direct run pairs this instance with a state processor for that run's request.
+    // A direct run delivers this instance's values through a state processor in that run's chain.
     const directPrompts: PromptMessage[][] = [];
     const direct = new Agent({
       id: 'direct-agent',
@@ -283,6 +283,13 @@ describe('observationalMemory.stateSignals', () => {
       await direct.stream('again', { memory: { thread: threadId, resource: resourceId }, requestContext: shared })
     ).consumeStream();
     expect(directPrompts).toHaveLength(2);
+    // Another chain's discovery on the same context, between the workflow chain's discovery and its run.
+    const originalGetInputs = memory.getInputProcessors.bind(memory);
+    memory.getInputProcessors = async (...args) => {
+      const result = await originalGetInputs(...args);
+      if (args[0]?.includes(workflow)) await originalGetInputs([omProcessor], args[1]);
+      return result;
+    };
     const runShared = async () => {
       const stream = await wrapped.stream('hello', {
         memory: { thread: threadId, resource: resourceId },
