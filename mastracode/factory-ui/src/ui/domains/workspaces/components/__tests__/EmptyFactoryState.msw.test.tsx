@@ -1094,6 +1094,111 @@ describe('Account presets', () => {
     ]);
   });
 
+  describe('when the Mastra Gateway is not connected yet', () => {
+    /** An admin's org gateway that connects on request; `gatewayModels` is what it offers once connected. */
+    function registerUnconnectedGateway(writes: { path: string; body: unknown }[], gatewayModels: string[]) {
+      let connected = false;
+      server.use(
+        http.get(`${TEST_BASE_URL}/web/config/providers`, () =>
+          HttpResponse.json({
+            orgKeyAdmin: true,
+            providers: [
+              connected
+                ? {
+                    provider: 'mastra',
+                    source: 'stored-org',
+                    orgKey: true,
+                    orgCredential: 'api_key',
+                    connectWithMastraAccount: true,
+                  }
+                : { provider: 'mastra', source: 'none', orgKey: false, connectWithMastraAccount: true },
+              { provider: 'openai', source: 'stored-org', orgCredential: 'api_key', userCredential: 'api_key' },
+            ],
+          }),
+        ),
+        http.get(`${TEST_BASE_URL}/web/config/models`, () =>
+          HttpResponse.json({
+            models: [
+              { id: model.modelId, provider: 'openai', modelName: 'gpt-5.6-sol', hasApiKey: true },
+              ...(connected ? gatewayModels : []).map(id => ({
+                id,
+                provider: 'mastra',
+                modelName: id.slice('mastra/'.length),
+                hasApiKey: true,
+              })),
+            ],
+          }),
+        ),
+        http.get(`${TEST_BASE_URL}/web/config/providers/mastra/credits`, () =>
+          HttpResponse.json({ remaining: 12.4, unlimited: false, canAddCredits: true }),
+        ),
+        http.post(`${TEST_BASE_URL}/web/config/providers/mastra/connect`, async ({ request }) => {
+          writes.push({ path: 'gateway-connect', body: await request.json() });
+          connected = true;
+          return HttpResponse.json({ ok: true });
+        }),
+      );
+    }
+
+    it('connects the company gateway when Create factory is pressed, then creates on its model', async () => {
+      const writes = registerSetup();
+      registerUnconnectedGateway(writes, ['mastra/anthropic/claude-sonnet-4.6', 'mastra/anthropic/claude-opus-5.5']);
+      seedOnboarding('model', { repository: repo, workConfirmed: true, modelScope: 'factory' });
+      const user = userEvent.setup();
+      renderOnboarding();
+      await findActiveSection('Model');
+
+      await user.click(await enabledCreateButton());
+
+      expect(await screen.findByRole('heading', { name: 'Factory ready' })).toBeInTheDocument();
+      expect(writes.filter(item => item.path === 'gateway-connect' || item.path === 'create')).toEqual([
+        { path: 'gateway-connect', body: { scope: 'org' } },
+        {
+          path: 'create',
+          body: { name: repo.name, modelScope: 'factory', defaultModelId: 'mastra/anthropic/claude-opus-5.5' },
+        },
+      ]);
+    });
+
+    it('starts on the first gateway model when its recommended one is not offered', async () => {
+      const writes = registerSetup();
+      registerUnconnectedGateway(writes, ['mastra/anthropic/claude-sonnet-4.6']);
+      seedOnboarding('model', { repository: repo, workConfirmed: true, modelScope: 'factory' });
+      const user = userEvent.setup();
+      renderOnboarding();
+      await findActiveSection('Model');
+
+      await user.click(await enabledCreateButton());
+
+      expect(await screen.findByRole('heading', { name: 'Factory ready' })).toBeInTheDocument();
+      expect(writes.find(item => item.path === 'create')?.body).toEqual({
+        name: repo.name,
+        modelScope: 'factory',
+        defaultModelId: 'mastra/anthropic/claude-sonnet-4.6',
+      });
+    });
+
+    it('creates nothing when the gateway fails to connect, and lets the user try again', async () => {
+      const writes = registerSetup();
+      registerUnconnectedGateway(writes, ['mastra/anthropic/claude-opus-5.5']);
+      server.use(
+        http.post(`${TEST_BASE_URL}/web/config/providers/mastra/connect`, () =>
+          HttpResponse.json({ error: 'Mastra is unavailable' }, { status: 502 }),
+        ),
+      );
+      seedOnboarding('model', { repository: repo, workConfirmed: true, modelScope: 'factory' });
+      const user = userEvent.setup();
+      renderOnboarding();
+      await findActiveSection('Model');
+
+      await user.click(await enabledCreateButton());
+
+      expect(await screen.findByRole('alert')).toBeInTheDocument();
+      expect(writes.filter(item => item.path === 'create')).toEqual([]);
+      await waitFor(() => expect(screen.getByRole('button', { name: 'Create factory' })).toBeEnabled());
+    });
+  });
+
   it('creates the factory with a custom name entered in onboarding instead of the repository name', async () => {
     const writes = registerSetup();
     const user = userEvent.setup();

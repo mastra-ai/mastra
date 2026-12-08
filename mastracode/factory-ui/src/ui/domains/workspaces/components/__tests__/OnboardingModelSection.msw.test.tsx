@@ -395,7 +395,40 @@ describe('Model provider onboarding', () => {
       expect(screen.queryByText('No gateway credits left')).not.toBeInTheDocument();
     });
 
-    it('connects the gateway from its account while Create factory waits for a ready model', async () => {
+    it.each([
+      ['factory', 'model', 'org', 'Company account'],
+      ['user', 'personal', 'user', 'Your account'],
+    ] as const)(
+      'leaves connecting the gateway for %s setup to Create',
+      async (modelScope, field, account, laneName) => {
+        registerAuthHandler();
+        const { connectBodies } = registerGatewayHandlers({ remainingCredits: 12.4 });
+        const user = userEvent.setup();
+
+        const { onCreate, onGatewayConnects } = renderModelSection({ draft: { modelScope } });
+
+        const lane = within(await screen.findByRole('group', { name: laneName }));
+        expect(await lane.findByRole('radio', { name: 'Mastra Gateway' })).toBeChecked();
+        expect(lane.getByRole('button', { name: 'Connect Mastra Gateway' })).toBeEnabled();
+        expect(
+          lane.getByText('Or just create your factory: Mastra Gateway connects then, starting on Claude Opus 5.5.'),
+        ).toBeVisible();
+        const create = screen.getByRole('button', { name: 'Create factory' });
+        await waitFor(() => expect(create).toBeEnabled());
+        await user.click(create);
+
+        expect(onCreate).toHaveBeenCalledWith({
+          repository: modelSectionRepository,
+          modelScope,
+          [field]: { providerId: 'mastra', method: 'api_key', modelId: 'mastra/anthropic/claude-opus-5.5' },
+        });
+        expect(onGatewayConnects).toHaveBeenCalledWith([{ account, credentialScope: account }]);
+        // The section only reports what Create would connect; the connect itself runs with Create.
+        expect(connectBodies).toEqual([]);
+      },
+    );
+
+    it('lets Create connect the gateway until the account switches to its own provider', async () => {
       registerAuthHandler();
       registerGatewayHandlers({ remainingCredits: 12.4 });
       const user = userEvent.setup();
@@ -405,7 +438,7 @@ describe('Model provider onboarding', () => {
       const account = within(await screen.findByRole('group', { name: 'Your account' }));
       expect(await account.findByRole('radio', { name: 'Mastra Gateway' })).toBeChecked();
       expect(account.getByRole('button', { name: 'Connect Mastra Gateway' })).toBeEnabled();
-      expect(screen.getByRole('button', { name: 'Create factory' })).toBeDisabled();
+      expect(screen.getByRole('button', { name: 'Create factory' })).toBeEnabled();
 
       await user.click(account.getByRole('radio', { name: 'Your own provider' }));
       expect(screen.queryByRole('button', { name: 'Connect Mastra Gateway' })).not.toBeInTheDocument();
@@ -1111,6 +1144,9 @@ describe('Model provider onboarding', () => {
       expect(account.getByRole('button', { name: 'Connect Mastra Gateway' })).toHaveAccessibleDescription(
         /Only an organization admin/,
       );
+      // Create can't connect it for them either.
+      expect(screen.queryByText(/Or just create your factory/)).not.toBeInTheDocument();
+      expect(screen.getByRole('button', { name: 'Create factory' })).toBeDisabled();
     });
 
     it('switches members without a company account to personal accounts', async () => {
