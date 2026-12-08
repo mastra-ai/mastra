@@ -1051,13 +1051,14 @@ export class LibSQLKnowledgeSequences implements KnowledgeSequencesStorage {
     const sequenceIds = input.sequenceIds ?? [];
     if (refs.length === 0 && targets.length === 0 && sequenceIds.length === 0) return [];
     // Each arm applies the cursor and the limit itself, live items only, so a repair paging through many
-    // matches reads about one page per arm instead of every match after the cursor.
+    // matches reads about one page per arm instead of every match after the cursor. An item can match
+    // through several link rows, so each arm limits distinct items, not rows.
     const cursor = input.after ? ' AND (l.sequenceId, l.itemId) > (?, ?)' : '';
     const at = input.after ? [input.after.sequenceId, input.after.itemId] : [];
     const bound = input.limit !== undefined ? ' LIMIT ?' : '';
     const cap = input.limit !== undefined ? [input.limit] : [];
     const arm = (from: string, where: string) =>
-      `SELECT * FROM (SELECT l.sequenceId, l.itemId FROM ${from}
+      `SELECT * FROM (SELECT DISTINCT l.sequenceId, l.itemId FROM ${from}
           JOIN "${T.items}" i ON i.id = l.itemId AND i.sequenceId = l.sequenceId AND i.deletedAt IS NULL
           WHERE ${where}${cursor} ORDER BY l.sequenceId, l.itemId${bound})`;
     const args: Array<string | number> = [
