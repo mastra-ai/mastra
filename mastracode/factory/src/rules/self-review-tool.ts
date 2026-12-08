@@ -1,3 +1,5 @@
+import { AsyncLocalStorage } from 'node:async_hooks';
+
 import { BOARD_IDENTIFIER_RE, MAX_BOARD_IDENTIFIER_LENGTH } from '@internal/factory-contract';
 import type { RequestContext } from '@mastra/core/request-context';
 import { createTool } from '@mastra/core/tools';
@@ -178,10 +180,17 @@ export function createSelfReviewTool(options: {
  * Opens a change request through the session's `source_control_create_change_request`, so
  * self-review's approval runs the same grant check, assignment and audit as the tool does.
  */
+const selfReviewOpening = new AsyncLocalStorage<true>();
+
+/** Whether the current call runs inside an approved factory_self_review, the only path a phase ending with it opens by. */
+export function openingForSelfReview(): boolean {
+  return selfReviewOpening.getStore() === true;
+}
+
 export function openChangeRequestWith(tool: NonNullable<IntegrationTools[string]>): OpenChangeRequest {
   return async (input, execution) => {
     if (typeof tool.execute !== 'function') throw new Error('This session cannot open change requests.');
-    const created: unknown = await tool.execute(input, execution);
+    const created: unknown = await selfReviewOpening.run(true, () => tool.execute!(input, execution));
     const { id, url } = (created ?? {}) as { id?: unknown; url?: unknown };
     if ((typeof id !== 'string' && typeof id !== 'number') || typeof url !== 'string') {
       throw new Error('Opening the change request returned no change request.');

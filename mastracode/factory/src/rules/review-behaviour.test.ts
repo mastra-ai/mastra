@@ -16,6 +16,7 @@ import { phaseToolRefusal } from '../session/self-review-gate.js';
 import type { Card, FactoryRunBindingRecord, WorkItemsStorage } from '../storage/domains/work-items/base.js';
 import { createFactoryStorageForTests, finishQueuedRunsForTests } from '../storage/test-utils.js';
 import { applyPhaseOutcome } from './phase-outcome-move.js';
+import { openChangeRequestWith } from './self-review-tool.js';
 import { ingestToolResult } from './test-utils.js';
 import { createFactoryOutcomeTools } from './tools.js';
 import { FactoryTransitionService } from './transition-service.js';
@@ -189,14 +190,23 @@ async function personMoves(storage: WorkItemsStorage, boards: BoardRegistry, id:
 }
 
 /** Whether the bound session may open the card's change request from the card's phase now. */
-async function mayOpen(storage: WorkItemsStorage, boards: BoardRegistry) {
-  const refusal = await phaseToolRefusal({
-    requestContext: requestContext(),
-    workItems: storage,
-    boards,
-    tool: 'source_control_create_change_request',
-    target: { slug: 'acme/app', ownRepository: true },
-  });
+async function mayOpen(storage: WorkItemsStorage, boards: BoardRegistry, throughSelfReview = false) {
+  const check = () =>
+    phaseToolRefusal({
+      requestContext: requestContext(),
+      workItems: storage,
+      boards,
+      tool: 'source_control_create_change_request',
+      target: { slug: 'acme/app', ownRepository: true },
+    });
+  // factory_self_review opens through the session's tool; this tool stands in for it.
+  const tool = { execute: async () => ((await check()) === undefined ? { id: 1, url: 'u' } : undefined) };
+  const refusal = throughSelfReview
+    ? await openChangeRequestWith(tool as never)({ title: 't', headSha: 'a'.repeat(40) }, {} as never).then(
+        () => undefined,
+        () => 'refused',
+      )
+    : await check();
   return refusal === undefined;
 }
 
@@ -220,7 +230,8 @@ describe('Work self-review', () => {
     const boards = selfReviewBoards();
     const { id } = await reviewedCard(storage, { source: 'issue', stage: 'review' });
 
-    expect(await mayOpen(storage, boards)).toBe(true);
+    expect(await mayOpen(storage, boards)).toBe(false);
+    expect(await mayOpen(storage, boards, true)).toBe(true);
     expect(exitResultOutcome(boards.get('work')!, 'review', 'approved')?.key).toBe('approve');
 
     await storage.update({ orgId: 'org-1', id, userId: 'user-1', patch: { stages: ['execute'] } });

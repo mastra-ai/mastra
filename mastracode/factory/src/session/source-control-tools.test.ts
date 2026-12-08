@@ -10,6 +10,7 @@ import { afterAll, afterEach, beforeAll, describe, expect, it, vi } from 'vitest
 import { createBoardRegistry } from '../boards/registry.js';
 import { selfReviewWorkBoard } from '../boards/test-utils.js';
 import type { VersionControl } from '../capabilities/version-control.js';
+import { openChangeRequestWith } from '../rules/self-review-tool.js';
 import type { AuditAgentEmitter } from '../storage/domains/audit/domain.js';
 import { SourceControlStorageInMemory } from '../storage/domains/source-control/inmemory.js';
 import { createFactoryStorageForTests } from '../storage/test-utils.js';
@@ -574,6 +575,7 @@ describe('createSourceControlTools', () => {
       });
       return {
         setup,
+        tools,
         run: (repository?: string) =>
           (tools.source_control_create_change_request!.execute as any)({
             title: 'Ship it',
@@ -596,7 +598,12 @@ describe('createSourceControlTools', () => {
       expect(setup.createPullRequest).not.toHaveBeenCalled();
 
       const review = await boundTo('github-issue', 'review');
-      await expect(review.run()).resolves.toMatchObject({ id: '17' });
+      await expect(review.run()).rejects.toThrow(
+        'Review opens its change request through factory_self_review: call it with verdict approve.',
+      );
+      expect(review.setup.createPullRequest).not.toHaveBeenCalled();
+      const open = openChangeRequestWith(review.tools.source_control_create_change_request!);
+      await expect(open({ title: 'Ship it' }, {} as never)).resolves.toMatchObject({ id: '17' });
       expect(review.setup.createPullRequest).toHaveBeenCalled();
     });
 

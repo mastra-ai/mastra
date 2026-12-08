@@ -7,6 +7,7 @@ import type { ProjectBoardSource } from '../boards/project-boards.js';
 import type { BoardRegistry } from '../boards/registry.js';
 import { boardForWorkItem, grantsTool, roleWorksPhase } from '../boards/semantics.js';
 import { resolveFactorySessionAddress } from '../rules/binding-context.js';
+import { openingForSelfReview, SELF_REVIEW_TOOL } from '../rules/self-review-tool.js';
 import type { IntakeStorage } from '../storage/domains/intake/base.js';
 import type { SourceControlStorageHandle } from '../storage/domains/source-control/base.js';
 import { WorkItemUpdateConflictError } from '../storage/domains/work-items/base.js';
@@ -64,8 +65,15 @@ export async function phaseToolRefusal(options: {
   const here = board.phases[stage]?.name ?? stage;
   if (grantsTool(board.phases[stage], options.tool)) {
     // A session bound while the card was in an earlier phase stays bound after it moves on.
-    if (roleWorksPhase(board, stage, binding.role)) return undefined;
-    return `${here} grants ${options.tool} only to the session working it; this session works the card in another phase.`;
+    if (!roleWorksPhase(board, stage, binding.role)) {
+      return `${here} grants ${options.tool} only to the session working it; this session works the card in another phase.`;
+    }
+    // A phase ending with factory_self_review opens its change request only once that call is approved.
+    const current = board.phases[stage];
+    if (current?.kind === 'working' && current.exitTool?.id === SELF_REVIEW_TOOL && !openingForSelfReview()) {
+      return `${here} opens its change request through ${SELF_REVIEW_TOOL}: call it with verdict approve.`;
+    }
+    return undefined;
   }
   return `${here} does not grant ${options.tool}; only ${granting.join(', ')} may call it. Report this phase's outcome instead.`;
 }
