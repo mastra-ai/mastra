@@ -46,6 +46,8 @@ export interface StreamUntilIdleDeps {
   resolvedOptions?: Record<string, any>;
   /** The thread to watch, when the caller already knows it. */
   scope?: ResolvedScope;
+  /** Options every continuation turn gets on top of the caller's. */
+  continuationOptions?: Record<string | symbol, unknown>;
 }
 
 /**

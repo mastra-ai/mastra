@@ -162,7 +162,7 @@ export interface RunLoopScenarioOptions {
   /** Per-call tool hooks forwarded to agent.stream(). */
   hooks?: ToolHooks;
   /** Tools available to the loop. Tool ids must match the scripted tool-call names. */
-  tools?: ToolsInput;
+  tools?: AgentConfig['tools'];
   /** Signal providers registered on the Agent constructor. */
   signals?: AgentConfig['signals'];
   /**
