@@ -31,21 +31,21 @@ export interface ModelPackListProps {
   models: AvailableModelOption[] | undefined;
   startModelId?: string | null;
   readOnly: boolean;
-  saving: boolean;
-  error: string | undefined;
+  /**
+   * Saves the whole pack set. The list shows it saving until the promise settles, and the rejection's message when
+   * it fails, so a host maps a failure to the words it wants by rejecting with them.
+   */
   onSave(next: ModelPackSet): Promise<unknown>;
 }
 
-export function ModelPackList({
-  label,
-  packSet,
-  models,
-  startModelId,
-  readOnly,
-  saving,
-  error,
-  onSave,
-}: ModelPackListProps) {
+/** The text of a failed save, for the list's error line. */
+function failureMessage(caught: unknown): string {
+  return caught instanceof Error ? caught.message : String(caught);
+}
+
+export function ModelPackList({ label, packSet, models, startModelId, readOnly, onSave }: ModelPackListProps) {
+  const [saving, setSaving] = useState(false);
+  const [error, setError] = useState<string>();
   const [creating, setCreating] = useState(false);
   const [showOtherPacks, setShowOtherPacks] = useState(false);
   const defaultPackList = useRef<HTMLUListElement>(null);
@@ -55,8 +55,21 @@ export function ModelPackList({
   const otherPacks = packs.filter(pack => pack.id !== defaultPack?.id);
   const disabled = saving || creating;
 
+  /** Saves through the host and keeps its failure; rejects as the host did. */
+  const write = async (next: ModelPackSet) => {
+    setSaving(true);
+    setError(undefined);
+    try {
+      await onSave(next);
+    } catch (caught) {
+      setError(failureMessage(caught));
+      throw caught;
+    } finally {
+      setSaving(false);
+    }
+  };
   const save = (next: ModelPackSet) =>
-    onSave(next).then(
+    write(next).then(
       () => true,
       () => false,
     );
@@ -64,8 +77,9 @@ export function ModelPackList({
   const makeDefault = async (packId: string) => {
     if (await save({ ...packSet, defaultModelPackId: packId })) defaultPackList.current?.focus();
   };
+  // The editor shows the failure itself, so this rejects with it.
   const createPack = async (pack: ModelPack) => {
-    if (!(await savePack(pack))) return;
+    await write(withPackSaved(packSet, pack));
     focusAfterCreate.current = { kind: 'save', packId: pack.id };
     setCreating(false);
     if (defaultPack) setShowOtherPacks(true);
@@ -144,9 +158,7 @@ export function ModelPackList({
         <ModelPackEditor
           packSet={packSet}
           models={models}
-          saving={saving}
-          error={error}
-          onSave={pack => void createPack(pack)}
+          onSave={createPack}
           onCancel={() => {
             focusAfterCreate.current = { kind: 'cancel' };
             setCreating(false);
@@ -177,12 +189,12 @@ export function ModelPackList({
         <Collapsible open={showOtherPacks} onOpenChange={setShowOtherPacks}>
           <CollapsibleTrigger
             render={
-              <Button variant="ghost" size="sm" className="w-full justify-between" iconEnd={<DisclosureChevron />}>
+              <Button variant="ghost" size="sm" align="start" className="w-full" iconEnd={<DisclosureChevron />}>
                 Other packs ({otherPacks.length})
               </Button>
             }
           />
-          <CollapsibleContent className="pt-1">
+          <CollapsibleContent gap="title">
             <ul aria-label="Other packs" className="flex flex-col gap-2">
               {otherPacks.map(renderPack)}
             </ul>
@@ -200,7 +212,7 @@ export function ModelPackList({
         </Txt>
       )}
       {!creating && error && (
-        <Txt as="p" variant="caption" className="text-destructive-foreground" role="alert">
+        <Txt as="p" variant="caption" tone="destructive" role="alert">
           {error}
         </Txt>
       )}

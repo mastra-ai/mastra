@@ -27,10 +27,10 @@ export function SkillEditorDialog({ skill, pending, onClose, ...props }: SkillEd
   return (
     <Dialog open pending={pending} onOpenChange={open => !open && onClose()}>
       <DialogContent size="xl">
-        <DialogHeader className="pt-6">
+        <DialogHeader>
           <DialogTitle>{skill ? skill.name : 'New skill'}</DialogTitle>
         </DialogHeader>
-        <DialogBody className="px-5 pb-5">
+        <DialogBody>
           {skill ? (
             <EditBody skill={skill} pending={pending} {...props} />
           ) : (

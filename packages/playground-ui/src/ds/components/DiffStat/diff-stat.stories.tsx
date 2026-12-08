@@ -3,7 +3,7 @@ import { Txt } from '../Txt';
 import { DiffStat } from './diff-stat';
 
 const meta: Meta<typeof DiffStat> = {
-  title: 'Elements/DiffStat',
+  title: 'Design System/Elements/DiffStat',
   component: DiffStat,
   parameters: {
     layout: 'centered',

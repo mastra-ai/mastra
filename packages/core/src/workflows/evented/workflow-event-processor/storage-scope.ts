@@ -25,6 +25,11 @@ type StorageScope = {
    * in place: it is the loaded run's own state, and a write replaces it with a patched copy.
    */
   bases: Map<string, Record<string, unknown>>;
+  /**
+   * Whether a `workflow.step.run` with this data points past its workflow's last entry, or
+   * `undefined` when its workflow isn't known here.
+   */
+  pastLastEntry?: (data: Record<string, any>) => boolean | undefined;
 };
 
 const scopes = new AsyncLocalStorage<StorageScope>();
@@ -32,8 +37,12 @@ const scopes = new AsyncLocalStorage<StorageScope>();
 /** Step messages: the processor loads their step results and state from storage. */
 export const STEP_MESSAGES = new Set(['workflow.step.run', 'workflow.step.end']);
 
-export function runInStorageScope<T>(storageVersion: 1 | 2, fn: () => T): T {
-  return scopes.run({ storageVersion, bases: new Map() }, fn);
+export function runInStorageScope<T>(
+  storageVersion: 1 | 2,
+  fn: () => T,
+  pastLastEntry?: StorageScope['pastLastEntry'],
+): T {
+  return scopes.run({ storageVersion, bases: new Map(), pastLastEntry }, fn);
 }
 
 /** Runs `fn` outside any scope, so timers it sets don't hold on to the dispatch's state. */
@@ -98,9 +107,17 @@ export function hydrateEventData(
  * which becomes a patch on the run's stored state. Another run's state (a nested run handing back
  * to its parent) is sent whole.
  */
-function trimStepEventData(data: Record<string, any>, scope: StorageScope): Record<string, any> {
-  const { state, stepResults, prevResult, ...rest } = data;
+function trimStepEventData(type: string, data: Record<string, any>, scope: StorageScope): Record<string, any> {
+  const { state, stepResults, prevResult: sent, ...rest } = data;
   const trimmed: Record<string, any> = rest;
+  let prevResult = sent;
+
+  // A step run doesn't read its predecessor's input. Past the last entry it ends the run, which
+  // stores the result as sent.
+  if (type === 'workflow.step.run' && prevResult && 'payload' in prevResult && scope.pastLastEntry?.(data) === false) {
+    const { payload: _payload, ...result } = prevResult;
+    prevResult = result;
+  }
 
   const base = scope.bases.get(data.runId);
   if (!base) {
@@ -152,7 +169,7 @@ function withoutStubs(stepResults: Record<string, unknown>): Record<string, unkn
 function scopedEvent(topic: string, event: Omit<Event, 'id' | 'createdAt'>): Omit<Event, 'id' | 'createdAt'> {
   const scope = scopes.getStore();
   if (topic !== 'workflows' || scope?.storageVersion !== 2 || !event.data) return event;
-  const data = STEP_MESSAGES.has(event.type) ? trimStepEventData(event.data, scope) : { ...event.data };
+  const data = STEP_MESSAGES.has(event.type) ? trimStepEventData(event.type, event.data, scope) : { ...event.data };
   if (data.stepResults && event.type !== 'workflow.start') data.stepResults = withoutStubs(data.stepResults);
   if (data.parentWorkflow) data.parentWorkflow = trimParent(data.parentWorkflow, NESTED_START_EVENTS.has(event.type));
   if (data.parentContext) data.parentContext = trimParent(data.parentContext, false);
@@ -205,25 +222,13 @@ export function scopedRunStorage(runId: string, runStorage: RunStorage): RunStor
     return statePatch.length > 0 ? { ...write, statePatch } : write;
   };
 
-  // A step message's dispatch holds the results of steps outside its entry as stubs: retiring a
-  // predecessor (its successor's start guard, or the successor marking it continued) writes the
-  // stored result the stub stands for.
+  // A step message's dispatch holds the results of steps outside its entry as stubs. A write of a
+  // stub writes the stored result it stands for. A predecessor a step retires is named by
+  // `continued` instead, and the store marks its own stored result.
   const unstubbed = async (write: Parameters<RunStorage['writeStepResult']>[0]) => {
-    const { startGuard } = write;
-    const previousStep = startGuard?.previousStep;
-    if (!isStepResultStub(write.result) && !isStepResultStub(previousStep?.result)) return write;
-    const stored = await storedResults(runStorage, runId, {
-      [write.stepId]: write.result,
-      ...(previousStep && { [previousStep.stepId]: previousStep.result }),
-    });
-    return {
-      ...write,
-      result: stored[write.stepId]!,
-      startGuard:
-        startGuard && previousStep
-          ? { ...startGuard, previousStep: { ...previousStep, result: stored[previousStep.stepId]! } }
-          : startGuard,
-    };
+    if (!isStepResultStub(write.result)) return write;
+    const stored = await storedResults(runStorage, runId, { [write.stepId]: write.result });
+    return { ...write, result: stored[write.stepId]! };
   };
 
   const overrides: Partial<RunStorage> = {

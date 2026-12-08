@@ -1,5 +1,31 @@
 # @mastra/observability
 
+## 1.25.0-alpha.2
+
+### Patch Changes
+
+- Fixed agent calls on Cloudflare Workers failing with a 500 ("This promise was created by a request that has since ended") or hanging, after the request that started storage setup ended before setup finished. On Workers, each request now runs the storage setup that Mastra core and the observability storage exporter manage itself until one attempt succeeds, and later requests reuse that result. A failed attempt isn't kept, so the next request tries again. Node, Bun and Deno keep sharing a single setup run. Store adapters that cache their own setup promise (LibSQL, PostgreSQL, DynamoDB, Oracle, Spanner) keep that cache, so this fix doesn't reach them yet. ([#32407](https://github.com/mastra-ai/mastra/pull/32407))
+
+- Updated dependencies [[`5f831b4`](https://github.com/mastra-ai/mastra/commit/5f831b4b1aebe87d27ac0d50ff64ede41bbde523), [`cdf256f`](https://github.com/mastra-ai/mastra/commit/cdf256f1aa326f354dfe8f958cc191d262bc62f1), [`80d49e3`](https://github.com/mastra-ai/mastra/commit/80d49e35ba424e0fcda8b2299c93f1e271422b4d), [`5d27003`](https://github.com/mastra-ai/mastra/commit/5d27003b443b90cc65aae20aa0421fb22575a26e), [`30121c0`](https://github.com/mastra-ai/mastra/commit/30121c09186530b8def105a90d97fa3db5acd2e5), [`6f9e7e8`](https://github.com/mastra-ai/mastra/commit/6f9e7e82408e6c466cae9cc2727f7d7b8a6a3ee8), [`bd11476`](https://github.com/mastra-ai/mastra/commit/bd11476b59b460559b3f200ff65c4a6b22c366ad)]:
+  - @mastra/core@1.88.0-alpha.4
+
+## 1.25.0-alpha.1
+
+### Minor Changes
+
+- MastraPlatformExporter accepts an accessToken getter, called before each request, so hosts can rotate short-lived tokens. ([#32248](https://github.com/mastra-ai/mastra/pull/32248))
+
+  ```ts
+  new MastraPlatformExporter({
+    accessToken: async () => mintShortLivedToken(),
+  });
+  ```
+
+### Patch Changes
+
+- Updated dependencies [[`0c5e4c3`](https://github.com/mastra-ai/mastra/commit/0c5e4c3b4e12aae32e51ccdd6f03245df690bd22), [`0c5e4c3`](https://github.com/mastra-ai/mastra/commit/0c5e4c3b4e12aae32e51ccdd6f03245df690bd22), [`60d149f`](https://github.com/mastra-ai/mastra/commit/60d149f9f4ecba8a545041d8a61f768344d8377a), [`de3c4ee`](https://github.com/mastra-ai/mastra/commit/de3c4ee67525e2058db7fd3b1276f3412ef758c9), [`12d05ca`](https://github.com/mastra-ai/mastra/commit/12d05caaa7446beb1ae2ae39dfae24762b4797bc), [`12d05ca`](https://github.com/mastra-ai/mastra/commit/12d05caaa7446beb1ae2ae39dfae24762b4797bc), [`5753939`](https://github.com/mastra-ai/mastra/commit/5753939fa2911a80a35534c6c0d9ed6603517d01)]:
+  - @mastra/core@1.88.0-alpha.1
+
 ## 1.24.5-alpha.0
 
 ### Patch Changes

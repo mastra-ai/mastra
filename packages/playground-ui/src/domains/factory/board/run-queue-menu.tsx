@@ -47,7 +47,7 @@ export function RunQueueMenu({
           <span className="truncate">{run.title}</span>
           <span className="flex min-w-0 gap-2">
             {run.details.map(detail => (
-              <Txt key={detail} as="span" variant="caption" tone="muted" className="truncate">
+              <Txt key={detail} as="span" variant="caption" tone="muted" truncate>
                 {detail}
               </Txt>
             ))}

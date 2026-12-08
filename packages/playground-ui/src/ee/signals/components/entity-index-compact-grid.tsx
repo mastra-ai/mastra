@@ -28,7 +28,7 @@ function EntityIndexCompactCard({
   const detailsId = useId();
   const metadata = entityIndexMetadata(entity);
   return (
-    <div className="group/entity relative h-full min-w-0" data-entity-card>
+    <div className="group/card relative h-full min-w-0" data-entity-card>
       {/* No signals yet means the detail page has nothing to show, so the card stays static. */}
       {entity.status === 'collecting' ? (
         <Card className="absolute inset-0" />
@@ -38,13 +38,13 @@ function EntityIndexCompactCard({
           href={getEntityHref(entity)}
           aria-label={`Open ${entity.entityId}`}
           aria-describedby={detailsId}
-          className="absolute inset-0 group-focus-within/entity:bg-fill-subtle group-hover/entity:bg-fill-subtle"
+          stretched
         />
       )}
-      <CardContent density="compact" className="pointer-events-none relative grid h-full min-w-0 gap-3">
+      <CardContent density="compact" className="pointer-events-none relative h-full min-w-0">
         <div className="flex min-w-0 items-start justify-between gap-3">
           <div className="min-w-0">
-            <CardTitle title={entity.entityId} className="overflow-clip text-ellipsis whitespace-nowrap">
+            <CardTitle title={entity.entityId} truncate>
               {entity.entityId}
             </CardTitle>
             <CardDescription>{entity.entityType}</CardDescription>
@@ -80,9 +80,11 @@ export function EntityIndexCompactGrid({
 }: EntityIndexCompactGridProps) {
   if (entities.length === 0 && hasSearch) {
     return (
-      <Txt variant="caption" tone="muted" className="py-8 text-center">
-        No agents match your search
-      </Txt>
+      <div className="py-8">
+        <Txt variant="caption" tone="muted" align="center">
+          No agents match your search
+        </Txt>
+      </div>
     );
   }
   return (

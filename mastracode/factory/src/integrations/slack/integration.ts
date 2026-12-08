@@ -18,7 +18,12 @@
  * capabilities by implementing `FactoryIntegration` from outside the package.
  */
 
-import { ChannelToolAnnouncementProcessor, createChannelAttachFileTool } from '@mastra/core/channels';
+import {
+  ChannelToolAnnouncementProcessor,
+  createChannelAttachFileTool,
+  createChannelReplyTool,
+  resolveChannelRenderContext,
+} from '@mastra/core/channels';
 import type { AgentChannels } from '@mastra/core/channels';
 import type { OutputProcessor } from '@mastra/core/processors';
 import type { RequestContext } from '@mastra/core/request-context';
@@ -210,25 +215,41 @@ export class SlackIntegration implements FactoryIntegration {
    * in the alert's own thread only, with `reply_in_thread` and `alert_post_update`. Neither does a
    * session a human started in an alert's thread, whose first message carries the alert, on this
    * turn or any later one. A run whose card or thread can't be looked up gets none either.
+   *
+   * Every Slack run in reply mode, alert runs included, gets `reply_in_thread` here. Core's reply
+   * mode would add it to each model step, but only on the server that ran the step; a tool call
+   * that runs on another server rebuilds the tools from here and would not find it.
    */
   async agentTools({ requestContext }: { requestContext: RequestContext }): Promise<IntegrationTools> {
     const slackThread = await slackThreadOf(requestContext, this.#deps);
     if (!slackThread) return {};
+    const reply = this.#replyTool(requestContext);
     try {
-      if (await this.#inAlertThread(requestContext)) return {};
-      if (await this.#everServedAlert(requestContext)) return {};
+      if (await this.#inAlertThread(requestContext)) return reply;
+      if (await this.#everServedAlert(requestContext)) return reply;
     } catch (error) {
       console.warn('[slack] Could not check whether this run works on an alert; leaving out Slack tools:', error);
-      return {};
+      return reply;
     }
     const chat = this.#channels?.()?.sdk;
     const sessionThreadId = slackThread.threadId;
     return {
+      ...reply,
       ...createChannelAttachFileTool(requestContext, this.#deps),
       ...(chat && sessionThreadId
         ? await createSlackChatTools({ chat, sessionThreadId, settings: this.#toolSettings })
         : {}),
     };
+  }
+
+  /** The reply tool core's reply mode would add, when reply mode hides reply text. */
+  #replyTool(requestContext: RequestContext): IntegrationTools {
+    const { replyMode, textDisplay, threadLink } = this.#adapterOptions;
+    if (!replyMode || textDisplay === 'show') return {};
+    return createChannelReplyTool(requestContext, {
+      resolveRender: context => resolveChannelRenderContext(context, this.#deps.channels),
+      link: typeof threadLink === 'function' ? { link: threadLink } : threadLink,
+    }) as IntegrationTools;
   }
 
   /** The card the session's active run works on, or null when none is bound. Throws when a bound card is missing. */

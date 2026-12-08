@@ -1,4 +1,3 @@
-import { useSessionHost } from '@mastra/playground-ui/domains/factory/session/thread/chat/context/SessionHostContext';
 import { Button } from '@mastra/playground-ui/components/Button';
 import { Tab, TabContent, TabList, Tabs } from '@mastra/playground-ui/components/Tabs';
 import { memo, useState } from 'react';
@@ -7,6 +6,8 @@ import type { UseQueryResult } from '@tanstack/react-query';
 
 import type { WorkspaceChanges, WorkspaceChangesScope } from '@internal/factory-contract';
 import { useWorkspaceChanges, useWorkspaceFile } from '@mastra/react/hooks/factory';
+import { useFactoryQuery } from '../../../../hooks/useFactories';
+import { useUserSessionQuery } from '../../../../hooks/useWorkspaces';
 import type { WorkspacePanelPage, WorkspaceSectionSlots } from '../context/WorkspacePanelContext';
 import { overviewClass } from '@mastra/playground-ui/domains/factory/session/thread/workspace-viewer/layout';
 import type { WorkspacePanelSize } from '@mastra/playground-ui/domains/factory/session/thread/workspace-viewer/layout';
@@ -17,7 +18,7 @@ import { RecreateSandboxAction } from './RecreateSandboxAction';
 import { WorkspaceChangesPanel } from './WorkspaceChangesPanel';
 import { WorkspaceFileBrowser } from './WorkspaceFileBrowser';
 import { WorkspaceFileViewer } from './WorkspaceFileViewer';
-import { WorkspaceSection } from './WorkspaceSection';
+import { WorkspaceBranchSkeleton, WorkspaceSection } from './WorkspaceSection';
 import type { WorkspaceChangesSummary } from './WorkspaceChangesCard';
 import { selectWorkspaceFilePreview } from './workspace-file-preview';
 import { unreadableRepositories } from './changes/unreadable-repositories';
@@ -78,8 +79,7 @@ export const WorkspaceViewerPanel = memo(function WorkspaceViewerPanel({
   sessionId,
   page,
 }: WorkspaceViewerPanelProps) {
-  const { data } = useSessionHost();
-  const session = data.useUserSession(sessionId);
+  const session = useUserSessionQuery(sessionId);
   const canRecreateSandbox = session.data?.capabilities?.recreateSandbox === true;
   const [view, setView] = useState<WorkspacePanelView>({ type: 'overview' });
   const [openFolders, setOpenFolders] = useState<Record<string, boolean>>({});
@@ -90,7 +90,7 @@ export const WorkspaceViewerPanel = memo(function WorkspaceViewerPanel({
   // Asking for changes or opening a view wakes the sandbox, so the overview may then read changes freely.
   const [wokeSandbox, setWokeSandbox] = useState(false);
   const changes = useWorkspaceChanges(workspacePath, { enabled: visible && (readsChanges || wokeSandbox) });
-  const factory = data.useProject(factoryProjectId);
+  const factory = useFactoryQuery(factoryProjectId);
   const repositoryProviders: RepositoryProviders | undefined = factory.data
     ? Object.fromEntries(factory.data.repositories.map(repo => [repo.slug.toLowerCase(), repo.provider]))
     : undefined;
@@ -123,7 +123,7 @@ export const WorkspaceViewerPanel = memo(function WorkspaceViewerPanel({
   ) : undefined;
   const workspace = ({ changeRequest, repository }: WorkspaceSectionSlots = {}) => (
     <WorkspaceSection
-      loading={session.isLoading}
+      branchPlaceholder={session.isLoading ? <WorkspaceBranchSkeleton /> : undefined}
       workspace={
         session.data
           ? {

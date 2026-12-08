@@ -1063,6 +1063,19 @@ describe('pollEnvironmentDeploy', () => {
     await expect(promise).resolves.toMatchObject({ status: 'running' });
   });
 
+  it.each(['crashed', 'cancelled'])('stops polling once the deploy is %s', async status => {
+    statusResponses.push(
+      () => statusResponse('deploying'),
+      () => statusResponse(status),
+    );
+
+    const promise = run();
+    await vi.advanceTimersByTimeAsync(60_000);
+
+    await expect(promise).resolves.toMatchObject({ status });
+    expect(pollCount()).toBe(2);
+  });
+
   it('announces the first retry, rate-limits reminders and reports recovery once', async () => {
     statusResponses.push(
       ...Array.from({ length: 6 }, () => () => errorResponse(504, 'Gateway Timeout')),
