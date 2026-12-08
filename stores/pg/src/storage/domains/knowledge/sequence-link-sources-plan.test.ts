@@ -68,17 +68,19 @@ it('finds the items linking a page through the ref and target indexes', async ()
 
   const [text, values] = call as unknown as [string, unknown[]];
   const client = await pool.connect();
+  let plan: string;
   try {
     await client.query('BEGIN');
     await client.query('SET LOCAL enable_seqscan = off');
-    const plan = (await client.query(`EXPLAIN ${text}`, values)).rows.map(row => row['QUERY PLAN']).join('\n');
-    await client.query('ROLLBACK');
-    expect(plan).toContain('mastra_knowledge_sequence_item_links_by_ref_c');
-    expect(plan).toContain('mastra_knowledge_sequence_item_links_to');
-    expect(plan).toMatch(/Index Cond:.*ref.*>=.*ref.*</);
+    plan = (await client.query(`EXPLAIN ${text}`, values)).rows.map(row => row['QUERY PLAN']).join('\n');
   } finally {
+    // A failed EXPLAIN must not hand the pool a connection still inside the aborted transaction.
+    await client.query('ROLLBACK').catch(() => undefined);
     client.release();
   }
+  expect(plan).toContain('mastra_knowledge_sequence_item_links_by_ref_c');
+  expect(plan).toContain('mastra_knowledge_sequence_item_links_to');
+  expect(plan).toMatch(/Index Cond:.*ref.*>=.*ref.*</);
 });
 
 it('serializes link replacement without a version against the sequence lock', async () => {

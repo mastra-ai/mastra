@@ -553,7 +553,6 @@ export async function relinkMovedKnowledgeItems(storage: KnowledgeStorage, pages
 export async function reindexKnowledgeItemLinks(storage: KnowledgeStorage, page: KnowledgePage): Promise<void> {
   const sequences = storage.sequences;
   if (!sequences || !(await sequences.getSequence({ pageId: page.id }))) return;
-  const resolver = new BodyLinkResolver(storage);
   let cursor: string | null = null;
   do {
     const { items, nextCursor }: { items: KnowledgeSequenceItemRecord[]; nextCursor: string | null } =
@@ -563,6 +562,8 @@ export async function reindexKnowledgeItemLinks(storage: KnowledgeStorage, page:
         limit: LIST_PAGE,
         ...(cursor ? { cursor } : {}),
       });
+    // One resolver per listed page: its answer cache stays bounded on a long timeline.
+    const resolver = new BodyLinkResolver(storage);
     for (const item of items) {
       const bodyLinks = await bodyLinksOf(item.body, page.scopeId, resolver);
       await sequences.replaceItemLinks({
