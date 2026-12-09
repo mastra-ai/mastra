@@ -2,7 +2,6 @@ export { IntakeTestPanel } from './intake-test-panel';
 export { IntakeTestResult } from './intake-test-result';
 export { PhaseNotFoundPanel } from './phase-not-found-panel';
 export type { PhaseOutcomesInfo } from './phase-outcomes-list';
-export type { PhaseToolOption } from './phase-runs-panel';
 export { PhaseSettingsPanel } from './phase-settings-panel';
 export type { PhaseSettingsPanelProps } from './phase-settings-panel';
 export { RuleEditorView } from './rule-editor-view';

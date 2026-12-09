@@ -1,4 +1,10 @@
-import { storedBoardFields, storedPhaseInputSchema, storedBoardDefinitionSchema } from '@internal/factory-contract';
+import {
+  FACTORY_PHASE_TOOLS,
+  storedBoardFields,
+  storedPhaseInputSchema,
+  storedBoardDefinitionSchema,
+} from '@internal/factory-contract';
+import type { FactoryPhaseTool } from '@internal/factory-contract';
 
 import { z } from 'zod';
 import type { StoredBoardInput, StoredPhaseInput } from '../storage/domains/boards/base.js';
@@ -27,7 +33,7 @@ export const storedBoardInputSchema = z
   });
 
 /** Phases a stored phase may move to: unset on a resting or working phase means every other phase. */
-function storedNextPhases(phase: StoredPhaseInput, phases: readonly StoredPhaseInput[]): string[] {
+export function storedNextPhases(phase: StoredPhaseInput, phases: readonly StoredPhaseInput[]): string[] {
   if (phase.nextPhases != null) return phase.nextPhases;
   if (phase.kind === 'terminal') return [];
   return phases.filter(other => other.key !== phase.key).map(other => other.key);
@@ -189,7 +195,7 @@ function storedBoardConfig(board: StoredBoardInput, behaviour?: BoardBehaviour):
       autoStart: phase.autoStart ? true : undefined,
       autoStartWhen: phase.autoStartWhen ?? undefined,
       exitTool,
-      tools: phase.tools?.length ? phase.tools : undefined,
+      tools: grantedTools(phase.tools),
       outcomes: phase.outcomes?.length ? phase.outcomes : undefined,
     }) as BoardPhaseDefinition<string>;
   }
@@ -328,6 +334,8 @@ function storedPhase(key: string, phase: BoardPhase<string>): StoredPhaseInput {
                 id: phase.exitTool.id,
                 autoApprove: phase.exitTool.autoApprove,
                 autoApproveWhen: phase.exitTool.autoApproveWhen,
+                approved: phase.exitTool.approved,
+                refused: phase.exitTool.refused,
               })
             : undefined,
           tools: phase.tools ? [...phase.tools] : undefined,
@@ -335,6 +343,18 @@ function storedPhase(key: string, phase: BoardPhase<string>): StoredPhaseInput {
         }
       : {}),
   });
+}
+
+/** The review tools phases granted before reviews ended with outcomes; board migrations drop them. */
+const grantable: ReadonlySet<string> = new Set(FACTORY_PHASE_TOOLS);
+
+/**
+ * A stored phase's tools that a phase can still grant, or undefined when none remain, so a row
+ * that still names the retired review tools compiles before the migrations rewrite it.
+ */
+export function grantedTools(tools: readonly string[] | null | undefined): FactoryPhaseTool[] | undefined {
+  const granted = tools?.filter((tool): tool is FactoryPhaseTool => grantable.has(tool));
+  return granted?.length ? granted : undefined;
 }
 
 function withoutUndefined<T extends object>(value: T): T {

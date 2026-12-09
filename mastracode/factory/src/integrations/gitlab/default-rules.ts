@@ -1,4 +1,4 @@
-import { CLOSES_WORK_ITEM_IDS_KEY } from '@internal/factory-contract';
+import { CLOSES_WORK_ITEM_IDS_KEY, CREATE_CHANGE_REQUEST_TOOL } from '@internal/factory-contract';
 import type {
   FactoryGitLabEventName,
   FactoryGitLabRuleContext,
@@ -118,6 +118,29 @@ function issueClosed(context: FactoryGitLabRuleContext) {
       text: `GitLab issue #${context.issue?.number ?? ''} was closed; this ${closure.boardTitle} card was moved to ${closure.completed.title}.`,
     },
   });
+}
+
+/**
+ * Opening a merge request is evaluated once per card it concerns. The arrival (`mergeRequestIntake`)
+ * files the merge request's own card; the authoring card's own evaluation only moves it out for
+ * review: from its build phase, or from a phase that grants opening it, such as the self-review
+ * that opens it once it approves.
+ */
+function mergeRequestOpened(context: FactoryGitLabRuleContext) {
+  if (context.mergeRequestIntake || !context.item) return materializeMergeRequest(context);
+  if (!context.mergeRequest || !authoringCard(context) || context.mergeRequest.state !== 'open') return;
+  const { build, pullRequestReview } = context.flow ?? {};
+  if (!context.board || !build || !pullRequestReview) return;
+  if (!context.item.stages.includes(build) && !opensChangeRequests(context)) return;
+  return pullRequestMoveByRoutes('pull_request.opened', {
+    idempotencyKey: `${context.ingress.id}:out-for-review`,
+    board: context.board,
+    stage: pullRequestReview,
+  });
+}
+
+function opensChangeRequests(context: FactoryGitLabRuleContext): boolean {
+  return context.phase?.tools?.includes(CREATE_CHANGE_REQUEST_TOOL) === true;
 }
 
 function materializeMergeRequest(context: FactoryGitLabRuleContext) {
@@ -305,7 +328,7 @@ export const defaultGitLabRules = Object.freeze({
   // is left to the project's intake routes.
   issueReopened: context => (context.item ? undefined : issueOpened(context)),
   issueCommented: null,
-  mergeRequestOpened: materializeMergeRequest,
+  mergeRequestOpened,
   mergeRequestUpdated,
   mergeRequestCommented,
   mergeRequestMerged,

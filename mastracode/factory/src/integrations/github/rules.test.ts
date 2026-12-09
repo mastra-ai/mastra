@@ -8965,7 +8965,7 @@ describe.each(['libsql', ...(postgresUrl ? ['postgres'] : [])])(
 );
 
 describe.each(['libsql', ...(postgresUrl ? ['postgres'] : [])])(
-  'a pull request opened from the head self-review approved, on %s',
+  'a pull request self-review opened, on %s',
   backend => {
     const APPROVED_HEAD = 'a'.repeat(40);
 
@@ -9057,10 +9057,10 @@ describe.each(['libsql', ...(postgresUrl ? ['postgres'] : [])])(
       expect(await h.stages()).toEqual(['pr-review']);
     });
 
-    it('leaves the card in self-review when the pull request opens from a head it never approved', async () => {
+    it('moves the card at whatever head Factory opened the pull request: self-review approves by opening it', async () => {
       const h = await harness({ permission: 'read', provenance: true });
       await h.openPullRequest('b'.repeat(40));
-      expect(await h.stages()).toEqual(['review']);
+      expect(await h.stages()).toEqual(['pr-review']);
     });
 
     it("leaves the card in self-review for an outsider's pull request on its branch, even at the approved head", async () => {

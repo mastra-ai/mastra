@@ -4,7 +4,7 @@ import type { FactoryTransitionResult } from '@internal/factory-contract';
 import { isRunFenceConflictError, runOutsideRunFenceScope } from '@mastra/core/storage';
 import { boardForWorkItem } from '../boards/index.js';
 import { startsInAutoPhase } from '../boards/phase-automation.js';
-import { pendingPhaseOutcome } from '../boards/phase-outcomes.js';
+import { outcomeStays, pendingPhaseOutcome } from '../boards/phase-outcomes.js';
 import { toBoardSource } from '../boards/project-boards.js';
 import { moveCardToBoard } from '../boards/relocate.js';
 import { FactoryRuleRejectedError } from '../rules/dispatch-errors.js';
@@ -681,7 +681,15 @@ export class WorkflowBoardEngine implements FactoryBoardEngine {
           : {}),
     };
     const outcome = pendingPhaseOutcome(board, item);
-    if (outcome) return { state: 'running', ...at, probes, lastOutcome: outcome.outcome, ...counted };
+    if (outcome && !outcomeStays(board, item, outcome))
+      return { state: 'running', ...at, probes, lastOutcome: outcome.outcome, ...counted };
+    // An outcome the phase's exit tool reported that keeps the card here ended the phase all the
+    // same: the card waits for what moves it on (a rule on the change request the tool opened,
+    // say), not another run.
+    if (outcome?.exitTool !== undefined) {
+      return { state: 'awaiting_start', ...at, probes, lastOutcome: outcome.outcome, ...counted };
+    }
+    // Any other outcome that keeps the card in place ends the run like no outcome at all.
     // An end already counted, even on the phase the card has since left, and an end of a session
     // that doesn't work this phase, say nothing about how the phase is going.
     if (binding.runEnd !== undefined && heard.includes(binding.runEnd)) return undefined;
@@ -693,6 +701,7 @@ export class WorkflowBoardEngine implements FactoryBoardEngine {
     if (definition?.kind !== 'working' || !(definition.runner.goal || definition.exitTool)) {
       return { state: 'awaiting_start', ...at, probes, ...kept, ...counted };
     }
+    const exitTool = definition.exitTool;
     // Only a teller that decides whether the phase is run again says how it is going; an end
     // nobody follows up (a person's chat turn with the session, or an end the dispatcher lets
     // stand) stays uncounted, so the teller that does follow up is still heard.
@@ -706,7 +715,16 @@ export class WorkflowBoardEngine implements FactoryBoardEngine {
       ...counted,
       ...(probed
         ? { state: 'probing' as const }
-        : { state: 'needs_attention' as const, reason: probes === 0 ? NOT_RUN_AGAIN_REASON : NO_OUTCOME_REASON }),
+        : {
+            state: 'needs_attention' as const,
+            reason: exitTool
+              ? probes === 0
+                ? `The agent's run ended before ${exitTool.id} ended the phase, and it will not be run again.`
+                : `The agent's run ended twice before ${exitTool.id} ended the phase.`
+              : probes === 0
+                ? NOT_RUN_AGAIN_REASON
+                : NO_OUTCOME_REASON,
+          }),
     };
   }
 

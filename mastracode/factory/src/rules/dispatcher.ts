@@ -36,6 +36,7 @@ import {
   pullRequestTrustKey,
   resolvePhaseSemantics,
   REVIEW_CONTEXT,
+  reviewedChangeRequest,
   reviewsPullRequest,
   trustedPullRequestSource,
   UNTRUSTED_PULL_REQUESTS_KEY,
@@ -53,6 +54,7 @@ import {
 } from '../boards/intake-routing.js';
 import type { IntakeRoutesReader, SkippedEventRoute } from '../boards/intake-routing.js';
 import { autoApprovedExitTool, startsInAutoPhase } from '../boards/phase-automation.js';
+import { changeRequestReview } from '../boards/phase-outcomes.js';
 import { toBoardSource } from '../boards/project-boards.js';
 import type { ProjectBoardSource } from '../boards/project-boards.js';
 import { BUILT_IN_PULL_REQUEST_ROUTES } from '../boards/work-routes.js';
@@ -1703,10 +1705,23 @@ export class FactoryDecisionDispatcher {
     if (!record.workItemId || (decision as { resume?: unknown }).resume !== true) return undefined;
     if (!(await this.#isReviewRun(record, decision))) return undefined;
     const item = await this.#storage.get({ orgId: record.orgId, id: record.workItemId });
-    const { pullRequestHeadSha: head, reviewedHeadSha: reviewed, reviewedAt } = item?.metadata ?? {};
-    if (typeof head !== 'string' || typeof reviewed !== 'string' || typeof reviewedAt !== 'string') return undefined;
-    if (head.toLowerCase() !== reviewed.toLowerCase()) return undefined;
-    const at = new Date(reviewedAt);
+    if (!item) return undefined;
+    // Only a pass of this decision's skill on the pull request it reviews covers it: a self-review
+    // of the same commit, or a review of another change request, never does.
+    const skill = reviewSeatSkill(decision)?.skillName;
+    const board = (await this.#boards.load(record)).get(boardForWorkItem(item));
+    const phases = Object.entries(board?.phases ?? {})
+      .filter(([, phase]) => phase.kind === 'working' && phase.runner.skill === skill)
+      .map(([key]) => key);
+    const head = item.metadata?.pullRequestHeadSha;
+    const review = changeRequestReview(
+      item.metadata,
+      reviewedChangeRequest({ ...item, source: workItemSource(item.externalSource) }),
+      phases,
+    );
+    if (typeof head !== 'string' || review?.headSha === undefined || review.at === undefined) return undefined;
+    if (head.toLowerCase() !== review.headSha.toLowerCase()) return undefined;
+    const at = new Date(review.at);
     return at.getTime() >= record.createdAt.getTime() ? at : undefined;
   }
 

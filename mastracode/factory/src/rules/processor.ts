@@ -28,14 +28,23 @@ import {
   workItemPhaseSemantics,
 } from '../boards/index.js';
 import type { BoardPhaseOutcome, BoardRegistry } from '../boards/index.js';
-import { exitToolSucceeded, PHASE_EXIT_METADATA_KEY } from '../boards/phase-automation.js';
-import { exitToolOutcome, pendingPhaseOutcome, phaseOutcomes } from '../boards/phase-outcomes.js';
+import { PHASE_EXIT_METADATA_KEY } from '../boards/phase-automation.js';
+import {
+  exitResultOutcome,
+  pendingPhaseOutcome,
+  phaseOutcomes,
+  reportedPhaseOutcome,
+} from '../boards/phase-outcomes.js';
 import { toBoardSource } from '../boards/project-boards.js';
 import type { ProjectBoardSource } from '../boards/project-boards.js';
 import { roleWorksPhase } from '../boards/semantics.js';
-import { WorkItemUpdateConflictError } from '../storage/domains/work-items/base.js';
+import { FactoryRunBindingRevokedError, WorkItemUpdateConflictError } from '../storage/domains/work-items/base.js';
 import type { FactoryRunBindingRecord, WorkItemsStorage, Card } from '../storage/domains/work-items/base.js';
 import { findSessionRunBinding, getFactorySessionCoordinates, getFactoryToolsRole } from './binding-context.js';
+import { changeRequestFacts, changeRequestFactsText } from './change-request-facts.js';
+import { readExitResult } from './exit-result.js';
+import type { FactoryExitResult } from './exit-result.js';
+import { mirrorOnAuthoringCard, recordPhaseOutcome } from './outcome-writer.js';
 import {
   assertFactoryDecisionTarget,
   normalizeFactoryRuleJsonValue,
@@ -81,14 +90,6 @@ type CompletedToolResult = {
   value: FactoryRuleJsonValue;
 };
 
-function isApprovedPlanResult(result: CompletedToolResult): boolean {
-  if (result.toolName !== 'submit_plan' || result.status !== 'success') return false;
-  if (typeof result.value === 'string') return result.value.startsWith('Plan approved.');
-  if (!result.value || typeof result.value !== 'object' || Array.isArray(result.value)) return false;
-  const content = result.value.content;
-  return typeof content === 'string' && content.startsWith('Plan approved.');
-}
-
 const STAMP_ATTEMPTS = 3;
 
 /** When the card's current visit to `stage` began, if it is in `stage` alone. */
@@ -97,26 +98,38 @@ function openEntry(item: Card, stage: string): string | undefined {
   return item.stageHistory?.findLast(entry => entry.stage === stage && entry.exitedAt === undefined)?.enteredAt;
 }
 
+/** Whether an exit tool's result already ended this visit to `stage`: an approval, or an outcome it reported. */
+function exitRecordedThisVisit(item: Card, stage: string, entry: string | undefined): boolean {
+  if (reportedPhaseOutcome(item, stage)?.exitTool !== undefined) return true;
+  const stamp = item.metadata?.[PHASE_EXIT_METADATA_KEY] as { phase?: unknown; at?: unknown } | undefined;
+  return (
+    entry !== undefined &&
+    stamp?.phase === stage &&
+    typeof stamp.at === 'string' &&
+    Date.parse(stamp.at) >= Date.parse(entry)
+  );
+}
+
 /**
- * The phase this result finishes: the card's phase whose exit tool succeeded (for `submit_plan`,
- * with an approved plan) in the session that works the card there. Undefined otherwise.
+ * The phase this result ends, and how: the card's phase whose exit tool this call was, in the
+ * session that works the card there, with the call's approved or refused result. Undefined for any
+ * other call, and for an exit tool call that failed: that reports nothing.
  */
-function finishedPhase(
+function exitedPhase(
   boards: BoardRegistry,
   board: string,
   item: Card,
   role: string,
   toolResult: CompletedToolResult,
-): string | undefined {
+): { stage: string; result: FactoryExitResult } | undefined {
   const stage = item.stages.length === 1 ? item.stages[0]! : undefined;
   const definition = boards.get(board);
   const phase = stage === undefined ? undefined : definition?.phases[stage];
   if (phase?.kind !== 'working' || phase.exitTool?.id !== toolResult.toolName) return undefined;
-  if (toolResult.status !== 'success') return undefined;
-  if (toolResult.toolName === 'submit_plan' && !isApprovedPlanResult(toolResult)) return undefined;
-  // Only the session that works the card in this phase finishes it: one in another context that
-  // still holds the card (a triage session, say) calling the same tool leaves the phase unfinished.
-  return roleWorksPhase(definition, stage!, role) ? stage : undefined;
+  const result = readExitResult(toolResult.toolName, toolResult.status, toolResult.value);
+  // Only the session that works the card in this phase ends it: one in another context that
+  // still holds the card (a triage session, say) calling the same tool leaves the phase going.
+  return result && roleWorksPhase(definition, stage!, role) ? { stage: stage!, result } : undefined;
 }
 
 type RuntimeSnapshot = {
@@ -282,9 +295,14 @@ async function phaseCacheKey(
   value: ActivePhaseSnapshotValue,
   linked: Card[],
   outcomes: readonly BoardPhaseOutcome<string>[],
+  changeRequest: unknown,
+  exitTool: { id: string; approved?: string; refused?: string } | undefined,
 ): Promise<string> {
   const serialized = JSON.stringify({
     ...value,
+    ...(changeRequest ? { changeRequest } : {}),
+    // A board edit can change how the phase ends, and what its exit tool's results report.
+    ...(exitTool ? { exitTool: [exitTool.id, exitTool.approved ?? null, exitTool.refused ?? null] } : {}),
     linked: linked.map(item => [item.id, item.revision, item.stages[0]]),
     // A board edit can change a phase's outcomes without writing the card.
     ...(outcomes.length ? { outcomes: outcomes.map(({ key, label, to }) => [key, label, to]) } : {}),
@@ -387,6 +405,8 @@ export class FactoryPhaseStateProcessor implements Processor<'factory-phase'> {
       isThreadRunning?: (threadId: string) => boolean;
       boardEngine?: Pick<FactoryBoardEngine, 'requestMove'>;
       messageReader?: PersistedMessageReader;
+      /** Browser-facing UI origin for the session link on a change request card; none when unset. */
+      uiOrigin?: string | null;
       recordPullRequestProvenance?: (input: {
         binding: FactoryRunBindingRecord;
         item: Card;
@@ -554,7 +574,10 @@ export class FactoryPhaseStateProcessor implements Processor<'factory-phase'> {
     const phase = definition?.phases[stage];
     // Only the session working the card in its phase reports how that phase ended.
     const outcomes = definition && roleWorksPhase(definition, stage, runRole) ? phaseOutcomes(definition, stage) : [];
-    const cacheKey = await phaseCacheKey(value, linked, outcomes);
+    // Source sync can fill a change request's facts without bumping the card's revision.
+    const facts = changeRequestFacts(item, { ...binding, uiOrigin: this.options.uiOrigin ?? null });
+    const exitTool = phase?.kind === 'working' ? phase.exitTool : undefined;
+    const cacheKey = await phaseCacheKey(value, linked, outcomes, facts, exitTool);
     if (hasBase && (args.tracking?.currentCacheKey ?? args.lastSnapshot?.metadata?.state?.cacheKey) === cacheKey)
       return;
 
@@ -572,17 +595,21 @@ export class FactoryPhaseStateProcessor implements Processor<'factory-phase'> {
         }\n`
       : '';
     const phaseName = (key: string) => escapeText(definition?.phases[key]?.name ?? key);
-    const exitOutcome = definition && phase?.kind === 'working' ? exitToolOutcome(definition, stage) : undefined;
-    const exitText =
-      phase?.kind === 'working' && phase.exitTool
-        ? `This phase ends when ${escapeText(phase.exitTool.id)} succeeds${phase.exitTool.id === 'submit_plan' ? ' with an approved plan' : ''}; until then the card stays here. ${
-            definition?.tools[phase.exitTool.id]
-              ? 'Its result moves the card on.'
-              : exitOutcome
-                ? `Its success reports ${escapeText(exitOutcome.key)} (${escapeText(exitOutcome.label)}); Factory moves the card to ${phaseName(exitOutcome.to)} once your run ends.`
-                : 'Then report an outcome with factory_report_outcome.'
-          }\n`
-        : '';
+    const approvedOutcome = definition && exitTool ? exitResultOutcome(definition, stage, 'approved') : undefined;
+    const refusedOutcome = definition && exitTool ? exitResultOutcome(definition, stage, 'refused') : undefined;
+    const exitText = exitTool
+      ? definition?.tools[exitTool.id]
+        ? `This phase ends when ${escapeText(exitTool.id)} succeeds; until then the card stays here. Its result moves the card on.\n`
+        : `This phase ends with ${escapeText(exitTool.id)}. ${
+            approvedOutcome
+              ? `An approved call reports ${escapeText(approvedOutcome.key)} (${escapeText(approvedOutcome.label)}) → ${phaseName(approvedOutcome.to)}; `
+              : 'Its call reports the outcome it names; an approved call that names none lets you report one with factory_report_outcome; '
+          }${
+            refusedOutcome
+              ? `a refused one reports ${escapeText(refusedOutcome.key)} (${escapeText(refusedOutcome.label)}) → ${phaseName(refusedOutcome.to)}.`
+              : 'a refused one keeps the card here: address the refusal and call it again.'
+          }${approvedOutcome || refusedOutcome ? ' Never report those outcomes with factory_report_outcome;' : ''} A call that fails reports nothing.\n`
+      : '';
     const pending = definition && outcomes.length ? pendingPhaseOutcome(definition, item) : undefined;
     const outcomeText = outcomes.length
       ? `Outcomes: ${outcomes
@@ -613,6 +640,7 @@ export class FactoryPhaseStateProcessor implements Processor<'factory-phase'> {
       phase?.kind === 'working' && !roleWorksPhase(definition, stage, runRole)
         ? `This card is now in ${escapeText(phaseLabel)}, which runs in the ${escapeText(phase.runner.context)} context in another session. Your part is done: do not continue its work here. Answer questions only.\n`
         : '';
+    const changeRequestText = facts ? changeRequestFactsText(facts, escapeText) : '';
     const runtime =
       value.modelId && value.thinkingLevel ? { modelId: value.modelId, thinkingLevel: value.thinkingLevel } : null;
     const snapshotContents =
@@ -627,6 +655,7 @@ export class FactoryPhaseStateProcessor implements Processor<'factory-phase'> {
         : '') +
       nextText +
       flowText +
+      changeRequestText +
       outcomeText +
       exitText +
       handedOnText +
@@ -840,7 +869,7 @@ export class FactoryPhaseStateProcessor implements Processor<'factory-phase'> {
         } catch {
           // Provenance is supporting evidence and must not block authoritative rule ingress.
         }
-        await this.ingestToolResult(binding, item, toolResult);
+        await this.ingestToolResult(binding, item, toolResult, toolCallIds !== undefined);
       }
     }
   }
@@ -849,48 +878,91 @@ export class FactoryPhaseStateProcessor implements Processor<'factory-phase'> {
     binding: FactoryRunBindingRecord,
     loaded: Card,
     toolResult: CompletedToolResult,
+    thisStep = false,
   ): Promise<void> {
     let item = loaded;
     const board = boardForWorkItem(item);
     const boards = await this.boards.load(binding);
-    const finished = finishedPhase(boards, board, item, binding.role, toolResult);
-    // The exit tool finished the phase: the card may now leave it (the agent moves it). A result
-    // read again later (the step, then the thread) stamps once: the stamp names its tool call.
-    const at = new Date().toISOString();
-    const stampedCall = (item.metadata?.[PHASE_EXIT_METADATA_KEY] as { toolCallId?: unknown } | undefined)?.toolCallId;
-    if (
-      finished !== undefined &&
-      stampedCall !== toolResult.toolCallId &&
-      !exitToolSucceeded(item, finished, toolResult.toolName)
-    ) {
-      const entry = openEntry(item, finished);
+    const exited = exitedPhase(boards, board, item, binding.role, toolResult);
+    // The exit tool's result ends the phase with the outcome the board maps it to, recorded the
+    // way factory_report_outcome records one. A result read again later (the step, then the
+    // thread) records once: the record names its tool call.
+    const definition = boards.get(board);
+    const entry = exited ? openEntry(item, exited.stage) : undefined;
+    // A session keeps its thread across runs, so a later visit's run reads the results an earlier
+    // visit's runs left there (its transcript walk starts afresh, its first step sees the history).
+    // Only a call of this visit ends it; a call the current step just finished always is one.
+    const thisVisit = thisStep || entry === undefined || toolResult.messageCreatedAt.getTime() >= Date.parse(entry);
+    if (exited && definition && thisVisit) {
+      const { stage, result } = exited;
       for (let attempt = 1; ; attempt++) {
-        try {
-          const stamped = await this.options.storage.update({
-            orgId: binding.orgId,
-            id: item.id,
-            userId: `agent:${binding.id}`,
-            patch: {
-              metadata: {
+        const stampedCall = (item.metadata?.[PHASE_EXIT_METADATA_KEY] as { toolCallId?: unknown } | undefined)
+          ?.toolCallId;
+        if (reportedPhaseOutcome(item, stage)?.toolCallId === toolResult.toolCallId) {
+          // Recorded already; its copy onto the authoring card may not have been.
+          await mirrorOnAuthoringCard({ storage: this.options.storage, binding, item, stage });
+          break;
+        }
+        if (stampedCall === toolResult.toolCallId) break;
+        // Read back from the thread, an earlier call of this visit never replaces the result a
+        // later one already recorded: the walk can reach it after the step recorded the later one.
+        if (!thisStep && exitRecordedThisVisit(item, stage, entry)) break;
+        // A result naming its outcome reports that one, when the phase declares it; an approval or
+        // a refusal reports the outcome the board maps it to.
+        const outcome =
+          result.factoryExit === 'outcome'
+            ? phaseOutcomes(definition, stage).find(candidate => candidate.key === result.outcome)
+            : exitResultOutcome(definition, stage, result.factoryExit);
+        const at = new Date().toISOString();
+        const approval =
+          result.factoryExit === 'approved'
+            ? {
                 [PHASE_EXIT_METADATA_KEY]: {
-                  phase: finished,
+                  phase: stage,
                   tool: toolResult.toolName,
                   toolCallId: toolResult.toolCallId,
                   at,
                 },
                 ...(toolResult.toolName === 'submit_plan' ? { planApprovedAt: at } : {}),
-              },
-            },
-            expectedRevision: item.revision,
-          });
-          if (stamped) item = stamped.item;
+              }
+            : undefined;
+        // A refusal the board maps to no outcome keeps the card here: the agent goes on.
+        if (!outcome && !approval) break;
+        try {
+          if (outcome) {
+            await recordPhaseOutcome({
+              storage: this.options.storage,
+              binding,
+              item,
+              board: definition,
+              stage,
+              outcome,
+              reason: result.reason,
+              ...(result.details !== undefined ? { details: result.details } : {}),
+              ...(result.headSha !== undefined ? { headSha: result.headSha.toLowerCase() } : {}),
+              exit: { tool: toolResult.toolName, toolCallId: toolResult.toolCallId },
+              ...(approval ? { metadata: approval } : {}),
+            });
+          } else {
+            await this.options.storage.update({
+              orgId: binding.orgId,
+              id: item.id,
+              userId: `agent:${binding.id}`,
+              patch: { metadata: approval },
+              expectedRevision: item.revision,
+            });
+          }
+          const updated = await this.options.storage.get({ orgId: binding.orgId, id: item.id });
+          if (updated) item = updated;
           break;
         } catch (error) {
+          // A session whose binding was replaced no longer works the card: its result ends nothing.
+          if (error instanceof FactoryRunBindingRevokedError) return;
           if (!(error instanceof WorkItemUpdateConflictError)) throw error;
           // Another write landed first. While the card is still in the same visit to the phase,
-          // the result still finishes it; once the card moved on, it no longer needs finishing.
+          // the result still ends it; once the card moved on, it no longer needs ending.
           const current = await this.options.storage.get({ orgId: binding.orgId, id: item.id });
-          if (!current || attempt >= STAMP_ATTEMPTS || openEntry(current, finished) !== entry || entry === undefined) {
+          if (!current || attempt >= STAMP_ATTEMPTS || openEntry(current, stage) !== entry || entry === undefined) {
             return;
           }
           item = current;
@@ -993,7 +1065,10 @@ export class FactoryPhaseStateProcessor implements Processor<'factory-phase'> {
         ingress,
         cause: 'tool_result_rule',
         causalChain: [{ ingressId, decisionType: entry.type }],
-        ...(isApprovedPlanResult(toolResult) ? { planApproved: true } : {}),
+        ...(toolResult.toolName === 'submit_plan' &&
+        readExitResult(toolResult.toolName, toolResult.status, toolResult.value)?.factoryExit === 'approved'
+          ? { planApproved: true }
+          : {}),
         ...(toolResult.status === 'success' ? { completedTool: toolResult.toolName } : {}),
       });
       // The dispatcher replays this same decision later. Record the engine's refusal under its

@@ -12,7 +12,6 @@ import { PhaseMovesPicker } from './phase-moves-picker';
 import { PhaseOutcomesList } from './phase-outcomes-list';
 import type { PhaseOutcomesInfo } from './phase-outcomes-list';
 import { PhaseRunsPanel } from './phase-runs-panel';
-import type { PhaseToolOption } from './phase-runs-panel';
 import { PhaseSkill } from './phase-skill';
 import type {
   PanelAgent,
@@ -40,7 +39,7 @@ import type { LinkComponent } from '@/ds/types/link-component';
 
 const NO_MODELS: readonly AvailableModelOption[] = [];
 
-export interface PhaseSettingsPanelProps<Tool extends string> {
+export interface PhaseSettingsPanelProps {
   phase: PanelPhase;
   phases: readonly PanelPhase[];
   /** Where cards in this phase may go now. */
@@ -73,8 +72,6 @@ export interface PhaseSettingsPanelProps<Tool extends string> {
   outcomes: PhaseOutcomesInfo;
   /** The session a phase that names none works in. */
   defaultSession: string;
-  /** The Factory tools a phase can grant. */
-  phaseTools: readonly PhaseToolOption<Tool>[];
   boardId: string;
   disabled: boolean;
   /** Cards in the phase now; undefined while loading. */
@@ -94,7 +91,6 @@ export interface PhaseSettingsPanelProps<Tool extends string> {
   onAutoStart: (on: boolean) => void;
   /** Merges into the phase's runner. */
   onRunner: (runner: Partial<PanelPhaseRunner>) => void;
-  onTools: (tools: Tool[] | null) => void;
   /** The exit tool's id, trimmed; empty takes the exit tool away. */
   onExitTool: (id: string) => void;
   onAutoApprove: (on: boolean) => void;
@@ -109,9 +105,9 @@ export interface PhaseSettingsPanelProps<Tool extends string> {
 
 /**
  * One phase's settings in the canvas's side panel, in the order a card meets them: how it starts, what the agent
- * runs, how it ends and where it goes. Instructions, goal, session and tools open in a panel of their own.
+ * runs, how it ends and where it goes. Instructions, goal and session open in a panel of their own.
  */
-export function PhaseSettingsPanel<Tool extends string>({
+export function PhaseSettingsPanel({
   phase,
   phases,
   nextPhases,
@@ -129,7 +125,6 @@ export function PhaseSettingsPanel<Tool extends string>({
   skillBadges,
   outcomes,
   defaultSession,
-  phaseTools,
   boardId,
   disabled,
   total,
@@ -143,7 +138,6 @@ export function PhaseSettingsPanel<Tool extends string>({
   onKind,
   onAutoStart,
   onRunner,
-  onTools,
   onExitTool,
   onAutoApprove,
   onNextPhases,
@@ -151,7 +145,7 @@ export function PhaseSettingsPanel<Tool extends string>({
   onUnfinished,
   onRemove,
   onClose,
-}: PhaseSettingsPanelProps<Tool>) {
+}: PhaseSettingsPanelProps) {
   const [runsOpen, setRunsOpen] = useState(false);
   const working = phase.kind === 'working';
   const exitToolId = phase.exitTool?.id ?? '';
@@ -169,10 +163,8 @@ export function PhaseSettingsPanel<Tool extends string>({
           phases={phases}
           boardId={boardId}
           defaultSession={defaultSession}
-          phaseTools={phaseTools}
           disabled={disabled}
           onRunner={onRunner}
-          onTools={onTools}
           onBack={() => setRunsOpen(false)}
         />
       </SidePanel>
@@ -283,7 +275,7 @@ export function PhaseSettingsPanel<Tool extends string>({
               className="flex min-h-6 items-center justify-between gap-1.5 text-left text-muted-foreground hover:text-foreground"
             >
               <Txt as="span" variant="caption">
-                Instructions, goal, session, tools
+                Instructions, goal, session
               </Txt>
               {runProblems.length > 0 && (
                 <>

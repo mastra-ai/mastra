@@ -15,12 +15,6 @@ type CodeBehaviour = StoredBoardInfo['codeBehaviour'];
 /** Runner context a phase gets when it names none. */
 export const DEFAULT_SESSION = 'work';
 
-/** Factory tools a phase can grant the session working a card there. */
-export const PHASE_TOOLS = [
-  { id: 'factory_record_review_verdict', label: 'Record a review verdict' },
-  { id: 'factory_review_source', label: 'Review the source of a change request' },
-] as const;
-
 /** Starts a phase on its own or by hand. Turning it off drops the cards it was limited to. */
 export function withAutoStart<Phase extends { autoStart?: boolean; autoStartWhen?: unknown }>(
   phase: Phase,

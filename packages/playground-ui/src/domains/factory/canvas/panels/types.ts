@@ -43,7 +43,6 @@ export interface PanelPhase {
   autoStart?: boolean;
   autoStartWhen?: PanelRuleGroup | null;
   exitTool?: { id: string; autoApprove?: boolean; autoApproveWhen?: PanelRuleGroup } | null;
-  tools?: readonly string[] | null;
   outcomes?: readonly PanelPhaseOutcome[] | null;
 }
 

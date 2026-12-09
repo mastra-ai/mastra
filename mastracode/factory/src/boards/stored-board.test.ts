@@ -427,7 +427,7 @@ describe('stored boards with code behaviour', () => {
     const edited = compileStoredBoard(
       editWork('planning', phase => ({
         ...phase,
-        exitTool: { id: 'submit_plan', autoApprove: true, autoApproveWhen: EFFORT_LOW },
+        exitTool: { id: 'submit_plan', autoApprove: true, autoApproveWhen: EFFORT_LOW, approved: 'advance' },
       })),
       workBoard,
     );
@@ -437,6 +437,7 @@ describe('stored boards with code behaviour', () => {
       id: 'submit_plan',
       autoApprove: true,
       autoApproveWhen: EFFORT_LOW,
+      approved: 'advance',
     });
   });
 

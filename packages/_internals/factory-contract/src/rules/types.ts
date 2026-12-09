@@ -51,8 +51,6 @@ export function externalSourceForWorkItem(
 /** The source label that holds an issue at rest until a maintainer decides; compared lowercased. */
 export const NEEDS_APPROVAL_LABEL = 'status: needs approval';
 
-/** Request-changes rounds from self-review before the card parks in Intake for a person. */
-export const SELF_REVIEW_ROUND_LIMIT = 3;
 export const AUTO_TRIAGED_LABEL = 'status: auto-triaged';
 
 // The label only holds a card nobody accepted yet (`awaitsAcceptance`, see the boards'
@@ -277,6 +275,8 @@ export interface FactoryRulePhaseContext {
   role?: string;
   /** Phases the card may move to from here. */
   nextPhases: readonly string[];
+  /** The restricted tools (`FACTORY_PHASE_TOOLS`) the phase grants; absent when it grants none. */
+  tools?: readonly string[];
 }
 
 export interface FactoryRuleContextBase {
@@ -466,6 +466,11 @@ export interface FactoryGitLabRuleContext extends FactoryRuleContextBase {
   /** What the card's current phase means on its board; absent without a card or when the board does not declare the phase. */
   phase?: FactoryRulePhaseContext;
   intake?: FactoryRuleIntakeTarget;
+  /**
+   * Set on the one evaluation per merge request opening that files the merge request's own card.
+   * The card whose session authored it gets its own evaluation without the flag.
+   */
+  mergeRequestIntake?: boolean;
   /** Set on a merge request's first sighting when it is filed on an existing card instead of its own. */
   pullRequestHome?: FactoryPullRequestHome;
   event: FactoryGitLabEventName;
