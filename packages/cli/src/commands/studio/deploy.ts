@@ -20,6 +20,7 @@ import { resolveLegacyWorkersManifestOverride } from '../../utils/workers-manife
 import { fetchOrgs } from '../auth/api.js';
 import { MASTRA_STUDIO_URL, MASTRA_PLATFORM_API_URL } from '../auth/client.js';
 import { getToken, getCurrentOrgId } from '../auth/credentials.js';
+import { getEnvOrgId } from '../auth/env-org-id.js';
 import { missingHeadlessIdsError } from '../deploy/headless-ids.js';
 import { preflightBuildOutput, printPreflightIssues } from '../deploy-preflight.js';
 import { warnOnProjectNameMismatch } from '../project/name-mismatch.js';
@@ -207,7 +208,7 @@ async function resolveOrg(
   flagOrg?: string,
 ): Promise<{ orgId: string; orgName: string }> {
   // 0. MASTRA_ORG_ID env var (CI/CD headless path)
-  const envOrgId = process.env.MASTRA_ORG_ID;
+  const envOrgId = getEnvOrgId();
   if (envOrgId) {
     return { orgId: envOrgId, orgName: envOrgId };
   }
@@ -417,6 +418,8 @@ async function runStudioDeploy(dir: string | undefined, opts: StudioDeployOption
   // Seed MASTRA_PROJECT_ID / MASTRA_ORG_ID from the project's .env so deploys
   // auto-link to the project that `mastra init --observability` provisioned.
   loadDeployEnvFromDotenv(targetDir);
+  // Reject a malformed MASTRA_ORG_ID before any platform call, including the auth check.
+  getEnvOrgId();
   const isHeadless = Boolean(process.env.MASTRA_API_TOKEN);
   if (isHeadless && (!process.env.MASTRA_ORG_ID || !process.env.MASTRA_PROJECT_ID)) {
     throw missingHeadlessIdsError({ org: !process.env.MASTRA_ORG_ID, project: !process.env.MASTRA_PROJECT_ID });

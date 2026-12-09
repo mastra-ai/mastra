@@ -40,6 +40,7 @@ import {
   MASTRA_STUDIO_URL,
 } from '../auth/client.js';
 import { getToken, getCurrentOrgId, loadCredentials } from '../auth/credentials.js';
+import { getEnvOrgId } from '../auth/env-org-id.js';
 import { fetchDatabases } from '../db/platform-api.js';
 import type { ProjectDatabase } from '../db/platform-api.js';
 import {
@@ -803,7 +804,7 @@ async function resolveOrg(
   projectConfig: { organizationId?: string } | null,
   flagOrg?: string,
 ): Promise<{ orgId: string; orgName: string }> {
-  const envOrgId = process.env.MASTRA_ORG_ID;
+  const envOrgId = getEnvOrgId();
   if (envOrgId) {
     return { orgId: envOrgId, orgName: envOrgId };
   }
@@ -1553,6 +1554,8 @@ async function runUnifiedDeploy(dir: string | undefined, opts: DeployOptions) {
   const targetDir = resolve(dir || process.cwd());
   await assertDeployDir(dir, targetDir);
   loadDeployEnvFromDotenv(targetDir);
+  // Reject a malformed MASTRA_ORG_ID before any platform call, including the auth check.
+  getEnvOrgId();
 
   const isHeadless = Boolean(process.env.MASTRA_API_TOKEN);
   if (isHeadless && (!process.env.MASTRA_ORG_ID || !process.env.MASTRA_PROJECT_ID)) {
