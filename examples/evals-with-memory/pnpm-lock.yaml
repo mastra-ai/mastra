@@ -68,7 +68,7 @@ importers:
         version: link:../../packages/memory
       ai:
         specifier: ^6.0.170
-        version: 6.0.333(zod@4.6.7)
+        version: 6.0.344(zod@4.6.7)
       typescript:
         specifier: ^5.9.3
         version: 5.9.3
@@ -85,14 +85,14 @@ importers:
 
 packages:
 
-  '@ai-sdk/gateway@3.0.238':
-    resolution: {integrity: sha512-Kqdof17ZXdaKaHsoY/Z4HSbji86DVbIaG0kSgQwrKlEQIfp9Aip2S6xbba063EtLKWx0m/psvzCBYP73YUyWKA==}
+  '@ai-sdk/gateway@3.0.249':
+    resolution: {integrity: sha512-2kPRXzc0Zerk4O+/8T7OgNLOZgy7XJ8yPkA2fGjTvGuKyxY3liPQzQSpg4z/BFRnHWCp0ydH884lzJ+PZLMFsg==}
     engines: {node: '>=18'}
     peerDependencies:
       zod: 4.6.7
 
-  '@ai-sdk/provider-utils@4.0.67':
-    resolution: {integrity: sha512-0WV1upni0SUAKdsMTOADbPFU0CBji/XjNPcG0J+LWb5DZFtTWRrflj/oY7qi3zbJswvE1aWv/d+h/A8BEWnAWA==}
+  '@ai-sdk/provider-utils@4.0.69':
+    resolution: {integrity: sha512-j4coUNodGSDug1pGqmBOdRJKSoJ+QwbVs+gsfufLUx6YPuO87b3Q5ryUfsk1G5xL7IvGLFH+SNih26Oh8Ucv2Q==}
     engines: {node: '>=18.17'}
     peerDependencies:
       zod: 4.6.7
@@ -257,8 +257,8 @@ packages:
     cpu: [x64]
     os: [win32]
 
-  '@opentelemetry/api@1.9.0':
-    resolution: {integrity: sha512-3giAOQvZiH5F9bMlMiv8+GSPMeqg0dbaeo58/0SlA9sxSqZhnUtxzX9/2FzyhS9sWQf5S0GJE0AKBrFqjpeYcg==}
+  '@opentelemetry/api@1.10.0':
+    resolution: {integrity: sha512-lMkyes8iHrG+mk6WH7X70MdCLI2RS0FwNBY1PyQ8UemaijE2m5mv5A0Niy3HtbYTFrgkUEQjFMXmSAk2hQDuPQ==}
     engines: {node: '>=8.0.0'}
 
   '@standard-schema/spec@1.1.0':
@@ -271,8 +271,8 @@ packages:
     resolution: {integrity: sha512-UycprH3T6n3jH0k44NHMa7pnFHGu/N05MjojYr+Mc6I7obkoLIJujSWwin1pCvdy/eOxrI/l3uDLQsmcrOb4ug==}
     engines: {node: '>= 20'}
 
-  ai@6.0.333:
-    resolution: {integrity: sha512-mY+EpkQtTRHHJZ6CaKKJETsYmAEITKKPKmVY+FhJGUjDaLLl7CaF2Qgv8ShGN4eZgSSHbi34yfWx71QvQgKyOQ==}
+  ai@6.0.344:
+    resolution: {integrity: sha512-7WHtbFyHDwFFdvf9QYnshaVErZ+6E4psB3ie3+fC2Cf7mFfbEvEvGDd7BtsZ+9bAZh1LSjdishTrxRJCUnQASQ==}
     engines: {node: '>=18'}
     peerDependencies:
       zod: 4.6.7
@@ -316,14 +316,14 @@ packages:
 
 snapshots:
 
-  '@ai-sdk/gateway@3.0.238(zod@4.6.7)':
+  '@ai-sdk/gateway@3.0.249(zod@4.6.7)':
     dependencies:
       '@ai-sdk/provider': 3.0.19
-      '@ai-sdk/provider-utils': 4.0.67(zod@4.6.7)
+      '@ai-sdk/provider-utils': 4.0.69(zod@4.6.7)
       '@vercel/oidc': 3.2.0
       zod: 4.6.7
 
-  '@ai-sdk/provider-utils@4.0.67(zod@4.6.7)':
+  '@ai-sdk/provider-utils@4.0.69(zod@4.6.7)':
     dependencies:
       '@ai-sdk/provider': 3.0.19
       '@standard-schema/spec': 1.1.0
@@ -413,7 +413,7 @@ snapshots:
   '@esbuild/win32-x64@0.28.2':
     optional: true
 
-  '@opentelemetry/api@1.9.0': {}
+  '@opentelemetry/api@1.10.0': {}
 
   '@standard-schema/spec@1.1.0': {}
 
@@ -423,12 +423,12 @@ snapshots:
 
   '@vercel/oidc@3.2.0': {}
 
-  ai@6.0.333(zod@4.6.7):
+  ai@6.0.344(zod@4.6.7):
     dependencies:
-      '@ai-sdk/gateway': 3.0.238(zod@4.6.7)
+      '@ai-sdk/gateway': 3.0.249(zod@4.6.7)
       '@ai-sdk/provider': 3.0.19
-      '@ai-sdk/provider-utils': 4.0.67(zod@4.6.7)
-      '@opentelemetry/api': 1.9.0
+      '@ai-sdk/provider-utils': 4.0.69(zod@4.6.7)
+      '@opentelemetry/api': 1.10.0
       zod: 4.6.7
 
   esbuild@0.28.2:
