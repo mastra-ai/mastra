@@ -9,7 +9,13 @@ The VM's image runs `sandboxd`, a small server that ships in this package as `se
 ## Installation
 
 ```bash
-npm install @mastra/lambda-microvms @mastra/libsql
+npm install @mastra/lambda-microvms
+```
+
+The example below also uses `@mastra/libsql`:
+
+```bash
+npm install @mastra/libsql
 ```
 
 ## Usage
