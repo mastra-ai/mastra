@@ -626,6 +626,19 @@ describe('Plan in a chat that follows its end', () => {
     expect(viewport.scrollTop).toBe(0);
   });
 
+  it('keeps the top of the plan in view when the reader expands it from its fade', async () => {
+    const { viewport, scrollTo, grow } = renderChat();
+
+    const fade = document.querySelector<HTMLElement>('[data-slot="collapsible-box-fade"]');
+    if (!fade) throw new Error('Expected the clipped plan to show its fade.');
+    fireEvent.click(fade);
+    await grow(1400);
+
+    expect(screen.getByRole('button', { name: 'Collapse plan' })).toBeTruthy();
+    expect(scrollTo).not.toHaveBeenCalled();
+    expect(viewport.scrollTop).toBe(0);
+  });
+
   it('follows the chat again once the reader scrolls back to the end', async () => {
     const { viewport, scrollTo, grow } = renderChat();
 

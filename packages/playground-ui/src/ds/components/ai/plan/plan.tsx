@@ -34,7 +34,19 @@ export interface PlanProps extends ComponentProps<'div'> {
 }
 
 export function Plan({ children, collapsedHeight = DEFAULT_COLLAPSED_HEIGHT, className, ...props }: PlanProps) {
-  const contextValue = useCollapsibleBox({ collapsedHeight });
+  const box = useCollapsibleBox({ collapsedHeight });
+  const scroller = useOptionalMessageScroller();
+  // Every way of expanding the plan (its button, its fade) comes through here. In a chat
+  // that follows its end, keep the plan's start in view instead of riding its growth down.
+  const setExpanded = (expanded: boolean) => {
+    if (expanded && !box.isExpanded) scroller?.stopFollowing();
+    box.setExpanded(expanded);
+  };
+  const contextValue: CollapsibleBoxState = {
+    ...box,
+    setExpanded,
+    toggleExpanded: () => setExpanded(!box.isExpanded),
+  };
 
   return (
     <PlanContext.Provider value={contextValue}>
@@ -270,16 +282,9 @@ export type PlanExpandButtonProps = Omit<
 
 export function PlanExpandButton({ className, variant = 'default', ...props }: PlanExpandButtonProps) {
   const { isExpanded, isClipped, toggleExpanded } = usePlanContext();
-  const scroller = useOptionalMessageScroller();
 
   // Nothing to expand: the collapsed card already shows the whole plan.
   if (!isClipped && !isExpanded) return null;
-
-  const toggle = () => {
-    // In a chat that follows its end, keep the plan's start in view instead of riding its growth down.
-    if (!isExpanded) scroller?.stopFollowing();
-    toggleExpanded();
-  };
 
   return (
     <Button
@@ -289,7 +294,7 @@ export function PlanExpandButton({ className, variant = 'default', ...props }: P
       variant={variant}
       size="sm"
       aria-label={isExpanded ? 'Collapse plan' : 'Expand plan'}
-      onClick={toggle}
+      onClick={toggleExpanded}
       icon={isExpanded ? <IconMinimize45 /> : <IconExpand45 />}
     >
       {isExpanded ? 'Collapse plan' : 'Expand plan'}
