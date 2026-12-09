@@ -907,7 +907,14 @@ export class LambdaMicrovmSandbox extends MastraSandbox {
 
   /** This start's VM lost the registry to another process's: end it and connect to the one recorded. */
   private async yieldTo(ours: string, signal?: AbortSignal, recorded?: MicrovmRecord): Promise<SandboxStartOutcome> {
-    await this.terminate(ours).catch(() => {});
+    await this.terminate(ours).catch(err => {
+      // No record names it: kept, so the next start or destroy() tries to end it again.
+      this.#unrecorded.add(ours);
+      this.logger.warn(
+        `Sandbox ${this.id}: could not end MicroVM ${ours}, which lost a start race; tries again later`,
+        err,
+      );
+    });
     const theirs = recorded ?? (await this.registry.get(this.id));
     if (!theirs) throw new Error(`Sandbox ${this.id}: lost a start race and found no VM`);
     await this.adopt(theirs, signal);

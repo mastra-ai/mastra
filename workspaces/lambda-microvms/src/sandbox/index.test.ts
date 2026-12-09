@@ -1003,6 +1003,25 @@ describe('LambdaMicrovmSandbox when the VM ends', () => {
     expect(aws.vm('mvm-1').state).toBe('TERMINATED');
   });
 
+  it('keeps a VM that lost a start race and could not be ended, and ends it at the next destroy', async () => {
+    const winner = make();
+    await winner.start();
+    // This start reads no record, launches mvm-2, then finds another process recorded mvm-1 first.
+    let lookups = 0;
+    const racing: MicrovmRegistry = {
+      get: async id => (lookups++ === 0 ? undefined : registry.get(id)),
+      put: async () => false,
+      delete: (id, vm) => registry.delete(id, vm),
+    };
+    const loser = make({ registry: racing });
+    aws.failNext('TerminateMicrovm', awsError('ServiceException'));
+    expect(await loser.start()).toEqual({ outcome: 'connected' });
+    expect(loser.microvmId).toBe('mvm-1');
+    expect(aws.vm('mvm-2').state).toBe('RUNNING');
+    await loser._destroy();
+    expect(aws.vm('mvm-2').state).toBe('TERMINATED');
+  });
+
   it('names a launched VM it could neither record nor end, and ends it at the next start', async () => {
     let down = true;
     const flaky: MicrovmRegistry = {
