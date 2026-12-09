@@ -503,8 +503,8 @@ describe.each(['libsql', ...(postgresUrl ? ['postgres'] : [])])('board managemen
       },
       editPhase(work, 'planning', phase => ({
         ...phase,
-        // The exit tool's next phase must be one of nextPhases, so it goes too.
-        exitTool: { id: 'submit_plan', autoApprove: false },
+        // The exit tool's next phase must be one of nextPhases, so its approval reports another outcome.
+        exitTool: { id: 'submit_plan', autoApprove: false, approved: 'rest' },
         nextPhases: phase.nextPhases?.filter(next => next !== 'execute'),
         outcomes: phase.outcomes?.filter(outcome => outcome.to !== 'execute'),
       })),
@@ -539,7 +539,7 @@ describe.each(['libsql', ...(postgresUrl ? ['postgres'] : [])])('board managemen
     const edits: Array<[string, (phase: StoredPhaseInput) => StoredPhaseInput]> = [
       ['triage', phase => ({ ...phase, runner: { ...phase.runner, context: 'work' } })],
       ['planning', phase => ({ ...phase, exitTool: { id: 'finish_plan', autoApprove: false } })],
-      ['execute', phase => ({ ...phase, exitTool: { id: 'finish_build', autoApprove: false } })],
+      ['execute', phase => ({ ...phase, exitTool: { id: 'finish_build', autoApprove: false, approved: 'review' } })],
     ];
     for (const [index, [key, edit]] of edits.entries()) {
       // Each edit starts from the board as the previous one saved it.
@@ -869,7 +869,8 @@ describe.each(['libsql', ...(postgresUrl ? ['postgres'] : [])])('board managemen
       status: 422,
       body: {
         error: 'invalid_board',
-        message: 'Phase "build" outcome "ship" goes to "backlog", which is not one of its nextPhases (done).',
+        message:
+          'Phase "build" outcome "ship" goes to "backlog", which is neither the phase itself nor one of its nextPhases (done).',
       },
     });
     expect(await catalogBoard(replicaA.send, base, 'shipping')).toBeUndefined();

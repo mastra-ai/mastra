@@ -105,7 +105,7 @@ export function usePlatformConnectActions(): PlatformConnectActions {
     () => ({
       connect: async (provider, input) => {
         try {
-          const session = await createPlatformConnectSession(baseUrl, provider);
+          const session = await createPlatformConnectSession(baseUrl, provider, input.params);
           await runHeadlessAuth({
             session,
             ...(input.credentials ? { credentials: input.credentials } : {}),

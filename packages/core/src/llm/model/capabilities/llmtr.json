@@ -50,20 +50,20 @@
     "upstage/solar-pro4"
   ],
   "reasoning": {
-    "qwen3-6-35b": [
-      {
-        "type": "toggle"
-      }
-    ],
     "gemma-4": [
       {
         "type": "toggle"
       }
     ],
-    "upstage/solar-pro4": [
+    "qwen3-6-35b": [
+      {
+        "type": "toggle"
+      }
+    ],
+    "sakana/fugu-ultra": [
       {
         "type": "effort",
-        "values": ["none", "minimal", "low", "medium", "high", "xhigh", "max"]
+        "values": ["high", "xhigh"]
       }
     ],
     "thinkingmachines/inkling": [
@@ -78,13 +78,7 @@
         "values": ["none", "minimal", "low", "medium", "high", "xhigh"]
       }
     ],
-    "meta/muse-spark-1.2-contributor": [
-      {
-        "type": "effort",
-        "values": ["minimal", "low", "medium", "high", "xhigh"]
-      }
-    ],
-    "qwen/qwen3.6-flash": [
+    "qwen/qwen3-vl-plus": [
       {
         "type": "toggle"
       },
@@ -92,7 +86,7 @@
         "type": "budget_tokens"
       }
     ],
-    "qwen/qwen-flash": [
+    "qwen/qwen3.6-flash": [
       {
         "type": "toggle"
       },
@@ -108,7 +102,7 @@
         "type": "budget_tokens"
       }
     ],
-    "qwen/qwen3.5-397b-a17b": [
+    "qwen/qwen-plus": [
       {
         "type": "toggle"
       },
@@ -116,7 +110,15 @@
         "type": "budget_tokens"
       }
     ],
-    "qwen/qwen3.5-plus": [
+    "qwen/qwen-flash": [
+      {
+        "type": "toggle"
+      },
+      {
+        "type": "budget_tokens"
+      }
+    ],
+    "qwen/qwen3.5-397b-a17b": [
       {
         "type": "toggle"
       },
@@ -132,7 +134,7 @@
         "type": "budget_tokens"
       }
     ],
-    "qwen/qwen3-vl-plus": [
+    "qwen/qwen3.5-plus": [
       {
         "type": "toggle"
       },
@@ -140,18 +142,16 @@
         "type": "budget_tokens"
       }
     ],
-    "qwen/qwen-plus": [
-      {
-        "type": "toggle"
-      },
-      {
-        "type": "budget_tokens"
-      }
-    ],
-    "sakana/fugu-ultra": [
+    "meta/muse-spark-1.2-contributor": [
       {
         "type": "effort",
-        "values": ["high", "xhigh"]
+        "values": ["minimal", "low", "medium", "high", "xhigh"]
+      }
+    ],
+    "upstage/solar-pro4": [
+      {
+        "type": "effort",
+        "values": ["none", "minimal", "low", "medium", "high", "xhigh", "max"]
       }
     ]
   }

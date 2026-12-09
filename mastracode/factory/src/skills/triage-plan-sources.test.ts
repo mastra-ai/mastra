@@ -37,10 +37,10 @@ describe('factory-triage source branches', () => {
     expect(awaitingApproval).toContain('For a card in `triage`');
     expect(awaitingApproval).toContain('When prior acceptance is not established');
     expect(awaitingApproval).toContain(
-      "If the `factory-phase` signal's `Outcomes:` line has one going to `rest`, report it",
+      "If the `factory-phase` signal's `Outcomes:` line has one going to the phase marked `resting`, report it",
     );
     expect(awaitingApproval).toContain(
-      'If no outcome goes to `rest`, say that the board must allow one to its resting phase',
+      'If no outcome goes to a resting phase, say that the board must allow one to its resting phase',
     );
     expect(awaitingApproval).toContain('do not report another outcome or change the label');
     expect(awaitingApproval).toContain('retain `status: needs approval`');
@@ -61,7 +61,7 @@ describe('factory-triage source branches', () => {
     expect(awaitingApproval).toContain('not a provider/webhook event');
     expect(awaitingApproval).toContain('most recent approval handoff');
     expect(awaitingApproval).toContain('stale');
-    expect(awaitingApproval).toContain('do not return it to `rest` for a second approval');
+    expect(awaitingApproval).toContain('do not return it there for a second approval');
     expect(awaitingApproval).toContain('When prior acceptance is not established');
     expect(content).toContain('For previously approved open work, use `Route: Plan fix`');
     expect(content).toContain('if none is listed, say the board lacks that outcome');
@@ -75,7 +75,7 @@ describe('factory-triage source branches', () => {
     expect(routing).toContain('explicit routing criteria');
     expect(routing).toContain('`effort:low` or `effort:medium`');
     expect(routing).toContain('regardless of author trust');
-    expect(routing).toContain('takes precedence over the default `rest` route');
+    expect(routing).toContain('takes precedence over the default resting route');
     expect(routing).not.toContain('Everything else still rests: an untrusted author');
   });
 

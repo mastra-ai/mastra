@@ -45,7 +45,7 @@ export function ModelPackEditor({ packSet, models, onSave, onCancel }: ModelPack
     <form
       aria-label="New pack"
       onSubmit={event => void submit(event)}
-      className="border-border1 flex min-w-0 flex-col gap-3 rounded-lg border p-3"
+      className="flex min-w-0 flex-col gap-3 rounded-lg border border-border p-3"
     >
       <SettingsRow label="Name" errorMsg={submitted ? nameError : undefined} controlPlacement="below">
         <Input
@@ -59,12 +59,12 @@ export function ModelPackEditor({ packSet, models, onSave, onCancel }: ModelPack
       </SettingsRow>
       <ModelPackTimeline entries={entries} models={models} disabled={saving} onChange={setEntries} />
       {submitted && entries.length === 0 && (
-        <Txt as="p" variant="caption" className="text-destructive-foreground" role="alert">
+        <Txt as="p" variant="caption" tone="destructive" role="alert">
           Choose a model before saving.
         </Txt>
       )}
       {error && (
-        <Txt as="p" variant="caption" className="text-destructive-foreground" role="alert">
+        <Txt as="p" variant="caption" tone="destructive" role="alert">
           {error}
         </Txt>
       )}

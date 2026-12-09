@@ -52,8 +52,6 @@ export const server = setupServer(
     HttpResponse.json({
       boards: [{ boardKey: 'work', name: 'Work' }],
       origin: 'derived',
-      evaluator: 'route-list',
-      comparison: { compared: 0, differing: 0, notRouted: 0 },
       canEdit: false,
     }),
   ),

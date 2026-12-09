@@ -81,7 +81,7 @@ You can configure sampling at the observability config level:
 
 ```ts title="src/mastra/index.ts"
 import { Mastra } from '@mastra/core'
-import { Observability } from '@mastra/observability'
+import { Observability, MastraStorageExporter } from '@mastra/observability'
 
 export const mastra = new Mastra({
   observability: new Observability({
@@ -180,7 +180,7 @@ Set the top-level `environment` field on Mastra to automatically attach the depl
 
 ```ts title="src/mastra/index.ts"
 import { Mastra } from '@mastra/core'
-import { Observability } from '@mastra/observability'
+import { Observability, MastraStorageExporter } from '@mastra/observability'
 
 export const mastra = new Mastra({
   environment: 'production',
@@ -209,7 +209,7 @@ Define which RequestContext keys to extract in your tracing configuration. These
 
 ```ts title="src/mastra/index.ts"
 import { Mastra } from '@mastra/core'
-import { Observability } from '@mastra/observability'
+import { Observability, MastraStorageExporter } from '@mastra/observability'
 
 export const mastra = new Mastra({
   observability: new Observability({
@@ -267,6 +267,7 @@ export const mastra = new Mastra({
   observability: new Observability({
     configs: {
       default: {
+        serviceName: 'my-service',
         requestContextKeys: ['user.id', 'session.data.experimentId'],
         exporters: [new MastraStorageExporter()],
       },
@@ -503,7 +504,7 @@ You can create custom span processors by implementing the `SpanOutputProcessor` 
 ```ts title="src/processors/lowercase-input-processor.ts"
 import type { SpanOutputProcessor, AnySpan } from '@mastra/core/observability'
 import { Mastra } from '@mastra/core'
-import { Observability } from '@mastra/observability'
+import { Observability, MastraStorageExporter, SensitiveDataFilter } from '@mastra/observability'
 
 export class LowercaseInputProcessor implements SpanOutputProcessor {
   name = 'lowercase-processor'
@@ -523,6 +524,7 @@ export const mastra = new Mastra({
   observability: new Observability({
     configs: {
       development: {
+        serviceName: 'my-service',
         spanOutputProcessors: [new LowercaseInputProcessor(), new SensitiveDataFilter()],
         exporters: [new MastraStorageExporter()],
       },
@@ -733,7 +735,7 @@ Add `serializationOptions` to your observability configuration:
 
 ```ts title="src/mastra/index.ts"
 import { Mastra } from '@mastra/core'
-import { Observability } from '@mastra/observability'
+import { Observability, MastraStorageExporter } from '@mastra/observability'
 
 export const mastra = new Mastra({
   observability: new Observability({

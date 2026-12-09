@@ -1,0 +1,65 @@
+---
+title: "Reference: Memory.getWorkingMemory() | Memory"
+description: "Use Memory.getWorkingMemory() to read the stored working memory for a resource or thread outside an agent call."
+packages:
+  - "@mastra/memory"
+---
+
+# Memory.getWorkingMemory()
+
+The `.getWorkingMemory()` method returns the stored [working memory](/docs/memory/working-memory) for a resource or thread. It reads from the resource when working memory is resource-scoped (the default) and from the thread's metadata when it's thread-scoped.
+
+## Usage example
+
+```typescript
+const workingMemory = await memory.getWorkingMemory({
+  threadId: 'thread-123',
+  resourceId: 'user-456',
+})
+```
+
+## Parameters
+
+<PropertiesTable
+  content={[
+  {
+    name: 'threadId',
+    type: 'string',
+    description: 'The ID of the thread. Used to read thread-scoped working memory.',
+    isOptional: false,
+  },
+  {
+    name: 'resourceId',
+    type: 'string',
+    description:
+      'The ID of the resource. Required when working memory is resource-scoped; the method throws if it is missing.',
+    isOptional: true,
+  },
+  {
+    name: 'memoryConfig',
+    type: 'MemoryConfig',
+    description:
+      'Configuration merged over the options the `Memory` instance was created with. Use it to read with a different `workingMemory.scope` or to check a per-call `enabled` setting.',
+    isOptional: true,
+  },
+]}
+/>
+
+## Returns
+
+<PropertiesTable
+  content={[
+  {
+    name: 'workingMemory',
+    type: 'Promise<string | null>',
+    description:
+      'The stored working memory as a string. With a template it is the Markdown text; with a `schema` it is a JSON string you can parse with `JSON.parse()`. Resolves to `null` when working memory is disabled or nothing has been stored yet.',
+  },
+]}
+/>
+
+### Related
+
+- [Working memory](/docs/memory/working-memory)
+- [Memory Class Reference](/reference/memory/memory-class)
+- [getThreadById](/reference/memory/getThreadById)

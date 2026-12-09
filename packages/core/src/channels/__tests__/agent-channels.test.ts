@@ -13,6 +13,7 @@ import { Agent } from '../../agent';
 import type { MastraDBMessage } from '../../agent/message-list';
 import type { AgentSignalInput } from '../../agent/signals';
 import { ErrorCategory, ErrorDomain, MastraError } from '../../error';
+import { EventEmitterPubSub } from '../../events/event-emitter';
 import { ConsoleLogger, noopLogger } from '../../logger';
 import type { IMastraLogger, LogFilter } from '../../logger';
 import { RequestContext } from '../../request-context';
@@ -819,6 +820,7 @@ describe('AgentChannels', () => {
         getStorage: () => ({ getStore: () => memoryStore }),
         getServer: () => null,
         getLogger: () => noopLogger,
+        pubsub: new EventEmitterPubSub(),
       } as any;
     }
 

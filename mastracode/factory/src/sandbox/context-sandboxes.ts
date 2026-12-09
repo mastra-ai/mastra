@@ -92,7 +92,7 @@ export function createContextSandboxStops(options: ContextSandboxStopsOptions) {
     if (!sessionId) return undefined;
     const stage = item.stages.length === 1 ? item.stages[0] : undefined;
     const registry = await boards.load({ orgId: args.orgId, factoryProjectId: args.factoryProjectId });
-    const current = stage === undefined ? undefined : registry.get(boardForWorkItem(item))?.roleForPhase(stage);
+    const current = stage === undefined ? undefined : registry.get(boardForWorkItem(item))?.contextForPhase(stage);
     if (current !== undefined && sessionIdOf(item, current) === sessionId) return undefined;
     return sessionId;
   };

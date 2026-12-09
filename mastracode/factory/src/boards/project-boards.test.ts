@@ -169,7 +169,6 @@ describe.each(['libsql', ...(postgresUrl ? ['postgres'] : [])])('ProjectBoardCac
     expect(work.name).toBe('Our work');
     expect(work.phases.planning!.runner?.skill).toBe('factory-plan');
     expect(work.phases.triage!.runner?.skill).toBe('factory-triage');
-    expect(work.sourceClosed).toEqual(workBoard.sourceClosed);
     expect(described.details.get('work')).toMatchObject({ problems: [] });
   });
 
@@ -202,7 +201,6 @@ describe.each(['libsql', ...(postgresUrl ? ['postgres'] : [])])('ProjectBoardCac
     expect(work.phases.planning!.autoStartWhen).toEqual(EFFORT_LOW);
     expect(work.phases.planning!.runner?.skill).toBe('factory-plan');
     expect(work.phases.triage!.runner?.skill).toBe('factory-triage');
-    expect(work.sourceClosed).toEqual(workBoard.sourceClosed);
     expect(described.details.get('work')).toEqual({ source: 'builtin', editable: true, problems: [] });
 
     now = RECHECK_MS - 1;

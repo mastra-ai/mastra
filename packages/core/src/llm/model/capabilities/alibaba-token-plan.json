@@ -2,6 +2,7 @@
   "attachment": [
     "deepseek-v4.1-flash",
     "deepseek-v4.1-flash-1017",
+    "glm-5.4",
     "happyhorse-1.1-i2v",
     "happyhorse-1.1-r2v",
     "kimi-k2.5",
@@ -29,6 +30,7 @@
     "glm-5.1",
     "glm-5.2",
     "glm-5.3",
+    "glm-5.4",
     "happyhorse-1.1-i2v",
     "happyhorse-1.1-r2v",
     "happyhorse-1.1-t2v",
@@ -54,6 +56,7 @@
     "glm-5.1",
     "glm-5.2",
     "glm-5.3",
+    "glm-5.4",
     "kimi-k2.5",
     "kimi-k2.6",
     "kimi-k2.7-code",
@@ -66,22 +69,13 @@
     "qwen4-max"
   ],
   "reasoning": {
-    "deepseek-v4-pro": [
+    "qwen3.7-max": [
       {
         "type": "toggle"
       },
       {
-        "type": "effort",
-        "values": ["high", "max"]
-      }
-    ],
-    "deepseek-v4-flash-0731": [
-      {
-        "type": "toggle"
-      },
-      {
-        "type": "effort",
-        "values": ["low", "high", "max"]
+        "type": "budget_tokens",
+        "max": 262144
       }
     ],
     "qwen3.6-flash": [
@@ -93,63 +87,6 @@
         "max": 131072
       }
     ],
-    "qwen3.8-flash": [
-      {
-        "type": "toggle"
-      },
-      {
-        "type": "effort",
-        "values": ["low", "medium", "xhigh"]
-      },
-      {
-        "type": "budget_tokens",
-        "max": 262144
-      }
-    ],
-    "deepseek-v4.1-flash": [
-      {
-        "type": "toggle"
-      },
-      {
-        "type": "effort",
-        "values": ["low", "high", "max"]
-      }
-    ],
-    "kimi-k2.7-code": [
-      {
-        "type": "toggle"
-      },
-      {
-        "type": "budget_tokens"
-      }
-    ],
-    "kimi-k2.6": [
-      {
-        "type": "toggle"
-      },
-      {
-        "type": "budget_tokens"
-      }
-    ],
-    "glm-5.1": [
-      {
-        "type": "toggle"
-      }
-    ],
-    "qwen3.8-max": [
-      {
-        "type": "toggle"
-      },
-      {
-        "type": "effort",
-        "values": ["low", "medium", "xhigh"]
-      },
-      {
-        "type": "budget_tokens",
-        "min": 0,
-        "max": 262144
-      }
-    ],
     "qwen3.7-plus": [
       {
         "type": "toggle"
@@ -159,27 +96,12 @@
         "max": 262144
       }
     ],
-    "glm-5": [
-      {
-        "type": "toggle"
-      }
-    ],
-    "deepseek-v4-pro-0813": [
+    "kimi-k2.7-code": [
       {
         "type": "toggle"
       },
       {
-        "type": "effort",
-        "values": ["low", "high", "max"]
-      }
-    ],
-    "qwen3.6-plus": [
-      {
-        "type": "toggle"
-      },
-      {
-        "type": "budget_tokens",
-        "max": 131072
+        "type": "budget_tokens"
       }
     ],
     "kimi-k2.5": [
@@ -196,10 +118,49 @@
         "values": ["low", "high", "max"]
       }
     ],
-    "glm-5.2": [
+    "qwen3.6-plus": [
+      {
+        "type": "toggle"
+      },
+      {
+        "type": "budget_tokens",
+        "max": 131072
+      }
+    ],
+    "glm-5": [
+      {
+        "type": "toggle"
+      }
+    ],
+    "kimi-k2.6": [
+      {
+        "type": "toggle"
+      },
+      {
+        "type": "budget_tokens"
+      }
+    ],
+    "deepseek-v4-flash-0731": [
+      {
+        "type": "toggle"
+      },
       {
         "type": "effort",
-        "values": ["high", "max"]
+        "values": ["low", "high", "max"]
+      }
+    ],
+    "deepseek-v4.1-flash-1017": [
+      {
+        "type": "toggle"
+      },
+      {
+        "type": "effort",
+        "values": ["low", "high", "max"]
+      }
+    ],
+    "glm-5.1": [
+      {
+        "type": "toggle"
       }
     ],
     "qwen4-max": [
@@ -213,7 +174,13 @@
         "max": 262144
       }
     ],
-    "deepseek-v4.1-flash-1017": [
+    "glm-5.4": [
+      {
+        "type": "effort",
+        "values": ["low", "high", "max"]
+      }
+    ],
+    "deepseek-v4-pro-0813": [
       {
         "type": "toggle"
       },
@@ -222,9 +189,51 @@
         "values": ["low", "high", "max"]
       }
     ],
-    "qwen3.7-max": [
+    "qwen3.8-max": [
       {
         "type": "toggle"
+      },
+      {
+        "type": "effort",
+        "values": ["low", "medium", "xhigh"]
+      },
+      {
+        "type": "budget_tokens",
+        "min": 0,
+        "max": 262144
+      }
+    ],
+    "deepseek-v4-pro": [
+      {
+        "type": "toggle"
+      },
+      {
+        "type": "effort",
+        "values": ["high", "max"]
+      }
+    ],
+    "deepseek-v4.1-flash": [
+      {
+        "type": "toggle"
+      },
+      {
+        "type": "effort",
+        "values": ["low", "high", "max"]
+      }
+    ],
+    "glm-5.2": [
+      {
+        "type": "effort",
+        "values": ["high", "max"]
+      }
+    ],
+    "qwen3.8-flash": [
+      {
+        "type": "toggle"
+      },
+      {
+        "type": "effort",
+        "values": ["low", "medium", "xhigh"]
       },
       {
         "type": "budget_tokens",

@@ -383,10 +383,15 @@ Extractors persist specific values alongside observations. The built-in current 
 
 ```typescript title="src/mastra/agents/assistant.ts"
 import { Agent } from '@mastra/core/agent'
+import { LibSQLStore } from '@mastra/libsql'
 import { Extractor, Memory } from '@mastra/memory'
 import { z } from 'zod'
 
 const memory = new Memory({
+  storage: new LibSQLStore({
+    id: 'memory-storage',
+    url: 'file:./memory.db',
+  }),
   options: {
     observationalMemory: {
       observation: {

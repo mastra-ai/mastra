@@ -49,6 +49,7 @@ export interface PullRequest {
   baseBranch: string;
   headBranch: string;
   headSha: string;
+  headRepositoryExternalId?: string;
   createdAt: string;
   updatedAt: string;
 }

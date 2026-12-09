@@ -26,7 +26,7 @@ export function repoCloneCommand({ cloneUrl, destination, branch, tokenEnv }: Re
 }
 
 /** Per-invocation auth header; `-c` config never reaches `.git/config`. */
-function gitAuthFlag(tokenEnv: string): string {
+export function gitAuthFlag(tokenEnv: string): string {
   return `-c http.extraheader="AUTHORIZATION: basic $(printf 'x-access-token:%s' "$${tokenEnv}" | base64 -w0)"`;
 }
 

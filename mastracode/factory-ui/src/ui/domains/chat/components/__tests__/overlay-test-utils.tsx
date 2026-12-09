@@ -157,7 +157,7 @@ export function OverlayTestProviders({
             element={
               <SidebarProvider storageKey="overlay-test">
                 <ChatSessionProvider threadId="thread-test">
-                  <OverlaysProvider>{children}</OverlaysProvider>
+                  <OverlaysProvider globalSearch>{children}</OverlaysProvider>
                 </ChatSessionProvider>
               </SidebarProvider>
             }

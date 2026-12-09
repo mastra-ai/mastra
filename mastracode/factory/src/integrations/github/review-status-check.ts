@@ -1,5 +1,5 @@
 import type { CommitCheckStatus } from '../../capabilities/version-control.js';
-import { formatDuration } from './review-status-comment.js';
+import { formatDuration, sentenceCase } from './review-status-comment.js';
 import type { ReviewStatusState, ReviewStatusStats } from './review-status-comment.js';
 
 export interface ReviewStatusCheck {
@@ -11,9 +11,9 @@ export interface ReviewStatusCheck {
 
 /**
  * The check run that mirrors a review-status step in the pull request's Checks
- * tab. The check reports that a review ran, not its verdict: approval is a
- * success and every other end is neutral, so a Factory review never fails a
- * required check. The GitHub review carries the verdict.
+ * tab. The check reports that a review ran, not its verdict: a review that
+ * moved the card on is a success and every other end is neutral, so a Factory
+ * review never fails a required check. The GitHub review carries the verdict.
  */
 export function reviewStatusCheck(input: {
   reviewerName: string;
@@ -46,9 +46,10 @@ function statusAndTitle(state: ReviewStatusState, stats: ReviewStatusStats): [Co
     case 'cancelled':
       return ['neutral', 'Review cancelled'];
     case 'completed':
-      if (stats.verdict === 'approve') return ['success', 'Approved'];
-      if (stats.verdict === 'request changes') return ['neutral', 'Changes requested'];
-      return ['neutral', 'Review finished'];
+      if (!stats.review) return ['neutral', 'Review finished'];
+      if (stats.review.verdict)
+        return stats.review.sentBack ? ['neutral', 'Changes requested'] : ['success', 'Approved'];
+      return [stats.review.sentBack ? 'neutral' : 'success', sentenceCase(stats.review.label)];
   }
 }
 

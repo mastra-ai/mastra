@@ -235,11 +235,13 @@ function EnvironmentVariablesDrawerStory() {
         </DrawerTrigger>
         <DrawerContent className="w-3xl max-w-[calc(100vw-2rem)]">
           <EnvironmentVariablesEditor.Root editor={editor} className="contents">
-            <DrawerHeader className="flex-row items-center justify-between gap-3 border-b border-border">
-              <DrawerTitle>Add Environment Variable</DrawerTitle>
-              <EnvironmentVariablesEditor.UploadButton size="sm">Import .env</EnvironmentVariablesEditor.UploadButton>
+            <DrawerHeader divided>
+              <div className="flex items-center justify-between gap-3">
+                <DrawerTitle>Add Environment Variable</DrawerTitle>
+                <EnvironmentVariablesEditor.UploadButton size="sm">Import .env</EnvironmentVariablesEditor.UploadButton>
+              </div>
             </DrawerHeader>
-            <DrawerBody className="overflow-y-auto">
+            <DrawerBody>
               <div className="grid gap-6">
                 <EnvironmentVariablesEditor.UploadError />
                 <EnvironmentVariablesEditor.Rows />
@@ -247,7 +249,7 @@ function EnvironmentVariablesDrawerStory() {
                 <EnvironmentVariablesEditor.DuplicateKeysError />
               </div>
             </DrawerBody>
-            <DrawerFooter className="items-center border-t border-border">
+            <DrawerFooter divided>
               <Button
                 type="button"
                 variant="primary"

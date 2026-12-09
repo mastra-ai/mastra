@@ -1,10 +1,10 @@
 import type { AggregateSpansArgs, AggregateTracesArgs, DashboardQuery } from '@mastra/client-js';
+import type { TraceAggregateInterval } from '@mastra/core/storage';
 import {
   countTraceAggregateBuckets,
   TRACE_AGGREGATE_DEFAULT_LIMIT,
   TRACE_AGGREGATE_MAX_ROWS,
-} from '@mastra/core/storage';
-import type { TraceAggregateInterval } from '@mastra/core/storage';
+} from '@mastra/core/storage/trace-aggregate-limits';
 import type { DashboardRequest } from '@mastra/react/hooks/dashboards';
 import { AGGREGATE_PRIORITY } from '@mastra/react/hooks/metrics';
 import type { AggregatePriority, MetricsQueryFilters } from '@mastra/react/hooks/metrics';
@@ -98,13 +98,16 @@ function bucketOf<I extends string>(own: I | undefined, interval: Interval | und
 }
 
 /**
- * The groups a bucketed trace or span query asks for when it sets no limit: the server's default,
- * lowered so `limit × buckets` stays under its row cap (an hourly week fits 59 groups).
+ * The groups a bucketed trace or span query asks for: its own limit (the server's default when it sets
+ * none), lowered so `limit × buckets` stays under the server's row cap (an hourly week fits 59 groups).
+ * A set limit is lowered too: widgets written through MCP tools carry `limit: 100`, filled in from core's
+ * read schema.
  */
 function seriesLimit(limit: number | undefined, interval: TraceAggregateInterval | undefined, window: Window) {
-  if (limit !== undefined || interval === undefined) return limit;
+  if (interval === undefined) return limit;
   const buckets = countTraceAggregateBuckets(window.start.getTime(), window.end.getTime(), interval);
-  return Math.max(1, Math.min(TRACE_AGGREGATE_DEFAULT_LIMIT, Math.floor(TRACE_AGGREGATE_MAX_ROWS / buckets)));
+  const fits = Math.max(1, Math.floor(TRACE_AGGREGATE_MAX_ROWS / buckets));
+  return Math.min(limit ?? TRACE_AGGREGATE_DEFAULT_LIMIT, fits);
 }
 
 /**

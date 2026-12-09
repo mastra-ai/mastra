@@ -2,8 +2,8 @@ import type { RequestContext } from '@mastra/core/request-context';
 import type { ApiRoute } from '@mastra/core/server';
 import { registerApiRoute } from '@mastra/core/server';
 import type { MastraWorker } from '@mastra/core/worker';
-
 import { Octokit } from '@octokit/rest';
+
 import type { IntegrationConnection } from '../../../capabilities/connection.js';
 import type {
   CreateIntakeCommentInput,
@@ -43,6 +43,7 @@ import type {
   UpdateReviewersInput,
 } from '../../../capabilities/version-control.js';
 import { loose } from '../../../routes/route.js';
+import { assertNoRuleOverrides } from '../../../rules/event-rules.js';
 import type { IntegrationStorageHandle } from '../../../storage/domains/integrations/base.js';
 import type {
   SourceControlInstallation,
@@ -53,8 +54,8 @@ import { attachDependabotRules } from '../../dependabot/rules.js';
 import { createDependabotSync, DEFAULT_DEPENDABOT_SYNC_INTERVAL_MS } from '../../dependabot/sync.js';
 import type { DependabotSync, GithubDependabotAlert } from '../../dependabot/sync.js';
 import { GithubAppIdentity } from '../../github/app-identity.js';
-import type { GithubEventRules, GithubRuleOverrides } from '../../github/default-rules.js';
-import { resolveGithubRules } from '../../github/default-rules.js';
+import type { GithubEventRules } from '../../github/default-rules.js';
+import { defaultGithubRules } from '../../github/default-rules.js';
 import type {
   GithubIntegration,
   GithubRepositoryPermission,
@@ -580,8 +581,6 @@ export class PlatformGithubIntegration extends PlatformConnectIntegration implem
 
   constructor(
     options: {
-      /** Replace an event handler, or disable it with null; omitted events keep defaults. */
-      rules?: GithubRuleOverrides;
       /** GitHub App slug used to recognize Factory's own webhook writes. */
       slug?: string;
       /** Connect client, or options for one; defaults to the platform environment. */
@@ -599,7 +598,8 @@ export class PlatformGithubIntegration extends PlatformConnectIntegration implem
       ],
       ...(options.connect ? { connect: options.connect } : {}),
     });
-    this.#rules = resolveGithubRules(options.rules);
+    assertNoRuleOverrides('PlatformGithubIntegration', options);
+    this.#rules = defaultGithubRules;
     this.#legacy = new LegacyGithubTransport(this.connect);
     this.#endpointHost = new URL(this.connect.baseUrl).host;
     this.#slug = options.slug;

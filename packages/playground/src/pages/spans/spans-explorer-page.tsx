@@ -1,6 +1,5 @@
 import type { GetObservabilityCapabilitiesResponse } from '@mastra/client-js';
 import { ActionRow } from '@mastra/playground-ui/components/ActionRow';
-import { SessionExpired } from '@mastra/playground-ui/domains/auth/components/session-expired';
 import { useObservabilityListFilters } from '@mastra/playground-ui/domains/observability/hooks/use-observability-list-filters';
 import { SPAN_LIST_SORT_FIELDS } from '@mastra/playground-ui/domains/observability/observability-list-url-state';
 import {
@@ -28,6 +27,7 @@ import { useMemo } from 'react';
 import { useNavigate, useSearchParams } from 'react-router';
 import { SpanDetailSidePanel } from './span-detail-side-panel';
 import { SpansHistogram } from './spans-histogram';
+import { StudioSessionExpired } from '@/domains/auth/components/studio-session-expired';
 import { StudioTraceErrorDetails } from '@/domains/traces/components/studio-trace-error-details';
 
 /** A failed row's full error, loaded on hover. Module-level, so the list's props keep their identity. */
@@ -116,7 +116,7 @@ export function SpansExplorerPage({ capabilities }: { capabilities: GetObservabi
           fallback={
             list.isError &&
             !list.isFetchNextPageError && (
-              <SpansExplorer.ListError sessionExpired={<SessionExpired />} error={list.error} />
+              <SpansExplorer.ListError sessionExpired={<StudioSessionExpired />} error={list.error} />
             )
           }
         >

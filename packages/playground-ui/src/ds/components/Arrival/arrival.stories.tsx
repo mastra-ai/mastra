@@ -2,6 +2,8 @@ import type { Meta, StoryObj } from '@storybook/react-vite';
 import { useState } from 'react';
 
 import { Button } from '../Button';
+import { Card, CardContent } from '../Card';
+import { Txt } from '../Txt';
 import { ArrivalScope, Arriving } from './arrival';
 
 const meta: Meta<typeof ArrivalScope> = {
@@ -21,11 +23,15 @@ function ArrivalDemo() {
       <ArrivalScope>
         <div className="flex flex-col gap-2">
           {items.map(item => (
-            <Arriving
-              key={item}
-              className="rounded-lg border border-border bg-background px-4 py-3 text-caption text-foreground"
-            >
-              {item}
+            // Arriving only plays the entrance: what lands brings its own surface, as a tool card or a message does.
+            <Arriving key={item}>
+              <Card>
+                <CardContent>
+                  <Txt variant="caption" tone="ink">
+                    {item}
+                  </Txt>
+                </CardContent>
+              </Card>
             </Arriving>
           ))}
         </div>

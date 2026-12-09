@@ -15,7 +15,9 @@ vi.mock('../../memory-fga', () => ({
   getDurableMemoryAuthorizationChecks: vi.fn(() => new Map()),
 }));
 
-vi.mock('../../utils/resolve-runtime', () => ({
+// finalize also installs output processors on their own, which uses the module's other exports.
+vi.mock('../../utils/resolve-runtime', async importOriginal => ({
+  ...(await importOriginal<typeof import('../../utils/resolve-runtime')>()),
   resolveRuntimeDependencies: (...args: any[]) => resolveRuntimeDependencies(...args),
 }));
 
@@ -130,7 +132,15 @@ describe('runDurableFinishSideEffects', () => {
       memory: { createThread: vi.fn() },
     } as unknown as RunRegistryEntry);
     const initData = {
-      ...makeInitData({ threadId: 'thread-1', resourceId: 'resource-1', threadExists: false }, { actor: true }),
+      ...makeInitData(
+        {
+          threadId: 'thread-1',
+          resourceId: 'resource-1',
+          threadExists: false,
+          scopeGrant: { version: 1, scopes: ['org:a'] },
+        },
+        { actor: true },
+      ),
       requestContextEntries: JSON.parse(JSON.stringify({ [MASTRA_SCOPES_KEY]: ['org:a'] })),
     } as DurableAgenticWorkflowInput;
 

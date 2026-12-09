@@ -144,20 +144,18 @@ function DiffRow({
         aria-hidden
         variant="body-sm"
         font="mono"
-        className={cn(
-          'w-3 shrink-0 text-center',
-          sign === '+' && 'text-success-indicator',
-          sign === '−' && 'text-destructive-foreground',
-        )}
+        tone={sign === '+' ? 'success' : sign === '−' ? 'destructive' : undefined}
+        align="center"
+        className="w-3 shrink-0"
       >
         {sign}
       </Txt>
-      <Txt as="span" variant="body-sm" tone={sign === ' ' ? 'muted' : 'ink'} className="min-w-0 truncate">
+      <Txt as="span" variant="body-sm" tone={sign === ' ' ? 'muted' : 'ink'} truncate className="min-w-0">
         <span className="sr-only">{SIGN_LABEL[sign]}</span>
         {title}
       </Txt>
       {meta && (
-        <Txt as="span" variant="meta" tone="faint" className="ml-auto shrink-0 tabular-nums">
+        <Txt as="span" variant="meta" tone="faint" numeric className="ml-auto shrink-0">
           {meta}
         </Txt>
       )}
@@ -180,17 +178,15 @@ function DiffRow({
           type="button"
           aria-expanded={open}
           onClick={() => setOpen(current => !current)}
-          className={cn(
-            'flex w-full min-w-0 items-center gap-2 py-2 pr-3 pl-2.5 text-left hover:bg-fill-subtle',
-            focusRing,
-          )}
+          className={cn('flex w-full min-w-0 items-center gap-2 px-3 py-2 text-left hover:bg-fill-subtle', focusRing)}
         >
           {header}
         </button>
       ) : (
-        <div className="flex min-w-0 items-center gap-2 py-2 pr-3 pl-2.5">{header}</div>
+        <div className="flex min-w-0 items-center gap-2 px-3 py-2">{header}</div>
       )}
-      {expandable && open && <div className="min-w-0 pr-3 pb-3 pl-7.5">{children}</div>}
+      {/* Under the title: the header's px-3, the sign's w-3 and the gap-2 after it. */}
+      {expandable && open && <div className="min-w-0 pr-3 pb-3 pl-8">{children}</div>}
     </li>
   );
 }
@@ -277,18 +273,20 @@ function DiffCard({
           <span aria-hidden className="flex shrink-0 text-muted-foreground [&_svg]:size-icon-md">
             {icon}
           </span>
-          <Txt as="h4" variant="label" tone="ink" className="truncate">
+          <Txt as="h4" variant="label" tone="ink" truncate>
             {title}
           </Txt>
-          <Txt as="span" variant="meta" font="mono" className="ml-auto flex shrink-0 items-center gap-1.5">
-            <DiffStat additions={additions} deletions={deletions} />
+          <span className="ml-auto flex shrink-0 items-center gap-1.5">
+            <Txt as="span" variant="meta" font="mono">
+              <DiffStat additions={additions} deletions={deletions} />
+            </Txt>
             <Txt as="span" variant="meta" tone="faint">
               {additions + deletions === 1 ? 'message' : 'messages'}
             </Txt>
-          </Txt>
+          </span>
         </div>
         {/* Says in words what the +/− rows below mean, for anyone reading a prompt diff for the first time. */}
-        <Txt as="p" variant="body-sm" tone="muted" className="pl-6">
+        <Txt as="p" variant="body-sm" tone="muted" className="ml-6">
           Changed by this processor: {summary}
         </Txt>
       </header>
