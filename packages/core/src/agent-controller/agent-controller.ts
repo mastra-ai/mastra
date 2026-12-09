@@ -906,7 +906,8 @@ export class AgentController<TState = {}> {
     ): Promise<TResult> => {
       if (liveSession) return liveSession.state.update(updater);
       const result = await updater(initialState as Readonly<TState>);
-      if (result.updates) initialState = { ...initialState, ...result.updates };
+      // The session may have been created while the updater ran.
+      if (result.updates) await writeState(result.updates);
       return result.result;
     };
     requestContext.set('controller', {
