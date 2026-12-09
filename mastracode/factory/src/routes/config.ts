@@ -113,6 +113,7 @@ import {
   tenantOrgId,
   WEB_OAUTH_PROVIDERS,
 } from './provider-credentials.js';
+import type { CredentialContext } from './provider-credentials.js';
 import { loose, Route } from './route.js';
 import type { RouteAuth, RouteDependencies } from './route.js';
 import { readRunningPackages } from './running-packages.js';
@@ -1147,6 +1148,7 @@ export type ProviderRoutesDeps = Pick<
   | 'customProviders'
   | 'deploymentProviders'
   | 'onCredentialsChanged'
+  | 'factoryProjects'
 >;
 
 /**
@@ -1362,7 +1364,14 @@ export class ProviderRoutes {
           if ('response' in ctx) return ctx.response;
           if (ctx.mode !== 'tenant') return c.json({ error: MASTRA_SIGN_IN_REQUIRED }, 400);
           try {
-            return c.json(await getGatewayCredits(auth, loose(c), ctx.orgId));
+            const factoryProjectId = c.req.query('factoryId')?.trim() || undefined;
+            const scopes = await gatewayKeyScopes(ctx, factoryProjectId, options.factoryProjects);
+            if ('response' in scopes) return scopes.response;
+            // The tenant's key the runs use. Never the server's: its balance and organization belong to the deployment,
+            // so runs on it leave the member's credits unknown.
+            const apiKey = await tenantGatewayKey(ctx, scopes.tenants);
+            const runsOnServerKey = Boolean(MastraCodeGateway.getMastraGatewayApiKey());
+            return c.json(await getGatewayCredits(auth, loose(c), ctx.orgId, apiKey, { runsOnServerKey }));
           } catch (error) {
             return gatewayFailure(loose(c), error);
           }
@@ -1370,6 +1379,41 @@ export class ProviderRoutes {
       }),
     ];
   }
+}
+
+type TenantCredentialContext = Extract<CredentialContext, { mode: 'tenant' }>;
+type GatewayKeyTenant = { orgId: string; userId?: string };
+
+/**
+ * Where the runs read their Mastra Gateway key from: a Factory's runs from the one scope its model setting picks, as
+ * the model list does; otherwise the caller's own key, else their organization's.
+ */
+async function gatewayKeyScopes(
+  ctx: TenantCredentialContext,
+  factoryProjectId: string | undefined,
+  factoryProjects: FactoryProjectsStorage | undefined,
+): Promise<{ tenants: GatewayKeyTenant[] } | { response: Response }> {
+  const mine = { orgId: ctx.orgId, userId: ctx.userId };
+  const org = { orgId: ctx.orgId };
+  if (!factoryProjectId) return { tenants: [mine, org] };
+  if (!factoryProjects) return { response: Response.json({ error: 'factory_unavailable' }, { status: 503 }) };
+  await factoryProjects.ensureReady();
+  const project = await factoryProjects.get({ orgId: ctx.orgId, id: factoryProjectId });
+  if (!project) return { response: Response.json({ error: 'factory_project_not_found' }, { status: 404 }) };
+  return { tenants: [effectiveModelScope(project.modelScope, 'run') === 'factory' ? org : mine] };
+}
+
+/** The first Mastra Gateway key stored at `tenants`, in order. */
+async function tenantGatewayKey(
+  ctx: TenantCredentialContext,
+  tenants: GatewayKeyTenant[],
+): Promise<string | undefined> {
+  for (const tenant of tenants) {
+    const credential = await ctx.storage.getCredential(tenant, MASTRA_GATEWAY_PROVIDER);
+    const key = credential?.type === 'api_key' ? credential.key.trim() : undefined;
+    if (key) return key;
+  }
+  return undefined;
 }
 
 export class ConfigRoutes extends Route<ConfigRoutesDeps> {

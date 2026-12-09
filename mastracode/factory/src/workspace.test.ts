@@ -19,6 +19,13 @@ const mocks = vi.hoisted(() => ({
   isMarkerProbe: (command: string) => command.includes('.mastra-sandbox/setup') && command.includes('test -f'),
   projects: [] as any[],
   sessions: [] as any[],
+  /** Stored `session_repositories` rows: what a session pushed and the change request it opened. */
+  sessionRepositories: [] as Array<{
+    sessionId: string;
+    projectRepositoryId: string;
+    branch: string;
+    changeRequestUrl: string | null;
+  }>,
   updates: [] as Array<{ set: Record<string, unknown>; where: unknown }>,
   /** When set, the stub models a local-provider callback rooted at <localRoot>/<sessionId>. */
   localRoot: null as string | null,
@@ -147,18 +154,22 @@ import { MaterializeError, SetupCommandError } from './integrations/github/sandb
 import { createGithubSubscriptionTools } from './integrations/github/session-subscriptions.js';
 import { requireGithubTokenInjector } from './integrations/github/token-refresh.js';
 import { CallbackFactorySandbox } from './sandbox/callback-factory-sandbox.js';
+import { SessionRetirementCoordinator } from './sandbox/session-retirement.js';
 import {
   __clearSessionSandboxesForTests,
   evictSessionSandbox,
   hasFailedSetupCommand,
   peekSessionSandbox,
   recordFailedSetupCommand,
+  swapSessionSandboxVmId,
+  takeFailedSetupMarkerDrop,
 } from './sandbox/session-sandbox.js';
 import {
   __clearSessionEnvironmentsForTests,
   FactoryEnvironmentStateProcessor,
   peekSessionEnvironment,
   peekSessionEnvironmentTeardown,
+  updateSessionEnvironmentRepository,
 } from './session/environment-state-processor.js';
 import type { SkillOverridesStorage } from './storage/domains/skill-overrides/base.js';
 import { createFactoryStorageForTests } from './storage/test-utils.js';
@@ -199,6 +210,7 @@ afterEach(async () => {
   await Promise.all(tempDirs.splice(0).map(tempDir => fs.rm(tempDir, { recursive: true, force: true })));
   mocks.projects.splice(0);
   mocks.sessions.splice(0);
+  mocks.sessionRepositories.splice(0);
   mocks.updates.splice(0);
   mocks.createSandbox.mockClear();
   mocks.localRoot = null;
@@ -387,6 +399,11 @@ function fakeGithubIntegration() {
         }),
       },
       installations: { get: vi.fn(async () => ({ id: 'installation-1', externalId: '123' })) },
+      sessionRepositories: {
+        listBySession: vi.fn(async ({ sessionId }: { sessionId: string }) =>
+          mocks.sessionRepositories.filter(row => row.sessionId === sessionId),
+        ),
+      },
     },
   };
 }
@@ -1502,6 +1519,211 @@ describe('GitHub session workspace preparation', () => {
     }
   });
 
+  it('tells the agent its sandbox runs on a new VM after a restarted server lost the old one', async () => {
+    const { workspace } = await createLocalFactory();
+    addProject();
+    const session = addSession({ id: 'session-a' });
+    const requestContext = createGithubRequestContext('project-1', 'session-a');
+    const signal = () =>
+      new FactoryEnvironmentStateProcessor().computeStateSignal({
+        requestContext,
+        contextWindow: { hasSnapshot: false },
+      } as never) as Promise<{ contents: string } | undefined>;
+    await workspace({ requestContext });
+    expect(session.sandboxId).toBe('vm-session-a');
+    // The first VM a session gets is not a replacement.
+    await expect(signal()).resolves.toBeUndefined();
+
+    // A new process, and the provider no longer has the stored VM.
+    __clearSessionSandboxesForTests();
+    __clearSessionEnvironmentsForTests();
+    const create = mocks.createSandbox.getMockImplementation()!;
+    mocks.createSandbox.mockImplementationOnce(ctx => create({ ...ctx, sandboxId: 'vm-replacement' }));
+    await (await createLocalFactory()).workspace({ requestContext });
+    expect((await signal())?.contents).toContain('Your sandbox now runs on a different VM');
+
+    // The next process reconnects to that VM: nothing new to tell.
+    __clearSessionSandboxesForTests();
+    mocks.startOutcome = 'connected';
+    await (await createLocalFactory()).workspace({ requestContext });
+    await expect(signal()).resolves.toBeUndefined();
+  });
+
+  it('runs a failed setup command again on a new VM that carries no failure marker', async () => {
+    const { workspace } = await createLocalFactory();
+    addProject({ setupCommand: 'pnpm i' });
+    addSession({ id: 'session-a' });
+    const requestContext = createGithubRequestContext('project-1', 'session-a');
+    mocks.runSetupCommand.mockRejectedValueOnce(new SetupCommandError('Setup command failed (exit 1)', 'setup-failed'));
+    await expect(workspace({ requestContext })).rejects.toThrow(/Setup command failed/);
+
+    // The provider lost that VM, so the next start creates an empty one.
+    const sandbox = mocks.createSandbox.mock.results[0]!.value as { sandboxId: string };
+    sandbox.sandboxId = 'vm-replacement';
+    await workspace({ requestContext });
+
+    expect(mocks.runSetupCommand).toHaveBeenCalledTimes(2);
+  });
+
+  /**
+   * Open session-a's workspace on a real LocalSandbox under `root`, as a new
+   * process would, and start it. The local disk outlives the process.
+   */
+  async function startOnLocalSandbox(root: string) {
+    await createWorkspaceFactory({
+      sandbox: new CallbackFactorySandbox(
+        ctx => new LocalSandbox({ workingDirectory: path.join(root, ctx.sessionId) }),
+      ),
+      github: fakeGithubIntegration() as any,
+    })({ requestContext: createGithubRequestContext('project-1', 'session-a') });
+    await peekSessionSandbox('session-a')!.sandbox.start!();
+  }
+
+  it('skips a setup command that failed before the server restarted, on a local sandbox', async () => {
+    const root = await fs.mkdtemp(path.join(os.tmpdir(), 'factory-restart-local-'));
+    tempDirs.push(root);
+    addProject({ setupCommand: 'pnpm i' });
+    addSession({ id: 'session-a' });
+    mocks.runSetupCommand.mockRejectedValueOnce(new SetupCommandError('Setup command failed (exit 1)', 'setup-failed'));
+    await expect(startOnLocalSandbox(root)).rejects.toThrow(/Setup command failed/);
+
+    __clearSessionSandboxesForTests();
+    const warn = vi.spyOn(console, 'warn').mockImplementation(() => {});
+    onTestFinished(() => warn.mockRestore());
+    await startOnLocalSandbox(root);
+
+    expect(mocks.runSetupCommand).toHaveBeenCalledTimes(1);
+  });
+
+  it('runs a failed setup command again after a Reset of a local sandbox whose start failed', async () => {
+    const root = await fs.mkdtemp(path.join(os.tmpdir(), 'factory-reset-local-'));
+    tempDirs.push(root);
+    addProject({ setupCommand: 'pnpm i' });
+    addSession({ id: 'session-a' });
+    mocks.runSetupCommand.mockRejectedValueOnce(new SetupCommandError('Setup command failed (exit 1)', 'setup-failed'));
+    await expect(startOnLocalSandbox(root)).rejects.toThrow(/Setup command failed/);
+    // The failed start left the sandbox in `error`, so Reset cannot run a command in it.
+    const { sandbox } = peekSessionSandbox('session-a')!;
+    expect(sandbox.status).toBe('error');
+
+    await expect(
+      new SessionRetirementCoordinator().resetSessionSandbox({
+        sourceControl: fakeGithubIntegration().sourceControlStorage as any,
+        orgId: 'org-1',
+        sessionId: 'session-a',
+      }),
+    ).resolves.toBe('reset');
+    // Counted from here: destroying a local sandbox in `error` lists its
+    // processes, which starts it again inside the Reset.
+    const before = mocks.runSetupCommand.mock.calls.length;
+    await sandbox.start!();
+
+    expect(mocks.runSetupCommand).toHaveBeenCalledTimes(before + 1);
+  });
+
+  it('runs a setup command again after a Reset that overlapped its failing run', async () => {
+    const root = await fs.mkdtemp(path.join(os.tmpdir(), 'factory-reset-overlap-'));
+    tempDirs.push(root);
+    addProject({ setupCommand: 'pnpm i' });
+    addSession({ id: 'session-a' });
+    let failSetup: ((error: Error) => void) | undefined;
+    mocks.runSetupCommand.mockImplementationOnce(
+      () =>
+        new Promise<void>((_, reject) => {
+          failSetup = reject;
+        }),
+    );
+    await createWorkspaceFactory({
+      sandbox: new CallbackFactorySandbox(
+        ctx => new LocalSandbox({ workingDirectory: path.join(root, ctx.sessionId) }),
+      ),
+      github: fakeGithubIntegration() as any,
+    })({ requestContext: createGithubRequestContext('project-1', 'session-a') });
+    const sandbox = peekSessionSandbox('session-a')!.sandbox as LocalSandbox;
+    const destroy = sandbox.destroy.bind(sandbox);
+    let destroyed!: () => void;
+    const vmDestroyed = new Promise<void>(resolve => {
+      destroyed = resolve;
+    });
+    sandbox.destroy = async () => {
+      await destroy();
+      destroyed();
+    };
+    const starting = sandbox.start().catch(error => error);
+    await vi.waitFor(() => expect(failSetup).toBeDefined());
+
+    // Reset removes the markers while setup runs, then waits for that start;
+    // the setup fails during the wait and records its marker again.
+    const resetting = new SessionRetirementCoordinator().resetSessionSandbox({
+      sourceControl: fakeGithubIntegration().sourceControlStorage as any,
+      orgId: 'org-1',
+      sessionId: 'session-a',
+    });
+    await vmDestroyed;
+    failSetup!(new SetupCommandError('Setup command failed (exit 1)', 'setup-failed'));
+    await expect(starting).resolves.toBeInstanceOf(Error);
+    await expect(resetting).resolves.toBe('reset');
+
+    const before = mocks.runSetupCommand.mock.calls.length;
+    await sandbox.start();
+
+    expect(mocks.runSetupCommand).toHaveBeenCalledTimes(before + 1);
+  });
+
+  it('retries a failed marker removal after a Recreate on the next start', async () => {
+    const root = await fs.mkdtemp(path.join(os.tmpdir(), 'factory-recreate-retry-'));
+    tempDirs.push(root);
+    addProject({ setupCommand: 'pnpm i' });
+    const session = addSession({ id: 'session-a' });
+    mocks.runSetupCommand.mockRejectedValueOnce(new SetupCommandError('Setup command failed (exit 1)', 'setup-failed'));
+    await expect(startOnLocalSandbox(root)).rejects.toThrow(/Setup command failed/);
+    __clearSessionSandboxesForTests();
+    Object.assign(session, { sandboxId: null, sandboxWorkdir: '' });
+
+    // The first removal of the markers fails, as when the disk is busy.
+    let removals = 0;
+    await createWorkspaceFactory({
+      sandbox: new CallbackFactorySandbox(ctx => {
+        const local = new LocalSandbox({ workingDirectory: path.join(root, ctx.sessionId) });
+        const run = local.executeCommand.bind(local);
+        local.executeCommand = (async (command: string, ...rest: unknown[]) => {
+          if (command.startsWith('rm -rf') && removals++ === 0) return { exitCode: 1, stdout: '', stderr: 'rm: busy' };
+          return (run as any)(command, ...rest);
+        }) as typeof local.executeCommand;
+        return local;
+      }),
+      github: fakeGithubIntegration() as any,
+    })({ requestContext: createGithubRequestContext('project-1', 'session-a') });
+    const { sandbox } = peekSessionSandbox('session-a')!;
+    const warn = vi.spyOn(console, 'warn').mockImplementation(() => {});
+    onTestFinished(() => warn.mockRestore());
+    await sandbox.start!();
+    expect(mocks.runSetupCommand).toHaveBeenCalledTimes(1);
+
+    await (sandbox as LocalSandbox)._stop();
+    await sandbox.start!();
+
+    expect(removals).toBe(2);
+    expect(mocks.runSetupCommand).toHaveBeenCalledTimes(2);
+  });
+
+  it('runs a failed setup command again after a Recreate from another process on a local sandbox', async () => {
+    const root = await fs.mkdtemp(path.join(os.tmpdir(), 'factory-recreate-local-'));
+    tempDirs.push(root);
+    addProject({ setupCommand: 'pnpm i' });
+    const session = addSession({ id: 'session-a' });
+    mocks.runSetupCommand.mockRejectedValueOnce(new SetupCommandError('Setup command failed (exit 1)', 'setup-failed'));
+    await expect(startOnLocalSandbox(root)).rejects.toThrow(/Setup command failed/);
+
+    // Recreate in a process without the instance clears the stored sandbox;
+    // the local directory, markers included, stays.
+    __clearSessionSandboxesForTests();
+    Object.assign(session, { sandboxId: null, sandboxWorkdir: '' });
+    await startOnLocalSandbox(root);
+
+    expect(mocks.runSetupCommand).toHaveBeenCalledTimes(2);
+  });
+
   it('does not register GitHub refresh after an infrastructure setup failure', async () => {
     const { workspace } = await createLocalFactory();
     addProject({ setupCommand: 'pnpm i' });
@@ -2255,7 +2477,9 @@ describe('GitHub session workspace preparation', () => {
       /skipped for the rest of the session/,
     );
     // Second attempt skips the known-bad command instead of wedging the
-    // session behind a permanently failing start.
+    // session behind a permanently failing start. It reconnects to the VM the
+    // failed start acquired, as a provider that can find it does.
+    mocks.startOutcome = 'connected';
     const warn = vi.spyOn(console, 'warn').mockImplementation(() => {});
     try {
       await expect(
@@ -2385,6 +2609,101 @@ describe('GitHub session workspace preparation', () => {
     );
     expect(mocks.createSandbox).toHaveBeenCalledTimes(1);
     expect(mocks.materializeRepo).toHaveBeenCalledTimes(1);
+  });
+
+  it.each([
+    ['succeeds', 0],
+    ['fails', 1],
+  ])(
+    'leaves the failed setup state alone when a marker removal %s after the workspace was retired',
+    async (_label, exitCode) => {
+      const registry = new FactoryWorkspaceRegistry();
+      const { resolver } = await createLocalFactory('mastracode-web-local-retired-removal-', registry);
+      addProject({ setupCommand: 'pnpm i' });
+      addSession({ id: 'session-a' });
+      await resolver({ requestContext: createGithubRequestContext('project-1', 'session-a') });
+      const first = mocks.createSandbox.mock.results[0]!.value;
+      const exec = first.exec.getMockImplementation()!;
+      let finishRemoval!: (result: { exitCode: number; stdout: string; stderr: string }) => void;
+      const removal = new Promise<{ exitCode: number; stdout: string; stderr: string }>(resolve => {
+        finishRemoval = resolve;
+      });
+      // A new session has no stored workdir, so its first start removes the markers.
+      first.exec.mockImplementation((command: string, ...rest: unknown[]) =>
+        command.startsWith('rm -rf') ? removal : exec(command, ...rest),
+      );
+      const starting = first.start().catch((error: unknown) => error);
+      await vi.waitFor(() =>
+        expect(first.exec.mock.calls.some(([command]: [string]) => command.startsWith('rm -rf'))).toBe(true),
+      );
+
+      // A Recreate retires the workspace, and the replacement records a failure.
+      await registry.invalidateSession('session-a');
+      recordFailedSetupCommand('session-a', 'pnpm i');
+      finishRemoval({ exitCode, stdout: '', stderr: '' });
+
+      await expect(starting).resolves.toBeInstanceOf(Error);
+      expect(hasFailedSetupCommand('session-a', 'pnpm i')).toBe(true);
+      expect(takeFailedSetupMarkerDrop('session-a')).toBe(false);
+    },
+  );
+
+  it('does not let a retired workspace announce the VM it starts on as a replacement', async () => {
+    const registry = new FactoryWorkspaceRegistry();
+    const { workspace, resolver } = await createLocalFactory('mastracode-web-local-retired-note-', registry);
+    addProject();
+    addSession({ id: 'session-a' });
+    const requestContext = createGithubRequestContext('project-1', 'session-a');
+    const held = await workspace({ requestContext });
+    const first = await mocks.createSandbox.mock.results[0]!.value;
+    await registry.invalidateSession('session-a');
+    // The current workspace knows the stored VM; the held one wakes on another.
+    await resolver({ requestContext });
+    recordFailedSetupCommand('session-a', 'pnpm i');
+    first.status = 'stopped';
+    first.sandboxId = 'vm-other';
+
+    await expect((held as any).sandbox.executeCommand('echo', ['hi'])).rejects.toThrow(
+      'retired during workspace materialization',
+    );
+
+    await expect(
+      new FactoryEnvironmentStateProcessor().computeStateSignal({
+        requestContext,
+        contextWindow: { hasSnapshot: false },
+      } as never),
+    ).resolves.toBeUndefined();
+    // The current workspace's baseline and failure record are untouched.
+    expect(hasFailedSetupCommand('session-a', 'pnpm i')).toBe(true);
+    expect(swapSessionSandboxVmId('session-a', 'vm-next')).toBe('vm-session-a');
+  });
+
+  it('keeps the replaced-VM note through an idle unload until the agent has been sent it', async () => {
+    const registry = new FactoryWorkspaceRegistry();
+    const { workspace } = await createLocalFactory('mastracode-web-local-unsent-note-', registry);
+    addProject();
+    addSession({ id: 'session-a', sandboxId: 'vm-lost' });
+    const requestContext = createGithubRequestContext('project-1', 'session-a');
+    const signal = () =>
+      new FactoryEnvironmentStateProcessor().computeStateSignal({
+        requestContext,
+        contextWindow: { hasSnapshot: false },
+      } as never) as Promise<{ contents: string } | undefined>;
+    // The stored VM is gone, so the first start creates another one.
+    const create = mocks.createSandbox.getMockImplementation()!;
+    mocks.createSandbox.mockImplementationOnce(ctx => create({ ...ctx, sandboxId: 'vm-replacement' }));
+    await workspace({ requestContext });
+
+    // The idle unload runs before any model step, and the reopen reconnects.
+    await registry.invalidateSession('session-a');
+    mocks.startOutcome = 'connected';
+    await workspace({ requestContext });
+    expect((await signal())?.contents).toContain('Your sandbox now runs on a different VM');
+
+    // Once sent, the next start that is not a replacement withdraws it.
+    await registry.invalidateSession('session-a');
+    await workspace({ requestContext });
+    await expect(signal()).resolves.toBeUndefined();
   });
 
   it('drops an unloaded session workspace and its caches without stopping or destroying its sandbox', async () => {
@@ -4941,6 +5260,194 @@ describe('factory environment sandbox context', () => {
       });
     });
 
+    it('still tells the agent about its pull request after the server restarts', async () => {
+      addProject({ setupCommand: 'pnpm i' });
+      addSession({ id: 'session-a', factoryProjectId: 'factory-1', branch: 'factory/issue-7' });
+      await boot(environmentFixture({ links: twoLinks }).resolver);
+      // The agent opens a pull request in its own repository; `docs` holds a
+      // row from a branch the session no longer works on.
+      mocks.sessionRepositories.push(
+        {
+          sessionId: 'session-a',
+          projectRepositoryId: 'project-1',
+          branch: 'factory/issue-7',
+          changeRequestUrl: 'https://github.com/octocat/hello/pull/12',
+        },
+        {
+          sessionId: 'session-a',
+          projectRepositoryId: 'link-2',
+          branch: 'factory/old',
+          changeRequestUrl: 'https://github.com/octocat/docs/pull/3',
+        },
+      );
+      // A new process: nothing of the first boot is left in memory.
+      __clearSessionSandboxesForTests();
+      __clearSessionEnvironmentsForTests();
+      mocks.createSandbox.mockClear();
+
+      await boot(environmentFixture({ links: twoLinks }).resolver);
+
+      const [hello, docs] = peekSessionEnvironment('session-a')!.repositories;
+      expect(hello).toMatchObject({
+        slug: 'octocat/hello',
+        changeRequestUrl: 'https://github.com/octocat/hello/pull/12',
+      });
+      expect(docs).toMatchObject({ slug: 'octocat/docs' });
+      expect(docs).not.toHaveProperty('changeRequestUrl');
+    });
+
+    it('keeps a pull request opened while the boot runs in what the agent sees', async () => {
+      const { resolver } = environmentFixture({ links: twoLinks });
+      addProject({ setupCommand: 'pnpm i' });
+      addSession({ id: 'session-a', factoryProjectId: 'factory-1', branch: 'factory/issue-7' });
+      // The row the boot reads still names the earlier pull request.
+      mocks.sessionRepositories.push({
+        sessionId: 'session-a',
+        projectRepositoryId: 'link-2',
+        branch: 'factory/issue-7',
+        changeRequestUrl: 'https://github.com/octocat/docs/pull/4',
+      });
+      // The agent opens a pull request in `docs` after the boot read the stored rows.
+      mocks.syncEnvironmentRepository.mockImplementationOnce(async () => {
+        updateSessionEnvironmentRepository('session-a', 'octocat/docs', {
+          changeRequestUrl: 'https://github.com/octocat/docs/pull/5',
+        });
+        return { outcome: 'created' as const, branch: 'factory/issue-7' };
+      });
+
+      await boot(resolver);
+
+      expect(peekSessionEnvironment('session-a')?.repositories[1]).toMatchObject({
+        slug: 'octocat/docs',
+        changeRequestUrl: 'https://github.com/octocat/docs/pull/5',
+      });
+    });
+
+    it('shows a pull request another server stored after an older one opened here', async () => {
+      const { resolver } = environmentFixture({ links: twoLinks });
+      addProject({ setupCommand: 'pnpm i' });
+      addSession({ id: 'session-a', factoryProjectId: 'factory-1', branch: 'factory/issue-7' });
+      const { workspace } = await boot(resolver);
+      // This process opens #4 and stores it; another server later stores #6.
+      updateSessionEnvironmentRepository('session-a', 'octocat/docs', {
+        changeRequestUrl: 'https://github.com/octocat/docs/pull/4',
+      });
+      mocks.sessionRepositories.push({
+        sessionId: 'session-a',
+        projectRepositoryId: 'link-2',
+        branch: 'factory/issue-7',
+        changeRequestUrl: 'https://github.com/octocat/docs/pull/6',
+      });
+
+      // The sandbox starts again in this process and the boot reads #6.
+      mocks.createSandbox.mock.results[0]!.value.status = 'stopped';
+      await workspace.sandbox.getInfo();
+
+      expect(peekSessionEnvironment('session-a')?.repositories[1]).toMatchObject({
+        changeRequestUrl: 'https://github.com/octocat/docs/pull/6',
+      });
+    });
+
+    it('keeps a pull request opened during the current boot while a retired boot runs alongside it', async () => {
+      const workspaceRegistry = new FactoryWorkspaceRegistry();
+      addProject({ setupCommand: 'pnpm i' });
+      addSession({ id: 'session-a', factoryProjectId: 'factory-1', branch: 'factory/issue-7' });
+      const requestContext = createGithubRequestContext('project-1', 'session-a');
+      const held = await environmentFixture({ links: twoLinks, workspaceRegistry }).resolver({ requestContext });
+      // The held start passes its generation check, then waits in its first probe.
+      const retired = mocks.createSandbox.mock.results[0]!.value;
+      const exec = retired.exec.getMockImplementation()!;
+      let enterProbe!: () => void;
+      let releaseProbe!: () => void;
+      const probeEntered = new Promise<void>(resolve => {
+        enterProbe = resolve;
+      });
+      const probeReleased = new Promise<void>(resolve => {
+        releaseProbe = resolve;
+      });
+      retired.exec.mockImplementation(async (command: string, ...rest: unknown[]) => {
+        if (command.includes('clone-failed')) {
+          enterProbe();
+          await probeReleased;
+        }
+        return exec(command, ...rest);
+      });
+      const retiredStart = held.sandbox.getInfo().catch((error: unknown) => error);
+      await probeEntered;
+      await workspaceRegistry.invalidateSession('session-a');
+
+      // The current boot sees a pull request opened mid-boot, then the retired
+      // boot reaches its own start of the environment boot and finishes.
+      mocks.syncEnvironmentRepository.mockImplementationOnce(async () => {
+        updateSessionEnvironmentRepository('session-a', 'octocat/docs', {
+          changeRequestUrl: 'https://github.com/octocat/docs/pull/5',
+        });
+        releaseProbe();
+        await retiredStart;
+        return { outcome: 'created' as const, branch: 'factory/issue-7' };
+      });
+      const current = await environmentFixture({ links: twoLinks, workspaceRegistry }).resolver({ requestContext });
+      await current.sandbox.getInfo();
+
+      await expect(retiredStart).resolves.toBeInstanceOf(Error);
+      expect(peekSessionEnvironment('session-a')?.repositories[1]).toMatchObject({
+        changeRequestUrl: 'https://github.com/octocat/docs/pull/5',
+      });
+    });
+
+    it('still records the environment when the change requests cannot be read', async () => {
+      const { resolver, github } = environmentFixture({ links: twoLinks });
+      (github.sourceControlStorage.sessionRepositories.listBySession as any).mockRejectedValue(new Error('db down'));
+      addProject({ setupCommand: 'pnpm i' });
+      addSession({ id: 'session-a', factoryProjectId: 'factory-1', branch: 'factory/issue-7' });
+      const warn = vi.spyOn(console, 'warn').mockImplementation(() => {});
+      onTestFinished(() => warn.mockRestore());
+
+      await boot(resolver);
+
+      expect(peekSessionEnvironment('session-a')?.repositories.map(repo => repo.slug)).toEqual([
+        'octocat/hello',
+        'octocat/docs',
+      ]);
+      expect(JSON.stringify(warn.mock.calls)).toContain('db down');
+    });
+
+    it('skips every setup command that failed before the server restarted, on a local sandbox', async () => {
+      const root = await fs.mkdtemp(path.join(os.tmpdir(), 'factory-restart-environment-'));
+      tempDirs.push(root);
+      const mockSandbox = mocks.createSandbox.getMockImplementation()!;
+      mocks.createSandbox.mockImplementation(
+        ctx => new LocalSandbox({ workingDirectory: path.join(root, ctx.sessionId) }) as never,
+      );
+      onTestFinished(() => void mocks.createSandbox.mockImplementation(mockSandbox));
+      mocks.runSetupCommand.mockImplementation(async (_sandbox: unknown, _dir: string, command: string) => {
+        throw new SetupCommandError(`Setup command failed (exit 1): ${command}`, 'setup-failed');
+      });
+      onTestFinished(() => void mocks.runSetupCommand.mockReset());
+      const warn = vi.spyOn(console, 'warn').mockImplementation(() => {});
+      onTestFinished(() => warn.mockRestore());
+      addProject({ setupCommand: 'pnpm i' });
+      addSession({ id: 'session-a', factoryProjectId: 'factory-1', branch: 'factory/issue-7' });
+      // The session's own repository, a secondary one and the workspace command all fail.
+      const links = [twoLinks[0]!, { ...twoLinks[1]!, setupCommand: 'pnpm docs' }];
+      const start = async () => {
+        await environmentFixture({ links }).resolver({
+          requestContext: createGithubRequestContext('project-1', 'session-a'),
+        });
+        await peekSessionSandbox('session-a')!.sandbox.start!();
+      };
+      await expect(start()).rejects.toThrow(/Setup command failed/);
+
+      __clearSessionSandboxesForTests();
+      await start();
+
+      expect(mocks.runSetupCommand.mock.calls.map(call => call[2]).sort()).toEqual([
+        'pnpm docs',
+        'pnpm i',
+        'touch .workspace-ready',
+      ]);
+    });
+
     it('numbers the environment signal from 1 even when stored link positions have gaps', async () => {
       // Positions are a sort key over every project link, so a link left out of
       // the environment still holds position 1 and the booted ones start at 2.
@@ -5319,7 +5826,8 @@ describe('factory environment sandbox context', () => {
         'octocat/docs',
       ]);
 
-      // The next start skips the failed workspace command instead of failing again.
+      // The next start reconnects and skips the failed workspace command instead of failing again.
+      mocks.startOutcome = 'connected';
       mocks.runSetupCommand.mockClear();
       const warn = vi.spyOn(console, 'warn').mockImplementation(() => {});
       await expect(boot(resolver)).resolves.toBeDefined();
@@ -5564,7 +6072,7 @@ describe('factory environment sandbox context', () => {
         expect((github.sourceControlStorage.projectRepositories as any).setBuildStatus).not.toHaveBeenCalled();
       });
 
-      it("reports the build's setup results on the repositories, not the session's own sync failures", async () => {
+      it('leaves repository badges to the environment build', async () => {
         const { resolver, github } = buildOnly([
           twoLinks[0]!,
           { ...twoLinks[1]!, setupCommand: 'pnpm docs' },
@@ -5580,45 +6088,12 @@ describe('factory environment sandbox context', () => {
 
         await boot(resolver, { repos: { hello: true, docs: 'failed-in-build', legacy: true }, workspace: true });
 
-        const writes = (github.sourceControlStorage.projectRepositories as any).setBuildStatus.mock.calls.map(
-          (call: [unknown]) => call[0],
-        );
-        expect(writes).toEqual([
-          { orgId: 'org-1', id: 'project-1', status: 'configured', error: null },
-          {
-            orgId: 'org-1',
-            id: 'link-2',
-            status: 'failed',
-            error: 'The setup command failed in the environment build.',
-          },
-          // Its sync failed in this session, but the build set it up.
-          { orgId: 'org-1', id: 'link-3', status: 'configured', error: null },
-        ]);
+        // The build that made this sandbox already set them from its log.
+        expect((github.sourceControlStorage.projectRepositories as any).setBuildStatus).not.toHaveBeenCalled();
         warn.mockRestore();
       });
 
-      it('clears an old failure on a repository with no setup command once the build cloned it', async () => {
-        const { resolver, github } = buildOnly([twoLinks[0]!, twoLinks[1]!]);
-        addProject({ setupCommand: 'pnpm i' });
-        addSession({ id: 'session-a', factoryProjectId: 'factory-1' });
-
-        await boot(resolver, { repos: { hello: true }, workspace: true });
-
-        expect(peekSessionEnvironment('session-a')?.repositories[1]).toMatchObject({
-          slug: 'octocat/docs',
-          setupStatus: 'skipped',
-        });
-        expect(
-          (github.sourceControlStorage.projectRepositories as any).setBuildStatus.mock.calls.map(
-            (call: [unknown]) => call[0],
-          ),
-        ).toEqual([
-          { orgId: 'org-1', id: 'project-1', status: 'configured', error: null },
-          { orgId: 'org-1', id: 'link-2', status: 'configured', error: null },
-        ]);
-      });
-
-      it("skips a repository the build couldn't clone and says why on the repository and to the agent", async () => {
+      it("skips a repository the build couldn't clone and tells the agent why", async () => {
         const { resolver, github } = buildOnly();
         addProject({ setupCommand: 'pnpm i' });
         addSession({ id: 'session-a', factoryProjectId: 'factory-1' });
@@ -5635,14 +6110,7 @@ describe('factory environment sandbox context', () => {
           { slug: 'octocat/hello', setupStatus: 'ok' },
           { slug: 'octocat/docs', setupStatus: 'failed', buildError: message },
         ]);
-        expect(
-          (github.sourceControlStorage.projectRepositories as any).setBuildStatus.mock.calls.map(
-            (call: [unknown]) => call[0],
-          ),
-        ).toEqual([
-          { orgId: 'org-1', id: 'project-1', status: 'configured', error: null },
-          { orgId: 'org-1', id: 'link-2', status: 'failed', error: message },
-        ]);
+        expect((github.sourceControlStorage.projectRepositories as any).setBuildStatus).not.toHaveBeenCalled();
       });
 
       it("never shows a credential from git's clone error to the agent", async () => {
@@ -5685,6 +6153,8 @@ describe('factory environment sandbox context', () => {
       );
 
       setBuildStatus.mockClear();
+      // The retry reconnects to the VM the failed start acquired.
+      mocks.startOutcome = 'connected';
       await expect(boot(resolver)).resolves.toBeDefined();
 
       expect(mocks.runSetupCommand.mock.calls.filter(call => call[2] === 'pnpm docs')).toHaveLength(1);
@@ -5717,6 +6187,8 @@ describe('factory environment sandbox context', () => {
       );
 
       setBuildStatus.mockClear();
+      // The retry reconnects to the VM the failed start acquired.
+      mocks.startOutcome = 'connected';
       await boot(resolver).catch(() => undefined);
 
       expect(mocks.runSetupCommand.mock.calls.filter(call => call[2] === 'pnpm i')).toHaveLength(1);

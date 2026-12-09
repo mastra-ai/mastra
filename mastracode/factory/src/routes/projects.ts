@@ -315,6 +315,10 @@ export class ProjectRoutes extends Route<ProjectRoutesDeps> {
           // encoded; Hono hands the param back decoded.
           const buildId = context.req.param('buildId') ?? '';
           if (!buildId) return context.json({ error: 'Build not found' }, 404);
+          const query = FACTORY_ROUTE_CONTRACTS.projectEnvironmentBuildGet.querySchema.safeParse({
+            logsOffset: context.req.query('logsOffset'),
+          });
+          if (!query.success) return context.json({ error: 'invalid_logs_offset' }, 400);
           const read = await capability.runner.readContext(project.id);
           if (!read) return context.json({ error: 'no_environment' }, 404);
           // Providers answer for any id on the host's account, so the route
@@ -326,7 +330,7 @@ export class ProjectRoutes extends Route<ProjectRoutesDeps> {
               return context.json({ error: 'Build not found' }, 404);
             }
           }
-          const build = await capability.builds.get(read.ctx, read.settings, buildId);
+          const build = await capability.builds.get(read.ctx, read.settings, buildId, query.data);
           return context.json({ build: redactBuild(build, read.ctx.buildEnv) });
         },
       }),

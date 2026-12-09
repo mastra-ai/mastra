@@ -170,6 +170,30 @@ await sandbox.start()
 
 `Template()` supports `cpuCount`, `memoryMB`, `docker`, `runCmd`, `setWorkdir`, `setEnvs`, `aptInstall`, `pipInstall`, and `npmInstall`. Platform serializes the builder internally and computes the content hash. Call `await template.build(options)` to start or reuse that provider build without provisioning a sandbox. It returns `ready`, `pending`, or `failed`, with the template ID and an optional retry hint or error.
 
+```typescript
+const connection = {
+  environmentId: 'env_abc',
+  projectId: 'proj_abc',
+  accessToken: process.env.MASTRA_PLATFORM_ACCESS_TOKEN,
+} as const
+
+const result = await template.build(connection)
+```
+
+`template.build()` and `Template.getBuildStatus()` don't read the `PlatformSandbox` constructor's options. Pass the same connection options to each call, or set `MASTRA_ENVIRONMENT_ID`, `MASTRA_PROJECT_ID`, and `MASTRA_PLATFORM_ACCESS_TOKEN`, which they use for any option you leave out.
+
+Read a build's status without starting one with `Template.getBuildStatus({ templateId }, options)`. Like E2B's, it throws when the environment has no build for that template ID: a `PlatformApiError` with `status` 404. A failed build includes `error` and, when the provider reports it, `failedStep`, the build step that failed. Pass `logsOffset` to also receive the build's log as `logEntries`, each with a `timestamp`, `level`, and `message`. Each read returns up to 100 entries. Without `logsOffset`, only the status, error, and failed step come back. To read only newer lines, pass `logsOffset` plus the number of entries returned:
+
+```typescript
+let logsOffset = 0
+const status = await Template.getBuildStatus(
+  { templateId: result.templateId },
+  { ...connection, logsOffset },
+)
+for (const entry of status.logEntries ?? []) console.log(entry.message)
+logsOffset += status.logEntries?.length ?? 0
+```
+
 `cpuCount()` and `memoryMB()` set the template build resources inherited by sandboxes created from the exact template or a resource-matched stale template. Both methods accept a positive safe integer. They default to 2 CPUs and 1,024 MB. Resource setters use last-value-wins semantics, and their effective values are part of the content identity. Omitting both setters is equivalent to explicitly selecting the defaults. If a pending build falls back to the provider base, that sandbox may use the provider's default resources. Check `templatePending` to detect this case.
 
 `docker()` installs Docker Engine and Compose in the template. The daemon starts the first time something uses Docker, so sandboxes that never use it don't pay for it. Docker is part of the content identity only when it's on, so templates without it keep their IDs. Use at least 2,048 MB of memory with Docker.
@@ -220,11 +244,13 @@ const template = createRepoTemplate({
 })
 ```
 
-Every repository is cloned to `<workingDirectory>/<repo>`. Public repositories are built before private ones, keeping the caller's order within each group. Private credentials are ephemeral build envs visible to every build step, so any repository's setup command can read every other repository's token: only list repositories whose setup commands you trust together.
+Every repository is cloned to `<workingDirectory>/<repo>`. The build clones every repository first, then checks out each pinned commit, then runs the setup commands. A push doesn't clone again, editing a setup command doesn't check out again, and a setup command can use the other repositories. Public repositories come before private ones, keeping the caller's order within each group. Private credentials are ephemeral build envs visible to every build step, so any repository's setup command can read every other repository's token: only list repositories whose setup commands you trust together.
 
 `workspaceSetupCommand` runs at the working directory after every repository is set up. `continueOnSetupFailure` (default `false`) lets a failing setup command record its repository in `.mastra-sandbox/setup-failed` and continue instead of failing the build.
 
 Markers tell a session what the image already ran: `.mastra-sandbox/repos/<repo>` per repository and `.mastra-sandbox/workspace-setup` after the workspace commands, all under the working directory. With `continueOnSetupFailure`, check `.mastra-sandbox/setup-failed` first.
+
+With `continueOnSetupFailure`, each clone, checkout and setup step also prints one line to the build log, such as `::mastra-repo-result {"repo":"widgets","step":"clone","status":"failed","error":"…"}`. Read the build log to learn which repositories cloned and set up. A cached step prints nothing, because it didn't run in that build.
 
 The working directory and the ordered repository list form the family key, so changing either starts a new family that boots cold until its first build is ready, while edits to setup commands or credentials stay in the warm one. If any entry's access can't be resolved the template degrades to resources-only until the next resolve. A repository whose head can't be resolved is cloned unpinned while the others keep their pins.
 

@@ -898,6 +898,7 @@ export class Memory extends MastraMemory {
       hideSignals,
       filter,
       includeTotal,
+      include: callerInclude,
     } = args;
     const config = this.getMergedThreadConfig(threadConfig || {});
     const semanticRecallEnabled = Boolean(config.semanticRecall);
@@ -1182,6 +1183,12 @@ export class Memory extends MastraMemory {
             (!!message.threadId && reachableThreadIds?.has(message.threadId)) ||
             (resourceScope && message.resourceId === resourceId),
         );
+      }
+
+      if (callerInclude?.length) {
+        const known = new Set(rawMessages.map(message => message.id));
+        const included = await this.readCallerIncludedMessages(memoryStore, threadId, resourceId, callerInclude);
+        rawMessages = [...rawMessages, ...included.filter(message => !known.has(message.id))];
       }
 
       const list = new MessageList({ threadId, resourceId }).add(rawMessages, 'memory');
@@ -5393,6 +5400,31 @@ Notes:
 
   protected override getMessageHistoryReader() {
     return async (input: StorageListMessagesInput) => queryThreadMessages(await this.getMemoryStore(), input);
+  }
+
+  /**
+   * Reads the messages a `recall` caller asked for by id, with the context around them.
+   *
+   * Storage resolves an include by message id, so it can name a message on any thread of the
+   * resource. The caller is authorized for the recalled thread only, so whatever the semantic
+   * recall scope, only messages on that thread or on its branch path are kept.
+   */
+  private async readCallerIncludedMessages(
+    memoryStore: MemoryStorage,
+    threadId: string,
+    resourceId: string | undefined,
+    include: NonNullable<StorageListMessagesInput['include']>,
+  ): Promise<MastraDBMessage[]> {
+    const { messages } = await queryThreadMessages(memoryStore, {
+      threadId,
+      resourceId,
+      perPage: 0,
+      include,
+      includeTotal: false,
+    });
+    const segments = await this.resolveSemanticBranchSegments(memoryStore, threadId, undefined);
+    const readable = new Set([threadId, ...(segments ?? []).map(segment => segment.thread.id)]);
+    return messages.filter(message => !!message.threadId && readable.has(message.threadId));
   }
 
   /**

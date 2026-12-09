@@ -19,6 +19,8 @@ import { resolveLegacyWorkersManifestOverride } from '../../utils/workers-manife
 import { fetchOrgs } from '../auth/api.js';
 import { MASTRA_STUDIO_URL, MASTRA_PLATFORM_API_URL } from '../auth/client.js';
 import { getToken, getCurrentOrgId } from '../auth/credentials.js';
+import { getEnvOrgId } from '../auth/env-org-id.js';
+import { missingHeadlessIdsError } from '../deploy/headless-ids.js';
 import { mergePreflightEnvVars, preflightBuildOutput, printPreflightIssues } from '../deploy-preflight.js';
 import { warnOnProjectNameMismatch } from '../project/name-mismatch.js';
 import { getProjectConfigToSave, loadProjectConfig, saveProjectConfig } from '../studio/project-config.js';
@@ -183,7 +185,7 @@ async function resolveOrg(
   flagOrg?: string,
 ): Promise<{ orgId: string; orgName: string }> {
   const isHeadless = Boolean(process.env.MASTRA_API_TOKEN);
-  const envOrgId = process.env.MASTRA_ORG_ID;
+  const envOrgId = getEnvOrgId();
   if (envOrgId) {
     return { orgId: envOrgId, orgName: envOrgId };
   }
@@ -392,6 +394,8 @@ async function runServerDeploy(dir: string | undefined, opts: ServerDeployOption
   // Seed MASTRA_PROJECT_ID / MASTRA_ORG_ID from the project's .env so deploys
   // auto-link to the project that `mastra init --observability` provisioned.
   loadDeployEnvFromDotenv(targetDir);
+  // Reject a malformed MASTRA_ORG_ID before any platform call, including the auth check.
+  getEnvOrgId();
   const isHeadless = Boolean(process.env.MASTRA_API_TOKEN);
   const autoAccept = opts.yes ?? isHeadless;
   const skipPreflight = opts.skipPreflight || process.env.MASTRA_SKIP_PREFLIGHT === '1';
@@ -420,8 +424,9 @@ async function runServerDeploy(dir: string | undefined, opts: ServerDeployOption
   const hasOrg = Boolean(process.env.MASTRA_ORG_ID || opts.org || projectConfig?.organizationId);
   const hasProject = Boolean(process.env.MASTRA_PROJECT_ID || opts.project || projectConfig?.projectId);
   if (isHeadless && (!hasOrg || !hasProject)) {
-    throw new Error(
-      'MASTRA_ORG_ID and MASTRA_PROJECT_ID (or --org/--project flags, or .mastra-project.json) are required when MASTRA_API_TOKEN is set',
+    throw missingHeadlessIdsError(
+      { org: !hasOrg, project: !hasProject },
+      { org: '--org or .mastra-project.json', project: '--project or .mastra-project.json' },
     );
   }
 

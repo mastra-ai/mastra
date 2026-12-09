@@ -186,9 +186,10 @@ jobs:
             # Playground snapshots don't publish create-mastra.
             if [[ "$PUBLISH_TYPE" == 'snapshot' ]]; then
               echo
-              echo 'Or start a new project from it (`pnpm_config_minimum_release_age=0` bypasses pnpm 12 release-age cooldown on fresh dist-tags; `pnpm_config_registry` is required on pnpm 11+ and `npm_config_registry` covers pnpm 10 and npm):'
+              echo 'Or start a new project from it. `pnpm_config_registry` is required on pnpm 11+, `npm_config_registry` covers pnpm 10 and the npm calls create-mastra makes, `minimum-release-age=0` bypasses the pnpm 12 cooldown on fresh dist-tags, and `dlx-cache-max-age=0` skips a cached older resolution of the tag:'
               echo '```'
-              echo "pnpm_config_minimum_release_age=0 pnpm_config_registry=https://us-central1-npm.pkg.dev/mastra-cloud/mastra-npm-virtual/ npm_config_registry=https://us-central1-npm.pkg.dev/mastra-cloud/mastra-npm-virtual/ pnpm dlx create-mastra@$TAG"
+              echo 'R=https://us-central1-npm.pkg.dev/mastra-cloud/mastra-npm-virtual/'
+              echo "pnpm_config_registry=\$R npm_config_registry=\$R pnpm --config.minimum-release-age=0 --config.dlx-cache-max-age=0 dlx create-mastra@$TAG"
               echo '```'
             fi
           } >> "$GITHUB_STEP_SUMMARY"
