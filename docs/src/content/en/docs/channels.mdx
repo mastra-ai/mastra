@@ -237,6 +237,8 @@ Set `replyMode: 'tool'` to have the agent post only through a `reply_in_thread` 
 - The typing status names the agent's current step, for example "is listing repo root", using each tool call's `description` argument.
 - With `streaming: true` on the adapter, `reply_in_thread` streams into the thread while the model writes it. Without it, each reply posts once it's complete.
 - The agent's prompt tells it to post a one-line opener on long work, then the outcome, and to write for people rather than agents.
+- The agent marks the reply that ends its turn with `final: true`. The run stops once that reply posts. Runs started from somewhere else, such as a web prompt on a linked thread, keep going.
+- If the run ends with plain text and no final reply, Mastra posts that text to the thread, unless it repeats a reply the agent already posted.
 - If the agent goes five minutes without posting, it's reminded to post a status.
 
 Add [`threadLink`](/reference/channels/thread-link) to end the first reply of each new thread with a link to your web UI. A full example:

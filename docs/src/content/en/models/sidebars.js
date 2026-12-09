@@ -117,7 +117,7 @@ const sidebars = {
         {
           type: 'doc',
           id: 'providers/xai',
-          label: 'xAI',
+          label: 'SpaceXSI',
         },
         {
           type: 'doc',

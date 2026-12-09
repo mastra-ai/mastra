@@ -598,6 +598,8 @@ export interface DurableToolCallOutput extends DurableToolCallInput {
   deadlineTimeout?: { timeoutType: 'total'; timeoutMs: number };
   /** Set when abort() stopped this tool call; carried so any worker ends the run as aborted */
   runAborted?: boolean;
+  /** Set when a tool ended the run after this step (a channel reply marked final); carried like `delegationBailed` */
+  endsRun?: boolean;
   /**
    * This tool call wrote a tripwire part to the run's produced thread stream, so later steps write nothing more to it.
    * @internal

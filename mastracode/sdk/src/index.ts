@@ -1166,6 +1166,8 @@ export async function createMastraCodeAgentController(config?: MastraCodeConfig)
     if (session.thread.getId() !== threadId) {
       baseState.permissionRules = (metadata?.permissionRules as MastraCodeState['permissionRules'] | undefined) ??
         config?.initialState?.permissionRules ?? { categories: {}, tools: {} };
+      // Its "Always allow" grants too, which a rebuilt session has not loaded.
+      session.__restoreCategoryGrants(threadId, metadata);
     }
     let notificationState = baseState;
     const getNotificationState = () => ({ ...notificationState });

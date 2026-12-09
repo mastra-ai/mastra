@@ -21,7 +21,7 @@ Register the reporter and matchers in `vitest.config.ts`:
 
 ```typescript title="vitest.config.ts"
 import { defineConfig } from 'vitest/config'
-import { MastraEvalsReporter } from '@mastra/evals/vitest'
+import { MastraEvalsReporter } from '@mastra/evals/vitest/reporter'
 
 export default defineConfig({
   test: {
@@ -30,6 +30,8 @@ export default defineConfig({
   },
 })
 ```
+
+Import the reporter from `@mastra/evals/vitest/reporter` in the config file. The `@mastra/evals/vitest` entry loads Vitest's test runtime, which fails to load in the config file on Vitest 3 and in CommonJS projects.
 
 The setup file registers the custom matchers on `expect`. Alternatively, call `registerEvalMatchers()` from `@mastra/evals/vitest` in your own setup file.
 

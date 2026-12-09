@@ -1,4 +1,5 @@
 import type { InstalledBoardInfo, FactoryDecisionSummary, WorkItem } from '@mastra/client-js';
+import { boardParts } from './board-flow';
 import { phaseLabel, installedPhaseName } from './board-stages';
 import type { CardMove } from './card-primary-action';
 
@@ -47,5 +48,5 @@ export function proposedCardRun(
 
 export function movingCardStatus(stage: string | undefined, definition: InstalledBoardInfo | undefined) {
   if (stage === undefined) return undefined;
-  return { stage, label: phaseLabel(definition, stage), completes: definition?.flow?.completed === stage };
+  return { stage, label: phaseLabel(definition, stage), completes: boardParts(definition).completed === stage };
 }

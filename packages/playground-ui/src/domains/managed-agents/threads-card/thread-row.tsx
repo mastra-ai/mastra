@@ -45,11 +45,15 @@ export function ThreadRow({
         aria-current={current ? 'page' : undefined}
         className="flex items-center gap-2 rounded-lg p-1.5 text-muted-foreground hover:bg-fill-subtle aria-[current=page]:bg-fill aria-[current=page]:text-foreground"
       >
-        <Avatar.Group size="inline" className="shrink-0">
-          {agents.map(agent => (
-            <Avatar key={agent.id} name={agent.name} src={agent.avatar} size="inline" />
-          ))}
-        </Avatar.Group>
+        {agents.length > 0 ? (
+          <ThreadRowMarker label={agents.map(agent => agent.name).join(', ')}>
+            <Avatar.Group size="inline">
+              {agents.map(agent => (
+                <Avatar key={agent.id} name={agent.name} src={agent.avatar} size="inline" />
+              ))}
+            </Avatar.Group>
+          </ThreadRowMarker>
+        ) : null}
         <Txt as="span" variant="body-sm" truncate className="min-w-0 flex-1">
           {title}
         </Txt>
