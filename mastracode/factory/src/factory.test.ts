@@ -1972,7 +1972,7 @@ describe('MastraFactory.prepare', () => {
       'factory_list_side_sessions',
       'factory_subscribe_session',
       'factory_unsubscribe_session',
-      'factory_restart_sandbox',
+      'restart_sandbox',
       'factory_sandbox_port_url',
     ];
 
@@ -2020,11 +2020,11 @@ describe('MastraFactory.prepare', () => {
         return extraTools({ requestContext: sessionContext(false) });
       };
 
-      expect(await toolsWith('platform')).toHaveProperty('factory_restart_sandbox');
+      expect(await toolsWith('platform')).toHaveProperty('restart_sandbox');
       expect(await toolsWith('platform')).toHaveProperty('factory_sandbox_port_url');
-      expect(await toolsWith('e2b')).not.toHaveProperty('factory_restart_sandbox');
-      expect(await toolsWith('local')).not.toHaveProperty('factory_restart_sandbox');
-      expect(await toolsWith(undefined)).not.toHaveProperty('factory_restart_sandbox');
+      expect(await toolsWith('e2b')).not.toHaveProperty('restart_sandbox');
+      expect(await toolsWith('local')).not.toHaveProperty('restart_sandbox');
+      expect(await toolsWith(undefined)).not.toHaveProperty('restart_sandbox');
     });
 
     async function reviewFactory(

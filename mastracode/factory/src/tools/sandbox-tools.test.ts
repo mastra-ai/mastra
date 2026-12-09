@@ -33,7 +33,7 @@ function restartTool(
     restartSandbox,
     resetSandbox,
     findSandbox: vi.fn(async () => undefined),
-  }).factory_restart_sandbox!;
+  }).restart_sandbox!;
   const run = (input: { reason: string; recreate?: boolean } = { reason: 'echo ok times out' }) =>
     (tool.execute as (input: { reason: string; recreate?: boolean }, context: unknown) => Promise<unknown>)(input, {});
   return { tool, run, restartSandbox, resetSandbox, getSourceControlBySessionId };
@@ -41,7 +41,7 @@ function restartTool(
 
 const sessionInput = { sourceControl, orgId: 'org-1', sessionId: 'session-1' };
 
-describe('factory_restart_sandbox', () => {
+describe('restart_sandbox', () => {
   it("restarts the calling session's own sandbox, keeping its files, on turns nobody signed in started too", async () => {
     const { run, restartSandbox, resetSandbox, getSourceControlBySessionId } = restartTool({});
     vi.spyOn(console, 'warn').mockImplementation(() => {});

@@ -45,7 +45,6 @@ export function createFactorySandboxTools(
     if (outcome === 'not-here') throw new Error('This session has no sandbox running yet. Run a command to start one.');
   };
   const restart = createRestartSandboxTool({
-    id: 'factory_restart_sandbox',
     restart: async ({ reason }) => {
       const input = await sessionInput();
       console.warn('[Mastra Factory] Session agent is restarting its sandbox', {
@@ -109,5 +108,5 @@ export function createFactorySandboxTools(
     },
   });
 
-  return { factory_restart_sandbox: restart, factory_sandbox_port_url: portUrl };
+  return { restart_sandbox: restart, factory_sandbox_port_url: portUrl };
 }
