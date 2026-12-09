@@ -438,22 +438,6 @@ function isPlainObject(value: unknown): value is Record<string, unknown> {
  *
  * @experimental
  */
-/**
- * The property schemas a set of importer classes declares, each under `<importer id>/<name>`, so
- * importers and config never claim the same name. @internal
- */
-export function knowledgeImporterPropertySchemas(
-  importers: readonly KnowledgeImporterClass[],
-): Record<string, KnowledgePropertySchema> {
-  const out: Record<string, KnowledgePropertySchema> = {};
-  for (const importer of importers) {
-    for (const [name, schema] of Object.entries(importer.definition.propertySchemas)) {
-      out[`${importer.id}/${name}`] = schema;
-    }
-  }
-  return out;
-}
-
 export function knowledgeImporterRegistry(
   importers: readonly KnowledgeImporterClass[],
 ): ReadonlyMap<string, KnowledgeImporterClass> {

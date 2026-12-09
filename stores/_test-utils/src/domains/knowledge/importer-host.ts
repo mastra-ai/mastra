@@ -3513,6 +3513,45 @@ export function createKnowledgeImporterHostTests(createFixture: () => Promise<Kn
         expect((await sequencePage('feed/general')).sequence).toMatchObject({ itemSchema: 'feed/slack' });
         expect(await knowledge.itemSchema('slack')).toMatchObject({ resolved: loose, schemaMissing: false });
       });
+
+      it('saves the schema to the store, so a Knowledge without the importer resolves it', async () => {
+        const { run } = sequenceSetup(undefined, { slack });
+        await run([channel({ orderBy: 'timeline', itemSchema: 'slack' }), deploy('m1', { env: 'prod' })]);
+        const fresh = new Knowledge({ scopes: { 'docs:$orgId': {} }, storage: fixture.storage });
+        expect(await fresh.itemSchema('feed/slack')).toMatchObject({ resolved: slack, schemaMissing: false });
+        expect(await (await fresh.getStorage()).getSchemas()).toEqual({ 'feed/slack': slack });
+      });
+
+      it('saves a safe change and refuses the run on one stored items may no longer meet', async () => {
+        await sequenceSetup(undefined, { slack }).run([channel({ orderBy: 'timeline', itemSchema: 'slack' })]);
+        const widened = { ...slack, types: { ...slack.types, rollback: { label: 'Rollback' } } };
+        const { knowledge } = sequenceSetup(undefined, { slack: widened });
+        await knowledge.importers!.run('b1');
+        const storage = await knowledge.getStorage();
+        expect((await storage.getSchemas())['feed/slack']).toEqual(widened);
+
+        const retyped: NonNullable<KnowledgeConfig['propertySchemas']>[string] = {
+          types: {
+            ...widened.types,
+            deploy: { label: 'Deploy', propertiesSchema: { type: 'object', properties: { env: { type: 'number' } } } },
+          },
+        };
+        await expect(sequenceSetup(undefined, { slack: retyped }).run([])).rejects.toThrow(
+          /propertySchemas\.feed\/slack\.types\.deploy/,
+        );
+        expect((await storage.getSchemas())['feed/slack']).toEqual(widened);
+      });
+
+      it('refuses an importer-qualified name in Knowledge config: only importers save those', () => {
+        expect(
+          () =>
+            new Knowledge({
+              scopes: { 'docs:$orgId': {} },
+              storage: fixture.storage,
+              propertySchemas: { 'feed/slack': slack },
+            }),
+        ).toThrow(/propertySchemas\.feed\/slack/);
+      });
     });
 
     it('refuses a declaration that changes a sequence order, and keeps the sequence as it was', async () => {

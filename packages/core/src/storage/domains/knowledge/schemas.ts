@@ -428,3 +428,62 @@ function checkDeclarationJson(value: unknown, path: string, message: string): vo
   if (json === 'too-deep') schemaInvalid(path, `nests at most ${MAX_KNOWLEDGE_SEQUENCE_JSON_DEPTH} levels.`);
   if (!json) schemaInvalid(path, message);
 }
+
+/** JSON values compared regardless of key order, so a schema read back from a store matches the one saved. */
+function sameJson(a: unknown, b: unknown): boolean {
+  if (a === b) return true;
+  if (!a || !b || typeof a !== 'object' || typeof b !== 'object' || Array.isArray(a) !== Array.isArray(b)) return false;
+  if (Array.isArray(a)) {
+    const other = b as unknown[];
+    return a.length === other.length && a.every((value, index) => sameJson(value, other[index]));
+  }
+  const left = a as Record<string, unknown>;
+  const right = b as Record<string, unknown>;
+  const keys = Object.keys(left).filter(key => left[key] !== undefined);
+  return (
+    keys.length === Object.keys(right).filter(key => right[key] !== undefined).length &&
+    keys.every(key => Object.hasOwn(right, key) && sameJson(left[key], right[key]))
+  );
+}
+
+/**
+ * Plans an importer's schema save over the schemas it saved before (by local name): the ones to
+ * write, new or changed. A change items stored under the old schema may no longer meet (a changed
+ * `propertiesSchema`, or a type removed or given other properties) refuses the whole save with
+ * {@link KnowledgeSequenceSchemaInvalidError}; new names, new types, labels and descriptions are safe.
+ * A stored schema the importer no longer declares stays. @internal
+ */
+export function planKnowledgeImporterSchemas(input: {
+  importer: string;
+  stored: Record<string, unknown>;
+  declared: Record<string, KnowledgePropertySchema>;
+}): Record<string, KnowledgePropertySchema> {
+  const write: Record<string, KnowledgePropertySchema> = {};
+  for (const [name, next] of Object.entries(input.declared)) {
+    const before = input.stored[name] as KnowledgePropertySchema | undefined;
+    if (before === undefined) {
+      write[name] = next;
+      continue;
+    }
+    if (sameJson(before, next)) continue;
+    const path = `propertySchemas.${input.importer}/${name}`;
+    if (!sameJson(before.propertiesSchema, next.propertiesSchema)) {
+      schemaInvalid(
+        `${path}.propertiesSchema`,
+        'changes the properties stored items must have; declare it under a new name instead.',
+      );
+    }
+    for (const [type, declared] of Object.entries(before.types ?? {})) {
+      const nextType = next.types?.[type];
+      if (!nextType) schemaInvalid(`${path}.types.${type}`, 'is removed; stored items may still have it.');
+      if (!sameJson(declared.propertiesSchema, nextType.propertiesSchema)) {
+        schemaInvalid(
+          `${path}.types.${type}.propertiesSchema`,
+          'changes the properties stored items of the type must have; declare a new type instead.',
+        );
+      }
+    }
+    write[name] = next;
+  }
+  return write;
+}

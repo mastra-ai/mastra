@@ -44,7 +44,6 @@ import type {
   RunKnowledgeImportOptions,
   RunKnowledgeImportResult,
 } from './importers';
-import { knowledgeImporterPropertySchemas } from './importers/define';
 import { createLocalKnowledgeImporterHost } from './importers/local-host';
 import type { KnowledgeImporterServiceHost, LocalKnowledgeImporterHostOptions } from './importers/local-host';
 export type { KnowledgeImporterServiceHost, KnowledgeImporterServiceStartOptions } from './importers/local-host';
@@ -186,12 +185,7 @@ export class Knowledge extends MastraBase {
       this.#semantic = new KnowledgeSemanticIndex(config.vector, config.embedder, config.embedderOptions);
     }
     this.#schemas = new KnowledgeSchemaRuntime(
-      {
-        ...(config.propertySchemas === undefined ? {} : checkKnowledgeSchemas(config.propertySchemas)),
-        ...knowledgeImporterPropertySchemas(
-          (config.importers ?? []).map(importer => importer.constructor as KnowledgeImporterClass),
-        ),
-      },
+      config.propertySchemas === undefined ? {} : checkKnowledgeSchemas(config.propertySchemas),
       () => this.getStorage(),
       message => this.logger.warn(message),
     );
@@ -444,7 +438,16 @@ export class Knowledge extends MastraBase {
   get importers(): KnowledgeImporters | undefined {
     const importers = this.#importers;
     if (!importers) return undefined;
-    const host = createKnowledgeImporterHost(this, { bindings: importers.map(importer => importer.binding) });
+    const declared = new Map(
+      importers.map(importer => [
+        importer.binding.importer,
+        (importer.constructor as KnowledgeImporterClass).definition.propertySchemas,
+      ]),
+    );
+    const host = createKnowledgeImporterHost(this, {
+      bindings: importers.map(importer => importer.binding),
+      propertySchemas: importer => declared.get(importer),
+    });
     return {
       host,
       run: (bindingId, options) => runKnowledgeImport({ ...options, importers, host, bindingId }),
@@ -462,6 +465,7 @@ export class Knowledge extends MastraBase {
       semantic: this.#semantic,
       warn: (message: string) => this.logger.warn(message),
       schema: name => this.#schemas.schema(name),
+      invalidateSchemas: () => this.#schemas.invalidate(),
     };
   }
 

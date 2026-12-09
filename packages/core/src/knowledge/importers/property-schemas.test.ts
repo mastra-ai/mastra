@@ -87,16 +87,17 @@ describe('importer property schemas', () => {
     expect(() => feedbackImporter({ 'slack/feedback': feedback })).toThrow(/propertySchemas\.slack\/feedback/);
   });
 
-  it('stores an importer schema as <importer id>/<name> and writes typed items with no config', async () => {
+  it('saves an importer schema at run start as <importer id>/<name> and writes typed items with no config', async () => {
     const Importer = feedbackImporter();
     const knowledge = new Knowledge({
       storage: new InMemoryStore(),
       scopes: { 'docs:$orgId': {} },
       importers: [new Importer({ id: 'b1', target: 'docs:acme#crm' })],
     });
+    expect(await knowledge.schema('feedback/feedback')).toBeNull();
+    const run = await knowledge.importers!.run('b1');
     expect(await knowledge.schema('feedback/feedback')).toEqual(feedback);
     expect(await knowledge.schema('feedback')).toBeNull();
-    const run = await knowledge.importers!.run('b1');
     expect(run).toMatchObject({
       outcome: 'succeeded',
       counts: { items: { created: 1, refused: 1 } },
@@ -114,9 +115,9 @@ describe('importer property schemas', () => {
       propertySchemas: { feedback: loose },
       importers: [new Importer({ id: 'b1', target: 'docs:acme#crm' })],
     });
+    await knowledge.importers!.run('b1');
     expect(await knowledge.schema('feedback')).toEqual(loose);
     expect(await knowledge.schema('feedback/feedback')).toEqual(feedback);
-    await knowledge.importers!.run('b1');
     expect(await storedSequence(knowledge)).toEqual({ itemSchema: 'feedback/feedback', items: ['f1'] });
   });
 
@@ -130,6 +131,8 @@ describe('importer property schemas', () => {
         new otherImporter({ id: 'b2', target: 'docs:acme#x' }),
       ],
     });
+    await knowledge.importers!.run('b1');
+    await knowledge.importers!.run('b2');
     expect(await knowledge.schema('feedback/feedback')).toEqual(feedback);
     expect(await knowledge.schema('other/feedback')).toEqual(other);
   });

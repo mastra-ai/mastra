@@ -10,6 +10,8 @@ import type {
   KnowledgePageWrite,
   KnowledgeReadScope,
 } from './pages';
+import { checkKnowledgeSchemas, KnowledgeSequenceSchemaInvalidError, planKnowledgeImporterSchemas } from './schemas';
+import type { KnowledgePropertySchema } from './schemas';
 import type { KnowledgeSequencesStorage } from './sequences';
 
 /** @experimental Knowledge APIs are experimental and may change without notice. */
@@ -351,15 +353,48 @@ export abstract class KnowledgeStorage extends StorageDomain implements Knowledg
   }
 
   /**
-   * Named property schemas the store supplies itself, such as the ones a hosted store keeps in its
-   * instance config. Knowledge checks each entry, skips an invalid one with a warning, and merges the
+   * Named property schemas the store supplies itself: by default the ones importers saved
+   * ({@link saveImporterSchemas}) under `<importer id>/<name>`; a hosted store may supply its instance
+   * config's instead. Knowledge checks each entry, skips an invalid one with a warning, and merges the
    * rest under its config's `propertySchemas` (a name the config declares keeps the config's schema),
-   * reusing the answer for a short window. None by default.
+   * reusing the answer for a short window. None on a store without sequences.
    *
    * @experimental
    */
   async getSchemas(): Promise<Record<string, unknown>> {
-    return {};
+    return (await this.sequences?.listImporterSchemas()) ?? {};
+  }
+
+  /**
+   * Saves the property schemas an importer declares, under `<importer id>/<name>`, so a Knowledge
+   * without that importer still resolves them. A new name or a safe change (new types, labels,
+   * descriptions) is saved; a change items stored under the old schema may no longer meet refuses the
+   * whole save with `KnowledgeSequenceSchemaInvalidError`, writing nothing. Saved schemas the importer
+   * no longer declares stay. Refuses with {@link KnowledgeUnsupportedCapabilityError} on a store
+   * without sequences. Returns the names written.
+   *
+   * @experimental
+   */
+  async saveImporterSchemas(input: {
+    importer: string;
+    propertySchemas: Record<string, KnowledgePropertySchema>;
+  }): Promise<{ saved: string[] }> {
+    const sequences = this.sequences;
+    if (!sequences) throw new KnowledgeUnsupportedCapabilityError('saveImporterSchemas');
+    if (typeof input.importer !== 'string' || !/^[a-z][a-z0-9_-]{0,63}$/.test(input.importer)) {
+      throw new KnowledgeSequenceSchemaInvalidError('importer', 'must be an importer id.');
+    }
+    const declared = checkKnowledgeSchemas(input.propertySchemas);
+    let saved: string[] = [];
+    await sequences.saveImporterSchemas({
+      importer: input.importer,
+      plan: stored => {
+        const write = planKnowledgeImporterSchemas({ importer: input.importer, stored, declared });
+        saved = Object.keys(write).map(name => `${input.importer}/${name}`);
+        return write;
+      },
+    });
+    return { saved };
   }
 
   // Schema-4 page store (see ./pages.ts). Adapters override every method; the defaults refuse, so an

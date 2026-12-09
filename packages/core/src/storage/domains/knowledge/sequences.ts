@@ -626,6 +626,20 @@ export abstract class KnowledgeSequencesStorage {
     deletedBefore: Date;
     limit: number;
   }): Promise<KnowledgeSequencePurgeResult>;
+  /**
+   * The property schemas importers saved ({@link saveImporterSchemas}), keyed `<importer id>/<name>`,
+   * as stored: Knowledge checks each before use. Empty before the first save.
+   */
+  abstract listImporterSchemas(): Promise<Record<string, unknown>>;
+  /**
+   * Saves property schemas for `importer`, in one transaction that holds off every other save of its
+   * schemas. `plan` gets the schemas saved for it before, by local name, and returns the ones to
+   * write; throwing from it writes nothing. Saved schemas it leaves out stay as they are.
+   */
+  abstract saveImporterSchemas(input: {
+    importer: string;
+    plan: (stored: Record<string, unknown>) => Record<string, KnowledgePropertySchema>;
+  }): Promise<void>;
 }
 
 /**
