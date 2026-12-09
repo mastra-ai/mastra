@@ -23,7 +23,7 @@ defineBoard({
 });
 ```
 
-After, add intake routes on the project:
+After, add these intake routes on the board's **Routing** page, or send each one in its own `POST /web/factory/projects/:id/intake-routes` request:
 
 ```ts
 [
