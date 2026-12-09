@@ -340,6 +340,8 @@ export interface FakeLambdaMicrovms {
   failNext(command: string, error: Error): void;
   /** Rewrite /v1/status answers (to play an image with another sandboxd). */
   rewriteStatus?: (status: Record<string, unknown>) => Record<string, unknown>;
+  /** Rewrite sandboxd's JSON answer to a GET of any other path (to play what one VM can't produce, such as a reused pid). */
+  rewriteAnswer?: (path: string, body: unknown) => unknown;
   /** Answer /v1/status in sandboxd's place whenever this returns an answer (to play a sandboxd that refuses the caller). */
   replaceStatus?: () => { status: number; body: unknown } | undefined;
   /** Ends every VM: its command sessions, then its sandboxd. Rejects when a sandboxd could not be confirmed gone. */
@@ -423,7 +425,12 @@ export function createFakeLambdaMicrovms(options: FakeLambdaMicrovmsOptions = {}
       }
       v.inFlight.add(res);
       res.on('close', () => v.inFlight.delete(res));
-      const status = isStatus && fake.rewriteStatus;
+      const answerPath = new URL(req.url ?? '/', 'http://x').pathname;
+      const rewrite: ((body: never) => unknown) | undefined = isStatus
+        ? fake.rewriteStatus
+        : req.method === 'GET' && fake.rewriteAnswer
+          ? body => fake.rewriteAnswer!(answerPath, body)
+          : undefined;
       const drop = v.suspendBeforeReply?.(req.method ?? 'GET', new URL(req.url ?? '/', 'http://x').pathname);
       if (drop) v.suspendBeforeReply = undefined;
       const badGateway = v.badGatewayAfterDelivery?.(req.method ?? 'GET', new URL(req.url ?? '/', 'http://x').pathname);
@@ -444,12 +451,12 @@ export function createFakeLambdaMicrovms(options: FakeLambdaMicrovmsOptions = {}
             });
             return;
           }
-          if (status && up.statusCode === 200) {
+          if (rewrite && up.statusCode === 200) {
             const chunks: Buffer[] = [];
             up.on('data', (c: Buffer) => chunks.push(c));
             up.on('end', () => {
               res.writeHead(200, { 'content-type': 'application/json' });
-              res.end(JSON.stringify(status(JSON.parse(Buffer.concat(chunks).toString('utf8')))));
+              res.end(JSON.stringify(rewrite(JSON.parse(Buffer.concat(chunks).toString('utf8')) as never)));
             });
             return;
           }

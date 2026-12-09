@@ -30,6 +30,7 @@ import {
 } from '../testing/fake-lambda-microvms';
 import type { FakeLambdaMicrovms, FakeLambdaMicrovmsOptions } from '../testing/fake-lambda-microvms';
 import { GREP_TEXT_EXTENSIONS, LambdaMicrovmFilesystem } from './filesystem';
+import type { LambdaMicrovmProcessHandle } from './process-manager';
 import { DEFAULT_COMMAND_TIMEOUT_MS, LambdaMicrovmProcessManager } from './process-manager';
 import {
   compareVersions,
@@ -169,16 +170,23 @@ describe('LambdaMicrovmSandbox commands and files', () => {
     expect((await sandbox.processes.list()).map(p => p.pid)).not.toContain(h.pid);
   });
 
-  it('keeps listing a finished process whose pid was dismissed for another process', async () => {
+  it('leaves out only the dismissed record when a later process has its pid, and finds the later one by pid', async () => {
     const sandbox = make();
-    const h = await sandbox.processes.spawn('echo done');
-    await h.wait();
-    await until(() => h.exitCode !== undefined);
-    // As when the OS reuses a pid that core dismissed for an earlier process: this record is another process.
-    const other = make();
-    await other.start();
-    other.processes['_dismissed'].add(h.pid);
-    expect((await other.processes.list()).map(p => p.pid)).toContain(h.pid);
+    const first = (await sandbox.processes.spawn('echo first')) as LambdaMicrovmProcessHandle;
+    await first.wait();
+    await until(() => first.exitCode !== undefined);
+    expect(await sandbox.processes.get(first.pid)).toBeDefined(); // read once: core dismisses its pid
+    const second = (await sandbox.processes.spawn('echo second')) as LambdaMicrovmProcessHandle;
+    await second.wait();
+    await until(() => second.exitCode !== undefined);
+    // As when the OS gives the second process the first one's pid.
+    aws.rewriteAnswer = (p, body) =>
+      p === '/v1/processes'
+        ? (body as { id: string; pid: string }[]).map(r => (r.id === second.ref ? { ...r, pid: first.pid } : r))
+        : body;
+    const listed = (await sandbox.processes.list()).filter(p => p.pid === first.pid);
+    expect(listed.map(p => p.command)).toEqual(['echo second']);
+    expect((await sandbox.processes.get(first.pid))?.command).toBe('echo second');
   });
 
   it('finds a process again by pid from a new manager, and lists it', async () => {

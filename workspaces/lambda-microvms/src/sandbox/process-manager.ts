@@ -276,8 +276,11 @@ export interface LambdaMicrovmProcessManagerOptions {
 
 export class LambdaMicrovmProcessManager extends SandboxProcessManager<LambdaMicrovmSandbox> {
   readonly defaultTimeout: number;
-  /** sandboxd's id for the process each pid last named here, so a dismissed pid leaves out only that record. */
-  readonly #refs = new Map<string, string>();
+  /**
+   * The records this manager dismissed, by VM and sandboxd id (`vm/id`): core dismisses by pid, which the OS reuses and
+   * another VM's sandboxd gives out again, so list() leaves out only these.
+   */
+  readonly #dismissed = new Set<string>();
 
   constructor({ defaultTimeout = DEFAULT_COMMAND_TIMEOUT_MS, ...options }: LambdaMicrovmProcessManagerOptions = {}) {
     super(options);
@@ -317,26 +320,35 @@ export class LambdaMicrovmProcessManager extends SandboxProcessManager<LambdaMic
       ? [options.originalInvocation.command, ...options.originalInvocation.args].join(' ')
       : command;
     this._tracked.set(started.pid, handle);
-    this.#refs.set(started.pid, started.id);
     return handle;
   }
 
   override async list(): Promise<ProcessInfo[]> {
-    const listed = await (await this.sandbox.endpoint()).json<SandboxdProcess[]>('/v1/processes');
-    // Core's get() dismisses an exited process once it is read, without release(): leave out the record it read. Another
-    // record with that pid (the OS reused it) is a different process, and stays.
-    return listed
-      .filter(p => !(this._dismissed.has(p.pid) && this.#refs.get(p.pid) === p.id))
-      .map(({ pid, command, running, exitCode }) => ({
-        pid,
-        command,
-        running,
-        ...(exitCode !== undefined ? { exitCode } : {}),
-      }));
+    const endpoint = await this.sandbox.endpoint();
+    const vm = endpoint.target.microvmId;
+    const listed = (await endpoint.json<SandboxdProcess[]>('/v1/processes')).filter(
+      p => !this.#dismissed.has(`${vm}/${p.id}`),
+    );
+    // A pid core dismissed that another listed process now has: make it reachable by pid again.
+    for (const p of listed) this._dismissed.delete(p.pid);
+    return listed.map(({ pid, command, running, exitCode }) => ({
+      pid,
+      command,
+      running,
+      ...(exitCode !== undefined ? { exitCode } : {}),
+    }));
   }
 
-  // `options.release` is applied by core's get() wrapper.
-  override async get(pid: string, _options?: { release?: boolean }): Promise<ProcessHandle | undefined> {
+  override async get(pid: string, options?: { release?: boolean }): Promise<ProcessHandle | undefined> {
+    const handle = await this.#find(pid);
+    // Core's get() dismisses an exited process once it is read (unless `release: false`), by pid: kept here by record.
+    if (handle instanceof LambdaMicrovmProcessHandle && handle.exitCode !== undefined && options?.release !== false) {
+      this.#dismissed.add(`${handle.endpoint.target.microvmId}/${handle.ref}`);
+    }
+    return handle;
+  }
+
+  async #find(pid: string): Promise<ProcessHandle | undefined> {
     const tracked = this._tracked.get(pid);
     // A handle on a VM since replaced (ended, 137) comes after a process with that pid in the VM in use now. Core's
     // get() starts a stopped sandbox before this runs (resuming its VM), so a handle found here is on the VM in use.
@@ -364,7 +376,6 @@ export class LambdaMicrovmProcessManager extends SandboxProcessManager<LambdaMic
     const handle = new LambdaMicrovmProcessHandle(pid, known.id, endpoint, undefined);
     handle.command = known.command;
     this._tracked.set(pid, handle);
-    this.#refs.set(pid, known.id);
     return handle;
   }
 
@@ -372,6 +383,7 @@ export class LambdaMicrovmProcessManager extends SandboxProcessManager<LambdaMic
     const handle = this._tracked.get(pid);
     super.release(pid);
     if (handle instanceof LambdaMicrovmProcessHandle) {
+      this.#dismissed.add(`${handle.endpoint.target.microvmId}/${handle.ref}`);
       handle.detach();
       // sandboxd forgets it now, or at its end if it still runs: nobody reads it again.
       void handle.endpoint.fetch(`/v1/processes/${handle.ref}`, { method: 'DELETE', resume: false }).catch(() => {});
