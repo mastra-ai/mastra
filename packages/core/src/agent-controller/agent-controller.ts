@@ -3257,7 +3257,7 @@ export class AgentController<TState = {}> {
       // editing directly; otherwise the view would report the defaults.
       await session.thread.restoreSessionPreferences();
       // The thread's "Always allow" grants decide approval here as they do on the starting host.
-      session.__restoreCategoryGrants(threadId, threadMetadata);
+      session.__restoreCategoryGrants(threadId, threadMetadata, session.__grantReadMark());
       await this.#notifyWorkerRestore(session);
     }
     const restored = await this.buildRequestContext(session, requestContext, {
@@ -3308,23 +3308,9 @@ export class AgentController<TState = {}> {
       fixRunModelOnRead?: () => boolean;
     },
   ): Promise<RequestContext> {
-    // A run starts or resumes with the session's newest saved preferences, such as Auto-approve
-    // changed on another host while this one kept the session loaded. The run's thread's "Always
-    // allow" grants are read again for the same reason.
-    if (scope?.execution) {
-      await session.thread.refreshSessionPreferences();
-      const runThreadId = scope.threadId ?? session.thread.getId();
-      if (runThreadId) {
-        try {
-          const thread = await this.queryThreadById({ threadId: runThreadId });
-          if (thread) {
-            session.__restoreCategoryGrants(runThreadId, thread.metadata as Record<string, unknown> | undefined);
-          }
-        } catch {
-          // Keep the grants this host already has.
-        }
-      }
-    }
+    // A run starts or resumes with what was saved since this host last read it, such as Auto-approve
+    // or an "Always allow" changed on another host while this one kept the session loaded.
+    if (scope?.execution) await session.thread.refreshSessionPreferences({ threadId: scope.threadId });
     const inheritedControllerContext = requestContext?.get('controller') as
       | AgentControllerRequestContext<TState>
       | undefined;
@@ -3349,11 +3335,21 @@ export class AgentController<TState = {}> {
         throw new Error('Source thread is missing or belongs to another resource');
       return thread.metadata ?? {};
     };
-    const persistSetting = async ({ key, value }: { key: string; value: unknown }) => {
+    const persistSetting = async ({
+      key,
+      value,
+      changedKeys,
+    }: {
+      key: string;
+      value: unknown;
+      changedKeys?: readonly string[];
+    }) => {
       if (!threadId) return;
       await readMetadata();
       // Session-wide preferences are saved as this session's snapshot, never as bare keys.
-      if (isSessionPreferenceKey(key)) return session.thread.saveSessionPreferences({ threadId });
+      if (isSessionPreferenceKey(key)) {
+        return session.thread.saveSessionPreferences({ threadId, changedKeys: changedKeys ?? [key] });
+      }
       await this.writeThreadMetadataValues(threadId, { [key]: value });
     };
     let view = matches ? cached.view : undefined;

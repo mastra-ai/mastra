@@ -325,6 +325,27 @@ describe.each(['plain', 'evented'] as const)('a host with the session already lo
     }
   }, 30_000);
 
+  it('keeps Auto-approve off after a host with an older copy saves another preference', async () => {
+    const env = setup(engine);
+    try {
+      const onA = await (await env.host()).createSession({ id: 's', ownerId: 'o', resourceId: 'r' });
+      const threadId = onA.thread.requireId();
+      const onB = await (await env.host()).createSession({ id: 's', ownerId: 'o', resourceId: 'r', threadId });
+      expect(onB.state.get().yolo).toBe(true);
+
+      await onA.state.set({ yolo: false });
+      // B's save must land in a later millisecond than A's, or the tie hides a re-stamped value.
+      await new Promise(resolve => setTimeout(resolve, 5));
+      await onB.state.set({ smartEditing: false });
+
+      expect(await env.callTool(onA)).toBe('asked');
+      const restarted = await (await env.host()).createSession({ id: 's', ownerId: 'o', resourceId: 'r', threadId });
+      expect(restarted.state.get()).toMatchObject({ yolo: false, smartEditing: false });
+    } finally {
+      await env.stop();
+    }
+  }, 30_000);
+
   it('runs without asking once the user chose Always allow on another host', async () => {
     const env = setup(engine);
     try {
