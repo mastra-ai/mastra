@@ -116,12 +116,12 @@ describe('PostgreSQL dataset field fidelity', () => {
     }
   });
 
-  it('deletes a batch with one item write under a single version, skipping items of other datasets', async () => {
+  it('deletes a batch with one item write under a single version, skipping unselected items and items of other datasets', async () => {
     const dataset = await storage.createDataset({ name: 'batch-delete' });
     const other = await storage.createDataset({ name: 'batch-delete-other' });
-    const items = await storage.batchInsertItems({
+    const [kept, ...items] = await storage.batchInsertItems({
       datasetId: dataset.id,
-      items: Array.from({ length: 50 }, (_, i) => ({ input: { question: i } })),
+      items: Array.from({ length: 51 }, (_, i) => ({ input: { question: i } })),
     });
     const [otherItem] = await storage.batchInsertItems({ datasetId: other.id, items: [{ input: 'other' }] });
     const itemIds = [...items.map(item => item.id), otherItem!.id, 'missing'];
@@ -142,10 +142,11 @@ describe('PostgreSQL dataset field fidelity', () => {
       (await storage.listItems({ datasetId, pagination: { page: 0, perPage: false } })).items;
     expect(itemWrites).toBe(1);
     expect((await storage.getDatasetById({ id: dataset.id }))?.version).toBe(before + 1);
-    expect(await liveItems(dataset.id)).toEqual([]);
+    expect(await liveItems(dataset.id)).toEqual([kept]);
     expect(await liveItems(other.id)).toEqual([otherItem]);
     await storage.batchDeleteItems({ datasetId: dataset.id, itemIds });
     expect((await storage.getDatasetById({ id: dataset.id }))?.version).toBe(before + 1);
+    expect(await liveItems(dataset.id)).toEqual([kept]);
   });
 
   it('keeps legacy SQL NULL absent and new JSON null distinct, including bulk tombstones', async () => {
