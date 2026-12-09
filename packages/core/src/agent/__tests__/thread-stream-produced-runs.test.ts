@@ -172,6 +172,8 @@ async function cluster(script: ModelScript = {}, { fencing = true } = {}) {
   let answerHold: { started: boolean; gate: Promise<void> } | undefined;
   /** The chunks a `rewriteToolErrors` processor processed, with the process it ran in. */
   const processed: Array<{ process: string; type: string }> = [];
+  /** Each `runHooks.onAbort` call, with the process that made it. */
+  const aborts: Array<{ process: string; eventId: string; runId: string }> = [];
   const model = new MockLanguageModelV2({
     doStream: async ({ prompt }) => {
       const last = prompt.at(-1);
@@ -363,6 +365,7 @@ async function cluster(script: ModelScript = {}, { fencing = true } = {}) {
       cache: process.cache,
       ...(workers ? {} : { workers: false }),
       logger: false,
+      runHooks: { onAbort: ({ eventId, runId }) => void aborts.push({ process: name, eventId, runId }) },
     });
     instances.push({ mastra, revive: process.revive });
     if (workers) await mastra.startWorkers();
@@ -422,6 +425,7 @@ async function cluster(script: ModelScript = {}, { fencing = true } = {}) {
     returned,
     runsStarted,
     processed,
+    aborts,
     /** Every publish of any process, in the order the broker received them. */
     published,
     /** The thread events any process published, in the order the broker received them. */
@@ -1874,6 +1878,9 @@ describe('stopping a produced run through the process that holds it', () => {
     expect(await workflows!.loadWorkflowRunStatus({ workflowName: 'durable-agentic-loop', runId })).toBe('canceled');
     const ends = c.threadEvents().filter(event => event.type === 'run-completed' || event.type === 'run-aborted');
     expect(ends.map(event => [event.type, event.data.status])).toEqual([['run-completed', 'canceled']]);
+    // The holder cancels the run, so it reports the abort, once.
+    await new Promise(resolve => setTimeout(resolve, 100));
+    expect(c.aborts).toEqual([{ process: 'api', eventId: `${runId}:abort`, runId }]);
   }, 60_000);
 
   // Every process that listens acknowledges a stop, and each stops only its own work. The worker that runs the next
@@ -2175,6 +2182,9 @@ describe('stopping a produced run whose starting process is gone', () => {
     await waitFor(() => expect(follower.statuses()).toEqual(['suspended', 'aborted']));
     const workflows = await (session.agent.getMastraInstance?.() ?? session.mastra).getStorage()!.getStore('workflows');
     expect(await workflows!.loadWorkflowRunStatus({ workflowName: 'durable-agentic-loop', runId })).toBe('canceled');
+    // The holder is gone, so the process whose cancel took the run reports the abort, once.
+    await new Promise(resolve => setTimeout(resolve, 100));
+    expect(c.aborts).toEqual([{ process: 'session', eventId: `${runId}:abort`, runId }]);
   }, 60_000);
 
   // The stop lands on a process that doesn't follow the thread. It finds the run through the thread lease, which the
@@ -2202,6 +2212,8 @@ describe('stopping a produced run whose starting process is gone', () => {
     expect(ends.map(event => [event.type, event.process, event.data.status])).toEqual([
       ['run-completed', 'q', 'canceled'],
     ]);
+    await new Promise(resolve => setTimeout(resolve, 100));
+    expect(c.aborts).toEqual([{ process: 'q', eventId: `${runId}:abort`, runId }]);
   }, 60_000);
 
   // The run topic and the thread can be on different buses: a refused run-stream abort leaves the thread its end.
