@@ -813,6 +813,28 @@ export class PlatformSandbox extends MastraSandbox {
     this._lease = null;
   }
 
+  /**
+   * Reboot the sandbox, keeping its files.
+   *
+   * Running processes and memory are dropped; files on disk are kept. Works
+   * when the sandbox is too busy to answer commands. Rejects with a
+   * {@link PlatformApiError} (410) when the sandbox is gone.
+   */
+  async restart(): Promise<void> {
+    if (!this._sandboxId) throw new Error('The sandbox has not started yet, so there is nothing to restart.');
+    try {
+      await this._request(`/sandbox/${encodeURIComponent(this._sandboxId)}/restart`, { method: 'POST' });
+    } catch (error) {
+      // A 404 without the proxy's error body comes from a proxy without the restart route, not a gone sandbox.
+      if (error instanceof PlatformApiError && error.status === 404 && error.code === undefined) {
+        throw new Error("This Platform environment can't restart sandboxes yet.");
+      }
+      throw error;
+    }
+    // The exec lease was minted for the sandbox before the reboot; the next exec mints a fresh one.
+    this._lease = null;
+  }
+
   /** Persist the configured recovery checkpoint when available. */
   async snapshot(): Promise<void> {
     await this.captureCheckpoint();

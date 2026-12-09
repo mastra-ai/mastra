@@ -1972,7 +1972,7 @@ describe('MastraFactory.prepare', () => {
       'factory_list_side_sessions',
       'factory_subscribe_session',
       'factory_unsubscribe_session',
-      'factory_recreate_sandbox',
+      'factory_restart_sandbox',
       'factory_sandbox_port_url',
     ];
 
@@ -1999,7 +1999,7 @@ describe('MastraFactory.prepare', () => {
       for (const name of [...READ_TOOLS, ...MANAGEMENT_TOOLS]) expect(none).not.toHaveProperty(name);
     });
 
-    it('offers a session its own sandbox recreate only on Platform sandboxes', async () => {
+    it('offers a session its own sandbox restart only on Platform sandboxes', async () => {
       class Sandbox extends FactorySandbox {
         constructor(readonly provider: string) {
           super();
@@ -2020,11 +2020,11 @@ describe('MastraFactory.prepare', () => {
         return extraTools({ requestContext: sessionContext(false) });
       };
 
-      expect(await toolsWith('platform')).toHaveProperty('factory_recreate_sandbox');
+      expect(await toolsWith('platform')).toHaveProperty('factory_restart_sandbox');
       expect(await toolsWith('platform')).toHaveProperty('factory_sandbox_port_url');
-      expect(await toolsWith('e2b')).not.toHaveProperty('factory_recreate_sandbox');
-      expect(await toolsWith('local')).not.toHaveProperty('factory_recreate_sandbox');
-      expect(await toolsWith(undefined)).not.toHaveProperty('factory_recreate_sandbox');
+      expect(await toolsWith('e2b')).not.toHaveProperty('factory_restart_sandbox');
+      expect(await toolsWith('local')).not.toHaveProperty('factory_restart_sandbox');
+      expect(await toolsWith(undefined)).not.toHaveProperty('factory_restart_sandbox');
     });
 
     async function reviewFactory(

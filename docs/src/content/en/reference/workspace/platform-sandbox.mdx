@@ -586,6 +586,12 @@ if (cookie) await browserContext.addCookies([cookie])
       "Release this process's lease on the sandbox without touching the remote one. The sandbox keeps running under the environment's idle policy and sandboxId is kept, so a later start() reattaches. Only destroy() releases the sandbox.",
   },
   {
+    name: 'restart',
+    type: '() => Promise<void>',
+    description:
+      'Reboot the remote sandbox, keeping its files. Running processes and memory are dropped, and the sandbox keeps its sandboxId. Works when the sandbox is too busy to answer commands. Rejects with a 410 when the sandbox is gone.',
+  },
+  {
     name: 'executeCommand',
     type: '(command: string, args?: string[], options?: ExecuteCommandOptions) => Promise<CommandResult>',
     description:

@@ -1,0 +1,5 @@
+---
+'@mastra/factory': minor
+---
+
+Session agents on Platform sandboxes now restart a sandbox that stopped answering instead of replacing it, so they keep their files, including uncommitted work. The `factory_recreate_sandbox` tool is now `factory_restart_sandbox`; agents pass `recreate: true` to get a fresh sandbox when a restart doesn't help.

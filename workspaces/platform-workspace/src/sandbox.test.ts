@@ -1070,6 +1070,77 @@ describe('PlatformSandbox', () => {
     expect(fetchMock).toHaveBeenCalledTimes(2); // no third fetch
   });
 
+  it('restarts the sandbox in place and mints a fresh exec lease afterwards', async () => {
+    vi.stubEnv('MASTRA_WORKSPACE_PROXY_URL', 'https://proxy.test');
+    const fetchMock = vi
+      .fn()
+      .mockResolvedValueOnce(json({ id: 'sbx_1', createdAt: '2026-06-26T00:00:00.000Z' }))
+      .mockResolvedValueOnce(leaseResponse({ jwt: 'before' }))
+      .mockResolvedValueOnce(new Response(null, { status: 204 }))
+      .mockResolvedValueOnce(leaseResponse({ jwt: 'after' }));
+    const { runner, calls } = fakeExecRunner({ exitCode: 0 });
+
+    const sandbox = new PlatformSandbox({
+      accessToken: 'sk_test',
+      projectId: 'proj_123',
+      environmentId: 'env_123',
+      fetch: fetchMock,
+      e2bExecRunner: runner,
+    });
+
+    await sandbox._start();
+    await sandbox.executeCommand('echo', ['ok']);
+    await sandbox.restart();
+    await sandbox.executeCommand('echo', ['ok']);
+
+    expect(fetchMock.mock.calls[2]![1].method).toBe('POST');
+    expect(String(fetchMock.mock.calls[2]![0])).toBe(
+      'https://proxy.test/v1/e2b/projects/proj_123/sandbox/sbx_1/restart',
+    );
+    // Still the same sandbox: no new create after the restart.
+    expect(sandbox.sandboxId).toBe('sbx_1');
+    expect(fetchMock).toHaveBeenCalledTimes(4);
+    expect(calls).toHaveLength(2);
+  });
+
+  it('rejects a restart of a sandbox that is gone with its 410', async () => {
+    vi.stubEnv('MASTRA_WORKSPACE_PROXY_URL', 'https://proxy.test');
+    const fetchMock = vi
+      .fn()
+      .mockResolvedValueOnce(json({ id: 'sbx_1', createdAt: '2026-06-26T00:00:00.000Z' }))
+      .mockResolvedValueOnce(json({ error: { message: 'Sandbox was destroyed', type: 'gone' } }, { status: 410 }));
+
+    const sandbox = new PlatformSandbox({
+      accessToken: 'sk_test',
+      projectId: 'proj_123',
+      environmentId: 'env_123',
+      fetch: fetchMock,
+    });
+
+    await sandbox._start();
+    await expect(sandbox.restart()).rejects.toMatchObject({ name: 'PlatformApiError', status: 410 });
+  });
+
+  it("doesn't report a sandbox as gone when the proxy has no restart route", async () => {
+    vi.stubEnv('MASTRA_WORKSPACE_PROXY_URL', 'https://proxy.test');
+    const fetchMock = vi
+      .fn()
+      .mockResolvedValueOnce(json({ id: 'sbx_1', createdAt: '2026-06-26T00:00:00.000Z' }))
+      .mockResolvedValueOnce(new Response('404 Not Found', { status: 404 }));
+
+    const sandbox = new PlatformSandbox({
+      accessToken: 'sk_test',
+      projectId: 'proj_123',
+      environmentId: 'env_123',
+      fetch: fetchMock,
+    });
+
+    await sandbox._start();
+    const error = await sandbox.restart().catch((e: unknown) => e);
+    expect(error).toMatchObject({ message: "This Platform environment can't restart sandboxes yet." });
+    expect(error).not.toHaveProperty('status');
+  });
+
   it('treats an explicit timeout: 0 as "no timeout" on the exec path', async () => {
     // E2B reads `timeoutMs: 0` as "no limit" but an omitted `timeoutMs` as its
     // 60s default, so the explicit 0 must reach the runner unchanged.

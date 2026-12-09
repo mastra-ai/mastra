@@ -141,6 +141,28 @@ export class SessionRetirementCoordinator {
   }
 
   /**
+   * Reboot the session's VM for the session's own agent, keeping its files.
+   * Running processes are dropped. The VM keeps its id, so the run's instance
+   * and the session row stay as they are. Rejects with the provider's 404 or
+   * 410 when the VM is gone.
+   *
+   * `not-here` means this process holds no instance for the session, or the
+   * instance can't restart.
+   */
+  async restartSessionSandbox(input: RecreateSessionSandboxInput): Promise<'restarted' | 'not-found' | 'not-here'> {
+    const result = await this.#withSessionLock(input.sessionId, async () => {
+      const session = await input.sourceControl.sessions.getBySessionId(input.sessionId);
+      if (!session || session.orgId !== input.orgId) return 'not-found' as const;
+      const sandbox = peekSessionSandbox(session.id)?.sandbox;
+      if (!sandbox?.restart) return 'not-here' as const;
+      await sandbox.restart();
+      return 'restarted' as const;
+    });
+    if (result === 'restarted') factoryMetrics().count('sandbox', 'mastra_factory_sandbox_restarted_total');
+    return result;
+  }
+
+  /**
    * Stop a session's sandbox and keep everything else: the row, its files and
    * its work-item refs, so the session's next start resumes the same sandbox.
    * Unlike retirement no teardown command runs, because a resume does not
