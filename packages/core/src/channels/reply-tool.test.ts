@@ -731,7 +731,7 @@ describe('a run that answers without reply_in_thread', () => {
     expect(post).toHaveBeenCalledWith({ markdown: 'Yes — Pablo acked all three tasks.' });
   });
 
-  it('posts nothing when the run already replied', async () => {
+  it('posts no repeat of an answer the run already replied with', async () => {
     const { requestContext, post } = channelRun({ streaming: false });
 
     await finishRun(processor, requestContext, [
@@ -739,21 +739,27 @@ describe('a run that answers without reply_in_thread', () => {
         called('c1', REPLY_TOOL_NAME, { text: 'Pablo acked all three tasks.' }),
         returned('c1', REPLY_TOOL_NAME, { posted: true }),
       ],
-      [said('Relayed.')],
+      [said(' Pablo acked all three tasks. ')],
     ]);
 
     expect(post).not.toHaveBeenCalled();
   });
 
-  it('posts nothing after a short reply, even an ending longer than it', async () => {
+  // A final reply ends the run in its step; a run that gets here only posted notes.
+  it('posts the text written after a reply that was not final', async () => {
     const { requestContext, post } = channelRun({ streaming: false });
 
     await finishRun(processor, requestContext, [
-      [called('c1', REPLY_TOOL_NAME, { text: 'Yes, it is live.' }), returned('c1', REPLY_TOOL_NAME, { posted: true })],
-      [said('Let me know if you need anything else!')],
+      [
+        called('c1', REPLY_TOOL_NAME, { text: 'Posting a short explanation of how a jet engine works.' }),
+        returned('c1', REPLY_TOOL_NAME, { posted: true }),
+      ],
+      [said('A jet engine pulls air in, squeezes it, burns fuel in it and pushes the hot gas out.')],
     ]);
 
-    expect(post).not.toHaveBeenCalled();
+    expect(post).toHaveBeenCalledWith({
+      markdown: 'A jet engine pulls air in, squeezes it, burns fuel in it and pushes the hot gas out.',
+    });
   });
 
   it('posts nothing for an empty or placeholder answer', async () => {

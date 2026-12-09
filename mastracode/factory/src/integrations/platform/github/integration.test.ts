@@ -1941,8 +1941,8 @@ describe('PlatformGithubIntegration', () => {
     });
     mountApiRoutes(app as never, integration.routes(context));
 
-    const status = await app.request('/web/github/status');
-    await expect(status.json()).resolves.toMatchObject({
+    const status = await (await app.request('/web/github/status')).json();
+    expect(status).toMatchObject({
       enabled: true,
       connected: true,
       installations: [{ installationId: 7, accountLogin: 'acme', accountType: 'Organization' }],
@@ -1950,6 +1950,9 @@ describe('PlatformGithubIntegration', () => {
       userGithubUsername: 'ada',
       reason: 'ready',
     });
+    // The legacy app's installations aren't Connect connections, so there's no platform page to point at.
+    expect(status).not.toHaveProperty('platformProjectId');
+    expect(status.installations[0]).not.toHaveProperty('connectionId');
     expect(fetchImpl).toHaveBeenCalledWith(
       'https://platform.example.com/v1/server/github-app/user-connection?userId=user-1',
       expect.anything(),

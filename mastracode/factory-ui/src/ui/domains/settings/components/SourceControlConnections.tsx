@@ -4,7 +4,7 @@ import { useGithubStatusQuery } from '../../../../hooks/useGithubStatus';
 import { useGitLabStatusQuery } from '../../../../hooks/useGitLabData';
 import { reconnectProvider } from '../../factory/services/platformConnect';
 import { GithubAppsSwitchRows } from './GithubAppsSwitch';
-import { GithubConnectButton, GithubManageButton } from './GithubConnectionControls';
+import { GithubConnectButton, GithubManageButton, GithubPlatformManageLink } from './GithubConnectionControls';
 import { IntegrationItem } from './IntegrationItem';
 import {
   AddPlatformAccountButton,
@@ -68,7 +68,7 @@ function GithubConnectionRow() {
           .join(', ') || undefined
       }
     >
-      {status.mode === 'connect' ? <PlatformManageLink provider="github" /> : <GithubManageButton />}
+      {status.mode === 'connect' ? <GithubPlatformManageLink status={status} /> : <GithubManageButton />}
     </IntegrationItem>
   );
 }

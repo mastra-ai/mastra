@@ -31,6 +31,9 @@ vi.mock('@nangohq/frontend', () => {
 
 const SWITCH_URL = `${TEST_BASE_URL}/web/integrations/platform/github/switch`;
 const APP = 'GitHub app';
+const ROW = 'GitHub';
+const CONNECT = 'Connect GitHub';
+const LEGACY = 'Repositories, branches, and pull requests.';
 const ROLE = 'Pushes branches, opens pull requests and reviews them.';
 
 const repo = {
@@ -80,6 +83,9 @@ function serve(world: World) {
   };
   server.use(
     http.get(`${TEST_BASE_URL}/web/github/status`, () => HttpResponse.json(world.githubStatus)),
+    http.get(`${TEST_BASE_URL}/auth/me`, () =>
+      HttpResponse.json({ authenticated: true, user: { userId: 'user-1', organizationId: 'org_1' } }),
+    ),
     http.get(`${TEST_BASE_URL}/web/github/repos`, () => {
       calls.repoReads += 1;
       return HttpResponse.json({ repos: [repo] });
@@ -100,7 +106,10 @@ function serve(world: World) {
         mode: 'connect',
         connected: true,
         reason: 'ready',
-        installations: [{ installationId: 900, accountLogin: 'acme', accountType: 'Organization' }],
+        platformProjectId: 'proj_1',
+        installations: [
+          { installationId: 900, accountLogin: 'acme', accountType: 'Organization', connectionId: 'conn-github' },
+        ],
       };
       return HttpResponse.json({ switched: true, mode: 'connect', switchedAt: 1 });
     }),
@@ -181,21 +190,29 @@ describe('Onboarding GitHub on the GitHub app', () => {
     renderStep();
     const user = userEvent.setup();
 
-    expect(await screen.findByRole('heading', { name: APP })).toBeInTheDocument();
-    expect(within(appRow(APP)).getByText(ROLE)).toBeVisible();
+    expect(await screen.findByRole('heading', { name: ROW })).toBeInTheDocument();
+    expect(within(appRow(ROW)).getByText(ROLE)).toBeVisible();
     // Nothing switches before the app is in, and the legacy app is never offered.
-    expect(screen.queryByRole('button', { name: 'Connect GitHub' })).not.toBeInTheDocument();
+    expect(screen.queryByText(LEGACY)).not.toBeInTheDocument();
     expect(calls.switches).toBe(0);
     expect(calls.repoReads).toBe(0);
 
-    await user.click(within(appRow(APP)).getByRole('button', { name: `Install the ${APP}` }));
+    const connect = within(appRow(ROW)).getByRole('button', { name: CONNECT });
+    expect(connect).toHaveTextContent(CONNECT);
+    await user.click(connect);
 
     expect(await screen.findByRole('radio', { name: 'acme/api' })).toBeInTheDocument();
     expect(calls.sessions).toEqual(['github']);
     expect(authCalls).toEqual(['github']);
     expect(calls.switches).toBe(1);
-    expect(screen.queryByRole('heading', { name: APP })).not.toBeInTheDocument();
-    expect(screen.getByRole('link', { name: `Manage ${APP} connection` })).toBeInTheDocument();
+    expect(screen.queryByText(ROLE)).not.toBeInTheDocument();
+    // Manage opens the app's connection in the Factory's Platform project.
+    await waitFor(() =>
+      expect(screen.getByRole('link', { name: `Manage ${APP} connection` })).toHaveAttribute(
+        'href',
+        'https://projects.mastra.ai/orgs/org_1/projects/proj_1/settings/connect/conn-github',
+      ),
+    );
     expect(screen.queryByRole('button', { name: 'Manage access' })).not.toBeInTheDocument();
   });
 
@@ -255,7 +272,7 @@ describe('Onboarding GitHub on the GitHub app', () => {
     await userEvent.click(choice);
 
     expect(choice).toBeChecked();
-    expect(screen.queryByRole('heading', { name: APP })).not.toBeInTheDocument();
+    expect(screen.queryByText(ROLE)).not.toBeInTheDocument();
     expect(calls.switchReads).toBe(0);
     expect(calls.switches).toBe(0);
   });
@@ -276,8 +293,8 @@ describe('Onboarding GitHub on the GitHub app', () => {
     });
     renderStep();
 
-    expect(await screen.findByRole('button', { name: 'Connect GitHub' })).toBeInTheDocument();
-    expect(screen.queryByRole('heading', { name: APP })).not.toBeInTheDocument();
+    expect(await screen.findByText(LEGACY)).toBeInTheDocument();
+    expect(screen.queryByText(ROLE)).not.toBeInTheDocument();
     expect(calls.switchReads).toBe(0);
     expect(calls.switches).toBe(0);
   });
@@ -338,8 +355,8 @@ describe('Onboarding GitHub on the GitHub app', () => {
     const calls = serve({ githubStatus: notConnected, switchStatus: 'forbidden' });
     renderStep();
 
-    expect(await screen.findByRole('button', { name: 'Connect GitHub' })).toBeInTheDocument();
-    expect(screen.queryByRole('heading', { name: APP })).not.toBeInTheDocument();
+    expect(await screen.findByText(LEGACY)).toBeInTheDocument();
+    expect(screen.queryByText(ROLE)).not.toBeInTheDocument();
     expect(calls.switches).toBe(0);
   });
 });

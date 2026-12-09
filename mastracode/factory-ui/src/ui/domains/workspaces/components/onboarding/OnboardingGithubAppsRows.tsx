@@ -82,7 +82,7 @@ function GithubAppRow({ status }: { status: GithubSwitchStatus }) {
   const installed = accounts.length > 0;
   return (
     <OnboardingConnectionRow
-      name={FACTORY_GITHUB_APP_NAME}
+      name="GitHub"
       icon={<GithubIcon />}
       description={
         expired && !installed
@@ -96,8 +96,8 @@ function GithubAppRow({ status }: { status: GithubSwitchStatus }) {
         <ProviderConnectControl
           provider={FACTORY_GITHUB_APP}
           reconnectConnectionId={!installed ? expired?.id : undefined}
-          label={`Install the ${FACTORY_GITHUB_APP_NAME}`}
-          buttonLabel={installed ? 'Add account' : expired ? 'Reconnect' : 'Install'}
+          label="Connect GitHub"
+          buttonLabel={installed ? 'Add account' : expired ? 'Reconnect' : 'Connect GitHub'}
           variant={installed ? 'ghost' : 'default'}
           size="md"
         />

@@ -249,6 +249,25 @@ describe('GitHub app switch', () => {
     });
   });
 
+  // Factory keeps a legacy installation row after the legacy app is uninstalled from its account.
+  it('ignores a legacy installation with nothing linked, and switches without it', async () => {
+    const { status, switchApps, sourceControl, modes } = await setup();
+    const stale = await sourceControl.installations.upsert({
+      orgId: 'org-1',
+      connectedByUserId: 'admin-1',
+      externalId: '8',
+      accountName: 'globex',
+      accountType: 'Organization',
+    });
+
+    expect(await (await status()).json()).toMatchObject({
+      plan: { ready: true, missing: { app: false, accounts: [], repositories: [], unreadable: [] } },
+    });
+    expect((await switchApps()).status).toBe(200);
+    expect((await modes.get('org-1')).installations?.map(installation => installation.accountLogin)).toEqual(['acme']);
+    expect(await sourceControl.installations.get({ orgId: 'org-1', id: stale.id })).toMatchObject({ externalId: '8' });
+  });
+
   it.each([
     ['the app is not connected', { github: null }, { app: true }],
     [
@@ -422,8 +441,11 @@ describe('GitHub app switch', () => {
     expect(response.status).toBe(200);
     expect(await response.json()).toMatchObject({
       mode: 'connect',
+      platformProjectId: platform.projectId,
       connected: true,
-      installations: [{ installationId: 900, accountLogin: 'acme', accountType: 'Organization' }],
+      installations: [
+        { installationId: 900, accountLogin: 'acme', accountType: 'Organization', connectionId: 'conn-github' },
+      ],
       userConnected: false,
     });
     expect(await sourceControl.installations.list({ orgId: 'org-1' })).toMatchObject([{ externalId: '900' }]);
@@ -447,9 +469,9 @@ describe('GitHub app switch', () => {
     const response = await githubStatus();
     expect(response.status).toBe(200);
     expect((await response.json()).installations).toMatchObject([
-      { installationId: 900, accountLogin: 'acme' },
-      { installationId: 910, accountLogin: 'globex' },
-      { installationId: 920, accountLogin: 'initech' },
+      { installationId: 900, accountLogin: 'acme', connectionId: 'conn-github' },
+      { installationId: 910, accountLogin: 'globex', connectionId: 'conn-github-globex' },
+      { installationId: 920, accountLogin: 'initech', connectionId: 'conn-github-initech' },
     ]);
     expect((await modes.get('org-1')).installations).toMatchObject([
       { installationId: 900, connectionId: 'conn-github' },

@@ -9,6 +9,7 @@ Organizations using Platform GitHub can now move onto the GitHub app on Mastra C
 - Factory calls GitHub directly with the app's token, and receives its webhooks as Platform events on the project's `connect` topic. Everything Factory writes, reviews included, comes from Mastra Factory.
 - A person can connect their own GitHub account in **Settings → Connected accounts**, through the GitHub app or with a personal access token. Factory's writes still come from the app and name the person, as with the Mastra GitHub App; their own account is used only to change their own pending review.
 - Accounts the app is installed on later are picked up when Source control loads.
+- **Manage** opens the app's connection in the Factory's Mastra project, or the project's Connect page when the app is on more than one account.
 - Agent sandboxes get a token scoped to their session's repositories, never one for the whole installation.
 
 **New organizations start on the GitHub app.** When an organization admin connects GitHub during onboarding, Factory asks them to install the app, or to use a connection the organization already has, says what it does, and switches the organization once it's in. Members who can't switch the organization connect the Mastra GitHub App as before, and an organization already on it keeps using it in onboarding; it switches only from Settings.

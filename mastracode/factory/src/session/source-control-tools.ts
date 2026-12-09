@@ -30,6 +30,7 @@ import { normalizedVerdictLine } from '../review-verdict.js';
 import { findSessionRunBinding } from '../rules/binding-context.js';
 import type { ExecutableSandbox } from '../sandbox/materialization.js';
 import { resolveSessionWorkdir } from '../sandbox/session-sandbox.js';
+import { assertVaultSandboxCaller } from '../sandbox/vault.js';
 import type { AuditAgentEmitter } from '../storage/domains/audit/domain.js';
 import type { IntakeStorage } from '../storage/domains/intake/base.js';
 import { isFactoryPrincipalId } from '../storage/domains/projects/base.js';
@@ -233,6 +234,21 @@ function executableSandbox(value: unknown): WorkspaceSandbox & ExecutableSandbox
   const sandbox = value as Partial<ExecutableSandbox> | undefined;
   if (!sandbox?.executeCommand) throw new Error('The active Factory workspace has no executable sandbox.');
   return sandbox as WorkspaceSandbox & ExecutableSandbox;
+}
+
+/**
+ * The session's sandbox, for a caller allowed to run commands in it. These
+ * tools run git in the sandbox outside the workspace tools' hook, so they check
+ * the owner-only vault rule themselves before anything starts or execs.
+ */
+async function ownerSandbox(target: SessionTarget, value: unknown): Promise<WorkspaceSandbox & ExecutableSandbox> {
+  const sandbox = executableSandbox(value);
+  await assertVaultSandboxCaller(sandbox, {
+    ownerId: target.session.userId,
+    callerId: target.userId,
+    sessionId: target.session.sessionId,
+  });
+  return sandbox;
 }
 
 async function emitAgentAudit(
@@ -440,7 +456,7 @@ export async function createSourceControlTools({
         if (!mergeRequest || mergeRequest.state !== 'open' || mergeRequest.merged) {
           throw new Error('The bound GitLab merge request is no longer open.');
         }
-        const sandbox = executableSandbox(workspace?.sandbox);
+        const sandbox = await ownerSandbox(target, workspace?.sandbox);
         const workdir = await resolveSessionWorkdir(target.session.id, sandbox, target.repository.slug);
         const access = await target.provider.versionControl.getRepositoryAccess({
           orgId: target.orgId,
@@ -464,7 +480,7 @@ export async function createSourceControlTools({
       execute: async (input, { workspace }) => {
         const target = await targetFor(input);
         const destination = input.workItem ? await resolveWorkItemPush(target, input.workItem) : undefined;
-        const sandbox = executableSandbox(workspace?.sandbox);
+        const sandbox = await ownerSandbox(target, workspace?.sandbox);
         const workdir = await resolveSessionWorkdir(target.session.id, sandbox, target.repository.slug);
         const access = await target.provider.versionControl.getRepositoryAccess({
           orgId: target.orgId,
