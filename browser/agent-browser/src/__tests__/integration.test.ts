@@ -492,6 +492,23 @@ describe.skipIf(!canLaunchBrowser)('AgentBrowser launch arguments', () => {
   );
 
   it.each(['shared', 'thread'] as const)(
+    "keeps viewport: 'window' flags alongside launch arguments in %s scope",
+    async scope => {
+      const browser = new AgentBrowser({ headless: true, scope, viewport: 'window', args: inspectable });
+      try {
+        await browser.ensureReady();
+        const page = (await browser.getManagerForThread('launch-args-test')).getPage();
+        const commandLine = await browserCommandLine(page);
+        expect(commandLine).toContain('--start-maximized');
+        expect(commandLine).toContain(flag);
+      } finally {
+        await browser.close();
+      }
+    },
+    60_000,
+  );
+
+  it.each(['shared', 'thread'] as const)(
     'launches the default browser when args is omitted in %s scope',
     async scope => {
       const browser = new AgentBrowser({ headless: true, scope });
