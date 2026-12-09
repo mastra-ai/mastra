@@ -320,15 +320,20 @@ export class LambdaMicrovmProcessManager extends SandboxProcessManager<LambdaMic
 
   override async list(): Promise<ProcessInfo[]> {
     const listed = await (await this.sandbox.endpoint()).json<SandboxdProcess[]>('/v1/processes');
-    return listed.map(({ pid, command, running, exitCode }) => ({
-      pid,
-      command,
-      running,
-      ...(exitCode !== undefined ? { exitCode } : {}),
-    }));
+    // Core's get() dismisses an exited process once it is read, without release(): leave those out. A running one with
+    // that pid is another process.
+    return listed
+      .filter(p => p.running || !this._dismissed.has(p.pid))
+      .map(({ pid, command, running, exitCode }) => ({
+        pid,
+        command,
+        running,
+        ...(exitCode !== undefined ? { exitCode } : {}),
+      }));
   }
 
-  override async get(pid: string): Promise<ProcessHandle | undefined> {
+  // `options.release` is applied by core's get() wrapper.
+  override async get(pid: string, _options?: { release?: boolean }): Promise<ProcessHandle | undefined> {
     const tracked = this._tracked.get(pid);
     // A handle on a VM since replaced (ended, 137) comes after a process with that pid in the VM in use now. Core's
     // get() starts a stopped sandbox before this runs (resuming its VM), so a handle found here is on the VM in use.
@@ -343,13 +348,12 @@ export class LambdaMicrovmProcessManager extends SandboxProcessManager<LambdaMic
       .filter(p => p.pid === pid)
       .sort((a, b) => Number(b.running) - Number(a.running) || Number(b.id) - Number(a.id))[0];
     if (!known) return tracked;
-    // Another get() for the same process may have installed its handle while this one listed: use it, rather than start
-    // a second reader that pauseReaders() and release() would never reach.
+    // Another get() (or a spawn) may have installed a handle for this pid while this one listed: use it, rather than
+    // start a second reader that pauseReaders() and release() would never reach, or replace a live one.
     const current = this._tracked.get(pid);
     if (
       current instanceof LambdaMicrovmProcessHandle &&
       current !== tracked &&
-      current.ref === known.id &&
       current.endpoint.target.microvmId === endpoint.target.microvmId
     ) {
       return current;

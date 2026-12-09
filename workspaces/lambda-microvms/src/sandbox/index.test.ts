@@ -159,6 +159,16 @@ describe('LambdaMicrovmSandbox commands and files', () => {
     await expect(sandbox.processes.spawn('true', { timeout: -1 })).rejects.toThrow(RangeError);
   });
 
+  it('leaves an exited process out of list() once get() has read it, as core dismisses it then', async () => {
+    const sandbox = make();
+    const h = await sandbox.processes.spawn('echo done');
+    await h.wait();
+    await until(() => h.exitCode !== undefined);
+    expect((await sandbox.processes.list()).map(p => p.pid)).toContain(h.pid);
+    expect(await sandbox.processes.get(h.pid)).toBeDefined();
+    expect((await sandbox.processes.list()).map(p => p.pid)).not.toContain(h.pid);
+  });
+
   it('finds a process again by pid from a new manager, and lists it', async () => {
     const sandbox = make();
     const h = await sandbox.processes.spawn('echo out; sleep 30');
