@@ -256,7 +256,21 @@ const processorWriter: PreviewWriter = (span, direction) => {
   if (direction === 'input') {
     if (phase === 'requestError' && text(data.error)) return `Request error: ${data.error}`;
     if (phase === 'toolResult' && text(data.toolName)) return `Tool result: ${data.toolName}`;
-    return messages(data.messages ?? data.prompt, phase === 'input' || phase === 'inputStep') ?? text(data.text);
+    // Processor spans record a bounded summary, so the latest turn comes from
+    // there. `messages` and `prompt` still cover spans written before the summary existed.
+    const summary = record(data.messageSummary) ?? record(data.promptSummary);
+    const latest = text(summary?.latest);
+    if (latest) return latest;
+    const conversation =
+      messages(data.messages ?? data.prompt, phase === 'input' || phase === 'inputStep') ?? text(data.text);
+    if (conversation !== undefined) return conversation;
+    if (summary) {
+      const count = typeof summary.count === 'number' ? summary.count : 0;
+      const roles = Array.isArray(summary.roles) ? summary.roles.filter((role): role is string => !!text(role)) : [];
+      const label = `${count} message${count === 1 ? '' : 's'}`;
+      return roles.length ? `${label} (${roles.join(', ')})` : label;
+    }
+    return undefined;
   }
   const changes: string[] = [];
   if (record(data.model)) changes.push(`Model: ${generic(data.model)}`);

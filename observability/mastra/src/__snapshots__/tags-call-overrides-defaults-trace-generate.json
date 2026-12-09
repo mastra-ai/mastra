@@ -209,21 +209,11 @@
                       "environment": "test"
                     },
                     "input": {
-                      "prompt": [
-                        {
-                          "role": "system",
-                          "content": "You are a test agent"
-                        },
-                        {
-                          "role": "user",
-                          "content": [
-                            {
-                              "type": "text",
-                              "text": "Hello"
-                            }
-                          ]
-                        }
-                      ],
+                      "promptSummary": {
+                        "count": 2,
+                        "roles": ["system", "user"],
+                        "latest": "Hello"
+                      },
                       "stepNumber": 0,
                       "retryCount": 0
                     },
@@ -255,21 +245,11 @@
                       "environment": "test"
                     },
                     "input": {
-                      "prompt": [
-                        {
-                          "role": "system",
-                          "content": "You are a test agent"
-                        },
-                        {
-                          "role": "user",
-                          "content": [
-                            {
-                              "type": "text",
-                              "text": "Hello"
-                            }
-                          ]
-                        }
-                      ],
+                      "promptSummary": {
+                        "count": 2,
+                        "roles": ["system", "user"],
+                        "latest": "Hello"
+                      },
                       "stepNumber": 0,
                       "retryCount": 0
                     },
@@ -311,10 +291,10 @@
                         }
                       },
                       "finishReason": "stop",
+                      "responseId": "<responseId-1>",
                       "completionStartTime": "<date>",
                       "timeToFirstTokenMs": "<ms>",
-                      "responseModel": "mock-model-id",
-                      "responseId": "<responseId-1>"
+                      "responseModel": "mock-model-id"
                     },
                     "metadata": {
                       "runId": "<runId-1>",

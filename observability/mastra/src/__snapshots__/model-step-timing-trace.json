@@ -202,21 +202,11 @@
                       "environment": "test"
                     },
                     "input": {
-                      "prompt": [
-                        {
-                          "role": "system",
-                          "content": "You are a test agent"
-                        },
-                        {
-                          "role": "user",
-                          "content": [
-                            {
-                              "type": "text",
-                              "text": "Hello"
-                            }
-                          ]
-                        }
-                      ],
+                      "promptSummary": {
+                        "count": 2,
+                        "roles": ["system", "user"],
+                        "latest": "Hello"
+                      },
                       "stepNumber": 0,
                       "retryCount": 0
                     },
@@ -247,21 +237,11 @@
                       "environment": "test"
                     },
                     "input": {
-                      "prompt": [
-                        {
-                          "role": "system",
-                          "content": "You are a test agent"
-                        },
-                        {
-                          "role": "user",
-                          "content": [
-                            {
-                              "type": "text",
-                              "text": "Hello"
-                            }
-                          ]
-                        }
-                      ],
+                      "promptSummary": {
+                        "count": 2,
+                        "roles": ["system", "user"],
+                        "latest": "Hello"
+                      },
                       "stepNumber": 0,
                       "retryCount": 0
                     },
@@ -303,9 +283,9 @@
                         }
                       },
                       "finishReason": "stop",
+                      "responseId": "resp-1",
                       "completionStartTime": "<date>",
-                      "timeToFirstTokenMs": "<ms>",
-                      "responseId": "resp-1"
+                      "timeToFirstTokenMs": "<ms>"
                     },
                     "metadata": {
                       "runId": "<runId-1>",

@@ -256,6 +256,22 @@ export const processorInputSpan = makeSpan({
   output: { systemMessages: [{ role: 'system', content: 'Answer in exactly three words.' }] },
 });
 
+/** A processor input as current versions record it: a bounded summary, not the conversation. */
+export const processorSummaryInputSpan = makeSpan({
+  spanId: 'span-processor-summary-input',
+  name: 'input processor: context-note',
+  spanType: SpanType.PROCESSOR_RUN,
+  entityType: 'input_processor',
+  entityId: 'context-note',
+  entityName: 'context-note',
+  attributes: { processorPhase: 'input', processorExecutor: 'legacy', processorIndex: 1 },
+  input: {
+    messageSummary: { count: 3, roles: ['user', 'assistant'], latest: 'What colour is the sky?' },
+    retryCount: 0,
+  },
+  output: {},
+});
+
 export const processorTripwireSpan = makeSpan({
   spanId: 'span-processor-tripwire',
   name: 'input processor: prompt-guard',

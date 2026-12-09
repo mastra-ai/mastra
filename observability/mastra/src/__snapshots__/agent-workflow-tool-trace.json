@@ -292,21 +292,11 @@
                       "environment": "test"
                     },
                     "input": {
-                      "prompt": [
-                        {
-                          "role": "system",
-                          "content": "You can execute workflows using the workflow executor tool"
-                        },
-                        {
-                          "role": "user",
-                          "content": [
-                            {
-                              "type": "text",
-                              "text": "Execute the simpleWorkflow with test input"
-                            }
-                          ]
-                        }
-                      ],
+                      "promptSummary": {
+                        "count": 2,
+                        "roles": ["system", "user"],
+                        "latest": "Execute the simpleWorkflow with test input"
+                      },
                       "stepNumber": 0,
                       "retryCount": 0
                     },
@@ -339,21 +329,11 @@
                       "environment": "test"
                     },
                     "input": {
-                      "prompt": [
-                        {
-                          "role": "system",
-                          "content": "You can execute workflows using the workflow executor tool"
-                        },
-                        {
-                          "role": "user",
-                          "content": [
-                            {
-                              "type": "text",
-                              "text": "Execute the simpleWorkflow with test input"
-                            }
-                          ]
-                        }
-                      ],
+                      "promptSummary": {
+                        "count": 2,
+                        "roles": ["system", "user"],
+                        "latest": "Execute the simpleWorkflow with test input"
+                      },
                       "stepNumber": 0,
                       "retryCount": 0
                     },
@@ -442,10 +422,10 @@
                         }
                       },
                       "finishReason": "tool-calls",
+                      "responseId": "<responseId-2>",
                       "completionStartTime": "<date>",
                       "timeToFirstTokenMs": "<ms>",
-                      "responseModel": "mock-model-id",
-                      "responseId": "<responseId-2>"
+                      "responseModel": "mock-model-id"
                     },
                     "metadata": {
                       "runId": "<runId-1>",
@@ -732,61 +712,11 @@
                       "environment": "test"
                     },
                     "input": {
-                      "prompt": [
-                        {
-                          "role": "system",
-                          "content": "You can execute workflows using the workflow executor tool"
-                        },
-                        {
-                          "role": "user",
-                          "content": [
-                            {
-                              "type": "text",
-                              "text": "Execute the simpleWorkflow with test input"
-                            }
-                          ]
-                        },
-                        {
-                          "role": "assistant",
-                          "content": [
-                            {
-                              "type": "tool-call",
-                              "toolCallId": "call-workflow-1",
-                              "toolName": "workflowExecutor",
-                              "input": {
-                                "input": {
-                                  "input": "test input"
-                                },
-                                "workflowId": "simpleWorkflow"
-                              }
-                            }
-                          ]
-                        },
-                        {
-                          "role": "tool",
-                          "content": [
-                            {
-                              "type": "tool-result",
-                              "toolCallId": "call-workflow-1",
-                              "toolName": "workflowExecutor",
-                              "output": {
-                                "type": "json",
-                                "value": {
-                                  "result": {
-                                    "output": "test input processed"
-                                  }
-                                }
-                              },
-                              "input": {
-                                "workflowId": "simpleWorkflow",
-                                "input": {
-                                  "input": "test input"
-                                }
-                              }
-                            }
-                          ]
-                        }
-                      ],
+                      "promptSummary": {
+                        "count": 4,
+                        "roles": ["system", "user", "assistant", "tool"],
+                        "latest": "[tool-result: workflowExecutor]"
+                      },
                       "stepNumber": 1,
                       "retryCount": 0
                     },
@@ -819,61 +749,11 @@
                       "environment": "test"
                     },
                     "input": {
-                      "prompt": [
-                        {
-                          "role": "system",
-                          "content": "You can execute workflows using the workflow executor tool"
-                        },
-                        {
-                          "role": "user",
-                          "content": [
-                            {
-                              "type": "text",
-                              "text": "Execute the simpleWorkflow with test input"
-                            }
-                          ]
-                        },
-                        {
-                          "role": "assistant",
-                          "content": [
-                            {
-                              "type": "tool-call",
-                              "toolCallId": "call-workflow-1",
-                              "toolName": "workflowExecutor",
-                              "input": {
-                                "input": {
-                                  "input": "test input"
-                                },
-                                "workflowId": "simpleWorkflow"
-                              }
-                            }
-                          ]
-                        },
-                        {
-                          "role": "tool",
-                          "content": [
-                            {
-                              "type": "tool-result",
-                              "toolCallId": "call-workflow-1",
-                              "toolName": "workflowExecutor",
-                              "output": {
-                                "type": "json",
-                                "value": {
-                                  "result": {
-                                    "output": "test input processed"
-                                  }
-                                }
-                              },
-                              "input": {
-                                "workflowId": "simpleWorkflow",
-                                "input": {
-                                  "input": "test input"
-                                }
-                              }
-                            }
-                          ]
-                        }
-                      ],
+                      "promptSummary": {
+                        "count": 4,
+                        "roles": ["system", "user", "assistant", "tool"],
+                        "latest": "[tool-result: workflowExecutor]"
+                      },
                       "stepNumber": 1,
                       "retryCount": 0
                     },
@@ -962,10 +842,10 @@
                         }
                       },
                       "finishReason": "stop",
+                      "responseId": "<responseId-1>",
                       "completionStartTime": "<date>",
                       "timeToFirstTokenMs": "<ms>",
-                      "responseModel": "mock-model-id",
-                      "responseId": "<responseId-1>"
+                      "responseModel": "mock-model-id"
                     },
                     "metadata": {
                       "runId": "<runId-1>",

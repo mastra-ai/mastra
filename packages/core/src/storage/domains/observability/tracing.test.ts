@@ -322,6 +322,16 @@ describe('buildPreview', () => {
     expect(buildPreview(input)).toBe('part one part two');
   });
 
+  it('previews a processor message summary as its latest turn, else its count', () => {
+    expect(buildPreview({ messageSummary: { count: 5, roles: ['user'], latest: 'newest turn' }, stepNumber: 1 })).toBe(
+      'newest turn',
+    );
+    expect(buildPreview({ messageSummary: { count: 1, roles: ['user'] } })).toBe('1 message');
+    expect(buildPreview({ promptSummary: { count: 3, roles: ['system', 'user'], latest: 'prompt turn' } })).toBe(
+      'prompt turn',
+    );
+  });
+
   it('previews a text or message field before falling back to compact JSON', () => {
     expect(buildPreview({ text: 'generated text', usage: { tokens: 3 } })).toBe('generated text');
     expect(buildPreview({ message: 'boom', stack: 'Error: boom' })).toBe('boom');

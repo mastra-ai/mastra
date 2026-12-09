@@ -3194,4 +3194,72 @@ describe('Processor Tracing Tests', () => {
       await testExporter.finalExpectations();
     });
   });
+
+  describe('Processor span payload size', () => {
+    /**
+     * Every processor hook used to record the whole conversation as its span
+     * input, so a run with N processors uploaded the history N times per step.
+     * Processor spans now record a bounded summary; the conversation itself
+     * stays on the model step that sent it.
+     */
+    it('records a bounded conversation summary on every processor span, whatever its executor or span type', async () => {
+      const turns = Array.from({ length: 40 }, (_, i) => ({
+        role: i % 2 === 0 ? ('user' as const) : ('assistant' as const),
+        content: `turn ${i} ` + 'x'.repeat(1000),
+      }));
+      const conversationBytes = JSON.stringify(turns).length;
+      expect(conversationBytes).toBeGreaterThan(40_000);
+
+      const memoryLikeProcessor: Processor = {
+        id: 'memory-like',
+        spanType: SpanType.MEMORY_OPERATION,
+        processInputStep: async ({ messageList }) => messageList,
+      };
+
+      const agent = new Agent({
+        id: 'test-agent',
+        name: 'Test Agent',
+        instructions: 'Test',
+        model: createMockModel(),
+        inputProcessors: [
+          new SimpleInputProcessor('validator'),
+          new InputStepProcessor('step'),
+          memoryLikeProcessor,
+          createProcessorWorkflow('input-workflow'),
+        ],
+        outputProcessors: [new SimpleOutputProcessor('formatter'), createProcessorWorkflow('output-workflow')],
+      });
+
+      const mastra = new Mastra({ ...getBaseMastraConfig(testExporter), agents: { agent } });
+      await mastra.getAgent('agent').generate(turns);
+
+      const processorSpans = testExporter
+        .getAllSpans()
+        .filter(span => typeof (span.attributes as Record<string, unknown> | undefined)?.processorPhase === 'string');
+      const phases = new Set(processorSpans.map(span => (span.attributes as Record<string, unknown>).processorPhase));
+      const executors = new Set(
+        processorSpans.map(span => (span.attributes as Record<string, unknown>).processorExecutor),
+      );
+      expect([...phases]).toEqual(expect.arrayContaining(['input', 'inputStep', 'llmRequest', 'outputResult']));
+      expect([...executors]).toEqual(expect.arrayContaining(['legacy', 'workflow']));
+      expect(processorSpans.some(span => span.type === SpanType.MEMORY_OPERATION)).toBe(true);
+
+      for (const span of processorSpans) {
+        const input = span.input as Record<string, unknown> | undefined;
+        expect(JSON.stringify(input ?? {}).length, span.name).toBeLessThan(2048);
+        expect(input?.messages, span.name).toBeUndefined();
+        expect(input?.systemMessages, span.name).toBeUndefined();
+        expect(input?.prompt, span.name).toBeUndefined();
+      }
+
+      const summarized = processorSpans.find(
+        span => (span.attributes as Record<string, unknown>).processorPhase === 'input',
+      );
+      expect((summarized?.input as any)?.messageSummary).toMatchObject({ count: 40, roles: ['user', 'assistant'] });
+      expect((summarized?.input as any)?.messageSummary.latest).toMatch(/^turn 39 x+…$/);
+
+      const modelStep = testExporter.getModelStepSpans()[0];
+      expect(JSON.stringify(modelStep?.input ?? {}).length).toBeGreaterThan(conversationBytes / 2);
+    });
+  });
 });

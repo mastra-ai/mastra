@@ -31,6 +31,8 @@ export const SCALAR_FIELDS = [
 /** Large secondary context, collapsed because it is rarely why someone opened the span. */
 const CONTEXT_FIELDS = [
   { key: 'result', label: 'Result' },
+  { key: 'messageSummary', label: 'Conversation' },
+  { key: 'promptSummary', label: 'Prompt' },
   { key: 'model', label: 'Model' },
   { key: 'tools', label: 'Tools' },
   { key: 'toolChoice', label: 'Tool choice' },

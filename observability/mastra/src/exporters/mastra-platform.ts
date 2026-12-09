@@ -71,6 +71,18 @@ const SIGNAL_PUBLISH_SUFFIXES: Record<PlatformSignal, string> = {
 
 const DEFAULT_PLATFORM_SPAN_FILTER = (span: AnyExportedSpan): boolean => span.type !== SpanType.MODEL_CHUNK;
 
+/**
+ * Whether re-sending the same batch could succeed. A 4xx that is not one of the
+ * transient statuses means the collector understood the request and refused it
+ * (413 for an oversized batch, 400 for a malformed one), so every retry repeats
+ * the same bytes for a response that cannot change. Retrying those multiplied
+ * egress on exactly the batches that failed.
+ */
+function isRetryableStatus(status: number): boolean {
+  if (status >= 400 && status < 500) return status === 408 || status === 425 || status === 429;
+  return true;
+}
+
 // Stop-signal contract: when the org's observability quota is exhausted, the
 // collector rejects every publish route with 402 Payment Required plus the
 // headers below. 402 is deliberately non-retryable: the exporter must drop the
@@ -882,7 +894,7 @@ export class MastraPlatformExporter extends BaseExporter {
             return false;
           }
 
-          return true;
+          return isRetryableStatus(res.status);
         },
       );
     } catch (error) {

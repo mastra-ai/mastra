@@ -44,6 +44,7 @@ import type { ProcessorLateSignalSink } from './send-signal';
 import { resolveProcessorSpanAttributes, resolveProcessorSpanName } from './span-declaration';
 import {
   summarizeActiveToolsForSpan,
+  summarizeProcessorMessagesForSpan,
   summarizeProcessorModelForSpan,
   summarizeProcessorResultForSpan,
   summarizeProcessorToolsForSpan,
@@ -357,8 +358,7 @@ function buildProcessInputStepSpanInput(args: {
   const summarizedActiveTools = summarizeActiveToolsForSpan(args.activeTools, args.tools);
 
   return {
-    messages: args.messages,
-    systemMessages: args.systemMessages,
+    messageSummary: summarizeProcessorMessagesForSpan(args.messages, args.systemMessages),
     stepNumber: args.stepNumber,
     ...(args.messageId ? { messageId: args.messageId } : {}),
     retryCount: args.retryCount,
@@ -951,7 +951,7 @@ export class ProcessorRunner {
           processorIndex: index,
         },
         input: {
-          messages: processableMessages,
+          messageSummary: summarizeProcessorMessagesForSpan(processableMessages),
           ...(summarizedResult ? { result: summarizedResult } : {}),
           retryCount,
         },
@@ -1716,8 +1716,7 @@ export class ProcessorRunner {
           processorIndex: index,
         },
         input: {
-          messages: processableMessages,
-          systemMessages: currentSystemMessages,
+          messageSummary: summarizeProcessorMessagesForSpan(processableMessages, currentSystemMessages),
         },
       });
 
@@ -2350,7 +2349,7 @@ export class ProcessorRunner {
           processorIndex: index,
         },
         input: {
-          prompt: currentPrompt,
+          promptSummary: summarizeProcessorMessagesForSpan(currentPrompt),
           stepNumber: args.stepNumber,
           retryCount: args.retryCount ?? 0,
         },
@@ -2664,8 +2663,7 @@ export class ProcessorRunner {
           processorIndex: index,
         },
         input: {
-          messages: processableMessages,
-          systemMessages: currentSystemMessages,
+          messageSummary: summarizeProcessorMessagesForSpan(processableMessages, currentSystemMessages),
           stepNumber,
           ...(finishReason !== undefined ? { finishReason } : {}),
           ...(toolCalls !== undefined ? { toolCalls } : {}),
@@ -3055,7 +3053,7 @@ export class ProcessorRunner {
           processorIndex: index,
         },
         input: {
-          messages: processableMessages,
+          messageSummary: summarizeProcessorMessagesForSpan(processableMessages),
           error: error instanceof Error ? error.message : String(error),
           stepNumber,
           ...(args.messageId ? { messageId: args.messageId } : {}),

@@ -250,6 +250,48 @@ describe('span previews', () => {
     ).toBe('Found the order [image]');
   });
 
+  it('previews a processor message summary as its latest turn, else its count', () => {
+    expect(
+      buildSpanPreviews(
+        span({
+          type: SpanType.PROCESSOR_RUN,
+          attributes: { processorPhase: 'inputStep' },
+          input: { messageSummary: { count: 4, roles: ['user', 'assistant'], latest: 'What is the weather?' } },
+        }),
+      ).inputPreview,
+    ).toBe('What is the weather?');
+    expect(
+      buildSpanPreviews(
+        span({
+          type: SpanType.MEMORY_OPERATION,
+          attributes: { processorPhase: 'input' },
+          input: { messageSummary: { count: 3, roles: ['user', 'tool'] } },
+        }),
+      ).inputPreview,
+    ).toBe('3 messages (user, tool)');
+    expect(
+      buildSpanPreviews(
+        span({
+          type: SpanType.PROCESSOR_RUN,
+          attributes: { processorPhase: 'llmRequest' },
+          input: { promptSummary: { count: 2, roles: ['system', 'user'], latest: 'hello' }, stepNumber: 0 },
+        }),
+      ).inputPreview,
+    ).toBe('hello');
+  });
+
+  it('still previews processor spans stored with the raw message list', () => {
+    expect(
+      buildSpanPreviews(
+        span({
+          type: SpanType.PROCESSOR_RUN,
+          attributes: { processorPhase: 'input' },
+          input: { messages: [{ role: 'user', content: 'older span' }] },
+        }),
+      ).inputPreview,
+    ).toBe('older span');
+  });
+
   it('uses the processor phase even when the processor has a domain span type', () => {
     expect(
       buildSpanPreviews(
