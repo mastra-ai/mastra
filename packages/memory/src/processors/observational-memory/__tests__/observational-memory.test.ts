@@ -4453,6 +4453,32 @@ describe('Observer Agent Helpers', () => {
       expect(resolveModel).not.toHaveBeenCalled();
     });
 
+    it('routes the provider pick through resolveModel for an actor router that exposes no id', async () => {
+      vi.stubEnv('GOOGLE_GENERATIVE_AI_API_KEY', '');
+      // A host-scoped gateway, like the request-scoped router Mastra Code builds: the router has
+      // no id because the id alone can't rebuild its route, but the host's resolveModel can.
+      const actorModel = new ModelRouterLanguageModel('anthropic/claude-opus-5-5', [
+        {
+          id: 'host-gateway',
+          name: 'Host gateway',
+          handlesModel: (modelId: string) => modelId === 'anthropic/claude-opus-5-5',
+        } as any,
+      ]);
+      expect(actorModel.id).toBeUndefined();
+      const routedModel = new MockLanguageModelV2({ provider: 'anthropic', modelId: 'claude-haiku-4-5' });
+      const resolveModel = vi.fn(async () => routedModel);
+      const om = new ObservationalMemory({ storage: createInMemoryStorage(), model: 'auto', resolveModel });
+      const requestContext = new RequestContext();
+
+      const resolved = await (om as any).resolveObservationModel(1, {
+        requestContext,
+        currentModel: { model: actorModel },
+      });
+
+      expect(resolveModel).toHaveBeenCalledWith('anthropic/claude-haiku-4-5', { requestContext });
+      expect(resolved.model).toBe(routedModel);
+    });
+
     it('lets a dynamic model function choose auto or a concrete model per request', async () => {
       vi.stubEnv('GOOGLE_GENERATIVE_AI_API_KEY', '');
       const om = new ObservationalMemory({

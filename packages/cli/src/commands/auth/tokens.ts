@@ -33,7 +33,7 @@ export async function createToken(
 
   if (!resp.ok) {
     const text = await resp.text();
-    throwApiError('Failed to create token', resp.status, text);
+    throwApiError('Failed to create token', resp.status, token, text);
   }
 
   const data = (await resp.json()) as { token: TokenInfo; secret: string };
@@ -87,7 +87,7 @@ export async function listTokensAction() {
 
   if (!resp.ok) {
     const text = await resp.text();
-    throwApiError('Failed to list tokens', resp.status, text);
+    throwApiError('Failed to list tokens', resp.status, token, text);
   }
 
   const data = (await resp.json()) as { tokens: TokenInfo[] };
@@ -117,7 +117,7 @@ export async function revokeToken(token: string, orgId: string, tokenId: string)
 
   if (!resp.ok) {
     const text = await resp.text();
-    throwApiError('Failed to revoke token', resp.status, text);
+    throwApiError('Failed to revoke token', resp.status, token, text);
   }
 }
 

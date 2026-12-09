@@ -117,10 +117,12 @@ export function connectorSessionId(orgId: string, userId: string, factoryProject
  */
 async function ensureConnectorSession(
   deps: FactoryMcpRoutesDeps,
-  args: { orgId: string; userId: string; factoryProjectId: string },
+  args: { orgId: string; userId: string; factoryProjectId: string; readOnly: boolean },
 ): Promise<{ sessionId: string; persisted: boolean }> {
   const sessionId = connectorSessionId(args.orgId, args.userId, args.factoryProjectId);
   if (await deps.tools.sessions.getBySessionId(sessionId)) return { sessionId, persisted: true };
+  // Filing the session is a change; a read-only caller's lookups need none.
+  if (args.readOnly) return { sessionId, persisted: false };
   for (const sourceControl of deps.sourceControls) {
     try {
       await ensureFactorySourceSession({
@@ -202,7 +204,7 @@ function createSearchFetchTools(
 export function createFactoryMcpTools(
   scope: FactoryToolScope,
   deps: FactoryMcpRoutesDeps,
-  options: { persistedSession?: boolean } = {},
+  options: { persistedSession?: boolean; readOnly?: boolean } = {},
 ): Record<string, Tool<any, any, any, any>> {
   const factoryTools = createFactoryTools({ scope, deps: deps.tools }) as Record<string, Tool<any, any, any, any>>;
   const tools: Record<string, Tool<any, any, any, any>> = {};
@@ -215,6 +217,11 @@ export function createFactoryMcpTools(
   Object.assign(tools, createSearchFetchTools(scope, deps, factoryTools.factory_inspect_work_item));
   for (const [name, tool] of Object.entries(tools)) {
     const annotations = FACTORY_TOOL_ANNOTATIONS[name];
+    // A read-only caller gets the lookups alone, so writes are neither listed nor callable.
+    if (options.readOnly && !annotations?.readOnlyHint) {
+      delete tools[name];
+      continue;
+    }
     if (annotations) tool.mcp = { ...tool.mcp, annotations };
   }
   return tools;
@@ -261,6 +268,7 @@ async function handleMcp(deps: FactoryMcpRoutesDeps, c: Context): Promise<Respon
     : null;
   if (!tenant) return unauthorized(deps, Boolean(token));
   if (!tenant.orgId) return c.json({ error: 'organization_required' }, 403);
+  if (tenant.access === null) return c.json({ error: 'forbidden' }, 403);
   if (deps.organizationId && tenant.orgId !== deps.organizationId) {
     return c.json({ error: 'organization_forbidden' }, 403);
   }
@@ -279,6 +287,7 @@ async function handleMcp(deps: FactoryMcpRoutesDeps, c: Context): Promise<Respon
     orgId: tenant.orgId,
     userId: tenant.userId,
     factoryProjectId,
+    readOnly: tenant.access === 'read',
   });
   const actorProfile = auditActorProfile(tenant.profile);
   const scope: FactoryToolScope = {
@@ -303,7 +312,7 @@ async function handleMcp(deps: FactoryMcpRoutesDeps, c: Context): Promise<Respon
     instructions: FACTORY_MCP_INSTRUCTIONS,
     // VS Code and Cursor still open with 2025-era `initialize`; serve them statelessly.
     legacy: 'stateless',
-    tools: createFactoryMcpTools(scope, deps, { persistedSession: persisted }),
+    tools: createFactoryMcpTools(scope, deps, { persistedSession: persisted, readOnly: tenant.access === 'read' }),
     events: {
       'factory.activity': factoryActivityEvent({
         orgId: tenant.orgId,

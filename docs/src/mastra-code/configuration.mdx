@@ -465,6 +465,32 @@ Use `callbackPort` as a shorthand for the redirect URL. It synthesizes `http://l
 
 `callbackPort` and `redirectUrl` are mutually exclusive. Setting both is a configuration error. Pick a port that's normally free on your machine. When the preferred port is busy, the callback server falls back to the next sequential port, and a provider that only registered the original redirect URL will reject the fallback.
 
+#### MCP tasks
+
+Some MCP servers implement the [MCP Tasks extension (SEP-2663)](https://modelcontextprotocol.github.io/ext-tasks/specification/2026-07-28/tasks.html), which lets them answer a long-running tool call with a task instead of holding the request open. Set `tasks` on a server, stdio or HTTP, to accept tasks from it. Mastra Code then polls each task until it finishes and returns the result as the tool result.
+
+```json title=".mastracode/mcp.json"
+{
+  "mcpServers": {
+    "reports": {
+      "url": "https://reports.example.com/mcp",
+      "tasks": { "maxWaitMs": 1800000 }
+    }
+  }
+}
+```
+
+`tasks` accepts `true` or an object with these optional fields:
+
+- `pollIntervalMs`: How often to poll a task, in milliseconds, when the server doesn't suggest an interval. Defaults to `5000`. A server's suggestion takes precedence, and either value is kept between 100 ms and 1 hour.
+- `maxWaitMs`: The longest time to wait for a task, in milliseconds. When it runs out, Mastra Code cancels the task and the tool call fails. No wait limit applies by default, so set one for servers whose tasks can stall.
+
+Tasks are off by default, and turning them on doesn't tell the server that Mastra Code accepts input requests. If a task asks for user input anyway, Mastra Code can't answer it: the tool call fails, and the task stays open on the server until its TTL ends. Mastra Code skips a server with an invalid `tasks` value and shows the reason, as it does for other invalid entries. See the [`MCPClient` `tasks` reference](https://mastra.ai/reference/tools/mcp-client#tasks-property-experimental) for how tasks behave.
+
+:::warning
+MCP Tasks support is experimental and may change in any release.
+:::
+
 #### Startup behavior
 
 On startup, Mastra Code connects to all configured servers and reports the status:

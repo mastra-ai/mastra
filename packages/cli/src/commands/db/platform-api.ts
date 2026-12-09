@@ -70,11 +70,11 @@ async function readErrorDetail(resp: Response): Promise<string | undefined> {
   }
 }
 
-async function handleFailure(resp: Response, message: string): Promise<never> {
+async function handleFailure(resp: Response, token: string, message: string): Promise<never> {
   if (resp.status === 403) {
     throw new Error(ADMIN_REQUIRED_MESSAGE);
   }
-  throwApiError(message, resp.status, await readErrorDetail(resp));
+  throwApiError(message, resp.status, token, await readErrorDetail(resp));
 }
 
 export async function fetchDatabases(token: string, orgId: string, projectId: string): Promise<ProjectDatabase[]> {
@@ -83,7 +83,7 @@ export async function fetchDatabases(token: string, orgId: string, projectId: st
   });
 
   if (!resp.ok) {
-    await handleFailure(resp, 'Failed to fetch databases');
+    await handleFailure(resp, token, 'Failed to fetch databases');
   }
 
   const data = (await resp.json()) as { databases: ProjectDatabase[] };
@@ -106,7 +106,7 @@ export async function fetchDatabaseCatalog(
   });
 
   if (!resp.ok) {
-    await handleFailure(resp, 'Failed to fetch database provider catalog');
+    await handleFailure(resp, token, 'Failed to fetch database provider catalog');
   }
 
   const data = (await resp.json()) as { providers: DatabaseCatalogEntry[] };
@@ -126,7 +126,7 @@ export async function attachDatabase(
   });
 
   if (!resp.ok) {
-    await handleFailure(resp, 'Failed to create database');
+    await handleFailure(resp, token, 'Failed to create database');
   }
 
   const data = (await resp.json()) as { database: ProjectDatabase };
@@ -144,7 +144,7 @@ export async function fetchDatabase(
   });
 
   if (!resp.ok) {
-    await handleFailure(resp, 'Failed to fetch database');
+    await handleFailure(resp, token, 'Failed to fetch database');
   }
 
   const data = (await resp.json()) as { database: ProjectDatabase };
@@ -158,7 +158,7 @@ export async function deleteDatabase(token: string, orgId: string, projectId: st
   });
 
   if (!resp.ok) {
-    await handleFailure(resp, 'Failed to delete database');
+    await handleFailure(resp, token, 'Failed to delete database');
   }
 }
 
@@ -173,7 +173,7 @@ export async function fetchDatabaseConnection(
   });
 
   if (!resp.ok) {
-    await handleFailure(resp, 'Failed to fetch connection instructions');
+    await handleFailure(resp, token, 'Failed to fetch connection instructions');
   }
 
   return (await resp.json()) as DatabaseConnection;

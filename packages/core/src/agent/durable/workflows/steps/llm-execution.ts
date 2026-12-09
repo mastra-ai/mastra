@@ -967,7 +967,11 @@ export function createDurableLLMExecutionStep(_options?: DurableLLMExecutionStep
         ...(signalRegistry?.pendingProcessorSignals?.splice(0) ?? []),
       ];
       if (queuedSignals.length) rotateResponseMessageId();
-      const admittedSignals = queuedSignals.map(signal => messageList.addSignal(signal));
+      // Later requests keep arrival order: observational memory may already have read past the input a message
+      // would be placed before, and would then never show that message to a later turn.
+      const admittedSignals = isFirstRequest
+        ? messageList.addSignalsInSendOrder(queuedSignals)
+        : queuedSignals.map(signal => messageList.addSignal(signal));
       // Subscribed before the drain above, so nothing queued in between is missed.
       interruptible = true;
       // A hint no claim above looked for, such as one heard during the one more claim, names a row they may have

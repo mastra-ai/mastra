@@ -81,12 +81,14 @@ export function pgKnowledgeSequencesDDL(schemaName?: string): string[] {
       "placementIdentity" text,
       "pageId" text,
       "stampScopeIds" text[] COLLATE "C",
+      "linkRevision" integer NOT NULL DEFAULT 0,
       UNIQUE ("sequenceId", "externalId")
     )`,
-    // Item tables from before page items, placement identity and stamps.
+    // Item tables from before page items, placement identity, stamps and link revisions.
     `ALTER TABLE ${t.items} ADD COLUMN IF NOT EXISTS "placementIdentity" text`,
     `ALTER TABLE ${t.items} ADD COLUMN IF NOT EXISTS "pageId" text`,
     `ALTER TABLE ${t.items} ADD COLUMN IF NOT EXISTS "stampScopeIds" text[] COLLATE "C"`,
+    `ALTER TABLE ${t.items} ADD COLUMN IF NOT EXISTS "linkRevision" integer NOT NULL DEFAULT 0`,
     `CREATE INDEX IF NOT EXISTS mastra_knowledge_sequence_items_order ON ${t.items} ("sequenceId", "occurredAt", "id")`,
     `CREATE INDEX IF NOT EXISTS mastra_knowledge_sequence_items_position ON ${t.items} ("sequenceId", "position", "id") WHERE "position" IS NOT NULL`,
     // Summaries add the stamped items a reader can see to the stored count; this keeps that read small.
@@ -372,7 +374,10 @@ export class PgKnowledgeSequences implements KnowledgeSequencesStorage {
     return [this.#t.itemLinks, this.#t.items, this.#t.sequences];
   }
 
-  /** Replaces the body-link rows of each item in `entries`: one delete and at most one insert. */
+  /**
+   * Replaces the body-link rows of each item in `entries`: one delete and at most one insert, and
+   * bumps the link revision of each item that was stored before.
+   */
   async #writeItemLinks(
     tx: Queryable,
     sequenceId: string,
@@ -385,6 +390,10 @@ export class PgKnowledgeSequences implements KnowledgeSequencesStorage {
         sequenceId,
         replaced,
       ]);
+      await tx.none(
+        `UPDATE ${this.#t.items} SET "linkRevision" = "linkRevision" + 1 WHERE "sequenceId" = $1 AND "id" = ANY($2::text[])`,
+        [sequenceId, replaced],
+      );
     }
     const rows = entries.flatMap(({ itemId, bodyLinks }) => bodyLinks.map(link => ({ itemId, ...link })));
     if (rows.length === 0) return;
@@ -1125,21 +1134,36 @@ export class PgKnowledgeSequences implements KnowledgeSequencesStorage {
     sequenceId: string;
     itemId: string;
     expectedVersion?: number;
+    expectedLinkRevision?: number;
     bodyLinks: KnowledgePageBodyLink[];
-  }) {
-    await this.#client.tx(async tx => {
+  }): Promise<boolean> {
+    return this.#client.tx(async tx => {
       await tx.oneOrNone(`SELECT "pageId" FROM ${this.#t.sequences} WHERE "pageId" = $1 FOR UPDATE`, [
         input.sequenceId,
       ]);
-      if (input.expectedVersion !== undefined) {
+      if (input.expectedVersion !== undefined || input.expectedLinkRevision !== undefined) {
         const item = await tx.oneOrNone(
-          `SELECT "version" FROM ${this.#t.items} WHERE "sequenceId" = $1 AND "id" = $2`,
+          `SELECT "version", "linkRevision" FROM ${this.#t.items} WHERE "sequenceId" = $1 AND "id" = $2`,
           [input.sequenceId, input.itemId],
         );
-        if (!item || Number(item.version) !== input.expectedVersion) return;
+        if (!item) return false;
+        if (input.expectedVersion !== undefined && Number(item.version) !== input.expectedVersion) return false;
+        if (input.expectedLinkRevision !== undefined && Number(item.linkRevision) !== input.expectedLinkRevision) {
+          return false;
+        }
       }
       await this.#writeItemLinks(tx, input.sequenceId, [{ itemId: input.itemId, bodyLinks: input.bodyLinks }]);
+      return true;
     });
+  }
+
+  async getItemLinkRevisions(input: { sequenceId: string; itemIds: string[] }): Promise<Map<string, number>> {
+    if (input.itemIds.length === 0) return new Map();
+    const rows = await this.#client.any(
+      `SELECT "id", "linkRevision" FROM ${this.#t.items} WHERE "sequenceId" = $1 AND "id" = ANY($2::text[])`,
+      [input.sequenceId, input.itemIds],
+    );
+    return new Map(rows.map(row => [String(row.id), Number(row.linkRevision)]));
   }
 
   async listItemLinkSources(input: {

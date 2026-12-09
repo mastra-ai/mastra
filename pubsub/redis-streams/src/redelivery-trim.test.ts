@@ -1,7 +1,9 @@
 import { randomUUID } from 'node:crypto';
-import type { EventCallback } from '@mastra/core/events';
+import type { Event, EventCallback } from '@mastra/core/events';
 import { createClient } from 'redis';
-import { afterEach, describe, expect, it } from 'vitest';
+import type { RedisClientType } from 'redis';
+import { afterAll, afterEach, beforeAll, describe, expect, it, vi } from 'vitest';
+import type { RedisStreamsPubSubConfig } from './index';
 import { RedisStreamsPubSub } from './index';
 
 const REDIS_URL = process.env.REDIS_URL ?? 'redis://localhost:6381';
@@ -106,4 +108,150 @@ describe('RedisStreamsPubSub redelivery trimming', () => {
       await raw.quit();
     }
   }, 90_000);
+});
+
+/**
+ * `MAXLEN ~` ignores pending lists, so under heavy traffic it trimmed a step
+ * event a worker was still running, or one no worker had read yet, and
+ * reclaiming a trimmed entry returns nothing: the run stayed `running`
+ * forever (COR-1614). On the workflow queue topics the trim now keeps every
+ * entry a named consumer group still needs.
+ */
+describe('trimming the workflow queue topics', () => {
+  const cleanups: Array<() => Promise<unknown>> = [];
+  let raw: RedisClientType;
+
+  beforeAll(async () => {
+    raw = createClient({ url: REDIS_URL }) as RedisClientType;
+    await raw.connect();
+  });
+  afterAll(async () => {
+    await raw.quit();
+  });
+  afterEach(async () => {
+    while (cleanups.length) await cleanups.pop()!().catch(() => {});
+  });
+
+  function makePubSub(keyPrefix: string, extra: Partial<RedisStreamsPubSubConfig> = {}): RedisStreamsPubSub {
+    const ps = new RedisStreamsPubSub({ url: REDIS_URL, keyPrefix, blockMs: 50, maxStreamLength: 5, ...extra });
+    cleanups.push(() => ps.close());
+    return ps;
+  }
+
+  const event = (i: number) => ({ type: 'test', runId: 'run-1', data: { i } });
+  // Past one stream node (at most 100 entries), so `MAXLEN ~` can drop the first node.
+  const LATER = 149;
+
+  it.each([
+    ['published', 'mastra-orchestration'],
+    ['nacked', 'mastra-orchestration'],
+    // A caller's own group keeps its entries even when its name starts like a fan-out group's.
+    ['published', '__fanout-jobs'],
+  ] as const)(
+    'keeps an event a worker is still handling while %s later events pass the cap, so another worker gets it after the first stops (group %s)',
+    async (mode, group) => {
+      const keyPrefix = `trim-held-${randomUUID()}`;
+      const key = `${keyPrefix}:workflows`;
+      const holder = makePubSub(keyPrefix);
+      let release!: () => void;
+      const gate = new Promise<void>(r => (release = r));
+      let held: Event | undefined;
+      let waiting = 0;
+      let handled = 0;
+      await holder.subscribe(
+        'workflows',
+        async (ev, ack, nack) => {
+          // The first event's step outlives the burst.
+          if (ev.data.i === 0) return void (held = ev);
+          if (mode === 'nacked' && (ev.deliveryAttempt ?? 1) === 1) return await nack?.();
+          // Keep the later events pending too, so the old trim had live entries to drop.
+          waiting++;
+          await gate;
+          await ack?.();
+          handled++;
+        },
+        { group },
+      );
+      for (let i = 0; i <= LATER; i++) await holder.publish('workflows', event(i));
+      await waitFor(() => held !== undefined && waiting === LATER, 30_000);
+      release();
+      await waitFor(() => handled === LATER, 30_000);
+
+      const live = await raw.xRange(key, '-', '+');
+      expect(live.map(entry => (JSON.parse(entry.message.event!) as Event).id)).toEqual([held!.id]);
+
+      await holder.close();
+      let takenOver: Event | undefined;
+      const sibling = makePubSub(keyPrefix, { reclaimIdleMs: 200, reclaimIntervalMs: 100 });
+      await sibling.subscribe(
+        'workflows',
+        async (ev, ack) => {
+          await ack?.();
+          takenOver = ev;
+        },
+        { group },
+      );
+      await waitFor(() => takenOver !== undefined, 10_000);
+      expect(takenOver!.id).toBe(held!.id);
+      expect(await raw.xLen(key)).toBe(0);
+    },
+    60_000,
+  );
+
+  // Trimming skips groups shaped like a private fan-out group's, so a caller can't take such a name.
+  it('refuses a group named like a subscription without a group', async () => {
+    const pubsub = makePubSub(`trim-reserved-${randomUUID()}`);
+    await expect(
+      pubsub.subscribe('workflows', async () => {}, { group: '__fanout-123e4567-e89b-42d3-a456-426614174000' }),
+    ).rejects.toThrow(/reserved/);
+  });
+
+  it('keeps a backlog no worker has read yet, and warns once that the stream is over the cap', async () => {
+    const keyPrefix = `trim-backlog-${randomUUID()}`;
+    const key = `${keyPrefix}:workflows`;
+    const group = 'mastra-orchestration';
+    // The workers' group exists, but every worker is down.
+    await raw.xGroupCreate(key, group, '$', { MKSTREAM: true });
+    const warn = vi.fn();
+    const publisher = makePubSub(keyPrefix, { logger: { warn } });
+    for (let i = 0; i < LATER; i++) await publisher.publish('workflows', event(i));
+    expect(await raw.xLen(key)).toBe(LATER);
+    const untrimmed = warn.mock.calls.filter(([message]) => String(message).includes('not trimmed'));
+    expect(untrimmed).toHaveLength(1);
+
+    const received = new Set<number>();
+    const worker = makePubSub(keyPrefix);
+    await worker.subscribe(
+      'workflows',
+      async (ev, ack) => {
+        await ack?.();
+        received.add(ev.data.i as number);
+      },
+      { group },
+    );
+    await waitFor(() => received.size === LATER, 30_000);
+    expect(await raw.xLen(key)).toBe(0);
+  }, 60_000);
+
+  // Every process reads workflows-finish through its own fan-out group, and a
+  // crashed one leaves its group behind with nothing ever read again.
+  it('bounds workflows-finish although a fan-out group left behind never reads again', async () => {
+    const keyPrefix = `trim-fanout-${randomUUID()}`;
+    const key = `${keyPrefix}:workflows-finish`;
+    await raw.xGroupCreate(key, `__fanout-${randomUUID()}`, '$', { MKSTREAM: true });
+    const warn = vi.fn();
+    const ps = makePubSub(keyPrefix, { logger: { warn } });
+    let acked = 0;
+    await ps.subscribe('workflows-finish', async (_ev, ack) => {
+      await ack?.();
+      acked++;
+    });
+    const published = 350;
+    for (let i = 0; i < published; i++) await ps.publish('workflows-finish', event(i));
+    await waitFor(() => acked === published, 30_000);
+
+    // `MAXLEN ~` trims whole stream nodes of up to 100 entries.
+    expect(await raw.xLen(key)).toBeLessThanOrEqual(5 + 100);
+    expect(warn.mock.calls.filter(([message]) => String(message).includes('not trimmed'))).toEqual([]);
+  }, 60_000);
 });

@@ -66,6 +66,20 @@ function toThread(
 }
 
 /**
+ * Reads a thread's messages oldest first, as a session's thread reads return them.
+ * With a limit the route returns that page oldest first already. Without one its default
+ * order is newest first, so the whole thread is asked for in ascending order.
+ */
+async function listThreadMessages(remote: RemoteHandle, threadId: string, limit: number | undefined) {
+  if (limit !== undefined) return remote.listMessages(threadId, limit);
+  const { messages } = await remote.listMessages(threadId, {
+    perPage: false,
+    orderBy: { field: 'createdAt', direction: 'ASC' },
+  });
+  return messages;
+}
+
+/**
  * Stands in for an in-process `Session` while the agent, tools, and storage
  * run inside a Factory. Reads are served from state mirrored off the session's
  * event stream; every action is forwarded to the Factory over HTTP.
@@ -287,9 +301,9 @@ export class RemoteSession {
         if (this.#threadId === threadId) this.#threadId = null;
       },
       listMessages: ({ threadId, limit }: { threadId: string; limit?: number }) =>
-        remote().listMessages(threadId, limit),
+        listThreadMessages(remote(), threadId, limit),
       listActiveMessages: async ({ limit }: { limit?: number } = {}) =>
-        this.#threadId ? remote().listMessages(this.#threadId, limit) : [],
+        this.#threadId ? listThreadMessages(remote(), this.#threadId, limit) : [],
       firstUserMessage: async () => null,
       firstUserMessages: async () => new Map(),
       // Thread settings live in the Factory; local overrides are not persisted.

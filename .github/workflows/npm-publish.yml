@@ -558,9 +558,22 @@ jobs:
         if: ${{ !inputs.dry_run }}
         run: |
           pnpm changeset-cli tag
-          # The empty value drops the header the re-checkout saved with the
-          # first token, so git authenticates through .netrc's fresh one.
-          git -c http.https://github.com/.extraheader= push origin --tags
+          # GitHub validates rulesets per pushed ref and rejects the whole push with
+          # "Timed out validating the rule" when a release has ~80 tags, so push the
+          # release's tags in small batches and retry a batch that fails.
+          mapfile -t tags < <(git tag --points-at HEAD)
+          echo "Pushing ${#tags[@]} tags"
+          for ((i = 0; i < ${#tags[@]}; i += 10)); do
+            refs=()
+            for tag in "${tags[@]:i:10}"; do refs+=("refs/tags/$tag:refs/tags/$tag"); done
+            for attempt in 1 2 3; do
+              # The empty value drops the header the re-checkout saved with the
+              # first token, so git authenticates through .netrc's fresh one.
+              if git -c http.https://github.com/.extraheader= push origin "${refs[@]}"; then break; fi
+              if [[ $attempt == 3 ]]; then exit 1; fi
+              sleep $((attempt * 15))
+            done
+          done
 
       - name: Notify linked issues (stable released)
         if: ${{ !inputs.dry_run }}

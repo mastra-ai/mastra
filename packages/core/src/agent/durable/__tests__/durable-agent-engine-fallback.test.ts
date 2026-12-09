@@ -96,9 +96,9 @@ describe('Durable workflow run cleanup', () => {
 
 describe('Durable workflow subclass dispatch', () => {
   it.each([
-    ['durable', DurableAgent, 'success'],
-    ['evented', EventedAgent, undefined],
-  ] as const)('preserves %s subclass super calls and late workflow patches', async (kind, Base, expectedStatus) => {
+    ['durable', DurableAgent],
+    ['evented', EventedAgent],
+  ] as const)('preserves %s subclass super calls and late workflow patches', async (kind, Base) => {
     class CustomAgent extends Base {
       executionStatuses: (string | undefined)[] = [];
       settledRuns: string[] = [];
@@ -157,7 +157,7 @@ describe('Durable workflow subclass dispatch', () => {
       } finally {
         await cleanup();
       }
-      await expect.poll(() => agent.executionStatuses).toEqual([expectedStatus]);
+      await expect.poll(() => agent.executionStatuses).toEqual(['success']);
       await expect.poll(() => agent.settledRuns).toHaveLength(1);
       expect(agent.deletedRuns).toEqual(agent.settledRuns);
       expect(agent.fencedRuns).toContain(agent.settledRuns[0]);
