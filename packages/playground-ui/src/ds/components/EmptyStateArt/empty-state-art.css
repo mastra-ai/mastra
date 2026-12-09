@@ -5,7 +5,7 @@
   --art-hue: color-mix(in oklab, var(--art-tint, var(--color-brand-purple)) 62%, black);
 }
 [data-slot='empty-state-art'][data-state='failed'] {
-  --art-hue: var(--color-destructive-indicator);
+  --art-hue: var(--destructive-indicator);
 }
 [data-slot='empty-state-art'] .art {
   display: block;
@@ -14,12 +14,12 @@
   user-select: none;
   /* Opaque twins of the border colors: where two translucent lines meet, they add up to a brighter spot. A line
      runs along an edge, half on the face and half off it; a detail sits on the face. */
-  --face: var(--color-card);
-  --hole: var(--color-background);
+  --face: var(--card);
+  --hole: var(--background);
   --edge: color-mix(in srgb, var(--face), var(--hole));
   --line: color-mix(in srgb, oklch(var(--fill-tint) 0 0) var(--border-strong-alpha), var(--edge));
   --detail: color-mix(in srgb, oklch(var(--fill-tint) 0 0) var(--border-alpha), var(--face));
-  --packet: var(--color-muted-foreground);
+  --packet: var(--muted-foreground);
   --logo: var(--line);
   --smoke: var(--line);
 }
@@ -42,12 +42,12 @@
 }
 /* The ground hatching is a shadow on whatever the drawing stands on, so it stays translucent. */
 [data-slot='empty-state-art'] .art pattern {
-  --detail: var(--color-border);
+  --detail: var(--border);
 }
 [data-slot='empty-state-art']:is([data-live], [data-state='working'], [data-state='failed']) .acc {
   --line: var(--art-hue);
-  --face: color-mix(in oklab, var(--art-hue) 10%, var(--color-card));
-  --hole: color-mix(in oklab, var(--art-hue) 6%, var(--color-background));
+  --face: color-mix(in oklab, var(--art-hue) 10%, var(--card));
+  --hole: color-mix(in oklab, var(--art-hue) 6%, var(--background));
   --detail: color-mix(in srgb, oklch(var(--fill-tint) 0 0) var(--border-alpha), var(--face));
 }
 [data-slot='empty-state-art']:is([data-live], [data-state='working'], [data-state='failed']) .art {
@@ -68,7 +68,7 @@
   display: inline;
 }
 [data-slot='empty-state-art'][data-state='failed'] :is(.cart, .brand) {
-  --art-hue: var(--color-destructive-indicator) !important;
+  --art-hue: var(--destructive-indicator) !important;
 }
 [data-slot='empty-state-art'][data-state='failed'] .okonly {
   display: none;

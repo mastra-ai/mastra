@@ -16,6 +16,8 @@ import type { AuthOptions } from '@nangohq/frontend';
 import type { PlatformConnectProviderId, PlatformProviderConnection } from '@mastra/playground-ui/domains/factory';
 import { MASTRA_PLATFORM_URL } from '@mastra/playground-ui/domains/factory';
 
+import type { GithubStatus } from '../../workspaces/services/github';
+
 export {
   MASTRA_PLATFORM_URL,
   PLATFORM_CONNECT_PROVIDERS,
@@ -173,6 +175,23 @@ export async function listConnectToolList(baseUrl: string): Promise<ConnectToolL
 export function platformProjectConnectUrl(projectId: string, organizationId?: string): string {
   const org = organizationId ? `orgs/${encodeURIComponent(organizationId)}` : 'org';
   return `${MASTRA_PLATFORM_URL}/${org}/projects/${encodeURIComponent(projectId)}/settings/connect`;
+}
+
+/**
+ * Where an admin manages a switched org's GitHub app: its connection's page in the Platform project, or the
+ * project's Connect page when the app is on more than one account.
+ */
+export function platformGithubManageUrl(
+  status: Pick<GithubStatus, 'platformProjectId' | 'installations'>,
+  organizationId?: string,
+): string {
+  if (!status.platformProjectId) return MASTRA_PLATFORM_URL;
+  const connect = platformProjectConnectUrl(status.platformProjectId, organizationId);
+  const connectionIds = new Set(
+    status.installations.flatMap(({ connectionId }) => (connectionId ? [connectionId] : [])),
+  );
+  const [only] = connectionIds;
+  return connectionIds.size === 1 && only ? `${connect}/${encodeURIComponent(only)}` : connect;
 }
 
 /**
