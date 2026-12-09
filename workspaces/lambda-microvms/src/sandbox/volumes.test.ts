@@ -16,6 +16,8 @@ function fakeVm(
     refuse?: (cmd: string) => string | undefined;
     readOnlyRecord?: boolean;
     lockBusy?: boolean;
+    stateUnreadable?: boolean;
+    watchdogFails?: boolean;
   } = {},
 ) {
   const mounted = new Map<string, string>(); // path → mount command
@@ -84,8 +86,8 @@ function fakeVm(
       files.set('/root/.aws/credentials', o.stdin ?? '');
       return ok();
     }
-    if (command === 'cat /tmp/.mastra-volumes/* 2>/dev/null')
-      return record.size ? ok([...record.values()].join('')) : fail();
+    if (command.startsWith('d=/tmp/.mastra-volumes;'))
+      return opts.stateUnreadable ? fail() : ok([...record.values()].join(''));
     if ((m = command.match(/\[ "\$mp" = (\S+) \]/))) return mounted.has(m[1]!) ? ok() : fail();
     if ((m = command.match(/^umount (?:-l )?'?([^']+)'?$/))) {
       mounted.delete(m[1]!);
@@ -93,7 +95,7 @@ function fakeVm(
       return ok();
     }
     if (command.startsWith('mkdir -p ')) return ok();
-    if (command.startsWith('w=amazon-efs-mount;')) return ok();
+    if (command.startsWith('w=amazon-efs-mount;')) return opts.watchdogFails ? fail() : ok();
     throw new Error(`unexpected command: ${command}`);
   };
   return { run, runs, mounted, stale, files, record, made };
@@ -215,6 +217,11 @@ describe('S3FilesVolumes', () => {
     expect(await beside.apply(fakeVm().run)).toEqual({ removed: [] });
   });
 
+  it('fails an apply when it cannot read which volumes are mounted, rather than take it as none', async () => {
+    const vm = fakeVm({ stateUnreadable: true });
+    await expect(volumes([]).apply(vm.run)).rejects.toThrow(/Could not read which volumes are mounted/);
+  });
+
   it('refuses unsafe ids and paths before running anything', async () => {
     const vm = fakeVm();
     await expect(volumes([{ ...workspace, mountPath: '/mnt/$(reboot)' }]).apply(vm.run)).rejects.toBeInstanceOf(
@@ -304,7 +311,7 @@ describe('S3FilesVolumes', () => {
     await expect(refused([workspace, { ...datasets, readOnly: false }])).rejects.toMatchObject({
       paths: ['/mnt/datasets'],
     });
-    expect(vm.runs.slice(before).every(r => r.command.startsWith('cat /tmp/.mastra-volumes/'))).toBe(true);
+    expect(vm.runs.slice(before).every(r => r.command.startsWith('d=/tmp/.mastra-volumes;'))).toBe(true);
     expect(vm.files.get('/root/.aws/credentials')).toBe(credentials);
     expect([...vm.mounted.keys()]).toEqual(['/mnt/workspace', '/mnt/datasets']);
     // A list that only adds volumes is applied.

@@ -375,7 +375,13 @@ const entryName = (path: string) => path.replaceAll('/', ':');
 const entryFile = (path: string) => `${STATE_DIR}/${entryName(path)}`;
 
 async function readState(run: Run): Promise<Record<string, string>> {
-  const r = await run(`cat ${STATE_DIR}/* 2>/dev/null`);
+  // No state directory, or an empty one, is a VM with no volumes; a read that fails is an error, not that.
+  const r = await run(`d=${STATE_DIR}; [ -d "$d" ] || exit 0; set -- "$d"/*; [ -e "$1" ] || exit 0; cat "$@"`);
+  if (r.exitCode !== 0) {
+    throw new VolumeMountError(
+      `Could not read which volumes are mounted: ${r.stderr || r.stdout || `exit ${r.exitCode}`}`,
+    );
+  }
   const out: Record<string, string> = {};
   for (const line of r.stdout.split('\n')) {
     const [path, key] = line.split(' ');
