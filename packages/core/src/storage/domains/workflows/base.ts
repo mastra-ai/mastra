@@ -331,8 +331,11 @@ export abstract class WorkflowsStorage extends StorageDomain {
    * order, and start its state over: from `state`, or from `stateBase` with `statePatch` applied, or
    * from `{}`. Earlier state entries are kept, so a nested run built on an earlier version of this
    * run's state still reads it. Writes the header, creating the run if it isn't stored. Returns the
-   * run's `lastSeq`, or null when `expectedStatus`, `expectedLastTriggerEventId` or `requireStoredRun`
-   * rejected the write (see `appendWorkflowRunEntries` and `persistWorkflowSnapshot`).
+   * run's `lastSeq`, or null when `expectedStatus`, `expectedLastTriggerEventId`, `requireStoredRun`
+   * or `expectedRunToken` rejected the write (see `appendWorkflowRunEntries` and
+   * `persistWorkflowSnapshot`). With `expectedRunToken`, a stored run whose `runToken` differs (the
+   * run that was read was deleted and its id reused) is left as is. Stores that return `runToken`
+   * honor it atomically with the write.
    * Throws when `stateBase` names a version that isn't stored (its run was deleted, or a checkpoint
    * of it dropped that version), rather than starting the run's state from `{}`, or one past its
    * run's `lastSeq` (not written yet): a run only builds on state that already exists.
@@ -355,6 +358,7 @@ export abstract class WorkflowsStorage extends StorageDomain {
     expectedStatus?: WorkflowRunStatus | WorkflowRunStatus[];
     expectedLastTriggerEventId?: string | null;
     requireStoredRun?: boolean;
+    expectedRunToken?: string;
   }): Promise<{ lastSeq: number; runToken?: string } | null> {
     throw runJournalNotSupportedError(this.constructor.name);
   }

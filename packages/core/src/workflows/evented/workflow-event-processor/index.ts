@@ -1528,12 +1528,12 @@ export class WorkflowEventProcessor extends EventProcessor {
       const pruneSnapshot = this.#pruneSnapshotOf(workflow);
       // Written only while the run's last applied trigger is still the one read above, and while the
       // run read above is still stored: another delivery of this event may have applied it and moved
-      // the run on since, or finished it and deleted its declined snapshot.
+      // the run on since, or finished it and deleted its declined snapshot (and the id was reused).
       const written = await runStorage.writeSnapshot(
         pruneSnapshot ? pruneSnapshot({ snapshot: runningSnapshot, workflowStatus: 'running' }) : runningSnapshot,
         resourceId,
         trigger
-          ? { expectedLastTriggerEventId: appliedTriggerEventIds.at(-1) ?? null, requireStoredRun: !!header }
+          ? { expectedLastTriggerEventId: appliedTriggerEventIds.at(-1) ?? null, storedRun: header ?? undefined }
           : undefined,
       );
       if (!written) {
