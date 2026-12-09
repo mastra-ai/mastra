@@ -143,9 +143,9 @@ const stream = await agent.stream("What's my name?", {
   memory: {
     thread: threadId,
     resource: resourceId,
-  },
-  memoryOptions: {
-    lastMessages: 5,
+    options: {
+      lastMessages: 5,
+    },
   },
 })
 

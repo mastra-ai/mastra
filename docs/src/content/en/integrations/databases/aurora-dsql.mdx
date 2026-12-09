@@ -82,7 +82,7 @@ export const dsqlAgent = new Agent({
 
 ### Using the agent
 
-Use `memoryOptions` to scope recall for this request. `lastMessages: 5` limits recall to the five most recent messages. Semantic recall needs a vector store, which Aurora DSQL doesn't provide, so this example uses recency-based recall only.
+Use `memory.options` to scope recall for this request. `lastMessages: 5` limits recall to the five most recent messages. Semantic recall needs a vector store, which Aurora DSQL doesn't provide, so this example uses recency-based recall only.
 
 ```typescript title="src/test-dsql-agent.ts" copy showLineNumbers
 import 'dotenv/config'
@@ -107,9 +107,9 @@ const stream = await agent.stream("What's my name?", {
   memory: {
     thread: threadId,
     resource: resourceId,
-  },
-  memoryOptions: {
-    lastMessages: 5,
+    options: {
+      lastMessages: 5,
+    },
   },
 })
 

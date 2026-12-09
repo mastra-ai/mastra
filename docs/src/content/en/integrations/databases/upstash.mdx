@@ -82,7 +82,7 @@ export const upstashAgent = new Agent({
 
 ### Using the agent
 
-Use `memoryOptions` to scope recall for this request. `lastMessages: 5` limits recall to the five most recent messages. Semantic recall also needs a vector store and an embedder on `Memory`. See [Upstash Vector](/integrations/vectors/upstash) to add them.
+Use `memory.options` to scope recall for this request. `lastMessages: 5` limits recall to the five most recent messages. Semantic recall also needs a vector store and an embedder on `Memory`. See [Upstash Vector](/integrations/vectors/upstash) to add them.
 
 ```typescript title="src/test-upstash-agent.ts"
 import 'dotenv/config'
@@ -107,9 +107,9 @@ const stream = await agent.stream("What's my name?", {
   memory: {
     thread: threadId,
     resource: resourceId,
-  },
-  memoryOptions: {
-    lastMessages: 5,
+    options: {
+      lastMessages: 5,
+    },
   },
 })
 

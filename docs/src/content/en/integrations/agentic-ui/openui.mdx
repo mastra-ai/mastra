@@ -170,14 +170,15 @@ Embed Mastra in your Next.js API route and connect an OpenUI `<AgentInterface />
   </StepItem>
 
   <StepItem>
-    Wire the OpenUI `<AgentInterface />` chat surface to the route. Build an `llm` adapter with `fetchLLM()` and set `streamAdapter` to `agUIAdapter()` so OpenUI knows to parse AG-UI events.
+    Wire the OpenUI `<AgentInterface />` chat surface to the route. Build an `llm` adapter with `fetchLLM()` and set `streamAdapter` to `agUIAdapter()` so OpenUI knows to parse AG-UI events. `agUIAdapter()` comes from `@openuidev/react-headless`, a peer dependency of `@openuidev/react-ui`. If your package manager doesn't install peer dependencies, add it with `npm install @openuidev/react-headless`.
 
-    ```tsx title="src/app/page.tsx" {5,8-11,17}
+    ```tsx title="src/app/page.tsx" {5-6,9-12,18}
     'use client'
 
     import '@openuidev/react-ui/components.css'
 
-    import { AgentInterface, agUIAdapter, fetchLLM } from '@openuidev/react-ui'
+    import { agUIAdapter } from '@openuidev/react-headless'
+    import { AgentInterface, fetchLLM } from '@openuidev/react-ui'
     import { openuiChatLibrary } from '@openuidev/react-ui/genui-lib'
 
     const llm = fetchLLM({

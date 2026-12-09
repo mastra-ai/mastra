@@ -82,7 +82,7 @@ const results = await store.query({
   indexName: 'my_collection',
   queryVector, // number[] from the same embedding model
   topK: 10,
-  filter: { category: 'A' }, // optional metadata filter
+  filter: { metadata: { category: 'A' } }, // optional metadata filter
 })
 ```
 
