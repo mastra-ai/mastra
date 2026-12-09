@@ -27,6 +27,8 @@ const TOKEN_MINUTES = 60;
 const TOKEN_REUSE_MS = (TOKEN_MINUTES - 10) * 60_000;
 /** How long to wait for a resumed VM to report RUNNING: resume restores a snapshot in seconds, so a minute is slack. */
 const RESUME_WAIT_MS = 60_000;
+/** How long after its first attempt a change may be sent again: well inside sandboxd's ten minutes of request ids. */
+const REPLAY_WINDOW_MS = 5 * 60_000;
 /** How long a VM may stay SUSPENDED after a ResumeMicrovm before it is sent again (an outside suspend can undo one). */
 const RESUME_RESEND_MS = 3_000;
 /** A request's own timeout, unless the caller sets one: over sandboxd's longest long-poll (LIMITS.maxWaitMs, 25 s). */
@@ -325,6 +327,7 @@ export class Endpoint {
     // One id for every attempt of this request: sandboxd answers a repeat with the first attempt's answer, so a request
     // sent again after a cut connection (a spawn, an append, a stdin write, a move) never runs twice on this VM.
     const requestId = method === 'GET' ? undefined : randomUUID();
+    const firstSentAt = Date.now();
     for (;;) {
       const headers: Record<string, string> = {
         'X-aws-proxy-auth': await this.token(freshToken),
@@ -361,6 +364,7 @@ export class Endpoint {
         resumed = true;
         if (await this.resumeIfSuspended(opts.signal).catch(err => Promise.reject(maybeDelivered(err)))) {
           await this.onResumed?.();
+          this.#replayable(requestId, firstSentAt);
           continue;
         }
         throw maybeDelivered(await this.unanswered(e));
@@ -373,6 +377,7 @@ export class Endpoint {
         resumed = true;
         if (await this.resumeIfSuspended(opts.signal)) {
           await this.onResumed?.();
+          this.#replayable(requestId, firstSentAt);
           continue;
         }
         // Not suspended, and not ended either (resumeIfSuspended throws MicrovmGoneError then, which is retried on a new
@@ -410,6 +415,20 @@ export class Endpoint {
       if (opts.bodyIdleTimeoutMs === undefined || !res.body) return res;
       clearTimeout(timer);
       return withIdleTimeout(res, opts.bodyIdleTimeoutMs, deadline);
+    }
+  }
+
+  /**
+   * A change is sent again only while sandboxd still knows its request id (kept ID_KEPT_MS after an attempt ends): past
+   * REPLAY_WINDOW_MS from the first attempt, counting the checks after a resume, it may have run and can't be asked.
+   */
+  #replayable(requestId: string | undefined, firstSentAt: number): void {
+    if (requestId && Date.now() - firstSentAt > REPLAY_WINDOW_MS) {
+      throw new SandboxdError(
+        409,
+        `not sent again ${Math.round((Date.now() - firstSentAt) / 1000)} s after its first attempt: it may have run, and sandboxd may no longer know it`,
+        'EUNKNOWN',
+      );
     }
   }
 

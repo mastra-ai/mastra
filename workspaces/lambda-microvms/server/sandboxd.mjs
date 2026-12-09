@@ -1104,9 +1104,10 @@ const ANSWER_BYTES = 16 << 10;
  * is gone gets EUNKNOWN rather than running again, since its first attempt ran and its outcome can't be told. Ids
  * whose answer was too large to keep (reads) are not kept here, so their repeats run again.
  *
- * Kept by time, not count: while the first attempt runs, and ID_KEPT_MS after it ends. The provider sends a request
- * again only right after an attempt failed (a cut connection or the endpoint's 502), once it has resumed the VM, which
- * it waits for at most a minute; ID_KEPT_MS is well past that, however many requests arrive meanwhile.
+ * Kept by time, not count: while the first attempt runs, and ID_KEPT_MS after it ends. The provider sends a change
+ * again only after an attempt failed (a cut connection or the endpoint's 502) and it resumed the VM, and never more than
+ * 5 minutes after the first attempt (its REPLAY_WINDOW_MS); ID_KEPT_MS is well past that, however many requests arrive
+ * meanwhile.
  */
 const ID_KEPT_MS = 10 * 60_000;
 /**
