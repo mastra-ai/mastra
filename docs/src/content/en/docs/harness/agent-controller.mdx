@@ -344,7 +344,7 @@ if (await session.hasPersistedToolApproval(toolCallId)) {
 }
 ```
 
-The controller's HTTP routes, and so `@mastra/client-js`, fall back to this path when no gate is armed. When several instances decide the same approval, the tool runs once. See the reference for which storage enforces that across processes.
+The controller's HTTP routes, and so `@mastra/client-js`, fall back to this path when no gate for that tool call is armed. When several instances decide the same approval, the tool runs once. See the reference for which storage enforces that across processes.
 
 Interactive tools such as [`ask_user`](/reference/tools/ask-user-tool) and [`submit_plan`](/reference/tools/submit-plan-tool) use resumable tool suspensions instead. Resume them with [`session.respondToToolSuspension()`](/reference/agent-controller/session#respondtotoolsuspension-resumedata-address-toolcallid-requestcontext-):
 

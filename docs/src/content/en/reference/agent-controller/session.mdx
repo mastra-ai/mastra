@@ -372,7 +372,7 @@ Returns: `Promise<boolean>`
 
 Decide a tool approval that's stored with a suspended run but has no gate parked on this session. This happens after a process restart, or when another server instance raised the approval. The method finds the suspended run on the session's current thread that waits on `toolCallId` and resumes it with the run's mode, model, tools, and step budget. It throws when no suspended run on the current thread waits on that tool call.
 
-Open the session on the thread that raised the approval. The lookup uses the session's current thread and resource:
+Open the session on the thread that raised the approval. The lookup uses the session's current thread and resource, and only sees runs of the current mode's agent. When your modes use different agents, switch to the mode that raised the approval with [`session.mode.switch()`](#sessionmodeswitch-modeid-) first. Modes that share one agent need no switch:
 
 ```typescript
 const session = await controller.createSession({ id: sessionId, resourceId, threadId })
@@ -386,7 +386,7 @@ if (session.approval.isArmed({ toolCallId })) {
 
 Pass `approved: false` to decline the call. Pass `alwaysAllowCategory: true` with an approval to also grant the tool's category to the thread, like the `always_allow_category` decision.
 
-When several callers decide the same approval at once, the agent claims the run in storage before it resumes. The tool runs once, and the other callers reject with an `AGENT_RESUME_ALREADY_CLAIMED` error. A decision that arrives after the run has resumed throws because no suspended run waits on the call anymore. Claims work across processes only when the storage's workflow store supports concurrent updates, as the in-memory and PostgreSQL stores do. Other stores only reject duplicates within one process.
+When several callers decide the same approval at once, the agent claims the run in storage before it resumes. The tool runs once, and the other callers reject. Depending on timing, a losing caller gets an `AGENT_RESUME_ALREADY_CLAIMED` error or the `No suspended run is waiting on tool call` error, which is also what a decision that arrives after the run has resumed gets. `hasPersistedToolApproval()` only checks for the approval and doesn't reserve it, so handle both errors. Claims work across processes only when the storage's workflow store supports concurrent updates, as the in-memory and PostgreSQL stores do. Other stores only reject duplicates within one process.
 
 Decide through the session, not by calling the agent's `approveToolCall()` directly. The session restores the run's controller request context, the mode's tool set, and the shared run options that a direct agent call skips.
 
