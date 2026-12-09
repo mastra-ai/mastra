@@ -2888,12 +2888,6 @@ export class AgentController<TState = {}> {
   }
 
   /**
-   * Options that every harness-driven agent run must carry — the initial stream
-   * AND every `resumeStream`. Centralized so the two paths can't drift: a
-   * missing `maxSteps` on resume silently caps the resumed run at the agent's
-   * small default and ends it mid-task (see {@link HARNESS_MAX_STEPS}).
-   */
-  /**
    * Whether a tool call waits for a person. Evaluated per call, so a tool the
    * session already allows runs without pausing for an approval the session
    * would answer itself. `deny` still reaches the approval gate, where the run
@@ -2912,6 +2906,12 @@ export class AgentController<TState = {}> {
     return ({ toolName }) => session.resolveToolApproval(toolName, requestContext) !== 'allow';
   }
 
+  /**
+   * Options that every harness-driven agent run must carry — the initial stream
+   * AND every `resumeStream`. Centralized so the two paths can't drift: a
+   * missing `maxSteps` on resume silently caps the resumed run at the agent's
+   * small default and ends it mid-task (see {@link HARNESS_MAX_STEPS}).
+   */
   private buildSharedRunOptions(session: Session<TState>, requestContext?: RequestContext): SharedRunOptions {
     const context = requestContext?.get('controller') as AgentControllerRequestContext<TState> | undefined;
     const shared: SharedRunOptions = {
