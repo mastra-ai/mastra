@@ -17,5 +17,13 @@
   "devDependencies": {
     "@types/node": "^22.15.30",
     "typescript": "^5.9.3"
+  },
+  "pnpm": {
+    "overrides": {
+      "@mastra/core": "link:../../packages/core",
+      "@mastra/libsql": "link:../../stores/libsql",
+      "@mastra/memory": "link:../../packages/memory",
+      "mastra": "link:../../packages/cli"
+    }
   }
 }
