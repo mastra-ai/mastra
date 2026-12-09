@@ -311,9 +311,18 @@ async function rootingProxy(apiPort: number, root: string): Promise<{ server: ht
       upstream.end(body);
     });
   });
-  const port = await freePort();
-  await new Promise<void>(resolve => server.listen(port, '127.0.0.1', resolve));
-  return { server, port };
+  return { server, port: await listenOnFreePort(server) };
+}
+
+/** Listen on a port the OS picks (no gap in which another process can take it), rejecting on a listen error. */
+function listenOnFreePort(server: http.Server): Promise<number> {
+  return new Promise((resolve, reject) => {
+    server.once('error', reject);
+    server.listen(0, '127.0.0.1', () => {
+      server.off('error', reject);
+      resolve((server.address() as net.AddressInfo).port);
+    });
+  });
 }
 
 export interface FakeLambdaMicrovms {
@@ -469,8 +478,7 @@ export function createFakeLambdaMicrovms(options: FakeLambdaMicrovmsOptions = {}
       res.on('close', () => upstream.destroy());
       req.pipe(upstream);
     });
-    const port = await freePort();
-    await new Promise<void>(resolve => server.listen(port, '127.0.0.1', resolve));
+    const port = await listenOnFreePort(server);
     v.servers.push(server);
     return port;
   }
