@@ -41,6 +41,8 @@ export function ToolApprovalStatus({ status, labels }: ToolApprovalStatusProps) 
 export interface ToolApprovalActionsProps {
   onApprove: () => void;
   onDecline: () => void;
+  /** Adds "Always allow"; the consumer keeps the tool allowed, then approves this call. */
+  onAlwaysAllow?: () => void;
   disabled?: boolean;
   toolName?: string;
   autoFocus?: boolean;
@@ -50,6 +52,7 @@ export interface ToolApprovalActionsProps {
 export function ToolApprovalActions({
   onApprove,
   onDecline,
+  onAlwaysAllow,
   disabled = false,
   toolName,
   autoFocus = false,
@@ -81,6 +84,17 @@ export function ToolApprovalActions({
       >
         {decline}
       </Button>
+      {onAlwaysAllow ? (
+        <Button
+          type="button"
+          size="sm"
+          aria-label={toolName ? `Always allow ${toolName}` : undefined}
+          disabled={disabled}
+          onClick={onAlwaysAllow}
+        >
+          Always allow
+        </Button>
+      ) : null}
     </div>
   );
 }

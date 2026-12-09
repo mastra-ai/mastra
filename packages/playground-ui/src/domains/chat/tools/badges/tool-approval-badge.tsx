@@ -61,13 +61,15 @@ function useToolApproval(request: ToolApprovalRequest) {
     }
   };
 
+  // The tool waiting for permission: a Code Mode program's nested call, or the call itself.
+  const permissionTool = toolApprovalMetadata?.toolName ?? toolName;
   // Always allow approves through the streamed path; network and generate prompts keep two choices.
-  const offersAlwaysAllow = !isNetwork && !isGenerateMode && !!alwaysAllow?.canAlwaysAllow(toolName);
+  const offersAlwaysAllow = !isNetwork && !isGenerateMode && !!alwaysAllow?.canAlwaysAllow(permissionTool);
   const handleAlwaysAllow = async () => {
     if (!alwaysAllow) return;
     setSavingAlwaysAllow(true);
     try {
-      await alwaysAllow.alwaysAllow(toolName);
+      await alwaysAllow.alwaysAllow(permissionTool);
       await approveToolcall(toolCallId);
     } catch {
       // The host reports a failed save, and a failed approval rolls its status back: the call stays pending.
@@ -86,10 +88,11 @@ function useToolApproval(request: ToolApprovalRequest) {
   return {
     status,
     options: approvalOptions,
-    onAlwaysAllow: offersAlwaysAllow ? () => void handleAlwaysAllow() : undefined,
+    permissionTool,
     actions: {
       onApprove: handleApprove,
       onDecline: handleDecline,
+      onAlwaysAllow: offersAlwaysAllow ? () => void handleAlwaysAllow() : undefined,
       disabled: isRunning || savingAlwaysAllow,
       toolName,
       labels: approvalOptions?.labels,
@@ -113,11 +116,12 @@ export function ToolApprovalBadge({
     return (
       <ToolApprovalCard
         {...pendingActions}
+        toolName={approval.permissionTool}
         args={request.toolApprovalMetadata?.args}
         title={props.title}
         icon={props.icon}
-        meta={approval.options.describe?.(request.toolName)}
-        onAlwaysAllow={approval.onAlwaysAllow}
+        meta={approval.options.describe?.(approval.permissionTool) ?? props.description}
+        extraInfo={props.extraInfo}
       >
         {children}
       </ToolApprovalCard>

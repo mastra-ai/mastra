@@ -31,7 +31,13 @@ function approvalTree(request: Partial<ToolApprovalRequest> = {}, overrides: Par
       networkToolCallApprovals={{}}
       {...overrides}
     >
-      <ToolApprovalBadge approval={approval} title="Write file" initialCollapsed data-testid="activity">
+      <ToolApprovalBadge
+        approval={approval}
+        title="Write file"
+        extraInfo={<button type="button">Show selection reason</button>}
+        initialCollapsed
+        data-testid="activity"
+      >
         <p>Review the requested change</p>
       </ToolApprovalBadge>
     </ToolCallProvider>
@@ -142,7 +148,7 @@ describe('ToolApprovalBadge', () => {
       const callbacks = renderApproval({}, { approvalOptions: options });
 
       fireEvent.click(screen.getByRole('button', { name: 'Always allow write_file' }));
-      for (const button of screen.getAllByRole<HTMLButtonElement>('button')) {
+      for (const button of screen.getAllByRole<HTMLButtonElement>('button', { name: /write_file$/ })) {
         expect(button.disabled).toBe(true);
         fireEvent.click(button);
       }
@@ -164,22 +170,63 @@ describe('ToolApprovalBadge', () => {
       expect(callbacks.approveToolcall).not.toHaveBeenCalled();
     });
 
-    it('keeps the call pending when the approval request fails after the save', async () => {
+    it('stays busy until the approval settles, and keeps the call pending when it fails', async () => {
+      let fail = (_error: Error) => {};
+      const approveToolcall = vi.fn(() => new Promise<void>((_resolve, reject) => (fail = reject)));
       const options = host();
-      const approveToolcall = vi.fn(async () => Promise.reject(new Error('Network error')));
       renderApproval({}, { approvalOptions: options, approveToolcall });
 
       fireEvent.click(screen.getByRole('button', { name: 'Always allow write_file' }));
-
       await waitFor(() => expect(approveToolcall).toHaveBeenCalledExactlyOnceWith('call-1'));
+      expect(screen.getByRole<HTMLButtonElement>('button', { name: 'Allow write_file' }).disabled).toBe(true);
+
+      fail(new Error('Network error'));
       await waitFor(() =>
         expect(screen.getByRole<HTMLButtonElement>('button', { name: 'Allow write_file' }).disabled).toBe(false),
       );
       expect(options.alwaysAllow.alwaysAllow).toHaveBeenCalledOnce();
     });
 
+    it('checks and saves the nested tool a Code Mode program waits on, approving the program call', async () => {
+      const options = host();
+      const callbacks = renderApproval(
+        {
+          toolName: 'execute',
+          toolApprovalMetadata: { toolCallId: 'call-1', toolName: 'write_file', args: {}, runId: 'run-1' },
+        },
+        { approvalOptions: options },
+      );
+
+      fireEvent.click(screen.getByRole('button', { name: 'Always allow write_file' }));
+
+      await waitFor(() => expect(callbacks.approveToolcall).toHaveBeenCalledExactlyOnceWith('call-1'));
+      expect(options.alwaysAllow.alwaysAllow).toHaveBeenCalledExactlyOnceWith('write_file');
+    });
+
+    it('keeps the tool row’s extra controls on the card', () => {
+      renderApproval({}, { approvalOptions: host() });
+      expect(screen.getByRole('button', { name: 'Show selection reason' })).not.toBeNull();
+    });
+
+    it('offers Always allow on the inline prompt too', async () => {
+      const options = { ...host(), variant: undefined };
+      const callbacks = renderApproval({}, { approvalOptions: options });
+      expect(screen.queryByRole('group', { name: 'Tool approval for write_file' })).toBeNull();
+
+      fireEvent.click(screen.getByRole('button', { name: 'Always allow write_file' }));
+
+      await waitFor(() => expect(callbacks.approveToolcall).toHaveBeenCalledExactlyOnceWith('call-1'));
+      expect(options.alwaysAllow.alwaysAllow).toHaveBeenCalledExactlyOnceWith('write_file');
+    });
+
     it.each([
-      ['a tool the host does not accept', { toolName: 'read_file' }],
+      [
+        'a tool the host does not accept',
+        {
+          toolName: 'read_file',
+          toolApprovalMetadata: { toolCallId: 'call-1', toolName: 'read_file', args: {}, runId: 'run-1' },
+        },
+      ],
       ['a generate call', { isGenerateMode: true }],
       ['a network call', { isNetwork: true }],
     ] as const)('offers only two choices for %s', (_case, request) => {

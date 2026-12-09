@@ -20,6 +20,8 @@ export interface ToolApprovalCardProps {
   icon?: ReactNode;
   /** One line under the title saying where the call goes, such as the app and account. */
   meta?: ReactNode;
+  /** Controls beside the status, such as a tool row's detail dialogs and task chips. */
+  extraInfo?: ReactNode;
   onApprove: () => void;
   onDecline: () => void;
   /** Adds "Always allow"; the consumer keeps the tool allowed, then approves this call. */
@@ -41,6 +43,7 @@ export function ToolApprovalCard({
   title,
   icon,
   meta,
+  extraInfo,
   onApprove,
   onDecline,
   onAlwaysAllow,
@@ -65,6 +68,7 @@ export function ToolApprovalCard({
         </Txt>
         <CardDescription className="wrap-break-word">{meta ?? toolName}</CardDescription>
         <CardAction>
+          {extraInfo}
           <ToolApprovalStatus labels={labels} />
         </CardAction>
       </CardHeader>
