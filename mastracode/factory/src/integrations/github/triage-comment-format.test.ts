@@ -80,4 +80,39 @@ describe('triageCommentFormatProblems', () => {
       'The body has nothing after the marker.',
     ]);
   });
+
+  it('rejects close routes the skill does not list', () => {
+    expect(
+      triageCommentFormatProblems(handoff('| Bug | ●○○○ low | ●●○ medium | ●○○ low | ●○○ low | Close as banana |')),
+    ).toEqual(['Route "Close as banana" is not one of the allowed routes.']);
+  });
+
+  it('keeps the pending summary to plain sentences', () => {
+    expect(
+      triageCommentFormatProblems(
+        '<!-- mastra-factory-triage -->\n\n### Triage in progress\n\nA crash.\n\n<!-- mastra-factory-session -->\n<sub>[Factory session](https://x.test/s)</sub>\n',
+      ),
+    ).toEqual([]);
+    expect(
+      triageCommentFormatProblems(
+        '<!-- mastra-factory-triage -->\n\n### Triage in progress\n\nA crash.\n\n## Verdict\nConfirmed regression.',
+      ),
+    ).toHaveLength(1);
+  });
+
+  it('rejects extra rows in the ratings table', () => {
+    const row = '| Bug | ●●●○ high | ●●● high | ●○○ low | ●●● high | Plan fix |';
+    expect(
+      triageCommentFormatProblems(handoff(`${row}\n| Docs | ●○○○ low | ●○○ low | ●○○ low | ●○○ low | Other |`)),
+    ).toEqual(['The ratings table has exactly one row; remove the extra rows.']);
+  });
+
+  it('keeps the summary and next step outside the details block', () => {
+    const body = handoff()
+      .replace('### Summary', '<details>\n<summary><strong>Details</strong></summary>\n\n### Summary')
+      .replace('<details>\n<summary><strong>Details</strong></summary>\n\n**Root cause**', '**Root cause**');
+    expect(triageCommentFormatProblems(body)).toEqual([
+      '`### Summary` and `**Next step:**` come before the `<details>` block so they stay visible.',
+    ]);
+  });
 });
