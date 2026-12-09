@@ -9,7 +9,7 @@ import type { Mastra } from '../../../mastra';
 import { resolveAgentById } from '../../../mastra/resolve-agent';
 import type { MastraMemory } from '../../../memory/memory';
 import { executeWithContext, SpanType } from '../../../observability';
-import type { AnySpan } from '../../../observability';
+import type { AnySpan, SpanTypeMap } from '../../../observability';
 import type {
   ProcessorState,
   ErrorProcessorOrWorkflow,
@@ -104,20 +104,24 @@ interface RestoreSpan {
  */
 async function openRestoreSpan(
   trace: RestoreRuntimeTrace | undefined,
-  metadata: Record<string, unknown>,
+  runId: string,
+  attributes: Record<string, unknown>,
 ): Promise<RestoreSpan> {
   let span: AnySpan | undefined;
   try {
     span = (await trace?.parent?.())?.createChildSpan({
       type: SpanType.GENERIC,
       name: 'agent:restore-runtime',
-      metadata: {
+      // Spans created under this one copy its metadata, so only `runId`, which describes them too, goes
+      // there. What describes the rebuild itself is in attributes, which children do not copy.
+      metadata: { runId },
+      attributes: {
         caller: trace?.caller,
         ...(trace?.reason ? { reason: trace.reason } : {}),
         ...(trace?.stepIndex !== undefined ? { stepIndex: trace.stepIndex } : {}),
         ...(trace?.toolCallId ? { toolCallId: trace.toolCallId } : {}),
-        ...metadata,
-      },
+        ...attributes,
+      } as SpanTypeMap[SpanType.GENERIC],
     });
   } catch {
     // Tracing must never fail the rebuild.
@@ -130,27 +134,20 @@ async function openRestoreSpan(
     span,
     phase: async <T>(name: string, work: () => Promise<T>): Promise<T> => {
       const startedAt = Date.now();
-      let started = false;
-      let outcome: { value: T } | { error: unknown } | undefined;
-      const run = async () => {
-        started = true;
-        try {
-          const value = await work();
-          outcome = { value };
-          return value;
-        } catch (error) {
-          outcome = { error };
-          throw error;
-        }
-      };
+      // The work runs exactly once, whatever the context bridge does with it, and only the work's own
+      // result or error surfaces. If the bridge never ran it, it runs without the span's context.
+      let running: Promise<T> | undefined;
+      const run = () => (running ??= (async () => work())());
       try {
-        return await executeWithContext({ span, fn: run });
+        try {
+          await executeWithContext({ span, fn: run });
+        } catch {
+          // A failure of the bridge itself; the work's outcome below is what counts.
+        }
+        return await (running ?? run());
       } catch (error) {
-        // Only the work's own outcome counts. If entering the span's context failed, run the work without it.
-        if (!started) await run().catch(() => {});
-        if (outcome && 'value' in outcome) return outcome.value;
         failedPhase ??= name;
-        throw outcome ? outcome.error : error;
+        throw error;
       } finally {
         phasesMs[name] = (phasesMs[name] ?? 0) + Date.now() - startedAt;
       }
@@ -294,7 +291,7 @@ export async function rebuildToolsForSegment(
     restoreTrace?: RestoreRuntimeTrace;
   },
 ): Promise<Record<string, CoreTool>> {
-  const restore = await openRestoreSpan(restoreTrace, { runId, reason: 'segment-changed' });
+  const restore = await openRestoreSpan(restoreTrace, runId, { reason: 'segment-changed' });
   let callerTools: Record<string, CoreTool>;
   try {
     const resolved = await restore.phase('agent', () => resolveRunAgent(mastra, agentId, runId, agentVersionId));
@@ -694,7 +691,7 @@ export async function resolveRuntimeDependencies(options: ResolveRuntimeOptions)
       globalEntry.toolsSegment = stepSegment;
     }
   } else if (mastra) {
-    const restore = await openRestoreSpan(options.restoreTrace, { runId, reason: coldReason(globalEntry) });
+    const restore = await openRestoreSpan(options.restoreTrace, runId, { reason: coldReason(globalEntry) });
     try {
       const agent = await restore.phase('agent', () => resolveRunAgent(mastra, agentId, runId, input.agentVersionId));
       rebuiltAgent = isDurableAgentLike(agent) && agent.agent !== agent ? agent.agent : agent;
@@ -945,8 +942,7 @@ export async function rebuildRunToolsFromMastra(options: {
   } = options;
   if (!mastra) return undefined;
 
-  const restore = await openRestoreSpan(options.restoreTrace, {
-    runId,
+  const restore = await openRestoreSpan(options.restoreTrace, runId, {
     rehydrateProcessors: Boolean(options.rehydrateProcessors),
   });
   let agentResolved = false;

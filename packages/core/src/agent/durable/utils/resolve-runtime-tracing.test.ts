@@ -20,28 +20,56 @@ import type { RestoreRuntimeTrace } from './resolve-runtime';
 
 const RUN_ID = 'run-restore-tracing';
 
+/** Counts tool assemblies: the agent's `tools` callback runs once per assembly. */
+let toolAssemblies = 0;
+
 function setup() {
   const agent = new Agent({
     id: 'tracing-agent',
     name: 'tracing-agent',
     instructions: 'test',
     model: new MockLanguageModelV2(),
-    tools: {
-      lookup: createTool({
-        id: 'lookup',
-        description: 'Look something up',
-        inputSchema: z.object({}),
-        execute: async () => ({ ok: true }),
-      }),
+    tools: () => {
+      toolAssemblies++;
+      return {
+        lookup: createTool({
+          id: 'lookup',
+          description: 'Look something up',
+          inputSchema: z.object({}),
+          execute: async () => ({ ok: true }),
+        }),
+      };
     },
   });
-  return new Mastra({ agents: { agent }, logger: false });
+  const mastra = new Mastra({ agents: { agent }, logger: false });
+  toolAssemblies = 0;
+  return mastra;
 }
 
 const tracingError = new Error('exporter down');
 
-/** A parent whose child span throws from `end` and `error`, and optionally when its context is entered. */
-function throwingTrace(options: { context?: boolean } = {}): RestoreRuntimeTrace & { ends: number } {
+/**
+ * How the span's context bridge misbehaves: it throws before running the work, rejects while the work
+ * it started is still running, or rejects first and runs the work later.
+ */
+type Bridge = 'throws' | 'rejects-after-start' | 'runs-late';
+
+const bridges: Record<Bridge, (fn: () => Promise<unknown>) => Promise<unknown>> = {
+  throws: () => {
+    throw tracingError;
+  },
+  'rejects-after-start': fn => {
+    void fn().catch(() => {});
+    return Promise.reject(tracingError);
+  },
+  'runs-late': fn => {
+    setTimeout(() => void fn().catch(() => {}), 0);
+    return Promise.reject(tracingError);
+  },
+};
+
+/** A parent whose child span throws from `end` and `error`, and optionally has a misbehaving context bridge. */
+function throwingTrace(options: { context?: Bridge } = {}): RestoreRuntimeTrace & { ends: number } {
   const trace = {
     caller: 'model-step' as const,
     ends: 0,
@@ -58,13 +86,7 @@ function throwingTrace(options: { context?: boolean } = {}): RestoreRuntimeTrace
             trace.ends++;
             throw tracingError;
           },
-          ...(options.context
-            ? {
-                executeInContext: () => {
-                  throw tracingError;
-                },
-              }
-            : {}),
+          ...(options.context ? { executeInContext: bridges[options.context] } : {}),
         }),
       }) as any,
   };
@@ -89,14 +111,20 @@ afterEach(() => {
 
 describe('tracing never changes a cold rebuild', () => {
   it.each([
-    { label: 'the span throws when it ends', context: false },
-    { label: 'entering the span context throws too', context: true },
+    { label: 'the span throws when it ends', context: undefined },
+    { label: 'entering the span context throws too', context: 'throws' as const },
+    { label: 'the context bridge rejects while the work runs', context: 'rejects-after-start' as const },
+    { label: 'the context bridge rejects and runs the work later', context: 'runs-late' as const },
   ])('a model-step rebuild still returns its runtime and writes it back when $label', async ({ context }) => {
     const mastra = setup();
     const trace = throwingTrace({ context });
 
     const resolved = await resolveRuntimeDependencies({ ...input(), mastra, restoreTrace: trace });
+    // Let a bridge that runs the work late do so before counting.
+    await new Promise(resolve => setTimeout(resolve, 10));
 
+    // Each phase's work ran once, whatever the bridge did.
+    expect(toolAssemblies).toBe(1);
     expect(trace.ends).toBe(1);
     expect(Object.keys(resolved.tools)).toContain('lookup');
     const entry = getRunRegistryEntry(RUN_ID, mastra);
