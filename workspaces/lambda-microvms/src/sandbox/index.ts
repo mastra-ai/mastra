@@ -618,7 +618,10 @@ export class LambdaMicrovmSandbox extends MastraSandbox {
     this.#mountsDue = true;
     this.#resumeCount++;
     if (this.#volumes) this.#resumes++;
-    if (!this.#volumes || this.#volumeOp.getStore()) return this.#checkMounts();
+    // Inside a start or a volume operation (its own command resumed the VM): the mounts are left due, for the next call
+    // to check once the operation is done. Waiting for a mount repair here could wait on that very operation.
+    if (this.#volumeOp.getStore()) return;
+    if (!this.#volumes) return this.#checkMounts();
     // Calls are held for the mount check from the resume on, not only once the volumes are checked: one that came
     // meanwhile would otherwise find the volume check done and the mount check not yet started, and go on to a path
     // that may not be mounted.
