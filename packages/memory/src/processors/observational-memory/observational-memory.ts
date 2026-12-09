@@ -48,6 +48,9 @@ import {
 /** Re-reads of the head after an activation swap hit a generation retired by a reflection. */
 const MAX_ACTIVATION_RETIRED_RETRIES = 3;
 
+/** Counted parts a stored part is checked against when token counts are written back. */
+const MAX_WRITEBACK_CANDIDATES = 32;
+
 export function getLatestStepParts(parts: MastraDBMessage['content']['parts']): MastraDBMessage['content']['parts'] {
   for (let i = parts.length - 1; i >= 0; i--) {
     if (parts[i]?.type === 'step-start') {
@@ -348,6 +351,7 @@ import type { CompressionLevel } from './reflector-agent';
 import { isReflectionApplied, ReflectorRunner } from './reflector-runner';
 import { isOmReproCaptureEnabled, writeObserverExchangeReproCapture } from './repro-capture';
 import { RETRY_CONFIG } from './retry';
+import { samePartExceptTokenEstimate } from './same-part-content';
 import {
   calculateDynamicThreshold,
   calculateProjectedMessageRemoval,
@@ -2337,26 +2341,48 @@ export class ObservationalMemory {
     type Part = MastraDBMessage['content']['parts'][number] & { providerMetadata?: Record<string, any> };
     // Everything but the count itself is compared: `providerMetadata.mastra.modelOutput` changes what the model
     // sees, so two parts with the same raw result but different model outputs must not share a count.
-    const contentOf = (part: Part) => {
-      const { tokenEstimate: _tokenEstimate, ...mastra } = part.providerMetadata?.mastra ?? {};
-      return JSON.stringify({ ...part, providerMetadata: { ...part.providerMetadata, mastra } });
+    // Counted parts are bucketed by a cheap key (type, tool call id and the full text) so a stored part is
+    // deep-compared only with parts that could match. Each bucket is matched first-in first-out from its first
+    // unmatched part, and a stored part looks at no more than MAX_WRITEBACK_CANDIDATES counted parts from there: many
+    // parts sharing a key would otherwise make the write-back quadratic. A part that finds no match keeps no count and
+    // is counted again on read.
+    const keyOf = (part: Part): string => {
+      const { type, text, toolCallId, toolInvocation } = part as Record<string, any>;
+      return `${type}|${toolCallId ?? toolInvocation?.toolCallId ?? ''}|${typeof text === 'string' ? text : ''}`;
     };
     const live = new Map(messages.map(message => [message.id, message]));
     const { messages: stored } = await this.storage.listMessagesById({ messageIds: [...live.keys()] });
     const updates: { id: string; content: MastraDBMessage['content'] }[] = [];
     for (const row of stored) {
-      const counts = new Map<string, unknown[]>();
+      const counted = new Map<string, { parts: { part: Part; taken: boolean }[]; next: number }>();
+      let countedParts = 0;
       for (const part of (live.get(row.id)?.content.parts ?? []) as Part[]) {
-        const tokenEstimate = part.providerMetadata?.mastra?.tokenEstimate;
-        if (!tokenEstimate) continue;
-        const key = contentOf(part);
-        counts.set(key, [...(counts.get(key) ?? []), tokenEstimate]);
+        if (!part.providerMetadata?.mastra?.tokenEstimate) continue;
+        const key = keyOf(part);
+        const bucket = counted.get(key);
+        const candidate = { part, taken: false };
+        if (bucket) bucket.parts.push(candidate);
+        else counted.set(key, { parts: [candidate], next: 0 });
+        countedParts++;
       }
-      if (counts.size === 0) continue;
+      if (countedParts === 0) continue;
       let changed = false;
       const parts = (row.content.parts as Part[]).map(part => {
-        const tokenEstimate = counts.get(contentOf(part))?.shift();
-        if (!tokenEstimate) return part;
+        const bucket = counted.get(keyOf(part));
+        if (!bucket) return part;
+        while (bucket.next < bucket.parts.length && bucket.parts[bucket.next]!.taken) bucket.next++;
+        let match: { part: Part; taken: boolean } | undefined;
+        const end = Math.min(bucket.parts.length, bucket.next + MAX_WRITEBACK_CANDIDATES);
+        for (let i = bucket.next; i < end; i++) {
+          const candidate = bucket.parts[i]!;
+          if (!candidate.taken && samePartExceptTokenEstimate(candidate.part, part)) {
+            match = candidate;
+            break;
+          }
+        }
+        if (!match) return part;
+        match.taken = true;
+        const tokenEstimate = match.part.providerMetadata?.mastra?.tokenEstimate;
         changed = true;
         const providerMetadata = part.providerMetadata ?? {};
         return {
