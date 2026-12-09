@@ -30,8 +30,9 @@ export interface RunStorage {
    * parent's state), the state is stored as that version instead of a copy. `fence` makes the store
    * reject the write when this execution no longer owns the run. With `expectedLastTriggerEventId`,
    * nothing is written to a stored run whose last applied trigger event is another one (see
-   * `persistWorkflowSnapshot`); `requireStoredRun` also refuses to create the run. Resolves to false
-   * when either guard rejected the write.
+   * `persistWorkflowSnapshot`). `storedRun`, a header `loadHeader` returned, also refuses the write
+   * when that run is no longer stored: it was deleted, or on v2, deleted and its id reused. Resolves
+   * to false when a guard rejected the write.
    */
   writeSnapshot(
     snapshot: WorkflowRunState,
@@ -40,7 +41,7 @@ export interface RunStorage {
       stateBase?: StateRef;
       fence?: RunFence;
       expectedLastTriggerEventId?: string | null;
-      requireStoredRun?: boolean;
+      storedRun?: WorkflowRunHeader;
     },
   ): Promise<boolean>;
   /** After a claim: has nothing been written to the run since `claimed` was loaded? */
@@ -203,8 +204,8 @@ class RunStorageV1 implements RunStorage {
     {
       fence,
       expectedLastTriggerEventId,
-      requireStoredRun,
-    }: { fence?: RunFence; expectedLastTriggerEventId?: string | null; requireStoredRun?: boolean } = {},
+      storedRun,
+    }: { fence?: RunFence; expectedLastTriggerEventId?: string | null; storedRun?: WorkflowRunHeader } = {},
   ): Promise<boolean> {
     const store = await this.#getStore();
     const written = await store?.persistWorkflowSnapshot({
@@ -214,7 +215,7 @@ class RunStorageV1 implements RunStorage {
       snapshot,
       fence,
       ...(expectedLastTriggerEventId !== undefined && { expectedLastTriggerEventId }),
-      ...(requireStoredRun && { requireStoredRun }),
+      ...(storedRun && { requireStoredRun: true }),
     });
     return written !== false;
   }
@@ -343,6 +344,9 @@ const storedStates = new WeakMap<
   { seq: number; patchBytes: number; patchCount: number; runToken?: string }
 >();
 
+// The stored run a loaded header came from, so a write can name that run (`storedRun`).
+const headerRunTokens = new WeakMap<WorkflowRunHeader, string>();
+
 class RunStorageV2 implements RunStorage {
   readonly #workflowName: string;
   readonly #runId: string;
@@ -379,6 +383,7 @@ class RunStorageV2 implements RunStorage {
   async loadHeader(): Promise<WorkflowRunHeader | null> {
     const store = await this.#getStore();
     const stored = await store?.loadWorkflowRunHeader({ workflowName: this.#workflowName, runId: this.#runId });
+    if (stored?.runToken !== undefined) headerRunTokens.set(stored.header, stored.runToken);
     return stored?.header ?? null;
   }
 
@@ -428,12 +433,12 @@ class RunStorageV2 implements RunStorage {
       stateBase,
       fence,
       expectedLastTriggerEventId,
-      requireStoredRun,
+      storedRun,
     }: {
       stateBase?: StateRef;
       fence?: RunFence;
       expectedLastTriggerEventId?: string | null;
-      requireStoredRun?: boolean;
+      storedRun?: WorkflowRunHeader;
     } = {},
   ): Promise<boolean> {
     const store = await this.#getStore();
@@ -450,7 +455,7 @@ class RunStorageV2 implements RunStorage {
       steps: steps as WorkflowRunState['context'],
       fence,
       ...(expectedLastTriggerEventId !== undefined && { expectedLastTriggerEventId }),
-      ...(requireStoredRun && { requireStoredRun }),
+      ...(storedRun && { requireStoredRun: true, expectedRunToken: headerRunTokens.get(storedRun) }),
       ...(stateBase ? { stateBase } : { state: value }),
     });
     return written !== null;
