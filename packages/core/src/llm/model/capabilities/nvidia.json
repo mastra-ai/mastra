@@ -53,10 +53,32 @@
     "z-ai/glm-5.3-flash"
   ],
   "reasoning": {
-    "z-ai/glm-5.3-flash": [
+    "mistralai/mistral-large-4-1t-a52b": [
       {
         "type": "effort",
-        "values": ["low", "high", "max"]
+        "values": ["none", "high"]
+      }
+    ],
+    "thinkingmachines/inkling-2-small": [
+      {
+        "type": "effort",
+        "values": ["none", "minimal", "low", "medium", "high", "xhigh", "max"]
+      }
+    ],
+    "nvidia/nemotron-3-ultra-550b-a55b": [
+      {
+        "type": "effort",
+        "values": ["none", "medium", "high"]
+      },
+      {
+        "type": "budget_tokens",
+        "min": -1,
+        "max": 32768
+      }
+    ],
+    "nvidia/nemotron-3.5-bolt-e4b": [
+      {
+        "type": "toggle"
       }
     ],
     "nvidia/nemotron-3.5-lightning-30b-a3b": [
@@ -79,31 +101,9 @@
         "type": "toggle"
       }
     ],
-    "nvidia/nemotron-3.5-bolt-e4b": [
-      {
-        "type": "toggle"
-      }
-    ],
     "nvidia/nemotron-3.5-content-safety": [
       {
         "type": "toggle"
-      }
-    ],
-    "nvidia/nemotron-3-ultra-550b-a55b": [
-      {
-        "type": "effort",
-        "values": ["none", "medium", "high"]
-      },
-      {
-        "type": "budget_tokens",
-        "min": -1,
-        "max": 32768
-      }
-    ],
-    "mistralai/mistral-large-4-1t-a52b": [
-      {
-        "type": "effort",
-        "values": ["none", "high"]
       }
     ],
     "moonshotai/kimi-k3.1-pro": [
@@ -112,7 +112,7 @@
         "values": ["low", "high", "max"]
       }
     ],
-    "thinkingmachines/inkling-2-small": [
+    "stepfun-ai/step-5-preview": [
       {
         "type": "effort",
         "values": ["none", "minimal", "low", "medium", "high", "xhigh", "max"]
@@ -124,10 +124,10 @@
         "values": ["low", "medium", "high", "xhigh", "max"]
       }
     ],
-    "stepfun-ai/step-5-preview": [
+    "z-ai/glm-5.3-flash": [
       {
         "type": "effort",
-        "values": ["none", "minimal", "low", "medium", "high", "xhigh", "max"]
+        "values": ["low", "high", "max"]
       }
     ]
   }

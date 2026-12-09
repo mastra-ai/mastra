@@ -11,6 +11,11 @@
     "z-ai-glm-5-3-flash"
   ],
   "reasoning": {
+    "qwen3-235b:web": [
+      {
+        "type": "toggle"
+      }
+    ],
     "deepseek-v4-flash:web": [
       {
         "type": "toggle"
@@ -24,11 +29,6 @@
       {
         "type": "effort",
         "values": ["low", "high", "max"]
-      }
-    ],
-    "qwen3-235b:web": [
-      {
-        "type": "toggle"
       }
     ],
     "gpt-5-6-luna": [
