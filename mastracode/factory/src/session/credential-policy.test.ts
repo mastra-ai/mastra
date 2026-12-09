@@ -157,7 +157,17 @@ afterEach(() => {
   resetTenantCredentialResolverForTests();
   vi.restoreAllMocks();
   vi.unstubAllEnvs();
+  vi.useRealTimers();
 });
+
+/**
+ * A second preparation of the same context object reuses its policy for 15 s (each model
+ * invocation prepares a copy and always looks it up). Moves the clock past that window.
+ */
+function afterPolicyReuseWindow() {
+  vi.useFakeTimers({ toFake: ['Date'] });
+  vi.setSystemTime(Date.now() + 15_000);
+}
 
 describe('trusted Factory credential policy', () => {
   it('uses the durable owner for interactive, tagged, and restarted sessions', async () => {
@@ -218,6 +228,7 @@ describe('trusted Factory credential policy', () => {
       ['factory', 'org-key'],
     ] as const) {
       await seed.projects.update({ orgId: ORG, id: project.id, input: { modelScope } });
+      afterPolicyReuseWindow();
       await prepareCredentialTenant(ctx);
       expect(resolveCredentialStore(ctx)?.getStoredApiKey('openai-codex')).toBe(key);
       await expect(resolveCredentialStore(ctx)?.getApiKey('openai-codex')).resolves.toBe(key);
@@ -229,6 +240,7 @@ describe('trusted Factory credential policy', () => {
     await seed.projects.update({ orgId: ORG, id: project.id, input: { modelScope: 'user' } });
     const ctx = context();
     await prepareCredentialTenant(ctx);
+    afterPolicyReuseWindow();
     const lookup = vi.spyOn(seed.projects, 'getById');
     lookup.mockRejectedValueOnce(new Error('database unavailable'));
     await expect(prepareCredentialTenant(ctx)).rejects.toThrow('database unavailable');
@@ -274,6 +286,7 @@ describe('trusted Factory credential policy', () => {
     const stored = await sourceControl.sessions.getBySessionId(sourceSession.sessionId);
     if (!stored) throw new Error('Missing seeded session');
     await sourceControl.sessions.delete(stored.id);
+    afterPolicyReuseWindow();
     await expect(prepareCredentialTenant(ctx)).rejects.toThrow('ownership is unavailable');
     expect(resolveTenantFromRequestContext(ctx)).toBeUndefined();
     // A run session under its Factory's resource is not a Factory page once its row is gone.
@@ -756,6 +769,7 @@ describe('trusted Factory credential policy', () => {
     });
     expect(resolveCredentialStore(execution)?.getStoredApiKey('openai-codex')).toBe('org-key');
     await seed.projects.update({ orgId: ORG, id: project.id, input: { modelScope: 'user' } });
+    afterPolicyReuseWindow();
     await prepareCredentialTenant(execution);
     expect(resolveCredentialStore(execution)?.getStoredApiKey('openai-codex')).toBe('owner-key');
     const unavailable = new RequestContext();

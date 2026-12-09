@@ -38,10 +38,46 @@ export type CredentialStoreProvider = (tenant: CredentialTenant) => CredentialSt
 export type CredentialTenantResolver = (requestContext: RequestContext) => Promise<CredentialTenant | undefined>;
 
 const CREDENTIAL_POLICY_KEY = 'mastracode__credentialPolicy';
+/** How long a policy resolved on a context is reused by later preparations of that same object. */
+const POLICY_REUSE_MS = 15_000;
 let credentialStoreProvider: CredentialStoreProvider | undefined;
 let credentialTenantResolver: CredentialTenantResolver | undefined;
-let trustedTenants = new WeakMap<object, { tenant?: CredentialTenant; sourceContext: RequestContext }>();
+
+/** What a lookup was resolved for, read from its source context when the lookup started. */
+interface PolicyIdentity {
+  user: unknown;
+  controller: unknown;
+  sessionId: unknown;
+  resourceId: unknown;
+  threadId: unknown;
+}
+
+interface TrustedPolicy {
+  tenant?: CredentialTenant;
+  sourceContext: RequestContext;
+  /** Set once installed: the context object it was installed on, with what it was resolved for. */
+  resolved?: { installedOn: RequestContext; identity: PolicyIdentity; startedAt: number };
+}
+
+let trustedTenants = new WeakMap<object, TrustedPolicy>();
 let preparationOrder = new WeakMap<RequestContext, { started: number; installed: number }>();
+
+function policyIdentity(sourceContext: RequestContext): PolicyIdentity {
+  const controller = sourceContext.get('controller') as
+    | { sessionId?: unknown; resourceId?: unknown; threadId?: unknown }
+    | undefined;
+  return {
+    user: sourceContext.get('user'),
+    controller,
+    sessionId: controller?.sessionId,
+    resourceId: controller?.resourceId,
+    threadId: controller?.threadId,
+  };
+}
+
+function sameIdentity(a: PolicyIdentity, b: PolicyIdentity): boolean {
+  return (Object.keys(a) as Array<keyof PolicyIdentity>).every(key => Object.is(a[key], b[key]));
+}
 
 type CredentialLogger = { error(message: string, meta?: Record<string, unknown>): void };
 const consoleLogger: CredentialLogger = { error: (message, meta) => console.error(message, meta) };
@@ -89,21 +125,42 @@ export async function prepareCredentialTenant(requestContext?: RequestContext): 
   const sourceController = inheritedPolicy?.sourceContext.get('controller') as { resourceId?: string } | undefined;
   const sourceContext =
     inheritedPolicy && sourceController?.resourceId ? inheritedPolicy.sourceContext : requestContext;
+  const identity = policyIdentity(sourceContext);
+  const order = preparationOrder.get(requestContext) ?? { started: 0, installed: 0 };
+  const startedAt = Date.now();
+  // Reuse leaves the context untouched, so Agent can keep resolutions made since. Only on the
+  // object the policy was installed on: a clone (each model invocation prepares its own) never
+  // reuses, and neither does a context whose identity changed or that a newer preparation is
+  // still resolving for.
+  const resolved = inheritedPolicy?.resolved;
+  if (
+    inheritedPolicy?.tenant &&
+    resolved?.installedOn === requestContext &&
+    inheritedPolicy.sourceContext === sourceContext &&
+    order.started === order.installed &&
+    startedAt - resolved.startedAt < POLICY_REUSE_MS &&
+    sameIdentity(resolved.identity, identity)
+  ) {
+    return;
+  }
   const token = {};
   requestContext.set(CREDENTIAL_POLICY_KEY, token);
   trustedTenants.set(token, { sourceContext });
   // Overlapping preparations of one context share its policy slot. Each installs its outcome
   // only if no preparation that started after it has installed one already, so a slow or
   // failing older lookup can't replace a newer result, and each caller reads a resolved policy.
-  const order = preparationOrder.get(requestContext) ?? { started: 0, installed: 0 };
   preparationOrder.set(requestContext, order);
   const sequence = ++order.started;
   const install = (tenant?: CredentialTenant) => {
     if (sequence < order.installed) return;
     order.installed = sequence;
-    const resolved = {};
-    trustedTenants.set(resolved, { tenant, sourceContext });
-    requestContext.set(CREDENTIAL_POLICY_KEY, resolved);
+    const installed = {};
+    trustedTenants.set(installed, {
+      tenant,
+      sourceContext,
+      resolved: { installedOn: requestContext, identity, startedAt },
+    });
+    requestContext.set(CREDENTIAL_POLICY_KEY, installed);
   };
   let tenant: CredentialTenant | undefined;
   try {

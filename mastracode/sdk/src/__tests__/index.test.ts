@@ -794,9 +794,12 @@ describe('createMastraCode', () => {
         await callback({ requestContext });
         expect(resolveTenantFromRequestContext(requestContext)).toEqual(tenant);
         expect(resolve).toHaveBeenCalledOnce();
+        // A later call on the same object reuses the policy for a while; a copy, as each model
+        // invocation prepares, looks it up again.
+        const invocation = new RequestContext(requestContext.entries());
         lookup.mockRejectedValueOnce(new Error('policy unavailable'));
-        await expect(callback({ requestContext })).rejects.toThrow('policy unavailable');
-        expect(resolveTenantFromRequestContext(requestContext)).toBeUndefined();
+        await expect(callback({ requestContext: invocation })).rejects.toThrow('policy unavailable');
+        expect(resolveTenantFromRequestContext(invocation)).toBeUndefined();
         expect(resolve).toHaveBeenCalledOnce();
       }
       expect(lookup).toHaveBeenCalledTimes(6);
