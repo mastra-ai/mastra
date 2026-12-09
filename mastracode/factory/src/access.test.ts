@@ -25,7 +25,7 @@ describe('factoryAccess', () => {
     for (const roles of [undefined, ['member'], ['owner']]) {
       const access = (permissions: string[]) =>
         factoryAccess({ apiKeyPermissions: permissions, ...(roles && { roles }) });
-      for (const permissions of [['factory:admin'], ['factory:*'], ['*'], ['factory:read', 'factory:admin']]) {
+      for (const permissions of [['factory:manage'], ['factory:*'], ['*'], ['factory:read', 'factory:manage']]) {
         expect(access(permissions)).toBe('admin');
       }
       expect(access(['factory:write'])).toBe('write');

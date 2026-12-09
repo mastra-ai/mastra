@@ -3093,7 +3093,7 @@ describe('MastraFactory.prepare', () => {
     expect(await elsewhere.json()).toEqual({ error: 'forbidden' });
   });
 
-  it("keeps the Factory's settings to admins and factory:admin keys, and its work to everyone who writes", async () => {
+  it("keeps the Factory's settings to admins and factory:manage keys, and its work to everyone who writes", async () => {
     const users: Record<string, object> = {
       member: { id: 'user_m', organizationId: 'org_1', role: 'member' },
       admin: { id: 'user_a', organizationId: 'org_1', role: 'admin' },
@@ -3103,7 +3103,7 @@ describe('MastraFactory.prepare', () => {
         id: 'key_a',
         organizationId: 'org_1',
         role: 'member',
-        apiKey: { scope: { permissions: ['factory:admin'] } },
+        apiKey: { scope: { permissions: ['factory:manage'] } },
       },
       writeKey: {
         id: 'key_w',

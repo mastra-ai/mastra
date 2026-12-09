@@ -9,7 +9,7 @@
  * `null` means the caller may not use the Factory at all.
  *
  * A Platform API key gets what its scope grants: `factory:read` reads,
- * `factory:write` writes, `factory:admin` administers. A key whose scope grants
+ * `factory:write` writes, `factory:manage` administers. A key whose scope grants
  * none of them, or that has no scope, is refused.
  *
  * A person gets what their role in the org they act in allows: `viewer` reads,
@@ -35,7 +35,7 @@ const ADMIN_ROLES = new Set(['admin', 'owner']);
 export function factoryAccess(subject: FactoryAccessSubject): FactoryAccess | null {
   const key = subject.apiKeyPermissions;
   if (key) {
-    if (grantsAny(key, ['factory:admin'])) return 'admin';
+    if (grantsAny(key, ['factory:manage'])) return 'admin';
     if (grantsAny(key, ['factory:write'])) return 'write';
     if (grantsAny(key, ['factory:read'])) return 'read';
     return null;

@@ -860,7 +860,7 @@ describe('mountFactoryAuth gate: Platform sign-ins', () => {
         app.request(path, { method, headers: { Accept: 'application/json', Authorization: 'Bearer sk_factory' } });
     };
 
-    const adminKey = keyFactory(['factory:read', 'factory:write', 'factory:admin']);
+    const adminKey = keyFactory(['factory:read', 'factory:write', 'factory:manage']);
     expect((await adminKey('PATCH', '/web/factory/projects/p1')).status).toBe(200);
 
     const writeKey = keyFactory(['factory:read', 'factory:write']);
