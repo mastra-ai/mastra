@@ -1,4 +1,4 @@
-import { PubSub as PubSubClient } from '@google-cloud/pubsub';
+import { PubSub as PubSubClient, SubscriptionCloseBehaviors } from '@google-cloud/pubsub';
 import type { ClientConfig, Message, Subscription } from '@google-cloud/pubsub';
 import { PubSub } from '@mastra/core/events';
 import type { Event, EventCallback, SubscribeOptions } from '@mastra/core/events';
@@ -227,6 +227,10 @@ export class GoogleCloudPubSub extends PubSub {
         console.error('Error processing event', error);
       }
     };
+
+    // The client's default is to nack every message it holds when the subscription closes, including the ones a
+    // callback is still handling. A workflow step in flight would then run again on another subscriber.
+    subscription.setOptions({ closeOptions: { behavior: SubscriptionCloseBehaviors.WaitForProcessing } });
 
     this.messageListeners[subscriptionKey] = messageListener;
     subscription.on('message', messageListener);
