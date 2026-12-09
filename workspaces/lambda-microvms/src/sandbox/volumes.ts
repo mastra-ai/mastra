@@ -293,7 +293,10 @@ export class S3FilesVolumes {
       // outlives this command. The name is assembled in the shell so this command's own command line never contains it
       // (pgrep -f would find the shell running this, and never start the watchdog).
       const w = await run(
-        `w=amazon-efs-mount; pgrep -f "$w-watchdog" >/dev/null || setsid -f "$w-watchdog" >/dev/null 2>&1 </dev/null`,
+        // setsid -f exits 0 before the watchdog runs, so one that can't be found is checked for first.
+        `w=amazon-efs-mount; pgrep -f "$w-watchdog" >/dev/null || ` +
+          `{ command -v "$w-watchdog" >/dev/null || { echo "$w-watchdog not found" >&2; exit 127; }; ` +
+          `setsid -f "$w-watchdog" >/dev/null 2>&1 </dev/null; }`,
       );
       // Without it a mount's TLS certificate is never renewed: failed, so the next call tries again.
       if (w.exitCode !== 0) {
