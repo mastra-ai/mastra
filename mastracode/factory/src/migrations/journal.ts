@@ -1,6 +1,6 @@
 import { UniqueViolationError } from '@mastra/core/storage';
 import type { CollectionSchema, FactoryStorage, FactoryStorageOps } from '@mastra/core/storage';
-import type { FactoryMigrationCursor } from './define';
+import type { FactoryMigrationCursor } from './define.js';
 
 /**
  * What each store has run: one row per migration and scope, plus one control row that holds the

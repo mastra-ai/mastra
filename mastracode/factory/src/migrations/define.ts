@@ -43,6 +43,11 @@ export interface FactorySchemaMigration extends MigrationBase {
 export interface FactoryDataMigration extends MigrationBase {
   kind: 'data';
   scope: FactoryMigrationScope;
+  /**
+   * Collections the migration reads or writes. The runner registers each one before the first
+   * batch, and blocks the migration while one is missing from the store instead of creating it.
+   */
+  uses: readonly CollectionSchema[];
   /** Does one bounded batch and returns where the next starts, or `null` when the scan is done. */
   batch(ctx: FactoryMigrationContext): Promise<FactoryMigrationCursor | null>;
   /** Rows in this target that still need the migration. The runner records done only at zero. */

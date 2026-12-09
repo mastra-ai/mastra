@@ -1,6 +1,6 @@
 import type { CollectionSchema, FactoryStorage } from '@mastra/core/storage';
 import { describe, expect, it } from 'vitest';
-import { createSharedFactoryDatabaseForTests } from '../storage/test-utils';
+import { createSharedFactoryDatabaseForTests } from '../storage/test-utils.js';
 import {
   bootstrapJournal,
   claimLease,
@@ -16,8 +16,8 @@ import {
   releaseLease,
   renewLease,
   saveScopeRow,
-} from './journal';
-import type { MigrationLease } from './journal';
+} from './journal.js';
+import type { MigrationLease } from './journal.js';
 
 const PROBE_SCHEMA: CollectionSchema = {
   name: 'factory_migrations_probe',

@@ -3,10 +3,10 @@ import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { afterEach, describe, expect, it } from 'vitest';
-import { defineMigration } from './define';
-import type { FactoryMigration } from './define';
-import { FACTORY_MIGRATIONS, hashMigrationSource, validateRegistry, verifyManifestFiles } from './registry';
-import type { MigrationManifest } from './registry';
+import { defineMigration } from './define.js';
+import type { FactoryMigration } from './define.js';
+import { FACTORY_MIGRATIONS, hashMigrationSource, validateRegistry, verifyManifestFiles } from './registry.js';
+import type { MigrationManifest } from './registry.js';
 
 const migrationsDir = dirname(fileURLToPath(import.meta.url));
 

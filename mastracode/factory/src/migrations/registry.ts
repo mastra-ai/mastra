@@ -1,8 +1,8 @@
 import { createHash } from 'node:crypto';
 import { readFile } from 'node:fs/promises';
 import { join } from 'node:path';
-import { MIGRATION_ID_PATTERN, migrationNumber } from './define';
-import type { FactoryMigration } from './define';
+import { MIGRATION_ID_PATTERN, migrationNumber } from './define.js';
+import type { FactoryMigration } from './define.js';
 
 /**
  * The migrations this build knows how to run, in order.
