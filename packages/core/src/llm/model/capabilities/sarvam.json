@@ -19,16 +19,10 @@
     "sarvam-105b-conversations"
   ],
   "reasoning": {
-    "glm5.3": [
+    "deepseekv4.1-flash-1017-interactive": [
       {
         "type": "effort",
-        "values": ["low", "high", "max"]
-      }
-    ],
-    "glm5.3-flash": [
-      {
-        "type": "effort",
-        "values": ["low", "high", "max"]
+        "values": ["none", "low", "high", "max"]
       }
     ],
     "gemma4": [
@@ -43,10 +37,16 @@
         "values": ["none", "low", "high", "max"]
       }
     ],
-    "deepseekv4.1-flash-1017-interactive": [
+    "glm5.3-flash": [
       {
         "type": "effort",
-        "values": ["none", "low", "high", "max"]
+        "values": ["low", "high", "max"]
+      }
+    ],
+    "glm5.3": [
+      {
+        "type": "effort",
+        "values": ["low", "high", "max"]
       }
     ],
     "sarvam-105b": [
