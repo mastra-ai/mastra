@@ -229,6 +229,22 @@ describe('RedisStreamsPubSub reclaim loop', () => {
     expect(await extendA!()).toBe(false);
   });
 
+  it('does not report a lost delivery when a renew races its own ack', async () => {
+    const ps = createPubSub();
+    const topic = `t-${randomUUID()}`;
+    const group = `extend-ack-${randomUUID()}`;
+
+    let settle: { ack: () => Promise<void>; extend: () => Promise<boolean | void> } | undefined;
+    await ps.subscribe(topic, (_event, ack, _nack, extend) => void (settle = { ack: ack!, extend: extend! }), {
+      group,
+    });
+    await ps.publish(topic, makeEvent({ type: 'long' }));
+    await waitFor(() => settle !== undefined, 5000);
+
+    const [, renewed] = await Promise.all([settle!.ack(), settle!.extend()]);
+    expect(renewed).not.toBe(false);
+  });
+
   it('nacks a hung handler on its behalf after inFlightTimeoutMs, honoring the attempt cap', async () => {
     // Single consumer, handler never settles. With inFlightTimeoutMs set the
     // reclaim loop must nack the entry itself: republish with deliveryAttempt

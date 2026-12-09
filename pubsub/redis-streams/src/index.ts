@@ -1929,7 +1929,9 @@ export class RedisStreamsPubSub extends PubSub implements LeaseProvider {
     // push back the local inFlightTimeoutMs deadline.
     const extend = async () => {
       const entry = sub.inFlight.get(streamId);
-      if (!entry || entry.expire !== expire) return;
+      // Once this consumer starts settling, a renew can race its own ack and
+      // see the entry gone; that is not a loss to another consumer.
+      if (settled || !entry || entry.expire !== expire) return;
       entry.since = Date.now();
       if (sub.isGrouped) {
         // 0: a sibling reclaimed the entry, so this handler no longer owns it.
