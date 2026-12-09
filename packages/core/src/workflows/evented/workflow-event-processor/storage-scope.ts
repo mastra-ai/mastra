@@ -259,9 +259,10 @@ export function scopedRunStorage(runId: string, runStorage: RunStorage): RunStor
     mergeStepResult: async write => runStorage.mergeStepResult(await toPatch(write)),
     writeState: async write => runStorage.writeState(await toPatch(write)),
     writeSnapshot: async (snapshot, resourceId, opts) => {
-      await runStorage.writeSnapshot(snapshot, resourceId, opts);
-      if (opts?.stateBase) scope.bases.delete(runId);
+      const written = await runStorage.writeSnapshot(snapshot, resourceId, opts);
+      if (!written || opts?.stateBase) scope.bases.delete(runId);
       else scope.bases.set(runId, toJson(snapshot.value));
+      return written;
     },
     delete: async opts => {
       await runStorage.delete(opts);

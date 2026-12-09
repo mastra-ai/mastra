@@ -1407,6 +1407,17 @@ export class WorkflowEventProcessor extends EventProcessor {
     // event carries no step results, so the occurrence it expected is kept with the run.
     const writtenStatus = timeTravel ? timeTravel.stepResults?.[targetId!]?.status : 'suspended';
     const appliedTriggerEventIds = header?.appliedTriggerEventIds ?? [];
+    // A top-level resume or time travel applies to a stored run. Found missing, the run finished and
+    // its snapshot was declined and deleted: this is a late copy of the event, not a run to recreate.
+    // (A nested run started after a parent resume inherits the resume and has no run stored yet.)
+    if (trigger && !header && !parentWorkflow) {
+      this.mastra.getLogger()?.debug('Ignoring a repeated workflow trigger: the run is no longer stored', {
+        workflowId,
+        runId,
+        eventId,
+      });
+      return;
+    }
     const alreadyApplied = trigger && !!header && appliedTriggerEventIds.includes(eventId);
     if (alreadyApplied) {
       const latest = appliedTriggerEventIds.at(-1) === eventId;
@@ -1515,10 +1526,24 @@ export class WorkflowEventProcessor extends EventProcessor {
         ...(tracingContext ? { tracingContext } : {}),
       };
       const pruneSnapshot = this.#pruneSnapshotOf(workflow);
-      await runStorage.writeSnapshot(
+      // Written only while the run's last applied trigger is still the one read above, and while the
+      // run read above is still stored: another delivery of this event may have applied it and moved
+      // the run on since, or finished it and deleted its declined snapshot.
+      const written = await runStorage.writeSnapshot(
         pruneSnapshot ? pruneSnapshot({ snapshot: runningSnapshot, workflowStatus: 'running' }) : runningSnapshot,
         resourceId,
+        trigger
+          ? { expectedLastTriggerEventId: appliedTriggerEventIds.at(-1) ?? null, requireStoredRun: !!header }
+          : undefined,
       );
+      if (!written) {
+        this.mastra.getLogger()?.debug('Ignoring a repeated workflow trigger: another delivery applied it first', {
+          workflowId,
+          runId,
+          eventId,
+        });
+        return;
+      }
 
       if (parentWorkflow) {
         const parentStorage = this.#runStorage(parentWorkflow.workflowId, parentWorkflow.runId);

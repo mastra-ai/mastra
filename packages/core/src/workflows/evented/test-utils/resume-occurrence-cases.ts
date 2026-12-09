@@ -459,6 +459,195 @@ export function describeResumeOccurrenceCases({
       20_000,
     );
 
+    /**
+     * Holds the first write of `runId` that applies a resume or time travel event (COR-1669), as a
+     * copy of the event that read the run, found the event not applied, and stalled before its
+     * write. `lateWrite` resolves with the run as stored right after the held write lands.
+     */
+    async function stallTriggerWrite(workflowName: string) {
+      const store = (await storage.getStore('workflows'))!;
+      const method = storageVersion === 1 ? 'persistWorkflowSnapshot' : 'writeWorkflowRunCheckpoint';
+      const write = (store[method] as (args: any) => Promise<any>).bind(store);
+      const stalled = deferred();
+      const release = deferred();
+      let resolveLateWrite!: (snapshot: any) => void;
+      const lateWrite = new Promise<any>(resolve => {
+        resolveLateWrite = resolve;
+      });
+      const state = { runId: '', held: false };
+      const spy = vi.spyOn(store, method).mockImplementation(async (args: any) => {
+        const header = storageVersion === 1 ? args.snapshot : args.header;
+        if (
+          !state.held &&
+          args.runId === state.runId &&
+          header?.status === 'running' &&
+          header?.appliedTriggerEventIds?.length
+        ) {
+          state.held = true;
+          stalled.resolve();
+          await release.promise;
+          try {
+            return await write(args);
+          } finally {
+            resolveLateWrite(await store.loadWorkflowSnapshot({ workflowName, runId: state.runId }));
+          }
+        }
+        return write(args);
+      });
+      return {
+        store,
+        stalled,
+        lateWrite,
+        watch: (runId: string) => {
+          state.runId = runId;
+        },
+        release: () => release.resolve(),
+        restore: () => {
+          release.resolve();
+          spy.mockRestore();
+        },
+      };
+    }
+
+    // COR-1669. The resume event delivered twice at once: the first copy reads the run, finds the
+    // event not applied, and stalls before its write. The second copy applies it and the run goes
+    // on. When the first copy wakes up, after the run finished or while it is still in a later
+    // step, its write must not put the run back as it read it.
+    it.each(['finished', 'mid-run'] as const)(
+      'keeps the progress of a resumed run when a stalled copy of the resume event writes late (%s)',
+      async when => {
+        const wf = linearWorkflow();
+        await withHost({ [wf.workflow.id]: wf.workflow }, async ({ driver }) => {
+          const stall = await stallTriggerWrite(wf.workflow.id);
+          try {
+            const run = await wf.workflow.createRun();
+            expect(await run.start({ inputData: { n: 0 } })).toMatchObject({ status: 'suspended' });
+            stall.watch(run.runId);
+            if (when === 'mid-run') wf.arm('next');
+            const from = driver.events.length;
+            const result = run.resume({ step: 'gate', resumeData: { ok: true } });
+            await stall.stalled.promise;
+            const trigger = driver.events
+              .slice(from)
+              .find(event => event.type === 'workflow.resume' && event.runId === run.runId)!;
+            // The pubsub hands the same event to another worker, which applies it.
+            await driver.redeliverEvent(trigger);
+
+            if (when === 'mid-run') {
+              await wf.entered.next.promise;
+              stall.release();
+              const stored = (await stall.lateWrite) as { status?: string; context?: Record<string, any> } | null;
+              expect({
+                run: stored?.status,
+                gate: stored?.context?.gate?.status,
+                after: stored?.context?.after?.status,
+              }).toEqual({
+                run: 'running',
+                gate: 'success',
+                after: 'success',
+              });
+              wf.held.next.resolve();
+              expect(await result).toMatchObject({ status: 'success', result: { n: 2 } });
+            } else {
+              expect(await result).toMatchObject({ status: 'success', result: { n: 2 } });
+              // The stalled copy is still inside its handler, so wait on the stored run instead of draining.
+              await expect
+                .poll(
+                  async () =>
+                    (await stall.store.loadWorkflowSnapshot({ workflowName: wf.workflow.id, runId: run.runId }))
+                      ?.status,
+                )
+                .toBe('success');
+              stall.release();
+              expect((await stall.lateWrite)?.status).toBe('success');
+            }
+            await drainHandlers();
+
+            const snapshot = await stall.store.loadWorkflowSnapshot({ workflowName: wf.workflow.id, runId: run.runId });
+            const stored = snapshot?.context as Record<string, any> | undefined;
+            expect({
+              run: snapshot?.status,
+              gate: stored?.gate?.status,
+              after: stored?.after?.status,
+              next: stored?.next?.status,
+            }).toEqual({ run: 'success', gate: 'success', after: 'success', next: 'success' });
+            expect(wf.calls).toEqual({ gate: 1, after: 1, next: 1 });
+          } finally {
+            stall.restore();
+            wf.releaseAll();
+          }
+        });
+      },
+      20_000,
+    );
+
+    // COR-1669. A workflow that declines its finished snapshot has its run deleted when it ends. A
+    // copy of the resume or time travel event that comes after that must not create the run again
+    // and run its steps a second time: neither a copy that read the run and stalled before its
+    // write, nor one delivered again after the run was deleted.
+    it.each([
+      ['resume', 'stalled'],
+      ['resume', 'redelivered'],
+      ['time travel', 'stalled'],
+      ['time travel', 'redelivered'],
+    ] as const)(
+      'keeps a finished run whose snapshot was declined deleted when a copy of its %s event comes late (%s)',
+      async (kind, mode) => {
+        const wf = linearWorkflow({
+          options: { shouldPersistSnapshot: ({ workflowStatus }) => workflowStatus !== 'success' },
+        });
+        await withHost({ [wf.workflow.id]: wf.workflow }, async ({ driver }) => {
+          const stall = await stallTriggerWrite(wf.workflow.id);
+          const loadRun = () => stall.store.loadWorkflowSnapshot({ workflowName: wf.workflow.id, runId: run.runId });
+          const run = await wf.workflow.createRun();
+          try {
+            expect(await run.start({ inputData: { n: 0 } })).toMatchObject({ status: 'suspended' });
+            if (mode === 'stalled') stall.watch(run.runId);
+            const from = driver.events.length;
+            const result =
+              kind === 'resume'
+                ? run.resume({ step: 'gate', resumeData: { ok: true } })
+                : run.timeTravel({ step: 'gate', resumeData: { ok: true } });
+            const trigger = () =>
+              driver.events
+                .slice(from)
+                .find(event =>
+                  kind === 'resume'
+                    ? event.type === 'workflow.resume' && event.runId === run.runId
+                    : event.type === 'workflow.start' && event.runId === run.runId && event.data.timeTravel,
+                )!;
+            if (mode === 'stalled') {
+              await stall.stalled.promise;
+              // The pubsub hands the same event to another worker, which applies it.
+              await driver.redeliverEvent(trigger());
+            }
+            expect(await result).toMatchObject({ status: 'success', result: { n: 2 } });
+            await expect.poll(loadRun).toBeNull();
+
+            if (mode === 'stalled') {
+              stall.release();
+              expect(await stall.lateWrite).toBeNull();
+            } else {
+              await driver.redeliverEvent(trigger());
+            }
+            await drainHandlers();
+
+            expect(await loadRun()).toBeNull();
+            expect(wf.calls).toEqual({ gate: 1, after: 1, next: 1 });
+            const ends = driver.events.filter(
+              event =>
+                event.type === 'workflow.end' && event.runId === run.runId && event.data.workflowId === wf.workflow.id,
+            );
+            expect(ends).toHaveLength(1);
+          } finally {
+            stall.restore();
+            wf.releaseAll();
+          }
+        });
+      },
+      20_000,
+    );
+
     // A step after a resume delivered again after it finished, while the run is still in the next
     // step. The workflow declines running snapshots, so the finished-step check cannot tell and
     // only the guard decides. With the event's own ID the guard refuses it. Under a new ID it is
@@ -573,6 +762,65 @@ export function describeResumeOccurrenceCases({
         }
       });
     }, 20_000);
+
+    // COR-1669 after a time travel: the time travel event delivered twice at once, the first copy
+    // stalling between its check and its write.
+    it.each(['finished', 'mid-run'] as const)(
+      'keeps the progress of a time-travelled run when a stalled copy of the time travel event writes late (%s)',
+      async when => {
+        const wf = plainWorkflow();
+        await withHost({ [wf.workflow.id]: wf.workflow }, async ({ driver }) => {
+          const stall = await stallTriggerWrite(wf.workflow.id);
+          try {
+            const run = await wf.workflow.createRun();
+            expect(await run.start({ inputData: { n: 0 } })).toMatchObject({ status: 'success' });
+            stall.watch(run.runId);
+            if (when === 'mid-run') wf.arm('next');
+            const from = driver.events.length;
+            const result = run.timeTravel({ step: 'first', inputData: { n: 10 } });
+            await stall.stalled.promise;
+            const trigger = driver.events
+              .slice(from)
+              .find(event => event.type === 'workflow.start' && event.runId === run.runId && event.data.timeTravel)!;
+            await driver.redeliverEvent(trigger);
+
+            if (when === 'mid-run') {
+              await wf.entered.next.promise;
+              stall.release();
+              const stored = (await stall.lateWrite) as { status?: string; context?: Record<string, any> } | null;
+              expect({
+                run: stored?.status,
+                first: stored?.context?.first?.output,
+                after: stored?.context?.after?.output,
+              }).toEqual({ run: 'running', first: { n: 11 }, after: { n: 12 } });
+              wf.held.next.resolve();
+              expect(await result).toMatchObject({ status: 'success', result: { n: 13 } });
+            } else {
+              expect(await result).toMatchObject({ status: 'success', result: { n: 13 } });
+              await expect
+                .poll(
+                  async () =>
+                    (await stall.store.loadWorkflowSnapshot({ workflowName: wf.workflow.id, runId: run.runId }))
+                      ?.status,
+                )
+                .toBe('success');
+              stall.release();
+              expect((await stall.lateWrite)?.status).toBe('success');
+            }
+            await drainHandlers();
+
+            const snapshot = await stall.store.loadWorkflowSnapshot({ workflowName: wf.workflow.id, runId: run.runId });
+            expect(snapshot?.status).toBe('success');
+            // Once for the start and once for the time travel.
+            expect(wf.calls).toEqual({ first: 2, after: 2, next: 2 });
+          } finally {
+            stall.restore();
+            wf.releaseAll();
+          }
+        });
+      },
+      20_000,
+    );
 
     /**
      * gate suspends; once resumed its first attempt fails and the retry succeeds. `suspendData`
