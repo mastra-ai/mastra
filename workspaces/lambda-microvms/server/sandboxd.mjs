@@ -597,12 +597,12 @@ async function fsOp(b) {
 }
 
 /**
- * A copy that never replaces or merges into what is at `dest`, on any Node 24: fs.cp's errorOnExist refuses an existing
- * destination directory only from 24.14.0 (24.13.0 merges into it). A directory is claimed first (mkdir fails with EEXIST,
- * atomically) and filled entry by entry, each new inside it; it is removed again if the copy fails. A symlink is copied
- * as a link (symlink(2) fails with EEXIST), and a file with COPYFILE_EXCL.
+ * A copy that never replaces or merges into what is at `dest`, even one that appeared after the caller checked it was
+ * free (fs.cp merges into an existing destination directory on Node 24.13.0 and earlier). A directory is claimed first
+ * (mkdir fails with EEXIST, atomically) and filled entry by entry, each new inside it; it is removed again if the copy
+ * fails. A symlink is copied as a link (symlink(2) fails with EEXIST), and a file with COPYFILE_EXCL.
  */
-async function copyNoReplace(src, dest, { recursive = true, verbatimSymlinks = false } = {}) {
+export async function copyNoReplace(src, dest, { recursive = true, verbatimSymlinks = false } = {}) {
   const st = await fs.promises.lstat(src);
   if (st.isSymbolicLink()) {
     // As fs.cp copies one: a relative target is resolved against the source unless kept verbatim (a move).

@@ -9,6 +9,7 @@ import path from 'node:path';
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 import {
   commandForLog,
+  copyNoReplace,
   evictFinished,
   excludedBy,
   grepFiles,
@@ -366,17 +367,16 @@ describe('sandboxd over HTTP', () => {
     fs.rmSync(tmp, { recursive: true, force: true });
   });
 
-  it('refuses to copy a directory onto an existing one without overwriting, and leaves it as it was', async () => {
+  it('never merges a copy into a destination directory that appeared after the existence check', async () => {
+    // sandboxd checks the destination is free before it copies; one created between that check and the copy must still
+    // be refused, not merged into (fs.cp merges on Node 24.13.0 and earlier). The helper is called with the destination
+    // already there, as it would find one that appeared meanwhile. A regression guard: this Node's fs.cp refuses too.
     const src = path.join(tmp, 'src');
     fs.mkdirSync(path.join(src, 'sub'), { recursive: true });
     fs.writeFileSync(path.join(src, 'sub', 'f'), 'new');
     const dest = path.join(tmp, 'dest');
     fs.mkdirSync(path.join(dest, 'other'), { recursive: true });
-    const r = await api('/v1/fs/op', {
-      method: 'POST',
-      body: JSON.stringify({ op: 'copy', src, dest, recursive: true }),
-    });
-    expect(r.status).toBe(409);
+    await expect(copyNoReplace(src, dest)).rejects.toMatchObject({ code: 'EEXIST' });
     expect(fs.readdirSync(dest)).toEqual(['other']);
   });
 
