@@ -293,6 +293,12 @@ export type BaseServerOptions = {
   /** Whether to enable progress tracking (default: false) */
   enableProgressTracking?: boolean;
   /**
+   * Total time in milliseconds a progress-tracked tool call may run, however much progress it
+   * reports. Defaults to the greater of five minutes and the server's `timeout`, so enabling
+   * progress tracking never shortens a call's timeout.
+   */
+  progressMaxTotalTimeout?: number;
+  /**
    * Returns the W3C `traceparent`, `tracestate` and `baggage` values to attach
    * to each outgoing MCP request's `_meta`.
    *
