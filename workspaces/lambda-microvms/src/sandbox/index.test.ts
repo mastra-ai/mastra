@@ -995,6 +995,29 @@ describe('LambdaMicrovmSandbox when the VM ends', () => {
     expect(fs.readFileSync(f, 'utf8')).toBe('one\ntwo\n');
   });
 
+  it("doesn't resend a change once sandboxd may have forgotten its request id, after the endpoint's 403", async () => {
+    const sandbox = make();
+    await sandbox.start();
+    const f = path.join(tmp, 'log.txt');
+    await sandbox.filesystem.writeFile(f, 'one\n');
+    // The first attempt gets the endpoint's 403, and the fresh token comes six minutes later.
+    aws.expireTokens();
+    const now = Date.now.bind(Date);
+    let offset = 0;
+    vi.spyOn(Date, 'now').mockImplementation(() => now() + offset);
+    const send = aws.client.send.bind(aws.client);
+    vi.spyOn(aws.client, 'send').mockImplementation((async (cmd: { constructor: { name: string } }) => {
+      if (cmd.constructor.name === 'CreateMicrovmAuthTokenCommand') offset = 6 * 60_000;
+      return send(cmd as never);
+    }) as never);
+    try {
+      await expect(sandbox.filesystem.appendFile(f, 'two\n')).rejects.toMatchObject({ code: 'EUNKNOWN' });
+    } finally {
+      vi.restoreAllMocks();
+    }
+    expect(fs.readFileSync(f, 'utf8')).toBe('one\n');
+  });
+
   it('does not send a write with expectedMtime to a new VM once it may have reached the ended one', async () => {
     const sandbox = make({ unresponsiveTimeoutMs: 1 });
     await sandbox.start();

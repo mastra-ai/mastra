@@ -328,12 +328,14 @@ export class Endpoint {
     // sent again after a cut connection (a spawn, an append, a stdin write, a move) never runs twice on this VM.
     const requestId = method === 'GET' ? undefined : randomUUID();
     const firstSentAt = Date.now();
-    for (;;) {
+    for (let attempt = 0; ; attempt++) {
       const headers: Record<string, string> = {
         'X-aws-proxy-auth': await this.token(freshToken),
         'X-aws-proxy-port': String(API_PORT),
         ...(requestId ? { 'x-mastra-request-id': requestId } : {}),
       };
+      // Every resend (after a resume, a fresh token or a throttle), with the token in hand: right before it goes.
+      if (attempt > 0) this.#replayable(requestId, firstSentAt);
       let body: RequestInit['body'];
       if (opts.json !== undefined) {
         headers['content-type'] = 'application/json';
@@ -364,7 +366,6 @@ export class Endpoint {
         resumed = true;
         if (await this.resumeIfSuspended(opts.signal).catch(err => Promise.reject(maybeDelivered(err)))) {
           await this.onResumed?.();
-          this.#replayable(requestId, firstSentAt);
           continue;
         }
         throw maybeDelivered(await this.unanswered(e));
@@ -377,7 +378,6 @@ export class Endpoint {
         resumed = true;
         if (await this.resumeIfSuspended(opts.signal)) {
           await this.onResumed?.();
-          this.#replayable(requestId, firstSentAt);
           continue;
         }
         // Not suspended, and not ended either (resumeIfSuspended throws MicrovmGoneError then, which is retried on a new
