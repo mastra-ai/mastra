@@ -1535,6 +1535,11 @@ export class AgentController<TState = {}> {
       setMetadata: ({ threadId, key, value }) => this.writeThreadMetadataValue({ threadId, key, value }),
       deleteMetadata: ({ threadId, key }) => this.removeThreadMetadataValue({ threadId, key }),
       setMetadataValues: ({ threadId, values }) => this.writeThreadMetadataValues(threadId, values),
+      getStorageMetadata: async ({ threadId }) => {
+        if (!this.#resolveStorage()) return undefined;
+        const thread = await (await this.getMemoryStorage()).getThreadById({ threadId });
+        return thread ? ((thread.metadata as Record<string, unknown> | undefined) ?? {}) : null;
+      },
       hasStorage: () => !!this.#resolveStorage(),
       saveThread: ({ thread }) => this.persistThreadRow(session, thread),
       deleteThread: ({ threadId, requestContext }) => this.deleteThreadRow({ session, threadId, requestContext }),

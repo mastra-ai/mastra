@@ -164,6 +164,23 @@ function setup(engine: 'plain' | 'evented') {
   return { host, callTool, stop, storage };
 }
 
+/** Mark a thread as a ready shared-history branch, which controller storage refuses to read directly. */
+async function markReadyBranch(storage: InMemoryStore, threadId: string) {
+  const memory = (await storage.getStore('memory'))!;
+  const row = (await memory.getThreadById({ threadId }))!;
+  await memory.saveThread({
+    thread: {
+      ...row,
+      metadata: {
+        ...row.metadata,
+        [MASTRA_THREAD_BRANCH_METADATA_KEY]: { state: 'ready', parentThreadId: 'root' },
+        [MASTRA_THREAD_BRANCH_PARENT_METADATA_KEY]: 'root',
+        [MASTRA_THREAD_BRANCH_STATE_METADATA_KEY]: 'ready',
+      },
+    },
+  });
+}
+
 /** A broker connection that sends each event as JSON, as a real broker does, so no live object crosses it. */
 function overTheWire(pubsub: PubSub, onEvent?: (event: { data?: unknown }) => void): PubSub {
   const publish = pubsub.publish.bind(pubsub);
@@ -368,25 +385,37 @@ describe.each(['plain', 'evented'] as const)('a host with the session already lo
     try {
       const session = await (await env.host()).createSession({ id: 's', ownerId: 'o', resourceId: 'r' });
       const threadId = session.thread.requireId();
+      await markReadyBranch(env.storage, threadId);
       const memory = (await env.storage.getStore('memory'))!;
-      const row = (await memory.getThreadById({ threadId }))!;
-      await memory.saveThread({
-        thread: {
-          ...row,
-          metadata: {
-            ...row.metadata,
-            [MASTRA_THREAD_BRANCH_METADATA_KEY]: { state: 'ready', parentThreadId: 'root' },
-            [MASTRA_THREAD_BRANCH_PARENT_METADATA_KEY]: 'root',
-            [MASTRA_THREAD_BRANCH_STATE_METADATA_KEY]: 'ready',
-          },
-        },
-      });
 
       await session.state.set({ yolo: false });
 
       const saved = (await memory.getThreadById({ threadId }))!.metadata ?? {};
       const snapshots = Object.entries(saved).filter(([key]) => key.startsWith('sessionPreferences_'));
       expect(snapshots.map(([, snapshot]) => (snapshot as { yolo?: boolean }).yolo)).toEqual([false]);
+    } finally {
+      await env.stop();
+    }
+  }, 30_000);
+
+  it('keeps Auto-approve off when the host turning it off has a clock behind the last save', async () => {
+    const env = setup(engine);
+    try {
+      const onA = await (await env.host()).createSession({ id: 's', ownerId: 'o', resourceId: 'r' });
+      const threadId = onA.thread.requireId();
+      const onB = await (await env.host()).createSession({ id: 's', ownerId: 'o', resourceId: 'r', threadId });
+      // Both hosts start from the same snapshot, and a clock behind it makes their save counters tie.
+      const clock = vi.spyOn(Date, 'now').mockReturnValue(1);
+      try {
+        await onA.state.set({ yolo: false });
+        await onA.state.set({ yolo: true });
+        await onB.state.set({ smartEditing: false });
+        await onB.state.set({ yolo: false });
+      } finally {
+        clock.mockRestore();
+      }
+
+      expect(await env.callTool(onA)).toBe('asked');
     } finally {
       await env.stop();
     }
@@ -465,6 +494,24 @@ describe.each(['plain', 'evented'] as const)('a host with the session already lo
       await onB.permissions.setForTool({ toolName: 'lookup', policy: 'ask' });
 
       expect(await env.callTool(onA)).toBe('asked');
+    } finally {
+      await env.stop();
+    }
+  }, 30_000);
+
+  it('picks up a tool rule another host saved on a branch thread', async () => {
+    const env = setup(engine);
+    try {
+      const onA = await (await env.host()).createSession({ id: 's', ownerId: 'o', resourceId: 'r' });
+      const threadId = onA.thread.requireId();
+      await onA.state.set({ yolo: false });
+      const onB = await (await env.host()).createSession({ id: 's', ownerId: 'o', resourceId: 'r', threadId });
+      await markReadyBranch(env.storage, threadId);
+      await onB.permissions.setForTool({ toolName: 'lookup', policy: 'allow' });
+
+      // What a turn start or resume runs; a turn itself can't run on this hand-made branch.
+      await onA.thread.refreshSessionPreferences();
+      expect(onA.permissions.getRules().tools.lookup).toBe('allow');
     } finally {
       await env.stop();
     }

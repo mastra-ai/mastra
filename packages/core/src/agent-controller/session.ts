@@ -465,6 +465,12 @@ export interface ThreadDataStore {
    * keys include it so two controllers sharing storage and a session ID keep separate preferences.
    */
   controllerId?: string;
+  /**
+   * A thread's metadata from the controller's own row, read the way metadata writes read it, so a
+   * shared-history branch works too. Null when the row is missing; undefined when the controller has
+   * no storage of its own.
+   */
+  getStorageMetadata?(input: { threadId: string }): Promise<Record<string, unknown> | null | undefined>;
   /** {@link listThreads} against the controller's own storage, bypassing a per-caller memory. */
   listStorageThreads?(input: {
     resourceId?: string;
@@ -829,7 +835,9 @@ export class SessionThread {
     const sessionId = this.#owner.identity.getId();
     const keys = this.#sessionPreferenceKeys();
     const unsaved = new Map(this.#unsavedPreferences);
-    this.#sessionPreferencesSavedAt = Math.max(Date.now(), this.#sessionPreferencesSavedAt + 1);
+    // Later than the stored snapshot too, so a host whose clock is behind still saves its change as newest.
+    const storedAt = carried ? Math.max(carried.savedAt, ...Object.values(carried.savedAts ?? {})) : 0;
+    this.#sessionPreferencesSavedAt = Math.max(Date.now(), this.#sessionPreferencesSavedAt + 1, storedAt + 1);
     const savedAt = this.#sessionPreferencesSavedAt;
     const snapshot: Record<string, unknown> = {};
     const savedAts: Record<string, number> = {};
@@ -955,8 +963,12 @@ export class SessionThread {
       if (threadId && store?.hasStorage()) {
         try {
           const mark = this.#owner.__grantReadMark();
-          const thread = await (store.getStorageById ?? store.getById)({ threadId });
-          if (thread) row = { metadata: thread.metadata as Record<string, unknown> | undefined, mark };
+          const stored = await store.getStorageMetadata?.({ threadId });
+          const metadata =
+            stored !== undefined
+              ? stored
+              : (((await this.#loadThreadRow({ threadId }))?.metadata as Record<string, unknown> | undefined) ?? null);
+          if (metadata) row = { metadata, mark };
         } catch {
           // Keep the rules and grants this host already has.
         }
