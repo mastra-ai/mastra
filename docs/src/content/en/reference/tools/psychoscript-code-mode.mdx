@@ -199,7 +199,7 @@ Counts and durations must be positive integers. `maxResultBytes`, `maxOutputByte
 
 | Global | Description |
 | - | - |
-| `tools` | `tools["<name>"](input)`, or `tools.<name>(input)` for identifier names, calls a tool and returns a promise. The input crosses as JSON: functions are dropped and promises are awaited. The program receives the tool's output, or what its `toModelOutput` returns when it defines one. A `json` or `text` value is unwrapped, and an `error-text` or `error-json` value is thrown. |
+| `tools` | `tools.<name>(input)`, or `tools["<name>"](input)` for names that aren't valid identifiers, calls a tool and returns a promise. The input crosses as JSON: functions are dropped and promises are awaited. The program receives the tool's output, or what its `toModelOutput` returns when it defines one. A `json` or `text` value is unwrapped, and an `error-text` or `error-json` value is thrown. |
 | `describe(name)` | Returns `{ name, description, signature, input, output }`. `input` and `output` are TypeScript-like type strings, and `output` is `unknown` for a tool with `toModelOutput`. Throws for an unknown name. |
 | `search(query, limit?)` | Returns `{ name, description }[]` for tools matching the keywords, best first. `limit` defaults to 10, at most 50. |
 | `console` | `log`, `info`, `debug`, `warn`, and `error` write to `logs`. `warn` and `error` lines start with `[warn]` and `[error]`. |

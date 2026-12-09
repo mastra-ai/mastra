@@ -115,7 +115,7 @@ Nested approval and `suspend()` need an agent run. When you call the tool's `exe
 
 The tool's input is `{ code: string }`. The program has these globals:
 
-- `tools["<name>"](input)`, or `tools.<name>(input)` for names that are valid identifiers, calls a tool with the same input and output as a direct call. The call runs the tool's full `execute` path, with its validation, request context, workspace, tracing, and abort signal.
+- `tools.<name>(input)`, or `tools["<name>"](input)` for names that aren't valid identifiers, calls a tool with the same input and output as a direct call. The call runs the tool's full `execute` path, with its validation, request context, workspace, tracing, and abort signal.
 - `describe(name)` returns a tool's input and output types. Tool definitions sent to the model carry no output schema, so this is how a program learns the output shape.
 - `search(query)` finds tools by keyword in their names and descriptions.
 - `console.log`, `info`, `debug`, `warn`, and `error` write to the result's `logs`.

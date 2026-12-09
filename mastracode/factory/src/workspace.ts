@@ -26,6 +26,7 @@ import { redactCredentials } from './environment/build.js';
 import { recordedHeadResolver } from './environment/heads.js';
 import type { EnvironmentHeads } from './environment/heads.js';
 import { groupRepositoryIds, groupedRepositoryAccess } from './environment/repository-access.js';
+import { cloneFailureMessage } from './environment/repository-results.js';
 import { environmentSandboxContext, resolveProjectEnvironment } from './environment/session-environment.js';
 import type { SessionEnvironment, SessionEnvironmentRepo } from './environment/session-environment.js';
 import type { GithubIntegration } from './integrations/github/integration.js';
@@ -56,22 +57,30 @@ import {
   sandboxBuildContext,
 } from './sandbox/sandbox-env.js';
 import {
+  clearFailedSetupCommands,
+  clearFailedSetupMarkers,
   createEnvironmentSetupHook,
   createSessionSetupHook,
+  dropFailedSetupMarkersOnNextStart,
   evictSessionSandbox,
   getSessionSandbox,
   hasFailedSetupCommand,
   readCheckoutHeads,
   recordFailedSetupCommand,
   resolveSessionWorkdir,
+  seedSessionSandboxVmId,
+  swapSessionSandboxVmId,
+  takeFailedSetupMarkerDrop,
 } from './sandbox/session-sandbox.js';
 import type { FactorySandboxContext, SessionEnvironmentGate, SessionSetupGate } from './sandbox/session-sandbox.js';
 import { repositoryDirectoryName } from './sandbox/workdir.js';
 import {
+  beginSessionEnvironmentBoot,
   clearSessionEnvironment,
   recordSessionEnvironment,
   setSessionEnvironmentBuildNote,
   setSessionEnvironmentNote,
+  setSessionSandboxNote,
 } from './session/environment-state-processor.js';
 import type { SessionEnvironmentRepositoryState } from './session/environment-state-processor.js';
 import type { FactoryProject, FactoryProjectsStorage } from './storage/domains/projects/base.js';
@@ -88,12 +97,6 @@ const WORKSPACE_ID_PREFIX = 'mfw';
 const GITHUB_TOKEN_REFRESH_AFTER_MS = 30 * 60_000;
 const isGithubTokenStale = (registration: { tokenIssuedAt: number; patInstalled: boolean }): boolean =>
   !registration.patInstalled && Date.now() - registration.tokenIssuedAt >= GITHUB_TOKEN_REFRESH_AFTER_MS;
-/** What the agent and the repositories page say about a repository the environment build couldn't clone; never a credential. */
-function cloneFailureMessage(gitError: string): string {
-  return redactCredentials(
-    `The environment build couldn't clone this repository, so its setup command didn't run: ${gitError}`,
-  );
-}
 
 /** The Factory UI renders plans only from `.artifacts/`, so every session writes them there. */
 export const FACTORY_PLANS_DIR = '.artifacts/plans';
@@ -1209,12 +1212,70 @@ export function createWorkspaceFactory(options: CreateWorkspaceFactoryOptions = 
               return spawn(...args);
             };
           }
+          seedSessionSandboxVmId(session.id, session.sandboxId ?? null);
+          // Recreate stores an empty workdir. A local sandbox keeps its disk,
+          // so the first start after it drops the old failure markers. Only
+          // that start: later ones must keep the markers this instance wrote.
+          // A Reset or Recreate in this process asks for the same through
+          // `takeFailedSetupMarkerDrop`, but a Recreate run by another process
+          // leaves only the empty workdir behind, so both are needed.
+          let dropFailureMarkers = !session.sandboxWorkdir;
           // Attached inside the construction closure, so exactly once per
           // instance: `constructSessionEntry` runs on every open and would
           // stack a wrapper per call. Factory's setup runs first: a hook the
           // callback installed itself expects a prepared workspace.
           sandbox.setOnStart(previous => async args => {
             recordSandboxAcquired(args.sandbox, args.outcome);
+            // A retired instance, such as one built from a row read before a
+            // Recreate or one whose start settles after the Recreate gave up
+            // waiting, changes nothing the current workspace relies on: not
+            // the last VM id, the note, the failed commands or their markers.
+            if (workspaceRegistry.generation(session.sessionId) === workspaceGeneration) {
+              // A created start on a different VM from the last one means the
+              // old VM's files may be gone; a reconnect or a first start is not news.
+              const previousVmId = swapSessionSandboxVmId(session.id, args.sandbox.sandboxId);
+              const replaced =
+                args.outcome === 'created' && previousVmId !== null && args.sandbox.sandboxId !== previousVmId;
+              if (replaced) {
+                console.warn('[Mastra Factory] Session sandbox was replaced by a new VM', {
+                  orgId: session.orgId,
+                  sessionId: session.sessionId,
+                  previousSandboxId: previousVmId,
+                  sandboxId: args.sandbox.sandboxId,
+                });
+              }
+              setSessionSandboxNote(
+                session.sessionId,
+                replaced
+                  ? 'Your sandbox now runs on a different VM from its last start, and files from the old VM may be gone. Before you continue, check your working tree with git status and confirm that your unpushed commits are still there. Processes you started earlier are no longer running.'
+                  : null,
+                // Tells two replacements in a row apart; only its digest reaches the cache key.
+                args.sandbox.sandboxId,
+              );
+              // Failures recorded against an earlier VM say nothing about a
+              // created one. The setup hook reloads those its markers still record.
+              if (args.outcome === 'created') clearFailedSetupCommands(session.id);
+              // Before the setup hook reads the markers back. Only a sandbox
+              // whose workdir is known before setup, a local one, can carry
+              // markers from before; a remote VM after a Recreate is empty.
+              // A removal that fails is asked of the next start again, and
+              // the request ends once one succeeds, so later starts keep the
+              // failures they record. A successful one also forgets what an
+              // earlier start read back from those markers.
+              if (takeFailedSetupMarkerDrop(session.id) || dropFailureMarkers) {
+                dropFailureMarkers = false;
+                if (sessionEntry.workdir) {
+                  const removed = await clearFailedSetupMarkers(sessionEntry);
+                  // A Recreate during the removal retires this start; the
+                  // failed commands and a queued drop then belong to the
+                  // replacement workspace.
+                  if (workspaceRegistry.generation(session.sessionId) === workspaceGeneration) {
+                    if (removed) clearFailedSetupCommands(session.id);
+                    else dropFailedSetupMarkersOnNextStart(session.id);
+                  }
+                }
+              }
+            }
             if (args.outcome === 'created' && builtHeads && sessionEnvironment) {
               options.onSandboxCreated?.(sessionEnvironment.project);
             }
@@ -1770,6 +1831,7 @@ export function createWorkspaceFactory(options: CreateWorkspaceFactoryOptions = 
             // agent what happens next. Infra failures (transport, clone)
             // rethrow untouched and retry in full.
             recordFailedSetupCommand(session.id, projectRepository.setupCommand);
+            await gate.markSetupFailed();
             throw new SetupCommandError(
               `${setupError.message}. The sandbox stays usable: this setup command is skipped for the rest of the session — retry your command, then fix the setup command in the repository settings or run it manually.`,
               setupError.code,
@@ -1779,13 +1841,17 @@ export function createWorkspaceFactory(options: CreateWorkspaceFactoryOptions = 
         }
       }
     };
-    // The environment boot: the session's own repository keeps today's path
-    // (materialize, session branch, gated setup); every other environment
-    // repository is materialized beneath the workspace root, synced by the
-    // conservative remote rule, and set up behind its own marker. A failure
-    // on a secondary repository is logged and the boot continues, so one
-    // broken link never wedges the whole environment. The workspace setup
-    // command runs last, once, and is fatal like the template build.
+    /**
+     * The environment boot: the session's own repository keeps today's path
+     * (materialize, session branch, gated setup); every other environment
+     * repository is materialized beneath the workspace root, synced by the
+     * conservative remote rule, and set up behind its own marker. A failure
+     * on a secondary repository is logged and the boot continues, so one
+     * broken link never wedges the whole environment. The workspace setup
+     * command runs last, once, and is fatal like the template build. The
+     * recorded state carries each repository's stored change request URL,
+     * read while the setup work runs.
+     */
     const runSessionEnvironmentSetup = async (target: SessionSandbox, gate: SessionEnvironmentGate): Promise<void> => {
       const repos = environment!.repos;
       const primaryDir = `${gate.root}/${repositoryDirectoryName(repoFullName)}`;
@@ -1797,6 +1863,26 @@ export function createWorkspaceFactory(options: CreateWorkspaceFactoryOptions = 
       // session: the boot that ran it recorded the real error on the link.
       const repeated = new Set<string>();
       let primaryError: unknown;
+      // The change requests the session opened, possibly in another process,
+      // read while the setup work runs and applied before `record()`. The
+      // guard catches a synchronous throw too (a store without the API), so
+      // the read can neither fail nor delay the boot, and a boot that throws
+      // first leaves no rejection unhandled. The boot boundary is set right
+      // before, with no await between, and only for the current workspace,
+      // so a retired boot never drops what the current boot collected.
+      if (workspaceRegistry.generation(session.sessionId) === workspaceGeneration) {
+        beginSessionEnvironmentBoot(session.sessionId);
+      }
+      const storedRepositories = Promise.resolve()
+        .then(() => storage.sessionRepositories.listBySession({ sessionId: session.sessionId }))
+        .catch(error => {
+          console.warn('[Mastra Factory] Could not read the session change requests; continuing the boot', {
+            orgId: session.orgId,
+            sessionId: session.sessionId,
+            error: error instanceof Error ? error.message : String(error),
+          });
+          return [];
+        });
       // Failed setup still publishes usable state, but a retired boot must
       // never restore cleared state or overwrite its replacement.
       const record = () => {
@@ -1937,6 +2023,7 @@ export function createWorkspaceFactory(options: CreateWorkspaceFactoryOptions = 
           } catch (error) {
             if (!(error instanceof SetupCommandError)) throw error;
             recordFailedSetupCommand(session.id, `${repo.slug}:${repo.setupCommand}`);
+            await entry.gate.markSetupFailed();
             state.setupStatus = 'failed';
             failures.set(repo.slug, error.message);
             console.warn('[Mastra Factory] Environment repository setup command failed; continuing the boot', {
@@ -1993,6 +2080,7 @@ export function createWorkspaceFactory(options: CreateWorkspaceFactoryOptions = 
             } catch (error) {
               if (!(error instanceof SetupCommandError)) throw error;
               recordFailedSetupCommand(session.id, `workspace:${workspaceCommand}`);
+              await gate.workspace.markSetupFailed();
               throw new SetupCommandError(
                 `${error.message}. The sandbox stays usable: the workspace setup command is skipped for the rest of the session. Retry your command, then fix it in the environment settings or run it manually.`,
                 error.code,
@@ -2001,8 +2089,19 @@ export function createWorkspaceFactory(options: CreateWorkspaceFactoryOptions = 
           }
         }
       } finally {
+        // Every boot records the state afresh, so the change requests come
+        // back from the repository rows. A row for another branch is not this
+        // session's. A change request opened in this process during the boot
+        // is merged in by `recordSessionEnvironment`.
+        const rows = await storedRepositories;
+        for (const state of states) {
+          const linkId = repos.find(repo => repo.slug === state.slug)?.projectRepositoryId;
+          const row = rows.find(candidate => candidate.projectRepositoryId === linkId);
+          if (row?.changeRequestUrl && row.branch === session.branch) state.changeRequestUrl = row.changeRequestUrl;
+        }
         record();
-        await recordSetupResults(repos, states, failures, inFlight, repeated, gate.repos);
+        // A template-built session's badges come from its environment build's log.
+        if (!setupOnlyInBuild) await recordSetupResults(repos, states, failures, inFlight, repeated);
       }
       if (primaryError) throw primaryError;
     };
@@ -2010,43 +2109,17 @@ export function createWorkspaceFactory(options: CreateWorkspaceFactoryOptions = 
     // boot. A repository whose setup ran is `configured`; one whose setup or
     // sync failed is `failed` with the redacted message; one with no setup
     // command, whose setup was interrupted, or whose already-failed command
-    // was skipped is left as it was. When setup runs only in the environment
-    // build, the status reports that build: `configured` when its setup
-    // succeeded or it cloned a repository with no setup command, `failed`
-    // when it failed there, and nothing about this session's own sync
-    // failures or a setup the build doesn't have yet.
+    // was skipped is left as it was.
     const recordSetupResults = async (
       repos: SessionEnvironmentRepo[],
       states: SessionEnvironmentRepositoryState[],
       failures: Map<string, string>,
       inFlight: string | undefined,
       repeated: Set<string>,
-      gates: SessionEnvironmentGate['repos'],
     ) => {
       try {
         for (const state of states) {
-          if (state.setupStatus === 'not built') continue;
-          if (state.setupStatus === 'skipped' && !setupOnlyInBuild) continue;
-          if (setupOnlyInBuild) {
-            const repo = repos.find(candidate => candidate.slug === state.slug);
-            const gate = gates.find(candidate => candidate.slug === state.slug)?.gate;
-            if (!repo || !gate || !(gate.setupDone || gate.failedInBuild || gate.cloneFailedInBuild !== undefined)) {
-              continue;
-            }
-            const error =
-              gate.cloneFailedInBuild !== undefined
-                ? cloneFailureMessage(gate.cloneFailedInBuild).slice(-2000)
-                : gate.failedInBuild
-                  ? 'The setup command failed in the environment build.'
-                  : null;
-            await storage.projectRepositories.setBuildStatus({
-              orgId: session.orgId,
-              id: repo.projectRepositoryId,
-              status: error ? 'failed' : 'configured',
-              error,
-            });
-            continue;
-          }
+          if (state.setupStatus === 'not built' || state.setupStatus === 'skipped') continue;
           if (state.slug === inFlight && state.setupStatus !== 'failed') continue;
           if (repeated.has(state.slug)) continue;
           const repo = repos.find(candidate => candidate.slug === state.slug);

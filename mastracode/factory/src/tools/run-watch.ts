@@ -4,6 +4,15 @@ import { toPersistedErrorIdentity } from '@mastra/core/error';
 import type { FactoryRunOutcome } from './reports.js';
 
 type RunEndReason = Extract<AgentControllerEvent, { type: 'agent_end' }>['reason'];
+type StartedMessage = Extract<AgentControllerEvent, { type: 'message_start' }>['message'];
+
+/** Signal metadata key the dispatcher puts on a kickoff, so the run that takes it is reported as a stage's end. */
+export const FACTORY_KICKOFF_METADATA_KEY = 'factoryKickoff';
+
+function isKickoff(message: StartedMessage): boolean {
+  const signal = message.content?.metadata?.signal as { metadata?: Record<string, unknown> } | undefined;
+  return signal?.metadata?.[FACTORY_KICKOFF_METADATA_KEY] !== undefined;
+}
 
 /**
  * Whether a bare yes or no is all a paused tool needs to carry on: its resume data is an
@@ -59,7 +68,10 @@ const ERROR_MESSAGE_LENGTH = 400;
  * typed message, a wake, or a run after a restart. Attached to each Factory
  * session when it is created, so it outlives any one start. A run someone
  * stopped or steered says nothing, and its window carries into the next run,
- * so reports the agent made in it still count.
+ * so reports the agent made in it still count. A run that only carried a note
+ * is treated the same way: core broadcasts a signal saved to an idle thread
+ * (the stage-transition note sent ahead of a kickoff) as a run with no model step.
+ * A completed run that took a board kickoff is reported as `boardStarted`.
  */
 export function observeSessionRunReports(
   session: RunReportSession,
@@ -75,12 +87,33 @@ export function observeSessionRunReports(
 ): () => void {
   let parked: ParkedTool | undefined;
   let lastError: string | undefined;
+  let noted = false;
+  let worked = false;
+  let kickoff = false;
   let since = new Date();
   const settle = (work: Promise<void>) =>
     void work.catch(error => {
       console.warn('[Factory reports] Unable to report on a session run.', error);
     });
   return session.subscribe(event => {
+    if (event.type === 'agent_start') {
+      // Saving a signal also emits its message outside any run, so one seen before this run
+      // started says nothing about it.
+      noted = false;
+      worked = false;
+      return;
+    }
+    if (event.type === 'message_start') {
+      if (event.message.role === 'signal') {
+        noted = true;
+        if (isKickoff(event.message)) kickoff = true;
+      } else if (event.message.role === 'assistant') worked = true;
+      return;
+    }
+    if (event.type === 'usage_update' || event.type === 'tool_start' || event.type === 'tool_end') {
+      worked = true;
+      return;
+    }
     if (event.type === 'tool_suspended' || event.type === 'tool_approval_required') {
       parked = {
         toolName: event.toolName,
@@ -104,16 +137,25 @@ export function observeSessionRunReports(
     }
     if (event.type !== 'agent_end') return;
     const outcome = runOutcome(event.reason, parked, lastError, event.abortReason);
+    const noteOnly = noted && !worked;
+    const boardStarted = kickoff;
     parked = undefined;
     lastError = undefined;
+    noted = false;
+    worked = false;
+    kickoff = false;
     if (!outcome) return;
-    // Not an end: the Factory answers the call and the same run carries on in its window.
-    if (outcome.status === 'blocked' && outcome.toolCallId && answersItself?.(outcome.toolCallId)) return;
+    if (outcome.status === 'done' && noteOnly) return;
+    // Not an end: the Factory answers the call and the same run carries on in its window, kickoff included.
+    if (outcome.status === 'blocked' && outcome.toolCallId && answersItself?.(outcome.toolCallId)) {
+      kickoff = boardStarted;
+      return;
+    }
     // Move the window now, so a run that starts before this report settles is judged on its own;
     // reports made up to the end, including its last millisecond, belong to the run that ended.
     const runSince = since;
     since = new Date(Date.now() + 1);
-    settle(report(outcome, runSince));
+    settle(report(outcome.status === 'done' && boardStarted ? { ...outcome, boardStarted: true } : outcome, runSince));
   });
 }
 
