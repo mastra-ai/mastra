@@ -519,7 +519,24 @@ controller.onSessionCreated(session => {
 })
 ```
 
-Listeners run once per newly materialized session, not for cached sessions returned by later `createSession()` calls. They run only in the current process and aren't persisted events.
+Listeners run once per newly materialized session, not for cached sessions returned by later `createSession()` calls, unless registered with `workerRestore`. They run only in the current process and aren't persisted events.
+
+On the evented engine, a durable step can rebuild the session from the run binding, for example on a worker or when the pubsub copies events as JSON. The rebuilt session starts from `initialState`, so tool hooks in that step don't see state the host set after `createSession()`. Pass `{ workerRestore: true }` to also run a listener on each rebuilt session. The listener's second argument is `{ restored: true }` for a rebuilt session and `{ restored: false }` for one `createSession()` built. Restore listeners run in registration order and are awaited before the step continues, regardless of `blocking`. With a pubsub that delivers across processes, such as Redis Streams, and a workflows store that supports run fencing, such as Postgres, each server rebuilds the session once when it first runs a step of the run, and again after the run suspends and resumes or another server takes it over. With other setups it can rebuild it on every step. The step waits for restore listeners, so keep their work bounded. Use the option only for listeners that restore state from storage. Listeners that track or observe live sessions must not set it, because a rebuilt session isn't live and never reaches `onSessionDeleted()`.
+
+```typescript
+controller.onSessionCreated(
+  async (session, { restored }) => {
+    // Where a run can rebuild the session on every step, reuse a recent read.
+    const project = restored
+      ? await loadProjectCached(session.identity.getId())
+      : await loadProject(session.identity.getId())
+    if (project) await session.state.set({ projectId: project.id })
+  },
+  { blocking: true, workerRestore: true },
+)
+```
+
+`loadProject` and `loadProjectCached` stand for the app's own storage read and its own cache.
 
 Returns: `() => void`
 

@@ -226,8 +226,26 @@ export type BuiltinToolId =
   | 'task_check'
   | 'subagent';
 
-/** Process-local listener notified after AgentController materializes a live session. */
-export type AgentControllerSessionCreatedListener<TState = {}> = (session: Session<TState>) => void | Promise<void>;
+/**
+ * Process-local listener notified after AgentController materializes a live
+ * session, or rebuilds one for a durable step when registered with
+ * `workerRestore`.
+ */
+export type AgentControllerSessionCreatedListener<TState = {}> = (
+  session: Session<TState>,
+  info: AgentControllerSessionCreatedInfo,
+) => void | Promise<void>;
+
+/** Second argument of an {@link AgentControllerSessionCreatedListener}. */
+export interface AgentControllerSessionCreatedInfo {
+  /**
+   * `false` when `createSession()` built a live session. `true` when a durable
+   * step rebuilt the session from its run binding, which only reaches
+   * listeners registered with `workerRestore`. A restored session starts from
+   * `initialState`, is not live, and never reaches `onSessionDeleted()`.
+   */
+  restored: boolean;
+}
 
 /** Options for {@link AgentController.onSessionCreated}. */
 export interface AgentControllerSessionCreatedOptions {
@@ -239,6 +257,22 @@ export interface AgentControllerSessionCreatedOptions {
    * caller awaiting that session's creation.
    */
   blocking?: boolean;
+  /**
+   * Also run this listener when a durable step rebuilds the session, for
+   * example on a worker or after the step's request context was copied
+   * through a pubsub. The rebuilt session starts from `initialState`, so a
+   * listener that restores state from storage makes that state visible to tool
+   * hooks and tools for the step. The listener receives `{ restored: true }`
+   * for a rebuilt session. Restore listeners are awaited in registration order
+   * regardless of `blocking`, and failures are logged, never thrown. With a
+   * pubsub that delivers across processes and a workflows store that supports
+   * run fencing (the Postgres store does), each server rebuilds the session
+   * once per run segment: once when it first runs a step of the run, and again
+   * after the run suspends and resumes or another server takes it over. With
+   * other setups it can be rebuilt on every step. The step waits for restore
+   * listeners, so keep their work bounded. Defaults to `false`.
+   */
+  workerRestore?: boolean;
 }
 
 /** Process-local listener notified after AgentController tears down a live session. */
@@ -1182,7 +1216,10 @@ export interface AgentControllerRequestSession<TState = unknown> {
   ownerId: string;
   /** Currently-selected mode ID */
   modeId: string;
-  /** Currently-selected model ID ('' when none selected yet) */
+  /**
+   * Selected model ID ('' when none selected yet). For a request that belongs to a run, this is
+   * the model selected when the run started: a switch made during the run applies from the next run.
+   */
   modelId: string;
   /**
    * Live session-owned controller state accessors.
@@ -1255,4 +1292,18 @@ export interface AgentControllerRequestContext<TState = unknown> {
 
   /** Get the configured subagent model ID for a specific agent type */
   getSubagentModelId?: (params?: { agentType?: string }) => string | null;
+
+  /**
+   * Values resolved once for the run this request belongs to. A server that runs a later step of
+   * the run, or resumes it, reads back what was set here, so a setting changed while the run is in
+   * progress cannot give its steps different answers. `set` stores the value's JSON copy and throws
+   * for a value that has none. Pins are saved with the run only when set before its first step, for
+   * example from the agent's `model` function. Another run that starts from this run's request
+   * context, such as a woken thread or a subagent run, gets pins of its own. Absent when the request
+   * is not tied to a run, and for runs started before pins were recorded.
+   */
+  runPins?: {
+    get: (key: string) => unknown;
+    set: (key: string, value: unknown) => void;
+  };
 }

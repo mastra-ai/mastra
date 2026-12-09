@@ -449,29 +449,6 @@ export const StickyOverflow: Story = {
   ),
 };
 
-export const WithPagination: Story = {
-  render: function WithPaginationStory() {
-    const [page, setPage] = useState(0);
-
-    return (
-      <DataList columns={COLUMNS}>
-        <RunsHeader />
-        {SAMPLE_RUNS.map(run => (
-          <DataList.RowButton key={run.id} onClick={() => {}}>
-            <RunCells run={run} />
-          </DataList.RowButton>
-        ))}
-        <DataList.Pagination
-          currentPage={page}
-          hasMore={page < 3}
-          onNextPage={() => setPage(current => current + 1)}
-          onPrevPage={() => setPage(current => Math.max(0, current - 1))}
-        />
-      </DataList>
-    );
-  },
-};
-
 export const WithSubheaders: Story = {
   render: () => (
     <DataList columns={COLUMNS}>

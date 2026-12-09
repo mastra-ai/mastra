@@ -12,6 +12,7 @@ import {
   SETUP_FAILED_MARKER_PATH,
   SETUP_MARKER_PATH,
   WORKSPACE_SETUP_MARKER_PATH,
+  guardedSetupCommand,
   repoSetupMarkerPath,
   setupMarkerContent,
 } from '@internal/workspace';
@@ -24,8 +25,9 @@ const otherSha = 'f'.repeat(40);
 
 const markerLine = (path: string, ...commands: string[]) =>
   `RUN mkdir -p "$(dirname "${path}")" && printf '%s' '${setupMarkerContent(commands)}' > "${path}"`;
+// The guarded command's own text is pinned in @internal/workspace's tests; here it just has to be the step.
 const guarded = (dir: string, command: string) =>
-  `RUN ( cd "${dir}" && sh -c '${command}' ) || { mkdir -p ".mastra-sandbox" && grep -qxF -- '${dir}' "${SETUP_FAILED_MARKER_PATH}" 2>/dev/null || printf '%s\\n' '${dir}' >> "${SETUP_FAILED_MARKER_PATH}"; }`;
+  `RUN ${guardedSetupCommand({ repoDir: dir, command: command.replaceAll("'\\''", "'"), continueOnFailure: true })}`;
 
 describe('buildRepoTemplate', () => {
   it('clones under /workspace/<repo>, installs git first, and sets the workdir', () => {

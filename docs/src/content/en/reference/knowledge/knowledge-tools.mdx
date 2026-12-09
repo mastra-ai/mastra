@@ -436,7 +436,7 @@ Knowledge record version conflict: 37c1e879-b328-47a9-9d3c-5788ad35ca2d
 
 ## `knowledge_sequence`
 
-Writes items on a sequence page: a dated log, such as deploys or a channel's messages, or an ordered list, such as the steps of a runbook. An agent edits and removes only the items it wrote. An owner of the scope can also remove another writer's ordinary item. Items that stand for child pages are changed through the page operations of `knowledge_page`, not removed here. Items an importer wrote can't be edited by agents.
+Writes items on a sequence page: a dated log, such as deploys or a channel's messages, or an ordered list, such as the steps of a runbook. An agent edits and removes only the items it wrote. An owner of the scope can also remove another writer's ordinary item. Items that stand for child pages are changed through the page operations of `knowledge_page`, not removed here. Items an importer wrote can't be edited by agents. For a guide to sequences, see [Sequences](/docs/knowledge/sequences).
 
 The run must have an agent ID: it names the item's writer (`agent:<agentId>`) and is part of the item's `externalId`, which Knowledge makes itself. Ownership is per agent ID, not per resource or thread. Runs with the same agent ID can edit and remove that agent's items across resource and thread contexts when those runs have the required scope access. The tool takes no `externalId`, `writtenBy` or author, and refuses a call that passes one.
 

@@ -3,6 +3,7 @@ import { createHash } from 'node:crypto';
 import { supportsNetworking } from '@mastra/core/workspace';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import type { E2BExecLease, E2BExecOptions, E2BExecResult, E2BExecRunner } from './e2b-exec.js';
+import { PlatformFactorySandbox } from './factory-sandbox.js';
 import { commandInCwd, PlatformSandbox } from './sandbox.js';
 import { serializeSandboxTemplate, Template } from './template.js';
 
@@ -920,6 +921,72 @@ describe('PlatformSandbox', () => {
 
       await expect(child._start()).rejects.toMatchObject({ code: 'SANDBOX_REATTACH_FAILED' });
       expect(fetchMock).toHaveBeenCalledTimes(1);
+    });
+
+    it('never provisions after an exec finds the reattached sandbox gone (410)', async () => {
+      // Factory's read-only attach asks for 'required' through the factory
+      // context. A 410 used to drop the id, so the next start provisioned.
+      vi.stubEnv('MASTRA_WORKSPACE_PROXY_URL', 'https://proxy.test');
+      const gone = () =>
+        json({ error: { message: 'Sandbox has been destroyed', type: 'sandbox_destroyed' } }, { status: 410 });
+      const fetchMock = vi
+        .fn()
+        .mockResolvedValueOnce(json({ id: 'sbx_gone', createdAt: '2026-06-26T00:00:00.000Z', destroyedAt: null }))
+        .mockImplementation(async () => gone());
+      const { runner, calls } = fakeExecRunner({ exitCode: 0 });
+      const sandbox = new PlatformFactorySandbox({
+        accessToken: 'sk_test',
+        projectId: 'proj_123',
+        environmentId: 'env_123',
+        fetch: fetchMock,
+        e2bExecRunner: runner,
+        // The context's 'required' must win over a host default that allows a replacement.
+        reattach: 'best-effort',
+      }).create(
+        { sessionId: 'session-1', sandboxId: 'sbx_gone', reattach: 'required', getRepositoryAccess: undefined },
+        {},
+      );
+
+      await expect(sandbox._start()).resolves.toEqual({ outcome: 'connected' });
+      await expect(sandbox.executeCommand('git status')).rejects.toMatchObject({
+        code: 'SANDBOX_REATTACH_FAILED',
+        details: { sandboxId: 'sbx_gone', reason: '410' },
+      });
+      // The next call restarts against the same id and fails again.
+      await expect(sandbox.executeCommand('git status')).rejects.toMatchObject({ code: 'SANDBOX_REATTACH_FAILED' });
+      await expect(sandbox.filesystem.readFile('/a.txt')).rejects.toMatchObject({ code: 'SANDBOX_REATTACH_FAILED' });
+
+      expect(calls).toHaveLength(0);
+      const urls = fetchMock.mock.calls.map(call => String(call[0]));
+      expect(urls.some(url => url.endsWith('/projects/proj_123/sandbox'))).toBe(false);
+      expect(urls.every(url => url.includes('/sandbox/sbx_gone'))).toBe(true);
+    });
+
+    it('never provisions after a file operation finds the reattached sandbox gone (410)', async () => {
+      // File operations mint their lease on their own path, apart from exec.
+      vi.stubEnv('MASTRA_WORKSPACE_PROXY_URL', 'https://proxy.test');
+      const fetchMock = vi
+        .fn()
+        .mockResolvedValueOnce(json({ id: 'sbx_gone', createdAt: '2026-06-26T00:00:00.000Z', destroyedAt: null }))
+        .mockImplementation(async () =>
+          json({ error: { message: 'Sandbox has been destroyed', type: 'sandbox_destroyed' } }, { status: 410 }),
+        );
+      const sandbox = strictSandbox(fetchMock);
+
+      await expect(sandbox._start()).resolves.toEqual({ outcome: 'connected' });
+      await expect(sandbox.filesystem.readFile('/a.txt')).rejects.toMatchObject({
+        code: 'SANDBOX_REATTACH_FAILED',
+        details: { sandboxId: 'sbx_gone', reason: '410' },
+      });
+      expect(String(fetchMock.mock.calls[1]![0])).toBe(
+        'https://proxy.test/v1/e2b/projects/proj_123/sandbox/sbx_gone/exec-lease',
+      );
+      // The next call starts again against the same id and fails there.
+      await expect(sandbox.filesystem.readFile('/a.txt')).rejects.toMatchObject({ code: 'SANDBOX_REATTACH_FAILED' });
+
+      const urls = fetchMock.mock.calls.map(call => String(call[0]));
+      expect(urls.some(url => url.endsWith('/projects/proj_123/sandbox'))).toBe(false);
+      expect(urls.every(url => url.includes('/sandbox/sbx_gone'))).toBe(true);
     });
   });
 

@@ -91,8 +91,8 @@ describe('RootSpanScores', () => {
           const response =
             page === 0
               ? scoresResponse([buildScore({ id: 'score-1' })], true)
-              : scoresResponse([buildScore({ id: 'score-2', scorerId: 'toxicity', scorer: {} })]);
-          return HttpResponse.json({ ...response, pagination: { ...response.pagination, page } });
+              : scoresResponse([buildScore({ id: 'score-2', scorerId: 'toxicity', scorer: {} })], false, 1);
+          return HttpResponse.json(response);
         }),
       );
       renderScores();

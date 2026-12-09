@@ -2293,6 +2293,7 @@ export class Workflow<
       autoRestartActiveRuns: options.autoRestartActiveRuns,
       leaseTtlMs: options.leaseTtlMs,
       publishNestedFinish: options.publishNestedFinish,
+      onSuspendPersisted: options.onSuspendPersisted,
     };
 
     if (!executionEngine) {

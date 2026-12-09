@@ -12,7 +12,14 @@ export {
   CLONE_FAILED_MARKER_DIR,
   repoCloneFailedPath,
   guardedRepoSteps,
+  type GuardedRepoSteps,
   type GuardedRepoStepsOptions,
+  REPO_HELPER_PATH,
+  repoHelperInstallCommand,
+  REPO_RESULT_PREFIX,
+  parseRepoResult,
+  type RepoResult,
+  type RepoResultStep,
 } from './setup-marker';
 export { repoCloneCommand, type RepoCloneCommandOptions } from './repo-clone';
 export {
