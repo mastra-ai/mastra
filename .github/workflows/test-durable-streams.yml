@@ -112,7 +112,7 @@ jobs:
       # Keep --max-workers at 3: each case spawns its own worker processes against the shared
       # Redis and Postgres, so peak concurrency, not file count, is what this job is sized for.
       - name: Run durability tests
-        run: pnpm vitest run --file-parallelism --max-workers=3 src/durable-worker-takeover.test.ts src/durable-worker-takeover-libsql.test.ts src/durable-api-loss.test.ts src/durable-full-restart.test.ts src/plain-run-cross-server.test.ts
+        run: pnpm vitest run --file-parallelism --max-workers=3 src/durable-worker-takeover.test.ts src/durable-worker-takeover-libsql.test.ts src/durable-api-loss.test.ts src/durable-full-restart.test.ts src/plain-run-cross-server.test.ts src/suspend-after-persist-cross-process.test.ts
         working-directory: pubsub/redis-streams
         env:
           NODE_OPTIONS: '--max_old_space_size=8192'

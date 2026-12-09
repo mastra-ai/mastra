@@ -88,6 +88,7 @@ import type {
   UpsertWorkItemResult,
 } from '../storage/domains/work-items/base.js';
 import type { FactoryRunEndReporter } from '../tools/reports.js';
+import { FACTORY_KICKOFF_METADATA_KEY } from '../tools/run-watch.js';
 import { withWorkItemDescription } from '../work-items/description-context.js';
 import { workItemProviderAdapter } from '../work-items/providers/index.js';
 import { decisionOvertaken } from './decision-applicability.js';
@@ -539,6 +540,7 @@ interface DispatcherSession extends SkillSession {
       tagName: string;
       attributes?: { name: string };
       contents: string;
+      metadata?: Record<string, unknown>;
     },
     options: { requestContext: RequestContext; requireDelivery?: boolean },
   ): { accepted: Promise<{ accepted: true; runId?: string; action?: string }> };
@@ -2119,6 +2121,8 @@ export class FactoryDecisionDispatcher {
                 id: deliveryId,
                 ...kickoffSignal,
                 contents: kickoffContents,
+                // Read off the run that takes it, so its end is reported as a stage's and not a wake's.
+                metadata: { [FACTORY_KICKOFF_METADATA_KEY]: kickoffId },
               },
               // Without `requireDelivery` the session resolves `accepted` on the
               // next tick and swallows wake failures, so a kickoff that never
@@ -3888,6 +3892,7 @@ export class FactoryDecisionDispatcher {
                   payload: { message: record.message },
                   sourceId: record.id,
                   dedupeKey: `factory-kickoff:${record.kickoffKey}`,
+                  metadata: { [FACTORY_KICKOFF_METADATA_KEY]: record.kickoffKey },
                 },
                 { ifActive: { behavior: 'deliver' }, ifIdle: { behavior: 'wake' }, requestContext },
               );
