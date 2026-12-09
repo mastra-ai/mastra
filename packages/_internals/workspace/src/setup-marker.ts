@@ -22,8 +22,8 @@ export const SETUP_MARKER_PATH = '.mastra-sandbox/setup';
 /**
  * Marker for the workspace-level setup of a multi-repository template: the
  * commands that ran at the working directory after every repository was set
- * up. Written even when there were no such commands, so a consumer can tell
- * "ran nothing" from "never built".
+ * up. Written by the last of those commands, so a template without any has no
+ * workspace marker.
  */
 export const WORKSPACE_SETUP_MARKER_PATH = '.mastra-sandbox/workspace-setup';
 
@@ -272,16 +272,20 @@ export interface GuardedRepoSteps {
   clone: string[];
   /** Fetch and check out the commit. Empty when no commit is pinned. */
   checkout: string[];
-  /** Each setup command, then the step that writes the setup marker. */
+  /**
+   * Each setup command. Without the guard a last step writes the setup
+   * marker; with it, the repository's last step writes the marker itself.
+   */
   setup: string[];
 }
 
 /**
  * Every build step of one repository: clone, checkout of the
- * commit, setup, marker.
+ * commit, setup, and the setup marker.
  *
  * Without the guard these are the plain steps and any failure fails the
- * build. With it, each step is a call to the build helper and a repository
+ * build. With it, each step is a call to the build helper, the repository's
+ * last step also writes its setup marker, and a repository
  * that can't be cloned (no access, deleted, a bad commit) fails on its own.
  * The checkout step clones again when the cached clone step failed, so access
  * granted later is picked up by the next build of a new commit; an unpinned

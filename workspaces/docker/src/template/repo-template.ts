@@ -129,7 +129,7 @@ export interface DockerRepoTemplateOptions {
    * `repos` only. Command(s) run at the working directory after every
    * repository is set up (install a shared toolchain, link packages). A
    * failure fails the build. `.mastra-sandbox/workspace-setup` records the
-   * digest of the commands that ran, even when there were none.
+   * digest of the commands that ran; without commands it is not written.
    */
   workspaceSetupCommand?: string | string[];
   /**
