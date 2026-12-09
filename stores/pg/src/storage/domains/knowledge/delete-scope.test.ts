@@ -105,6 +105,48 @@ describe('host-only Knowledge scope deletion on PostgreSQL', () => {
     expect(await store.getScopesByAddress(['docs:acme'])).toEqual([]);
   }, 60_000);
 
+  it.each(['address', 'child'] as const)(
+    'keeps retired history host-only after recreation with a %s grant',
+    async grant => {
+      const { knowledge, store, scope } = await setup(`history_${grant}`);
+      const { scope: parent } = await store.materializeScope({
+        address: 'org:parent',
+        declaration: 'org:$orgId',
+        name: 'Parent',
+        provenance: { author: 'host:test' },
+      });
+      await store.materializeScope({
+        address: 'docs:acme',
+        declaration: 'docs:$orgId',
+        name: 'Docs',
+        parentId: parent.id,
+        provenance: { author: 'host:test' },
+      });
+      const read = {
+        addresses: grant === 'address' ? ['docs:acme'] : [],
+        prefixes: [],
+        children: grant === 'child' ? [{ declaration: 'docs:$orgId', parentId: parent.id }] : [],
+      };
+      const before = await store.listPageActivity({ read, scopeId: scope.id });
+      expect(before.events.length).toBeGreaterThan(0);
+      await knowledge.deleteScope({ scope: 'docs:acme', expectedPages: 3, deletedBy: 'host:test' });
+      const { scope: fresh } = await store.materializeScope({
+        address: 'docs:acme',
+        declaration: 'docs:$orgId',
+        name: 'New docs',
+        parentId: parent.id,
+        provenance: { author: 'host:test' },
+      });
+      expect(fresh.id).not.toBe(scope.id);
+      const historical = await store.listPageActivity({ read: 'all', scopeId: scope.id, limit: 100 });
+      expect(historical.events.map(event => event.id)).toEqual(
+        expect.arrayContaining(before.events.map(event => event.id)),
+      );
+      expect((await store.listPageActivity({ read, scopeId: scope.id })).events).toEqual([]);
+      expect((await store.listPageActivity({ read, scopeId: fresh.id })).events.length).toBeGreaterThan(0);
+    },
+  );
+
   it('refuses a stale confirmation without changing any page', async () => {
     const { knowledge, store, scope, page } = await setup('count');
     await expect(
