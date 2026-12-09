@@ -78,7 +78,7 @@ const pubsub = new RedisStreamsPubSub({
 })
 ```
 
-The client must come from `redis` 6, the version `@mastra/redis-streams` depends on. It can use either protocol version (`RESP: 2` or `RESP: 3`). The pubsub doesn't change the client's options.
+The client must come from `redis` 6, the version `@mastra/redis-streams` depends on, and can use either protocol version (`RESP: 2` or `RESP: 3`). The pubsub uses the client's options unchanged, including its [command timeout](#command-timeout).
 
 ## Constructor parameters
 
