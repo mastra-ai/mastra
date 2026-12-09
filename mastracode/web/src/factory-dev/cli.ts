@@ -66,6 +66,17 @@ async function deleteOrgApiKey(token: string, orgId: string, tokenId: string): P
   }
 }
 
+// Platform refuses a key without permissions. The dev key used to be unscoped, so it keeps the
+// broadest set Platform accepts (`factory:write` covers `factory:read`).
+const DEV_KEY_PERMISSIONS = [
+  'factory:write',
+  'databases:write',
+  'org:read',
+  'org:write',
+  'agents:read',
+  'agents:write',
+];
+
 async function mintOrgApiKey(
   token: string,
   orgId: string,
@@ -75,7 +86,7 @@ async function mintOrgApiKey(
   const response = await platformFetch(`${MASTRA_PLATFORM_API_URL}/v1/auth/tokens`, {
     method: 'POST',
     headers: { ...authHeaders(token, orgId), 'content-type': 'application/json' },
-    body: JSON.stringify({ name }),
+    body: JSON.stringify({ name, permissions: DEV_KEY_PERMISSIONS }),
   });
   if (!response.ok) {
     const body = await response.json().catch(() => ({}));
