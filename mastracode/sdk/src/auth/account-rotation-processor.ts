@@ -36,6 +36,7 @@ import { resolveCredentialStore } from '../agents/credential-resolver.js';
 import {
   advanceHostModelRoute,
   hostModelRouteEntryIds,
+  pinnedRunThinkingLevel,
   requestModelRoute,
   requestRouteEntry,
   resolveModel,
@@ -471,6 +472,7 @@ export type RoutingControllerContext = {
   getThreadSetting?: (key: string) => Promise<unknown>;
   setThreadSetting?: (setting: { key: string; value: unknown }) => Promise<void>;
   isThreadActive?: () => boolean;
+  runPins?: { get: (key: string) => unknown; set: (key: string, value: unknown) => void };
 };
 
 function getRoutingController(
@@ -770,18 +772,22 @@ export class AccountRotationProcessor implements Processor {
       return null;
     }
 
-    const thinkingLevel = resolveRequestThinkingLevel(
-      {
-        state: { thinkingLevel: state?.thinkingLevel },
-        ...(!this.options.modeless && {
-          session: { modeId: typeof controller?.session?.modeId === 'string' ? controller.session.modeId : 'build' },
-        }),
-      },
-      this.options.settingsPath,
-      args.requestContext && !isThinkingLevelSetting(state?.thinkingLevel)
-        ? await this.options.resolveDefaultThinkingLevel?.({ requestContext: args.requestContext })
-        : undefined,
-    );
+    // The level the run's requests are sent at, once its model function pinned one. Without a pin
+    // it is resolved here as the model function resolves it.
+    const thinkingLevel =
+      pinnedRunThinkingLevel(controller) ??
+      resolveRequestThinkingLevel(
+        {
+          state: { thinkingLevel: state?.thinkingLevel },
+          ...(!this.options.modeless && {
+            session: { modeId: typeof controller?.session?.modeId === 'string' ? controller.session.modeId : 'build' },
+          }),
+        },
+        this.options.settingsPath,
+        args.requestContext && !isThinkingLevelSetting(state?.thinkingLevel)
+          ? await this.options.resolveDefaultThinkingLevel?.({ requestContext: args.requestContext })
+          : undefined,
+      );
     const entries: ModelRouteCascade['entries'] = [];
     for (const entry of route) {
       if (

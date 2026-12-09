@@ -7,6 +7,7 @@ import type { StandardSchemaWithJSON } from '@mastra/schema-compat/schema';
 import type { JSONSchema7 } from 'json-schema';
 import { z } from 'zod/v4';
 import type { MastraPrimitives, MastraUnion } from '../action';
+import { controllerRunRequestContext } from '../agent-controller/worker-run-binding';
 import type { ActorSignal } from '../auth/ee';
 import { MastraFGAPermissions } from '../auth/ee';
 import type { AgentBackgroundConfig, ToolBackgroundConfig } from '../background-tasks';
@@ -15931,7 +15932,11 @@ export class Agent<
     validateModelTimeoutSettings(options?.modelSettings?.timeout);
 
     const runId = resolveRunId(options?.runId);
-    const requestContext = options?.requestContext ?? new RequestContext();
+    // A run started from another run's context reads its own model and pins, not that run's.
+    const requestContext = controllerRunRequestContext(options?.requestContext ?? new RequestContext(), runId);
+    if (options?.requestContext && requestContext !== options.requestContext) {
+      options = { ...options, requestContext: requestContext as typeof options.requestContext };
+    }
     return this.#onReservedThread(runId, options, holdsThread =>
       this.#prepareAndStartDurableRun(messages, options, methodType, runId, requestContext, holdsThread),
     );
