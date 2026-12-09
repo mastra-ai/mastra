@@ -300,7 +300,7 @@ export async function setupBrowserStream<E extends Env, S extends Schema, B exte
     // route is usable from clients that can't send a body.
     let threadId = c.req.query('threadId');
     try {
-      const body = await c.req.json();
+      const body = await c.req.json<{ threadId?: unknown } | null>();
       if (!threadId && typeof body?.threadId === 'string') {
         threadId = body.threadId;
       }
@@ -359,8 +359,10 @@ export async function setupBrowserStream<E extends Env, S extends Schema, B exte
       // Parse threadId from request body
       let threadId: string | undefined;
       try {
-        const body = await c.req.json();
-        threadId = body?.threadId;
+        const body = await c.req.json<{ threadId?: unknown } | null>();
+        if (typeof body?.threadId === 'string') {
+          threadId = body.threadId;
+        }
       } catch {
         // No body or invalid JSON - proceed without threadId
       }
