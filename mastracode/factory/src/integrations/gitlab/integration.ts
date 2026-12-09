@@ -25,11 +25,7 @@ import type { IntegrationStorageHandle } from '../../storage/domains/integration
 import type { FactoryProjectsStorage } from '../../storage/domains/projects/base.js';
 import type { SourceControlStorageHandle } from '../../storage/domains/source-control/base.js';
 import type { FactoryIntegration, IntegrationContext, IntegrationTools } from '../base.js';
-import {
-  addReconcileSummary,
-  emptyIntakeRefreshSummary,
-  scopeIntegrationContextToProject,
-} from '../intake-refresh.js';
+import { addReconcileSummary, emptyIntakeRefreshSummary, scopeIntegrationContextToProject } from '../intake-refresh.js';
 import type { IntakeRefreshScope, IntakeRefreshSummary } from '../intake-refresh.js';
 import { IssueReconcileWorker } from '../issue-reconcile-worker.js';
 import { buildGitLabAgentTools } from './agent-tools.js';

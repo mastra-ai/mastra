@@ -93,11 +93,7 @@ describe.each(['libsql', ...(postgresUrl ? ['postgres'] : [])])('intake route ma
   };
 
   /** One replica: the intake route and board routes over HTTP, with its own board cache. */
-  function replica(
-    domains: Client,
-    orgId: string,
-    options: { auth?: RouteAuth; refreshers?: IntakeRefresher[] } = {},
-  ) {
+  function replica(domains: Client, orgId: string, options: { auth?: RouteAuth; refreshers?: IntakeRefresher[] } = {}) {
     const cache = new ProjectBoardCache({
       codeRegistry: createTriageWorkRegistry(),
       storage: domains.boards,

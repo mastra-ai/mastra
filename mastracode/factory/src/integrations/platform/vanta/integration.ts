@@ -160,7 +160,8 @@ export class PlatformVantaIntegration extends PlatformConnectIntegration {
     const { projects, intake } = ctx.storage;
     return createVantaSync({
       connected: async () => (await this.activeConnections()).length > 0,
-      listVulnerabilities: async orgId => this.listVulnerabilitiesForOrg(orgId, await owners.storage.projects.listAll()),
+      listVulnerabilities: async orgId =>
+        this.listVulnerabilitiesForOrg(orgId, await owners.storage.projects.listAll()),
       listProjects: () => projects.listAll(),
       intakeEnabled: async orgId =>
         vantaVulnerabilitiesSelected((await intake.getConfig({ orgId, integrationIds: [this.id] }))[this.id]),
