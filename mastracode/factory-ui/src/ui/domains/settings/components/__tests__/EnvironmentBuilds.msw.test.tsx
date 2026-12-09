@@ -646,6 +646,35 @@ describe('Environment builds', () => {
     expect(logMessages(screen.getByRole('region', { name: 'Build log' }))).toEqual(['line 1', 'line 2', 'line 3']);
   });
 
+  it('offers Retry when the first read of a finished build log fails, and shows the log once it loads', async () => {
+    const holder = {
+      environment: environmentPayload({ build: { buildId: 'bld-1', attemptedAt: '2026-10-08T10:00:00Z' } }),
+    };
+    useFactory();
+    useEnvironment(holder);
+    let failed = false;
+    server.use(
+      http.get(`${ENVIRONMENT_URL}/builds/:buildId`, ({ params, request }) => {
+        const offset = new URL(request.url).searchParams.get('logsOffset');
+        if (offset === '0' && !failed) {
+          failed = true;
+          return HttpResponse.json({ error: 'upstream_unavailable' }, { status: 502 });
+        }
+        const logs = offset === '0' ? ['line 1'] : offset === null ? undefined : [];
+        return HttpResponse.json({ build: { buildId: params.buildId, status: 'ready', ...(logs ? { logs } : {}) } });
+      }),
+    );
+
+    renderEnvironmentSettings();
+    const user = userEvent.setup();
+
+    await user.click(await screen.findByRole('button', { name: 'Build bld-1' }));
+    await user.click(await screen.findByRole('button', { name: 'Retry' }));
+
+    await waitFor(() => expect(screen.getByLabelText('Build log')).toHaveTextContent('line 1'));
+    expect(screen.queryByRole('button', { name: 'Retry' })).not.toBeInTheDocument();
+  });
+
   it('says how long ago the latest build started', async () => {
     const attemptedAt = new Date(Date.now() - 20 * 60_000).toISOString();
     const holder = { environment: environmentPayload({ build: { buildId: 'bld-1', attemptedAt } }) };

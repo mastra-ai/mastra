@@ -7,10 +7,11 @@ Added `EnvironmentBuildLog`, a build log viewer built on `LogView`: times count 
 `LogView.List` gains `timeSince` to show times as seconds since a moment, and log lines gain an optional `content` to render instead of the plain message.
 
 ```tsx
-import { EnvironmentBuildHistory, EnvironmentBuildLog } from '@mastra/playground-ui';
+import { EnvironmentBuildHistory, EnvironmentBuildLog } from '@mastra/playground-ui/components/EnvironmentBuild';
 
 <EnvironmentBuildHistory
   builds={builds}
+  error={historyError}
   renderDetail={build => <EnvironmentBuildLog build={build} lines={lines} live={live} caughtUp={caughtUp} error={error} onLoadMore={loadMore} />}
 />;
 ```

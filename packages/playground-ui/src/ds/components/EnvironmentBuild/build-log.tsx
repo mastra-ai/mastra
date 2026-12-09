@@ -577,7 +577,16 @@ export function EnvironmentBuildLog({
           {failure}
         </Txt>
       )}
-      {error && <Notice variant="destructive">{error}</Notice>}
+      {error && (
+        <Notice
+          variant="destructive"
+          action={
+            lines === undefined ? <Notice.Button onClick={() => void onLoadMore()}>Retry</Notice.Button> : undefined
+          }
+        >
+          {error}
+        </Notice>
+      )}
       {!(error && shown === undefined) && (
         <LogView label="Build log" className="h-96">
           <LogView.Header>
