@@ -133,7 +133,7 @@ export const GroupWithIcons: Story = {
         ].map(({ name, Icon }) => (
           <Avatar key={name}>
             <Avatar.Fallback>
-              <Icon />
+              <Icon role="img" aria-label={name} />
             </Avatar.Fallback>
           </Avatar>
         ))}
