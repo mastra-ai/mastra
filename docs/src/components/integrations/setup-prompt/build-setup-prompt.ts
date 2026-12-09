@@ -5,33 +5,28 @@ interface FamilyLines {
   verify: string
 }
 
-const INIT_FLAGS = '--dir src/ --components agents,tools,workflows --llm <provider> --example'
+const GETTING_STARTED_URL = 'https://mastra.ai/docs.md'
+const GATEWAY_URL = 'https://mastra.ai/docs/mastra-platform/gateway/quickstart.md'
 
-const NEW_PROJECT_FROM_GUIDE =
-  "If there isn't one, follow the guide's steps to create or open the app and add Mastra to it. " +
-  `When a step runs \`mastra init\`, run \`npx mastra@latest init ${INIT_FLAGS}\` instead so it doesn't prompt, and ask me which model provider to use.`
-
-const NEW_PROJECT_ASK =
-  "If there isn't one, ask me whether to create a new project or add Mastra to the current app, and which model provider to use. " +
-  'For a new project run `npm create mastra@latest <project-name> -- --llm <provider>`; ' +
-  `for an existing app run \`npx mastra@latest init ${INIT_FLAGS}\`. ` +
-  "Don't run either without the flags, because they prompt interactively."
+const CONNECT_BENEFITS =
+  'the Mastra platform stores the credentials and refreshes OAuth tokens, so the app keeps no provider secrets and connections can change without code changes.'
 
 const CONNECT_STEPS =
-  "complete the prerequisites in the guide's Connect section as written. " +
-  'Then ask me to run each `mastra connect add` command from that section myself, because it signs in to the Mastra platform and may ask for credentials or open a browser, ' +
-  'and wait until I confirm before continuing.'
+  "include the packages and environment variables from the guide's Connect section, and from the Connect setup page it links to, in steps 3 and 4. " +
+  'After step 4, ask me to run each `mastra connect add` command from that section myself, because it signs in to the Mastra platform and may open a browser or ask for the provider credentials, ' +
+  'and wait until I confirm before step 5.'
 
 const CONNECT_ADDITIVE =
-  'This guide also has a Mastra Connect section that adds to the setup below. Ask me whether I want it too, and wait for my answer. ' +
-  `If I do, ${CONNECT_STEPS}`
+  `This guide also has a Mastra Connect section that adds to its main setup. Recommend it to me: ${CONNECT_BENEFITS} ` +
+  `Ask me whether I want it, and wait for my answer. If I do, ${CONNECT_STEPS}`
 
 const CONNECT_ALTERNATIVE =
-  'This guide has a Mastra Connect section and a self-managed setup section. Tell me what each one covers, as the guide explains it, ask me which I want, and wait for my answer. ' +
+  'This guide offers Mastra Connect and a self-managed setup. Tell me what each one covers, as the guide explains it, and recommend Connect: ' +
+  `${CONNECT_BENEFITS} Ask me which I want and wait for my answer. ` +
   'In the steps below, follow only the guide sections that apply to my choice. ' +
   `For Connect, ${CONNECT_STEPS}`
 
-const CONNECT_ONLY = `First ${CONNECT_STEPS}`
+const CONNECT_ONLY = `Set up Mastra Connect: ${CONNECT_STEPS}`
 
 const CONNECT_TEXT: Record<Exclude<ConnectMode, 'none'>, string> = {
   additive: CONNECT_ADDITIVE,
@@ -71,7 +66,7 @@ function familyLines(family: Family, product: string): FamilyLines {
       return {
         register: 'Register the auth provider under `server.auth` on the `Mastra` instance, as the guide shows.',
         verify:
-          "Run the guide's verification step: confirm a request to a protected route such as /api/agents without credentials is rejected, then ask me for a valid token and confirm the same request succeeds.",
+          "Run the guide's verification step: confirm a request to a protected route such as /api/agents without credentials is rejected. Then ask me to send the same request with a valid token myself and tell you whether it succeeds.",
       }
     case 'deploy':
       return {
@@ -127,13 +122,22 @@ export function buildSetupPrompt(input: {
 }): string[] {
   const { product, mdUrl, family, connect } = input
   const lines = familyLines(family, product)
-  const newProject = family === 'framework' ? NEW_PROJECT_FROM_GUIDE : NEW_PROJECT_ASK
 
   const steps = [
-    `Find the Mastra project: look for a package.json with Mastra dependencies and a mastra/index.ts (usually src/mastra/index.ts). ${newProject}`,
+    family === 'framework'
+      ? `Find the ${product} app and check whether it already uses Mastra: a package.json with Mastra dependencies and a file that creates the \`Mastra\` instance (usually src/mastra/index.ts). ` +
+        "If it doesn't, add Mastra to the app yourself by making the changes the guide's setup steps produce, instead of running scaffolding commands. " +
+        `The getting started guide at ${GETTING_STARTED_URL} shows what a Mastra project contains.`
+      : 'Find the Mastra project: a package.json with Mastra dependencies and the file that creates the `Mastra` instance (usually src/mastra/index.ts). ' +
+        `Read it and the agents, and work out what to change to add ${product} to the existing code. ` +
+        'Make the edits yourself instead of running scaffolding commands. ' +
+        `If there's no Mastra project yet, stop and point me to the getting started guide at ${GETTING_STARTED_URL}.`,
     ...(connect === 'none' ? [] : [CONNECT_TEXT[connect]]),
     "Install the packages the guide lists with the project's package manager, skipping any that are already installed.",
-    "Add any environment variables the guide lists that aren't set yet, and the model provider API key if it isn't set, to .env. Ask me for the values. Never invent credentials.",
+    "List the environment variables the guide needs that aren't set in .env yet, and ask me to add them to .env myself. " +
+      "Don't ask me to paste credentials into the chat, and never invent values. Wait until I confirm before continuing. " +
+      'If the project has no model provider key yet, suggest Mastra Gateway: one `MASTRA_GATEWAY_API_KEY` calls OpenAI, Anthropic, Google, and other providers through `mastra/<provider>/<model>` model IDs. ' +
+      `It only needs one API key from the Mastra platform: ${GATEWAY_URL}`,
     lines.register,
     family === 'connect'
       ? lines.verify
@@ -141,10 +145,10 @@ export function buildSetupPrompt(input: {
   ]
 
   return [
-    `Set up ${product} in my Mastra project.`,
-    `Read this guide first and follow it exactly: ${mdUrl}`,
-    "If a command would prompt for input or open a browser sign-in, use flags that answer it or ask me to run it myself. Don't pick `mastra` as the model provider: it opens a browser sign-in.",
+    family === 'framework' ? `Add Mastra to my ${product} app.` : `Add ${product} to my Mastra project.`,
+    `Read this guide first and follow it: ${mdUrl}`,
+    'If a command would prompt for input, open a browser sign-in, or print a secret such as an access token, ask me to run it myself.',
     ...steps.map((step, index) => `${index + 1}. ${step}`),
-    "Only make the changes the guide describes. When you're done, list the files you changed and tell me how to check the result.",
+    "Only make the changes the guide describes, adapted to the existing code. When you're done, list the files you changed and tell me how to check the result.",
   ]
 }
