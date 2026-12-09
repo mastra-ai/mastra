@@ -1,4 +1,5 @@
 import type { FactoryStorage } from '@mastra/core/storage';
+import { describeCheck, registerIfUnchanged } from './catalog.js';
 import type {
   FactoryDataMigration,
   FactoryMigration,
@@ -253,22 +254,29 @@ class MigrationRun {
     return 'done';
   }
 
-  /** Registers what the migration uses, or blocks its scope while a collection is missing. */
+  /**
+   * Registers what the migration uses, or blocks its scope while a collection is missing or differs
+   * from its declared shape. Registering a drifted table would alter it (for example, relax NOT NULL
+   * on columns the descriptor does not declare), so only tables that already match are registered.
+   */
   private async registerUses(migration: FactoryDataMigration, scopeKey: string): Promise<boolean> {
+    if (!this.storage.collectionExists) throw new Error('This storage backend cannot report which tables exist.');
     const missing: string[] = [];
+    const other: string[] = [];
     for (const collection of migration.uses) {
-      if (!this.storage.collectionExists) throw new Error('This storage backend cannot report which tables exist.');
-      if (!(await this.storage.collectionExists(collection.name))) missing.push(collection.name);
+      const check = await registerIfUnchanged(this.storage, collection);
+      if (check.state === 'missing') missing.push(collection.name);
+      else if (check.state !== 'ready') other.push(`${describeCheck(collection.name, check)}.`);
     }
-    if (missing.length > 0) {
+    if (missing.length > 0 || other.length > 0) {
+      const problems = [...(missing.length > 0 ? [`Missing collections: ${missing.join(', ')}.`] : []), ...other];
       await this.record(migration.id, scopeKey, current => ({
         ...current,
         status: 'blocked',
-        error: `Missing collections: ${missing.join(', ')}.`,
+        error: problems.join(' '),
       }));
       return false;
     }
-    await this.storage.ensureCollections([...migration.uses]);
     return true;
   }
 

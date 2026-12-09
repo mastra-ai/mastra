@@ -382,6 +382,45 @@ describe('migration runner', () => {
     expect((await scopeRows(storage, '0003_test_global')).size).toBe(0);
   });
 
+  it('blocks a migration whose used table differs from its declared shape instead of altering it', async () => {
+    const storage = await store();
+    const seed = await seedTestStore(storage);
+    const database = storage.authDatabase!();
+    const sql = async (text: string) =>
+      database.dialect === 'postgres'
+        ? (await (database.pool as { query: (q: string) => Promise<{ rows: Record<string, unknown>[] }> }).query(text))
+            .rows
+        : (await (database.client as { execute: (q: string) => Promise<{ rows: unknown[] }> }).execute(text)).rows.map(
+            row => ({ ...(row as Record<string, unknown>) }),
+          );
+    // A column the descriptor's copy of the table does not declare, as a newer release might add.
+    await sql(`ALTER TABLE "migration_test_cards" ADD COLUMN "legacy_flag" TEXT NOT NULL DEFAULT 'x'`);
+    const legacyFlagNotNull = async () => {
+      const rows =
+        database.dialect === 'postgres'
+          ? await sql(
+              `SELECT is_nullable FROM information_schema.columns WHERE table_schema = current_schema() AND table_name = 'migration_test_cards' AND column_name = 'legacy_flag'`,
+            )
+          : await sql(
+              `SELECT "notnull" AS is_nullable FROM pragma_table_info('migration_test_cards') WHERE name = 'legacy_flag'`,
+            );
+      return String(rows[0]?.is_nullable) === (database.dialect === 'postgres' ? 'NO' : '1');
+    };
+    expect(await legacyFlagNotNull()).toBe(true);
+
+    const report = await apply(storage);
+
+    expect(report.complete).toBe(false);
+    const backfill = await scopeRows(storage, '0002_test_backfill');
+    for (const project of seed.projects) {
+      expect(backfill.get(keyOf(project))).toMatchObject({ status: 'blocked' });
+      expect(backfill.get(keyOf(project))!.error).toContain('undeclared column legacy_flag is NOT NULL');
+    }
+    expect(await legacyFlagNotNull()).toBe(true);
+    expect(await copiedCards(storage)).toEqual([]);
+    expect((await scopeRows(storage, '0003_test_global')).size).toBe(0);
+  });
+
   it('runs only the filtered project, reports partial, and never crosses a global entry', async () => {
     const storage = await store();
     const seed = await seedTestStore(storage);
