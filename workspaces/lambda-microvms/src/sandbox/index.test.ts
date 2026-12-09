@@ -953,6 +953,28 @@ describe('LambdaMicrovmSandbox when the VM ends', () => {
     expect(fs.readFileSync(f, 'utf8')).toBe('one\ntwo\n');
   });
 
+  it("doesn't send an append to a new VM after the endpoint's 502 on a running VM it then ends", async () => {
+    const sandbox = make({ unresponsiveTimeoutMs: 1 });
+    await sandbox.start();
+    const f = path.join(tmp, 'log.txt');
+    await sandbox.filesystem.writeFile(f, 'one\n');
+    // The VM has been silent while AWS reports it running, so the next unanswered request ends it.
+    aws.vm('mvm-1').unreachable = true;
+    await expect(sandbox.processes.list()).rejects.toThrow();
+    await new Promise(r => setTimeout(r, 10));
+    await expect(sandbox.processes.list()).rejects.toThrow();
+    await new Promise(r => setTimeout(r, 10));
+    aws.vm('mvm-1').unreachable = false;
+    // As seen on AWS: sandboxd takes the append, then the endpoint answers 502 while the VM still runs.
+    aws.vm('mvm-1').badGatewayAfterDelivery = (method, p) => method === 'PUT' && p === '/v1/fs/file';
+    await expect(sandbox.filesystem.appendFile(f, 'two\n')).rejects.toMatchObject({
+      name: 'MicrovmGoneError',
+      requestMaybeDelivered: true,
+    });
+    expect(count('RunMicrovm')).toBe(1);
+    expect(fs.readFileSync(f, 'utf8')).toBe('one\ntwo\n');
+  });
+
   it('does not send a write with expectedMtime to a new VM once it may have reached the ended one', async () => {
     const sandbox = make({ unresponsiveTimeoutMs: 1 });
     await sandbox.start();

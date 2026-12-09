@@ -475,7 +475,9 @@ To keep VMs from piling up:
 
 AWS ends a MicroVM at the end of its `maximumDurationInSeconds`, or when its suspended time under the idle policy runs out. A process running at that moment is cut: its handle exits with code 137 and a note on stderr. The VM's local disk goes with it.
 
-The sandbox then forgets the VM. Its next call starts a new one, and `onStart` runs again. A command, spawn, or file operation that finds the VM ended is retried once on the new VM, because nothing of it ran yet.
+The sandbox then forgets the VM. Its next call starts a new one, and `onStart` runs again. A command, spawn, or file operation that finds the VM ended is retried once on the new VM. A request caught while its VM was being terminated may already have run there, so it can run twice. Only its effects outside the VM repeat, such as volume writes and network calls: the VM's own state ended with it.
+
+If the VM's endpoint answers 502 while AWS reports the VM running, the request may have reached `sandboxd`, so a spawn or file change isn't sent again and fails instead. `sandboxd` answers a request the endpoint sends twice from its first attempt.
 
 ## Background processes
 

@@ -245,6 +245,11 @@ export interface FakeVm extends LocalSandboxd {
    * provider sees the connection cut, as when a suspend lands mid-request.
    */
   suspendBeforeReply?: (method: string, path: string) => boolean;
+  /**
+   * The next request this matches reaches sandboxd, then the endpoint answers 502 (empty body, as AWS's
+   * APP_INVALID_RESPONSE) while the VM stays RUNNING: as when the app took the request and then failed or hung.
+   */
+  badGatewayAfterDelivery?: (method: string, path: string) => boolean;
   /** The next ResumeMicrovm is accepted, but a suspend from outside lands right after it: the VM stays SUSPENDED. */
   loseNextResume?: boolean;
 }
@@ -419,12 +424,22 @@ export function createFakeLambdaMicrovms(options: FakeLambdaMicrovmsOptions = {}
       const status = isStatus && fake.rewriteStatus;
       const drop = v.suspendBeforeReply?.(req.method ?? 'GET', new URL(req.url ?? '/', 'http://x').pathname);
       if (drop) v.suspendBeforeReply = undefined;
+      const badGateway = v.badGatewayAfterDelivery?.(req.method ?? 'GET', new URL(req.url ?? '/', 'http://x').pathname);
+      if (badGateway) v.badGatewayAfterDelivery = undefined;
       const upstream = http.request(
         { host: '127.0.0.1', port: upstreamPort, method: req.method, path: req.url, headers },
         up => {
           if (drop) {
             up.resume();
             up.on('end', () => void suspend(v));
+            return;
+          }
+          if (badGateway) {
+            up.resume();
+            up.on('end', () => {
+              res.writeHead(502, { 'x-aws-proxy-error': 'APP_INVALID_RESPONSE' });
+              res.end();
+            });
             return;
           }
           if (status && up.statusCode === 200) {

@@ -3,9 +3,10 @@
  * CreateMicrovmAuthToken token for this VM and port (X-aws-proxy-auth, X-aws-proxy-port).
  *
  * The proxy's own refusals carry no sandboxd error code, which tells them apart from sandboxd's answers: a 403 gets a
- * fresh token, a 429 a pause, and a 502/503 or refused connection on a suspended VM a resume, each then sent again. None
- * reached sandboxd, so nothing runs twice. A VM AWS reports RUNNING that answers nothing for `unresponsiveTimeoutMs` is
- * ended, and the request fails as for a VM that ended (MicrovmGoneError).
+ * fresh token and a 429 a pause, then the request is sent again. On a 502 (or 503), AWS's state for the VM decides:
+ * SUSPENDED, it is resumed and the request sent again (a repeat on the same VM runs once, by its request id); TERMINATED,
+ * the request fails as for a VM that ended and is retried on a new one; RUNNING, sandboxd may have taken it, so it fails
+ * as maybe delivered. A VM AWS reports RUNNING that answers nothing for `unresponsiveTimeoutMs` is ended the same way.
  */
 import { randomUUID } from 'node:crypto';
 import {
@@ -210,7 +211,10 @@ export class Endpoint {
       return e;
     }
     silentSince.delete(id);
-    return this.gone('TERMINATED', `it answered no request for ${Math.round((now - since) / 1000)} s while running`);
+    // It was RUNNING, so sandboxd may have taken the request before it stopped answering.
+    return maybeDelivered(
+      this.gone('TERMINATED', `it answered no request for ${Math.round((now - since) / 1000)} s while running`),
+    );
   }
 
   private gone(state: string, stateReason?: string): MicrovmGoneError {
@@ -371,7 +375,11 @@ export class Endpoint {
           await this.onResumed?.();
           continue;
         }
-        throw await this.unanswered(new SandboxdError(res.status, `MicroVM endpoint answered ${res.status}`));
+        // Not suspended, and not ended either (resumeIfSuspended throws MicrovmGoneError then, which is retried on a new
+        // VM): the VM is RUNNING, and on AWS a 502 then can follow a request sandboxd took.
+        throw maybeDelivered(
+          await this.unanswered(new SandboxdError(res.status, `MicroVM endpoint answered ${res.status}`)),
+        );
       }
       if (res.status === 403 && !fromSandboxd) {
         clearTimeout(timer);
