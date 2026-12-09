@@ -588,7 +588,7 @@ async function fsOp(b) {
             await fs.promises.rename(src, dest);
           } catch (e) {
             if (e.code !== 'EXDEV') throw e;
-            await fs.promises.cp(src, dest, { recursive: true, force: true });
+            await fs.promises.cp(src, dest, { recursive: true, force: true, verbatimSymlinks: true });
             await fs.promises.rm(src, { recursive: true });
           }
         } else await moveNoReplace(src, dest);
@@ -614,10 +614,12 @@ async function moveNoReplace(src, dest) {
     try {
       // Entry by entry into the claimed directory (fs.cp refuses a destination directory that exists).
       for (const name of await fs.promises.readdir(src)) {
+        // verbatimSymlinks: a relative link stays relative (cp would point it into the source, removed below).
         await fs.promises.cp(path.join(src, name), path.join(dest, name), {
           recursive: true,
           force: false,
           errorOnExist: true,
+          verbatimSymlinks: true,
         });
       }
       await fs.promises.chmod(dest, (await fs.promises.stat(src)).mode & 0o7777);

@@ -366,6 +366,18 @@ describe('sandboxd over HTTP', () => {
     fs.rmSync(tmp, { recursive: true, force: true });
   });
 
+  it('keeps a relative symlink relative when it moves a directory without overwriting', async () => {
+    const src = path.join(tmp, 'src');
+    fs.mkdirSync(src);
+    fs.writeFileSync(path.join(src, 'data'), 'x');
+    fs.symlinkSync('data', path.join(src, 'link'));
+    const dest = path.join(tmp, 'moved');
+    const r = await api('/v1/fs/op', { method: 'POST', body: JSON.stringify({ op: 'move', src, dest }) });
+    expect(r.status).toBe(200);
+    expect(fs.readlinkSync(path.join(dest, 'link'))).toBe('data');
+    expect(fs.readFileSync(path.join(dest, 'link'), 'utf8')).toBe('x');
+  });
+
   it('answers a repeated request id from the first attempt, without running it again', async () => {
     const runs = path.join(tmp, 'runs');
     const send = () =>
