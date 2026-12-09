@@ -386,7 +386,7 @@ const handleApproval = async () => {
 To restrict who can run a sensitive tool, use [RBAC](/docs/auth/overview) and [FGA](/docs/auth/fga), and cover both HTTP routes:
 
 - With RBAC, `POST /tools/:toolId/execute` requires `tools:execute` and `POST /agents/:agentId/tools/:toolId/execute` requires `agents:execute`. Denying `tools:execute` alone doesn't block the agent route.
-- With FGA, both routes check `tools:execute` on a `tool` resource. The resource ID is `toolId` for the global route and `agentId:toolId` for the agent route, so authorize each ID separately.
+- With FGA, both routes check `tools:execute` on a `tool` resource. The global route uses the `:toolId` path value as the resource ID, and that value can be the tool's `id` or the key it's registered under in `tools`, so cover both names. The agent route uses `agentId:toolId`.
 
 Use `server.mcp.exclude` to hide it from the built-in MCP server. This doesn't affect the HTTP routes.
 
