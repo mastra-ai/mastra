@@ -1,12 +1,14 @@
 import { useVirtualizer } from '@tanstack/react-virtual';
-import { useImperativeHandle, useRef, useState } from 'react';
+import { useEffect, useImperativeHandle, useRef, useState } from 'react';
 import type { LogViewLine } from '../../types';
 import type { LogViewListProps } from '../log-view-list';
 import { LogViewPageEdge, LogViewPageError, LogViewPageLoading } from './log-view-page-edge';
 import { LogViewRow } from './log-view-row';
+import { Button } from '@/ds/components/Button';
 import { useDataListKeyboard } from '@/ds/components/DataList';
 import { LogStream } from '@/ds/components/LogStream';
 import { Txt } from '@/ds/components/Txt';
+import { IconArrowDown } from '@/ds/icons/central/IconArrowDown';
 
 const ROW_HEIGHT = 24;
 const OVERSCAN = 8;
@@ -17,6 +19,11 @@ function reportsError(result: unknown): boolean {
 }
 
 /** Loads a page and says whether it failed, whether `load` throws, rejects or resolves with `isError`. */
+/** Whether the element is scrolled to within a row of its bottom. */
+function isAtBottom(element: HTMLElement): boolean {
+  return element.scrollHeight - element.scrollTop - element.clientHeight <= ROW_HEIGHT;
+}
+
 async function pageFailedToLoad(load: () => Promise<unknown>): Promise<boolean> {
   try {
     return reportsError(await load());
@@ -39,6 +46,7 @@ export function LogViewRows<T extends LogViewLine>({
   timeFractionDigits,
   timeSince,
   onFetchNextPage,
+  scrollToBottom = false,
   ref,
 }: LogViewRowsProps<T>) {
   const scrollRef = useRef<HTMLDivElement | null>(null);
@@ -73,6 +81,17 @@ export function LogViewRows<T extends LogViewLine>({
     },
   }));
 
+  const [awayFromBottom, setAwayFromBottom] = useState(false);
+  // Rechecked when lines arrive, since they can push the bottom away without a scroll event.
+  useEffect(() => {
+    const element = scrollRef.current;
+    if (!scrollToBottom || !element) return;
+    const update = () => setAwayFromBottom(!isAtBottom(element));
+    update();
+    element.addEventListener('scroll', update, { passive: true });
+    return () => element.removeEventListener('scroll', update);
+  }, [scrollToBottom, logs.length]);
+
   const [isFetchingNextPage, setFetchingNextPage] = useState(false);
   // After a failed page the edge waits for the reader (Retry, or scrolling away and back) instead of
   // asking again on its own while it stays in view.
@@ -101,7 +120,7 @@ export function LogViewRows<T extends LogViewLine>({
     </LogViewPageEdge>
   );
 
-  return (
+  const stream = (
     <LogStream
       scrollRef={scrollRef}
       wrap={wrap}
@@ -145,5 +164,23 @@ export function LogViewRows<T extends LogViewLine>({
       <LogStream.Spacer height={paddingBottom} />
       {!pagesAbove && pageEdge}
     </LogStream>
+  );
+
+  if (!scrollToBottom) return stream;
+
+  return (
+    <div className="relative flex min-h-0 flex-1 flex-col">
+      {stream}
+      {awayFromBottom && logs.length > 0 && (
+        <Button
+          size="icon-md"
+          tooltip="Scroll to bottom"
+          className="absolute right-4 bottom-4"
+          onClick={() => virtualizer.scrollToIndex(logs.length - 1, { align: 'end' })}
+        >
+          <IconArrowDown />
+        </Button>
+      )}
+    </div>
   );
 }
