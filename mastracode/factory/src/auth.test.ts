@@ -850,7 +850,10 @@ describe('mountFactoryAuth gate: Platform sign-ins', () => {
         }),
       );
       const app = new Hono();
-      mountFactoryAuth(app, { provider: new MastraAuthStudio({ sharedApiUrl: 'http://localhost:3010/v1' }) });
+      // Pinned, so a `.mastra-project.json` in the working directory can't pick another org.
+      mountFactoryAuth(app, {
+        provider: new MastraAuthStudio({ sharedApiUrl: 'http://localhost:3010/v1', organizationId: 'org_1' }),
+      });
       app.patch('/web/factory/projects/p1', c => c.json({ ok: true }));
       app.post('/web/factory/projects/p1/work-items', c => c.json({ ok: true }));
       return (method: string, path: string) =>

@@ -656,9 +656,9 @@ function providerLegacySessionClearCookies(provider: IMastraAuthProvider): strin
 /**
  * Fail-closed authorization for organization-level administrative mutations.
  * The caller must act in that organization with `admin` access: a Platform key
- * scoped to `factory:write`, or a person whose role there is `admin` or
+ * scoped to `factory:admin`, or a person whose role there is `admin` or
  * `owner`. A sign-in that reports no roles is an admin only when the provider
- * confirms it.
+ * confirms it; a key administers only through its `factory:admin` scope.
  */
 export async function isOrganizationAdmin(
   provider: IMastraAuthProvider | undefined,
