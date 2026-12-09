@@ -1,11 +1,6 @@
 import type { FactoryStorage } from '@mastra/core/storage';
 import { describe, expect, it } from 'vitest';
 import { createSharedFactoryDatabaseForTests } from '../storage/test-utils.js';
-import type { FactoryMigrationContext } from './define.js';
-import { CONTROL_MIGRATION_ID, FACTORY_MIGRATIONS_SCHEMA, GLOBAL_SCOPE_KEY, projectScopeKey } from './journal.js';
-import type { MigrationScopeRow } from './journal.js';
-import { runMigrations, summarizeMigrations } from './runner.js';
-import type { RunMigrationsOptions } from './runner.js';
 import {
   insertTestCard,
   insertTestProject,
@@ -14,8 +9,13 @@ import {
   TEST_CARDS_SCHEMA,
   TEST_MARKERS_SCHEMA,
   testMigrations,
-} from './test-fixtures.js';
-import type { TestMigrationHooks, TestSeed } from './test-fixtures.js';
+} from './__tests__/test-fixtures.js';
+import type { TestMigrationHooks, TestSeed } from './__tests__/test-fixtures.js';
+import type { FactoryMigrationContext } from './define.js';
+import { CONTROL_MIGRATION_ID, FACTORY_MIGRATIONS_SCHEMA, GLOBAL_SCOPE_KEY, projectScopeKey } from './journal.js';
+import type { MigrationScopeRow } from './journal.js';
+import { runMigrations, summarizeMigrations } from './runner.js';
+import type { RunMigrationsOptions } from './runner.js';
 
 async function store(id = 'runner'): Promise<FactoryStorage> {
   const database = await createSharedFactoryDatabaseForTests();

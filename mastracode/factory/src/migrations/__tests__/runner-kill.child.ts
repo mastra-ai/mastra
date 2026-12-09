@@ -5,8 +5,8 @@
  */
 import type { FactoryStorage } from '@mastra/core/storage';
 import { LibSQLFactoryStorage } from '@mastra/libsql';
-import type { FactoryDataMigration } from './define.js';
-import { runMigrations } from './runner.js';
+import type { FactoryDataMigration } from '../define.js';
+import { runMigrations } from '../runner.js';
 import { TEST_SETTINGS_SCHEMA, testMigrations } from './test-fixtures.js';
 
 const url = process.env.KILL_TEST_STORAGE_URL;

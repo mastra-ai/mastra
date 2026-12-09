@@ -1,8 +1,8 @@
 import { randomUUID } from 'node:crypto';
 import type { CollectionSchema, FactoryStorage, FactoryStorageOps } from '@mastra/core/storage';
-import { FACTORY_PROJECTS_SCHEMA } from '../storage/domains/projects/base.js';
-import { defineMigration } from './define.js';
-import type { FactoryMigration, FactoryMigrationContext } from './define.js';
+import { FACTORY_PROJECTS_SCHEMA } from '../../storage/domains/projects/base.js';
+import { defineMigration } from '../define.js';
+import type { FactoryMigration, FactoryMigrationContext } from '../define.js';
 
 /**
  * Test-only descriptors and seed data. Cards keep a setting in metadata; the migrations move it

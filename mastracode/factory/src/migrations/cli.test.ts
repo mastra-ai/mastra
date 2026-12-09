@@ -1,14 +1,14 @@
 import type { FactoryStorage } from '@mastra/core/storage';
 import { describe, expect, it } from 'vitest';
 import { createSharedFactoryDatabaseForTests } from '../storage/test-utils.js';
+import { insertTestCard, readSettings, seedTestStore, testMigrations } from './__tests__/test-fixtures.js';
+import type { TestSeed } from './__tests__/test-fixtures.js';
 import { runFactoryMigrateCommand } from './cli.js';
 import type { FactoryMigrateTarget } from './cli.js';
 import type { FactoryMigration } from './define.js';
 import { bootstrapJournal, claimLease, FACTORY_MIGRATIONS_SCHEMA } from './journal.js';
 import type { MigrationRunReport } from './report.js';
 import { runMigrations } from './runner.js';
-import { insertTestCard, readSettings, seedTestStore, testMigrations } from './test-fixtures.js';
-import type { TestSeed } from './test-fixtures.js';
 
 const SECRET_URL = 'postgres://factory:hunter2@db.internal:5432/factory';
 

@@ -5,11 +5,11 @@ import type { FactoryStorage } from '@mastra/core/storage';
 import { LibSQLFactoryStorage } from '@mastra/libsql';
 import { describe, expect, it, onTestFinished } from 'vitest';
 import { createFactoryStorageForTests, isolatedPostgresSchemaForTests } from '../storage/test-utils.js';
+import { readSettings, seedTestStore, TEST_MARKERS_SCHEMA, testMigrations } from './__tests__/test-fixtures.js';
+import type { TestSeed } from './__tests__/test-fixtures.js';
 import { bootstrapJournal, claimLease, FACTORY_MIGRATIONS_SCHEMA, projectScopeKey } from './journal.js';
 import { runMigrations } from './runner.js';
 import type { MigrationRunReport } from './runner.js';
-import { readSettings, seedTestStore, TEST_MARKERS_SCHEMA, testMigrations } from './test-fixtures.js';
-import type { TestSeed } from './test-fixtures.js';
 
 const usePostgres = process.env.FACTORY_TEST_STORAGE_BACKEND === 'postgres';
 

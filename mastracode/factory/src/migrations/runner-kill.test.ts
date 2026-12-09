@@ -8,10 +8,10 @@ import type { FactoryStorage } from '@mastra/core/storage';
 import { LibSQLFactoryStorage } from '@mastra/libsql';
 import { describe, expect, it, onTestFinished } from 'vitest';
 import { createFactoryStorageForTests, isolatedPostgresSchemaForTests } from '../storage/test-utils.js';
+import { readSettings, seedTestStore, TEST_SETTINGS_SCHEMA, testMigrations } from './__tests__/test-fixtures.js';
 import { FACTORY_MIGRATIONS_SCHEMA, projectScopeKey } from './journal.js';
 import type { MigrationScopeRow } from './journal.js';
 import { runMigrations } from './runner.js';
-import { readSettings, seedTestStore, TEST_SETTINGS_SCHEMA, testMigrations } from './test-fixtures.js';
 
 const here = dirname(fileURLToPath(import.meta.url));
 const packageRoot = join(here, '..', '..');
@@ -70,7 +70,7 @@ describe('migration runner after a killed process', () => {
     const seed = await seedTestStore(storage);
 
     let stderr = '';
-    const child = spawn(process.execPath, ['--import', 'tsx', join(here, 'runner-kill.child.ts')], {
+    const child = spawn(process.execPath, ['--import', 'tsx', join(here, '__tests__', 'runner-kill.child.ts')], {
       cwd: packageRoot,
       env: { ...process.env, KILL_TEST_STORAGE_URL: url, KILL_TEST_BACKEND: usePostgres ? 'postgres' : 'libsql' },
       stdio: ['ignore', 'ignore', 'pipe', 'ipc'],
