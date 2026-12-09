@@ -41,6 +41,7 @@ import type {
   StorageListMessagesOutput,
 } from '../storage/types';
 import { validateStorageMetadataFilter } from '../storage/utils';
+import type { RequireToolApproval } from '../tools/types';
 import type { DynamicArgument } from '../types';
 import { resolveDynamicArgument } from '../utils/dynamic-argument';
 import { boundedStringify } from '../utils/safe-stringify';
@@ -2892,7 +2893,13 @@ export class AgentController<TState = {}> {
    * missing `maxSteps` on resume silently caps the resumed run at the agent's
    * small default and ends it mid-task (see {@link HARNESS_MAX_STEPS}).
    */
-  private buildSharedRunOptions(session: Session<TState>, requestContext?: RequestContext): SharedRunOptions {
+  /**
+   * Whether a tool call waits for a person. Evaluated per call, so a tool the
+   * session already allows runs without pausing for an approval the session
+   * would answer itself. `deny` still reaches the approval gate, where the run
+   * engine declines it.
+   */
+  private buildApprovalPolicy(session: Session<TState>, requestContext?: RequestContext): RequireToolApproval {
     const context = requestContext?.get('controller') as AgentControllerRequestContext<TState> | undefined;
     const isYolo = (session.state.get() as Record<string, unknown>).yolo === true;
     // Channel sessions on adapters that can't render approval buttons must
@@ -2901,16 +2908,16 @@ export class AgentController<TState = {}> {
     // session state so the controller's `stateSchema` never sees it.
     const channelAutoApprove =
       this.#channels?.__isAutoApproveResource(context?.resourceId ?? session.identity.getResourceId()) === true;
+    if (isYolo || channelAutoApprove) return false;
+    return ({ toolName }) => session.resolveToolApproval(toolName, requestContext) !== 'allow';
+  }
+
+  private buildSharedRunOptions(session: Session<TState>, requestContext?: RequestContext): SharedRunOptions {
+    const context = requestContext?.get('controller') as AgentControllerRequestContext<TState> | undefined;
     const shared: SharedRunOptions = {
       maxSteps: this.config.maxSteps ?? DEFAULT_CONTROLLER_MAX_STEPS,
       savePerStep: false,
-      // Evaluated per call, so a tool the session already allows runs without
-      // pausing for an approval the session would answer itself. `deny` still
-      // reaches the approval gate, where the run engine declines it.
-      requireToolApproval:
-        isYolo || channelAutoApprove
-          ? false
-          : ({ toolName }: { toolName: string }) => session.resolveToolApproval(toolName, requestContext) !== 'allow',
+      requireToolApproval: this.buildApprovalPolicy(session, requestContext),
       // Only the tools a step actually calls decide whether it runs sequentially,
       // so calls that need no approval and cannot suspend run in parallel.
       toolCallConcurrency: { strategy: 'called' },
@@ -3270,6 +3277,13 @@ export class AgentController<TState = {}> {
     if (execution) return this.buildToolsets(execution.session, requestContext);
   }
 
+  /** @internal Rebuild the approval policy for a worker step from the rebuilt session's saved settings. */
+  __restoreWorkerApprovalPolicy(requestContext: RequestContext): RequireToolApproval | undefined {
+    const context = requestContext.get('controller') as AgentControllerRequestContext<TState> | undefined;
+    const execution = context && this.#executionViews.get(context);
+    if (execution) return this.buildApprovalPolicy(execution.session, requestContext);
+  }
+
   /**
    * Build request context for agent execution.
    * Tools can access controller state via requestContext.get('controller').
@@ -3291,6 +3305,9 @@ export class AgentController<TState = {}> {
       fixRunModelOnRead?: () => boolean;
     },
   ): Promise<RequestContext> {
+    // A run starts or resumes with the session's newest saved preferences, such as Auto-approve
+    // changed on another host while this one kept the session loaded.
+    if (scope?.execution) await session.thread.refreshSessionPreferences();
     const inheritedControllerContext = requestContext?.get('controller') as
       | AgentControllerRequestContext<TState>
       | undefined;

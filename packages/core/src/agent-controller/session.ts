@@ -697,6 +697,8 @@ export class SessionThread {
   #sessionPreferencesRestored = false;
   /** Last snapshot time saved or restored, so each save orders after it even within one millisecond. */
   #sessionPreferencesSavedAt = 0;
+  /** When this host last saved or adopted each preference, so a refresh adopts only newer saves. */
+  #preferenceKnownAt: Record<string, number> = {};
   #pendingPreferenceSaves: Promise<void> = Promise.resolve();
 
   constructor(getResourceId: () => string) {
@@ -724,9 +726,10 @@ export class SessionThread {
    * the keys the session changed. `found: false` means the lookup failed, so restoration can retry.
    */
   async #newestSessionPreferences(): Promise<
-    { found: true; values: Record<string, unknown>; savedAt: number } | { found: false }
+    | { found: true; values: Record<string, unknown>; savedAt: number; keySavedAt: Record<string, number> }
+    | { found: false }
   > {
-    if (!this.#store?.hasStorage()) return { found: true, values: {}, savedAt: 0 };
+    if (!this.#store?.hasStorage()) return { found: true, values: {}, savedAt: 0, keySavedAt: {} };
     const sessionId = this.#owner.identity.getId();
     const keys = this.#sessionPreferenceKeys();
     try {
@@ -750,7 +753,7 @@ export class SessionThread {
           keySavedAt[key] = keyTime;
         }
       }
-      return { found: true, values, savedAt };
+      return { found: true, values, savedAt, keySavedAt };
     } catch {
       return { found: false };
     }
@@ -788,6 +791,9 @@ export class SessionThread {
       else if (carried?.[key] !== undefined) {
         snapshot[key] = carried[key];
         savedAts[key] = preferenceSavedAt(carried, key);
+      }
+      if (savedAts[key] !== undefined) {
+        this.#preferenceKnownAt[key] = Math.max(this.#preferenceKnownAt[key] ?? 0, savedAts[key]);
       }
     }
     return { [keys.snapshot]: { ...snapshot, sessionId, savedAt, savedAts }, [keys.owner]: sessionId };
@@ -839,6 +845,9 @@ export class SessionThread {
     const result = await this.#newestSessionPreferences();
     if (!result.found || !isCurrent()) return;
     this.#sessionPreferencesSavedAt = Math.max(this.#sessionPreferencesSavedAt, result.savedAt);
+    for (const [key, time] of Object.entries(result.keySavedAt)) {
+      this.#preferenceKnownAt[key] = Math.max(this.#preferenceKnownAt[key] ?? 0, time);
+    }
     const restored = result.values;
     if (Object.keys(restored).length > 0) {
       try {
@@ -848,6 +857,38 @@ export class SessionThread {
       }
     }
     if (isCurrent()) this.#sessionPreferencesRestored = true;
+  }
+
+  /**
+   * Adopt preferences another host saved for this session after this host last saved or read them,
+   * such as Auto-approve turned off elsewhere while this host kept the session loaded. Runs at the
+   * start of a turn and on resume, so a change made mid-turn applies from the next one. Adopted
+   * values are not saved back. A failed lookup keeps the values this host already has.
+   */
+  async refreshSessionPreferences(): Promise<void> {
+    if (!this.#sessionPreferencesRestored) return;
+    const result = await this.#newestSessionPreferences();
+    if (!result.found) return;
+    this.#sessionPreferencesSavedAt = Math.max(this.#sessionPreferencesSavedAt, result.savedAt);
+    // Compared when the update runs, after any local change queued ahead of it has been saved.
+    const newer = () => {
+      const current = this.#owner.state.get() as Record<string, unknown>;
+      const updates: Record<string, unknown> = {};
+      for (const [key, value] of Object.entries(result.values)) {
+        if (current[key] === value) continue;
+        if ((result.keySavedAt[key] ?? 0) > (this.#preferenceKnownAt[key] ?? 0)) updates[key] = value;
+      }
+      return updates;
+    };
+    try {
+      await (this.#owner.state as SessionState).adoptSaved(newer, () => {
+        for (const [key, time] of Object.entries(result.keySavedAt)) {
+          this.#preferenceKnownAt[key] = Math.max(this.#preferenceKnownAt[key] ?? 0, time);
+        }
+      });
+    } catch {
+      // Saved preference no longer valid for the current state schema.
+    }
   }
 
   /** The owning session, throwing when accessed before {@link connect}. */
@@ -3861,6 +3902,22 @@ class SessionState<TState = unknown> {
     const after = this.get() as Record<string, unknown>;
     const changedKeys = threadDerivedStateKeys({ ...before, ...after }).filter(key => before[key] !== after[key]);
     if (changedKeys.length > 0) this.#bus.emit({ type: 'state_changed', state: after, changedKeys });
+  }
+
+  /**
+   * Apply session-wide values another host saved, over this host's own earlier writes. `updates` is
+   * read when the queued update runs. The values are not saved again.
+   */
+  adoptSaved(updates: () => Partial<TState>, onApply: () => void): Promise<boolean> {
+    const source = this.#source;
+    return this.#enqueue(source, async () => {
+      const pending = updates();
+      if (Object.keys(pending).length === 0) {
+        onApply();
+        return false;
+      }
+      return this.apply(source, pending, undefined, undefined, undefined, onApply, true);
+    });
   }
 
   /** Hydration must not overwrite successful writes held by a warm source view. */
