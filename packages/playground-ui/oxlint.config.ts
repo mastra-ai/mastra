@@ -93,7 +93,6 @@ const noHookMemberSelector = {
 // and errors: these lists only shrink, never add a file to them.
 // Still fetching: they call a data hook, the client or the query cache.
 const LEGACY_FETCHING_FILES = [
-  'src/domains/agents/agent-combobox.tsx',
   'src/domains/agents/chat/agent-chat.tsx',
   'src/domains/agents/chat/chat-provider.tsx',
   'src/domains/agents/chat/memory-sidebar/agent-memory-panel.tsx',
@@ -103,7 +102,6 @@ const LEGACY_FETCHING_FILES = [
   'src/domains/agents/chat/memory-sidebar/use-memory-feature-flags.ts',
   'src/domains/agents/chat/use-agent-thread-page.ts',
   'src/domains/agents/chat/use-chat-send-handler.ts',
-  'src/domains/agents/config/agent-memory-config.tsx',
   'src/domains/chat/tools/badges/agent-badge-wrapper.tsx',
   'src/domains/chat/tools/badges/background-task-metadata-dialog.tsx',
   'src/domains/chat/tools/badges/mcp-task-chip.tsx',
@@ -118,14 +116,6 @@ const LEGACY_FETCHING_FILES = [
   'src/domains/workflows/context/use-persisted-workflow-run.ts',
   'src/domains/workflows/context/use-stream-for-run.ts',
   'src/domains/workflows/context/workflow-run-provider.tsx',
-  'src/domains/workspace/components/workspace-active-file.tsx',
-  'src/domains/workspace/components/workspace-add-skill-dialog.tsx',
-  'src/domains/workspace/components/workspace-create-directory.tsx',
-  'src/domains/workspace/components/workspace-markdown-image.tsx',
-  'src/domains/workspace/components/workspace-new-folder-input.tsx',
-  'src/domains/workspace/components/workspace-parts.tsx',
-  'src/domains/workspace/components/workspace-search.tsx',
-  'src/domains/workspace/components/workspace-tree.tsx',
 ];
 // They don't fetch, but still take loading or error flags.
 const LEGACY_LOADING_PROP_FILES = [
@@ -168,7 +158,6 @@ const LEGACY_LOADING_PROP_FILES = [
   'src/domains/workflows/workflow/workflow-graph.tsx',
   'src/domains/workflows/workflow/workflow-input-data.tsx',
   'src/domains/workflows/workflow/workflow-step-action-bar.tsx',
-  'src/domains/workspace/components/workspace-tree-rows.ts',
 ];
 
 export default defineConfig({

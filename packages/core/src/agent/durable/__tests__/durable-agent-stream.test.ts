@@ -288,6 +288,31 @@ describe('DurableAgent streaming execution', () => {
       await output.consumeStream();
       cleanup();
     });
+
+    it('registers runs in the registry a subclass declares after observing in an earlier field', async () => {
+      const ownRegistry = new ExtendedRunRegistry();
+      class EarlyObserverDurableAgent extends DurableAgent {
+        readonly startupObservation = this.observe('startup-probe').then(
+          observation => observation.detach(),
+          () => undefined,
+        );
+        protected override readonly executionRunRegistry = ownRegistry;
+      }
+      const baseAgent = new Agent({
+        id: 'early-observer-agent',
+        name: 'Early Observer Agent',
+        instructions: 'Test',
+        model: createTextStreamModel('Test response') as LanguageModelV2,
+      });
+      const durableAgent = new EarlyObserverDurableAgent({ agent: baseAgent, pubsub });
+
+      const { runId, cleanup, output } = await durableAgent.stream('Test');
+
+      expect(durableAgent.runRegistry).toBe(ownRegistry);
+      expect(ownRegistry.has(runId)).toBe(true);
+      await output.consumeStream();
+      cleanup();
+    });
   });
 
   describe('pubsub event emission', () => {

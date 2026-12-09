@@ -2,6 +2,7 @@ import type { MastraDBMessage } from '@mastra/core/agent-controller';
 import {
   sessionActivityQueryOptions,
   useFactory,
+  useMastraGatewayCreditsQuery,
   usePlanFileReader,
   useSessionVoice,
   useWorkspaceRefresh,
@@ -32,10 +33,10 @@ import type { FactoryUserSession } from '@internal/factory-contract';
 import { settingsSectionPath } from '../../settings/settingsSections';
 import { relationshipPath } from '../../factory/services/relationshipPath';
 import { cardPath, factoryHomePath, newUserSessionPath, threadPath } from '../../workspaces/services/factoryPaths';
-import { FactoryGatewayCreditsAction } from '../components/FactoryGatewayCreditsAction';
 import { FactorySubmitPlanCard } from '../components/FactorySubmitPlanCard';
 import { AGENT_CONTROLLER_ID } from '../services/constants';
 import { SessionHostContext } from '@mastra/playground-ui/domains/factory/session/thread/chat/context/SessionHostContext';
+import { GatewayCreditsProvider } from '@mastra/playground-ui/domains/llm';
 import type {
   SessionHost,
   SessionHostData,
@@ -46,7 +47,6 @@ import type {
 
 export const FACTORY_SESSION_SLOTS: SessionSlots = {
   SubmitPlan: FactorySubmitPlanCard,
-  gatewayCreditsAction: <FactoryGatewayCreditsAction />,
 };
 
 export interface FactorySessionRoute {
@@ -251,7 +251,13 @@ export function RouterSessionHost({ children }: { children: ReactNode }) {
     workspacePath,
   ]);
 
-  return <SessionHostContext.Provider value={host}>{children}</SessionHostContext.Provider>;
+  // Run errors the gateway's credits caused offer to add them.
+  const credits = useMastraGatewayCreditsQuery(factoryProjectId).data;
+  return (
+    <SessionHostContext.Provider value={host}>
+      <GatewayCreditsProvider credits={credits}>{children}</GatewayCreditsProvider>
+    </SessionHostContext.Provider>
+  );
 }
 
 const RouterSessionLink = forwardRef<HTMLAnchorElement, SessionLinkProps>(function RouterSessionLink(

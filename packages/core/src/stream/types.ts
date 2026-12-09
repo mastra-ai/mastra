@@ -432,6 +432,8 @@ export interface ToolOutputDeniedPayload {
 }
 
 interface AbortPayload {
+  /** Why the run stopped, when a processor named it (e.g. memory refusing to prepare a stopped run). */
+  reason?: string;
   [key: string]: unknown;
 }
 
