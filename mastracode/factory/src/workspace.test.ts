@@ -6,8 +6,11 @@ import { fileURLToPath } from 'node:url';
 import { promisify } from 'node:util';
 import { loadSessionInstructions } from '@mastra/code-sdk/agents/prompts/agent-instructions';
 import { createSubmitPlanTool } from '@mastra/code-sdk/tools/submit-plan';
+import { Agent } from '@mastra/core/agent';
+import { AgentController } from '@mastra/core/agent-controller';
 import { Mastra } from '@mastra/core/mastra';
 import { RequestContext } from '@mastra/core/request-context';
+import { InMemoryStore } from '@mastra/core/storage';
 import { FactorySandbox, LocalSandbox, WORKSPACE_TOOLS } from '@mastra/core/workspace';
 import type { FactorySandboxContext, LocalFilesystem } from '@mastra/core/workspace';
 import { afterEach, beforeEach, describe, expect, it, onTestFinished, vi } from 'vitest';
@@ -2970,6 +2973,87 @@ describe('GitHub session workspace preparation', () => {
     } as never);
     expect(result).not.toMatchObject({ isError: true });
     expect(suspend).toHaveBeenCalledTimes(1);
+  });
+
+  it('end to end: a real Factory session on a cold remote sandbox can submit_plan on the turn after triage', async () => {
+    // Regression guard for "this session has no workspace root". It uses a real
+    // AgentController so the workspace is resolved inside createSession, and
+    // each turn reads the context the controller builds for a run, instead of
+    // one synthetic context shared by the resolver and the tool.
+    const home = await fs.mkdtemp(path.join(os.tmpdir(), 'factory-e2e-plan-'));
+    onTestFinished(() => fs.rm(home, { recursive: true, force: true }));
+    await fs.mkdir(path.join(home, 'hello'), { recursive: true });
+    const createMockSandbox = mocks.createSandbox.getMockImplementation()!;
+    onTestFinished(() => void mocks.createSandbox.mockImplementation(createMockSandbox));
+    mocks.createSandbox.mockImplementation(ctx => {
+      const sandbox = createMockSandbox(ctx) as any;
+      sandbox.exec.mockImplementation(async (command: string, execArgs?: string[]) => {
+        await sandbox.ensureRunning();
+        try {
+          const result = await promisify(execFile)(execArgs ? command : 'sh', execArgs ?? ['-c', command], {
+            cwd: home,
+          });
+          return { exitCode: 0, ...result };
+        } catch (error: any) {
+          return { exitCode: error.code, stdout: error.stdout ?? '', stderr: error.stderr ?? '' };
+        }
+      });
+      return sandbox;
+    });
+    addProject();
+    addSession({ id: 'session-a' });
+    const controller = new AgentController<any>({
+      id: 'factory-e2e',
+      storage: new InMemoryStore(),
+      modes: [
+        {
+          id: 'build',
+          name: 'Build',
+          default: true,
+          agent: new Agent({ name: 'test', instructions: 'test', model: 'openai/gpt-4o' }),
+        },
+      ],
+      // The Factory blanks the host root so only the resolved workspace pins it.
+      initialState: { projectPath: '', projectName: '' },
+      workspace: createWorkspaceFactory({
+        sandbox: new CallbackFactorySandbox(mocks.createSandbox as any),
+        github: fakeGithubIntegration() as any,
+        workItems: { findActiveRunBindingForSession: mocks.findActiveRunBindingForSession } as any,
+      }),
+    });
+    await controller.init();
+    const userContext = new RequestContext();
+    userContext.set('user', { organizationId: 'org-1', workosId: 'user-1' });
+    const session = await controller.createSession({
+      id: 'session-a',
+      ownerId: 'user-1',
+      resourceId: 'project-1',
+      threadId: 'session-a',
+      requestContext: userContext,
+      tags: { factoryProjectId: 'project-1' },
+    });
+    const workspace = session.getWorkspace()!;
+    expect(workspace).toBeDefined();
+    // Cold remote sandbox: no root until the VM runs.
+    expect(session.state.get().projectPath).toBe('');
+    const runContext = () => (controller as any).buildRequestContext(session, userContext) as Promise<RequestContext>;
+
+    // Triage turn: its first file operation resolves the remote checkout.
+    const relative = '.artifacts/plans/issue-82.md';
+    await workspace.filesystem!.writeFile(relative, '# Planned after triage\n\nShip it.\n');
+    expect(session.state.get().projectPath).toBe(path.join(home, 'hello'));
+
+    // Planning turn: a fresh run context must see the root and accept the plan.
+    const planningContext = await runContext();
+    const suspend = vi.fn();
+    const result = await createSubmitPlanTool({ plansDir: '.artifacts/plans' }).execute!({ path: relative }, {
+      requestContext: planningContext,
+      workspace,
+      agent: { suspend },
+    } as never);
+    expect(result).not.toMatchObject({ isError: true });
+    expect(suspend).toHaveBeenCalledTimes(1);
+    expect(suspend.mock.calls[0]?.[0]).toMatchObject({ toolId: 'submit_plan', title: 'Planned after triage' });
   });
 
   function createRemoteFactory() {
