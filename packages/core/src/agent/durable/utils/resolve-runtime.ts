@@ -8,6 +8,8 @@ import type { StreamInternal } from '../../../loop/types';
 import type { Mastra } from '../../../mastra';
 import { resolveAgentById } from '../../../mastra/resolve-agent';
 import type { MastraMemory } from '../../../memory/memory';
+import { executeWithContext, SpanType } from '../../../observability';
+import type { AnySpan } from '../../../observability';
 import type {
   ProcessorState,
   ErrorProcessorOrWorkflow,
@@ -56,6 +58,101 @@ async function restoreWorkerToolsets(
     if (tools) toolsets[key] = Object.fromEntries(Object.entries(tools).filter(([name]) => allowed.has(name)));
   }
   return toolsets;
+}
+
+/** What a cold rebuild records on its `agent:restore-runtime` span. */
+export interface RestoreRuntimeTrace {
+  /**
+   * The run's AGENT_RUN span, live or rebuilt from its snapshot. Called only when a rebuild
+   * happens, so warm steps rebuild nothing. It is only a parent: never end or update it.
+   */
+  parent?: () => AnySpan | undefined | Promise<AnySpan | undefined>;
+  caller: 'model-step' | 'tool-step' | 'mapping' | 'finalize';
+  /** Why the caller rebuilt, when it decides that (the tool step does). */
+  reason?: string;
+  stepIndex?: number;
+  toolCallId?: string;
+}
+
+/** The `agent:restore-runtime` span of one cold rebuild. Every method is a no-op without a span. */
+interface RestoreSpan {
+  /** Parent for `agent:prepare-tools`. */
+  span?: AnySpan;
+  /**
+   * Times one await of the rebuild (repeats of a name add up) and runs it with the span ambient, so
+   * spans made from the current context, such as Platform calls, nest under it.
+   */
+  phase<T>(name: string, work: () => Promise<T>): Promise<T>;
+  /** The rebuild failed with `error`. */
+  fail(error: unknown): void;
+  /** The failure passed to `fail` is recovered from: the step goes on without what failed. */
+  swallow(): void;
+  /** Ends the span, with the failure if one was recorded. Only the first call counts. */
+  end(): void;
+}
+
+/**
+ * Opens the span of one cold rebuild under the run's agent span. Call it only on the cold path. Built
+ * tools must not keep the span as their tracing context: it ends before they run.
+ */
+async function openRestoreSpan(
+  trace: RestoreRuntimeTrace | undefined,
+  metadata: Record<string, unknown>,
+): Promise<RestoreSpan> {
+  let span: AnySpan | undefined;
+  try {
+    span = (await trace?.parent?.())?.createChildSpan({
+      type: SpanType.GENERIC,
+      name: 'agent:restore-runtime',
+      metadata: {
+        caller: trace?.caller,
+        ...(trace?.reason ? { reason: trace.reason } : {}),
+        ...(trace?.stepIndex !== undefined ? { stepIndex: trace.stepIndex } : {}),
+        ...(trace?.toolCallId ? { toolCallId: trace.toolCallId } : {}),
+        ...metadata,
+      },
+    });
+  } catch {
+    // Tracing must never fail the rebuild.
+  }
+  const phasesMs: Record<string, number> = {};
+  let failedPhase: string | undefined;
+  let failure: { error: unknown; swallowed?: boolean } | undefined;
+  let ended = false;
+  return {
+    span,
+    phase: async (name, work) => {
+      const startedAt = Date.now();
+      try {
+        return await executeWithContext({ span, fn: work });
+      } catch (error) {
+        failedPhase ??= name;
+        throw error;
+      } finally {
+        phasesMs[name] = (phasesMs[name] ?? 0) + Date.now() - startedAt;
+      }
+    },
+    fail: error => {
+      failure = { error };
+    },
+    swallow: () => {
+      if (failure) failure.swallowed = true;
+    },
+    end: () => {
+      if (ended || !span) return;
+      ended = true;
+      if (!failure) {
+        span.end({ output: { phasesMs } });
+        return;
+      }
+      const { error, swallowed } = failure;
+      span.error({
+        error: error instanceof Error ? error : new Error(String(error)),
+        endSpan: true,
+        metadata: { phasesMs, ...(failedPhase ? { failedPhase } : {}), ...(swallowed ? { swallowed: true } : {}) },
+      });
+    },
+  };
 }
 
 /**
@@ -129,6 +226,8 @@ export interface ResolveRuntimeOptions {
   stepSegment?: string;
   /** Logger for debugging */
   logger?: { debug?: (...args: any[]) => void; error?: (...args: any[]) => void };
+  /** Traces a rebuild when one happens. */
+  restoreTrace?: RestoreRuntimeTrace;
 }
 
 export { restoreRequestContext };
@@ -147,6 +246,7 @@ export async function rebuildToolsForSegment(
     state,
     options,
     requestContext,
+    restoreTrace,
   }: {
     runId: string;
     agentId: string;
@@ -154,26 +254,42 @@ export async function rebuildToolsForSegment(
     state: Pick<DurableAgenticWorkflowInput['state'], 'threadId' | 'resourceId' | 'memoryConfig'>;
     options?: DurableAgenticWorkflowInput['options'];
     requestContext: RequestContext;
+    restoreTrace?: RestoreRuntimeTrace;
   },
 ): Promise<Record<string, CoreTool>> {
-  const resolved = await resolveRunAgent(mastra, agentId, runId, agentVersionId);
-  const agent = isDurableAgentLike(resolved) && resolved.agent !== resolved ? resolved.agent : resolved;
-  const callerTools = await agent.getToolsForExecution({
-    runId,
-    threadId: state.threadId,
-    resourceId: state.resourceId,
-    requestContext,
-    memoryConfig: state.memoryConfig,
-    autoResumeSuspendedTools: options?.autoResumeSuspendedTools,
-    clientTools: options?.clientTools as ToolsInput | undefined,
+  const restore = await openRestoreSpan(restoreTrace, { runId, reason: 'segment-changed' });
+  let callerTools: Record<string, CoreTool>;
+  try {
+    const resolved = await restore.phase('agent', () => resolveRunAgent(mastra, agentId, runId, agentVersionId));
+    const agent = isDurableAgentLike(resolved) && resolved.agent !== resolved ? resolved.agent : resolved;
     // A controller worker rebuilds its controller's toolsets, as the cold rebuilds below do.
-    toolsets: await restoreWorkerToolsets(mastra, requestContext, options?.toolsetToolNames),
-    delegation: entry.delegation,
-    methodType: entry.methodType ?? 'stream',
-    backgroundTaskEnabled: Boolean(entry.backgroundTaskManager),
-    backgroundTaskPolicy: options?.backgroundTaskPolicy,
-    model: entry.model,
-  });
+    const toolsets = await restore.phase('toolsets', () =>
+      restoreWorkerToolsets(mastra, requestContext, options?.toolsetToolNames),
+    );
+    callerTools = await restore.phase('tools', () =>
+      agent.getToolsForExecution({
+        runId,
+        threadId: state.threadId,
+        resourceId: state.resourceId,
+        requestContext,
+        memoryConfig: state.memoryConfig,
+        autoResumeSuspendedTools: options?.autoResumeSuspendedTools,
+        clientTools: options?.clientTools as ToolsInput | undefined,
+        toolsets,
+        delegation: entry.delegation,
+        methodType: entry.methodType ?? 'stream',
+        backgroundTaskEnabled: Boolean(entry.backgroundTaskManager),
+        backgroundTaskPolicy: options?.backgroundTaskPolicy,
+        model: entry.model,
+        prepareSpanParent: restore.span,
+      }),
+    );
+  } catch (error) {
+    restore.fail(error);
+    throw error;
+  } finally {
+    restore.end();
+  }
   entry.tools = refreshStepToolsForCaller(entry.tools ?? {}, callerTools, requestContext);
   entry.baseTools = callerTools;
   entry.requestTools = callerTools;
@@ -326,6 +442,13 @@ export async function resolveRunMemory(options: {
 function isHydratedRegistryEntry(entry: RunRegistryEntry | undefined): boolean {
   const model = entry?.model as (MastraLanguageModel & { __metadataOnly?: boolean }) | undefined;
   return !!entry && entry.isPlaceholder !== true && !!model && model.__metadataOnly !== true;
+}
+
+/** Why {@link isHydratedRegistryEntry} rejected an entry, as recorded on the rebuild's span. */
+function coldReason(entry: RunRegistryEntry | undefined): string {
+  if (!entry) return 'no-entry';
+  if (entry.isPlaceholder === true) return 'placeholder';
+  return entry.model ? 'metadata-only-model' : 'no-model';
 }
 
 /**
@@ -516,12 +639,14 @@ export async function resolveRuntimeDependencies(options: ResolveRuntimeOptions)
           undefined,
           input.state?.scopeGrant,
         ),
+        restoreTrace: options.restoreTrace,
       });
       globalEntry.toolsSegment = stepSegment;
     }
   } else if (mastra) {
+    const restore = await openRestoreSpan(options.restoreTrace, { runId, reason: coldReason(globalEntry) });
     try {
-      const agent = await resolveRunAgent(mastra, agentId, runId, input.agentVersionId);
+      const agent = await restore.phase('agent', () => resolveRunAgent(mastra, agentId, runId, input.agentVersionId));
       rebuiltAgent = isDurableAgentLike(agent) && agent.agent !== agent ? agent.agent : agent;
 
       // Restore the caller's request context from the JSON-safe snapshot on
@@ -536,25 +661,31 @@ export async function resolveRuntimeDependencies(options: ResolveRuntimeOptions)
       );
       backgroundTasks = resolveBackgroundTasks(mastra, agent, input.options);
 
-      tools = await agent.getToolsForExecution({
-        runId,
-        toolsets: await restoreWorkerToolsets(mastra, resolveRequestContext, input.options?.toolsetToolNames),
-        threadId: input.state.threadId,
-        resourceId: input.state.resourceId,
-        requestContext: resolveRequestContext,
-        memoryConfig: input.state.memoryConfig,
-        autoResumeSuspendedTools: input.options?.autoResumeSuspendedTools,
-        clientTools: input.options?.clientTools as ToolsInput | undefined,
-        backgroundTaskEnabled: Boolean(backgroundTasks.backgroundTaskManager),
-        backgroundTaskPolicy: input.options?.backgroundTaskPolicy,
-      });
+      const toolsets = await restore.phase('toolsets', () =>
+        restoreWorkerToolsets(mastra, resolveRequestContext, input.options?.toolsetToolNames),
+      );
+      tools = await restore.phase('tools', () =>
+        agent.getToolsForExecution({
+          runId,
+          toolsets,
+          threadId: input.state.threadId,
+          resourceId: input.state.resourceId,
+          requestContext: resolveRequestContext,
+          memoryConfig: input.state.memoryConfig,
+          autoResumeSuspendedTools: input.options?.autoResumeSuspendedTools,
+          clientTools: input.options?.clientTools as ToolsInput | undefined,
+          backgroundTaskEnabled: Boolean(backgroundTasks!.backgroundTaskManager),
+          backgroundTaskPolicy: input.options?.backgroundTaskPolicy,
+          prepareSpanParent: restore.span,
+        }),
+      );
       assertToolsetToolsAvailable(tools, input.options?.toolsetToolNames, agentId, runId);
 
       model =
-        (await (agent as any).getModel?.({ requestContext: resolveRequestContext })) ??
+        (await restore.phase('model', () => (agent as any).getModel?.({ requestContext: resolveRequestContext }))) ??
         resolveModel(input.modelConfig, mastra);
 
-      const rawModelList = await (agent as any).getModelList?.(resolveRequestContext);
+      const rawModelList = await restore.phase('modelList', () => (agent as any).getModelList?.(resolveRequestContext));
       if (rawModelList && Array.isArray(rawModelList)) {
         modelList = rawModelList.map((entry: any) => ({
           id: entry.id,
@@ -565,25 +696,36 @@ export async function resolveRuntimeDependencies(options: ResolveRuntimeOptions)
         }));
       }
 
-      memory = await (agent as any).getMemory?.({ requestContext: resolveRequestContext });
-      workspace = await (agent as any).getWorkspace?.({ requestContext: resolveRequestContext });
+      memory = await restore.phase('memory', () =>
+        (agent as any).getMemory?.({ requestContext: resolveRequestContext }),
+      );
+      workspace = await restore.phase('workspace', () =>
+        (agent as any).getWorkspace?.({ requestContext: resolveRequestContext }),
+      );
 
       // Rebuild the per-request processor pipeline. `listInputProcessors` /
       // `listOutputProcessors` already inject the SkillsProcessor and
       // WorkspaceInstructionsProcessor (see Agent.listInputProcessors), so this
       // restores the missing available-skills list + workspace instructions in
       // the cross-process system prompt. Mirrors preparation.ts.
-      const rebuiltProcessors = await rebuildProcessorPipeline({
-        agent,
-        agentId,
-        requestContext: resolveRequestContext,
-        emptyErrorProcessorOverride: input.options?.emptyErrorProcessorOverride,
-        processorStates: globalEntry?.processorStates,
-        // A run whose call replaced the output processors runs none here, so a failure to list the
-        // agent's own must not fail it (the tool-call step skips them the same way).
-        skipOutputProcessors: leavesOutputProcessorsToCaller(input.options, globalEntry, options.requestContext, runId),
-        logger,
-      });
+      const rebuiltProcessors = await restore.phase('processors', () =>
+        rebuildProcessorPipeline({
+          agent,
+          agentId,
+          requestContext: resolveRequestContext,
+          emptyErrorProcessorOverride: input.options?.emptyErrorProcessorOverride,
+          processorStates: globalEntry?.processorStates,
+          // A run whose call replaced the output processors runs none here, so a failure to list the
+          // agent's own must not fail it (the tool-call step skips them the same way).
+          skipOutputProcessors: leavesOutputProcessorsToCaller(
+            input.options,
+            globalEntry,
+            options.requestContext,
+            runId,
+          ),
+          logger,
+        }),
+      );
       inputProcessors = rebuiltProcessors.inputProcessors;
       llmRequestInputProcessors = rebuiltProcessors.llmRequestInputProcessors;
       outputProcessors = rebuiltProcessors.outputProcessors;
@@ -593,6 +735,7 @@ export async function resolveRuntimeDependencies(options: ResolveRuntimeOptions)
       rehydratedFromMastra = true;
       toolsSegment = options.stepSegment;
     } catch (error) {
+      restore.fail(error);
       if (error instanceof DurableProcessorRebuildError || error instanceof DurableAgentNotFoundError) throw error;
       if ((input.options?.toolsetToolNames?.length ?? 0) > 0) throw error;
       // A run whose call replaced the output processors runs none here, so losing the agent's own costs
@@ -604,9 +747,14 @@ export async function resolveRuntimeDependencies(options: ResolveRuntimeOptions)
         !processorsKept &&
         !leavesOutputProcessorsToCaller(input.options, globalEntry, options.requestContext, runId)
       )
-        await assertNoOutputProcessorsLost(rebuiltAgent, agentId, input, options.requestContext, error);
+        await restore.phase('outputProcessorCheck', () =>
+          assertNoOutputProcessorsLost(rebuiltAgent!, agentId, input, options.requestContext, error),
+        );
+      restore.swallow();
       logger?.debug?.(`[DurableAgent:${agentId}] Failed to get agent from Mastra: ${error}`);
       model = resolveModel(input.modelConfig, mastra);
+    } finally {
+      restore.end();
     }
   } else {
     logger?.debug?.(`[DurableAgent:${agentId}] No Mastra instance available, using fallback model`);
@@ -739,6 +887,7 @@ export async function rebuildRunToolsFromMastra(options: {
   /** Restore processors for tool execution, not persistence-only rebuilds. */
   rehydrateProcessors?: boolean;
   logger?: { debug?: (...args: any[]) => void; error?: (...args: any[]) => void };
+  restoreTrace?: RestoreRuntimeTrace;
 }): Promise<RebuiltRunTools | undefined> {
   const {
     mastra,
@@ -752,9 +901,13 @@ export async function rebuildRunToolsFromMastra(options: {
   } = options;
   if (!mastra) return undefined;
 
+  const restore = await openRestoreSpan(options.restoreTrace, {
+    runId,
+    rehydrateProcessors: Boolean(options.rehydrateProcessors),
+  });
   let agentResolved = false;
   try {
-    const agent = await resolveRunAgent(mastra, agentId, runId, options.agentVersionId);
+    const agent = await restore.phase('agent', () => resolveRunAgent(mastra, agentId, runId, options.agentVersionId));
     agentResolved = true;
     const processorAgent = isDurableAgentLike(agent) && agent.agent !== agent ? agent.agent : agent;
     // Restore the caller's request context so request-scoped tools, workspace
@@ -767,26 +920,36 @@ export async function rebuildRunToolsFromMastra(options: {
     );
     const backgroundTasks = resolveBackgroundTasks(mastra, agent, execOptions);
 
-    const tools = await agent.getToolsForExecution({
-      runId,
-      toolsets: await restoreWorkerToolsets(mastra, resolveRequestContext, execOptions?.toolsetToolNames),
-      threadId: state.threadId,
-      resourceId: state.resourceId,
-      requestContext: resolveRequestContext,
-      memoryConfig: state.memoryConfig,
-      autoResumeSuspendedTools: execOptions?.autoResumeSuspendedTools,
-      clientTools: execOptions?.clientTools as ToolsInput | undefined,
-      backgroundTaskEnabled: Boolean(backgroundTasks.backgroundTaskManager),
-      backgroundTaskPolicy: execOptions?.backgroundTaskPolicy,
-    });
+    const toolsets = await restore.phase('toolsets', () =>
+      restoreWorkerToolsets(mastra, resolveRequestContext, execOptions?.toolsetToolNames),
+    );
+    const tools = await restore.phase('tools', () =>
+      agent.getToolsForExecution({
+        runId,
+        toolsets,
+        threadId: state.threadId,
+        resourceId: state.resourceId,
+        requestContext: resolveRequestContext,
+        memoryConfig: state.memoryConfig,
+        autoResumeSuspendedTools: execOptions?.autoResumeSuspendedTools,
+        clientTools: execOptions?.clientTools as ToolsInput | undefined,
+        backgroundTaskEnabled: Boolean(backgroundTasks.backgroundTaskManager),
+        backgroundTaskPolicy: execOptions?.backgroundTaskPolicy,
+        prepareSpanParent: restore.span,
+      }),
+    );
 
     // A hydrated entry means the caller's process still holds the toolset tools
     // (e.g. a memoryless run rebuilding only for a save queue), so nothing was lost.
     const toolsetsLocal = isHydratedRegistryEntry(getRunRegistryEntry(runId, mastra as Mastra | undefined));
     if (!toolsetsLocal) assertToolsetToolsAvailable(tools, execOptions?.toolsetToolNames, agentId, runId);
 
-    const memory = await (agent as any).getMemory?.({ requestContext: resolveRequestContext });
-    const workspace = await (agent as any).getWorkspace?.({ requestContext: resolveRequestContext });
+    const memory: MastraMemory | undefined = await restore.phase('memory', () =>
+      (agent as any).getMemory?.({ requestContext: resolveRequestContext }),
+    );
+    const workspace: Workspace | undefined = await restore.phase('workspace', () =>
+      (agent as any).getWorkspace?.({ requestContext: resolveRequestContext }),
+    );
     const saveQueueManager = makeSaveQueueManager(memory, runId, mastra);
     let existing = getRunRegistryEntry(runId, mastra as Mastra | undefined);
     const rebuiltProcessors: Partial<Awaited<ReturnType<typeof rebuildProcessorPipeline>>> =
@@ -800,14 +963,16 @@ export async function rebuildRunToolsFromMastra(options: {
               errorProcessors: existing.errorProcessors,
               processorStates: existing.processorStates,
             }
-          : await rebuildProcessorPipeline({
-              agent,
-              agentId,
-              requestContext: resolveRequestContext,
-              emptyErrorProcessorOverride: execOptions?.emptyErrorProcessorOverride,
-              processorStates: existing?.processorStates,
-              logger,
-            });
+          : await restore.phase('processors', () =>
+              rebuildProcessorPipeline({
+                agent,
+                agentId,
+                requestContext: resolveRequestContext,
+                emptyErrorProcessorOverride: execOptions?.emptyErrorProcessorOverride,
+                processorStates: existing?.processorStates,
+                logger,
+              }),
+            );
 
     // Write back so sibling steps in this process reuse the rebuilt tools and
     // processor pipeline. Only fill fields the entry is missing — never clobber
@@ -865,6 +1030,7 @@ export async function rebuildRunToolsFromMastra(options: {
       requestContext: resolveRequestContext,
     };
   } catch (error) {
+    restore.fail(error);
     if (error instanceof DurableProcessorRebuildError) throw error;
 
     const entry = getRunRegistryEntry(runId, mastra as Mastra | undefined);
@@ -875,8 +1041,11 @@ export async function rebuildRunToolsFromMastra(options: {
     if (agentResolved && options.rehydrateProcessors && (!entry?.outputProcessors || !entry.processorStates)) {
       throw new DurableProcessorRebuildError(agentId, error);
     }
+    restore.swallow();
     logger?.debug?.(`[DurableAgent:${agentId}] Failed to rebuild tools from Mastra for run ${runId}: ${error}`);
     return undefined;
+  } finally {
+    restore.end();
   }
 }
 

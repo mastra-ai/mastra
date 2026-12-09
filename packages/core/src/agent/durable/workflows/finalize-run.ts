@@ -188,6 +188,8 @@ export async function runDurableFinishSideEffects({
         input: { ...initData, messageListState },
         requestContext,
         logger: effectiveLogger,
+        // Both loops pass the run's agent span here when they have its snapshot.
+        restoreTrace: { caller: 'finalize', parent: () => tracingContext?.currentSpan },
       });
       rebuiltSaveQueueManager = resolved.saveQueueManager;
       rebuiltMemory = resolved.memory;

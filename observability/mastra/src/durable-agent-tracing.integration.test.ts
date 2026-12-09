@@ -15,7 +15,7 @@ import { createDurableAgent, createEventedAgent } from '@mastra/core/agent/durab
 import { InMemoryServerCache } from '@mastra/core/cache';
 import { EventEmitterPubSub } from '@mastra/core/events';
 import { Mastra } from '@mastra/core/mastra';
-import { SpanType, TracingEventType, getTimeToFirstChunkMs } from '@mastra/core/observability';
+import { SpanType, TracingEventType, getTimeToFirstChunkMs, resolveCurrentSpan } from '@mastra/core/observability';
 import type { Processor, ProcessOutputStreamArgs } from '@mastra/core/processors';
 import { InMemoryStore, MockStore } from '@mastra/core/storage';
 import type { ChunkType } from '@mastra/core/stream';
@@ -1150,6 +1150,152 @@ describe('durable-agent observability: tool calls under their model step (real e
     expect(copies.onToolCalls).toBe(0);
     expectToolStepTraced(testExporter, 3);
   });
+});
+
+// A worker new to a run rebuilds the run's tools, memory, workspace and processors before the step can
+// run. That rebuild has its own span under the run's agent span; a warm step opens none.
+describe('durable-agent observability: cold runtime rebuild on a worker new to the run (real exporter)', () => {
+  let testExporter: TestExporter;
+  const hosts: Mastra[] = [];
+  beforeEach(() => {
+    testExporter = new TestExporter();
+  });
+  afterEach(async () => {
+    await Promise.all(hosts.splice(0).map(host => host.shutdown()));
+  });
+
+  /** `api` starts the run and runs no steps, so every step runs on `w1` or `w2`. */
+  async function coldWorkers(config: (host: string) => Omit<ConstructorParameters<typeof Agent>[0], 'id' | 'name'>) {
+    const storage = new InMemoryStore();
+    const pubsub = new SerializingPubSub();
+    const cache = new InMemoryServerCache();
+    const instance = async (host: string) => {
+      const agent = new Agent({
+        id: 'weather',
+        name: 'weather',
+        ...config(host),
+        durable: { executionEngine: 'evented' },
+      });
+      const mastra = new Mastra({
+        agents: { weather: agent },
+        storage,
+        pubsub,
+        cache,
+        logger: false,
+        observability: new Observability({
+          configs: { test: { serviceName: 'durable-tracing-it', exporters: [testExporter] } },
+        }),
+        ...(host === 'api' ? { workers: false as const } : {}),
+      });
+      hosts.push(mastra);
+      if (host !== 'api') await mastra.startWorkers();
+      return mastra;
+    };
+    const api = await instance('api');
+    await instance('w1');
+    await instance('w2');
+    return api;
+  }
+
+  const restoreSpans = () =>
+    testExporter.getSpansByType(SpanType.GENERIC).filter(span => span.name === 'agent:restore-runtime') as any[];
+
+  it('evented agent: each cold step records its rebuild under the agent span, a warm step none', async () => {
+    const model = toolThenTextModel('get_weather', { city: 'Paris' }, 'Sunny.', 2);
+    const rebuildsOn: string[] = [];
+    const modelSteps: string[] = [];
+    const api = await coldWorkers(host => ({
+      instructions: 'use the tool',
+      model: model as any,
+      inputProcessors: [{ id: 'records-model-step', processInputStep: () => void modelSteps.push(host) }],
+      // Each tool assembly calls this once. A span made from the current context stands for a Platform
+      // call, which `@mastra/connect` parents on the ambient span.
+      tools: () => {
+        if (host !== 'api') rebuildsOn.push(host);
+        resolveCurrentSpan()?.createChildSpan({ type: SpanType.GENERIC, name: 'platform-call' }).end();
+        return { get_weather: weatherTool };
+      },
+    }));
+
+    const output = await api.getAgent('weather').stream('weather?', { maxSteps: 5 });
+    expect(await output.text).toBe('Sunny.');
+    await settle(testExporter);
+
+    const [agentRun] = testExporter.getSpansByType(SpanType.AGENT_RUN) as any[];
+    const restores = restoreSpans();
+    expect(modelSteps.filter(host => host !== 'api')).toHaveLength(3);
+    // One span per rebuild, counted apart from the spans. Three model steps on two workers put two
+    // on one worker, and the second of those is warm, so fewer model steps rebuilt than ran.
+    expect(restores).toHaveLength(rebuildsOn.length);
+    expect(restores.filter(span => span.metadata?.caller === 'model-step').length).toBeLessThan(3);
+    // The workers take step events in turn, so a tool step runs on the worker that did not run its model step.
+    expect(restores.some(span => span.metadata?.caller === 'tool-step')).toBe(true);
+
+    const all = testExporter.getAllSpans() as any[];
+    for (const restore of restores) {
+      expect(restore.traceId).toBe(agentRun.traceId);
+      expect(parentOf(restore)).toBe(idOf(agentRun));
+      expect(restore.endTime).toBeDefined();
+      expect(restore.errorInfo).toBeUndefined();
+      expect(restore.metadata).toMatchObject({ runId: output.runId, reason: expect.any(String) });
+      expect(Object.keys(restore.output.phasesMs)).toEqual(expect.arrayContaining(['agent', 'toolsets', 'tools']));
+      const children = all.filter(span => parentOf(span) === idOf(restore));
+      expect(children.map(span => span.name)).toEqual(expect.arrayContaining(['agent:prepare-tools', 'platform-call']));
+    }
+    const modelStepRestore = restores.find(span => span.metadata?.caller === 'model-step');
+    expect(modelStepRestore.metadata.stepIndex).toEqual(expect.any(Number));
+    expect(Object.keys(modelStepRestore.output.phasesMs)).toEqual(
+      expect.arrayContaining(['model', 'modelList', 'memory', 'workspace', 'processors']),
+    );
+    expect(restores.find(span => span.metadata?.caller === 'tool-step').metadata.toolCallId).toMatch(/^call-/);
+    // The rebuilt agent span is only a parent: the run's own end is its only end.
+    const agentEnds = testExporter
+      .getBySpanId(idOf(agentRun))
+      .events.filter(event => event.type === TracingEventType.SPAN_ENDED);
+    expect(agentEnds).toHaveLength(1);
+    expect(testExporter.getIncompleteSpans()).toEqual([]);
+  });
+
+  // The workspace lookup after the tool build fails on the workers. Without output processors the
+  // step goes on without a workspace; with them it fails, since it would publish unprocessed output.
+  it.each([
+    { hasProcessor: false, swallowed: true },
+    { hasProcessor: true, swallowed: false },
+  ])(
+    'evented agent: a failed rebuild ends its span with the error (swallowed: $swallowed)',
+    async ({ hasProcessor, swallowed }) => {
+      const api = await coldWorkers(host => ({
+        instructions: 'answer',
+        // A fixed id, so the worker finds its own instance of the model after the rebuild failed.
+        model: [{ id: 'primary', model: textModel('Hello.') as any }],
+        workspace: () => {
+          // The tool build's own lookup succeeds, so the failure lands on the rebuild's `workspace` phase.
+          if (host !== 'api' && !new Error().stack?.includes('convertTools')) throw new Error('workspace unreachable');
+          return undefined;
+        },
+        ...(hasProcessor ? { outputProcessors: [new PassThroughStreamProcessor('pass')] } : {}),
+      }));
+
+      const output = await api.getAgent('weather').stream('hi', { maxSteps: 1 });
+      const text = await output.text.catch(() => undefined);
+      await settle(testExporter);
+
+      const [restore] = restoreSpans();
+      expect(restore).toBeDefined();
+      expect(restore.endTime).toBeDefined();
+      expect(restore.errorInfo?.message).toBe('workspace unreachable');
+      expect(restore.metadata.failedPhase).toBe('workspace');
+      expect(restore.metadata.phasesMs).toEqual(expect.objectContaining({ agent: expect.any(Number) }));
+      if (swallowed) {
+        expect(restore.metadata.swallowed).toBe(true);
+        expect(text).toBe('Hello.');
+      } else {
+        expect(restore.metadata.swallowed).toBeUndefined();
+        expect(text).not.toBe('Hello.');
+      }
+      expect(testExporter.getIncompleteSpans()).toEqual([]);
+    },
+  );
 });
 
 /** A real broker sends events as JSON; `EventEmitterPubSub` alone would share objects between instances. */

@@ -21,7 +21,7 @@ import { DurableStepIds } from '../../constants';
 import { assertExecutionOwned, isExecutionFenceError } from '../../execution-fence';
 import { authorizeDurableMemory, getDurableMemoryAuthorizationChecks } from '../../memory-fga';
 import { getRunRegistryEntry } from '../../run-registry';
-import { liveSegmentSpan, segmentOwnsStep, segmentSpanData } from '../../segment-spans';
+import { liveSegmentSpan, segmentAgentSpan, segmentOwnsStep, segmentSpanData } from '../../segment-spans';
 import type {
   DurableLLMStepOutput,
   DurableToolCallOutput,
@@ -629,6 +629,21 @@ export function createDurableLLMMappingStep() {
               state,
               options: (getInitData?.() as DurableAgenticWorkflowInput | undefined)?.options,
               requestContext,
+              restoreTrace: {
+                caller: 'mapping',
+                reason: 'save-queue-missing',
+                parent: async () => {
+                  const initData = getInitData<DurableAgenticWorkflowInput>();
+                  const { agentSpanData } = await loadRunConstants(params, initData);
+                  return segmentAgentSpan(
+                    mastra as Mastra | undefined,
+                    requestContext,
+                    _runId,
+                    { ...initData, agentSpanData },
+                    getRunRegistryEntry(_runId, mastra as Mastra | undefined),
+                  );
+                },
+              },
             });
             saveQueueManager = rebuilt?.saveQueueManager;
             memory = rebuilt?.memory;

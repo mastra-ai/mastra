@@ -94,7 +94,7 @@ import {
   getStepSegment,
   markRunActive,
 } from '../../run-registry';
-import { segmentSpanData } from '../../segment-spans';
+import { segmentAgentSpan, segmentSpanData } from '../../segment-spans';
 import { CONSUMED_SIGNAL_IDS_KEY, durableRunSignalsStore, storedSignalDrain } from '../../stored-signal-drain';
 import {
   createStepStartChunk,
@@ -362,6 +362,18 @@ export function createDurableLLMExecutionStep(_options?: DurableLLMExecutionStep
         requestContext,
         stepSegment: getStepSegment(runId, params.requestContext),
         logger,
+        restoreTrace: {
+          caller: 'model-step',
+          stepIndex: inputData.stepIndex ?? 0,
+          parent: async () =>
+            segmentAgentSpan(
+              mastra as Mastra | undefined,
+              requestContext,
+              runId,
+              { ...inputData, agentSpanData: (await loadRunConstants(params, inputData)).agentSpanData },
+              getRunRegistryEntry(runId, mastra as Mastra | undefined),
+            ),
+        },
       });
 
       const {
