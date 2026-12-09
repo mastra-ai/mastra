@@ -7,7 +7,7 @@ description: "Browse Chutes model IDs, capabilities, context windows, and pricin
 
 # <img src="https://models.dev/logos/chutes.svg" alt="Chutes logo" className="inline w-8 h-8 mr-2 align-middle dark:invert dark:brightness-0 dark:contrast-200" />Chutes
 
-Access 28 Chutes models through Mastra's model router. Authentication is handled automatically using the `CHUTES_API_KEY` environment variable.
+Access 26 Chutes models through Mastra's model router. Authentication is handled automatically using the `CHUTES_API_KEY` environment variable.
 
 Learn more in the [Chutes documentation](https://llm.chutes.ai).
 
@@ -56,18 +56,6 @@ Mastra uses the OpenAI-compatible `/chat/completions` endpoint. Some provider-sp
     "maxOutput": 131072,
     "inputCost": 0.85,
     "outputCost": 2.65
-  },
-  {
-    "model": "chutes/coder3101/gemma-4-31B-it-heretic-TEE",
-    "imageInput": true,
-    "audioInput": false,
-    "videoInput": false,
-    "toolUsage": true,
-    "reasoning": true,
-    "contextWindow": 131072,
-    "maxOutput": 65536,
-    "inputCost": 0.12,
-    "outputCost": 0.37
   },
   {
     "model": "chutes/dealignai/DeepSeek-V4.1-Flash-1017-UNCENSORED-TEE",
@@ -150,8 +138,8 @@ Mastra uses the OpenAI-compatible `/chat/completions` endpoint. Some provider-sp
     "reasoning": true,
     "contextWindow": 262144,
     "maxOutput": 65536,
-    "inputCost": 0.045,
-    "outputCost": 0.165
+    "inputCost": 0.0433,
+    "outputCost": 0.159
   },
   {
     "model": "chutes/google/gemma-4-31B-turbo-TEE",
@@ -246,7 +234,7 @@ Mastra uses the OpenAI-compatible `/chat/completions` endpoint. Some provider-sp
     "reasoning": true,
     "contextWindow": 262144,
     "maxOutput": 65536,
-    "inputCost": 0.25,
+    "inputCost": 0.249,
     "outputCost": 2.43
   },
   {
@@ -318,8 +306,8 @@ Mastra uses the OpenAI-compatible `/chat/completions` endpoint. Some provider-sp
     "reasoning": true,
     "contextWindow": 262144,
     "maxOutput": 65536,
-    "inputCost": 0.025,
-    "outputCost": 0.1
+    "inputCost": 0.0241,
+    "outputCost": 0.0965
   },
   {
     "model": "chutes/zai-org/GLM-5.1-TEE",
@@ -356,18 +344,6 @@ Mastra uses the OpenAI-compatible `/chat/completions` endpoint. Some provider-sp
     "maxOutput": 65535,
     "inputCost": 1.25,
     "outputCost": 3.95
-  },
-  {
-    "model": "chutes/zai-org/GLM-5.2-W4AFP8-TEE",
-    "imageInput": false,
-    "audioInput": false,
-    "videoInput": false,
-    "toolUsage": true,
-    "reasoning": true,
-    "contextWindow": 1048576,
-    "maxOutput": 65535,
-    "inputCost": 0.55,
-    "outputCost": 1.75
   },
   {
     "model": "chutes/zai-org/GLM-5.3",

@@ -194,6 +194,9 @@ export class BackgroundTaskManager {
   #settlingRuns = new Set<Promise<unknown>>();
   // What each task's tool suspended with, until `#storeSuspension` stores it.
   #suspendPayloads = new Map<string, unknown>();
+  /** Identifies each `suspend()` call, so its suspend hook can tell which one was stored. */
+  #suspendRequests = new Map<string, number>();
+  #nextSuspendRequest = 0;
   // The last `onExecution` hook queued for each task; see `#queueExecutionHook`.
   #executionHooks = new Map<string, Promise<void>>();
 
@@ -455,8 +458,11 @@ export class BackgroundTaskManager {
   }
 
   /** @internal — called by the workflow step when the task's tool calls `suspend()`. */
-  noteSuspendRequested(taskId: string, suspendPayload: unknown): void {
+  noteSuspendRequested(taskId: string, suspendPayload: unknown): number {
     this.#suspendPayloads.set(taskId, suspendPayload);
+    const request = ++this.#nextSuspendRequest;
+    this.#suspendRequests.set(taskId, request);
+    return request;
   }
 
   /** @internal — read by workflow error classification during graceful shutdown. */
@@ -1827,6 +1833,7 @@ export class BackgroundTaskManager {
   /** Stops renewing a task's lease and frees its slot once its run no longer runs it. */
   #releaseRun(taskId: string): void {
     this.#suspendPayloads.delete(taskId);
+    this.#suspendRequests.delete(taskId);
     this.ownedLeases.delete(taskId);
     this.releaseLocalSlot(taskId);
   }
@@ -1846,6 +1853,7 @@ export class BackgroundTaskManager {
   ): Promise<void> {
     // Kept until the task is stored: shutdown spares it until then.
     const suspendPayload = this.#suspendPayloads.get(taskId);
+    const suspendRequest = this.#suspendRequests.get(taskId);
     const suspendedAt = new Date();
     let suspended = false;
     try {
@@ -1894,7 +1902,7 @@ export class BackgroundTaskManager {
     try {
       // Suspend is non-terminal — DO NOT use `runLocalCompletionHooks` here.
       // It deregisters the task context, which the resumed run needs.
-      await this.#queueExecutionHook(taskId, () => this.runLocalSuspendHooks(suspendedTask)).ran;
+      await this.#queueExecutionHook(taskId, () => this.runLocalSuspendHooks(suspendedTask, suspendRequest)).ran;
     } catch (error) {
       this.#mastra?.getLogger?.()?.warn(`background-task suspend hook failed for ${taskId}:`, error as any);
     }
@@ -2091,7 +2099,7 @@ export class BackgroundTaskManager {
    *
    * @internal — called by the workflow-engine step bodies in workflow.ts
    */
-  async runLocalSuspendHooks(task: BackgroundTask): Promise<void> {
+  async runLocalSuspendHooks(task: BackgroundTask, suspendRequest?: number): Promise<void> {
     const ctx = this.taskContexts.get(task.id);
     if (!ctx) return;
     await ctx.onExecution?.({
@@ -2105,6 +2113,7 @@ export class BackgroundTaskManager {
       startedAt: task.startedAt!,
       suspendedAt: task.suspendedAt,
       suspendPayload: task.suspendPayload,
+      suspendRequest,
     });
   }
 

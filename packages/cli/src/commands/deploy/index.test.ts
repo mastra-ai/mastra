@@ -223,16 +223,17 @@ describe('headless MASTRA_ORG_ID', () => {
     dir = mkdtempSync(join(tmpdir(), 'mastra-deploy-org-'));
     writeFileSync(join(dir, 'package.json'), JSON.stringify({ name: 'my-app' }));
     writeFileSync(join(dir, '.mastra-project.json'), JSON.stringify(linkedConfig, null, 2) + '\n');
-    process.env.MASTRA_API_TOKEN = 'sk_test';
+    vi.stubEnv('MASTRA_API_TOKEN', 'sk_test');
+    // dotenv never overrides an inherited value, so clear any from the shell.
+    vi.stubEnv('MASTRA_ORG_ID', undefined);
+    vi.stubEnv('MASTRA_PROJECT_ID', undefined);
     fetchProjectsMock.mockReset();
     fetchEnvironmentsMock.mockReset();
   });
 
   afterEach(() => {
+    vi.unstubAllEnvs();
     rmSync(dir, { recursive: true, force: true });
-    delete process.env.MASTRA_API_TOKEN;
-    delete process.env.MASTRA_ORG_ID;
-    delete process.env.MASTRA_PROJECT_ID;
   });
 
   it('refuses a MASTRA_ORG_ID that is not an organization ID and leaves the project link alone', async () => {
@@ -245,6 +246,19 @@ describe('headless MASTRA_ORG_ID', () => {
     expect(JSON.parse(readFileSync(join(dir, '.mastra-project.json'), 'utf-8'))).toEqual(linkedConfig);
   });
 
+  // A signed-in deploy verified the stored session first, so an expired session hid the format error.
+  it('refuses a malformed MASTRA_ORG_ID before checking a signed-in session', async () => {
+    vi.stubEnv('MASTRA_API_TOKEN', undefined);
+    const getTokenSpy = vi.spyOn(credentials, 'getToken').mockRejectedValue(new Error('Session expired'));
+    writeFileSync(join(dir, '.env'), 'MASTRA_ORG_ID=2027\n');
+
+    await expect(unifiedDeployAction(dir, { yes: true })).rejects.toThrow(
+      'MASTRA_ORG_ID must be an organization ID starting with "org_" (got "2027")',
+    );
+    expect(getTokenSpy).not.toHaveBeenCalled();
+    getTokenSpy.mockRestore();
+  });
+
   it('deploys to the organization a canonical MASTRA_ORG_ID names', async () => {
     writeFileSync(join(dir, '.env'), 'MASTRA_PROJECT_ID=proj_1\nMASTRA_ORG_ID=org_01ABC\n');
     fetchProjectsMock.mockResolvedValue([
@@ -255,6 +269,46 @@ describe('headless MASTRA_ORG_ID', () => {
     await expect(unifiedDeployAction(dir, { yes: true })).rejects.toThrow('stop after project resolution');
     expect(fetchProjectsMock).toHaveBeenCalledWith('sk_test', 'org_01ABC');
     expect(fetchEnvironmentsMock).toHaveBeenCalledWith('sk_test', 'org_01ABC', 'proj_1');
+  });
+});
+
+describe('headless deploy without org or project ID', () => {
+  let projectDir: string;
+
+  beforeEach(() => {
+    projectDir = mkdtempSync(join(tmpdir(), 'mastra-headless-ids-test-'));
+    vi.stubEnv('MASTRA_API_TOKEN', 'sk_env_token');
+    vi.stubEnv('MASTRA_ORG_ID', undefined);
+    vi.stubEnv('MASTRA_PROJECT_ID', undefined);
+  });
+
+  afterEach(() => {
+    vi.unstubAllEnvs();
+    rmSync(projectDir, { recursive: true, force: true });
+  });
+
+  it('names both IDs, says where to find each, and links the docs', async () => {
+    const error = await unifiedDeployAction(projectDir, {}).catch((e: Error) => e);
+
+    expect(error).toBeInstanceOf(Error);
+    const message = (error as Error).message;
+    expect(message.split('\n')[0]).toBe(
+      'MASTRA_ORG_ID and MASTRA_PROJECT_ID are required when MASTRA_API_TOKEN is set.',
+    );
+    expect(message).toContain('mastra auth orgs');
+    expect(message).toContain('mastra projects list');
+    expect(message).toContain('https://mastra.ai/reference/cli/mastra#cicd-usage');
+  });
+
+  it('names only the org ID when the project ID is set', async () => {
+    vi.stubEnv('MASTRA_PROJECT_ID', 'project-1');
+
+    const error = await unifiedDeployAction(projectDir, {}).catch((e: Error) => e);
+
+    expect(error).toBeInstanceOf(Error);
+    const message = (error as Error).message;
+    expect(message.split('\n')[0]).toBe('MASTRA_ORG_ID is required when MASTRA_API_TOKEN is set.');
+    expect(message).not.toContain('MASTRA_PROJECT_ID');
   });
 });
 

@@ -1,5 +1,10 @@
 import { RequestContext } from '@mastra/core/request-context';
-import { beforeEach, describe, expect, it, vi } from 'vitest';
+import { beforeEach, describe, expect, it, onTestFinished, vi } from 'vitest';
+import {
+  __clearSessionEnvironmentsForTests,
+  peekSessionEnvironment,
+  recordSessionEnvironment,
+} from '../../session/environment-state-processor.js';
 import type { GithubIntegration } from './integration.js';
 
 const mocks = vi.hoisted(() => ({
@@ -420,6 +425,19 @@ describe('GitHub subscription entry points', () => {
 
   it('auto-subscribes a gh pr create URL in another environment repository and records the row', async () => {
     const requestContext = authenticatedRequestContext({ factoryProjectId: 'resource-1' });
+    recordSessionEnvironment('session-1', {
+      workingDirectory: '/home/user',
+      repositories: [
+        {
+          slug: 'mastra-ai/docs',
+          dir: '/home/user/docs',
+          branch: 'factory/issue-1',
+          defaultBranch: 'main',
+          setupStatus: 'skipped',
+        },
+      ],
+    });
+    onTestFinished(() => __clearSessionEnvironmentsForTests());
     await expect(
       subscribeCurrentSessionToPullRequest(
         requestContext,
@@ -450,6 +468,10 @@ describe('GitHub subscription entry points', () => {
       changeRequestUrl: 'https://github.com/mastra-ai/docs/pull/7',
       fallbackBranch: 'factory/issue-1',
     });
+    // The agent is told before the next boot reads the row back.
+    expect(peekSessionEnvironment('session-1')?.repositories[0]?.changeRequestUrl).toBe(
+      'https://github.com/mastra-ai/docs/pull/7',
+    );
   });
 
   it('subscribes to an unrelated pull request without touching the session repository row', async () => {

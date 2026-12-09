@@ -224,13 +224,16 @@ describe('Go to file', () => {
   });
 
   it('offers to wake the sandbox instead of saying nothing matches when the index could not be read', async () => {
-    installHandlers({ index: { workspacePath: WORKSPACE, available: false, paths: [], truncated: false } });
+    installHandlers({
+      index: { workspacePath: WORKSPACE, available: false, reason: 'attach-failed', paths: [], truncated: false },
+    });
     const user = userEvent.setup();
     renderWithProviders(<WorkspaceViewerPanel workspacePath={WORKSPACE} />);
 
     await goToFile(user, 'agent');
 
-    expect(await screen.findByRole('button', { name: 'Wake sandbox' })).toBeInTheDocument();
+    expect(await screen.findByText("Couldn't connect to the sandbox.")).toBeInTheDocument();
+    expect(screen.getByRole('button', { name: 'Wake sandbox' })).toBeInTheDocument();
     expect(screen.queryByText(/No files match/)).not.toBeInTheDocument();
     expect(screen.queryByRole('option')).not.toBeInTheDocument();
   });

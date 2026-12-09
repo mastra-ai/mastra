@@ -60,6 +60,7 @@ import { createProject, fetchProjects as fetchStudioProjects } from '../studio/p
 import { getProjectConfigToSave, loadProjectConfig, saveProjectConfig } from '../studio/project-config.js';
 import { maybeAutoProvisionDatabases } from './auto-provision-database.js';
 import { getOverwrittenEnvKeys } from './env-vars.js';
+import { missingHeadlessIdsError } from './headless-ids.js';
 import { assertDeployDir } from './validate-dir.js';
 
 /**
@@ -1553,10 +1554,12 @@ async function runUnifiedDeploy(dir: string | undefined, opts: DeployOptions) {
   const targetDir = resolve(dir || process.cwd());
   await assertDeployDir(dir, targetDir);
   loadDeployEnvFromDotenv(targetDir);
+  // Reject a malformed MASTRA_ORG_ID before any platform call, including the auth check.
+  getEnvOrgId();
 
   const isHeadless = Boolean(process.env.MASTRA_API_TOKEN);
   if (isHeadless && (!process.env.MASTRA_ORG_ID || !process.env.MASTRA_PROJECT_ID)) {
-    throw new Error('MASTRA_ORG_ID and MASTRA_PROJECT_ID are required when MASTRA_API_TOKEN is set');
+    throw missingHeadlessIdsError({ org: !process.env.MASTRA_ORG_ID, project: !process.env.MASTRA_PROJECT_ID });
   }
 
   const autoAccept = opts.yes ?? isHeadless;

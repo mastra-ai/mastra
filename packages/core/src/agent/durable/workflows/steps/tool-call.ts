@@ -94,6 +94,7 @@ import {
   assertExecutionNotSuperseded,
   assertExecutionNotSupersededInStorage,
   assertExecutionOwned,
+  getExecutionClaim,
   getExecutionOwnershipGuard,
   isExecutionFenceError,
   runFencedToClaim,
@@ -116,6 +117,8 @@ import {
   segmentSpanData,
 } from '../../segment-spans';
 import { emitSuspendedEvent, emitChunkEvent } from '../../stream-adapter';
+import { PUBLISH_AFTER_SAVE_KEY, capturedPublishes, capturingPubSub } from '../../suspension-publishes';
+import type { CapturedPublish } from '../../suspension-publishes';
 import type {
   DurableToolCallInput,
   DurableToolCallOutput,
@@ -523,7 +526,12 @@ function runAutoResumeSuspendPayload(
  * this step and resumes with the decision/result — so none of main's
  * pending-tool plumbing applies here.
  */
-export function createDurableToolCallStep() {
+/**
+ * @param options.publishSuspensionAfterSave - The step runs on the native evented engine, which saves a
+ * suspension after this step returns and possibly in another process. Suspension events are then captured in the
+ * suspend payload for the worker that saves it to publish, instead of waiting on this process's run registry.
+ */
+export function createDurableToolCallStep(options?: { publishSuspensionAfterSave?: boolean }) {
   return createStep({
     id: DurableStepIds.TOOL_CALL,
     inputSchema: durableToolCallInputSchema,
@@ -1080,14 +1088,14 @@ export function createDurableToolCallStep() {
        * still parks. A processor that throws must not leave the caller without the prompt of a parked
        * call, so the prompt then goes out as it is, which is plain's fallback too.
        */
-      const publishApprovalPrompt = async (approvalChunk: ChunkType) => {
-        if (!pubsub) return;
+      const publishApprovalPrompt = async (approvalChunk: ChunkType, target = pubsub) => {
+        if (!target) return;
         try {
           await processChunkThroughOutputProcessors(
             approvalChunk,
             outputEntry(),
             requestContext,
-            pubsub,
+            target,
             runId,
             initData.agentId,
             logger,
@@ -1101,23 +1109,61 @@ export function createDurableToolCallStep() {
             runId,
             error,
           });
-          await emitChunkEvent(pubsub, runId, approvalChunk, finalMark);
+          await emitChunkEvent(target, runId, approvalChunk, finalMark);
         }
       };
       // Hold suspension chunks/events until the engine has saved the suspended
       // snapshot, when the running engine supports that (#26435).
-      const publishAfterPersist = async (publish: () => Promise<void>) => {
+      const publishAfterSave: CapturedPublish[] = [];
+      /** The suspend payload's share of the publishes captured for after the save. */
+      const capturedForAfterSave = () =>
+        publishAfterSave.length > 0
+          ? {
+              [PUBLISH_AFTER_SAVE_KEY]: capturedPublishes(publishAfterSave, {
+                executionId: getExecutionClaim(stepRequestContext ?? requestContext, runId)?.executionId,
+                agentId: initData.agentId,
+              }),
+            }
+          : {};
+      // A background task's tool suspends after this step has returned. Its prompt waits for
+      // the task to be stored as suspended, then goes out from the task's suspend hook. Each
+      // suspension's prompt is a batch tagged with the manager's id for that `suspend()` call: the hook
+      // publishes the batch of the call the task was stored with. A resumed tool can suspend again
+      // while that hook runs, and its batch waits for its own save.
+      let capturingBackgroundSuspension: CapturedPublish[] | undefined;
+      const backgroundSuspensionBatches: { request: number; publishes: CapturedPublish[] }[] = [];
+      const publishBackgroundSuspension = async (request: number | undefined) => {
+        const index = backgroundSuspensionBatches.findIndex(batch => batch.request === request);
+        if (index === -1) return;
+        // Earlier batches belong to suspensions answered before their hooks ran.
+        const [batch] = backgroundSuspensionBatches.splice(0, index + 1).slice(-1);
+        if (!pubsub) return;
+        for (const { topic, event } of batch!.publishes) {
+          await pubsub.publish(topic, event as any);
+        }
+      };
+      const publishAfterPersist = async (publish: (target: PubSub) => Promise<void>) => {
         const entry = getRunRegistryEntry(runId, mastra as Mastra | undefined);
         // Once the new suspension is saved, a later resume of the tool call is a decision on
         // that suspension, not a duplicate. Clearing earlier would let a duplicate approval
         // of the previous gate approve the new one (#27365).
         const resumedToolCallId = entry?.resumeToolCallId;
-        const clearAndPublish = async () => {
+        const clearAndPublish = async (target = pubsub) => {
           if (resumedToolCallId !== undefined) clearResumeInFlight(runId, resumedToolCallId);
-          await publish();
+          if (target) await publish(target);
         };
+        // The native evented engine saves the suspension after this step returns, maybe in another
+        // process, which then publishes what is captured here (see onSuspendPersisted).
+        if (capturingBackgroundSuspension && pubsub) {
+          await clearAndPublish(capturingPubSub(pubsub, capturingBackgroundSuspension));
+          return;
+        }
+        if (options?.publishSuspensionAfterSave && pubsub) {
+          await clearAndPublish(capturingPubSub(pubsub, publishAfterSave));
+          return;
+        }
         const pending = entry?.pendingSuspensionEvents;
-        if (pending) pending.push(clearAndPublish);
+        if (pending) pending.push(() => clearAndPublish());
         else await clearAndPublish();
       };
       let resumeMessageList = messageList;
@@ -1603,13 +1649,13 @@ export function createDurableToolCallStep() {
               logger: logger as any,
             },
           );
-          await publishAfterPersist(() => publishApprovalPrompt(approvalChunk));
+          await publishAfterPersist(target => publishApprovalPrompt(approvalChunk, target));
         }
 
         // Emit suspended event for the stream adapter
         if (pubsub) {
-          await publishAfterPersist(() =>
-            emitSuspendedEvent(pubsub, runId, {
+          await publishAfterPersist(target =>
+            emitSuspendedEvent(target, runId, {
               toolCallId,
               toolName,
               args,
@@ -1630,6 +1676,7 @@ export function createDurableToolCallStep() {
             toolName,
             args,
             scopeGrant: effectiveScopeGrant(),
+            ...capturedForAfterSave(),
             ...runAutoResumeSuspendPayload(
               segmentAutoResume(requestContext, runId),
               getRunRegistryEntry(runId, mastra as Mastra | undefined),
@@ -2053,12 +2100,12 @@ export function createDurableToolCallStep() {
                 logger: logger as any,
               },
             );
-            await publishAfterPersist(() => publishApprovalPrompt(approvalChunk));
+            await publishAfterPersist(target => publishApprovalPrompt(approvalChunk, target));
           }
 
           if (pubsub) {
-            await publishAfterPersist(() =>
-              emitSuspendedEvent(pubsub, runId, {
+            await publishAfterPersist(target =>
+              emitSuspendedEvent(target, runId, {
                 toolCallId,
                 toolName: approvalToolName,
                 args: approvalArgs,
@@ -2079,6 +2126,7 @@ export function createDurableToolCallStep() {
               // resume leg can recover it even if message metadata is stale.
               ...(delegatedRunId ? { suspendedToolRunId: delegatedRunId } : {}),
               scopeGrant: effectiveScopeGrant(),
+              ...capturedForAfterSave(),
               ...runAutoResumeSuspendPayload(
                 segmentAutoResume(requestContext, runId),
                 getRunRegistryEntry(runId, mastra as Mastra | undefined),
@@ -2134,8 +2182,8 @@ export function createDurableToolCallStep() {
             },
           );
           // Marked processed: plain enqueues the suspension prompt past the output processors.
-          await publishAfterPersist(() => emitChunkEvent(pubsub, runId, suspensionChunk, finalMark));
-          await publishAfterPersist(() => emitSuspendedEvent(pubsub, runId, suspendedEventData));
+          await publishAfterPersist(target => emitChunkEvent(target, runId, suspensionChunk, finalMark));
+          await publishAfterPersist(target => emitSuspendedEvent(target, runId, suspendedEventData));
         }
 
         await endSpansAsSuspended({ toolCallId, toolName, reason: 'suspension' });
@@ -2153,6 +2201,7 @@ export function createDurableToolCallStep() {
             // restarting it (#20496; mirrors the approval branch above).
             ...(delegatedRunId ? { suspendedToolRunId: delegatedRunId } : {}),
             scopeGrant: effectiveScopeGrant(),
+            ...capturedForAfterSave(),
             ...runAutoResumeSuspendPayload(
               segmentAutoResume(requestContext, runId),
               getRunRegistryEntry(runId, mastra as Mastra | undefined),
@@ -2462,10 +2511,18 @@ export function createDurableToolCallStep() {
                       // The run may have settled and stopped fencing its writes. The suspension's
                       // memory save carries the run's claim, so storage rejects it once a successor
                       // raised the memory fence, even when it lands after the ownership check (#30182).
-                      await runFencedToClaim(claimFenceArgs, () =>
-                        suspendToolCall(data, options, assertSuspensionNotSuperseded),
-                      );
-                      return taskContext?.suspend?.(data, options);
+                      const publishes: CapturedPublish[] = [];
+                      capturingBackgroundSuspension = publishes;
+                      try {
+                        await runFencedToClaim(claimFenceArgs, () =>
+                          suspendToolCall(data, options, assertSuspensionNotSuperseded),
+                        );
+                      } finally {
+                        capturingBackgroundSuspension = undefined;
+                      }
+                      // Captured before the task is stored as suspended, which happens once the tool returns.
+                      const request = await taskContext?.suspend?.(data, options);
+                      if (request !== undefined) backgroundSuspensionBatches.push({ request, publishes });
                     },
                     outputWriter: async (chunk: any) => {
                       await taskContext?.onProgress?.(chunk);
@@ -2701,7 +2758,11 @@ export function createDurableToolCallStep() {
           },
 
           onExecution: async (params: any) => {
-            if (!messageList) return;
+            // Called with `suspendedAt` once the task is stored as suspended.
+            if (!messageList) {
+              if (params.suspendedAt) await publishBackgroundSuspension(params.suspendRequest);
+              return;
+            }
 
             await applyBackgroundToolExecution({
               params,
@@ -2738,6 +2799,7 @@ export function createDurableToolCallStep() {
                 });
               }
             }
+            if (params.suspendedAt) await publishBackgroundSuspension(params.suspendRequest);
           },
 
           onComplete: toolBgConfig?.onComplete ?? bgConfig?.onTaskComplete,
