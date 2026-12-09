@@ -154,8 +154,7 @@ describe('read-only migration modes', () => {
       expect(report).toMatchObject({ outcome: 'inspected', journal: 'missing', complete: false });
       expect(report.entries.map(entry => [entry.id, entry.status, entry.note])).toEqual([
         ['0001_test_schema', 'pending', 'journal not bootstrapped'],
-        // No projects yet, so there is nothing for the project entry to do.
-        ['0002_test_backfill', 'done', 'journal not bootstrapped'],
+        ['0002_test_backfill', 'pending', 'journal not bootstrapped'],
         ['0003_test_global', 'pending', 'journal not bootstrapped'],
       ]);
     }

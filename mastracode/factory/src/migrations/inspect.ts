@@ -41,7 +41,7 @@ export async function inspectMigrations(options: InspectMigrationsOptions): Prom
     );
   }
 
-  let projects: ProjectScope[];
+  let projects: ProjectScope[] = [];
   let rows: MigrationScopeRow[] = [];
   let leasedBy: MigrationRunReport['leasedBy'];
   let journal: 'bootstrapped' | 'missing';
@@ -53,7 +53,10 @@ export async function inspectMigrations(options: InspectMigrationsOptions): Prom
       );
     }
     journal = journalCheck.state === 'ready' ? 'bootstrapped' : 'missing';
-    projects = await listProjectScopes(storage, { readOnly: true });
+    // Only project entries need the inventory; skipping it keeps a boot report off every project row.
+    if (migrations.some(migration => migration.scope === 'project')) {
+      projects = await listProjectScopes(storage, { readOnly: true });
+    }
     if (journal === 'bootstrapped') {
       rows = await readScopeRows(
         storage.ops,
@@ -68,7 +71,11 @@ export async function inspectMigrations(options: InspectMigrationsOptions): Prom
 
   const summary = summarize(migrations, projects, rows, projectFilter);
   if (journal === 'missing') {
-    for (const entry of summary.entries) entry.note = NOT_BOOTSTRAPPED;
+    // Nothing has run on this store, so no entry is done, even a project entry with no projects yet.
+    for (const entry of summary.entries) {
+      entry.status = 'pending';
+      entry.note = NOT_BOOTSTRAPPED;
+    }
   }
   if (mode === 'dry-run') {
     const scoped = filterProjects(projects, projectFilter);
