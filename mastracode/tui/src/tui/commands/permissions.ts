@@ -21,6 +21,11 @@ export async function handlePermissionsCommand(ctx: SlashCommandContext, args: s
   }
   if (args[0] === 'revoke' && args.length >= 2) {
     const category = args[1] as any;
+    const validCategories = ['read', 'edit', 'execute', 'mcp'];
+    if (!validCategories.includes(category)) {
+      ctx.showInfo(`Invalid category: ${category}. Must be one of: ${validCategories.join(', ')}`);
+      return;
+    }
     const revoked = await ctx.state.session.revokeCategoryGrant(category);
     ctx.showInfo(
       revoked
