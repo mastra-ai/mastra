@@ -14,6 +14,11 @@ import type { PubSub } from '../../events/pubsub';
 import { useLoopScenarioAimock } from '../../loop/test-utils/aimock/aimock-scenario';
 import { Mastra } from '../../mastra';
 import { sharedBroker } from '../../mastra/test-utils/shared-broker';
+import {
+  MASTRA_THREAD_BRANCH_METADATA_KEY,
+  MASTRA_THREAD_BRANCH_PARENT_METADATA_KEY,
+  MASTRA_THREAD_BRANCH_STATE_METADATA_KEY,
+} from '../../memory/branching';
 import { MockMemory } from '../../memory/mock';
 import { InMemoryStore } from '../../storage/mock';
 import { createTool } from '../../tools';
@@ -156,7 +161,7 @@ function setup(engine: 'plain' | 'evented') {
     for (const mastra of hosts) await mastra.shutdown().catch(() => {});
   };
 
-  return { host, callTool, stop };
+  return { host, callTool, stop, storage };
 }
 
 /** A broker connection that sends each event as JSON, as a real broker does, so no live object crosses it. */
@@ -320,6 +325,68 @@ describe.each(['plain', 'evented'] as const)('a host with the session already lo
       await onA.state.set({ yolo: false });
 
       expect(await env.callTool(onA)).toBe('asked');
+    } finally {
+      await env.stop();
+    }
+  }, 30_000);
+
+  it('keeps Auto-approve off when it was turned off before the thread existed', async () => {
+    const env = setup(engine);
+    try {
+      const onA = await (await env.host()).createSession({ id: 's', ownerId: 'o', resourceId: 'r' });
+      // A second host turns Auto-approve off before creating its own thread for the session.
+      const onB = await (
+        await env.host()
+      ).createSession({
+        id: 's',
+        ownerId: 'o',
+        resourceId: 'r',
+        resumeLatestThread: false,
+        createInitialThread: false,
+      });
+      await new Promise(resolve => setTimeout(resolve, 5));
+      await onB.state.set({ yolo: false });
+      await onB.thread.create();
+      const threadB = onB.thread.requireId();
+      expect(threadB).not.toBe(onA.thread.requireId());
+
+      // A, still holding the older on, saves something else, then runs a turn.
+      await new Promise(resolve => setTimeout(resolve, 5));
+      await onA.state.set({ smartEditing: false });
+      expect(await env.callTool(onA)).toBe('asked');
+      const restarted = await (
+        await env.host()
+      ).createSession({ id: 's', ownerId: 'o', resourceId: 'r', threadId: threadB });
+      expect(restarted.state.get()).toMatchObject({ yolo: false, smartEditing: false });
+    } finally {
+      await env.stop();
+    }
+  }, 30_000);
+
+  it('saves preferences on a branch thread', async () => {
+    const env = setup(engine);
+    try {
+      const session = await (await env.host()).createSession({ id: 's', ownerId: 'o', resourceId: 'r' });
+      const threadId = session.thread.requireId();
+      const memory = (await env.storage.getStore('memory'))!;
+      const row = (await memory.getThreadById({ threadId }))!;
+      await memory.saveThread({
+        thread: {
+          ...row,
+          metadata: {
+            ...row.metadata,
+            [MASTRA_THREAD_BRANCH_METADATA_KEY]: { state: 'ready', parentThreadId: 'root' },
+            [MASTRA_THREAD_BRANCH_PARENT_METADATA_KEY]: 'root',
+            [MASTRA_THREAD_BRANCH_STATE_METADATA_KEY]: 'ready',
+          },
+        },
+      });
+
+      await session.state.set({ yolo: false });
+
+      const saved = (await memory.getThreadById({ threadId }))!.metadata ?? {};
+      const snapshots = Object.entries(saved).filter(([key]) => key.startsWith('sessionPreferences_'));
+      expect(snapshots.map(([, snapshot]) => (snapshot as { yolo?: boolean }).yolo)).toEqual([false]);
     } finally {
       await env.stop();
     }

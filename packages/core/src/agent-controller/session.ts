@@ -720,7 +720,12 @@ export class SessionThread {
   #sessionPreferencesSavedAt = 0;
   /** When this host last saved or adopted each preference, so a refresh adopts only newer saves. */
   #preferenceKnownAt: Record<string, number> = {};
-  #pendingPreferenceSaves: Promise<void> = Promise.resolve();
+  /**
+   * Preference keys changed on this host that no save has stored yet, such as a change made before
+   * the session had a thread, or one whose save failed. The next save gives them a new time. Each
+   * key's count goes up on every change, so a save only clears the changes it carried.
+   */
+  #unsavedPreferences = new Map<string, number>();
 
   constructor(getResourceId: () => string) {
     this.#getResourceId = getResourceId;
@@ -797,26 +802,40 @@ export class SessionThread {
     return Object.keys(values).length > 0 ? values : undefined;
   }
 
+  /** Record session preferences changed on this host that were not saved. */
+  markPreferencesUnsaved(keys: readonly string[]): void {
+    for (const key of keys) this.#unsavedPreferences.set(key, (this.#unsavedPreferences.get(key) ?? 0) + 1);
+  }
+
+  /** Clear the unsaved changes a successful save carried, keeping any made after it captured them. */
+  #preferencesSaved(carried: ReadonlyMap<string, number>): void {
+    for (const [key, count] of carried) {
+      if (this.#unsavedPreferences.get(key) === count) this.#unsavedPreferences.delete(key);
+    }
+  }
+
   /**
-   * The session preference snapshot to save. `changedKeys` get a new time. Every other key keeps
-   * the time it was last saved: the stored value when another host saved it after this host last
-   * saw it, otherwise this host's value with the time it learned it. Re-stamping an unchanged key
-   * would let a host holding an older copy override a newer change made elsewhere.
+   * The session preference snapshot to save. `changedKeys` and keys changed here but not yet saved
+   * get a new time. Every other key keeps the time it was last saved: the stored value when another
+   * host saved it after this host last saw it, otherwise this host's value with the time it learned
+   * it. Re-stamping an unchanged key would let a host holding an older copy override a newer change
+   * made elsewhere. Pass the returned `unsaved` to {@link #preferencesSaved} once the write succeeds.
    */
   #sessionPreferencesMetadata(
     values: Record<string, unknown>,
     carried: SessionPreferencesSnapshot | undefined,
     changedKeys: readonly string[],
-  ): Record<string, unknown> {
+  ): { settings: Record<string, unknown>; unsaved: ReadonlyMap<string, number> } {
     const sessionId = this.#owner.identity.getId();
     const keys = this.#sessionPreferenceKeys();
+    const unsaved = new Map(this.#unsavedPreferences);
     this.#sessionPreferencesSavedAt = Math.max(Date.now(), this.#sessionPreferencesSavedAt + 1);
     const savedAt = this.#sessionPreferencesSavedAt;
     const snapshot: Record<string, unknown> = {};
     const savedAts: Record<string, number> = {};
     for (const key of SESSION_PERSISTED_STATE_KEYS) {
       const carriedAt = carried?.[key] !== undefined ? preferenceSavedAt(carried!, key) : undefined;
-      if (key in values && changedKeys.includes(key)) {
+      if (key in values && (changedKeys.includes(key) || unsaved.has(key))) {
         snapshot[key] = values[key];
         savedAts[key] = savedAt;
       } else if (carriedAt !== undefined && (!(key in values) || carriedAt > (this.#preferenceKnownAt[key] ?? 0))) {
@@ -832,15 +851,18 @@ export class SessionThread {
       }
       this.#preferenceKnownAt[key] = Math.max(this.#preferenceKnownAt[key] ?? 0, savedAts[key]);
     }
-    return { [keys.snapshot]: { ...snapshot, sessionId, savedAt, savedAts }, [keys.owner]: sessionId };
+    return {
+      settings: { [keys.snapshot]: { ...snapshot, sessionId, savedAt, savedAts }, [keys.owner]: sessionId },
+      unsaved,
+    };
   }
 
   /**
    * Save the live session-wide preferences on a thread, under this session's own keys so other
-   * sessions' snapshots on the same thread are untouched. Only `changedKeys` get a new time; the
+   * sessions' snapshots on the same thread are untouched. Only changed keys get a new time; the
    * thread's other saved values keep theirs (see {@link #sessionPreferencesMetadata}). Values are
-   * captured in the same tick the write is queued, and saves are serialized so a slower read can't
-   * let an earlier capture overwrite a later one.
+   * captured when the save is called; the snapshot is built from the stored row inside the thread's
+   * metadata write queue, so saves land in order and a branch thread's row can be read.
    */
   async saveSessionPreferences({
     threadId,
@@ -850,19 +872,27 @@ export class SessionThread {
     changedKeys?: readonly string[];
   }): Promise<void> {
     const values = this.#savableSessionPreferences();
-    const store = this.#store;
-    if (!values || !store?.hasStorage()) return;
-    const save = this.#pendingPreferenceSaves.then(async () => {
-      const thread = await (store.getStorageById ?? store.getById)({ threadId });
-      const carried = readSessionPreferences(
-        thread?.metadata,
-        this.#sessionPreferenceKeys().snapshot,
-        this.#owner.identity.getId(),
-      );
-      await this.setSettingsOn({ threadId, settings: this.#sessionPreferencesMetadata(values, carried, changedKeys) });
-    });
-    this.#pendingPreferenceSaves = save.catch(() => {});
-    await save;
+    if (!values || !this.#store?.hasStorage()) return;
+    const sessionId = this.#owner.identity.getId();
+    let unsaved: ReadonlyMap<string, number> | undefined;
+    try {
+      await this.setSettingsOn({
+        threadId,
+        settings: metadata => {
+          const built = this.#sessionPreferencesMetadata(
+            values,
+            readSessionPreferences(metadata, this.#sessionPreferenceKeys().snapshot, sessionId),
+            changedKeys,
+          );
+          unsaved = built.unsaved;
+          return built.settings;
+        },
+      });
+    } catch (error) {
+      this.markPreferencesUnsaved(changedKeys);
+      throw error;
+    }
+    if (unsaved) this.#preferencesSaved(unsaved);
   }
 
   /**
@@ -1495,9 +1525,11 @@ export class SessionThread {
       }
     }
     const stampedPreferences = this.#savableSessionPreferences();
-    if (stampedPreferences) {
-      Object.assign(metadata, this.#sessionPreferencesMetadata(stampedPreferences, undefined, []));
-    }
+    // Preferences changed before this thread existed were not saved anywhere; they get a new time.
+    const createdPreferences = stampedPreferences
+      ? this.#sessionPreferencesMetadata(stampedPreferences, undefined, [])
+      : undefined;
+    if (createdPreferences) Object.assign(metadata, createdPreferences.settings);
     if (modelId) {
       metadata.currentModelId = modelId;
       metadata[MODEL_PERSISTENCE_VERSION_KEY] = MODEL_PERSISTENCE_VERSION;
@@ -1547,6 +1579,7 @@ export class SessionThread {
             metadata: Object.keys(metadata).length > 0 ? metadata : undefined,
           },
         });
+        if (createdPreferences) this.#preferencesSaved(createdPreferences.unsaved);
       } catch (err) {
         // saveThread failed after lock was swapped; restore previous lock state.
         try {
@@ -3758,6 +3791,12 @@ class SessionState<TState = unknown> {
   readonly #bus: SessionBus;
   readonly #capturePersistSetting: (() => PersistSettingFn | undefined) | undefined;
   #onAutoApproveOff: ((threadId: string) => Promise<void>) | undefined;
+  #onUnsavedPreferences: ((keys: readonly string[]) => void) | undefined;
+
+  /** Runs when the user changes session preferences with nowhere to save them, such as before a thread exists. */
+  setOnUnsavedPreferences(handler: (keys: readonly string[]) => void): void {
+    this.#onUnsavedPreferences = handler;
+  }
 
   /** Runs when the user turns Auto-approve off on a thread (not when a saved value is restored). */
   setOnAutoApproveOff(handler: (threadId: string) => Promise<void>): void {
@@ -3955,6 +3994,10 @@ class SessionState<TState = unknown> {
     if (!hydrating) {
       for (const key of SESSION_PERSISTED_STATE_KEYS) {
         if (changedKeys.includes(key)) this.#writtenSessionKeys.add(key);
+      }
+      if (!persistSetting) {
+        const unsaved = SESSION_PERSISTED_STATE_KEYS.filter(key => changedKeys.includes(key));
+        if (unsaved.length > 0) this.#onUnsavedPreferences?.(unsaved);
       }
     }
     const autoApproveTurnedOff =
@@ -5084,6 +5127,7 @@ export class Session<TState = unknown> {
       () => ({ modeId: this.mode.get(), modelId: this.model.get() }),
     );
     sessionState.setOnAutoApproveOff(threadId => this.clearThreadGrants(threadId));
+    sessionState.setOnUnsavedPreferences(keys => this.thread.markPreferencesUnsaved(keys));
     this.state = sessionState;
     this.model = new SessionModel(
       () => this.#store,
