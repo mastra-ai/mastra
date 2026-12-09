@@ -1,5 +1,5 @@
 import type { CommitCheckStatus } from '../../capabilities/version-control.js';
-import { formatDuration, sentenceCase } from './review-status-comment.js';
+import { formatDuration } from './review-status-comment.js';
 import type { ReviewStatusState, ReviewStatusStats } from './review-status-comment.js';
 
 export interface ReviewStatusCheck {
@@ -49,7 +49,7 @@ function statusAndTitle(state: ReviewStatusState, stats: ReviewStatusStats): [Co
       if (!stats.review) return ['neutral', 'Review finished'];
       if (stats.review.verdict)
         return stats.review.sentBack ? ['neutral', 'Changes requested'] : ['success', 'Approved'];
-      return [stats.review.sentBack ? 'neutral' : 'success', sentenceCase(stats.review.label)];
+      return [stats.review.sentBack ? 'neutral' : 'success', stats.review.label];
   }
 }
 

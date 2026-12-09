@@ -185,7 +185,7 @@ function finalHeading(view: ReviewStatusView): string {
 }
 
 /** "Changes requested" reads "changes requested" mid-sentence; "QA passed" keeps its acronym. */
-export function sentenceCase(label: string): string {
+function sentenceCase(label: string): string {
   const second = label.charAt(1);
   return second && second === second.toUpperCase() && second !== second.toLowerCase()
     ? label

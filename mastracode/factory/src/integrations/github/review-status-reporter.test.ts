@@ -250,6 +250,27 @@ describe('the review check', () => {
     expect(checks.at(-1)).toMatchObject({ status: 'neutral', title });
   });
 
+  it.each([
+    [{ label: 'Approved', sentBack: false }, 'success', 'Approved'],
+    [{ label: 'Needs work', sentBack: true }, 'neutral', 'Needs work'],
+  ])('reports a review that ended with an outcome (%o)', async (outcome, status, title) => {
+    const record = {
+      outcome: 'x',
+      to: 'review',
+      reason: 'r',
+      context: 'review',
+      at: '2026-11-05T10:03:00Z',
+      headSha: HEAD,
+      changeRequestNumber: 7,
+      ...outcome,
+    };
+    const { report, checks } = setup(card({ outcomeRecords: { review: record } }), { checks: true });
+    await report(event('reviewing', { startedAt }));
+    await report(event('completed', { startedAt, endedAt: new Date('2026-11-05T10:04:00Z') }));
+
+    expect(checks.at(-1)).toMatchObject({ status, title });
+  });
+
   it('keeps a failed or cancelled run from failing a required check', async () => {
     const { report, checks } = setup(card({}), { checks: true });
     await report(event('reviewing', { startedAt }));
