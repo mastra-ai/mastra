@@ -378,8 +378,8 @@ Mastra uses the OpenAI-compatible `/chat/completions` endpoint. Some provider-sp
     "reasoning": true,
     "contextWindow": 1048576,
     "maxOutput": 384000,
-    "inputCost": 0.135,
-    "outputCost": 0.54
+    "inputCost": 0.1,
+    "outputCost": 0.3
   },
   {
     "model": "llmgateway/deepseek-v4.1-flash-1017",
@@ -452,18 +452,6 @@ Mastra uses the OpenAI-compatible `/chat/completions` endpoint. Some provider-sp
     "maxOutput": 1048576,
     "inputCost": 0.18,
     "outputCost": 0.65
-  },
-  {
-    "model": "llmgateway/dsv41-flash-1017",
-    "imageInput": false,
-    "audioInput": false,
-    "videoInput": false,
-    "toolUsage": true,
-    "reasoning": false,
-    "contextWindow": 1048576,
-    "maxOutput": 1048576,
-    "inputCost": 0.1,
-    "outputCost": 0.3
   },
   {
     "model": "llmgateway/ergo-1.0",
@@ -1760,6 +1748,18 @@ Mastra uses the OpenAI-compatible `/chat/completions` endpoint. Some provider-sp
     "maxOutput": 1048576,
     "inputCost": 5,
     "outputCost": 28
+  },
+  {
+    "model": "llmgateway/kimi-k3.1-pro-cyber",
+    "imageInput": true,
+    "audioInput": false,
+    "videoInput": false,
+    "toolUsage": true,
+    "reasoning": true,
+    "contextWindow": 1048576,
+    "maxOutput": 1048576,
+    "inputCost": 2,
+    "outputCost": 10
   },
   {
     "model": "llmgateway/kimi-k3.1-pro-highspeed",

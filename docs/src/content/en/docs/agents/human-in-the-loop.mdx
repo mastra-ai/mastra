@@ -379,6 +379,19 @@ const handleApproval = async () => {
 }
 ```
 
+:::warning
+
+`requireApproval` gates tool calls the agent makes. It isn't an access control. Direct execution skips it: calling `execute()`, `POST /tools/:toolId/execute`, `POST /agents/:agentId/tools/:toolId/execute`, the Client SDK's `execute()` and `executeTool()`, Studio's tool runner, and the [built-in MCP server](/docs/server/mcp) all run the tool immediately for any caller with the route's permission.
+
+To restrict who can run a sensitive tool, use [RBAC](/docs/auth/overview) and [FGA](/docs/auth/fga), and cover both HTTP routes:
+
+- With RBAC, `POST /tools/:toolId/execute` requires `tools:execute` and `POST /agents/:agentId/tools/:toolId/execute` requires `agents:execute`. Denying `tools:execute` alone doesn't block the agent route.
+- With the default FGA mapping, both routes check `tools:execute` on a `tool` resource. The global route uses the `:toolId` path value as the resource ID, and that value can be the tool's `id` or the key it's registered under in `tools`, so cover both names. The agent route uses `agentId:toolId`, where `agentId` can likewise be the agent's `id` or its registration key, so cover both. Because the agent route joins the two names with `:`, a global tool registered as `support:refund` gets the same resource ID as the `refund` tool on the `support` agent, so avoid `:` in agent and tool names. If your provider's [`resolveRouteFGA()`](/docs/auth/fga#route-policy-coverage) returns config for these routes, that config replaces the default mapping.
+
+Use `server.mcp.exclude` to hide it from the built-in MCP server. This doesn't affect the HTTP routes.
+
+:::
+
 ### Approval using `suspend()`
 
 With this approach, neither the agent nor the tool uses `requireApproval`. Instead, the tool's `execute` function calls `suspend()` to pause at a specific point and return context or confirmation prompts to the user. This is useful when approval depends on runtime conditions rather than being unconditional.

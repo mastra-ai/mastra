@@ -544,11 +544,11 @@ export interface ObservationalMemoryObservationConfig {
    * @example
    * ```ts
    * providerOptions: {
-   *   google: { thinkingConfig: { thinkingBudget: 215 } }
+   *   google: { thinkingConfig: { thinkingLevel: 'minimal' } }
    * }
    * ```
    *
-   * @default { google: { thinkingConfig: { thinkingBudget: 215 } } }
+   * @default { google: { thinkingConfig: { thinkingLevel: 'low' } } } (Gemini 2.x models get `thinkingBudget: 215` instead)
    */
   providerOptions?: Record<string, Record<string, unknown> | undefined>;
 
@@ -778,11 +778,11 @@ export interface ObservationalMemoryReflectionConfig {
    * @example
    * ```ts
    * providerOptions: {
-   *   google: { thinkingConfig: { thinkingBudget: 1024 } }
+   *   google: { thinkingConfig: { thinkingLevel: 'medium' } }
    * }
    * ```
    *
-   * @default { google: { thinkingConfig: { thinkingBudget: 1024 } } }
+   * @default { google: { thinkingConfig: { thinkingLevel: 'low' } } } (Gemini 2.x models get `thinkingBudget: 1024` instead)
    */
   providerOptions?: Record<string, Record<string, unknown> | undefined>;
 

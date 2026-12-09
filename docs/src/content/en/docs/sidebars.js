@@ -259,6 +259,11 @@ const sidebars = {
             },
             {
               type: 'doc',
+              id: 'knowledge/sequences',
+              label: 'Sequences',
+            },
+            {
+              type: 'doc',
               id: 'knowledge/search',
               label: 'Search',
             },

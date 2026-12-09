@@ -1,6 +1,5 @@
 import type { BoardCatalogResponse, InstalledPhaseInfo } from '@mastra/client-js';
 import { THINKING_LEVEL_LABELS } from '../models/thinking-levels';
-import { PHASE_TOOLS } from './board-draft';
 import { describeRule } from './condition-fields';
 import { formatModelName } from '@/utils/model';
 
@@ -33,10 +32,6 @@ export function phaseAgentName(
   const defaultAgent = agents?.[0];
   if (!defaultAgent || !phase.agentId || phase.agentId === defaultAgent.id) return undefined;
   return agents?.find(agent => agent.id === phase.agentId)?.name || phase.agentId;
-}
-
-export function toolLabel(id: string): string {
-  return PHASE_TOOLS.find(tool => tool.id === id)?.label ?? id;
 }
 
 /**

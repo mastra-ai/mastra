@@ -379,7 +379,6 @@ Boards live in each Factory project's storage, so the UI is the usual place to m
 | `name` | Yes | Display name in the UI. |
 | `description` | No | Text shown with the board. |
 | `phases` | Yes | Ordered list of phases. The first phase is where cards start. |
-| `sourceClosed` | No | Phases a card moves to when its source closes: `{ completed, canceled }`. Without it, a closed source leaves the card in place. |
 
 A board with a key that has no code definition gets no code behavior, which means its tool results and integration events have no handlers.
 
@@ -397,8 +396,9 @@ Factory installs a Work board in every project, and that board also reviews pull
 | `nextPhases` | No | Phases a card may move to from here. |
 | `autoStart` | No | Start the phase's run without anyone approving it. |
 | `autoStartWhen` | No | With `autoStart`, a condition that limits which cards start on their own. |
-| `exitTool` | No | The tool whose successful call ends the phase, with optional `autoApprove` and `autoApproveWhen`. |
-| `tools` | No | Factory tools the session working the card gets: `factory_record_review_verdict` and `factory_review_source`. |
+| `exitTool` | No | The tool whose call ends the phase: `{ id, approved, refused, autoApprove, autoApproveWhen }`. A call that names one of the phase's outcomes, as `factory_self_review` does, reports it. Otherwise `approved` is the outcome an approved call reports; without it, the session reports the outcome with `factory_report_outcome` once the call is approved. `refused` is the outcome a declined or refused call reports; without it, the card stays and the agent tries again. `factory_report_outcome` can't report either mapped outcome. |
+| `outcomes` | No | Working phases: the outcomes its session reports with `factory_report_outcome`, each `{ key, label, to }`. `to` is the phase itself (the card stays) or one of `nextPhases`. Without it, the phase offers one outcome per next phase. |
+| `tools` | No | Working phases: restricted tools the phase grants, today only `source_control_create_change_request`. Once a phase of the board grants it, sessions open change requests only from cards in a granting phase. A board that grants it nowhere leaves it to every phase. A card that already has a change request, a pull request's own card and a change request on another repository aren't restricted. |
 
 Resting phases wait for a person or an event, and terminal phases mark work as finished, so Factory stops the card's sessions and releases what they held. A working phase starts a run only when `runner.skill` is set; `runner.context` picks the session, which defaults to `work`, and phases that name the same context share one session per card. `runner.goal` pursues an `objective` until the objective is met, with an optional `maxRuns` limit.
 
@@ -408,7 +408,9 @@ Resting phases wait for a person or an event, and terminal phases mark work as f
 
 An unset `nextPhases` on a resting or working phase allows every other phase, and `[]` allows none. Every destination must reference an existing phase. These fields declare allowed moves without performing them. The returned definition exposes `allowsTransition(from, to)` to check whether a move is declared.
 
-Deprecated fields still parse, but they no longer change behavior: `title` (use `name`), `role` (use `runner.context`), `next` (use `nextPhases`), `onEnter` and `onExit` (a phase starts its run from `runner.skill`), and `outcomes` (its targets count as allowed next phases). `transitionPolicy` remains in effect when set.
+Deprecated fields still parse, but they no longer change behavior: `title` (use `name`), `role` (use `runner.context`), `next` (use `nextPhases`), `onEnter` and `onExit` (a phase starts its run from `runner.skill`), and an `outcomes` object that maps keys to phases (its targets count as allowed next phases, so use the `outcomes` list). `transitionPolicy` remains in effect when set.
+
+Factory removed the `factory_record_review_verdict` and `factory_review_source` tools, and a phase's `tools` grants only `source_control_create_change_request` now. A review phase ends its run with `factory_report_outcome` and one of its `outcomes`. A self-review phase grants `source_control_create_change_request` and ends with the `factory_self_review` exit tool, whose approval opens the change request. Factory rewrites stored boards that still list the retired tools the first time it loads their project, keeping the review loop they described.
 
 ### Board event overrides
 
@@ -434,7 +436,7 @@ The former `defaultFactoryRules()` API, the `MastraFactory.rules` constructor op
 
 A handler receives a read-only context and returns one decision or `undefined`, synchronously or through a promise. Common context fields include `tenant`, `actor`, `ingress`, `cause`, `causalChain`, and `configVersion`. Board-bound contexts also include `item`, `board`, and `itemRevision`.
 
-Tool-result handlers add `toolName`, `threadId`, `assistantMessageId`, `toolCallId`, and `result`. Event handlers add `boardEvent`, and, when the event concerns a card, `item`, `board`, `itemRevision`, `flow`, `phase`, and `boardClosure`.
+Tool-result handlers add `toolName`, `threadId`, `assistantMessageId`, `toolCallId`, and `result`. Event handlers add `boardEvent`, and, when the event concerns a card, `item`, `board`, `itemRevision`, and `phase`. GitHub and GitLab event handlers also get `pullRequestLoop`: the phases that review and author the card's pull request, read from the board's phases and outcomes. A field is absent when the board has no such phase. Factory no longer infers board roles, so there is no `flow` field.
 
 | Decision type | Effect |
 | - | - |

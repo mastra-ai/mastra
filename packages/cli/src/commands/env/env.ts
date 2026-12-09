@@ -320,7 +320,7 @@ export async function restartEnvironmentAction(envArg: string, options?: { proje
     collectLogs: collectedLogs,
   });
 
-  if (finalStatus.status === 'running') {
+  if (finalStatus.status === 'running' || finalStatus.status === 'sleeping') {
     p.log.success(`Restarted ${env.slug}. Saved env vars are now live.`);
     return;
   }

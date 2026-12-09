@@ -459,7 +459,7 @@ describe('serverDeployAction', () => {
 
   it('throws when headless mode missing project', async () => {
     process.env.MASTRA_API_TOKEN = 'headless-token';
-    process.env.MASTRA_ORG_ID = 'org-1';
+    process.env.MASTRA_ORG_ID = 'org_1';
     vi.resetModules();
 
     const { serverDeployAction } = await import('./deploy.js');
