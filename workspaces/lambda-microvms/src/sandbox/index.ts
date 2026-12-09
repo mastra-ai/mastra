@@ -1095,11 +1095,16 @@ export class LambdaMicrovmSandbox extends MastraSandbox {
     try {
       await this.suspend(record.microvmId);
     } catch (e) {
-      // Still running after a suspend that failed: the sandbox carries on with it, and its handles read on.
-      const state = await this.describe(record.microvmId).then(
-        d => d.state,
-        () => undefined,
-      );
+      // Still running after a suspend that failed: the sandbox carries on with it, and its handles read on. GetMicrovm is
+      // tried a few times (it never resumes the VM), so one failed read doesn't leave the handles paused.
+      let state: string | undefined;
+      for (let attempt = 0; attempt < 3 && state === undefined; attempt++) {
+        if (attempt) await sleep(500 * attempt);
+        state = await this.describe(record.microvmId).then(
+          d => d.state,
+          () => undefined,
+        );
+      }
       if (state === 'RUNNING') {
         this._endpoint ??= endpoint;
         this.processes.resumeReaders();

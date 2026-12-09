@@ -1127,6 +1127,32 @@ describe('LambdaMicrovmSandbox when the VM ends', () => {
     expect(await registry.get('sandbox-1')).toBeUndefined();
   });
 
+  it('carries on with a VM whose suspend failed when the first state check after it fails too', async () => {
+    const sandbox = make();
+    const h = await sandbox.processes.spawn('sleep 0.3; echo done');
+    // SuspendMicrovm fails, then so does the first GetMicrovm after it (the one before it, in suspend(), works).
+    const send = aws.client.send.bind(aws.client);
+    let suspendFailed = false;
+    let readFailed = false;
+    vi.spyOn(aws.client, 'send').mockImplementation((async (cmd: { constructor: { name: string } }) => {
+      const name = cmd.constructor.name;
+      if (name === 'SuspendMicrovmCommand') {
+        suspendFailed = true;
+        throw awsError('ServiceException');
+      }
+      if (name === 'GetMicrovmCommand' && suspendFailed && !readFailed) {
+        readFailed = true;
+        throw awsError('ServiceException');
+      }
+      return send(cmd as never);
+    }) as never);
+    await expect(sandbox.stop()).rejects.toThrow('ServiceException');
+    expect(readFailed).toBe(true);
+    expect(sandbox.microvmId).toBe('mvm-1');
+    const r = await Promise.race([h.wait(), new Promise(resolve => setTimeout(resolve, 5_000, 'stuck'))]);
+    expect(r).toMatchObject({ exitCode: 0, stdout: 'done\n' });
+  }, 10_000);
+
   it('carries on with a VM whose suspend failed, its handles still reading', async () => {
     const sandbox = make();
     const h = await sandbox.processes.spawn('sleep 0.3; echo done');
