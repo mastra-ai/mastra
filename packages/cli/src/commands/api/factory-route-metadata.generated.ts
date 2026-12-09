@@ -1077,6 +1077,23 @@ export const FACTORY_API_ROUTE_METADATA = {
       "kind": "single"
     }
   },
+  "POST /web/factory/projects/:id/intake/refresh": {
+    "contractKey": "intakeRefresh",
+    "method": "POST",
+    "path": "/web/factory/projects/:id/intake/refresh",
+    "description": "Reconcile the project's intake sources now: re-read its cards' items and file what the sources hold, catching anything an event missed",
+    "pathParams": [
+      "id"
+    ],
+    "queryParams": [],
+    "bodyParams": [],
+    "hasQuery": false,
+    "hasBody": false,
+    "responseShape": {
+      "kind": "object-property",
+      "listProperty": "integrations"
+    }
+  },
   "POST /web/factory/projects/:id/intake/test": {
     "contractKey": "intakeTest",
     "method": "POST",
@@ -12202,6 +12219,107 @@ export const FACTORY_API_ROUTE_SCHEMAS = {
       ]
     }
   },
+  "POST /web/factory/projects/:id/intake/refresh": {
+    "path": {
+      "$schema": "https://json-schema.org/draft/2020-12/schema",
+      "type": "object",
+      "properties": {
+        "id": {
+          "type": "string",
+          "pattern": "^[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}$"
+        }
+      },
+      "required": [
+        "id"
+      ]
+    },
+    "response": {
+      "$schema": "https://json-schema.org/draft/2020-12/schema",
+      "type": "object",
+      "properties": {
+        "integrations": {
+          "type": "array",
+          "items": {
+            "oneOf": [
+              {
+                "type": "object",
+                "properties": {
+                  "integrationId": {
+                    "type": "string"
+                  },
+                  "status": {
+                    "type": "string",
+                    "const": "refreshed"
+                  },
+                  "summary": {
+                    "type": "object",
+                    "properties": {
+                      "checked": {
+                        "type": "integer",
+                        "minimum": 0,
+                        "maximum": 9007199254740991
+                      },
+                      "updated": {
+                        "type": "integer",
+                        "minimum": 0,
+                        "maximum": 9007199254740991
+                      },
+                      "closed": {
+                        "type": "integer",
+                        "minimum": 0,
+                        "maximum": 9007199254740991
+                      },
+                      "observed": {
+                        "type": "integer",
+                        "minimum": 0,
+                        "maximum": 9007199254740991
+                      },
+                      "failed": {
+                        "type": "integer",
+                        "minimum": 0,
+                        "maximum": 9007199254740991
+                      }
+                    },
+                    "required": [
+                      "checked",
+                      "updated",
+                      "closed",
+                      "observed",
+                      "failed"
+                    ]
+                  }
+                },
+                "required": [
+                  "integrationId",
+                  "status",
+                  "summary"
+                ]
+              },
+              {
+                "type": "object",
+                "properties": {
+                  "integrationId": {
+                    "type": "string"
+                  },
+                  "status": {
+                    "type": "string",
+                    "const": "failed"
+                  }
+                },
+                "required": [
+                  "integrationId",
+                  "status"
+                ]
+              }
+            ]
+          }
+        }
+      },
+      "required": [
+        "integrations"
+      ]
+    }
+  },
   "POST /web/factory/projects/:id/intake/test": {
     "path": {
       "$schema": "https://json-schema.org/draft/2020-12/schema",
@@ -14121,6 +14239,7 @@ export const FACTORY_API_ROUTE_CATALOG = {
   "intakeRouteRerouteApply": "POST /web/factory/projects/:id/intake-routes/reroute",
   "intakeDryRun": "POST /web/factory/projects/:id/intake/dry-run",
   "intakeRouteAgain": "POST /web/factory/projects/:id/intake/not-routed/:decisionId/route-again",
+  "intakeRefresh": "POST /web/factory/projects/:id/intake/refresh",
   "intakeTest": "POST /web/factory/projects/:id/intake/test",
   "workItemStart": "POST /web/factory/projects/:id/runs/start",
   "skillCreate": "POST /web/factory/projects/:id/skills",

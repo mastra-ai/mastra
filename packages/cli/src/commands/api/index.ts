@@ -992,7 +992,7 @@ export function registerApiCommand(program: CommanderCommand): void {
   });
   const factoryIntake = factory
     .command('intake')
-    .description("Check a Factory project's intake rules against real items without filing anything");
+    .description("Check a Factory project's intake rules against real items, or re-read its intake sources now");
   addAction(factoryIntake, 'dry-run', FACTORY_API_ROUTE_CATALOG.intakeDryRun, {
     description: 'Run the saved, or unsaved, intake rules and order over the newest 200 items',
     input: 'optional',
@@ -1019,6 +1019,12 @@ export function registerApiCommand(program: CommanderCommand): void {
         command: `mastra api factory intake test <project-id> '{"url":"https://github.com/acme/app/issues/12"}'`,
       },
     ],
+  });
+
+  addAction(factoryIntake, 'refresh', FACTORY_API_ROUTE_CATALOG.intakeRefresh, {
+    description: "Reconcile the project's intake sources now, filing anything an event missed",
+    routePlacement: 'origin',
+    defaultTimeoutMs: 120_000,
   });
 
   addAction(factory, 'metrics', FACTORY_API_ROUTE_CATALOG.metricsGet, {
