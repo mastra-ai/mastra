@@ -646,11 +646,15 @@ describe('bundled Factory skill assets', () => {
 
     const plan = await read('factory-plan');
     expect(plan).toContain('if this conversation already contains a triage/understanding pass');
-    // Planning holds the card until submit_plan comes back approved; the approval is the phase's outcome.
+    // Planning holds the card until submit_plan comes back approved. The approval is the phase's
+    // outcome where the signal names one; where it names none, the planner reports the outcome.
     expect(plan).toContain('make `submit_plan` your terminal step');
     expect(plan).toContain('No outcome moves the card before then.');
-    expect(plan).toContain("When `submit_plan` returns `Plan approved.`, the approval is the phase's outcome");
-    expect(plan).toContain('Report the plan headline and stop; Factory moves the card when your run ends.');
+    expect(plan).toContain("When `submit_plan` returns `Plan approved.`, read the `factory-phase` signal's exit line.");
+    expect(plan).toContain("the approval is the phase's outcome: report the plan headline and stop");
+    expect(plan).toContain(
+      'When it says an approved call names none, report the outcome that sends the card to the phase that builds the plan with one `factory_report_outcome` call',
+    );
     expect(plan).toContain('You never move the card yourself.');
     expect(plan).not.toContain('factory_transition_work_item');
 
