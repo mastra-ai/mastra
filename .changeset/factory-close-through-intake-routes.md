@@ -63,6 +63,6 @@ After, add these intake routes on the board's **Routing** page, or send each one
     target: { boardKey: 'release', phaseKey: 'backlog' },
   },
 ];
+```
 
 Replace `backlog` with your board's first phase.
-```
