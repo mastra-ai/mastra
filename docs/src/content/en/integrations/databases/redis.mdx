@@ -16,6 +16,8 @@ The Redis storage implementation provides a high-performance storage solution us
 npm install @mastra/redis
 ```
 
+With `connectionString` or `host`, `RedisStore` connects with protocol version 3 (RESP3), which needs Redis 6 or later. For an older server, or a proxy that rejects the `HELLO 3` handshake, [pass a client](#using-pre-configured-client) created with `RESP: 2`.
+
 ## Usage
 
 ### Using connection string
@@ -49,7 +51,7 @@ await storage.init()
 
 ### Using pre-configured client
 
-For advanced configurations such as Sentinel, you can pass a pre-configured Redis client:
+For advanced configurations such as Sentinel, you can pass a pre-configured Redis client. Create it with `redis` 6, the version `@mastra/redis` depends on. The client keeps its own options, including the `redis` default that rejects a command after it waits 5 seconds to be sent (`commandOptions.timeout`):
 
 ```typescript
 import { RedisStore } from '@mastra/redis'

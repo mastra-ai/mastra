@@ -7,8 +7,18 @@ import {
   createCluster,
   SocketClosedUnexpectedlyError,
   SocketTimeoutError,
+  TimeoutError,
 } from 'redis';
-import type { RedisClientOptions, RedisClientType, RedisClusterOptions, RedisClusterType } from 'redis';
+import type {
+  RedisClientOptions,
+  RedisClientType,
+  RedisClusterOptions,
+  RedisClusterType,
+  RedisFunctions,
+  RedisModules,
+  RedisScripts,
+  RespVersions,
+} from 'redis';
 
 /** Page size for the reclaim loop's XPENDING scan and the max entries claimed per tick. */
 const RECLAIM_PAGE_SIZE = 100;
@@ -40,12 +50,60 @@ function isTransientPublishError(error: unknown): boolean {
     error instanceof SocketClosedUnexpectedlyError ||
     error instanceof ClientOfflineError ||
     error instanceof ConnectionTimeoutError ||
-    error instanceof SocketTimeoutError
+    error instanceof SocketTimeoutError ||
+    // The command timed out while it was still queued (its command timeout,
+    // which node-redis 6 sets by default on an injected `client`, or a
+    // maintenance timeout), so it was never sent.
+    error instanceof TimeoutError
   ) {
     return true;
   }
   const code = (error as { code?: unknown } | null)?.code;
   return typeof code === 'string' && TRANSIENT_SOCKET_CODES.has(code);
+}
+
+// The `redis` option types default to RESP3 only; these accept either protocol version.
+type ClientOptions = RedisClientOptions<RedisModules, RedisFunctions, RedisScripts, RespVersions>;
+type ClusterOptions = RedisClusterOptions<RedisModules, RedisFunctions, RedisScripts, RespVersions>;
+
+/**
+ * Clients this package creates use node-redis 6's defaults, RESP3 included,
+ * except for three that keep their node-redis 5 value unless the caller sets
+ * the option:
+ * - `maintNotifications: 'disabled'` (6 turns it on with RESP3).
+ * - `socket.keepAliveInitialDelay: 5000` (6 uses 30000): readers only notice a
+ *   silently dropped connection through keep-alive probes.
+ * - No `commandOptions.timeout` (6 uses 5000): it rejects commands still
+ *   queued when it runs out, so acks issued during an outage longer than that
+ *   would be dropped and their events redelivered.
+ *
+ * An injected `client` keeps its own options.
+ */
+function standaloneOptions(options: ClientOptions): ClientOptions {
+  return {
+    maintNotifications: 'disabled',
+    ...options,
+    socket: keepAliveSocket(options.socket),
+    commandOptions: { timeout: undefined, ...options.commandOptions },
+  };
+}
+
+/** {@link standaloneOptions} for a cluster, whose node clients take socket options from `defaults`. */
+function clusterOptions(options: ClusterOptions): ClusterOptions {
+  return {
+    ...options,
+    defaults: {
+      maintNotifications: 'disabled',
+      ...options.defaults,
+      socket: keepAliveSocket(options.defaults?.socket),
+    },
+    commandOptions: { timeout: undefined, ...options.commandOptions },
+  };
+}
+
+function keepAliveSocket(socket: ClientOptions['socket']): ClientOptions['socket'] {
+  // The TLS option types omit `keepAliveInitialDelay`; node-redis applies it to TLS sockets too.
+  return { keepAliveInitialDelay: 5000, ...socket } as ClientOptions['socket'];
 }
 
 type XaddTrimOptions = { TRIM?: { strategy: 'MAXLEN'; strategyModifier: '~'; threshold: number } };
@@ -332,7 +390,7 @@ function evictingMaxmemoryPolicy(info: string): string | undefined {
 /**
  * Disconnect a client, standalone or cluster.
  *
- * node-redis 5 `quit()` never settles on a client that is open but waiting to
+ * node-redis `quit()` never settles on a client that is open but waiting to
  * reconnect: it marks the socket closed, which ends the reconnect loop before
  * QUIT is ever written. Such a client has nothing on the wire to drain, and its
  * offline-queued commands could not be sent after `quit()` either, so destroy
@@ -368,13 +426,22 @@ export interface RedisStreamsPubSubConfig {
   url?: string;
   keyPrefix?: string;
   blockMs?: number;
-  redisOptions?: RedisClientOptions;
+  /**
+   * Options for the `redis` client this pubsub creates. Three defaults differ
+   * from node-redis 6's unless set here: `maintNotifications: 'disabled'`,
+   * `socket.keepAliveInitialDelay: 5000` and no `commandOptions.timeout`.
+   */
+  redisOptions?: ClientOptions;
   /**
    * Connect to a Redis Cluster instead of a standalone server. Options are
-   * passed to `createCluster()` from `redis`. Mutually exclusive with
-   * `url`/`redisOptions`/`client`.
+   * passed to `createCluster()` from `redis`, with the same defaults as
+   * `redisOptions` (socket and `maintNotifications` under `defaults`).
+   * Mutually exclusive with `url`/`redisOptions`/`client`.
    */
-  cluster?: RedisClusterOptions;
+  cluster?: ClusterOptions;
+  // `client` is typed so that a client on either protocol version is accepted,
+  // whether it is built inline or passed from a variable. No narrower cluster
+  // type than `any` for the version does both.
   /**
    * A pre-configured, UNCONNECTED `redis` client (standalone or cluster) to
    * use as the shared writer. Each subscription's blocking reader is created
@@ -382,8 +449,11 @@ export interface RedisStreamsPubSubConfig {
    * every connection is distinct. The pubsub owns the client's lifecycle
    * (connects on first use, quits on `close()`), so do not share it with the
    * rest of your app. Mutually exclusive with `url`/`redisOptions`/`cluster`.
+   *
+   * Must be a node-redis 6 client, on RESP2 or RESP3. It keeps its own
+   * options, so node-redis 6's defaults apply unless you set them.
    */
-  client?: RedisClientType | RedisClusterType;
+  client?: RedisClientType<{}, {}, {}, RespVersions> | RedisClusterType<{}, {}, {}, any>;
   /**
    * Approximate maximum number of entries kept per stream. On every publish we
    * issue MAXLEN ~ N which lets Redis trim opportunistically. Defaults to
@@ -656,10 +726,10 @@ export class RedisStreamsPubSub extends PubSub implements LeaseProvider {
       return options.client as RedisClientType;
     }
     if (options.cluster) {
-      return createCluster(options.cluster) as unknown as RedisClientType;
+      return createCluster(clusterOptions(options.cluster)) as unknown as RedisClientType;
     }
     const url = options.url ?? options.redisOptions?.url ?? 'redis://localhost:6379';
-    return createClient({ ...options.redisOptions, url }) as RedisClientType;
+    return createClient(standaloneOptions({ ...options.redisOptions, url })) as RedisClientType;
   }
 
   /**
@@ -1082,7 +1152,7 @@ export class RedisStreamsPubSub extends PubSub implements LeaseProvider {
       if (anchor === '$') {
         // Skip everything already in the stream, even entries the shared
         // reader has not reached yet.
-        const [tail] = await this.#writeClient.xRevRange(sub.streamKey, '+', '-', { COUNT: 1 });
+        const [tail] = (await this.#writeClient.xRevRange(sub.streamKey, '+', '-', { COUNT: 1 })) ?? [];
         member.skipThrough = tail?.id;
       } else {
         // Entries up to the group's last-delivered id were read before this
@@ -1100,7 +1170,8 @@ export class RedisStreamsPubSub extends PubSub implements LeaseProvider {
           member.skipThrough = boundary;
           let start = '-';
           while (active()) {
-            const page = await this.#writeClient.xRange(sub.streamKey, start, boundary, { COUNT: TRIM_PAGE_SIZE });
+            const page =
+              (await this.#writeClient.xRange(sub.streamKey, start, boundary, { COUNT: TRIM_PAGE_SIZE })) ?? [];
             for (const entry of page) {
               if (!active()) break;
               this.#deliverDetached(sub, cb, entry.message);
@@ -1489,7 +1560,7 @@ export class RedisStreamsPubSub extends PubSub implements LeaseProvider {
       const streamKey = this.#streamKey(topic);
       let start = '-';
       for (;;) {
-        const page = await this.#writeClient.xRange(streamKey, start, '+', { COUNT: TRIM_PAGE_SIZE });
+        const page = (await this.#writeClient.xRange(streamKey, start, '+', { COUNT: TRIM_PAGE_SIZE })) ?? [];
         const ids: string[] = [];
         for (const entry of page) {
           if (!entry) continue;

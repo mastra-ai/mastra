@@ -78,6 +78,8 @@ const pubsub = new RedisStreamsPubSub({
 })
 ```
 
+The client must come from `redis` 6, the version `@mastra/redis-streams` depends on. It can use either protocol version (`RESP: 2` or `RESP: 3`). The pubsub doesn't change the client's options, so the `redis` defaults apply. One of them, `commandOptions.timeout`, rejects a command that waits more than 5 seconds to be sent, for example while the client reconnects. Set `commandOptions: { timeout: undefined }` to keep those commands queued until the connection is back, as the clients the pubsub creates do.
+
 ## Constructor parameters
 
 <PropertiesTable
@@ -106,21 +108,22 @@ const pubsub = new RedisStreamsPubSub({
   {
     name: 'redisOptions',
     type: 'RedisClientOptions',
-    description: 'Options passed to the underlying `redis` client for advanced configuration.',
+    description:
+      "Options passed to the underlying `redis` client for advanced configuration. The client connects with protocol version 3 (RESP3); set `RESP: 2` for a Redis-compatible server or proxy that rejects the `HELLO 3` handshake. Three defaults differ from the `redis` client's own unless you set them: `maintNotifications` is `'disabled'`, `socket.keepAliveInitialDelay` is `5000`, and `commandOptions.timeout` is unset, so commands issued while the client reconnects wait for the connection instead of failing after 5 seconds.",
     isOptional: true,
   },
   {
     name: 'cluster',
     type: 'RedisClusterOptions',
     description:
-      'Connect to a Redis Cluster. Options are passed to `createCluster()` from `redis`. Mutually exclusive with `url`, `redisOptions`, and `client`.',
+      'Connect to a Redis Cluster. Options are passed to `createCluster()` from `redis`, with the same defaults as `redisOptions`: `maintNotifications` and `socket.keepAliveInitialDelay` set under `defaults`, and `commandOptions.timeout` unset. Mutually exclusive with `url`, `redisOptions`, and `client`.',
     isOptional: true,
   },
   {
     name: 'client',
     type: 'RedisClientType | RedisClusterType',
     description:
-      'A pre-configured, unconnected `redis` client (standalone or cluster) used as the writer; readers are created with `client.duplicate()`. The pubsub owns its lifecycle (connects lazily, quits on `close()`). Mutually exclusive with `url`, `redisOptions`, and `cluster`.',
+      'A pre-configured, unconnected `redis` 6 client (standalone or cluster) used as the writer; readers are created with `client.duplicate()`. The pubsub owns its lifecycle (connects lazily, quits on `close()`). Mutually exclusive with `url`, `redisOptions`, and `cluster`.',
     isOptional: true,
   },
   {

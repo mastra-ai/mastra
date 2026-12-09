@@ -5,8 +5,12 @@ import { PinoLogger } from '@mastra/loggers';
 import { createClient } from 'redis';
 import { BUILD_ID, LOG_REDIS_URL, PROJECT_ID, TEAM_ID } from './constants.js';
 
+// The node-redis 5 values of three client defaults node-redis 6 changed.
 const redisClient = createClient({
   url: LOG_REDIS_URL,
+  maintNotifications: 'disabled',
+  socket: { keepAliveInitialDelay: 5000 },
+  commandOptions: { timeout: undefined },
 });
 
 class RedisTransport extends LoggerTransport {
