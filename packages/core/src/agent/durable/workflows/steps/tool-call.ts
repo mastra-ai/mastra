@@ -31,6 +31,7 @@ import {
 } from '../../../../loop/shared/suspended-tool-run-id';
 import type { ResolvedSuspendedToolIdentity } from '../../../../loop/shared/suspended-tool-run-id';
 import { TOOL_ABORT_NOTICE } from '../../../../loop/shared/tool-abort-grace';
+import { takeEndRunAfterStep } from '../../../../loop/shared/tool-ended-run';
 import { applyToolPayloadTransformToChunk } from '../../../../loop/shared/tool-payload-transform';
 import { isMastraTimeoutError } from '../../../../loop/timeout';
 import {
@@ -281,6 +282,9 @@ const durableToolCallOutputSchema = durableToolCallInputSchema.extend({
   deadlineTimeout: z.object({ timeoutType: z.literal('total'), timeoutMs: z.number() }).optional(),
   // Set when abort() stopped this tool call; carried for the same reason.
   runAborted: z.boolean().optional(),
+  // Set when a tool ended the run after this step (a channel reply marked final); carried for the
+  // same reason as `delegationBailed`.
+  endsRun: z.boolean().optional(),
 });
 
 /**
@@ -2919,6 +2923,20 @@ export function createDurableToolCallStep(options?: { publishSuspensionAfterSave
         if (registryEntry) registryEntry.tracingDelegationFailure = failure;
         return { delegationBailed: true, ...(failure ? { tracingDelegationFailure: failure } : {}) };
       };
+      // A tool that finished the run's work marks the context it was built with, like a bail.
+      const consumeEndRunSignal = (): { endsRun: true } | undefined => {
+        let ended = false;
+        for (const rc of [
+          toolRequestContext,
+          registryEntry?.requestContext,
+          registryEntry?.toolsRequestContext,
+          rebuiltRequestContext,
+          requestContext,
+        ]) {
+          if (takeEndRunAfterStep(rc)) ended = true;
+        }
+        return ended ? { endsRun: true } : undefined;
+      };
       let mappingFailure: { error: unknown } | undefined;
 
       // A run that loses its thread lease while this call runs lets it finish before it stops. The step stays
@@ -3390,6 +3408,7 @@ export function createDurableToolCallStep(options?: { publishSuspensionAfterSave
           ...(processorDataParts.length ? { processorDataParts } : {}),
           ...(transformMetadata ? { transformMetadata } : {}),
           ...consumeDelegationBailSignal(),
+          ...consumeEndRunSignal(),
         };
       } catch (error) {
         // The deadline took the run while a call that returned in time was still being mapped or
@@ -3491,6 +3510,7 @@ export function createDurableToolCallStep(options?: { publishSuspensionAfterSave
           ...runStopOf(toolAbortSignal, registryEntry?.abortSignal),
           // A hook may bail on a FAILED delegation too (success: false).
           ...consumeDelegationBailSignal(),
+          ...consumeEndRunSignal(),
         };
       } finally {
         stepEnded = true;

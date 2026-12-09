@@ -1,6 +1,7 @@
 import type { SentMessage } from 'chat';
 import { z } from 'zod';
 
+import { endRunAfterStep } from '../loop/shared/tool-ended-run';
 import { parseMemoryRequestContext } from '../memory/types';
 import type { OutputResult, Processor, ProcessOutputResultArgs, ProcessOutputStreamArgs } from '../processors';
 import type { RequestContext } from '../request-context';
@@ -27,6 +28,12 @@ type LinkState = 'claimed' | 'posted' | undefined;
 const replyInput = z
   .object({
     text: z.string().trim().min(1).max(12_000).describe('The message to post, in markdown.'),
+    final: z
+      .boolean()
+      .optional()
+      .describe(
+        'True when your turn is done once this posts: your answer, the outcome, or a question you need answered first. Leave it out for a note that you are starting or a progress update while you keep working.',
+      ),
   })
   .strict();
 
@@ -56,13 +63,21 @@ export function createChannelReplyTool(requestContext: RequestContext, options: 
     [REPLY_TOOL_NAME]: createTool({
       id: REPLY_TOOL_NAME,
       description:
-        'Post a message in this chat thread. Use it for anything the people there should see: a short note that you are starting a longer job, a question you need answered, and the outcome when you finish. Post when you have something new; do not repeat yourself or post that nothing changed. If a turn on this thread ends with plain text and no post, that text is posted for you. To stay quiet, do not call it and end your turn with an empty message.',
+        'Post a message in this chat thread. Use it for anything the people there should see: a short note that you are starting a longer job, a question you need answered, and the outcome when you finish. Set `final` on the message that ends your turn; nothing more is posted after it. Post when you have something new; do not repeat yourself or post that nothing changed. If a turn on this thread ends with plain text and no final post, that text is posted for you. To stay quiet, do not call it and end your turn with an empty message.',
       inputSchema: replyInput,
       execute: async (input, context) => {
         // A tool step can run again after its post went out: its worker died, or the
         // step was retried, before the result was saved. Claim the call first so the
         // retry, here or on another process, doesn't post the reply a second time.
         const claim = await claimReply(context);
+        // A final reply is the answer: once it is out, the run doesn't call the model again. Only
+        // in a run the thread started; one from outside it (a web prompt on a linked thread)
+        // still answers where it came from.
+        const answered = () => {
+          const runContext = context?.requestContext ?? requestContext;
+          if (input.final && runContext.get('channel')) endRunAfterStep(runContext);
+          return { posted: true };
+        };
         const toolCallId = context?.agent?.toolCallId;
         const streamed = toolCallId ? replyStreams(requestContext).get(toolCallId) : undefined;
         if (toolCallId) replyStreams(requestContext).delete(toolCallId);
@@ -74,7 +89,7 @@ export function createChannelReplyTool(requestContext: RequestContext, options: 
               toolCallId,
             });
           await streamed?.discard();
-          return { posted: true };
+          return answered();
         }
         let link: string | undefined;
         try {
@@ -93,7 +108,7 @@ export function createChannelReplyTool(requestContext: RequestContext, options: 
           throw error;
         }
         if (link) requestContext.set(LINKED_KEY, 'posted' satisfies LinkState);
-        return { posted: true };
+        return answered();
       },
     }),
   };
@@ -399,10 +414,11 @@ export class ChannelReplyStreamProcessor implements Processor {
       }
     }
     if (NOT_ANSWERED.has(result.finishReason)) return messageList;
-    const { text, replied, posts } = runEnding(result.steps);
-    if (!text || replied || !this.#postsUnsentAnswer(requestContext)) return messageList;
+    const { text, replies, posts } = runEnding(result.steps);
+    if (!text || !this.#postsUnsentAnswer(requestContext)) return messageList;
     const render = await this.#resolveRender(requestContext);
     if (render?.textDisplay !== 'hidden') return messageList;
+    if (replies.includes(text)) return messageList;
     if (posts.some(post => post.threadId === render.chatThread.id && post.text === text)) return messageList;
     try {
       await render.chatThread.post({ markdown: text });
@@ -425,19 +441,20 @@ const POST_TOOL_NAME: ChannelToolName = 'postMessage';
 const NOT_ANSWERED = new Set(['error', 'abort', 'aborted', 'tripwire', 'suspended']);
 
 /**
- * The text a run ended its turn with, whether `reply_in_thread` posted, and what
+ * The text a run ended its turn with, if it ended on text, what `reply_in_thread` posted, and what
  * `postMessage` posted into which threads. Only a call whose result says it posted
  * counts. A call the tool refused records an error result, and one whose post failed
  * records a tool error.
  */
 function runEnding(steps: OutputResult['steps']): {
   text?: string;
-  replied: boolean;
+  replies: string[];
   posts: { threadId: string; text?: string }[];
 } {
   const sent = new Map<string, string | undefined>();
+  const replyTexts = new Map<string, string | undefined>();
+  const replies: string[] = [];
   const posts: { threadId: string; text?: string }[] = [];
-  let replied = false;
   let ending = '';
   for (const step of steps) {
     ending = '';
@@ -447,6 +464,7 @@ function runEnding(steps: OutputResult['steps']): {
       } else if (part.type === 'tool-call') {
         ending = '';
         if (part.toolName === POST_TOOL_NAME) sent.set(part.toolCallId, postedText(part.input));
+        else if (part.toolName === REPLY_TOOL_NAME) replyTexts.set(part.toolCallId, replyText(part.input));
       } else if (part.type === 'tool-result') {
         const { type, value } = (part.output ?? {}) as {
           type?: unknown;
@@ -454,15 +472,25 @@ function runEnding(steps: OutputResult['steps']): {
         };
         // The result as the model saw it, `{ type: 'json', value }` on every engine.
         if (type !== 'json') continue;
-        if (part.toolName === REPLY_TOOL_NAME && value?.posted === true) replied = true;
-        else if (part.toolName === POST_TOOL_NAME && typeof value?.threadId === 'string') {
+        if (part.toolName === REPLY_TOOL_NAME && value?.posted === true) {
+          const text = replyTexts.get(part.toolCallId);
+          if (text) replies.push(text);
+        } else if (part.toolName === POST_TOOL_NAME && typeof value?.threadId === 'string') {
           posts.push({ threadId: value.threadId, text: sent.get(part.toolCallId) });
         }
       }
     }
   }
-  const text = ending.trim();
-  return { text: text && text !== EMPTY_MESSAGE ? text : undefined, replied, posts };
+  // A last step that called tools didn't end the turn: something stopped the run there, such as a
+  // final reply. Its text isn't an answer, and the step may not record the reply when text follows it.
+  const text = steps.at(-1)?.finishReason === 'tool-calls' ? '' : ending.trim();
+  return { text: text && text !== EMPTY_MESSAGE ? text : undefined, replies, posts };
+}
+
+/** The text a `reply_in_thread` call posted. */
+function replyText(input: unknown): string | undefined {
+  const text = (input as { text?: unknown } | undefined)?.text;
+  return typeof text === 'string' ? text.trim() : undefined;
 }
 
 /** The text a `postMessage` call sent: a plain string, `{ markdown }` or `{ raw }`. */
