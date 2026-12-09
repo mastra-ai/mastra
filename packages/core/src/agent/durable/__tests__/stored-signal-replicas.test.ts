@@ -7,7 +7,7 @@
  */
 import { EventEmitter } from 'node:events';
 import { MockLanguageModelV2, convertArrayToReadableStream } from '@internal/ai-sdk-v5/test';
-import { describe, expect, it } from 'vitest';
+import { describe, expect, it, vi } from 'vitest';
 import { z } from 'zod';
 import { EventEmitterPubSub } from '../../../events/event-emitter';
 import type { Event } from '../../../events/types';
@@ -33,6 +33,8 @@ function gate() {
 class SharedMemory extends InMemoryMemory {
   /** Runs before each claim reaches the store. */
   beforeClaim?: (runId: string) => Promise<void>;
+  /** Runs before a run is named the thread's signal run, which preparation does right before the run registers. */
+  beforeSetSignalRun?: (runId: string) => Promise<void>;
 
   constructor() {
     super({ db: new InMemoryDB() });
@@ -40,6 +42,11 @@ class SharedMemory extends InMemoryMemory {
 
   override get pendingSignalsSharedAcrossProcesses(): boolean {
     return true;
+  }
+
+  override async setSignalRun(args: { threadId: string; runId: string }) {
+    await this.beforeSetSignalRun?.(args.runId);
+    return super.setSignalRun(args);
   }
 
   override async claimPendingSignals(args: { threadId: string; runId: string; consumedIds: string[] }) {
@@ -791,4 +798,93 @@ describe('the end of a run whose thread a run of another replica took', () => {
     expect(occurrences(prompts[3], 'LEFT_FOR_THE_WINNER')).toBe(1);
     expect(await memoryStore.listPendingSignals({ threadId: scope.threadId })).toEqual([]);
   });
+});
+
+describe('two messages queued behind one run through different replicas', () => {
+  // Each replica keeps the message queued through it in its own process. When the run ends, the replica that takes
+  // the thread starts the next turn with its own message, and the other replica forwards its message to that turn
+  // while the turn is only reserved, so it joins the turn's first model request. (COR-1723)
+  it.each([
+    ['first', 'holder'],
+    ['second', 'peer'],
+  ] as const)(
+    'reach the model and the thread in the order they were sent when the replica of the %s message starts the next turn',
+    async (_message, starter) => {
+      const storage = new InMemoryStore();
+      const memoryStore = new SharedMemory();
+      storage.stores.memory = memoryStore;
+      const { scope, leaseKey, prompts, toolGate, replica, startRun, admittedBy } = replicas(storage);
+      const memory = new MockMemory({ storage });
+      const holder = replica({ memory: () => memory });
+      // Runs no workers: the replicas share one emitter without competing consumers, and the in-memory workflows store
+      // has no step guards, so two replicas running workers would both execute each step.
+      const peer = replica({ memory: () => memory, workers: false });
+      // The peer watches the thread, as a session open on it does, so it knows a run holds the thread.
+      const observer = await peer.agent.subscribeToThread(scope);
+      const observed = observer.stream[Symbol.asyncIterator]();
+      const observedRun = observed.next();
+      const { done } = await startRun(holder);
+      await observedRun;
+
+      const first = holder.agent.queueMessage('QUEUED_FIRST_THROUGH_THE_HOLDER', scope);
+      const firstAccepted = await first.accepted;
+      // Send order is read from the time each message was accepted, and two accepted in one millisecond keep the
+      // order they arrive in.
+      await vi.waitFor(() => expect(Date.now()).toBeGreaterThan(first.signal.acceptedAt!.getTime()));
+      const second = peer.agent.queueMessage('QUEUED_SECOND_THROUGH_THE_PEER', scope);
+      const secondAccepted = await second.accepted;
+      expect(firstAccepted).toMatchObject({ action: 'deliver' });
+      expect(secondAccepted).toMatchObject({ action: 'deliver' });
+
+      const [winner, loser] = starter === 'holder' ? [holder, peer] : [peer, holder];
+      const losing = starter === 'holder' ? second : first;
+      const nextRunId = (starter === 'holder' ? firstAccepted : secondAccepted).runId!;
+      // The losing replica asks for the thread only after the winning turn holds it. The winning turn waits before
+      // it is named the thread's signal run, so it is still only reserved when the forwarded message arrives.
+      const transfer = { key: leaseKey, requested: gate(), release: gate(), answered: gate() };
+      loser.pubsub.heldTransfer = transfer;
+      const reserved = gate();
+      const named = gate();
+      memoryStore.beforeSetSignalRun = async runId => {
+        if (runId !== nextRunId) return;
+        memoryStore.beforeSetSignalRun = undefined;
+        reserved.release();
+        await named.promise;
+      };
+      const forwarded = admittedBy(winner, () => [losing.signal.id]);
+      toolGate.release();
+      await done;
+      await transfer.requested.promise;
+      await reserved.promise;
+      transfer.release.release();
+      await forwarded;
+      named.release();
+      for (let chunk = await observed.next(); !chunk.done; chunk = await observed.next()) {
+        const value = chunk.value as { type?: string; runId?: string };
+        if (value.type === 'finish' && value.runId === nextRunId) break;
+      }
+      observer.unsubscribe();
+
+      // One turn answers both, and it reads them in the order they were sent.
+      expect(prompts).toHaveLength(3);
+      const turn = textOf(prompts[2]);
+      expect(occurrences(prompts[2], 'QUEUED_FIRST_THROUGH_THE_HOLDER')).toBe(1);
+      expect(occurrences(prompts[2], 'QUEUED_SECOND_THROUGH_THE_PEER')).toBe(1);
+      expect(turn.indexOf('QUEUED_FIRST_THROUGH_THE_HOLDER')).toBeLessThan(
+        turn.indexOf('QUEUED_SECOND_THROUGH_THE_PEER'),
+      );
+      const saved = (
+        await memoryStore.listMessages({
+          threadId: scope.threadId,
+          perPage: false,
+          orderBy: { field: 'createdAt', direction: 'ASC' },
+        })
+      ).messages.map(message => message.id);
+      expect(saved.filter(id => id === first.signal.id || id === second.signal.id)).toEqual([
+        first.signal.id,
+        second.signal.id,
+      ]);
+      expect(await memoryStore.listPendingSignals({ threadId: scope.threadId })).toEqual([]);
+    },
+  );
 });
