@@ -1060,10 +1060,12 @@ export async function handleApi(req, res) {
         const p = abs(url.searchParams.get('path'));
         // One open file for the size and the bytes: a write that replaces the path meanwhile (a new inode) changes
         // neither. The body is the file's first `size` bytes; one truncated in place ends the body short (an error).
-        const fh = await fsCall(() => fs.promises.open(p, 'r'));
+        // Non-blocking, so a named pipe with no writer is opened at once and refused below, rather than hang the open.
+        const fh = await fsCall(() => fs.promises.open(p, fs.constants.O_RDONLY | fs.constants.O_NONBLOCK));
         try {
           const st = await fh.stat();
           if (st.isDirectory()) throw new HttpError(400, 'is a directory', 'EISDIR');
+          if (!st.isFile()) throw new HttpError(400, 'not a regular file', 'EINVAL');
           res.writeHead(200, { 'content-type': 'application/octet-stream', 'content-length': String(st.size) });
           if (st.size === 0) return void res.end();
           const body = fh.createReadStream({ start: 0, end: st.size - 1, autoClose: false });

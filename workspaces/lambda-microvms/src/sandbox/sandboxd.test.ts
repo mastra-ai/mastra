@@ -408,6 +408,14 @@ describe('sandboxd over HTTP', () => {
     expect(fs.existsSync(link)).toBe(false);
   });
 
+  it('refuses to read a named pipe, rather than wait for a writer', async () => {
+    const fifo = path.join(tmp, 'pipe-to-read');
+    expect(spawnSync('mkfifo', [fifo]).status).toBe(0);
+    const r = await api(`/v1/fs/file?path=${encodeURIComponent(fifo)}`, { signal: AbortSignal.timeout(5_000) });
+    expect(r.status).toBe(400);
+    expect(await r.json()).toMatchObject({ code: 'EINVAL' });
+  });
+
   it('refuses to copy or move a named pipe without overwriting, rather than wait for a writer', async () => {
     const fifo = path.join(tmp, 'pipe');
     expect(spawnSync('mkfifo', [fifo]).status).toBe(0);
