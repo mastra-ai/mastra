@@ -3012,17 +3012,26 @@ ${workingMemory}`;
 
       const memoryStore = await this.getMemoryStore();
       let persistedMessages = dbMessages;
+      // `mutationChecks` is what the mutation guard reads before the write: stored copies, owner threads
+      // and branch lookups, plus the wait for its lock.
+      const phasesMs = { mutationChecks: 0, write: 0, validate: 0, vectors: 0 };
+      const mutationStartedAt = Date.now();
       const result = await this.withValidatedMessageMutation(
         memoryStore,
         dbMessages,
         async (validatedMessages, existingById) => {
+          const writeStartedAt = Date.now();
+          phasesMs.mutationChecks = writeStartedAt - mutationStartedAt;
           const storageResult = await memoryStore.saveMessages({ messages: validatedMessages });
+          const validateStartedAt = Date.now();
+          phasesMs.write = validateStartedAt - writeStartedAt;
           await this.validateCanonicalPersistedMessages(
             memoryStore,
             validatedMessages,
             existingById,
             storageResult.messages,
           );
+          phasesMs.validate = Date.now() - validateStartedAt;
           persistedMessages = storageResult.messages;
           return storageResult;
         },
@@ -3031,6 +3040,7 @@ ${workingMemory}`;
         requireThreadCreation,
       );
 
+      const vectorsStartedAt = Date.now();
       const usage =
         this.vector && config.semanticRecall && !skipVectors
           ? await this.writeMessageVectors({
@@ -3039,6 +3049,7 @@ ${workingMemory}`;
               embeddedMessages,
             })
           : undefined;
+      phasesMs.vectors = Date.now() - vectorsStartedAt;
 
       const saveResult = { ...result, usage };
 
@@ -3049,6 +3060,7 @@ ${workingMemory}`;
           embeddingTokens: saveResult.usage?.tokens,
           semanticRecallEnabled: Boolean(config.semanticRecall),
         },
+        metadata: { phasesMs },
       });
 
       return saveResult;

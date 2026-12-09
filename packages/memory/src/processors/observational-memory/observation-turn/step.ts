@@ -6,6 +6,7 @@ import { isOmModelExecutionError } from '../error';
 import { filterObservedMessages, getObservableMessages } from '../message-utils';
 import { getLastActivityFromMessages, getLatestStepParts } from '../observational-memory';
 import { resolveRetentionFloor } from '../thresholds';
+import { timePhase } from '../tracing';
 
 import { selectSafeBufferPrefix } from './safe-buffer-prefix';
 import type { ObservationTurn } from './turn';
@@ -27,6 +28,8 @@ export class ObservationStep {
    * would orphan the seed (markers would sit on a message the agent never streams into).
    */
   private seededResponseMessage = false;
+  /** Time `prepare()` spent per phase, for the `memory: recall` span. Repeats of a phase add up. */
+  readonly phasesMs: Record<string, number> = {};
 
   constructor(
     private readonly turn: ObservationTurn,
@@ -85,17 +88,19 @@ export class ObservationStep {
     // new head (storage resolves the head and carries chunks across the rollover).
     const step0Messages = this.stepNumber === 0 ? getObservableMessages(messageList) : [];
     if (this.stepNumber === 0) {
-      const activation = await om.activate({
-        abortSignal: this.turn.abortSignal,
-        threadId,
-        resourceId,
-        checkThreshold: true,
-        messages: step0Messages,
-        record: this.turn.record,
-        currentModel: this.turn.actorModelContext,
-        writer: this.turn.writer,
-        messageList,
-      });
+      const activation = await this.timed('activate', () =>
+        om.activate({
+          abortSignal: this.turn.abortSignal,
+          threadId,
+          resourceId,
+          checkThreshold: true,
+          messages: step0Messages,
+          record: this.turn.record,
+          currentModel: this.turn.actorModelContext,
+          writer: this.turn.writer,
+          messageList,
+        }),
+      );
 
       this.turn.setRecord(activation.record);
       if (activation.activated) {
@@ -109,7 +114,7 @@ export class ObservationStep {
           recordId: activation.record.id,
           abortSignal: this.turn.abortSignal,
         });
-        await this.turn.refreshRecord();
+        await this.timed('refreshRecord', () => this.turn.refreshRecord());
       }
 
       // Check if reflection is needed (whether or not activation happened).
@@ -118,21 +123,23 @@ export class ObservationStep {
       const record = this.turn.record;
       const preReflectGeneration = record.generationCount;
       const obsTokens = record.observationTokenCount ?? 0;
-      await om.reflector.maybeReflect({
-        abortSignal: this.turn.abortSignal,
-        record,
-        observationTokens: obsTokens,
-        threadId,
-        writer: this.turn.writer,
-        messageList,
-        currentModel: this.turn.actorModelContext,
-        requestContext: this.turn.requestContext,
-        observabilityContext: this.turn.observabilityContext,
-        lastActivityAt: getLastActivityFromMessages(getObservableMessages(messageList)),
-        reflectionHooks: om.composeHooks(undefined, { threadId, resourceId, trigger: 'turn-sync' }),
-        trigger: 'turn-sync',
-      });
-      await this.turn.refreshRecord();
+      await this.timed('reflect', () =>
+        om.reflector.maybeReflect({
+          abortSignal: this.turn.abortSignal,
+          record,
+          observationTokens: obsTokens,
+          threadId,
+          writer: this.turn.writer,
+          messageList,
+          currentModel: this.turn.actorModelContext,
+          requestContext: this.turn.requestContext,
+          observabilityContext: this.turn.observabilityContext,
+          lastActivityAt: getLastActivityFromMessages(getObservableMessages(messageList)),
+          reflectionHooks: om.composeHooks(undefined, { threadId, resourceId, trigger: 'turn-sync' }),
+          trigger: 'turn-sync',
+        }),
+      );
+      await this.timed('refreshRecord', () => this.turn.refreshRecord());
       if (this.turn.record.generationCount > preReflectGeneration) {
         reflected = true;
       }
@@ -158,24 +165,28 @@ export class ObservationStep {
     );
 
     // ── Check thresholds + buffer trigger (all steps) ──────────
-    let statusSnapshot = await om.getStatus({
-      threadId,
-      resourceId,
-      record: this.turn.record,
-      messages: getObservableMessages(messageList),
-    });
+    let statusSnapshot = await this.timed('status', () =>
+      om.getStatus({
+        threadId,
+        resourceId,
+        record: this.turn.record,
+        messages: getObservableMessages(messageList),
+      }),
+    );
 
     if (statusSnapshot.inAsyncObservationBand && !statusSnapshot.canActivate && !hasIncompleteToolCalls) {
       // In the band without a chunk per the turn's cached record. A background buffer op
       // may have persisted its chunk since the record was cached; refresh once so a ready
       // chunk is activated instead of lingering behind a newly started buffer op.
-      await this.turn.refreshRecord();
-      statusSnapshot = await om.getStatus({
-        threadId,
-        resourceId,
-        record: this.turn.record,
-        messages: getObservableMessages(messageList),
-      });
+      await this.timed('refreshRecord', () => this.turn.refreshRecord());
+      statusSnapshot = await this.timed('status', () =>
+        om.getStatus({
+          threadId,
+          resourceId,
+          record: this.turn.record,
+          messages: getObservableMessages(messageList),
+        }),
+      );
     }
 
     // In the threshold→blockAfter band with a chunk ready, activate this step instead of
@@ -221,9 +232,12 @@ export class ObservationStep {
 
         this.turn.abortSignal?.throwIfAborted();
         if (this.turn.memory) {
-          await this.turn.memory.persistMessages(
-            safeCandidates,
-            safeCandidates.filter(message => generatedResponseIds.has(message.id)).map(message => message.id),
+          const memory = this.turn.memory;
+          await this.timed('save', () =>
+            memory.persistMessages(
+              safeCandidates,
+              safeCandidates.filter(message => generatedResponseIds.has(message.id)).map(message => message.id),
+            ),
           );
         }
 
@@ -310,12 +324,15 @@ export class ObservationStep {
         if (messagesToSave.length > 0) {
           messageList.add(messagesToSave, 'memory');
           try {
-            await om.persistMessages(
-              messagesToSave,
-              threadId,
-              resourceId,
-              undefined,
-              newOutput.map(message => message.id),
+            await this.timed('save', () =>
+              om.persistMessages(
+                messagesToSave,
+                threadId,
+                resourceId,
+                undefined,
+                newOutput.map(message => message.id),
+                this.turn.observabilityContext,
+              ),
             );
           } catch (error) {
             restoreDrainedMessages(messageList, newInput, 'input');
@@ -339,12 +356,15 @@ export class ObservationStep {
         const pendingOutput = messageList.get.response.db();
         const pending = [...messageList.get.input.db(), ...pendingOutput];
         if (pending.length > 0) {
-          await om.persistMessages(
-            pending,
-            threadId,
-            resourceId,
-            undefined,
-            pendingOutput.map(message => message.id),
+          await this.timed('save', () =>
+            om.persistMessages(
+              pending,
+              threadId,
+              resourceId,
+              undefined,
+              pendingOutput.map(message => message.id),
+              this.turn.observabilityContext,
+            ),
           );
         }
         // The in-flight prompt was just observed, but the model still needs it to answer —
@@ -377,7 +397,9 @@ export class ObservationStep {
       // Threshold observation (skip if tool calls pending)
       if (willObserveNow) {
         const preObsGeneration = this.turn.record.generationCount;
-        const obsResult = await this.runThresholdObservation(statusSnapshot.inAsyncObservationBand);
+        const obsResult = await this.timed('observe', () =>
+          this.runThresholdObservation(statusSnapshot.inAsyncObservationBand),
+        );
         observerExchange = obsResult.observerExchange;
         if (obsResult.succeeded) {
           observed = true;
@@ -418,7 +440,7 @@ export class ObservationStep {
             });
           }
 
-          await this.turn.refreshRecord();
+          await this.timed('refreshRecord', () => this.turn.refreshRecord());
           // Observed messages cleanup kept for the floor. Ids it kept only because they were in
           // flight are left out: once the model has read them, the cursor may drop them.
           const remainingIds = new Set(getObservableMessages(messageList).map(msg => msg.id));
@@ -434,30 +456,37 @@ export class ObservationStep {
       }
 
       // Re-fetch status after observation/cleanup for the snapshot
-      statusSnapshot = await om.getStatus({
-        threadId,
-        resourceId,
-        record: this.turn.record,
-        messages: getObservableMessages(messageList),
-      });
+      statusSnapshot = await this.timed('status', () =>
+        om.getStatus({
+          threadId,
+          resourceId,
+          record: this.turn.record,
+          messages: getObservableMessages(messageList),
+        }),
+      );
     }
 
     // ── Refresh cross-thread context (resource scope) ──────────
-    const otherThreadsContext = await this.turn.refreshOtherThreadsContext();
+    const otherThreadsContext = await this.timed('otherThreadsContext', () => this.turn.refreshOtherThreadsContext());
 
     // ── Build system messages (one per cache-stable chunk) ────
-    const systemMessage = await om.buildContextSystemMessages({
-      threadId,
-      resourceId,
-      record: this.turn.record,
-      unobservedContextBlocks: otherThreadsContext,
-    });
+    const systemMessage = await this.timed('buildSystemMessages', () =>
+      om.buildContextSystemMessages({
+        threadId,
+        resourceId,
+        record: this.turn.record,
+        unobservedContextBlocks: otherThreadsContext,
+      }),
+    );
 
     // ── Filter observed messages ──────────────────────────────
     if (!didThresholdCleanup) {
-      const fallbackCursor = this.turn.record.threadId
-        ? getThreadOMMetadata((await om.getStorage().getThreadById({ threadId: this.turn.record.threadId }))?.metadata)
-            ?.lastObservedMessageCursor
+      const recordThreadId = this.turn.record.threadId;
+      const fallbackCursor = recordThreadId
+        ? getThreadOMMetadata(
+            (await this.timed('threadRead', () => om.getStorage().getThreadById({ threadId: recordThreadId })))
+              ?.metadata,
+          )?.lastObservedMessageCursor
         : undefined;
 
       const pendingMessageIds = new Set(
@@ -495,6 +524,10 @@ export class ObservationStep {
     };
     this._prepared = true;
     return this._context;
+  }
+
+  private timed<T>(phase: string, work: () => Promise<T>): Promise<T> {
+    return timePhase(this.phasesMs, phase, work);
   }
 
   /** Ids cleanup kept for the retention floor, while nothing newer has been observed. */
@@ -739,7 +772,7 @@ export class ObservationStep {
       }
 
       if (messagesToSeal.length > 0) {
-        await om.persistMessages(messagesToSeal, threadId, resourceId);
+        await om.persistMessages(messagesToSeal, threadId, resourceId, undefined, [], this.turn.observabilityContext);
       }
     }
 
