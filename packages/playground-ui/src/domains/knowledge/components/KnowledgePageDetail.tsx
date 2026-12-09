@@ -21,7 +21,12 @@ import { bodyLinkRefs, knowledgePageRefIndex, noteMentionTarget, resolveKnowledg
 import type { KnowledgePageRefIndex } from '../lib/pageRefs';
 import { KnowledgePagesByRef } from '../lib/pagesByRefContext';
 import { parseRecordSegments } from '../lib/recordText';
-import { KNOWLEDGE_REF_PROPERTY, remarkKeepLineBreaks, remarkKnowledgeLinks } from '../lib/remarkKnowledgeLinks';
+import {
+  KNOWLEDGE_LABEL_PROPERTY,
+  KNOWLEDGE_REF_PROPERTY,
+  remarkKeepLineBreaks,
+  remarkKnowledgeLinks,
+} from '../lib/remarkKnowledgeLinks';
 import type {
   KnowledgeActivityAction,
   KnowledgePageActivityPayload,
@@ -116,6 +121,8 @@ function BodySpan({ node, ...props }: ComponentProps<'span'> & ExtraProps) {
   const page = links.index.resolve(ref);
   const item = page ? undefined : resolveKnowledgeItemRef(links.index, ref);
   const target = page ?? item?.page;
+  const rawLabel = node?.properties[KNOWLEDGE_LABEL_PROPERTY];
+  const label = typeof rawLabel === 'string' ? rawLabel : undefined;
   return target ? (
     <KnowledgeTooltip label={ref}>
       <button
@@ -124,7 +131,7 @@ function BodySpan({ node, ...props }: ComponentProps<'span'> & ExtraProps) {
         className="rounded bg-badge-blue-subtle px-1 text-left font-medium wrap-anywhere text-badge-blue-foreground hover:underline"
         onClick={() => links.onPageClick(target, item?.itemId)}
       >
-        {target.name}
+        {label ?? target.name}
       </button>
     </KnowledgeTooltip>
   ) : (
@@ -133,7 +140,7 @@ function BodySpan({ node, ...props }: ComponentProps<'span'> & ExtraProps) {
         data-testid="knowledge-body-link-unresolved"
         className="rounded border border-dashed border-border px-1 wrap-anywhere text-muted-foreground"
       >
-        {ref}
+        {label ?? ref}
       </span>
     </KnowledgeTooltip>
   );

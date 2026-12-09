@@ -29,7 +29,7 @@ export function knowledgeBodyLinkRefs(body: string | undefined): Map<string, num
   if (!body) return counts;
   const prose = body.replace(FENCED_CODE, '').replace(INLINE_CODE, '');
   for (const match of prose.matchAll(WIKILINK)) {
-    const ref = match[1]!.trim();
+    const ref = match[1]!.split('|', 1)[0]!.trim();
     if (!ref) continue;
     if (!counts.has(ref) && counts.size >= MAX_KNOWLEDGE_PAGE_BODY_LINKS) continue;
     counts.set(ref, (counts.get(ref) ?? 0) + 1);
@@ -679,9 +679,13 @@ export async function resolveKnowledgeBodyKeyRefs(
     .replace(INLINE_CODE, match => ' '.repeat(match.length));
   const span = input.span ?? { start: 0, end: input.body.length };
   const links = [...prose.matchAll(WIKILINK)].filter(
-    match => match.index! >= span.start && match.index! + match[0].length <= span.end && match[1]!.trim(),
+    match =>
+      match.index! >= span.start && match.index! + match[0].length <= span.end && match[1]!.split('|', 1)[0]!.trim(),
   );
-  const refs = [...new Set(links.map(match => match[1]!.trim()))].slice(0, MAX_KNOWLEDGE_PAGE_BODY_LINKS);
+  const refs = [...new Set(links.map(match => match[1]!.split('|', 1)[0]!.trim()))].slice(
+    0,
+    MAX_KNOWLEDGE_PAGE_BODY_LINKS,
+  );
   if (!refs.length) return { body: input.body, rewritten: [], unresolved: [] };
   // A ref counts as resolved only when the writer and the link index (which reads every page) agree on
   // its page; otherwise the index would store no link, or one the writer can't see. The index's answer
@@ -814,9 +818,11 @@ export async function resolveKnowledgeBodyKeyRefs(
   let body = '';
   let at = 0;
   for (const match of links) {
-    const to = target.get(match[1]!.trim());
+    const to = target.get(match[1]!.split('|', 1)[0]!.trim());
     if (!to) continue;
-    body += `${input.body.slice(at, match.index)}[[${to}]]`;
+    const separator = match[1]!.indexOf('|');
+    const label = separator < 0 ? '' : match[1]!.slice(separator);
+    body += `${input.body.slice(at, match.index)}[[${to}${label}]]`;
     at = match.index! + match[0].length;
   }
   return { body: body + input.body.slice(at), rewritten, unresolved };

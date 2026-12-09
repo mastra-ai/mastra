@@ -46,7 +46,7 @@ function ChatKnowledgeRef({ node, ...props }: ComponentProps<'span'> & ExtraProp
   if (node?.properties[KNOWLEDGE_BARE_PROPERTY] === 'bare') return <BareKnowledgeRef pageRef={ref} />;
   return (
     <KnowledgePageLink pageRef={ref} className={REF_LINK_CLASS}>
-      {ref}
+      {props.children}
     </KnowledgePageLink>
   );
 }

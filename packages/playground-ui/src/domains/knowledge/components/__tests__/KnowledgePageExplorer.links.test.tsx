@@ -120,6 +120,18 @@ describe('KnowledgePageExplorer body links', () => {
       expect(screen.getByTestId('selected').textContent).toBe('suspend');
     });
 
+    it('renders an explicit label and still navigates by its ref', () => {
+      const original = overview.body;
+      overview.body = '[[ docs:mastra#workflows/suspend-and-resume |saved-views|details]]';
+      try {
+        renderWithProviders(<Host initial="overview" initialView="page" />);
+        fireEvent.click(body().getByRole('button', { name: 'saved-views|details' }));
+        expect(screen.getByTestId('selected').textContent).toBe('suspend');
+      } finally {
+        overview.body = original;
+      }
+    });
+
     it('links a ref by page name too', () => {
       renderWithProviders(<Host initial="overview" initialView="page" />);
       expect(body().getByRole('button', { name: 'Workflows' })).toBeTruthy();

@@ -6,6 +6,7 @@ const WIKILINK_OR_ADDRESS = /\[\[([^\]]+)\]\]|(?<![\w:/#@.-])([a-z][\w-]*:[\w.-]
 
 /** The hast property a `[[ref]]` carries on its `<span>`; react-markdown hands it to the `span` override. */
 export const KNOWLEDGE_REF_PROPERTY = 'dataKnowledgeRef';
+export const KNOWLEDGE_LABEL_PROPERTY = 'dataKnowledgeLabel';
 /** Set to `'bare'` on a ref written without `[[ ]]`: it only looks like an address, so a host links it once the page resolves. */
 export const KNOWLEDGE_BARE_PROPERTY = 'dataKnowledgeBare';
 
@@ -52,16 +53,23 @@ function splitText(node: Text, pattern: RegExp): PhrasingContent[] | null {
   const parts: PhrasingContent[] = [];
   let last = 0;
   for (const match of value.matchAll(pattern)) {
-    const ref = match[1] ?? match[2] ?? '';
+    const raw = match[1] ?? match[2] ?? '';
+    const separator = raw.indexOf('|');
+    const ref = (separator < 0 ? raw : raw.slice(0, separator)).trim();
+    const label = separator < 0 ? undefined : raw.slice(separator + 1);
     const bare = match[1] === undefined;
     if (match.index > last) parts.push({ type: 'text', value: value.slice(last, match.index) });
     parts.push({
       type: 'emphasis',
       data: {
         hName: 'span',
-        hProperties: { [KNOWLEDGE_REF_PROPERTY]: ref, ...(bare ? { [KNOWLEDGE_BARE_PROPERTY]: 'bare' } : {}) },
+        hProperties: {
+          [KNOWLEDGE_REF_PROPERTY]: ref,
+          ...(label === undefined ? {} : { [KNOWLEDGE_LABEL_PROPERTY]: label }),
+          ...(bare ? { [KNOWLEDGE_BARE_PROPERTY]: 'bare' } : {}),
+        },
       },
-      children: [{ type: 'text', value: ref }],
+      children: [{ type: 'text', value: label ?? ref }],
     });
     last = match.index + match[0].length;
   }
