@@ -270,6 +270,7 @@ vi.mock('@mastra/core/agent-controller', async importOriginal => ({
         },
         emit: (event: unknown) => controllerEmitMock(event),
         resolveToolApproval: (toolName: string, scope?: unknown) => controllerResolveToolApprovalMock(toolName, scope),
+        __restoreCategoryGrants: vi.fn(),
         state: {
           get: () => controllerStateMock,
           set: (state: unknown) => controllerSetStateMock(state),
@@ -2892,6 +2893,11 @@ describe('createMastraCode', () => {
       // The woken thread's own rules, not the open thread's.
       permissionRules: { categories: { edit: 'ask' }, tools: { view: 'allow' } },
     });
+    // And its own saved "Always allow" grants.
+    expect(createdSessionMock.__restoreCategoryGrants).toHaveBeenCalledWith(
+      'notification-thread',
+      controllerThreadMetadataMock,
+    );
     expect(controllerContext.getSubagentModelId({ agentType: 'explore' })).toBe('openai/gpt-5.6-mini');
     // Only calls the woken thread's policy does not allow pause for approval.
     const requireToolApproval = decision.streamOptions.requireToolApproval;

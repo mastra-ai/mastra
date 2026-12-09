@@ -7656,6 +7656,24 @@ export const API_ROUTE_METADATA = {
       "kind": "single"
     }
   },
+  "DELETE /agent-controller/:controllerId/sessions/:sessionId/permissions/grants/categories/:category": {
+    "method": "DELETE",
+    "path": "/agent-controller/:controllerId/sessions/:sessionId/permissions/grants/categories/:category",
+    "pathParams": [
+      "controllerId",
+      "sessionId",
+      "category"
+    ],
+    "queryParams": [
+      "sessionScope"
+    ],
+    "bodyParams": [],
+    "hasQuery": true,
+    "hasBody": false,
+    "responseShape": {
+      "kind": "single"
+    }
+  },
   "PUT /agent-controller/:controllerId/sessions/:sessionId/state": {
     "method": "PUT",
     "path": "/agent-controller/:controllerId/sessions/:sessionId/state",
