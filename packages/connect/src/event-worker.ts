@@ -68,6 +68,12 @@ export interface ConnectEventWorkerOptions<U extends boolean = false> extends Om
   timeoutMs?: number;
   /** How a failing handler is retried. */
   retry?: ConnectEventRetry;
+  /**
+   * Called when the events service rejects the worker's cursor and no `onGap`
+   * fallback can resume it, so the worker starts again at the newest event.
+   * The events since the cursor are missed: reconcile what they would have changed.
+   */
+  onCursorRejected?(): void | Promise<void>;
 }
 
 type AnyHandler = ConnectEventHandler<ConnectEvent>;
@@ -385,6 +391,11 @@ export class ConnectEventWorker<const H = Record<string, unknown>, U extends boo
             // Cleared after the drain, since a save it releases can be the rejected cursor.
             this.#cursor = undefined;
             this.#atTail = true;
+            try {
+              await this.#options.onCursorRejected?.();
+            } catch (hookError) {
+              logger.error('Connect event worker onCursorRejected failed', { error: hookError });
+            }
           }
           await sleep(retryInMs, signal);
           continue;
