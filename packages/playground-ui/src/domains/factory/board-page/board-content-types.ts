@@ -3,6 +3,7 @@ import type {
   FactoryDecisionSummary,
   InstalledBoardInfo,
   InstalledPhaseInfo,
+  IntakeRefreshResponse,
   IntakeRouteInfo,
   RunQueueResponse,
   SessionRowStatus,
@@ -81,6 +82,8 @@ export interface BoardContentActions extends BoardComposerWrites {
   retryDecision: (decisionId: string) => Promise<unknown>;
   /** Lists `stage` deeper than the `listed` cards it shows; answers once those cards are on the board. */
   loadMore: (stage: string, listed: number) => Promise<unknown>;
+  /** Reconciles the project's intake sources now; answers with what each integration did. */
+  refreshIntake: () => Promise<IntakeRefreshResponse>;
 }
 
 /** What `BoardContent.Skeleton` shows while the board's first view loads: everything but the cards. */

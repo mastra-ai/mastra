@@ -12,6 +12,7 @@ import type {
   IntakeNotRoutedResponse,
   IntakeSkippedResponse,
   IntakeRouteAgainResponse,
+  IntakeRefreshResponse,
   IntakeDryRunBody,
   IntakeDryRunResponse,
   IntakeTestBody,
@@ -73,6 +74,7 @@ export type {
   IntakeNotRoutedResponse,
   IntakeSkippedResponse,
   IntakeRouteAgainResponse,
+  IntakeRefreshResponse,
   IntakeDryRunBody,
   IntakeDryRunResponse,
   IntakeTestBody,
@@ -182,8 +184,7 @@ const FEED_IDLE_TIMEOUT_MS = 60_000;
 
 /** How a move the server answered `202` for ended, as the feed's `move` frame tells it. */
 export type FactoryMoveAnswer =
-  | { inputId: string; status: 'accepted' }
-  | { inputId: string; status: 'rejected'; code: string; reason: string };
+  { inputId: string; status: 'accepted' } | { inputId: string; status: 'rejected'; code: string; reason: string };
 
 /** One event of a project's feed: `feed` says the board changed, and `move` answers a move. */
 export type FactoryFeedEvent = { type: 'feed' } | { type: 'move'; answer: FactoryMoveAnswer };
@@ -634,6 +635,14 @@ export class Factory extends BaseResource {
     return this.request(`${this.project}/intake/not-routed/${encodeURIComponent(decisionId)}/route-again`, {
       method: 'POST',
     });
+  }
+
+  /**
+   * Reconciles the project's intake sources now: each integration re-reads the items behind the project's cards and
+   * files what its sources hold, catching up on anything an event missed. Answers once every integration finished.
+   */
+  refreshIntake(): Promise<IntakeRefreshResponse> {
+    return this.request(`${this.project}/intake/refresh`, { method: 'POST' });
   }
 
   /** Items a rule matched but whose board or phase could not take them. */

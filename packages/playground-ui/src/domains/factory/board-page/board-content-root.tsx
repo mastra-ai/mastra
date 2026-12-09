@@ -42,6 +42,7 @@ const SKELETON_ACTIONS: BoardContentActions = {
   dismissDecision: loading,
   retryDecision: loading,
   loadMore: loading,
+  refreshIntake: loading,
 };
 
 // One item can sit in several stages; each copy is its own card.
@@ -283,7 +284,15 @@ export function BoardContentRoot(props: BoardContentProps | BoardContentSkeleton
         layout={layout}
         stages={stageViews}
         onDrop={drop}
-        toolbar={<BoardContentToolbar definition={definition} request={request} host={host} data={props.data} />}
+        toolbar={
+          <BoardContentToolbar
+            definition={definition}
+            request={request}
+            host={host}
+            data={props.data}
+            refreshIntake={loaded?.actions.refreshIntake}
+          />
+        }
         {...(content ? stageCounts(totalTaskCount) : SKELETON_STAGE_COUNTS)}
       />
       {hoverCard}
