@@ -28,9 +28,11 @@ npm install @mastra/cloudflare-d1@latest
 
 ## Usage
 
+The recommended route for serving Mastra from a Worker is the [Deploy to Cloudflare](/integrations/deploy/cloudflare) guide. It sets up `D1Store` in a Worker entry you write yourself.
+
 ### Using with Mastra CloudflareDeployer
 
-The standard way to use D1Store with Mastra on Cloudflare is with `CloudflareDeployer`. Import `env` from `cloudflare:workers` and initialize `D1Store` inline inside `new Mastra({...})`.
+If you use `CloudflareDeployer` instead, import `env` from `cloudflare:workers` and initialize `D1Store` inline inside `new Mastra({...})`.
 
 ```typescript title="src/mastra/index.ts"
 import { env } from 'cloudflare:workers'
@@ -59,7 +61,7 @@ When using `import { env } from 'cloudflare:workers'`, `D1Store` must be initial
 
 ### Using in a Cloudflare Worker without HTTP routes
 
-If you want to call Mastra directly in a Worker (for example, to run an agent or trigger a workflow) without serving HTTP routes, you don't need `CloudflareDeployer`. Access the D1 binding from the worker's `env` parameter and call Mastra programmatically. To serve Mastra's HTTP routes from a Worker you write yourself, see [Deploy to Cloudflare](/integrations/deploy/cloudflare).
+If you want to call Mastra directly in a Worker (for example, to run an agent or trigger a workflow) without serving HTTP routes, you don't need `CloudflareDeployer`. Access the D1 binding from the worker's `env` parameter and call Mastra programmatically.
 
 ```typescript
 import { D1Store } from '@mastra/cloudflare-d1'
