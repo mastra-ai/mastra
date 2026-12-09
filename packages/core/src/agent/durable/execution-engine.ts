@@ -648,6 +648,11 @@ export class DefaultAgentExecutionEngine {
     }
   }
 
+  /** The engine {@link resolveWorkflowEngine} chose, or null before it has run. */
+  protected get resolvedWorkflowEngine(): 'default' | 'evented' | null {
+    return this.#resolvedWorkflowEngine;
+  }
+
   resolveWorkflowEngine(workflowEngine: 'default' | 'evented', logger: IMastraLogger): 'default' | 'evented' {
     if (this.#resolvedWorkflowEngine) return this.#resolvedWorkflowEngine;
     let engine = workflowEngine;
@@ -1164,9 +1169,10 @@ export class EventedAgentExecutionEngine extends DefaultAgentExecutionEngine {
     return 'background';
   }
 
-  // Evented execution can return before the suspended snapshot lands.
+  // Evented execution can return before the suspended snapshot lands. A run that
+  // fell back to the default engine returns only after it is saved.
   override get suspendPersistedOnReturn(): boolean {
-    return false;
+    return this.resolvedWorkflowEngine === 'default';
   }
 
   override closeParkedRunSignals(runId: string): Promise<boolean> | undefined {
