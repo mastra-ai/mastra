@@ -661,7 +661,9 @@ export class InternalMastraMCPClient extends MastraBase {
       this.client.setRequestHandler('elicitation/create', async (request, ctx) => {
         this.log('debug', `Answering input request '${String(ctx.mcpReq.id)}'`);
         // Time spent answering (often a person) is not request time, so it doesn't count toward
-        // the tracked call's progressMaxTotalTimeout.
+        // the tracked call's progressMaxTotalTimeout. Only input rounds the SDK drives from an
+        // `input_required` result run inside the call; a mid-call request from an older server
+        // carries nothing that links it to the call, so there's no deadline to pause.
         const resume = this.trackedDeadlineStore.getStore()?.pause();
         try {
           return await handler({ key: String(ctx.mcpReq.id), params: request.params, signal: ctx.mcpReq.signal });

@@ -4,7 +4,7 @@
 
 Fixed MCP tool calls with `enableProgressTracking` timing out while the server was still reporting progress. Each progress update now restarts the request timeout, so long-running tools that report progress can finish. Fixes #32406.
 
-A new `progressMaxTotalTimeout` server option caps how long a progress-tracked tool call can run (default: the greater of 5 minutes and `timeout`). Time spent answering input requests doesn't count, and waiting on an MCP task is limited by `tasks.maxWaitMs` instead.
+A new `progressMaxTotalTimeout` server option caps how long a progress-tracked tool call can run (default: the greater of 5 minutes and `timeout`). Time spent answering input rounds the server returns as `input_required` results doesn't count, and waiting on an MCP task is limited by `tasks.maxWaitMs` instead.
 
 ```ts
 const mcp = new MCPClient({

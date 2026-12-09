@@ -297,8 +297,10 @@ export type BaseServerOptions = {
    * however much progress it reports. Defaults to the greater of five minutes and the server's
    * `timeout`, so enabling progress tracking never shortens a call's timeout.
    *
-   * Time spent answering input rounds in `inputRequests` doesn't count. When the server answers
-   * with a task, waiting for the task isn't covered either: `tasks.maxWaitMs` bounds that wait.
+   * Time spent answering input rounds the server returns as `input_required` results doesn't
+   * count. Input requests an older (pre-2026-07-28) server sends while the call is running do
+   * count, because nothing links them to the call. When the server answers with a task, waiting
+   * for the task isn't covered either: `tasks.maxWaitMs` bounds that wait.
    */
   progressMaxTotalTimeout?: number;
   /**
