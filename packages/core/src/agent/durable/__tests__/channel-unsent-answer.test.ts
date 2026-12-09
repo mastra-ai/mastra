@@ -20,7 +20,7 @@ import { resolveChannelRenderContext } from '../../../channels/thread-lookup';
 import { EventEmitterPubSub } from '../../../events/event-emitter';
 import { Mastra } from '../../../mastra';
 import { MockMemory } from '../../../memory/mock';
-import type { ProcessInputStepArgs } from '../../../processors';
+import type { ProcessInputStepArgs, ProcessToolResultArgs } from '../../../processors';
 import { RequestContext } from '../../../request-context';
 import { InMemoryStore } from '../../../storage';
 import { createTool } from '../../../tools';
@@ -43,13 +43,14 @@ const OWN_THREAD = 'slack:C1:1';
 
 /**
  * One model step: a plain tool call (like `task_write`), a `reply_in_thread` call (`final` marks it
- * as the answer; `rejected` adds a key the tool's schema refuses, as models do), a `postMessage` call
+ * as the answer; `then` is text written after the call in the same response; `rejected` adds a key
+ * the tool's schema refuses, as models do), a `postMessage` call
  * into a chat thread (the run's own by default), the final text, or text the model is still writing
  * when the run is cancelled.
  */
 type Step =
   | { note: true }
-  | { reply: string; final?: true; rejected?: true }
+  | { reply: string; final?: true; rejected?: true; then?: string }
   | { post: string; to?: string }
   | { text: string }
   | { partial: string };
@@ -72,6 +73,14 @@ function unfinished(text: string, abortSignal?: AbortSignal) {
       );
     },
   });
+}
+
+function text(delta: string): LanguageModelV2StreamPart[] {
+  return [
+    { type: 'text-start', id: 't' },
+    { type: 'text-delta', id: 't', delta },
+    { type: 'text-end', id: 't' },
+  ];
 }
 
 function model(steps: Step[]) {
@@ -103,6 +112,7 @@ function model(steps: Step[]) {
                     ...(step.rejected && { threadId: 't' }),
                   }),
                 },
+                ...(step.then ? text(step.then) : []),
               ]
             : 'post' in step
               ? [
@@ -113,11 +123,7 @@ function model(steps: Step[]) {
                     input: JSON.stringify({ threadId: step.to ?? OWN_THREAD, message: step.post }),
                   },
                 ]
-              : [
-                  { type: 'text-start', id: 't' },
-                  { type: 'text-delta', id: 't', delta: step.text },
-                  { type: 'text-end', id: 't' },
-                ];
+              : text(step.text);
       return {
         stream: convertArrayToReadableStream<LanguageModelV2StreamPart>([
           { type: 'stream-start', warnings: [] },
@@ -159,14 +165,24 @@ describe('a channel run that answers in plain text', () => {
       failPosts = [],
       memoryMovesMessages = false,
       outsideThread = false,
-    }: { failPosts?: string[]; memoryMovesMessages?: boolean; outsideThread?: boolean } = {},
+      blocksReplies = false,
+      nextRun = [],
+    }: {
+      failPosts?: string[];
+      memoryMovesMessages?: boolean;
+      outsideThread?: boolean;
+      /** A processor blocks every `reply_in_thread` result after the tool posted it. */
+      blocksReplies?: boolean;
+      /** Steps of a second run that reuses the first run's request context. */
+      nextRun?: Step[];
+    } = {},
   ) {
     const storage = new InMemoryStore();
     const pubsub = new SerializingPubSub();
     // Shared like Redis in production: the processes read one run log.
     const cache = new InMemoryServerCache();
     const posted: string[] = [];
-    const llm = model(steps);
+    const llm = model([...steps, ...nextRun]);
     const instance = (runsSteps: boolean) => {
       const render = {
         platform: 'slack',
@@ -227,7 +243,19 @@ describe('a channel run that answers in plain text', () => {
               ]
             : []),
         ],
-        outputProcessors: [new ChannelReplyStreamProcessor(resolveRender, () => true)],
+        outputProcessors: [
+          new ChannelReplyStreamProcessor(resolveRender, () => true),
+          ...(blocksReplies
+            ? [
+                {
+                  id: 'blocks-replies',
+                  processToolResult: ({ toolName, abort }: ProcessToolResultArgs) => {
+                    if (toolName === REPLY_TOOL_NAME) abort('Reply blocked.');
+                  },
+                },
+              ]
+            : []),
+        ],
         ...(engine === 'plain' ? {} : { durable: { executionEngine: engine } }),
       });
       const mastra = new Mastra({
@@ -253,15 +281,19 @@ describe('a channel run that answers in plain text', () => {
     if (!outsideThread) {
       requestContext.set('channel', { platform: 'slack', eventType: 'message', threadId: OWN_THREAD, userId: 'U1' });
     }
-    const output = await agent.stream('Make a task list, then write it up.', {
-      memory: { thread: 'slack-thread', resource: 'team' },
-      requestContext,
-    });
-    for await (const chunk of output.fullStream) {
-      if (cancels && chunk.type === 'text-delta') agent.abortRunStream(output.runId!);
+    for (const prompt of nextRun.length
+      ? ['Make a task list, then write it up.', 'And now?']
+      : ['Make a task list, then write it up.']) {
+      const output = await agent.stream(prompt, {
+        memory: { thread: 'slack-thread', resource: 'team' },
+        requestContext,
+      });
+      for await (const chunk of output.fullStream) {
+        if (cancels && chunk.type === 'text-delta') agent.abortRunStream(output.runId!);
+      }
+      // The fallback post may land just after the stream ends.
+      await new Promise(resolve => setTimeout(resolve, 50));
     }
-    // The fallback post may land just after the stream ends.
-    await new Promise(resolve => setTimeout(resolve, 50));
     return posted;
   }
 
@@ -313,6 +345,13 @@ describe('a channel run that answers in plain text', () => {
   );
 
   it.each(replyTopologies)(
+    'posts no remark the model wrote after its final reply in the same response, on %s',
+    async (_name, engine, workers, reads) => {
+      expect(await run(engine, workers, reads, [{ reply: ANSWER, final: true, then: CLOSING }])).toEqual([ANSWER]);
+    },
+  );
+
+  it.each(replyTopologies)(
     'posts one greeting when the model keeps greeting after its final reply, on %s',
     async (_name, engine, workers, reads) => {
       expect(
@@ -338,6 +377,19 @@ describe('a channel run that answers in plain text', () => {
           { outsideThread: true },
         ),
       ).toEqual([GREETING, SECOND_GREETING]);
+    },
+  );
+
+  // A caller may pass one request context to several runs.
+  it.each(replyTopologies)(
+    'lets the next run on the same request context finish after a processor blocked a final reply, on %s',
+    async (_name, engine, workers, reads) => {
+      expect(
+        await run(engine, workers, reads, [{ reply: ANSWER, final: true }], {
+          blocksReplies: true,
+          nextRun: [{ note: true }, { text: SHORT_ANSWER }],
+        }),
+      ).toEqual([ANSWER, SHORT_ANSWER]);
     },
   );
 

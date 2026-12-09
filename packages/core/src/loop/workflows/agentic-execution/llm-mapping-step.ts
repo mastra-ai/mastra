@@ -172,6 +172,9 @@ export function createLLMMappingStep<Tools extends ToolSet = ToolSet, OUTPUT = u
     outputSchema: llmIterationOutputSchema,
     execute: async ({ inputData, getStepResultAsync, bail }) => {
       const initialResult = await getStepResultAsync(llmExecutionStep);
+      // A tool finished the run's work (a channel reply marked final). Taken on every path
+      // out of this step, so a request context reused by a later run carries no stale mark.
+      const toolEndedRun = takeEndRunAfterStep(rest.requestContext);
       // A processToolResult abort is terminal for the run: stop processing the
       // remaining tool results and end the loop instead of calling the model again.
       const bailOnToolResultTripwire = (tripwire: TripWire) => {
@@ -473,10 +476,8 @@ export function createLLMMappingStep<Tools extends ToolSet = ToolSet, OUTPUT = u
           if (cause) rest.tracingScope?.set(DELEGATION_FAILURE_KEY, cause);
         }
 
-        // A tool finished the run's work (a channel reply marked final): its post is out, so
-        // a failed call beside it isn't worth another model call.
-        const toolEndedRun = takeEndRunAfterStep(rest.requestContext);
-
+        // A tool that ended the run already posted its answer, so a failed call beside it isn't
+        // worth another model call.
         // A response that ended on an error, the output limit, or a content filter stays ended:
         // asking again repeats it, even when its tool calls failed (#29518).
         if (
@@ -648,8 +649,7 @@ export function createLLMMappingStep<Tools extends ToolSet = ToolSet, OUTPUT = u
           if (cause) rest.tracingScope?.set(DELEGATION_FAILURE_KEY, cause);
         }
 
-        // A tool finished the run's work (a channel reply marked final): don't call the model again.
-        if (takeEndRunAfterStep(rest.requestContext)) initialResult.stepResult.isContinued = false;
+        if (toolEndedRun) initialResult.stepResult.isContinued = false;
 
         return {
           ...initialResult,

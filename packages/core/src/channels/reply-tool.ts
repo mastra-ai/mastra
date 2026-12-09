@@ -414,7 +414,6 @@ export class ChannelReplyStreamProcessor implements Processor {
       }
     }
     if (NOT_ANSWERED.has(result.finishReason)) return messageList;
-    // A final reply ends the run in its step, so a run that gets here never posted its answer that way.
     const { text, replies, posts } = runEnding(result.steps);
     if (!text || !this.#postsUnsentAnswer(requestContext)) return messageList;
     const render = await this.#resolveRender(requestContext);
@@ -442,7 +441,7 @@ const POST_TOOL_NAME: ChannelToolName = 'postMessage';
 const NOT_ANSWERED = new Set(['error', 'abort', 'aborted', 'tripwire', 'suspended']);
 
 /**
- * The text a run ended its turn with, what `reply_in_thread` posted, and what
+ * The text a run ended its turn with, if it ended on text, what `reply_in_thread` posted, and what
  * `postMessage` posted into which threads. Only a call whose result says it posted
  * counts. A call the tool refused records an error result, and one whose post failed
  * records a tool error.
@@ -482,7 +481,9 @@ function runEnding(steps: OutputResult['steps']): {
       }
     }
   }
-  const text = ending.trim();
+  // A last step that called tools didn't end the turn: something stopped the run there, such as a
+  // final reply. Its text isn't an answer, and the step may not record the reply when text follows it.
+  const text = steps.at(-1)?.finishReason === 'tool-calls' ? '' : ending.trim();
   return { text: text && text !== EMPTY_MESSAGE ? text : undefined, replies, posts };
 }
 
