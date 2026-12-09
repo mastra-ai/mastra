@@ -310,7 +310,7 @@ Visit the [Configuration reference](/reference/configuration) for detailed docum
     type: 'RunHooks',
     isOptional: true,
     description:
-      "Callbacks for the runs of every agent registered on this instance, sub-agents included: step finish, finish, error, suspend, and generated title. They run before an agent's own `runHooks`, and each event carries `agentId`. On durable engines they run in whichever process runs the step, so they keep firing when the run continues in another process. See [Run hooks](/reference/agents/agent#run-hooks).",
+      "Callbacks for the runs of every agent registered on this instance, sub-agents included: step finish, finish, error, abort, suspend, and generated title. They run before an agent's own `runHooks`, and each event carries `agentId`. On durable engines they run in whichever process runs the step, so they keep firing when the run continues in another process. See [Run hooks](/reference/agents/agent#run-hooks).",
   },
   {
     name: 'workers',

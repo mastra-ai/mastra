@@ -332,13 +332,14 @@ The table shows what a step in another process does with each function or instan
 | `onStepFinish` | Doesn't call it | `runHooks.onStepFinish` |
 | `onFinish` | Doesn't call it | `runHooks.onFinish` |
 | `onError` | Doesn't call it | `runHooks.onError` |
+| `onAbort` | Doesn't call it | `runHooks.onAbort` |
 | `onSuspended` | Doesn't call it | `runHooks.onSuspend` |
 | `memory.onTitleGenerated` | Doesn't call it | `runHooks.onTitleGenerated` |
 | `stopWhen` | Stops only at `maxSteps` | `defaultOptions.stopWhen` |
 | `prepareStep` | Skips it | `defaultOptions.prepareStep` |
 | `requireToolApproval` | Requires approval for every tool call | `defaultOptions.requireToolApproval` |
 | `onIterationComplete` | Skips it | `defaultOptions.onIterationComplete` |
-| `hooks` | Uses the agent's tool hooks | The agent's `hooks` |
+| `hooks` | Uses the agent's `hooks` | The agent's `hooks` |
 | `delegation` | Uses the agent's delegation settings | `defaultOptions.delegation` |
 | `inputProcessors` | Runs neither these nor the agent's input processors | The agent's `inputProcessors` or `defaultOptions.inputProcessors` |
 | `errorProcessors` | Runs neither these nor the agent's error processors | The agent's `errorProcessors` or `defaultOptions.errorProcessors` |
