@@ -32,7 +32,11 @@ async function platformWith(connections: Array<{ id: string; integrationId: stri
 
 const startWorker = startEventsWorker;
 
-const issue = (connectionId: string, integrationId: string, extra: { sourceEventId?: string; unverified?: boolean; resourceId?: string } = {}) => ({
+const issue = (
+  connectionId: string,
+  integrationId: string,
+  extra: { sourceEventId?: string; unverified?: boolean; resourceId?: string } = {},
+) => ({
   connectionId,
   integrationId,
   eventType: 'issue.created',
@@ -64,17 +68,17 @@ describe('PlatformEventsWorker', () => {
 
   it('only routes the provider keys a route asks for events from', async () => {
     const platform = await platformWith([
-      { id: 'conn-app', integrationId: 'factory-github' },
-      { id: 'conn-reviews', integrationId: 'factory-reviews-github' },
+      { id: 'conn-acme', integrationId: 'acme' },
+      { id: 'conn-acme-admin', integrationId: 'acme-admin' },
     ]);
-    const github = recordingRoute(platform, 'github', ['factory-github', 'factory-reviews-github']);
-    await startWorker(platform, [{ ...github.route, eventProviderKeys: ['factory-github'] }]);
+    const acme = recordingRoute(platform, 'acme', ['acme', 'acme-admin']);
+    await startWorker(platform, [{ ...acme.route, eventProviderKeys: ['acme'] }]);
 
-    platform.publishConnect(issue('conn-reviews', 'factory-reviews-github'));
-    const app = platform.publishConnect(issue('conn-app', 'factory-github'));
+    platform.publishConnect(issue('conn-acme-admin', 'acme-admin'));
+    const app = platform.publishConnect(issue('conn-acme', 'acme'));
 
-    await vi.waitFor(() => expect(github.handled).toHaveLength(1));
-    expect(github.handled[0]!.id).toBe(app);
+    await vi.waitFor(() => expect(acme.handled).toHaveLength(1));
+    expect(acme.handled[0]!.id).toBe(app);
   });
 
   it('passes unverified events on, flagged as such', async () => {
