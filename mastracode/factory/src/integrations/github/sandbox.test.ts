@@ -19,6 +19,7 @@ import {
   materializeRepo as materializeRepoWithStorage,
   MaterializeError,
   pushBranch,
+  pushExistingRepositoryHead,
   pushRepositoryBranch,
   refreshMergeRequestCheckout,
   resolveGitIdentity,
@@ -613,6 +614,29 @@ describe('credential-vault sandboxes', () => {
       GIT_CONFIG_KEY_0: 'http.https://gitlab.com/group/proj.extraHeader',
       GIT_CONFIG_VALUE_0: 'Authorization: Basic gitlab',
     });
+  });
+
+  it.each([
+    [true, 'with no credentials'],
+    [false, 'with the repository credential'],
+  ] as const)('pushes an existing pull request head from a vault=%s VM %s', async (vault, _description) => {
+    const head = 'a'.repeat(40);
+    const sandbox = vaultSandbox(vault, script =>
+      script.includes('rev-parse') ? { exitCode: 0, stdout: `${head}\n`, stderr: '' } : OK,
+    );
+    await pushExistingRepositoryHead(sandbox, '/workspace/repo', {
+      branch: 'feat/x',
+      expectedHead: head,
+      access: {
+        cloneUrl: 'https://github.com/octocat/hello.git',
+        authorization: { scheme: 'bearer', token: 'tok-123', username: 'x-access-token' },
+      },
+    });
+
+    const push = sandbox.executions.find(entry => entry.command === 'git' && entry.args.includes('push'))!;
+    const sent = JSON.stringify(push.options?.env ?? {});
+    expect(sent.includes(Buffer.from('x-access-token:tok-123').toString('base64'))).toBe(!vault);
+    expect(JSON.stringify(sandbox.executions)).not.toContain('tok-123');
   });
 
   it('keeps process-scoped credentials when the platform reports a non-vault sandbox', async () => {
