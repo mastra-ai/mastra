@@ -229,8 +229,12 @@ export class GoogleCloudPubSub extends PubSub {
     };
 
     // The client's default is to nack every message it holds when the subscription closes, including the ones a
-    // callback is still handling. A workflow step in flight would then run again on another subscriber.
-    subscription.setOptions({ closeOptions: { behavior: SubscriptionCloseBehaviors.WaitForProcessing } });
+    // callback is still handling. In a group that hands a workflow step in flight to another subscriber, which
+    // runs it again. Without a group nobody else reads the subscription, and waiting for a callback that never
+    // acks would keep the process alive for up to an hour.
+    if (group) {
+      subscription.setOptions({ closeOptions: { behavior: SubscriptionCloseBehaviors.WaitForProcessing } });
+    }
 
     this.messageListeners[subscriptionKey] = messageListener;
     subscription.on('message', messageListener);
