@@ -1,6 +1,11 @@
 import { describe, expect, it } from 'vitest';
 import { InMemoryStore } from '../../storage';
-import { checkKnowledgeSchemaRef, KnowledgeSequenceSchemaInvalidError } from '../../storage/domains/knowledge';
+import {
+  checkKnowledgeSchemaRef,
+  KnowledgeSequenceSchemaInvalidError,
+  KnowledgeUnsupportedCapabilityError,
+  planKnowledgeImporterSchemas,
+} from '../../storage/domains/knowledge';
 import { Knowledge } from '../index';
 import { KnowledgeImporter } from './define';
 import type { KnowledgeImporterContext } from './define';
@@ -67,6 +72,29 @@ const otherImporter = class extends KnowledgeImporter({
 };
 
 describe('importer property schemas', () => {
+  it('reads no schemas from a released adapter without importer-schema methods', async () => {
+    const knowledge = new Knowledge({ storage: new InMemoryStore(), scopes: { 'docs:$orgId': {} } });
+    const storage = await knowledge.getStorage();
+    Object.defineProperty(storage.sequences, 'listImporterSchemas', { value: undefined });
+    expect(await storage.getSchemas()).toEqual({});
+    expect(await knowledge.schema('feedback/feedback')).toBeNull();
+  });
+
+  it('refuses schema saves clearly on a released adapter without the save method', async () => {
+    const knowledge = new Knowledge({ storage: new InMemoryStore(), scopes: { 'docs:$orgId': {} } });
+    const storage = await knowledge.getStorage();
+    Object.defineProperty(storage.sequences, 'saveImporterSchemas', { value: undefined });
+    await expect(storage.saveImporterSchemas({ importer: 'feedback', propertySchemas: { feedback } })).rejects.toThrow(
+      KnowledgeUnsupportedCapabilityError,
+    );
+  });
+
+  it.each([null, false, 42, 'bad schema', []])('replaces a malformed stored schema: %j', stored => {
+    expect(
+      planKnowledgeImporterSchemas({ importer: 'feedback', stored: { feedback: stored }, declared: { feedback } }),
+    ).toEqual({ feedback });
+  });
+
   it('puts declared schemas on the definition and the manifest under their own names', () => {
     const Importer = feedbackImporter();
     expect(Importer.definition.propertySchemas).toEqual({ feedback });

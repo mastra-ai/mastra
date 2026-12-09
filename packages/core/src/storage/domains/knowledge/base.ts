@@ -362,7 +362,8 @@ export abstract class KnowledgeStorage extends StorageDomain implements Knowledg
    * @experimental
    */
   async getSchemas(): Promise<Record<string, unknown>> {
-    return (await this.sequences?.listImporterSchemas()) ?? {};
+    const sequences = this.sequences;
+    return typeof sequences?.listImporterSchemas === 'function' ? sequences.listImporterSchemas() : {};
   }
 
   /**
@@ -380,7 +381,9 @@ export abstract class KnowledgeStorage extends StorageDomain implements Knowledg
     propertySchemas: Record<string, KnowledgePropertySchema>;
   }): Promise<{ saved: string[] }> {
     const sequences = this.sequences;
-    if (!sequences) throw new KnowledgeUnsupportedCapabilityError('saveImporterSchemas');
+    if (typeof sequences?.saveImporterSchemas !== 'function') {
+      throw new KnowledgeUnsupportedCapabilityError('saveImporterSchemas');
+    }
     if (typeof input.importer !== 'string' || !/^[a-z][a-z0-9_-]{0,63}$/.test(input.importer)) {
       throw new KnowledgeSequenceSchemaInvalidError('importer', 'must be an importer id.');
     }

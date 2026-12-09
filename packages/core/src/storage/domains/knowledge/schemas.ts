@@ -460,11 +460,12 @@ export function planKnowledgeImporterSchemas(input: {
 }): Record<string, KnowledgePropertySchema> {
   const write: Record<string, KnowledgePropertySchema> = {};
   for (const [name, next] of Object.entries(input.declared)) {
-    const before = input.stored[name] as KnowledgePropertySchema | undefined;
-    if (before === undefined) {
+    const stored = input.stored[name];
+    if (stored === null || typeof stored !== 'object' || Array.isArray(stored)) {
       write[name] = next;
       continue;
     }
+    const before = stored as KnowledgePropertySchema;
     if (sameJson(before, next)) continue;
     const path = `propertySchemas.${input.importer}/${name}`;
     if (!sameJson(before.propertiesSchema, next.propertiesSchema)) {
