@@ -35,4 +35,29 @@ describe('host belongsTo placement', () => {
       }
     },
   );
+
+  it('places a chain of bound parents and leaves a scope with an unbound parent unplaced', async () => {
+    const storage = new LibSQLStore({ id: 'host-placement-chain', url: ':memory:' });
+    try {
+      const knowledge = new Knowledge({
+        storage,
+        scopes: {
+          'org:$orgId': { access: [{ principal: 'self', role: 'owner' }] },
+          'user:$userId': { belongsTo: 'org:$orgId', access: [{ principal: 'self', role: 'owner' }] },
+          'team:$orgId:$teamId': { belongsTo: 'org:$orgId', access: [{ principal: 'self', role: 'owner' }] },
+          'docs:$orgId:$teamId': { belongsTo: 'team:$orgId:$teamId', access: [{ principal: 'self', role: 'owner' }] },
+        },
+      });
+      await knowledge.upsertPage({ scope: 'user:dana', path: 'guide', name: 'Guide' });
+      await knowledge.upsertPage({ scope: 'docs:acme:core', path: 'guide', name: 'Guide' });
+      const store = await knowledge.getStorage();
+      const scopes = await store.getScopesByAddress(['user:dana', 'docs:acme:core', 'team:acme:core', 'org:acme']);
+      const scope = (address: string) => scopes.find(entry => entry.address === address);
+      expect(scope('user:dana')?.parentId).toBeNull();
+      expect(scope('docs:acme:core')?.parentId).toBe(scope('team:acme:core')!.id);
+      expect(scope('team:acme:core')?.parentId).toBe(scope('org:acme')!.id);
+    } finally {
+      await storage.close();
+    }
+  });
 });
