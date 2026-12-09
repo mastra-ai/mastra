@@ -476,6 +476,9 @@ export class LambdaMicrovmSandbox extends MastraSandbox {
     // A registered VM whose sandboxd is older than this package's is ended in adopt, and a new one is launched.
     if (record && (await this.adopt(record, signal, { replaceOlder: true }))) outcome = 'connected';
     else outcome = await this.launch(signal);
+    // Before any volume is applied to it: a VM launched elsewhere with auto-resume on can't be used with them.
+    let checked: string | undefined;
+    if (outcome === 'connected' && this._endpoint) checked = await this.#refuseAutoResumeVm(this._endpoint);
     let applied = false;
     if (outcome === 'connected' && this.#volumes && this.opts.replaceVmOnVolumeRemoval && this._endpoint) {
       const vm = this._endpoint.target.microvmId;
@@ -499,12 +502,8 @@ export class LambdaMicrovmSandbox extends MastraSandbox {
     this.processes.resumeReaders();
     const endpoint = this._endpoint;
     if (!endpoint) throw new SandboxNotReadyError(this.id);
-    // A VM another process launched with auto-resume on: AWS would resume it unseen, skipping the checks after a resume.
-    if (outcome === 'connected' && (this.#volumes || this.mounts.entries.size)) {
-      if ((await this.describe(endpoint.target.microvmId)).autoResume) {
-        throw this.#autoResumeError(this.#volumes ? 'volumes' : 'workspace mounts', endpoint.target.microvmId);
-      }
-    }
+    // Again if the VM changed since (replaced for a removed volume, then another process's adopted).
+    if (outcome === 'connected' && checked !== endpoint.target.microvmId) await this.#refuseAutoResumeVm(endpoint);
     // Every start (a new VM, a resume, another process's VM) checks the mounts again: the base class mounts the pending
     // ones once this returns, and each mount() finds a live one in place or mounts it again (a suspend can leave a
     // FUSE or S3 Files mount stale). Commands go to the endpoint directly: the sandbox is not 'running' until this returns.
@@ -905,6 +904,18 @@ export class LambdaMicrovmSandbox extends MastraSandbox {
       return;
     }
     await this.registry.delete(this.id, microvmId).catch(() => {});
+  }
+
+  /**
+   * A VM another process launched with auto-resume on: AWS would resume it unseen, skipping the checks after a resume,
+   * so a sandbox with volumes or workspace mounts can't use it. Returns the VM checked.
+   */
+  async #refuseAutoResumeVm(endpoint: Endpoint): Promise<string> {
+    const vm = endpoint.target.microvmId;
+    if ((this.#volumes || this.mounts.entries.size) && (await this.describe(vm)).autoResume) {
+      throw this.#autoResumeError(this.#volumes ? 'volumes' : 'workspace mounts', vm);
+    }
+    return vm;
   }
 
   #autoResumeError(what: string, vm?: string): Error {
