@@ -14,3 +14,5 @@ const cookie = request.header('Cookie');
 import { getRequestHeader } from '@mastra/core/server';
 const cookie = getRequestHeader(request, 'Cookie');
 ```
+
+`getRequestHeader()` returns `null` (not `undefined`) for a missing header, so update checks like `cookie !== undefined` to `cookie != null`.
