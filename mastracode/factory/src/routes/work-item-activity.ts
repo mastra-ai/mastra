@@ -6,7 +6,7 @@
 import type { z } from 'zod';
 
 import type { BoardRegistry } from '../boards/index.js';
-import { boardFlow, boardForWorkItem } from '../boards/index.js';
+import { boardForWorkItem, closingPhases } from '../boards/index.js';
 import type { Card } from '../storage/domains/work-items/base.js';
 import type { workItemActivityResponseSchema } from './contracts.js';
 
@@ -14,7 +14,8 @@ export type WorkItemActivity = z.infer<typeof workItemActivityResponseSchema>;
 
 /** When the card last entered its board's completed phase, if it sits there now. */
 function doneAt(card: Card, boards: BoardRegistry): string | undefined {
-  const completed = boardFlow(boards.get(boardForWorkItem(card))).completed?.phase;
+  const board = boards.get(boardForWorkItem(card));
+  const completed = board ? closingPhases(board).completed : undefined;
   if (completed === undefined || !card.stages.includes(completed)) return undefined;
   return card.stageHistory.findLast(entry => entry.stage === completed)?.enteredAt;
 }

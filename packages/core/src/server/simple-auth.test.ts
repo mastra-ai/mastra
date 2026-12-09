@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest';
-import type { MastraAuthRequest } from './request-types';
 import { SimpleAuth } from './simple-auth';
+import type { MastraAuthRequest } from './index';
 
 const mockRequest = (headers: Record<string, string> = {}) =>
   new Request('http://localhost/test', {

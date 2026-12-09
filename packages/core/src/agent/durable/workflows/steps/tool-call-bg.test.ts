@@ -116,6 +116,7 @@ function executeStep(pubsub: any, initData: any, input?: any, resumeData?: any) 
     resumeData,
     requestContext: new Map(),
     getInitData: () => initData,
+    getState: async () => ({}),
     [PUBSUB_SYMBOL]: pubsub,
   });
 }

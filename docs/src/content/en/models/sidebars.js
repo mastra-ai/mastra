@@ -117,7 +117,7 @@ const sidebars = {
         {
           type: 'doc',
           id: 'providers/xai',
-          label: 'xAI',
+          label: 'SpaceXSI',
         },
         {
           type: 'doc',
@@ -262,12 +262,12 @@ const sidebars = {
         {
           type: 'doc',
           id: 'providers/amd',
-          label: 'AMD',
+          label: 'AMD Token Factory (China)',
         },
         {
           type: 'doc',
           id: 'providers/amd-tokenlab',
-          label: 'AMD Token Lab',
+          label: 'AMD Token Lab (Global)',
         },
         {
           type: 'doc',
@@ -288,6 +288,11 @@ const sidebars = {
           type: 'doc',
           id: 'providers/arcee',
           label: 'Arcee',
+        },
+        {
+          type: 'doc',
+          id: 'providers/liquid',
+          label: 'Architect Inference',
         },
         {
           type: 'doc',
@@ -596,6 +601,11 @@ const sidebars = {
         },
         {
           type: 'doc',
+          id: 'providers/gnani',
+          label: 'Gnani AI',
+        },
+        {
+          type: 'doc',
           id: 'providers/google-vertex',
           label: 'Google Vertex AI',
         },
@@ -818,11 +828,6 @@ const sidebars = {
           type: 'doc',
           id: 'providers/kunavo',
           label: 'Kunavo',
-        },
-        {
-          type: 'doc',
-          id: 'providers/liquid',
-          label: 'Liquid Inference',
         },
         {
           type: 'doc',
@@ -1263,6 +1268,11 @@ const sidebars = {
           type: 'doc',
           id: 'providers/sarvam',
           label: 'Sarvam AI',
+        },
+        {
+          type: 'doc',
+          id: 'providers/saygm',
+          label: 'SayGM',
         },
         {
           type: 'doc',

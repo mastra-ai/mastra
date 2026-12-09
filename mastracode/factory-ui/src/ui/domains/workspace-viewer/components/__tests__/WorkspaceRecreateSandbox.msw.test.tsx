@@ -138,7 +138,15 @@ describe('Recreate sandbox in the workspace panel', () => {
     ['fails', () => HttpResponse.json({ error: 'sandbox unreachable' }, { status: 500 })],
     [
       'reports no sandbox',
-      () => HttpResponse.json({ workspacePath: WORKSPACE, available: false, additions: 0, deletions: 0, changes: [] }),
+      () =>
+        HttpResponse.json({
+          workspacePath: WORKSPACE,
+          available: false,
+          reason: 'not-started',
+          additions: 0,
+          deletions: 0,
+          changes: [],
+        }),
     ],
   ])('warns that changes could not be checked when the changes query %s', async (_label, changes) => {
     installHandlers({ capabilities: { recreateSandbox: true, takeOwnership: false }, changes });

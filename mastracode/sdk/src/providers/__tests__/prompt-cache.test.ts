@@ -1,13 +1,11 @@
 import { MessageList } from '@mastra/core/agent';
+import { AnthropicCacheProcessor } from '@mastra/core/processors';
 import { InMemoryStore } from '@mastra/core/storage';
-import {
-  OBSERVATION_CONTEXT_PROMPT,
-  OBSERVATION_CONTEXT_PROMPT_THREAD,
-  ObservationalMemory,
-} from '@mastra/memory/processors';
+import { ObservationalMemory } from '@mastra/memory/processors';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { MastraCodeGateway } from '../../agents/mastracode-gateway.js';
 import type { AuthCredential, CredentialStore } from '../../auth/types.js';
+import { ANTHROPIC_PROMPT_CACHE_TTL, createAnthropicCacheProcessor } from '../anthropic-prompt-cache.js';
 import { createPromptCacheMiddleware, opencodeClaudeMaxProvider } from '../claude-max.js';
 
 function fakeStore(data: Record<string, AuthCredential>): CredentialStore {
@@ -74,55 +72,157 @@ describe('createPromptCacheMiddleware', () => {
   });
 });
 
-// Observational memory adds its context as the last system messages: a preamble, then the
-// observations. When memory rewrites them, a breakpoint on the last system message alone
-// matches nothing, so Anthropic reads none of the unchanged instructions in front of them.
-const memoryPrompt = (observations: string, preamble = OBSERVATION_CONTEXT_PROMPT_THREAD) => [
-  { role: 'system', content: 'Instructions' },
-  { role: 'system', content: 'Skills' },
-  { role: 'system', content: `${preamble}\n\nIMPORTANT: reference these observations.` },
-  { role: 'system', content: '<observations>' },
-  { role: 'system', content: observations },
-  { role: 'system', content: '</observations>' },
-  { role: 'user', content: [{ type: 'text', text: 'Next question' }] },
-];
-
 const cachedIndexes = (prompt: any[]) =>
   prompt.flatMap((message, index) => {
     const parts = typeof message.content === 'string' ? [message] : message.content;
     return parts.some((part: any) => part.providerOptions?.anthropic?.cacheControl) ? [index] : [];
   });
 
-describe('createPromptCacheMiddleware with observational memory', () => {
-  it('also marks the last system message before memory context, so a memory rewrite keeps the instructions cached', async () => {
-    const result = await createPromptCacheMiddleware('conversation').transformParams!({
-      params: { prompt: memoryPrompt('- user likes tea') },
-      type: 'stream',
-    } as any);
-    const out = result.prompt as any[];
+// The main agent's AnthropicCacheProcessor marks the prompt before the model's middleware sees it. Which routes
+// get it is decided where the agent's input processors are built (see __tests__/index.test.ts).
+describe('main agent AnthropicCacheProcessor', () => {
+  it('marks native Anthropic Messages routes with 1h marks', () => {
+    const out = new AnthropicCacheProcessor({ ttl: ANTHROPIC_PROMPT_CACHE_TTL }).processLLMRequest({
+      prompt: conversationPrompt(),
+      model: { provider: 'anthropic.messages', modelId: 'claude-sonnet-5-5' },
+      apiProviderId: 'anthropic.messages',
+      state: {},
+    } as any)?.prompt as any[];
 
-    expect(cachedIndexes(out)).toEqual([1, 5, 6]);
+    expect(cachedIndexes(out)).toEqual([1, 4]);
     expect(out[1].providerOptions).toEqual(oneHourCache);
   });
 
-  it('recognises resource-scoped memory context too', async () => {
-    const result = await createPromptCacheMiddleware('system').transformParams!({
-      params: { prompt: memoryPrompt('- user likes tea', OBSERVATION_CONTEXT_PROMPT) },
-      type: 'generate',
+  // Fallback hops reuse the request's processor, so a gateway hop must not take the marks from a native one.
+  it('marks each native call and skips each call the route check names, on one instance', async () => {
+    const processor = createAnthropicCacheProcessor(
+      async ({ model }) => model.id === 'mastra/anthropic/claude-sonnet-5-5',
+    )!;
+    const call = async (id: string) => {
+      const args = {
+        prompt: conversationPrompt(),
+        model: { id, provider: 'anthropic.messages', modelId: 'claude-sonnet-5-5' },
+        apiProviderId: 'anthropic.messages',
+        messageList: new MessageList(),
+        tools: {},
+        state: {},
+      } as any;
+      // The loop runs every hook a processor defines, so a hook the wrapper forwards must exist on the core processor.
+      await processor.processInputStep?.(args);
+      const out = (await processor.processLLMRequest!(args))?.prompt as any[] | undefined;
+      return out ? cachedIndexes(out) : [];
+    };
+
+    expect(await call('anthropic/claude-sonnet-5-5')).toEqual([1, 4]);
+    expect(await call('mastra/anthropic/claude-sonnet-5-5')).toEqual([]);
+    expect(await call('anthropic/claude-sonnet-5-5')).toEqual([1, 4]);
+  });
+});
+
+describe('createPromptCacheMiddleware after the cache processor', () => {
+  it('keeps the marks already on the prompt and adds none of its own', async () => {
+    const prompt: any[] = conversationPrompt();
+    prompt[0] = { ...prompt[0], providerOptions: fiveMinuteCache };
+    prompt[1] = { ...prompt[1], providerOptions: fiveMinuteCache };
+    prompt[4] = {
+      ...prompt[4],
+      content: [prompt[4].content[0], { ...prompt[4].content[1], providerOptions: fiveMinuteCache }],
+    };
+
+    const result = await createPromptCacheMiddleware('conversation').transformParams!({
+      params: { prompt },
+      type: 'stream',
     } as any);
     const out = result.prompt as any[];
 
-    expect(cachedIndexes(out)).toEqual([1, 5]);
+    expect(cachedIndexes(out)).toEqual([0, 1, 4]);
     expect(out[1].providerOptions).toEqual(fiveMinuteCache);
+    expect(out[4].content[1].providerOptions).toEqual(fiveMinuteCache);
   });
 
-  it('adds nothing when memory context is the first system message', async () => {
-    const result = await createPromptCacheMiddleware('conversation').transformParams!({
-      params: { prompt: memoryPrompt('- user likes tea').slice(2) },
-      type: 'stream',
-    } as any);
+  // Anthropic allows four marks per request: prompt marks, tool marks and request-level caching together.
+  const transform = async (params: Record<string, unknown>) =>
+    (await createPromptCacheMiddleware('conversation').transformParams!({ params, type: 'stream' } as any))
+      .prompt as any[];
 
-    expect(cachedIndexes(result.prompt as any[])).toEqual([3, 4]);
+  it('adds no mark when the prompt already holds four', async () => {
+    const prompt: any[] = conversationPrompt();
+    const markParts = (message: any, at: number) => ({
+      ...message,
+      content: message.content.map((part: any, i: number) =>
+        i === at ? { ...part, providerOptions: fiveMinuteCache } : part,
+      ),
+    });
+    prompt[0] = { ...prompt[0], providerOptions: fiveMinuteCache };
+    prompt[2] = markParts(prompt[2], 0);
+    prompt[3] = markParts(prompt[3], 0);
+    prompt[4] = markParts(prompt[4], 0);
+
+    const out = await transform({ prompt });
+    expect(cachedIndexes(out)).toEqual([0, 2, 3, 4]);
+    expect(out[4].content[1].providerOptions).toBeUndefined();
+  });
+
+  it('counts tool marks and request-level caching, marking the last system message before the latest', async () => {
+    const prompt: any[] = conversationPrompt();
+    prompt[0] = { ...prompt[0], providerOptions: fiveMinuteCache };
+    const tools = [{ type: 'function', name: 'lookup', inputSchema: {}, providerOptions: fiveMinuteCache }];
+
+    expect(cachedIndexes(await transform({ prompt, tools, providerOptions: fiveMinuteCache }))).toEqual([0, 1]);
+    expect(cachedIndexes(await transform({ prompt, tools, providerOptions: { anthropic: {} } }))).toEqual([0, 1, 4]);
+  });
+
+  // Anthropic rejects a 1h mark that comes after a 5m one (tools, then system, then messages; no TTL means 5m).
+  describe('TTL order', () => {
+    const ttlAt = (message: any) => {
+      const part = typeof message.content === 'string' ? message : message.content.at(-1);
+      return (part.providerOptions ?? message.providerOptions)?.anthropic?.cacheControl?.ttl ?? '5m';
+    };
+
+    it('writes 5m after a caller 5m system mark', async () => {
+      const prompt: any[] = conversationPrompt();
+      prompt[0] = { ...prompt[0], providerOptions: fiveMinuteCache };
+
+      const out = await transform({ prompt });
+      expect(cachedIndexes(out)).toEqual([0, 1, 4]);
+      expect([0, 1, 4].map(i => ttlAt(out[i]))).toEqual(['5m', '5m', '5m']);
+    });
+
+    it('writes 5m after a tool mark without a TTL', async () => {
+      const tools = [
+        {
+          type: 'function',
+          name: 'lookup',
+          inputSchema: {},
+          providerOptions: { anthropic: { cacheControl: { type: 'ephemeral' } } },
+        },
+      ];
+
+      const out = await transform({ prompt: conversationPrompt(), tools });
+      expect(cachedIndexes(out)).toEqual([1, 4]);
+      expect([1, 4].map(i => ttlAt(out[i]))).toEqual(['5m', '5m']);
+    });
+
+    it('keeps 1h marks before request-level 5m caching and leaves the last block to it', async () => {
+      const out = await transform({ prompt: conversationPrompt(), providerOptions: fiveMinuteCache });
+      // Request-level caching marks the last block itself; a 1h mark there is a TTL conflict Anthropic rejects.
+      expect(cachedIndexes(out)).toEqual([1]);
+      expect(ttlAt(out[1])).toBe('1h');
+    });
+
+    it('leaves out a 5m system mark before a caller 1h mark', async () => {
+      const prompt: any[] = conversationPrompt();
+      prompt[4] = {
+        ...prompt[4],
+        content: [prompt[4].content[0], { ...prompt[4].content[1], providerOptions: oneHourCache }],
+      };
+
+      const result = await createPromptCacheMiddleware('system').transformParams!({
+        params: { prompt },
+        type: 'generate',
+      } as any);
+      expect(cachedIndexes(result.prompt as any[])).toEqual([4]);
+    });
   });
 });
 
@@ -193,7 +293,7 @@ describe.each(Object.entries(routes))('cache_control sent by the %s', (_name, ro
     return JSON.stringify(bodies[0]).match(/"cache_control":\{[^}]*\}/g);
   }
 
-  async function sentBodies(prompts: any[][]) {
+  async function sentBodies(prompts: { prompt: any[]; messageList: MessageList }[]) {
     const bodies: any[] = [];
     vi.stubGlobal(
       'fetch',
@@ -224,28 +324,20 @@ describe.each(Object.entries(routes))('cache_control sent by the %s', (_name, ro
       modelId: 'claude-haiku-4-5',
       apiKey: 'test',
     });
-    for (const prompt of prompts) await (model as any).doGenerate({ prompt });
+    // The main agent's processor marks each prompt, then the model's middleware sees it.
+    const processor = new AnthropicCacheProcessor({ ttl: ANTHROPIC_PROMPT_CACHE_TTL });
+    for (const { prompt, messageList } of prompts) {
+      const marked = processor.processLLMRequest({
+        prompt,
+        model,
+        apiProviderId: model.provider,
+        messageList,
+        state: {},
+      } as any);
+      await (model as any).doGenerate({ prompt: marked?.prompt ?? prompt });
+    }
     return bodies;
   }
-
-  it('keeps a breakpoint on unchanged system text when memory rewrites its observations', async () => {
-    const [before, after] = await sentBodies([
-      memoryPrompt('- user likes tea'),
-      memoryPrompt('- user likes tea\n- user moved to Sooke'),
-    ]);
-    // Everything up to and including the first marked system block: what Anthropic can read back.
-    const cachedPrefix = (body: any) => {
-      const first = body.system.findIndex((block: any) => block.cache_control);
-      return first < 0 ? undefined : JSON.stringify(body.system.slice(0, first + 1));
-    };
-
-    expect(JSON.stringify(before.system)).not.toBe(JSON.stringify(after.system));
-    expect(cachedPrefix(before)).toBeDefined();
-    expect(cachedPrefix(before)).toContain('Skills');
-    expect(cachedPrefix(before)).not.toContain('observations');
-    expect(cachedPrefix(after)).toBe(cachedPrefix(before));
-    expect(JSON.stringify(after).match(/"cache_control"/g)).toHaveLength(3);
-  });
 
   it('finds the context observational memory really renders', async () => {
     const store = await new InMemoryStore().getStore('memory');
@@ -268,7 +360,7 @@ describe.each(Object.entries(routes))('cache_control sent by the %s', (_name, ro
       list.addSystem('Skills');
       for (const message of context ?? []) list.addSystem(message, 'observational-memory');
       list.add({ role: 'user', content: 'Next question' }, 'input');
-      return list.get.all.aiV5.prompt();
+      return { prompt: list.get.all.aiV5.prompt(), messageList: list };
     };
     const [before, after] = await sentBodies([
       await promptWith('Date: Nov 21, 2026\n* 🔴 (09:00) User likes tea'),
@@ -282,6 +374,138 @@ describe.each(Object.entries(routes))('cache_control sent by the %s', (_name, ro
     expect(JSON.stringify(after.system.slice(0, firstMarked(after) + 1))).toBe(
       JSON.stringify(before.system.slice(0, firstMarked(before) + 1)),
     );
+    expect(JSON.stringify(after).match(/"cache_control"/g)).toHaveLength(4);
+  });
+
+  // Two caller marks and automatic caching leave the processor one slot. The model's middleware runs after it
+  // and must not use a slot the processor left free on purpose: Anthropic rejects or drops a fifth mark.
+  it('sends at most four marks when the processor and the middleware both run', async () => {
+    const bodies: any[] = [];
+    vi.stubGlobal(
+      'fetch',
+      vi.fn(async (_url: string | URL, init: RequestInit) => {
+        bodies.push(JSON.parse(String(init.body)));
+        return new Response(
+          JSON.stringify({
+            id: 'msg_1',
+            type: 'message',
+            role: 'assistant',
+            model: 'claude-haiku-4-5',
+            content: [{ type: 'text', text: 'ok' }],
+            stop_reason: 'end_turn',
+            stop_sequence: null,
+            usage: { input_tokens: 1, output_tokens: 1 },
+          }),
+          { status: 200, headers: { 'content-type': 'application/json' } },
+        );
+      }),
+    );
+    const gateway = new MastraCodeGateway({
+      mastraGatewayBaseUrl: 'https://gateway.example.com',
+      routeThroughMastraGateway: route.routeThroughMastraGateway,
+      credentialStore: fakeStore({ anthropic: route.credential }),
+    });
+    const model = gateway.resolveLanguageModel({
+      providerId: 'anthropic',
+      modelId: 'claude-haiku-4-5',
+      apiKey: 'test',
+    });
+    const callerMark = { anthropic: { cacheControl: { type: 'ephemeral' } } };
+    const list = new MessageList({ threadId: 'thread-1', resourceId: 'resource-1' });
+    list.addSystem('Instructions');
+    list.addSystem('Skills');
+    list.addSystem('Workspace');
+    list.add({ role: 'user', content: 'Next question' }, 'input');
+    const prompt: any[] = list.get.all.aiV5.prompt();
+    prompt[0] = { ...prompt[0], providerOptions: callerMark };
+    prompt[1] = { ...prompt[1], providerOptions: callerMark };
+
+    const processor = new AnthropicCacheProcessor({ ttl: ANTHROPIC_PROMPT_CACHE_TTL });
+    const marked = processor.processLLMRequest({
+      prompt,
+      model,
+      apiProviderId: model.provider,
+      messageList: list,
+      tools: {},
+      providerOptions: callerMark,
+      state: {},
+    } as any);
+    const result = await (model as any).doGenerate({ prompt: marked?.prompt ?? prompt, providerOptions: callerMark });
+    const body = bodies[0];
+
+    expect(body.cache_control).toEqual({ type: 'ephemeral' });
+    // The caller's marks carry no TTL (5m), so the processor's Workspace mark after them must be 5m too.
+    expect(body.system.find((block: any) => block.text === 'Workspace').cache_control).toEqual({
+      type: 'ephemeral',
+      ttl: '5m',
+    });
+    expect(JSON.stringify(body).match(/"cache_control"/g)).toHaveLength(4);
+    expect((result.warnings ?? []).filter((w: any) => JSON.stringify(w).includes('breakpoint'))).toEqual([]);
+  });
+
+  // Anthropic returns 400 when the last block carries a mark whose TTL differs from request-level (automatic) caching.
+  async function sendWithAutomaticCaching(runProcessor: boolean) {
+    const bodies: any[] = [];
+    vi.stubGlobal(
+      'fetch',
+      vi.fn(async (_url: string | URL, init: RequestInit) => {
+        bodies.push(JSON.parse(String(init.body)));
+        return new Response(
+          JSON.stringify({
+            id: 'msg_1',
+            type: 'message',
+            role: 'assistant',
+            model: 'claude-haiku-4-5',
+            content: [{ type: 'text', text: 'ok' }],
+            stop_reason: 'end_turn',
+            stop_sequence: null,
+            usage: { input_tokens: 1, output_tokens: 1 },
+          }),
+          { status: 200, headers: { 'content-type': 'application/json' } },
+        );
+      }),
+    );
+    const gateway = new MastraCodeGateway({
+      mastraGatewayBaseUrl: 'https://gateway.example.com',
+      routeThroughMastraGateway: route.routeThroughMastraGateway,
+      credentialStore: fakeStore({ anthropic: route.credential }),
+    });
+    const model = gateway.resolveLanguageModel({
+      providerId: 'anthropic',
+      modelId: 'claude-haiku-4-5',
+      apiKey: 'test',
+    });
+    const automatic = { anthropic: { cacheControl: { type: 'ephemeral' } } };
+    const list = new MessageList({ threadId: 'thread-1', resourceId: 'resource-1' });
+    list.addSystem('Instructions');
+    list.add({ role: 'user', content: 'Next question' }, 'input');
+    let prompt: any[] = list.get.all.aiV5.prompt();
+    if (runProcessor) {
+      const processor = new AnthropicCacheProcessor({ ttl: ANTHROPIC_PROMPT_CACHE_TTL });
+      prompt =
+        processor.processLLMRequest({
+          prompt,
+          model,
+          apiProviderId: model.provider,
+          messageList: list,
+          tools: {},
+          providerOptions: automatic,
+          state: {},
+        } as any)?.prompt ?? prompt;
+    }
+    await (model as any).doGenerate({ prompt, providerOptions: automatic });
+    return bodies[0];
+  }
+
+  it.each([
+    ['the processor and the middleware', true],
+    ['the middleware alone', false],
+  ])('leaves the last block to automatic caching with %s', async (_paths, runProcessor) => {
+    const body = await sendWithAutomaticCaching(runProcessor);
+
+    expect(body.cache_control).toEqual({ type: 'ephemeral' });
+    expect(body.messages.at(-1).content.at(-1).cache_control).toBeUndefined();
+    expect(body.system.at(-1).cache_control).toEqual({ type: 'ephemeral', ttl: '1h' });
   });
 
   it('sends two 1h breakpoints by default', async () => {

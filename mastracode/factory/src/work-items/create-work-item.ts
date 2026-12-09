@@ -6,11 +6,10 @@
 import type { FactoryBoardEngine } from '../board-engine/engine.js';
 import { cardRuleFacts } from '../boards/index.js';
 import type { BoardRegistry } from '../boards/index.js';
-import { INTAKE_ROUTE_METADATA_KEY, projectIntakeEvaluator, resolveIntake } from '../boards/intake-routing.js';
+import { INTAKE_ROUTE_METADATA_KEY, resolveIntake } from '../boards/intake-routing.js';
 import type { IntakeRoutesReader } from '../boards/intake-routing.js';
 import type { FactoryTransitionRequest } from '../rules/transition-service.js';
 import type { EmitAuditInput } from '../storage/domains/audit/domain.js';
-import type { IntakeEvaluator } from '../storage/domains/boards/base.js';
 import { WorkItemUpdateConflictError } from '../storage/domains/work-items/base.js';
 import type { CreateWorkItemInput, Card, WorkItemsStorage } from '../storage/domains/work-items/base.js';
 import { CARD_NUMBER_METADATA_KEY } from './card-number.js';
@@ -63,8 +62,6 @@ export interface CreateFactoryWorkItemArgs {
   input: CreateWorkItemInput;
   /** The project's intake routes; they place a card filed without a board or stages. */
   intakeRoutes?: IntakeRoutesReader;
-  /** Forces the evaluator that places a card filed without a board; else the project's setting. */
-  intakeEvaluator?: IntakeEvaluator;
   /** Where a browser request came from; a session's tool call carries none. */
   origin?: Pick<FactoryTransitionRequest, 'actorProfile' | 'context'>;
 }
@@ -84,41 +81,28 @@ export async function createFactoryWorkItem({
   factoryProjectId,
   input,
   intakeRoutes,
-  intakeEvaluator,
   origin,
 }: CreateFactoryWorkItemArgs): Promise<CreateFactoryWorkItemResult> {
   // A card filed without a board goes where intake says; one that names a board went where the
-  // person chose. Under the old evaluator a card naming its stages skips the rules too.
+  // person chose.
   let boardId = input.board;
   let placement: { phase: string; routeId: string } | undefined;
-  const unavailable = {
-    status: 'refused',
-    code: 'intake_board_required',
-    message: 'Intake rules are unavailable right now. Pick the board to file it on.',
-  } as const;
-  // Without the project's setting nothing says it may use the route list's first-board fallback.
-  if (boardId === undefined && !intakeRoutes && intakeEvaluator !== 'route-list') return unavailable;
   if (boardId === undefined) {
-    const scope = { orgId, factoryProjectId };
-    let evaluator: IntakeEvaluator;
-    try {
-      evaluator = intakeRoutes ? await projectIntakeEvaluator(intakeEvaluator, intakeRoutes, scope) : 'route-list';
-    } catch {
-      return unavailable;
+    if (!intakeRoutes) {
+      return {
+        status: 'refused',
+        code: 'intake_board_required',
+        message: 'Intake rules are unavailable right now. Pick the board to file it on.',
+      };
     }
-    const routed = intakeRoutes && (evaluator === 'intake-order' || input.stages === undefined);
-    const [routes, order] = routed
-      ? await Promise.all([
-          intakeRoutes.listIntakeRoutes(scope),
-          evaluator === 'intake-order'
-            ? intakeRoutes.readIntakeOrder(scope, { boards: [...boards.keys()] })
-            : undefined,
-        ])
-      : [[], undefined];
+    const scope = { orgId, factoryProjectId };
+    const [routes, order] = await Promise.all([
+      intakeRoutes.listIntakeRoutes(scope),
+      intakeRoutes.readIntakeOrder(scope, { boards: [...boards.keys()] }),
+    ]);
     const resolution = resolveIntake({
-      evaluator,
       routes,
-      order: order?.boardKeys ?? [],
+      order: order.boardKeys,
       facts: cardRuleFacts({
         title: input.title,
         metadata: input.metadata ?? null,

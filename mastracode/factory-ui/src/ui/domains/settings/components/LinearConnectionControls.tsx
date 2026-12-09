@@ -16,11 +16,11 @@ export function LinearConnectButton({
     <Button
       size="sm"
       icon={<IconChainLink3 />}
-      aria-label={linear.pending ? undefined : label}
-      disabled={linear.pending}
+      aria-label={label}
+      loading={linear.pending}
       onClick={() => void linear.connect()}
     >
-      {linear.pending ? 'Connecting…' : action}
+      {action}
     </Button>
   );
 }
@@ -32,11 +32,11 @@ export function AddLinearWorkspaceButton() {
       size="sm"
       variant="ghost"
       icon={<IconPlusMedium />}
-      aria-label={linear.pending ? undefined : 'Add workspace to Linear'}
-      disabled={linear.pending}
+      aria-label="Add workspace to Linear"
+      loading={linear.pending}
       onClick={() => void linear.connect()}
     >
-      {linear.pending ? 'Connecting…' : 'Add workspace'}
+      Add workspace
     </Button>
   );
 }

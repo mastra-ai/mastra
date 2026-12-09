@@ -1,13 +1,16 @@
 {
   "attachment": [
+    "Qwen/Qwen3.8-27B",
     "deepseek-ai/DeepSeek-V4.1-Flash",
     "google/gemma-4-31b-it",
     "moonshotai/Kimi-K2.6",
     "nvidia/NVIDIA-Nemotron-3.5-Super-VL",
-    "nvidia/Nemotron-3-Nano-Omni-Reasoning-30B-A3B"
+    "nvidia/Nemotron-3-Nano-Omni-Reasoning-30B-A3B",
+    "zai-org/GLM-5.3-Flash"
   ],
   "temperature": [
     "Qwen/Qwen3-235B-A22B-Instruct-2507",
+    "Qwen/Qwen3.8-27B",
     "deepseek-ai/DeepSeek-V3-0324",
     "deepseek-ai/DeepSeek-V4.1-Flash",
     "google/gemma-4-31b-it",
@@ -17,25 +20,56 @@
     "nvidia/NVIDIA-Nemotron-3-Super-120B-A12B",
     "nvidia/NVIDIA-Nemotron-3.5-Super-VL",
     "nvidia/Nemotron-3-Nano-Omni-Reasoning-30B-A3B",
+    "nvidia/Nemotron-3.5-Lightning-30B-A3B",
     "openai/gpt-oss-120b",
     "zai-org/GLM-5.3",
+    "zai-org/GLM-5.3-Flash",
     "zai/GLM-5.1",
     "zai/GLM-5.2"
   ],
   "structuredOutput": [
+    "Qwen/Qwen3.8-27B",
     "deepseek-ai/DeepSeek-V4.1-Flash",
     "google/gemma-4-31b-it",
     "moonshotai/Kimi-K2.6",
     "nvidia/NVIDIA-Nemotron-3.5-Super-VL",
+    "nvidia/Nemotron-3.5-Lightning-30B-A3B",
     "openai/gpt-oss-120b",
     "zai-org/GLM-5.3",
+    "zai-org/GLM-5.3-Flash",
     "zai/GLM-5.1",
     "zai/GLM-5.2"
   ],
   "reasoning": {
-    "moonshotai/Kimi-K2.6": [
+    "nvidia/NVIDIA-Nemotron-3.5-Super-VL": [
       {
         "type": "toggle"
+      }
+    ],
+    "nvidia/Nemotron-3-Nano-Omni-Reasoning-30B-A3B": [
+      {
+        "type": "toggle"
+      }
+    ],
+    "nvidia/NVIDIA-Nemotron-3-Nano-30B-A3B": [
+      {
+        "type": "toggle"
+      }
+    ],
+    "nvidia/NVIDIA-Nemotron-3-Super-120B-A12B": [
+      {
+        "type": "toggle"
+      }
+    ],
+    "nvidia/Nemotron-3.5-Lightning-30B-A3B": [
+      {
+        "type": "toggle"
+      }
+    ],
+    "Qwen/Qwen3.8-27B": [
+      {
+        "type": "effort",
+        "values": ["none", "low", "medium", "xhigh"]
       }
     ],
     "google/gemma-4-31b-it": [
@@ -60,22 +94,7 @@
         "values": ["low", "medium", "high"]
       }
     ],
-    "nvidia/Nemotron-3-Nano-Omni-Reasoning-30B-A3B": [
-      {
-        "type": "toggle"
-      }
-    ],
-    "nvidia/NVIDIA-Nemotron-3-Super-120B-A12B": [
-      {
-        "type": "toggle"
-      }
-    ],
-    "nvidia/NVIDIA-Nemotron-3-Nano-30B-A3B": [
-      {
-        "type": "toggle"
-      }
-    ],
-    "nvidia/NVIDIA-Nemotron-3.5-Super-VL": [
+    "moonshotai/Kimi-K2.6": [
       {
         "type": "toggle"
       }
@@ -84,6 +103,12 @@
       {
         "type": "effort",
         "values": ["none", "low", "high", "max"]
+      }
+    ],
+    "zai-org/GLM-5.3-Flash": [
+      {
+        "type": "effort",
+        "values": ["low", "high", "max"]
       }
     ]
   }

@@ -63,6 +63,7 @@ export interface BoardContentData extends BoardChromeData {
   decisions: BoardItemDecisions;
   /** Why a card's failed phase run needs a person, as its board run records it. */
   attentionReasons: ReadonlyMap<string, string>;
+  interruptedPhases?: ReadonlyMap<string, string>;
   /**
    * Whether every read that says who holds a card answered for the view on screen. When one has not,
    * the board refuses no move up front and the server, which holds the rule too, decides.

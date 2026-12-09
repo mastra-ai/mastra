@@ -52,7 +52,7 @@ export function McpTaskChip({ task }: { task: McpTaskView }) {
       >
         <span>task {label}</span>
       </Badge>
-      <Txt as="span" variant="meta" font="mono" tone="muted" className="tabular-nums">
+      <Txt as="span" variant="meta" font="mono" tone="muted" numeric>
         {formatElapsed(elapsed)}
       </Txt>
       <CopyButton content={task.taskId} tooltip="Copy MCP task id" copyMessage="Copied MCP task id" />

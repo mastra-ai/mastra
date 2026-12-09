@@ -1,4 +1,4 @@
-import { EqualNot } from 'lucide-react';
+import { EqualNot, ListChecks, ListFilter } from 'lucide-react';
 import * as React from 'react';
 
 import type { ConditionOperator } from '../types';
@@ -35,6 +35,8 @@ const OPERATOR_ICONS: Record<ConditionOperator, React.ReactNode> = {
   not_in: <IconPageCross />,
   exists: <IconCheckmark2Medium />,
   not_exists: <IconCircleBanSign />,
+  some: <ListFilter />,
+  every: <ListChecks />,
 };
 
 /**
@@ -43,8 +45,9 @@ const OPERATOR_ICONS: Record<ConditionOperator, React.ReactNode> = {
 export const RuleOperatorSelect: React.FC<RuleOperatorSelectProps> = ({ value, onChange, operators, className }) => {
   const operatorList = operators ?? OPERATORS;
 
+  // The select reports no value while its items change under it (a field switch swaps the operator list).
   return (
-    <Select value={value} onValueChange={onChange}>
+    <Select value={value} onValueChange={next => next && next !== value && onChange(next)}>
       <SelectTrigger size="sm" aria-label="Operator" className={cn('w-fit max-w-full min-w-0', className)}>
         <SelectValue placeholder="Select operator" />
       </SelectTrigger>
@@ -52,9 +55,7 @@ export const RuleOperatorSelect: React.FC<RuleOperatorSelectProps> = ({ value, o
         {operatorList.map(operator => (
           <SelectItem key={operator} value={operator}>
             <span className="flex items-center gap-2">
-              <Icon size="xs" className="text-muted-foreground">
-                {OPERATOR_ICONS[operator]}
-              </Icon>
+              <Icon size="xs">{OPERATOR_ICONS[operator]}</Icon>
               {OPERATOR_LABELS[operator]}
             </span>
           </SelectItem>

@@ -33,20 +33,16 @@
     "zenifra/qwen3.8-max"
   ],
   "reasoning": {
-    "zenifra/kimi-k2.5": [
-      {
-        "type": "toggle"
-      }
-    ],
-    "zenifra/qwen3.6-flash": [
+    "zenifra/deepseek-v4-pro": [
       {
         "type": "toggle"
       },
       {
-        "type": "budget_tokens"
+        "type": "effort",
+        "values": ["low", "high", "max"]
       }
     ],
-    "zenifra/qwen3.6-plus": [
+    "zenifra/qwen3.7-max": [
       {
         "type": "toggle"
       },
@@ -66,21 +62,22 @@
         "type": "budget_tokens"
       }
     ],
-    "zenifra/deepseek-v4-pro": [
+    "zenifra/qwen3.8-flash": [
       {
         "type": "toggle"
       },
       {
         "type": "effort",
-        "values": ["low", "high", "max"]
-      }
-    ],
-    "zenifra/qwen3.7-max": [
-      {
-        "type": "toggle"
+        "values": ["low", "medium", "xhigh"]
       },
       {
         "type": "budget_tokens"
+      }
+    ],
+    "zenifra/kimi-k3": [
+      {
+        "type": "effort",
+        "values": ["low", "high", "max"]
       }
     ],
     "zenifra/qwen3.7-plus": [
@@ -89,11 +86,6 @@
       },
       {
         "type": "budget_tokens"
-      }
-    ],
-    "zenifra/glm-5.1": [
-      {
-        "type": "toggle"
       }
     ],
     "zenifra/glm-5.2": [
@@ -105,10 +97,17 @@
         "values": ["high", "max"]
       }
     ],
-    "zenifra/kimi-k3": [
+    "zenifra/glm-5.1": [
       {
-        "type": "effort",
-        "values": ["low", "high", "max"]
+        "type": "toggle"
+      }
+    ],
+    "zenifra/qwen3.6-plus": [
+      {
+        "type": "toggle"
+      },
+      {
+        "type": "budget_tokens"
       }
     ],
     "zenifra/deepseek-v4-flash-0731": [
@@ -120,13 +119,14 @@
         "values": ["low", "high", "max"]
       }
     ],
-    "zenifra/qwen3.8-flash": [
+    "zenifra/kimi-k2.5": [
       {
         "type": "toggle"
-      },
+      }
+    ],
+    "zenifra/qwen3.6-flash": [
       {
-        "type": "effort",
-        "values": ["low", "medium", "xhigh"]
+        "type": "toggle"
       },
       {
         "type": "budget_tokens"

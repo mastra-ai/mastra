@@ -9,11 +9,11 @@ export function InitialWorkflowHeader({ workflow, workflowId }: { workflow: GetW
   const stepsCount = Object.keys(workflow.steps ?? {}).length;
 
   return (
-    <div className="flex w-full items-center gap-2 px-5">
-      <Icon className="shrink-0 text-muted-foreground">
+    <div className="flex w-full items-center gap-2 px-4">
+      <Icon tone="muted" className="shrink-0">
         <WorkflowIcon />
       </Icon>
-      <Txt as="span" variant="subheading" tone="ink" className="truncate">
+      <Txt as="span" variant="subheading" tone="ink" truncate>
         {workflow.name ?? workflowId}
       </Txt>
       <CopyButton content={workflow.name ?? workflowId} variant="ghost" className="shrink-0" />

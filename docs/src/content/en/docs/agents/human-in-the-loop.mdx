@@ -41,6 +41,7 @@ const deleteTool = createTool({
 const agent = new Agent({
   id: 'my-agent',
   name: 'My Agent',
+  instructions: 'You help users manage records.',
   model: '__GATEWAY_OPENAI_MODEL_LUNA__',
   tools: { deleteTool },
 })
@@ -192,6 +193,7 @@ const approvedFingerprints = new Set<string>()
 export const approvalBoundAgent = new Agent({
   id: 'approval-bound-agent',
   name: 'Approval Bound Agent',
+  instructions: 'You help users with refunds and record deletions.',
   model: '__GATEWAY_OPENAI_MODEL__',
   tools: { issueRefundTool, deleteRecordTool },
   hooks: {
@@ -252,6 +254,7 @@ The stream emits a `tool-call-suspended` chunk with a custom payload defined by 
 ```typescript
 const weatherTool = createTool({
   id: 'get-weather',
+  description: 'Gets the current weather for a location',
   inputSchema: z.object({
     location: z.string().optional(),
   }),
@@ -375,6 +378,19 @@ const handleApproval = async () => {
   process.stdout.write('\n')
 }
 ```
+
+:::warning
+
+`requireApproval` gates tool calls the agent makes. It isn't an access control. Direct execution skips it: calling `execute()`, `POST /tools/:toolId/execute`, `POST /agents/:agentId/tools/:toolId/execute`, the Client SDK's `execute()` and `executeTool()`, Studio's tool runner, and the [built-in MCP server](/docs/server/mcp) all run the tool immediately for any caller with the route's permission.
+
+To restrict who can run a sensitive tool, use [RBAC](/docs/auth/overview) and [FGA](/docs/auth/fga), and cover both HTTP routes:
+
+- With RBAC, `POST /tools/:toolId/execute` requires `tools:execute` and `POST /agents/:agentId/tools/:toolId/execute` requires `agents:execute`. Denying `tools:execute` alone doesn't block the agent route.
+- With the default FGA mapping, both routes check `tools:execute` on a `tool` resource. The global route uses the `:toolId` path value as the resource ID, and that value can be the tool's `id` or the key it's registered under in `tools`, so cover both names. The agent route uses `agentId:toolId`, where `agentId` can likewise be the agent's `id` or its registration key, so cover both. Because the agent route joins the two names with `:`, a global tool registered as `support:refund` gets the same resource ID as the `refund` tool on the `support` agent, so avoid `:` in agent and tool names. If your provider's [`resolveRouteFGA()`](/docs/auth/fga#route-policy-coverage) returns config for these routes, that config replaces the default mapping.
+
+Use `server.mcp.exclude` to hide it from the built-in MCP server. This doesn't affect the HTTP routes.
+
+:::
 
 ### Approval using `suspend()`
 
@@ -690,6 +706,7 @@ const dataAgent = new Agent({
   id: 'data-agent',
   name: 'Data Agent',
   description: 'Handles database queries and user data retrieval',
+  instructions: 'You look up users in the database.',
   model: '__GATEWAY_OPENAI_MODEL_LUNA__',
   tools: { findUserTool },
 })

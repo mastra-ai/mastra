@@ -41,6 +41,8 @@ export interface KnowledgePagePayload {
   childCount?: number;
   /** The server stopped counting child scopes at its scan limit, so `childCount` is a lower bound. */
   childCountCapped?: boolean;
+  /** Set when the page is a sequence; absent from older servers. */
+  sequence?: KnowledgeExplorerSequenceInfo;
 }
 
 export interface KnowledgeNotePayload {
@@ -78,7 +80,8 @@ export type KnowledgeActivityAction =
   | 'note-removed'
   | 'note-restored'
   | 'pin-added'
-  | 'pin-removed';
+  | 'pin-removed'
+  | 'sequence-updated';
 
 export interface KnowledgePageActivityPayload {
   id: string;
@@ -119,4 +122,46 @@ export interface KnowledgeScopeGrantPayload {
   principalLabel?: string;
   target: string;
   role: KnowledgeRolePayload;
+}
+
+/** One property of a sequence's properties schema. */
+export interface KnowledgeExplorerSequenceProperty {
+  type: 'string' | 'number' | 'boolean' | 'date' | 'array';
+  description?: string;
+}
+
+export interface KnowledgeExplorerSequencePropertiesSchema {
+  type: 'object';
+  properties: Record<string, KnowledgeExplorerSequenceProperty>;
+  required?: string[];
+}
+
+/** A named property schema from Knowledge config, as the page read resolves it. */
+export interface KnowledgeExplorerPropertySchema {
+  description?: string;
+  /** The schema for untyped items. */
+  propertiesSchema?: KnowledgeExplorerSequencePropertiesSchema;
+  types?: Record<
+    string,
+    { label?: string; description?: string; propertiesSchema?: KnowledgeExplorerSequencePropertiesSchema }
+  >;
+}
+
+/**
+ * How a sequence page orders its items. Tree levels and the graph set it on the page with `itemCount`.
+ * The page read returns it beside the page, with its item schema and no `itemCount`.
+ */
+export interface KnowledgeExplorerSequenceInfo {
+  orderBy: 'timeline' | 'position';
+  /** Non-deleted items readable by the caller, child-page and nested items included. Tree and graph pages only. */
+  itemCount?: number;
+  /**
+   * The schema the sequence names, resolved from Knowledge config. `resolved` is null and `schemaMissing`
+   * true when config no longer has it. Null when the sequence names none. Page read only.
+   */
+  itemSchema?: {
+    name: string;
+    resolved: KnowledgeExplorerPropertySchema | null;
+    schemaMissing: boolean;
+  } | null;
 }

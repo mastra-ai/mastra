@@ -1,3 +1,4 @@
+import { createHash } from 'node:crypto';
 import type { Agent } from '../agent';
 import type { MastraDBMessage, MastraProviderMetadata } from '../agent/message-list/state/types';
 import { createSignal, resolveDeliveryAttributes } from '../agent/signals';
@@ -32,17 +33,18 @@ import type { TracingContext, TracingOptions } from '../observability';
 import { RequestContext } from '../request-context';
 import { toStandardSchema } from '../schema';
 import type { PublicSchema, StandardSchemaWithJSON } from '../schema';
-import type { StorageCloneThreadInput, StorageListMessagesOutput } from '../storage/types';
+import type { PaginationInfo, StorageCloneThreadInput, StorageListMessagesOutput } from '../storage/types';
 import type { SubmitPlanResumeData } from '../tools/builtin/submit-plan';
 import { safeStringify } from '../utils';
-import { Workspace } from '../workspace';
 
+import { Workspace } from '../workspace';
 import { SessionStartupCancelledError } from './errors';
 import { readMessageAuthor, withMessageAuthor } from './message-author';
 import { SessionRunEngine } from './session-run-engine';
 import type { TaskItemSnapshot } from './tools';
 import { createEmptyTokenUsage, defaultDisplayState, defaultOMProgressState } from './types';
 import type {
+  AgentControllerBranch,
   AgentControllerDisplayState,
   AgentControllerEvent,
   AgentControllerEventListener,
@@ -60,6 +62,8 @@ import type {
   TokenUsage,
   ToolCategory,
 } from './types';
+import { CONTROLLER_RUN_BINDING_KEY, readControllerRunPins } from './worker-run-binding';
+import type { ControllerRunPins } from './worker-run-binding';
 
 export const SUSPENDED_RUN_AGENT_KEY = createRunScopeKey<Agent>('agent-controller.suspendedRunAgent');
 export const SOURCE_APPROVAL_CALLS_KEY = createRunScopeKey<Set<string>>('agent-controller.sourceApprovalCalls');
@@ -161,6 +165,60 @@ export const ABORTED_BY_USER_REASON = 'Aborted by the user';
  * in-memory only).
  */
 const PERSISTED_STATE_KEYS = ['thinkingLevel', 'notifications', 'permissionRules'] as const;
+/**
+ * Session-wide preferences (not thread-derived). A live session keeps its value
+ * across new threads and thread switches. Each change saves a snapshot of these
+ * keys, stamped with the session ID and save time, on the session's active
+ * thread under keys of its own, so sessions sharing a thread each keep their
+ * snapshot. A freshly built session restores the newest snapshot it saved, on
+ * whichever of its threads, so the thread it binds does not matter and a new
+ * session never picks up another session's values.
+ */
+const SESSION_PERSISTED_STATE_KEYS = ['yolo', 'smartEditing'] as const;
+
+export function isSessionPreferenceKey(key: string): boolean {
+  return (SESSION_PERSISTED_STATE_KEYS as readonly string[]).includes(key);
+}
+
+/** Prefix of every thread metadata key holding session preference data. */
+const SESSION_PREFERENCES_KEY_PREFIX = 'sessionPreferences';
+/**
+ * `savedAt` orders snapshots; `savedAts` records when each value was last changed, which differs
+ * from `savedAt` for a value carried over from an earlier save on the same thread.
+ */
+type SessionPreferencesSnapshot = { sessionId: string; savedAt: number; savedAts?: Record<string, number> } & Record<
+  string,
+  unknown
+>;
+
+function preferenceSavedAt(snapshot: SessionPreferencesSnapshot, key: string): number {
+  const savedAt = snapshot.savedAts?.[key];
+  return typeof savedAt === 'number' ? savedAt : snapshot.savedAt;
+}
+
+/**
+ * Per-session thread metadata keys: `sessionPreferences_<hash>` holds the snapshot and
+ * `sessionPreferencesOwner_<hash>` holds the session ID as a scalar, so storage can filter a
+ * session's threads by it. Metadata filter keys must be identifiers, hence the hash.
+ */
+function sessionPreferenceKeys(sessionId: string, controllerId = ''): { snapshot: string; owner: string } {
+  const hash = createHash('sha256').update(`${controllerId}\0${sessionId}`).digest('hex').slice(0, 32);
+  return {
+    snapshot: `${SESSION_PREFERENCES_KEY_PREFIX}_${hash}`,
+    owner: `${SESSION_PREFERENCES_KEY_PREFIX}Owner_${hash}`,
+  };
+}
+
+function readSessionPreferences(
+  metadata: Record<string, unknown> | undefined,
+  snapshotKey: string,
+  sessionId: string,
+): SessionPreferencesSnapshot | undefined {
+  const snapshot = metadata?.[snapshotKey] as Partial<SessionPreferencesSnapshot> | undefined;
+  if (!snapshot || typeof snapshot !== 'object' || snapshot.sessionId !== sessionId) return undefined;
+  if (typeof snapshot.savedAt !== 'number') return undefined;
+  return snapshot as SessionPreferencesSnapshot;
+}
 const OM_STATE_KEYS = [
   'observerModelId',
   'reflectorModelId',
@@ -293,7 +351,11 @@ export type ReservedThreadMetadataKey = (typeof RESERVED_THREAD_METADATA_KEYS)[n
 
 export function isReservedThreadMetadataKey(key: string): boolean {
   // Legacy per-mode model keys remain reserved and read-only so existing threads can restore their model.
-  return RESERVED_THREAD_METADATA_KEYS.some(reserved => reserved === key) || key.startsWith('modeModelId_');
+  return (
+    RESERVED_THREAD_METADATA_KEYS.some(reserved => reserved === key) ||
+    key.startsWith('modeModelId_') ||
+    key.startsWith(SESSION_PREFERENCES_KEY_PREFIX)
+  );
 }
 
 /**
@@ -376,6 +438,23 @@ export interface ThreadDataStore {
   }): Promise<AgentControllerThread[]>;
   /** Fetch a single thread by id, or null when it doesn't exist. */
   getById(input: { threadId: string }): Promise<AgentControllerThread | null>;
+  /**
+   * Fetch a thread row from the controller's own storage, bypassing a
+   * per-caller memory. Used to hydrate session metadata, which is controller
+   * state rather than something a caller's memory copy owns.
+   */
+  getStorageById?(input: { threadId: string }): Promise<AgentControllerThread | null>;
+  /**
+   * Stable ID of the controller that owns this store, the same on every host. Session preference
+   * keys include it so two controllers sharing storage and a session ID keep separate preferences.
+   */
+  controllerId?: string;
+  /** {@link listThreads} against the controller's own storage, bypassing a per-caller memory. */
+  listStorageThreads?(input: {
+    resourceId?: string;
+    includeForkedSubagents?: boolean;
+    metadata?: Record<string, unknown>;
+  }): Promise<AgentControllerThread[]>;
   /** List messages for a thread, newest-`limit` (returned oldest-first) or all. */
   listMessages(input: { threadId: string; limit?: number }): Promise<StorageListMessagesOutput>;
   /** The first user message for each given thread id. */
@@ -403,6 +482,7 @@ export interface ThreadDataStore {
   /** Clone a thread (and its messages) via the host's memory, returning the new thread. */
   cloneThread(input: {
     sourceThreadId: string;
+    newThreadId?: string;
     resourceId: string;
     title?: string;
     metadata?: Record<string, unknown>;
@@ -411,6 +491,25 @@ export interface ThreadDataStore {
     /** The caller's context, so a dynamic memory resolves for the caller's user. */
     requestContext?: RequestContext;
   }): Promise<AgentControllerThread>;
+  /**
+   * Branch a thread at a message via the host's memory, returning the new
+   * branch thread and its public fork-point metadata. Unlike {@link cloneThread},
+   * the branch shares the source's inherited history instead of copying it.
+   */
+  branchThread(input: {
+    sourceThreadId: string;
+    branchPointMessageId: string;
+    title?: string;
+    metadata?: Record<string, unknown>;
+  }): Promise<AgentControllerBranch>;
+  /** Return the parent thread of a branch, or null for a root thread / when branching is unsupported. */
+  getThreadParent(input: { threadId: string }): Promise<AgentControllerThread | null>;
+  /** List the direct branches of a thread with their public fork-point metadata. */
+  listThreadBranches(input: {
+    threadId: string;
+    page?: number;
+    perPage?: number | false;
+  }): Promise<PaginationInfo & { branches: AgentControllerBranch[] }>;
   /** Acquire the host thread lock for a thread id. No-op when no lock is configured. */
   acquireLock(threadId: string): Promise<void>;
   /** Release the host thread lock for a thread id. No-op when no lock is configured. */
@@ -496,6 +595,8 @@ export interface SessionMachinery {
       modeId?: string;
       runId?: string;
       execution?: boolean;
+      /** The run's own model and host pins, when the context continues an existing run. */
+      run?: ControllerRunPins;
     },
   ): Promise<RequestContext>;
   /** Authorize an actor-driven operation before it changes session state. */
@@ -559,6 +660,18 @@ async function withThreadOwnershipMutex<T>(threadId: string, operation: () => Pr
   }
 }
 
+/**
+ * True when controller storage refused a row because it belongs to a
+ * shared-history branch (`assertRawControllerThreadAvailable` in
+ * agent-controller.ts only understands ordinary rows). Such a row can still be
+ * served by the caller's memory, so ownership reads treat this as "ask memory".
+ * Matched by id rather than `instanceof MastraError` so it holds when core is
+ * bundled more than once.
+ */
+function isBranchingUnsupportedError(error: unknown): boolean {
+  return (error as { id?: unknown } | null)?.id === 'BRANCHING_UNSUPPORTED';
+}
+
 export class SessionThread {
   /** The active thread id, or null when the session is not bound to a thread. */
   #threadId: string | null = null;
@@ -580,6 +693,11 @@ export class SessionThread {
   /** Serializes create/clone/switch/delete so bindings and locks commit in call order. */
   #lifecycleQueue: Promise<void> | undefined;
   #hasBoundThread = false;
+  // Session-wide preferences are restored once, from this session's newest saved snapshot.
+  #sessionPreferencesRestored = false;
+  /** Last snapshot time saved or restored, so each save orders after it even within one millisecond. */
+  #sessionPreferencesSavedAt = 0;
+  #pendingPreferenceSaves: Promise<void> = Promise.resolve();
 
   constructor(getResourceId: () => string) {
     this.#getResourceId = getResourceId;
@@ -594,6 +712,142 @@ export class SessionThread {
   connect(store: ThreadDataStore | undefined, session: Session): void {
     this.#store = store;
     this.#session = session;
+  }
+
+  #sessionPreferenceKeys(): { snapshot: string; owner: string } {
+    return sessionPreferenceKeys(this.#owner.identity.getId(), this.#store?.controllerId);
+  }
+
+  /**
+   * The newest saved value of each session-wide preference across this session's snapshots on its
+   * resource's threads. Merged per key, because a save made before restoration completed holds only
+   * the keys the session changed. `found: false` means the lookup failed, so restoration can retry.
+   */
+  async #newestSessionPreferences(): Promise<
+    { found: true; values: Record<string, unknown>; savedAt: number } | { found: false }
+  > {
+    if (!this.#store?.hasStorage()) return { found: true, values: {}, savedAt: 0 };
+    const sessionId = this.#owner.identity.getId();
+    const keys = this.#sessionPreferenceKeys();
+    try {
+      const query = {
+        resourceId: this.#getResourceId(),
+        includeForkedSubagents: true,
+        metadata: { [keys.owner]: sessionId },
+      };
+      const threads = await (this.#store.listStorageThreads?.(query) ?? this.#store.listThreads(query));
+      const values: Record<string, unknown> = {};
+      const keySavedAt: Record<string, number> = {};
+      let savedAt = 0;
+      for (const thread of threads) {
+        const snapshot = readSessionPreferences(thread.metadata, keys.snapshot, sessionId);
+        if (!snapshot) continue;
+        savedAt = Math.max(savedAt, snapshot.savedAt);
+        for (const key of SESSION_PERSISTED_STATE_KEYS) {
+          const keyTime = preferenceSavedAt(snapshot, key);
+          if (snapshot[key] === undefined || keyTime <= (keySavedAt[key] ?? -Infinity)) continue;
+          values[key] = snapshot[key];
+          keySavedAt[key] = keyTime;
+        }
+      }
+      return { found: true, values, savedAt };
+    } catch {
+      return { found: false };
+    }
+  }
+
+  /**
+   * The session-wide preference values this session may save, or undefined when there are none.
+   * Until restoration succeeds, only values the session changed itself are saved, so defaults never
+   * get stamped over a snapshot that could not be read yet.
+   */
+  #savableSessionPreferences(): Record<string, unknown> | undefined {
+    const sessionState = this.#owner.state as SessionState;
+    const state = sessionState.get() as Record<string, unknown>;
+    const values: Record<string, unknown> = {};
+    for (const key of SESSION_PERSISTED_STATE_KEYS) {
+      if (state[key] === undefined) continue;
+      if (!this.#sessionPreferencesRestored && !sessionState.hasWrittenSessionKey(key)) continue;
+      values[key] = state[key];
+    }
+    return Object.keys(values).length > 0 ? values : undefined;
+  }
+
+  #sessionPreferencesMetadata(
+    values: Record<string, unknown>,
+    carried?: SessionPreferencesSnapshot,
+  ): Record<string, unknown> {
+    const sessionId = this.#owner.identity.getId();
+    const keys = this.#sessionPreferenceKeys();
+    this.#sessionPreferencesSavedAt = Math.max(Date.now(), this.#sessionPreferencesSavedAt + 1);
+    const savedAt = this.#sessionPreferencesSavedAt;
+    const snapshot: Record<string, unknown> = { ...values };
+    const savedAts: Record<string, number> = {};
+    for (const key of SESSION_PERSISTED_STATE_KEYS) {
+      if (key in values) savedAts[key] = savedAt;
+      else if (carried?.[key] !== undefined) {
+        snapshot[key] = carried[key];
+        savedAts[key] = preferenceSavedAt(carried, key);
+      }
+    }
+    return { [keys.snapshot]: { ...snapshot, sessionId, savedAt, savedAts }, [keys.owner]: sessionId };
+  }
+
+  /**
+   * Save the live session-wide preferences on a thread, under this session's own keys so other
+   * sessions' snapshots on the same thread are untouched. Values are captured and the write is
+   * queued in the same tick, so saves land in the order their values were read.
+   */
+  async saveSessionPreferences({ threadId }: { threadId: string }): Promise<void> {
+    const values = this.#savableSessionPreferences();
+    const store = this.#store;
+    if (!values || !store?.hasStorage()) return;
+    if (this.#sessionPreferencesRestored) {
+      await this.setSettingsOn({ threadId, settings: this.#sessionPreferencesMetadata(values) });
+      return;
+    }
+    // Before restoration, the save holds only the keys this session changed. Keep the thread's
+    // other saved values, with the times they were saved, so the partial write can't erase them.
+    // Serialized so a slower read can't let an earlier capture overwrite a later one.
+    const save = this.#pendingPreferenceSaves.then(async () => {
+      const thread = await (store.getStorageById ?? store.getById)({ threadId });
+      const carried = readSessionPreferences(
+        thread?.metadata,
+        this.#sessionPreferenceKeys().snapshot,
+        this.#owner.identity.getId(),
+      );
+      await this.setSettingsOn({ threadId, settings: this.#sessionPreferencesMetadata(values, carried) });
+    });
+    this.#pendingPreferenceSaves = save.catch(() => {});
+    await save;
+  }
+
+  /**
+   * Restore this session's saved preferences without binding a thread, as a durable worker does
+   * when it rebuilds a session for one step.
+   */
+  async restoreSessionPreferences(): Promise<void> {
+    await this.#restoreSessionPreferences(() => true);
+  }
+
+  /**
+   * Restore session-wide preferences from this session's newest saved snapshot, once per session.
+   * Values the session already changed live are kept. A failed lookup leaves restoration pending.
+   */
+  async #restoreSessionPreferences(isCurrent: () => boolean): Promise<void> {
+    if (this.#sessionPreferencesRestored) return;
+    const result = await this.#newestSessionPreferences();
+    if (!result.found || !isCurrent()) return;
+    this.#sessionPreferencesSavedAt = Math.max(this.#sessionPreferencesSavedAt, result.savedAt);
+    const restored = result.values;
+    if (Object.keys(restored).length > 0) {
+      try {
+        await (this.#owner.state as SessionState).hydrate(restored, isCurrent);
+      } catch {
+        // Persisted preference no longer valid for the current state schema.
+      }
+    }
+    if (isCurrent()) this.#sessionPreferencesRestored = true;
   }
 
   /** The owning session, throwing when accessed before {@link connect}. */
@@ -852,11 +1106,39 @@ export class SessionThread {
    * `Thread not found: <id>` when the thread is absent or owned by someone else.
    */
   async #requireOwnedThread({ threadId }: { threadId: string }): Promise<AgentControllerThread> {
-    const thread = await this.#store?.getById({ threadId });
+    // Ownership is a controller-storage fact, so read the controller row: a
+    // per-caller memory resolution here would spend the factory on a lookup
+    // that cannot see rows the caller's memory does not own.
+    // Prefer the controller row (a free lookup) so a caller-memory resolution is
+    // only spent when the row genuinely lives in that caller's memory.
+    const thread = await this.#loadThreadRow({ threadId });
     if (!thread || thread.resourceId !== this.#getResourceId()) {
       throw new Error(`Thread not found: ${threadId}`);
     }
     return thread;
+  }
+
+  /**
+   * Read a thread row for ownership/metadata checks. Controller storage is the
+   * cheap, authoritative lookup, but it refuses rows that carry shared-history
+   * branch lineage — those are only readable through the caller's memory, which
+   * is where branched threads live. When neither layer serves the row the
+   * controller-storage refusal is reported, so unsupported configurations still
+   * fail loudly instead of looking like a missing thread.
+   */
+  async #loadThreadRow({ threadId }: { threadId: string }): Promise<AgentControllerThread | null> {
+    const store = this.#store;
+    if (!store) return null;
+    try {
+      const stored = await store.getStorageById?.({ threadId });
+      if (stored) return stored;
+    } catch (error) {
+      if (!isBranchingUnsupportedError(error)) throw error;
+      const fromMemory = (await store.getById({ threadId })) ?? null;
+      if (!fromMemory) throw error;
+      return fromMemory;
+    }
+    return (await store.getById({ threadId })) ?? null;
   }
 
   /** List messages for a thread (newest-`limit`, returned oldest-first), or all. */
@@ -1075,6 +1357,8 @@ export class SessionThread {
   }): Promise<AgentControllerThread> {
     const session = this.#owner;
     const store = this.#store;
+    // A rebuilt session can land on a new thread; restore what it saved before copying it forward.
+    await this.#restoreSessionPreferences(() => true);
     const now = new Date();
     const thread: AgentControllerThread = {
       id: id ?? session.machinery.generateId(),
@@ -1097,6 +1381,8 @@ export class SessionThread {
         if (state[key] !== undefined) metadata[key] = state[key];
       }
     }
+    const stampedPreferences = this.#savableSessionPreferences();
+    if (stampedPreferences) Object.assign(metadata, this.#sessionPreferencesMetadata(stampedPreferences));
     if (modelId) {
       metadata.currentModelId = modelId;
       metadata[MODEL_PERSISTENCE_VERSION_KEY] = MODEL_PERSISTENCE_VERSION;
@@ -1168,6 +1454,21 @@ export class SessionThread {
     this.cleanupSubscription();
     this.#set({ threadId: thread.id, preserveStartupSelection });
 
+    // A preference changed while this create waited on storage was saved to the previous thread;
+    // bring the new thread's snapshot up to date.
+    const livePreferences = this.#savableSessionPreferences();
+    if (
+      store?.hasStorage() &&
+      livePreferences &&
+      SESSION_PERSISTED_STATE_KEYS.some(key => livePreferences[key] !== stampedPreferences?.[key])
+    ) {
+      try {
+        await this.saveSessionPreferences({ threadId: thread.id });
+      } catch {
+        // The live value still applies; the next change saves it again.
+      }
+    }
+
     if (modelId) {
       session.model.set({ modelId });
     }
@@ -1221,6 +1522,7 @@ export class SessionThread {
 
   async #clone({
     sourceThreadId,
+    newThreadId,
     title,
     resourceId,
     metadata,
@@ -1228,6 +1530,7 @@ export class SessionThread {
     requestContext,
   }: {
     sourceThreadId?: string;
+    newThreadId?: string;
     title?: string;
     resourceId?: string;
     metadata?: Record<string, unknown>;
@@ -1244,6 +1547,7 @@ export class SessionThread {
     }
     return this.#cloneThread({
       sourceThreadId: sourceId,
+      newThreadId,
       resourceId: resourceId ?? this.#owner.identity.getResourceId(),
       title,
       metadata,
@@ -1254,6 +1558,7 @@ export class SessionThread {
 
   async #cloneThread({
     sourceThreadId,
+    newThreadId,
     resourceId,
     title,
     metadata,
@@ -1261,6 +1566,7 @@ export class SessionThread {
     requestContext,
   }: {
     sourceThreadId: string;
+    newThreadId?: string;
     resourceId: string;
     title?: string;
     metadata?: Record<string, unknown>;
@@ -1276,6 +1582,7 @@ export class SessionThread {
     const ownerId = session.identity.getOwnerId();
     const clonedThread = await store.cloneThread({
       sourceThreadId,
+      newThreadId,
       resourceId,
       title,
       metadata: { ...metadata, ownerId, createdBy: ownerId },
@@ -1309,6 +1616,121 @@ export class SessionThread {
     await this.ensureCurrentSubscription(requestContext);
 
     return clonedThread;
+  }
+
+  /**
+   * Branch a thread at a fork-point message, bind the session to the branch,
+   * and rebind the stream. The branch shares the source's inherited history up
+   * to and including `branchPointMessageId`; only its divergent tail is stored.
+   */
+  async branch({
+    sourceThreadId,
+    branchPointMessageId,
+    title,
+    metadata,
+  }: {
+    sourceThreadId?: string;
+    branchPointMessageId: string;
+    title?: string;
+    metadata?: Record<string, unknown>;
+  }): Promise<AgentControllerBranch> {
+    const sourceId = sourceThreadId ?? this.#threadId;
+    if (!sourceId) {
+      throw new Error('No source thread to branch');
+    }
+    // Only allow branching from a source thread this session owns. Ownership falls back to the
+    // caller's memory, so this also holds for memory-only controllers.
+    await this.#requireOwnedThread({ threadId: sourceId });
+    return this.#branchThread({ sourceThreadId: sourceId, branchPointMessageId, title, metadata });
+  }
+
+  async #branchThread({
+    sourceThreadId,
+    branchPointMessageId,
+    title,
+    metadata,
+  }: {
+    sourceThreadId: string;
+    branchPointMessageId: string;
+    title?: string;
+    metadata?: Record<string, unknown>;
+  }): Promise<AgentControllerBranch> {
+    const session = this.#owner;
+    const store = this.#store;
+    if (!store) {
+      throw new Error('Memory is not configured on this AgentController');
+    }
+
+    const result = await store.branchThread({ sourceThreadId, branchPointMessageId, title, metadata });
+
+    // Acquire lock on new thread before releasing old one
+    const oldThreadId = this.#threadId;
+    try {
+      await store.acquireLock(result.thread.id);
+    } catch (err) {
+      if (oldThreadId) {
+        try {
+          await store.acquireLock(oldThreadId);
+        } catch {
+          // Best-effort re-acquire; original error is more important
+        }
+      }
+      throw err;
+    }
+    if (oldThreadId) {
+      await store.releaseLock(oldThreadId);
+    }
+
+    this.cleanupSubscription();
+    this.set({ threadId: result.thread.id });
+    await this.loadMetadata();
+    session.resetTokenUsage();
+    session.emit({ type: 'thread_created', thread: result.thread });
+    await this.ensureCurrentSubscription();
+
+    return result;
+  }
+
+  /** The parent thread of the active (or given) thread, or null for a root thread. */
+  async getParent({ threadId }: { threadId?: string } = {}): Promise<AgentControllerThread | null> {
+    const targetId = threadId ?? this.#threadId;
+    if (!this.#store || !targetId) return null;
+    // Only expose lineage for threads this session owns, with or without controller storage.
+    await this.#requireOwnedThread({ threadId: targetId });
+    return this.#store.getThreadParent({ threadId: targetId });
+  }
+
+  /**
+   * The fork-point metadata of the active (or given) thread, or null for a
+   * root thread. Derived from the parent's branch list so the branch view can
+   * show where it forked from its source.
+   */
+  async getBranchInfo({ threadId }: { threadId?: string } = {}): Promise<AgentControllerBranch['branch'] | null> {
+    const targetId = threadId ?? this.#threadId;
+    if (!this.#store || !targetId) return null;
+    const parent = await this.getParent({ threadId: targetId });
+    if (!parent) return null;
+    const { branches } = await this.listBranches({ threadId: parent.id, perPage: false });
+    return branches.find(entry => entry.thread.id === targetId)?.branch ?? null;
+  }
+
+  /** Direct branches of the active (or given) thread with their fork-point metadata. */
+  async listBranches({
+    threadId,
+    page,
+    perPage,
+  }: {
+    threadId?: string;
+    page?: number;
+    perPage?: number | false;
+  } = {}): Promise<PaginationInfo & { branches: AgentControllerBranch[] }> {
+    const targetId = threadId ?? this.#threadId;
+    if (!this.#store || !targetId) {
+      return { total: 0, page: 0, perPage: false, hasMore: false, branches: [] };
+    }
+    // Only expose lineage for threads this session owns, with or without controller storage.
+    await this.#requireOwnedThread({ threadId: targetId });
+    return this.#store.listThreadBranches({ threadId: targetId, page, perPage });
   }
 
   /** Switch the session to an existing thread, hydrating its persisted settings and rebinding the stream. */
@@ -1429,7 +1851,7 @@ export class SessionThread {
     if (!preserveTokenUsageOnFailure) session.resetTokenUsage();
 
     try {
-      const thread = await store.getById({ threadId });
+      const thread = await this.#loadThreadRow({ threadId });
       if (!this.#isCurrentBinding(threadId, bindingGeneration)) return;
 
       const previousModeId = session.mode.get();
@@ -1497,7 +1919,7 @@ export class SessionThread {
       const currentModeId = session.mode.get();
       const persistedModelId = await migratePersistedModelSelection({
         getMetadata: async () =>
-          ((await store.getById({ threadId }))?.metadata as Record<string, unknown> | undefined) ?? {},
+          ((await this.#loadThreadRow({ threadId }))?.metadata as Record<string, unknown> | undefined) ?? {},
         modeId: currentModeId,
         onResolved: async (modelId, metadata) => {
           if (!this.#isCurrentBinding(threadId, bindingGeneration)) return;
@@ -1553,6 +1975,11 @@ export class SessionThread {
         }
         if (!this.#isCurrentBinding(threadId, bindingGeneration)) return;
       }
+
+      // Restore from this session's newest snapshot, not from whichever thread this rebuild bound.
+      // Binding writes nothing, so it leaves thread recency alone.
+      await this.#restoreSessionPreferences(() => this.#isCurrentBinding(threadId, bindingGeneration));
+      if (!this.#isCurrentBinding(threadId, bindingGeneration)) return;
 
       if (!hasObservationThreshold) {
         const observationThreshold = session.om.observer.threshold();
@@ -3199,6 +3626,12 @@ class SessionState<TState = unknown> {
   readonly #initialState: TState;
   #updateQueue: Promise<void> = Promise.resolve();
   #source: StateSource;
+  /** Session-wide keys written by this session; restoring from a thread must not overwrite them. */
+  #writtenSessionKeys = new Set<string>();
+
+  hasWrittenSessionKey(key: string): boolean {
+    return this.#writtenSessionKeys.has(key);
+  }
   readonly #sources = new Set<WeakRef<StateSource>>();
   readonly #getBinding: () => { resourceId: string; threadId: string | null };
   readonly #schema: StandardSchemaWithJSON | undefined;
@@ -3393,6 +3826,11 @@ class SessionState<TState = unknown> {
       source.preferences[key] = state[key];
       if (!hydrating && changedKeys.includes(key)) source.writtenKeys.add(key);
     }
+    if (!hydrating) {
+      for (const key of SESSION_PERSISTED_STATE_KEYS) {
+        if (changedKeys.includes(key)) this.#writtenSessionKeys.add(key);
+      }
+    }
     // Only the host portion of a validated snapshot is shared across bindings.
     this.#state = validatedState;
     const visibleKeys = changedKeys.filter(
@@ -3430,7 +3868,9 @@ class SessionState<TState = unknown> {
     const source = this.#source;
     return this.#enqueue(source, async () => {
       const pending = Object.fromEntries(
-        Object.entries(updates as Record<string, unknown>).filter(([key]) => !source.writtenKeys.has(key)),
+        Object.entries(updates as Record<string, unknown>).filter(
+          ([key]) => !source.writtenKeys.has(key) && !this.#writtenSessionKeys.has(key),
+        ),
       ) as Partial<TState>;
       if (Object.keys(pending).length === 0) return false;
       return this.apply(source, pending, undefined, shouldApply, undefined, undefined, true);
@@ -3440,8 +3880,11 @@ class SessionState<TState = unknown> {
   async #persistSettings(updates: Partial<TState>, persistSetting?: PersistSettingFn): Promise<void> {
     if (!persistSetting) return;
     const values = updates as Record<string, unknown>;
-    for (const key of threadDerivedStateKeys(values)) {
-      if (!Object.prototype.hasOwnProperty.call(values, key)) continue;
+    const has = (key: string) => Object.prototype.hasOwnProperty.call(values, key);
+    // One snapshot carries every session-wide key, so save it once.
+    const sessionKey = SESSION_PERSISTED_STATE_KEYS.find(has);
+    for (const key of [...threadDerivedStateKeys(values), ...(sessionKey ? [sessionKey] : [])]) {
+      if (!has(key)) continue;
       try {
         await persistSetting({ key, value: values[key] });
       } catch {
@@ -4452,7 +4895,10 @@ export class Session<TState = unknown> {
       () => {
         const threadId = this.thread.getId();
         if (threadId === null) return undefined;
-        return args => this.thread.setSettingOn({ threadId, ...args });
+        return args =>
+          isSessionPreferenceKey(args.key)
+            ? this.thread.saveSessionPreferences({ threadId })
+            : this.thread.setSettingOn({ threadId, ...args });
       },
       () => ({ resourceId: this.identity.getResourceId(), threadId: this.thread.getId() }),
       () => ({ modeId: this.mode.get(), modelId: this.model.get() }),
@@ -6289,6 +6735,18 @@ export class Session<TState = unknown> {
     return modeId;
   }
 
+  /**
+   * The model and the host pins the suspended run started with, read from its saved binding.
+   * The continuation is built with them, so a switch made while the run waited does not change
+   * it, and the server that resumes the run resolves what a server rebuilding one of its steps
+   * resolves. Empty for a run started without a binding or before these were recorded.
+   */
+  private async resolveSuspendedRunPins(agent: Agent, runId: string): Promise<ControllerRunPins> {
+    return readControllerRunPins(
+      await agent.__getSuspendedRunRequestContextValue({ runId, key: CONTROLLER_RUN_BINDING_KEY }),
+    );
+  }
+
   private async resolveSuspendedThreadOwnerId(
     agent: Agent,
     { runId, threadId, resourceId }: Pick<SuspensionAddress, 'runId' | 'threadId' | 'resourceId'>,
@@ -6695,6 +7153,7 @@ export class Session<TState = unknown> {
       threadOwnerId,
       abortSignal,
       execution: true,
+      run: await this.resolveSuspendedRunPins(agent, runId),
     });
     const runModeId = await this.resolveSuspendedRunModeId(agent, runId, requestContext);
     const toolsets = await this.machinery.buildToolsets(requestContext);
@@ -6786,6 +7245,7 @@ export class Session<TState = unknown> {
       threadOwnerId,
       abortSignal,
       execution: true,
+      run: await this.resolveSuspendedRunPins(agent, runId),
     });
     const runModeId = await this.resolveSuspendedRunModeId(agent, runId, requestContext);
     const toolsets = await this.machinery.buildToolsets(requestContext);
@@ -7096,6 +7556,7 @@ export class Session<TState = unknown> {
       threadOwnerId,
       abortSignal,
       execution: true,
+      run: await this.resolveSuspendedRunPins(agent, address.runId),
     });
     if (inputModeId) requestContext.setRaw(RUN_MODE_ID_CONTEXT_KEY, inputModeId);
     const modeId = inputModeId ?? (await this.resolveSuspendedRunModeId(agent, address.runId, requestContext));

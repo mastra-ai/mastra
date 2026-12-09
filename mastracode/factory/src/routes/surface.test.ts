@@ -5,7 +5,6 @@ import { RequestContext } from '@mastra/core/request-context';
 import { InMemoryStore } from '@mastra/core/storage';
 import { WORKSPACE_TOOLS } from '@mastra/core/workspace';
 import { PlatformFactorySandbox } from '@mastra/platform-workspace';
-import type { PlatformFactorySandboxOptions } from '@mastra/platform-workspace';
 import { describe, expect, it, onTestFinished, vi } from 'vitest';
 
 import { boardRegistryOf, createBoardRegistry, defineBoard } from '../boards/index.js';
@@ -114,12 +113,12 @@ describe('prepareFactoryRuleBinding', () => {
       { modelScope: 'user', approvedBy: undefined, sandboxUserId: null, restartBy: null },
       { modelScope: 'user', approvedBy: 'agent:session:requester-1', sandboxUserId: null, restartBy: null },
     ].flatMap(test => [
-      { ...test, provider: 'railway', mode: 'vault', cold: false },
+      { ...test, provider: 'platform', mode: 'vault', cold: false },
       ...(test.approvedBy === 'approver-1'
         ? ['token', 'legacy-token', 'vault'].flatMap(mode =>
             [false, true]
               .filter(cold => mode !== 'vault' || cold)
-              .map(cold => ({ ...test, provider: 'railway', mode, cold })),
+              .map(cold => ({ ...test, provider: 'platform', mode, cold })),
           )
         : []),
       ...(test.approvedBy === 'approver-1'
@@ -199,7 +198,7 @@ describe('prepareFactoryRuleBinding', () => {
         sandboxUserId,
       });
       assert(storedSession);
-      if (provider !== 'railway') {
+      if (provider !== 'platform') {
         await sourceControl.sessions.setSandbox({
           id: storedSession.id,
           sandboxId: 'existing-token-vm',
@@ -230,7 +229,6 @@ describe('prepareFactoryRuleBinding', () => {
         return;
       }
       vi.stubEnv('MASTRA_WORKSPACE_PROXY_URL', 'https://proxy.test');
-      vi.stubEnv('SANDBOX_PROVIDER', 'railway');
       vi.stubGlobal('fetch', async (url: string | URL | Request) => {
         expect(String(url)).toBe('https://api.github.com/repos/mastra-ai/mastra/commits/HEAD');
         return new Response('a'.repeat(40));
@@ -241,6 +239,7 @@ describe('prepareFactoryRuleBinding', () => {
         __clearSessionSandboxesForTests();
       });
       const requests: { path: string; actor: string | null; body: string }[] = [];
+      const execs: { command: string; env: Record<string, string> }[] = [];
       const sandbox = new PlatformFactorySandbox({
         accessToken: 'test-platform-token',
         projectId: 'platform-project',
@@ -256,12 +255,12 @@ describe('prepareFactoryRuleBinding', () => {
           }
           if (path.endsWith('/exec-lease')) {
             return Response.json({
-              provider: 'railway',
+              provider: 'e2b',
               sandboxId: 'vault-vm',
-              providerResourceId: 'railway-vm',
+              providerResourceId: 'e2b-vm',
               jwt: 'lease-for-approver',
-              wsEndpoint: 'wss://exec.test',
-              subprotocol: 'railway-shell',
+              wsEndpoint: 'https://49983-vault-vm.e2b.app',
+              subprotocol: 'e2b-access-token',
               expiresAt: '2030-01-01T00:00:00.000Z',
             });
           }
@@ -271,24 +270,15 @@ describe('prepareFactoryRuleBinding', () => {
             createdAt: '2026-11-24T00:00:00.000Z',
           });
         },
-        webSocketFactory: () => {
-          const socket: ReturnType<NonNullable<PlatformFactorySandboxOptions['webSocketFactory']>> = {
-            binaryType: 'arraybuffer',
-            onopen: null,
-            onmessage: null,
-            onclose: null,
-            onerror: null,
-            send: () => {
-              queueMicrotask(() => {
-                const output = new TextEncoder().encode('\u0001/workspace\n');
-                socket.onmessage?.({ data: output.buffer });
-                socket.onmessage?.({ data: JSON.stringify({ type: 'exit', data: { exit_code: 0 } }) });
-              });
-            },
-            close: () => {},
+        e2bExecRunner: async (_lease, options) => {
+          execs.push({ command: options.command, env: options.env ?? {} });
+          return {
+            exitCode: 0,
+            stdout: '/workspace\n',
+            stderr: '',
+            truncated: false,
+            timedOut: false,
           };
-          queueMicrotask(() => socket.onopen?.({}));
-          return socket;
         },
       });
       // Resolve afresh from durable storage, as a delayed worker does, with the synthetic session owner.
@@ -355,7 +345,26 @@ describe('prepareFactoryRuleBinding', () => {
       expect(requests.some(request => request.path.endsWith('/sandbox'))).toBe(true);
       expect(requests.some(request => request.path.endsWith('/exec-lease'))).toBe(true);
       expect(requests.every(request => request.actor === sandboxUserId)).toBe(true);
-      if (mode === 'vault') expect(requests.every(request => !request.body.includes('GH_TOKEN'))).toBe(true);
+      expect(execs.length).toBeGreaterThan(0);
+      if (mode === 'vault') {
+        // The VM's own env never carries it. (Template build envs go to the platform's image builder, not the VM.)
+        const vmEnvs = requests.flatMap(request =>
+          request.body.startsWith('{')
+            ? [JSON.stringify((JSON.parse(request.body) as { env?: unknown }).env ?? {})]
+            : [],
+        );
+        expect(vmEnvs.filter(env => env.includes('repo-access-token'))).toEqual([]);
+        expect(execs.filter(exec => JSON.stringify(exec).includes('repo-access-token'))).toEqual([]);
+      } else {
+        // A token VM does get the repository credential, so the vault check above is not vacuous.
+        expect(
+          execs.some(
+            exec =>
+              JSON.stringify(exec).includes('repo-access-token') ||
+              JSON.stringify(exec).includes(Buffer.from('x-access-token:repo-access-token').toString('base64')),
+          ),
+        ).toBe(true);
+      }
       const reloaded = await sourceControl.sessions.getBySessionId(sessionId);
       assert(reloaded?.sandboxId);
       expect(reloaded.sandboxCredentialMode).toBe(mode === 'vault' ? 'vault' : 'token');

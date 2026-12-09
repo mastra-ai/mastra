@@ -1,4 +1,6 @@
 import type { ToolMockReport } from '@mastra/client-js';
+import { Badge } from '@/ds/components/Badge';
+import type { BadgeVariant } from '@/ds/components/Badge';
 import { DataPanel } from '@/ds/components/DataPanel';
 import { InlineCode } from '@/ds/components/InlineCode';
 import { Notice } from '@/ds/components/Notice';
@@ -65,7 +67,7 @@ export function ToolMockReportSection({ report }: ToolMockReportSectionProps) {
             key={`${row.outcome}-${row.toolName}-${i}`}
             className="flex items-center justify-between gap-2 px-3 py-1.5"
           >
-            <Txt as="span" variant="body" className="min-w-0 truncate">
+            <Txt as="span" variant="body" truncate className="min-w-0">
               <Txt as="span" variant="body-sm" tone="muted" font="mono">
                 {row.toolName}
               </Txt>
@@ -73,9 +75,9 @@ export function ToolMockReportSection({ report }: ToolMockReportSectionProps) {
                 {formatArgs(row.args)}
               </Txt>
             </Txt>
-            <Txt as="span" variant="caption" className={`shrink-0 rounded px-2 py-0.5 ${outcomeClass(row.outcome)}`}>
+            <Badge variant={outcomeBadge(row.outcome)} emphasis="subtle">
               {row.outcome}
-            </Txt>
+            </Badge>
           </div>
         ))}
       </div>
@@ -83,13 +85,13 @@ export function ToolMockReportSection({ report }: ToolMockReportSectionProps) {
   );
 }
 
-function outcomeClass(outcome: ReportRow['outcome']): string {
+function outcomeBadge(outcome: ReportRow['outcome']): BadgeVariant {
   switch (outcome) {
     case 'served':
-      return 'bg-success-subtle text-success-subtle-foreground';
+      return 'success';
     case 'live':
-      return 'bg-badge-orange-subtle text-badge-orange-foreground';
+      return 'orange';
     case 'unconsumed':
-      return 'bg-muted-foreground/10 text-muted-foreground';
+      return 'neutral';
   }
 }

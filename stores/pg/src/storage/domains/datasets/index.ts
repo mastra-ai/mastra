@@ -58,6 +58,8 @@ function jsonDataArg(value: unknown): string | null {
   return value === undefined ? null : JSON.stringify(value);
 }
 
+const POSTGRES_MAX_BIND_PARAMETERS = 65535;
+
 // Read arbitrary JSON as text so pg cannot collapse JSON null into SQL NULL or
 // cause JSON-looking strings to be parsed a second time by the row transformers.
 const ITEM_SELECT_COLUMNS = [...Object.keys(DATASET_ITEMS_SCHEMA), 'createdAtZ', 'updatedAtZ']
@@ -1073,31 +1075,42 @@ export class DatasetsPG extends DatasetsStorage {
           const now = new Date();
           const nowIso = now.toISOString();
           await t.none(`UPDATE ${datasetsTable} SET "version" = $2 WHERE "id" = $1`, [input.datasetId, newVersion]);
-          for (const { id, item } of plan.inserts) {
+          // Values shared by every row are bound once per statement as $1..$6.
+          const sharedValues = [
+            input.datasetId,
+            newVersion,
+            dataset.organizationId ?? null,
+            dataset.projectId ?? null,
+            // createdAt/updatedAt and their Z twins have different column types, so each pair gets its own param.
+            nowIso,
+            nowIso,
+          ];
+          const rowValues = plan.inserts.map(({ id, item }) => [
+            id,
+            item.externalId ?? null,
+            JSON.stringify(item.input),
+            jsonDataArg(item.groundTruth),
+            jsonDataArg(item.expectedTrajectory),
+            jsonbArg(item.toolMocks),
+            item.unmockedToolPolicy ?? null,
+            jsonbArg(item.scorerIds),
+            jsonbArg(item.requestContext),
+            jsonbArg(item.metadata),
+            jsonbArg(item.source),
+          ]);
+          const rowsPerInsert = Math.floor((POSTGRES_MAX_BIND_PARAMETERS - sharedValues.length) / rowValues[0]!.length);
+          for (let start = 0; start < rowValues.length; start += rowsPerInsert) {
+            const params: unknown[] = [...sharedValues];
+            const rows = rowValues.slice(start, start + rowsPerInsert).map(values => {
+              const [rowId, externalId, ...data] = values.map(value => `$${params.push(value)}`);
+              return `(${rowId},$1,$2,${externalId},$3,$4,NULL,false,${data.join(',')},$5,$6,$5,$6)`;
+            });
             await t.none(
-              `INSERT INTO ${itemsTable} ("id","datasetId","datasetVersion","externalId","organizationId","projectId","validTo","isDeleted","input","groundTruth","expectedTrajectory","toolMocks","unmockedToolPolicy","scorerIds","requestContext","metadata","source","createdAt","createdAtZ","updatedAt","updatedAtZ") VALUES ($1,$2,$3,$4,$5,$6,NULL,false,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16,$17,$18,$19)`,
-              [
-                id,
-                input.datasetId,
-                newVersion,
-                item.externalId ?? null,
-                dataset.organizationId ?? null,
-                dataset.projectId ?? null,
-                JSON.stringify(item.input),
-                jsonDataArg(item.groundTruth),
-                jsonDataArg(item.expectedTrajectory),
-                jsonbArg(item.toolMocks),
-                item.unmockedToolPolicy ?? null,
-                jsonbArg(item.scorerIds),
-                jsonbArg(item.requestContext),
-                jsonbArg(item.metadata),
-                jsonbArg(item.source),
-                nowIso,
-                nowIso,
-                nowIso,
-                nowIso,
-              ],
+              `INSERT INTO ${itemsTable} ("id","datasetId","datasetVersion","externalId","organizationId","projectId","validTo","isDeleted","input","groundTruth","expectedTrajectory","toolMocks","unmockedToolPolicy","scorerIds","requestContext","metadata","source","createdAt","createdAtZ","updatedAt","updatedAtZ") VALUES ${rows.join(',')}`,
+              params,
             );
+          }
+          for (const { id, item } of plan.inserts) {
             resolved.set(id, {
               id,
               datasetId: input.datasetId,
@@ -1163,57 +1176,34 @@ export class DatasetsPG extends DatasetsStorage {
           });
         }
 
-        // Fetch current items after taking the dataset lock, skipping missing or mismatched items.
-        const currentRows = await t.manyOrNone(
-          `SELECT ${ITEM_SELECT_COLUMNS} FROM ${itemsTable} WHERE "id" = ANY($1::text[]) AND "datasetId" = $2 AND "validTo" IS NULL AND "isDeleted" = false`,
-          [input.itemIds, input.datasetId],
+        // The dataset lock makes this the next version. Close every live selected item and copy it
+        // into a tombstone in one statement, skipping missing items and items of other datasets.
+        const newVersion = dataset.version + 1;
+        const { deleted } = await t.one(
+          `WITH closed AS (
+            UPDATE ${itemsTable} SET "validTo" = $1
+            WHERE "id" = ANY($2::text[]) AND "datasetId" = $3 AND "validTo" IS NULL AND "isDeleted" = false
+            RETURNING *
+          ), tombstones AS (
+            INSERT INTO ${itemsTable} ("id","datasetId","datasetVersion","externalId","organizationId","projectId","validTo","isDeleted","input","groundTruth","expectedTrajectory","toolMocks","unmockedToolPolicy","scorerIds","requestContext","metadata","source","createdAt","createdAtZ","updatedAt","updatedAtZ")
+            SELECT "id","datasetId",$1,"externalId",$4,$5,NULL,true,"input","groundTruth","expectedTrajectory","toolMocks","unmockedToolPolicy","scorerIds","requestContext","metadata","source","createdAt","createdAtZ",$6,$7
+            FROM closed
+            RETURNING 1
+          )
+          SELECT count(*)::int AS "deleted" FROM tombstones`,
+          [
+            newVersion,
+            input.itemIds,
+            input.datasetId,
+            dataset.organizationId ?? null,
+            dataset.projectId ?? null,
+            nowIso,
+            nowIso,
+          ],
         );
-        const currentItems = currentRows.map(row => this.transformItemRow(row));
-        if (currentItems.length === 0) return;
+        if (deleted === 0) return;
 
-        const parentOrganizationId = dataset.organizationId ?? null;
-        const parentProjectId = dataset.projectId ?? null;
-
-        // 1. Single version bump
-        const row = await t.one(
-          `UPDATE ${datasetsTable} SET "version" = "version" + 1 WHERE "id" = $1 RETURNING "version"`,
-          [input.datasetId],
-        );
-        const newVersion = row.version as number;
-
-        // 2. For each item: close old row + insert tombstone
-        for (const item of currentItems) {
-          await t.none(
-            `UPDATE ${itemsTable} SET "validTo" = $1 WHERE "id" = $2 AND "validTo" IS NULL AND "isDeleted" = false`,
-            [newVersion, item.id],
-          );
-          await t.none(
-            `INSERT INTO ${itemsTable} ("id","datasetId","datasetVersion","externalId","organizationId","projectId","validTo","isDeleted","input","groundTruth","expectedTrajectory","toolMocks","unmockedToolPolicy","scorerIds","requestContext","metadata","source","createdAt","createdAtZ","updatedAt","updatedAtZ") VALUES ($1,$2,$3,$4,$5,$6,NULL,true,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16,$17,$18,$19)`,
-            [
-              item.id,
-              input.datasetId,
-              newVersion,
-              item.externalId ?? null,
-              parentOrganizationId,
-              parentProjectId,
-              JSON.stringify(item.input),
-              jsonDataArg(item.groundTruth),
-              jsonDataArg(item.expectedTrajectory),
-              jsonbArg(item.toolMocks),
-              item.unmockedToolPolicy ?? null,
-              jsonbArg(item.scorerIds),
-              jsonbArg(item.requestContext),
-              jsonbArg(item.metadata),
-              jsonbArg(item.source),
-              item.createdAt.toISOString(),
-              item.createdAt.toISOString(),
-              nowIso,
-              nowIso,
-            ],
-          );
-        }
-
-        // 3. Single dataset_version row
+        await t.none(`UPDATE ${datasetsTable} SET "version" = $2 WHERE "id" = $1`, [input.datasetId, newVersion]);
         await t.none(
           `INSERT INTO ${versionsTable} ("id","datasetId","version","createdAt","createdAtZ") VALUES ($1,$2,$3,$4,$5)`,
           [versionId, input.datasetId, newVersion, nowIso, nowIso],

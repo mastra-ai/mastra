@@ -20,7 +20,7 @@ import type { FactorySandbox } from '@mastra/core/workspace';
 import { createDispatcherBoardEngine } from '../board-engine/engine.js';
 import type { FactoryBoardEngine } from '../board-engine/engine.js';
 import {
-  boardFlow,
+  pullRequestReviewPhase,
   boardForWorkItem,
   hasPullRequest,
   isPullRequestReviewPhase,
@@ -56,7 +56,7 @@ import type { LiveSessions } from '../session/live-sessions.js';
 import { repositoryChosenByRun, resolveRunRepositoryFromIntake } from '../session/work-item-repository.js';
 import type { StateSigner } from '../state-signing.js';
 import type { AuditEmitter, AuditRecorder } from '../storage/domains/audit/domain.js';
-import type { IntakeEvaluator, StoredBoardsStorage } from '../storage/domains/boards/base.js';
+import type { StoredBoardsStorage } from '../storage/domains/boards/base.js';
 import type { ChannelIdentityStorage } from '../storage/domains/channel-identity/base.js';
 import type { ModelCredentialsStorage } from '../storage/domains/credentials/base.js';
 import type { CustomProvidersStorage } from '../storage/domains/custom-providers/base.js';
@@ -168,8 +168,6 @@ export interface FactoryApiRoutesDeps {
   configVersion: string;
   /** Board source for project routes and integration events. */
   boardRegistry: BoardRegistry | ProjectBoardSource;
-  /** Forces an evaluator on every project; without it each project uses its own setting. */
-  intakeEvaluator?: IntakeEvaluator;
   /** Stored boards and their cache; mounts the board management routes when present. */
   storedBoards?: {
     storage: StoredBoardsStorage;
@@ -343,9 +341,9 @@ function reviewBranch(
  * the old `plan` role plans.
  */
 function restingExitLane(board: InstalledBoard | undefined, role: string, hasPullRequest: boolean): string | undefined {
-  const pullRequestReview = boardFlow(board).pullRequestReview;
+  const pullRequestReview = pullRequestReviewPhase(board);
   if (hasPullRequest && role === REVIEW_CONTEXT && pullRequestReview) return pullRequestReview;
-  return workLaneForRole(board, role) ?? board?.phaseForRole(role);
+  return workLaneForRole(board, role) ?? board?.phaseForContext(role);
 }
 
 /** What the autonomous start reads to decide who a phase session runs as. */
@@ -981,6 +979,8 @@ export function assembleFactoryApiRoutes(deps: FactoryApiRoutesDeps): ApiRoute[]
         sessions: sourceControlSessions,
         controller: deps.controller,
         ...(deps.factoryReady ? { workItems: deps.domains.workItems } : {}),
+        ...(deps.sandbox ? { sandbox: deps.sandbox } : {}),
+        projects: deps.domains.projects,
       },
     }),
     ...new ConfigRoutes({
@@ -1063,7 +1063,6 @@ export function assembleFactoryApiRoutes(deps: FactoryApiRoutesDeps): ApiRoute[]
           workItems: deps.domains.workItems,
           boardRegistry: deps.boardRegistry,
           intakeRoutes: deps.storedBoards?.storage,
-          intakeEvaluator: deps.intakeEvaluator,
           queueHealth: deps.domains.queueHealth,
           boardEngine,
           announceMove: deps.announceMove,
@@ -1109,7 +1108,6 @@ export function assembleFactoryApiRoutes(deps: FactoryApiRoutesDeps): ApiRoute[]
           workItems: deps.domains.workItems,
           storage: deps.storedBoards.storage,
           boards: deps.storedBoards.cache,
-          intakeEvaluator: deps.intakeEvaluator,
           intakeLookups: (deps.integrations ?? []).flatMap(({ integration, ready }) =>
             ready && integration.intakeLookup ? [integration.intakeLookup] : [],
           ),

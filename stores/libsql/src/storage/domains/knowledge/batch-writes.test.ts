@@ -188,6 +188,7 @@ describe('KnowledgeLibSQL batch writes', () => {
       unresolvedLinks: [],
       links: [{ sourceId: 's0', rel: null }],
       linkSection: null,
+      template: null,
       stub: false,
       adopted: false,
       unsettled: false,

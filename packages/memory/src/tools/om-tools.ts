@@ -156,11 +156,24 @@ function parseRangeFormat(cursor: string): { startId: string; endId: string } | 
   return null;
 }
 
+// Message IDs may contain colons (e.g. "thread-history:<uuid>:<platformId>"), which makes the
+// start:end split ambiguous. Return endpoints only when every comma-separated segment has exactly one colon.
+function parseUnambiguousRange(range: string): { startId: string; endId: string } | null {
+  const segments = range
+    .split(',')
+    .map(s => s.trim())
+    .filter(Boolean);
+  if (segments.some(s => s.split(':').length !== 2)) {
+    return null;
+  }
+  return parseRangeFormat(range);
+}
+
 async function resolveCursorMessage(
   memory: RecallMemory,
   cursor: string,
   access?: { resourceId?: string; threadScope?: string; enforceThreadScope?: boolean },
-): Promise<MastraDBMessage | { hint: string; startId: string; endId: string }> {
+): Promise<MastraDBMessage | { hint: string }> {
   const normalized = cursor.trim();
 
   if (!normalized) {
@@ -178,11 +191,12 @@ async function resolveCursorMessage(
     // The cursor wasn't found as a literal message ID. Before falling back to
     // the recall scan, check whether it looks like a range string so we can
     // return a helpful hint instead of a generic "not found" error.
-    const rangeIds = parseRangeFormat(normalized);
-    if (rangeIds) {
+    if (parseRangeFormat(normalized)) {
+      const rangeIds = parseUnambiguousRange(normalized);
       return {
-        hint: `The cursor "${cursor}" looks like a range. Use one of the individual message IDs as the cursor instead: start="${rangeIds.startId}" or end="${rangeIds.endId}".`,
-        ...rangeIds,
+        hint: rangeIds
+          ? `The cursor "${cursor}" looks like a range. Use one of the individual message IDs as the cursor instead: start="${rangeIds.startId}" or end="${rangeIds.endId}".`
+          : `The cursor "${cursor}" looks like a range, but it can't be split into a start and end ID unambiguously. Use one individual message ID from that range as the cursor instead.`,
       };
     }
 
@@ -576,14 +590,7 @@ export async function searchMessagesForResource({
     const observedLine = match.observedAt
       ? `- observed: ${formatTimestamp(match.observedAt)} (${formatRelativeTime(match.observedAt, now, timeZone)})`
       : undefined;
-    // parseRangeFormat drops colons from ambiguous IDs (e.g. "thread-history:<uuid>:<platformId>"),
-    // so check each comma-separated segment before parsing.
-    const rangeSegments = (match.range ?? '')
-      .split(',')
-      .map(s => s.trim())
-      .filter(Boolean);
-    const hasAmbiguousSegment = rangeSegments.some(s => s.split(':').length !== 2);
-    const rangeEndpoints = match.range && !hasAmbiguousSegment ? parseRangeFormat(match.range) : null;
+    const rangeEndpoints = match.range ? parseUnambiguousRange(match.range) : null;
     const sourceLine = rangeEndpoints
       ? `- source: raw messages from ID ${rangeEndpoints.startId} through ID ${rangeEndpoints.endId}`
       : match.range

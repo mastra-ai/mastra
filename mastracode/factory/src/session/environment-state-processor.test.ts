@@ -4,11 +4,13 @@ import { afterEach, describe, expect, it } from 'vitest';
 import {
   __clearSessionEnvironmentsForTests,
   clearSessionEnvironment,
+  clearSessionSandboxNote,
   FactoryEnvironmentStateProcessor,
   peekSessionEnvironmentTeardown,
   recordSessionEnvironment,
   setSessionEnvironmentBuildNote,
   setSessionEnvironmentNote,
+  setSessionSandboxNote,
   updateSessionEnvironmentRepository,
 } from './environment-state-processor.js';
 import type { SessionEnvironmentState } from './environment-state-processor.js';
@@ -309,6 +311,115 @@ describe('FactoryEnvironmentStateProcessor', () => {
     expect(cleared.cacheKey).toBe(first.cacheKey);
     expect(cleared.contents).not.toContain('previous build');
   });
+
+  it('tells a session about its replaced sandbox with or without an environment, until the note is cleared', async () => {
+    const processor = new FactoryEnvironmentStateProcessor();
+    const note = 'Your sandbox now runs on a new VM.';
+    setSessionSandboxNote('sess-1', note);
+
+    const alone = (await processor.computeStateSignal(stateArgs(requestContext()))) as {
+      cacheKey: string;
+      contents: string;
+    };
+    expect(alone).toMatchObject({ id: 'factory-environment', mode: 'snapshot', contents: note });
+    const inWindow = {
+      contextWindow: { hasSnapshot: true },
+      lastSnapshot: { metadata: { state: { cacheKey: alone.cacheKey } } },
+      tracking: { currentCacheKey: alone.cacheKey },
+    };
+    await expect(processor.computeStateSignal(stateArgs(requestContext(), inWindow))).resolves.toBeUndefined();
+
+    recordSessionEnvironment('sess-1', { ...environment, note: 'Boot note.' });
+    const withEnvironment = (await processor.computeStateSignal(stateArgs(requestContext()))) as {
+      cacheKey: string;
+      contents: string;
+    };
+    expect(withEnvironment.contents.endsWith(`\n${note}\nBoot note.`)).toBe(true);
+
+    setSessionSandboxNote('sess-1', null);
+    const cleared = (await processor.computeStateSignal(stateArgs(requestContext()))) as {
+      cacheKey: string;
+      contents: string;
+    };
+    expect(cleared.cacheKey).not.toBe(withEnvironment.cacheKey);
+    expect(cleared.contents).not.toContain('new VM');
+
+    // A note not sent yet survives an idle unload, which clears the state,
+    // and a start that is not a replacement; a retirement drops it.
+    setSessionSandboxNote('sess-1', note);
+    clearSessionEnvironment('sess-1');
+    setSessionSandboxNote('sess-1', null);
+    await expect(processor.computeStateSignal(stateArgs(requestContext()))).resolves.toMatchObject({
+      contents: note,
+    });
+    setSessionSandboxNote('sess-1', note);
+    clearSessionSandboxNote('sess-1');
+    await expect(processor.computeStateSignal(stateArgs(requestContext()))).resolves.toBeUndefined();
+  });
+
+  it('withdraws a note-only snapshot once the note clears, so a later replacement is announced again', async () => {
+    const processor = new FactoryEnvironmentStateProcessor();
+    const note = 'Your sandbox now runs on a new VM.';
+    const signal = (cacheKey?: string) =>
+      processor.computeStateSignal(
+        stateArgs(
+          requestContext(),
+          cacheKey
+            ? {
+                contextWindow: { hasSnapshot: true },
+                lastSnapshot: { metadata: { state: { cacheKey } } },
+                tracking: { currentCacheKey: cacheKey },
+              }
+            : {},
+        ),
+      ) as Promise<{ cacheKey: string; contents: string } | undefined>;
+    // A session that never had a note gets nothing, whatever the window holds.
+    await expect(signal()).resolves.toBeUndefined();
+    await expect(signal('environment:0123456789abcdef')).resolves.toBeUndefined();
+
+    setSessionSandboxNote('sess-1', note);
+    const noted = (await signal())!;
+    setSessionSandboxNote('sess-1', null);
+    const neutral = (await signal(noted.cacheKey))!;
+    expect(neutral.cacheKey).not.toBe(noted.cacheKey);
+    expect(neutral.contents).not.toContain('new VM');
+    await expect(signal(neutral.cacheKey)).resolves.toBeUndefined();
+
+    setSessionSandboxNote('sess-1', note);
+    expect((await signal(neutral.cacheKey))?.contents).toBe(note);
+  });
+
+  it.each([false, true])(
+    'sends a second replacement with the same text while the first is still in the window (environment: %s)',
+    async withEnvironment => {
+      if (withEnvironment) recordSessionEnvironment('sess-1', environment);
+      const processor = new FactoryEnvironmentStateProcessor();
+      const note = 'Your sandbox now runs on a different VM.';
+      const signal = (cacheKey?: string) =>
+        processor.computeStateSignal(
+          stateArgs(
+            requestContext(),
+            cacheKey
+              ? {
+                  contextWindow: { hasSnapshot: true },
+                  lastSnapshot: { metadata: { state: { cacheKey } } },
+                  tracking: { currentCacheKey: cacheKey },
+                }
+              : {},
+          ),
+        ) as Promise<{ cacheKey: string; contents: string } | undefined>;
+
+      setSessionSandboxNote('sess-1', note, 'vm-b');
+      const first = (await signal())!;
+      // The same replacement is not sent twice.
+      await expect(signal(first.cacheKey)).resolves.toBeUndefined();
+
+      setSessionSandboxNote('sess-1', note, 'vm-c');
+      const second = await signal(first.cacheKey);
+      expect(second?.contents).toContain(note);
+      expect(second?.contents).not.toContain('vm-c');
+    },
+  );
 
   it('never renders a token or a clone URL: the state only carries slugs, paths, branches and statuses', async () => {
     recordSessionEnvironment('sess-1', environment);
