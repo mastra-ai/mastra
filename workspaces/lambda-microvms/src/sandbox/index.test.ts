@@ -1136,6 +1136,29 @@ describe('LambdaMicrovmSandbox when the VM ends', () => {
 });
 
 describe('LambdaMicrovmSandbox configuration', () => {
+  it('fails a start with auto-resume and workspace mounts, rather than start without the mounts', async () => {
+    const sandbox = make({ idlePolicy: { autoResumeEnabled: true } });
+    sandbox.mounts.add({
+      '/data': {
+        id: 'fs-1',
+        name: 'TestFS',
+        provider: 's3',
+        status: 'ready',
+        getMountConfig: () => ({ type: 's3', bucket: 'b', region: 'eu-west-1' }),
+      } as never,
+    });
+    await expect(sandbox.start()).rejects.toThrow(/can't be used with workspace mounts/);
+    expect(count('RunMicrovm')).toBe(0);
+  });
+
+  it('refuses to use a VM another process launched with auto-resume when this one has volumes', async () => {
+    // Launched elsewhere for the same id, with auto-resume and no volumes.
+    await make({ idlePolicy: { autoResumeEnabled: true } }).start();
+    const withVolumes = make({ volumes: [{ fileSystemId: 'fs-0abc', mountPath: '/mnt/w' }] });
+    await expect(withVolumes.start()).rejects.toThrow(/MicroVM mvm-1 has autoResumeEnabled on/);
+    expect(aws.vm('mvm-1').state).toBe('RUNNING');
+  });
+
   it('refuses a workspace mount path that shares, sits inside or holds a volume path', async () => {
     const sandbox = make({ volumes: [{ fileSystemId: 'fs-0abc', mountPath: '/mnt/workspace' }] });
     const s3 = {
@@ -1153,7 +1176,7 @@ describe('LambdaMicrovmSandbox configuration', () => {
   it('refuses auto-resume with volumes or workspace mounts, whose checks after a resume AWS would skip', async () => {
     const idlePolicy = { autoResumeEnabled: true };
     expect(() => make({ idlePolicy, volumes: [{ fileSystemId: 'fs-0abc', mountPath: '/mnt/w' }] })).toThrow(
-      /autoResumeEnabled can't be used with volumes/,
+      /can't be used with volumes/,
     );
     const sandbox = make({ idlePolicy });
     await sandbox.start();
@@ -1164,7 +1187,7 @@ describe('LambdaMicrovmSandbox configuration', () => {
       status: 'ready',
       getMountConfig: () => ({ type: 's3', bucket: 'b', region: 'eu-west-1' }),
     } as never;
-    await expect(sandbox.mount(s3, '/data')).rejects.toThrow(/autoResumeEnabled can't be used with workspace mounts/);
+    await expect(sandbox.mount(s3, '/data')).rejects.toThrow(/can't be used with workspace mounts/);
     // Without either, auto-resume is sent as given.
     expect(aws.runInputs[0]?.idlePolicy?.autoResumeEnabled).toBe(true);
   });

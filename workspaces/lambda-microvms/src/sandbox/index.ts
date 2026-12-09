@@ -354,9 +354,7 @@ export class LambdaMicrovmSandbox extends MastraSandbox {
           )
         : processRegistry);
     if (options.volumes && this.idle.autoResumeEnabled) {
-      throw new Error(
-        `Sandbox ${this.id}: idlePolicy.autoResumeEnabled can't be used with volumes: AWS would resume the VM without the sandbox checking its volumes are still mounted`,
-      );
+      throw this.#autoResumeError('volumes');
     }
     if (options.volumes) {
       this.#volumes = new S3FilesVolumes({
@@ -468,6 +466,7 @@ export class LambdaMicrovmSandbox extends MastraSandbox {
 
   async #start(options?: SandboxStartOptions): Promise<SandboxStartResult> {
     const signal = options?.abortSignal;
+    if (this.idle.autoResumeEnabled && this.mounts.entries.size) throw this.#autoResumeError('workspace mounts');
     // One that still can't be ended stays for the next try: it doesn't hold up this start.
     await this.#endUnrecorded();
     const record = await this.lookup();
@@ -498,6 +497,12 @@ export class LambdaMicrovmSandbox extends MastraSandbox {
     this.processes.resumeReaders();
     const endpoint = this._endpoint;
     if (!endpoint) throw new SandboxNotReadyError(this.id);
+    // A VM another process launched with auto-resume on: AWS would resume it unseen, skipping the checks after a resume.
+    if (outcome === 'connected' && (this.#volumes || this.mounts.entries.size)) {
+      if ((await this.describe(endpoint.target.microvmId)).autoResume) {
+        throw this.#autoResumeError(this.#volumes ? 'volumes' : 'workspace mounts', endpoint.target.microvmId);
+      }
+    }
     // Every start (a new VM, a resume, another process's VM) checks the mounts again: the base class mounts the pending
     // ones once this returns, and each mount() finds a live one in place or mounts it again (a suspend can leave a
     // FUSE or S3 Files mount stale). Commands go to the endpoint directly: the sandbox is not 'running' until this returns.
@@ -890,6 +895,12 @@ export class LambdaMicrovmSandbox extends MastraSandbox {
     await this.registry.delete(this.id, microvmId).catch(() => {});
   }
 
+  #autoResumeError(what: string, vm?: string): Error {
+    return new Error(
+      `Sandbox ${this.id}: ${vm ? `MicroVM ${vm} has` : 'idlePolicy has'} autoResumeEnabled on, which can't be used with ${what}: AWS would resume the VM without the sandbox checking them`,
+    );
+  }
+
   /**
    * End the VMs a start could neither record nor end; one that still can't be ended is kept for the next try, and
    * returned.
@@ -969,7 +980,7 @@ export class LambdaMicrovmSandbox extends MastraSandbox {
 
   private async describe(
     microvmId: string,
-  ): Promise<{ state: string; imageArn?: string; imageVersion?: string; stateReason?: string }> {
+  ): Promise<{ state: string; imageArn?: string; imageVersion?: string; stateReason?: string; autoResume?: boolean }> {
     try {
       const r = await this.client.send(new GetMicrovmCommand({ microvmIdentifier: microvmId }));
       return {
@@ -977,6 +988,7 @@ export class LambdaMicrovmSandbox extends MastraSandbox {
         imageArn: r.imageArn,
         imageVersion: r.imageVersion,
         stateReason: r.stateReason,
+        autoResume: r.idlePolicy?.autoResumeEnabled,
       };
     } catch (e) {
       if (errorName(e) === 'ResourceNotFoundException') return { state: 'TERMINATED' };
@@ -1151,9 +1163,7 @@ export class LambdaMicrovmSandbox extends MastraSandbox {
     const volume = this.#volumes?.paths.find(p => overlaps(p, mountPath));
     if (volume) throw new Error(`Invalid mount path: ${mountPath} overlaps the volume at ${volume}.`);
     if (this.idle.autoResumeEnabled) {
-      throw new Error(
-        `Sandbox ${this.id}: idlePolicy.autoResumeEnabled can't be used with workspace mounts: AWS would resume the VM without the sandbox checking its mounts`,
-      );
+      throw this.#autoResumeError('workspace mounts');
     }
     const endpoint = await this.endpoint();
     const ctx = this.mountContext(endpoint);

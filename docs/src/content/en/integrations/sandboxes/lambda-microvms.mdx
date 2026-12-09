@@ -416,7 +416,7 @@ Lambda MicroVMs suspends a VM that has had no traffic through its endpoint for `
 
 - `maxIdleDurationSeconds`: 300 (5 minutes).
 - `suspendedDurationSeconds`: the VM's `maximumDurationInSeconds`. A stopped VM keeps its memory and disk until its lifetime ends.
-- `autoResumeEnabled`: `false`. The provider resumes a VM itself when a call needs it. With auto-resume on, any request to the endpoint resumes the VM, and the provider logs a warning. AWS then resumes the VM without the provider's checks after a resume, so a sandbox with `volumes` or workspace mounts refuses auto-resume.
+- `autoResumeEnabled`: `false`. The provider resumes a VM itself when a call needs it. With auto-resume on, any request to the endpoint resumes the VM, and the provider logs a warning. AWS then resumes the VM without the provider's checks after a resume, so a sandbox with `volumes` or workspace mounts can't use it: the constructor throws for `volumes`, and `start()` and `mount()` throw for workspace mounts, as does a start that finds a VM another process launched with auto-resume on.
 
 ```typescript
 const sandbox = new LambdaMicrovmSandbox({

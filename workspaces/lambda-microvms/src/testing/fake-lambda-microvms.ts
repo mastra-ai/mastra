@@ -250,6 +250,8 @@ export interface FakeVm extends LocalSandboxd {
    * APP_INVALID_RESPONSE) while the VM stays RUNNING: as when the app took the request and then failed or hung.
    */
   badGatewayAfterDelivery?: (method: string, path: string) => boolean;
+  /** The idle policy RunMicrovm was given, which GetMicrovm reports. */
+  idlePolicy?: Record<string, unknown>;
   /** The next ResumeMicrovm is accepted, but a suspend from outside lands right after it: the VM stays SUSPENDED. */
   loseNextResume?: boolean;
 }
@@ -491,6 +493,7 @@ export function createFakeLambdaMicrovms(options: FakeLambdaMicrovmsOptions = {}
             state: 'PENDING',
             imageArn: image.startsWith('arn:') ? image : FAKE_IMAGE_ARN,
             imageVersion: (cmd.input.imageVersion as string | undefined) ?? '1',
+            idlePolicy: cmd.input.idlePolicy as Record<string, unknown> | undefined,
             resuming: false,
             staleReads: 0,
             servers: [],
@@ -513,7 +516,12 @@ export function createFakeLambdaMicrovms(options: FakeLambdaMicrovmsOptions = {}
           const v = vm(cmd.input.microvmIdentifier);
           const stale = v.staleReads > 0 && (v.state === 'SUSPENDING' || v.state === 'SUSPENDED');
           if (stale) v.staleReads--;
-          return { state: stale ? 'RUNNING' : v.state, imageArn: v.imageArn, imageVersion: v.imageVersion };
+          return {
+            state: stale ? 'RUNNING' : v.state,
+            imageArn: v.imageArn,
+            imageVersion: v.imageVersion,
+            idlePolicy: v.idlePolicy,
+          };
         }
         case 'CreateMicrovmAuthToken': {
           vm(cmd.input.microvmIdentifier);
