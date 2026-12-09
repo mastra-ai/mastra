@@ -305,9 +305,8 @@ async function sendNotificationSummary({
   const result = await sendNotificationSignalToAgent(agent, signal, target);
   // `accepted` rejects when the signal could not be routed/started; let it
   // propagate so the caller records the notifications as failed deliveries.
-  const accepted = await result.accepted;
+  await result.accepted;
   await result.persisted;
-  if (accepted?.action === 'blocked' || accepted?.action === 'discard') return null;
 
   const updatedRecords: NotificationRecord[] = [];
   for (const record of records) {
@@ -317,10 +316,6 @@ async function sendNotificationSummary({
         threadId: record.threadId,
         summaryAt: null,
         summarySignalId: result.signal.id,
-        // Summary-only delivery is complete; explicit reads can still expand its details.
-        ...((record.priority === 'low' || record.priority === 'medium') && record.deliverAt == null
-          ? { status: 'seen' as const }
-          : {}),
         lastDeliveryAttemptAt: now,
       }),
     );

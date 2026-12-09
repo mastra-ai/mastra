@@ -108,6 +108,12 @@ The generated tool has the id `notification-inbox` and accepts these input field
     description: 'Search query. Required when `action` is `search`.',
   },
   {
+    name: 'cursor',
+    type: '{ updatedAt: string; id: string }',
+    isOptional: true,
+    description: "Pass the previous page's nextCursor to fetch older records with the same filters.",
+  },
+  {
     name: 'limit',
     type: 'number',
     isOptional: true,
@@ -121,7 +127,7 @@ The generated tool has the id `notification-inbox` and accepts these input field
 | Action | Description |
 | - | - |
 | `list` | Returns matching notifications. Without `status`, returns pending, delivered, and failed notifications and marks them seen. |
-| `read` | Expands the latest summary in context unless `id` or `status` selects other records. Delivers readable contents as signals and marks delivered records as seen. |
+| `read` | Without `id`, returns a page like `list`. With `id`, delivers that record's full contents as a signal. |
 | `markSeen` | Marks one notification as seen. |
 | `dismiss` | Marks one notification as dismissed. |
 | `archive` | Marks one notification as archived. |
@@ -129,8 +135,8 @@ The generated tool has the id `notification-inbox` and accepts these input field
 
 A notification is `failed` when Mastra ran out of delivery attempts for it. The default `list` includes failed notifications. Any `list` or `search` that returns a failed notification shows it with `status: 'failed'` and its `lastDeliveryError`, then marks it seen, so later lists don't repeat it. Filtering by `status: 'failed'` finds the notification only until it's first returned; after that it's `seen`, and `deliveryAttempts` and `lastDeliveryError` stay on the record.
 
-Summary-only low/medium records become `seen` once their summary is accepted and persisted. High-priority records and records scheduled for full delivery stay `pending`. The default `list` excludes summarized records already marked `seen`. Use `status: 'seen'` to find them.
+`list`, `search`, and `read` without `id` return newest-first pages ordered by `updatedAt`, then ID. Each page defaults to 20 records and includes `hasMore`, `nextCursor`, and `markedSeen`. Viewing a page marks its unread records seen, but summary delivery alone leaves them unread. If acknowledgement fails, the page still returns with `markedSeen: 0`.
 
-After a `<notification-summary>`, `read` without `id` or `status` expands only the latest summary in context, including its unexpanded `seen` records. Repeated reads page through that summary and stop when it's exhausted. They don't fall back to unrelated unread records. With no summary in context, the default read selects pending and delivered records.
+Pass `nextCursor` as `cursor` with the same filters to fetch older records. `nextCursor` is `null` when no more records remain. The cursor uses timestamps from before acknowledgement. Pages aren't a snapshot: concurrent updates can move unvisited records ahead of the cursor. Start again without a cursor to see those records or new arrivals.
 
-Supply `id` or `status` to select other records. Pending, delivered, and unexpanded summarized `seen` records are readable. Their contents arrive as notification signals instead of normal tool output. Failed records aren't readable.
+Use `read` with an `id` from a page to deliver that record's full contents as a notification signal. Pending, delivered, and seen records can be expanded. Failed records must first be viewed on a page, which marks them seen. Dismissed, archived, and discarded records aren't expanded. A record with a recorded `deliveredSignalId` isn't delivered again.

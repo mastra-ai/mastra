@@ -12135,7 +12135,6 @@ export class Agent<
           let summaryAccepted: SendAgentSignalAccepted<OUTPUT>;
           try {
             summaryAccepted = await result.accepted;
-            await result.persisted;
           } catch (error) {
             const failed = await notifications.updateNotification({
               id: updated.id,
@@ -12150,13 +12149,10 @@ export class Agent<
             results.push({ record: failed, decision });
             continue;
           }
-          // A high-priority summary must still leave its full delivery pending.
-          // Summary-only records can finish once their summary is durable, even without a wake.
-          if (
-            summaryAccepted.action === 'blocked' ||
-            summaryAccepted.action === 'discard' ||
-            (summaryAccepted.action === 'persist' && updated.priority === 'high')
-          ) {
+          // The routing policy can resolve to `persist`/`discard` (no run, no
+          // delivery). Only stamp `summarySignalId` when a run actually picked
+          // the signal up (`wake`/`deliver`).
+          if (summaryAccepted.action === 'persist' || summaryAccepted.action === 'discard') {
             results.push({
               record: updated,
               decision,
@@ -12170,9 +12166,6 @@ export class Agent<
             id: updated.id,
             threadId: updated.threadId,
             summarySignalId: result.signal.id,
-            ...((updated.priority === 'low' || updated.priority === 'medium') && updated.deliverAt == null
-              ? { status: 'seen' as const }
-              : {}),
           });
           results.push({
             record: summarized,

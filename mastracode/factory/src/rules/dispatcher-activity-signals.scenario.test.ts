@@ -261,9 +261,7 @@ describe('scenario: source activity reaches the card session as pointers', () =>
     expect(factory.prompts).toEqual([]);
     expect((await factory.decisions()).map(entry => entry.status)).toEqual(['succeeded']);
     const [record] = await factory.notifications();
-    expect(record).toMatchObject({ kind: 'source-activity', status: 'seen' });
-    expect(record?.summarySignalId).toEqual(expect.any(String));
-    expect(record?.deliveredSignalId).toBeUndefined();
+    expect(record).toMatchObject({ kind: 'source-activity', status: 'pending' });
     expect(record?.summary).toMatch(/^New comment by @\S+ .*on (acme\/repo|group\/project)#42: https:/);
 
     // The next run, started by a person, is told the notification is waiting.
@@ -292,7 +290,7 @@ describe('scenario: source activity reaches the card session as pointers', () =>
     expect((await factory.decisions()).map(entry => entry.status)).toEqual(['succeeded']);
   });
 
-  it('coalesces busy-session comments and acknowledges their persisted summary', async () => {
+  it('keeps comments that arrive while the session is busy as one pending notification that counts them', async () => {
     const factory = await mountFactory();
     factory.holdNextRun();
     void factory.session.sendMessage({ content: 'keep working' }).catch(() => {});
@@ -306,8 +304,7 @@ describe('scenario: source activity reaches the card session as pointers', () =>
     expect(records).toHaveLength(1);
     expect(records[0]).toMatchObject({
       kind: 'source-activity',
-      status: 'seen',
-      summarySignalId: expect.any(String),
+      status: 'pending',
       coalescedCount: 2,
       summary: `New comment by @maintainer on acme/repo#42: ${COMMENT_URL}`,
     });

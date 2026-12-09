@@ -169,7 +169,14 @@ export class InMemoryNotificationsStorage extends NotificationsStorage {
           record.kind.toLowerCase().includes(search) ||
           record.source.toLowerCase().includes(search),
       )
-      .sort((a, b) => b.updatedAt.getTime() - a.updatedAt.getTime());
+      .filter(record => {
+        if (!input.cursor) return true;
+        const delta = record.updatedAt.getTime() - input.cursor.updatedAt.getTime();
+        return delta < 0 || (delta === 0 && Buffer.compare(Buffer.from(record.id), Buffer.from(input.cursor.id)) < 0);
+      })
+      .sort(
+        (a, b) => b.updatedAt.getTime() - a.updatedAt.getTime() || Buffer.compare(Buffer.from(b.id), Buffer.from(a.id)),
+      );
     return results.slice(0, input.limit ?? results.length).map(cloneRecord);
   }
 

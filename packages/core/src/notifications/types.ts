@@ -94,6 +94,8 @@ export type ListNotificationsInput = {
   agentId?: string;
   search?: string;
   limit?: number;
+  /** Return records strictly older than this updatedAt/id pair, ordered by binary ID descending on ties. */
+  cursor?: { updatedAt: Date; id: string };
 };
 
 export type ListDueNotificationsInput = {

@@ -491,7 +491,7 @@ describe('Agent signals: state and notification signals', () => {
     expect(result.signal).toMatchObject({ type: 'notification', tagName: 'notification-summary' });
     expect(result.decision).toMatchObject({ action: 'summarize', reason: 'test-medium-summary-now' });
     expect(result.record).toMatchObject({
-      status: 'seen',
+      status: 'pending',
       summaryAt: undefined,
       summarySignalId: result.signal?.id,
     });
@@ -728,7 +728,7 @@ describe('Agent signals: state and notification signals', () => {
     expect(medium.signal).toMatchObject({ type: 'notification', tagName: 'notification-summary' });
     expect(medium.decision).toMatchObject({ action: 'summarize', reason: 'active-batch-summary' });
     expect(medium.record).toMatchObject({
-      status: 'seen',
+      status: 'pending',
       deliveryReason: 'active-batch-summary',
       summarySignalId: medium.signal?.id,
     });
@@ -941,7 +941,7 @@ describe('Agent signals: state and notification signals', () => {
     await expect(
       notifications.getNotification({ threadId: 'priority-dispatch-thread', id: 'medium-ci-pending' }),
     ).resolves.toMatchObject({
-      status: 'seen',
+      status: 'pending',
       summaryAt: undefined,
       summarySignalId: dispatchResult.signals[1]?.id,
     });
@@ -1037,7 +1037,7 @@ describe('Agent signals: state and notification signals', () => {
     await expect(
       notifications.getNotification({ threadId: 'medium-active-thread', id: 'medium-active-notification' }),
     ).resolves.toMatchObject({
-      status: 'seen',
+      status: 'pending',
       summaryAt: undefined,
       summarySignalId: dispatchResult.signals[0]?.id,
     });
@@ -1110,7 +1110,7 @@ describe('Agent signals: state and notification signals', () => {
     await expect(
       notifications.getNotification({ threadId: 'notification-thread', id: result.record.id }),
     ).resolves.toMatchObject({
-      status: 'seen',
+      status: 'pending',
       summaryAt: undefined,
       summarySignalId: dispatchResult.signals[0]?.id,
     });
@@ -1281,7 +1281,7 @@ describe('Agent signals: state and notification signals', () => {
     await expect(
       notifications.getNotification({ threadId: 'notification-thread', id: result.record.id }),
     ).resolves.toMatchObject({
-      status: 'seen',
+      status: 'pending',
       summaryAt: undefined,
       summarySignalId: dispatchResult.signals[0]?.id,
     });
@@ -1344,7 +1344,7 @@ describe('Agent signals: state and notification signals', () => {
       model: createTextStreamModel('notification response'),
       notifications: {
         deliveryPolicy: {
-          default: { action: 'summarize', summaryAt: new Date(Date.now() + 60_000) },
+          default: { action: 'summarize', summaryAt: new Date('2026-05-30T12:00:00Z') },
         },
       },
     });

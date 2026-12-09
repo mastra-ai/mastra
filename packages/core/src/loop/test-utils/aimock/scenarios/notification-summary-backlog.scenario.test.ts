@@ -11,7 +11,7 @@ import { createSharedAgent, describeForAllEngines, runLoopScenario, useLoopScena
 describeForAllEngines('notification summary backlog', engine => {
   const getMock = useLoopScenarioAimock();
 
-  it('expands the persisted summary without replaying older or newer unread records', async () => {
+  it('views only the newest page and leaves summarized older records unread', async () => {
     const storage = new InMemoryNotificationsStorage();
     const memory = new MockMemory();
     const shared = await createSharedAgent(getMock(), {
@@ -29,6 +29,7 @@ describeForAllEngines('notification summary backlog', engine => {
       storage.createNotification({
         ...target,
         id,
+        createdAt: id === 'LATER' ? new Date(Date.now() + 1000) : new Date(),
         priority: 'low',
         source: 'test',
         kind: 'update',
@@ -45,7 +46,7 @@ describeForAllEngines('notification summary backlog', engine => {
     const now = new Date();
     await storage.updateNotification({ ...target, id: current.id, summaryAt: now });
     await dispatchDueNotifications({ storage, mastra: shared.mastra, now });
-    expect(await storage.getNotification({ ...target, id: current.id })).toMatchObject({ status: 'seen' });
+    expect(await storage.getNotification({ ...target, id: current.id })).toMatchObject({ status: 'pending' });
     await create('LATER');
 
     const { requests, output } = await runLoopScenario({
@@ -55,27 +56,28 @@ describeForAllEngines('notification summary backlog', engine => {
       memory,
       threadId: target.threadId,
       resourceId: target.resourceId,
-      prompt: 'Read the latest notification summary.',
+      prompt: 'Read the newest notification page.',
       stopWhen: stepCountIs(3),
       fixtures: llm => {
         llm.on(
-          { endpoint: 'chat', predicate: req => !JSON.stringify(req).includes('DETAIL_CURRENT') },
+          { endpoint: 'chat', predicate: req => !JSON.stringify(req).includes('DETAIL_LATER') },
           {
-            toolCalls: [{ id: 'read-summary', name: 'notification_inbox', arguments: { action: 'read' } }],
+            toolCalls: [{ id: 'read-summary', name: 'notification_inbox', arguments: { action: 'read', limit: 1 } }],
           },
         );
         llm.on(
-          { endpoint: 'chat', predicate: req => JSON.stringify(req).includes('DETAIL_CURRENT') },
+          { endpoint: 'chat', predicate: req => JSON.stringify(req).includes('DETAIL_LATER') },
           { content: 'Read current notification.' },
         );
       },
     });
     expect(await output.text, JSON.stringify(requests)).toContain('Read current notification.');
     const modelInput = JSON.stringify(requests);
-    expect(modelInput).toContain('DETAIL_CURRENT');
+    expect(modelInput).toContain('DETAIL_LATER');
     expect(modelInput).not.toContain('DETAIL_OLD');
-    expect(modelInput).not.toContain('DETAIL_LATER');
+    expect(modelInput).not.toContain('DETAIL_CURRENT');
     expect(await storage.getNotification({ ...target, id: old.id })).toMatchObject({ status: 'pending' });
-    expect(await storage.getNotification({ ...target, id: 'LATER' })).toMatchObject({ status: 'pending' });
+    expect(await storage.getNotification({ ...target, id: 'LATER' })).toMatchObject({ status: 'seen' });
+    expect((await storage.getNotification({ ...target, id: 'LATER' }))?.deliveredSignalId).toBeUndefined();
   });
 });

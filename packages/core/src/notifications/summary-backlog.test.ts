@@ -1,4 +1,5 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest';
+import { z } from 'zod/v4';
 import { createTextStreamModel } from '../agent/__tests__/signals-test-utils';
 import { Agent } from '../agent/agent';
 import { agentThreadStreamRuntime } from '../agent/thread-stream-runtime';
@@ -6,13 +7,10 @@ import { Mastra } from '../mastra';
 import { MockMemory } from '../memory/mock';
 import { MastraCompositeStore } from '../storage/base';
 import type { ToolExecutionContext } from '../tools/types';
-import { dispatchDueNotifications } from './dispatcher';
-import { createNotificationSummarySignal, summarizeNotifications } from './signals';
 import { InMemoryNotificationsStorage } from './storage';
 import { createNotificationInboxTool } from './tool';
 
 const target = { threadId: 'thread-1', resourceId: 'resource-1', agentId: 'agent-1' };
-
 async function fixture() {
   const storage = new InMemoryNotificationsStorage();
   const memory = new MockMemory();
@@ -30,6 +28,8 @@ async function fixture() {
     logger: false,
   });
   const sendSignal = vi.spyOn(agent, 'sendSignal');
+  const context = { mastra, agent: target } as unknown as ToolExecutionContext;
+  const tool = createNotificationInboxTool({ storage });
   const create = (id: string) =>
     storage.createNotification({
       ...target,
@@ -38,75 +38,89 @@ async function fixture() {
       source: 'github',
       kind: 'update',
       summary: id,
+      createdAt: new Date('2026-01-01'),
     });
-  return { storage, sendSignal, mastra, create };
+  return { storage, sendSignal, context, tool, create };
 }
 
-describe('notification summary backlog', () => {
+describe('notification inbox pages', () => {
   beforeEach(() => agentThreadStreamRuntime.resetForTests());
-  it('expands only the latest summary, not old backlog or later arrivals', async () => {
-    const { storage, sendSignal, mastra, create } = await fixture();
-    const old = await create('old');
-    const oldSummary = createNotificationSummarySignal(summarizeNotifications([old]));
-    await storage.updateNotification({ ...target, id: old.id, summarySignalId: oldSummary.id });
-    const current = await create('current');
-    const currentSummary = createNotificationSummarySignal(summarizeNotifications([current]));
-    await storage.updateNotification({ ...target, id: current.id, summarySignalId: currentSummary.id });
-    await create('later');
-    const tool = createNotificationInboxTool({ storage });
-    const context = {
-      mastra,
-      agent: { ...target, getMessages: () => [oldSummary.toDBMessage(target), currentSummary.toDBMessage(target)] },
-    } as unknown as ToolExecutionContext;
-
-    await tool.execute!({ action: 'read' }, context);
-    expect(sendSignal.mock.calls.map(([signal]) => signal.metadata.notification.recordId)).toEqual(['current']);
-    sendSignal.mockClear();
-    await tool.execute!({ action: 'read' }, context);
-    expect(sendSignal).not.toHaveBeenCalled();
-    expect(await storage.getNotification({ ...target, id: 'old' })).toMatchObject({ status: 'pending' });
-    expect(await storage.getNotification({ ...target, id: 'later' })).toMatchObject({ status: 'pending' });
-  });
-
-  it('pages a summary without falling back to old backlog after it is exhausted', async () => {
-    const { storage, sendSignal, mastra, create } = await fixture();
-    const records = await Promise.all(['one', 'two', 'three'].map(create));
-    const summary = createNotificationSummarySignal(summarizeNotifications(records));
-    for (const record of records) {
-      await storage.updateNotification({ ...target, id: record.id, status: 'seen', summarySignalId: summary.id });
+  it('rejects malformed cursors and blank explicit IDs instead of reading a page', async () => {
+    const { tool } = await fixture();
+    const schema = tool.inputSchema as z.ZodType;
+    for (const cursor of [
+      {},
+      { id: 'a' },
+      { updatedAt: 'bad', id: 'a' },
+      { updatedAt: '2026-01-01T00:00:00.000Z', id: '' },
+    ]) {
+      expect(schema.safeParse({ action: 'read', cursor }).success).toBe(false);
     }
-    await create('unrelated');
-    const tool = createNotificationInboxTool({ storage });
-    const context = {
-      mastra,
-      agent: { ...target, getMessages: () => [summary.toDBMessage(target)] },
-    } as unknown as ToolExecutionContext;
-    for (let page = 0; page < 4; page++) await tool.execute!({ action: 'read', limit: 1 }, context);
-    expect(sendSignal.mock.calls.map(([signal]) => signal.metadata.notification.recordId)).toEqual([
-      'one',
-      'two',
-      'three',
-    ]);
+    for (const id of ['', '   ']) expect(schema.safeParse({ action: 'read', id }).success).toBe(false);
+    expect(
+      schema.safeParse({ action: 'read', cursor: { updatedAt: '2026-01-01T00:00:00.000Z', id: 'a' } }).success,
+    ).toBe(true);
   });
-
-  it('removes durably summarized low records from unread while retaining expandable details', async () => {
-    const { storage, sendSignal, mastra, create } = await fixture();
-    const record = await create('low');
-    const now = new Date();
-    await storage.updateNotification({ ...target, id: record.id, summaryAt: now });
-    const result = await dispatchDueNotifications({ storage, mastra, now });
-    expect(result.signals).toHaveLength(1);
-    expect(await storage.getNotification({ ...target, id: record.id })).toMatchObject({
-      status: 'seen',
-      summarySignalId: result.signals[0]!.id,
+  it('returns a bounded newest page without replaying detail signals or acknowledging lookahead', async () => {
+    const { storage, sendSignal, context, tool, create } = await fixture();
+    for (const id of ['a', 'b', 'c']) await create(id);
+    const result = await tool.execute!({ action: 'read', limit: 2 }, context);
+    expect(result).toMatchObject({
+      notifications: [
+        { id: 'c', status: 'seen' },
+        { id: 'b', status: 'seen' },
+      ],
+      hasMore: true,
+      markedSeen: 2,
+      nextCursor: { updatedAt: '2026-01-01T00:00:00.000Z', id: 'b' },
     });
-    expect(await storage.listNotifications({ threadId: target.threadId, status: 'pending' })).toEqual([]);
-    sendSignal.mockClear();
-    const tool = createNotificationInboxTool({ storage });
-    await tool.execute!({ action: 'read' }, {
-      mastra,
-      agent: { ...target, getMessages: () => [result.signals[0]!.toDBMessage(target)] },
-    } as unknown as ToolExecutionContext);
-    expect(sendSignal.mock.calls.map(([signal]) => signal.metadata.notification.recordId)).toEqual(['low']);
+    expect(sendSignal).not.toHaveBeenCalled();
+    expect(await storage.getNotification({ ...target, id: 'a' })).toMatchObject({ status: 'pending' });
+  });
+  it('pages all-status search through acknowledgement updates and timestamp ties', async () => {
+    const { context, tool, create } = await fixture();
+    for (const id of ['a', 'Z', '-', 'b']) await create(id);
+    const first = await tool.execute!({ action: 'search', query: 'update', limit: 2 }, context);
+    expect(first).toMatchObject({
+      notifications: [{ id: 'b' }, { id: 'a' }],
+      nextCursor: { updatedAt: '2026-01-01T00:00:00.000Z', id: 'a' },
+    });
+    const second = await tool.execute!(
+      { action: 'search', query: 'update', limit: 2, cursor: { updatedAt: '2026-01-01T00:00:00.000Z', id: 'a' } },
+      context,
+    );
+    expect(second).toMatchObject({ notifications: [{ id: 'Z' }, { id: '-' }], hasMore: false, nextCursor: null });
+  });
+  it('expands an explicitly selected seen item without requiring a summary and only once', async () => {
+    const { context, tool, create, sendSignal } = await fixture();
+    await create('detail');
+    await tool.execute!({ action: 'list' }, context);
+    await tool.execute!({ action: 'read', id: 'detail' }, context);
+    await tool.execute!({ action: 'read', id: 'detail' }, context);
+    expect(sendSignal.mock.calls.map(([signal]) => signal.metadata.notification.recordId)).toEqual(['detail']);
+  });
+  it('expands a failed item after page viewing without expanding terminal items', async () => {
+    const { storage, context, tool, create, sendSignal } = await fixture();
+    await create('failed');
+    await storage.updateNotification({ ...target, id: 'failed', status: 'failed' });
+    for (const status of ['dismissed', 'archived', 'discarded'] as const) {
+      await create(status);
+      await storage.updateNotification({ ...target, id: status, status });
+      await tool.execute!({ action: 'read', id: status }, context);
+    }
+    await tool.execute!({ action: 'list' }, context);
+    await tool.execute!({ action: 'read', id: 'failed' }, context);
+    expect(sendSignal.mock.calls.map(([signal]) => signal.metadata.notification.recordId)).toEqual(['failed']);
+  });
+  it('returns a page without claiming acknowledgement when the storage update fails', async () => {
+    const { storage, context, tool, create, sendSignal } = await fixture();
+    await create('unseen');
+    vi.spyOn(storage, 'updateNotificationsStatus').mockRejectedValue(new Error('storage unavailable'));
+    expect(await tool.execute!({ action: 'read' }, context)).toMatchObject({
+      notifications: [{ id: 'unseen', status: 'pending' }],
+      markedSeen: 0,
+    });
+    expect(sendSignal).not.toHaveBeenCalled();
+    expect(await storage.getNotification({ ...target, id: 'unseen' })).toMatchObject({ status: 'pending' });
   });
 });

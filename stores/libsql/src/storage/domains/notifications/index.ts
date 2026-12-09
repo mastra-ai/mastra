@@ -285,11 +285,16 @@ export class NotificationsLibSQL extends NotificationsStorage {
       args.push(search, search);
     }
 
+    if (input.cursor) {
+      const timestamp = input.cursor.updatedAt.toISOString();
+      conditions.push('("updatedAt" < ? OR ("updatedAt" = ? AND "id" COLLATE BINARY < ?))');
+      args.push(timestamp, timestamp, input.cursor.id);
+    }
     const limit = input.limit ? ' LIMIT ?' : '';
     if (input.limit) args.push(input.limit);
 
     const result = await this.#client.execute({
-      sql: `SELECT ${buildSelectColumns(TABLE_NOTIFICATIONS)} FROM "${TABLE_NOTIFICATIONS}" WHERE ${conditions.join(' AND ')} ORDER BY "updatedAt" DESC${limit}`,
+      sql: `SELECT ${buildSelectColumns(TABLE_NOTIFICATIONS)} FROM "${TABLE_NOTIFICATIONS}" WHERE ${conditions.join(' AND ')} ORDER BY "updatedAt" DESC, "id" COLLATE BINARY DESC${limit}`,
       args,
     });
 

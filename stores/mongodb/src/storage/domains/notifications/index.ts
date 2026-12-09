@@ -292,8 +292,18 @@ export class NotificationsMongoDB extends NotificationsStorage {
       filter.$or = [{ summary: { $regex: search, $options: 'i' } }, { kind: { $regex: search, $options: 'i' } }];
     }
 
+    if (input.cursor) {
+      filter.$and = [
+        {
+          $or: [
+            { updatedAt: { $lt: input.cursor.updatedAt } },
+            { updatedAt: input.cursor.updatedAt, id: { $lt: input.cursor.id } },
+          ],
+        },
+      ];
+    }
     const collection = await this.getCollection();
-    const cursor = collection.find(filter).sort({ updatedAt: -1 });
+    const cursor = collection.find(filter).collation({ locale: 'simple' }).sort({ updatedAt: -1, id: -1 });
     if (input.limit) cursor.limit(input.limit);
     const rows = await cursor.toArray();
     return rows.map(row => rowToNotification(row));
