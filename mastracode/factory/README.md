@@ -1666,6 +1666,8 @@ Every caller gets one of three levels, in the web UI and over this endpoint alik
 
 A reader can make `GET` requests, mark their own attention items read, archived or restored, mark them all read, dry-run intake, and send the web UI's activity telemetry. A person who reads can open a session to watch it. A `factory:read` key can't open one, since opening can start a session or a thread; it watches through the session's `GET` routes. Readers can't connect GitHub or Linear. Anything else answers `403 { "error": "read_only" }`. Over this endpoint they get the lookup tools alone (`factory_list_work_items`, `factory_inspect_work_item`, `factory_list_attention`, `factory_list_audit_events`, `search`, `fetch`). With the Factory's MCP endpoint off, they can't use Mastra's built-in MCP server at `/api/mcp`. `GET /auth/me` reports `user.access` as `read`, `write` or `admin`.
 
+In the web UI, **Connect the MCP server** at the bottom of the sidebar opens a page with this Factory's endpoint URL, copyable setup for Claude Code, Codex, Cursor, Claude, ChatGPT and other clients, and the tools it offers. `GET /web/config/mcp` returns the same URL and tool list to a signed-in user, and answers `404` when the endpoint isn't served.
+
 To connect a client:
 
 - **Claude** (claude.ai and Claude Desktop): open **Settings → Connectors → Add custom connector**, paste the endpoint URL, then sign in when asked. Claude connects from Anthropic's servers, so the Factory must be reachable over public HTTPS.

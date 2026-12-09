@@ -22,6 +22,7 @@ export type { AvailableModelsFilter } from '@mastra/react/hooks/factory';
 
 export const queryKeys = {
   serverFeatures: () => ['server-features'] as const,
+  mcpSetup: () => ['mcp-setup'] as const,
   serverVersions: () => ['server-versions'] as const,
   serverStatus: () => ['server-status'] as const,
   factoryAuth: () => ['factory-auth'] as const,
