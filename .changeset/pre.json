@@ -231,8 +231,10 @@
     "gateway-credits-status-studio",
     "gentle-bottles-try",
     "great-rabbits-bathe",
+    "hot-files-chew",
     "judge-reads-truth",
     "major-weeks-wear",
+    "new-candies-yell",
     "openai-service-tier-cost",
     "pin-session-root-live-state",
     "platform-template-build-logs",
@@ -245,6 +247,8 @@
     "quiet-owls-answer",
     "quiet-tuples-relax",
     "reject-messages-wrapper-input",
+    "repo-marker-in-last-step-e2b",
+    "repo-marker-in-last-step-platform-workspace",
     "repo-results-in-build-log",
     "reserved-auto-approve-metadata",
     "session-auto-approve-persists",
@@ -253,6 +257,8 @@
     "strict-google-usage-metadata",
     "tired-eyes-run",
     "validate-mastra-org-id",
-    "wacky-houses-unite"
+    "wacky-houses-unite",
+    "workspace-marker-in-last-step-docker",
+    "workspace-setup-step-status"
   ]
 }

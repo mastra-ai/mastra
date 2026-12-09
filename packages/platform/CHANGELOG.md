@@ -1,5 +1,12 @@
 # @mastra/platform
 
+## 0.4.1-alpha.1
+
+### Patch Changes
+
+- Updated dependencies [[`978a71e`](https://github.com/mastra-ai/mastra/commit/978a71e47c9a0960c836dd129c4af4b52da97fbc)]:
+  - @mastra/platform-workspace@2.0.1-alpha.1
+
 ## 0.4.1-alpha.0
 
 ### Patch Changes

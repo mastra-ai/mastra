@@ -1,5 +1,29 @@
 # @mastra/playground-ui
 
+## 74.0.0-alpha.1
+
+### Minor Changes
+
+- Added `ToolApprovalCard`, a card for a tool call waiting on a person, and `toolApproval` on `AgentChatFeatures` so a chat host can choose it. The host can rename the decisions (for example Allow and Deny) and offer **Always allow** for the tools it can keep allowed. Chats that don't set `toolApproval` keep the inline Approve and Decline. ([#32904](https://github.com/mastra-ai/mastra/pull/32904))
+
+  ```tsx
+  <AgentChatFeaturesProvider
+    value={{
+      toolApproval: {
+        variant: 'card',
+        labels: { approve: 'Allow', decline: 'Deny' },
+        alwaysAllow: { canAlwaysAllow: name => askTools.has(name), alwaysAllow: name => saveAsAllowed(name) },
+      },
+    }}
+  >
+    <AgentChat agentId="support" threadId={threadId} />
+  </AgentChatFeaturesProvider>
+  ```
+
+### Patch Changes
+
+- Workspace setup steps in `EnvironmentBuildLog` now show how they went, like repository steps: a spinner while running, a check once done, an X when the build failed in that step, and the cached mark when cached. ([#32824](https://github.com/mastra-ai/mastra/pull/32824))
+
 ## 74.0.0-alpha.0
 
 ### Minor Changes

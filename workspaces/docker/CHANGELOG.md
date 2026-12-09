@@ -1,5 +1,11 @@
 # @mastra/docker
 
+## 0.14.2-alpha.1
+
+### Patch Changes
+
+- Multi-repository templates no longer add a separate build step to mark the workspace setup as done. The last workspace setup command records it, and a template without workspace setup commands has no workspace step at all. ([#32824](https://github.com/mastra-ai/mastra/pull/32824))
+
 ## 0.14.2-alpha.0
 
 ### Patch Changes

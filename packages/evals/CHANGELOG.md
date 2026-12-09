@@ -1,5 +1,15 @@
 # @mastra/evals
 
+## 1.10.14-alpha.1
+
+### Patch Changes
+
+- Fixed Vitest failing to start with "Vitest failed to access its internal state" when `vitest.config.ts` imports `MastraEvalsReporter`. Import the reporter from the new `@mastra/evals/vitest/reporter` entry, which works on Vitest 3 and in CommonJS projects. ([#32877](https://github.com/mastra-ai/mastra/pull/32877))
+
+  ```ts title="vitest.config.ts"
+  import { MastraEvalsReporter } from '@mastra/evals/vitest/reporter';
+  ```
+
 ## 1.10.14-alpha.0
 
 ### Patch Changes

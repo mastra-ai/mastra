@@ -1,5 +1,11 @@
 # @mastra/e2b
 
+## 0.19.1-alpha.1
+
+### Patch Changes
+
+- Repository templates no longer add separate build steps to mark each repository and the workspace setup as done. The repository's last step writes the marker, so build logs are shorter. ([#32824](https://github.com/mastra-ai/mastra/pull/32824))
+
 ## 0.19.1-alpha.0
 
 ### Patch Changes
