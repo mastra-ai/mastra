@@ -482,13 +482,14 @@ export class ObservationStep {
 
     // ── Build system messages (one per cache-stable chunk) ────
     const buildStartedAt = Date.now();
-    const systemMessage = await om.buildContextSystemMessages({
+    const building = om.buildContextSystemMessages({
       threadId,
       resourceId,
       record: this.turn.record,
       unobservedContextBlocks: otherThreadsContext,
     });
-    this.addPhase('buildSystemMessages', buildStartedAt);
+    // Timed also when it throws, like the other phases.
+    const systemMessage = await building.finally(() => this.addPhase('buildSystemMessages', buildStartedAt));
 
     // ── Filter observed messages ──────────────────────────────
     if (!didThresholdCleanup) {
