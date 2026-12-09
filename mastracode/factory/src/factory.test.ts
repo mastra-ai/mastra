@@ -45,6 +45,8 @@ import { createTestBoard } from './boards/test-utils.js';
 import type { VersionControl } from './capabilities/version-control.js';
 import { MastraFactory } from './factory.js';
 import type { FactoryIntegration, IntegrationContext } from './integrations/base.js';
+import { PlatformAlertsIntegration } from './integrations/platform/alerts/integration.js';
+import { startFakePlatform } from './integrations/platform/foundation/test-utils.js';
 import type * as platformGithubModule from './integrations/platform/github/integration.js';
 import { invalidateCustomProvidersSnapshots } from './routes/custom-provider-source.js';
 import type * as projectRoutesModule from './routes/projects.js';
@@ -3850,6 +3852,109 @@ describe('MastraFactory.prepare integrations', () => {
     await expect(extraTools({ requestContext: new RequestContext() })).rejects.toThrow(
       "integration tool 'sharedTool' from 'second' conflicts with 'first'",
     );
+  });
+
+  // Several integrations wait on the Platform while tools are assembled; waiting for each in turn
+  // added their times up on every run start. Mutations caught: sequential awaits, and merging in
+  // completion order.
+  it('resolves integration tools at once and merges them in registration order', async () => {
+    let running = 0;
+    let mostAtOnce = 0;
+    const slowAgentTools = (name: string, delayMs: number) =>
+      vi.fn(async () => {
+        running++;
+        mostAtOnce = Math.max(mostAtOnce, running);
+        await new Promise(resolve => setTimeout(resolve, delayMs));
+        running--;
+        return { [name]: { description: name } } as never;
+      });
+    const config = await prepareFactory({
+      storage: fakeStorage(),
+      integrations: [
+        fakeIntegration({ id: 'slow', agentTools: slowAgentTools('slowTool', 100) }),
+        fakeIntegration({ id: 'fast', agentTools: slowAgentTools('fastTool', 10) }),
+        fakeIntegration({
+          id: 'session',
+          sessionTools: vi.fn(() => ({ sessionTool: { description: 'session' } }) as never),
+        }),
+      ],
+    });
+    const extraTools = config.extraTools as (args: { requestContext: object }) => Promise<Record<string, unknown>>;
+
+    const tools = await extraTools({ requestContext: new RequestContext() });
+
+    expect(mostAtOnce).toBe(2);
+    expect(Object.keys(tools)).toEqual(['slowTool', 'fastTool', 'sessionTool']);
+  });
+
+  it('keeps the other integrations when one fails to resolve its tools', async () => {
+    const warn = vi.spyOn(console, 'warn').mockImplementation(() => {});
+    onTestFinished(() => warn.mockRestore());
+    const config = await prepareFactory({
+      storage: fakeStorage(),
+      integrations: [
+        fakeIntegration({
+          id: 'first',
+          agentTools: vi.fn(async () => ({ firstTool: { description: 'first' } }) as never),
+        }),
+        fakeIntegration({
+          id: 'rejecting',
+          agentTools: vi.fn(async () => {
+            throw new Error('Platform is down');
+          }),
+        }),
+        fakeIntegration({
+          id: 'throwing',
+          agentTools: vi.fn(() => {
+            throw new Error('not configured');
+          }) as never,
+        }),
+        fakeIntegration({
+          id: 'last',
+          agentTools: vi.fn(async () => ({ lastTool: { description: 'last' } }) as never),
+        }),
+      ],
+    });
+    const extraTools = config.extraTools as (args: { requestContext: object }) => Promise<Record<string, unknown>>;
+
+    const tools = await extraTools({ requestContext: new RequestContext() });
+
+    expect(Object.keys(tools)).toEqual(['firstTool', 'lastTool']);
+    expect(warn.mock.calls.map(call => String(call[0]))).toEqual([
+      '[factory] rejecting tools are unavailable for this run: Platform is down',
+      '[factory] throwing tools are unavailable for this run: not configured',
+    ]);
+  });
+
+  // The alerts connection does not depend on the run; asking for it took 2 to 4 s of every run start.
+  it('asks the Platform for the alerts connection once across run starts', async () => {
+    const platform = await startFakePlatform();
+    platform.route = (method, path) =>
+      method === 'GET' && path === '/v1/server/alerts/connection'
+        ? { status: 200, body: { organizationId: 'org-1', factoryProjectId: 'proj-factory', connectedAt: 'then' } }
+        : undefined;
+    const storage = fakeStorage();
+    const config = await prepareFactory({
+      storage,
+      integrations: [
+        new PlatformAlertsIntegration({ connect: { baseUrl: platform.baseUrl, accessToken: 'platform-secret' } }),
+      ],
+    });
+    const project = await storage
+      .getDomain<FactoryProjectsStorage>('projects')
+      .create({ orgId: 'org-1', userId: 'user-1', input: { name: 'Shipyard' } });
+    const extraTools = config.extraTools as (args: {
+      requestContext: RequestContext;
+    }) => Promise<Record<string, unknown>>;
+    const runStart = async () => {
+      const requestContext = new RequestContext();
+      requestContext.set('controller', { getState: () => ({ factoryProjectId: project.id }), sessionId: 'session-1' });
+      return Object.keys(await extraTools({ requestContext })).filter(name => name.startsWith('alert_'));
+    };
+
+    expect(await runStart()).toContain('alert_list_traces');
+    expect(await runStart()).toContain('alert_list_traces');
+    expect(platform.count('GET', '/v1/server/alerts/connection')).toBe(1);
   });
 
   it('keeps the bound Factory tool resolver when no integration contributes tools', async () => {

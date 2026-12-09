@@ -2468,17 +2468,34 @@ export class MastraFactory {
               }
             }
           }
-          for (const { integration, ready, ensureReady } of toolIntegrations) {
-            if (!ready && ensureReady) {
-              try {
-                await ensureReady();
-              } catch {
-                continue;
+          // Integrations resolve their tools at once, since several wait on the Platform; the
+          // merge stays in registration order, so tool order and clash errors match a sequential run.
+          const resolved = await Promise.all(
+            toolIntegrations.map(async ({ integration, ready, ensureReady }) => {
+              if (!ready && ensureReady) {
+                try {
+                  await ensureReady();
+                } catch {
+                  return { integration, ready: false };
+                }
               }
-            }
-            if (integration.agentTools) {
+              // Settled here and rethrown at merge time, so a failure is reported in its turn.
+              const agentToolsOf = integration.agentTools?.bind(integration);
+              const agentTools = agentToolsOf
+                ? await (async () => agentToolsOf({ requestContext }))().then(
+                    tools => ({ tools }),
+                    (error: unknown) => ({ error }),
+                  )
+                : undefined;
+              return { integration, ready: true, agentTools };
+            }),
+          );
+          for (const { integration, ready, agentTools } of resolved) {
+            if (!ready) continue;
+            if (agentTools) {
               try {
-                mergeTools(integration.id, await integration.agentTools({ requestContext }));
+                if ('error' in agentTools) throw agentTools.error;
+                mergeTools(integration.id, agentTools.tools);
               } catch (error) {
                 console.warn(
                   `[factory] ${integration.id} tools are unavailable for this run: ${error instanceof Error ? error.message : String(error)}`,
