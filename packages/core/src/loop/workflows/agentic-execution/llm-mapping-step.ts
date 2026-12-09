@@ -30,6 +30,7 @@ import {
   hasToolResultProcessor,
 } from '../../shared/steps/tool-result-commit-core';
 import { TOOL_CALL_TERMINAL_FINISH_REASONS } from '../../shared/terminal-finish-reasons';
+import { takeEndRunAfterStep } from '../../shared/tool-ended-run';
 import { applyToolPayloadTransformToChunk } from '../../shared/tool-payload-transform';
 import type { OuterLLMRun } from '../../types';
 import { deserializeToolError, getSubAgentErrorResult } from '../errors';
@@ -472,9 +473,17 @@ export function createLLMMappingStep<Tools extends ToolSet = ToolSet, OUTPUT = u
           if (cause) rest.tracingScope?.set(DELEGATION_FAILURE_KEY, cause);
         }
 
+        // A tool finished the run's work (a channel reply marked final): its post is out, so
+        // a failed call beside it isn't worth another model call.
+        const toolEndedRun = takeEndRunAfterStep(rest.requestContext);
+
         // A response that ended on an error, the output limit, or a content filter stays ended:
         // asking again repeats it, even when its tool calls failed (#29518).
-        if (recoversFromToolErrors && !TOOL_CALL_TERMINAL_FINISH_REASONS.has(initialResult.stepResult.reason)) {
+        if (
+          recoversFromToolErrors &&
+          !toolEndedRun &&
+          !TOOL_CALL_TERMINAL_FINISH_REASONS.has(initialResult.stepResult.reason)
+        ) {
           // Continue the loop — the error messages are already in the messageList,
           // so the model will see them and can retry with correct tool names. A bail
           // consumed above still stops the loop instead of retrying.
@@ -638,6 +647,9 @@ export function createLLMMappingStep<Tools extends ToolSet = ToolSet, OUTPUT = u
           const cause = takeDelegationFailure(rest.requestContext);
           if (cause) rest.tracingScope?.set(DELEGATION_FAILURE_KEY, cause);
         }
+
+        // A tool finished the run's work (a channel reply marked final): don't call the model again.
+        if (takeEndRunAfterStep(rest.requestContext)) initialResult.stepResult.isContinued = false;
 
         return {
           ...initialResult,

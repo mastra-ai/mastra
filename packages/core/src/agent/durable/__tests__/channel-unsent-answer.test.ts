@@ -21,7 +21,7 @@ import { EventEmitterPubSub } from '../../../events/event-emitter';
 import { Mastra } from '../../../mastra';
 import { MockMemory } from '../../../memory/mock';
 import type { ProcessInputStepArgs } from '../../../processors';
-import type { RequestContext } from '../../../request-context';
+import { RequestContext } from '../../../request-context';
 import { InMemoryStore } from '../../../storage';
 import { createTool } from '../../../tools';
 import { Agent } from '../../agent';
@@ -34,17 +34,22 @@ const CLOSING = 'Done — I posted the write-up in the thread.';
 const SHORT_ANSWER = 'Yes, it is live.';
 const SIGN_OFF = 'Let me know if you need anything else!';
 
+/** Greetings a model kept posting, one per step, after being asked to say hi. */
+const GREETING = 'Hi team, how are you?';
+const SECOND_GREETING = 'Hello team, hope you are well.';
+
 /** The chat thread the run came in on. */
 const OWN_THREAD = 'slack:C1:1';
 
 /**
- * One model step: a plain tool call (like `task_write`), a `reply_in_thread` call (`rejected` adds
- * a key the tool's schema refuses, as models do), a `postMessage` call into a chat thread (the run's
- * own by default), the final text, or text the model is still writing when the run is cancelled.
+ * One model step: a plain tool call (like `task_write`), a `reply_in_thread` call (`final` marks it
+ * as the answer; `rejected` adds a key the tool's schema refuses, as models do), a `postMessage` call
+ * into a chat thread (the run's own by default), the final text, or text the model is still writing
+ * when the run is cancelled.
  */
 type Step =
   | { note: true }
-  | { reply: string; rejected?: true }
+  | { reply: string; final?: true; rejected?: true }
   | { post: string; to?: string }
   | { text: string }
   | { partial: string };
@@ -92,7 +97,11 @@ function model(steps: Step[]) {
                   type: 'tool-call',
                   toolCallId: `c${call}`,
                   toolName: REPLY_TOOL_NAME,
-                  input: JSON.stringify(step.rejected ? { text: step.reply, threadId: 't' } : { text: step.reply }),
+                  input: JSON.stringify({
+                    text: step.reply,
+                    ...(step.final && { final: true }),
+                    ...(step.rejected && { threadId: 't' }),
+                  }),
                 },
               ]
             : 'post' in step
@@ -146,7 +155,11 @@ describe('a channel run that answers in plain text', () => {
     workers: readonly string[],
     readerRunsSteps: boolean,
     steps: Step[],
-    { failPosts = [], memoryMovesMessages = false }: { failPosts?: string[]; memoryMovesMessages?: boolean } = {},
+    {
+      failPosts = [],
+      memoryMovesMessages = false,
+      outsideThread = false,
+    }: { failPosts?: string[]; memoryMovesMessages?: boolean; outsideThread?: boolean } = {},
   ) {
     const storage = new InMemoryStore();
     const pubsub = new SerializingPubSub();
@@ -235,8 +248,14 @@ describe('a channel run that answers in plain text', () => {
     // The person cancels the run once its unfinished answer starts to arrive.
     const cancels = steps.some(step => 'partial' in step);
     const agent = reader.getAgent('answer-agent');
+    // Core's channel handler marks a run the thread started; a web prompt on a linked thread has no mark.
+    const requestContext = new RequestContext();
+    if (!outsideThread) {
+      requestContext.set('channel', { platform: 'slack', eventType: 'message', threadId: OWN_THREAD, userId: 'U1' });
+    }
     const output = await agent.stream('Make a task list, then write it up.', {
       memory: { thread: 'slack-thread', resource: 'team' },
+      requestContext,
     });
     for await (const chunk of output.fullStream) {
       if (cancels && chunk.type === 'text-delta') agent.abortRunStream(output.runId!);
@@ -280,27 +299,79 @@ describe('a channel run that answers in plain text', () => {
   it.each(replyTopologies)(
     'posts no closing remark after the run replied with its answer, on %s',
     async (_name, engine, workers, reads) => {
-      expect(await run(engine, workers, reads, [{ reply: ANSWER }, { text: CLOSING }])).toEqual([ANSWER]);
+      expect(await run(engine, workers, reads, [{ reply: ANSWER, final: true }, { text: CLOSING }])).toEqual([ANSWER]);
     },
   );
 
   it.each(replyTopologies)(
     'posts no sign-off longer than the short answer the run replied with, on %s',
     async (_name, engine, workers, reads) => {
-      expect(await run(engine, workers, reads, [{ reply: SHORT_ANSWER }, { text: SIGN_OFF }])).toEqual([SHORT_ANSWER]);
+      expect(await run(engine, workers, reads, [{ reply: SHORT_ANSWER, final: true }, { text: SIGN_OFF }])).toEqual([
+        SHORT_ANSWER,
+      ]);
     },
   );
 
-  // Technical: once a reply has posted, the run's closing text is not posted, so an answer written
-  // after an "On it" note is lost on every engine. Its text alone can't tell it from a sign-off after
-  // the answer, which the case above keeps out of the thread.
-  it.fails.each(replyTopologies)(
+  it.each(replyTopologies)(
+    'posts one greeting when the model keeps greeting after its final reply, on %s',
+    async (_name, engine, workers, reads) => {
+      expect(
+        await run(engine, workers, reads, [
+          { reply: GREETING, final: true },
+          { reply: SECOND_GREETING, final: true },
+          { text: '' },
+        ]),
+      ).toEqual([GREETING]);
+    },
+  );
+
+  // A web prompt on a linked thread answers in the web chat, so a reply into the thread doesn't end it.
+  it.each(replyTopologies)(
+    'keeps a run from outside the thread going after its final reply, on %s',
+    async (_name, engine, workers, reads) => {
+      expect(
+        await run(
+          engine,
+          workers,
+          reads,
+          [{ reply: GREETING, final: true }, { reply: SECOND_GREETING, final: true }, { text: '' }],
+          { outsideThread: true },
+        ),
+      ).toEqual([GREETING, SECOND_GREETING]);
+    },
+  );
+
+  it.each(replyTopologies)(
+    'keeps the run going when the tool refused its final reply, on %s',
+    async (_name, engine, workers, reads) => {
+      expect(
+        await run(engine, workers, reads, [{ reply: ANSWER, final: true, rejected: true }, { text: ANSWER }]),
+      ).toEqual([ANSWER]);
+    },
+  );
+
+  // A note like "Posting a short explanation…" is not the answer, so the text the run ends with is.
+  it.each(replyTopologies)(
+    'posts the answer the run announced in a reply and then wrote as text, on %s',
+    async (_name, engine, workers, reads) => {
+      expect(await run(engine, workers, reads, [{ reply: NOTE }, { text: ANSWER }])).toEqual([NOTE, ANSWER]);
+    },
+  );
+
+  it.each(replyTopologies)(
     'posts the answer written after a progress note and more work, on %s',
     async (_name, engine, workers, reads) => {
       expect(await run(engine, workers, reads, [{ reply: NOTE }, { note: true }, { text: ANSWER }])).toEqual([
         NOTE,
         ANSWER,
       ]);
+    },
+  );
+
+  it.each(replyTopologies)(
+    'posts no repeat of an answer the run replied with, on %s',
+    async (_name, engine, workers, reads) => {
+      expect(await run(engine, workers, reads, [{ reply: ANSWER }, { text: ANSWER }])).toEqual([ANSWER]);
     },
   );
 
@@ -346,7 +417,7 @@ describe('a channel run that answers in plain text', () => {
     'decides the same when memory moves the run’s earlier messages out, on %s',
     async (_name, engine, workers, reads) => {
       expect(
-        await run(engine, workers, reads, [{ reply: ANSWER }, { text: CLOSING }], { memoryMovesMessages: true }),
+        await run(engine, workers, reads, [{ reply: ANSWER }, { text: ANSWER }], { memoryMovesMessages: true }),
       ).toEqual([ANSWER]);
     },
   );
