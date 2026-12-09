@@ -240,7 +240,6 @@ overrides:
 packageExtensionsChecksum: sha256-vxyoSfXYOAgwJktwtgvOAiauHf6f2CBc3EplloJjW4E=
 
 patchedDependencies:
-  '@ai-sdk/google@3.0.140': ccb763afa440dfd0caa7ed527fc24d1a53d819fe0b8b679081f49f10e7ec9ef9
   '@changesets/get-dependents-graph@2.1.4': eb65c5cbf43c61ce6dcb0c77fa30d9aebcdffa3a70dee1faefc4cde4125f28fa
   '@earendil-works/pi-tui@0.80.6': 143464b7be6f7b88d7fdecf41bbb2f10b48be0bb8b69fc378f27932d403e5e7c
   '@joshwooding/vite-plugin-react-docgen-typescript@0.7.0': b12da0e1afbb3227d182cd3f3a5812bae17b2b04fc5c8e4f4fd4c530a76ad4c4
@@ -4795,7 +4794,7 @@ importers:
         version: '@ai-sdk/google@2.0.107(zod@4.6.7)'
       '@ai-sdk/google-v6':
         specifier: npm:@ai-sdk/google@3.0.140
-        version: '@ai-sdk/google@3.0.140(patch_hash=ccb763afa440dfd0caa7ed527fc24d1a53d819fe0b8b679081f49f10e7ec9ef9)(zod@4.6.7)'
+        version: '@ai-sdk/google@3.0.140(zod@4.6.7)'
       '@ai-sdk/google-v7':
         specifier: npm:@ai-sdk/google@4.0.109
         version: '@ai-sdk/google@4.0.109(zod@4.6.7)'
@@ -32719,7 +32718,7 @@ snapshots:
       '@ai-sdk/provider-utils': 3.0.46(zod@4.6.7)
       zod: 4.6.7
 
-  '@ai-sdk/google@3.0.140(patch_hash=ccb763afa440dfd0caa7ed527fc24d1a53d819fe0b8b679081f49f10e7ec9ef9)(zod@4.6.7)':
+  '@ai-sdk/google@3.0.140(zod@4.6.7)':
     dependencies:
       '@ai-sdk/provider': 3.0.19
       '@ai-sdk/provider-utils': 4.0.67(zod@4.6.7)

@@ -77,9 +77,6 @@ patchedDependencies:
   # minimatch 11 removed makeRe(); match package-access patterns with minimatch() instead (same nocase full-string match).
   '@verdaccio/core@8.4.0': patches/@verdaccio__core@8.4.0.patch
   docusaurus-theme-openapi-docs@5.2.0: patches/docusaurus-theme-openapi-docs@5.2.0.patch
-  # core bundles these declarations; usageMetadata's string index rejects its own optional
-  # properties (TS2411) under strict without skipLibCheck. Still unfixed upstream as of 3.0.153.
-  '@ai-sdk/google@3.0.140': patches/@ai-sdk__google@3.0.140.patch
 
 packageExtensions:
   # platform-express 12.2 imports rxjs (multer utils) without declaring it; the
