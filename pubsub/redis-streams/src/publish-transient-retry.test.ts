@@ -54,8 +54,8 @@ describe('publish retries when the connection drops mid-XADD', () => {
 });
 
 // node-redis 6 rejects a command that is still queued when its command timeout
-// (5 s by default) runs out. The command was never sent, so publish must retry
-// it like any other connection failure.
+// runs out (5 s by default on an injected client). The command was never
+// sent, so publish must retry it like any other connection failure.
 describe('publish retries when the client times out a queued command', () => {
   const cleanups: Array<() => Promise<unknown>> = [];
 
@@ -96,9 +96,8 @@ describe('publish retries when the client times out a queued command', () => {
   }, 30_000);
 });
 
-// node-redis parks commands issued while it reconnects in its offline queue
-// for up to its command timeout. Publish must still give up once its own,
-// shorter budget is spent.
+// node-redis parks commands issued while it reconnects in its offline queue,
+// where they never settle. Publish must still give up once its budget is spent.
 describe('publish gives up when Redis stays down after the drop', () => {
   const cleanups: Array<() => Promise<unknown>> = [];
 

@@ -287,24 +287,27 @@ redis-server --maxmemory-policy noeviction
 
 ### Command timeout
 
-The `redis` client rejects a command that waits more than 5 seconds to be sent (`commandOptions.timeout`). Commands wait while the client reconnects, for example during a Redis restart or failover. When Redis stays unreachable for longer than the timeout:
+The pubsub creates its `redis` clients without a command timeout. A command issued while the client reconnects, for example during a Redis restart or failover, waits and runs once the connection is back. Only `publish` gives up, after `publishRetryBudgetMs`. To set a timeout on these clients, pass `commandOptions` in `redisOptions` or `cluster`.
+
+A `client` you pass keeps its own options, and the `redis` default rejects a command that waits more than 5 seconds to be sent (`commandOptions.timeout`). When Redis stays unreachable for longer than that:
 
 - `publish` retries the command for up to `publishRetryBudgetMs`.
-- `subscribe` and the lease methods reject.
-- An acknowledgement is dropped. With a `group`, the event is delivered again after `reclaimIdleMs`. Without one, it isn't delivered again.
+- `subscribe` and the lease methods reject. A durable agent execution that can't renew its lease stops.
+- An acknowledgement is dropped. With a `group` and `reclaimIntervalMs` above `0`, the event is delivered again after `reclaimIdleMs`. Otherwise it isn't delivered again.
 
-If your Redis can take longer than 5 seconds to come back, raise the timeout. Set it to `undefined` to make commands wait for the connection with no limit.
+Create your client without the timeout to match the clients the pubsub creates:
 
 ```typescript
 import { RedisStreamsPubSub } from '@mastra/redis-streams'
+import { createClient } from 'redis'
 
 const pubsub = new RedisStreamsPubSub({
-  url: process.env.REDIS_URL,
-  redisOptions: { commandOptions: { timeout: 30_000 } },
+  client: createClient({
+    url: process.env.REDIS_URL,
+    commandOptions: { timeout: undefined },
+  }),
 })
 ```
-
-With `cluster`, set `commandOptions` on the cluster options. A `client` you pass keeps the timeout it was created with.
 
 ### Reclaim streams created without a TTL
 

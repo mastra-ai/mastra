@@ -52,7 +52,8 @@ function isTransientPublishError(error: unknown): boolean {
     error instanceof ConnectionTimeoutError ||
     error instanceof SocketTimeoutError ||
     // The command timed out while it was still queued (its command timeout,
-    // 5 s by default, or a maintenance timeout), so it was never sent.
+    // which node-redis 6 sets by default on an injected `client`, or a
+    // maintenance timeout), so it was never sent.
     error instanceof TimeoutError
   ) {
     return true;
@@ -64,6 +65,18 @@ function isTransientPublishError(error: unknown): boolean {
 // The `redis` option types default to RESP3 only; these accept either protocol version.
 type ClientOptions = RedisClientOptions<RedisModules, RedisFunctions, RedisScripts, RespVersions>;
 type ClusterOptions = RedisClusterOptions<RedisModules, RedisFunctions, RedisScripts, RespVersions>;
+
+/**
+ * node-redis 6 rejects a command that is still queued after 5 seconds, for
+ * example while the client reconnects. A lease renewal that rejects that way
+ * twice makes a durable agent execution stop (`EXECUTION_UNVERIFIED`), and an
+ * ack that rejects is dropped. Clients this package creates therefore have no
+ * command timeout unless the caller sets one, so queued commands run once the
+ * connection is back, as on node-redis 5. An injected `client` keeps its own.
+ */
+function withoutCommandTimeout<T extends ClientOptions | ClusterOptions>(options: T): T {
+  return { ...options, commandOptions: { timeout: undefined, ...options.commandOptions } };
+}
 
 type XaddTrimOptions = { TRIM?: { strategy: 'MAXLEN'; strategyModifier: '~'; threshold: number } };
 
@@ -385,10 +398,16 @@ export interface RedisStreamsPubSubConfig {
   url?: string;
   keyPrefix?: string;
   blockMs?: number;
+  /**
+   * Options for the `redis` client this pubsub creates. `commandOptions.timeout`
+   * is unset unless you set it here; every other option keeps its `redis`
+   * default.
+   */
   redisOptions?: ClientOptions;
   /**
    * Connect to a Redis Cluster instead of a standalone server. Options are
-   * passed to `createCluster()` from `redis`. Mutually exclusive with
+   * passed to `createCluster()` from `redis`, with `commandOptions.timeout`
+   * unset unless you set it. Mutually exclusive with
    * `url`/`redisOptions`/`client`.
    */
   cluster?: ClusterOptions;
@@ -403,7 +422,10 @@ export interface RedisStreamsPubSubConfig {
    * (connects on first use, quits on `close()`), so do not share it with the
    * rest of your app. Mutually exclusive with `url`/`redisOptions`/`cluster`.
    *
-   * Must be a node-redis 6 client, on RESP2 or RESP3.
+   * Must be a node-redis 6 client, on RESP2 or RESP3. It keeps its own
+   * options, including node-redis 6's 5 second `commandOptions.timeout`;
+   * create it with `commandOptions: { timeout: undefined }` to match the
+   * clients this pubsub creates.
    */
   client?: RedisClientType<{}, {}, {}, RespVersions> | RedisClusterType<{}, {}, {}, any>;
   /**
@@ -678,10 +700,10 @@ export class RedisStreamsPubSub extends PubSub implements LeaseProvider {
       return options.client as RedisClientType;
     }
     if (options.cluster) {
-      return createCluster(options.cluster) as unknown as RedisClientType;
+      return createCluster(withoutCommandTimeout(options.cluster)) as unknown as RedisClientType;
     }
     const url = options.url ?? options.redisOptions?.url ?? 'redis://localhost:6379';
-    return createClient({ ...options.redisOptions, url }) as RedisClientType;
+    return createClient(withoutCommandTimeout({ ...options.redisOptions, url })) as RedisClientType;
   }
 
   /**
@@ -945,9 +967,9 @@ export class RedisStreamsPubSub extends PubSub implements LeaseProvider {
       const remaining = deadline - Date.now();
       if (remaining <= 0) throw lastError ?? new PublishRetryBudgetExhaustedError(budgetMs);
       // While disconnected, node-redis parks commands in its offline queue
-      // until its command timeout runs out (5 s by default, never when the
-      // caller unset it), so each attempt is also bounded by what is left of
-      // the budget. Running out is final: the caller nacks as before.
+      // until its command timeout runs out (never, unless the caller set
+      // one), so each attempt is also bounded by what is left of the budget.
+      // Running out is final: the caller nacks as before.
       let timer: ReturnType<typeof setTimeout> | undefined;
       const budgetExhausted = new Promise<never>((_, reject) => {
         timer = setTimeout(
