@@ -474,7 +474,7 @@ export function EnvironmentBuildLog({
   /** The last read returned no new lines. */
   caughtUp: boolean;
   error: string | undefined;
-  onLoadMore: () => void;
+  onLoadMore: () => Promise<unknown> | void;
 }) {
   const listRef = useRef<LogViewListHandle>(null);
   const buildFailed = build?.status === 'failed';
@@ -555,7 +555,8 @@ export function EnvironmentBuildLog({
   const scrolledToFailure = useRef(false);
   useEffect(() => {
     if (live || !failedStep || scrolledToFailure.current) return;
-    const line = shown?.find(candidate => candidate.step === failedStep);
+    const failedIndex = failedStep.split('/')[0];
+    const line = shown?.find(candidate => candidate.step?.split('/')[0] === failedIndex);
     if (!line) return;
     scrolledToFailure.current = true;
     listRef.current?.scrollToLog(line.id);

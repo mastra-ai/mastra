@@ -128,7 +128,7 @@ abstract class FactorySandbox<TSettings extends Record<string, unknown> = Record
     name: 'builds',
     type: 'FactorySandboxBuilds<TSettings>',
     description:
-      'Builds the template ahead of a session. Its presence is the capability: `start(ctx, settings)` begins or finds a build, `get(ctx, settings, buildId, { logsOffset })` reads its status, error, and `failedStep` (the build step that failed, when the provider reports it), and, only when `logsOffset` is passed, one page of its log from that line on (read the next page at `logsOffset` plus the lines returned; an empty page means the log is caught up), and the optional `list(ctx, settings)` returns the history. Platform and Docker implement `start` and `get`; E2B also implements `list`.',
+      'Builds the template ahead of a session. Its presence is the capability: `start(ctx, settings)` begins or finds a build, `get(ctx, settings, buildId, { logsOffset })` reads its status, error, and `failedStep` (the build step that failed, when the provider reports it), and, only when `logsOffset` is passed, one page of its log from that line on (read the next page at `logsOffset` plus the lines returned; an empty or missing `logs` means the log is caught up), and the optional `list(ctx, settings)` returns the history. Platform and Docker implement `start` and `get`; E2B also implements `list`.',
     isOptional: true,
   },
 ]}
