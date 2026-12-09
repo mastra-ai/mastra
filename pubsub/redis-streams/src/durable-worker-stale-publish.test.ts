@@ -39,9 +39,9 @@ describe('durable agent worker takeover: stale worker publications (COR-1697)', 
       processes.push(child);
       return child;
     };
-    await storage.init();
-    await redis.connect();
     try {
+      await storage.init();
+      await redis.connect();
       const victim = launch('victim');
       await waitForLine(victim, 'stale-ready');
       const api = launch('api');
@@ -55,8 +55,10 @@ describe('durable agent worker takeover: stale worker publications (COR-1697)', 
       expect(entriesBefore.length).toBeGreaterThan(0);
 
       victim.proc.kill('SIGCONT');
-      // The victim's model returns 2s after it resumes; give it time to publish whatever it would.
-      await new Promise(r => setTimeout(r, 8_000));
+      // Wait until the resumed victim consumed its whole model stream, then give queued publishes time to land.
+      await waitForLine(victim, 'model-drained', 30_000);
+      await new Promise(r => setTimeout(r, 3_000));
+      expect(victim.proc.exitCode).toBeNull();
 
       const entries = await redis.xRange(topicKey, '-', '+');
       const late = entries.slice(entriesBefore.length).map(entry => JSON.stringify(entry.message));
@@ -69,12 +71,15 @@ describe('durable agent worker takeover: stale worker publications (COR-1697)', 
       });
     } finally {
       for (const child of processes) child.proc.kill('SIGCONT');
-      await Promise.all(processes.map(child => killProcess(child, 'SIGKILL')));
-      await storage.db.none(`DROP SCHEMA IF EXISTS "${schemaName}" CASCADE`);
-      await storage.close();
-      const keys = await redis.keys(`${prefix}:*`);
-      if (keys.length) await redis.del(keys);
-      await redis.quit();
+      await Promise.allSettled(processes.map(child => killProcess(child, 'SIGKILL')));
+      await Promise.allSettled([
+        storage.db.none(`DROP SCHEMA IF EXISTS "${schemaName}" CASCADE`).finally(() => storage.close()),
+        (async () => {
+          if (!redis.isOpen) return;
+          const keys = await redis.keys(`${prefix}:*`);
+          if (keys.length) await redis.del(keys);
+        })().finally(() => (redis.isOpen ? redis.quit() : undefined)),
+      ]);
     }
   }, 160_000);
 });

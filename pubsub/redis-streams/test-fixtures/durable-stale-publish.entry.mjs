@@ -29,18 +29,21 @@ const model = {
     console.info('model-entered');
     // The test freezes the victim here. Its timer fires once it is resumed, long after the successor finished.
     if (role === 'victim') await new Promise(resolve => setTimeout(resolve, 2_000));
+    const chunks = [
+      { type: 'stream-start', warnings: [] },
+      { type: 'text-start', id: 'answer' },
+      { type: 'text-delta', id: 'answer', delta: text },
+      { type: 'text-end', id: 'answer' },
+      { type: 'finish', finishReason: 'stop', usage: { inputTokens: 1, outputTokens: 1, totalTokens: 2 } },
+    ];
     return {
       stream: new ReadableStream({
-        start(controller) {
-          for (const chunk of [
-            { type: 'stream-start', warnings: [] },
-            { type: 'text-start', id: 'answer' },
-            { type: 'text-delta', id: 'answer', delta: text },
-            { type: 'text-end', id: 'answer' },
-            { type: 'finish', finishReason: 'stop', usage: { inputTokens: 1, outputTokens: 1, totalTokens: 2 } },
-          ])
-            controller.enqueue(chunk);
+        pull(controller) {
+          const chunk = chunks.shift();
+          if (chunk) return controller.enqueue(chunk);
           controller.close();
+          // Every chunk was consumed, so the worker has reached the point where it would publish them.
+          console.info('model-drained');
         },
       }),
     };
