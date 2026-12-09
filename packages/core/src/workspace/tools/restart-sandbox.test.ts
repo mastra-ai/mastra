@@ -107,21 +107,6 @@ describe('createRestartSandboxTool', () => {
     expect(sandbox.destroyed).toEqual([]);
   });
 
-  it('runs one restart at a time per sandbox', async () => {
-    const sandbox = await started();
-    let open!: () => void;
-    sandbox.restartGate = new Promise(resolve => (open = resolve));
-    const tool = createRestartSandboxTool();
-
-    const first = run(sandbox, { reason: 'hung' }, tool);
-    const second = run(sandbox, { reason: 'hung' }, tool);
-    await vi.waitFor(() => expect(sandbox.events).toEqual(['restart:start']));
-    open();
-    await Promise.all([first, second]);
-
-    expect(sandbox.events).toEqual(['restart:start', 'restart:end', 'restart:start', 'restart:end']);
-  });
-
   it("uses the host's restart and reset when given", async () => {
     const restart = vi.fn(async () => {
       throw new StatusError(404, 'not_found');

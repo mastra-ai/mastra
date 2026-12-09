@@ -1121,26 +1121,6 @@ describe('PlatformSandbox', () => {
     await expect(sandbox.restart()).rejects.toMatchObject({ name: 'PlatformApiError', status: 410 });
   });
 
-  it("doesn't report a sandbox as gone when the proxy has no restart route", async () => {
-    vi.stubEnv('MASTRA_WORKSPACE_PROXY_URL', 'https://proxy.test');
-    const fetchMock = vi
-      .fn()
-      .mockResolvedValueOnce(json({ id: 'sbx_1', createdAt: '2026-06-26T00:00:00.000Z' }))
-      .mockResolvedValueOnce(new Response('404 Not Found', { status: 404 }));
-
-    const sandbox = new PlatformSandbox({
-      accessToken: 'sk_test',
-      projectId: 'proj_123',
-      environmentId: 'env_123',
-      fetch: fetchMock,
-    });
-
-    await sandbox._start();
-    const error = await sandbox.restart().catch((e: unknown) => e);
-    expect(error).toMatchObject({ message: "This Platform environment can't restart sandboxes yet." });
-    expect(error).not.toHaveProperty('status');
-  });
-
   it('treats an explicit timeout: 0 as "no timeout" on the exec path', async () => {
     // E2B reads `timeoutMs: 0` as "no limit" but an omitted `timeoutMs` as its
     // 60s default, so the explicit 0 must reach the runner unchanged.

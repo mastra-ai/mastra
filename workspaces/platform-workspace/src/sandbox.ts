@@ -822,17 +822,10 @@ export class PlatformSandbox extends MastraSandbox {
    */
   async restart(): Promise<void> {
     if (!this._sandboxId) throw new Error('The sandbox has not started yet, so there is nothing to restart.');
-    try {
-      await this._request(`/sandbox/${encodeURIComponent(this._sandboxId)}/restart`, { method: 'POST' });
-    } catch (error) {
-      // A 404 without the proxy's error body comes from a proxy without the restart route, not a gone sandbox.
-      if (error instanceof PlatformApiError && error.status === 404 && error.code === undefined) {
-        throw new Error("This Platform environment can't restart sandboxes yet.");
-      }
-      throw error;
-    }
+    await this._request(`/sandbox/${encodeURIComponent(this._sandboxId)}/restart`, { method: 'POST' });
     // The exec lease was minted for the sandbox before the reboot; the next exec mints a fresh one.
     this._lease = null;
+    (this.processes as PlatformCommandsProcessManager).endAll('The sandbox restarted, which stopped this process.');
   }
 
   /** Persist the configured recovery checkpoint when available. */

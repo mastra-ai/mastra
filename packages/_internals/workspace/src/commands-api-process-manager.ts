@@ -180,6 +180,14 @@ export class CommandsApiProcessHandle extends ProcessHandle {
     }
   }
 
+  /** Reads the process as ended when the sandbox it ran in rebooted, since its stream never reports that. */
+  endWithSandbox(reason: string): void {
+    if (this.exitCode !== undefined) return;
+    this.waitedExitCode = 1;
+    this.emitStderr(`${this.stderr && !this.stderr.endsWith('\n') ? '\n' : ''}${reason}\n`);
+    this.notifyExited();
+  }
+
   async kill(): Promise<boolean> {
     if (this.exitCode !== undefined) return false;
     return this.manager.runCommands('kill', async commands => {
@@ -251,6 +259,13 @@ export abstract class CommandsApiProcessManager<
   abstract runCommands<T>(operation: CommandsApiOperation, fn: (commands: CommandsApi) => Promise<T>): Promise<T>;
 
   /** Wrap a started or attached command. Providers override this to supply their own handle. */
+  /** Marks every tracked process as ended, for a sandbox that rebooted and dropped them all. */
+  endAll(reason: string): void {
+    for (const handle of this._tracked.values()) {
+      if (handle instanceof CommandsApiProcessHandle) handle.endWithSandbox(reason);
+    }
+  }
+
   protected createHandle(
     inner: CommandsApiHandle,
     stdinMode: SpawnProcessOptions['stdinMode'],

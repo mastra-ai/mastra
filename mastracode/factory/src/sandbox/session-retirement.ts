@@ -60,7 +60,7 @@ const DEFAULT_DESTROY_TIMEOUT_MS = 30_000;
  * marks `not_found` (or leaves uncoded). A routing 404 with another code is
  * not proof the VM is gone.
  */
-function isSandboxGoneError(error: unknown): boolean {
+export function isSandboxGoneError(error: unknown): boolean {
   if (typeof error !== 'object' || error === null) return false;
   const { status, code } = error as { status?: unknown; code?: unknown };
   if (status === 410) return true;
@@ -141,25 +141,29 @@ export class SessionRetirementCoordinator {
   }
 
   /**
-   * Reboot the session's VM for the session's own agent, keeping its files.
-   * Running processes are dropped. The VM keeps its id, so the run's instance
-   * and the session row stay as they are. Rejects with the provider's 404 or
-   * 410 when the VM is gone.
+   * Reboot the session's VM, keeping its files. Running processes are dropped.
+   * The VM keeps its id, so the run's instance and the session row stay as
+   * they are. Reaches the VM by identity when this process holds no instance.
+   * Rejects with the provider's 404 or 410 when the VM is gone.
    *
-   * `not-here` means this process holds no instance for the session, or the
-   * instance can't restart.
+   * `not-here` means the session has no VM yet, or its sandbox can't restart.
    */
   async restartSessionSandbox(input: RecreateSessionSandboxInput): Promise<'restarted' | 'not-found' | 'not-here'> {
-    const result = await this.#withSessionLock(input.sessionId, async () => {
-      const session = await input.sourceControl.sessions.getBySessionId(input.sessionId);
-      if (!session || session.orgId !== input.orgId) return 'not-found' as const;
-      const sandbox = peekSessionSandbox(session.id)?.sandbox;
-      if (!sandbox?.restart) return 'not-here' as const;
-      await sandbox.restart();
-      return 'restarted' as const;
-    });
-    if (result === 'restarted') factoryMetrics().count('sandbox', 'mastra_factory_sandbox_restarted_total');
-    return result;
+    const session = await input.sourceControl.sessions.getBySessionId(input.sessionId);
+    if (!session || session.orgId !== input.orgId) return 'not-found';
+    const held = peekSessionSandbox(session.id)?.sandbox;
+    const sandbox: WorkspaceSandbox | undefined =
+      held ??
+      (session.sandboxId && this.#sandbox
+        ? this.#sandbox.create(
+            { sessionId: session.id, sandboxId: session.sandboxId, getRepositoryAccess: undefined },
+            {},
+          )
+        : undefined);
+    if (!sandbox?.restart) return 'not-here';
+    await sandbox.restart();
+    factoryMetrics().count('sandbox', 'mastra_factory_sandbox_restarted_total');
+    return 'restarted';
   }
 
   /**

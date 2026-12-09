@@ -34,9 +34,6 @@ type RestartSandboxInput = { reason: string; recreate?: boolean };
 const RECREATED_NEXT =
   'Your next command starts a fresh sandbox, which runs setup again, so it may take a while. Check the state of your files before going on.';
 
-// One restart at a time per sandbox: a second call would reboot the sandbox the first just brought back.
-const inFlight = new WeakMap<object, Promise<unknown>>();
-
 /**
  * A tool the agent calls to recover a sandbox that stopped answering. By
  * default it reboots the sandbox and keeps its files; with `recreate: true`
@@ -63,50 +60,33 @@ export function createRestartSandboxTool(options: RestartSandboxToolOptions = {}
       .strict(),
     requireApproval: options.requireApproval,
     execute: async ({ reason, recreate }, context) => {
-      const key = context?.workspace?.sandbox ?? options;
-      const next = (inFlight.get(key) ?? Promise.resolve())
-        .catch(() => undefined)
-        .then(() => recover({ reason, recreate: recreate === true, context, options }));
-      inFlight.set(key, next);
-      return next;
+      const reset = () => (options.reset ? options.reset({ reason, context }) : resetWorkspaceSandbox(context));
+      if (recreate) {
+        await reset();
+        return { recreated: true, next: RECREATED_NEXT };
+      }
+
+      try {
+        if (options.restart) {
+          await options.restart({ reason, context });
+        } else {
+          const { sandbox } = requireSandbox(context);
+          if (!sandbox.restart) {
+            throw new Error(
+              "This sandbox can't restart. Call again with recreate: true to replace it, losing its files.",
+            );
+          }
+          await sandbox.restart();
+        }
+      } catch (error) {
+        if (!isEnvironmentGoneError(error)) throw error;
+        await reset();
+        return { recreated: true, reason: 'The sandbox was already gone, so it was replaced.', next: RECREATED_NEXT };
+      }
+      return {
+        restarted: true,
+        next: 'Your files are kept. Processes that were running have stopped, so start the ones you need again.',
+      };
     },
   });
-}
-
-async function recover({
-  reason,
-  recreate,
-  context,
-  options,
-}: {
-  reason: string;
-  recreate: boolean;
-  context: ToolExecutionContext;
-  options: RestartSandboxToolOptions;
-}) {
-  const reset = () => (options.reset ? options.reset({ reason, context }) : resetWorkspaceSandbox(context));
-  if (recreate) {
-    await reset();
-    return { recreated: true, next: RECREATED_NEXT };
-  }
-
-  try {
-    if (options.restart) {
-      await options.restart({ reason, context });
-    } else {
-      const { sandbox } = requireSandbox(context);
-      if (!sandbox.restart) {
-        throw new Error("This sandbox can't restart. Call again with recreate: true to replace it, losing its files.");
-      }
-      await sandbox.restart();
-    }
-  } catch (error) {
-    if (!isEnvironmentGoneError(error)) throw error;
-    await reset();
-    return { recreated: true, reason: 'The sandbox was already gone, so it was replaced.', next: RECREATED_NEXT };
-  }
-  return {
-    restarted: true,
-    next: 'Your files are kept. Processes that were running have stopped, so start the ones you need again.',
-  };
 }

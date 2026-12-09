@@ -2,16 +2,17 @@
 '@mastra/core': minor
 ---
 
-Added `createRestartSandboxTool()` so agents can recover a sandbox that stopped answering without losing their work. By default it reboots the sandbox: files are kept and running processes stop. The agent passes `recreate: true` to replace the sandbox with a fresh one instead, and the tool does that on its own when the sandbox is already gone.
+Agents can now recover a sandbox that stopped answering without losing their work. When a sandbox implements the new optional `restart()` method, the workspace adds a `mastra_workspace_restart_sandbox` tool. It reboots the sandbox: files are kept and running processes stop. The agent passes `recreate: true` to replace the sandbox with a fresh one instead, and the tool does that on its own when the sandbox is already gone.
+
+Turn it off or require approval for recreates through the tools config:
 
 ```ts
-import { createRestartSandboxTool } from '@mastra/core/workspace';
-
-const agent = new Agent({
-  // ...
-  workspace,
-  tools: { restart_sandbox: createRestartSandboxTool({ requireApproval: ({ recreate }) => recreate === true }) },
+const workspace = new Workspace({
+  sandbox,
+  tools: {
+    [WORKSPACE_TOOLS.SANDBOX.RESTART_SANDBOX]: { requireApproval: ({ args }) => args.recreate === true },
+  },
 });
 ```
 
-Sandboxes can now implement an optional `restart()` method to support it.
+`createRestartSandboxTool()` is exported to wire the tool yourself.

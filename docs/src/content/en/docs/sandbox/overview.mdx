@@ -346,7 +346,28 @@ Sandboxes returned by a resolver are owned by your application. `workspace.destr
 
 ### Recover a sandbox that stopped responding
 
-Sometimes an environment hangs. The backend still reports it running, but commands time out, often after heavy builds or tests. Give the agent `createRestartSandboxTool()` so it can recover the environment itself.
+Sometimes an environment hangs. The backend still reports it running, but commands time out, often after heavy builds or tests. When the sandbox implements `restart()`, the workspace gives the agent a `mastra_workspace_restart_sandbox` tool so it can recover the environment itself.
+
+The tool calls the sandbox's `restart()`, which reboots the environment. Files on disk are kept, and running processes stop. Backends that can't reboot don't implement `restart()`, and the tool isn't offered for them.
+
+When the agent passes `recreate: true`, the tool calls the sandbox's [`_reset()`](/reference/workspace/sandbox#_resetoptions) instead. That destroys the environment and leaves the workspace usable. The next command starts a fresh one. Anything that isn't saved elsewhere is lost. The tool also recreates the environment when a restart finds it already gone.
+
+Turn the tool off, or ask a person to approve recreates, through the workspace's tools config:
+
+```typescript
+import { Workspace, WORKSPACE_TOOLS } from '@mastra/core/workspace'
+
+const workspace = new Workspace({
+  sandbox,
+  tools: {
+    [WORKSPACE_TOOLS.SANDBOX.RESTART_SANDBOX]: {
+      requireApproval: ({ args }) => args.recreate === true,
+    },
+  },
+})
+```
+
+To wire the tool yourself, for example to run your own recovery, use `createRestartSandboxTool()` and turn off the workspace's copy:
 
 ```typescript
 import { Agent } from '@mastra/core/agent'
@@ -362,11 +383,7 @@ const agent = new Agent({
 })
 ```
 
-By default the tool calls the sandbox's `restart()`, which reboots the environment. Files on disk are kept, and running processes stop. Backends that can't reboot don't implement `restart()`.
-
-When the agent passes `recreate: true`, the tool calls the sandbox's [`_reset()`](/reference/workspace/sandbox#_resetoptions) instead. That destroys the environment and leaves the workspace usable. The next command starts a fresh one. Anything that isn't saved elsewhere is lost. The tool also recreates the environment when a restart finds it already gone.
-
-The tool accepts these options:
+`createRestartSandboxTool()` accepts these options:
 
 - `restart` and `reset`: Run your own recovery, such as clearing state you keep about the sandbox. Each receives the agent's `reason` and the tool's execution context. `reset` should end in `_reset()` on the sandbox the run holds.
 - `requireApproval`: Ask a person to approve a call, as on any tool. Pass `({ recreate }) => recreate === true` to approve only recreates.
