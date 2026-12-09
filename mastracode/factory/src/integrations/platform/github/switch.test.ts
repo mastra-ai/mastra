@@ -441,8 +441,11 @@ describe('GitHub app switch', () => {
     expect(response.status).toBe(200);
     expect(await response.json()).toMatchObject({
       mode: 'connect',
+      platformProjectId: platform.projectId,
       connected: true,
-      installations: [{ installationId: 900, accountLogin: 'acme', accountType: 'Organization' }],
+      installations: [
+        { installationId: 900, accountLogin: 'acme', accountType: 'Organization', connectionId: 'conn-github' },
+      ],
       userConnected: false,
     });
     expect(await sourceControl.installations.list({ orgId: 'org-1' })).toMatchObject([{ externalId: '900' }]);
@@ -466,9 +469,9 @@ describe('GitHub app switch', () => {
     const response = await githubStatus();
     expect(response.status).toBe(200);
     expect((await response.json()).installations).toMatchObject([
-      { installationId: 900, accountLogin: 'acme' },
-      { installationId: 910, accountLogin: 'globex' },
-      { installationId: 920, accountLogin: 'initech' },
+      { installationId: 900, accountLogin: 'acme', connectionId: 'conn-github' },
+      { installationId: 910, accountLogin: 'globex', connectionId: 'conn-github-globex' },
+      { installationId: 920, accountLogin: 'initech', connectionId: 'conn-github-initech' },
     ]);
     expect((await modes.get('org-1')).installations).toMatchObject([
       { installationId: 900, connectionId: 'conn-github' },

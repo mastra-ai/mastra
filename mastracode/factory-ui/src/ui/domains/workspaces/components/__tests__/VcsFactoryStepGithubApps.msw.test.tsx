@@ -83,6 +83,9 @@ function serve(world: World) {
   };
   server.use(
     http.get(`${TEST_BASE_URL}/web/github/status`, () => HttpResponse.json(world.githubStatus)),
+    http.get(`${TEST_BASE_URL}/auth/me`, () =>
+      HttpResponse.json({ authenticated: true, user: { userId: 'user-1', organizationId: 'org_1' } }),
+    ),
     http.get(`${TEST_BASE_URL}/web/github/repos`, () => {
       calls.repoReads += 1;
       return HttpResponse.json({ repos: [repo] });
@@ -103,7 +106,10 @@ function serve(world: World) {
         mode: 'connect',
         connected: true,
         reason: 'ready',
-        installations: [{ installationId: 900, accountLogin: 'acme', accountType: 'Organization' }],
+        platformProjectId: 'proj_1',
+        installations: [
+          { installationId: 900, accountLogin: 'acme', accountType: 'Organization', connectionId: 'conn-github' },
+        ],
       };
       return HttpResponse.json({ switched: true, mode: 'connect', switchedAt: 1 });
     }),
@@ -200,7 +206,13 @@ describe('Onboarding GitHub on the GitHub app', () => {
     expect(authCalls).toEqual(['github']);
     expect(calls.switches).toBe(1);
     expect(screen.queryByText(ROLE)).not.toBeInTheDocument();
-    expect(screen.getByRole('link', { name: `Manage ${APP} connection` })).toBeInTheDocument();
+    // Manage opens the app's connection in the Factory's Platform project.
+    await waitFor(() =>
+      expect(screen.getByRole('link', { name: `Manage ${APP} connection` })).toHaveAttribute(
+        'href',
+        'https://projects.mastra.ai/orgs/org_1/projects/proj_1/settings/connect/conn-github',
+      ),
+    );
     expect(screen.queryByRole('button', { name: 'Manage access' })).not.toBeInTheDocument();
   });
 

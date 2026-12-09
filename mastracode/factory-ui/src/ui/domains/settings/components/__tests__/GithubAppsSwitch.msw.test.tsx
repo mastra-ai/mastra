@@ -56,6 +56,9 @@ function serve(world: World) {
   const calls = { switches: 0, sessions: [] as string[], switchReads: 0, uses: [] as unknown[] };
   server.use(
     http.get(`${TEST_BASE_URL}/web/github/status`, () => HttpResponse.json(world.githubStatus)),
+    http.get(`${TEST_BASE_URL}/auth/me`, () =>
+      HttpResponse.json({ authenticated: true, user: { userId: 'user-1', organizationId: 'org_1' } }),
+    ),
     http.get(SWITCH_URL, () => {
       calls.switchReads += 1;
       return world.switchStatus === 'forbidden'
@@ -69,7 +72,10 @@ function serve(world: World) {
       world.githubStatus = {
         ...world.githubStatus,
         mode: 'connect',
-        installations: [{ installationId: 900, accountLogin: 'acme', accountType: 'Organization' }],
+        platformProjectId: 'proj_1',
+        installations: [
+          { installationId: 900, accountLogin: 'acme', accountType: 'Organization', connectionId: 'conn-github' },
+        ],
       };
       return HttpResponse.json({ switched: true, mode: 'connect', switchedAt: 1 });
     }),
@@ -251,8 +257,37 @@ describe('Switching GitHub to the GitHub app', () => {
       expect(within(sourceControl()).queryByText('Switch to the GitHub app')).not.toBeInTheDocument(),
     );
     expect(calls.switches).toBe(1);
-    expect(within(rowOf('acme')).getByRole('link', { name: 'Manage GitHub app connection' })).toBeInTheDocument();
+    // Manage opens the app's connection in the Factory's Platform project.
+    await waitFor(() =>
+      expect(within(rowOf('acme')).getByRole('link', { name: 'Manage GitHub app connection' })).toHaveAttribute(
+        'href',
+        'https://projects.mastra.ai/orgs/org_1/projects/proj_1/settings/connect/conn-github',
+      ),
+    );
     expect(within(sourceControl()).queryByRole('button', { name: 'Manage GitHub connection' })).not.toBeInTheDocument();
+  });
+
+  it("opens the project's Connect page to manage an app installed on more than one account", async () => {
+    serve({
+      githubStatus: {
+        ...legacyStatus,
+        mode: 'connect',
+        platformProjectId: 'proj_1',
+        installations: [
+          { installationId: 900, accountLogin: 'acme', accountType: 'Organization', connectionId: 'conn-acme' },
+          { installationId: 910, accountLogin: 'globex', accountType: 'Organization', connectionId: 'conn-globex' },
+        ],
+      },
+      switchStatus: { mode: 'connect', switchedAt: 1, connections: [], available: [] },
+    });
+    renderSourceControl();
+
+    await waitFor(() =>
+      expect(within(rowOf('acme, globex')).getByRole('link', { name: 'Manage GitHub app connection' })).toHaveAttribute(
+        'href',
+        'https://projects.mastra.ai/orgs/org_1/projects/proj_1/settings/connect',
+      ),
+    );
   });
 
   it('keeps the org on the legacy app when the server refuses the switch', async () => {

@@ -14,7 +14,7 @@ import { useGithubSwitchQuery } from '../../../../hooks/useGithubApps';
 import { useGithubReposQuery, useRefreshGithubReposMutation } from '../../../../hooks/useGithubRepos';
 import { useGithubStatusQuery } from '../../../../hooks/useGithubStatus';
 import { gitLabProjectRepository } from '../../factory/services/gitlab';
-import { PlatformManageLink } from '../../settings/components/PlatformProviderConnections';
+import { GithubPlatformManageLink } from '../../settings/components/GithubConnectionControls';
 import type { GithubStatus, SourceControlRepository } from '../services/github';
 import { githubCallbackAwaitsAccess } from '../services/githubCallbackRecovery';
 import { gitLabUnavailableReason, githubUnavailableReason, repositoryHost } from '../services/sourceControlHosts';
@@ -202,7 +202,7 @@ export function VcsFactoryStep({
         host === 'github' && (
           <>
             {githubStatus.data?.mode === 'connect' ? (
-              <PlatformManageLink provider="github" />
+              <GithubPlatformManageLink status={githubStatus.data} />
             ) : (
               <Button variant="ghost" size="sm" onClick={onManageConnection}>
                 Manage access

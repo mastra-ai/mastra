@@ -779,16 +779,33 @@ export class PlatformGithubIntegration extends PlatformConnectIntegration implem
               )
             : this.#fetchUserConnection(tenant.userId),
         ]);
+        // A switched org's accounts are Connect connections in the Factory project, so the UI can
+        // send an admin to each one's page on the platform.
+        const connectionIds =
+          mode === 'connect'
+            ? new Map(
+                ((await this.#modes.get(tenant.orgId)).installations ?? []).map(installation => [
+                  String(installation.installationId),
+                  installation.connectionId,
+                ]),
+              )
+            : undefined;
+        const platformProjectId = mode === 'connect' ? this.binding.connect.projectId : undefined;
         return c.json({
           enabled: true,
           mode,
+          ...(platformProjectId ? { platformProjectId } : {}),
           sandboxEnabled: !!ctx.sandbox,
           connected: installations.length > 0,
-          installations: installations.map(installation => ({
-            installationId: Number(installation.externalId),
-            accountLogin: installation.accountName,
-            accountType: installation.accountType,
-          })),
+          installations: installations.map(installation => {
+            const connectionId = connectionIds?.get(installation.externalId);
+            return {
+              installationId: Number(installation.externalId),
+              accountLogin: installation.accountName,
+              accountType: installation.accountType,
+              ...(connectionId ? { connectionId } : {}),
+            };
+          }),
           userConnected: userConnection.connected,
           userGithubUsername: userConnection.githubUsername,
           reason: githubStatusReason(installations.length > 0, hiddenPersonalInstallReason),
