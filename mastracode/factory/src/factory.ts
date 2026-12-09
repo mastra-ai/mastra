@@ -2479,22 +2479,21 @@ export class MastraFactory {
                   return { integration, ready: false };
                 }
               }
-              // Settled here and rethrown at merge time, so a failure is reported in its turn.
-              const agentToolsOf = integration.agentTools?.bind(integration);
-              const agentTools = agentToolsOf
-                ? await (async () => agentToolsOf({ requestContext }))().then(
-                    tools => ({ tools }),
-                    (error: unknown) => ({ error }),
-                  )
-                : undefined;
-              return { integration, ready: true, agentTools };
+              if (!integration.agentTools) return { integration, ready: true };
+              // Caught here and rethrown at merge time, so a failure is reported in its turn.
+              try {
+                const tools = await integration.agentTools({ requestContext });
+                return { integration, ready: true, agentTools: { ok: true as const, tools } };
+              } catch (error) {
+                return { integration, ready: true, agentTools: { ok: false as const, error } };
+              }
             }),
           );
           for (const { integration, ready, agentTools } of resolved) {
             if (!ready) continue;
             if (agentTools) {
               try {
-                if ('error' in agentTools) throw agentTools.error;
+                if (!agentTools.ok) throw agentTools.error;
                 mergeTools(integration.id, agentTools.tools);
               } catch (error) {
                 console.warn(
