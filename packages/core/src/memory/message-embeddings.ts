@@ -378,7 +378,8 @@ export async function buildMessageEmbeddingRows({
           : null;
     if (!text) continue;
 
-    const recordKey = `${indexName ?? ''}\u0000${message.id}`;
+    // Stored in run snapshots: PostgreSQL strips NUL from jsonb keys, so the key must not contain one.
+    const recordKey = JSON.stringify([indexName ?? '', message.id]);
     const textHash = await hash64(text);
     if (embeddedMessages?.get(recordKey) === textHash) continue;
 
