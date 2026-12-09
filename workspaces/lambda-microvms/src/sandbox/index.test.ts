@@ -1303,12 +1303,14 @@ describe('LambdaMicrovmSandbox configuration', () => {
 
   it('refuses an auto-resume VM before applying volumes to it, with replaceVmOnVolumeRemoval', async () => {
     await make({ idlePolicy: { autoResumeEnabled: true } }).start();
+    let listed = 0;
     const withVolumes = make({
       replaceVmOnVolumeRemoval: true,
-      volumes: [{ fileSystemId: 'fs-0abc', mountPath: '/mnt/w' }],
+      volumes: async () => (listed++, [{ fileSystemId: 'fs-0abc', mountPath: '/mnt/w' }]),
     });
-    // Refused before the apply runs: the error names auto-resume, not a mount that failed.
+    // Refused before the apply runs: the error names auto-resume, and the volumes were never even listed.
     await expect(withVolumes.start()).rejects.toThrow(/MicroVM mvm-1 has autoResumeEnabled on/);
+    expect(listed).toBe(0);
   });
 
   it('refuses to use a VM another process launched with auto-resume when this one has volumes', async () => {
