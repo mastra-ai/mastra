@@ -76,6 +76,60 @@ describe('GET /web/config/features', () => {
   });
 });
 
+describe('GET /web/config/mcp', () => {
+  const mcpUrl = 'https://acme.example/api/mcp';
+
+  function appWith(
+    features: { knowledge: boolean; mcp?: boolean; mcpUrl?: string },
+    { user, authEnabled = true }: { user?: { workosId: string; organizationId: string }; authEnabled?: boolean } = {},
+  ) {
+    const app = new Hono();
+    app.use(async (c, next) => {
+      if (user) c.set('factoryAuthUser' as never, user as never);
+      await next();
+    });
+    mountApiRoutes(
+      app as never,
+      new ConfigRoutes({
+        auth: fakeRouteAuth({ enabled: authEnabled }),
+        controller: makeAgentController([]),
+        features,
+      }).routes(),
+    );
+    return app;
+  }
+
+  it('reports the endpoint URL and the tools it offers to a signed-in user', async () => {
+    const response = await appWith(
+      { knowledge: false, mcp: true, mcpUrl },
+      { user: { workosId: 'user-a', organizationId: 'org1' } },
+    ).request('/web/config/mcp');
+
+    expect(response.status).toBe(200);
+    const body = (await response.json()) as { url: string; tools: { name: string }[] };
+    expect(body.url).toBe(mcpUrl);
+    expect(body.tools).toContainEqual({ name: 'search', title: 'Search work items', readOnly: true });
+    expect(body.tools).toContainEqual({
+      name: 'factory_create_work_item',
+      title: 'Create a work item',
+      readOnly: false,
+    });
+    expect(body.tools.map(tool => tool.name)).not.toContain('factory_message_origin');
+  });
+
+  it('answers 404 when the endpoint is not served', async () => {
+    const response = await appWith({ knowledge: false }, { authEnabled: false }).request('/web/config/mcp');
+
+    expect(response.status).toBe(404);
+  });
+
+  it('refuses anonymous requests when auth is on', async () => {
+    const response = await appWith({ knowledge: false, mcp: true, mcpUrl }).request('/web/config/mcp');
+
+    expect(response.status).toBe(401);
+  });
+});
+
 describe('GET /web/config/versions', () => {
   const packages = [
     { name: '@mastra/core', version: '1.83.0' },

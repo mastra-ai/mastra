@@ -37,6 +37,7 @@ import { getGithubFeatureDiagnostics } from '../integrations/github/config.js';
 import type { GithubIntegration } from '../integrations/github/integration.js';
 import { MaterializeError } from '../integrations/github/sandbox.js';
 import type { CardSource } from '../integrations/kept-cards.js';
+import { factoryMcpResource } from '../mcp/routes.js';
 import { FactoryDispatchError } from '../rules/dispatch-errors.js';
 import type { FactoryBindingPreparationInput } from '../rules/dispatcher.js';
 import type { NotRoutedLookup } from '../rules/event-rules.js';
@@ -986,7 +987,11 @@ export function assembleFactoryApiRoutes(deps: FactoryApiRoutesDeps): ApiRoute[]
       memorySettings: deps.domains.memorySettings,
       factoryProjects: deps.domains.projects,
       customProviders: deps.domains.customProviders,
-      features: { knowledge: deps.knowledgeEnabled, mcp: deps.mcpEnabled },
+      features: {
+        knowledge: deps.knowledgeEnabled,
+        mcp: deps.mcpEnabled,
+        ...(deps.mcpEnabled ? { mcpUrl: factoryMcpResource(deps.publicOrigin) } : {}),
+      },
       deploymentProviders: deps.deploymentModelProviders,
       onCredentialsChanged: invalidateTenantCredentialSnapshots,
       onCustomProvidersChanged: invalidateCustomProvidersSnapshots,
