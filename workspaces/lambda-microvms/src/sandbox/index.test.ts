@@ -1175,6 +1175,20 @@ describe('LambdaMicrovmSandbox configuration', () => {
     expect(count('RunMicrovm')).toBe(0);
   });
 
+  it('refuses a workspace mount on an adopted VM that another process launched with auto-resume', async () => {
+    await make({ idlePolicy: { autoResumeEnabled: true } }).start();
+    const later = make();
+    expect(await later.start()).toEqual({ outcome: 'connected' });
+    const s3 = {
+      id: 'fs-1',
+      name: 'TestFS',
+      provider: 's3',
+      status: 'ready',
+      getMountConfig: () => ({ type: 's3', bucket: 'b', region: 'eu-west-1' }),
+    } as never;
+    await expect(later.mount(s3, '/data')).rejects.toThrow(/MicroVM mvm-1 has autoResumeEnabled on/);
+  });
+
   it('refuses an auto-resume VM before applying volumes to it, with replaceVmOnVolumeRemoval', async () => {
     await make({ idlePolicy: { autoResumeEnabled: true } }).start();
     const withVolumes = make({

@@ -1190,6 +1190,9 @@ export class LambdaMicrovmSandbox extends MastraSandbox {
       throw this.#autoResumeError('workspace mounts');
     }
     const endpoint = await this.endpoint();
+    // The VM in use may be another process's, launched with auto-resume on: its policy, not this sandbox's, decides.
+    const vm = endpoint.target.microvmId;
+    if ((await this.describe(vm)).autoResume) throw this.#autoResumeError('workspace mounts', vm);
     const ctx = this.mountContext(endpoint);
     this.logger.debug(`Mounting "${mountPath}"...`);
 
