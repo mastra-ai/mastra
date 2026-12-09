@@ -230,6 +230,9 @@ export function createBaseIterationStateUpdate(
           generationReportedSteps: currentState.generationReportedSteps,
         }),
     lastStepResult,
+    // The tripwire carrying a chunk hook's `persist` has to reach finalization. The abort
+    // ends the run, but a signal-preempted iteration must not drop it either.
+    chunkTripwire: executionOutput.stepResult.chunkTripwire ?? currentState.chunkTripwire,
     deferredStepFinishChunk: executionOutput.deferredStepFinishChunk,
     backgroundTaskPending: executionOutput.backgroundTaskPending,
     delegationBailed: executionOutput.delegationBailed,

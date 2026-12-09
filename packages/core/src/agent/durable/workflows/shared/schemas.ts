@@ -224,6 +224,17 @@ export const baseIterationStateSchema = z.object({
   generationReportedSteps: z.number().optional(),
   // Last step result for continuation check
   lastStepResult: z.any().optional(),
+  // Set when a chunk hook (`processToolResult` or `processOutputStream`) aborted the
+  // run. Finalization applies the hook's `persist` to the whole turn.
+  chunkTripwire: z
+    .object({
+      reason: z.string(),
+      retry: z.boolean().optional(),
+      metadata: z.unknown().optional(),
+      processorId: z.string().optional(),
+      persist: z.enum(['none', 'partial']).optional(),
+    })
+    .optional(),
   // Step-finish waits here until the loop's continuation policy resolves.
   deferredStepFinishChunk: z.any().optional(),
   // Background task tracking

@@ -437,6 +437,12 @@ export interface DurableLLMStepOutput {
     request?: LanguageModelRequestMetadata;
     /** Set when a processOutputStep processor rejected this step */
     tripwire?: StepTripwireData;
+    /**
+     * Set when a chunk hook (`processToolResult` or `processOutputStream`) aborted the run
+     * mid-stream. Kept apart from `tripwire`, which the input-stage bails set: this one
+     * tells finalization which `persist` policy the aborting hook asked for.
+     */
+    chunkTripwire?: StepTripwireData;
   };
   /** Response metadata from the model */
   metadata: {

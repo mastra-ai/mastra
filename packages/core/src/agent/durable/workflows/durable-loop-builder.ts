@@ -1343,6 +1343,9 @@ export class DurableAgenticLoopBuilder extends BaseAgenticLoopBuilder {
               tracingContext: agentSpan ? { currentSpan: agentSpan } : tracingContext,
               logger,
               messageId: state.messageId,
+              // A chunk hook aborted the run mid-stream. Finalization applies that hook's `persist`
+              // to the turn, which is the only place the whole turn is in one piece.
+              chunkTripwire: state.chunkTripwire,
               outputResult: {
                 text: finalText ?? '',
                 usage: state.accumulatedUsage,

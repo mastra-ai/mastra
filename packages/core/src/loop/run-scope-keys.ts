@@ -95,5 +95,13 @@ export const CONTINUATION_STOP_CAUSE_KEY = createRunScopeKey<
   import('./shared/continuation-core').ContinuationStopCause | undefined
 >('loop:continuationStopCause');
 
+/**
+ * Set when a chunk hook (`processToolResult` or `processOutputStream`) aborted the run mid-stream.
+ * The tripwire chunk ends the stream before the output-processor pass that saves the turn, so the
+ * finish handler reads this to apply the hook's `persist` itself.
+ */
+export const CHUNK_HOOK_TRIPWIRE_KEY =
+  createRunScopeKey<import('../stream/types').StepTripwireData>('loop:chunkHookTripwire');
+
 export const DELEGATION_FAILURE_KEY =
   createRunScopeKey<import('../observability/types').SpanTermination>('loop:delegationFailure');

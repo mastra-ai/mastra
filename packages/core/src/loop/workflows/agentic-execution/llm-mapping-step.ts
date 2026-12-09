@@ -13,6 +13,7 @@ import { createStep } from '../../../workflows/workflow';
 import { readScoped, writeScoped } from '../../run-scope-access';
 import type { RunScopeContext } from '../../run-scope-access';
 import {
+  CHUNK_HOOK_TRIPWIRE_KEY,
   DELEGATION_FAILURE_KEY,
   DELEGATION_BAILED_KEY,
   STEP_TOOLS_KEY,
@@ -155,6 +156,15 @@ export function createLLMMappingStep<Tools extends ToolSet = ToolSet, OUTPUT = u
    * step result. Mirrors the tripwire emission in processAndEnqueueChunk.
    */
   function emitTripwireChunk(tripwire: TripWire): void {
+    // The chunk ends the stream before the output-processor pass that saves the turn, so the
+    // finish handler applies the hook's `persist` from here.
+    rest.tracingScope?.set(CHUNK_HOOK_TRIPWIRE_KEY, {
+      reason: tripwire.message || 'Tool result blocked by processor',
+      retry: tripwire.options?.retry,
+      metadata: tripwire.options?.metadata,
+      processorId: tripwire.processorId,
+      persist: tripwire.options?.persist,
+    });
     safeEnqueue(rest.controller, {
       type: 'tripwire',
       payload: {
@@ -162,6 +172,7 @@ export function createLLMMappingStep<Tools extends ToolSet = ToolSet, OUTPUT = u
         retry: tripwire.options?.retry,
         metadata: tripwire.options?.metadata,
         processorId: tripwire.processorId,
+        persist: tripwire.options?.persist,
       },
     } as ChunkType<OUTPUT>);
   }

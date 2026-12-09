@@ -449,8 +449,15 @@ export function createDurableLLMMappingStep() {
       // call beside it isn't worth another model call.
       const endedHere = takeEndRunAfterStep(requestContext);
       const toolEndedRun = endedHere || toolResults.some(r => r?.endsRun === true);
+      // A `processToolResult` abort ends the run, as it does in the in-process loop
+      // (`bailOnToolResultTripwire`): the model is not called again on a result it never got, so
+      // nothing after the rejection reaches the caller or memory.
       const isContinued =
-        hasPendingHITL || toolEndedRun ? false : recoverFromToolErrors ? true : llmOutput.stepResult.isContinued;
+        tripwire || hasPendingHITL || toolEndedRun
+          ? false
+          : recoverFromToolErrors
+            ? true
+            : llmOutput.stepResult.isContinued;
 
       // Check if any delegation hook called ctx.bail(). The primary channel
       // is the tool-call step's serializable output: the hook writes the flag
@@ -484,6 +491,7 @@ export function createDurableLLMMappingStep() {
               ...deferredChunk.payload,
               stepResult: {
                 ...deferredChunk.payload?.stepResult,
+                ...(tripwire ? { reason: 'tripwire' } : {}),
                 isContinued,
               },
             },
@@ -506,6 +514,11 @@ export function createDurableLLMMappingStep() {
         stepResult: {
           ...llmOutput.stepResult,
           isContinued,
+          // The tool-call step holds the tripwire when a `processToolResult` hook rejected a
+          // result. It ends the run here; finalization reads the hook's `persist` from it to
+          // decide whether the turn is rolled back. It stays apart from `tripwire`, which the
+          // input-stage bails set and which must not roll a turn back.
+          ...(tripwire ? { reason: 'tripwire' as const, chunkTripwire: tripwire } : {}),
         },
         toolResults,
         output: {

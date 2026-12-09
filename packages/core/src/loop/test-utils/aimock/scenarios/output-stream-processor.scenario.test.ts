@@ -420,9 +420,9 @@ describeForAllEngines('Support agent output stream processors', engine => {
       stopReasonContext: { processorId: 'result-policy' },
     });
     for (const inference of ended(SpanType.MODEL_INFERENCE)) expect(inference.outcome).toBe('success');
-    const continued = isDurableEngineVariant(engine);
-    expect(requests).toHaveLength(continued ? 2 : 1);
-    expect(ended()[0]?.outcome).toBe(continued ? 'success' : 'blocked');
+    // The rejection ends the run on every engine, so the model is not asked again.
+    expect(requests).toHaveLength(1);
+    expect(ended()[0]?.outcome).toBe('blocked');
     for (const type of [SpanType.MODEL_STEP, SpanType.MODEL_GENERATION, SpanType.AGENT_RUN]) {
       const spans = ended(type);
       expect(new Set(spans.map(span => span.id)).size).toBe(spans.length);
