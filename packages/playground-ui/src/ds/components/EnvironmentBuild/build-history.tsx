@@ -1,7 +1,10 @@
-import { useState } from 'react';
-import { ENVIRONMENT_BUILD_STATUS, formatEnvironmentBuildTime } from './environment-build';
+import { useEffect, useState } from 'react';
+import type { ReactNode } from 'react';
+import { EnvironmentBuildTime } from './build-time';
+import { ENVIRONMENT_BUILD_STATUS, isEnvironmentBuildActive } from './environment-build';
 import type { EnvironmentBuild } from './environment-build';
 import { Badge } from '@/ds/components/Badge';
+import { CopyButton } from '@/ds/components/CopyButton';
 import { DisclosureChevron } from '@/ds/components/DisclosureChevron';
 import { Notice } from '@/ds/components/Notice';
 import { Txt } from '@/ds/components/Txt';
@@ -9,25 +12,47 @@ import { SettingsContainer, SettingsEmptyRow, SettingsNoticeRow, SettingsSkeleto
 import { focusRing } from '@/ds/primitives/transitions';
 import { cn } from '@/lib/utils';
 
-/** The provider's build history, newest first; a row opens to its error and logs. */
+/**
+ * Builds, newest first. A row opens to `renderDetail`, which reads that
+ * build's error and log. The newest build starts open while it runs or when
+ * it failed.
+ */
 export function EnvironmentBuildHistory({
   builds,
   error,
+  label = 'Build history',
+  renderDetail,
 }: {
   builds: EnvironmentBuild[] | undefined;
   error: string | undefined;
+  label?: string;
+  renderDetail: (build: EnvironmentBuild) => ReactNode;
 }) {
   // Only the loaded builds make a list; the error, skeleton and empty row are single rows of the same card.
   const listed = !error && builds !== undefined && builds.length > 0;
   return (
-    <SettingsContainer role={listed ? 'list' : undefined} aria-label={listed ? 'Build history' : undefined}>
-      <BuildHistoryRows builds={builds} error={error} />
+    <SettingsContainer role={listed ? 'list' : undefined} aria-label={listed ? label : undefined}>
+      <BuildHistoryRows builds={builds} error={error} renderDetail={renderDetail} />
     </SettingsContainer>
   );
 }
 
-function BuildHistoryRows({ builds, error }: { builds: EnvironmentBuild[] | undefined; error: string | undefined }) {
-  const [open, setOpen] = useState<string>();
+function BuildHistoryRows({
+  builds,
+  error,
+  renderDetail,
+}: {
+  builds: EnvironmentBuild[] | undefined;
+  error: string | undefined;
+  renderDetail: (build: EnvironmentBuild) => ReactNode;
+}) {
+  // Rows the reader opened or closed, plus rows that opened on their own; the rest follow the default.
+  const [toggled, setToggled] = useState<Record<string, boolean>>({});
+  const autoOpen = builds?.[0] && opensByDefault(builds[0]) ? builds[0].buildId : undefined;
+  // A row that opened on its own stays open when its build finishes, so it doesn't close under the reader.
+  useEffect(() => {
+    if (autoOpen) setToggled(previous => (autoOpen in previous ? previous : { ...previous, [autoOpen]: true }));
+  }, [autoOpen]);
 
   if (error) {
     return (
@@ -41,63 +66,47 @@ function BuildHistoryRows({ builds, error }: { builds: EnvironmentBuild[] | unde
 
   return (
     <>
-      {builds.map(build => {
+      {builds.map((build, index) => {
         const status = ENVIRONMENT_BUILD_STATUS[build.status];
-        const expanded = open === build.buildId;
-        const detail = build.error || (build.logs && build.logs.length > 0);
+        const expanded = toggled[build.buildId] ?? (index === 0 && opensByDefault(build));
         return (
           <div key={build.buildId} role="listitem" className="flex flex-col gap-3">
-            <button
-              type="button"
-              className={cn('flex w-full items-center gap-3 rounded-sm text-left', focusRing)}
-              aria-expanded={expanded}
-              aria-label={`Build ${build.buildId}`}
-              onClick={() => setOpen(expanded ? undefined : build.buildId)}
-            >
-              <DisclosureChevron direction="right" className="size-icon-sm" />
-              <Badge size="sm" variant={status.variant}>
-                {status.label}
-              </Badge>
-              <Txt as="span" variant="meta" tone="muted">
-                {build.finishedAt
-                  ? formatEnvironmentBuildTime(build.finishedAt)
-                  : build.startedAt
-                    ? formatEnvironmentBuildTime(build.startedAt)
-                    : ''}
-              </Txt>
-              <Txt
-                as="span"
-                font="mono"
-                variant="meta"
-                tone="muted"
-                className="ml-auto max-w-48 truncate"
-                title={build.templateId ?? build.buildId}
+            <div className="flex items-center gap-1">
+              <button
+                type="button"
+                className={cn('flex min-w-0 flex-1 items-center gap-3 rounded-sm text-left', focusRing)}
+                aria-expanded={expanded}
+                aria-label={`Build ${build.buildId}`}
+                onClick={() => setToggled(previous => ({ ...previous, [build.buildId]: !expanded }))}
               >
-                {build.templateId ?? build.buildId}
-              </Txt>
-            </button>
-            {expanded && (
-              <div className="flex flex-col gap-2">
-                {build.error && (
-                  <Txt as="p" font="mono" variant="meta" className="text-destructive whitespace-pre-wrap">
-                    {build.error}
-                  </Txt>
+                <DisclosureChevron direction="right" className="size-icon-sm" />
+                <Badge size="sm" variant={status.variant}>
+                  {status.label}
+                </Badge>
+                {(build.finishedAt ?? build.startedAt) && (
+                  <EnvironmentBuildTime iso={build.finishedAt ?? build.startedAt ?? ''} />
                 )}
-                {build.logs && build.logs.length > 0 && (
-                  <pre className="bg-surface2 max-h-64 overflow-auto rounded-md p-3 font-mono text-caption whitespace-pre-wrap">
-                    {build.logs.join('\n')}
-                  </pre>
-                )}
-                {!detail && (
-                  <Txt as="p" variant="meta" tone="muted">
-                    No logs for this build.
-                  </Txt>
-                )}
-              </div>
-            )}
+                <Txt
+                  as="span"
+                  font="mono"
+                  variant="meta"
+                  tone="muted"
+                  className="ml-auto max-w-48 min-w-0 truncate"
+                  title={build.templateId ?? build.buildId}
+                >
+                  {build.templateId ?? build.buildId}
+                </Txt>
+              </button>
+              <CopyButton content={build.templateId ?? build.buildId} tooltip="Copy ID" />
+            </div>
+            {expanded && renderDetail(build)}
           </div>
         );
       })}
     </>
   );
+}
+
+function opensByDefault(build: EnvironmentBuild): boolean {
+  return isEnvironmentBuildActive(build) || build.status === 'failed';
 }

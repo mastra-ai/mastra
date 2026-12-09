@@ -676,6 +676,9 @@ export const environmentBuildSchema = z.object({
   startedAt: z.string().optional(),
   finishedAt: z.string().optional(),
   error: z.string().optional(),
+  /** The build step that failed, when the provider reports one. */
+  failedStep: z.string().optional(),
+  /** One page of the log from the read's `logsOffset` on; absent when no offset was asked for. */
   logs: z.array(z.string()).optional(),
 });
 
@@ -683,6 +686,12 @@ export const environmentBuildsResponseSchema = z.object({ builds: z.array(enviro
 export const environmentBuildResponseSchema = z.object({ build: environmentBuildSchema });
 
 const buildPathSchema = projectPathSchema.extend({ buildId: z.string().min(1) });
+
+/**
+ * `logsOffset` asks for one page of the build's log from that line on; read the
+ * next page at `logsOffset` plus the lines returned. Without it, only the status.
+ */
+export const environmentBuildQuerySchema = z.object({ logsOffset: z.coerce.number().int().min(0).optional() });
 
 const stagesSchema = z
   .array(
@@ -1406,8 +1415,10 @@ export const FACTORY_ROUTE_CONTRACTS = {
   projectEnvironmentBuildGet: {
     method: 'GET',
     path: '/web/factory/projects/:id/environment/builds/:buildId',
-    description: 'Get the live status of one environment template build of a Factory project',
+    description:
+      'Get the live status of one environment template build of a Factory project, and one page of its log from `logsOffset`',
     pathSchema: buildPathSchema,
+    querySchema: environmentBuildQuerySchema,
     responseSchema: environmentBuildResponseSchema,
   },
   projectSandboxEnvsList: {
