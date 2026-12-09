@@ -121,7 +121,7 @@ async function startDeploy() {
     const storage = new PostgresStore({ id: `${name}-${suffix}`, connectionString: CONNECTION_STRING, schemaName });
     // One at a time: concurrent first inits race on creating the schema.
     await storage.init();
-    const pubsub = new RedisStreamsPubSub({ url: REDIS_URL, keyPrefix: `drain-step-agent-${suffix}`, blockMs: 50 });
+    const pubsub = new RedisStreamsPubSub({ url: REDIS_URL, keyPrefix: `handoff-agent-${suffix}`, blockMs: 50 });
     const mastra = new Mastra({
       agents: { support: makeAgent(name, storage, gates, log) },
       storage,
@@ -170,7 +170,7 @@ async function startDeploy() {
 
   // The old instance's drain window ends while the new one runs the tool, so its shutdown hands the run over.
   const shutDownWhileToolRunsOnNew = async () => {
-    const shutdown = old.mastra.shutdown({ drain: 'step', drainTimeout: 3_000 });
+    const shutdown = old.mastra.shutdown({ drainTimeout: 3_000 });
     await releaseModelCallOnceReaderClosed();
     await vi.waitFor(() => expect(log).toEqual(['old:model:tool-call', 'new:tool']), { timeout: 10_000 });
     await shutdown;
@@ -198,16 +198,16 @@ async function startDeploy() {
   };
 }
 
-describe("shutdown({ drain: 'step' }) during a rolling deploy of an evented agent", () => {
-  // COR-1691: without it the old instance keeps taking the run's steps until its drain window ends, and the model
-  // request in flight at the deadline is cut and sent again from the other instance.
+describe('shutdown() during a rolling deploy of an evented agent', () => {
+  // COR-1691: an instance that kept taking the run's steps until its drain window ended had the model request in
+  // flight at the deadline cut and sent again from the other instance.
   it('finishes the model request in flight once and leaves the rest of the run to the other instance', async () => {
     const { old, output, log, workflows, releaseModelCallOnceReaderClosed, releaseTool, followUp } =
       await startDeploy();
     releaseTool();
     const text = output.text;
 
-    const shutdown = old.mastra.shutdown({ drain: 'step', drainTimeout: 20_000 });
+    const shutdown = old.mastra.shutdown({ drainTimeout: 20_000 });
     await releaseModelCallOnceReaderClosed();
 
     await expect(text).resolves.toBe(ANSWER);
