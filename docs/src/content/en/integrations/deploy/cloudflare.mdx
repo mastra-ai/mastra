@@ -64,7 +64,7 @@ export default defineConfig({
 
 Mastra needs `nodejs_compat` to run on Workers.
 
-Then turn on minification in `vite.config.ts`. Neither `cf` nor Vite minifies the Worker by default, and an unminified Mastra Worker is about twice the size:
+Then turn on minification in the `vite.config.ts` that `cf init` created. Neither `cf` nor Vite minifies the Worker by default, and an unminified Mastra Worker is about twice the size:
 
 ```typescript title="vite.config.ts"
 import { cloudflare } from '@cloudflare/vite-plugin'
@@ -72,6 +72,9 @@ import { defineConfig } from 'vite-plus'
 
 export default defineConfig({
   plugins: [cloudflare()],
+  lint: {
+    options: { typeAware: true, typeCheck: true },
+  },
   // highlight-next-line
   build: { minify: true },
 })
@@ -93,6 +96,9 @@ import { defineConfig } from 'vite-plus'
 
 export default defineConfig({
   plugins: [cloudflare()],
+  lint: {
+    options: { typeAware: true, typeCheck: true },
+  },
   // highlight-start
   resolve: {
     alias: { typescript: new URL('./src/stubs/typescript.ts', import.meta.url).pathname },
@@ -353,6 +359,9 @@ import { defineConfig } from 'vite-plus'
 
 export default defineConfig({
   plugins: [cloudflare()],
+  lint: {
+    options: { typeAware: true, typeCheck: true },
+  },
   build: {
     minify: true,
     // highlight-next-line
