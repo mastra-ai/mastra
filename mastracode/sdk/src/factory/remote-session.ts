@@ -489,6 +489,9 @@ export class RemoteSession {
       id,
       resumeData as Parameters<RemoteHandle['respondToToolSuspension']>[1],
     );
+    // The server takes the answer and resumes in the background; a resume that
+    // fails there arrives as an `error` event on the subscription.
+    return { accepted: true as const };
   }
 
   claimToolResponse(): boolean {

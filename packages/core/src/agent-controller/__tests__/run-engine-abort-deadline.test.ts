@@ -118,7 +118,7 @@ describe('SessionRunEngine — abort deadline', () => {
 
     const processed = engine.processSubscribedThreadStream(subscription);
     await vi.advanceTimersByTimeAsync(0);
-    expect(events).toContainEqual({ type: 'agent_start' });
+    expect(events).toContainEqual({ type: 'agent_start', runId: 'run-1' });
 
     session.abortRun();
     await vi.advanceTimersByTimeAsync(5_000);

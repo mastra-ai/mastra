@@ -19,7 +19,12 @@ export {
   isSessionNotStartedError,
   isSessionStartupCancelledError,
 } from './errors';
-export type { ReservedThreadMetadataKey, SessionBeforeAgentEndListener, SuspensionAddress } from './session';
+export type {
+  ReservedThreadMetadataKey,
+  SessionBeforeAgentEndListener,
+  SuspensionAddress,
+  ToolSuspensionResponseResult,
+} from './session';
 export type { MessageAuthor } from './message-author';
 export {
   askUserTool,
