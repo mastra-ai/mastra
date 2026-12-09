@@ -169,6 +169,8 @@ A page can have both a page pin and a listing pin, and each is pinned and unpinn
 
 ## What a run receives
 
+Knowledge picks a run's pins from the scopes that run holds, again on each turn. Runs of the same agent that hold different scopes get different pins. No tool call or request option picks other pins for one turn. To give a run a page every turn, pin it for a scope the run holds. Otherwise, the run reads the page with the tools.
+
 On each turn, Knowledge builds the run's pinned context in this order:
 
 1. Pages and listings pinned in config for every scope the run holds. If they're over budget, each one is shortened to an equal share.
