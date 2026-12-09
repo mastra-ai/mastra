@@ -146,6 +146,7 @@ describe('reviewBodyFormatProblems', () => {
       expect(reviewBodyFormatProblems(approve.replace('Looks right.', text)).join('\n')).toMatch(/"#n"/);
     }
     expect(reviewBodyFormatProblems(approve.replace('Looks right.', 'Escapes `#123` correctly.'))).toEqual([]);
+    expect(reviewBodyFormatProblems(approve.replace('Looks right.', 'The parser mishandles `"#123"`.'))).toEqual([]);
   });
 
   it('rejects bare issue references', () => {

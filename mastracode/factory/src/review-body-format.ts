@@ -18,7 +18,13 @@ const FINDING_TYPES = [
   'Merge conflict',
   'Verification',
 ];
-const BARE_ISSUE_REFERENCE = /(?<![\w/&#`])#\d+\b/;
+const BARE_ISSUE_REFERENCE = /(?<![\w/&#])#\d+\b/;
+const CODE_SPAN = /(`+)[^`]*?\1/g;
+
+/** True when prose (outside code spans, which GitHub never links) names an issue as "#n". */
+function hasBareIssueReference(line: string): boolean {
+  return BARE_ISSUE_REFERENCE.test(line.replace(CODE_SPAN, ''));
+}
 const LINKED_LOCATION = /^\[(?:`[^`]+`|[^\]`]+)\]\(https?:\/\/\S+\)$/;
 const FOOTER = /^<sub>\[Factory session\]\(\S+\).*<\/sub>$/;
 const BARE_REFERENCE_PROBLEM =
@@ -77,7 +83,7 @@ export function reviewBodyFormatProblems(body: string): string[] {
   }
   if (verdict?.[2] && !requestsChanges) {
     if (!FOOTER.test(lines.at(-1) ?? '')) problems.push(FOOTER_PROBLEM);
-    if (lines.some(line => BARE_ISSUE_REFERENCE.test(line))) problems.push(BARE_REFERENCE_PROBLEM);
+    if (lines.some(hasBareIssueReference)) problems.push(BARE_REFERENCE_PROBLEM);
     return problems;
   }
 
@@ -147,7 +153,7 @@ export function reviewBodyFormatProblems(body: string): string[] {
     problems.push(FOOTER_PROBLEM);
   }
 
-  if (lines.some(line => BARE_ISSUE_REFERENCE.test(line))) {
+  if (lines.some(hasBareIssueReference)) {
     problems.push(BARE_REFERENCE_PROBLEM);
   }
 
