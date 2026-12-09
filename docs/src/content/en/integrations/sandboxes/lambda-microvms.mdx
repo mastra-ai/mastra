@@ -477,7 +477,7 @@ AWS ends a MicroVM at the end of its `maximumDurationInSeconds`, or when its sus
 
 The sandbox then forgets the VM. Its next call starts a new one, and `onStart` runs again. A command, spawn, or file operation that finds the VM ended is retried once on the new VM, including after the endpoint's 502 on a VM AWS reports terminated. A request caught while its VM was being terminated may already have run there, so it can run twice. Only its effects outside the VM repeat, such as volume writes and network calls: the VM's own state ended with it.
 
-A spawn or file change isn't retried when it may already have reached `sandboxd`: when its connection was cut while it was in flight, or when the endpoint answered 502 while AWS reports the VM running. It fails instead, with `requestMaybeDelivered` set on the error.
+A spawn, an append, a `writeFile` that creates or checks `expectedMtime`, and a delete, copy, move, `mkdir` or `rmdir` aren't retried when they may already have reached `sandboxd`: when the connection was cut while they were in flight, or when the endpoint answered 502 while AWS reports the VM running. They fail with the error they got (a `SandboxdError` for the 502), or with a `MicrovmGoneError` with `requestMaybeDelivered` set when the VM turns out to have ended. An ordinary `writeFile` is sent again on the new VM, so on a volume or mount it can overwrite a change another writer made in between.
 
 `sandboxd` keeps the answers to recent changes, so one the endpoint sends twice gets the first attempt's answer. A repeat whose answer is no longer kept gets `EUNKNOWN`, and a read with a large answer, such as a long directory listing, runs again.
 
