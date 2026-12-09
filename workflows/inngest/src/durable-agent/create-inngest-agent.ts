@@ -1442,13 +1442,6 @@ export function createInngestAgent<TOutput = undefined>(options: CreateInngestAg
   }
 
   /**
-   * Emit an error event to pubsub.
-   *
-   * Best-effort: callers fire-and-forget this on paths that are already
-   * failing, so an unreachable pubsub must not turn error reporting into an
-   * unhandled rejection.
-   */
-  /**
    * Report a failed run to the Agent's and Mastra's run hooks, then to the caller's stream. A worker
    * that also reports it sends the same event id, so hooks can drop the repeat.
    */
@@ -1472,6 +1465,13 @@ export function createInngestAgent<TOutput = undefined>(options: CreateInngestAg
     await emitError(runId, error);
   }
 
+  /**
+   * Emit an error event to pubsub.
+   *
+   * Best-effort: callers fire-and-forget this on paths that are already
+   * failing, so an unreachable pubsub must not turn error reporting into an
+   * unhandled rejection.
+   */
   async function emitError(runId: string, error: Error): Promise<void> {
     try {
       await emitErrorEvent(getPubsub(), runId, error);
