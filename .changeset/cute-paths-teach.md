@@ -2,4 +2,4 @@
 '@mastra/playground-ui': patch
 ---
 
-Fixed icons and logos in `Avatar.Group` being cut off. An icon too wide for the visible part of an overlapping avatar now shrinks to fit there, and every icon in the group stays the same size.
+Fixed icons and logos in `Avatar.Group` being pushed off-center. They are centered in their circles again; only initials shift into the visible part of overlapping avatars.
