@@ -106,6 +106,8 @@ export type CommandsApiOperation = 'spawn' | 'list' | 'connect' | 'kill' | 'send
  * `sendStdin` go back through the manager, so they use whatever commands
  * handle the provider currently supplies.
  */
+const SANDBOX_RESTARTED = 'The sandbox restarted, which stopped this process.';
+
 export class CommandsApiProcessHandle extends ProcessHandle {
   readonly pid: string;
   /** The exit code `wait()` saw, for a handle that doesn't update its own. */
@@ -181,13 +183,13 @@ export class CommandsApiProcessHandle extends ProcessHandle {
   }
 
   /**
-   * Records that the process already ended outside our view, e.g. the sandbox rebooted and its stream
-   * never reported an exit. Kills nothing; use {@link kill} to stop a running process.
+   * The sandbox rebooted, which stopped this process without its stream reporting an exit.
+   * Records it as ended so readers and waiters stop treating it as running. Kills nothing.
    */
-  markLost(reason: string): void {
+  _handleSandboxRestart(): void {
     if (this.exitCode !== undefined) return;
     this.waitedExitCode = 1;
-    this.emitStderr(`${this.stderr && !this.stderr.endsWith('\n') ? '\n' : ''}${reason}\n`);
+    this.emitStderr(`${this.stderr && !this.stderr.endsWith('\n') ? '\n' : ''}${SANDBOX_RESTARTED}\n`);
     this.notifyExited();
   }
 
@@ -261,13 +263,10 @@ export abstract class CommandsApiProcessManager<
   /** Run `fn` against the provider's current commands handle. */
   abstract runCommands<T>(operation: CommandsApiOperation, fn: (commands: CommandsApi) => Promise<T>): Promise<T>;
 
-  /**
-   * Records every tracked process as ended, for a sandbox that rebooted and already lost them.
-   * Kills nothing in the sandbox.
-   */
-  markAllLost(reason: string): void {
+  /** The sandbox rebooted and stopped every process; records them as ended. Kills nothing. */
+  _handleSandboxRestart(): void {
     for (const handle of this._tracked.values()) {
-      if (handle instanceof CommandsApiProcessHandle) handle.markLost(reason);
+      if (handle instanceof CommandsApiProcessHandle) handle._handleSandboxRestart();
     }
   }
 

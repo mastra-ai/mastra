@@ -836,9 +836,7 @@ export class PlatformSandbox extends MastraSandbox {
     await this._request(`/sandbox/${encodeURIComponent(sandboxId)}/restart`, { method: 'POST' });
     // The exec lease was minted for the sandbox before the reboot; the next exec mints a fresh one.
     this._lease = null;
-    (this.processes as PlatformCommandsProcessManager).markAllLost(
-      'The sandbox restarted, which stopped this process.',
-    );
+    (this.processes as PlatformCommandsProcessManager)._handleSandboxRestart();
   }
 
   /** Persist the configured recovery checkpoint when available. */
