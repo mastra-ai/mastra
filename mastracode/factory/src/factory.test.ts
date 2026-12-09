@@ -624,9 +624,11 @@ describe('MastraFactory.prepare', () => {
     // resolutions it made with it.
     const loaded = requestContext.get('mastra__factoryMemorySettings');
     const entries = [...requestContext.entries()];
+    const writes = requestContext.__getWriteCount();
     await inputProcessors({ requestContext });
     expect(requestContext.get('mastra__factoryMemorySettings')).toBe(loaded);
     expect([...requestContext.entries()]).toEqual(entries);
+    expect(requestContext.__getWriteCount()).toBe(writes);
 
     await memorySettings.patch({
       orgId: 'local',
@@ -707,6 +709,13 @@ describe('MastraFactory.prepare', () => {
     expect(emitEvent).toHaveBeenCalledWith(
       expect.objectContaining({ type: 'error', errorType: 'factory_memory_settings_unavailable' }),
     );
+
+    // The same failure again leaves the context unchanged, so Agent keeps the lookups it made.
+    const marker = requestContext.get('mastra__factoryMemorySettings');
+    const writes = requestContext.__getWriteCount();
+    await inputProcessors({ requestContext });
+    expect(requestContext.get('mastra__factoryMemorySettings')).toBe(marker);
+    expect(requestContext.__getWriteCount()).toBe(writes);
     warn.mockRestore();
   });
 

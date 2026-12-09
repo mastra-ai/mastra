@@ -967,7 +967,9 @@ export function createWorkspaceFactory(options: CreateWorkspaceFactoryOptions = 
       setSessionEnvironmentNote(session.sessionId, pat ? null : (githubGroupTokens.get(workspaceId)?.note ?? null));
     };
     // Everything the target and its `mint` depend on. A target restored from a run snapshot lost
-    // its `mint` and is not in the map, so it is replaced.
+    // its `mint` and is not in the map, so it is replaced. Left out: the source-control provider and
+    // connection, fixed for a session row (row ids are per integration storage), and the first
+    // resolution's own closure state, such as whether it already warned about uncovered repositories.
     const refreshTargetKey = JSON.stringify([
       session.id,
       projectRepository.id,

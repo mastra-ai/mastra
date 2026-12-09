@@ -155,7 +155,7 @@ vi.mock('./integrations/github/sandbox', async importOriginal => ({
 
 import { MaterializeError, SetupCommandError } from './integrations/github/sandbox.js';
 import { createGithubSubscriptionTools } from './integrations/github/session-subscriptions.js';
-import { requireGithubTokenInjector } from './integrations/github/token-refresh.js';
+import { getGithubRefreshTarget, requireGithubTokenInjector } from './integrations/github/token-refresh.js';
 import { CallbackFactorySandbox } from './sandbox/callback-factory-sandbox.js';
 import { SessionRetirementCoordinator } from './sandbox/session-retirement.js';
 import {
@@ -3378,9 +3378,12 @@ describe('GitHub session workspace preparation', () => {
     const reuse = { getWorkspaceById: vi.fn(() => ({ setToolsConfig: vi.fn() })) } as any;
     await workspace({ requestContext, mastra: reuse });
     const entries = [...requestContext.entries()];
+    const writes = requestContext.__getWriteCount();
 
     await workspace({ requestContext, mastra: reuse });
 
+    // Agent drops a resolution during which the context was written, even with the value it held.
+    expect(requestContext.__getWriteCount()).toBe(writes);
     expect([...requestContext.entries()]).toHaveLength(entries.length);
     for (const [key, value] of entries) expect(requestContext.get(key), key).toBe(value);
     expect(() => requireGithubTokenInjector(requestContext)('rotated-worker-token')).not.toThrow();
@@ -3874,6 +3877,33 @@ describe('GitHub session workspace preparation', () => {
 
     await expect(retiredTool.execute!({}, {} as never)).rejects.toThrow(/no longer matches/);
     expect(await replacementTool.execute!({}, {} as never)).toEqual({ refreshed: true });
+    expect(lastGhToken()).toBe('ghp_replaced');
+  });
+
+  // A request that resolved a pending workspace gets a resolver that finds the injector once the
+  // sandbox starts. Each resolution of the same request keeps that resolver while the workspace
+  // generation is the same, so the cache key must change when the session's workspace is replaced.
+  it('gives the same request a resolver for the replacement workspace after the session was retired', async () => {
+    mocks.githubPat = 'ghp_original';
+    const registry = new FactoryWorkspaceRegistry();
+    const { resolver, github } = await createLocalFactory('mastracode-web-local-same-request-retired-', registry);
+    addProject();
+    addSession({ id: 'session-a' });
+    const requestContext = createGithubRequestContext('project-1', 'session-a');
+    const integration = github as unknown as Parameters<typeof createGithubSubscriptionTools>[1];
+
+    // Another request constructs each pending workspace; this one only resolves it.
+    await resolver({ requestContext: createGithubRequestContext('project-1', 'session-a') });
+    await resolver({ requestContext });
+    await registry.invalidateSession('session-a');
+    const starting = createGithubRequestContext('project-1', 'session-a');
+    const replacement = await resolver({ requestContext: starting });
+    await resolver({ requestContext });
+    await replacement.sandbox.getInfo();
+    mocks.githubPat = 'ghp_replaced';
+
+    const tool = createGithubSubscriptionTools(requestContext, integration).github_refresh_token!;
+    expect(await tool.execute!({}, {} as never)).toEqual({ refreshed: true });
     expect(lastGhToken()).toBe('ghp_replaced');
   });
 
@@ -5687,6 +5717,48 @@ describe('factory environment sandbox context', () => {
       await resolver({ requestContext });
       const ctx = requestContext.get('controller') as { getState: () => { projectPath?: string } };
       expect(ctx.getState().projectPath).toBe('/home/user/hello');
+    });
+
+    // The refresh target a request keeps across resolutions mints for the repository set it was
+    // built for, so a changed set must replace it: a repository the environment dropped must not
+    // stay covered by the next refresh.
+    it('re-mints for the repositories the environment holds now when the same request resolves again', async () => {
+      const links = [
+        ...twoLinks.map(link => ({ ...link })),
+        { id: 'link-4', repositoryId: 'repository-4', slug: 'octocat/tools', position: 4, inEnvironment: true },
+      ];
+      const { resolver, github } = environmentFixture({ links });
+      addProject({ setupCommand: 'pnpm i' });
+      addSession({ id: 'session-a', factoryProjectId: 'factory-1' });
+      const requestContext = createGithubRequestContext('project-1', 'session-a');
+      const workspace = await resolver({ requestContext });
+      await workspace.sandbox.getInfo();
+
+      links.find(link => link.repositoryId === 'repository-4')!.inEnvironment = false;
+      await resolver({ requestContext });
+      mocks.getRepositoriesAccess.mockClear();
+      const integration = github as unknown as Parameters<typeof createGithubSubscriptionTools>[1];
+      const refresh = createGithubSubscriptionTools(requestContext, integration).github_refresh_token!;
+      expect(await refresh.execute!({}, {} as never)).toEqual({ refreshed: true });
+
+      expect(mocks.getRepositoriesAccess).toHaveBeenLastCalledWith({
+        orgId: 'org-1',
+        repositoryIds: ['repository-1', 'repository-2'],
+      });
+    });
+
+    // A run snapshot keeps the target's fields but not its `mint`, so the target restored with the
+    // request context cannot re-mint the environment's token set and must be replaced.
+    it('replaces a refresh target restored from a run snapshot', async () => {
+      const { resolver } = environmentFixture({ links: twoLinks });
+      addProject({ setupCommand: 'pnpm i' });
+      addSession({ id: 'session-a', factoryProjectId: 'factory-1' });
+      const requestContext = createGithubRequestContext('project-1', 'session-a');
+      requestContext.set('factoryGithubRefreshTarget', { orgId: 'org-1', repositoryId: 'repository-1' });
+
+      await resolver({ requestContext });
+
+      expect(getGithubRefreshTarget(requestContext)?.mint).toBeTypeOf('function');
     });
 
     it('installs one GH_TOKEN covering every environment repository and re-mints it the same way on refresh', async () => {
