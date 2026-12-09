@@ -318,6 +318,8 @@ export class LambdaMicrovmSandbox extends MastraSandbox {
   readonly #mountOp = new AsyncLocalStorage<true>();
   /** That check, shared by every call that resumed the VM at once. */
   #mountsCheck?: Promise<void>;
+  /** The resume count when that check started: a caller that joins it later knows what it covers. */
+  #mountsCheckFrom = 0;
   /** VMs a start launched and could neither record nor end: each later start and destroy() tries to end them. */
   readonly #unrecorded = new Set<string>();
   /** A resume happened and its mounts haven't been checked since (the volume check before it can fail first). */
@@ -643,11 +645,19 @@ export class LambdaMicrovmSandbox extends MastraSandbox {
     if (this.#mountOp.getStore() || this.status === 'starting') return;
     // A resume while the check runs (its own commands can cause one) may leave the mounts stale again: check again then.
     for (let round = 0; ; round++) {
-      const resumes = this.#resumeCount;
-      await this.#checkMountsOnce();
-      if (this.#resumeCount === resumes || round >= 2) {
-        if (this.#resumeCount === resumes) this.#mountsDue = false;
+      // The count the check (perhaps one already running, joined here) started from, not this call's.
+      const from = await this.#checkMountsOnce();
+      if (this.#resumeCount === from) {
+        this.#mountsDue = false;
         break;
+      }
+      if (round >= 2) {
+        // Fail closed: no check finished without a resume during it, so the mounts are not known to be in place.
+        throw new SandboxError(
+          `Sandbox ${this.id}: the VM resumed again during every mount check; not sending the call until a check completes`,
+          'MOUNT_LOST',
+          { paths: [...this.mounts.entries.keys()] },
+        );
       }
     }
     // Fail closed: a path whose mount is gone would otherwise be the VM's own directory, and a write there would never
@@ -663,12 +673,14 @@ export class LambdaMicrovmSandbox extends MastraSandbox {
     }
   }
 
-  /** One check of the mounted (or lost) paths, shared by every call waiting on it. */
-  async #checkMountsOnce(): Promise<void> {
+  /** One check of the mounted (or lost) paths, shared by every call waiting on it. Returns the resume count it started at. */
+  async #checkMountsOnce(): Promise<number> {
     const toCheck = [...this.mounts.entries]
       .filter(([path, e]) => e.state === 'mounted' || this.#lost.has(path))
       .map(([path]) => path);
-    if (!toCheck.length && !this.#mountsCheck) return;
+    if (!toCheck.length && !this.#mountsCheck) return this.#resumeCount;
+    if (!this.#mountsCheck) this.#mountsCheckFrom = this.#resumeCount;
+    const from = this.#mountsCheckFrom;
     this.#mountsCheck ??= this.#mountOp
       .run(true, async () => {
         for (const path of toCheck) this.mounts.set(path, { state: 'pending', error: undefined });
@@ -680,6 +692,7 @@ export class LambdaMicrovmSandbox extends MastraSandbox {
       })
       .finally(() => (this.#mountsCheck = undefined));
     await this.#mountsCheck;
+    return from;
   }
 
   /** Mounts this instance made, or that failed, are tried again at the next start. */
