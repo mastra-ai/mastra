@@ -364,7 +364,7 @@ const agent = new Agent({
 
 By default the tool calls the sandbox's `restart()`, which reboots the environment. Files on disk are kept, and running processes stop. Backends that can't reboot don't implement `restart()`.
 
-When the agent passes `recreate: true`, the tool calls the sandbox's [`_reset()`](/reference/workspace/sandbox#_resetoptions) instead. That destroys the environment and leaves the workspace usable, so the next command starts a fresh one. Anything that isn't saved elsewhere is lost. The tool also recreates the environment when a restart finds it already gone.
+When the agent passes `recreate: true`, the tool calls the sandbox's [`_reset()`](/reference/workspace/sandbox#_resetoptions) instead. That destroys the environment and leaves the workspace usable. The next command starts a fresh one. Anything that isn't saved elsewhere is lost. The tool also recreates the environment when a restart finds it already gone.
 
 The tool accepts these options:
 
