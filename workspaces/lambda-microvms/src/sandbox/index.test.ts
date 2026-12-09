@@ -1101,6 +1101,25 @@ describe('LambdaMicrovmSandbox when the VM ends', () => {
 });
 
 describe('LambdaMicrovmSandbox configuration', () => {
+  it('refuses auto-resume with volumes or workspace mounts, whose checks after a resume AWS would skip', async () => {
+    const idlePolicy = { autoResumeEnabled: true };
+    expect(() => make({ idlePolicy, volumes: [{ fileSystemId: 'fs-0abc', mountPath: '/mnt/w' }] })).toThrow(
+      /autoResumeEnabled can't be used with volumes/,
+    );
+    const sandbox = make({ idlePolicy });
+    await sandbox.start();
+    const s3 = {
+      id: 'fs-1',
+      name: 'TestFS',
+      provider: 's3',
+      status: 'ready',
+      getMountConfig: () => ({ type: 's3', bucket: 'b', region: 'eu-west-1' }),
+    } as never;
+    await expect(sandbox.mount(s3, '/data')).rejects.toThrow(/autoResumeEnabled can't be used with workspace mounts/);
+    // Without either, auto-resume is sent as given.
+    expect(aws.runInputs[0]?.idlePolicy?.autoResumeEnabled).toBe(true);
+  });
+
   it('gives the VM the 8-hour lifetime by default and refuses one outside 1 to 28,800 seconds', async () => {
     await make().start();
     expect(aws.runInputs[0]?.maximumDurationInSeconds).toBe(28_800);

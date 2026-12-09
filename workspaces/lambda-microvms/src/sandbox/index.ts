@@ -135,7 +135,9 @@ export interface LambdaMicrovmSandboxOptions extends Omit<MastraSandboxOptions, 
    *   Default `maximumDurationInSeconds`, so a VM that `stop()` suspended keeps its memory and disk until its lifetime
    *   ends.
    * - `autoResumeEnabled`: default false. The provider resumes a suspended VM itself when it needs it; with this on,
-   *   any request to the endpoint resumes the VM, including a process handle's output poll after `stop()`.
+   *   any request to the endpoint resumes the VM, including a process handle's output poll after `stop()`. AWS then
+   *   resumes it unseen, skipping the provider's checks after a resume, so it is refused with `volumes` or workspace
+   *   mounts.
    *
    * The minimums are the IdlePolicy API reference's. The maximums are the lifetime's, beyond which neither can take
    * effect (the developer guide gives 28,800 for the idle time). The Lambda console's defaults are 300 s idle and 300 s
@@ -349,6 +351,11 @@ export class LambdaMicrovmSandbox extends MastraSandbox {
             ),
           )
         : processRegistry);
+    if (options.volumes && this.idle.autoResumeEnabled) {
+      throw new Error(
+        `Sandbox ${this.id}: idlePolicy.autoResumeEnabled can't be used with volumes: AWS would resume the VM without the sandbox checking its volumes are still mounted`,
+      );
+    }
     if (options.volumes) {
       this.#volumes = new S3FilesVolumes({
         volumes: options.volumes,
@@ -1124,6 +1131,11 @@ export class LambdaMicrovmSandbox extends MastraSandbox {
    */
   async mount(filesystem: WorkspaceFilesystem, mountPath: string): Promise<MountResult> {
     validateMountPath(mountPath);
+    if (this.idle.autoResumeEnabled) {
+      throw new Error(
+        `Sandbox ${this.id}: idlePolicy.autoResumeEnabled can't be used with workspace mounts: AWS would resume the VM without the sandbox checking its mounts`,
+      );
+    }
     const endpoint = await this.endpoint();
     const ctx = this.mountContext(endpoint);
     this.logger.debug(`Mounting "${mountPath}"...`);
