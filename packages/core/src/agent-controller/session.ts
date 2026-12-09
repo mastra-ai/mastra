@@ -7740,20 +7740,25 @@ export class Session<TState = unknown> {
   async clearThreadGrants(threadId: string): Promise<void> {
     this.#grantedCategories.delete(threadId);
     this.#grantedTools.delete(threadId);
+    this.#savedCategoryGrants.delete(threadId);
     await this.#saveCategoryGrants(threadId, () => []);
   }
 
   /**
    * @internal Load a thread's saved "Always allow" categories into its grant
    * bucket. `metadata` may predate a save still in flight, so it is merged in
-   * right away and a fresh read then replaces the bucket, which drops grants
-   * another process revoked.
+   * right away and a fresh read then replaces the saved categories, which drops
+   * grants another process revoked.
    */
   __restoreCategoryGrants(threadId: string, metadata: Readonly<Record<string, unknown>> | undefined): void {
     const saved = readToolGrants(metadata);
     if (saved.length > 0) {
       const bucket = this.#grantBucket(this.#grantedCategories, threadId);
-      for (const category of saved) bucket.add(category);
+      const tracked = this.#grantBucket(this.#savedCategoryGrants, threadId);
+      for (const category of saved) {
+        bucket.add(category);
+        tracked.add(category);
+      }
     }
     void this.#saveCategoryGrants(threadId, current => current).catch(() => {});
   }
@@ -7761,7 +7766,7 @@ export class Session<TState = unknown> {
   /**
    * Grant a category from an "Always allow" answer and save it on the thread
    * that owned the gate, so another process or a rebuilt session keeps it. If
-   * the save fails the grant still applies here until the thread is reloaded.
+   * the save fails the grant still applies here until the session is rebuilt.
    */
   async #alwaysAllowCategory(category: ToolCategory, threadId: string | undefined): Promise<void> {
     this.grantCategory(category, threadId);
@@ -7773,10 +7778,14 @@ export class Session<TState = unknown> {
 
   #grantWrites: Promise<void> = Promise.resolve();
 
+  /** Per thread, the categories last read from or written to its saved grants. */
+  #savedCategoryGrants = new Map<string, Set<string>>();
+
   // Saves are serialized and re-read the thread's grants inside the queue, so a
   // grant and a revoke made back to back both land. After each step the thread's
-  // in-memory categories match what is saved, so a grant revoked by another
-  // process stops applying here too.
+  // saved categories are swapped into its in-memory bucket in place of the ones
+  // saved before, so a grant revoked by another process stops applying here
+  // too, while grants added with grantCategory() are kept.
   #saveCategoryGrants(threadId: string, edit: (saved: ToolCategory[]) => ToolCategory[]): Promise<void> {
     const write = this.#grantWrites.then(async () => {
       const current = readToolGrants({
@@ -7790,8 +7799,12 @@ export class Session<TState = unknown> {
           value: next.length > 0 ? { categories: next } : undefined,
         });
       }
-      if (next.length > 0) this.#grantedCategories.set(threadId, new Set(next));
-      else this.#grantedCategories.delete(threadId);
+      const bucket = this.#grantBucket(this.#grantedCategories, threadId);
+      for (const category of this.#savedCategoryGrants.get(threadId) ?? []) bucket.delete(category);
+      for (const category of next) bucket.add(category);
+      if (bucket.size === 0) this.#grantedCategories.delete(threadId);
+      if (next.length > 0) this.#savedCategoryGrants.set(threadId, new Set(next));
+      else this.#savedCategoryGrants.delete(threadId);
     });
     this.#grantWrites = write.catch(() => {});
     return write;

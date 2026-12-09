@@ -323,6 +323,8 @@ Return whether a category is granted for a thread, defaulting to the current thr
 const allowed = session.hasCategoryGrant('edit')
 ```
 
+Returns: `boolean`
+
 #### `revokeCategoryGrant(category, threadId?)`
 
 Revoke a category grant from a thread, defaulting to the current thread, including the saved "Always allow" grant. Session-wide grants aren't affected.
@@ -333,7 +335,7 @@ Resolves `true` when the thread had the grant, or `false` when it didn't.
 const revoked = await session.revokeCategoryGrant('edit')
 ```
 
-Returns: `boolean`
+Returns: `Promise<boolean>`
 
 #### `hasToolGrant(toolName)`
 

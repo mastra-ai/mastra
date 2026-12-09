@@ -302,6 +302,32 @@ describe.each(['plain', 'native evented'] as const)('"Always allow" persistence 
     }
   }, 30_000);
 
+  it('keeps thread grants added in code when saved grants are written or reloaded', async () => {
+    const env = backend(engine);
+    try {
+      const session = await (await env.host()).createSession({ id: SESSION_ID, ownerId: 'o', resourceId: RESOURCE_ID });
+      const threadId = session.thread.requireId();
+      const other = (await session.thread.create()).id;
+      await session.thread.switch({ threadId });
+      session.grantCategory('edit', threadId);
+
+      expect(await env.callTool(session, 'always_allow_category')).toBe('asked');
+      await vi.waitFor(async () => expect(await env.savedGrants(session, threadId)).toEqual({ categories: ['mcp'] }));
+      expect(session.hasCategoryGrant('edit', threadId)).toBe(true);
+
+      await session.thread.switch({ threadId: other });
+      await session.thread.switch({ threadId });
+      await vi.waitFor(() => expect(session.getGrants().categories.sort()).toEqual(['edit', 'mcp']));
+
+      expect(await session.revokeCategoryGrant('mcp')).toBe(true);
+      expect(session.hasCategoryGrant('edit', threadId)).toBe(true);
+      expect(session.hasCategoryGrant('mcp', threadId)).toBe(false);
+      expect(await env.savedGrants(session, threadId)).toBeUndefined();
+    } finally {
+      await env.stop();
+    }
+  }, 30_000);
+
   it('reports whether the thread had the grant, ignoring session-wide grants', async () => {
     const env = backend(engine);
     try {
