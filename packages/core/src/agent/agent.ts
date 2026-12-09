@@ -13148,7 +13148,7 @@ export class Agent<
   get #durableRuntime(): DurableRunRuntime {
     return (this.#runtime ??= new DurableRunRuntime({
       agent: this,
-      registry: this.executionRunRegistry,
+      registry: () => this.executionRunRegistry,
       getMastra: () => this.#mastra,
       engine: () => this.executionEngine,
       streamBus: () => this.#executionStreamBus,
