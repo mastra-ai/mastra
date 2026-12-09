@@ -1,4 +1,4 @@
-import { existsSync, readFileSync, writeFileSync } from 'node:fs';
+import { existsSync, readFileSync, renameSync, writeFileSync } from 'node:fs';
 import { Agent } from '@mastra/core/agent';
 import { createDurableAgent, createEventedAgent } from '@mastra/core/agent/durable';
 import { Mastra } from '@mastra/core/mastra';
@@ -36,7 +36,7 @@ const finish = (finishReason: string) => ({
   usage: { inputTokens: 1, outputTokens: 1, totalTokens: 2 },
 });
 
-// Calls `pay` once, then answers.
+// Calls `pay`, then once more after the first is paid, then answers.
 const model = {
   specificationVersion: 'v2',
   provider: 'test',
@@ -46,7 +46,8 @@ const model = {
     throw new Error('stream only');
   },
   async doStream({ prompt }: { prompt: Array<{ role: string }> }) {
-    if (prompt.some(m => m.role === 'tool')) {
+    const paid = prompt.filter(m => m.role === 'tool').length;
+    if (paid >= 2) {
       return {
         stream: stream([
           { type: 'text-start', id: 't' },
@@ -56,8 +57,9 @@ const model = {
         ]),
       };
     }
+    const toolCallId = paid === 0 ? 'call-1' : 'call-2';
     return {
-      stream: stream([{ type: 'tool-call', toolCallId: 'call-1', toolName: 'pay', input: '{}' }, finish('tool-calls')]),
+      stream: stream([{ type: 'tool-call', toolCallId, toolName: 'pay', input: '{}' }, finish('tool-calls')]),
     };
   },
 };
@@ -118,7 +120,9 @@ if (role === 'owner') {
   for await (const chunk of out.fullStream) {
     if (chunk.type === 'tool-call-approval') {
       const parked = { runId: out.runId, toolCallId: chunk.payload.toolCallId, savedWhenSeen: writes.saved };
-      writeFileSync(parkedFile, JSON.stringify(parked));
+      // Written whole, then moved into place: the answerer polls for the file and must not read it half-written.
+      writeFileSync(`${parkedFile}.tmp`, JSON.stringify(parked));
+      renameSync(`${parkedFile}.tmp`, parkedFile);
       console.info(`parked:${JSON.stringify(parked)}`);
     }
   }
@@ -145,19 +149,31 @@ if (role === 'owner') {
   while (!existsSync(parkedFile)) await new Promise(resolve => setTimeout(resolve, 5));
   const { runId, toolCallId } = JSON.parse(readFileSync(parkedFile, 'utf8'));
   await Promise.race([threadCheckedPromise, new Promise(resolve => setTimeout(resolve, 10_000))]);
+  // A plain agent resumes in this process, so its second suspension is saved here: slow that write down too.
+  await delaySuspendedWrites(Number(process.env.DELAY_MS));
   const chunks: string[] = [];
   let error: string | undefined;
-  try {
-    const out = await agent.approveToolCall({ runId, toolCallId, memory });
+  // The resumed run pays, then parks on a second approval, which must also be saved before it is shown.
+  let second: { toolCallId: string; savedWhenSeen: boolean } | undefined;
+  const answer = async (id: string) => {
+    const out = await agent.approveToolCall({ runId, toolCallId: id, memory });
     for await (const chunk of out.fullStream) {
       if (!chunk.type.endsWith('-delta')) chunks.push(chunk.type);
       if (chunk.type === 'error')
         error = String((chunk.payload as any)?.error?.message ?? (chunk.payload as any)?.error);
+      if (chunk.type === 'tool-call-approval' && chunk.payload.toolCallId !== toolCallId && !second) {
+        const status = await workflows.loadWorkflowRunStatus({ workflowName: 'durable-agentic-loop', runId });
+        second = { toolCallId: chunk.payload.toolCallId, savedWhenSeen: status === 'suspended' };
+      }
     }
+  };
+  try {
+    await answer(toolCallId);
+    if (second) await answer(second.toolCallId);
   } catch (err) {
     error = err instanceof Error ? err.message : String(err);
   }
-  console.info(`answered:${JSON.stringify({ chunks, error })}`);
+  console.info(`answered:${JSON.stringify({ chunks, error, second })}`);
   // Give the thread follower time to report the approval it saw.
   setTimeout(() => process.exit(0), 3_000);
 }
