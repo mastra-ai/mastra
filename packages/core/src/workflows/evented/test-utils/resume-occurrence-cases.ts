@@ -369,84 +369,101 @@ export function describeResumeOccurrenceCases({
 
     // A resume event delivered again before its first step event was handled finds the resumed step
     // as it left it, so it publishes that step event again, and the step's guard lets one of the
-    // two run it.
-    it('runs a resumed step once when the resume event is delivered again before the step starts', async () => {
-      const wf = linearWorkflow();
-      await withHost({ [wf.workflow.id]: wf.workflow }, async ({ driver }) => {
-        const publish = driver.pubsub.publish.bind(driver.pubsub);
-        const firstStepEvent = deferred();
-        let releaseFirst: (() => Promise<void>) | undefined;
-        let runId = '';
-        const interceptor = vi.spyOn(driver.pubsub, 'publish').mockImplementation(async (topic, event, options) => {
-          if (
-            !releaseFirst &&
-            event.type === 'workflow.step.run' &&
-            event.runId === runId &&
-            event.data.resumeSteps?.length &&
-            event.data.executionPath?.[0] === 0
-          ) {
-            // Single use, so the cleanup below only publishes an event the case never released.
-            let released = false;
-            releaseFirst = async () => {
-              if (released) return;
-              released = true;
-              await publish(topic, event, options);
-            };
-            firstStepEvent.resolve();
-            return;
+    // two run it. Either both copies claim the step as the resume left it, or the repeated resume's
+    // copy finishes the step before the held copy is read: the held copy then expects the occurrence
+    // the resume left, not the finished one, and is refused. Storage v2 used to read the expected
+    // occurrence from the stored step and run the step again there (COR-1666).
+    it.each([
+      { name: 'both copies claim together', claimTogether: true },
+      { name: 'the repeated copy finishes first', claimTogether: false },
+    ])(
+      'runs a resumed step once when the resume event is delivered again before the step starts ($name)',
+      async ({ claimTogether }) => {
+        const wf = linearWorkflow();
+        await withHost({ [wf.workflow.id]: wf.workflow }, async ({ driver }) => {
+          const publish = driver.pubsub.publish.bind(driver.pubsub);
+          const firstStepEvent = deferred();
+          let releaseFirst: (() => Promise<void>) | undefined;
+          let runId = '';
+          const interceptor = vi.spyOn(driver.pubsub, 'publish').mockImplementation(async (topic, event, options) => {
+            if (
+              !releaseFirst &&
+              event.type === 'workflow.step.run' &&
+              event.runId === runId &&
+              event.data.resumeSteps?.length &&
+              event.data.executionPath?.[0] === 0
+            ) {
+              // Single use, so the cleanup below only publishes an event the case never released.
+              let released = false;
+              releaseFirst = async () => {
+                if (released) return;
+                released = true;
+                await publish(topic, event, options);
+              };
+              firstStepEvent.resolve();
+              return;
+            }
+            return publish(topic, event, options);
+          });
+          // With `claimTogether`, neither claim is written before the other copy reads the run.
+          const store = (await storage.getStore('workflows'))!;
+          const method = storageVersion === 1 ? 'updateWorkflowResults' : 'appendWorkflowRunEntries';
+          const write = (store[method] as (args: any) => Promise<any>).bind(store);
+          const bothClaiming = deferred();
+          let claims = 0;
+          const claimed = vi.spyOn(store, method).mockImplementation(async (args: any) => {
+            if (claimTogether && args.runId === runId && args.startGuard?.resumeClaim) {
+              if (++claims === 2) bothClaiming.resolve();
+              await bothClaiming.promise;
+            }
+            return write(args);
+          });
+          try {
+            const run = await wf.workflow.createRun();
+            expect(await run.start({ inputData: { n: 0 } })).toMatchObject({ status: 'suspended' });
+            runId = run.runId;
+            if (!claimTogether) wf.arm('after');
+            const from = driver.events.length;
+            const result = run.resume({ step: 'gate', resumeData: { ok: true } });
+            await firstStepEvent.promise;
+            const trigger = driver.events
+              .slice(from)
+              .find(event => event.type === 'workflow.resume' && event.runId === run.runId)!;
+            await driver.redeliverEvent(trigger);
+            // The repeated resume published the step event again.
+            expect(stepRunsSince(driver, from, run.runId, '0')).toHaveLength(1);
+            if (!claimTogether) {
+              // The repeated copy finished the step; the run waits in the next one.
+              await wf.entered.after.promise;
+              await releaseFirst!();
+              await settleDeliveries([stepRunsSince(driver, from, run.runId, '0')[1]!]);
+              expect(wf.calls.gate).toBe(1);
+              wf.held.after.resolve();
+            } else {
+              await releaseFirst!();
+            }
+            expect(await result).toMatchObject({ status: 'success', result: { n: 2 } });
+            await drainHandlers();
+            expect(stepRunsSince(driver, from, run.runId, '0')).toHaveLength(2);
+            expect(wf.calls).toEqual({ gate: 1, after: 1, next: 1 });
+            if (claimTogether) expect(claims).toBe(2);
+          } finally {
+            bothClaiming.resolve();
+            claimed.mockRestore();
+            interceptor.mockRestore();
+            await releaseFirst?.();
+            wf.releaseAll();
           }
-          return publish(topic, event, options);
         });
-        // Both copies claim the step as the resume left it: neither claim is written before the
-        // other copy reads the run. Otherwise the repeated resume's copy, already on its way, can
-        // finish the step before the held copy is read, and on storage v2 the held copy then
-        // expects that finished occurrence and runs the step again (COR-1666).
-        const store = (await storage.getStore('workflows'))!;
-        const method = storageVersion === 1 ? 'updateWorkflowResults' : 'appendWorkflowRunEntries';
-        const write = (store[method] as (args: any) => Promise<any>).bind(store);
-        const bothClaiming = deferred();
-        let claims = 0;
-        const claimed = vi.spyOn(store, method).mockImplementation(async (args: any) => {
-          if (args.runId === runId && args.startGuard?.resumeClaim) {
-            if (++claims === 2) bothClaiming.resolve();
-            await bothClaiming.promise;
-          }
-          return write(args);
-        });
-        try {
-          const run = await wf.workflow.createRun();
-          expect(await run.start({ inputData: { n: 0 } })).toMatchObject({ status: 'suspended' });
-          runId = run.runId;
-          const from = driver.events.length;
-          const result = run.resume({ step: 'gate', resumeData: { ok: true } });
-          await firstStepEvent.promise;
-          const trigger = driver.events
-            .slice(from)
-            .find(event => event.type === 'workflow.resume' && event.runId === run.runId)!;
-          await driver.redeliverEvent(trigger);
-          // The repeated resume published the step event again.
-          expect(stepRunsSince(driver, from, run.runId, '0')).toHaveLength(1);
-          await releaseFirst!();
-          expect(await result).toMatchObject({ status: 'success', result: { n: 2 } });
-          await drainHandlers();
-          expect(stepRunsSince(driver, from, run.runId, '0')).toHaveLength(2);
-          expect(wf.calls).toEqual({ gate: 1, after: 1, next: 1 });
-          expect(claims).toBe(2);
-        } finally {
-          bothClaiming.resolve();
-          claimed.mockRestore();
-          interceptor.mockRestore();
-          await releaseFirst?.();
-        }
-      });
-    }, 20_000);
+      },
+      20_000,
+    );
 
     // A step after a resume delivered again after it finished, while the run is still in the next
     // step. The workflow declines running snapshots, so the finished-step check cannot tell and
-    // only the guard decides. With the event's own ID the guard refuses it on both storage
-    // versions. Under a new ID, storage v1 refuses it too, because the event expected no occurrence
-    // of the step; storage v2 reads the expected occurrence from the stored step, so it runs the
-    // step again (COR-1666). The next step still runs once there: its guard refuses the second start.
+    // only the guard decides. With the event's own ID the guard refuses it. Under a new ID it is
+    // refused too, because the event expected no occurrence of the step. Storage v2 used to read the
+    // expected occurrence from the stored step and run the step again (COR-1666).
     it.each(['same-id', 'publish'] as const)(
       'refuses a late duplicate of a step after a resume (%s)',
       async mode => {
@@ -464,8 +481,7 @@ export function describeResumeOccurrenceCases({
             wf.held.next.resolve();
             expect(await result).toMatchObject({ status: 'success', result: { n: 2 } });
             await drainHandlers();
-            const rerunsOnV2 = mode === 'publish' && storageVersion === 2;
-            expect(wf.calls).toEqual({ gate: 1, after: rerunsOnV2 ? 2 : 1, next: 1 });
+            expect(wf.calls).toEqual({ gate: 1, after: 1, next: 1 });
           } finally {
             wf.releaseAll();
           }
@@ -662,6 +678,143 @@ export function describeResumeOccurrenceCases({
             result: { n: 2 },
           });
           expect(seen).toEqual([0, 1, 0, 1]);
+        });
+      },
+      20_000,
+    );
+
+    // Guards a hang: the resumed child of a loop iteration hands back under the occurrence its
+    // descriptor carries, which must still match the stored one, or the loop leaf stays running and
+    // the next iteration is refused (COR-1666). A worker that predates the change stores the child's
+    // parent continuation with the stamp its descriptor carried; the resume must not hand back under
+    // that stamp, which is older than the parent's stored records.
+    it.each(['through the parent', 'directly', 'directly, from a continuation stored with an old stamp'] as const)(
+      'runs further iterations of a loop over a nested workflow after its child is resumed %s',
+      async via => {
+        const seen: number[] = [];
+        const ask = createStep({
+          id: 'ask',
+          inputSchema: Num,
+          outputSchema: Num,
+          resumeSchema: Approval,
+          execute: async ({ inputData, resumeData, suspend }) => {
+            if (inputData.n === 1 && !resumeData) return suspend({});
+            seen.push(inputData.n);
+            return { n: inputData.n + 1 };
+          },
+        });
+        const body = createWorkflow({ id: `resume-loop-body-${randomUUID()}`, inputSchema: Num, outputSchema: Num })
+          .then(ask)
+          .commit();
+        const outer = createWorkflow({ id: `resume-loop-${randomUUID()}`, inputSchema: Num, outputSchema: Num })
+          .dountil(body, async ({ inputData }) => inputData.n >= 3)
+          .commit();
+        await withHost({ [body.id]: body, [outer.id]: outer }, async () => {
+          const run = await outer.createRun();
+          expect(await run.start({ inputData: { n: 0 } })).toMatchObject({ status: 'suspended' });
+          if (via === 'through the parent') {
+            expect(await run.resume({ step: [body.id, 'ask'], resumeData: { ok: true } })).toMatchObject({
+              status: 'success',
+              result: { n: 3 },
+            });
+          } else {
+            const childRunId = (await storedSteps(outer.id, run.runId))?.[body.id]?.suspendPayload?.__workflow_meta
+              ?.runId as string;
+            expect(childRunId).toEqual(expect.any(String));
+            if (via !== 'directly') {
+              const store = (await storage.getStore('workflows'))!;
+              const stored = await store.loadWorkflowSnapshot({ workflowName: body.id, runId: childRunId });
+              expect(stored?.parentWorkflow).toMatchObject({ runId: run.runId });
+              const parentWorkflow = { ...stored!.parentWorkflow, startedBy: randomUUID() };
+              await store.updateWorkflowState({
+                workflowName: body.id,
+                runId: childRunId,
+                opts: { parentWorkflow } as any,
+                storageVersion,
+              });
+              expect(
+                (await store.loadWorkflowSnapshot({ workflowName: body.id, runId: childRunId }))?.parentWorkflow,
+              ).toEqual(parentWorkflow);
+            }
+            const childRun = await body.createRun({ runId: childRunId });
+            expect(await childRun.resume({ step: 'ask', resumeData: { ok: true } })).toMatchObject({
+              status: 'success',
+            });
+            await expect
+              .poll(async () => (await outer.getWorkflowRunById(run.runId))?.status, { timeout: 10_000 })
+              .toBe('success');
+          }
+          await drainHandlers();
+          expect(seen).toEqual([0, 1, 2]);
+        });
+      },
+      20_000,
+    );
+
+    // A late copy of a step's retry from before a time travel, for a step after the time travel's
+    // target, arrives while the time travel runs its target. The copy was sent with the stamp of the
+    // step's failed attempt. Time travel drops the later steps' records, so on storage v2 no record
+    // holds that stamp, the copy expects none, and the guard accepts it: the step runs again.
+    // Storage v1 refuses it, as the copy carries the stamp it expected. Known gap on storage v2
+    // (COR-1666). A copy of a step's first delivery expects no stamp, and both versions accept it.
+    (storageVersion === 2 ? it.fails : it)(
+      "refuses a late copy of a later step's retry from before a time travel",
+      async () => {
+        const calls = { first: 0, after: 0 };
+        const firstEntered = deferred();
+        const firstHeld = deferred();
+        let holdFirst = false;
+        const workflow = createWorkflow({
+          id: `travel-retry-${randomUUID()}`,
+          inputSchema: Num,
+          outputSchema: Num,
+          retryConfig: { attempts: 1, delay: 0 },
+        })
+          .then(
+            createStep({
+              id: 'first',
+              inputSchema: Num,
+              outputSchema: Num,
+              execute: async ({ inputData }) => {
+                calls.first++;
+                if (holdFirst) {
+                  firstEntered.resolve();
+                  await firstHeld.promise;
+                }
+                return { n: inputData.n + 1 };
+              },
+            }),
+          )
+          .then(
+            createStep({
+              id: 'after',
+              inputSchema: Num,
+              outputSchema: Num,
+              execute: async ({ inputData }) => {
+                if (++calls.after === 1) throw new Error('Transient failure');
+                return { n: inputData.n + 1 };
+              },
+            }),
+          )
+          .commit();
+        await withHost({ [workflow.id]: workflow }, async ({ driver }) => {
+          try {
+            const run = await workflow.createRun();
+            expect(await run.start({ inputData: { n: 0 } })).toMatchObject({ status: 'success', result: { n: 2 } });
+            const retryBeforeTravel = stepRunsSince(driver, 0, run.runId, '1')[1]!;
+            expect(retryBeforeTravel.data.retryCount).toBe(1);
+            holdFirst = true;
+            const result = run.timeTravel({ step: 'first', inputData: { n: 10 } });
+            await firstEntered.promise;
+            await driver.redeliverEvent(retryBeforeTravel, { viaPublish: true });
+            expect(calls.after).toBe(2);
+            firstHeld.resolve();
+            expect(await result).toMatchObject({ status: 'success', result: { n: 12 } });
+            await drainHandlers();
+            expect(calls).toEqual({ first: 2, after: 3 });
+          } finally {
+            firstHeld.resolve();
+          }
         });
       },
       20_000,
