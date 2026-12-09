@@ -79,6 +79,7 @@ const RESERVED_THREAD_METADATA_KEYS = {
   tokenUsage: true,
   ownerId: true,
   createdBy: true,
+  toolGrants: true,
   thinkingLevel: true,
   notifications: true,
   permissionRules: true,

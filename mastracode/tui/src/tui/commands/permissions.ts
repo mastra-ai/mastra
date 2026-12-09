@@ -19,6 +19,21 @@ export async function handlePermissionsCommand(ctx: SlashCommandContext, args: s
     ctx.showInfo(`Set ${category} policy to: ${policy}`);
     return;
   }
+  if (args[0] === 'revoke' && args.length >= 2) {
+    const category = args[1] as any;
+    const session = ctx.state.local?.session;
+    if (!session) {
+      ctx.showInfo('Revoking grants is only available in a local session.');
+      return;
+    }
+    if (!session.getGrants().categories.includes(category)) {
+      ctx.showInfo(`No "always allow" grant for ${category} on this thread.`);
+      return;
+    }
+    await session.revokeCategoryGrant(category);
+    ctx.showInfo(`Revoked "always allow" for ${category} on this thread.`);
+    return;
+  }
   await showPermissions(ctx);
 }
 
@@ -44,7 +59,7 @@ async function showPermissions(ctx: SlashCommandContext): Promise<void> {
     const policy = rules.categories[cat as keyof typeof rules.categories] || 'ask';
     const sessionGranted = grants.categories.includes(cat as any);
     const tools = getToolsForCategory(cat as any);
-    const status = sessionGranted ? `${policy} (session: always allow)` : policy;
+    const status = sessionGranted ? `${policy} (always allow)` : policy;
     lines.push(`  ${meta.label.padEnd(12)} ${status.padEnd(16)} tools: ${tools.join(', ')}`);
   }
 
@@ -56,20 +71,21 @@ async function showPermissions(ctx: SlashCommandContext): Promise<void> {
     }
   }
 
-  if (grants.categories.length > 0 || grants.tools.length > 0) {
+  if (grants.categories.length > 0) {
     lines.push('');
-    lines.push('Session Grants (reset on restart):');
-    if (grants.categories.length > 0) {
-      lines.push(`  Categories: ${grants.categories.join(', ')}`);
-    }
-    if (grants.tools.length > 0) {
-      lines.push(`  Tools: ${grants.tools.join(', ')}`);
-    }
+    lines.push('Always Allowed on This Thread (until revoked or /yolo is turned off):');
+    lines.push(`  Categories: ${grants.categories.join(', ')}`);
+  }
+  if (grants.tools.length > 0) {
+    lines.push('');
+    lines.push('Session Tool Grants (reset on restart):');
+    lines.push(`  Tools: ${grants.tools.join(', ')}`);
   }
 
   lines.push('');
   lines.push('Commands:');
   lines.push('  /permissions set <category> <allow|ask|deny>');
+  lines.push('  /permissions revoke <category> — undo "always allow" for this thread');
   lines.push('  /yolo — toggle auto-approve all tools');
 
   ctx.showInfo(lines.join('\n'));

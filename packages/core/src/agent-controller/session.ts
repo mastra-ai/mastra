@@ -84,6 +84,21 @@ export const RUN_MODE_ID_CONTEXT_KEY = 'mastra__agentControllerRunModeId';
 const SESSION_WIDE_GRANT_BUCKET = '\u0000session-wide';
 
 /**
+ * Thread-metadata key holding the categories a user approved with "Always allow"
+ * on that thread, as `{ categories: ToolCategory[] }`. Kept apart from
+ * `permissionRules` so a click never rewrites a saved rule, and so revoking the
+ * grant falls back to whatever rule was there before. Lasts until revoked,
+ * Auto-approve is turned off on the thread, or the thread is deleted.
+ */
+export const TOOL_GRANTS_METADATA_KEY = 'toolGrants';
+
+/** The categories saved under {@link TOOL_GRANTS_METADATA_KEY} in a thread's metadata. */
+export function readToolGrants(metadata: Readonly<Record<string, unknown>> | undefined): ToolCategory[] {
+  const categories = (metadata?.[TOOL_GRANTS_METADATA_KEY] as { categories?: unknown } | undefined)?.categories;
+  return Array.isArray(categories) ? categories.filter((c): c is ToolCategory => typeof c === 'string') : [];
+}
+
+/**
  * Memory the suspended run persisted its messages under, resolved with the
  * run's own RequestContext while the stream was live. Abort settlement cannot
  * rebuild that context later (dynamic `memory: ({ requestContext }) => …`
@@ -343,6 +358,7 @@ const RESERVED_THREAD_METADATA_KEYS = [
   'tokenUsage',
   'ownerId',
   'createdBy',
+  TOOL_GRANTS_METADATA_KEY,
   ...PERSISTED_STATE_KEYS,
 ] as const;
 
@@ -1860,6 +1876,7 @@ export class SessionThread {
       session.resetThreadDerivedState();
 
       const meta = thread?.metadata as Record<string, unknown> | undefined;
+      session.__restoreCategoryGrants(threadId, meta);
       const savedUsage = meta?.tokenUsage as TokenUsage | undefined;
       if (savedUsage) {
         session.setTokenUsage({
@@ -3637,6 +3654,12 @@ class SessionState<TState = unknown> {
   readonly #schema: StandardSchemaWithJSON | undefined;
   readonly #bus: SessionBus;
   readonly #capturePersistSetting: (() => PersistSettingFn | undefined) | undefined;
+  #onAutoApproveOff: ((threadId: string) => Promise<void>) | undefined;
+
+  /** Runs when the user turns Auto-approve off on a thread (not when a saved value is restored). */
+  setOnAutoApproveOff(handler: (threadId: string) => Promise<void>): void {
+    this.#onAutoApproveOff = handler;
+  }
 
   constructor(
     { initialState, stateSchema }: SessionStateOptions<TState>,
@@ -3831,6 +3854,11 @@ class SessionState<TState = unknown> {
         if (changedKeys.includes(key)) this.#writtenSessionKeys.add(key);
       }
     }
+    const autoApproveTurnedOff =
+      !hydrating &&
+      changedKeys.includes('yolo') &&
+      (this.#state as Record<string, unknown>).yolo === true &&
+      state.yolo !== true;
     // Only the host portion of a validated snapshot is shared across bindings.
     this.#state = validatedState;
     const visibleKeys = changedKeys.filter(
@@ -3845,6 +3873,7 @@ class SessionState<TState = unknown> {
     const persistedValues: Record<string, unknown> = {};
     for (const key of changedKeys) persistedValues[key] = state[key];
     await this.#persistSettings(persistedValues as Partial<TState>, persistSetting);
+    if (autoApproveTurnedOff && source.threadId) await this.#onAutoApproveOff?.(source.threadId).catch(() => {});
     return true;
   }
 
@@ -4903,6 +4932,7 @@ export class Session<TState = unknown> {
       () => ({ resourceId: this.identity.getResourceId(), threadId: this.thread.getId() }),
       () => ({ modeId: this.mode.get(), modelId: this.model.get() }),
     );
+    sessionState.setOnAutoApproveOff(threadId => this.clearThreadGrants(threadId));
     this.state = sessionState;
     this.model = new SessionModel(
       () => this.#store,
@@ -5523,7 +5553,7 @@ export class Session<TState = unknown> {
       declineContext,
       onAlwaysAllow: (toolName, threadId) => {
         const category = this.#resolveCategory?.(toolName);
-        if (category) this.grantCategory(category, threadId);
+        if (category) void this.#alwaysAllowCategory(category, threadId);
       },
     });
     // The gate is gone; drop its display-state entry so the UI stops rendering it.
@@ -5591,7 +5621,7 @@ export class Session<TState = unknown> {
     if (approved && alwaysAllowCategory) {
       const toolName = run.toolCalls.find(call => call.toolCallId === toolCallId)?.toolName;
       const category = toolName ? this.#resolveCategory?.(toolName) : undefined;
-      if (category) this.grantCategory(category, threadId);
+      if (category) await this.#alwaysAllowCategory(category, threadId);
     }
     if (approved) await this.approveToolCall(identity);
     else await this.declineToolCall(identity);
@@ -7682,6 +7712,71 @@ export class Session<TState = unknown> {
       categories: [...this.#applicableGrants(this.#grantedCategories, threadId)] as ToolCategory[],
       tools: [...this.#applicableGrants(this.#grantedTools, threadId)],
     };
+  }
+
+  /**
+   * Revoke a category the user approved with "Always allow" on `threadId`
+   * (default: the current thread), here and in the thread's saved grants. The
+   * category's saved rule, if any, applies again. Session-wide grants are left
+   * alone: they come from the embedder and are not saved.
+   */
+  async revokeCategoryGrant(category: ToolCategory, threadId?: string): Promise<void> {
+    const thread = threadId ?? this.thread.getId();
+    if (!thread) return;
+    this.#grantedCategories.get(thread)?.delete(category);
+    await this.#saveCategoryGrants(thread, saved => saved.filter(c => c !== category));
+  }
+
+  /**
+   * Drop every grant filed under `threadId`, here and in the thread's saved
+   * grants. Runs when Auto-approve is turned off, so the user starts fresh.
+   */
+  async clearThreadGrants(threadId: string): Promise<void> {
+    this.#grantedCategories.delete(threadId);
+    this.#grantedTools.delete(threadId);
+    await this.#saveCategoryGrants(threadId, () => []);
+  }
+
+  /** @internal Load a thread's saved "Always allow" categories into its grant bucket. */
+  __restoreCategoryGrants(threadId: string, metadata: Readonly<Record<string, unknown>> | undefined): void {
+    const saved = readToolGrants(metadata);
+    if (saved.length === 0) return;
+    const bucket = this.#grantBucket(this.#grantedCategories, threadId);
+    for (const category of saved) bucket.add(category);
+  }
+
+  /**
+   * Grant a category from an "Always allow" answer and save it on the thread
+   * that owned the gate, so another process or a rebuilt session keeps it. A
+   * failed save keeps the in-memory grant for this session.
+   */
+  async #alwaysAllowCategory(category: ToolCategory, threadId: string | undefined): Promise<void> {
+    this.grantCategory(category, threadId);
+    if (!threadId) return;
+    await this.#saveCategoryGrants(threadId, saved => (saved.includes(category) ? saved : [...saved, category])).catch(
+      () => {},
+    );
+  }
+
+  #grantWrites: Promise<void> = Promise.resolve();
+
+  // Saves are serialized and re-read the thread's grants inside the queue, so a
+  // grant and a revoke made back to back both land.
+  #saveCategoryGrants(threadId: string, edit: (saved: ToolCategory[]) => ToolCategory[]): Promise<void> {
+    const write = this.#grantWrites.then(async () => {
+      const current = readToolGrants({
+        [TOOL_GRANTS_METADATA_KEY]: await this.thread.getSettingOn({ threadId, key: TOOL_GRANTS_METADATA_KEY }),
+      });
+      const next = edit(current);
+      if (next.length === current.length && next.every(c => current.includes(c))) return;
+      await this.thread.setSettingOn({
+        threadId,
+        key: TOOL_GRANTS_METADATA_KEY,
+        value: next.length > 0 ? { categories: next } : undefined,
+      });
+    });
+    this.#grantWrites = write.catch(() => {});
+    return write;
   }
 
   #grantBucket(store: Map<string, Set<string>>, threadId?: string): Set<string> {
