@@ -25,9 +25,9 @@ npm install @mastra/lambda-microvms @mastra/libsql
 
 The provider calls the Lambda MicroVMs API with the AWS SDK's default credential chain. Pass `region`, or a preconfigured `client`, to choose otherwise.
 
-Where your server has no AWS role of its own, for example on a hosting platform outside AWS, set the credentials of an IAM identity with the permissions in [IAM permissions](#iam-permissions) as environment variables. Keep them out of your code.
+Where your server has no AWS role of its own, for example on a hosting platform outside AWS, set the credentials of an IAM identity with the permissions in [IAM permissions](#iam-permissions) as environment variables, for example in your `.env` file or your platform's environment settings. Keep them out of your code.
 
-```bash
+```bash title=".env"
 AWS_ACCESS_KEY_ID=your-access-key-id
 AWS_SECRET_ACCESS_KEY=your-secret-access-key
 # Only for temporary credentials
