@@ -2,7 +2,7 @@
 '@mastra/agent-browser': minor
 ---
 
-Browser agents now need fewer model turns per task.
+Browser agents now need fewer model turns per task. Each page action used to take two turns, the action and then `browser_snapshot` to see the result. It now takes one, and `browser_batch` fits several actions in one. `FirecrawlBrowser` and `PlatformBrowser` are built on `AgentBrowser`, so they get this too.
 
 - **Snapshots in action results:** `browser_click`, `browser_type`, `browser_goto` and the other tools that act on the page now return a fresh snapshot of interactive elements with their result. Agents can use those refs for the next step without calling `browser_snapshot` first. Set `snapshotAfterAction: false` to keep the previous behavior.
 - **New `browser_batch` tool:** runs up to 20 click, type, press, select, hover, scroll, wait and goto steps in order in one call. It stops at the first error, skips later ref steps once a step moves to a new page, and returns one snapshot at the end.
