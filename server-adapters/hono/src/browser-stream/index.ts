@@ -360,6 +360,9 @@ export async function setupBrowserStream<E extends Env, S extends Schema, B exte
       let threadId: string | undefined;
       try {
         const body = await c.req.json<{ threadId?: unknown } | null>();
+        if (body?.threadId !== undefined && body.threadId !== null && typeof body.threadId !== 'string') {
+          return c.json({ error: 'threadId must be a string' }, 400);
+        }
         if (typeof body?.threadId === 'string') {
           threadId = body.threadId;
         }
