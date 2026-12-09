@@ -79,9 +79,9 @@ Before you start, ensure that you have a Mastra platform account and belong to t
   </TabItem>
 </Tabs>
 
-When you authenticate, your browser opens the Mastra Platform sign-in page. Sign in and select an organization. The connection then acts as you in that organization and can read only the data you can read. If you leave the organization or someone removes you from it, the connection loses access on its next request.
+When you authenticate, your browser opens the Mastra platform sign-in page. Sign in and select an organization. The connection then acts as you in that organization and can read only the data you can read. If you leave the organization or someone removes you from it, the connection loses access on its next request.
 
-To choose which toolsets the server exposes, add the `toolsets` query parameter to the URL with `platform`, `observability`, or both separated by a comma. Without it, the server exposes its default toolsets. To make the connection read-only, add `readonly=true`. The server then hides every tool that changes data and lists only read tools. These parameters only narrow access. A connection can never do more than your role in the organization allows. For example, `https://platform.mastra.ai/v1/mcp?toolsets=platform,observability&readonly=true` exposes both toolsets without write tools.
+To choose which toolsets the server exposes, add the `toolsets` query parameter to the URL with `platform`, `observability`, or both separated by a comma. Without it, the server exposes every toolset available to your connection. To make the connection read-only, add `readonly=true`. The server then hides every tool that changes data and lists only read tools. These parameters only narrow access. A connection can never do more than your role in the organization allows. For example, `https://platform.mastra.ai/v1/mcp?toolsets=platform,observability&readonly=true` exposes both toolsets without write tools.
 
 ## Ask questions
 
@@ -135,8 +135,8 @@ The tools don't search span input, output, or error text. To find spans by their
 | - | - | - |
 | `list_dashboards` | observability | List the organization's or a project's dashboards with their card counts, most recently updated first. |
 | `get_dashboard` | observability | Get one dashboard with all its cards. Read a dashboard before you edit it. |
-| `create_dashboard` | observability | Create an organization or project dashboard, optionally with a first card. |
-| `add_dashboard_widget` | observability | Add a card to a dashboard. By default, the card goes on a new bottom row. |
+| `create_dashboard` | observability | Create an empty organization or project dashboard. Add cards with `add_dashboard_widget`. |
+| `add_dashboard_widget` | observability | Add a card to a dashboard. By default, the card goes on a new top row. |
 | `update_dashboard_widget` | observability | Replace one card or change its title. |
 | `remove_dashboard_widgets` | observability | Remove cards from a dashboard. |
 | `rename_dashboard` | observability | Change a dashboard's name or description. |
