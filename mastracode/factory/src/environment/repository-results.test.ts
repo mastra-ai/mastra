@@ -139,6 +139,28 @@ describe('recordBuildRepositoryResults', () => {
     ]);
   });
 
+  it("doesn't call a repository configured when the log is too long to reach its setup result", async () => {
+    const { origin, build } = setup();
+    const log = buildLog(build, [{ dir: 'hello', url: `file://${origin}`, setup: 'exit 1' }]);
+    // The clone's result comes first; the setup's failure lies past the last page read.
+    const setupAt = log.findIndex(line => line.includes('"step":"setup"'));
+    expect(setupAt).toBeGreaterThan(0);
+    const noise = Array.from({ length: 5_000 }, (_, n) => `[builder 3/9] [stdout]: noise ${n}`);
+    const setBuildStatus = vi.fn(async () => null);
+
+    await recordBuildRepositoryResults({
+      builds: builds([...log.slice(0, setupAt), ...noise, ...log.slice(setupAt)]),
+      ctx: { orgId: 'org-1', buildEnv: {} } as FactorySandboxContext,
+      settings: {},
+      buildId: 'build-1',
+      orgId: 'org-1',
+      environment: environment(['octocat/hello']),
+      storage: { projectRepositories: { setBuildStatus } } as never,
+    });
+
+    expect(setBuildStatus).not.toHaveBeenCalled();
+  });
+
   it('masks build variable values in a clone error', async () => {
     const { build } = setup();
     const log = buildLog(build, [{ dir: 'docs', url: 'file:///nowhere/s3cr3t-value', setup: 'true' }]);
