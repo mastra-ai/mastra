@@ -1143,6 +1143,33 @@ describe('branch mutation integrity', () => {
     expect(stored!.content).toEqual(second.content);
   });
 
+  // A save to a branch leaves its first locks before it takes the lineage's, so it must read the threads
+  // again under those. Here the branch is deleted in between (while the save computes its lineage lock keys,
+  // which it does unlocked), and the save must not write into the deleted thread.
+  it('refuses a save to a branch deleted between its first locks and the lineage locks', async () => {
+    const branch = await memory.branchThread({ threadId: 'root', branchPointMessageId: 'fork' });
+    const reply = {
+      ...message('late-reply', branch.thread.id, new Date(forkTime.getTime() + 10)),
+      role: 'assistant' as const,
+    };
+    const originalLockKeys = (memory as any).getBranchMutationThreadLockKeys.bind(memory);
+    let deleted = false;
+    vi.spyOn(memory as any, 'getBranchMutationThreadLockKeys').mockImplementation(async (...args: unknown[]) => {
+      if (!deleted) {
+        deleted = true;
+        await memory.deleteThread(branch.thread.id);
+      }
+      return originalLockKeys(...args);
+    });
+
+    await expect(persistGeneratedMessages(memory, { messages: [reply] }, [reply.id])).rejects.toMatchObject({
+      id: 'BRANCH_MUTATION_CONFLICT',
+    });
+    expect(deleted).toBe(true);
+    expect(await store.getThreadById({ threadId: branch.thread.id })).toBeNull();
+    expect((await store.listMessagesById({ messageIds: [reply.id] })).messages).toEqual([]);
+  });
+
   it('allows leaf deletion and removes its physical rows', async () => {
     const branch = await memory.branchThread({ threadId: 'root', branchPointMessageId: 'fork' });
     await persistGeneratedMessages(memory, { messages: [message('child-tail', branch.thread.id, forkTime)] }, [

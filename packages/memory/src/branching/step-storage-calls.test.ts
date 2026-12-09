@@ -4,7 +4,7 @@ import { Agent } from '@mastra/core/agent';
 import { createDurableAgent, createEventedAgent } from '@mastra/core/agent/durable';
 import { EventEmitterPubSub } from '@mastra/core/events';
 import { Mastra } from '@mastra/core/mastra';
-import { MASTRA_THREAD_BRANCH_STATE_METADATA_KEY } from '@mastra/core/memory';
+import { getThreadOMMetadata, MASTRA_THREAD_BRANCH_STATE_METADATA_KEY } from '@mastra/core/memory';
 import { InMemoryStore, MemoryStorage } from '@mastra/core/storage';
 import { createTool } from '@mastra/core/tools';
 import { afterAll, afterEach, beforeAll, describe, expect, it } from 'vitest';
@@ -119,10 +119,14 @@ function scriptModel({ lookups = TOOL_STEPS, suspendFirst = false }: Fixtures) {
     return { toolCalls: [{ id: `call_${calls}`, name: 'lookup', arguments: { n: calls } }] };
   });
   mock.on({ endpoint: 'chat', model: 'actor' }, { content: 'done' });
-  mock.on(
-    { endpoint: 'chat', model: 'observer' },
-    { content: '<observations>\n* The user asked for lookups.\n</observations>' },
-  );
+  // Each observation names its own current task, which activation copies onto the thread.
+  let observations = 0;
+  mock.on({ endpoint: 'chat', model: 'observer' }, () => {
+    observations += 1;
+    return {
+      content: `<observations>\n* The user asked for lookups.\n</observations>\n<current-task>\nLookup task ${observations}\n</current-task>`,
+    };
+  });
 }
 
 /**
@@ -133,11 +137,11 @@ function scriptModel({ lookups = TOOL_STEPS, suspendFirst = false }: Fixtures) {
 function createInstance(
   storage: InMemoryStore,
   engine: Engine,
-  onModelRequest: () => void,
+  onModelRequest: () => void | Promise<void>,
   { messageTokens = 500_000, resultChars = 0 }: { messageTokens?: number; resultChars?: number } = {},
 ) {
   const markStep: typeof fetch = async (input, init) => {
-    onModelRequest();
+    await onModelRequest();
     return fetch(input, init);
   };
   const memory = new Memory({
@@ -416,15 +420,31 @@ describe('storage calls of a step on an instance that has never seen the run', (
   }
 });
 
-// With a low threshold the steps buffer observations in the background, and those writes save messages too
-// (sealed buffered messages, observation markers). Every save still checks the thread once, together with
-// the stored rows, and none takes the branch path's reads.
-it('buffering during the run: every save makes one branch check and none of the branch path reads', async () => {
+/**
+ * A run whose steps buffer observations in the background and activate them, with each observation naming
+ * its own current task. Records the storage calls, and the current task the thread holds as each model
+ * request goes out.
+ */
+async function runWithBuffering() {
   scriptModel({});
   const storage = new InMemoryStore();
   const log: StorageCall[] = [];
-  const instance = createInstance(storage, 'normal', () => {}, { messageTokens: 2_000, resultChars: 3_000 });
-  const { threadId, store } = await seedThread(instance.memory, storage, 'normal', 'no branches');
+  let readThread: MemoryStorage['getThreadById'] | undefined;
+  let threadId = '';
+  const tasksAtRequest: (string | undefined)[] = [];
+  const instance = createInstance(
+    storage,
+    'normal',
+    async () => {
+      const thread = await readThread?.({ threadId });
+      tasksAtRequest.push(getThreadOMMetadata(thread?.metadata)?.currentTask);
+    },
+    { messageTokens: 2_000, resultChars: 3_000 },
+  );
+  const seeded = await seedThread(instance.memory, storage, 'normal', 'no branches');
+  threadId = seeded.threadId;
+  const store = seeded.store;
+  readThread = store.getThreadById.bind(store);
   recordStorageCalls(store, log);
   try {
     await drain(
@@ -437,11 +457,44 @@ it('buffering during the run: every save makes one branch check and none of the 
   } finally {
     await instance.mastra.stopWorkers();
   }
+  const requestsTo = (model: string) =>
+    mock.getRequests().filter(entry => (entry.body as { model?: string })?.model === model);
+  return {
+    counts: summarize(log).counts,
+    observerRequests: requestsTo('observer').length,
+    actorRequests: requestsTo('actor').map(entry => entry.body as { messages: { role: string }[] }),
+    tasksAtRequest,
+  };
+}
 
-  const observerRequests = mock.getRequests().filter(entry => (entry.body as { model?: string })?.model === 'observer');
-  expect(observerRequests.length).toBeGreaterThan(0);
-  const { counts } = summarize(log);
-  expect(counts['saveMessages']).toBeGreaterThan(TOOL_STEPS);
-  expect(counts['listThreads']).toBe(counts['saveMessages']);
-  expect(Object.keys(counts).filter(name => name.endsWith('[all]'))).toEqual([]);
+describe('a run that buffers and activates observations during its steps', () => {
+  let run: ReturnType<typeof runWithBuffering> | undefined;
+  const buffered = () => (run ??= runWithBuffering());
+
+  // Buffering writes save messages too (sealed buffered messages, observation markers). Every save still
+  // checks the thread once, together with the stored rows, and none takes the branch path's reads.
+  it('makes one branch check per save and none of the branch path reads', async () => {
+    const { counts, observerRequests } = await buffered();
+
+    expect(observerRequests).toBeGreaterThan(0);
+    expect(counts['saveMessages']).toBeGreaterThan(TOOL_STEPS);
+    expect(counts['listThreads']).toBe(counts['saveMessages']);
+    expect(Object.keys(counts).filter(name => name.endsWith('[all]'))).toEqual([]);
+  });
+
+  // A step that activates buffered observations writes their current task onto the thread. The step reads the
+  // thread once for the continuation hints and the fallback cursor, so that read must come after its save and
+  // activation: the model gets the task the thread holds when the step's request goes out.
+  it('sends the model the current task its own step activated', async () => {
+    const { actorRequests, tasksAtRequest } = await buffered();
+
+    expect(actorRequests).toHaveLength(tasksAtRequest.length);
+    const activatingStep = tasksAtRequest.findIndex((task, index) => task && task !== tasksAtRequest[index - 1]);
+    expect(activatingStep).toBeGreaterThan(0);
+    for (const [index, task] of tasksAtRequest.entries()) {
+      if (!task) continue;
+      const system = JSON.stringify(actorRequests[index]!.messages.filter(message => message.role === 'system'));
+      expect(system, `request ${index}`).toContain(task);
+    }
+  });
 });
