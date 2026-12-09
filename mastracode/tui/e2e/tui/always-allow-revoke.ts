@@ -40,6 +40,8 @@ export const alwaysAllowRevokeScenario: McE2eScenario = {
     await runtime.waitForScreenText(/Categories: execute/i, terminal, 8_000);
     runtime.printScreen('/permissions with grant', terminal);
 
+    terminal.submit('/permissions revoke exec');
+    await runtime.waitForScreenText(/Invalid category: exec\. Must be one of/, terminal, 8_000);
     terminal.submit('/permissions revoke execute');
     await runtime.waitForScreenText(/Revoked "always allow" for execute on this thread\./, terminal, 8_000);
     terminal.submit('/permissions revoke execute');

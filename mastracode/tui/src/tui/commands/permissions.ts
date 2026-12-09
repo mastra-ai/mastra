@@ -1,11 +1,11 @@
-import { requireLocal } from '../runtime.js';
 import type { SlashCommandContext } from './types.js';
+
+const validCategories = ['read', 'edit', 'execute', 'mcp'];
 
 export async function handlePermissionsCommand(ctx: SlashCommandContext, args: string[]): Promise<void> {
   if (args[0] === 'set' && args.length >= 3) {
     const category = args[1] as any;
     const policy = args[2] as any;
-    const validCategories = ['read', 'edit', 'execute', 'mcp'];
     const validPolicies = ['allow', 'ask', 'deny'];
     if (!validCategories.includes(category)) {
       ctx.showInfo(`Invalid category: ${category}. Must be one of: ${validCategories.join(', ')}`);
@@ -21,6 +21,10 @@ export async function handlePermissionsCommand(ctx: SlashCommandContext, args: s
   }
   if (args[0] === 'revoke' && args.length >= 2) {
     const category = args[1] as any;
+    if (!validCategories.includes(category)) {
+      ctx.showInfo(`Invalid category: ${category}. Must be one of: ${validCategories.join(', ')}`);
+      return;
+    }
     const revoked = await ctx.state.session.revokeCategoryGrant(category);
     ctx.showInfo(
       revoked
@@ -68,7 +72,7 @@ async function showPermissions(ctx: SlashCommandContext): Promise<void> {
 
   if (grants.categories.length > 0) {
     lines.push('');
-    lines.push('Always Allowed on This Thread (until revoked or /yolo is turned off):');
+    lines.push('Always Allowed on This Thread (until revoked or /yolo is turned off on this thread):');
     lines.push(`  Categories: ${grants.categories.join(', ')}`);
   }
   if (grants.tools.length > 0) {
