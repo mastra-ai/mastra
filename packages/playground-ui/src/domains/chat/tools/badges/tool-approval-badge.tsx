@@ -1,8 +1,9 @@
+import { useState } from 'react';
 import { BadgeWrapper } from '../../components/badge-wrapper';
 import type { BadgeWrapperProps } from '../../components/badge-wrapper';
 import { useOptionalToolCall } from '../../context/tool-call-context';
 import { awaitsToolApproval } from './awaits-tool-approval';
-import { ToolApprovalActions, ToolApprovalStatus } from '@/ds/components/ai/tool-approval';
+import { ToolApprovalActions, ToolApprovalCard, ToolApprovalStatus } from '@/ds/components/ai/tool-approval';
 
 export interface ToolApprovalRequest {
   toolCallId: string;
@@ -23,6 +24,7 @@ export interface ToolApprovalRequest {
 function useToolApproval(request: ToolApprovalRequest) {
   const { toolCallId, toolApprovalMetadata, toolName, isNetwork, isGenerateMode } = request;
   const toolCall = useOptionalToolCall();
+  const [savingAlwaysAllow, setSavingAlwaysAllow] = useState(false);
   if (!toolCall) return undefined;
 
   const {
@@ -35,7 +37,9 @@ function useToolApproval(request: ToolApprovalRequest) {
     approveNetworkToolcall,
     declineNetworkToolcall,
     networkToolCallApprovals,
+    approvalOptions,
   } = toolCall;
+  const alwaysAllow = approvalOptions?.alwaysAllow;
 
   const handleApprove = () => {
     if (isNetwork) {
@@ -57,6 +61,21 @@ function useToolApproval(request: ToolApprovalRequest) {
     }
   };
 
+  // Always allow approves through the streamed path; network and generate prompts keep two choices.
+  const offersAlwaysAllow = !isNetwork && !isGenerateMode && !!alwaysAllow?.canAlwaysAllow(toolName);
+  const handleAlwaysAllow = async () => {
+    if (!alwaysAllow) return;
+    setSavingAlwaysAllow(true);
+    try {
+      await alwaysAllow.alwaysAllow(toolName);
+      approveToolcall(toolCallId);
+    } catch {
+      // The host reports the failure; the call stays pending so the person can choose again.
+    } finally {
+      setSavingAlwaysAllow(false);
+    }
+  };
+
   const status = isNetwork
     ? networkToolCallApprovals?.[toolApprovalMetadata?.runId ? `${toolApprovalMetadata.runId}-${toolName}` : toolName]
         ?.status
@@ -66,7 +85,15 @@ function useToolApproval(request: ToolApprovalRequest) {
 
   return {
     status,
-    actions: { onApprove: handleApprove, onDecline: handleDecline, disabled: isRunning, toolName },
+    options: approvalOptions,
+    onAlwaysAllow: offersAlwaysAllow ? () => void handleAlwaysAllow() : undefined,
+    actions: {
+      onApprove: handleApprove,
+      onDecline: handleDecline,
+      disabled: isRunning || savingAlwaysAllow,
+      toolName,
+      labels: approvalOptions?.labels,
+    },
   };
 }
 
@@ -82,11 +109,26 @@ export function ToolApprovalBadge({
   const approval = useToolApproval(request);
   const pendingActions = approval && !approval.status ? approval.actions : undefined;
 
+  if (pendingActions && approval?.options?.variant === 'card') {
+    return (
+      <ToolApprovalCard
+        {...pendingActions}
+        args={request.toolApprovalMetadata?.args}
+        title={props.title}
+        icon={props.icon}
+        meta={approval.options.describe?.(request.toolName)}
+        onAlwaysAllow={approval.onAlwaysAllow}
+      >
+        {children}
+      </ToolApprovalCard>
+    );
+  }
+
   return (
     <BadgeWrapper
       {...props}
       collapsible={pendingActions ? false : collapsible}
-      badges={approval ? <ToolApprovalStatus status={approval.status} /> : badges}
+      badges={approval ? <ToolApprovalStatus status={approval.status} labels={approval.actions.labels} /> : badges}
     >
       {pendingActions ? (
         <>

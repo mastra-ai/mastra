@@ -1,5 +1,5 @@
 // @vitest-environment jsdom
-import { cleanup, fireEvent, render, screen } from '@testing-library/react';
+import { cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { ToolCallProvider } from '../../../context/tool-call-context';
 import type { ToolCallContextValue } from '../../../context/tool-call-context';
@@ -90,6 +90,88 @@ describe('ToolApprovalBadge', () => {
       }
       expect(callbacks.approveToolcall).not.toHaveBeenCalled();
       expect(callbacks.declineToolcall).not.toHaveBeenCalled();
+    });
+  });
+
+  describe('with host approval options', () => {
+    function host(alwaysAllow: (toolName: string) => Promise<void> = vi.fn(async () => {})) {
+      return {
+        variant: 'card' as const,
+        labels: { approve: 'Allow', decline: 'Deny', approved: 'Allowed' },
+        describe: () => 'Files',
+        alwaysAllow: { canAlwaysAllow: (toolName: string) => toolName === 'write_file', alwaysAllow },
+      };
+    }
+
+    it('shows a waiting call as the host card, then the outcome in its words', () => {
+      const { tree } = approvalTree({}, { approvalOptions: host() });
+      const { rerender } = render(tree);
+      expect(screen.getByRole('group', { name: 'Tool approval for write_file' })).not.toBeNull();
+      expect(screen.getByText('Files')).not.toBeNull();
+      expect(screen.getByText('Review the requested change')).not.toBeNull();
+      expect(screen.getByRole('button', { name: 'Allow write_file' })).not.toBeNull();
+      expect(screen.getByRole('button', { name: 'Deny write_file' })).not.toBeNull();
+
+      rerender(
+        approvalTree({}, { approvalOptions: host(), toolCallApprovals: { 'call-1': { status: 'approved' } } }).tree,
+      );
+      expect(screen.queryByRole('group', { name: 'Tool approval for write_file' })).toBeNull();
+      expect(screen.getByRole('status').textContent).toBe('Allowed');
+    });
+
+    it('keeps the inline prompt for a host that does not choose the card', () => {
+      renderApproval({}, { approvalOptions: { labels: { approve: 'Allow' } } });
+      expect(screen.queryByRole('group', { name: 'Tool approval for write_file' })).toBeNull();
+      expect(screen.getByRole('button', { name: 'Allow write_file' })).not.toBeNull();
+    });
+
+    it('keeps the tool allowed, then approves this call once', async () => {
+      const options = host();
+      const callbacks = renderApproval({}, { approvalOptions: options });
+
+      fireEvent.click(screen.getByRole('button', { name: 'Always allow write_file' }));
+
+      await waitFor(() => expect(callbacks.approveToolcall).toHaveBeenCalledExactlyOnceWith('call-1'));
+      expect(options.alwaysAllow.alwaysAllow).toHaveBeenCalledExactlyOnceWith('write_file');
+      expect(callbacks.declineToolcall).not.toHaveBeenCalled();
+    });
+
+    it('blocks every decision while the host saves', async () => {
+      let finish = () => {};
+      const options = host(vi.fn(() => new Promise<void>(resolve => (finish = resolve))));
+      const callbacks = renderApproval({}, { approvalOptions: options });
+
+      fireEvent.click(screen.getByRole('button', { name: 'Always allow write_file' }));
+      for (const button of screen.getAllByRole<HTMLButtonElement>('button')) {
+        expect(button.disabled).toBe(true);
+        fireEvent.click(button);
+      }
+      expect(options.alwaysAllow.alwaysAllow).toHaveBeenCalledOnce();
+
+      finish();
+      await waitFor(() => expect(callbacks.approveToolcall).toHaveBeenCalledOnce());
+    });
+
+    it('leaves the call pending when the save fails', async () => {
+      const options = host(vi.fn(async () => Promise.reject(new Error('Forbidden'))));
+      const callbacks = renderApproval({}, { approvalOptions: options });
+
+      fireEvent.click(screen.getByRole('button', { name: 'Always allow write_file' }));
+
+      await waitFor(() =>
+        expect(screen.getByRole<HTMLButtonElement>('button', { name: 'Allow write_file' }).disabled).toBe(false),
+      );
+      expect(callbacks.approveToolcall).not.toHaveBeenCalled();
+    });
+
+    it.each([
+      ['a tool the host does not accept', { toolName: 'read_file' }],
+      ['a generate call', { isGenerateMode: true }],
+      ['a network call', { isNetwork: true }],
+    ] as const)('offers only two choices for %s', (_case, request) => {
+      renderApproval(request, { approvalOptions: host() });
+
+      expect(screen.queryByRole('button', { name: /^Always allow/ })).toBeNull();
     });
   });
 
