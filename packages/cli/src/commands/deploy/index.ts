@@ -1459,6 +1459,7 @@ export async function pollEnvironmentDeploy(
         const { deploy } = result;
         if (
           deploy.status === 'running' ||
+          deploy.status === 'sleeping' ||
           deploy.status === 'failed' ||
           deploy.status === 'stopped' ||
           deploy.status === 'crashed' ||
@@ -2043,7 +2044,8 @@ async function runUnifiedDeploy(dir: string | undefined, opts: DeployOptions) {
     collectLogs: collectedLogs,
   });
 
-  if (finalStatus.status === 'running') {
+  // A serverless environment can scale to zero right after it starts, so `sleeping` is a successful deploy too.
+  if (finalStatus.status === 'running' || finalStatus.status === 'sleeping') {
     p.log.info(`  Studio: ${pc.cyan(publicUrls.studioUrl)}`);
     p.log.info(`  ${publicUrls.serverLabel}: ${pc.cyan(publicUrls.serverUrl)}`);
     p.outro(`Deploy succeeded in ${elapsed(performance.now() - tTotal)}!`);
