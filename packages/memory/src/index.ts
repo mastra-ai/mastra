@@ -183,6 +183,7 @@ type MemoryObservationalMemoryOptions = Omit<ObservationalMemoryOptions, 'model'
   activateAfterIdle?: ObservationalMemoryConfig['activateAfterIdle'];
   activateOnProviderChange?: ObservationalMemoryConfig['activateOnProviderChange'];
   temporalMarkers?: boolean;
+  stateSignals?: ObservationalMemoryConfig['stateSignals'];
   onDebugEvent?: ObservationalMemoryConfig['onDebugEvent'];
   hooks?: ObservationalMemoryConfig['hooks'];
   autoModels?: ObservationalMemoryConfig['autoModels'];
@@ -3327,6 +3328,13 @@ ${workingMemory}`;
     /** Formatted context blocks from other threads (resource scope only). */
     otherThreadsContext: string | undefined;
   }> {
+    return this.getContextInternal(opts);
+  }
+
+  private async getContextInternal(
+    opts: Parameters<Memory['getContext']>[0],
+    keepStateSnapshot = false,
+  ): ReturnType<Memory['getContext']> {
     const { threadId, resourceId, memoryConfig, runState } = opts;
     const config = this.getMergedThreadConfig(memoryConfig);
     const memoryStore = await this.getMemoryStore();
@@ -3406,13 +3414,16 @@ ${workingMemory}`;
     let messages: MastraDBMessage[];
     if (omEngine && omRecord) {
       const boundary = omRecord.lastObservedAt ? new Date(omRecord.lastObservedAt).toISOString() : '';
-      const loadMessages = () => omEngine.loadUnobservedMessages({ threadId, resourceId });
+      const loadMessages = () => omEngine.loadUnobservedMessages({ threadId, resourceId, keepStateSnapshot });
       const scopeKey =
         omEngine.scope === 'resource' && resourceId
           ? `resource:${resourceId}:thread:${threadId}`
           : `thread:${threadId}`;
       messages = runState
-        ? await runState.load(`observational-memory:messages:${scopeKey}:${boundary}`, loadMessages)
+        ? await runState.load(
+            `observational-memory:messages:${scopeKey}:${boundary}:${keepStateSnapshot ? 'snapshot' : 'context'}`,
+            loadMessages,
+          )
         : await loadMessages();
     } else {
       // No OM: load recent messages
@@ -3563,6 +3574,7 @@ ${workingMemory}`;
       liveDateHints: omConfig.liveDateHints,
       scope: omConfig.scope,
       retrieval: omConfig.retrieval,
+      stateSignals: omConfig.stateSignals,
       activateAfterIdle: omConfig.activateAfterIdle,
       activateOnProviderChange: omConfig.activateOnProviderChange,
       shareTokenBudget: omConfig.shareTokenBudget,
@@ -5517,6 +5529,11 @@ Notes:
     const om = await this.createOMProcessor(configuredProcessors, context);
     if (om) {
       processors.push(om);
+      const engine = await this.omEngine;
+      if (engine?.stateSignals) {
+        const { ObservationalMemoryStateProcessor } = await import('./processors/observational-memory/state-processor');
+        processors.push(new ObservationalMemoryStateProcessor(engine));
+      }
     }
 
     const wm = await this.createWorkingMemoryStateProcessor(configuredProcessors, context);
@@ -5618,9 +5635,17 @@ Notes:
     }
 
     const { ObservationalMemoryProcessor } = await import('./processors/observational-memory');
-    return new ObservationalMemoryProcessor(engine, this, {
-      temporalMarkers: effectiveConfig.temporalMarkers,
-    });
+    return new ObservationalMemoryProcessor(
+      engine,
+      {
+        // With stateSignals on, the processor needs the stored snapshot to deduplicate state signals. Otherwise the
+        // values are in system sections, so a snapshot stored while the option was on would be a stale second copy.
+        getContext: opts => this.getContextInternal(opts, engine.stateSignals),
+        persistMessages: (messages, generatedMessageIds) => this.persistMessages(messages, generatedMessageIds),
+        getPersistedMessages: (threadId, ids) => this.getPersistedMessages(threadId, ids),
+      },
+      { temporalMarkers: effectiveConfig.temporalMarkers },
+    );
   }
 
   /**
