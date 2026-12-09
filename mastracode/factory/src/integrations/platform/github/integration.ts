@@ -85,6 +85,7 @@ import {
 import { settleOrAbort } from '../../github/settle-or-abort.js';
 import type { GithubSubscriptionStorage } from '../../github/subscriptions.js';
 import { parseAuthorizedBotsEnv } from '../../github/webhook.js';
+import { RefreshingCache } from '../foundation/refreshing-cache.js';
 import { logPlatformBootInfo, logPlatformInfo, logPlatformWarn } from '../logging.js';
 import { createPlatformConnectClient, platformErrorStatus } from '../platform-connect.js';
 import type { PlatformConnectOption } from '../platform-connect.js';
@@ -316,6 +317,16 @@ export class PlatformGithubIntegration implements FactoryIntegration {
   >();
   /** Same key → lookup already in flight, so overlapping callers share one request. */
   readonly #collaboratorPermissionInFlight = new Map<string, Promise<GithubRepositoryPermission | undefined>>();
+  /**
+   * Factory user id → linked GitHub account, for the assignee hint in tool
+   * descriptions. A link or unlink shows there within `freshMs` plus one
+   * refresh; creating a pull request reads it fresh.
+   */
+  readonly #userConnections = new RefreshingCache<string, PlatformGithubUserConnection>({
+    freshMs: 5 * 60_000,
+    maxAgeMs: 15 * 60_000,
+    maxEntries: MAX_CACHE_ENTRIES,
+  });
 
   /** Dependabot opt-in: its sources are the same repositories; cards arrive through the alert sync, not intake items. */
   readonly additionalIntakes = [
@@ -619,7 +630,7 @@ export class PlatformGithubIntegration implements FactoryIntegration {
     },
     listPullRequests: input => this.#listPullRequests(input),
     getPullRequest: input => this.#getPullRequest(input),
-    getPullRequestAssigneeLogins: userIds => this.#pullRequestAssigneeLogins(userIds),
+    getPullRequestAssigneeLogins: userIds => this.#pullRequestAssigneeLogins(userIds, { cached: true }),
     createPullRequest: input => this.#createPullRequest(input),
     updatePullRequest: input => this.#updatePullRequest(input),
     closePullRequest: input => this.#updatePullRequest({ ...input, state: 'closed' }),
@@ -818,7 +829,10 @@ export class PlatformGithubIntegration implements FactoryIntegration {
 
         const [{ installations, hiddenPersonalInstallReason }, userConnection] = await Promise.all([
           this.#syncInstallations(tenant.orgId, tenant.userId),
-          this.#fetchUserConnection(tenant.userId),
+          this.#fetchUserConnection(tenant.userId).catch((): PlatformGithubUserConnection => ({
+            connected: false,
+            githubUsername: null,
+          })),
         ]);
         return c.json({
           enabled: true,
@@ -900,24 +914,27 @@ export class PlatformGithubIntegration implements FactoryIntegration {
 
   /**
    * Personal GitHub connection status for the acting user. Returns
-   * not-connected when the platform predates the user-connection endpoint.
+   * not-connected when the platform predates the user-connection endpoint, and
+   * throws when the Platform could not answer.
    */
   async #fetchUserConnection(userId: string): Promise<PlatformGithubUserConnection> {
+    let connection: PlatformGithubUserConnection;
     try {
-      const connection = await this.#client.request<PlatformGithubUserConnection>(
+      connection = await this.#client.request<PlatformGithubUserConnection>(
         'GET',
         `${API_PREFIX}/github-app/user-connection?${new URLSearchParams({ userId })}`,
       );
-      if (!connection.connected && connection.reason) {
-        logPlatformWarn('Platform GitHub user connection verification failed', {
-          userId,
-          reason: connection.reason,
-        });
-      }
-      return connection;
-    } catch {
-      return { connected: false, githubUsername: null };
+    } catch (error) {
+      if (isNotFound(error)) return { connected: false, githubUsername: null };
+      throw error;
     }
+    if (!connection.connected && connection.reason) {
+      logPlatformWarn('Platform GitHub user connection verification failed', {
+        userId,
+        reason: connection.reason,
+      });
+    }
+    return connection;
   }
 
   async hasActiveConnections(): Promise<boolean> {
@@ -1575,11 +1592,28 @@ export class PlatformGithubIntegration implements FactoryIntegration {
     return created;
   }
 
-  async #pullRequestAssigneeLogins(userIds: string[]): Promise<string[]> {
+  /**
+   * The linked GitHub logins of `userIds`, in order. A user whose lookup failed
+   * is left out and logged; `cached` reads through the per-user cache.
+   */
+  async #pullRequestAssigneeLogins(userIds: string[], options: { cached?: boolean } = {}): Promise<string[]> {
+    const users = await Promise.all(
+      [...new Set(userIds)].map(userId =>
+        (options.cached
+          ? this.#userConnections.get(userId, () => this.#fetchUserConnection(userId))
+          : this.#fetchUserConnection(userId)
+        ).catch((error: unknown) => {
+          logPlatformWarn('Could not read the GitHub account linked to a user', {
+            userId,
+            message: error instanceof Error ? error.message : String(error),
+          });
+          return undefined;
+        }),
+      ),
+    );
     const logins = new Map<string, string>();
-    for (const userId of new Set(userIds)) {
-      const user = await this.#fetchUserConnection(userId);
-      if (user.connected && user.githubUsername) logins.set(user.githubUsername.toLowerCase(), user.githubUsername);
+    for (const user of users) {
+      if (user?.connected && user.githubUsername) logins.set(user.githubUsername.toLowerCase(), user.githubUsername);
     }
     return [...logins.values()];
   }

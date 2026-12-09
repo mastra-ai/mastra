@@ -1,6 +1,6 @@
 import { RequestContext } from '@mastra/core/request-context';
 import { Hono } from 'hono';
-import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, onTestFinished, vi } from 'vitest';
 import { createBoardRegistry } from '../../../boards/index.js';
 import { groupedRepositoryAccess } from '../../../environment/repository-access.js';
 
@@ -9,6 +9,8 @@ import type { IntegrationContext } from '../../base.js';
 import { defaultGithubRules } from '../../github/default-rules.js';
 
 import { registerGithubRefreshTarget } from '../../github/token-refresh.js';
+import { problem, startFakePlatform } from '../foundation/test-utils.js';
+import type { FakeReply } from '../foundation/test-utils.js';
 import { createPlatformStorageForTests, mountApiRoutes } from '../test-utils.js';
 import { PlatformGithubIntegration } from './integration.js';
 
@@ -853,6 +855,84 @@ describe('PlatformGithubIntegration', () => {
       expect(created.assignees).toEqual(['existing', ...expected]);
     },
   );
+
+  describe('linked accounts for the assignee hint in tool descriptions', () => {
+    const USER_CONNECTION_PATH = '/v1/server/github-app/user-connection';
+
+    /** Platform at the HTTP boundary; `reply` answers each user, and answers wait until `hold` settles. */
+    async function linkedAccounts(reply: (userId: string) => FakeReply) {
+      const platform = await startFakePlatform();
+      vi.stubEnv('MASTRA_INTEGRATIONS_API_URL', platform.baseUrl);
+      const state = { reply, pending: 0, mostAtOnce: 0, hold: undefined as Promise<void> | undefined };
+      platform.route = (method, path) => {
+        if (method !== 'GET' || path !== USER_CONNECTION_PATH) return undefined;
+        const userId = platform.requests.at(-1)!.query.get('userId')!;
+        state.pending++;
+        state.mostAtOnce = Math.max(state.mostAtOnce, state.pending);
+        return (async () => {
+          await state.hold;
+          state.pending--;
+          return state.reply(userId);
+        })();
+      };
+      const integration = new PlatformGithubIntegration();
+      return {
+        platform,
+        state,
+        logins: (userIds: string[]) => integration.versionControl.getPullRequestAssigneeLogins!(userIds),
+      };
+    }
+
+    const linked = (githubUsername: string): FakeReply => ({ status: 200, body: { connected: true, githubUsername } });
+
+    // Tool assembly asked once per user, one after another, on every run start.
+    // Mutations caught: no per-user cache, and sequential lookups.
+    it('asks for each user once across run starts, all users at once', async () => {
+      const { platform, state, logins } = await linkedAccounts(userId =>
+        linked(userId === 'user-ada' ? 'ada' : 'grace'),
+      );
+      let release!: () => void;
+      state.hold = new Promise<void>(resolve => (release = resolve));
+
+      const first = logins(['user-grace', 'user-ada', 'user-grace']);
+      await vi.waitFor(() => expect(state.pending).toBe(2), { timeout: 2_000 }).finally(release);
+
+      expect(await first).toEqual(['grace', 'ada']);
+      expect(await logins(['user-ada', 'user-grace'])).toEqual(['ada', 'grace']);
+      expect(platform.count('GET', USER_CONNECTION_PATH)).toBe(2);
+      expect(state.mostAtOnce).toBe(2);
+    });
+
+    // A Platform error used to read as "not linked"; cached, it would hide a linked user for minutes.
+    // Mutation caught: `#fetchUserConnection` swallowing errors again.
+    it('does not take a failed lookup for an unlinked account', async () => {
+      const warning = vi.spyOn(process.stderr, 'write').mockImplementation(() => true);
+      onTestFinished(() => warning.mockRestore());
+      let failing = true;
+      const { platform, logins } = await linkedAccounts(() =>
+        failing ? problem(500, 'internal_error') : linked('grace'),
+      );
+
+      expect(await logins(['user-grace'])).toEqual([]);
+      failing = false;
+      expect(await logins(['user-grace'])).toEqual(['grace']);
+      expect(platform.count('GET', USER_CONNECTION_PATH)).toBe(2);
+      expect(warning.mock.calls.map(call => String(call[0])).join('\n')).toContain(
+        'Could not read the GitHub account linked to a user',
+      );
+    });
+
+    it('remembers an unlinked account like a linked one', async () => {
+      const { platform, logins } = await linkedAccounts(() => ({
+        status: 200,
+        body: { connected: false, githubUsername: null },
+      }));
+
+      expect(await logins(['user-grace'])).toEqual([]);
+      expect(await logins(['user-grace'])).toEqual([]);
+      expect(platform.count('GET', USER_CONNECTION_PATH)).toBe(1);
+    });
+  });
 
   it('does not claim an assignment when GitHub silently ignores the requested user', async () => {
     const fetchImpl = vi.fn<typeof fetch>(async input => {
