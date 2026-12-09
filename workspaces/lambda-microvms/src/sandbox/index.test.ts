@@ -235,6 +235,15 @@ describe('LambdaMicrovmSandbox commands and files', () => {
     expect(settled).toBe(true);
   });
 
+  it('settles wait() at once when a handle is released while its output poll is in flight', async () => {
+    const sandbox = make();
+    const h = await sandbox.processes.spawn('sleep 30');
+    await new Promise(r => setTimeout(r, 100)); // its reader is in a long poll by now
+    sandbox.processes.release(h.pid);
+    const r = await Promise.race([h.wait(), new Promise(resolve => setTimeout(resolve, 3_000, 'stuck'))]);
+    expect(r).not.toBe('stuck');
+  });
+
   it('records an exit learned after wait() on a @mastra/core without notifyExited (1.80 to 1.87)', async () => {
     const unhandled: unknown[] = [];
     const onUnhandled = (e: unknown) => unhandled.push(e);

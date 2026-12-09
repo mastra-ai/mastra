@@ -231,6 +231,8 @@ export class LambdaMicrovmProcessHandle extends ProcessHandle {
   detach(): void {
     this.#stopped = true;
     this.#notifyExited();
+    // wait() settles now, with the exit code sandboxd reported if any (-1 if none), not when a poll in flight returns.
+    this.#reportExit(this.#reported ?? -1);
     this.#paused?.resume();
     this.#wake?.();
   }
