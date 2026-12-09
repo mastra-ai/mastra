@@ -49,9 +49,10 @@ function createTextModel() {
 // (with a fresh context) are not counted.
 const PROBE_KEY = 'preparation-probe';
 
-// Workspace factory calls of two overlapping preparations, measured with `main`'s agent and
-// preparation, before resolutions were shared: 7 per preparation.
-const OVERLAPPING_FACTORY_CALLS_ON_MAIN = 14;
+// Workspace factory calls of two overlapping preparations with the memo off: 6 per preparation.
+// Before preparation scopes it was 7; tool assembly has since resolved the workspace once
+// instead of once per source that uses it.
+const OVERLAPPING_FACTORY_CALLS_ON_MAIN = 12;
 
 function deferred() {
   let resolve!: () => void;
@@ -546,7 +547,7 @@ describe('durable preparation', () => {
   it('resolves at every site, as before, while two preparations overlap on one request context', async () => {
     const overlap = await prepareTwiceOverlapping();
 
-    // Nothing is cached while they overlap: the factory runs as often as on main, and a processor
+    // Nothing is cached while they overlap: the factory runs at every site, and a processor
     // looking itself up after the other preparation finished gets a new instance, as on main.
     expect(overlap.factoryCalls()).toBe(OVERLAPPING_FACTORY_CALLS_ON_MAIN);
     expect(overlap.selfLookups).toEqual([false]);
@@ -1767,8 +1768,9 @@ describe('durable preparation', () => {
       memory: { thread: 'thread-1', resource: 'resource-1' },
     });
 
-    // The plain path keeps its own resolution; preparation scopes do not reach it.
-    expect(calls).toEqual({ workspace: 9, memory: 15, inputProcessors: 4 });
+    // The plain path keeps its own resolution; preparation scopes do not reach it. Tool assembly
+    // resolves each once (before: workspace 9, memory 15, from one call per tool source).
+    expect(calls).toEqual({ workspace: 8, memory: 12, inputProcessors: 4 });
   });
 
   it('keeps the resolver calls of a plain stream() call', async () => {
@@ -1785,7 +1787,7 @@ describe('durable preparation', () => {
       const { messages } = await memory.recall({ threadId: 'thread-1' });
       expect(messages.map(message => message.role)).toEqual(['user', 'assistant']);
     });
-    expect(calls).toEqual({ workspace: 9, memory: 15, inputProcessors: 4 });
+    expect(calls).toEqual({ workspace: 8, memory: 12, inputProcessors: 4 });
   });
 
   // Callers outside a preparation may depend on when these getters settle relative to other
