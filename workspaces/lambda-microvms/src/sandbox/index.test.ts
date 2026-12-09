@@ -973,6 +973,24 @@ describe('LambdaMicrovmSandbox when the VM ends', () => {
     expect(fs.readFileSync(f, 'utf8')).toBe('one\ntwo\n');
   });
 
+  it('counts an error answer from sandboxd as an answer, so it ends a silence the VM recovered from', async () => {
+    const sandbox = make({ unresponsiveTimeoutMs: 1 });
+    await sandbox.start();
+    // Silent long enough, while AWS reports it running, that the next unanswered request would end it.
+    aws.vm('mvm-1').unreachable = true;
+    await expect(sandbox.processes.list()).rejects.toThrow();
+    await new Promise(r => setTimeout(r, 10));
+    await expect(sandbox.processes.list()).rejects.toThrow();
+    await new Promise(r => setTimeout(r, 10));
+    // The VM answers again, with an error sandboxd gives no code (a working directory that doesn't exist).
+    aws.vm('mvm-1').unreachable = false;
+    await expect(sandbox.processes.spawn('true', { cwd: path.join(tmp, 'missing') })).rejects.toThrow();
+    // A new silence starts from here: one unanswered request doesn't end the VM.
+    aws.vm('mvm-1').unreachable = true;
+    await expect(sandbox.processes.list()).rejects.not.toMatchObject({ name: 'MicrovmGoneError' });
+    expect(aws.vm('mvm-1').state).toBe('RUNNING');
+  });
+
   it("doesn't send an append to a new VM after the endpoint's 502 on a running VM it then ends", async () => {
     const sandbox = make({ unresponsiveTimeoutMs: 1 });
     await sandbox.start();

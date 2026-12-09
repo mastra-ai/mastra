@@ -437,9 +437,10 @@ export class Endpoint {
   }
 }
 
-/** sandboxd's own errors carry its JSON error code; the endpoint's own refusals do not. */
+/** sandboxd marks its answers (x-mastra-sandboxd), and its errors carry a JSON code; the endpoint's refusals have neither. */
 async function isSandboxdAnswer(res: Response): Promise<boolean> {
-  if (res.ok) return true;
+  if (res.ok || res.headers.get('x-mastra-sandboxd') === '1') return true;
+  // A sandboxd from before that header: its errors carry an errno-style code.
   try {
     return (
       (res.headers.get('content-type') ?? '').includes('application/json') &&

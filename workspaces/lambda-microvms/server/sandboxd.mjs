@@ -1246,7 +1246,11 @@ export async function handleHook(req, res) {
 }
 
 export function main() {
-  const api = http.createServer((req, res) => void answerOnce(req, res));
+  const api = http.createServer((req, res) => {
+    // Marks every answer as sandboxd's, errors without a code included: the endpoint's own refusals carry no such header.
+    res.setHeader('x-mastra-sandboxd', '1');
+    void answerOnce(req, res);
+  });
   const hooks = http.createServer((req, res) => void handleHook(req, res));
   for (const s of [api, hooks]) {
     s.requestTimeout = 0;
