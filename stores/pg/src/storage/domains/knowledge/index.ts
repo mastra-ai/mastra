@@ -1,7 +1,7 @@
 import { createKnowledgePagesCoreLoader, KNOWLEDGE_PAGES_SCHEMA_VERSION } from '@internal/core/knowledge-compat';
 import { coreFeatures } from '@mastra/core/features';
 import { KnowledgeStorage } from '@mastra/core/storage';
-import type { KnowledgePageStore, KnowledgeTransactionOptions } from '@mastra/core/storage';
+import type { KnowledgePage, KnowledgePageStore, KnowledgeTransactionOptions } from '@mastra/core/storage';
 import { defaults as pgDefaults } from 'pg';
 
 import { TransactionClient, TransactionDeadlineError, trustedTransactionClient } from '../../client';
@@ -452,6 +452,18 @@ export class KnowledgePG extends KnowledgeStorage {
     input: Parameters<KnowledgePageStore['mergePages']>[0],
   ): ReturnType<KnowledgePageStore['mergePages']> {
     return this.#pages.mergePages(input);
+  }
+
+  override lockStructure(): Promise<void> {
+    return this.#pages.lockStructure();
+  }
+
+  override lockScopeDeletion(input: { address: string; scopeId: string }): Promise<void> {
+    return this.#pages.lockScopeDeletion(input);
+  }
+
+  override retireScope(input: Parameters<KnowledgePageStore['deletePage']>[0]): Promise<KnowledgePage> {
+    return this.#pages.retireScope(input);
   }
 
   override deletePage(

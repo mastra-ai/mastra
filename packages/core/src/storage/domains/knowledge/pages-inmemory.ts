@@ -1025,12 +1025,20 @@ export class InMemoryKnowledgePageStore implements KnowledgePageStore {
     return this.placement?.serialize([input.id, parentId], () => this.#deletePage(input)) ?? this.#deletePage(input);
   }
 
-  #deletePage(input: Parameters<Store['deletePage']>[0]) {
+  async retireScope(input: Parameters<Store['deletePage']>[0]) {
+    return this.#deletePage(input, true);
+  }
+
+  #deletePage(input: Parameters<Store['deletePage']>[0], retire = false) {
     const page = this.#livePage(input.id);
-    if (page.isScope) throw new Error(`Knowledge scope page ${page.id} can't be deleted`);
+    if (page.isScope !== retire) throw new Error(`Knowledge scope page ${page.id} can't be deleted`);
     this.#checkVersion(page.id, page.version, input.expectedVersion);
     if (this.#children(page.id).length) throw new KnowledgePageHasChildrenError(page.id);
     const now = this.#now();
+    if (retire) {
+      delete page.address;
+      delete page.body;
+    }
     page.deletedAt = now;
     page.deletedBy = input.deletedBy;
     page.version++;

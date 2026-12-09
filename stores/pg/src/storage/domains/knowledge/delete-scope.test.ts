@@ -1,0 +1,117 @@
+import { Knowledge } from '@mastra/core/knowledge';
+import { Pool } from 'pg';
+import { afterAll, describe, expect, it, vi } from 'vitest';
+import { PostgresStore } from '../../index';
+import { connectionString as defaultConnectionString } from '../../test-utils';
+
+const pool = new Pool({ connectionString: process.env.KNOWLEDGE_PG_URL ?? defaultConnectionString });
+const schemas: string[] = [];
+afterAll(async () => {
+  for (const schema of schemas) await pool.query(`DROP SCHEMA IF EXISTS "${schema}" CASCADE`);
+  await pool.end();
+});
+
+async function setup(id: string) {
+  const schemaName = `knowledge_delete_scope_${process.pid}_${id}`;
+  schemas.push(schemaName);
+  await pool.query(`CREATE SCHEMA "${schemaName}"`);
+  const storage = new PostgresStore({ id, pool, schemaName });
+  const knowledge = new Knowledge({
+    storage,
+    scopes: { 'docs:$orgId': { access: [{ principal: 'self', role: 'owner' }] } },
+  });
+  const { page } = await knowledge.upsertPage({
+    scope: 'docs:acme',
+    path: 'guide/install',
+    name: 'Install',
+    body: 'Old installation guide',
+  });
+  const store = await knowledge.getStorage();
+  const [scope] = await store.getScopesByAddress(['docs:acme']);
+  expect(scope).toBeDefined();
+  expect(page.scopeId).toBe(scope!.id);
+  return { knowledge, store, scope: scope!, page };
+}
+
+describe('host-only Knowledge scope deletion on PostgreSQL', () => {
+  it('retires the scope identity and records the original deletion target', async () => {
+    const { knowledge, store, scope, page } = await setup('retire');
+    const result = await knowledge.deleteScope({ scope: 'docs:acme', expectedPages: 3, deletedBy: 'host:test' });
+    expect(result).toMatchObject({
+      scope: 'docs:acme',
+      scopeId: scope.id,
+      deletedBy: 'host:test',
+      deleted: 3,
+      kept: 0,
+    });
+    expect(await store.getScopesByAddress(['docs:acme'])).toEqual([]);
+    expect((await store.getPage({ id: page.id, read: 'all' }))?.deletedAt).toBeTruthy();
+
+    const fresh = await knowledge.upsertPage({ scope: 'docs:acme', path: 'new', name: 'New page' });
+    expect(fresh.page.scopeId).not.toBe(scope.id);
+    const live = await store.listPages({ scopeId: fresh.page.scopeId, read: 'all' });
+    expect(live.pages.map(p => p.id)).toEqual([fresh.page.id]);
+  });
+
+  it('keeps nested scopes, their descendants and their ancestors', async () => {
+    const { knowledge, store, scope, page } = await setup('nested');
+    const { scope: child } = await store.materializeScope({
+      address: 'team:nested',
+      declaration: 'team:$teamId',
+      name: 'Nested team',
+      parentId: page.id,
+      provenance: { author: 'host:test' },
+    });
+    const nestedPage = await store.createPage({
+      parentId: child.id,
+      name: 'Nested content',
+      provenance: { author: 'host:test' },
+    });
+    const sibling = await knowledge.upsertPage({ scope: 'docs:acme', path: 'disposable', name: 'Disposable' });
+    const result = await knowledge.deleteScope({ scope: 'docs:acme', expectedPages: 1, deletedBy: 'host:test' });
+    expect(result).toMatchObject({ deleted: 1, kept: 5, scopeId: scope.id });
+    expect((await store.getPage({ id: sibling.page.id, read: 'all' }))?.deletedAt).toBeTruthy();
+    for (const id of [scope.id, page.parentId!, page.id, child.id, nestedPage.id]) {
+      const kept = await store.getPage({ id, read: 'all' });
+      expect(kept).not.toBeNull();
+      expect(kept?.deletedAt).toBeFalsy();
+    }
+    expect((await store.getScopesByAddress(['docs:acme']))[0]?.id).toBe(scope.id);
+  });
+
+  it('retries with a new count after the first 500-page batch commits', async () => {
+    const { knowledge, store, scope } = await setup('recovery');
+    for (let index = 0; index < 498; index++) {
+      await store.createPage({ parentId: scope.id, name: `Page ${index}`, provenance: { author: 'host:test' } });
+    }
+    const transaction = store.transaction.bind(store);
+    const calls = vi
+      .spyOn(store, 'transaction')
+      .mockImplementationOnce(transaction)
+      .mockRejectedValueOnce(new Error('interrupted between batches'));
+    try {
+      await expect(
+        knowledge.deleteScope({ scope: 'docs:acme', expectedPages: 501, deletedBy: 'host:test' }),
+      ).rejects.toThrow('interrupted between batches');
+      expect(calls).toHaveBeenCalledTimes(2);
+    } finally {
+      calls.mockRestore();
+    }
+    expect((await store.getScopesByAddress(['docs:acme']))[0]?.id).toBe(scope.id);
+    expect((await store.listPages({ scopeId: scope.id, read: 'all' })).pages).toEqual([]);
+    await expect(
+      knowledge.deleteScope({ scope: 'docs:acme', expectedPages: 1, deletedBy: 'host:retry' }),
+    ).resolves.toMatchObject({ deleted: 1, kept: 0, scopeId: scope.id });
+    expect(await store.getScopesByAddress(['docs:acme'])).toEqual([]);
+  }, 60_000);
+
+  it('refuses a stale confirmation without changing any page', async () => {
+    const { knowledge, store, scope, page } = await setup('count');
+    await expect(
+      knowledge.deleteScope({ scope: 'docs:acme', expectedPages: 2, deletedBy: 'host:test' }),
+    ).rejects.toThrow();
+    expect((await store.getScopesByAddress(['docs:acme']))[0]?.id).toBe(scope.id);
+    expect((await store.getPage({ id: page.id, read: 'all' }))?.deletedAt).toBeFalsy();
+    expect((await store.listPages({ scopeId: scope.id, read: 'all' })).pages).toHaveLength(2);
+  });
+});

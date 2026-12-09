@@ -64,8 +64,12 @@ import { KnowledgeRun, KnowledgeRunScopesError, knowledgeRunPrincipals } from '.
 import type { KnowledgeRunContext } from './run';
 import { KnowledgeSchemaRuntime } from './schema-runtime';
 import type { KnowledgeResolvedItemSchema } from './schema-runtime';
+import { deleteKnowledgeScope } from './scope-delete';
+import type { KnowledgeDeleteScopeInput } from './scope-delete';
 import { KnowledgeScopeRuntime } from './scope-runtime';
 import type { KnowledgeAccessExplanation } from './scope-runtime';
+
+export type { KnowledgeDeleteScopeInput } from './scope-delete';
 
 function resolvePins(pins: KnowledgeConfig['pinnedContext']): false | PinBudget {
   if (!pins) return false;
@@ -363,6 +367,11 @@ export class Knowledge extends MastraBase {
    *
    * @experimental
    */
+  /** Host-only: soft-delete a count-confirmed scope, retaining nested scopes and their ancestors. */
+  deleteScope(input: KnowledgeDeleteScopeInput) {
+    return deleteKnowledgeScope(this.#hostWriter(), input);
+  }
+
   removePage(input: KnowledgeRemovePageInput): Promise<KnowledgePage | null> {
     return removeKnowledgePage(this.#hostWriter(), input);
   }
