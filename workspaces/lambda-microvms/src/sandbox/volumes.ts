@@ -130,7 +130,7 @@ export class S3FilesVolumes {
 
   #paths: string[] = [];
 
-  /** The volume mount paths, as given (a static list) or as last listed (a function). */
+  /** The volume mount paths, as given (a static list) or as last applied (a function). */
   get paths(): string[] {
     return Array.isArray(this.opts.volumes) ? this.opts.volumes.map(v => v.mountPath) : this.#paths;
   }
@@ -191,7 +191,8 @@ export class S3FilesVolumes {
       if (mount) throw new VolumeMountError(`The volume at ${x.mountPath} overlaps the workspace mount at ${mount}`);
       paths.add(x.mountPath);
     }
-    this.#paths = [...paths];
+    // Only an apply records the paths: a look at the list without mounting (currentPaths) leaves the mounted ones known.
+    if (checkReserved) this.#paths = [...paths];
     return v;
   }
 

@@ -217,6 +217,21 @@ describe('S3FilesVolumes', () => {
     expect(await beside.apply(fakeVm().run)).toEqual({ removed: [] });
   });
 
+  it('keeps the applied volume paths when a volumes function later lists none, until the next apply', async () => {
+    let list = [workspace];
+    const v = new S3FilesVolumes({
+      volumes: async () => list,
+      region: async () => 'us-east-1',
+      idleMs: 300_000,
+      logger: quiet,
+    });
+    await v.apply(fakeVm().run);
+    list = [];
+    expect(await v.currentPaths()).toEqual([]);
+    // Still mounted: a workspace mount there would be refused against it.
+    expect(v.paths).toEqual(['/mnt/workspace']);
+  });
+
   it('fails an apply when it cannot read which volumes are mounted, rather than take it as none', async () => {
     const vm = fakeVm({ stateUnreadable: true });
     await expect(volumes([]).apply(vm.run)).rejects.toThrow(/Could not read which volumes are mounted/);
