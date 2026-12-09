@@ -5,15 +5,20 @@ import { join } from 'node:path';
 import { Knowledge } from '@mastra/core/knowledge';
 import { afterAll, describe, expect, it, vi } from 'vitest';
 
+import {
+  conceptEmbedder,
+  MemoryVector,
+} from '../../../../../../packages/core/src/knowledge/__tests__/semantic-fixtures';
 import { LibSQLStore } from '../../index';
 
 const dir = mkdtempSync(join(tmpdir(), 'knowledge-delete-scope-'));
 afterAll(() => rmSync(dir, { recursive: true, force: true }));
 
-async function setup(id: string) {
+async function setup(id: string, vector?: MemoryVector) {
   const storage = new LibSQLStore({ id, url: `file:${join(dir, `${id}.db`)}` });
   const knowledge = new Knowledge({
     storage,
+    ...(vector ? { vector, embedder: conceptEmbedder({ fail: false, calls: 0 }) } : {}),
     tools: true,
     scopes: { 'docs:$orgId': { access: [{ principal: 'self', role: 'owner' }] } },
   });
@@ -31,6 +36,35 @@ async function setup(id: string) {
 }
 
 describe('host-only Knowledge scope deletion on LibSQL', () => {
+  it.each([false, true])('hides deleted content when vector cleanup fails: %s', async failDeletes => {
+    const vector = new MemoryVector();
+    const { knowledge, page } = await setup(`vectors_${failDeletes}`, vector);
+    const tools = knowledge.createTools({ principals: ['docs:acme'] });
+    await tools.knowledge_note!.execute!(
+      { op: 'add', page: page.id, text: 'Refund by reimbursement' } as never,
+      {} as never,
+    );
+    await tools.knowledge_page!.execute!(
+      { op: 'write', scope: 'docs:acme', key: 'log', name: 'Refund log', sequence: { orderBy: 'timeline' } } as never,
+      {} as never,
+    );
+    await tools.knowledge_sequence!.execute!(
+      { op: 'append', in: 'docs:acme#log', body: 'Refund completed' } as never,
+      { agent: { agentId: 'scope-delete-test' } } as never,
+    );
+    const before = vector.ids();
+    expect(before.some(id => id.startsWith('note:'))).toBe(true);
+    expect(before.some(id => id.startsWith('item:'))).toBe(true);
+    expect(before.some(id => !id.startsWith('note:') && !id.startsWith('item:'))).toBe(true);
+    const search = () => tools.knowledge_search!.execute!({ query: 'refund' } as never, {} as never);
+    expect(await search()).not.toMatchObject({ results: [] });
+    vector.failDeletes = failDeletes;
+    await knowledge.deleteScope({ scope: 'docs:acme', expectedPages: 4, deletedBy: 'host:test' });
+    if (failDeletes) expect(vector.ids().length).toBeGreaterThan(0);
+    else expect(vector.ids()).toEqual([]);
+    expect(await search()).toMatchObject({ results: [] });
+  });
+
   it('keeps scope deletion out of agent tools even for an owner', async () => {
     const { knowledge, store, scope, page } = await setup('agent-refusal');
     const tools = knowledge.createTools({ principals: ['docs:acme'] });

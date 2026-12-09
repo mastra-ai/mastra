@@ -76,7 +76,7 @@ export async function deleteKnowledgeScope(host: KnowledgePageTreeHost, input: K
             const batch = await tx.sequences.listItems({
               sequenceId: page.id,
               read: 'all',
-              limit: 500,
+              limit: 100,
               cursor: itemCursor,
             });
             items.push(...batch.items.map(item => `item:${page.id}/${item.id}`));
