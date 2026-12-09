@@ -449,9 +449,9 @@ function sameJson(a: unknown, b: unknown): boolean {
 /**
  * Plans an importer's schema save over the schemas it saved before (by local name): the ones to
  * write, new or changed. A change items stored under the old schema may no longer meet (a changed
- * `propertiesSchema`, or a type removed or given other properties) refuses the whole save with
+ * `propertiesSchema`, or a declared type given other properties) refuses the whole save with
  * {@link KnowledgeSequenceSchemaInvalidError}; new names, new types, labels and descriptions are safe.
- * A stored schema the importer no longer declares stays. @internal
+ * Stored schemas and types the importer no longer declares stay. @internal
  */
 export function planKnowledgeImporterSchemas(input: {
   importer: string;
@@ -476,7 +476,7 @@ export function planKnowledgeImporterSchemas(input: {
     }
     for (const [type, declared] of Object.entries(before.types ?? {})) {
       const nextType = next.types?.[type];
-      if (!nextType) schemaInvalid(`${path}.types.${type}`, 'is removed; stored items may still have it.');
+      if (!nextType) continue;
       if (!sameJson(declared.propertiesSchema, nextType.propertiesSchema)) {
         schemaInvalid(
           `${path}.types.${type}.propertiesSchema`,
@@ -484,7 +484,8 @@ export function planKnowledgeImporterSchemas(input: {
         );
       }
     }
-    write[name] = next;
+    const retained = before.types ? { ...next, types: { ...before.types, ...next.types } } : next;
+    if (!sameJson(before, retained)) write[name] = retained;
   }
   return write;
 }
